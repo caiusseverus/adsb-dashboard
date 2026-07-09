@@ -1,3 +1,42 @@
+# Go Authority Fit-Quality Gate
+
+## Plan
+- [x] Add the named fit-inlier threshold and gate states.
+- [x] Block Go authority when fit quality is insufficient.
+- [x] Mark harmonic ambiguity explicitly non-operative.
+- [x] Add handoff/readiness regression coverage.
+- [x] Run focused Python and Go verification.
+- [x] Record the implementation note and rollout posture.
+
+## Constraints
+- Keep `RADAR_SYNC_GO_REFINER_OPERATIONAL` default-off.
+- Do not start Stage 8 redesign, Pi soak, default-on rollout, or compatibility-field removal.
+- Preserve Go frame accumulation, shadow diagnostics, and Python fallback behaviour.
+
+## Review
+- Implementation note: `.docs/development/radar_sync_fit_quality_gate_implementation_note.md`
+- Threshold: `_GO_FIT_INLIER_RATIO_MIN = 0.65`; minimum fit observations: `3`.
+- Missing ratio is a blocking `missing_fit_inlier_ratio` state when Go authority is considered; low ratio and insufficient observations have distinct states.
+- Harmonic ambiguity is `not_implemented_non_blocking` with `blocking=False`.
+- Verification passed: 62 handoff tests, 88 focused sweep tests, 38 affected client/protocol tests, 180 adjacent sync tests, Go protocol/radar-core tests, and the frontend production build.
+- Rollback posture preserved: `RADAR_SYNC_GO_REFINER_OPERATIONAL` remains default-off; no Pi soak or default-on rollout was performed.
+
+# Radar Sync Remediation Progress Report
+
+## Plan
+- [x] Read repository guidance, lessons, and the remediation plan.
+- [x] Compare every remediation stage with current source and tests.
+- [x] Review live-validation evidence and rollout blockers.
+- [x] Run focused backend, Go, and frontend verification.
+- [x] Write the evidence-based Markdown progress report.
+- [ ] Re-run live/Pi acceptance after remaining implementation gaps close.
+
+## Review
+- Report: `.docs/development/radar_sync_updated_remediation_progress_report.md`
+- Assessment: implementation is substantially advanced, but production completion is blocked by default-off Go authority, missing Pi/high-load acceptance, incomplete Stage 8 architecture, incomplete Stage 10 gate coverage, and Stage 2/12 cleanup.
+- Verification: 175 focused Python tests passed; 53 additional `test_radar_sweep.py` tests passed; Go `./iid ./cmd/radar-core ./protocol` passed; frontend `npm run build` passed with existing chunk-size warnings.
+- Worktree caveat: the repository already contains extensive unrelated/uncommitted changes and generated validation artifacts; the report assesses the current working tree and records that limitation.
+
 # Live DF11 refined-vs-base verification monitor
 
 ## Plan

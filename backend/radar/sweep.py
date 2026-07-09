@@ -205,6 +205,8 @@ _SLOPE_TREND_NEAR_ZERO_MIN_S = 10.0
 _SLOPE_TREND_REGRESSION_WINDOW_S = 30.0
 _SLOPE_TREND_REGRESSION_R2_MIN = 0.5
 _PERIOD_STABILITY_MIN_SAMPLES = 3
+_GO_FIT_INLIER_RATIO_MIN = 0.65
+_GO_FIT_INLIER_MIN_OBSERVATIONS = 3
 _GO_OPERATIONAL_PROMOTION_CONSECUTIVE = 3
 _GO_OPERATIONAL_SOFT_FAILURE_HOLD_S = 3.0
 _GEOGRAPHIC_PHASE_OFFSET_CONVENTION = "bearing=sync_phase+offset"
@@ -1611,6 +1613,22 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
             "phase_blocking_gate",
             "phase_blocking_reason",
         )
+    if go_operational_enabled and (
+        raw_blocking_gate == "go_readiness.fit_inlier_ratio_ok"
+        or str(payload.get("fit_inlier_ratio_state") or "") in {
+            "missing_fit_inlier_ratio",
+            "insufficient_fit_observations",
+            "fit_inlier_ratio_too_low",
+        }
+    ):
+        return _result(
+            "fit_inlier_ratio_insufficient",
+            str(payload.get("fit_inlier_ratio_reason") or handoff_reason or "fit_inlier_ratio_not_ready"),
+            "fit_inlier_ratio_ok",
+            "fit_inlier_ratio_state",
+            "fit_inlier_ratio_reason",
+            "go_operational_blocking_gate",
+        )
     if handoff_state in {"BOOTSTRAPPING_PY", "BASE_PERIOD_READY"}:
         return _result("bootstrap", handoff_reason or "insufficient_history", "handoff_state", "handoff_reason")
     if not go_operational_enabled:
@@ -1828,12 +1846,31 @@ def _live_sync_state_to_dict(
                 ) if go_sync else _finite_positive(effective_period_s)
                 python_base_ok = _finite_positive(base_period_s)
                 not_holdover = not holdover
+                fit_inlier_ratio_raw = (go_sync or {}).get("fit_inlier_ratio")
+                if fit_inlier_ratio_raw is None:
+                    fit_inlier_ratio_raw = getattr(sync, "fit_inlier_ratio", None)
+                fit_inlier_ratio = (
+                    float(fit_inlier_ratio_raw)
+                    if _is_finite_number(fit_inlier_ratio_raw)
+                    else None
+                )
+                fit_observation_count = int(
+                    (go_sync or {}).get("fit_observation_count")
+                    or getattr(sync, "fit_total_observations", 0)
+                    or 0
+                )
+                fit_gate_ok = (
+                    fit_inlier_ratio is not None
+                    and fit_observation_count >= _GO_FIT_INLIER_MIN_OBSERVATIONS
+                    and fit_inlier_ratio >= _GO_FIT_INLIER_RATIO_MIN
+                )
                 handoff_ready = (
                     str(getattr(sync, "handoff_state", "") or "") == "GO_REFINED_READY"
                 )
                 gates_ok = (
                     python_base_ok
                     and not_holdover
+                    and fit_gate_ok
                     and handoff_ready
                     and go_effective_finite
                 )
@@ -3027,6 +3064,22 @@ def _live_sync_state_to_dict(
             if _period_stable_gate.get("passed") is True
             else (_period_stable_gate.get("reason") or None)
         ) if _py_gates else None,
+        "fit_inlier_ratio_ok": (
+            _go_gates.get("fit_inlier_ratio_ok", {}).get("passed")
+            if _go_gates else None
+        ),
+        "fit_inlier_ratio_state": (
+            _go_gates.get("fit_inlier_ratio_ok", {}).get("state")
+            if _go_gates else None
+        ),
+        "fit_inlier_ratio_reason": (
+            _go_gates.get("fit_inlier_ratio_ok", {}).get("reason")
+            if _go_gates else None
+        ),
+        "fit_inlier_ratio_threshold": (
+            _go_gates.get("fit_inlier_ratio_ok", {}).get("threshold", _GO_FIT_INLIER_RATIO_MIN)
+            if _go_gates else _GO_FIT_INLIER_RATIO_MIN
+        ),
         "contamination_state": (
             getattr(sync, "contamination_state", None)
             or (
@@ -6989,7 +7042,11 @@ class RadarState:
         if sync_is_python and _is_finite_number(getattr(sync, "last_sync_update_ts", None)):
             fresh_data = (now_ts - float(sync.last_sync_update_ts)) <= self._LIVE_SYNC_OBS_RETENTION_S
         gates["fresh_data"] = _gate_value(fresh_data, None if fresh_data is not False else "python_sync_stale")
-        gates["harmonic_ambiguity"] = _gate_value(None, "harmonic_ambiguity_unimplemented_stub")
+        gates["harmonic_ambiguity"] = {
+            **_gate_value(None, "not_implemented_non_blocking"),
+            "state": "not_implemented_non_blocking",
+            "blocking": False,
+        }
         py_base = None
         if (
             sync_is_python
@@ -7005,6 +7062,58 @@ class RadarState:
         )
         base_period_valid = all(v["passed"] is not False for v in gates.values()) and finite_base
         return {"base_period_valid": bool(base_period_valid), "python_base_period_s": py_base, "gates": gates}
+
+    def _evaluate_fit_inlier_ratio_gate_locked(self, iid: int) -> dict:
+        """Evaluate the minimum fit-quality evidence required for Go authority."""
+        go_sync = self._go_sync_states_by_iid.get(iid)
+        if go_sync is None:
+            return {
+                **_gate_value(None, "go_sync_state_absent"),
+                "state": "unavailable",
+                "blocking": False,
+                "fit_inlier_ratio": None,
+                "fit_observation_count": 0,
+                "threshold": _GO_FIT_INLIER_RATIO_MIN,
+                "minimum_observations": _GO_FIT_INLIER_MIN_OBSERVATIONS,
+            }
+
+        sync = self._live_sync_states.get(iid)
+        ratio_raw = go_sync.get("fit_inlier_ratio")
+        if ratio_raw is None and sync is not None:
+            ratio_raw = getattr(sync, "fit_inlier_ratio", None)
+        ratio = float(ratio_raw) if _is_finite_number(ratio_raw) else None
+        fit_observation_count = int(
+            go_sync.get("fit_observation_count")
+            or (getattr(sync, "fit_total_observations", 0) if sync is not None else 0)
+            or 0
+        )
+
+        if ratio is None:
+            state = "missing_fit_inlier_ratio"
+            reason = state
+            passed = False
+        elif fit_observation_count < _GO_FIT_INLIER_MIN_OBSERVATIONS:
+            state = "insufficient_fit_observations"
+            reason = state
+            passed = False
+        elif ratio < _GO_FIT_INLIER_RATIO_MIN:
+            state = "fit_inlier_ratio_too_low"
+            reason = state
+            passed = False
+        else:
+            state = "pass"
+            reason = "fit_inlier_ratio_sufficient"
+            passed = True
+
+        return {
+            **_gate_value(passed, reason),
+            "state": state,
+            "blocking": True,
+            "fit_inlier_ratio": ratio,
+            "fit_observation_count": fit_observation_count,
+            "threshold": _GO_FIT_INLIER_RATIO_MIN,
+            "minimum_observations": _GO_FIT_INLIER_MIN_OBSERVATIONS,
+        }
 
     def _evaluate_go_readiness_gates_locked(self, iid: int, python_base_period_s: float | None) -> dict:
         go_sync = self._go_sync_states_by_iid.get(iid)
@@ -7037,6 +7146,7 @@ class RadarState:
         gates["go_refinement_history_sufficient"] = _gate_value(history_sufficient, None if history_sufficient is not False else "go_refinement_history_insufficient")
         holdover = bool(go_sync.get("holdover", False)) if present else False
         gates["go_not_holdover"] = _gate_value((not holdover) if present else None, None if not holdover else "go_holdover")
+        gates["fit_inlier_ratio_ok"] = self._evaluate_fit_inlier_ratio_gate_locked(iid)
         # Stage 8: real phase-family contamination detection.
         import config as _cfg
         contamination = self._detect_contamination_locked(iid)
@@ -7749,6 +7859,7 @@ class RadarState:
                         "go_mirrored_base_period_valid",
                         "go_effective_period_finite_positive",
                         "go_contamination_state",
+                        "fit_inlier_ratio_ok",
                     }
                     break
 
@@ -8525,6 +8636,7 @@ class RadarState:
                 "fit_retention_window_s": iid_state.get("frw"),
                 "fit_global_cap_hit": iid_state.get("fgh"),
                 "fit_last_eviction_reason": iid_state.get("fer"),
+                "fit_inlier_ratio": iid_state.get("fir"),
                 "suspicious_icao_count": iid_state.get("sic"),
                 "suspicious_icao_last_reason": iid_state.get("sir"),
                 "fit_epoch_id": iid_state.get("fei"),

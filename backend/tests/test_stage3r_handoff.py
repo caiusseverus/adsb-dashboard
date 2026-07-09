@@ -26,6 +26,7 @@ def _go_sync_for_gates(iid: int = 100, period_s: float = 4.0) -> dict:
         "i": iid, "sp": True, "su": True, "sps": period_s, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": time.time(), "rv": 1,
         "bps": period_s, "eps": period_s, "pag": True,
+        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     }
 
 
@@ -104,6 +105,85 @@ def test_go_runtime_becomes_authority_when_all_gates_pass(monkeypatch):
     assert payload["period_authority"] == "go_refined"
     assert payload["sync_authority"] == "go_runtime"
     assert payload["handoff_state"] == "GO_REFINED_READY"
+
+
+def test_go_runtime_blocked_when_fit_inlier_ratio_missing(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = _make_state_with_python_model(1003)
+    _inject_stable_period_history(state, 1003, 4.0)
+    _inject_stable_slope_history(state, 1003, near_zero=True)
+    go_sync = _go_sync_for_gates(1003, 4.0)
+    go_sync.pop("fir")
+    state.update_go_iid_state(go_sync)
+    payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1003))
+    gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
+    assert gate["state"] == "missing_fit_inlier_ratio"
+    assert gate["reason"] == "missing_fit_inlier_ratio"
+    assert payload["fit_inlier_ratio_ok"] is False
+    assert payload["readiness_state"] == "fit_inlier_ratio_insufficient"
+    assert payload["sync_authority"] != "go_runtime"
+    assert payload["period_authority"] != "go_refined"
+
+
+def test_go_runtime_blocked_when_fit_inlier_ratio_too_low(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = _make_state_with_python_model(1004)
+    _inject_stable_period_history(state, 1004, 4.0)
+    _inject_stable_slope_history(state, 1004, near_zero=True)
+    go_sync = _go_sync_for_gates(1004, 4.0)
+    go_sync["fir"] = 0.64
+    state.update_go_iid_state(go_sync)
+    payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1004))
+    gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
+    assert gate["state"] == "fit_inlier_ratio_too_low"
+    assert payload["fit_inlier_ratio_reason"] == "fit_inlier_ratio_too_low"
+    assert payload["sync_authority"] != "go_runtime"
+    assert payload["period_authority"] != "go_refined"
+
+
+def test_go_runtime_fit_inlier_ratio_gate_passes_with_sufficient_fit(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = _make_state_with_python_model(1005)
+    _inject_stable_period_history(state, 1005, 4.0)
+    _inject_stable_slope_history(state, 1005, near_zero=True)
+    state.update_go_iid_state(_go_sync_for_gates(1005, 4.0))
+    _drive_go_handoff_cycles(state, 1005, cycles=3)
+    payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1005))
+    gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
+    assert gate["state"] == "pass"
+    assert gate["passed"] is True
+    assert payload["fit_inlier_ratio_ok"] is True
+    assert payload["sync_authority"] == "go_runtime"
+    assert payload["period_authority"] == "go_refined"
+
+
+def test_fit_inlier_gate_is_diagnostic_only_when_go_disabled(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)
+    state = _make_state_with_python_model(1006)
+    _inject_stable_period_history(state, 1006, 4.0)
+    _inject_stable_slope_history(state, 1006, near_zero=True)
+    go_sync = _go_sync_for_gates(1006, 4.0)
+    go_sync.pop("fir")
+    state.update_go_iid_state(go_sync)
+    payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1006))
+    assert payload["go_refiner_operational_enabled"] is False
+    assert payload["fit_inlier_ratio_state"] == "missing_fit_inlier_ratio"
+    assert payload["sync_authority"] == "py_bootstrap"
+    assert payload["period_authority"] == "py_base"
+
+
+def test_harmonic_ambiguity_is_explicitly_non_blocking(monkeypatch):
+    state = _make_state_with_python_model(1007)
+    gates = state._evaluate_python_base_validity_gates_locked(1007)
+    harmonic = gates["gates"]["harmonic_ambiguity"]
+    assert harmonic["state"] == "not_implemented_non_blocking"
+    assert harmonic["reason"] == "not_implemented_non_blocking"
+    assert harmonic["blocking"] is False
+    assert harmonic["passed"] is None
 
 
 # ===========================================================================

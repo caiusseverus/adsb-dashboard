@@ -4384,6 +4384,7 @@ def test_go_handoff_allows_period_authority_when_gates_pass(monkeypatch):
     state.update_go_iid_state({
         "i": 33, "sp": True, "su": True, "sps": 4.0, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": time.time(), "rv": 1, "bps": 4.0, "eps": 4.0, "pag": True,
+        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(33))
     # With RADAR_SYNC_GO_REFINER_OPERATIONAL=False (default), Go remains diagnostic.
@@ -5388,6 +5389,7 @@ def _go_sync_for_gates(iid=100, period_s=4.0) -> dict:
         "i": iid, "sp": True, "su": True, "sps": period_s, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": time.time(), "rv": 1,
         "bps": period_s, "eps": period_s, "pag": True,
+        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     }
 
 
@@ -5491,6 +5493,7 @@ def test_stage5_flag_enabled_go_ready_effective_equals_base_plus_delta(monkeypat
         "i": 201, "sp": True, "su": True, "sps": 4.001, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": 2000.0, "rv": 1,
         "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
+        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     _drive_go_handoff_cycles(state, 201, cycles=3)
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(201))
@@ -5797,6 +5800,8 @@ def test_stage5_serializer_promotes_go_frame_sync_when_flag_true(monkeypatch):
         usable=True,
         handoff_state="GO_REFINED_READY",
         holdover=False,
+        fit_inlier_ratio=0.8,
+        fit_total_observations=10,
     )
     payload = sweep._live_sync_state_to_dict(sync)
     assert payload["period_authority"] == "go_refined"
@@ -5855,6 +5860,7 @@ def test_stage10_operational_invariants_when_go_active(monkeypatch):
         "i": 1801, "sp": True, "su": True, "sps": 4.001, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": 2000.0, "rv": 1,
         "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
+        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     _drive_go_handoff_cycles(state, 1801, cycles=3)
     payload = sweep._live_sync_state_to_dict(
