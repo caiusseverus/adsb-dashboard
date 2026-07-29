@@ -1113,27 +1113,6 @@ class AircraftLocaliser:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _sync_state_has_trusted_absolute_phase(sync_state) -> bool:
-        """Return True iff the sync state carries a trusted anchor-relative phase.
-
-        NOTE: This method checks anchor-relative phase trust, NOT geographic/
-        absolute phase. The name is historical; use _sync_state_has_geographic_phase()
-        when you need to gate on true geographic beam direction.
-
-        Only the Python simple sync model (source == "multi_aircraft_burst") can
-        supply a trusted anchor-relative phase. Trust is determined solely by
-        phase_status; heuristic fallbacks and Go-sourced sync are not accepted.
-
-        Deprecated in Stage 6R: use _sync_state_has_geographic_phase() for
-        geographic/localisation consumers. This method remains for backward
-        compatibility with anchor-relative diagnostics and the localiser's
-        pre-geographic-phase trust gate.
-        """
-        if getattr(sync_state, "source", None) != "multi_aircraft_burst":
-            return False
-        return getattr(sync_state, "phase_status", "untrusted") == "trusted"
-
-    @staticmethod
     def _derive_phase_basis(sync_state) -> str:
         """Derive the canonical phase basis from a LiveSyncState.
 
@@ -1417,17 +1396,9 @@ class AircraftLocaliser:
                 per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason)
                 continue
 
-            if not self._sync_state_has_trusted_absolute_phase(sync_state):
-                reason = REASON_ABSOLUTE_PHASE_UNTRUSTED
-                per_radar_reasons[iid] = reason
-                per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason)
-                continue
-
-            # Stage 6 geographic-phase gate: localisation/ray generation must
-            # reject sweep-relative and anchor-relative phase.  Only a
-            # validated geographic beam direction (phase_basis == geographic,
-            # phase_is_absolute == True) is acceptable for bearing-ray
-            # construction.
+            # Canonical geographic-phase gate: localisation/ray generation
+            # accepts any promoted sync source only when its live payload marks
+            # the phase as geographic, absolute, finite, and localisation-safe.
             sync_state_payload = self._radar_state.get_live_sync_state_payload(iid, sync=sync_state)
             geo_ok, geo_reason = self._sync_state_has_geographic_phase(sync_state, sync_state_payload)
             if not geo_ok:

@@ -321,7 +321,7 @@ def test_go_operational_period_visible_in_rejection_diagnostics():
     sel = loc.select_authoritative_observations("ABC", None, now)
 
     assert sel["accepted"] == []
-    assert sel["per_radar_reasons"][1] == REASON_ABSOLUTE_PHASE_UNTRUSTED
+    assert sel["per_radar_reasons"][1] == REASON_PHASE_BASIS_ANCHOR_RELATIVE
     decision = sel["per_radar_decisions"][1]
     assert decision["period_used_s"] == pytest.approx(11.5)
     assert decision["period_authority_used"] == "go_refined"
@@ -358,6 +358,56 @@ def test_geographic_absolute_phase_is_accepted_for_live_observation_selection():
     assert len(sel["accepted"]) == 1
     assert sel["per_radar_decisions"][1]["phase_basis_used"] == "geographic"
     assert sel["per_radar_decisions"][1]["phase_absolute_used"] is True
+
+
+def test_promoted_go_geographic_safe_phase_is_accepted():
+    now = __import__("time").time()
+    models = {1: _radar_iid(lat=51.05, lon=-1.05)}
+    syncs = {1: _sync(1, source="go_frame_sync")}
+    syncs[1].go_operational_active = True
+    syncs[1].period_authority = "go_refined"
+    syncs[1].sync_authority = "go_runtime"
+    syncs[1].phase_basis = "geographic"
+    syncs[1].phase_is_absolute = True
+    syncs[1].phase_authority = "geographic_manual"
+    syncs[1].phase_offset_geographic_deg = 40.0
+    syncs[1].localisation_safe_phase = True
+    syncs[1].localisation_safe_phase_reason = "ok"
+    det_by_icao = {"ABC": [_det(1, "ABC", now - 0.2)]}
+    loc = _make_localiser(FakeRadarStateAllAuthoritative(models, syncs, det_by_icao))
+
+    sel = loc.select_authoritative_observations("ABC", None, now)
+
+    assert len(sel["accepted"]) == 1
+    assert 1 not in sel["per_radar_reasons"]
+    decision = sel["per_radar_decisions"][1]
+    assert decision["sync_source_used"] == "go_frame_sync"
+    assert decision["period_authority_used"] == "go_refined"
+    assert decision["sync_authority_used"] == "go_runtime"
+    assert decision["localisation_safe_phase"] is True
+
+
+def test_promoted_go_geographic_unsafe_phase_is_rejected():
+    now = __import__("time").time()
+    models = {1: _radar_iid(lat=51.05, lon=-1.05)}
+    syncs = {1: _sync(1, source="go_frame_sync")}
+    syncs[1].go_operational_active = True
+    syncs[1].period_authority = "go_refined"
+    syncs[1].sync_authority = "go_runtime"
+    syncs[1].phase_basis = "geographic"
+    syncs[1].phase_is_absolute = True
+    syncs[1].phase_authority = "geographic_manual"
+    syncs[1].phase_offset_geographic_deg = 40.0
+    syncs[1].localisation_safe_phase = False
+    syncs[1].localisation_safe_phase_reason = "calibration_stale"
+    det_by_icao = {"ABC": [_det(1, "ABC", now - 0.2)]}
+    loc = _make_localiser(FakeRadarStateAllAuthoritative(models, syncs, det_by_icao))
+
+    sel = loc.select_authoritative_observations("ABC", None, now)
+
+    assert sel["accepted"] == []
+    assert sel["per_radar_reasons"][1] == REASON_LOCALISATION_SAFE_PHASE_FALSE
+    assert sel["per_radar_decisions"][1]["localisation_safe_phase"] is False
 
 
 def test_geographic_manual_phase_acceptance_exposes_authority_diagnostics():
@@ -584,20 +634,20 @@ def test_collapse_display_selector_unique_per_iid():
 
 
 # ---------------------------------------------------------------------------
-# Fail-closed: absolute phase untrusted
+# Fail-closed: phase is not geographic
 # ---------------------------------------------------------------------------
 
 def test_untrusted_absolute_phase_rejected():
     now = __import__("time").time()
     models = {1: _radar_iid(lat=51.0, lon=-1.0)}
-    # phase_status not "trusted" → gate rejects
+    # Historical phase_status does not make anchor-relative phase geographic.
     syncs = {1: _sync(1, phase_status="untrusted")}
     det_by_icao = {"XYZ": [_det(1, "XYZ", now - 0.2)]}
     loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
 
     sel = loc.select_authoritative_observations("XYZ", None, now)
     assert sel["accepted"] == []
-    assert sel["per_radar_reasons"].get(1) == REASON_ABSOLUTE_PHASE_UNTRUSTED
+    assert sel["per_radar_reasons"].get(1) == REASON_PHASE_BASIS_ANCHOR_RELATIVE
 
 
 def test_provisional_phase_rejected():
@@ -609,20 +659,20 @@ def test_provisional_phase_rejected():
 
     sel = loc.select_authoritative_observations("XYZ", None, now)
     assert sel["accepted"] == []
-    assert sel["per_radar_reasons"].get(1) == REASON_ABSOLUTE_PHASE_UNTRUSTED
+    assert sel["per_radar_reasons"].get(1) == REASON_PHASE_BASIS_ANCHOR_RELATIVE
 
 
 def test_absent_phase_status_rejected():
     now = __import__("time").time()
     models = {1: _radar_iid(lat=51.0, lon=-1.0)}
-    # No phase_status field → defaults to "untrusted"
+    # Missing historical phase_status still leaves phase anchor-relative.
     syncs = {1: _sync(1, phase_status=None)}
     det_by_icao = {"XYZ": [_det(1, "XYZ", now - 0.2)]}
     loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
 
     sel = loc.select_authoritative_observations("XYZ", None, now)
     assert sel["accepted"] == []
-    assert sel["per_radar_reasons"].get(1) == REASON_ABSOLUTE_PHASE_UNTRUSTED
+    assert sel["per_radar_reasons"].get(1) == REASON_PHASE_BASIS_ANCHOR_RELATIVE
 
 
 def test_untrusted_phase_wrong_source():

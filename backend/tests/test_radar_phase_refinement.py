@@ -5,7 +5,6 @@ Covers:
 - phase_status computation (trusted/provisional/untrusted)
 - Period correction anchored to period_base_s with ±500 PPM cap
 - EMA preservation when per-ICAO consensus is rejected
-- Stage 3 trust gate in _sync_state_has_trusted_absolute_phase()
 """
 from dataclasses import fields
 import math
@@ -26,9 +25,6 @@ from radar.sweep import (
     _fit_weighted_slope,
     predict_sync_observation,
 )
-from radar.aircraft_localiser import AircraftLocaliser
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -289,40 +285,6 @@ class TestPhaseStatus:
         sync = _make_sync(phase_status="provisional")
         pred = predict_sync_observation(sync, arrival_us=1_000_000.0)
         assert pred.phase_status == "provisional"
-
-
-# ---------------------------------------------------------------------------
-# Stage 3 trust gate tests
-# ---------------------------------------------------------------------------
-
-class TestStage3TrustGate:
-
-    def test_trusted_accepted_by_stage3(self):
-        sync = _make_sync(phase_status="trusted", source="multi_aircraft_burst")
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is True
-
-    def test_provisional_rejected_by_stage3(self):
-        sync = _make_sync(phase_status="provisional", source="multi_aircraft_burst")
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is False
-
-    def test_untrusted_rejected_by_stage3(self):
-        sync = _make_sync(phase_status="untrusted", source="multi_aircraft_burst")
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is False
-
-    def test_go_source_rejected(self):
-        sync = _make_sync(source="go_multi_aircraft_burst", phase_status="trusted")
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is False
-
-    def test_go_frame_sync_source_rejected(self):
-        sync = _make_sync(source="go_frame_sync")
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is False
-
-    def test_absent_phase_status_treated_as_untrusted(self):
-        """A state without phase_status must be rejected (defaults to 'untrusted')."""
-        sync = _make_sync(phase_status="trusted", source="multi_aircraft_burst")
-        del sync.__dict__["phase_status"]
-        assert AircraftLocaliser._sync_state_has_trusted_absolute_phase(sync) is False
-
 
 # ---------------------------------------------------------------------------
 # EMA preservation tests
