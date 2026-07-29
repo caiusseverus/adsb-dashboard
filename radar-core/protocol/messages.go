@@ -131,12 +131,14 @@ type BurstFiredBatch struct {
 
 // FrameObservation is one non-reference aircraft within a SweepFrame.
 type FrameObservation struct {
-	ICAO      uint32  `codec:"c"`
-	Lat       float64 `codec:"la"`
-	Lon       float64 `codec:"lo"`
-	ArrivalUS float64 `codec:"a"`
-	NReplies  uint8   `codec:"n"`
-	PosAgeS   float32 `codec:"pa"`
+	ICAO             uint32  `codec:"c"`
+	Lat              float64 `codec:"la"`
+	Lon              float64 `codec:"lo"`
+	ArrivalUS        float64 `codec:"a"`
+	NReplies         uint8   `codec:"n"`
+	PosAgeS          float32 `codec:"pa"`
+	Interpolated     bool    `codec:"ip"`
+	PositionSourceTS float64 `codec:"pts"`
 }
 
 // FrameReady is emitted when a sweep frame is complete. The same payload is
@@ -148,17 +150,19 @@ type FrameObservation struct {
 // aircraft's ADS-B position fix at the time the frame was opened.  Nil means
 // the age was not available (receivers should not treat nil as "fresh").
 type FrameReady struct {
-	MsgType      uint8              `codec:"t"`
-	IID          uint8              `codec:"i"`
-	FrameIndex   uint32             `codec:"fi"`
-	PeriodS      float64            `codec:"p"`
-	RefICAO      uint32             `codec:"rc"`
-	RefLat       float64            `codec:"rla"`
-	RefLon       float64            `codec:"rlo"`
-	RefArrivalUS float64            `codec:"ra"`
-	RefPosAgeS   *float32           `codec:"rpa"`
-	Observations []FrameObservation `codec:"obs"`
-	Quality      string             `codec:"q"`
+	MsgType             uint8              `codec:"t"`
+	IID                 uint8              `codec:"i"`
+	FrameIndex          uint32             `codec:"fi"`
+	PeriodS             float64            `codec:"p"`
+	RefICAO             uint32             `codec:"rc"`
+	RefLat              float64            `codec:"rla"`
+	RefLon              float64            `codec:"rlo"`
+	RefArrivalUS        float64            `codec:"ra"`
+	RefPosAgeS          *float32           `codec:"rpa"`
+	RefInterpolated     bool               `codec:"rip"`
+	RefPositionSourceTS float64            `codec:"rpts"`
+	Observations        []FrameObservation `codec:"obs"`
+	Quality             string             `codec:"q"`
 }
 
 // IIDState is emitted after each rotation model update for one IID.

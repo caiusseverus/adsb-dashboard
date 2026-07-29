@@ -39,27 +39,31 @@ type IIDSnapshot struct {
 
 // SweepFrame is the stable exported frame DTO.
 type SweepFrame struct {
-	IID          uint8                   `codec:"iid" json:"iid"`
-	FrameIndex   uint32                  `codec:"frame_index" json:"frame_index"`
-	PeriodS      float64                 `codec:"period_s" json:"period_s"`
-	RefICAO      uint32                  `codec:"ref_icao" json:"ref_icao"`
-	RefLat       float64                 `codec:"ref_lat" json:"ref_lat"`
-	RefLon       float64                 `codec:"ref_lon" json:"ref_lon"`
-	RefArrivalUS float64                 `codec:"ref_arrival_us" json:"ref_arrival_us"`
-	RefPosAgeS   *float32                `codec:"ref_pos_age_s" json:"ref_pos_age_s"`
-	Quality      string                  `codec:"quality" json:"quality"`
-	ExportedAt   float64                 `codec:"exported_at" json:"exported_at"`
-	Observations []SweepFrameObservation `codec:"observations" json:"observations"`
+	IID                 uint8                   `codec:"iid" json:"iid"`
+	FrameIndex          uint32                  `codec:"frame_index" json:"frame_index"`
+	PeriodS             float64                 `codec:"period_s" json:"period_s"`
+	RefICAO             uint32                  `codec:"ref_icao" json:"ref_icao"`
+	RefLat              float64                 `codec:"ref_lat" json:"ref_lat"`
+	RefLon              float64                 `codec:"ref_lon" json:"ref_lon"`
+	RefArrivalUS        float64                 `codec:"ref_arrival_us" json:"ref_arrival_us"`
+	RefPosAgeS          *float32                `codec:"ref_pos_age_s" json:"ref_pos_age_s"`
+	RefInterpolated     bool                    `codec:"ref_interpolated" json:"ref_interpolated"`
+	RefPositionSourceTS float64                 `codec:"ref_position_source_ts" json:"ref_position_source_ts"`
+	Quality             string                  `codec:"quality" json:"quality"`
+	ExportedAt          float64                 `codec:"exported_at" json:"exported_at"`
+	Observations        []SweepFrameObservation `codec:"observations" json:"observations"`
 }
 
 // SweepFrameObservation is one non-reference aircraft within an exported frame.
 type SweepFrameObservation struct {
-	ICAO      uint32  `codec:"icao" json:"icao"`
-	Lat       float64 `codec:"lat" json:"lat"`
-	Lon       float64 `codec:"lon" json:"lon"`
-	ArrivalUS float64 `codec:"arrival_us" json:"arrival_us"`
-	NReplies  uint8   `codec:"n_replies" json:"n_replies"`
-	PosAgeS   float32 `codec:"position_age_s" json:"position_age_s"`
+	ICAO             uint32  `codec:"icao" json:"icao"`
+	Lat              float64 `codec:"lat" json:"lat"`
+	Lon              float64 `codec:"lon" json:"lon"`
+	ArrivalUS        float64 `codec:"arrival_us" json:"arrival_us"`
+	NReplies         uint8   `codec:"n_replies" json:"n_replies"`
+	PosAgeS          float32 `codec:"position_age_s" json:"position_age_s"`
+	Interpolated     bool    `codec:"interpolated" json:"interpolated"`
+	PositionSourceTS float64 `codec:"position_source_ts" json:"position_source_ts"`
 }
 
 // EvidenceEvent is the stable exported compact evidence DTO.

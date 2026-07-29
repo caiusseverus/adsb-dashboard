@@ -758,26 +758,30 @@ func (e *engine) recordSweepFrame(frameMsg *protocol.FrameReady) {
 	obs := make([]rcexport.SweepFrameObservation, 0, len(frameMsg.Observations))
 	for _, entry := range frameMsg.Observations {
 		obs = append(obs, rcexport.SweepFrameObservation{
-			ICAO:      entry.ICAO,
-			Lat:       entry.Lat,
-			Lon:       entry.Lon,
-			ArrivalUS: entry.ArrivalUS,
-			NReplies:  entry.NReplies,
-			PosAgeS:   entry.PosAgeS,
+			ICAO:             entry.ICAO,
+			Lat:              entry.Lat,
+			Lon:              entry.Lon,
+			ArrivalUS:        entry.ArrivalUS,
+			NReplies:         entry.NReplies,
+			PosAgeS:          entry.PosAgeS,
+			Interpolated:     entry.Interpolated,
+			PositionSourceTS: entry.PositionSourceTS,
 		})
 	}
 	e.exports.RecordSweepFrame(rcexport.SweepFrame{
-		IID:          frameMsg.IID,
-		FrameIndex:   frameMsg.FrameIndex,
-		PeriodS:      frameMsg.PeriodS,
-		RefICAO:      frameMsg.RefICAO,
-		RefLat:       frameMsg.RefLat,
-		RefLon:       frameMsg.RefLon,
-		RefArrivalUS: frameMsg.RefArrivalUS,
-		RefPosAgeS:   frameMsg.RefPosAgeS,
-		Quality:      frameMsg.Quality,
-		ExportedAt:   rcclock.UnixSeconds(),
-		Observations: obs,
+		IID:                 frameMsg.IID,
+		FrameIndex:          frameMsg.FrameIndex,
+		PeriodS:             frameMsg.PeriodS,
+		RefICAO:             frameMsg.RefICAO,
+		RefLat:              frameMsg.RefLat,
+		RefLon:              frameMsg.RefLon,
+		RefArrivalUS:        frameMsg.RefArrivalUS,
+		RefPosAgeS:          frameMsg.RefPosAgeS,
+		RefInterpolated:     frameMsg.RefInterpolated,
+		RefPositionSourceTS: frameMsg.RefPositionSourceTS,
+		Quality:             frameMsg.Quality,
+		ExportedAt:          rcclock.UnixSeconds(),
+		Observations:        obs,
 	})
 }
 

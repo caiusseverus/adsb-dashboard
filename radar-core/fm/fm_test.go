@@ -39,6 +39,20 @@ func TestProcessSyntheticFramePythonParityFixture(t *testing.T) {
 		phase := math.Mod(bearingDeg(radarLat, radarLon, ac.lat, ac.lon)-refBearing+360, 360)
 		frame.Observations = append(frame.Observations, protocol.FrameObservation{ICAO: ac.icao, Lat: ac.lat, Lon: ac.lon, ArrivalUS: frame.RefArrivalUS + phase/360*frame.PeriodS*1_000_000, NReplies: 4})
 	}
+	directSolve := solveByIntersection(frame, state.recvLat, state.recvLon, 1)
+	if directSolve == nil || !directSolve.Success || directSolve.InterpolatedFraction != 0 {
+		t.Fatalf("direct solve interpolation summary=%+v", directSolve)
+	}
+	for idx := range frame.Observations {
+		frame.Observations[idx].Interpolated = true
+	}
+	interpolatedSolve := solveByIntersection(frame, state.recvLat, state.recvLon, 1)
+	if interpolatedSolve == nil || !interpolatedSolve.Success || interpolatedSolve.InterpolatedFraction != 1 {
+		t.Fatalf("interpolated solve summary=%+v", interpolatedSolve)
+	}
+	for idx := range frame.Observations {
+		frame.Observations[idx].Interpolated = false
+	}
 	result, fmState := state.ProcessFrame(frame)
 	if result == nil || !result.Success || !result.CandidatePosition {
 		t.Fatalf("expected candidate solve, got result=%+v", result)
@@ -51,6 +65,34 @@ func TestProcessSyntheticFramePythonParityFixture(t *testing.T) {
 	}
 	if fmState == nil || fmState.FramesReachingSolver != 1 || fmState.CandidatePositions != 1 {
 		t.Fatalf("bad fm state: %+v", fmState)
+	}
+}
+
+func TestComputeCentroidInterpolationStage0ParityBoundaries(t *testing.T) {
+	tests := []struct {
+		name      string
+		fraction  float64
+		survivors int
+	}{
+		{name: "zero", fraction: 0, survivors: 1},
+		{name: "exactly_sixty_percent", fraction: 0.60, survivors: 1},
+		{name: "greater_than_sixty_percent", fraction: 0.600001, survivors: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			result := computeCentroid([]FrameEstimate{{
+				Lat:                          51.5,
+				Lon:                          -1.2,
+				CEPKM:                        1,
+				NContributingArcs:            4,
+				AzimuthSpreadDeg:             90,
+				ClusterDominanceRatio:        2,
+				InterpolatedPositionFraction: tc.fraction,
+			}}, 51.0, -1.0)
+			if result.NStage0Survivors != tc.survivors {
+				t.Fatalf("stage0 survivors=%d want %d for fraction %.6f", result.NStage0Survivors, tc.survivors, tc.fraction)
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ class SweepFrameObservation:
     interpolated: bool = False
     n_replies: int = 1       # Number of Mode S replies in the burst centroid
     position_age_seconds: float = 0.0  # Seconds since the ADS-B position fix was received
+    position_source_timestamp: Optional[float] = None
 
 
 @dataclass
@@ -34,6 +35,9 @@ class SweepFrame:
     observations: list[SweepFrameObservation] = field(default_factory=list)
     quality: str = "insufficient"           # "good" (>=4), "marginal" (3), "insufficient" (<3)
     period_s: Optional[float] = None        # Sweep period used for phase computation
+    ref_interpolated: bool = False
+    ref_position_age_seconds: float = 0.0
+    ref_position_source_timestamp: Optional[float] = None
 
 
 @dataclass

@@ -6691,6 +6691,10 @@ class RadarState:
                     arrival_us=float(obs["a"]),
                     n_replies=int(obs.get("n", 1)),
                     position_age_seconds=float(obs.get("pa", 0.0)),
+                    interpolated=bool(obs.get("ip", False)),
+                    position_source_timestamp=(
+                        float(obs["pts"]) if obs.get("pts") is not None else None
+                    ),
                 ))
 
             frame = SweepFrame(
@@ -6703,6 +6707,11 @@ class RadarState:
                 observations=obs_list,
                 quality=quality,
                 period_s=period_s,
+                ref_interpolated=bool(frame_dict.get("rip", False)),
+                ref_position_age_seconds=float(frame_dict.get("rpa") or 0.0),
+                ref_position_source_timestamp=(
+                    float(frame_dict["rpts"]) if frame_dict.get("rpts") is not None else None
+                ),
             )
 
             with self._fm_mailbox_lock:

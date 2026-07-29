@@ -176,6 +176,12 @@ func TestAccumulator_FullFrameFlow(t *testing.T) {
 		if msg.Observations[0].ICAO != 0xBB || msg.Observations[0].Lat != 51.6 || msg.Observations[0].Lon != -0.2 {
 			t.Fatalf("unexpected first observation: %+v", msg.Observations[0])
 		}
+		if msg.RefInterpolated || msg.Observations[0].Interpolated {
+			t.Fatal("direct cache positions were marked interpolated")
+		}
+		if msg.RefPositionSourceTS == 0 || msg.Observations[0].PositionSourceTS == 0 {
+			t.Fatalf("position source timestamps missing: %+v", msg)
+		}
 	case <-time.After(500 * time.Millisecond):
 		t.Fatal("timed out waiting for FRAME_READY payload")
 	}

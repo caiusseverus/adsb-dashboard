@@ -152,6 +152,11 @@ def normalise_go_sweep_frame(entry: dict) -> GoSweepFrame | None:
                 arrival_us=float(obs["arrival_us"]),
                 n_replies=int(obs.get("n_replies") or 1),
                 position_age_seconds=float(obs.get("position_age_s") or 0.0),
+                interpolated=bool(obs.get("interpolated", False)),
+                position_source_timestamp=(
+                    float(obs["position_source_ts"])
+                    if obs.get("position_source_ts") is not None else None
+                ),
             ))
         frame = SweepFrame(
             frame_index=int(entry["frame_index"]),
@@ -163,6 +168,12 @@ def normalise_go_sweep_frame(entry: dict) -> GoSweepFrame | None:
             observations=observations,
             quality=str(entry.get("quality") or "marginal"),
             period_s=float(entry["period_s"]) if entry.get("period_s") is not None else None,
+            ref_interpolated=bool(entry.get("ref_interpolated", False)),
+            ref_position_age_seconds=float(entry.get("ref_pos_age_s") or 0.0),
+            ref_position_source_timestamp=(
+                float(entry["ref_position_source_ts"])
+                if entry.get("ref_position_source_ts") is not None else None
+            ),
         )
         return GoSweepFrame(iid=iid, frame=frame)
     except Exception:

@@ -4279,8 +4279,14 @@ def test_radar_core_frame_injection_populates_fm_mailbox_and_completed_buffer():
         "rla": 51.0,
         "rlo": -1.0,
         "ra": 123_456.0,
+        "rpa": 0.25,
+        "rip": True,
+        "rpts": 1_714_000_000.25,
         "obs": [
-            {"c": 0xBBBBBB, "la": 51.1, "lo": -1.1, "a": 124_000.0, "n": 3, "pa": 0.5},
+            {
+                "c": 0xBBBBBB, "la": 51.1, "lo": -1.1, "a": 124_000.0,
+                "n": 3, "pa": 0.5, "ip": True, "pts": 1_714_000_000.5,
+            },
         ],
         "q": "marginal",
     })
@@ -4294,9 +4300,14 @@ def test_radar_core_frame_injection_populates_fm_mailbox_and_completed_buffer():
     assert frame.ref_icao == "AAAAAA"
     assert frame.ref_lat == 51.0
     assert frame.ref_lon == -1.0
+    assert frame.ref_interpolated is True
+    assert frame.ref_position_age_seconds == 0.25
+    assert frame.ref_position_source_timestamp == 1_714_000_000.25
     assert frame.quality == "marginal"
     assert frame.observations[0].icao == "BBBBBB"
     assert frame.observations[0].position_age_seconds == 0.5
+    assert frame.observations[0].interpolated is True
+    assert frame.observations[0].position_source_timestamp == 1_714_000_000.5
     assert state.get_live_frame_counts(61)["n_frames"] == 1
     stats = state.get_memory_stats()
     assert stats["radar_core_frames_enabled"] is True

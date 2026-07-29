@@ -34,14 +34,15 @@ const (
 
 // liveFrame is an in-progress sweep frame.
 type liveFrame struct {
-	refICAO      uint32
-	refLat       float64
-	refLon       float64
-	refArrivalUS float64
-	refPosAgeS   float64
-	nAircraft    int // reference counts as 1
-	observations []protocol.FrameObservation
-	seenICAOs    map[uint32]struct{}
+	refICAO             uint32
+	refLat              float64
+	refLon              float64
+	refArrivalUS        float64
+	refPosAgeS          float64
+	refPositionSourceTS float64
+	nAircraft           int // reference counts as 1
+	observations        []protocol.FrameObservation
+	seenICAOs           map[uint32]struct{}
 }
 
 // DiagnosticsSnapshot is a point-in-time view of frame accumulator gates/state.
@@ -226,13 +227,14 @@ func (a *Accumulator) onBurstLocked(
 
 		tMutation := time.Now()
 		a.frame = &liveFrame{
-			refICAO:      icao,
-			refLat:       pos.Lat,
-			refLon:       pos.Lon,
-			refArrivalUS: centroidUS,
-			refPosAgeS:   refPosAgeS,
-			nAircraft:    1,
-			seenICAOs:    map[uint32]struct{}{icao: {}},
+			refICAO:             icao,
+			refLat:              pos.Lat,
+			refLon:              pos.Lon,
+			refArrivalUS:        centroidUS,
+			refPosAgeS:          refPosAgeS,
+			refPositionSourceTS: float64(pos.TS.UnixNano()) / 1e9,
+			nAircraft:           1,
+			seenICAOs:           map[uint32]struct{}{icao: {}},
 		}
 		appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
 		a.lastFrameStartUS = centroidUS
@@ -284,12 +286,14 @@ func (a *Accumulator) onBurstLocked(
 	}
 	tMutation := time.Now()
 	a.frame.observations = append(a.frame.observations, protocol.FrameObservation{
-		ICAO:      icao,
-		Lat:       pos.Lat,
-		Lon:       pos.Lon,
-		ArrivalUS: centroidUS,
-		NReplies:  uint8(nR),
-		PosAgeS:   posAgeS,
+		ICAO:             icao,
+		Lat:              pos.Lat,
+		Lon:              pos.Lon,
+		ArrivalUS:        centroidUS,
+		NReplies:         uint8(nR),
+		PosAgeS:          posAgeS,
+		Interpolated:     false,
+		PositionSourceTS: float64(pos.TS.UnixNano()) / 1e9,
 	})
 	a.frame.seenICAOs[icao] = struct{}{}
 	a.frame.nAircraft++
@@ -332,17 +336,19 @@ func (a *Accumulator) finalizeFrameLocked(
 	)
 	refPosAgeF32 := float32(f.refPosAgeS)
 	return &protocol.FrameReady{
-		MsgType:      protocol.MsgFrameReady,
-		IID:          a.iidNum,
-		FrameIndex:   a.frameIndex,
-		PeriodS:      periodS,
-		RefICAO:      f.refICAO,
-		RefLat:       f.refLat,
-		RefLon:       f.refLon,
-		RefArrivalUS: f.refArrivalUS,
-		RefPosAgeS:   &refPosAgeF32,
-		Observations: f.observations,
-		Quality:      quality,
+		MsgType:             protocol.MsgFrameReady,
+		IID:                 a.iidNum,
+		FrameIndex:          a.frameIndex,
+		PeriodS:             periodS,
+		RefICAO:             f.refICAO,
+		RefLat:              f.refLat,
+		RefLon:              f.refLon,
+		RefArrivalUS:        f.refArrivalUS,
+		RefPosAgeS:          &refPosAgeF32,
+		RefInterpolated:     false,
+		RefPositionSourceTS: f.refPositionSourceTS,
+		Observations:        f.observations,
+		Quality:             quality,
 	}
 }
 

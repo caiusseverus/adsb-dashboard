@@ -296,17 +296,19 @@ func TestBurstFiredNoPosition(t *testing.T) {
 
 func TestFrameReadyRoundTrip(t *testing.T) {
 	orig := &protocol.FrameReady{
-		MsgType:      protocol.MsgFrameReady,
-		IID:          4,
-		FrameIndex:   100,
-		PeriodS:      4.008,
-		RefICAO:      0xAA1122,
-		RefLat:       52.1,
-		RefLon:       0.3,
-		RefArrivalUS: 9999999.0,
-		Quality:      "good",
+		MsgType:             protocol.MsgFrameReady,
+		IID:                 4,
+		FrameIndex:          100,
+		PeriodS:             4.008,
+		RefICAO:             0xAA1122,
+		RefLat:              52.1,
+		RefLon:              0.3,
+		RefArrivalUS:        9999999.0,
+		RefInterpolated:     true,
+		RefPositionSourceTS: 1714000000.25,
+		Quality:             "good",
 		Observations: []protocol.FrameObservation{
-			{ICAO: 0xBB2233, Lat: 51.9, Lon: 0.1, ArrivalUS: 10000020.5, NReplies: 3, PosAgeS: 0.5},
+			{ICAO: 0xBB2233, Lat: 51.9, Lon: 0.1, ArrivalUS: 10000020.5, NReplies: 3, PosAgeS: 0.5, Interpolated: true, PositionSourceTS: 1714000000.5},
 			{ICAO: 0xCC3344, Lat: 52.3, Lon: 0.5, ArrivalUS: 10000120.0, NReplies: 4, PosAgeS: 1.1},
 		},
 	}
@@ -322,6 +324,12 @@ func TestFrameReadyRoundTrip(t *testing.T) {
 	}
 	if got.Observations[0].ICAO != orig.Observations[0].ICAO {
 		t.Errorf("obs[0].ICAO: got %v want %v", got.Observations[0].ICAO, orig.Observations[0].ICAO)
+	}
+	if !got.RefInterpolated || got.RefPositionSourceTS != orig.RefPositionSourceTS {
+		t.Fatalf("reference provenance lost: %+v", got)
+	}
+	if !got.Observations[0].Interpolated || got.Observations[0].PositionSourceTS != orig.Observations[0].PositionSourceTS {
+		t.Fatalf("observation provenance lost: %+v", got.Observations[0])
 	}
 }
 

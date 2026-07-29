@@ -417,6 +417,7 @@ type rawCircle struct {
 	LatA, LonA, LatB, LonB, ArrivalA, ArrivalB float64
 	RepliesA, RepliesB                         int
 	AgeA, AgeB                                 float64
+	InterpolatedA, InterpolatedB               bool
 	Endpoints                                  [4]float64
 }
 type scoredCircle struct {
@@ -524,7 +525,11 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	fromXY := func(x, y float64) (float64, float64) {
 		return originLat + deg(y/(rEarthM/1000)), originLon + deg(x/((rEarthM/1000)*cosOrig))
 	}
-	aircraft := []aircraftObs{{ICAO: frame.RefICAO, Lat: frame.RefLat, Lon: frame.RefLon, ArrivalUS: frame.RefArrivalUS, NReplies: 2}}
+	refPosAgeS := 0.0
+	if frame.RefPosAgeS != nil {
+		refPosAgeS = float64(*frame.RefPosAgeS)
+	}
+	aircraft := []aircraftObs{{ICAO: frame.RefICAO, Lat: frame.RefLat, Lon: frame.RefLon, ArrivalUS: frame.RefArrivalUS, NReplies: 2, PosAgeS: refPosAgeS, Interpolated: frame.RefInterpolated}}
 	maxReplies := 2
 	for _, o := range frame.Observations {
 		if int(o.NReplies) > maxReplies {
@@ -533,7 +538,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	}
 	aircraft[0].NReplies = maxReplies
 	for _, o := range frame.Observations {
-		aircraft = append(aircraft, aircraftObs{ICAO: o.ICAO, Lat: o.Lat, Lon: o.Lon, ArrivalUS: o.ArrivalUS, NReplies: int(o.NReplies), PosAgeS: float64(o.PosAgeS)})
+		aircraft = append(aircraft, aircraftObs{ICAO: o.ICAO, Lat: o.Lat, Lon: o.Lon, ArrivalUS: o.ArrivalUS, NReplies: int(o.NReplies), PosAgeS: float64(o.PosAgeS), Interpolated: o.Interpolated})
 	}
 	if len(aircraft) > perFrameMaxObs {
 		aircraft = aircraft[:perFrameMaxObs]
@@ -570,7 +575,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 			h := -(d / 2) * (math.Cos(signedPhi) / sinPhi)
 			cx, cy := (ax+bx)/2+h*px, (ay+by)/2+h*py
 			midLat, midLon := fromXY((ax+bx)/2, (ay+by)/2)
-			raw = append(raw, rawCircle{Index: len(raw), IcaoA: a.ICAO, IcaoB: b.ICAO, FrameIndex: frame.FrameIndex, CxKM: cx, CyKM: cy, RKM: R, PairBaselineM: d * 1000, DeltaPhi: deltaPhi, RxBearing: bearingDeg(originLat, originLon, midLat, midLon), LatA: a.Lat, LonA: a.Lon, LatB: b.Lat, LonB: b.Lon, ArrivalA: a.ArrivalUS, ArrivalB: b.ArrivalUS, RepliesA: a.NReplies, RepliesB: b.NReplies, AgeA: a.PosAgeS, AgeB: b.PosAgeS, Endpoints: [4]float64{ax, ay, bx, by}})
+			raw = append(raw, rawCircle{Index: len(raw), IcaoA: a.ICAO, IcaoB: b.ICAO, FrameIndex: frame.FrameIndex, CxKM: cx, CyKM: cy, RKM: R, PairBaselineM: d * 1000, DeltaPhi: deltaPhi, RxBearing: bearingDeg(originLat, originLon, midLat, midLon), LatA: a.Lat, LonA: a.Lon, LatB: b.Lat, LonB: b.Lon, ArrivalA: a.ArrivalUS, ArrivalB: b.ArrivalUS, RepliesA: a.NReplies, RepliesB: b.NReplies, AgeA: a.PosAgeS, AgeB: b.PosAgeS, InterpolatedA: a.Interpolated, InterpolatedB: b.Interpolated, Endpoints: [4]float64{ax, ay, bx, by}})
 		}
 	}
 	scored := scoreCircles(raw, frame.PeriodS)
@@ -693,9 +698,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	interp := 0
 	for idx := range inlierSet {
 		bearings = append(bearings, selected[idx].RxBearing)
-		if selected[idx].rawCircle.AgeA > 0 || selected[idx].rawCircle.AgeB > 0 { /* no-op */
-		}
-		if false {
+		if selected[idx].rawCircle.InterpolatedA || selected[idx].rawCircle.InterpolatedB {
 			interp++
 		}
 	}
