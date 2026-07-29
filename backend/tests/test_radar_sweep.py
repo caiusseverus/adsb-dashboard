@@ -395,6 +395,8 @@ def test_shadow_transition_contaminated_classification():
 
 def test_reset_iid_clears_in_memory_learning_state():
     state = RadarState()
+    reset_iids = []
+    state.radar_core_reset_sink = lambda iid: reset_iids.append(iid) or True
     state._iid_events = deque([
         (1_000_000, 9, "AAAAAA", None),
         (2_000_000, 9, "BBBBBB", None),
@@ -434,11 +436,19 @@ def test_reset_iid_clears_in_memory_learning_state():
     assert 10 in state._dwell_profiles
     assert 10 in state._last_simple_sync_update_ts
     assert 10 in state._live_icao_sync_quality
+    assert reset_iids == [9]
 
 
 def test_reset_all_clears_sync_refinement_state():
     state = RadarState()
-    state._models = {7: RadarIID(iid=7, period_s=4.0, primary_support_count=6)}
+    reset_iids = []
+    state.radar_core_reset_sink = lambda iid: reset_iids.append(iid) or True
+    state._models = {7: RadarIID(
+        iid=7,
+        period_s=4.0,
+        primary_support_count=6,
+        fm_config_epoch=401,
+    )}
     state._iid_events = deque([(1_000_000, 7, "AAAAAA", None)])
     state._burst_records = {
         7: deque([BurstRecord(iid=7, icao="AAAAAA", centroid_us=1_000_000, n_replies=2)]),
@@ -473,6 +483,27 @@ def test_reset_all_clears_sync_refinement_state():
     assert state._dwell_profiles == {}
     assert state._live_icao_sync_quality == {}
     assert state._last_simple_sync_update_ts == {}
+    assert reset_iids == [7]
+
+    state.update_forward_model_from_go({
+        "i": 7,
+        "ca": True,
+        "la": 51.5,
+        "lo": -0.2,
+        "cep": 700.0,
+        "ci": 8,
+        "ts": time.time(),
+        "v": True,
+        "q": "accepted",
+        "ce": 401,
+        "se": 2,
+        "va": time.time(),
+        "fs": True,
+    })
+    restored = state.get_rotation_model(7)
+    assert restored is not None
+    assert restored.fm_valid is False
+    assert restored.fm_lat is None
 
 
 def test_detect_bursts_with_signals_refines_beam_center_toward_stronger_replies():
@@ -10299,6 +10330,12 @@ def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
         "cep": 850.0,
         "ci": 7,
         "ts": 1_700_000_000.0,
+        "v": True,
+        "q": "accepted",
+        "ce": 101,
+        "se": 1,
+        "va": time.time(),
+        "iw": 45.0,
         "fs": True,
     })
 
@@ -10316,6 +10353,10 @@ def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
         "ca": False,
         "ci": 0,
         "ts": 1_700_000_005.0,
+        "v": False,
+        "q": "unavailable",
+        "ce": 101,
+        "se": 1,
         "fs": False,
         "frr": "no valid centroid",
     })
@@ -10343,6 +10384,11 @@ def test_go_fm_unavailable_state_is_not_authoritative():
         "cep": 850.0,
         "ci": 7,
         "ts": 1_700_000_000.0,
+        "v": True,
+        "q": "accepted",
+        "ce": 102,
+        "se": 1,
+        "va": time.time(),
         "fs": True,
     })
     state.update_forward_model_from_go({
@@ -10350,6 +10396,10 @@ def test_go_fm_unavailable_state_is_not_authoritative():
         "ca": False,
         "ci": 0,
         "ts": 1_700_000_005.0,
+        "v": False,
+        "q": "unavailable",
+        "ce": 102,
+        "se": 1,
         "fs": False,
     })
 
@@ -10362,3 +10412,56 @@ def test_go_fm_unavailable_state_is_not_authoritative():
     assert position["cep_m"] is None
     assert position["valid"] is False
     assert position["authority_eligible"] is False
+
+
+def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
+    state = RadarState()
+    reset_iids = []
+    state.radar_core_reset_sink = lambda iid: reset_iids.append(iid) or True
+    state._models[25] = RadarIID(
+        iid=25,
+        fm_lat=51.5,
+        fm_lon=-0.1,
+        fm_cep_m=700.0,
+        fm_updated_ts=time.time(),
+        fm_valid=True,
+        fm_quality="accepted",
+        fm_config_epoch=301,
+        fm_solve_epoch=4,
+        position_config_epoch=301,
+        ci_lat=51.6,
+        ci_lon=-0.2,
+        ci_cep_m=900.0,
+        ci_source="coincident_intersection",
+        ci_n_pairs=8,
+        ci_last_updated=time.time(),
+    )
+
+    assert state.reset_forward_model(25) is True
+    model = state.get_rotation_model(25)
+    assert model is not None
+    assert model.fm_valid is False
+    assert model.ci_lat is None
+    assert reset_iids == [25]
+
+    state.update_forward_model_from_go({
+        "i": 25,
+        "ca": True,
+        "la": 52.0,
+        "lo": -1.0,
+        "cep": 500.0,
+        "ci": 9,
+        "ts": time.time(),
+        "v": True,
+        "q": "accepted",
+        "ce": 301,
+        "se": 5,
+        "va": time.time(),
+        "fs": True,
+    })
+
+    model = state.get_rotation_model(25)
+    assert model is not None
+    assert model.fm_valid is False
+    assert model.fm_lat is None
+    assert model.fm_provenance["epoch_current"] is False

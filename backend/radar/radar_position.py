@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any, Literal, Mapping
+import time
+from typing import Any, Callable, Literal, Mapping
 
 
 RadarPositionSource = Literal[
@@ -106,6 +107,39 @@ def _none_position(reason: str = "unavailable") -> RadarPosition:
 class RadarPositionResolver:
     """Canonical radar-position candidate builder and authority selector."""
 
+    def __init__(
+        self,
+        *,
+        fm_max_age_s: float = 120.0,
+        future_clock_skew_s: float = 5.0,
+        now_fn: Callable[[], float] = time.time,
+    ) -> None:
+        self._fm_max_age_s = fm_max_age_s
+        self._future_clock_skew_s = future_clock_skew_s
+        self._now_fn = now_fn
+
+    def _fm_eligibility(self, model: Any) -> tuple[bool, str | None]:
+        if not bool(getattr(model, "fm_valid", False)):
+            return False, "solver_invalid"
+        quality = str(getattr(model, "fm_quality", "") or "")
+        if quality not in {"accepted", "operational"}:
+            return False, "quality_ineligible"
+        updated_at = _optional_timestamp(getattr(model, "fm_updated_ts", None))
+        if updated_at is None:
+            return False, "missing_updated_at"
+        age_s = self._now_fn() - updated_at
+        if age_s < -self._future_clock_skew_s:
+            return False, "future_updated_at"
+        if age_s > self._fm_max_age_s:
+            return False, "stale"
+        config_epoch = _config_epoch(model, "fm")
+        current_epoch = _config_epoch(model, "position")
+        if config_epoch is None or current_epoch is None or config_epoch != current_epoch:
+            return False, "config_epoch_mismatch"
+        if int(getattr(model, "fm_solve_epoch", 0) or 0) <= 0:
+            return False, "missing_solve_epoch"
+        return True, None
+
     def candidates(self, model: Any) -> tuple[RadarPosition, ...]:
         if model is None:
             return ()
@@ -138,20 +172,26 @@ class RadarPositionResolver:
             getattr(model, "fm_lon", None),
         )
         if fm_coordinates is not None:
+            fm_valid, invalid_reason = self._fm_eligibility(model)
+            provenance = dict(getattr(model, "fm_provenance", None) or {})
+            provenance.update({
+                "method": "forward_model",
+                "solver_source": getattr(model, "fm_source", None),
+                "n_observations": int(getattr(model, "fm_n_observations", 0) or 0),
+                "solve_epoch": int(getattr(model, "fm_solve_epoch", 0) or 0),
+            })
+            if invalid_reason is not None:
+                provenance["ineligible_reason"] = invalid_reason
             candidates.append(RadarPosition(
                 source="fm",
                 lat=fm_coordinates[0],
                 lon=fm_coordinates[1],
                 cep_m=_optional_cep(getattr(model, "fm_cep_m", None)),
-                updated_at=_optional_timestamp(getattr(model, "last_updated", None)),
+                updated_at=_optional_timestamp(getattr(model, "fm_updated_ts", None)),
                 config_epoch=_config_epoch(model, "fm"),
-                valid=True,
-                quality="estimated",
-                provenance={
-                    "method": "forward_model",
-                    "solver_source": getattr(model, "fm_source", None),
-                    "n_observations": int(getattr(model, "fm_n_observations", 0) or 0),
-                },
+                valid=fm_valid,
+                quality=str(getattr(model, "fm_quality", None) or "unavailable"),
+                provenance=provenance,
             ))
 
         tdoa_coordinates = _valid_coordinates(
@@ -209,7 +249,7 @@ class RadarPositionResolver:
                     },
                 )
 
-        candidates = self.candidates(model)
+        candidates = tuple(candidate for candidate in self.candidates(model) if candidate.valid)
         return candidates[0] if candidates else _none_position()
 
 

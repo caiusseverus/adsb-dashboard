@@ -354,6 +354,49 @@ class TestPositionDecodeRate:
 class TestForwardModelFields:
     """Verify FM fields persist through DB upsert and reload cycle."""
 
+    def test_retired_fm_epoch_survives_reload_and_rejects_late_go_state(self, db):
+        from radar.models import RadarIID
+        from radar.sweep import RadarState
+
+        state = RadarState()
+        state._models[26] = RadarIID(
+            iid=26,
+            fm_lat=51.4706,
+            fm_lon=-0.4619,
+            fm_cep_m=2500.0,
+            fm_updated_ts=999.0,
+            fm_valid=True,
+            fm_quality="accepted",
+            fm_config_epoch=501,
+            fm_solve_epoch=3,
+            position_config_epoch=501,
+        )
+        assert state.reset_forward_model(26) is True
+        db.upsert_radar_iid(state._models[26])
+
+        restored = RadarState()
+        restored.load_from_db(db.load_radar_iids())
+        assert restored._models[26].fm_retired_config_epoch == 501
+
+        restored.update_forward_model_from_go({
+            "iid": 26,
+            "v": True,
+            "q": "accepted",
+            "ce": 501,
+            "se": 4,
+            "va": 1001.0,
+            "cl": [51.5, -0.5],
+            "cc": 1500.0,
+            "ci": 25,
+        })
+
+        model = restored._models[26]
+        assert model.fm_valid is False
+        assert model.fm_lat is None
+        assert model.fm_lon is None
+        assert model.fm_config_epoch == 501
+        assert model.fm_retired_config_epoch == 501
+
     def test_fm_fields_round_trip_through_db(self, db):
         from radar.models import RadarIID
         from radar.sweep import RadarState
@@ -369,6 +412,13 @@ class TestForwardModelFields:
             fm_lon=-0.4619,
             fm_cep_m=2500.0,
             fm_source="airport_prior",
+            fm_updated_ts=999.0,
+            fm_valid=True,
+            fm_quality="accepted",
+            fm_provenance={"engine": "python", "input_window_s": 600.0},
+            fm_config_epoch=44,
+            fm_solve_epoch=3,
+            position_config_epoch=44,
         )
         db.upsert_radar_iid(model)
 
@@ -380,6 +430,11 @@ class TestForwardModelFields:
         assert row["fm_lon"] == -0.4619
         assert row["fm_cep_m"] == 2500.0
         assert row["fm_source"] == "airport_prior"
+        assert row["fm_updated_ts"] == 999.0
+        assert row["fm_valid"] == 1
+        assert row["fm_quality"] == "accepted"
+        assert row["fm_config_epoch"] == 44
+        assert row["fm_solve_epoch"] == 3
 
         # Verify RadarState.load_from_db restores FM fields
         state = RadarState()
@@ -389,6 +444,12 @@ class TestForwardModelFields:
         assert loaded.fm_lon == -0.4619
         assert loaded.fm_cep_m == 2500.0
         assert loaded.fm_source == "airport_prior"
+        assert loaded.fm_updated_ts == 999.0
+        assert loaded.fm_valid is True
+        assert loaded.fm_quality == "accepted"
+        assert loaded.fm_provenance == {"engine": "python", "input_window_s": 600.0}
+        assert loaded.fm_config_epoch == 44
+        assert loaded.fm_solve_epoch == 3
 
     def test_update_forward_model_location_stores_fm_fields(self):
         from radar.sweep import RadarState
@@ -409,6 +470,42 @@ class TestForwardModelFields:
         assert model.fm_lon == -1.5678
         assert model.fm_cep_m == 3000.0
         assert model.fm_source == "airport_prior"
+        assert model.fm_valid is True
+        assert model.fm_quality == "accepted"
+        assert model.fm_updated_ts is not None
+        assert model.fm_config_epoch == model.position_config_epoch
+        assert model.fm_solve_epoch == 1
+
+    def test_legacy_fm_coordinates_load_as_diagnostic_only(self):
+        from radar.sweep import RadarState
+
+        state = RadarState()
+        state.load_from_db([{
+            "iid": 43,
+            "fm_lat": 51.2,
+            "fm_lon": -0.3,
+            "fm_cep_m": 1800.0,
+            "fm_source": "legacy_solver",
+            "last_updated": 5000.0,
+        }])
+
+        loaded = state._models[43]
+        assert loaded.fm_lat == 51.2
+        assert loaded.fm_lon == -0.3
+        assert loaded.fm_valid is False
+        assert loaded.fm_quality == "legacy_unverified"
+        assert loaded.fm_updated_ts is None
+        assert loaded.fm_config_epoch is None
+        assert loaded.fm_provenance == {"migration": "legacy_metadata_missing"}
+
+    def test_delete_radar_iid_learning_prevents_reload(self, db):
+        from radar.models import RadarIID
+
+        db.upsert_radar_iid(RadarIID(iid=44, fm_lat=51.2, fm_lon=-0.3))
+        deleted = db.delete_radar_iid_learning(44)
+
+        assert deleted["radar_iids_deleted"] == 1
+        assert db.load_radar_iids() == []
 
 
 class TestRadarResolutionControlFields:

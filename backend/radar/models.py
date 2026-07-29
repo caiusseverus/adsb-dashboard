@@ -1,7 +1,11 @@
 """Data models for the passive radar positioning module."""
 
 from dataclasses import dataclass, field
+import time
 from typing import Optional
+
+
+POSITION_CONFIG_EPOCH = time.time_ns()
 
 
 @dataclass
@@ -121,6 +125,14 @@ class RadarIID:
     fm_lon: Optional[float] = None
     fm_cep_m: Optional[float] = None
     fm_source: Optional[str] = None  # "airport_prior" or "grid_search"
+    fm_updated_ts: Optional[float] = None
+    fm_valid: bool = False
+    fm_quality: Optional[str] = None
+    fm_provenance: dict = field(default_factory=dict)
+    fm_config_epoch: Optional[int] = None
+    fm_retired_config_epoch: Optional[int] = None
+    fm_solve_epoch: int = 0
+    position_config_epoch: int = field(default_factory=lambda: POSITION_CONFIG_EPOCH)
     # Coincident-illumination localisation results
     ci_lat: Optional[float] = None
     ci_lon: Optional[float] = None

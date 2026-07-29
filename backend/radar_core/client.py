@@ -367,6 +367,21 @@ class RadarCoreClient:
                 self._record_drop_attribution_locked(iid=None, df_type="unknown")
                 self._sample_event_queue_depth_locked()
 
+    def send_reset_iid(self, iid: int) -> bool:
+        """Queue an operator-requested RESET_IID, waiting briefly for capacity."""
+        item = ("reset_iid", int(iid), time.monotonic())
+        try:
+            self._send_queue.put(item, timeout=1.0)
+        except queue.Full:
+            with self._stats_lock:
+                self._events_dropped += 1
+                self._record_drop_attribution_locked(iid=iid, df_type="control")
+                self._sample_event_queue_depth_locked()
+            return False
+        with self._stats_lock:
+            self._sample_event_queue_depth_locked()
+        return True
+
     def send_raw_beast_frame_batch(self, frames: list[tuple[bytes, int, int]]) -> None:
         """Queue one raw Beast frame batch for Go shadow ingest. Non-blocking."""
         if not frames or not self._raw_shadow_enabled:
@@ -1060,6 +1075,9 @@ class RadarCoreClient:
         elif kind == "config_update":
             _, key, value, _enqueue_mono = item
             return P.config_update(key, value)
+        elif kind == "reset_iid":
+            _, iid, _enqueue_mono = item
+            return P.reset_iid(iid)
         return None
 
     def _sample_event_queue_depth_locked(self) -> None:
@@ -1107,6 +1125,11 @@ class RadarCoreClient:
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
             self._last_primary_send_age_ms = age_ms
             self._config_updates_sent_total += 1
+        elif kind == "reset_iid":
+            enqueue_mono = float(item[2])
+            age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
+            self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
+            self._last_primary_send_age_ms = age_ms
         elif kind == "raw_beast_frame_batch":
             frames = item[1]
             enqueue_mono = float(item[2])
@@ -1214,7 +1237,7 @@ class RadarCoreClient:
             return len(item[1])
         if item[0] == "raw_beast_frame_batch":
             return len(item[1])
-        if item[0] in {"radar_event", "config_update"}:
+        if item[0] in {"radar_event", "config_update", "reset_iid"}:
             return 1
         return 0
 
@@ -1274,6 +1297,14 @@ class _ReplayCaptureWriter:
                 "at_unix_s": now,
                 "key": key,
                 "value": value,
+                "capture_source": "python_sender",
+            }
+        if kind == "reset_iid":
+            _, iid, _enqueue_mono = item
+            return {
+                "kind": "reset_iid",
+                "at_unix_s": now,
+                "iid": int(iid),
                 "capture_source": "python_sender",
             }
         if kind == "radar_event":

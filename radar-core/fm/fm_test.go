@@ -66,6 +66,58 @@ func TestProcessSyntheticFramePythonParityFixture(t *testing.T) {
 	if fmState == nil || fmState.FramesReachingSolver != 1 || fmState.CandidatePositions != 1 {
 		t.Fatalf("bad fm state: %+v", fmState)
 	}
+	if fmState.Valid || fmState.Quality != "unavailable" || fmState.ConfigEpoch == 0 ||
+		fmState.SolveEpoch != 0 || fmState.LastValidAt != 0 {
+		t.Fatalf("rejected accumulation published valid authority metadata: %+v", fmState)
+	}
+}
+
+func TestProtocolStatePublishesLastAcceptedAuthorityMetadata(t *testing.T) {
+	state := NewState(51.0, -1.0, true)
+	st := &iidState{
+		configEpoch:       state.configEpoch,
+		solveEpoch:        2,
+		lastAccumulatedAt: 1714000100.25,
+		stats:             newStats(),
+		positions: []FrameEstimate{
+			{SweepStartUS: 1_000_000, Lat: 51.5, Lon: -1.2, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
+			{SweepStartUS: 6_000_000, Lat: 51.5001, Lon: -1.2001, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
+		},
+	}
+
+	msg := state.protocolState(3, st)
+
+	if !msg.Valid || msg.Quality != "accepted" || msg.ConfigEpoch != state.configEpoch ||
+		msg.SolveEpoch != 2 || msg.LastValidAt != st.lastAccumulatedAt || msg.InputWindowS != 5 {
+		t.Fatalf("bad FM authority metadata: %+v", msg)
+	}
+}
+
+func TestResetAndReceiverChangeAdvanceFMConfigEpoch(t *testing.T) {
+	state := NewState(51.0, -1.0, true)
+	state.mu.Lock()
+	initial := state.configEpoch
+	state.mu.Unlock()
+
+	state.Reset(3)
+	state.mu.Lock()
+	resetEpoch := state.iidEpochs[3]
+	state.mu.Unlock()
+	if resetEpoch <= initial {
+		t.Fatalf("reset epoch=%d must exceed initial=%d", resetEpoch, initial)
+	}
+
+	state.SetReceiver(52.0, -2.0)
+	state.mu.Lock()
+	receiverEpoch := state.configEpoch
+	_, retainedIIDResetEpoch := state.iidEpochs[3]
+	state.mu.Unlock()
+	if receiverEpoch <= resetEpoch {
+		t.Fatalf("receiver epoch=%d must exceed reset=%d", receiverEpoch, resetEpoch)
+	}
+	if retainedIIDResetEpoch {
+		t.Fatal("receiver change must clear per-IID epochs with accumulated state")
+	}
 }
 
 func TestComputeCentroidInterpolationStage0ParityBoundaries(t *testing.T) {

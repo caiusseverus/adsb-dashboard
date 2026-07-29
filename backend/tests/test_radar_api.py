@@ -14,6 +14,17 @@ from radar.models import BurstRecord, RadarIID, ReferenceAircraftInfo, SweepFram
 from radar.sweep import AlignedBurstSyncObs, LiveSyncState, RadarState
 
 
+def _fm_authority_metadata(epoch: int = 1) -> dict:
+    return {
+        "fm_updated_ts": time.time(),
+        "fm_valid": True,
+        "fm_quality": "accepted",
+        "fm_config_epoch": epoch,
+        "fm_solve_epoch": 1,
+        "position_config_epoch": epoch,
+    }
+
+
 def test_get_iids_reports_per_iid_last_seen_from_event_times():
     state = RadarState()
     state._burst_records[10] = deque([
@@ -1460,7 +1471,9 @@ def test_get_all_rotation_includes_primary_readiness():
     assert rows[10]["primary_readiness"] == "TENTATIVE"
 
 
-def test_reset_iid_rotation_endpoint_clears_iid_state():
+def test_reset_iid_rotation_endpoint_clears_iid_state(monkeypatch):
+    import db as db_module
+
     state = RadarState()
     state._iid_events = deque([(1_000_000, 6, "AAAAAA", None)])
     state._models = {
@@ -1468,6 +1481,12 @@ def test_reset_iid_rotation_endpoint_clears_iid_state():
     }
 
     prior_state = radar_api._state
+    persisted = []
+    monkeypatch.setattr(
+        db_module.stats_db,
+        "delete_radar_iid_learning",
+        lambda iid: persisted.append(iid) or {},
+    )
     radar_api._state = state
     try:
         payload = asyncio.run(radar_api.reset_iid_rotation(6))
@@ -1476,6 +1495,7 @@ def test_reset_iid_rotation_endpoint_clears_iid_state():
 
     assert payload == {"iid": 6, "reset": True}
     assert state.get_rotation_model(6) is None
+    assert persisted == [6]
 
 
 def test_get_iid_pipeline_health_reports_live_sweep_frames():
@@ -2135,6 +2155,7 @@ def test_get_radar_map_uses_authoritative_display_position():
             fm_cep_m=900.0,
             fm_source="airport_prior",
             fm_n_observations=17,
+            **_fm_authority_metadata(),
         ),
         9: RadarIID(
             iid=9,
@@ -2210,6 +2231,7 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
             ci_lat=51.08,
             ci_lon=-1.08,
             ci_cep_m=1800.0,
+            **_fm_authority_metadata(),
         )
     }
 
@@ -2337,6 +2359,7 @@ def test_get_iid_location_keeps_combined_solution_diagnostic_only():
             ci_lat=51.015,
             ci_lon=-1.005,
             ci_cep_m=1600.0,
+            **_fm_authority_metadata(),
         )
     }
 

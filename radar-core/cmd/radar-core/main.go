@@ -810,7 +810,9 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 			e.states[iidNum] = s
 		}
 		e.mapMu.Unlock()
-		s.SetBasePeriod(period)
+		if s.SetBasePeriod(period) {
+			e.fmState.Reset(iidNum)
+		}
 		e.emitIIDState(iidNum, s, 0)
 		slog.Info("radar-core: IID DF base period updated", "iid", iidNum, "base_period_s", period)
 		return

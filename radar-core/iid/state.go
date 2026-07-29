@@ -585,9 +585,14 @@ func (s *IIDState) Reset() {
 // SetBasePeriod stores the Python DF-alignment-derived period used by
 // operational sync and frame generation. Go rotation analysis is diagnostic
 // only for this authority path.
-func (s *IIDState) SetBasePeriod(periodS float64) {
+func (s *IIDState) SetBasePeriod(periodS float64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var prevBase float64
+	hadPrevBase := s.BasePeriodS != nil && *s.BasePeriodS > 0
+	if hadPrevBase {
+		prevBase = *s.BasePeriodS
+	}
 	if periodS <= 0 || math.IsNaN(periodS) || math.IsInf(periodS, 0) {
 		s.BasePeriodS = nil
 		s.EffectivePeriodS = nil
@@ -610,22 +615,19 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 			s.Sync.resetPeriodRefinement("missing_df_base_period")
 			s.refreshSyncQualityLocked("set_base_period_missing")
 		}
-		return
+		return hadPrevBase
 	}
-	var prevBase float64
-	hadPrevBase := s.BasePeriodS != nil && *s.BasePeriodS > 0
+	materialChange := !hadPrevBase
 	if hadPrevBase {
-		prevBase = *s.BasePeriodS
+		relChange := math.Abs(periodS-prevBase) / math.Max(prevBase, periodS)
+		materialChange = relChange > basePeriodChangeResetThreshold
 	}
 	s.BasePeriodS = &periodS
 	if s.Sync != nil {
 		if !hadPrevBase {
 			s.Sync.resetPeriodRefinement("base_period_initialized")
-		} else {
-			relChange := math.Abs(periodS-prevBase) / math.Max(prevBase, periodS)
-			if relChange > basePeriodChangeResetThreshold {
-				s.Sync.resetPeriodRefinement("base_period_changed_reset")
-			}
+		} else if materialChange {
+			s.Sync.resetPeriodRefinement("base_period_changed_reset")
 		}
 		s.Sync.BasePeriodS = periodS
 		s.Sync.refreshOperationalPeriodLocked()
@@ -676,6 +678,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 			s.CompactPeriodDiagnosticReason = "compact_period_disagrees_with_df"
 		}
 	}
+	return materialChange
 }
 
 // OperationalPeriodSnapshot returns the DF-authoritative effective period.

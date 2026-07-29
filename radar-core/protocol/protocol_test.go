@@ -186,6 +186,28 @@ func TestResetIIDRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFMStateAuthorityMetadataRoundTrip(t *testing.T) {
+	orig := &protocol.FMState{
+		MsgType:      protocol.MsgFMState,
+		IID:          7,
+		Valid:        true,
+		Quality:      "accepted",
+		ConfigEpoch:  1234,
+		SolveEpoch:   9,
+		LastValidAt:  1714000100.25,
+		InputWindowS: 48.5,
+	}
+	got := roundTrip(t, orig).(*protocol.FMState)
+	if got.Valid != orig.Valid ||
+		got.Quality != orig.Quality ||
+		got.ConfigEpoch != orig.ConfigEpoch ||
+		got.SolveEpoch != orig.SolveEpoch ||
+		got.LastValidAt != orig.LastValidAt ||
+		got.InputWindowS != orig.InputWindowS {
+		t.Fatalf("FM authority metadata did not round-trip: got %+v want %+v", got, orig)
+	}
+}
+
 func TestBurstFiredRoundTrip(t *testing.T) {
 	orig := &protocol.BurstFired{
 		MsgType:        protocol.MsgBurstFired,

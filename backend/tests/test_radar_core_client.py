@@ -89,6 +89,17 @@ def test_radar_core_client_uses_one_bidirectional_socket(tmp_path):
         server_thread.join(timeout=1.0)
 
 
+def test_reset_iid_is_queued_and_encoded():
+    client = RadarCoreClient("/tmp/nonexistent-radar-core.sock")
+
+    assert client.send_reset_iid(23) is True
+    item = client._send_queue.get_nowait()
+    decoded = P.decode(RadarCoreClient._encode_item(item))
+
+    assert item[0] == "reset_iid"
+    assert decoded == {"t": P.MSG_RESET_IID, "i": 23}
+
+
 def test_radar_core_client_handles_burst_fired_batch_in_order():
     callbacks: list[dict] = []
     client = RadarCoreClient("/tmp/unused-radar-core.sock", on_burst_fired=callbacks.append, raw_shadow_enabled=False)

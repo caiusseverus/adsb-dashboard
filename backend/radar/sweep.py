@@ -26,7 +26,13 @@ try:
 except Exception:
     _decode_cffi = None
 
-from .models import RadarIID, RotationModel, CalibrationPair, BurstRecord
+from .models import (
+    POSITION_CONFIG_EPOCH,
+    RadarIID,
+    RotationModel,
+    CalibrationPair,
+    BurstRecord,
+)
 from .aircraft_models import Stage3LiveDetection
 from .angular import (
     _compute_sync_residual_deg,
@@ -4404,6 +4410,7 @@ class RadarState:
         self._python_frames_finalized_by_iid: dict[int, int] = {}
         self._go_fm_states: dict[int, dict] = {}
         self._go_fm_pipeline_stats: dict[int, dict] = {}
+        self._retired_go_fm_epochs_by_iid: dict[int, set[int]] = {}
         self._GO_FRAME_POSITIONS_MAX = 5000
         self._go_frame_positions: dict[int, deque] = {}
         self._go_frame_positions_revision: dict[int, int] = {}
@@ -4579,6 +4586,7 @@ class RadarState:
         # The tap must be non-blocking; failures are silently swallowed.
         self.radar_core_event_sink = None
         self.radar_core_config_sink = None
+        self.radar_core_reset_sink = None
 
         # Per-IID latest-frame mailbox: a background FM worker consumes frames
         # from here so the radar worker thread is never blocked by FM solves.
@@ -6772,16 +6780,51 @@ class RadarState:
                 if iid not in self._models:
                     self._models[iid] = RadarIID(iid=iid)
                 model = self._models[iid]
-                if centroid_available and lat is not None and lon is not None:
+                config_epoch = int(state_dict.get("ce") or 0)
+                solve_epoch = int(state_dict.get("se") or 0)
+                raw_last_valid_ts = state_dict.get("va")
+                last_valid_ts = (
+                    float(raw_last_valid_ts)
+                    if _is_finite_number(raw_last_valid_ts)
+                    else None
+                )
+                reported_valid = bool(state_dict.get("v"))
+                quality = str(state_dict.get("q") or "unavailable")
+                retired_epochs = set(self._retired_go_fm_epochs_by_iid.get(iid, set()))
+                if model.fm_retired_config_epoch is not None:
+                    retired_epochs.add(int(model.fm_retired_config_epoch))
+                epoch_current = config_epoch > 0 and config_epoch not in retired_epochs
+                authority_valid = bool(
+                    centroid_available
+                    and reported_valid
+                    and lat is not None
+                    and lon is not None
+                    and last_valid_ts is not None
+                    and solve_epoch > 0
+                    and epoch_current
+                )
+                if authority_valid:
                     model.fm_lat = float(lat)
                     model.fm_lon = float(lon)
                     model.fm_cep_m = float(cep_m) if cep_m is not None else None
                     model.fm_source = "go_frame_accumulation"
                     model.fm_n_observations = int(state_dict.get("ci", 0))
-                    model.fm_window_s = 0.0
+                    model.fm_window_s = float(state_dict.get("iw") or 0.0)
+                    model.fm_updated_ts = last_valid_ts
+                    model.fm_valid = True
+                    model.fm_quality = quality
+                    model.fm_config_epoch = config_epoch
+                    model.fm_solve_epoch = solve_epoch
+                    model.position_config_epoch = config_epoch
+                    model.fm_provenance = {
+                        "engine": "go_radar_core",
+                        "solver_source": model.fm_source,
+                        "n_observations": model.fm_n_observations,
+                        "input_window_s": model.fm_window_s,
+                    }
                     model.last_updated = updated_ts
                     entry = {
-                        "ts": updated_ts,
+                        "ts": last_valid_ts,
                         "lat": model.fm_lat,
                         "lon": model.fm_lon,
                         "cep_m": model.fm_cep_m,
@@ -6802,6 +6845,18 @@ class RadarState:
                     model.fm_cep_m = None
                     model.fm_source = None
                     model.fm_n_observations = 0
+                    model.fm_valid = False
+                    model.fm_quality = quality
+                    model.fm_updated_ts = last_valid_ts
+                    if config_epoch > 0 and epoch_current:
+                        model.fm_config_epoch = config_epoch
+                        model.fm_solve_epoch = solve_epoch
+                        model.position_config_epoch = config_epoch
+                    model.fm_provenance = {
+                        "engine": "go_radar_core",
+                        "reported_valid": reported_valid,
+                        "epoch_current": epoch_current,
+                    }
                 model.fm_last_run = {
                     "ts": updated_ts,
                     "success": bool(state_dict.get("fs")),
@@ -12497,6 +12552,11 @@ class RadarState:
                 self._dirty_iids.discard(iid)
                 had_any = True
             if iid in self._models:
+                fm_epoch = self._models[iid].fm_config_epoch
+                if fm_epoch is not None:
+                    self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
+                        int(fm_epoch)
+                    )
                 del self._models[iid]
                 had_any = True
             if iid in self._sweep_history:
@@ -12646,11 +12706,24 @@ class RadarState:
             if iid in self._live_sync_snapshot_cache:
                 del self._live_sync_snapshot_cache[iid]
                 had_any = True
-            return had_any
+            did_reset = had_any
+        if did_reset and self.radar_core_reset_sink is not None:
+            self.radar_core_reset_sink(iid)
+        return did_reset
 
     def reset_all(self) -> dict:
         """Clear all in-memory radar learning so every IID is relearned from scratch."""
         with self._lock:
+            reset_iids = sorted(
+                set(self._models)
+                | set(self._go_fm_states)
+                | set(self._go_iid_state_revision)
+            )
+            for iid, model in self._models.items():
+                if model.fm_config_epoch is not None:
+                    self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
+                        int(model.fm_config_epoch)
+                    )
             cleared = {
                 "models": len(self._models),
                 "sweeps": len(self._sweep_history),
@@ -12737,7 +12810,10 @@ class RadarState:
             with self._fm_mailbox_lock:
                 self._fm_mailbox.clear()
                 self._fm_mailbox_event.clear()
-            return cleared
+        if self.radar_core_reset_sink is not None:
+            for iid in reset_iids:
+                self.radar_core_reset_sink(iid)
+        return cleared
 
     def get_all_rotation_models(self) -> dict[int, RadarIID]:
         with self._lock:
@@ -15936,6 +16012,22 @@ class RadarState:
         with self._lock:
             for row in db_models:
                 iid = row["iid"]
+                fm_provenance = {}
+                raw_fm_provenance = row.get("fm_provenance")
+                if isinstance(raw_fm_provenance, str):
+                    try:
+                        decoded = json.loads(raw_fm_provenance)
+                        if isinstance(decoded, dict):
+                            fm_provenance = decoded
+                    except (TypeError, ValueError):
+                        pass
+                elif isinstance(raw_fm_provenance, dict):
+                    fm_provenance = dict(raw_fm_provenance)
+                fm_valid = bool(row.get("fm_valid", 0))
+                fm_quality = row.get("fm_quality")
+                if row.get("fm_lat") is not None and not fm_valid and not fm_quality:
+                    fm_quality = "legacy_unverified"
+                    fm_provenance = {"migration": "legacy_metadata_missing"}
                 model = RadarIID(
                     iid=iid,
                     resolution_mode=row.get("resolution_mode", "auto"),
@@ -15956,6 +16048,14 @@ class RadarState:
                     fm_lon=row.get("fm_lon"),
                     fm_cep_m=row.get("fm_cep_m"),
                     fm_source=row.get("fm_source"),
+                    fm_updated_ts=row.get("fm_updated_ts"),
+                    fm_valid=fm_valid,
+                    fm_quality=fm_quality,
+                    fm_provenance=fm_provenance,
+                    fm_config_epoch=row.get("fm_config_epoch"),
+                    fm_retired_config_epoch=row.get("fm_retired_config_epoch"),
+                    fm_solve_epoch=int(row.get("fm_solve_epoch", 0) or 0),
+                    position_config_epoch=POSITION_CONFIG_EPOCH,
                     ci_lat=row.get("ci_lat"),
                     ci_lon=row.get("ci_lon"),
                     ci_cep_m=row.get("ci_cep_m"),
@@ -16029,9 +16129,21 @@ class RadarState:
             model.fm_n_observations = n_observations
             model.fm_window_s = window_s
             model.fm_coincident_validation = coincident_validation
-            model.last_updated = time.time()
+            updated_ts = time.time()
+            model.last_updated = updated_ts
+            model.fm_updated_ts = updated_ts
+            model.fm_valid = True
+            model.fm_quality = "accepted"
+            model.fm_provenance = {
+                "engine": "python",
+                "solver_source": source,
+                "n_observations": n_observations,
+                "input_window_s": window_s,
+            }
+            model.fm_config_epoch = model.position_config_epoch
+            model.fm_solve_epoch += 1
             model.fm_convergence_history.append({
-                "ts": model.last_updated,
+                "ts": updated_ts,
                 "lat": lat,
                 "lon": lon,
                 "cep_m": cep_m,
@@ -16833,6 +16945,25 @@ class RadarState:
             model.fm_source = None
             model.fm_n_observations = 0
             model.fm_window_s = 0.0
+            model.fm_valid = False
+            model.fm_quality = "reset"
+            model.fm_updated_ts = None
+            model.fm_provenance = {"reason": "operator_reset"}
+            if model.fm_config_epoch is not None:
+                model.fm_retired_config_epoch = int(model.fm_config_epoch)
+                self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
+                    int(model.fm_config_epoch)
+                )
+            model.position_config_epoch = max(
+                int(model.position_config_epoch) + 1,
+                time.time_ns(),
+            )
+            model.ci_lat = None
+            model.ci_lon = None
+            model.ci_cep_m = None
+            model.ci_source = None
+            model.ci_n_pairs = 0
+            model.ci_last_updated = None
             model.airport_hypothesis = []
             model.fm_convergence_history = []
             model.fm_last_run = None
@@ -16842,4 +16973,6 @@ class RadarState:
             if iid in self._go_frame_positions:
                 del self._go_frame_positions[iid]
                 self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
-            return True
+        if self.radar_core_reset_sink is not None:
+            self.radar_core_reset_sink(iid)
+        return True

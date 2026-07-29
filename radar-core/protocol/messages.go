@@ -607,4 +607,10 @@ type FMState struct {
 	LastFrameLon                  *float64          `codec:"flo"`
 	LastFrameCEPM                 *float64          `codec:"fcep"`
 	UpdatedAt                     float64           `codec:"ts"`
+	Valid                         bool              `codec:"v"`
+	Quality                       string            `codec:"q"`
+	ConfigEpoch                   uint64            `codec:"ce"`
+	SolveEpoch                    uint64            `codec:"se"`
+	LastValidAt                   float64           `codec:"va"`
+	InputWindowS                  float64           `codec:"iw"`
 }

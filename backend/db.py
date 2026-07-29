@@ -5,6 +5,7 @@ Stores per-minute stats, per-day rollups, aircraft registry with notable flags.
 All public methods are synchronous and safe to call via asyncio.to_thread().
 """
 
+import json
 import logging
 import math
 import sqlite3
@@ -601,6 +602,18 @@ class StatsDB:
                     multi_radar_flag INTEGER NOT NULL DEFAULT 0,
                     primary_support_count INTEGER NOT NULL DEFAULT 0,
                     secondary_support_count INTEGER NOT NULL DEFAULT 0,
+                    fm_lat          REAL,
+                    fm_lon          REAL,
+                    fm_cep_m        REAL,
+                    fm_source       TEXT,
+                    fm_updated_ts   REAL,
+                    fm_valid        INTEGER NOT NULL DEFAULT 0,
+                    fm_quality      TEXT,
+                    fm_provenance   TEXT NOT NULL DEFAULT '{}',
+                    fm_config_epoch INTEGER,
+                    fm_retired_config_epoch INTEGER,
+                    fm_solve_epoch  INTEGER NOT NULL DEFAULT 0,
+                    position_config_epoch INTEGER,
                     ci_lat          REAL,
                     ci_lon          REAL,
                     ci_cep_m        REAL,
@@ -671,6 +684,14 @@ class StatsDB:
                 "ALTER TABLE radar_iids ADD COLUMN fm_lon REAL",
                 "ALTER TABLE radar_iids ADD COLUMN fm_cep_m REAL",
                 "ALTER TABLE radar_iids ADD COLUMN fm_source TEXT",
+                "ALTER TABLE radar_iids ADD COLUMN fm_updated_ts REAL",
+                "ALTER TABLE radar_iids ADD COLUMN fm_valid INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE radar_iids ADD COLUMN fm_quality TEXT",
+                "ALTER TABLE radar_iids ADD COLUMN fm_provenance TEXT NOT NULL DEFAULT '{}'",
+                "ALTER TABLE radar_iids ADD COLUMN fm_config_epoch INTEGER",
+                "ALTER TABLE radar_iids ADD COLUMN fm_retired_config_epoch INTEGER",
+                "ALTER TABLE radar_iids ADD COLUMN fm_solve_epoch INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE radar_iids ADD COLUMN position_config_epoch INTEGER",
                 "ALTER TABLE radar_iids ADD COLUMN ci_lat REAL",
                 "ALTER TABLE radar_iids ADD COLUMN ci_lon REAL",
                 "ALTER TABLE radar_iids ADD COLUMN ci_cep_m REAL",
@@ -3716,6 +3737,10 @@ class StatsDB:
             model.last_updated, int(model.multi_radar_flag),
             model.primary_support_count, model.secondary_support_count,
             model.fm_lat, model.fm_lon, model.fm_cep_m, model.fm_source,
+            model.fm_updated_ts, int(model.fm_valid), model.fm_quality,
+            json.dumps(model.fm_provenance or {}, separators=(",", ":"), sort_keys=True),
+            model.fm_config_epoch, model.fm_retired_config_epoch,
+            model.fm_solve_epoch, model.position_config_epoch,
             model.ci_lat, model.ci_lon, model.ci_cep_m, model.ci_source, model.ci_n_pairs, model.ci_last_updated,
             model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts,
             model.unresolvable_reason, model.unresolvable_updated_ts,
@@ -3737,10 +3762,13 @@ class StatsDB:
                      lat, lon, cep_m, n_pairs, last_updated, multi_radar_flag,
                      primary_support_count, secondary_support_count,
                      fm_lat, fm_lon, fm_cep_m, fm_source,
+                     fm_updated_ts, fm_valid, fm_quality, fm_provenance,
+                     fm_config_epoch, fm_retired_config_epoch,
+                     fm_solve_epoch, position_config_epoch,
                      ci_lat, ci_lon, ci_cep_m, ci_source, ci_n_pairs, ci_last_updated,
                      manual_lat, manual_lon, manual_note, manual_updated_ts,
                      unresolvable_reason, unresolvable_updated_ts)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(iid) DO UPDATE SET
                     resolution_mode  = excluded.resolution_mode,
                     status           = excluded.status,
@@ -3760,6 +3788,14 @@ class StatsDB:
                     fm_lon           = excluded.fm_lon,
                     fm_cep_m         = excluded.fm_cep_m,
                     fm_source        = excluded.fm_source,
+                    fm_updated_ts    = excluded.fm_updated_ts,
+                    fm_valid         = excluded.fm_valid,
+                    fm_quality       = excluded.fm_quality,
+                    fm_provenance    = excluded.fm_provenance,
+                    fm_config_epoch  = excluded.fm_config_epoch,
+                    fm_retired_config_epoch = excluded.fm_retired_config_epoch,
+                    fm_solve_epoch   = excluded.fm_solve_epoch,
+                    position_config_epoch = excluded.position_config_epoch,
                     ci_lat           = excluded.ci_lat,
                     ci_lon           = excluded.ci_lon,
                     ci_cep_m         = excluded.ci_cep_m,
@@ -3786,6 +3822,24 @@ class StatsDB:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM radar_iids").fetchall()
         return [dict(r) for r in rows]
+
+    def delete_radar_iid_learning(self, iid: int) -> dict[str, int]:
+        """Delete every persisted passive-radar record owned by one IID."""
+        with self._connect() as conn:
+            model_deleted = conn.execute(
+                "DELETE FROM radar_iids WHERE iid = ?", (iid,)
+            ).rowcount
+            calibration_deleted = conn.execute(
+                "DELETE FROM radar_calibration WHERE iid = ?", (iid,)
+            ).rowcount
+            frame_positions_deleted = conn.execute(
+                "DELETE FROM radar_frame_positions WHERE iid = ?", (iid,)
+            ).rowcount
+        return {
+            "radar_iids_deleted": int(model_deleted),
+            "calibration_deleted": int(calibration_deleted),
+            "frame_positions_deleted": int(frame_positions_deleted),
+        }
 
     # ------------------------------------------------------------------
     # Stage 3 — radar bearing calibration

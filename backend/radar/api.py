@@ -1803,10 +1803,13 @@ async def clear_iid_unresolvable(iid: int):
 
 @router.post("/iids/{iid}/reset")
 async def reset_iid_rotation(iid: int):
-    """Clear in-memory learned state for one IID so characteristics are relearned."""
+    """Clear in-memory, persisted, and radar-core learning for one IID."""
     if _state is None:
         return {"iid": iid, "reset": False, "reason": "radar module not initialised"}
     did_reset = _state.reset_iid(iid)
+    if did_reset:
+        from db import stats_db
+        stats_db.delete_radar_iid_learning(iid)
     return {"iid": iid, "reset": did_reset}
 
 

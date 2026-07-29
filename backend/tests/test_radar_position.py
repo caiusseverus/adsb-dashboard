@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from radar.radar_position import (
     RadarPosition,
+    RadarPositionResolver,
     get_authoritative_radar_position,
     get_radar_position_candidates,
     resolve_radar_position,
@@ -114,3 +115,65 @@ def test_resolver_fails_closed_for_unresolvable_and_invalid_coordinates():
         assert payload["authority_eligible"] is False
         assert payload["lat"] is None
         assert payload["lon"] is None
+
+
+def test_fm_authority_requires_current_valid_fresh_metadata():
+    resolver = RadarPositionResolver(
+        fm_max_age_s=120.0,
+        future_clock_skew_s=5.0,
+        now_fn=lambda: 1000.0,
+    )
+    valid = _model(
+        fm_lat=51.0,
+        fm_lon=-0.1,
+        fm_cep_m=500.0,
+        fm_source="go_frame_accumulation",
+        fm_updated_ts=880.0,
+        fm_valid=True,
+        fm_quality="accepted",
+        fm_provenance={"engine": "go_radar_core"},
+        fm_config_epoch=7,
+        fm_solve_epoch=3,
+        position_config_epoch=7,
+    )
+
+    result = resolver.resolve(valid)
+
+    assert result.source == "fm"
+    assert result.updated_at == 880.0
+    assert result.config_epoch == 7
+    assert result.provenance["solve_epoch"] == 3
+
+
+def test_fm_authority_fails_closed_for_stale_missing_or_wrong_epoch_metadata():
+    resolver = RadarPositionResolver(
+        fm_max_age_s=120.0,
+        future_clock_skew_s=5.0,
+        now_fn=lambda: 1000.0,
+    )
+    base = {
+        "fm_lat": 51.0,
+        "fm_lon": -0.1,
+        "fm_cep_m": 500.0,
+        "fm_source": "go_frame_accumulation",
+        "fm_updated_ts": 879.999,
+        "fm_valid": True,
+        "fm_quality": "accepted",
+        "fm_config_epoch": 7,
+        "fm_solve_epoch": 3,
+        "position_config_epoch": 7,
+    }
+
+    for overrides, reason in (
+        ({}, "stale"),
+        ({"fm_updated_ts": None}, "missing_updated_at"),
+        ({"fm_updated_ts": 880.0, "fm_config_epoch": 6}, "config_epoch_mismatch"),
+        ({"fm_updated_ts": 880.0, "fm_valid": False}, "solver_invalid"),
+        ({"fm_updated_ts": 880.0, "fm_quality": "legacy_unverified"}, "quality_ineligible"),
+        ({"fm_updated_ts": 1005.001}, "future_updated_at"),
+        ({"fm_updated_ts": 880.0, "fm_solve_epoch": 0}, "missing_solve_epoch"),
+    ):
+        candidate = resolver.candidates(_model(**(base | overrides)))[0]
+        assert candidate.valid is False
+        assert candidate.provenance["ineligible_reason"] == reason
+        assert resolver.resolve(_model(**(base | overrides))).source == "none"
