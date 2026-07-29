@@ -54,6 +54,7 @@ const (
 	rotationAnalysisInterval = 5 * time.Second
 	healthInterval           = 10 * time.Second
 	positionPruneInterval    = 60 * time.Second
+	burstExpiryPollInterval  = 10 * time.Millisecond
 	snapshotRequestQueueSize = 64
 	fullSnapshotCacheMaxAge  = 30 * time.Second
 	fullSnapshotFreshAge     = 5 * time.Second
@@ -147,6 +148,7 @@ func main() {
 	}()
 
 	go engine.runRotationTicker(stop)
+	go engine.runBurstExpiryTicker(stop)
 	go engine.runHealthTicker(stop)
 	go engine.runPositionPruneTicker(stop)
 	go engine.runFMWorker(stop)
@@ -185,10 +187,11 @@ func envInt(key string, fallback int) int {
 // frame accumulator stages.
 type engine struct {
 	mapMu                      sync.RWMutex
+	burstMu                    sync.Mutex
 	writer                     *output.Writer
-	builders                   map[uint8]*burst.Builder     // per IID; only accessed from the ingest goroutine
+	builders                   map[uint8]*burst.Builder     // per IID; mutation guarded by burstMu
 	states                     map[uint8]*iid.IIDState      // per IID; thread-safe via IIDState.mu
-	accumulators               map[uint8]*frame.Accumulator // per IID; only accessed from the ingest goroutine
+	accumulators               map[uint8]*frame.Accumulator // per IID; mutation guarded by burstMu
 	fmState                    *fm.State
 	fmQueue                    chan *protocol.FrameReady
 	revisions                  map[uint8]uint32 // monotonic IID_STATE revision counter
@@ -206,6 +209,7 @@ type engine struct {
 	residualReplayEnabled      bool
 	eventHistoryEnabled        bool
 	profileMetricsEnabled      bool
+	burstAnchors               map[uint8]burstTimeAnchor
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
@@ -218,6 +222,11 @@ type engine struct {
 	snapshotStatusResponsesBuilt     atomic.Uint64
 	snapshotStatusLastReqReceived    atomic.Uint32
 	snapshotStatusLastReqBuilt       atomic.Uint32
+}
+
+type burstTimeAnchor struct {
+	arrivalUS float64
+	received  time.Time
 }
 
 func newEngine() *engine {
@@ -244,6 +253,7 @@ func newEngine() *engine {
 		residualReplayEnabled:      envDebugEnabled("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED"),
 		eventHistoryEnabled:        envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED"),
 		profileMetricsEnabled:      envDebugEnabled("RADAR_CORE_PROFILE_METRICS_ENABLED"),
+		burstAnchors:               make(map[uint8]burstTimeAnchor),
 	}
 }
 
@@ -351,6 +361,12 @@ func (e *engine) handlers() ingest.Handlers {
 }
 
 func (e *engine) onRadarEvent(msg *protocol.RadarEvent) {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	e.onRadarEventLocked(msg, time.Now())
+}
+
+func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time) {
 	tHandler := time.Now()
 	e.profiler.AddCounter("handler_calls_total", 1)
 	defer func() {
@@ -399,14 +415,24 @@ func (e *engine) onRadarEvent(msg *protocol.RadarEvent) {
 
 	tGrouping := time.Now()
 	fired := b.OnEvent(msg.ArrivalUS, msg.ICAO, sigPtr, rcconfig.Get().BurstGapUS)
+	e.burstAnchors[msg.IID] = burstTimeAnchor{arrivalUS: msg.ArrivalUS, received: received}
 	e.profiler.Observe("burst_grouping", time.Since(tGrouping))
 	if len(fired) == 0 {
 		e.profiler.AddCounter("events_without_burst_close_total", 1)
 		return
 	}
 	e.profiler.AddCounter("events_with_burst_close_total", 1)
+	e.processFiredBursts(s, b, acc, fired)
+}
+
+func (e *engine) processFiredBursts(
+	s *iid.IIDState,
+	b *burst.Builder,
+	acc *frame.Accumulator,
+	fired []burst.FiredBurst,
+) {
 	e.profiler.AddCounter("bursts_closed_total", uint64(len(fired)))
-	e.profiler.AddBurstFiredIID(msg.IID, uint64(len(fired)))
+	e.profiler.AddBurstFiredIID(s.IID, uint64(len(fired)))
 	for i := range fired {
 		f := &fired[i]
 		tBurst := time.Now()
@@ -774,6 +800,8 @@ func (e *engine) onPositionUpdate(msg *protocol.PositionUpdate) {
 }
 
 func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
 	if strings.HasPrefix(msg.Key, "IID_BASE_PERIOD_S:") {
 		rawIID := strings.TrimPrefix(msg.Key, "IID_BASE_PERIOD_S:")
 		parsed, err := strconv.Atoi(rawIID)
@@ -803,6 +831,13 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 	}
 	rcconfig.Apply(msg.Key, msg.Value)
 	cfg := rcconfig.Get()
+	if msg.Key == "BURST_GAP_US" {
+		e.mapMu.RLock()
+		for _, builder := range e.builders {
+			builder.ConfigureGap(cfg.BurstGapUS)
+		}
+		e.mapMu.RUnlock()
+	}
 	if cfg.HasReceiver {
 		e.fmState.SetReceiver(cfg.ReceiverLat, cfg.ReceiverLon)
 	}
@@ -1733,6 +1768,8 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 }
 
 func (e *engine) onResetIID(msg *protocol.ResetIID) {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
 	e.mapMu.RLock()
 	b, bOK := e.builders[msg.IID]
 	s, sOK := e.states[msg.IID]
@@ -1744,6 +1781,7 @@ func (e *engine) onResetIID(msg *protocol.ResetIID) {
 	if bOK {
 		b.Reset()
 	}
+	delete(e.burstAnchors, msg.IID)
 	if sOK {
 		s.Reset()
 	}
@@ -3041,6 +3079,66 @@ func (e *engine) analyseAllIIDs() {
 		s.RefreshReference(records, nowUS, e.positions)
 
 		e.emitIIDState(iidNum, s, uint16(minInt(len(records), 65535)))
+	}
+}
+
+func (e *engine) runBurstExpiryTicker(stop <-chan struct{}) {
+	ticker := time.NewTicker(burstExpiryPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-ticker.C:
+			e.expireIdleBurstsAt(now)
+		}
+	}
+}
+
+func (e *engine) expireIdleBurstsAt(now time.Time) {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+
+	cfg := rcconfig.Get()
+	e.mapMu.RLock()
+	type expiryTarget struct {
+		iid     uint8
+		builder *burst.Builder
+		state   *iid.IIDState
+		acc     *frame.Accumulator
+	}
+	targets := make([]expiryTarget, 0, len(e.builders))
+	for iidNum, builder := range e.builders {
+		state := e.states[iidNum]
+		acc := e.accumulators[iidNum]
+		if state != nil && acc != nil {
+			targets = append(targets, expiryTarget{
+				iid: iidNum, builder: builder, state: state, acc: acc,
+			})
+		}
+	}
+	e.mapMu.RUnlock()
+
+	for _, target := range targets {
+		anchor, ok := e.burstAnchors[target.iid]
+		if !ok {
+			continue
+		}
+		target.builder.ConfigureGap(cfg.BurstGapUS)
+		elapsed := now.Sub(anchor.received)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		cutoffUS := anchor.arrivalUS + float64(elapsed)/float64(time.Microsecond)
+		fired := target.builder.ExpireThrough(cutoffUS)
+		if len(fired) == 0 {
+			continue
+		}
+		e.profiler.AddCounter("idle_bursts_closed_total", uint64(len(fired)))
+		e.processFiredBursts(target.state, target.builder, target.acc, fired)
+		if target.builder.ActiveICAOs() == 0 {
+			delete(e.burstAnchors, target.iid)
+		}
 	}
 }
 

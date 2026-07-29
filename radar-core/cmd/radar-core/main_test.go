@@ -1054,6 +1054,99 @@ func BenchmarkEmitIIDStateHotPath(b *testing.B) {
 	}
 }
 
+func TestIdleBurstExpiryRunsDownstreamExactlyOnce(t *testing.T) {
+	e := newEngine()
+	defer e.writer.Close()
+	received := time.Unix(1_000, 0)
+	msg := &protocol.RadarEvent{
+		MsgType: protocol.MsgRadarEvent,
+		IID:     7,
+		ICAO:    0xABCDEF,
+	}
+	e.burstMu.Lock()
+	e.onRadarEventLocked(msg, received)
+	e.burstMu.Unlock()
+
+	builder := e.builders[7]
+	if builder == nil || builder.ActiveICAOs() != 1 {
+		t.Fatalf("active before expiry=%v", builder)
+	}
+	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
+	e.expireIdleBurstsAt(received.Add(gap))
+	if builder.ActiveICAOs() != 1 {
+		t.Fatal("burst fired at exact strict-gap boundary")
+	}
+	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
+	if builder.ActiveICAOs() != 0 {
+		t.Fatalf("active after expiry=%d want 0", builder.ActiveICAOs())
+	}
+	if got := e.states[7].BurstRecordCount(); got != 1 {
+		t.Fatalf("burst records=%d want 1", got)
+	}
+	if got := e.burstsFired.Load(); got != 1 {
+		t.Fatalf("bursts fired=%d want 1", got)
+	}
+
+	e.expireIdleBurstsAt(received.Add(2 * gap))
+	if got := e.burstsFired.Load(); got != 1 {
+		t.Fatalf("duplicate idle expiry increased fired count to %d", got)
+	}
+}
+
+func TestResetPreventsScheduledIdleBurstEmission(t *testing.T) {
+	e := newEngine()
+	defer e.writer.Close()
+	received := time.Unix(2_000, 0)
+	msg := &protocol.RadarEvent{
+		MsgType: protocol.MsgRadarEvent,
+		IID:     9,
+		ICAO:    0x123456,
+	}
+	e.burstMu.Lock()
+	e.onRadarEventLocked(msg, received)
+	e.burstMu.Unlock()
+
+	e.onResetIID(&protocol.ResetIID{IID: 9})
+	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
+	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
+
+	if got := e.burstsFired.Load(); got != 0 {
+		t.Fatalf("post-reset idle burst fired=%d want 0", got)
+	}
+	if got := e.builders[9].ActiveICAOs(); got != 0 {
+		t.Fatalf("post-reset active=%d want 0", got)
+	}
+}
+
+func TestIdleExpiryThenEventClosesOldBurstWithoutLosingNewReply(t *testing.T) {
+	e := newEngine()
+	defer e.writer.Close()
+	received := time.Unix(3_000, 0)
+	first := &protocol.RadarEvent{
+		MsgType: protocol.MsgRadarEvent,
+		IID:     11,
+		ICAO:    0xAAAAAA,
+	}
+	e.burstMu.Lock()
+	e.onRadarEventLocked(first, received)
+	e.burstMu.Unlock()
+
+	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
+	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
+	second := *first
+	second.ArrivalUS = rcconfig.Get().BurstGapUS + 1
+	e.burstMu.Lock()
+	e.onRadarEventLocked(&second, received.Add(gap+time.Microsecond))
+	e.burstMu.Unlock()
+
+	if got := e.burstsFired.Load(); got != 1 {
+		t.Fatalf("old burst fired=%d want 1", got)
+	}
+	if got := e.builders[11].ActiveICAOs(); got != 1 {
+		t.Fatalf("new active replies=%d want 1", got)
+	}
+}
+
 func BenchmarkOnRadarEventBurstFiring(b *testing.B) {
 	e := benchmarkReadyEngine()
 	sig := float32(-18.0)

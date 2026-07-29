@@ -130,6 +130,11 @@ func (b *Builder) configureGap(burstGapUS float64) {
 	heap.Init(&b.deadlines)
 }
 
+// ConfigureGap updates deadlines for all active bursts when configuration changes.
+func (b *Builder) ConfigureGap(burstGapUS float64) {
+	b.configureGap(burstGapUS)
+}
+
 // ExpireThrough fires active bursts whose deadlines are strictly before cutoffUS.
 func (b *Builder) ExpireThrough(cutoffUS float64) []FiredBurst {
 	return b.expireThrough(cutoffUS, time.Now())
