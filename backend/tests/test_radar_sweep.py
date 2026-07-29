@@ -10356,9 +10356,9 @@ def test_go_fm_unavailable_state_is_not_authoritative():
     position = sweep._get_authoritative_radar_position(
         state.get_rotation_model(24)
     )
-    assert position == {
-        "source": "none",
-        "lat": None,
-        "lon": None,
-        "cep_m": None,
-    }
+    assert position["source"] == "none"
+    assert position["lat"] is None
+    assert position["lon"] is None
+    assert position["cep_m"] is None
+    assert position["valid"] is False
+    assert position["authority_eligible"] is False

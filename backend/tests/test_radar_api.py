@@ -2235,13 +2235,14 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
         else:
             del sys.modules["db"]
 
-    assert payload["selected"]["source"] == "combined"
+    assert payload["selected"]["source"] == "fm"
     methods = {method["source"]: method for method in payload["methods"]}
     assert set(methods) >= {"manual", "fm", "tdoa", "coincident_illumination", "inscribed_angle", "combined"}
     assert methods["fm"]["status"] == "solved"
     assert methods["tdoa"]["status"] == "solved"
     assert methods["coincident_illumination"]["status"] == "solved"
     assert methods["combined"]["status"] == "solved"
+    assert methods["combined"]["authority_eligible"] is False
 
 
 def test_solution_comparison_reports_tdoa_inactive_when_pairs_exist_but_no_solution(monkeypatch):
@@ -2321,7 +2322,7 @@ def test_get_iid_location_can_return_coincident_solution():
     assert payload["lon"] == -1.25
 
 
-def test_get_iid_location_returns_combined_solution_when_methods_agree():
+def test_get_iid_location_keeps_combined_solution_diagnostic_only():
     state = RadarState()
     state._models = {
         32: RadarIID(
@@ -2346,8 +2347,8 @@ def test_get_iid_location_returns_combined_solution_when_methods_agree():
     finally:
         radar_api._state = prior_state
 
-    assert payload["source"] == "combined"
-    assert set(payload["contributors"]) >= {"fm", "coincident_illumination", "tdoa"}
+    assert payload["source"] == "fm"
+    assert payload["cep_m"] == 1200.0
 
 
 def test_get_iid_tdoa_evidence_returns_disabled():

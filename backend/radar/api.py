@@ -27,6 +27,10 @@ from .sweep import (
     detect_bursts,
 )
 from .localiser import _bearing_deg, _haversine_m
+from .radar_position import (
+    get_authoritative_radar_position,
+    get_radar_position_candidates,
+)
 
 if TYPE_CHECKING:
     from .sweep import RadarState
@@ -160,65 +164,11 @@ def _readiness_from_confidence(confidence: float, period_s: float | None) -> str
 
 
 def _authoritative_position(model) -> dict:
-    if model is None:
-        return {"source": "none", "lat": None, "lon": None, "cep_m": None}
-
-    if model.resolution_mode == "locked_unresolvable":
-        return {"source": "none", "lat": None, "lon": None, "cep_m": None}
-
-    if (
-        model.resolution_mode == "locked_position"
-        and model.manual_lat is not None
-        and model.manual_lon is not None
-    ):
-        return {
-            "source": "manual",
-            "lat": model.manual_lat,
-            "lon": model.manual_lon,
-            "cep_m": None,
-            "note": model.manual_note,
-            "updated_ts": model.manual_updated_ts,
-        }
-
-    comparison = _build_solution_comparison(model)
-    if comparison["selected"]["source"] != "none":
-        return comparison["selected"]
-
-    return {"source": "none", "lat": None, "lon": None, "cep_m": None}
+    return get_authoritative_radar_position(model)
 
 
 def _automatic_solutions(model) -> list[dict]:
-    if model is None:
-        return []
-    out: list[dict] = []
-    if model.ci_lat is not None and model.ci_lon is not None:
-        out.append({
-            "source": "coincident_illumination",
-            "lat": model.ci_lat,
-            "lon": model.ci_lon,
-            "cep_m": model.ci_cep_m,
-            "updated_ts": model.ci_last_updated,
-            "n_pairs": model.ci_n_pairs,
-        })
-    if model.fm_lat is not None and model.fm_lon is not None:
-        out.append({
-            "source": "fm",
-            "lat": model.fm_lat,
-            "lon": model.fm_lon,
-            "cep_m": model.fm_cep_m,
-            "updated_ts": model.last_updated,
-            "n_observations": model.fm_n_observations,
-        })
-    if model.lat is not None and model.lon is not None and not model.multi_radar_flag:
-        out.append({
-            "source": "tdoa",
-            "lat": model.lat,
-            "lon": model.lon,
-            "cep_m": model.cep_m,
-            "updated_ts": model.last_updated,
-            "n_pairs": model.n_pairs,
-        })
-    return out
+    return [candidate.to_payload() for candidate in get_radar_position_candidates(model)]
 
 
 def _build_combined_solution(candidates: list[dict]) -> dict | None:
@@ -255,6 +205,13 @@ def _build_combined_solution(candidates: list[dict]) -> dict | None:
         "cep_m": min(candidate["cep_m"] for candidate in agreeing) / math.sqrt(len(agreeing)),
         "updated_ts": max(candidate.get("updated_ts") or 0.0 for candidate in agreeing) or None,
         "contributors": [candidate["source"] for candidate in agreeing],
+        "valid": True,
+        "quality": "diagnostic_correlated_fusion",
+        "authority_eligible": False,
+        "provenance": {
+            "method": "diagnostic_inverse_cep_weighting",
+            "contributors": [candidate["source"] for candidate in agreeing],
+        },
     }
     return combined
 
@@ -262,23 +219,19 @@ def _build_combined_solution(candidates: list[dict]) -> dict | None:
 def _build_solution_comparison(model) -> dict:
     candidates = _automatic_solutions(model)
     combined = _build_combined_solution(candidates)
-    ranked = list(candidates)
+    methods = list(candidates)
     if combined is not None:
-        ranked.append(combined)
-    ranked.sort(key=lambda candidate: (candidate.get("cep_m") is None, candidate.get("cep_m") or float("inf")))
-    selected = ranked[0] if ranked else {"source": "none", "lat": None, "lon": None, "cep_m": None}
+        methods.append(combined)
+    methods.sort(key=lambda candidate: (candidate.get("cep_m") is None, candidate.get("cep_m") or float("inf")))
     return {
-        "methods": ranked,
-        "selected": selected,
+        "methods": methods,
+        "selected": _authoritative_position(model),
     }
 
 
 def _best_effort_automatic_position(model) -> dict:
-    comparison = _build_solution_comparison(model)
-    selected = comparison["selected"]
-    if selected.get("source") == "none":
-        return {"source": "none", "lat": None, "lon": None, "cep_m": None}
-    return selected
+    candidates = _automatic_solutions(model)
+    return candidates[0] if candidates else get_authoritative_radar_position(None)
 
 
 def _load_calibration_pair_rows(iid: int) -> list[dict]:
