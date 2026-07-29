@@ -1,6 +1,7 @@
 package burst_test
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -62,7 +63,7 @@ func TestCentroidSignalWeighted(t *testing.T) {
 func TestCentroidMixedSignal(t *testing.T) {
 	// One reply has signal, one does not. No-signal reply gets w=1.0.
 	replies := []burst.Reply{
-		{ArrivalUS: 0.0, HasSignal: false},           // w=1.0
+		{ArrivalUS: 0.0, HasSignal: false},                    // w=1.0
 		{ArrivalUS: 1000.0, SignalDBFS: 0.0, HasSignal: true}, // w=10^0=1.0
 	}
 	c, sig, _ := burst.Centroid(replies)
@@ -179,5 +180,109 @@ func TestBuilderActiveICAOs(t *testing.T) {
 	b.OnEvent(0.0, 0x22, nil, burstGapUS)
 	if b.ActiveICAOs() != 2 {
 		t.Errorf("expected 2 active ICAOs, got %d", b.ActiveICAOs())
+	}
+}
+
+func TestBuilderExpireThroughClosesQuietTailExactlyOnce(t *testing.T) {
+	b := burst.NewBuilder(7)
+	b.OnEvent(1_000.0, 0x33, nil, burstGapUS)
+
+	if deadline, ok := b.NextDeadlineUS(); !ok || deadline != 201_000.0 {
+		t.Fatalf("deadline=(%v,%v) want (201000,true)", deadline, ok)
+	}
+	if fired := b.ExpireThrough(201_000.0); len(fired) != 0 {
+		t.Fatalf("fired at exact boundary=%d want 0", len(fired))
+	}
+	fired := b.ExpireThrough(201_001.0)
+	if len(fired) != 1 || fired[0].ICAO != 0x33 {
+		t.Fatalf("expired bursts=%v", fired)
+	}
+	if b.ActiveICAOs() != 0 {
+		t.Fatalf("active=%d want 0", b.ActiveICAOs())
+	}
+	if fired := b.ExpireThrough(400_000.0); len(fired) != 0 {
+		t.Fatalf("duplicate expiry=%d", len(fired))
+	}
+	if _, ok := b.NextDeadlineUS(); ok {
+		t.Fatal("empty builder retained a deadline")
+	}
+}
+
+func TestBuilderRefreshMovesIndexedDeadline(t *testing.T) {
+	b := burst.NewBuilder(8)
+	b.OnEvent(0.0, 0x44, nil, burstGapUS)
+	b.OnEvent(100.0, 0x44, nil, burstGapUS)
+
+	if fired := b.ExpireThrough(200_001.0); len(fired) != 0 {
+		t.Fatalf("stale deadline fired %d bursts", len(fired))
+	}
+	fired := b.ExpireThrough(200_101.0)
+	if len(fired) != 1 || fired[0].NReplies != 2 {
+		t.Fatalf("refreshed expiry=%v", fired)
+	}
+}
+
+func TestBuilderExpireThroughSortsByCentroidNotDeadline(t *testing.T) {
+	b := burst.NewBuilder(9)
+	b.OnEvent(0.0, 0xAA, nil, burstGapUS)
+	b.OnEvent(100.0, 0xAA, nil, burstGapUS)
+	b.OnEvent(75.0, 0xBB, nil, burstGapUS)
+
+	fired := b.ExpireThrough(200_101.0)
+	if len(fired) != 2 {
+		t.Fatalf("expired=%d want 2", len(fired))
+	}
+	if fired[0].CentroidUS != 50.0 || fired[1].CentroidUS != 75.0 {
+		t.Fatalf("centroid order=%v,%v", fired[0].CentroidUS, fired[1].CentroidUS)
+	}
+}
+
+func TestBuilderGapChangeRebuildsActiveDeadlines(t *testing.T) {
+	b := burst.NewBuilder(10)
+	b.OnEvent(0.0, 0xAA, nil, 200_000.0)
+	b.OnEvent(50.0, 0xAA, nil, 300_000.0)
+	if fired := b.ExpireThrough(300_051.0); len(fired) != 1 {
+		t.Fatalf("grown-gap expiry=%d want 1", len(fired))
+	}
+
+	b.OnEvent(400_000.0, 0xBB, nil, 300_000.0)
+	b.OnEvent(400_100.0, 0xCC, nil, 100_000.0)
+	fired := b.ExpireThrough(500_001.0)
+	if len(fired) != 1 || fired[0].ICAO != 0xBB {
+		t.Fatalf("shrunk-gap expiry=%v", fired)
+	}
+}
+
+func TestBuilderUniqueICAOChurnDoesNotRetainHistory(t *testing.T) {
+	b := burst.NewBuilder(11)
+	const count = 10_000
+	for idx := 0; idx < count; idx++ {
+		arrivalUS := float64(idx) * 2.0
+		b.OnEvent(arrivalUS, uint32(idx+1), nil, 1.0)
+	}
+	b.ExpireThrough(float64(count)*2.0 + 2.0)
+
+	if b.ActiveICAOs() != 0 {
+		t.Fatalf("active after churn=%d want 0", b.ActiveICAOs())
+	}
+	if _, ok := b.NextDeadlineUS(); ok {
+		t.Fatal("deadline heap retained historical ICAOs")
+	}
+}
+
+func BenchmarkBuilderActiveICAOs(b *testing.B) {
+	for _, depth := range []int{1, 4096} {
+		b.Run(fmt.Sprintf("depth_%d", depth), func(b *testing.B) {
+			builder := burst.NewBuilder(13)
+			for idx := 0; idx < depth; idx++ {
+				builder.OnEvent(float64(idx), uint32(idx+1), nil, 1e15)
+			}
+			b.ResetTimer()
+			for idx := 0; idx < b.N; idx++ {
+				if builder.ActiveICAOs() != depth {
+					b.Fatal("active count changed")
+				}
+			}
+		})
 	}
 }

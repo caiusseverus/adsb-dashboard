@@ -1,6 +1,7 @@
 package burst
 
 import (
+	"container/heap"
 	"sort"
 	"time"
 )
@@ -29,20 +30,59 @@ type pendingBurst struct {
 	icao          uint32
 	replies       []Reply
 	lastArrivalUS float64
+	deadlineUS    float64
+	heapIndex     int
+}
+
+type pendingHeap []*pendingBurst
+
+func (h pendingHeap) Len() int { return len(h) }
+
+func (h pendingHeap) Less(i, j int) bool {
+	if h[i].deadlineUS == h[j].deadlineUS {
+		return h[i].icao < h[j].icao
+	}
+	return h[i].deadlineUS < h[j].deadlineUS
+}
+
+func (h pendingHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIndex = i
+	h[j].heapIndex = j
+}
+
+func (h *pendingHeap) Push(value interface{}) {
+	pb := value.(*pendingBurst)
+	pb.heapIndex = len(*h)
+	*h = append(*h, pb)
+}
+
+func (h *pendingHeap) Pop() interface{} {
+	old := *h
+	last := len(old) - 1
+	pb := old[last]
+	old[last] = nil
+	pb.heapIndex = -1
+	*h = old[:last]
+	return pb
 }
 
 // Builder accumulates replies for one IID and fires bursts on gap detection.
 // Not safe for concurrent use; the caller serialises access per IID.
 type Builder struct {
-	iid     uint8
-	pending map[uint32]*pendingBurst // keyed by ICAO
+	iid           uint8
+	pending       map[uint32]*pendingBurst // active bursts keyed by ICAO
+	deadlines     pendingHeap
+	burstGapUS    float64
+	gapConfigured bool
 }
 
 // NewBuilder creates a Builder for the given IID.
 func NewBuilder(iid uint8) *Builder {
 	return &Builder{
-		iid:     iid,
-		pending: make(map[uint32]*pendingBurst),
+		iid:       iid,
+		pending:   make(map[uint32]*pendingBurst),
+		deadlines: make(pendingHeap, 0),
 	}
 }
 
@@ -50,50 +90,16 @@ func NewBuilder(iid uint8) *Builder {
 // the gap check triggered by this arrival.
 //
 // Algorithm mirrors radar_burst_processor_process() in radar_burst.c:
-//  1. For every pending burst whose lastArrivalUS is more than burstGapUS behind
-//     the new arrival, fire it (compute centroid, clear replies).
+//  1. Fire active bursts whose deadline is before the new arrival.
 //  2. Append the new reply to the pending burst for this ICAO.
 func (b *Builder) OnEvent(arrivalUS float64, icao uint32, signalDBFS *float64, burstGapUS float64) []FiredBurst {
-	var fired []FiredBurst
-
-	// Step 1: check all pending bursts for gap expiry.
-	for _, pb := range b.pending {
-		if len(pb.replies) > 0 && (arrivalUS-pb.lastArrivalUS) > burstGapUS {
-			centroidUS, sig, n := Centroid(pb.replies)
-			diag := ComputeDiagnostics(pb.replies)
-			fired = append(fired, FiredBurst{
-				IID:                b.iid,
-				ICAO:               pb.icao,
-				CentroidUS:         centroidUS,
-				NReplies:           n,
-				SignalDBFS:         sig,
-				SimpleCentroidUS:   diag.SimpleCentroidUS,
-				WeightedCentroidUS: diag.WeightedCentroidUS,
-				CentroidDeltaUS:    diag.CentroidDeltaUS,
-				FirstReplyUS:       diag.FirstReplyUS,
-				StrongestReplyUS:   diag.StrongestReplyUS,
-				MidStrongWindowUS:  diag.MidStrongWindowUS,
-				LastReplyUS:        diag.LastReplyUS,
-				SpanUS:             diag.SpanUS,
-				PeakAmplitude:      diag.PeakAmplitude,
-				FiredAt:            time.Now(),
-			})
-			pb.replies = pb.replies[:0]
-			pb.lastArrivalUS = arrivalUS
-		}
-	}
-
-	// Sort fired bursts by centroid ascending (matches C qsort behaviour).
-	if len(fired) > 1 {
-		sort.Slice(fired, func(i, j int) bool {
-			return fired[i].CentroidUS < fired[j].CentroidUS
-		})
-	}
+	b.configureGap(burstGapUS)
+	fired := b.expireThrough(arrivalUS, time.Now())
 
 	// Step 2: append reply to pending burst for this ICAO.
 	pb, ok := b.pending[icao]
 	if !ok {
-		pb = &pendingBurst{icao: icao}
+		pb = &pendingBurst{icao: icao, heapIndex: -1}
 		b.pending[icao] = pb
 	}
 	r := Reply{ArrivalUS: arrivalUS, HasSignal: signalDBFS != nil}
@@ -102,22 +108,86 @@ func (b *Builder) OnEvent(arrivalUS float64, icao uint32, signalDBFS *float64, b
 	}
 	pb.replies = append(pb.replies, r)
 	pb.lastArrivalUS = arrivalUS
+	pb.deadlineUS = arrivalUS + b.burstGapUS
+	if pb.heapIndex < 0 {
+		heap.Push(&b.deadlines, pb)
+	} else {
+		heap.Fix(&b.deadlines, pb.heapIndex)
+	}
 
 	return fired
+}
+
+func (b *Builder) configureGap(burstGapUS float64) {
+	if b.gapConfigured && b.burstGapUS == burstGapUS {
+		return
+	}
+	b.burstGapUS = burstGapUS
+	b.gapConfigured = true
+	for _, pb := range b.pending {
+		pb.deadlineUS = pb.lastArrivalUS + burstGapUS
+	}
+	heap.Init(&b.deadlines)
+}
+
+// ExpireThrough fires active bursts whose deadlines are strictly before cutoffUS.
+func (b *Builder) ExpireThrough(cutoffUS float64) []FiredBurst {
+	return b.expireThrough(cutoffUS, time.Now())
+}
+
+func (b *Builder) expireThrough(cutoffUS float64, firedAt time.Time) []FiredBurst {
+	var fired []FiredBurst
+	for len(b.deadlines) > 0 && b.deadlines[0].deadlineUS < cutoffUS {
+		pb := heap.Pop(&b.deadlines).(*pendingBurst)
+		delete(b.pending, pb.icao)
+		fired = append(fired, b.fire(pb, firedAt))
+	}
+	if len(fired) > 1 {
+		sort.Slice(fired, func(i, j int) bool {
+			return fired[i].CentroidUS < fired[j].CentroidUS
+		})
+	}
+	return fired
+}
+
+func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
+	centroidUS, sig, n := Centroid(pb.replies)
+	diag := ComputeDiagnostics(pb.replies)
+	return FiredBurst{
+		IID:                b.iid,
+		ICAO:               pb.icao,
+		CentroidUS:         centroidUS,
+		NReplies:           n,
+		SignalDBFS:         sig,
+		SimpleCentroidUS:   diag.SimpleCentroidUS,
+		WeightedCentroidUS: diag.WeightedCentroidUS,
+		CentroidDeltaUS:    diag.CentroidDeltaUS,
+		FirstReplyUS:       diag.FirstReplyUS,
+		StrongestReplyUS:   diag.StrongestReplyUS,
+		MidStrongWindowUS:  diag.MidStrongWindowUS,
+		LastReplyUS:        diag.LastReplyUS,
+		SpanUS:             diag.SpanUS,
+		PeakAmplitude:      diag.PeakAmplitude,
+		FiredAt:            firedAt,
+	}
+}
+
+// NextDeadlineUS returns the earliest active burst deadline.
+func (b *Builder) NextDeadlineUS() (float64, bool) {
+	if len(b.deadlines) == 0 {
+		return 0, false
+	}
+	return b.deadlines[0].deadlineUS, true
 }
 
 // Reset clears all pending state for this IID.
 func (b *Builder) Reset() {
 	b.pending = make(map[uint32]*pendingBurst)
+	b.deadlines = make(pendingHeap, 0)
+	b.gapConfigured = false
 }
 
 // ActiveICAOs returns the number of ICAOs with pending (unfired) replies.
 func (b *Builder) ActiveICAOs() int {
-	count := 0
-	for _, pb := range b.pending {
-		if len(pb.replies) > 0 {
-			count++
-		}
-	}
-	return count
+	return len(b.pending)
 }
