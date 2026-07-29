@@ -292,4 +292,5 @@ class AlignedBurstSyncObs:
     position_interpolated: bool = False
     position_extrapolated: bool = False
     position_source_age_s: float | None = None
+    position_projection_horizon_s: float | None = None
     truth_position_ts_beast_us: float | None = None

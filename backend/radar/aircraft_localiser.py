@@ -56,6 +56,8 @@ _MIN_INTERSECTION_ANGLE_DEG = 10.0
 
 # Maximum position age of ADS-B observation to use for calibration (seconds)
 _MAX_POSITION_AGE_S = 8.0
+_BEARING_TRUTH_DIAGNOSTIC_MAX_AGE_S = 3.0
+_BEARING_TRUTH_DIAGNOSTIC_THRESHOLD_DEG = 45.0
 
 # Maximum phase deviation to accept as same-sweep (degrees)
 _MAX_PHASE_RANGE_DEG = 170.0
@@ -1194,25 +1196,37 @@ class AircraftLocaliser:
         return True, None
 
     @staticmethod
-    def _bearing_matches_current_truth(
+    def _bearing_truth_diagnostic(
         obs: "RadarBearingObservation",
         detection,
         radar_lat: float,
         radar_lon: float,
-    ) -> bool:
-        """Return True iff the observed bearing is within 45° of the truth bearing.
-
-        Only applied when the detection carries a fresh (≤3 s) ADS-B position.
-        Returns True (pass) when truth is unavailable or stale so the gate is
-        strictly fail-closed on confirmed bad bearings, not on unknowns.
-        """
+    ) -> dict:
+        """Compare a bearing with fresh ADS-B truth without gating selection."""
+        diagnostic = {
+            "bearing_truth_status": "unavailable",
+            "bearing_truth_error_deg": None,
+            "bearing_truth_within_tolerance": None,
+            "bearing_truth_threshold_deg": _BEARING_TRUTH_DIAGNOSTIC_THRESHOLD_DEG,
+            "truth_bearing_deg": None,
+        }
         if (detection.truth_lat is None or detection.truth_lon is None
-                or detection.position_age_seconds is None
-                or detection.position_age_seconds > 3.0):
-            return True
+                or detection.position_age_seconds is None):
+            return diagnostic
+        if detection.position_age_seconds > _BEARING_TRUTH_DIAGNOSTIC_MAX_AGE_S:
+            diagnostic["bearing_truth_status"] = "stale"
+            return diagnostic
         true_bearing = _bearing_deg(radar_lat, radar_lon, detection.truth_lat, detection.truth_lon)
         err = abs(_wrap_deg(obs.bearing_obs_deg - true_bearing))
-        return err <= 45.0
+        diagnostic.update({
+            "bearing_truth_status": "evaluated",
+            "bearing_truth_error_deg": err,
+            "bearing_truth_within_tolerance": (
+                err <= _BEARING_TRUTH_DIAGNOSTIC_THRESHOLD_DEG
+            ),
+            "truth_bearing_deg": true_bearing,
+        })
+        return diagnostic
 
     @staticmethod
     def _derive_global_rejection_reason(per_radar_reasons: dict) -> str:
@@ -1223,7 +1237,6 @@ class AircraftLocaliser:
         if len(reasons) == 1:
             return next(iter(reasons))
         priority = [
-            REASON_BEARING_TRUTH_MISMATCH,
             REASON_PHASE_NOT_GEOGRAPHIC,
             REASON_PHASE_BASIS_SWEEP_EPOCH_ONLY,
             REASON_PHASE_BASIS_ANCHOR_RELATIVE,
@@ -1361,6 +1374,11 @@ class AircraftLocaliser:
                     if isinstance(sync_state_payload, dict)
                     else (getattr(subject, "localisation_safe_phase_reason", None) if subject is not None else None)
                 ),
+                "bearing_truth_status": "unavailable",
+                "bearing_truth_error_deg": None,
+                "bearing_truth_within_tolerance": None,
+                "bearing_truth_threshold_deg": _BEARING_TRUTH_DIAGNOSTIC_THRESHOLD_DEG,
+                "truth_bearing_deg": None,
                 "rejection_reason": rejection_reason,
             }
 
@@ -1462,18 +1480,12 @@ class AircraftLocaliser:
                 per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason, sync_state_payload)
                 continue
 
-            if not self._bearing_matches_current_truth(obs, chosen, auth["lat"], auth["lon"]):
-                reason = REASON_BEARING_TRUTH_MISMATCH
-                per_radar_reasons[iid] = reason
-                per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason, sync_state_payload)
-                rejected_rays.append(self._obs_to_live_ray(
-                    obs, icao, now_ts,
-                    accepted=False, rejection_reason=REASON_BEARING_TRUTH_MISMATCH,
-                ))
-                continue
-
             accepted.append(obs)
-            per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), None, sync_state_payload)
+            decision = _decision(sync_state, all_sync_states.get(iid), None, sync_state_payload)
+            decision.update(self._bearing_truth_diagnostic(
+                obs, chosen, auth["lat"], auth["lon"],
+            ))
+            per_radar_decisions[iid] = decision
 
         return {
             "accepted": accepted,

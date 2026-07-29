@@ -42,6 +42,59 @@ def test_sweep_reexports_sync_model_identities():
     assert sweep.IcaoSyncQuality is SharedIcaoSyncQuality
 
 
+def test_position_tracker_reports_raw_source_freshness_without_projection():
+    tracker = sweep.AircraftPositionTracker()
+    tracker.update("ABC123", 51.0, -1.0, ts=100.0)
+
+    pos = tracker.get_position_at("ABC123", 104.0)
+
+    assert pos is not None
+    assert pos["lat"] == 51.0
+    assert pos["lon"] == -1.0
+    assert pos["position_age_seconds"] == 4.0
+    assert pos["source_age_seconds"] == 4.0
+    assert pos["source_time_offset_seconds"] == 4.0
+    assert pos["projection_horizon_seconds"] == 0.0
+    assert pos["interpolated"] is False
+    assert pos["extrapolated"] is False
+
+
+def test_position_tracker_separates_freshness_from_signed_projection_horizon():
+    tracker = sweep.AircraftPositionTracker()
+    tracker.update(
+        "ABC123",
+        51.0,
+        -1.0,
+        groundspeed_kts=200.0,
+        track_deg=0.0,
+        ts=100.0,
+    )
+
+    pos = tracker.get_position_at("ABC123", 98.0)
+
+    assert pos is not None
+    assert pos["lat"] < 51.0
+    assert pos["position_age_seconds"] == 2.0
+    assert pos["source_age_seconds"] == 2.0
+    assert pos["source_time_offset_seconds"] == -2.0
+    assert pos["projection_horizon_seconds"] == -2.0
+    assert pos["interpolated"] is True
+    assert pos["extrapolated"] is True
+
+
+def test_position_tracker_nearby_future_fix_has_nonnegative_source_age():
+    tracker = sweep.AircraftPositionTracker()
+    tracker.update("ABC123", 51.0, -1.0, ts=100.0)
+
+    pos = tracker.get_position_at("ABC123", 99.5)
+
+    assert pos is not None
+    assert pos["position_age_seconds"] == 0.5
+    assert pos["source_age_seconds"] == 0.5
+    assert pos["source_time_offset_seconds"] == -0.5
+    assert pos["projection_horizon_seconds"] == 0.0
+
+
 def _make_events(iid: int, icao: str, arrivals_s: list[float]) -> list[tuple[int, int, str, None]]:
     return [
         (int(arrival_s * 1_000_000), iid, icao, None)
@@ -1528,6 +1581,7 @@ def test_get_sync_debug_payload_compares_predictor_paths_on_same_observation(mon
             position_interpolated=True,
             position_extrapolated=True,
             position_source_age_s=0.3,
+            position_projection_horizon_s=-0.3,
             truth_position_ts_beast_us=7_900_000.0,
         ),
     ], maxlen=state._BURST_SYNC_TIMELINE_OBS_MAX)
@@ -1576,6 +1630,7 @@ def test_get_sync_debug_payload_compares_predictor_paths_on_same_observation(mon
     assert obs["position_extrapolated"] is True
     assert obs["position_age_ms"] == pytest.approx(300.0)
     assert obs["position_source_age_ms"] == pytest.approx(300.0)
+    assert obs["position_projection_horizon_ms"] == pytest.approx(-300.0)
     assert obs["truth_position_ts_beast_us"] == pytest.approx(7_900_000.0)
     diag = payload["observation_model_diagnostics"]
     assert diag["operational_burst_timestamp_method"] == "amplitude_weighted"

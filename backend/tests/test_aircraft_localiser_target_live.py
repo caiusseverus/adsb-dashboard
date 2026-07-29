@@ -24,7 +24,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from radar.aircraft_localiser import (
     AircraftLocaliser,
     REASON_ABSOLUTE_PHASE_UNTRUSTED,
-    REASON_BEARING_TRUTH_MISMATCH,
     REASON_NO_FORWARD_INTERSECTIONS,
     REASON_NO_ELIGIBLE_RADARS,
     REASON_NO_SYNC,
@@ -688,10 +687,10 @@ def test_untrusted_phase_wrong_source():
 
 
 # ---------------------------------------------------------------------------
-# Fail-closed: bearing-truth mismatch
+# Diagnostic-only bearing-truth comparison
 # ---------------------------------------------------------------------------
 
-def test_bearing_truth_mismatch_rejected():
+def test_bearing_truth_mismatch_is_diagnostic_only():
     now = __import__("time").time()
     # Radar at (51.0, -1.0). Truth at (51.1, -1.0) → bearing ~0° (north).
     # With phase_epoch_us=0, phase_offset_deg=0, period_s=10.0:
@@ -714,13 +713,21 @@ def test_bearing_truth_mismatch_rejected():
         association_confidence=1.0,
     )
     det_by_icao = {"XYZ": [det]}
-    loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
+    syncs[1].phase_basis = "geographic"
+    syncs[1].phase_is_absolute = True
+    syncs[1].phase_offset_geographic_deg = 0.0
+    syncs[1].localisation_safe_phase = True
+    loc = _make_localiser(FakeRadarStateAllAuthoritative(models, syncs, det_by_icao))
 
     sel = loc.select_authoritative_observations("XYZ", None, now)
-    # Anchor_relative phase → geographic phase gate rejects before bearing-truth gate.
-    assert sel["accepted"] == []
-    assert sel["per_radar_reasons"].get(1) == REASON_PHASE_BASIS_ANCHOR_RELATIVE
+    assert len(sel["accepted"]) == 1
+    assert 1 not in sel["per_radar_reasons"]
     assert len(sel["rejected_rays"]) == 0
+    decision = sel["per_radar_decisions"][1]
+    assert decision["bearing_truth_status"] == "evaluated"
+    assert decision["bearing_truth_error_deg"] == pytest.approx(90.0, abs=0.2)
+    assert decision["bearing_truth_within_tolerance"] is False
+    assert decision["rejection_reason"] is None
 
 
 def test_bearing_truth_mismatch_not_applied_to_stale_truth():
@@ -743,12 +750,19 @@ def test_bearing_truth_mismatch_not_applied_to_stale_truth():
         association_confidence=1.0,
     )
     det_by_icao = {"XYZ": [det]}
-    loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
+    syncs[1].phase_basis = "geographic"
+    syncs[1].phase_is_absolute = True
+    syncs[1].phase_offset_geographic_deg = 0.0
+    syncs[1].localisation_safe_phase = True
+    loc = _make_localiser(FakeRadarStateAllAuthoritative(models, syncs, det_by_icao))
 
     sel = loc.select_authoritative_observations("XYZ", None, now)
-    # Anchor_relative phase → geographic phase gate rejects; bearing-truth gate never reached.
-    assert sel["accepted"] == []
-    assert sel["per_radar_reasons"].get(1) == REASON_PHASE_BASIS_ANCHOR_RELATIVE
+    assert len(sel["accepted"]) == 1
+    assert 1 not in sel["per_radar_reasons"]
+    decision = sel["per_radar_decisions"][1]
+    assert decision["bearing_truth_status"] == "stale"
+    assert decision["bearing_truth_error_deg"] is None
+    assert decision["bearing_truth_within_tolerance"] is None
 
 
 # ---------------------------------------------------------------------------
@@ -766,14 +780,6 @@ def test_global_reason_prefers_real_failure_not_no_eligible_radars():
         2: REASON_ABSOLUTE_PHASE_UNTRUSTED,
     }
     assert AircraftLocaliser._derive_global_rejection_reason(reasons_mixed) == REASON_ABSOLUTE_PHASE_UNTRUSTED
-
-    # With REASON_BEARING_TRUTH_MISMATCH → that wins over everything
-    reasons_mismatch = {
-        1: REASON_STALE_OBSERVATION,
-        2: REASON_ABSOLUTE_PHASE_UNTRUSTED,
-        3: REASON_BEARING_TRUTH_MISMATCH,
-    }
-    assert AircraftLocaliser._derive_global_rejection_reason(reasons_mismatch) == REASON_BEARING_TRUTH_MISMATCH
 
     # Empty → REASON_NO_ELIGIBLE_RADARS
     assert AircraftLocaliser._derive_global_rejection_reason({}) == REASON_NO_ELIGIBLE_RADARS

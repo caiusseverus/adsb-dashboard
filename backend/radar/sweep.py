@@ -4232,8 +4232,9 @@ class AircraftPositionTracker:
         if entry is None:
             return None
 
-        age = wall_ts - entry["ts"]
-        if abs(age) > _ADSB_POSITION_MAX_AGE_S:
+        projection_horizon_s = wall_ts - entry["ts"]
+        source_age_s = abs(projection_horizon_s)
+        if source_age_s > _ADSB_POSITION_MAX_AGE_S:
             return None  # Too stale
 
         lat = entry["lat"]
@@ -4241,16 +4242,18 @@ class AircraftPositionTracker:
         groundspeed_kts = entry.get("groundspeed_kts")
         track_deg = entry.get("track_deg")
 
-        # If within 1 second, use position directly — direct (non-interpolated)
-        # positions get position_age_seconds = 0.0 per spec.
-        if abs(age) <= 1.0:
+        # If within 1 second, use the source position directly. Freshness still
+        # describes the source fix; no motion projection is applied.
+        if source_age_s <= 1.0:
             return {
                 "lat": lat,
                 "lon": lon,
                 "interpolated": False,
                 "extrapolated": False,
-                "position_age_seconds": 0.0,
-                "source_age_seconds": age,
+                "position_age_seconds": source_age_s,
+                "source_age_seconds": source_age_s,
+                "source_time_offset_seconds": projection_horizon_s,
+                "projection_horizon_seconds": 0.0,
                 "source_wall_ts": entry["ts"],
             }
 
@@ -4258,8 +4261,8 @@ class AircraftPositionTracker:
         if groundspeed_kts is not None and track_deg is not None and groundspeed_kts > 0:
             import math
             v_ms = groundspeed_kts * 0.514444
-            dlat = (v_ms * age * math.cos(math.radians(track_deg))) / 111_320
-            dlon = (v_ms * age * math.sin(math.radians(track_deg))) / (
+            dlat = (v_ms * projection_horizon_s * math.cos(math.radians(track_deg))) / 111_320
+            dlon = (v_ms * projection_horizon_s * math.sin(math.radians(track_deg))) / (
                 111_320 * max(math.cos(math.radians(lat)), 1e-6)
             )
             return {
@@ -4269,23 +4272,26 @@ class AircraftPositionTracker:
                 "extrapolated": True,
                 "groundspeed_kts": groundspeed_kts,
                 "track_deg": track_deg,
-                "position_age_seconds": abs(age),
-                "source_age_seconds": age,
+                "position_age_seconds": source_age_s,
+                "source_age_seconds": source_age_s,
+                "source_time_offset_seconds": projection_horizon_s,
+                "projection_horizon_seconds": projection_horizon_s,
                 "source_wall_ts": entry["ts"],
             }
 
         # No velocity data — use position directly if reasonably fresh
         # Most aircraft don't transmit gs/track, so this is the common case
         # 5 seconds at 200m/s = ~1km position error, acceptable for radar localisation
-        # This is a direct (non-interpolated) use of the position — age = 0.0 per spec.
-        if abs(age) <= 5.0:
+        if source_age_s <= 5.0:
             return {
                 "lat": lat,
                 "lon": lon,
                 "interpolated": False,
                 "extrapolated": False,
-                "position_age_seconds": 0.0,
-                "source_age_seconds": age,
+                "position_age_seconds": source_age_s,
+                "source_age_seconds": source_age_s,
+                "source_time_offset_seconds": projection_horizon_s,
+                "projection_horizon_seconds": 0.0,
                 "source_wall_ts": entry["ts"],
             }
 
@@ -6077,6 +6083,8 @@ class RadarState:
             position_age_seconds = 0.0
             position_extrapolated = False
             position_source_age_s = None
+            position_source_time_offset_s = None
+            position_projection_horizon_s = None
             pos: dict | None = None
             metrics["position_lookup_count"] += 1
             t_position_lookup = time.perf_counter()
@@ -6091,6 +6099,8 @@ class RadarState:
                         position_age_seconds = pos.get("position_age_seconds", 0.0)
                         position_extrapolated = bool(pos.get("extrapolated", False))
                         position_source_age_s = pos.get("source_age_seconds")
+                        position_source_time_offset_s = pos.get("source_time_offset_seconds")
+                        position_projection_horizon_s = pos.get("projection_horizon_seconds")
             except Exception:
                 pass
             finally:
@@ -6142,9 +6152,10 @@ class RadarState:
                     position_interpolated=interpolated,
                     position_extrapolated=position_extrapolated,
                     position_source_age_s=position_source_age_s,
+                    position_projection_horizon_s=position_projection_horizon_s,
                     truth_position_ts_beast_us=(
-                        burst_centroid_us - position_source_age_s * 1_000_000.0
-                        if position_source_age_s is not None else None
+                        burst_centroid_us - position_source_time_offset_s * 1_000_000.0
+                        if position_source_time_offset_s is not None else None
                     ),
                 )
                 if matches_dominant_for_sync:
@@ -10297,6 +10308,7 @@ class RadarState:
         position_interpolated: bool = False,
         position_extrapolated: bool = False,
         position_source_age_s: float | None = None,
+        position_projection_horizon_s: float | None = None,
         truth_position_ts_beast_us: float | None = None,
     ) -> None:
         """Record one burst-centre observation for sync timeline visualisation.
@@ -10368,6 +10380,7 @@ class RadarState:
             position_interpolated=position_interpolated,
             position_extrapolated=position_extrapolated,
             position_source_age_s=position_source_age_s,
+            position_projection_horizon_s=position_projection_horizon_s,
             truth_position_ts_beast_us=truth_position_ts_beast_us,
         )
         timeline_buf.append(obs)
@@ -11826,6 +11839,8 @@ class RadarState:
             position_age_seconds = 0.0
             position_extrapolated = False
             position_source_age_s = None
+            position_source_time_offset_s = None
+            position_projection_horizon_s = None
             pos: dict | None = None
             try:
                 wall_ts = self._estimate_wall_time_from_arrival_us(burst_centroid_us, arrival_us)
@@ -11838,6 +11853,8 @@ class RadarState:
                         position_age_seconds = pos.get("position_age_seconds", 0.0)
                         position_extrapolated = bool(pos.get("extrapolated", False))
                         position_source_age_s = pos.get("source_age_seconds")
+                        position_source_time_offset_s = pos.get("source_time_offset_seconds")
+                        position_projection_horizon_s = pos.get("projection_horizon_seconds")
             except Exception:
                 pass
 
@@ -11880,9 +11897,10 @@ class RadarState:
                         position_interpolated=interpolated,
                         position_extrapolated=position_extrapolated,
                         position_source_age_s=position_source_age_s,
+                        position_projection_horizon_s=position_projection_horizon_s,
                         truth_position_ts_beast_us=(
-                            burst_centroid_us - position_source_age_s * 1_000_000.0
-                            if position_source_age_s is not None else None
+                            burst_centroid_us - position_source_time_offset_s * 1_000_000.0
+                            if position_source_time_offset_s is not None else None
                         ),
                     )
                     if matches_dominant_for_sync:
@@ -15005,8 +15023,12 @@ class RadarState:
                 "position_interpolated": bool(getattr(obs, "position_interpolated", False)),
                 "position_extrapolated": bool(getattr(obs, "position_extrapolated", False)),
                 "position_source_age_ms": (
-                    abs(getattr(obs, "position_source_age_s")) * 1000.0
+                    getattr(obs, "position_source_age_s") * 1000.0
                     if getattr(obs, "position_source_age_s", None) is not None else None
+                ),
+                "position_projection_horizon_ms": (
+                    getattr(obs, "position_projection_horizon_s") * 1000.0
+                    if getattr(obs, "position_projection_horizon_s", None) is not None else None
                 ),
                 "truth_position_ts_beast_us": getattr(obs, "truth_position_ts_beast_us", None),
                 "signal_dbfs": obs.signal_dbfs,
