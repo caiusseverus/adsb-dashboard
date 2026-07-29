@@ -174,7 +174,11 @@ def _automatic_solutions(model) -> list[dict]:
 def _build_combined_solution(candidates: list[dict]) -> dict | None:
     if len(candidates) < 2:
         return None
-    finite = [candidate for candidate in candidates if candidate.get("cep_m") is not None]
+    finite = [
+        candidate
+        for candidate in candidates
+        if candidate.get("valid") and candidate.get("cep_m") is not None
+    ]
     if len(finite) < 2:
         return None
 
@@ -278,7 +282,7 @@ def _build_method_statuses(iid: int, model) -> list[dict]:
             "notes": "No manual position saved",
         })
 
-    if "fm" in solved:
+    if "fm" in solved and solved["fm"].get("valid"):
         fm = solved["fm"]
         methods.append({
             **fm,
@@ -296,7 +300,7 @@ def _build_method_statuses(iid: int, model) -> list[dict]:
     else:
         methods.append({"source": "fm", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"{good_frame_count} usable sweep frames available; no accepted FM solution yet"})
 
-    if "tdoa" in solved:
+    if "tdoa" in solved and solved["tdoa"].get("valid"):
         tdoa = solved["tdoa"]
         methods.append({
             **tdoa,
@@ -312,7 +316,10 @@ def _build_method_statuses(iid: int, model) -> list[dict]:
     else:
         methods.append({"source": "tdoa", "status": "inactive", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"{pair_count} calibration pairs stored, but no active TDOA background solver is running"})
 
-    if "coincident_illumination" in solved:
+    if (
+        "coincident_illumination" in solved
+        and solved["coincident_illumination"].get("valid")
+    ):
         ci = solved["coincident_illumination"]
         methods.append({
             **ci,

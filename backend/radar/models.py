@@ -140,6 +140,12 @@ class RadarIID:
     ci_source: Optional[str] = None
     ci_n_pairs: int = 0
     ci_last_updated: Optional[float] = None
+    ci_valid: bool = False
+    ci_quality: Optional[str] = None
+    ci_provenance: dict = field(default_factory=dict)
+    ci_config_epoch: Optional[int] = None
+    ci_retired_config_epoch: Optional[int] = None
+    ci_solve_epoch: int = 0
     # Runtime-only (not persisted to DB):
     fm_n_observations: int = 0
     fm_window_s: float = 0.0

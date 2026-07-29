@@ -1731,7 +1731,14 @@ def test_get_iid_sweeps_uses_precomputed_sweep_positions_without_relookup(monkey
     monkeypatch.setattr(_cfg, "RADAR_DIAGNOSTICS", True)
     state = RadarState()
     state._models = {
-        7: RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.5, lon=-1.5),
+        7: RadarIID(
+            iid=7,
+            status="SINGLE_RADAR",
+            period_s=4.0,
+            resolution_mode="locked_position",
+            manual_lat=51.5,
+            manual_lon=-1.5,
+        ),
     }
     state._sweep_history = {
         7: deque([
@@ -1866,7 +1873,13 @@ def test_get_iid_sweeps_includes_range_and_azimuth_when_position_is_available(mo
         ])
     }
     state._models = {
-        7: RadarIID(iid=7, status="SINGLE_RADAR", lat=51.0, lon=-1.0),
+        7: RadarIID(
+            iid=7,
+            status="SINGLE_RADAR",
+            resolution_mode="locked_position",
+            manual_lat=51.0,
+            manual_lon=-1.0,
+        ),
     }
 
     def fake_position(_icao: str, _ts_us: int):
@@ -2231,6 +2244,11 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
             ci_lat=51.08,
             ci_lon=-1.08,
             ci_cep_m=1800.0,
+            ci_last_updated=time.time(),
+            ci_valid=True,
+            ci_quality="accepted",
+            ci_config_epoch=1,
+            ci_solve_epoch=1,
             **_fm_authority_metadata(),
         )
     }
@@ -2261,7 +2279,7 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
     methods = {method["source"]: method for method in payload["methods"]}
     assert set(methods) >= {"manual", "fm", "tdoa", "coincident_illumination", "inscribed_angle", "combined"}
     assert methods["fm"]["status"] == "solved"
-    assert methods["tdoa"]["status"] == "solved"
+    assert methods["tdoa"]["status"] == "collecting"
     assert methods["coincident_illumination"]["status"] == "solved"
     assert methods["combined"]["status"] == "solved"
     assert methods["combined"]["authority_eligible"] is False
@@ -2328,7 +2346,12 @@ def test_get_iid_location_can_return_coincident_solution():
             ci_lon=-1.25,
             ci_cep_m=1500.0,
             ci_n_pairs=9,
-            ci_last_updated=1234.0,
+            ci_last_updated=time.time(),
+            ci_valid=True,
+            ci_quality="accepted",
+            ci_config_epoch=1,
+            ci_solve_epoch=1,
+            position_config_epoch=1,
         )
     }
 

@@ -90,6 +90,16 @@ def _config_epoch(model: Any, source: str) -> int | None:
         return None
 
 
+def _explicit_config_epoch(model: Any, field: str) -> int | None:
+    value = getattr(model, field, None)
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _none_position(reason: str = "unavailable") -> RadarPosition:
     return RadarPosition(
         source="none",
@@ -111,12 +121,42 @@ class RadarPositionResolver:
         self,
         *,
         fm_max_age_s: float = 120.0,
+        ci_max_age_s: float = 120.0,
         future_clock_skew_s: float = 5.0,
         now_fn: Callable[[], float] = time.time,
     ) -> None:
         self._fm_max_age_s = fm_max_age_s
+        self._ci_max_age_s = ci_max_age_s
         self._future_clock_skew_s = future_clock_skew_s
         self._now_fn = now_fn
+
+    def _ci_eligibility(self, model: Any) -> tuple[bool, str | None]:
+        if not bool(getattr(model, "ci_valid", False)):
+            return False, "solver_invalid"
+        quality = str(getattr(model, "ci_quality", "") or "")
+        if quality not in {"accepted", "operational"}:
+            return False, "quality_ineligible"
+        updated_at = _optional_timestamp(getattr(model, "ci_last_updated", None))
+        if updated_at is None:
+            return False, "missing_updated_at"
+        age_s = self._now_fn() - updated_at
+        if age_s < -self._future_clock_skew_s:
+            return False, "future_updated_at"
+        if age_s > self._ci_max_age_s:
+            return False, "stale"
+        config_epoch = _explicit_config_epoch(model, "ci_config_epoch")
+        current_epoch = _config_epoch(model, "position")
+        retired_epoch = _explicit_config_epoch(model, "ci_retired_config_epoch")
+        if (
+            config_epoch is None
+            or current_epoch is None
+            or config_epoch != current_epoch
+            or config_epoch == retired_epoch
+        ):
+            return False, "config_epoch_mismatch"
+        if int(getattr(model, "ci_solve_epoch", 0) or 0) <= 0:
+            return False, "missing_solve_epoch"
+        return True, None
 
     def _fm_eligibility(self, model: Any) -> tuple[bool, str | None]:
         if not bool(getattr(model, "fm_valid", False)):
@@ -132,7 +172,7 @@ class RadarPositionResolver:
             return False, "future_updated_at"
         if age_s > self._fm_max_age_s:
             return False, "stale"
-        config_epoch = _config_epoch(model, "fm")
+        config_epoch = _explicit_config_epoch(model, "fm_config_epoch")
         current_epoch = _config_epoch(model, "position")
         if config_epoch is None or current_epoch is None or config_epoch != current_epoch:
             return False, "config_epoch_mismatch"
@@ -151,20 +191,26 @@ class RadarPositionResolver:
             getattr(model, "ci_lon", None),
         )
         if ci_coordinates is not None:
+            ci_valid, invalid_reason = self._ci_eligibility(model)
+            provenance = dict(getattr(model, "ci_provenance", None) or {})
+            provenance.update({
+                "method": "coincident_illumination",
+                "solver_source": getattr(model, "ci_source", None),
+                "n_pairs": int(getattr(model, "ci_n_pairs", 0) or 0),
+                "solve_epoch": int(getattr(model, "ci_solve_epoch", 0) or 0),
+            })
+            if invalid_reason is not None:
+                provenance["ineligible_reason"] = invalid_reason
             candidates.append(RadarPosition(
                 source="coincident_illumination",
                 lat=ci_coordinates[0],
                 lon=ci_coordinates[1],
                 cep_m=_optional_cep(getattr(model, "ci_cep_m", None)),
                 updated_at=_optional_timestamp(getattr(model, "ci_last_updated", None)),
-                config_epoch=_config_epoch(model, "ci"),
-                valid=True,
-                quality="estimated",
-                provenance={
-                    "method": "coincident_illumination",
-                    "solver_source": getattr(model, "ci_source", None),
-                    "n_pairs": int(getattr(model, "ci_n_pairs", 0) or 0),
-                },
+                config_epoch=_explicit_config_epoch(model, "ci_config_epoch"),
+                valid=ci_valid,
+                quality=str(getattr(model, "ci_quality", None) or "unavailable"),
+                provenance=provenance,
             ))
 
         fm_coordinates = _valid_coordinates(
@@ -188,7 +234,7 @@ class RadarPositionResolver:
                 lon=fm_coordinates[1],
                 cep_m=_optional_cep(getattr(model, "fm_cep_m", None)),
                 updated_at=_optional_timestamp(getattr(model, "fm_updated_ts", None)),
-                config_epoch=_config_epoch(model, "fm"),
+                config_epoch=_explicit_config_epoch(model, "fm_config_epoch"),
                 valid=fm_valid,
                 quality=str(getattr(model, "fm_quality", None) or "unavailable"),
                 provenance=provenance,
@@ -206,11 +252,12 @@ class RadarPositionResolver:
                 cep_m=_optional_cep(getattr(model, "cep_m", None)),
                 updated_at=_optional_timestamp(getattr(model, "last_updated", None)),
                 config_epoch=_config_epoch(model, "tdoa"),
-                valid=True,
-                quality="estimated",
+                valid=False,
+                quality="solver_disabled",
                 provenance={
                     "method": "tdoa",
                     "n_pairs": int(getattr(model, "n_pairs", 0) or 0),
+                    "ineligible_reason": "solver_disabled",
                 },
             ))
 

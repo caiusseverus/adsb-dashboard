@@ -575,6 +575,61 @@ class TestRadarResolutionControlFields:
 
 
 class TestCoincidentIlluminationFields:
+    def test_ci_authority_metadata_round_trips_through_db(self, db):
+        from radar.models import RadarIID
+        from radar.sweep import RadarState
+
+        model = RadarIID(
+            iid=76,
+            ci_lat=51.4001,
+            ci_lon=-1.4002,
+            ci_cep_m=1800.0,
+            ci_source="coincident_intersection",
+            ci_n_pairs=12,
+            ci_last_updated=4000.0,
+            ci_valid=True,
+            ci_quality="accepted",
+            ci_provenance={"seed_source": "forward_model"},
+            ci_config_epoch=55,
+            ci_retired_config_epoch=54,
+            ci_solve_epoch=3,
+            position_config_epoch=55,
+        )
+        db.upsert_radar_iid(model)
+
+        rows = db.load_radar_iids()
+        state = RadarState()
+        state.load_from_db(rows)
+        loaded = state._models[76]
+
+        assert loaded.ci_valid is True
+        assert loaded.ci_quality == "accepted"
+        assert loaded.ci_provenance == {"seed_source": "forward_model"}
+        assert loaded.ci_config_epoch == 55
+        assert loaded.ci_retired_config_epoch == 54
+        assert loaded.ci_solve_epoch == 3
+
+    def test_legacy_ci_coordinates_load_as_diagnostic_only(self):
+        from radar.sweep import RadarState
+
+        state = RadarState()
+        state.load_from_db([{
+            "iid": 78,
+            "ci_lat": 51.2,
+            "ci_lon": -0.3,
+            "ci_cep_m": 1800.0,
+            "ci_source": "legacy_solver",
+            "ci_last_updated": 5000.0,
+            "last_updated": 5000.0,
+        }])
+
+        loaded = state._models[78]
+        assert loaded.ci_valid is False
+        assert loaded.ci_quality == "legacy_unverified"
+        assert loaded.ci_config_epoch is None
+        assert loaded.ci_solve_epoch == 0
+        assert loaded.ci_provenance == {"migration": "legacy_metadata_missing"}
+
     def test_ci_fields_round_trip_through_db(self, db):
         from radar.models import RadarIID
         from radar.sweep import RadarState

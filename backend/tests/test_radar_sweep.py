@@ -951,8 +951,9 @@ def test_get_burst_sync_timeline_includes_go_evidence_in_diagnostic_timeline(mon
         iid=7,
         status="SINGLE_RADAR",
         period_s=4.0,
-        lat=51.0,
-        lon=0.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
     )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
@@ -1025,8 +1026,9 @@ def test_update_go_burst_fired_records_immutable_burst_event(monkeypatch):
         iid=7,
         status="SINGLE_RADAR",
         period_s=4.0,
-        lat=51.0,
-        lon=0.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
     )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
@@ -1274,7 +1276,14 @@ def test_go_evidence_stored_diagnostically_not_as_sync_input(monkeypatch):
     """Go burst evidence must be stored in diagnostic deques only, not in the
     live sync observation pool (_live_aligned_burst_obs)."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7, period_s=4.0, phase_epoch_us=0.0, phase_offset_deg=0.0,
         sync_quality=1.0, sync_jitter_deg=3.0, last_sync_update_ts=1_000.0,
@@ -1307,7 +1316,14 @@ def test_go_burst_fired_bridges_into_aligned_obs_and_triggers_solver(monkeypatch
     _update_simple_live_sync_state when geometry and period are available
     and the burst is dominant-family."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7, period_s=4.0, phase_epoch_us=0.0, phase_offset_deg=0.0,
         sync_quality=1.0, sync_jitter_deg=3.0, last_sync_update_ts=1_000.0,
@@ -4927,7 +4943,14 @@ def test_update_go_burst_fired_bridges_aligned_obs_and_calls_solver(monkeypatch)
     Python sync solver when geometry and period are available and the burst is
     dominant-family."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7, period_s=4.0, phase_epoch_us=0.0, phase_offset_deg=0.0,
         sync_quality=1.0, sync_jitter_deg=3.0, last_sync_update_ts=1_000.0,
@@ -4951,7 +4974,14 @@ def test_update_go_burst_fired_does_not_call_solver_for_non_dominant_burst(monke
     """Go burst events: the Python sync solver is not invoked for
     non-dominant-family bursts."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7, period_s=4.0, phase_epoch_us=0.0, phase_offset_deg=0.0,
         sync_quality=1.0, sync_jitter_deg=3.0, last_sync_update_ts=1_000.0,
@@ -8632,7 +8662,14 @@ def test_go_residual_recording_works_with_usable_false_when_period_valid(monkeyp
     state = RadarState()
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
         period_s=4.0,
@@ -9128,7 +9165,14 @@ def test_contamination_detection_evaluates_from_go_path_residual_events(monkeypa
     state = RadarState()
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-    state._models[99] = RadarIID(iid=99, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[99] = RadarIID(
+        iid=99,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[99] = LiveSyncState(
         iid=99,
         period_s=4.0,
@@ -10412,6 +10456,39 @@ def test_go_fm_unavailable_state_is_not_authoritative():
     assert position["cep_m"] is None
     assert position["valid"] is False
     assert position["authority_eligible"] is False
+
+
+def test_coincident_update_stamps_authority_metadata_and_reset_retires_it():
+    state = RadarState()
+    state._models[23] = RadarIID(
+        iid=23,
+        fm_config_epoch=701,
+        fm_solve_epoch=4,
+        position_config_epoch=701,
+    )
+
+    state.update_coincident_location(
+        iid=23,
+        lat=51.5,
+        lon=-0.1,
+        cep_m=900.0,
+        n_pairs=8,
+    )
+
+    model = state._models[23]
+    assert model.ci_valid is True
+    assert model.ci_quality == "accepted"
+    assert model.ci_config_epoch == 701
+    assert model.ci_solve_epoch == 1
+    assert model.ci_provenance["seed_config_epoch"] == 701
+    assert model.ci_provenance["seed_solve_epoch"] == 4
+
+    assert state.reset_forward_model(23) is True
+    assert model.ci_valid is False
+    assert model.ci_quality == "reset"
+    assert model.ci_config_epoch is None
+    assert model.ci_retired_config_epoch == 701
+    assert model.ci_solve_epoch == 0
 
 
 def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
