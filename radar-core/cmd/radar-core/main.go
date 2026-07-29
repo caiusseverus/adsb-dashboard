@@ -487,9 +487,9 @@ func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
 	}
 
 	popDiag := e.computeSyncPopulationDiagnostics(s, f.ICAO, f.CentroidUS)
-	nAircraft := popDiag.positionedAircraftCount
-	if nAircraft < 1 {
-		nAircraft = 1
+	effectiveAircraftCount := popDiag.positionedAircraftCount
+	if effectiveAircraftCount < 1 {
+		effectiveAircraftCount = 1
 	}
 	if s.Sync != nil {
 		s.Sync.SetLastUpdateEpochInputDiagnostics(
@@ -515,16 +515,12 @@ func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
 	if s.Sync != nil {
 		s.Sync.LastUpdateEpochRefPosMissingReason = refPosMissingReason
 	}
-	s.UpdateSyncEpoch(f.CentroidUS, phaseOffsetDeg, nAircraft, refPosAgeS)
+	s.UpdateSyncEpoch(f.CentroidUS, phaseOffsetDeg, effectiveAircraftCount, refPosAgeS)
 	e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
 }
 
 func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint32, refEpochUS float64) syncPopulationDiagnostics {
-	diag := syncPopulationDiagnostics{
-		rawCandidateAircraftCount: 1,
-		positionedAircraftCount:   1,
-		dominantAircraftCount:     1,
-	}
+	var diag syncPopulationDiagnostics
 	periodS := 4.0
 	if p := s.OperationalPeriodSnapshot(); p != nil && *p > 0 {
 		periodS = *p
@@ -558,15 +554,6 @@ func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint3
 	diag.rawCandidateAircraftCount = len(windowSummary.WindowICAOs)
 	diag.positionedAircraftCount = len(seenPositioned)
 	diag.dominantAircraftCount = len(seenDominant)
-	if diag.rawCandidateAircraftCount == 0 {
-		diag.rawCandidateAircraftCount = 1
-	}
-	if diag.positionedAircraftCount == 0 {
-		diag.positionedAircraftCount = 1
-	}
-	if diag.dominantAircraftCount == 0 {
-		diag.dominantAircraftCount = 1
-	}
 	if windowSummary.RetainedICAOs > len(windowSummary.WindowICAOs) {
 		diag.excludedOutsideWindow = windowSummary.RetainedICAOs - len(windowSummary.WindowICAOs)
 	}

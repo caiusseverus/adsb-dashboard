@@ -221,21 +221,31 @@ func TestComputeSyncPopulationDiagnostics_MatchesLegacyWindowSemantics(t *testin
 	want.rawCandidateAircraftCount = len(seenRaw)
 	want.positionedAircraftCount = len(seenPositioned)
 	want.dominantAircraftCount = len(seenDominant)
-	if want.rawCandidateAircraftCount == 0 {
-		want.rawCandidateAircraftCount = 1
-	}
-	if want.positionedAircraftCount == 0 {
-		want.positionedAircraftCount = 1
-	}
-	if want.dominantAircraftCount == 0 {
-		want.dominantAircraftCount = 1
-	}
 	if snap.BurstRecordsICAOs > len(seenRaw) {
 		want.excludedOutsideWindow = snap.BurstRecordsICAOs - len(seenRaw)
 	}
 
 	if got != want {
 		t.Fatalf("diag=%+v, want %+v", got, want)
+	}
+}
+
+func TestComputeSyncPopulationDiagnostics_PreservesObservedZeros(t *testing.T) {
+	e := newEngine()
+	s := iid.NewIIDState(10)
+	base := 4.0
+	s.SetBasePeriod(base)
+
+	got := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_000_000.0)
+
+	if got.rawCandidateAircraftCount != 0 {
+		t.Fatalf("raw candidate count=%d, want 0", got.rawCandidateAircraftCount)
+	}
+	if got.positionedAircraftCount != 0 {
+		t.Fatalf("positioned count=%d, want 0", got.positionedAircraftCount)
+	}
+	if got.dominantAircraftCount != 0 {
+		t.Fatalf("dominant count=%d, want 0", got.dominantAircraftCount)
 	}
 }
 

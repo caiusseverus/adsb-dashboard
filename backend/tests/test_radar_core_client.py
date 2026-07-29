@@ -1198,7 +1198,7 @@ def test_drain_sends_latest_position_only(tmp_path):
 
         deadline = time.time() + 5.0
         while time.time() < deadline:
-            if client.stats()["position_updates_sent"] >= 2:
+            if position_msgs:
                 break
             time.sleep(0.05)
 
