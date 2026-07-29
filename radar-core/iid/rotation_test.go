@@ -6,6 +6,32 @@ import (
 	"time"
 )
 
+func TestClassifyFamilyTriState(t *testing.T) {
+	family := &ICAOFamily{
+		FoldedICAOs:   map[uint32]struct{}{0xAAAAAA: {}},
+		ResidualICAOs: map[uint32]struct{}{0xBBBBBB: {}},
+	}
+
+	tests := []struct {
+		name   string
+		family *ICAOFamily
+		icao   uint32
+		want   FamilyEligibility
+	}{
+		{name: "missing model", family: nil, icao: 0xAAAAAA, want: FamilyUnknown},
+		{name: "dominant member", family: family, icao: 0xAAAAAA, want: FamilyEligible},
+		{name: "residual member", family: family, icao: 0xBBBBBB, want: FamilyIneligible},
+		{name: "unclassified new ICAO", family: family, icao: 0xCCCCCC, want: FamilyUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ClassifyFamily(tt.family, tt.icao); got != tt.want {
+				t.Fatalf("ClassifyFamily()=%q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // makeBursts builds a BurstRecord slice for one ICAO with evenly-spaced centroids.
 func makeBursts(icao uint32, startUS float64, periodUS float64, count int) []BurstRecord {
 	records := make([]BurstRecord, count)

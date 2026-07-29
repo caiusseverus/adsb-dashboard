@@ -1080,6 +1080,66 @@ def test_update_go_burst_fired_records_immutable_burst_event(monkeypatch):
     assert timeline["recorded_event_diagnostics"]["recorded_burst_event_count_in_window"] == 1
 
 
+def test_go_family_eligibility_is_tri_state_and_unknown_fails_closed(monkeypatch):
+    state = RadarState()
+    now_ts = 1_000.0
+    monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
+    state._live_sync_states[7] = LiveSyncState(
+        iid=7,
+        period_s=4.0,
+        phase_epoch_us=0.0,
+        phase_offset_deg=0.0,
+        sync_quality=1.0,
+        sync_jitter_deg=3.0,
+        last_sync_update_ts=now_ts,
+        source="go_frame_sync",
+        usable=True,
+    )
+
+    state.update_go_burst_fired({
+        "i": 7,
+        "c": int("BBBBBB", 16),
+        "cu": 8_200_000.0,
+        "n": 4,
+        "la": 51.1,
+        "lo": 0.2,
+        "pa": 0.3,
+        "df": True,
+        "fe": "unknown",
+    })
+
+    evidence = state._go_evidence_event_snapshot(iid=7)[0]
+    assert evidence["family_eligibility"] == "unknown"
+    assert evidence["dominant_family"] is False
+    assert list(state._live_aligned_burst_obs.get(7, ())) == []
+    recorded = state.get_burst_sync_timeline(7, window_s=60.0)["recorded_observations"]
+    assert recorded[0]["sync_update_eligible"] is False
+
+
+def test_legacy_positive_family_boolean_translates_to_eligible():
+    state = RadarState()
+
+    entry = state._normalise_go_track_observation({
+        "iid": 7,
+        "icao": int("BBBBBB", 16),
+        "arrival_us": 8_200_000.0,
+        "wall_ts": 1_000.0,
+        "dominant_family": True,
+    })
+
+    assert entry is not None
+    assert entry["family_eligibility"] == "eligible"
+    assert entry["dominant_family"] is True
+
+
 def test_recorded_go_burst_event_retained_without_radar_position(monkeypatch):
     state = RadarState()
     now_ts = 1_000.0

@@ -371,6 +371,22 @@ class TestIIDStateDecode:
         assert d["rc"] is None
 
 
+class TestBurstFamilyEligibility:
+    def test_tri_state_field_is_preserved(self):
+        d = _make_outbound({
+            "t": P.MSG_BURST_FIRED,
+            "i": 7,
+            "c": 0xAAAAAA,
+            "cu": 1_000_000.0,
+            "n": 3,
+            "df": False,
+            "fe": "unknown",
+        })
+
+        assert d["df"] is False
+        assert d["fe"] == "unknown"
+
+
 class TestHealthDecode:
     def test_full(self):
         d = _make_outbound({

@@ -88,6 +88,7 @@ type EvidenceEvent struct {
 	TruthLon              *float64 `codec:"truth_lon" json:"truth_lon"`
 	PositionAgeS          *float32 `codec:"position_age_s" json:"position_age_s"`
 	DominantFamily        bool     `codec:"dominant_family" json:"dominant_family"`
+	FamilyEligibility     string   `codec:"family_eligibility" json:"family_eligibility"`
 	AssociationConfidence float32  `codec:"association_confidence" json:"association_confidence"`
 }
 
@@ -103,6 +104,7 @@ type TrackObservation struct {
 	PositionAgeS          *float32 `codec:"position_age_s" json:"position_age_s"`
 	AssociationConfidence float32  `codec:"association_confidence" json:"association_confidence"`
 	DominantFamily        bool     `codec:"dominant_family" json:"dominant_family"`
+	FamilyEligibility     string   `codec:"family_eligibility" json:"family_eligibility"`
 }
 
 // StageProfile is one exported timing aggregate.

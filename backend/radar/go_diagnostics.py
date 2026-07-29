@@ -110,10 +110,20 @@ def normalise_go_anchor_candidates(entries: list | None) -> list[dict]:
     return results
 
 
+def _family_eligibility(entry: dict) -> str:
+    value = str(entry.get("family_eligibility") or "").lower()
+    if value in {"unknown", "eligible", "ineligible"}:
+        return value
+    # Old captures only distinguish positive membership. Missing/false cannot
+    # safely distinguish unknown from ineligible and therefore fail closed.
+    return "eligible" if bool(entry.get("dominant_family")) else "unknown"
+
+
 def normalise_go_track_observation(entry: dict) -> dict | None:
     if not isinstance(entry, dict):
         return None
     try:
+        family_eligibility = _family_eligibility(entry)
         return {
             "iid": int(entry["iid"]),
             "icao": f"{int(entry['icao']):06X}",
@@ -124,7 +134,8 @@ def normalise_go_track_observation(entry: dict) -> dict | None:
             "truth_lon": float(entry["truth_lon"]) if entry.get("truth_lon") is not None else None,
             "position_age_seconds": float(entry["position_age_s"]) if entry.get("position_age_s") is not None else None,
             "association_confidence": float(entry.get("association_confidence") or 0.0),
-            "dominant_family": bool(entry.get("dominant_family")),
+            "dominant_family": family_eligibility == "eligible",
+            "family_eligibility": family_eligibility,
         }
     except Exception:
         return None
@@ -208,6 +219,7 @@ def normalise_go_evidence_event(entry: dict) -> dict | None:
     if not isinstance(entry, dict):
         return None
     try:
+        family_eligibility = _family_eligibility(entry)
         return {
             "kind": str(entry.get("kind") or "burst_fired"),
             "iid": int(entry["iid"]),
@@ -229,7 +241,8 @@ def normalise_go_evidence_event(entry: dict) -> dict | None:
             "truth_lon": float(entry["truth_lon"]) if entry.get("truth_lon") is not None else None,
             "position_age_seconds": float(entry["position_age_s"]) if entry.get("position_age_s") is not None else None,
             "association_confidence": float(entry.get("association_confidence") or 0.0),
-            "dominant_family": bool(entry.get("dominant_family")),
+            "dominant_family": family_eligibility == "eligible",
+            "family_eligibility": family_eligibility,
         }
     except Exception:
         return None

@@ -26,9 +26,9 @@ type icaoResult struct {
 }
 
 type seriesCandidate struct {
-	PeriodS     float64
-	NIntervals  int
-	StdS        float64
+	PeriodS    float64
+	NIntervals int
+	StdS       float64
 }
 
 type snapResult struct {
@@ -56,8 +56,32 @@ type candidateEval struct {
 
 // ICAOFamily classifies an ICAO's family membership relative to the dominant period.
 type ICAOFamily struct {
-	FoldedICAOs  map[uint32]struct{} // ICAOs that fold into the dominant period
+	FoldedICAOs   map[uint32]struct{} // ICAOs that fold into the dominant period
 	ResidualICAOs map[uint32]struct{} // ICAOs that don't fit any family
+}
+
+type FamilyEligibility string
+
+const (
+	FamilyUnknown    FamilyEligibility = "unknown"
+	FamilyEligible   FamilyEligibility = "eligible"
+	FamilyIneligible FamilyEligibility = "ineligible"
+)
+
+// ClassifyFamily returns an explicit tri-state membership. A missing family
+// model or an ICAO absent from both sets remains unknown; callers must choose
+// any bootstrap policy explicitly rather than treating it as dominant.
+func ClassifyFamily(family *ICAOFamily, icao uint32) FamilyEligibility {
+	if family == nil {
+		return FamilyUnknown
+	}
+	if _, ok := family.FoldedICAOs[icao]; ok {
+		return FamilyEligible
+	}
+	if _, ok := family.ResidualICAOs[icao]; ok {
+		return FamilyIneligible
+	}
+	return FamilyUnknown
 }
 
 // AnalyseBurstRecords runs the full rotation model derivation on a snapshot

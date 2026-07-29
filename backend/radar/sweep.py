@@ -9018,6 +9018,7 @@ class RadarState:
             "position_age_s": burst_dict.get("pa"),
             "association_confidence": 1.0 if burst_dict.get("la") is not None and burst_dict.get("lo") is not None else 0.0,
             "dominant_family": burst_dict.get("df"),
+            "family_eligibility": burst_dict.get("fe"),
         })
         if entry is None:
             return
@@ -9042,6 +9043,7 @@ class RadarState:
             "position_age_s": burst_dict.get("pa"),
             "association_confidence": entry["association_confidence"],
             "dominant_family": burst_dict.get("df"),
+            "family_eligibility": burst_dict.get("fe"),
         })
         with self._lock:
             self._go_track_observations.append(entry)
@@ -10912,7 +10914,8 @@ class RadarState:
         abs_res = abs(residual_deg)
         residual_class = self._classify_sync_residual(abs_res) if bearing_deg is not None else "rejected"
         fit_reject_reason = None
-        sync_update_eligible = bool(evidence.get("sync_eligible", evidence.get("dominant_family", False)))
+        family_eligibility = str(evidence.get("family_eligibility") or "unknown")
+        sync_update_eligible = family_eligibility == "eligible"
         pos_age_s = evidence.get("position_age_seconds")
         if not sync_update_eligible:
             fit_reject_reason = "not_sync_update_eligible"
@@ -10960,7 +10963,7 @@ class RadarState:
         )
         _obs_geometry_ok = geometry_available and bearing_deg is not None
         _obs_period_ok = sync is not None and _finite_positive(getattr(sync, "period_s", None))
-        _obs_dominant = bool(evidence.get("sync_eligible", evidence.get("dominant_family", False)))
+        _obs_dominant = sync_update_eligible
         _bridge_aligned = _obs_geometry_ok and _obs_period_ok and _obs_dominant
         if _bridge_aligned:
             _aligned_period_s = float(getattr(sync, "period_s", 0.0))
@@ -10988,21 +10991,6 @@ class RadarState:
                 pos_age_s=float(pos_age_s or 0.0),
                 period_s=_aligned_period_s,
             )
-        if _obs_geometry_ok and _obs_period_ok:
-            self._record_aligned_burst_sync_obs(
-                iid=iid,
-                icao=str(evidence.get("icao") or ""),
-                burst_centroid_us=float(centroid_us),
-                radar_lat=float(radar_lat),
-                radar_lon=float(radar_lon),
-                aircraft_lat=float(truth_lat),
-                aircraft_lon=float(truth_lon),
-                n_replies=int(evidence.get("n_replies") or 0),
-                signal_dbfs=evidence.get("signal_dbfs"),
-                pos_age_s=float(pos_age_s or 0.0),
-                period_s=_aligned_period_s,
-            )
-
     @staticmethod
     def _score_sync_burst_observation(obs: AlignedBurstSyncObs) -> float:
         """Quality weight for one aligned burst observation. Higher = more influence.

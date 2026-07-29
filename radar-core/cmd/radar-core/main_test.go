@@ -126,6 +126,33 @@ func TestComputeSyncPopulationDiagnostics_UsesBurstNeighborhoodPositionedDominan
 	}
 }
 
+func TestBurstFamilyEligibilityUsesOneTriStateContract(t *testing.T) {
+	s := iid.NewIIDState(7)
+	if got := burstFamilyEligibility(s, 0xAAAAAA); got != iid.FamilyUnknown {
+		t.Fatalf("missing family eligibility=%q, want unknown", got)
+	}
+
+	base := 4.0
+	s.SetBasePeriod(base)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &base,
+		Family: &iid.ICAOFamily{
+			FoldedICAOs:   map[uint32]struct{}{0xAAAAAA: {}},
+			ResidualICAOs: map[uint32]struct{}{0xBBBBBB: {}},
+		},
+	})
+
+	if got := burstFamilyEligibility(s, 0xAAAAAA); got != iid.FamilyEligible {
+		t.Fatalf("dominant family eligibility=%q, want eligible", got)
+	}
+	if got := burstFamilyEligibility(s, 0xBBBBBB); got != iid.FamilyIneligible {
+		t.Fatalf("residual family eligibility=%q, want ineligible", got)
+	}
+	if got := burstFamilyEligibility(s, 0xCCCCCC); got != iid.FamilyUnknown {
+		t.Fatalf("unclassified family eligibility=%q, want unknown", got)
+	}
+}
+
 func TestComputeSyncPopulationDiagnostics_MatchesLegacyWindowSemantics(t *testing.T) {
 	e := newEngine()
 	s := iid.NewIIDState(9)

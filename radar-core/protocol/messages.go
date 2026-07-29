@@ -116,6 +116,7 @@ type BurstFired struct {
 	RangeNM            *float32 `codec:"rn"`
 	PosAgeS            *float32 `codec:"pa"`
 	DominantFamily     bool     `codec:"df"`
+	FamilyEligibility  string   `codec:"fe"`
 }
 
 // BurstFiredBatch wraps already-normalised BurstFired events to reduce

@@ -261,6 +261,27 @@ func TestBurstFiredBatchRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBurstFiredFamilyEligibilityRoundTrip(t *testing.T) {
+	orig := &protocol.BurstFired{
+		MsgType:           protocol.MsgBurstFired,
+		IID:               2,
+		ICAO:              0x3C4B4A,
+		CentroidUS:        9876543210.75,
+		NReplies:          5,
+		DominantFamily:    false,
+		FamilyEligibility: "unknown",
+	}
+
+	got := roundTrip(t, orig).(*protocol.BurstFired)
+
+	if got.FamilyEligibility != "unknown" {
+		t.Fatalf("FamilyEligibility=%q, want unknown", got.FamilyEligibility)
+	}
+	if got.DominantFamily {
+		t.Fatal("unknown family must not project to dominant=true")
+	}
+}
+
 func TestFMFrameResultRoundTrip(t *testing.T) {
 	orig := &protocol.FMFrameResult{
 		MsgType:                  protocol.MsgFMFrameResult,

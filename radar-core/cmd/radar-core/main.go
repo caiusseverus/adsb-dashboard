@@ -455,13 +455,8 @@ func (e *engine) maybeObserveDF11Verification(s *iid.IIDState, f *burst.FiredBur
 		return
 	}
 	observedBearingDeg := bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, pos.Lat, pos.Lon)
-	dominantFamily := false
-	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
-		_, dominantFamily = family.FoldedICAOs[f.ICAO]
-	} else {
-		dominantFamily = true
-	}
-	if !dominantFamily {
+	familyEligibility := burstFamilyEligibility(s, f.ICAO)
+	if familyEligibility != iid.FamilyEligible {
 		return
 	}
 	s.RecordDF11VerificationObservation(f.CentroidUS, f.ICAO, observedBearingDeg)
@@ -603,15 +598,11 @@ func (e *engine) maybeObserveRefinementResidual(s *iid.IIDState, f *burst.FiredB
 	if ok {
 		nAircraft = b.ActiveICAOs()
 	}
-	dominantFamily := false
-	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
-		_, dominantFamily = family.FoldedICAOs[f.ICAO]
-	} else {
-		// If family gating is unavailable, treat observations as eligible-soft
-		// rather than deadlocking refinement to zero observations.
-		dominantFamily = true
+	familyEligibility := burstFamilyEligibility(s, f.ICAO)
+	if familyEligibility != iid.FamilyEligible {
+		return
 	}
-	s.RecordBurstResidualObservation(f.CentroidUS, f.ICAO, observedBearingDeg, nAircraft, refPosAgeS, dominantFamily)
+	s.RecordBurstResidualObservation(f.CentroidUS, f.ICAO, observedBearingDeg, nAircraft, refPosAgeS, true)
 }
 
 func bearingDeg(lat1, lon1, lat2, lon2 float64) float64 {
@@ -650,10 +641,8 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 		posAge := float32(rcclock.Since(pos.TS).Seconds())
 		posAgePtr = &posAge
 	}
-	dominantFamily := false
-	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
-		_, dominantFamily = family.FoldedICAOs[f.ICAO]
-	}
+	familyEligibility := burstFamilyEligibility(s, f.ICAO)
+	dominantFamily := familyEligibility == iid.FamilyEligible
 	simpleCentroid := f.SimpleCentroidUS
 	centroidDelta := f.CentroidDeltaUS
 	firstReply := f.FirstReplyUS
@@ -685,6 +674,7 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 		Lon:                lonPtr,
 		PosAgeS:            posAgePtr,
 		DominantFamily:     dominantFamily,
+		FamilyEligibility:  string(familyEligibility),
 	})
 }
 
@@ -704,10 +694,8 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		posAgePtr = &posAge
 		assoc = 1.0
 	}
-	dominantFamily := false
-	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
-		_, dominantFamily = family.FoldedICAOs[f.ICAO]
-	}
+	familyEligibility := burstFamilyEligibility(s, f.ICAO)
+	dominantFamily := familyEligibility == iid.FamilyEligible
 	wallTS := rcclock.UnixSeconds()
 	track := rcexport.TrackObservation{
 		IID:                   f.IID,
@@ -720,6 +708,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		PositionAgeS:          posAgePtr,
 		AssociationConfidence: assoc,
 		DominantFamily:        dominantFamily,
+		FamilyEligibility:     string(familyEligibility),
 	}
 	tExport := time.Now()
 	e.exports.RecordBurstActivity(track, rcexport.EvidenceEvent{
@@ -749,9 +738,17 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		TruthLon:              lonPtr,
 		PositionAgeS:          posAgePtr,
 		DominantFamily:        dominantFamily,
+		FamilyEligibility:     string(familyEligibility),
 		AssociationConfidence: assoc,
 	})
 	e.profiler.Observe("evidence_export", time.Since(tExport))
+}
+
+func burstFamilyEligibility(s *iid.IIDState, icao uint32) iid.FamilyEligibility {
+	if s == nil {
+		return iid.FamilyUnknown
+	}
+	return iid.ClassifyFamily(s.FamilySnapshot(), icao)
 }
 
 func (e *engine) recordSweepFrame(frameMsg *protocol.FrameReady) {
