@@ -49,9 +49,9 @@ type Writer struct {
 	ipcDebug     bool
 	closed       bool
 	observer     MetricsObserver
-	highQueue    []*queuedItem
-	normalQueue  []*queuedItem
-	lowQueue     []*queuedItem
+	highQueue    itemQueue
+	normalQueue  itemQueue
+	lowQueue     itemQueue
 	lowByKey     map[string]*queuedItem
 	burstPending *queuedItem
 	burstTimer   *time.Timer
@@ -68,6 +68,108 @@ type queuedItem struct {
 	snapshotData *snapshotBatch
 	burstData    *burstBatch
 	superseded   int
+}
+
+type itemQueue struct {
+	slots           []*queuedItem
+	head            int
+	length          int
+	estimatedBytes  int
+	messagesByLabel map[string]int
+}
+
+func newItemQueue(capacity int) itemQueue {
+	return itemQueue{
+		slots:           make([]*queuedItem, capacity),
+		messagesByLabel: make(map[string]int),
+	}
+}
+
+func (q *itemQueue) Len() int {
+	return q.length
+}
+
+func (q *itemQueue) Front() *queuedItem {
+	if q.length == 0 {
+		return nil
+	}
+	return q.slots[q.head]
+}
+
+func (q *itemQueue) Push(item *queuedItem, frameBytes int) bool {
+	if item == nil || q.length >= len(q.slots) {
+		return false
+	}
+	tail := (q.head + q.length) % len(q.slots)
+	q.slots[tail] = item
+	q.length++
+	q.adjustMessages(item.label, item.messageCount(), frameBytes)
+	return true
+}
+
+func (q *itemQueue) Pop(frameBytes int) *queuedItem {
+	if q.length == 0 {
+		return nil
+	}
+	item := q.slots[q.head]
+	q.slots[q.head] = nil
+	q.head = (q.head + 1) % len(q.slots)
+	q.length--
+	if item != nil {
+		q.adjustMessages(item.label, -item.messageCount(), frameBytes)
+	}
+	if q.length == 0 {
+		q.head = 0
+	}
+	return item
+}
+
+func (q *itemQueue) adjustMessages(label string, delta int, frameBytes int) {
+	if delta == 0 {
+		return
+	}
+	next := q.messagesByLabel[label] + delta
+	if next <= 0 {
+		delete(q.messagesByLabel, label)
+	} else {
+		q.messagesByLabel[label] = next
+	}
+	q.estimatedBytes += delta * frameBytes
+	if q.estimatedBytes < 0 {
+		q.estimatedBytes = 0
+	}
+}
+
+func (q *itemQueue) updateFrameBytes(label string, oldBytes int, newBytes int) {
+	count := q.messagesByLabel[label]
+	if count == 0 || oldBytes == newBytes {
+		return
+	}
+	q.estimatedBytes += (newBytes - oldBytes) * count
+	if q.estimatedBytes < 0 {
+		q.estimatedBytes = 0
+	}
+}
+
+func (q *itemQueue) Range(visit func(*queuedItem)) {
+	for offset := 0; offset < q.length; offset++ {
+		visit(q.slots[(q.head+offset)%len(q.slots)])
+	}
+}
+
+func (q *itemQueue) Clear(visit func(*queuedItem)) {
+	for q.length > 0 {
+		item := q.Front()
+		if visit != nil {
+			visit(item)
+		}
+		q.slots[q.head] = nil
+		q.head = (q.head + 1) % len(q.slots)
+		q.length--
+	}
+	q.head = 0
+	q.estimatedBytes = 0
+	clear(q.messagesByLabel)
 }
 
 type snapshotBatch struct {
@@ -124,8 +226,11 @@ type sampleWindow struct {
 
 func NewWriter() *Writer {
 	w := &Writer{
-		ipcDebug: envDebugEnabled("RADAR_CORE_IPC_DEBUG"),
-		lowByKey: make(map[string]*queuedItem),
+		ipcDebug:    envDebugEnabled("RADAR_CORE_IPC_DEBUG"),
+		highQueue:   newItemQueue(highQueueCap),
+		normalQueue: newItemQueue(normalQueueCap),
+		lowQueue:    newItemQueue(lowQueueCap),
+		lowByKey:    make(map[string]*queuedItem),
 		stats: writerStats{
 			queueCurrent: map[string]int{
 				"high":   0,
@@ -364,7 +469,7 @@ func (w *Writer) StatsSnapshot() map[string]interface{} {
 		"burst_fired_batch_wait_ms_p95":      burstBatchWait["p95"],
 		"burst_fired_single_written":         w.stats.burstFiredSingleWritten + burstSingleStats.sentTotal,
 		"normal_queue_depth":                 w.stats.queueCurrent["normal"],
-		"normal_queue_oldest_age_ms":         queueOldestAgeMS(w.normalQueue),
+		"normal_queue_oldest_age_ms":         queueOldestAgeMS(&w.normalQueue),
 	}
 }
 
@@ -376,11 +481,11 @@ func (w *Writer) HealthSnapshot() map[string]uint64 {
 
 	status := w.statsForLabelLocked("SNAPSHOT_RESP:status")
 	return map[string]uint64{
-		"normal_depth":                uint64(len(w.normalQueue)),
-		"low_depth":                   uint64(len(w.lowQueue)),
-		"normal_oldest_age_ms":        uint64(queueOldestAgeMS(w.normalQueue)),
-		"low_oldest_age_ms":           uint64(queueOldestAgeMS(w.lowQueue)),
-		"status_pending_responses":    uint64(pendingMessagesForLabel(w.lowQueue, "SNAPSHOT_RESP:status")),
+		"normal_depth":                uint64(w.normalQueue.Len()),
+		"low_depth":                   uint64(w.lowQueue.Len()),
+		"normal_oldest_age_ms":        uint64(queueOldestAgeMS(&w.normalQueue)),
+		"low_oldest_age_ms":           uint64(queueOldestAgeMS(&w.lowQueue)),
+		"status_pending_responses":    uint64(w.lowQueue.messagesByLabel["SNAPSHOT_RESP:status"]),
 		"status_enqueued_total":       status.enqueuedTotal,
 		"status_started_total":        status.startedTotal,
 		"status_written_total":        status.sentTotal,
@@ -464,8 +569,14 @@ func (w *Writer) enqueue(item *queuedItem) {
 
 	if item.priority == lowPriority && item.coalesceKey != "" {
 		if pending := w.lowByKey[item.coalesceKey]; pending != nil {
+			previousCount := pending.messageCount()
 			superseded := pending.supersededBy(item) + item.superseded
 			pending.merge(item)
+			w.lowQueue.adjustMessages(
+				pending.label,
+				pending.messageCount()-previousCount,
+				w.lastFrameBytesLocked(pending.label),
+			)
 			w.recordEnqueuedLocked(item)
 			w.recordCoalescedLocked(item.label, item.messageCount())
 			w.recordSupersededLocked(item.label, superseded)
@@ -479,11 +590,10 @@ func (w *Writer) enqueue(item *queuedItem) {
 
 func (w *Writer) enqueueQueuedItemLocked(item *queuedItem) {
 	queue := w.queueForPriority(item.priority)
-	if len(*queue) >= queueCapacity(item.priority) {
+	if !queue.Push(item, w.lastFrameBytesLocked(item.label)) {
 		w.recordSkippedLocked(item, item.messageCount())
 		return
 	}
-	*queue = append(*queue, item)
 	w.recordEnqueuedLocked(item)
 	w.recordSupersededLocked(item.label, item.superseded)
 	if item.priority == lowPriority && item.coalesceKey != "" {
@@ -603,24 +713,20 @@ func (w *Writer) writeItem(conn net.Conn, item *queuedItem, observer MetricsObse
 }
 
 func (w *Writer) hasQueuedItemLocked() bool {
-	return len(w.highQueue) > 0 || len(w.normalQueue) > 0 || len(w.lowQueue) > 0
+	return w.highQueue.Len() > 0 || w.normalQueue.Len() > 0 || w.lowQueue.Len() > 0
 }
 
 func (w *Writer) popNextLocked() *queuedItem {
 	var item *queuedItem
 	switch {
-	case len(w.highQueue) > 0:
-		item = w.highQueue[0]
-		w.highQueue = w.highQueue[1:]
+	case w.highQueue.Len() > 0:
+		item = w.highQueue.Pop(w.lastFrameBytesLocked(w.highQueue.Front().label))
 	case w.shouldServiceLowLocked():
-		item = w.lowQueue[0]
-		w.lowQueue = w.lowQueue[1:]
-	case len(w.normalQueue) > 0:
-		item = w.normalQueue[0]
-		w.normalQueue = w.normalQueue[1:]
-	case len(w.lowQueue) > 0:
-		item = w.lowQueue[0]
-		w.lowQueue = w.lowQueue[1:]
+		item = w.lowQueue.Pop(w.lastFrameBytesLocked(w.lowQueue.Front().label))
+	case w.normalQueue.Len() > 0:
+		item = w.normalQueue.Pop(w.lastFrameBytesLocked(w.normalQueue.Front().label))
+	case w.lowQueue.Len() > 0:
+		item = w.lowQueue.Pop(w.lastFrameBytesLocked(w.lowQueue.Front().label))
 	}
 	if item != nil && item.priority == lowPriority && item.coalesceKey != "" {
 		delete(w.lowByKey, item.coalesceKey)
@@ -631,10 +737,10 @@ func (w *Writer) popNextLocked() *queuedItem {
 }
 
 func (w *Writer) shouldServiceLowLocked() bool {
-	if len(w.lowQueue) == 0 || len(w.normalQueue) == 0 {
+	if w.lowQueue.Len() == 0 || w.normalQueue.Len() == 0 {
 		return false
 	}
-	age := time.Since(w.lowQueue[0].enqueuedAt)
+	age := time.Since(w.lowQueue.Front().enqueuedAt)
 	if age >= lowPriorityAgeCap {
 		w.stats.agePromotions++
 		return true
@@ -648,20 +754,19 @@ func (w *Writer) shouldServiceLowLocked() bool {
 }
 
 func (w *Writer) dropAllPendingLocked(reason string) {
-	for _, queue := range [][]*queuedItem{w.highQueue, w.normalQueue, w.lowQueue} {
-		for _, item := range queue {
-			w.recordDroppedLocked(item, item.messageCount())
-			_ = reason
-		}
+	for _, queue := range []*itemQueue{&w.highQueue, &w.normalQueue, &w.lowQueue} {
+		queue.Clear(func(item *queuedItem) {
+			if item != nil {
+				w.recordDroppedLocked(item, item.messageCount())
+				_ = reason
+			}
+		})
 	}
-	w.highQueue = nil
-	w.normalQueue = nil
-	w.lowQueue = nil
 	w.lowByKey = make(map[string]*queuedItem)
 	w.recordQueueDepthsLocked()
 }
 
-func (w *Writer) queueForPriority(priority writerPriority) *[]*queuedItem {
+func (w *Writer) queueForPriority(priority writerPriority) *itemQueue {
 	switch priority {
 	case highPriority:
 		return &w.highQueue
@@ -673,21 +778,21 @@ func (w *Writer) queueForPriority(priority writerPriority) *[]*queuedItem {
 }
 
 func (w *Writer) recordQueueDepthsLocked() {
-	high := len(w.highQueue)
-	normal := len(w.normalQueue)
-	low := len(w.lowQueue)
+	high := w.highQueue.Len()
+	normal := w.normalQueue.Len()
+	low := w.lowQueue.Len()
 	w.stats.queueCurrent["high"] = high
 	w.stats.queueCurrent["normal"] = normal
 	w.stats.queueCurrent["low"] = low
 	w.stats.queueDepths["high"].append(float64(high))
 	w.stats.queueDepths["normal"].append(float64(normal))
 	w.stats.queueDepths["low"].append(float64(low))
-	w.stats.queueOldestAgeMS["high"].append(queueOldestAgeMS(w.highQueue))
-	w.stats.queueOldestAgeMS["normal"].append(queueOldestAgeMS(w.normalQueue))
-	w.stats.queueOldestAgeMS["low"].append(queueOldestAgeMS(w.lowQueue))
-	w.stats.queueEstimatedBytes["high"].append(float64(w.estimatedQueueBytesLocked(w.highQueue)))
-	w.stats.queueEstimatedBytes["normal"].append(float64(w.estimatedQueueBytesLocked(w.normalQueue)))
-	w.stats.queueEstimatedBytes["low"].append(float64(w.estimatedQueueBytesLocked(w.lowQueue)))
+	w.stats.queueOldestAgeMS["high"].append(queueOldestAgeMS(&w.highQueue))
+	w.stats.queueOldestAgeMS["normal"].append(queueOldestAgeMS(&w.normalQueue))
+	w.stats.queueOldestAgeMS["low"].append(queueOldestAgeMS(&w.lowQueue))
+	w.stats.queueEstimatedBytes["high"].append(float64(w.highQueue.estimatedBytes))
+	w.stats.queueEstimatedBytes["normal"].append(float64(w.normalQueue.estimatedBytes))
+	w.stats.queueEstimatedBytes["low"].append(float64(w.lowQueue.estimatedBytes))
 }
 
 func (w *Writer) statsForLabelLocked(label string) *messageStats {
@@ -730,6 +835,10 @@ func (w *Writer) recordSentLocked(label string, reqID uint32, blockedMS float64,
 	stats := w.statsForLabelLocked(label)
 	stats.sentTotal++
 	stats.bytesTotal += uint64(frameLen)
+	previousFrameBytes := stats.lastFrameBytes
+	w.highQueue.updateFrameBytes(label, previousFrameBytes, frameLen)
+	w.normalQueue.updateFrameBytes(label, previousFrameBytes, frameLen)
+	w.lowQueue.updateFrameBytes(label, previousFrameBytes, frameLen)
 	stats.lastFrameBytes = frameLen
 	if reqID != 0 {
 		stats.lastReqIDWritten = reqID
@@ -737,6 +846,14 @@ func (w *Writer) recordSentLocked(label string, reqID uint32, blockedMS float64,
 	stats.blockedDurMS.append(blockedMS)
 	stats.writeDurMS.append(float64(writeDur) / float64(time.Millisecond))
 	stats.sizeBytes.append(float64(frameLen))
+}
+
+func (w *Writer) lastFrameBytesLocked(label string) int {
+	stats := w.stats.byLabel[label]
+	if stats == nil {
+		return 0
+	}
+	return stats.lastFrameBytes
 }
 
 func (w *Writer) recordBurstSentLocked(msg interface{}, item *queuedItem, blockedMS float64) {
@@ -916,35 +1033,12 @@ func singleBurstItem(msg *protocol.BurstFired) *queuedItem {
 	}
 }
 
-func queueOldestAgeMS(queue []*queuedItem) float64 {
-	if len(queue) == 0 || queue[0] == nil {
+func queueOldestAgeMS(queue *itemQueue) float64 {
+	item := queue.Front()
+	if item == nil {
 		return 0
 	}
-	return float64(time.Since(queue[0].enqueuedAt)) / float64(time.Millisecond)
-}
-
-func pendingMessagesForLabel(queue []*queuedItem, label string) int {
-	total := 0
-	for _, item := range queue {
-		if item != nil && item.label == label {
-			total += item.messageCount()
-		}
-	}
-	return total
-}
-
-func (w *Writer) estimatedQueueBytesLocked(queue []*queuedItem) int {
-	total := 0
-	for _, item := range queue {
-		if item == nil {
-			continue
-		}
-		stats := w.stats.byLabel[item.label]
-		if stats != nil && stats.lastFrameBytes > 0 {
-			total += stats.lastFrameBytes * item.messageCount()
-		}
-	}
-	return total
+	return float64(time.Since(item.enqueuedAt)) / float64(time.Millisecond)
 }
 
 func (w *Writer) backlogByLabelLocked() map[string]interface{} {
@@ -955,10 +1049,10 @@ func (w *Writer) backlogByLabelLocked() map[string]interface{} {
 		bytes    int
 	}
 	byLabel := make(map[string]*backlog)
-	for _, queue := range [][]*queuedItem{w.highQueue, w.normalQueue, w.lowQueue} {
-		for _, item := range queue {
+	for _, queue := range []*itemQueue{&w.highQueue, &w.normalQueue, &w.lowQueue} {
+		queue.Range(func(item *queuedItem) {
 			if item == nil {
-				continue
+				return
 			}
 			entry := byLabel[item.label]
 			if entry == nil {
@@ -974,7 +1068,7 @@ func (w *Writer) backlogByLabelLocked() map[string]interface{} {
 			if stats := w.stats.byLabel[item.label]; stats != nil {
 				entry.bytes += stats.lastFrameBytes * item.messageCount()
 			}
-		}
+		})
 	}
 	out := make(map[string]interface{}, len(byLabel))
 	for label, entry := range byLabel {
@@ -1025,17 +1119,6 @@ func snapshotMessageLabel(scope string) string {
 		scope = "all"
 	}
 	return "SNAPSHOT_RESP:" + scope
-}
-
-func queueCapacity(priority writerPriority) int {
-	switch priority {
-	case highPriority:
-		return highQueueCap
-	case lowPriority:
-		return lowQueueCap
-	default:
-		return normalQueueCap
-	}
 }
 
 func priorityLabel(priority writerPriority) string {
