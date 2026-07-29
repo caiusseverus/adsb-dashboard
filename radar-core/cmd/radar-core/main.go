@@ -233,6 +233,12 @@ func newEngine() *engine {
 	writer := output.NewWriter()
 	profiler := rcprofile.NewCollector()
 	writer.SetMetricsObserver(profiler)
+	residualReplayEnabled := envDebugEnabled("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED")
+	eventHistoryEnabled := envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED")
+	var exportStore *rcexport.Store
+	if residualReplayEnabled || eventHistoryEnabled {
+		exportStore = rcexport.NewStore(4096, 8192, 512, 360.0)
+	}
 	return &engine{
 		writer:                     writer,
 		builders:                   make(map[uint8]*burst.Builder),
@@ -243,15 +249,15 @@ func newEngine() *engine {
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
 		positions:                  iid.NewPositionCache(),
-		exports:                    rcexport.NewStore(4096, 8192, 512, 360.0),
+		exports:                    exportStore,
 		profiler:                   profiler,
 		start:                      time.Now(),
 		snapshotReqCh:              make(chan string, snapshotRequestQueueSize),
 		snapshotState:              make(map[string]*snapshotWaiterState),
 		snapshotCache:              make(map[string]cachedSnapshot),
 		syncDeepDiagnosticsEnabled: envDebugEnabled("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED"),
-		residualReplayEnabled:      envDebugEnabled("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED"),
-		eventHistoryEnabled:        envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED"),
+		residualReplayEnabled:      residualReplayEnabled,
+		eventHistoryEnabled:        eventHistoryEnabled,
 		profileMetricsEnabled:      envDebugEnabled("RADAR_CORE_PROFILE_METRICS_ENABLED"),
 		burstAnchors:               make(map[uint8]burstTimeAnchor),
 	}
@@ -692,6 +698,9 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 }
 
 func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) {
+	if e.exports == nil {
+		return
+	}
 	var sig *float32
 	if f.SignalDBFS != nil {
 		v := float32(*f.SignalDBFS)
@@ -765,6 +774,9 @@ func burstFamilyEligibility(s *iid.IIDState, icao uint32) iid.FamilyEligibility 
 }
 
 func (e *engine) recordSweepFrame(frameMsg *protocol.FrameReady) {
+	if e.exports == nil {
+		return
+	}
 	obs := make([]rcexport.SweepFrameObservation, 0, len(frameMsg.Observations))
 	for _, entry := range frameMsg.Observations {
 		obs = append(obs, rcexport.SweepFrameObservation{
@@ -1733,7 +1745,6 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 		iidsPayload[key] = iidPayload
 	}
 	payload["iids"] = iidsPayload
-	trackObservations, evidenceEvents, sweepFrames := e.exports.Snapshot(targetIID)
 	stableSnapshot := rcexport.RadarSnapshot{
 		GeneratedAt:       float64(time.Now().UnixNano()) / float64(time.Second),
 		UptimeS:           payload["uptime_s"].(float64),
@@ -1747,7 +1758,8 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 		TrackObservations: nil,
 		Profile:           nil,
 	}
-	if e.eventHistoryEnabled || e.residualReplayEnabled {
+	if e.exports != nil && (e.eventHistoryEnabled || e.residualReplayEnabled) {
+		trackObservations, evidenceEvents, sweepFrames := e.exports.Snapshot(targetIID)
 		stableSnapshot.SweepFrames = sweepFrames
 		stableSnapshot.EvidenceEvents = evidenceEvents
 		stableSnapshot.TrackObservations = trackObservations
@@ -1789,7 +1801,9 @@ func (e *engine) onResetIID(msg *protocol.ResetIID) {
 		a.Reset()
 	}
 	e.fmState.Reset(msg.IID)
-	e.exports.ResetIID(msg.IID)
+	if e.exports != nil {
+		e.exports.ResetIID(msg.IID)
+	}
 	slog.Info("radar-core: IID reset", "iid", msg.IID)
 }
 

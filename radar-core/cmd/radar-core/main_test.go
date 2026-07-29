@@ -1008,6 +1008,9 @@ func TestEmitIIDStateIncludesDeepDiagnosticsWhenEnabled(t *testing.T) {
 
 func TestBuildFullSnapshotPayloadOmitsHeavyExportsByDefault(t *testing.T) {
 	e := newEngine()
+	if e.exports != nil {
+		t.Fatal("default engine unexpectedly created export retention store")
+	}
 	payload := e.buildFullSnapshotPayload("all")
 	if _, ok := payload["track_observations"]; ok {
 		t.Fatal("default full snapshot unexpectedly included track_observations")
@@ -1028,6 +1031,9 @@ func TestBuildFullSnapshotPayloadIncludesHeavyExportsWhenEnabled(t *testing.T) {
 	t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "1")
 	t.Setenv("RADAR_CORE_PROFILE_METRICS_ENABLED", "1")
 	e := newEngine()
+	if e.exports == nil {
+		t.Fatal("enabled history/replay engine did not create export retention store")
+	}
 	payload := e.buildFullSnapshotPayload("all")
 	if _, ok := payload["track_observations"]; !ok {
 		t.Fatal("full snapshot omitted track_observations with event history enabled")
@@ -1040,6 +1046,45 @@ func TestBuildFullSnapshotPayloadIncludesHeavyExportsWhenEnabled(t *testing.T) {
 	}
 	if _, ok := payload["profile"]; !ok {
 		t.Fatal("full snapshot omitted full profile with profile metrics enabled")
+	}
+}
+
+func TestExportRetentionConsumerFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		eventHistory    string
+		residualReplay  string
+		deepDiagnostics string
+		wantStore       bool
+	}{
+		{name: "event history", eventHistory: "1", wantStore: true},
+		{name: "residual replay", residualReplay: "1", wantStore: true},
+		{name: "deep diagnostics only", deepDiagnostics: "1", wantStore: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", tc.eventHistory)
+			t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", tc.residualReplay)
+			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deepDiagnostics)
+			e := newEngine()
+			if got := e.exports != nil; got != tc.wantStore {
+				t.Fatalf("store present=%v want %v", got, tc.wantStore)
+			}
+		})
+	}
+}
+
+func TestDisabledExportRetentionRecordersAreNoOps(t *testing.T) {
+	e := newEngine()
+	e.recordObservationExports(nil, nil)
+	e.recordSweepFrame(nil)
+	e.onResetIID(&protocol.ResetIID{IID: 7})
+}
+
+func BenchmarkDisabledObservationExport(b *testing.B) {
+	e := newEngine()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		e.recordObservationExports(nil, nil)
 	}
 }
 
