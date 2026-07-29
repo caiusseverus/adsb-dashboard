@@ -224,7 +224,13 @@ type SyncState struct {
 	fitEpochBasePeriodS                           float64
 	fitEpochAuthorityBasis                        string
 	residualHistory                               []residualObservation
-	df11VerificationHistory                       []df11VerificationObservation
+	df11VerificationHistory                       df11VerificationWindow
+	df11VerificationBaseScratch                   []float64
+	df11VerificationCandidateScratch              []float64
+	df11VerificationLastEpochUS                   float64
+	df11VerificationLastSummaryEpochUS            float64
+	df11VerificationLastCapacityHitEpochUS        float64
+	df11VerificationSummaryDirty                  bool
 	icaoRejectHistory                             map[uint32][]float64
 	icaoSuspiciousUntil                           map[uint32]float64
 	slopeHistory                                  []float64
@@ -346,6 +352,9 @@ const (
 	df11VerificationStaleMaxS          = 30.0
 	df11VerificationTieEpsilon         = 1.0
 	df11VerificationOnTimeThresholdDeg = 6.0
+	df11VerificationMaxSamples         = 1024
+	df11VerificationMaxSamplesPerICAO  = 512
+	df11VerificationSummaryCadenceUS   = 250_000.0
 )
 
 type fitEpochContext struct {
@@ -492,6 +501,7 @@ func (s *SyncState) SetDF11VerificationResult(
 	baseScore float64,
 	candidateScore float64,
 ) {
+	s.df11VerificationSummaryDirty = false
 	if state == "" {
 		state = DF11VerificationUnavailable
 	}
@@ -546,28 +556,70 @@ func (s *SyncState) ObserveDF11VerificationSameEvent(epochUS float64, icao uint3
 	}
 	baseResidual := circularDiff(observedBearingDeg, wrap360(s.predictBearingAt(epochUS, s.BasePeriodS*1e6)))
 	candidateResidual := circularDiff(observedBearingDeg, wrap360(s.predictBearingAt(epochUS, candidatePeriodS*1e6)))
-	s.df11VerificationHistory = append(s.df11VerificationHistory, df11VerificationObservation{
+	if s.df11VerificationLastEpochUS > 0 && epochUS < s.df11VerificationLastEpochUS {
+		s.SetDF11VerificationResult(DF11VerificationUnavailable, "non_monotonic_df11_epoch", "low", s.df11VerificationHistory.count, 0, 0)
+		return
+	}
+	oldCount := s.df11VerificationHistory.count
+	s.pruneDF11VerificationHistoryLocked(epochUS)
+	obs := df11VerificationObservation{
 		EpochUS:              epochUS,
 		ICAO:                 icao,
 		BaseResidualDeg:      baseResidual,
 		CandidateResidualDeg: candidateResidual,
-	})
-	s.pruneDF11VerificationHistoryLocked(epochUS)
-	s.refreshDF11VerificationSummaryLocked()
+	}
+	s.df11VerificationLastEpochUS = epochUS
+	s.DF11VerificationUpdatedUnix = rcclock.UnixSeconds()
+	if !s.df11VerificationHistory.append(obs) {
+		s.df11VerificationLastCapacityHitEpochUS = epochUS
+		s.df11VerificationSummaryDirty = true
+		s.refreshDF11VerificationSummaryLocked()
+		return
+	}
+	s.df11VerificationSummaryDirty = true
+	s.publishDF11VerificationIncrementalLocked()
+	newCount := s.df11VerificationHistory.count
+	crossedThreshold := crossedCountThreshold(oldCount, newCount, df11VerificationMinSamples) ||
+		crossedCountThreshold(oldCount, newCount, df11VerificationHighSamples)
+	if s.df11VerificationLastSummaryEpochUS == 0 ||
+		epochUS-s.df11VerificationLastSummaryEpochUS >= df11VerificationSummaryCadenceUS ||
+		crossedThreshold {
+		s.refreshDF11VerificationSummaryLocked()
+	}
 }
 
 func (s *SyncState) pruneDF11VerificationHistoryLocked(epochUS float64) {
-	if len(s.df11VerificationHistory) == 0 {
-		return
-	}
 	cutoffUS := epochUS - df11VerificationWindowS*1e6
-	keep := s.df11VerificationHistory[:0]
-	for _, obs := range s.df11VerificationHistory {
-		if obs.EpochUS >= cutoffUS {
-			keep = append(keep, obs)
-		}
+	s.df11VerificationHistory.expireBefore(cutoffUS)
+}
+
+func crossedCountThreshold(before, after, threshold int) bool {
+	return (before < threshold && after >= threshold) || (before >= threshold && after < threshold)
+}
+
+func (s *SyncState) df11VerificationCapacityExceededLocked() bool {
+	if s.df11VerificationLastCapacityHitEpochUS <= 0 || s.df11VerificationLastEpochUS <= 0 {
+		return false
 	}
-	s.df11VerificationHistory = keep
+	return s.df11VerificationLastEpochUS-s.df11VerificationLastCapacityHitEpochUS <= df11VerificationWindowS*1e6
+}
+
+func (s *SyncState) publishDF11VerificationIncrementalLocked() {
+	n := s.df11VerificationHistory.count
+	s.DF11VerificationWindowS = df11VerificationWindowS
+	s.DF11VerificationSampleCount = n
+	s.DF11VerificationBaseOnTimeCount = s.df11VerificationHistory.baseOnTime
+	s.DF11VerificationCandidateOnTimeCount = s.df11VerificationHistory.candidateOnTime
+	s.DF11VerificationBaseResidualSpreadDeg = circularSpreadFromSumsDeg(
+		s.df11VerificationHistory.baseSin,
+		s.df11VerificationHistory.baseCos,
+		n,
+	)
+	s.DF11VerificationCandidateResidualSpreadDeg = circularSpreadFromSumsDeg(
+		s.df11VerificationHistory.candidateSin,
+		s.df11VerificationHistory.candidateCos,
+		n,
+	)
 }
 
 func df11VerificationScore(residuals []float64) (score, spread float64) {
@@ -629,10 +681,27 @@ func circularSpreadDeg(vals []float64) float64 {
 }
 
 func (s *SyncState) refreshDF11VerificationSummaryLocked() {
+	if !s.df11VerificationSummaryDirty {
+		return
+	}
 	s.DF11VerificationWindowS = df11VerificationWindowS
-	s.DF11VerificationUpdatedUnix = rcclock.UnixSeconds()
-	n := len(s.df11VerificationHistory)
+	n := s.df11VerificationHistory.count
 	s.DF11VerificationSampleCount = n
+	s.df11VerificationHistory.rebuildAggregates()
+	s.publishDF11VerificationIncrementalLocked()
+	s.df11VerificationLastSummaryEpochUS = s.df11VerificationLastEpochUS
+	s.df11VerificationSummaryDirty = false
+	if s.df11VerificationCapacityExceededLocked() {
+		s.DF11VerificationState = DF11VerificationUnavailable
+		s.DF11VerificationReason = "verification_window_capacity_exceeded"
+		s.DF11VerificationConfidence = "low"
+		s.DF11VerificationBaseAlignmentScore = 0
+		s.DF11VerificationCandidateAlignmentScore = 0
+		s.DF11VerificationScoreDelta = 0
+		s.DF11VerificationAlignmentDelta = 0
+		s.DF11VerificationCandidateBetterThanBase = false
+		return
+	}
 	if n == 0 {
 		s.DF11VerificationState = DF11VerificationInsufficient
 		s.DF11VerificationReason = "insufficient_same_event_df11_samples"
@@ -648,28 +717,31 @@ func (s *SyncState) refreshDF11VerificationSummaryLocked() {
 		s.DF11VerificationCandidateBetterThanBase = false
 		return
 	}
-	baseResiduals := make([]float64, 0, n)
-	candidateResiduals := make([]float64, 0, n)
-	baseOnTime := 0
-	candidateOnTime := 0
-	for _, obs := range s.df11VerificationHistory {
-		baseResiduals = append(baseResiduals, obs.BaseResidualDeg)
-		candidateResiduals = append(candidateResiduals, obs.CandidateResidualDeg)
-		if math.Abs(obs.BaseResidualDeg) <= df11VerificationOnTimeThresholdDeg {
-			baseOnTime++
-		}
-		if math.Abs(obs.CandidateResidualDeg) <= df11VerificationOnTimeThresholdDeg {
-			candidateOnTime++
-		}
+	if cap(s.df11VerificationBaseScratch) < n {
+		s.df11VerificationBaseScratch = make([]float64, n, df11VerificationMaxSamples)
+		s.df11VerificationCandidateScratch = make([]float64, n, df11VerificationMaxSamples)
+	} else {
+		s.df11VerificationBaseScratch = s.df11VerificationBaseScratch[:n]
+		s.df11VerificationCandidateScratch = s.df11VerificationCandidateScratch[:n]
 	}
-	baseScore, baseSpread := df11VerificationScore(baseResiduals)
-	candidateScore, candidateSpread := df11VerificationScore(candidateResiduals)
+	index := 0
+	s.df11VerificationHistory.forEach(func(obs df11VerificationObservation) {
+		s.df11VerificationBaseScratch[index] = math.Abs(obs.BaseResidualDeg)
+		s.df11VerificationCandidateScratch[index] = math.Abs(obs.CandidateResidualDeg)
+		index++
+	})
+	sort.Float64s(s.df11VerificationBaseScratch)
+	sort.Float64s(s.df11VerificationCandidateScratch)
+	baseSpread := s.DF11VerificationBaseResidualSpreadDeg
+	candidateSpread := s.DF11VerificationCandidateResidualSpreadDeg
+	baseScore := percentileSorted(s.df11VerificationBaseScratch, 0.50) +
+		percentileSorted(s.df11VerificationBaseScratch, 0.95) + baseSpread
+	candidateScore := percentileSorted(s.df11VerificationCandidateScratch, 0.50) +
+		percentileSorted(s.df11VerificationCandidateScratch, 0.95) + candidateSpread
 	s.DF11VerificationBaseAlignmentScore = baseScore
 	s.DF11VerificationCandidateAlignmentScore = candidateScore
 	s.DF11VerificationScoreDelta = baseScore - candidateScore
 	s.DF11VerificationAlignmentDelta = candidateScore - baseScore
-	s.DF11VerificationBaseOnTimeCount = baseOnTime
-	s.DF11VerificationCandidateOnTimeCount = candidateOnTime
 	s.DF11VerificationBaseResidualSpreadDeg = baseSpread
 	s.DF11VerificationCandidateResidualSpreadDeg = candidateSpread
 	s.DF11VerificationCandidateBetterThanBase = candidateScore < baseScore
@@ -1092,6 +1164,7 @@ func (s *SyncState) demoteRefinedLockLocked(state RefinedState, reason string, d
 }
 
 func (s *SyncState) reconcileRefinedStateMachineLocked() {
+	s.refreshDF11VerificationSummaryLocked()
 	nowUnix := rcclock.UnixSeconds()
 	defer s.refreshCandidateGateDiagnosticsLocked(nowUnix)
 	if s.Holdover {

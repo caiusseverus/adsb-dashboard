@@ -2263,7 +2263,7 @@ func TestDF11VerificationSameEventComparisonUsesIdenticalEventSet(t *testing.T) 
 		observed := wrap360(s.predictBearingAt(epochUS, s.CandidateEffectivePeriodS*1e6))
 		s.ObserveDF11VerificationSameEvent(epochUS, uint32(0xAB0000+i), observed)
 	}
-	if got := len(s.df11VerificationHistory); got != 30 {
+	if got := s.df11VerificationHistory.count; got != 30 {
 		t.Fatalf("history len=%d want 30", got)
 	}
 	if s.DF11VerificationSampleCount != 30 {
