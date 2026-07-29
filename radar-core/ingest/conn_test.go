@@ -218,6 +218,48 @@ func TestListenerServeConnDispatchesRadarEventBatchInOrder(t *testing.T) {
 	}
 }
 
+func TestHandleRadarEventBatchPreservesPrefixMetricsOnPanic(t *testing.T) {
+	listener := NewListener("/tmp/unused.sock", Handlers{}, nil)
+	handled := 0
+	listener.handlers.OnRadarEvent = func(_ *protocol.RadarEvent) {
+		handled++
+		if handled == 2 {
+			panic("boom")
+		}
+	}
+	batch := &protocol.RadarEventBatch{
+		MsgType: protocol.MsgRadarEventBatch,
+		Count:   3,
+		Events: []protocol.RadarEvent{
+			{MsgType: protocol.MsgRadarEvent, ArrivalUS: 100.0, IID: 7, ICAO: 0xAAAAAA},
+			{MsgType: protocol.MsgRadarEvent, ArrivalUS: 101.0, IID: 7, ICAO: 0xBBBBBB},
+			{MsgType: protocol.MsgRadarEvent, ArrivalUS: 102.0, IID: 7, ICAO: 0xCCCCCC},
+		},
+	}
+
+	var recovered interface{}
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		listener.handleRadarEventBatch(batch, 30, 15)
+	}()
+
+	if recovered == nil {
+		t.Fatal("expected batch handler panic to propagate")
+	}
+	exported := listener.Metrics().Export()
+	if got := exported["radar_events_dispatch_total"].(uint64); got != 1 {
+		t.Fatalf("successful dispatches=%d want 1", got)
+	}
+	if got := exported["radar_events_dispatch_errors_total"].(uint64); got != 1 {
+		t.Fatalf("dispatch errors=%d want 1", got)
+	}
+	if got := exported["radar_event_batch_dispatch_errors_total"].(uint64); got != 1 {
+		t.Fatalf("batch dispatch errors=%d want 1", got)
+	}
+}
+
 func TestListenerServeConnRecordsRadarEventBatchDecodeErrors(t *testing.T) {
 	listener := NewListener("/tmp/unused.sock", Handlers{}, nil)
 

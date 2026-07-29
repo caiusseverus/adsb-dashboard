@@ -13,12 +13,14 @@ const radarEventTopN = 8
 
 type sampleWindow struct {
 	values []float64
+	start  int
+	count  int
 	max    int
 }
 
 func newSampleWindow(max int) sampleWindow {
 	return sampleWindow{
-		values: make([]float64, 0, max),
+		values: make([]float64, max),
 		max:    max,
 	}
 }
@@ -27,17 +29,27 @@ func (w *sampleWindow) Add(v float64) {
 	if w.max <= 0 {
 		return
 	}
-	if len(w.values) < w.max {
-		w.values = append(w.values, v)
+	if w.count < w.max {
+		idx := (w.start + w.count) % w.max
+		w.values[idx] = v
+		w.count++
 		return
 	}
-	copy(w.values, w.values[1:])
-	w.values[len(w.values)-1] = v
+	w.values[w.start] = v
+	w.start = (w.start + 1) % w.max
 }
 
 func (w *sampleWindow) Snapshot() []float64 {
-	out := make([]float64, len(w.values))
-	copy(out, w.values)
+	out := make([]float64, w.count)
+	if w.count == 0 {
+		return out
+	}
+	if w.count < w.max || w.start == 0 {
+		copy(out, w.values[:w.count])
+		return out
+	}
+	n := copy(out, w.values[w.start:])
+	copy(out[n:], w.values[:w.start])
 	return out
 }
 
@@ -148,9 +160,16 @@ func (m *RadarEventMetrics) RecordBatchDecodeError() {
 	m.batchDecodeErrorsTotal++
 }
 
-func (m *RadarEventMetrics) RecordBatchDispatched(dispatchUS float64) {
+func (m *RadarEventMetrics) RecordBatchDispatched(samples []float64, dispatchUS float64) {
+	if len(samples) == 0 {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.dispatchedTotal += uint64(len(samples))
+	for _, sample := range samples {
+		m.dispatchUS.Add(sample)
+	}
 	m.batchDispatchUS.Add(dispatchUS)
 }
 

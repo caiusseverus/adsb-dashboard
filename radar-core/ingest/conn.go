@@ -177,6 +177,10 @@ func (l *Listener) handleRadarEventBatch(batch *protocol.RadarEventBatch, readUS
 		l.metrics.RecordBatchDecoded(batch.Events, readUS, decodeUS)
 	}
 	totalDispatchUS := 0.0
+	var dispatchSamples []float64
+	if l.metrics != nil {
+		dispatchSamples = make([]float64, 0, len(batch.Events))
+	}
 	for i := range batch.Events {
 		event := &batch.Events[i]
 		if event.MsgType == 0 {
@@ -196,17 +200,20 @@ func (l *Listener) handleRadarEventBatch(batch *protocol.RadarEventBatch, readUS
 		totalDispatchUS += dispatchUS
 		if panicValue != nil {
 			if l.metrics != nil {
+				if len(dispatchSamples) > 0 {
+					l.metrics.RecordBatchDispatched(dispatchSamples, totalDispatchUS-dispatchUS)
+				}
 				l.metrics.RecordDispatchError(dispatchUS)
 				l.metrics.RecordBatchDispatchError(totalDispatchUS)
 			}
 			panic(panicValue)
 		}
 		if l.metrics != nil {
-			l.metrics.RecordDispatched(dispatchUS)
+			dispatchSamples = append(dispatchSamples, dispatchUS)
 		}
 	}
 	if l.metrics != nil {
-		l.metrics.RecordBatchDispatched(totalDispatchUS)
+		l.metrics.RecordBatchDispatched(dispatchSamples, totalDispatchUS)
 	}
 }
 
