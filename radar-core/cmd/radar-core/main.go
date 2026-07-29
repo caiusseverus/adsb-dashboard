@@ -9,12 +9,16 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"log/slog"
 	"math"
 	"net"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +27,7 @@ import (
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	rcexport "github.com/caiusseverus/adsb-dashboard/radar-core/export"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/fm"
@@ -49,11 +54,69 @@ const (
 	rotationAnalysisInterval = 5 * time.Second
 	healthInterval           = 10 * time.Second
 	positionPruneInterval    = 60 * time.Second
+	snapshotRequestQueueSize = 64
+	fullSnapshotCacheMaxAge  = 30 * time.Second
+	fullSnapshotFreshAge     = 5 * time.Second
 )
+
+type snapshotWaiterState struct {
+	waiters []uint32
+	queued  bool
+	running bool
+}
+
+type cachedSnapshot struct {
+	payload     map[string]interface{}
+	generatedAt time.Time
+}
 
 func main() {
 	socketPath := flag.String("socket", rcconfig.DefaultSocketPath, "Unix socket path")
+	replayFixturePath := flag.String("replay-fixture", "", "Replay fixture JSON path")
+	replayBaselinePath := flag.String("replay-baseline", "", "Semantic baseline JSON path")
+	replayWriteBaseline := flag.Bool("replay-write-baseline", false, "Write the current replay output to --replay-baseline and exit")
 	flag.Parse()
+
+	if strings.TrimSpace(*replayFixturePath) != "" {
+		out, err := runReplayFixture(*replayFixturePath)
+		if err != nil {
+			slog.Error("radar-core: replay failed", "err", err)
+			os.Exit(1)
+		}
+		if *replayWriteBaseline {
+			if strings.TrimSpace(*replayBaselinePath) == "" {
+				slog.Error("radar-core: --replay-baseline is required with --replay-write-baseline")
+				os.Exit(1)
+			}
+			if err := writeReplayBaseline(*replayBaselinePath, out); err != nil {
+				slog.Error("radar-core: baseline write failed", "err", err, "path", *replayBaselinePath)
+				os.Exit(1)
+			}
+			slog.Info("radar-core: replay baseline written", "fixture", *replayFixturePath, "baseline", *replayBaselinePath)
+			return
+		}
+		if strings.TrimSpace(*replayBaselinePath) != "" {
+			expected, err := loadSemanticOutput(*replayBaselinePath)
+			if err != nil {
+				slog.Error("radar-core: baseline load failed", "err", err, "path", *replayBaselinePath)
+				os.Exit(1)
+			}
+			diff := diffSemanticOutputs(expected, out)
+			if err := json.NewEncoder(os.Stdout).Encode(diff); err != nil {
+				slog.Error("radar-core: replay diff write failed", "err", err)
+				os.Exit(1)
+			}
+			if diff.MismatchedRows > 0 {
+				os.Exit(2)
+			}
+			return
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(out); err != nil {
+			slog.Error("radar-core: replay output write failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	logLevel := slog.LevelError
 	if envDebugEnabled("RADAR_CORE_DEBUG") {
@@ -64,6 +127,7 @@ func main() {
 	})))
 
 	engine := newEngine()
+	defer engine.writer.Close()
 
 	stop := make(chan struct{})
 	sigs := make(chan os.Signal, 1)
@@ -86,10 +150,13 @@ func main() {
 	go engine.runHealthTicker(stop)
 	go engine.runPositionPruneTicker(stop)
 	go engine.runFMWorker(stop)
+	go engine.runSnapshotWorker(stop)
+	engine.startPprofServer(stop)
 
 	os.Remove(*socketPath)
 
 	listener := ingest.NewListener(*socketPath, engine.handlers(), nil)
+	engine.ingestMetrics = listener.Metrics()
 	if err := listener.Run(stop); err != nil {
 		slog.Error("radar-core: listener failed", "err", err)
 		os.Exit(1)
@@ -102,41 +169,173 @@ func envDebugEnabled(key string) bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
 // engine wires the ingest, burst, output, IID state, position cache, and
 // frame accumulator stages.
 type engine struct {
-	mapMu        sync.RWMutex
-	writer       *output.Writer
-	builders     map[uint8]*burst.Builder     // per IID; only accessed from the ingest goroutine
-	states       map[uint8]*iid.IIDState      // per IID; thread-safe via IIDState.mu
-	accumulators map[uint8]*frame.Accumulator // per IID; only accessed from the ingest goroutine
-	fmState      *fm.State
-	fmQueue      chan *protocol.FrameReady
-	revisions    map[uint8]uint32   // monotonic IID_STATE revision counter
-	positions    *iid.PositionCache // global ADS-B position cache (thread-safe)
-	exports      *rcexport.Store
-	profiler     *rcprofile.Collector
-	start        time.Time
+	mapMu                      sync.RWMutex
+	writer                     *output.Writer
+	builders                   map[uint8]*burst.Builder     // per IID; only accessed from the ingest goroutine
+	states                     map[uint8]*iid.IIDState      // per IID; thread-safe via IIDState.mu
+	accumulators               map[uint8]*frame.Accumulator // per IID; only accessed from the ingest goroutine
+	fmState                    *fm.State
+	fmQueue                    chan *protocol.FrameReady
+	revisions                  map[uint8]uint32 // monotonic IID_STATE revision counter
+	hysteresis                 map[uint8]goHysteresisDiagnostics
+	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
+	exports                    *rcexport.Store
+	ingestMetrics              *ingest.RadarEventMetrics
+	profiler                   *rcprofile.Collector
+	start                      time.Time
+	snapshotReqCh              chan string
+	snapshotMu                 sync.Mutex
+	snapshotState              map[string]*snapshotWaiterState
+	snapshotCache              map[string]cachedSnapshot
+	syncDeepDiagnosticsEnabled bool
+	residualReplayEnabled      bool
+	eventHistoryEnabled        bool
+	profileMetricsEnabled      bool
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
 	framesEmitted atomic.Uint64
+
+	snapshotStatusRequestsReceived   atomic.Uint64
+	snapshotStatusRequestsCoalesced  atomic.Uint64
+	snapshotStatusRequestsSuperseded atomic.Uint64
+	snapshotStatusWorkerStarts       atomic.Uint64
+	snapshotStatusResponsesBuilt     atomic.Uint64
+	snapshotStatusLastReqReceived    atomic.Uint32
+	snapshotStatusLastReqBuilt       atomic.Uint32
 }
 
 func newEngine() *engine {
+	writer := output.NewWriter()
+	profiler := rcprofile.NewCollector()
+	writer.SetMetricsObserver(profiler)
 	return &engine{
-		writer:       output.NewWriter(),
-		builders:     make(map[uint8]*burst.Builder),
-		states:       make(map[uint8]*iid.IIDState),
-		accumulators: make(map[uint8]*frame.Accumulator),
-		fmState:      fm.NewState(rcconfig.Get().ReceiverLat, rcconfig.Get().ReceiverLon, rcconfig.Get().HasReceiver),
-		fmQueue:      make(chan *protocol.FrameReady, 256),
-		revisions:    make(map[uint8]uint32),
-		positions:    iid.NewPositionCache(),
-		exports:      rcexport.NewStore(4096, 8192, 512, 360.0),
-		profiler:     rcprofile.NewCollector(),
-		start:        time.Now(),
+		writer:                     writer,
+		builders:                   make(map[uint8]*burst.Builder),
+		states:                     make(map[uint8]*iid.IIDState),
+		accumulators:               make(map[uint8]*frame.Accumulator),
+		fmState:                    fm.NewState(rcconfig.Get().ReceiverLat, rcconfig.Get().ReceiverLon, rcconfig.Get().HasReceiver),
+		fmQueue:                    make(chan *protocol.FrameReady, 256),
+		revisions:                  make(map[uint8]uint32),
+		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
+		positions:                  iid.NewPositionCache(),
+		exports:                    rcexport.NewStore(4096, 8192, 512, 360.0),
+		profiler:                   profiler,
+		start:                      time.Now(),
+		snapshotReqCh:              make(chan string, snapshotRequestQueueSize),
+		snapshotState:              make(map[string]*snapshotWaiterState),
+		snapshotCache:              make(map[string]cachedSnapshot),
+		syncDeepDiagnosticsEnabled: envDebugEnabled("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED"),
+		residualReplayEnabled:      envDebugEnabled("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED"),
+		eventHistoryEnabled:        envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED"),
+		profileMetricsEnabled:      envDebugEnabled("RADAR_CORE_PROFILE_METRICS_ENABLED"),
 	}
+}
+
+func shallowCloneMap(src map[string]interface{}) map[string]interface{} {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]interface{}, len(src))
+	for key, value := range src {
+		dst[key] = value
+	}
+	return dst
+}
+
+func (e *engine) writerProfileSnapshot() map[string]interface{} {
+	stats := e.writer.StatsSnapshot()
+	if e.profileMetricsEnabled || stats == nil {
+		e.addSnapshotWriterState(stats)
+		return stats
+	}
+	summary := map[string]interface{}{}
+	if queues, ok := stats["queues"].(map[string]interface{}); ok {
+		summary["queues"] = shallowCloneMap(queues)
+	}
+	for _, key := range []string{
+		"writer_low_priority_starved_count",
+		"writer_status_coalesced_count",
+		"writer_status_superseded_count",
+		"writer_status_age_ms",
+		"writer_status_age_p50",
+		"writer_status_age_p95",
+		"writer_status_age_max",
+		"writer_status_write_count",
+		"writer_full_snapshot_write_count",
+		"writer_full_snapshot_skipped",
+		"writer_full_snapshot_skipped_count",
+		"writer_full_snapshot_count",
+		"writer_priority_service_counts",
+		"writer_age_promotions",
+		"writer_quota_promotions",
+	} {
+		if value, ok := stats[key]; ok {
+			summary[key] = value
+		}
+	}
+	e.addSnapshotWriterState(summary)
+	return summary
+}
+
+func (e *engine) addSnapshotWriterState(stats map[string]interface{}) {
+	if stats == nil {
+		return
+	}
+	e.snapshotMu.Lock()
+	fullState := e.snapshotState["all"]
+	fullInflight := fullState != nil && (fullState.running || fullState.queued)
+	e.snapshotMu.Unlock()
+	stats["writer_full_snapshot_inflight"] = fullInflight
+}
+
+func (e *engine) handlerProfileSnapshot() map[string]interface{} {
+	stats := e.profiler.HotPathSnapshot()
+	if e.profileMetricsEnabled || stats == nil {
+		return stats
+	}
+	summary := map[string]interface{}{}
+	for _, key := range []string{"uptime_s", "timings", "counters", "rates_per_s"} {
+		if value, ok := stats[key]; ok {
+			summary[key] = value
+		}
+	}
+	return summary
+}
+
+func (e *engine) startPprofServer(stop <-chan struct{}) {
+	addr := strings.TrimSpace(os.Getenv("RADAR_CORE_PPROF_ADDR"))
+	if addr == "" {
+		return
+	}
+	runtime.SetMutexProfileFraction(envInt("RADAR_CORE_MUTEX_PROFILE_FRACTION", 1))
+	runtime.SetBlockProfileRate(envInt("RADAR_CORE_BLOCK_PROFILE_RATE", 1))
+	server := &http.Server{Addr: addr}
+	go func() {
+		<-stop
+		_ = server.Close()
+	}()
+	go func() {
+		slog.Info("radar-core: pprof listening", "addr", addr)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Warn("radar-core: pprof server failed", "addr", addr, "err", err)
+		}
+	}()
 }
 
 func (e *engine) handlers() ingest.Handlers {
@@ -152,9 +351,19 @@ func (e *engine) handlers() ingest.Handlers {
 }
 
 func (e *engine) onRadarEvent(msg *protocol.RadarEvent) {
+	tHandler := time.Now()
+	e.profiler.AddCounter("handler_calls_total", 1)
+	defer func() {
+		dur := time.Since(tHandler)
+		e.profiler.Observe("radar_event_handler_total", dur)
+		e.profiler.ObserveHandlerIID(msg.IID, dur)
+	}()
+
 	e.eventsIn.Add(1)
 
+	tMapWait := time.Now()
 	e.mapMu.Lock()
+	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	b, ok := e.builders[msg.IID]
 	if !ok {
 		b = burst.NewBuilder(msg.IID)
@@ -188,25 +397,74 @@ func (e *engine) onRadarEvent(msg *protocol.RadarEvent) {
 		sigPtr = &v
 	}
 
+	tGrouping := time.Now()
 	fired := b.OnEvent(msg.ArrivalUS, msg.ICAO, sigPtr, rcconfig.Get().BurstGapUS)
+	e.profiler.Observe("burst_grouping", time.Since(tGrouping))
+	if len(fired) == 0 {
+		e.profiler.AddCounter("events_without_burst_close_total", 1)
+		return
+	}
+	e.profiler.AddCounter("events_with_burst_close_total", 1)
+	e.profiler.AddCounter("bursts_closed_total", uint64(len(fired)))
+	e.profiler.AddBurstFiredIID(msg.IID, uint64(len(fired)))
 	for i := range fired {
 		f := &fired[i]
 		tBurst := time.Now()
+		tAddBurst := time.Now()
 		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, b.ActiveICAOs())
+		e.profiler.Observe("add_burst", time.Since(tAddBurst))
+
+		tDF11 := time.Now()
+		e.maybeObserveDF11Verification(s, f)
+		e.profiler.Observe("df11_verification", time.Since(tDF11))
 
 		// Stage 3: advance sync epoch when reference ICAO fires.
 		tSync := time.Now()
 		e.maybeUpdateSync(s, f)
 		e.profiler.Observe("sync_update", time.Since(tSync))
+		tResidual := time.Now()
 		e.maybeObserveRefinementResidual(s, f)
+		e.profiler.Observe("refinement_residual", time.Since(tResidual))
 
 		// Stage 4: feed the frame accumulator.
+		tFrame := time.Now()
 		acc.OnBurst(f.ICAO, f.CentroidUS, f.NReplies, f.SignalDBFS, s)
+		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
+		tExport := time.Now()
 		e.recordObservationExports(s, f)
+		e.profiler.Observe("observation_export", time.Since(tExport))
+		tEmit := time.Now()
 		e.emitBurstFired(s, f)
+		e.profiler.Observe("burst_emission", time.Since(tEmit))
 
 		e.profiler.Observe("burst_processing", time.Since(tBurst))
 	}
+}
+
+func (e *engine) maybeObserveDF11Verification(s *iid.IIDState, f *burst.FiredBurst) {
+	cfg := rcconfig.Get()
+	if !cfg.HasReceiver {
+		return
+	}
+	pos := e.positions.Get(f.ICAO)
+	if pos == nil {
+		return
+	}
+	refPosAgeS := rcclock.Since(pos.TS).Seconds()
+	if refPosAgeS > 8.0 {
+		return
+	}
+	observedBearingDeg := bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, pos.Lat, pos.Lon)
+	dominantFamily := false
+	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
+		_, dominantFamily = family.FoldedICAOs[f.ICAO]
+	} else {
+		dominantFamily = true
+	}
+	if !dominantFamily {
+		return
+	}
+	s.RecordDF11VerificationObservation(f.CentroidUS, f.ICAO, observedBearingDeg)
 }
 
 // maybeUpdateSync advances the sync epoch when the reference aircraft fires.
@@ -224,7 +482,7 @@ func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
 	refPosMissingReason := "not_in_cache"
 	posRaw, posExists := e.positions.GetRaw(f.ICAO)
 	if posExists {
-		rawAge := time.Since(posRaw.TS).Seconds()
+		rawAge := rcclock.Since(posRaw.TS).Seconds()
 		refPosAgeS = rawAge
 		if rawAge > 8.0 {
 			refPosMissingReason = "stale"
@@ -263,8 +521,7 @@ func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
 		s.Sync.LastUpdateEpochRefPosMissingReason = refPosMissingReason
 	}
 	s.UpdateSyncEpoch(f.CentroidUS, phaseOffsetDeg, nAircraft, refPosAgeS)
-	snap := s.DebugStateSnapshot()
-	e.emitIIDState(s.IID, s, uint16(minInt(snap.BurstRecordsTotal, 65535)))
+	e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
 }
 
 func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint32, refEpochUS float64) syncPopulationDiagnostics {
@@ -278,37 +535,32 @@ func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint3
 		periodS = *p
 	}
 	halfWindowUS := math.Max(periodS*1_000_000.0, 2_000_000.0)
-	records := s.BurstRecordsWindow(refEpochUS, halfWindowUS)
-	stateSnap := s.DebugStateSnapshot()
-	seenRaw := map[uint32]struct{}{}
+	windowSummary := s.BurstRecordWindowSummary(refEpochUS, halfWindowUS)
 	seenPositioned := map[uint32]struct{}{}
 	seenDominant := map[uint32]struct{}{}
 	family := s.FamilySnapshot()
-	for _, rec := range records {
-		if _, ok := seenRaw[rec.ICAO]; ok {
-			continue
-		}
-		seenRaw[rec.ICAO] = struct{}{}
+	now := rcclock.Now()
+	for _, icao := range windowSummary.WindowICAOs {
 		if family != nil && family.FoldedICAOs != nil {
-			if _, ok := family.FoldedICAOs[rec.ICAO]; !ok {
+			if _, ok := family.FoldedICAOs[icao]; !ok {
 				diag.excludedNotDominant++
 				continue
 			}
 		}
-		seenDominant[rec.ICAO] = struct{}{}
-		pos := e.positions.Get(rec.ICAO)
+		seenDominant[icao] = struct{}{}
+		pos := e.positions.Get(icao)
 		if pos == nil {
 			diag.excludedMissingPosition++
 			continue
 		}
-		ageS := time.Since(pos.TS).Seconds()
+		ageS := now.Sub(pos.TS).Seconds()
 		if ageS > 8.0 {
 			diag.excludedStalePosition++
 			continue
 		}
-		seenPositioned[rec.ICAO] = struct{}{}
+		seenPositioned[icao] = struct{}{}
 	}
-	diag.rawCandidateAircraftCount = len(seenRaw)
+	diag.rawCandidateAircraftCount = len(windowSummary.WindowICAOs)
 	diag.positionedAircraftCount = len(seenPositioned)
 	diag.dominantAircraftCount = len(seenDominant)
 	if diag.rawCandidateAircraftCount == 0 {
@@ -320,8 +572,8 @@ func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint3
 	if diag.dominantAircraftCount == 0 {
 		diag.dominantAircraftCount = 1
 	}
-	if stateSnap.BurstRecordsICAOs > len(seenRaw) {
-		diag.excludedOutsideWindow = stateSnap.BurstRecordsICAOs - len(seenRaw)
+	if windowSummary.RetainedICAOs > len(windowSummary.WindowICAOs) {
+		diag.excludedOutsideWindow = windowSummary.RetainedICAOs - len(windowSummary.WindowICAOs)
 	}
 	e.mapMu.RLock()
 	acc, ok := e.accumulators[s.IID]
@@ -343,7 +595,7 @@ func (e *engine) maybeObserveRefinementResidual(s *iid.IIDState, f *burst.FiredB
 		return
 	}
 	observedBearingDeg := bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, pos.Lat, pos.Lon)
-	refPosAgeS := time.Since(pos.TS).Seconds()
+	refPosAgeS := rcclock.Since(pos.TS).Seconds()
 	nAircraft := 1
 	e.mapMu.RLock()
 	b, ok := e.builders[s.IID]
@@ -395,7 +647,7 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 	if pos := e.positions.Get(f.ICAO); pos != nil {
 		lat, lon := pos.Lat, pos.Lon
 		latPtr, lonPtr = &lat, &lon
-		posAge := float32(time.Since(pos.TS).Seconds())
+		posAge := float32(rcclock.Since(pos.TS).Seconds())
 		posAgePtr = &posAge
 	}
 	dominantFamily := false
@@ -448,7 +700,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 	if pos := e.positions.Get(f.ICAO); pos != nil {
 		lat, lon := pos.Lat, pos.Lon
 		latPtr, lonPtr = &lat, &lon
-		posAge := float32(time.Since(pos.TS).Seconds())
+		posAge := float32(rcclock.Since(pos.TS).Seconds())
 		posAgePtr = &posAge
 		assoc = 1.0
 	}
@@ -456,7 +708,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 	if family := s.FamilySnapshot(); family != nil && family.FoldedICAOs != nil {
 		_, dominantFamily = family.FoldedICAOs[f.ICAO]
 	}
-	wallTS := float64(time.Now().UnixNano()) / float64(time.Second)
+	wallTS := rcclock.UnixSeconds()
 	track := rcexport.TrackObservation{
 		IID:                   f.IID,
 		ICAO:                  f.ICAO,
@@ -470,8 +722,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		DominantFamily:        dominantFamily,
 	}
 	tExport := time.Now()
-	e.exports.RecordTrackObservation(track)
-	e.exports.RecordEvidenceEvent(rcexport.EvidenceEvent{
+	e.exports.RecordBurstActivity(track, rcexport.EvidenceEvent{
 		Kind:               "burst_fired",
 		IID:                f.IID,
 		ICAO:               f.ICAO,
@@ -525,7 +776,7 @@ func (e *engine) recordSweepFrame(frameMsg *protocol.FrameReady) {
 		RefArrivalUS: frameMsg.RefArrivalUS,
 		RefPosAgeS:   frameMsg.RefPosAgeS,
 		Quality:      frameMsg.Quality,
-		ExportedAt:   float64(time.Now().UnixNano()) / float64(time.Second),
+		ExportedAt:   rcclock.UnixSeconds(),
 		Observations: obs,
 	})
 }
@@ -586,18 +837,219 @@ func numericConfigValue(v interface{}) (float64, bool) {
 }
 
 func (e *engine) onSnapshotReq(msg *protocol.SnapshotReq) {
-	e.writer.Send(&protocol.SnapshotResp{
-		MsgType: protocol.MsgSnapshotResp,
-		ReqID:   msg.ReqID,
-		Payload: e.buildSnapshotPayload(msg.Scope),
-	})
+	tReq := time.Now()
+	scope := normalizeSnapshotScope(msg.Scope)
+	if scope == "status" {
+		e.snapshotStatusRequestsReceived.Add(1)
+		e.snapshotStatusLastReqReceived.Store(msg.ReqID)
+	}
+	e.profiler.AddCounter("snapshot_requests_total", 1)
+	e.profiler.AddCounter(snapshotScopeCounter(scope), 1)
+	e.enqueueSnapshotRequest(scope, msg.ReqID)
+	e.profiler.Observe("snapshot_request_enqueue", time.Since(tReq))
 }
 
 func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
-	tSnapshot := time.Now()
-	defer func() {
-		e.profiler.Observe("snapshot_export", time.Since(tSnapshot))
-	}()
+	scope = normalizeSnapshotScope(scope)
+	switch {
+	case scope == "health":
+		tSnapshot := time.Now()
+		defer func() {
+			e.profiler.Observe("snapshot_export", time.Since(tSnapshot))
+		}()
+		return e.buildHealthSnapshotPayload()
+	case scope == "status":
+		return e.buildStatusSnapshotPayload()
+	default:
+		return e.buildFullSnapshotPayload(scope)
+	}
+}
+
+func (e *engine) enqueueSnapshotRequest(scope string, reqID uint32) {
+	coalesced := false
+	superseded := 0
+
+	e.snapshotMu.Lock()
+	state := e.snapshotState[scope]
+	if state == nil {
+		state = &snapshotWaiterState{}
+		e.snapshotState[scope] = state
+	}
+	if scope == "status" {
+		superseded = len(state.waiters)
+		state.waiters = []uint32{reqID}
+	} else {
+		state.waiters = append(state.waiters, reqID)
+	}
+	if state.running || state.queued {
+		coalesced = true
+		e.snapshotMu.Unlock()
+		if coalesced {
+			e.profiler.AddCounter("snapshot_requests_coalesced_total", 1)
+			if scope == "status" {
+				e.snapshotStatusRequestsCoalesced.Add(1)
+				if superseded > 0 {
+					e.snapshotStatusRequestsSuperseded.Add(uint64(superseded))
+				}
+			}
+		}
+		return
+	}
+	state.queued = true
+	e.snapshotMu.Unlock()
+
+	select {
+	case e.snapshotReqCh <- scope:
+	default:
+		go func() { e.snapshotReqCh <- scope }()
+	}
+}
+
+func (e *engine) runSnapshotWorker(stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		case scope := <-e.snapshotReqCh:
+			e.processSnapshotRequest(scope)
+		}
+	}
+}
+
+func (e *engine) processSnapshotRequest(scope string) {
+	if scope == "status" {
+		e.snapshotStatusWorkerStarts.Add(1)
+	}
+	e.snapshotMu.Lock()
+	state := e.snapshotState[scope]
+	if state == nil {
+		e.snapshotMu.Unlock()
+		return
+	}
+	state.queued = false
+	state.running = true
+	e.snapshotMu.Unlock()
+
+	payload, generatedAt, cacheHit := e.snapshotPayloadForScope(scope)
+
+	e.snapshotMu.Lock()
+	state = e.snapshotState[scope]
+	waiters := append([]uint32(nil), state.waiters...)
+	delete(e.snapshotState, scope)
+	e.snapshotMu.Unlock()
+
+	if len(waiters) == 0 {
+		return
+	}
+	if scope == "status" {
+		e.snapshotStatusResponsesBuilt.Add(uint64(len(waiters)))
+		e.snapshotStatusLastReqBuilt.Store(waiters[len(waiters)-1])
+	}
+
+	age := time.Since(generatedAt)
+	responsePayload := annotateSnapshotPayload(payload, scope, age, cacheHit)
+	e.profiler.Observe("snapshot_age", age)
+	e.profiler.AddCounter("snapshot_responses_total", uint64(len(waiters)))
+
+	mode, _ := responsePayload["snapshot_mode"].(string)
+	e.writer.SendSnapshotResponses(scope, mode, responsePayload, waiters)
+}
+
+func (e *engine) snapshotPayloadForScope(scope string) (map[string]interface{}, time.Time, bool) {
+	if cacheMaxAge := snapshotCacheMaxAge(scope); cacheMaxAge > 0 {
+		e.snapshotMu.Lock()
+		cached, ok := e.snapshotCache[scope]
+		e.snapshotMu.Unlock()
+		if ok && time.Since(cached.generatedAt) <= cacheMaxAge {
+			e.profiler.AddCounter("snapshot_cache_hits_total", 1)
+			return cached.payload, cached.generatedAt, true
+		}
+	}
+
+	payload := e.buildSnapshotPayload(scope)
+	generatedAt := snapshotGeneratedAt(payload)
+	if generatedAt.IsZero() {
+		generatedAt = time.Now()
+	}
+	e.snapshotMu.Lock()
+	e.snapshotCache[scope] = cachedSnapshot{payload: payload, generatedAt: generatedAt}
+	e.snapshotMu.Unlock()
+	return payload, generatedAt, false
+}
+
+func normalizeSnapshotScope(scope string) string {
+	scope = strings.TrimSpace(scope)
+	switch {
+	case scope == "", scope == "all":
+		return "all"
+	case scope == "health":
+		return "health"
+	case scope == "status", scope == "compact":
+		return "status"
+	case strings.HasPrefix(scope, "iid:"):
+		return scope
+	default:
+		return scope
+	}
+}
+
+func snapshotCacheMaxAge(scope string) time.Duration {
+	switch {
+	case scope == "all" || strings.HasPrefix(scope, "iid:"):
+		return fullSnapshotCacheMaxAge
+	default:
+		return 0
+	}
+}
+
+func snapshotFreshAge(scope string) time.Duration {
+	switch {
+	case scope == "all" || strings.HasPrefix(scope, "iid:"):
+		return fullSnapshotFreshAge
+	default:
+		return 0
+	}
+}
+
+func snapshotScopeCounter(scope string) string {
+	switch {
+	case scope == "status":
+		return "snapshot_status_requests_total"
+	case scope == "health":
+		return "snapshot_health_requests_total"
+	case strings.HasPrefix(scope, "iid:"):
+		return "snapshot_iid_requests_total"
+	default:
+		return "snapshot_full_requests_total"
+	}
+}
+
+func annotateSnapshotPayload(payload map[string]interface{}, scope string, age time.Duration, cacheHit bool) map[string]interface{} {
+	annotated := make(map[string]interface{}, len(payload)+5)
+	for key, value := range payload {
+		annotated[key] = value
+	}
+	annotated["snapshot_scope"] = scope
+	annotated["snapshot_age_s"] = age.Seconds()
+	annotated["snapshot_stale"] = snapshotFreshAge(scope) > 0 && age > snapshotFreshAge(scope)
+	annotated["snapshot_cache_hit"] = cacheHit
+	return annotated
+}
+
+func snapshotGeneratedAt(payload map[string]interface{}) time.Time {
+	raw, ok := payload["snapshot_generated_at"]
+	if !ok {
+		return time.Time{}
+	}
+	secs, ok := raw.(float64)
+	if !ok || secs <= 0 {
+		return time.Time{}
+	}
+	sec, dec := math.Modf(secs)
+	return time.Unix(int64(sec), int64(dec*float64(time.Second)))
+}
+
+func (e *engine) buildHealthSnapshotPayload() map[string]interface{} {
 	e.mapMu.RLock()
 	activeIIDs := len(e.builders)
 	e.mapMu.RUnlock()
@@ -608,18 +1060,121 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 		"frames_emitted": e.framesEmitted.Load(),
 		"active_iids":    activeIIDs,
 	}
-	if scope == "health" {
-		return payload
+	if e.ingestMetrics != nil {
+		payload["ingest"] = e.ingestMetrics.Export()
 	}
+	payload["writer_profile"] = e.writerProfileSnapshot()
+	payload["snapshot_generated_at"] = float64(time.Now().UnixNano()) / float64(time.Second)
+	payload["snapshot_mode"] = "health"
+	return payload
+}
 
+func parseSnapshotTargetIID(scope string) *uint8 {
 	var targetIID *uint8
-	scope = strings.TrimSpace(scope)
 	if strings.HasPrefix(scope, "iid:") {
 		if parsed, err := strconv.Atoi(strings.TrimPrefix(scope, "iid:")); err == nil && parsed >= 0 && parsed <= 255 {
 			v := uint8(parsed)
 			targetIID = &v
 		}
 	}
+	return targetIID
+}
+
+func (e *engine) buildStatusSnapshotPayload() map[string]interface{} {
+	tSnapshot := time.Now()
+	defer func() {
+		e.profiler.Observe("snapshot_export", time.Since(tSnapshot))
+	}()
+
+	payload := e.buildHealthSnapshotPayload()
+	payload["snapshot_mode"] = "status"
+	payload["handler_profile"] = e.handlerProfileSnapshot()
+
+	iidsPayload := map[string]interface{}{}
+	e.mapMu.RLock()
+	states := make(map[uint8]*iid.IIDState, len(e.states))
+	for iidNum, s := range e.states {
+		states[iidNum] = s
+	}
+	accumulators := make(map[uint8]*frame.Accumulator, len(e.accumulators))
+	for iidNum, acc := range e.accumulators {
+		accumulators[iidNum] = acc
+	}
+	e.mapMu.RUnlock()
+
+	for iidNum, s := range states {
+		key := strconv.Itoa(int(iidNum))
+		snap := s.DebugStateSnapshotForStatus()
+		iidPayload := map[string]interface{}{
+			"status":             snap.Status,
+			"has_period":         snap.HasPeriod,
+			"period_s":           nil,
+			"has_reference_icao": snap.HasRefICAO,
+			"reference_icao":     nil,
+			"sync_state_present": snap.SyncPresent,
+			"sync_quality":       snap.SyncQuality,
+			"sync_state_usable":  snap.SyncUsable,
+			"sync_period_s":      nil,
+			"retained_state": map[string]interface{}{
+				"active_aircraft_estimate":           snap.ActiveAircraftEstimate,
+				"burst_records_total":                snap.BurstRecordsTotal,
+				"burst_records_dynamic_cap":          snap.BurstRecordsDynamicCap,
+				"burst_records_cap_hit":              snap.BurstRecordsCapHit,
+				"burst_records_cap_hits_total":       snap.BurstRecordsCapHitsTotal,
+				"burst_records_retained_span_s":      snap.BurstRecordsRetainedSpanS,
+				"burst_records_icaos":                snap.BurstRecordsICAOs,
+				"burst_records_per_icao_min":         snap.BurstRecordsPerICAOMin,
+				"burst_records_per_icao_median":      snap.BurstRecordsPerICAOMedian,
+				"burst_records_per_icao_max":         snap.BurstRecordsPerICAOMax,
+				"reference_eligible_aircraft_count":  snap.ReferenceEligibleAircraft,
+				"dominant_family_aircraft_count":     snap.DominantFamilyAircraft,
+				"reference_selection_sparse_history": snap.ReferenceSelectionSparseHistory,
+			},
+		}
+		if snap.HasPeriod {
+			iidPayload["period_s"] = snap.PeriodS
+		}
+		if snap.HasRefICAO {
+			iidPayload["reference_icao"] = snap.RefICAO
+		}
+		if snap.SyncPresent {
+			iidPayload["sync_period_s"] = snap.SyncPeriodS
+		}
+		if acc, ok := accumulators[iidNum]; ok {
+			accDiag := acc.Diagnostics()
+			iidPayload["frame_accumulator"] = map[string]interface{}{
+				"completed_frames":                accDiag.FrameIndex,
+				"open_frame":                      accDiag.OpenFrame,
+				"open_frame_ref_icao":             accDiag.OpenFrameRefICAO,
+				"open_frame_n_aircraft":           accDiag.OpenFrameNAircraft,
+				"open_frame_n_obs":                accDiag.OpenFrameNObs,
+				"last_frame_start_us":             accDiag.LastFrameStartUS,
+				"last_gate_reason":                accDiag.LastGateReason,
+				"last_gate_icao":                  accDiag.LastGateICAO,
+				"gate_counts":                     accDiag.GateCounts,
+				"centroid_history_icao_count":     accDiag.CentroidHistoryICAOCount,
+				"centroid_history_total":          accDiag.CentroidHistoryTotal,
+				"centroid_history_max_per_icao":   accDiag.CentroidHistoryMaxPerICAO,
+				"centroid_history_cap_per_icao":   accDiag.CentroidHistoryCapPerICAO,
+				"centroid_history_cap_hit":        accDiag.CentroidHistoryCapHit,
+				"centroid_history_cap_hits_total": accDiag.CentroidHistoryCapHitsTotal,
+			}
+		}
+		iidsPayload[key] = iidPayload
+	}
+	payload["iids"] = iidsPayload
+	return payload
+}
+
+func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
+	tSnapshot := time.Now()
+	defer func() {
+		e.profiler.Observe("snapshot_export", time.Since(tSnapshot))
+	}()
+	payload := e.buildHealthSnapshotPayload()
+	payload["snapshot_mode"] = "full"
+
+	targetIID := parseSnapshotTargetIID(scope)
 
 	iidsPayload := map[string]interface{}{}
 	stableIIDs := map[string]rcexport.IIDSnapshot{}
@@ -640,6 +1195,25 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 		}
 		key := strconv.Itoa(int(iidNum))
 		snap := s.DebugStateSnapshot()
+		_, goHysteresisGateReady, goHysteresisGateReason := deriveGoPrimitiveReadinessFromSnapshot(&snap, snap.SyncPresent, snap.SyncHoldover)
+		goHysteresis := e.currentGoHysteresisDiagnostics(iidNum, goHysteresisGateReady, goHysteresisGateReason)
+		goReadiness := deriveGoReadinessFieldsFromSnapshot(&snap, snap.SyncPresent, snap.SyncHoldover, goHysteresis)
+		var goHoldoverEnteredTS interface{}
+		if snap.HoldoverEnteredUnix > 0 {
+			goHoldoverEnteredTS = snap.HoldoverEnteredUnix
+		}
+		var goHoldoverAgeS interface{}
+		if snap.SyncHoldover && snap.HoldoverAgeS >= 0 && snap.HoldoverEnteredUnix > 0 {
+			goHoldoverAgeS = snap.HoldoverAgeS
+		}
+		var goReacquireRefPosAgeS interface{}
+		if snap.ReacquireRefPositionPresent {
+			goReacquireRefPosAgeS = snap.ReacquireRefPosAgeS
+		}
+		var goReacquireRefPosAgeLimitS interface{}
+		if snap.ReacquireRefPosAgeLimitS > 0 {
+			goReacquireRefPosAgeLimitS = snap.ReacquireRefPosAgeLimitS
+		}
 		iidPayload := map[string]interface{}{
 			"status":                                            snap.Status,
 			"has_period":                                        snap.HasPeriod,
@@ -663,6 +1237,49 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 			"base_period_s":                                     nil,
 			"period_delta_s":                                    snap.PeriodDeltaS,
 			"effective_period_s":                                nil,
+			"refined_state":                                     snap.RefinedState,
+			"refined_state_reason":                              snap.RefinedStateReason,
+			"candidate_delta_s":                                 snap.CandidateDeltaS,
+			"candidate_effective_period_s":                      snap.CandidateEffectivePeriodS,
+			"locked_delta_s":                                    snap.LockedDeltaS,
+			"locked_effective_period_s":                         snap.LockedEffectivePeriodS,
+			"drift_delta_s":                                     snap.DriftDeltaS,
+			"operational_effective_period_s":                    snap.OperationalEffectivePeriodS,
+			"operational_period_source":                         snap.OperationalPeriodSource,
+			"candidate_delta_drives_operational_period":         snap.CandidateDeltaDrivesOperationalPeriod,
+			"refined_degraded_reason":                           snap.RefinedDegradedReason,
+			"refined_lock_acquired":                             snap.RefinedLockAcquired,
+			"refined_lock_lost":                                 snap.RefinedLockLost,
+			"refined_lock_reason":                               snap.RefinedLockReason,
+			"refined_lock_lost_reason":                          snap.RefinedLockLostReason,
+			"refined_lock_df11_score_delta":                     snap.RefinedLockDF11ScoreDelta,
+			"refined_lock_df11_sample_count":                    snap.RefinedLockDF11SampleCount,
+			"refined_lock_candidate_delta_s":                    snap.RefinedLockCandidateDeltaS,
+			"refined_lock_locked_delta_s":                       snap.RefinedLockLockedDeltaS,
+			"refined_lock_candidate_locked_delta_diff_s":        snap.RefinedLockCandidateLockedDeltaDiffS,
+			"refined_lock_demote_to_base":                       snap.RefinedLockDemoteToBase,
+			"candidate_internal_gate_pass":                      snap.CandidateInternalGatePass,
+			"candidate_internal_gate_first_failed":              snap.CandidateInternalGateFirstFailed,
+			"candidate_lock_eligible":                           snap.CandidateLockEligible,
+			"candidate_observing_reason":                        snap.CandidateObservingReason,
+			"candidate_verify_entry_reason":                     snap.CandidateVerifyEntryReason,
+			"candidate_observing_age_s":                         snap.CandidateObservingAgeS,
+			"candidate_verify_age_s":                            snap.CandidateVerifyAgeS,
+			"candidate_reset_rebase_invalidated":                snap.CandidateResetRebaseInvalidated,
+			"candidate_strict_gate_pass":                        snap.CandidateStrictGatePass,
+			"candidate_refinement_gate_pass":                    snap.CandidateRefinementGatePass,
+			"candidate_df11_gate_pass":                          snap.CandidateDF11GatePass,
+			"refinement_status_raw":                             snap.RefinementStatusRaw,
+			"refinement_status_display":                         snap.RefinementStatusDisplay,
+			"refinement_fit_status":                             snap.RefinementFitStatus,
+			"refinement_lock_eligible":                          snap.RefinementLockEligible,
+			"refinement_lock_block_reason":                      snap.RefinementLockBlockReason,
+			"refinement_gate_pass":                              snap.RefinementGatePass,
+			"refinement_gate_first_failed":                      snap.RefinementGateFirstFailed,
+			"refinement_reset_rebase_active":                    snap.RefinementResetRebaseActive,
+			"refinement_out_of_bounds_active":                   snap.RefinementOutOfBoundsActive,
+			"refinement_slope_gate_pass":                        snap.RefinementSlopeGatePass,
+			"refinement_candidate_stability_pass":               snap.RefinementCandidateStabilityPass,
 			"residual_slope_deg_per_s":                          snap.ResidualSlopeDegPerS,
 			"slope_ema_deg_per_s":                               snap.ResidualSlopeEMADegPerS,
 			"slope_std_deg_per_s":                               snap.ResidualSlopeStdDegPerS,
@@ -694,6 +1311,10 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 			"compact_period_disagreement_s":                     snap.CompactPeriodDisagreementS,
 			"compact_period_disagreement_ppm":                   snap.CompactPeriodDisagreementPPM,
 			"holdover_reason":                                   snap.HoldoverReason,
+			"go_holdover_active":                                snap.SyncHoldover,
+			"go_holdover_reason":                                snap.HoldoverReason,
+			"go_holdover_entered_ts":                            goHoldoverEnteredTS,
+			"go_holdover_age_s":                                 goHoldoverAgeS,
 			"holdover_quality_gate_failed":                      snap.HoldoverQualityGateFailed,
 			"holdover_missing_df_base_period":                   snap.HoldoverMissingDFBasePeriod,
 			"holdover_hard_residual_reject":                     snap.HoldoverHardResidualReject,
@@ -816,6 +1437,52 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 			"go_sync_usable_period_agrees":                      snap.GoSyncUsablePeriodAgrees,
 			"go_sync_usable_period_reject_reason":               snap.GoSyncUsablePeriodRejectReason,
 			"go_sync_usable_strict_gate_pass":                   snap.GoSyncUsableStrictGatePass,
+			"go_reacquire_exit_decision":                        snap.ReacquireExitDecision,
+			"go_reacquire_exit_decision_reason":                 snap.ReacquireExitDecisionReason,
+			"go_reacquire_first_failed_gate":                    snap.ReacquireFirstFailedGate,
+			"go_reacquire_hidden_gate_name":                     snap.ReacquireHiddenGateName,
+			"go_reacquire_temporal_pending":                     snap.ReacquireTemporalPending,
+			"go_reacquire_valid_ref_icao":                       snap.ReacquireValidRefICAO,
+			"go_reacquire_ref_position_present":                 snap.ReacquireRefPositionPresent,
+			"go_reacquire_ref_pos_age_s":                        goReacquireRefPosAgeS,
+			"go_reacquire_ref_pos_age_limit_s":                  goReacquireRefPosAgeLimitS,
+			"go_reacquire_ref_pos_fresh":                        snap.ReacquireRefPosFresh,
+			"go_reacquire_n_aircraft":                           snap.ReacquireNAircraft,
+			"go_reacquire_min_aircraft":                         snap.ReacquireMinAircraft,
+			"go_reacquire_aircraft_count_ok":                    snap.ReacquireAircraftCountOK,
+			"go_reacquire_support_obs_count":                    snap.ReacquireSupportObservationCount,
+			"go_reacquire_support_icao_count":                   snap.ReacquireSupportICAOCount,
+			"go_reacquire_fit_support_ok":                       snap.ReacquireFitSupportOK,
+			"go_reacquire_hard_reject_streak":                   snap.ReacquireHardRejectStreak,
+			"go_reacquire_min_hard_reject_streak":               snap.ReacquireMinHardRejectStreak,
+			"go_reacquire_hard_reject_condition_ok":             snap.ReacquireHardRejectConditionOK,
+			"go_operational_ready_streak":                       goHysteresis.ReadyStreak,
+			"go_operational_promotion_threshold":                goHysteresis.PromotionThreshold,
+			"go_operational_hysteresis_decision":                goHysteresis.Decision,
+			"go_operational_hysteresis_reason":                  goHysteresis.Reason,
+			"go_operational_hysteresis_blocking":                goHysteresis.Blocking,
+			"go_operational_hysteresis_required_consecutive":    goHysteresis.RequiredConsec,
+			"go_operational_hysteresis_current_consecutive":     goHysteresis.CurrentConsec,
+			"go_operational_hysteresis_gate_ready":              goHysteresis.GateReady,
+			"go_operational_hysteresis_gate_reason":             goHysteresis.GateReason,
+			"go_readiness_state":                                goReadiness.State,
+			"go_readiness_reason":                               goReadiness.Reason,
+			"go_readiness_blocking_gate":                        goReadiness.BlockingGate,
+			"go_readiness_source_version":                       goReadinessSourceVersion,
+			"go_df11_verification_state":                        snap.GoDF11VerificationState,
+			"go_df11_verification_reason":                       snap.GoDF11VerificationReason,
+			"go_df11_verification_confidence":                   snap.GoDF11VerificationConfidence,
+			"go_df11_verification_sample_count":                 snap.GoDF11VerificationSampleCount,
+			"go_df11_verification_window_s":                     snap.GoDF11VerificationWindowS,
+			"go_df11_verification_base_alignment_score":         snap.GoDF11VerificationBaseAlignmentScore,
+			"go_df11_verification_candidate_alignment_score":    snap.GoDF11VerificationCandidateAlignmentScore,
+			"go_df11_verification_score_delta":                  snap.GoDF11VerificationScoreDelta,
+			"go_df11_alignment_delta":                           snap.GoDF11VerificationAlignmentDelta,
+			"go_df11_base_on_time_count":                        snap.GoDF11VerificationBaseOnTimeCount,
+			"go_df11_candidate_on_time_count":                   snap.GoDF11VerificationCandidateOnTimeCount,
+			"go_df11_base_residual_spread_deg":                  snap.GoDF11VerificationBaseResidualSpreadDeg,
+			"go_df11_candidate_residual_spread_deg":             snap.GoDF11VerificationCandidateResidualSpreadDeg,
+			"go_df11_verification_candidate_better_than_base":   snap.GoDF11VerificationCandidateBetterThanBase,
 			"status_at_quality_eval":                            snap.GoDiagnosticStatusAtQualityEval,
 			"exported_rotation_status":                          snap.GoDiagnosticExportedRotationStatus,
 			"has_base_period_at_quality_eval":                   snap.GoDiagnosticHasBasePeriodAtQualityEval,
@@ -882,6 +1549,12 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 		}
 		if snap.EffectivePeriodS > 0 {
 			iidPayload["effective_period_s"] = snap.EffectivePeriodS
+		}
+		if snap.RefinedLockEpochUS > 0 {
+			iidPayload["refined_lock_epoch_us"] = snap.RefinedLockEpochUS
+		}
+		if snap.RefinedLockAgeS > 0 {
+			iidPayload["refined_lock_age_s"] = snap.RefinedLockAgeS
 		}
 		stableIIDs[key] = rcexport.IIDSnapshot{
 			IID:    iidNum,
@@ -1044,16 +1717,28 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 		FramesEmitted:     payload["frames_emitted"].(uint64),
 		ActiveIIDs:        payload["active_iids"].(int),
 		IIDs:              stableIIDs,
-		SweepFrames:       sweepFrames,
-		EvidenceEvents:    evidenceEvents,
-		TrackObservations: trackObservations,
-		Profile:           e.profiler.Snapshot(),
+		SweepFrames:       nil,
+		EvidenceEvents:    nil,
+		TrackObservations: nil,
+		Profile:           nil,
 	}
-	payload["radar_snapshot"] = stableSnapshot
-	payload["track_observations"] = trackObservations
-	payload["evidence_events"] = evidenceEvents
-	payload["sweep_frames"] = sweepFrames
-	payload["profile"] = stableSnapshot.Profile
+	if e.eventHistoryEnabled || e.residualReplayEnabled {
+		stableSnapshot.SweepFrames = sweepFrames
+		stableSnapshot.EvidenceEvents = evidenceEvents
+		stableSnapshot.TrackObservations = trackObservations
+		payload["radar_snapshot"] = stableSnapshot
+		payload["track_observations"] = trackObservations
+		payload["evidence_events"] = evidenceEvents
+		payload["sweep_frames"] = sweepFrames
+	}
+	if e.profileMetricsEnabled {
+		stableSnapshot.Profile = e.profiler.Snapshot()
+		payload["profile"] = stableSnapshot.Profile
+		if _, ok := payload["radar_snapshot"]; ok {
+			payload["radar_snapshot"] = stableSnapshot
+		}
+	}
+	payload["handler_profile"] = e.handlerProfileSnapshot()
 	return payload
 }
 
@@ -1063,6 +1748,9 @@ func (e *engine) onResetIID(msg *protocol.ResetIID) {
 	s, sOK := e.states[msg.IID]
 	a, aOK := e.accumulators[msg.IID]
 	e.mapMu.RUnlock()
+	e.mapMu.Lock()
+	delete(e.hysteresis, msg.IID)
+	e.mapMu.Unlock()
 	if bOK {
 		b.Reset()
 	}
@@ -1084,8 +1772,313 @@ func minInt(a, b int) int {
 	return b
 }
 
-func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint16) {
+func minUint64(a, b uint64) uint64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func positiveFloatPtr(v *float64) *float64 {
+	if v == nil || *v <= 0 || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	return v
+}
+
+func floatPtr(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) {
+		return nil
+	}
+	return v
+}
+
+const goReadinessSourceVersion = "go_readiness_stage_c_v1"
+const goOperationalHysteresisRequiredConsecutive = 3
+
+type goReadinessFields struct {
+	State        string
+	Reason       string
+	BlockingGate string
+}
+
+type goHysteresisDiagnostics struct {
+	ReadyStreak        int
+	PromotionThreshold int
+	Decision           string
+	Reason             string
+	Blocking           bool
+	RequiredConsec     int
+	CurrentConsec      int
+	GateReady          bool
+	GateReason         string
+}
+
+func defaultGoHysteresisDiagnostics(gateReady bool, gateReason string) goHysteresisDiagnostics {
+	decision := "unavailable"
+	reason := gateReason
+	blocking := false
+	current := 0
+	if gateReady {
+		decision = "not_started"
+		reason = "go_ready_hysteresis_not_started"
+		blocking = true
+	}
+	return goHysteresisDiagnostics{
+		ReadyStreak:        current,
+		PromotionThreshold: goOperationalHysteresisRequiredConsecutive,
+		Decision:           decision,
+		Reason:             reason,
+		Blocking:           blocking,
+		RequiredConsec:     goOperationalHysteresisRequiredConsecutive,
+		CurrentConsec:      current,
+		GateReady:          gateReady,
+		GateReason:         reason,
+	}
+}
+
+func (e *engine) updateGoHysteresisDiagnostics(iidNum uint8, gateReady bool, gateReason string) goHysteresisDiagnostics {
 	e.mapMu.Lock()
+	defer e.mapMu.Unlock()
+	prev := e.hysteresis[iidNum]
+	diag := defaultGoHysteresisDiagnostics(gateReady, gateReason)
+	if !gateReady {
+		e.hysteresis[iidNum] = diag
+		return diag
+	}
+	current := prev.CurrentConsec + 1
+	if current < 1 {
+		current = 1
+	}
+	diag.ReadyStreak = current
+	diag.CurrentConsec = current
+	if current < goOperationalHysteresisRequiredConsecutive {
+		diag.Decision = "pending"
+		diag.Reason = "go_ready_pending_hysteresis"
+		diag.Blocking = true
+		diag.GateReason = "go_ready_pending_hysteresis"
+	} else {
+		diag.Decision = "passed"
+		diag.Reason = "go_runtime_operational"
+		diag.Blocking = false
+		diag.GateReason = "go_runtime_operational"
+	}
+	e.hysteresis[iidNum] = diag
+	return diag
+}
+
+func (e *engine) currentGoHysteresisDiagnostics(iidNum uint8, gateReady bool, gateReason string) goHysteresisDiagnostics {
+	e.mapMu.RLock()
+	diag, ok := e.hysteresis[iidNum]
+	e.mapMu.RUnlock()
+	if ok {
+		return diag
+	}
+	return defaultGoHysteresisDiagnostics(gateReady, gateReason)
+}
+
+func deriveGoPrimitiveReadinessFromSnapshot(snap *iid.DebugSnapshot, syncPresent bool, syncHoldover bool) (goReadinessFields, bool, string) {
+	if snap.BasePeriodS <= 0 {
+		fields := goReadinessFields{
+			State:        "unavailable",
+			Reason:       "base_period_unavailable",
+			BlockingGate: "go_readiness.base_period_available",
+		}
+		return fields, false, fields.Reason
+	}
+	if !syncPresent {
+		fields := goReadinessFields{
+			State:        "unavailable",
+			Reason:       "sync_state_absent",
+			BlockingGate: "go_readiness.go_sync_state_present",
+		}
+		return fields, false, fields.Reason
+	}
+	if syncHoldover || !snap.GoSyncUsableHoldoverOK {
+		reason := snap.ReacquireFirstFailedGate
+		if reason == "" {
+			reason = snap.HoldoverReason
+		}
+		if reason == "" {
+			reason = "go_holdover"
+		}
+		fields := goReadinessFields{
+			State:        "holdover",
+			Reason:       reason,
+			BlockingGate: "go_readiness.go_not_holdover",
+		}
+		return fields, false, fields.Reason
+	}
+	if snap.GoSyncUnusableReason != "" {
+		fields := goReadinessFields{
+			State:        "sync_unusable",
+			Reason:       snap.GoSyncUnusableReason,
+			BlockingGate: "go_readiness.go_sync_state_usable",
+		}
+		return fields, false, fields.Reason
+	}
+	if !snap.GoSyncUsableQualityOK {
+		fields := goReadinessFields{
+			State:        "sync_unusable",
+			Reason:       "quality_below_threshold",
+			BlockingGate: "go_readiness.go_sync_state_usable",
+		}
+		return fields, false, fields.Reason
+	}
+	if !snap.GoSyncUsablePeriodAgrees {
+		reason := snap.GoSyncUsablePeriodRejectReason
+		if reason == "" {
+			reason = "period_disagreement"
+		}
+		fields := goReadinessFields{
+			State:        "sync_unusable",
+			Reason:       reason,
+			BlockingGate: "go_readiness.go_sync_state_usable",
+		}
+		return fields, false, fields.Reason
+	}
+	switch snap.RefinedState {
+	case string(iid.RefinedStateLocked), string(iid.RefinedStateDriftTracking):
+		return goReadinessFields{}, true, "go_refined_state_locked"
+	case string(iid.RefinedStateBaseOnly), "":
+		reason := snap.RefinedStateReason
+		if reason == "" {
+			reason = "candidate_not_locked"
+		}
+		fields := goReadinessFields{
+			State:        "base_only",
+			Reason:       reason,
+			BlockingGate: "go_readiness.refined_state_locked",
+		}
+		return fields, false, fields.Reason
+	case string(iid.RefinedStateCandidateRefining):
+		reason := snap.RefinedStateReason
+		if reason == "" {
+			reason = "candidate_refining"
+		}
+		fields := goReadinessFields{
+			State:        "candidate_refining",
+			Reason:       reason,
+			BlockingGate: "go_readiness.refined_state_locked",
+		}
+		return fields, false, fields.Reason
+	case string(iid.RefinedStateCandidateObserving):
+		reason := snap.CandidateInternalGateFirstFailed
+		if reason == "" {
+			reason = snap.RefinedStateReason
+		}
+		if reason == "" {
+			reason = "candidate_internal_gates_pending"
+		}
+		fields := goReadinessFields{
+			State:        "candidate_observing",
+			Reason:       reason,
+			BlockingGate: "go_readiness.candidate_internal_gates",
+		}
+		return fields, false, fields.Reason
+	case string(iid.RefinedStateCandidateVerifying):
+		reason := snap.RefinedStateReason
+		switch snap.GoDF11VerificationState {
+		case string(iid.DF11VerificationUnavailable), string(iid.DF11VerificationInsufficient), "":
+			reason = "df11_verification_pending"
+		case string(iid.DF11VerificationRefinedWorse):
+			reason = "df11_refined_worse_than_base"
+		default:
+			if snap.GoDF11VerificationConfidence == "low" {
+				reason = "df11_verification_low_confidence"
+			}
+		}
+		if reason == "" {
+			reason = "df11_verification_pending"
+		}
+		fields := goReadinessFields{
+			State:        "candidate_verifying",
+			Reason:       reason,
+			BlockingGate: "go_readiness.df11_verified",
+		}
+		return fields, false, fields.Reason
+	case string(iid.RefinedStateDegraded):
+		reason := snap.RefinedDegradedReason
+		if reason == "" {
+			reason = snap.RefinedStateReason
+		}
+		if reason == "" {
+			reason = "go_refined_degraded"
+		}
+		fields := goReadinessFields{
+			State:        "refined_degraded",
+			Reason:       reason,
+			BlockingGate: "go_readiness.refined_state_healthy",
+		}
+		return fields, false, fields.Reason
+	case string(iid.RefinedStateHoldover):
+		reason := snap.ReacquireFirstFailedGate
+		if reason == "" {
+			reason = snap.HoldoverReason
+		}
+		if reason == "" {
+			reason = "go_holdover"
+		}
+		fields := goReadinessFields{
+			State:        "holdover",
+			Reason:       reason,
+			BlockingGate: "go_readiness.go_not_holdover",
+		}
+		return fields, false, fields.Reason
+	}
+	return goReadinessFields{}, true, "go_hysteresis_gate_ready"
+}
+
+func deriveGoPrimitiveReadiness(s *iid.IIDState, syncPresent bool, syncHoldover bool) (goReadinessFields, bool, string) {
+	snap := s.DebugStateSnapshot()
+	return deriveGoPrimitiveReadinessFromSnapshot(&snap, syncPresent, syncHoldover)
+}
+
+func deriveGoReadinessFieldsFromSnapshot(snap *iid.DebugSnapshot, syncPresent bool, syncHoldover bool, hysteresis goHysteresisDiagnostics) goReadinessFields {
+	if fields, gateReady, _ := deriveGoPrimitiveReadinessFromSnapshot(snap, syncPresent, syncHoldover); !gateReady {
+		return fields
+	}
+	switch hysteresis.Decision {
+	case "pending":
+		return goReadinessFields{
+			State:        "pending_hysteresis",
+			Reason:       "go_ready_pending_hysteresis",
+			BlockingGate: "go_readiness_hysteresis",
+		}
+	case "not_started", "":
+		return goReadinessFields{
+			State:        "hysteresis_not_started",
+			Reason:       "go_ready_hysteresis_not_started",
+			BlockingGate: "go_readiness_hysteresis",
+		}
+	case "passed":
+		return goReadinessFields{
+			State:        "operational",
+			Reason:       "go_runtime_operational",
+			BlockingGate: "",
+		}
+	}
+	return goReadinessFields{
+		State:        "not_go_owned_yet",
+		Reason:       "hysteresis_or_contamination_not_go_owned_yet",
+		BlockingGate: "go_readiness.not_go_owned_yet",
+	}
+}
+
+func deriveGoReadinessFields(s *iid.IIDState, syncPresent bool, syncHoldover bool, hysteresis goHysteresisDiagnostics) goReadinessFields {
+	snap := s.DebugStateSnapshot()
+	return deriveGoReadinessFieldsFromSnapshot(&snap, syncPresent, syncHoldover, hysteresis)
+}
+
+func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint16) {
+	tEmit := time.Now()
+	defer func() {
+		e.profiler.Observe("iid_state_emission", time.Since(tEmit))
+	}()
+
+	tMapWait := time.Now()
+	e.mapMu.Lock()
+	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	e.revisions[iidNum]++
 	rev := e.revisions[iidNum]
 	e.mapMu.Unlock()
@@ -1093,6 +2086,15 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 	status, periodS, rpm, _ := s.Snapshot()
 	syncQuality, refICAO := s.SyncSnapshot()
 	syncPresent, syncUsable, syncPeriodS, syncPhaseEpochUS, syncPhaseOffsetDeg, syncJitterDeg, syncResidualEMA, syncLastResidual, syncNFrames, syncNRejected, syncHoldover := s.SyncProtocolSnapshot()
+	snap := s.DebugStateSnapshotForEmission()
+	snapPtr := &snap
+	_, goHysteresisGateReady, goHysteresisGateReason := deriveGoPrimitiveReadinessFromSnapshot(snapPtr, syncPresent, syncHoldover)
+	goHysteresis := e.updateGoHysteresisDiagnostics(iidNum, goHysteresisGateReady, goHysteresisGateReason)
+	goReadiness := deriveGoReadinessFieldsFromSnapshot(snapPtr, syncPresent, syncHoldover, goHysteresis)
+	var goReacquireRefPosAgeS *float64
+	if snap.ReacquireRefPositionPresent {
+		goReacquireRefPosAgeS = &snap.ReacquireRefPosAgeS
+	}
 
 	var rpmMsg *float32
 	if rpm != nil {
@@ -1100,160 +2102,335 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 		rpmMsg = &v
 	}
 
-	msg := &protocol.IIDState{
-		MsgType:                                  protocol.MsgIIDState,
-		IID:                                      iidNum,
-		PeriodS:                                  periodS,
-		RPM:                                      rpmMsg,
-		Status:                                   status,
-		RefICAO:                                  refICAO,
-		SyncQuality:                              syncQuality,
-		SyncStatePresent:                         syncPresent,
-		SyncStateUsable:                          syncUsable,
-		SyncPeriodS:                              syncPeriodS,
-		SyncPhaseEpochUS:                         syncPhaseEpochUS,
-		SyncPhaseOffsetDeg:                       syncPhaseOffsetDeg,
-		SyncJitterDeg:                            syncJitterDeg,
-		SyncResidualEMA:                          syncResidualEMA,
-		SyncLastResidual:                         syncLastResidual,
-		SyncNFrames:                              syncNFrames,
-		SyncNRejected:                            syncNRejected,
-		SyncHoldover:                             syncHoldover,
-		PeriodSource:                             snapPeriodSource(s),
-		BasePeriodS:                              snapBasePeriod(s),
-		PeriodDeltaS:                             snapPeriodDelta(s),
-		EffectivePeriodS:                         snapEffectivePeriod(s),
-		ResidualSlopeDegPS:                       snapResidualSlope(s),
-		ResidualSlopeEMADegPS:                    snapResidualSlopeEMA(s),
-		ResidualSlopeStdDegPS:                    snapResidualSlopeStd(s),
-		ProposedDeltaS:                           snapProposedDelta(s),
-		AppliedDeltaS:                            snapAppliedDelta(s),
-		LastSlewLimited:                          snapLastSlewLimited(s),
-		LastHardBound:                            snapLastHardBound(s),
-		HardBoundReason:                          snapHardBoundReason(s),
-		HardBoundLimitS:                          snapHardBoundLimitS(s),
-		HardBoundLimitPPM:                        snapHardBoundLimitPPM(s),
-		RequestedDeltaS:                          snapRequestedDeltaS(s),
-		RequestedDeltaPPM:                        snapRequestedDeltaPPM(s),
-		CurrentDeltaS:                            snapCurrentDeltaS(s),
-		CurrentDeltaPPM:                          snapCurrentDeltaPPM(s),
-		DeltaToBaseS:                             snapDeltaToBaseS(s),
-		DeltaToBasePPM:                           snapDeltaToBasePPM(s),
-		DFBasePeriodS:                            snapDFBasePeriodS(s),
-		PeriodDisagreementS:                      snapPeriodDisagreementS(s),
-		PeriodDisagreementPPM:                    snapPeriodDisagreementPPM(s),
-		PeriodRefineStatus:                       snapPeriodRefineStatus(s),
-		PeriodAgreesWithDF:                       snapPeriodAgrees(s),
-		PeriodRejectReason:                       snapPeriodRejectReason(s),
-		FitObservationCount:                      snapFitObservationCount(s),
-		FitSpanS:                                 snapFitSpanS(s),
-		FitICAOCount:                             snapFitICAOCount(s),
-		FitPerICAOMin:                            snapFitPerICAOMin(s),
-		FitPerICAOMedian:                         snapFitPerICAOMedian(s),
-		FitPerICAOMax:                            snapFitPerICAOMax(s),
-		FitRetentionWindowS:                      snapFitRetentionWindowS(s),
-		FitGlobalCapHit:                          snapFitGlobalCapHit(s),
-		FitLastEvictionReason:                    snapFitLastEvictionReason(s),
-		FitInlierRatio:                           snapFitInlierRatio(s),
-		SuspiciousICAOCount:                      snapSuspiciousICAOCount(s),
-		SuspiciousICAOLastReason:                 snapSuspiciousICAOLastReason(s),
-		FitEpochID:                               snapFitEpochID(s),
-		FitEpochStartedUnix:                      snapFitEpochStartedUnix(s),
-		FitEpochResetReason:                      snapFitEpochResetReason(s),
-		FitEpochObservationCount:                 snapFitEpochObservationCount(s),
-		FitEpochSpanS:                            snapFitEpochSpanS(s),
-		FitDroppedOnEpochReset:                   snapFitDroppedOnEpochReset(s),
-		FitSegmentCount:                          snapFitSegmentCount(s),
-		SlopeSignConvention:                      snapSlopeSignConvention(s),
-		HoldoverReason:                           snapHoldoverReason(s),
-		HoldoverQualityGateFailed:                snapHoldoverCount(s, "quality_gate_failed"),
-		HoldoverMissingDFBasePeriod:              snapHoldoverCount(s, "missing_df_base_period"),
-		HoldoverHardResidualReject:               snapHoldoverCount(s, "hard_residual_reject"),
-		HoldoverNoReference:                      snapHoldoverCount(s, "no_reference"),
-		HoldoverStaleReferencePosition:           snapHoldoverCount(s, "stale_reference_position"),
-		HoldoverPeriodDisagreement:               snapHoldoverCount(s, "period_disagreement"),
-		HoldoverInsufficientAircraft:             snapHoldoverCount(s, "insufficient_aircraft"),
-		HoldoverNoDominantFamily:                 snapHoldoverCount(s, "no_dominant_family"),
-		HoldoverSyncStateMissing:                 snapHoldoverCount(s, "sync_state_missing"),
-		UpdateEpochAttempts:                      snapUpdateEpochAttempts(s),
-		UpdateEpochAccepts:                       snapUpdateEpochAccepts(s),
-		UpdateEpochRejects:                       snapUpdateEpochRejects(s),
-		LastUpdateEpochRejectReason:              snapLastUpdateEpochRejectReason(s),
-		LastUpdateEpochNAircraft:                 snapLastUpdateEpochNAircraft(s),
-		LastUpdateEpochRefPosAgeS:                snapLastUpdateEpochRefPosAgeS(s),
-		LastUpdateEpochRefICAO:                   snapLastUpdateEpochRefICAO(s),
-		LastUpdateEpochResidualDeg:               snapLastUpdateEpochResidualDeg(s),
-		LastUpdateEpochPredictedDeg:              snapLastUpdateEpochPredictedDeg(s),
-		LastUpdateEpochObservedDeg:               snapLastUpdateEpochObservedDeg(s),
-		LastUpdateEpochOutcome:                   snapLastUpdateEpochOutcome(s),
-		LastUpdateEpochCandidateEpochAgeS:        snapLastUpdateEpochCandidateEpochAgeS(s),
-		PhaseOffsetCandidateRawDeg:               snapPhaseOffsetCandidateRawDeg(s),
-		PhaseOffsetCandidateWrappedDeg:           snapPhaseOffsetCandidateWrappedDeg(s),
-		PhaseOffsetBlendedDeg:                    snapPhaseOffsetBlendedDeg(s),
-		PhaseOffsetBlendDeltaDeg:                 snapPhaseOffsetBlendDeltaDeg(s),
-		PhaseOffsetDeltaBeforeBlendDeg:           snapPhaseOffsetDeltaBeforeBlendDeg(s),
-		PhaseOffsetDeltaAfterBlendDeg:            snapPhaseOffsetDeltaAfterBlendDeg(s),
-		PhaseOffsetPreviousDeg:                   snapPhaseOffsetPreviousDeg(s),
-		PhaseOffsetPreviousFitEpochDeg:           snapPhaseOffsetPreviousFitEpochDeg(s),
-		ConsecutiveHardResidualRejects:           snapConsecutiveHardResidualRejects(s),
-		LastAcceptedEpochAgeS:                    snapLastAcceptedEpochAgeS(s),
-		SyncEpochAgeS:                            snapSyncEpochAgeS(s),
-		CurrentPhaseEpochUS:                      snapCurrentPhaseEpochUS(s),
-		CandidateEpochUS:                         snapCandidateEpochUS(s),
-		SyncReacquiredProvisional:                snapSyncReacquiredProvisional(s),
-		UpdateEpochRejectQualityGate:             snapUpdateEpochRejectCount(s, "quality_gate_failed"),
-		UpdateEpochRejectMissingBase:             snapUpdateEpochRejectCount(s, "missing_df_base_period"),
-		UpdateEpochRejectHardResidual:            snapUpdateEpochRejectCount(s, "hard_residual_reject"),
-		UpdateEpochRejectNoReference:             snapUpdateEpochRejectCount(s, "no_reference"),
-		UpdateEpochRejectStaleRefPos:             snapUpdateEpochRejectCount(s, "stale_reference_position"),
-		UpdateEpochRejectInsufficientAC:          snapUpdateEpochRejectCount(s, "insufficient_aircraft"),
-		UpdateEpochLastStrictGatePass:            snapUpdateEpochLastStrictGatePass(s),
-		ReacquireSupportObsCount:                 snapReacquireSupportObsCount(s),
-		ReacquireSupportICAOCount:                snapReacquireSupportICAOCount(s),
-		PhaseOffsetDiscontinuityOldDeg:           snapPhaseOffsetDiscontinuityOldDeg(s),
-		PhaseOffsetDiscontinuityNewDeg:           snapPhaseOffsetDiscontinuityNewDeg(s),
-		PhaseOffsetDiscontinuityDeltaDeg:         snapPhaseOffsetDiscontinuityDeltaDeg(s),
-		PhaseOffsetDiscontinuityThresholdDeg:     snapPhaseOffsetDiscontinuityThresholdDeg(s),
-		PhaseOffsetDiscontinuityFitEpochID:       snapPhaseOffsetDiscontinuityFitEpochID(s),
-		PhaseOffsetDiscontinuityCurrentEpochUS:   snapPhaseOffsetDiscontinuityCurrentEpochUS(s),
-		PhaseOffsetDiscontinuityCandidateEpochUS: snapPhaseOffsetDiscontinuityCandidateEpochUS(s),
-		PhaseOffsetDiscontinuityPreviousRefICAO:  snapPhaseOffsetDiscontinuityPreviousRefICAO(s),
-		PhaseOffsetDiscontinuityCurrentRefICAO:   snapPhaseOffsetDiscontinuityCurrentRefICAO(s),
-		PhaseOffsetDiscontinuityReferenceChanged: snapPhaseOffsetDiscontinuityReferenceChanged(s),
-		PhaseOffsetDiscontinuityBasisNote:        snapPhaseOffsetDiscontinuityBasisNote(s),
-		WeakFitDiscontinuityIgnoredCount:         snapWeakFitDiscontinuityIgnoredCount(s),
-		LastWeakFitDiscontinuityDeltaDeg:         snapLastWeakFitDiscontinuityDeltaDeg(s),
-		LastWeakFitDiscontinuityOldDeg:           snapLastWeakFitDiscontinuityOldDeg(s),
-		LastWeakFitDiscontinuityNewDeg:           snapLastWeakFitDiscontinuityNewDeg(s),
-		LastWeakFitDiscontinuityFitObs:           snapLastWeakFitDiscontinuityFitObs(s),
-		LastWeakFitDiscontinuityFitICAOs:         snapLastWeakFitDiscontinuityFitICAOs(s),
-		GoSyncUnusableReason:                     snapGoSyncUnusableReason(s),
-		GoSyncUsableQualityOK:                    snapGoSyncUsableQualityOK(s),
-		GoSyncUsableQualityValue:                 snapGoSyncUsableQualityValue(s),
-		GoSyncUsableHoldoverOK:                   snapGoSyncUsableHoldoverOK(s),
-		GoSyncUsablePeriodAgrees:                 snapGoSyncUsablePeriodAgrees(s),
-		GoSyncUsablePeriodRejectReason:           snapGoSyncUsablePeriodRejectReason(s),
-		GoSyncUsableStrictGatePass:               snapGoSyncUsableStrictGatePass(s),
-		QualityStatusAtEval:                      snapQualityStatusAtEval(s),
-		ExportedRotationStatusAtQualityEval:      snapExportedRotationStatusAtQualityEval(s),
-		HasBasePeriodAtQualityEval:               snapHasBasePeriodAtQualityEval(s),
-		QualityFormulaPath:                       snapQualityFormulaPath(s),
-		QualityStatusMismatch:                    snapQualityStatusMismatch(s),
-		QualityExpectedFromExportedStatus:        snapQualityExpectedFromExportedStatus(s),
-		GoDiagnosticSyncQuality:                  snapGoDiagnosticSyncQuality(s),
-		QualityEvalSeq:                           snapQualityEvalSeq(s),
-		QualityEvalAgeS:                          snapQualityEvalAgeS(s),
-		QualityDemotedDFPeriodDisagree:           snapQualityDemotedDFPeriodDisagree(s),
-		QualityDemotedDFPeriodDisagreeReason:     snapQualityDemotedDFPeriodDisagreeReason(s),
-		QualityOriginalStatus:                    snapQualityOriginalStatus(s),
-		QualityEffectiveStatus:                   snapQualityEffectiveStatus(s),
-		QualityOriginalValue:                     snapQualityOriginalValue(s),
-		QualityEffectiveValue:                    snapQualityEffectiveValue(s),
-		NBurstRecords:                            nBurstRecords,
-		LastUpdated:                              float64(time.Now().UnixMicro()) / 1e6,
-		Revision:                                 rev,
+	if e.syncDeepDiagnosticsEnabled {
+		msg := &protocol.IIDState{
+			MsgType:                                      protocol.MsgIIDState,
+			IID:                                          iidNum,
+			PeriodS:                                      periodS,
+			RPM:                                          rpmMsg,
+			Status:                                       status,
+			RefICAO:                                      refICAO,
+			SyncQuality:                                  syncQuality,
+			SyncStatePresent:                             syncPresent,
+			SyncStateUsable:                              syncUsable,
+			SyncPeriodS:                                  syncPeriodS,
+			SyncPhaseEpochUS:                             syncPhaseEpochUS,
+			SyncPhaseOffsetDeg:                           syncPhaseOffsetDeg,
+			SyncJitterDeg:                                syncJitterDeg,
+			SyncResidualEMA:                              syncResidualEMA,
+			SyncLastResidual:                             syncLastResidual,
+			SyncNFrames:                                  syncNFrames,
+			SyncNRejected:                                syncNRejected,
+			SyncHoldover:                                 syncHoldover,
+			PeriodSource:                                 snapPeriodSource(snapPtr),
+			BasePeriodS:                                  snapBasePeriod(snapPtr),
+			PeriodDeltaS:                                 snapPeriodDelta(snapPtr),
+			EffectivePeriodS:                             snapEffectivePeriod(snapPtr),
+			RefinedState:                                 snap.RefinedState,
+			RefinedStateReason:                           snap.RefinedStateReason,
+			CandidateDeltaS:                              floatPtr(&snap.CandidateDeltaS),
+			CandidateEffectivePeriodS:                    positiveFloatPtr(&snap.CandidateEffectivePeriodS),
+			LockedDeltaS:                                 floatPtr(&snap.LockedDeltaS),
+			LockedEffectivePeriodS:                       positiveFloatPtr(&snap.LockedEffectivePeriodS),
+			DriftDeltaS:                                  floatPtr(&snap.DriftDeltaS),
+			OperationalEffectivePeriodS:                  positiveFloatPtr(&snap.OperationalEffectivePeriodS),
+			OperationalPeriodSource:                      snap.OperationalPeriodSource,
+			CandidateDeltaDrivesOperationalPeriod:        snap.CandidateDeltaDrivesOperationalPeriod,
+			RefinedLockEpochUS:                           positiveFloatPtr(&snap.RefinedLockEpochUS),
+			RefinedLockAgeS:                              positiveFloatPtr(&snap.RefinedLockAgeS),
+			RefinedLockAcquired:                          snap.RefinedLockAcquired,
+			RefinedLockLost:                              snap.RefinedLockLost,
+			RefinedLockReason:                            snap.RefinedLockReason,
+			RefinedLockLostReason:                        snap.RefinedLockLostReason,
+			RefinedLockDF11ScoreDelta:                    floatPtr(&snap.RefinedLockDF11ScoreDelta),
+			RefinedLockDF11SampleCount:                   uint16(minInt(snap.RefinedLockDF11SampleCount, 65535)),
+			RefinedLockCandidateDeltaS:                   floatPtr(&snap.RefinedLockCandidateDeltaS),
+			RefinedLockLockedDeltaS:                      floatPtr(&snap.RefinedLockLockedDeltaS),
+			RefinedLockCandidateLockedDeltaDiffS:         floatPtr(&snap.RefinedLockCandidateLockedDeltaDiffS),
+			RefinedLockDemoteToBase:                      snap.RefinedLockDemoteToBase,
+			RefinedDegradedReason:                        snap.RefinedDegradedReason,
+			CandidateInternalGatePass:                    snap.CandidateInternalGatePass,
+			CandidateInternalGateFirstFailed:             snap.CandidateInternalGateFirstFailed,
+			CandidateLockEligible:                        snap.CandidateLockEligible,
+			CandidateObservingReason:                     snap.CandidateObservingReason,
+			CandidateVerifyEntryReason:                   snap.CandidateVerifyEntryReason,
+			CandidateObservingAgeS:                       positiveFloatPtr(&snap.CandidateObservingAgeS),
+			CandidateVerifyAgeS:                          positiveFloatPtr(&snap.CandidateVerifyAgeS),
+			CandidateResetRebaseInvalidated:              snap.CandidateResetRebaseInvalidated,
+			CandidateStrictGatePass:                      snap.CandidateStrictGatePass,
+			CandidateRefinementGatePass:                  snap.CandidateRefinementGatePass,
+			CandidateDF11GatePass:                        snap.CandidateDF11GatePass,
+			RefinementStatusRaw:                          snap.RefinementStatusRaw,
+			RefinementStatusDisplay:                      snap.RefinementStatusDisplay,
+			RefinementFitStatus:                          snap.RefinementFitStatus,
+			RefinementLockEligible:                       snap.RefinementLockEligible,
+			RefinementLockBlockReason:                    snap.RefinementLockBlockReason,
+			RefinementGatePass:                           snap.RefinementGatePass,
+			RefinementGateFirstFailed:                    snap.RefinementGateFirstFailed,
+			RefinementResetRebaseActive:                  snap.RefinementResetRebaseActive,
+			RefinementOutOfBoundsActive:                  snap.RefinementOutOfBoundsActive,
+			RefinementSlopeGatePass:                      snap.RefinementSlopeGatePass,
+			RefinementCandidateStabilityPass:             snap.RefinementCandidateStabilityPass,
+			ResidualSlopeDegPS:                           snapResidualSlope(snapPtr),
+			ResidualSlopeEMADegPS:                        snapResidualSlopeEMA(snapPtr),
+			ResidualSlopeStdDegPS:                        snapResidualSlopeStd(snapPtr),
+			ProposedDeltaS:                               snapProposedDelta(snapPtr),
+			AppliedDeltaS:                                snapAppliedDelta(snapPtr),
+			LastSlewLimited:                              snapLastSlewLimited(snapPtr),
+			LastHardBound:                                snapLastHardBound(snapPtr),
+			HardBoundReason:                              snapHardBoundReason(snapPtr),
+			HardBoundLimitS:                              snapHardBoundLimitS(snapPtr),
+			HardBoundLimitPPM:                            snapHardBoundLimitPPM(snapPtr),
+			RequestedDeltaS:                              snapRequestedDeltaS(snapPtr),
+			RequestedDeltaPPM:                            snapRequestedDeltaPPM(snapPtr),
+			CurrentDeltaS:                                snapCurrentDeltaS(snapPtr),
+			CurrentDeltaPPM:                              snapCurrentDeltaPPM(snapPtr),
+			DeltaToBaseS:                                 snapDeltaToBaseS(snapPtr),
+			DeltaToBasePPM:                               snapDeltaToBasePPM(snapPtr),
+			DFBasePeriodS:                                snapDFBasePeriodS(snapPtr),
+			PeriodDisagreementS:                          snapPeriodDisagreementS(snapPtr),
+			PeriodDisagreementPPM:                        snapPeriodDisagreementPPM(snapPtr),
+			PeriodRefineStatus:                           snapPeriodRefineStatus(snapPtr),
+			PeriodAgreesWithDF:                           snapPeriodAgrees(snapPtr),
+			PeriodRejectReason:                           snapPeriodRejectReason(snapPtr),
+			FitObservationCount:                          snapFitObservationCount(snapPtr),
+			FitSpanS:                                     snapFitSpanS(snapPtr),
+			FitICAOCount:                                 snapFitICAOCount(snapPtr),
+			FitPerICAOMin:                                snapFitPerICAOMin(snapPtr),
+			FitPerICAOMedian:                             snapFitPerICAOMedian(snapPtr),
+			FitPerICAOMax:                                snapFitPerICAOMax(snapPtr),
+			FitRetentionWindowS:                          snapFitRetentionWindowS(snapPtr),
+			FitGlobalCapHit:                              snapFitGlobalCapHit(snapPtr),
+			FitLastEvictionReason:                        snapFitLastEvictionReason(snapPtr),
+			FitInlierRatio:                               snapFitInlierRatio(snapPtr),
+			SuspiciousICAOCount:                          snapSuspiciousICAOCount(snapPtr),
+			SuspiciousICAOLastReason:                     snapSuspiciousICAOLastReason(snapPtr),
+			FitEpochID:                                   snapFitEpochID(snapPtr),
+			FitEpochStartedUnix:                          snapFitEpochStartedUnix(snapPtr),
+			FitEpochResetReason:                          snapFitEpochResetReason(snapPtr),
+			FitEpochObservationCount:                     snapFitEpochObservationCount(snapPtr),
+			FitEpochSpanS:                                snapFitEpochSpanS(snapPtr),
+			FitDroppedOnEpochReset:                       snapFitDroppedOnEpochReset(snapPtr),
+			FitSegmentCount:                              snapFitSegmentCount(snapPtr),
+			SlopeSignConvention:                          snapSlopeSignConvention(snapPtr),
+			HoldoverReason:                               snapHoldoverReason(snapPtr),
+			HoldoverQualityGateFailed:                    snapHoldoverCount(snapPtr, "quality_gate_failed"),
+			HoldoverMissingDFBasePeriod:                  snapHoldoverCount(snapPtr, "missing_df_base_period"),
+			HoldoverHardResidualReject:                   snapHoldoverCount(snapPtr, "hard_residual_reject"),
+			HoldoverNoReference:                          snapHoldoverCount(snapPtr, "no_reference"),
+			HoldoverStaleReferencePosition:               snapHoldoverCount(snapPtr, "stale_reference_position"),
+			HoldoverPeriodDisagreement:                   snapHoldoverCount(snapPtr, "period_disagreement"),
+			HoldoverInsufficientAircraft:                 snapHoldoverCount(snapPtr, "insufficient_aircraft"),
+			HoldoverNoDominantFamily:                     snapHoldoverCount(snapPtr, "no_dominant_family"),
+			HoldoverSyncStateMissing:                     snapHoldoverCount(snapPtr, "sync_state_missing"),
+			UpdateEpochAttempts:                          snapUpdateEpochAttempts(snapPtr),
+			UpdateEpochAccepts:                           snapUpdateEpochAccepts(snapPtr),
+			UpdateEpochRejects:                           snapUpdateEpochRejects(snapPtr),
+			LastUpdateEpochRejectReason:                  snapLastUpdateEpochRejectReason(snapPtr),
+			LastUpdateEpochNAircraft:                     snapLastUpdateEpochNAircraft(snapPtr),
+			LastUpdateEpochRefPosAgeS:                    snapLastUpdateEpochRefPosAgeS(snapPtr),
+			LastUpdateEpochRefICAO:                       snapLastUpdateEpochRefICAO(snapPtr),
+			LastUpdateEpochResidualDeg:                   snapLastUpdateEpochResidualDeg(snapPtr),
+			LastUpdateEpochPredictedDeg:                  snapLastUpdateEpochPredictedDeg(snapPtr),
+			LastUpdateEpochObservedDeg:                   snapLastUpdateEpochObservedDeg(snapPtr),
+			LastUpdateEpochOutcome:                       snapLastUpdateEpochOutcome(snapPtr),
+			LastUpdateEpochCandidateEpochAgeS:            snapLastUpdateEpochCandidateEpochAgeS(snapPtr),
+			PhaseOffsetCandidateRawDeg:                   snapPhaseOffsetCandidateRawDeg(snapPtr),
+			PhaseOffsetCandidateWrappedDeg:               snapPhaseOffsetCandidateWrappedDeg(snapPtr),
+			PhaseOffsetBlendedDeg:                        snapPhaseOffsetBlendedDeg(snapPtr),
+			PhaseOffsetBlendDeltaDeg:                     snapPhaseOffsetBlendDeltaDeg(snapPtr),
+			PhaseOffsetDeltaBeforeBlendDeg:               snapPhaseOffsetDeltaBeforeBlendDeg(snapPtr),
+			PhaseOffsetDeltaAfterBlendDeg:                snapPhaseOffsetDeltaAfterBlendDeg(snapPtr),
+			PhaseOffsetPreviousDeg:                       snapPhaseOffsetPreviousDeg(snapPtr),
+			PhaseOffsetPreviousFitEpochDeg:               snapPhaseOffsetPreviousFitEpochDeg(snapPtr),
+			ConsecutiveHardResidualRejects:               snapConsecutiveHardResidualRejects(snapPtr),
+			LastAcceptedEpochAgeS:                        snapLastAcceptedEpochAgeS(snapPtr),
+			SyncEpochAgeS:                                snapSyncEpochAgeS(snapPtr),
+			CurrentPhaseEpochUS:                          snapCurrentPhaseEpochUS(snapPtr),
+			CandidateEpochUS:                             snapCandidateEpochUS(snapPtr),
+			SyncReacquiredProvisional:                    snapSyncReacquiredProvisional(snapPtr),
+			UpdateEpochRejectQualityGate:                 snapUpdateEpochRejectCount(snapPtr, "quality_gate_failed"),
+			UpdateEpochRejectMissingBase:                 snapUpdateEpochRejectCount(snapPtr, "missing_df_base_period"),
+			UpdateEpochRejectHardResidual:                snapUpdateEpochRejectCount(snapPtr, "hard_residual_reject"),
+			UpdateEpochRejectNoReference:                 snapUpdateEpochRejectCount(snapPtr, "no_reference"),
+			UpdateEpochRejectStaleRefPos:                 snapUpdateEpochRejectCount(snapPtr, "stale_reference_position"),
+			UpdateEpochRejectInsufficientAC:              snapUpdateEpochRejectCount(snapPtr, "insufficient_aircraft"),
+			UpdateEpochLastStrictGatePass:                snapUpdateEpochLastStrictGatePass(snapPtr),
+			ReacquireSupportObsCount:                     snapReacquireSupportObsCount(snapPtr),
+			ReacquireSupportICAOCount:                    snapReacquireSupportICAOCount(snapPtr),
+			PhaseOffsetDiscontinuityOldDeg:               snapPhaseOffsetDiscontinuityOldDeg(snapPtr),
+			PhaseOffsetDiscontinuityNewDeg:               snapPhaseOffsetDiscontinuityNewDeg(snapPtr),
+			PhaseOffsetDiscontinuityDeltaDeg:             snapPhaseOffsetDiscontinuityDeltaDeg(snapPtr),
+			PhaseOffsetDiscontinuityThresholdDeg:         snapPhaseOffsetDiscontinuityThresholdDeg(snapPtr),
+			PhaseOffsetDiscontinuityFitEpochID:           snapPhaseOffsetDiscontinuityFitEpochID(snapPtr),
+			PhaseOffsetDiscontinuityCurrentEpochUS:       snapPhaseOffsetDiscontinuityCurrentEpochUS(snapPtr),
+			PhaseOffsetDiscontinuityCandidateEpochUS:     snapPhaseOffsetDiscontinuityCandidateEpochUS(snapPtr),
+			PhaseOffsetDiscontinuityPreviousRefICAO:      snapPhaseOffsetDiscontinuityPreviousRefICAO(snapPtr),
+			PhaseOffsetDiscontinuityCurrentRefICAO:       snapPhaseOffsetDiscontinuityCurrentRefICAO(snapPtr),
+			PhaseOffsetDiscontinuityReferenceChanged:     snapPhaseOffsetDiscontinuityReferenceChanged(snapPtr),
+			PhaseOffsetDiscontinuityBasisNote:            snapPhaseOffsetDiscontinuityBasisNote(snapPtr),
+			WeakFitDiscontinuityIgnoredCount:             snapWeakFitDiscontinuityIgnoredCount(snapPtr),
+			LastWeakFitDiscontinuityDeltaDeg:             snapLastWeakFitDiscontinuityDeltaDeg(snapPtr),
+			LastWeakFitDiscontinuityOldDeg:               snapLastWeakFitDiscontinuityOldDeg(snapPtr),
+			LastWeakFitDiscontinuityNewDeg:               snapLastWeakFitDiscontinuityNewDeg(snapPtr),
+			LastWeakFitDiscontinuityFitObs:               snapLastWeakFitDiscontinuityFitObs(snapPtr),
+			LastWeakFitDiscontinuityFitICAOs:             snapLastWeakFitDiscontinuityFitICAOs(snapPtr),
+			GoSyncUnusableReason:                         snapGoSyncUnusableReason(snapPtr),
+			GoSyncUsableQualityOK:                        snapGoSyncUsableQualityOK(snapPtr),
+			GoSyncUsableQualityValue:                     snapGoSyncUsableQualityValue(snapPtr),
+			GoSyncUsableHoldoverOK:                       snapGoSyncUsableHoldoverOK(snapPtr),
+			GoSyncUsablePeriodAgrees:                     snapGoSyncUsablePeriodAgrees(snapPtr),
+			GoSyncUsablePeriodRejectReason:               snapGoSyncUsablePeriodRejectReason(snapPtr),
+			GoSyncUsableStrictGatePass:                   snapGoSyncUsableStrictGatePass(snapPtr),
+			GoHoldoverActive:                             snap.SyncHoldover,
+			GoHoldoverReason:                             snap.HoldoverReason,
+			GoHoldoverEnteredTS:                          positiveFloatPtr(&snap.HoldoverEnteredUnix),
+			GoHoldoverAgeS:                               positiveFloatPtr(&snap.HoldoverAgeS),
+			GoReacquireExitDecision:                      snap.ReacquireExitDecision,
+			GoReacquireExitDecisionReason:                snap.ReacquireExitDecisionReason,
+			GoReacquireFirstFailedGate:                   snap.ReacquireFirstFailedGate,
+			GoReacquireHiddenGateName:                    snap.ReacquireHiddenGateName,
+			GoReacquireTemporalPending:                   snap.ReacquireTemporalPending,
+			GoReacquireValidRefICAO:                      snap.ReacquireValidRefICAO,
+			GoReacquireRefPositionPresent:                snap.ReacquireRefPositionPresent,
+			GoReacquireRefPosAgeS:                        goReacquireRefPosAgeS,
+			GoReacquireRefPosAgeLimitS:                   positiveFloatPtr(&snap.ReacquireRefPosAgeLimitS),
+			GoReacquireRefPosFresh:                       snap.ReacquireRefPosFresh,
+			GoReacquireNAircraft:                         uint16(minInt(snap.ReacquireNAircraft, 65535)),
+			GoReacquireMinAircraft:                       uint16(minInt(snap.ReacquireMinAircraft, 65535)),
+			GoReacquireAircraftCountOK:                   snap.ReacquireAircraftCountOK,
+			GoReacquireSupportObsCount:                   uint16(minInt(snap.ReacquireSupportObservationCount, 65535)),
+			GoReacquireSupportICAOCount:                  uint16(minInt(snap.ReacquireSupportICAOCount, 65535)),
+			GoReacquireFitSupportOK:                      snap.ReacquireFitSupportOK,
+			GoReacquireHardRejectStreak:                  uint32(minUint64(snap.ReacquireHardRejectStreak, 4294967295)),
+			GoReacquireMinHardRejectStreak:               uint32(minUint64(snap.ReacquireMinHardRejectStreak, 4294967295)),
+			GoReacquireHardRejectConditionOK:             snap.ReacquireHardRejectConditionOK,
+			GoOperationalReadyStreak:                     uint16(minInt(goHysteresis.ReadyStreak, 65535)),
+			GoOperationalPromotionThreshold:              uint16(minInt(goHysteresis.PromotionThreshold, 65535)),
+			GoOperationalHysteresisDecision:              goHysteresis.Decision,
+			GoOperationalHysteresisReason:                goHysteresis.Reason,
+			GoOperationalHysteresisBlocking:              goHysteresis.Blocking,
+			GoOperationalHysteresisRequiredConsec:        uint16(minInt(goHysteresis.RequiredConsec, 65535)),
+			GoOperationalHysteresisCurrentConsec:         uint16(minInt(goHysteresis.CurrentConsec, 65535)),
+			GoOperationalHysteresisGateReady:             goHysteresis.GateReady,
+			GoOperationalHysteresisGateReason:            goHysteresis.GateReason,
+			GoReadinessState:                             goReadiness.State,
+			GoReadinessReason:                            goReadiness.Reason,
+			GoReadinessBlockingGate:                      goReadiness.BlockingGate,
+			GoReadinessSourceVersion:                     goReadinessSourceVersion,
+			GoDF11VerificationState:                      snap.GoDF11VerificationState,
+			GoDF11VerificationReason:                     snap.GoDF11VerificationReason,
+			GoDF11VerificationConfidence:                 snap.GoDF11VerificationConfidence,
+			GoDF11VerificationSampleCount:                uint16(minInt(snap.GoDF11VerificationSampleCount, 65535)),
+			GoDF11VerificationWindowS:                    positiveFloatPtr(&snap.GoDF11VerificationWindowS),
+			GoDF11VerificationBaseAlignmentScore:         floatPtr(&snap.GoDF11VerificationBaseAlignmentScore),
+			GoDF11VerificationCandidateAlignmentScore:    floatPtr(&snap.GoDF11VerificationCandidateAlignmentScore),
+			GoDF11VerificationScoreDelta:                 floatPtr(&snap.GoDF11VerificationScoreDelta),
+			GoDF11VerificationAlignmentDelta:             floatPtr(&snap.GoDF11VerificationAlignmentDelta),
+			GoDF11VerificationBaseOnTimeCount:            uint16(minInt(snap.GoDF11VerificationBaseOnTimeCount, 65535)),
+			GoDF11VerificationCandidateOnTimeCount:       uint16(minInt(snap.GoDF11VerificationCandidateOnTimeCount, 65535)),
+			GoDF11VerificationBaseResidualSpreadDeg:      floatPtr(&snap.GoDF11VerificationBaseResidualSpreadDeg),
+			GoDF11VerificationCandidateResidualSpreadDeg: floatPtr(&snap.GoDF11VerificationCandidateResidualSpreadDeg),
+			GoDF11VerificationCandidateBetterThanBase:    snap.GoDF11VerificationCandidateBetterThanBase,
+			QualityStatusAtEval:                          snapQualityStatusAtEval(snapPtr),
+			ExportedRotationStatusAtQualityEval:          snapExportedRotationStatusAtQualityEval(snapPtr),
+			HasBasePeriodAtQualityEval:                   snapHasBasePeriodAtQualityEval(snapPtr),
+			QualityFormulaPath:                           snapQualityFormulaPath(snapPtr),
+			QualityStatusMismatch:                        snapQualityStatusMismatch(snapPtr),
+			QualityExpectedFromExportedStatus:            snapQualityExpectedFromExportedStatus(snapPtr),
+			GoDiagnosticSyncQuality:                      snapGoDiagnosticSyncQuality(snapPtr),
+			QualityEvalSeq:                               snapQualityEvalSeq(snapPtr),
+			QualityEvalAgeS:                              snapQualityEvalAgeS(snapPtr),
+			QualityDemotedDFPeriodDisagree:               snapQualityDemotedDFPeriodDisagree(snapPtr),
+			QualityDemotedDFPeriodDisagreeReason:         snapQualityDemotedDFPeriodDisagreeReason(snapPtr),
+			QualityOriginalStatus:                        snapQualityOriginalStatus(snapPtr),
+			QualityEffectiveStatus:                       snapQualityEffectiveStatus(snapPtr),
+			QualityOriginalValue:                         snapQualityOriginalValue(snapPtr),
+			QualityEffectiveValue:                        snapQualityEffectiveValue(snapPtr),
+			NBurstRecords:                                nBurstRecords,
+			LastUpdated:                                  rcclock.UnixSeconds(),
+			Revision:                                     rev,
+		}
+		e.writer.SendIIDState(msg)
+	} else {
+		msg := &protocol.IIDStateCompact{
+			MsgType:                                protocol.MsgIIDState,
+			IID:                                    iidNum,
+			PeriodS:                                periodS,
+			RPM:                                    rpmMsg,
+			Status:                                 status,
+			RefICAO:                                refICAO,
+			SyncQuality:                            syncQuality,
+			SyncStatePresent:                       syncPresent,
+			SyncStateUsable:                        syncUsable,
+			SyncPeriodS:                            syncPeriodS,
+			SyncPhaseEpochUS:                       syncPhaseEpochUS,
+			SyncPhaseOffsetDeg:                     syncPhaseOffsetDeg,
+			SyncJitterDeg:                          syncJitterDeg,
+			SyncResidualEMA:                        syncResidualEMA,
+			SyncLastResidual:                       syncLastResidual,
+			SyncNFrames:                            syncNFrames,
+			SyncNRejected:                          syncNRejected,
+			SyncHoldover:                           syncHoldover,
+			PeriodSource:                           snapPeriodSource(snapPtr),
+			BasePeriodS:                            snapBasePeriod(snapPtr),
+			PeriodDeltaS:                           snapPeriodDelta(snapPtr),
+			EffectivePeriodS:                       snapEffectivePeriod(snapPtr),
+			RefinedState:                           snap.RefinedState,
+			RefinedStateReason:                     snap.RefinedStateReason,
+			CandidateDeltaS:                        floatPtr(&snap.CandidateDeltaS),
+			CandidateEffectivePeriodS:              positiveFloatPtr(&snap.CandidateEffectivePeriodS),
+			LockedDeltaS:                           floatPtr(&snap.LockedDeltaS),
+			LockedEffectivePeriodS:                 positiveFloatPtr(&snap.LockedEffectivePeriodS),
+			DriftDeltaS:                            floatPtr(&snap.DriftDeltaS),
+			OperationalEffectivePeriodS:            positiveFloatPtr(&snap.OperationalEffectivePeriodS),
+			OperationalPeriodSource:                snap.OperationalPeriodSource,
+			CandidateDeltaDrivesOperationalPeriod:  snap.CandidateDeltaDrivesOperationalPeriod,
+			RefinedLockAcquired:                    snap.RefinedLockAcquired,
+			RefinedLockLost:                        snap.RefinedLockLost,
+			RefinedLockReason:                      snap.RefinedLockReason,
+			RefinedLockLostReason:                  snap.RefinedLockLostReason,
+			CandidateInternalGateFirstFailed:       snap.CandidateInternalGateFirstFailed,
+			CandidateLockEligible:                  snap.CandidateLockEligible,
+			HoldoverReason:                         snapHoldoverReason(snapPtr),
+			LastUpdateEpochRejectReason:            snapLastUpdateEpochRejectReason(snapPtr),
+			LastUpdateEpochOutcome:                 snapLastUpdateEpochOutcome(snapPtr),
+			GoSyncUnusableReason:                   snapGoSyncUnusableReason(snapPtr),
+			GoHoldoverActive:                       snap.SyncHoldover,
+			GoHoldoverReason:                       snap.HoldoverReason,
+			GoReacquireExitDecision:                snap.ReacquireExitDecision,
+			GoReacquireExitDecisionReason:          snap.ReacquireExitDecisionReason,
+			GoReacquireFirstFailedGate:             snap.ReacquireFirstFailedGate,
+			GoReacquireRefPositionPresent:          snap.ReacquireRefPositionPresent,
+			GoReacquireRefPosAgeS:                  goReacquireRefPosAgeS,
+			GoReacquireRefPosAgeLimitS:             positiveFloatPtr(&snap.ReacquireRefPosAgeLimitS),
+			GoReacquireRefPosFresh:                 snap.ReacquireRefPosFresh,
+			GoOperationalReadyStreak:               uint16(minInt(goHysteresis.ReadyStreak, 65535)),
+			GoOperationalPromotionThreshold:        uint16(minInt(goHysteresis.PromotionThreshold, 65535)),
+			GoOperationalHysteresisDecision:        goHysteresis.Decision,
+			GoOperationalHysteresisReason:          goHysteresis.Reason,
+			GoOperationalHysteresisBlocking:        goHysteresis.Blocking,
+			GoOperationalHysteresisRequiredConsec:  uint16(minInt(goHysteresis.RequiredConsec, 65535)),
+			GoOperationalHysteresisCurrentConsec:   uint16(minInt(goHysteresis.CurrentConsec, 65535)),
+			GoOperationalHysteresisGateReady:       goHysteresis.GateReady,
+			GoOperationalHysteresisGateReason:      goHysteresis.GateReason,
+			GoReadinessState:                       goReadiness.State,
+			GoReadinessReason:                      goReadiness.Reason,
+			GoReadinessBlockingGate:                goReadiness.BlockingGate,
+			GoReadinessSourceVersion:               goReadinessSourceVersion,
+			GoDF11VerificationState:                snap.GoDF11VerificationState,
+			GoDF11VerificationReason:               snap.GoDF11VerificationReason,
+			GoDF11VerificationConfidence:           snap.GoDF11VerificationConfidence,
+			GoDF11VerificationSampleCount:          uint16(minInt(snap.GoDF11VerificationSampleCount, 65535)),
+			GoDF11VerificationScoreDelta:           floatPtr(&snap.GoDF11VerificationScoreDelta),
+			GoDF11VerificationBaseOnTimeCount:      uint16(minInt(snap.GoDF11VerificationBaseOnTimeCount, 65535)),
+			GoDF11VerificationCandidateOnTimeCount: uint16(minInt(snap.GoDF11VerificationCandidateOnTimeCount, 65535)),
+			NBurstRecords:                          nBurstRecords,
+			LastUpdated:                            rcclock.UnixSeconds(),
+			Revision:                               rev,
+		}
+		e.writer.Send(msg)
 	}
-	e.writer.SendIIDState(msg)
 
 	slog.Debug("radar-core: IID_STATE emitted",
 		"iid", iidNum,
@@ -1265,112 +2442,95 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 	)
 }
 
-func snapBasePeriod(s *iid.IIDState) *float64 {
-	snap := s.DebugStateSnapshot()
+func snapBasePeriod(snap *iid.DebugSnapshot) *float64 {
 	if snap.BasePeriodS <= 0 {
 		return nil
 	}
-	v := snap.BasePeriodS
-	return &v
+	return &snap.BasePeriodS
 }
 
-func snapPeriodDelta(s *iid.IIDState) *float64 {
-	snap := s.DebugStateSnapshot()
-	v := snap.PeriodDeltaS
-	return &v
+func snapPeriodDelta(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PeriodDeltaS
 }
 
-func snapEffectivePeriod(s *iid.IIDState) *float64 {
-	snap := s.DebugStateSnapshot()
+func snapEffectivePeriod(snap *iid.DebugSnapshot) *float64 {
 	if snap.EffectivePeriodS <= 0 {
 		return nil
 	}
-	v := snap.EffectivePeriodS
-	return &v
+	return &snap.EffectivePeriodS
 }
 
-func snapPeriodSource(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().PeriodSource
+func snapPeriodSource(snap *iid.DebugSnapshot) string {
+	return snap.PeriodSource
 }
 
-func snapPeriodAgrees(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().PeriodAgreesWithDF
+func snapPeriodAgrees(snap *iid.DebugSnapshot) bool {
+	return snap.PeriodAgreesWithDF
 }
 
-func snapResidualSlope(s *iid.IIDState) *float64 {
-	snap := s.DebugStateSnapshot()
-	v := snap.ResidualSlopeDegPerS
-	return &v
+func snapResidualSlope(snap *iid.DebugSnapshot) *float64 {
+	return &snap.ResidualSlopeDegPerS
 }
 
-func snapPeriodRefineStatus(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().PeriodRefinementStatus
+func snapPeriodRefineStatus(snap *iid.DebugSnapshot) string {
+	return snap.PeriodRefinementStatus
 }
 
-func snapPeriodRejectReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().PeriodRejectReason
+func snapPeriodRejectReason(snap *iid.DebugSnapshot) string {
+	return snap.PeriodRejectReason
 }
-func snapResidualSlopeEMA(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().ResidualSlopeEMADegPerS
-	return &v
+func snapResidualSlopeEMA(snap *iid.DebugSnapshot) *float64 {
+	return &snap.ResidualSlopeEMADegPerS
 }
-func snapResidualSlopeStd(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().ResidualSlopeStdDegPerS
-	return &v
+func snapResidualSlopeStd(snap *iid.DebugSnapshot) *float64 {
+	return &snap.ResidualSlopeStdDegPerS
 }
-func snapProposedDelta(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().ProposedDeltaS
-	return &v
+func snapProposedDelta(snap *iid.DebugSnapshot) *float64 {
+	return &snap.ProposedDeltaS
 }
-func snapAppliedDelta(s *iid.IIDState) *float64 { v := s.DebugStateSnapshot().AppliedDeltaS; return &v }
-func snapLastSlewLimited(s *iid.IIDState) bool  { return s.DebugStateSnapshot().LastSlewLimited }
-func snapLastHardBound(s *iid.IIDState) bool    { return s.DebugStateSnapshot().LastHardBound }
-func snapHardBoundReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().HardBoundReason
+func snapAppliedDelta(snap *iid.DebugSnapshot) *float64 {
+	return &snap.AppliedDeltaS
 }
-func snapHardBoundLimitS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().HardBoundLimitS
-	return &v
+func snapLastSlewLimited(snap *iid.DebugSnapshot) bool { return snap.LastSlewLimited }
+func snapLastHardBound(snap *iid.DebugSnapshot) bool   { return snap.LastHardBound }
+func snapHardBoundReason(snap *iid.DebugSnapshot) string {
+	return snap.HardBoundReason
 }
-func snapHardBoundLimitPPM(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().HardBoundLimitPPM
-	return &v
+func snapHardBoundLimitS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.HardBoundLimitS
 }
-func snapRequestedDeltaS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().RequestedDeltaS
-	return &v
+func snapHardBoundLimitPPM(snap *iid.DebugSnapshot) *float64 {
+	return &snap.HardBoundLimitPPM
 }
-func snapRequestedDeltaPPM(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().RequestedDeltaPPM
-	return &v
+func snapRequestedDeltaS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.RequestedDeltaS
 }
-func snapCurrentDeltaS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().CurrentDeltaS
-	return &v
+func snapRequestedDeltaPPM(snap *iid.DebugSnapshot) *float64 {
+	return &snap.RequestedDeltaPPM
 }
-func snapCurrentDeltaPPM(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().CurrentDeltaPPM
-	return &v
+func snapCurrentDeltaS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.CurrentDeltaS
 }
-func snapDeltaToBaseS(s *iid.IIDState) *float64 { v := s.DebugStateSnapshot().DeltaToBaseS; return &v }
-func snapDeltaToBasePPM(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().DeltaToBasePPM
-	return &v
+func snapCurrentDeltaPPM(snap *iid.DebugSnapshot) *float64 {
+	return &snap.CurrentDeltaPPM
 }
-func snapDFBasePeriodS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().DFBasePeriodS
-	return &v
+func snapDeltaToBaseS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.DeltaToBaseS
 }
-func snapPeriodDisagreementS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PeriodDisagreementS
-	return &v
+func snapDeltaToBasePPM(snap *iid.DebugSnapshot) *float64 {
+	return &snap.DeltaToBasePPM
 }
-func snapPeriodDisagreementPPM(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PeriodDisagreementPPM
-	return &v
+func snapDFBasePeriodS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.DFBasePeriodS
 }
-func snapFitObservationCount(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().FitObservationCount
+func snapPeriodDisagreementS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PeriodDisagreementS
+}
+func snapPeriodDisagreementPPM(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PeriodDisagreementPPM
+}
+func snapFitObservationCount(snap *iid.DebugSnapshot) uint16 {
+	v := snap.FitObservationCount
 	if v < 0 {
 		return 0
 	}
@@ -1379,9 +2539,9 @@ func snapFitObservationCount(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapFitSpanS(s *iid.IIDState) *float64 { v := s.DebugStateSnapshot().FitSpanS; return &v }
-func snapFitICAOCount(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().FitICAOCount
+func snapFitSpanS(snap *iid.DebugSnapshot) *float64 { return &snap.FitSpanS }
+func snapFitICAOCount(snap *iid.DebugSnapshot) uint16 {
+	v := snap.FitICAOCount
 	if v < 0 {
 		return 0
 	}
@@ -1390,8 +2550,8 @@ func snapFitICAOCount(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapFitPerICAOMin(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().FitObservationsPerICAOMin
+func snapFitPerICAOMin(snap *iid.DebugSnapshot) uint16 {
+	v := snap.FitObservationsPerICAOMin
 	if v < 0 {
 		return 0
 	}
@@ -1400,12 +2560,11 @@ func snapFitPerICAOMin(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapFitPerICAOMedian(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().FitObservationsPerICAOMedian
-	return &v
+func snapFitPerICAOMedian(snap *iid.DebugSnapshot) *float64 {
+	return &snap.FitObservationsPerICAOMedian
 }
-func snapFitPerICAOMax(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().FitObservationsPerICAOMax
+func snapFitPerICAOMax(snap *iid.DebugSnapshot) uint16 {
+	v := snap.FitObservationsPerICAOMax
 	if v < 0 {
 		return 0
 	}
@@ -1414,23 +2573,21 @@ func snapFitPerICAOMax(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapFitRetentionWindowS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().FitRetentionWindowS
-	return &v
+func snapFitRetentionWindowS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.FitRetentionWindowS
 }
-func snapFitGlobalCapHit(s *iid.IIDState) bool { return s.DebugStateSnapshot().FitGlobalCapHit }
-func snapFitLastEvictionReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().FitLastEvictionReason
+func snapFitGlobalCapHit(snap *iid.DebugSnapshot) bool { return snap.FitGlobalCapHit }
+func snapFitLastEvictionReason(snap *iid.DebugSnapshot) string {
+	return snap.FitLastEvictionReason
 }
-func snapFitInlierRatio(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().FitInlierRatio
-	if v < 0.0 {
+func snapFitInlierRatio(snap *iid.DebugSnapshot) *float64 {
+	if snap.FitInlierRatio < 0.0 {
 		return nil // sentinel for "no data" — Python maps to None
 	}
-	return &v
+	return &snap.FitInlierRatio
 }
-func snapSuspiciousICAOCount(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().SuspiciousICAOCount
+func snapSuspiciousICAOCount(snap *iid.DebugSnapshot) uint16 {
+	v := snap.SuspiciousICAOCount
 	if v < 0 {
 		return 0
 	}
@@ -1439,25 +2596,24 @@ func snapSuspiciousICAOCount(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapSuspiciousICAOLastReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().SuspiciousICAOLastReason
+func snapSuspiciousICAOLastReason(snap *iid.DebugSnapshot) string {
+	return snap.SuspiciousICAOLastReason
 }
-func snapFitEpochID(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().FitEpochID
+func snapFitEpochID(snap *iid.DebugSnapshot) uint32 {
+	v := snap.FitEpochID
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapFitEpochStartedUnix(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().FitEpochStartedUnix
-	return &v
+func snapFitEpochStartedUnix(snap *iid.DebugSnapshot) *float64 {
+	return &snap.FitEpochStartedUnix
 }
-func snapFitEpochResetReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().FitEpochResetReason
+func snapFitEpochResetReason(snap *iid.DebugSnapshot) string {
+	return snap.FitEpochResetReason
 }
-func snapFitEpochObservationCount(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().FitEpochObservationCount
+func snapFitEpochObservationCount(snap *iid.DebugSnapshot) uint16 {
+	v := snap.FitEpochObservationCount
 	if v < 0 {
 		return 0
 	}
@@ -1466,12 +2622,11 @@ func snapFitEpochObservationCount(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapFitEpochSpanS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().FitEpochSpanS
-	return &v
+func snapFitEpochSpanS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.FitEpochSpanS
 }
-func snapFitDroppedOnEpochReset(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().FitDroppedOnEpochReset
+func snapFitDroppedOnEpochReset(snap *iid.DebugSnapshot) uint32 {
+	v := snap.FitDroppedOnEpochReset
 	if v < 0 {
 		return 0
 	}
@@ -1480,19 +2635,18 @@ func snapFitDroppedOnEpochReset(s *iid.IIDState) uint32 {
 	}
 	return uint32(v)
 }
-func snapFitSegmentCount(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().FitSegmentCount
+func snapFitSegmentCount(snap *iid.DebugSnapshot) uint32 {
+	v := snap.FitSegmentCount
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapSlopeSignConvention(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().SlopeSignConvention
+func snapSlopeSignConvention(snap *iid.DebugSnapshot) string {
+	return snap.SlopeSignConvention
 }
-func snapHoldoverReason(s *iid.IIDState) string { return s.DebugStateSnapshot().HoldoverReason }
-func snapHoldoverCount(s *iid.IIDState, reason string) uint32 {
-	snap := s.DebugStateSnapshot()
+func snapHoldoverReason(snap *iid.DebugSnapshot) string { return snap.HoldoverReason }
+func snapHoldoverCount(snap *iid.DebugSnapshot, reason string) uint32 {
 	var v uint64
 	switch reason {
 	case "quality_gate_failed":
@@ -1519,32 +2673,32 @@ func snapHoldoverCount(s *iid.IIDState, reason string) uint32 {
 	}
 	return uint32(v)
 }
-func snapUpdateEpochAttempts(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().UpdateEpochAttempts
+func snapUpdateEpochAttempts(snap *iid.DebugSnapshot) uint32 {
+	v := snap.UpdateEpochAttempts
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapUpdateEpochAccepts(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().UpdateEpochAccepts
+func snapUpdateEpochAccepts(snap *iid.DebugSnapshot) uint32 {
+	v := snap.UpdateEpochAccepts
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapUpdateEpochRejects(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().UpdateEpochRejects
+func snapUpdateEpochRejects(snap *iid.DebugSnapshot) uint32 {
+	v := snap.UpdateEpochRejects
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapLastUpdateEpochRejectReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().LastUpdateEpochRejectReason
+func snapLastUpdateEpochRejectReason(snap *iid.DebugSnapshot) string {
+	return snap.LastUpdateEpochRejectReason
 }
-func snapLastUpdateEpochNAircraft(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().LastUpdateEpochNAircraft
+func snapLastUpdateEpochNAircraft(snap *iid.DebugSnapshot) uint16 {
+	v := snap.LastUpdateEpochNAircraft
 	if v < 0 {
 		return 0
 	}
@@ -1553,102 +2707,83 @@ func snapLastUpdateEpochNAircraft(s *iid.IIDState) uint16 {
 	}
 	return uint16(v)
 }
-func snapLastUpdateEpochRefPosAgeS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochRefPosAgeS
-	return &v
+func snapLastUpdateEpochRefPosAgeS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochRefPosAgeS
 }
-func snapLastUpdateEpochRefICAO(s *iid.IIDState) *uint32 {
-	v := s.DebugStateSnapshot().LastUpdateEpochRefICAO
-	if v == 0 {
+func snapLastUpdateEpochRefICAO(snap *iid.DebugSnapshot) *uint32 {
+	if snap.LastUpdateEpochRefICAO == 0 {
 		return nil
 	}
-	return &v
+	return &snap.LastUpdateEpochRefICAO
 }
-func snapLastUpdateEpochResidualDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochResidualDeg
-	return &v
+func snapLastUpdateEpochResidualDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochResidualDeg
 }
-func snapLastUpdateEpochPredictedDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPredictedDeg
-	return &v
+func snapLastUpdateEpochPredictedDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPredictedDeg
 }
-func snapLastUpdateEpochObservedDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochObservedDeg
-	return &v
+func snapLastUpdateEpochObservedDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochObservedDeg
 }
-func snapLastUpdateEpochOutcome(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().LastUpdateEpochOutcome
+func snapLastUpdateEpochOutcome(snap *iid.DebugSnapshot) string {
+	return snap.LastUpdateEpochOutcome
 }
-func snapLastUpdateEpochCandidateEpochAgeS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochCandidateEpochAgeS
-	return &v
+func snapLastUpdateEpochCandidateEpochAgeS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochCandidateEpochAgeS
 }
-func snapPhaseOffsetCandidateRawDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetCandidateRawDeg
-	return &v
+func snapPhaseOffsetCandidateRawDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetCandidateRawDeg
 }
-func snapPhaseOffsetCandidateWrappedDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetCandidateWrappedDeg
-	return &v
+func snapPhaseOffsetCandidateWrappedDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetCandidateWrappedDeg
 }
-func snapPhaseOffsetBlendedDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetBlendedDeg
-	return &v
+func snapPhaseOffsetBlendedDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetBlendedDeg
 }
-func snapPhaseOffsetBlendDeltaDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetBlendDeltaDeg
-	return &v
+func snapPhaseOffsetBlendDeltaDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetBlendDeltaDeg
 }
-func snapPhaseOffsetDeltaBeforeBlendDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetDeltaBeforeBlendDeg
-	return &v
+func snapPhaseOffsetDeltaBeforeBlendDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetDeltaBeforeBlendDeg
 }
-func snapPhaseOffsetDeltaAfterBlendDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPhaseOffsetDeltaAfterBlendDeg
-	return &v
+func snapPhaseOffsetDeltaAfterBlendDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPhaseOffsetDeltaAfterBlendDeg
 }
-func snapPhaseOffsetPreviousDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPreviousPhaseOffsetDeg
-	return &v
+func snapPhaseOffsetPreviousDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPreviousPhaseOffsetDeg
 }
-func snapPhaseOffsetPreviousFitEpochDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastUpdateEpochPreviousFitEpochPhaseOffsetDeg
-	return &v
+func snapPhaseOffsetPreviousFitEpochDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastUpdateEpochPreviousFitEpochPhaseOffsetDeg
 }
-func snapConsecutiveHardResidualRejects(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().ConsecutiveHardResidualRejects
+func snapConsecutiveHardResidualRejects(snap *iid.DebugSnapshot) uint32 {
+	v := snap.ConsecutiveHardResidualRejects
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
-func snapLastAcceptedEpochAgeS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastAcceptedEpochAgeS
-	return &v
+func snapLastAcceptedEpochAgeS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastAcceptedEpochAgeS
 }
-func snapSyncEpochAgeS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().SyncEpochAgeS
-	return &v
+func snapSyncEpochAgeS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.SyncEpochAgeS
 }
-func snapCurrentPhaseEpochUS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().CurrentPhaseEpochUS
-	if v <= 0 {
+func snapCurrentPhaseEpochUS(snap *iid.DebugSnapshot) *float64 {
+	if snap.CurrentPhaseEpochUS <= 0 {
 		return nil
 	}
-	return &v
+	return &snap.CurrentPhaseEpochUS
 }
-func snapCandidateEpochUS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().CandidateEpochUS
-	if v <= 0 {
+func snapCandidateEpochUS(snap *iid.DebugSnapshot) *float64 {
+	if snap.CandidateEpochUS <= 0 {
 		return nil
 	}
-	return &v
+	return &snap.CandidateEpochUS
 }
-func snapSyncReacquiredProvisional(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().ReacquiredProvisional
+func snapSyncReacquiredProvisional(snap *iid.DebugSnapshot) bool {
+	return snap.ReacquiredProvisional
 }
-func snapUpdateEpochRejectCount(s *iid.IIDState, reason string) uint32 {
-	snap := s.DebugStateSnapshot()
+func snapUpdateEpochRejectCount(snap *iid.DebugSnapshot, reason string) uint32 {
 	var v uint64
 	switch reason {
 	case "quality_gate_failed":
@@ -1669,95 +2804,84 @@ func snapUpdateEpochRejectCount(s *iid.IIDState, reason string) uint32 {
 	}
 	return uint32(v)
 }
-func snapUpdateEpochLastStrictGatePass(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().UpdateEpochLastStrictGatePass
+func snapUpdateEpochLastStrictGatePass(snap *iid.DebugSnapshot) bool {
+	return snap.UpdateEpochLastStrictGatePass
 }
 
-func snapReacquireSupportObsCount(s *iid.IIDState) uint16 {
-	return uint16(s.DebugStateSnapshot().ReacquireSupportObservationCount)
+func snapReacquireSupportObsCount(snap *iid.DebugSnapshot) uint16 {
+	return uint16(snap.ReacquireSupportObservationCount)
 }
 
-func snapReacquireSupportICAOCount(s *iid.IIDState) uint16 {
-	return uint16(s.DebugStateSnapshot().ReacquireSupportICAOCount)
+func snapReacquireSupportICAOCount(snap *iid.DebugSnapshot) uint16 {
+	return uint16(snap.ReacquireSupportICAOCount)
 }
 
-func snapPhaseOffsetDiscontinuityOldDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityOldDeg
-	return &v
+func snapPhaseOffsetDiscontinuityOldDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityOldDeg
 }
 
-func snapPhaseOffsetDiscontinuityNewDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityNewDeg
-	return &v
+func snapPhaseOffsetDiscontinuityNewDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityNewDeg
 }
 
-func snapPhaseOffsetDiscontinuityDeltaDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityDeltaDeg
-	return &v
+func snapPhaseOffsetDiscontinuityDeltaDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityDeltaDeg
 }
 
-func snapPhaseOffsetDiscontinuityThresholdDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityThresholdDeg
-	return &v
+func snapPhaseOffsetDiscontinuityThresholdDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityThresholdDeg
 }
 
-func snapPhaseOffsetDiscontinuityFitEpochID(s *iid.IIDState) uint32 {
-	return uint32(s.DebugStateSnapshot().PhaseOffsetDiscontinuityFitEpochID)
+func snapPhaseOffsetDiscontinuityFitEpochID(snap *iid.DebugSnapshot) uint32 {
+	return uint32(snap.PhaseOffsetDiscontinuityFitEpochID)
 }
 
-func snapPhaseOffsetDiscontinuityCurrentEpochUS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityCurrentEpochUS
-	return &v
+func snapPhaseOffsetDiscontinuityCurrentEpochUS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityCurrentEpochUS
 }
 
-func snapPhaseOffsetDiscontinuityCandidateEpochUS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityCandidateEpochUS
-	return &v
+func snapPhaseOffsetDiscontinuityCandidateEpochUS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.PhaseOffsetDiscontinuityCandidateEpochUS
 }
 
-func snapPhaseOffsetDiscontinuityPreviousRefICAO(s *iid.IIDState) *uint32 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityPreviousRefICAO
-	return &v
+func snapPhaseOffsetDiscontinuityPreviousRefICAO(snap *iid.DebugSnapshot) *uint32 {
+	return &snap.PhaseOffsetDiscontinuityPreviousRefICAO
 }
 
-func snapPhaseOffsetDiscontinuityCurrentRefICAO(s *iid.IIDState) *uint32 {
-	v := s.DebugStateSnapshot().PhaseOffsetDiscontinuityCurrentRefICAO
-	return &v
+func snapPhaseOffsetDiscontinuityCurrentRefICAO(snap *iid.DebugSnapshot) *uint32 {
+	return &snap.PhaseOffsetDiscontinuityCurrentRefICAO
 }
 
-func snapPhaseOffsetDiscontinuityReferenceChanged(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().PhaseOffsetDiscontinuityReferenceChanged
+func snapPhaseOffsetDiscontinuityReferenceChanged(snap *iid.DebugSnapshot) bool {
+	return snap.PhaseOffsetDiscontinuityReferenceChanged
 }
 
-func snapPhaseOffsetDiscontinuityBasisNote(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().PhaseOffsetDiscontinuityBasisNote
+func snapPhaseOffsetDiscontinuityBasisNote(snap *iid.DebugSnapshot) string {
+	return snap.PhaseOffsetDiscontinuityBasisNote
 }
 
-func snapWeakFitDiscontinuityIgnoredCount(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().WeakFitDiscontinuityIgnoredCount
+func snapWeakFitDiscontinuityIgnoredCount(snap *iid.DebugSnapshot) uint32 {
+	v := snap.WeakFitDiscontinuityIgnoredCount
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
 
-func snapLastWeakFitDiscontinuityDeltaDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastWeakFitDiscontinuityDeltaDeg
-	return &v
+func snapLastWeakFitDiscontinuityDeltaDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastWeakFitDiscontinuityDeltaDeg
 }
 
-func snapLastWeakFitDiscontinuityOldDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastWeakFitDiscontinuityOldDeg
-	return &v
+func snapLastWeakFitDiscontinuityOldDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastWeakFitDiscontinuityOldDeg
 }
 
-func snapLastWeakFitDiscontinuityNewDeg(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().LastWeakFitDiscontinuityNewDeg
-	return &v
+func snapLastWeakFitDiscontinuityNewDeg(snap *iid.DebugSnapshot) *float64 {
+	return &snap.LastWeakFitDiscontinuityNewDeg
 }
 
-func snapLastWeakFitDiscontinuityFitObs(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().LastWeakFitDiscontinuityFitObs
+func snapLastWeakFitDiscontinuityFitObs(snap *iid.DebugSnapshot) uint16 {
+	v := snap.LastWeakFitDiscontinuityFitObs
 	if v < 0 {
 		return 0
 	}
@@ -1767,8 +2891,8 @@ func snapLastWeakFitDiscontinuityFitObs(s *iid.IIDState) uint16 {
 	return uint16(v)
 }
 
-func snapLastWeakFitDiscontinuityFitICAOs(s *iid.IIDState) uint16 {
-	v := s.DebugStateSnapshot().LastWeakFitDiscontinuityFitICAOs
+func snapLastWeakFitDiscontinuityFitICAOs(snap *iid.DebugSnapshot) uint16 {
+	v := snap.LastWeakFitDiscontinuityFitICAOs
 	if v < 0 {
 		return 0
 	}
@@ -1778,102 +2902,96 @@ func snapLastWeakFitDiscontinuityFitICAOs(s *iid.IIDState) uint16 {
 	return uint16(v)
 }
 
-func snapGoSyncUnusableReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoSyncUnusableReason
+func snapGoSyncUnusableReason(snap *iid.DebugSnapshot) string {
+	return snap.GoSyncUnusableReason
 }
 
-func snapGoSyncUsableQualityOK(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoSyncUsableQualityOK
+func snapGoSyncUsableQualityOK(snap *iid.DebugSnapshot) bool {
+	return snap.GoSyncUsableQualityOK
 }
 
-func snapGoSyncUsableQualityValue(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoSyncUsableQualityValue
-	return &v
+func snapGoSyncUsableQualityValue(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoSyncUsableQualityValue
 }
 
-func snapGoSyncUsableHoldoverOK(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoSyncUsableHoldoverOK
+func snapGoSyncUsableHoldoverOK(snap *iid.DebugSnapshot) bool {
+	return snap.GoSyncUsableHoldoverOK
 }
 
-func snapGoSyncUsablePeriodAgrees(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoSyncUsablePeriodAgrees
+func snapGoSyncUsablePeriodAgrees(snap *iid.DebugSnapshot) bool {
+	return snap.GoSyncUsablePeriodAgrees
 }
 
-func snapGoSyncUsablePeriodRejectReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoSyncUsablePeriodRejectReason
+func snapGoSyncUsablePeriodRejectReason(snap *iid.DebugSnapshot) string {
+	return snap.GoSyncUsablePeriodRejectReason
 }
 
-func snapGoSyncUsableStrictGatePass(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoSyncUsableStrictGatePass
+func snapGoSyncUsableStrictGatePass(snap *iid.DebugSnapshot) bool {
+	return snap.GoSyncUsableStrictGatePass
 }
 
-func snapQualityStatusAtEval(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticStatusAtQualityEval
+func snapQualityStatusAtEval(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticStatusAtQualityEval
 }
 
-func snapExportedRotationStatusAtQualityEval(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticExportedRotationStatus
+func snapExportedRotationStatusAtQualityEval(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticExportedRotationStatus
 }
 
-func snapHasBasePeriodAtQualityEval(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoDiagnosticHasBasePeriodAtQualityEval
+func snapHasBasePeriodAtQualityEval(snap *iid.DebugSnapshot) bool {
+	return snap.GoDiagnosticHasBasePeriodAtQualityEval
 }
 
-func snapQualityFormulaPath(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticQualityFormulaPath
+func snapQualityFormulaPath(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticQualityFormulaPath
 }
 
-func snapQualityStatusMismatch(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoDiagnosticQualityStatusMismatch
+func snapQualityStatusMismatch(snap *iid.DebugSnapshot) bool {
+	return snap.GoDiagnosticQualityStatusMismatch
 }
 
-func snapQualityExpectedFromExportedStatus(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoDiagnosticQualityExpectedFromExportedStatus
-	return &v
+func snapQualityExpectedFromExportedStatus(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoDiagnosticQualityExpectedFromExportedStatus
 }
 
-func snapGoDiagnosticSyncQuality(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoDiagnosticSyncQuality
-	return &v
+func snapGoDiagnosticSyncQuality(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoDiagnosticSyncQuality
 }
 
-func snapQualityEvalSeq(s *iid.IIDState) uint32 {
-	v := s.DebugStateSnapshot().GoDiagnosticQualityEvalSeq
+func snapQualityEvalSeq(snap *iid.DebugSnapshot) uint32 {
+	v := snap.GoDiagnosticQualityEvalSeq
 	if v > math.MaxUint32 {
 		return math.MaxUint32
 	}
 	return uint32(v)
 }
 
-func snapQualityEvalAgeS(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoDiagnosticQualityEvalAgeS
-	return &v
+func snapQualityEvalAgeS(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoDiagnosticQualityEvalAgeS
 }
 
-func snapQualityDemotedDFPeriodDisagree(s *iid.IIDState) bool {
-	return s.DebugStateSnapshot().GoDiagnosticQualityDemotedDFPeriodDisagree
+func snapQualityDemotedDFPeriodDisagree(snap *iid.DebugSnapshot) bool {
+	return snap.GoDiagnosticQualityDemotedDFPeriodDisagree
 }
 
-func snapQualityDemotedDFPeriodDisagreeReason(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticQualityDemotedReason
+func snapQualityDemotedDFPeriodDisagreeReason(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticQualityDemotedReason
 }
 
-func snapQualityOriginalStatus(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticQualityOriginalStatus
+func snapQualityOriginalStatus(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticQualityOriginalStatus
 }
 
-func snapQualityEffectiveStatus(s *iid.IIDState) string {
-	return s.DebugStateSnapshot().GoDiagnosticQualityEffectiveStatus
+func snapQualityEffectiveStatus(snap *iid.DebugSnapshot) string {
+	return snap.GoDiagnosticQualityEffectiveStatus
 }
 
-func snapQualityOriginalValue(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoDiagnosticQualityOriginalValue
-	return &v
+func snapQualityOriginalValue(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoDiagnosticQualityOriginalValue
 }
 
-func snapQualityEffectiveValue(s *iid.IIDState) *float64 {
-	v := s.DebugStateSnapshot().GoDiagnosticQualityEffectiveValue
-	return &v
+func snapQualityEffectiveValue(snap *iid.DebugSnapshot) *float64 {
+	return &snap.GoDiagnosticQualityEffectiveValue
 }
 
 func (e *engine) runFMWorker(stop <-chan struct{}) {
@@ -1948,13 +3066,35 @@ func (e *engine) runHealthTicker(stop <-chan struct{}) {
 			e.mapMu.RLock()
 			activeIIDs := len(e.builders)
 			e.mapMu.RUnlock()
+			writerHealth := e.writer.HealthSnapshot()
 			e.writer.SendHealth(&protocol.Health{
-				MsgType:       protocol.MsgHealth,
-				UptimeS:       time.Since(e.start).Seconds(),
-				EventsIn:      e.eventsIn.Load(),
-				BurstsFired:   e.burstsFired.Load(),
-				FramesEmitted: e.framesEmitted.Load(),
-				ActiveIIDs:    uint8(activeIIDs),
+				MsgType:                          protocol.MsgHealth,
+				UptimeS:                          time.Since(e.start).Seconds(),
+				EventsIn:                         e.eventsIn.Load(),
+				BurstsFired:                      e.burstsFired.Load(),
+				FramesEmitted:                    e.framesEmitted.Load(),
+				ActiveIIDs:                       uint8(activeIIDs),
+				SnapshotStatusRequestsReceived:   e.snapshotStatusRequestsReceived.Load(),
+				SnapshotStatusRequestsCoalesced:  e.snapshotStatusRequestsCoalesced.Load(),
+				SnapshotStatusRequestsSuperseded: e.snapshotStatusRequestsSuperseded.Load(),
+				SnapshotStatusWorkerStarts:       e.snapshotStatusWorkerStarts.Load(),
+				SnapshotStatusResponsesBuilt:     e.snapshotStatusResponsesBuilt.Load(),
+				SnapshotStatusLastReqReceived:    e.snapshotStatusLastReqReceived.Load(),
+				SnapshotStatusLastReqBuilt:       e.snapshotStatusLastReqBuilt.Load(),
+				SnapshotStatusWriterEnqueued:     writerHealth["status_enqueued_total"],
+				SnapshotStatusWriterStarted:      writerHealth["status_started_total"],
+				SnapshotStatusWriterWritten:      writerHealth["status_written_total"],
+				SnapshotStatusWriterSkipped:      writerHealth["status_skipped_total"],
+				SnapshotStatusWriterDropped:      writerHealth["status_dropped_total"],
+				SnapshotStatusWriterCoalesced:    writerHealth["status_coalesced_total"],
+				SnapshotStatusWriterPending:      uint32(writerHealth["status_pending_responses"]),
+				SnapshotStatusLastReqEnqueued:    uint32(writerHealth["status_last_req_id_enqueued"]),
+				SnapshotStatusLastReqStarted:     uint32(writerHealth["status_last_req_id_started"]),
+				SnapshotStatusLastReqWritten:     uint32(writerHealth["status_last_req_id_written"]),
+				WriterNormalDepth:                uint32(writerHealth["normal_depth"]),
+				WriterLowDepth:                   uint32(writerHealth["low_depth"]),
+				WriterNormalOldestAgeMS:          writerHealth["normal_oldest_age_ms"],
+				WriterLowOldestAgeMS:             writerHealth["low_oldest_age_ms"],
 			})
 		}
 	}

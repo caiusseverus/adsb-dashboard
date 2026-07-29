@@ -2,6 +2,8 @@ package protocol_test
 
 import (
 	"bytes"
+	"encoding/binary"
+	"io"
 	"math"
 	"reflect"
 	"testing"
@@ -61,6 +63,73 @@ func TestRadarEventNilSignal(t *testing.T) {
 	got := roundTrip(t, orig).(*protocol.RadarEvent)
 	if got.SignalDBFS != nil {
 		t.Errorf("expected nil SignalDBFS, got %v", *got.SignalDBFS)
+	}
+}
+
+func TestRadarEventBatchRoundTrip(t *testing.T) {
+	createdTS := 1714000000.25
+	firstArrival := 1000.0
+	lastArrival := 1002.0
+	orig := &protocol.RadarEventBatch{
+		MsgType:        protocol.MsgRadarEventBatch,
+		Count:          2,
+		BatchCreatedTS: &createdTS,
+		FirstArrivalUS: &firstArrival,
+		LastArrivalUS:  &lastArrival,
+		Events: []protocol.RadarEvent{
+			{
+				MsgType:    protocol.MsgRadarEvent,
+				ArrivalUS:  1000.0,
+				IID:        7,
+				ICAO:       0xABCDEF,
+				SignalDBFS: pf32(-20.5),
+			},
+			{
+				MsgType:   protocol.MsgRadarEvent,
+				ArrivalUS: 1002.0,
+				IID:       7,
+				ICAO:      0xABCDE0,
+			},
+		},
+	}
+	got := roundTrip(t, orig).(*protocol.RadarEventBatch)
+	if got.Count != 2 {
+		t.Fatalf("Count: got %d want 2", got.Count)
+	}
+	if len(got.Events) != 2 {
+		t.Fatalf("len(Events): got %d want 2", len(got.Events))
+	}
+	if got.Events[0].IID != 7 || got.Events[0].ArrivalUS != 1000.0 {
+		t.Fatalf("event[0]=%+v", got.Events[0])
+	}
+	if got.Events[1].ICAO != 0xABCDE0 {
+		t.Fatalf("event[1].ICAO=%06X want %06X", got.Events[1].ICAO, 0xABCDE0)
+	}
+}
+
+func TestRawBeastFrameBatchRoundTrip(t *testing.T) {
+	createdTS := 1714000000.25
+	orig := &protocol.RawBeastFrameBatch{
+		MsgType:        protocol.MsgRawBeastFrameBatch,
+		Count:          2,
+		BatchCreatedTS: &createdTS,
+		Frames: []protocol.RawBeastFrame{
+			{Payload: []byte{0x5d, 0xab, 0x12, 0x13, 0xb2, 0xb6, 0xc2}, Signal: 0x15, Timestamp: 12},
+			{Payload: []byte{0x8d, 0x40, 0x0f, 0x06, 0x20, 0x22, 0x64, 0x69, 0xc5, 0xa3, 0xb1}, Signal: 0x3A, Timestamp: 1},
+		},
+	}
+	got := roundTrip(t, orig).(*protocol.RawBeastFrameBatch)
+	if got.Count != 2 {
+		t.Fatalf("Count: got %d want 2", got.Count)
+	}
+	if len(got.Frames) != 2 {
+		t.Fatalf("len(Frames): got %d want 2", len(got.Frames))
+	}
+	if !bytes.Equal(got.Frames[0].Payload, orig.Frames[0].Payload) {
+		t.Fatalf("frame[0].payload=%x want %x", got.Frames[0].Payload, orig.Frames[0].Payload)
+	}
+	if got.Frames[1].Signal != 0x3A || got.Frames[1].Timestamp != 1 {
+		t.Fatalf("frame[1]=%+v", got.Frames[1])
 	}
 }
 
@@ -141,6 +210,32 @@ func TestBurstFiredRoundTrip(t *testing.T) {
 	}
 	if got.Lat == nil || math.Abs(*got.Lat-*orig.Lat) > 1e-9 {
 		t.Errorf("Lat: got %v want %v", got.Lat, orig.Lat)
+	}
+}
+
+func TestBurstFiredBatchRoundTrip(t *testing.T) {
+	orig := &protocol.BurstFiredBatch{
+		MsgType: protocol.MsgBurstFiredBatch,
+		Events: []protocol.BurstFired{
+			{MsgType: protocol.MsgBurstFired, IID: 2, ICAO: 0x111111, CentroidUS: 100.5, NReplies: 2},
+			{MsgType: protocol.MsgBurstFired, IID: 3, ICAO: 0x222222, CentroidUS: 200.5, NReplies: 4},
+		},
+		Count:           2,
+		FirstCentroidUS: pf64(100.5),
+		LastCentroidUS:  pf64(200.5),
+	}
+	got := roundTrip(t, orig).(*protocol.BurstFiredBatch)
+	if got.Count != 2 || len(got.Events) != 2 {
+		t.Fatalf("batch count=%d len=%d want 2", got.Count, len(got.Events))
+	}
+	if got.Events[0].ICAO != 0x111111 || got.Events[1].ICAO != 0x222222 {
+		t.Fatalf("events out of order: %#v", got.Events)
+	}
+	if got.FirstCentroidUS == nil || *got.FirstCentroidUS != 100.5 {
+		t.Fatalf("first centroid=%v want 100.5", got.FirstCentroidUS)
+	}
+	if got.LastCentroidUS == nil || *got.LastCentroidUS != 200.5 {
+		t.Fatalf("last centroid=%v want 200.5", got.LastCentroidUS)
 	}
 }
 
@@ -234,19 +329,87 @@ func TestIIDStateRoundTrip(t *testing.T) {
 	period := 4.008
 	rpm := float32(14.97)
 	refICAO := uint32(0xDEAD01)
+	candidateDelta := 0.001
+	candidateEffective := 4.009
+	lockedDelta := 0.0005
+	lockedEffective := 4.0085
+	driftDelta := 0.0001
+	operationalEffective := 4.0086
+	lockEpochUS := 123456789.0
+	lockAgeS := 2.5
+	lockScoreDelta := 3.0
+	lockCandidateLockedDiff := 0.0007
+	alignmentDelta := -3.0
+	verificationWindowS := 90.0
+	baseScore := 12.0
+	candidateScore := 9.0
+	baseOnTimeCount := uint16(5)
+	candidateOnTimeCount := uint16(8)
+	baseSpread := 7.5
+	candidateSpread := 4.0
 	orig := &protocol.IIDState{
-		MsgType:             protocol.MsgIIDState,
-		IID:                 3,
-		PeriodS:             &period,
-		RPM:                 &rpm,
-		Status:              "SINGLE_RADAR",
-		RefICAO:             &refICAO,
-		SyncQuality:         0.95,
-		FitObservationCount: 32,
-		SlopeSignConvention: "observed_minus_predicted",
-		NBurstRecords:       212,
-		LastUpdated:         1714000100.0,
-		Revision:            7,
+		MsgType:                                      protocol.MsgIIDState,
+		IID:                                          3,
+		PeriodS:                                      &period,
+		RPM:                                          &rpm,
+		Status:                                       "SINGLE_RADAR",
+		RefICAO:                                      &refICAO,
+		SyncQuality:                                  0.95,
+		RefinedState:                                 "REFINED_DRIFT_TRACKING",
+		RefinedStateReason:                           "locked_verified",
+		CandidateDeltaS:                              &candidateDelta,
+		CandidateEffectivePeriodS:                    &candidateEffective,
+		LockedDeltaS:                                 &lockedDelta,
+		LockedEffectivePeriodS:                       &lockedEffective,
+		DriftDeltaS:                                  &driftDelta,
+		OperationalEffectivePeriodS:                  &operationalEffective,
+		OperationalPeriodSource:                      "go_refined_drift_tracking",
+		CandidateDeltaDrivesOperationalPeriod:        false,
+		RefinedLockEpochUS:                           &lockEpochUS,
+		RefinedLockAgeS:                              &lockAgeS,
+		RefinedLockAcquired:                          true,
+		RefinedLockLost:                              false,
+		RefinedLockReason:                            "df11_verified_refined_better",
+		RefinedLockLostReason:                        "",
+		RefinedLockDF11ScoreDelta:                    &lockScoreDelta,
+		RefinedLockDF11SampleCount:                   8,
+		RefinedLockCandidateDeltaS:                   &candidateDelta,
+		RefinedLockLockedDeltaS:                      &lockedDelta,
+		RefinedLockCandidateLockedDeltaDiffS:         &lockCandidateLockedDiff,
+		RefinedLockDemoteToBase:                      false,
+		RefinedDegradedReason:                        "",
+		FitObservationCount:                          32,
+		SlopeSignConvention:                          "observed_minus_predicted",
+		GoReadinessState:                             "sync_unusable",
+		GoReadinessReason:                            "strict_gate_failed",
+		GoReadinessBlockingGate:                      "go_readiness.go_sync_state_usable",
+		GoReadinessSourceVersion:                     "go_readiness_stage_b_v1",
+		GoOperationalReadyStreak:                     1,
+		GoOperationalPromotionThreshold:              3,
+		GoOperationalHysteresisDecision:              "pending",
+		GoOperationalHysteresisReason:                "go_ready_pending_hysteresis",
+		GoOperationalHysteresisBlocking:              true,
+		GoOperationalHysteresisRequiredConsec:        3,
+		GoOperationalHysteresisCurrentConsec:         1,
+		GoOperationalHysteresisGateReady:             true,
+		GoOperationalHysteresisGateReason:            "go_ready_pending_hysteresis",
+		GoDF11VerificationState:                      "unavailable",
+		GoDF11VerificationReason:                     "not_go_owned_yet",
+		GoDF11VerificationConfidence:                 "low",
+		GoDF11VerificationSampleCount:                8,
+		GoDF11VerificationWindowS:                    &verificationWindowS,
+		GoDF11VerificationBaseAlignmentScore:         &baseScore,
+		GoDF11VerificationCandidateAlignmentScore:    &candidateScore,
+		GoDF11VerificationScoreDelta:                 &lockScoreDelta,
+		GoDF11VerificationAlignmentDelta:             &alignmentDelta,
+		GoDF11VerificationBaseOnTimeCount:            baseOnTimeCount,
+		GoDF11VerificationCandidateOnTimeCount:       candidateOnTimeCount,
+		GoDF11VerificationBaseResidualSpreadDeg:      &baseSpread,
+		GoDF11VerificationCandidateResidualSpreadDeg: &candidateSpread,
+		GoDF11VerificationCandidateBetterThanBase:    true,
+		NBurstRecords:                                212,
+		LastUpdated:                                  1714000100.0,
+		Revision:                                     7,
 	}
 	got := roundTrip(t, orig).(*protocol.IIDState)
 	if got.Status != orig.Status {
@@ -263,6 +426,81 @@ func TestIIDStateRoundTrip(t *testing.T) {
 	}
 	if got.SlopeSignConvention != orig.SlopeSignConvention {
 		t.Errorf("SlopeSignConvention: got %q want %q", got.SlopeSignConvention, orig.SlopeSignConvention)
+	}
+	if got.RefinedState != orig.RefinedState ||
+		got.RefinedStateReason != orig.RefinedStateReason ||
+		got.OperationalPeriodSource != orig.OperationalPeriodSource ||
+		got.CandidateDeltaDrivesOperationalPeriod != orig.CandidateDeltaDrivesOperationalPeriod {
+		t.Errorf("refined state fields did not round-trip: got %+v want %+v", got, orig)
+	}
+	for name, values := range map[string][2]*float64{
+		"CandidateDeltaS":                              {got.CandidateDeltaS, orig.CandidateDeltaS},
+		"CandidateEffectivePeriodS":                    {got.CandidateEffectivePeriodS, orig.CandidateEffectivePeriodS},
+		"LockedDeltaS":                                 {got.LockedDeltaS, orig.LockedDeltaS},
+		"LockedEffectivePeriodS":                       {got.LockedEffectivePeriodS, orig.LockedEffectivePeriodS},
+		"DriftDeltaS":                                  {got.DriftDeltaS, orig.DriftDeltaS},
+		"OperationalEffectivePeriodS":                  {got.OperationalEffectivePeriodS, orig.OperationalEffectivePeriodS},
+		"RefinedLockEpochUS":                           {got.RefinedLockEpochUS, orig.RefinedLockEpochUS},
+		"RefinedLockAgeS":                              {got.RefinedLockAgeS, orig.RefinedLockAgeS},
+		"RefinedLockDF11ScoreDelta":                    {got.RefinedLockDF11ScoreDelta, orig.RefinedLockDF11ScoreDelta},
+		"RefinedLockCandidateDeltaS":                   {got.RefinedLockCandidateDeltaS, orig.RefinedLockCandidateDeltaS},
+		"RefinedLockLockedDeltaS":                      {got.RefinedLockLockedDeltaS, orig.RefinedLockLockedDeltaS},
+		"RefinedLockCandidateLockedDeltaDiffS":         {got.RefinedLockCandidateLockedDeltaDiffS, orig.RefinedLockCandidateLockedDeltaDiffS},
+		"GoDF11VerificationWindowS":                    {got.GoDF11VerificationWindowS, orig.GoDF11VerificationWindowS},
+		"GoDF11VerificationBaseAlignmentScore":         {got.GoDF11VerificationBaseAlignmentScore, orig.GoDF11VerificationBaseAlignmentScore},
+		"GoDF11VerificationCandidateAlignmentScore":    {got.GoDF11VerificationCandidateAlignmentScore, orig.GoDF11VerificationCandidateAlignmentScore},
+		"GoDF11VerificationScoreDelta":                 {got.GoDF11VerificationScoreDelta, orig.GoDF11VerificationScoreDelta},
+		"GoDF11VerificationAlignmentDelta":             {got.GoDF11VerificationAlignmentDelta, orig.GoDF11VerificationAlignmentDelta},
+		"GoDF11VerificationBaseResidualSpreadDeg":      {got.GoDF11VerificationBaseResidualSpreadDeg, orig.GoDF11VerificationBaseResidualSpreadDeg},
+		"GoDF11VerificationCandidateResidualSpreadDeg": {got.GoDF11VerificationCandidateResidualSpreadDeg, orig.GoDF11VerificationCandidateResidualSpreadDeg},
+	} {
+		if values[0] == nil || values[1] == nil || math.Abs(*values[0]-*values[1]) > 1e-9 {
+			t.Errorf("%s: got %v want %v", name, values[0], values[1])
+		}
+	}
+	if got.GoReadinessState != orig.GoReadinessState {
+		t.Errorf("GoReadinessState: got %q want %q", got.GoReadinessState, orig.GoReadinessState)
+	}
+	if got.GoReadinessReason != orig.GoReadinessReason {
+		t.Errorf("GoReadinessReason: got %q want %q", got.GoReadinessReason, orig.GoReadinessReason)
+	}
+	if got.GoReadinessBlockingGate != orig.GoReadinessBlockingGate {
+		t.Errorf("GoReadinessBlockingGate: got %q want %q", got.GoReadinessBlockingGate, orig.GoReadinessBlockingGate)
+	}
+	if got.GoReadinessSourceVersion != orig.GoReadinessSourceVersion {
+		t.Errorf("GoReadinessSourceVersion: got %q want %q", got.GoReadinessSourceVersion, orig.GoReadinessSourceVersion)
+	}
+	if got.GoOperationalReadyStreak != orig.GoOperationalReadyStreak ||
+		got.GoOperationalPromotionThreshold != orig.GoOperationalPromotionThreshold ||
+		got.GoOperationalHysteresisDecision != orig.GoOperationalHysteresisDecision ||
+		got.GoOperationalHysteresisReason != orig.GoOperationalHysteresisReason ||
+		got.GoOperationalHysteresisBlocking != orig.GoOperationalHysteresisBlocking ||
+		got.GoOperationalHysteresisRequiredConsec != orig.GoOperationalHysteresisRequiredConsec ||
+		got.GoOperationalHysteresisCurrentConsec != orig.GoOperationalHysteresisCurrentConsec ||
+		got.GoOperationalHysteresisGateReady != orig.GoOperationalHysteresisGateReady ||
+		got.GoOperationalHysteresisGateReason != orig.GoOperationalHysteresisGateReason {
+		t.Errorf("Go hysteresis fields did not round-trip: got %+v want %+v", got, orig)
+	}
+	if got.GoDF11VerificationState != orig.GoDF11VerificationState {
+		t.Errorf("GoDF11VerificationState: got %q want %q", got.GoDF11VerificationState, orig.GoDF11VerificationState)
+	}
+	if got.GoDF11VerificationReason != orig.GoDF11VerificationReason {
+		t.Errorf("GoDF11VerificationReason: got %q want %q", got.GoDF11VerificationReason, orig.GoDF11VerificationReason)
+	}
+	if got.GoDF11VerificationConfidence != orig.GoDF11VerificationConfidence {
+		t.Errorf("GoDF11VerificationConfidence: got %q want %q", got.GoDF11VerificationConfidence, orig.GoDF11VerificationConfidence)
+	}
+	if got.GoDF11VerificationSampleCount != orig.GoDF11VerificationSampleCount {
+		t.Errorf("GoDF11VerificationSampleCount: got %v want %v", got.GoDF11VerificationSampleCount, orig.GoDF11VerificationSampleCount)
+	}
+	if got.GoDF11VerificationBaseOnTimeCount != orig.GoDF11VerificationBaseOnTimeCount {
+		t.Errorf("GoDF11VerificationBaseOnTimeCount: got %v want %v", got.GoDF11VerificationBaseOnTimeCount, orig.GoDF11VerificationBaseOnTimeCount)
+	}
+	if got.GoDF11VerificationCandidateOnTimeCount != orig.GoDF11VerificationCandidateOnTimeCount {
+		t.Errorf("GoDF11VerificationCandidateOnTimeCount: got %v want %v", got.GoDF11VerificationCandidateOnTimeCount, orig.GoDF11VerificationCandidateOnTimeCount)
+	}
+	if got.GoDF11VerificationCandidateBetterThanBase != orig.GoDF11VerificationCandidateBetterThanBase {
+		t.Errorf("GoDF11VerificationCandidateBetterThanBase: got %v want %v", got.GoDF11VerificationCandidateBetterThanBase, orig.GoDF11VerificationCandidateBetterThanBase)
 	}
 }
 
@@ -295,6 +533,72 @@ func TestHealthRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPeekMessageType(t *testing.T) {
+	payload, err := protocol.Encode(&protocol.RadarEvent{
+		MsgType:   protocol.MsgRadarEvent,
+		ArrivalUS: 12.5,
+		IID:       7,
+		ICAO:      0xABCDEF,
+	})
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	msgType, err := protocol.PeekMessageType(payload)
+	if err != nil {
+		t.Fatalf("PeekMessageType failed: %v", err)
+	}
+	if msgType != protocol.MsgRadarEvent {
+		t.Fatalf("msgType=%d want %d", msgType, protocol.MsgRadarEvent)
+	}
+}
+
+func TestPeekMessageTypeBatch(t *testing.T) {
+	payload, err := protocol.Encode(&protocol.RadarEventBatch{
+		MsgType: protocol.MsgRadarEventBatch,
+		Count:   1,
+		Events: []protocol.RadarEvent{
+			{
+				MsgType:   protocol.MsgRadarEvent,
+				ArrivalUS: 123.0,
+				IID:       5,
+				ICAO:      0xABCDEF,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Encode batch failed: %v", err)
+	}
+
+	msgType, err := protocol.PeekMessageType(payload)
+	if err != nil {
+		t.Fatalf("PeekMessageType failed: %v", err)
+	}
+	if msgType != protocol.MsgRadarEventBatch {
+		t.Fatalf("msgType=%d want %d", msgType, protocol.MsgRadarEventBatch)
+	}
+}
+
+func TestPeekMessageTypeRawBeastBatch(t *testing.T) {
+	payload, err := protocol.Encode(&protocol.RawBeastFrameBatch{
+		MsgType: protocol.MsgRawBeastFrameBatch,
+		Count:   1,
+		Frames: []protocol.RawBeastFrame{
+			{Payload: []byte{0x5d, 0xab, 0x12, 0x13, 0xb2, 0xb6, 0xc2}, Signal: 0x15, Timestamp: 12},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Encode raw beast batch failed: %v", err)
+	}
+
+	msgType, err := protocol.PeekMessageType(payload)
+	if err != nil {
+		t.Fatalf("PeekMessageType failed: %v", err)
+	}
+	if msgType != protocol.MsgRawBeastFrameBatch {
+		t.Fatalf("msgType=%d want %d", msgType, protocol.MsgRawBeastFrameBatch)
+	}
+}
+
 // TestFraming verifies that WriteFrame / ReadFrame round-trip arbitrary payloads.
 func TestFraming(t *testing.T) {
 	cases := [][]byte{
@@ -319,16 +623,25 @@ func TestFraming(t *testing.T) {
 }
 
 func TestFramingTooLarge(t *testing.T) {
-	// Manually craft a frame header claiming 2 MiB.
+	// Manually craft a frame header claiming maxFrameBytes+1 with no payload.
+	const overLimit = (16 << 20) + 1
 	var buf bytes.Buffer
 	tooBig := make([]byte, 4)
-	tooBig[0] = 0x00
-	tooBig[1] = 0x20 // 2 MiB = 0x00200000
-	tooBig[2] = 0x00
-	tooBig[3] = 0x00
+	binary.BigEndian.PutUint32(tooBig, overLimit)
 	buf.Write(tooBig)
 	_, err := protocol.ReadFrame(&buf)
 	if err != protocol.ErrFrameTooLarge {
 		t.Errorf("expected ErrFrameTooLarge, got %v", err)
+	}
+}
+
+func TestFramingTruncatedPayloadReturnsEOF(t *testing.T) {
+	var buf bytes.Buffer
+	var lenBuf [4]byte
+	binary.BigEndian.PutUint32(lenBuf[:], 2<<20)
+	buf.Write(lenBuf[:])
+	_, err := protocol.ReadFrame(&buf)
+	if err != io.EOF && err != io.ErrUnexpectedEOF {
+		t.Fatalf("expected EOF-style error for truncated payload, got %v", err)
 	}
 }

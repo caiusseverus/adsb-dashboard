@@ -148,6 +148,16 @@ describe('radarSync', () => {
       assert.match(result.explanation, /Holdover:/)
     })
 
+    it('degrades gracefully when deep Go diagnostics are absent', () => {
+      const result = formatOperationalBlocker({
+        readiness_state: 'sync_unusable',
+        readiness_reason: 'strict_gate_failed',
+        holdover: false,
+      })
+      assert.strictEqual(result.category, 'sync unusable')
+      assert.match(result.explanation, /Sync unusable:/)
+    })
+
     it('does not prioritize stale holdover diagnostics over current hysteresis blocker', () => {
       const result = formatOperationalBlocker({
         holdover: false,

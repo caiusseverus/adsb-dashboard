@@ -634,6 +634,14 @@ def test_build_radar_live_state_payload_prefers_go_sync_summary():
         last_sync_update_ts=1000.0,
         source="multi_aircraft_burst",
         usable=False,
+        base_period_s=4.0,
+        period_delta_s=0.25,
+        effective_period_s=4.25,
+        period_authority="py_refined",
+        period_refinement_status="stable",
+        sync_authority="py_refined",
+        period_readiness={"ready": True, "state": "ready", "reason": "all_gates_pass", "blocking_gate": None, "gates": {}},
+        phase_readiness={"ready": False, "state": "not_ready", "reason": "anchor_age_stale_or_missing", "blocking_gate": "phase_anchor_fresh", "gates": {}},
     )
     state.update_go_snapshot({
         "iids": {
@@ -657,6 +665,13 @@ def test_build_radar_live_state_payload_prefers_go_sync_summary():
     row = payload["iids"][0]
 
     assert row["sync"]["period_s"] == 4.25
+    assert row["sync"]["base_period_s"] == 4.0
+    assert row["sync"]["period_delta_s"] == 0.25
+    assert row["sync"]["effective_period_s"] == 4.25
+    assert row["sync"]["period_authority"] == "py_refined"
+    assert row["sync"]["period_refinement_status"] == "stable"
+    assert row["sync"]["sync_authority"] == "py_refined"
+    assert row["sync"]["base_period_s"] + row["sync"]["period_delta_s"] == row["sync"]["effective_period_s"]
     assert row["sync"]["sync_jitter_deg"] == 1.5
     assert row["sync"]["residual_ema_deg"] == 2.5
     assert row["sync"]["n_sync_frames"] == 17
@@ -667,6 +682,9 @@ def test_build_radar_live_state_payload_prefers_go_sync_summary():
     assert row["sync"]["phase_anchor_icao"] == "AAAAAA"
     assert row["sync"]["fit_support_count"] == 7
     assert row["sync"]["fit_reject_count"] == 4
+    assert row["sync"]["period_readiness"] == state._live_sync_states[23].period_readiness
+    assert row["sync"]["phase_readiness"] == state._live_sync_states[23].phase_readiness
+    assert set(row["sync"]["period_readiness"]) == {"ready", "state", "reason", "blocking_gate", "gates"}
 
 
 def test_get_iid_sync_snapshot_stays_python_backed_when_go_sync_exists(monkeypatch):

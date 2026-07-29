@@ -104,6 +104,8 @@ class LiveSyncState:
     handoff_reason: str | None = None
     last_handoff_transition_ts: float | None = None
     handoff_gate_failures: dict = field(default_factory=dict)
+    period_readiness: dict = field(default_factory=dict)
+    phase_readiness: dict = field(default_factory=dict)
     fit_icao_count: int = 0
     fit_observations_per_icao_min: int = 0
     fit_observations_per_icao_median: float | None = None
@@ -178,6 +180,17 @@ class LiveSyncState:
     current_phase_epoch_us: float | None = None
     candidate_epoch_us: float | None = None
     sync_reacquired_provisional: bool = False
+    last_update_epoch_raw_candidate_aircraft_count: int = 0
+    last_update_epoch_positioned_aircraft_count: int = 0
+    last_update_epoch_dominant_aircraft_count: int = 0
+    last_update_epoch_frame_observation_count: int = 0
+    last_update_epoch_input_reference_icao: str | None = None
+    last_update_epoch_input_reference_burst_us: float | None = None
+    last_update_epoch_input_reference_pos_age_s: float | None = None
+    last_update_epoch_excluded_missing_position: int = 0
+    last_update_epoch_excluded_stale_position: int = 0
+    last_update_epoch_excluded_not_dominant: int = 0
+    last_update_epoch_excluded_outside_window: int = 0
     population_validation_state: str | None = None  # "pass" | "fail" | "insufficient_data" | "disabled"
     population_validation_reason: str | None = None  # compact reason string
     contamination_state: str | None = None  # "single_family" | "contaminated" | "insufficient_data" | "disabled"

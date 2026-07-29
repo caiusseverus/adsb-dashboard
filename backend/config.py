@@ -271,6 +271,13 @@ RADAR_SYNC_POPULATION_MONITOR_ENABLED: bool = _bool("RADAR_SYNC_POPULATION_MONIT
 # Default True (Stage 8 active). Roll back immediately with
 # RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED=false.
 RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED: bool = _bool("RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", True)
+# Compatibility alias for the remediation plan's family-detection name. The
+# contamination flag above is canonical; this alias is not independently read.
+RADAR_SYNC_FAMILY_DETECTION_ENABLED: bool = RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED
+RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", False)
+RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
+RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
+RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED: bool = _bool("RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED", False)
 
 # ---------------------------------------------------------------------------
 # Stage 3 — aircraft localisation from known radar bearings
@@ -348,5 +355,18 @@ RADAR_CORE_STARTUP_TIMEOUT_S: float = float(os.getenv("RADAR_CORE_STARTUP_TIMEOU
 # Client socket connect timeout and reconnect cadence.
 RADAR_CORE_CONNECT_TIMEOUT_S: float = float(os.getenv("RADAR_CORE_CONNECT_TIMEOUT_S", "5.0"))
 RADAR_CORE_RECONNECT_DELAY_S: float = float(os.getenv("RADAR_CORE_RECONNECT_DELAY_S", "2.0"))
+RADAR_CORE_REPLAY_CAPTURE_PATH: str = os.getenv("RADAR_CORE_REPLAY_CAPTURE_PATH", "").strip()
 # Extra radar-core logging (backend bridge + worker stderr/stdout forwarding).
 RADAR_CORE_DEBUG_LOG: bool = _bool("RADAR_CORE_DEBUG_LOG", False)
+RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED: bool = _bool("RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED", False)
+RADAR_CORE_PROFILE_METRICS_ENABLED: bool = _bool("RADAR_CORE_PROFILE_METRICS_ENABLED", False)
+# Stage-1 raw Beast shadow ingest: forward compact raw Beast frame batches to
+# radar-core so Go can decode DF11/IID populations in parallel without yet
+# changing operational authority.
+RADAR_CORE_RAW_BEAST_SHADOW_ENABLED: bool = _bool("RADAR_CORE_RAW_BEAST_SHADOW_ENABLED", False)
+RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES: int = int(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES", "1024"))
+RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES: int = int(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES", "256"))
+RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S: float = float(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S", "0.02"))
+RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH: int = int(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH", "1500"))
+RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS: float = float(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS", "5000"))
+RADAR_CORE_RAW_BEAST_SHADOW_MAX_FRAMES_PER_S: int = int(os.getenv("RADAR_CORE_RAW_BEAST_SHADOW_MAX_FRAMES_PER_S", "0"))

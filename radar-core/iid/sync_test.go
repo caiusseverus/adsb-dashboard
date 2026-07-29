@@ -274,6 +274,71 @@ func TestSyncState_PeriodRefinement_PositiveSlopeMovesDeltaNegative(t *testing.T
 	}
 }
 
+func TestSyncStateOperationalPeriodSelectorStates(t *testing.T) {
+	tests := []struct {
+		name        string
+		state       RefinedState
+		wantPeriod  float64
+		wantSource  string
+		wantDrives  bool
+		lockedDelta float64
+		driftDelta  float64
+	}{
+		{name: "base only", state: RefinedStateBaseOnly, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "candidate refining", state: RefinedStateCandidateRefining, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "candidate observing", state: RefinedStateCandidateObserving, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "candidate verifying", state: RefinedStateCandidateVerifying, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "degraded", state: RefinedStateDegraded, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "holdover", state: RefinedStateHoldover, wantPeriod: 4.0, wantSource: "df_alignment"},
+		{name: "locked", state: RefinedStateLocked, wantPeriod: 4.001, wantSource: "go_refined_locked", lockedDelta: 0.001},
+		{name: "drift", state: RefinedStateDriftTracking, wantPeriod: 4.0012, wantSource: "go_refined_drift_tracking", lockedDelta: 0.001, driftDelta: 0.0002},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+			s.CandidateDeltaS = 0.01
+			s.PeriodDeltaS = s.CandidateDeltaS
+			s.LockedDeltaS = tc.lockedDelta
+			s.DriftDeltaS = tc.driftDelta
+			s.RefinedState = tc.state
+			s.refreshOperationalPeriodLocked()
+			if math.Abs(s.EffectivePeriodS-tc.wantPeriod) > 1e-12 {
+				t.Fatalf("effective period=%.12f want %.12f", s.EffectivePeriodS, tc.wantPeriod)
+			}
+			if math.Abs(s.OperationalEffectivePeriodS-tc.wantPeriod) > 1e-12 {
+				t.Fatalf("operational period=%.12f want %.12f", s.OperationalEffectivePeriodS, tc.wantPeriod)
+			}
+			if s.OperationalPeriodSource != tc.wantSource {
+				t.Fatalf("source=%q want %q", s.OperationalPeriodSource, tc.wantSource)
+			}
+			if s.CandidateDeltaDrivesOperationalPeriod != tc.wantDrives {
+				t.Fatalf("candidate drives=%v want %v", s.CandidateDeltaDrivesOperationalPeriod, tc.wantDrives)
+			}
+		})
+	}
+}
+
+func TestSyncStateCandidateDeltaDoesNotDriveOperationalPeriod(t *testing.T) {
+	for _, state := range []RefinedState{RefinedStateCandidateRefining, RefinedStateCandidateObserving, RefinedStateCandidateVerifying} {
+		t.Run(string(state), func(t *testing.T) {
+			s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+			s.RefinedState = state
+			s.CandidateDeltaS = 0.01
+			s.PeriodDeltaS = s.CandidateDeltaS
+			s.refreshOperationalPeriodLocked()
+			if math.Abs(s.CandidateEffectivePeriodS-4.01) > 1e-12 {
+				t.Fatalf("candidate effective=%.12f want 4.01", s.CandidateEffectivePeriodS)
+			}
+			if math.Abs(s.EffectivePeriodS-4.0) > 1e-12 {
+				t.Fatalf("operational effective=%.12f want base", s.EffectivePeriodS)
+			}
+			if s.CandidateDeltaDrivesOperationalPeriod {
+				t.Fatal("candidate delta must not drive operational period")
+			}
+		})
+	}
+}
+
 func TestSyncState_PeriodRefinement_RejectsExcessiveSlope(t *testing.T) {
 	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
 	for i := 1; i <= 8; i++ {
@@ -291,8 +356,11 @@ func TestSyncState_PeriodRefinement_RejectsExcessiveSlope(t *testing.T) {
 	if math.Abs(s.PeriodDeltaS) > 4.0*refinementAbsBoundFraction+1e-9 {
 		t.Fatalf("period delta=%.9f exceeds absolute bound", s.PeriodDeltaS)
 	}
-	if math.Abs(s.EffectivePeriodS-(4.0+s.PeriodDeltaS)) > 1e-9 {
-		t.Fatalf("effective period=%.9f not base+delta", s.EffectivePeriodS)
+	if math.Abs(s.CandidateEffectivePeriodS-(4.0+s.PeriodDeltaS)) > 1e-9 {
+		t.Fatalf("candidate effective period=%.9f not base+delta", s.CandidateEffectivePeriodS)
+	}
+	if math.Abs(s.EffectivePeriodS-4.0) > 1e-9 {
+		t.Fatalf("operational effective period=%.9f, want base in candidate state", s.EffectivePeriodS)
 	}
 }
 
@@ -484,9 +552,10 @@ func TestSyncState_HardResidualInHoldoverAccumulatesUntilReacquire(t *testing.T)
 func TestSyncState_ReacquirePreservesPeriodDelta(t *testing.T) {
 	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
 	seedReacquireFitSupport(s)
-	s.PeriodDeltaS = 0.001
-	s.EffectivePeriodS = s.BasePeriodS + s.PeriodDeltaS
-	before := s.PeriodDeltaS
+	s.CandidateDeltaS = 0.001
+	s.PeriodDeltaS = s.CandidateDeltaS
+	s.refreshOperationalPeriodLocked()
+	before := s.CandidateDeltaS
 	s.Holdover = true
 	s.HoldoverReason = "hard_residual_reject"
 
@@ -495,11 +564,11 @@ func TestSyncState_ReacquirePreservesPeriodDelta(t *testing.T) {
 	if !s.UpdateEpoch(12_000_000.0, 90.0, 4.0, 1.0, 4, 0.5, 0xAA) {
 		t.Fatal("expected reacquisition")
 	}
-	if math.Abs(s.PeriodDeltaS-before) > 1e-12 {
-		t.Fatalf("period delta changed across reacquire: got %.12f want %.12f", s.PeriodDeltaS, before)
+	if math.Abs(s.CandidateDeltaS-before) > 1e-12 {
+		t.Fatalf("candidate delta changed across reacquire: got %.12f want %.12f", s.CandidateDeltaS, before)
 	}
-	if math.Abs(s.EffectivePeriodS-(s.BasePeriodS+s.PeriodDeltaS)) > 1e-12 {
-		t.Fatal("effective period invariant broken after reacquire")
+	if math.Abs(s.EffectivePeriodS-s.BasePeriodS) > 1e-12 {
+		t.Fatal("operational period should remain base after provisional reacquire")
 	}
 }
 
@@ -1649,6 +1718,98 @@ func TestPhaseOffsetDiscontinuityIgnoredWhenWeakFit(t *testing.T) {
 	}
 }
 
+func TestDebugSnapshotExportsGoHoldoverReason(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	if s.UpdateEpoch(4_000_000.0, 60.0, 4.0, 1.0, 4, 0.5, 0xAA) {
+		t.Fatal("expected hard residual reject")
+	}
+	iid := &IIDState{IID: 3, Sync: s}
+	snap := iid.DebugStateSnapshot()
+	if !snap.SyncHoldover {
+		t.Fatal("expected exported holdover active")
+	}
+	if snap.HoldoverReason != "hard_residual_reject" {
+		t.Fatalf("holdover reason=%q, want hard_residual_reject", snap.HoldoverReason)
+	}
+	if snap.HoldoverEnteredUnix <= 0 {
+		t.Fatal("expected exported holdover entered timestamp")
+	}
+	if snap.HoldoverAgeS < 0 {
+		t.Fatalf("holdover age=%.3f, want non-negative", snap.HoldoverAgeS)
+	}
+}
+
+func TestDebugSnapshotExportsReacquireFirstFailedGate(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	seedReacquireFitSupport(s)
+	s.Holdover = true
+	s.HoldoverReason = "hard_residual_reject"
+	if s.UpdateEpoch(4_000_000.0, 90.0, 4.0, 1.0, 4, 0.5, 0xAA) {
+		t.Fatal("first holdover hard reject should remain in holdover")
+	}
+	iid := &IIDState{IID: 3, Sync: s}
+	snap := iid.DebugStateSnapshot()
+	if snap.ReacquireFirstFailedGate != "reacquire_hard_reject_condition" {
+		t.Fatalf("first failed gate=%q, want reacquire_hard_reject_condition", snap.ReacquireFirstFailedGate)
+	}
+	if !snap.ReacquireTemporalPending {
+		t.Fatal("expected temporal pending while hard reject streak accumulates")
+	}
+}
+
+func TestDebugSnapshotMapsHoldoverReasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		nAircraft  int
+		refPosAgeS float64
+		want       string
+	}{
+		{name: "insufficient aircraft", nAircraft: 1, refPosAgeS: 0.5, want: "insufficient_aircraft"},
+		{name: "stale reference position", nAircraft: 3, refPosAgeS: refinementStalePositionMaxS + 1, want: "stale_reference_position"},
+		{name: "missing reference position", nAircraft: 4, refPosAgeS: -1, want: "missing_reference_position"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+			if s.UpdateEpoch(4_000_000.0, 0.0, 4.0, 1.0, tc.nAircraft, tc.refPosAgeS, 0xAA) {
+				t.Fatal("expected update rejection")
+			}
+			iid := &IIDState{IID: 3, Sync: s}
+			snap := iid.DebugStateSnapshot()
+			if snap.HoldoverReason != tc.want {
+				t.Fatalf("holdover reason=%q, want %q", snap.HoldoverReason, tc.want)
+			}
+		})
+	}
+}
+
+func TestDebugSnapshotMapsHardResidualHoldoverAndReacquiredProvisional(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	seedReacquireFitSupport(s)
+	s.Holdover = true
+	s.HoldoverReason = "hard_residual_reject"
+	for i := 0; i < 3; i++ {
+		s.UpdateEpoch(float64(i+1)*4_000_000.0, 90.0, 4.0, 1.0, 4, 0.5, 0xAA)
+	}
+	iid := &IIDState{IID: 3, Sync: s}
+	snap := iid.DebugStateSnapshot()
+	if snap.SyncHoldover {
+		t.Fatal("holdover should clear after provisional reacquire")
+	}
+	if snap.HoldoverReason != "reacquired_provisional" {
+		t.Fatalf("holdover reason=%q, want reacquired_provisional", snap.HoldoverReason)
+	}
+	if !snap.ReacquiredProvisional {
+		t.Fatal("expected reacquired provisional flag")
+	}
+	if snap.ReacquireExitDecision != "reacquired_provisional" {
+		t.Fatalf("reacquire decision=%q", snap.ReacquireExitDecision)
+	}
+	if !snap.ReacquireHardRejectConditionOK {
+		t.Fatal("expected hard reject condition OK on reacquire")
+	}
+}
+
 func TestWeakFitDiscontinuityRebasesAndPreventsImmediateRepeat(t *testing.T) {
 	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
 	for i := 1; i <= 2; i++ {
@@ -1859,5 +2020,279 @@ func TestReacquireSupportClearedOnResidualBasisChange(t *testing.T) {
 
 	if s.ReacquireSupportObservationCount != 0 {
 		t.Fatalf("reacquire support observation count=%d, want 0 after residual-basis-change reset", s.ReacquireSupportObservationCount)
+	}
+}
+
+func makePromotionCandidateSyncState() *SyncState {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	s.RefinedState = RefinedStateCandidateVerifying
+	s.CandidateDeltaS = 0.0012
+	s.PeriodDeltaS = s.CandidateDeltaS
+	s.CandidateEffectivePeriodS = s.BasePeriodS + s.CandidateDeltaS
+	s.LastUpdateEpochStrictGatePass = true
+	s.LastUpdateEpochDominantAircraftCount = 4
+	s.SyncQuality = 1.0
+	s.PeriodAgreesWithDF = true
+	s.PeriodRejectReason = ""
+	s.PeriodRefinementStatus = "held"
+	s.CandidateStableDeltaStepStreak = refinedCandidateStableRequired
+	s.CandidateStableDeltaWindowPass = true
+	s.CandidateVerificationFitEpochID = 7
+	s.FitEpochID = 7
+	s.CandidateVerificationBasePeriodS = 4.0
+	s.CandidateEpochUS = 32_000_000.0
+	s.refreshOperationalPeriodLocked()
+	return s
+}
+
+func makeObservingCandidateSyncState() *SyncState {
+	s := makePromotionCandidateSyncState()
+	s.RefinedState = RefinedStateCandidateRefining
+	s.RefinedStateReason = "candidate_delta_updated"
+	s.LastUpdateEpochStrictGatePass = false
+	s.PeriodRefinementStatus = "unavailable"
+	s.CandidateObservingStartedUnix = 0
+	s.CandidateVerificationStartedUnix = 0
+	return s
+}
+
+func TestStableCandidateEntersObservingWhenStrictGateFails(t *testing.T) {
+	s := makeObservingCandidateSyncState()
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateObserving {
+		t.Fatalf("state=%q want candidate observing", s.RefinedState)
+	}
+	if s.RefinedStateReason != "candidate_observing_external_verification" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestStableCandidateEntersObservingWhenRefinementStatusNotEligible(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.RefinedState = RefinedStateCandidateRefining
+	s.LastUpdateEpochStrictGatePass = true
+	s.PeriodRefinementStatus = "stable"
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateObserving {
+		t.Fatalf("state=%q want candidate observing", s.RefinedState)
+	}
+}
+
+func TestCandidateObservingEntersVerifyingOnlyWhenInternalGatesPass(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.RefinedState = RefinedStateCandidateObserving
+	s.CandidateObservingFitEpochID = s.FitEpochID
+	s.CandidateObservingBasePeriodS = s.BasePeriodS
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		t.Fatalf("state=%q want candidate verifying", s.RefinedState)
+	}
+	if s.CandidateVerifyEntryReason != "df11_verification_pending" {
+		t.Fatalf("verify entry reason=%q", s.CandidateVerifyEntryReason)
+	}
+}
+
+func TestDF11RefinedBetterDoesNotLockFromObserving(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.RefinedState = RefinedStateCandidateObserving
+	s.LastUpdateEpochStrictGatePass = false
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateObserving {
+		t.Fatalf("state=%q want candidate observing", s.RefinedState)
+	}
+	if s.LockedDeltaS != 0 {
+		t.Fatalf("locked delta=%.9f want 0", s.LockedDeltaS)
+	}
+}
+
+func TestRefinedLockDoesNotPromoteWhenVerificationUnavailable(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		t.Fatalf("state=%q want candidate verifying", s.RefinedState)
+	}
+	if s.LockedDeltaS != 0 {
+		t.Fatalf("locked delta=%.9f want 0", s.LockedDeltaS)
+	}
+	if s.RefinedStateReason != "candidate_verification_unavailable" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestCandidateVerifyingReturnsToObservingWhenInternalGatesFail(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.LastUpdateEpochStrictGatePass = false
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateObserving {
+		t.Fatalf("state=%q want candidate observing", s.RefinedState)
+	}
+	if s.RefinedStateReason != "strict_gate_failed" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestRefinedLockDoesNotPromoteWhenVerificationRefinedWorse(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedWorse, "ok", "medium", 30, 12.0, 14.0)
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		t.Fatalf("state=%q want candidate verifying", s.RefinedState)
+	}
+	if s.RefinedStateReason != "df11_refined_worse_than_base" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestRefinedLockDoesNotPromoteWhenConfidenceLow(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "low", 30, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		t.Fatalf("state=%q want candidate verifying", s.RefinedState)
+	}
+	if s.RefinedStateReason != "df11_verification_low_confidence" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestRefinedLockPromotesWhenVerificationRefinedBetter(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateLocked {
+		t.Fatalf("state=%q want locked", s.RefinedState)
+	}
+	if math.Abs(s.LockedDeltaS-s.CandidateDeltaS) > 1e-12 {
+		t.Fatalf("locked delta=%.12f want candidate %.12f", s.LockedDeltaS, s.CandidateDeltaS)
+	}
+	if math.Abs(s.OperationalEffectivePeriodS-(s.BasePeriodS+s.LockedDeltaS)) > 1e-12 {
+		t.Fatalf("operational period=%.12f want %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS+s.LockedDeltaS)
+	}
+	if !s.RefinedLockAcquired {
+		t.Fatal("expected refined lock acquired flag")
+	}
+	if s.RefinedLockReason != "df11_verified_refined_better" {
+		t.Fatalf("lock reason=%q", s.RefinedLockReason)
+	}
+}
+
+func TestLockedOperationalPeriodIgnoresCandidateMovementAfterLock(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	lockedPeriod := s.OperationalEffectivePeriodS
+	s.CandidateDeltaS = s.LockedDeltaS + s.candidateStableStepThresholdLocked()
+	s.refreshOperationalPeriodLocked()
+	if math.Abs(s.OperationalEffectivePeriodS-lockedPeriod) > 1e-12 {
+		t.Fatalf("operational period moved after candidate delta change: got %.12f want %.12f", s.OperationalEffectivePeriodS, lockedPeriod)
+	}
+}
+
+func TestRefinedLockDemotesWhenVerificationBecomesWorse(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	s.SetDF11VerificationResult(DF11VerificationRefinedWorse, "ok", "high", 100, 12.0, 14.0)
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateDegraded {
+		t.Fatalf("state=%q want degraded", s.RefinedState)
+	}
+	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
+		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	}
+	if !s.RefinedLockLost {
+		t.Fatal("expected refined lock lost flag")
+	}
+}
+
+func TestRefinedLockDemotesWhenHoldoverStarts(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	s.enterHoldover("hard_residual_reject")
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateHoldover {
+		t.Fatalf("state=%q want holdover", s.RefinedState)
+	}
+	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
+		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	}
+	if !s.RefinedLockLost {
+		t.Fatal("expected refined lock lost flag")
+	}
+}
+
+func TestRefinedLockDemotesWhenFitEpochResets(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.SetDF11VerificationResult(DF11VerificationRefinedBetter, "ok", "high", 100, 12.0, 9.0)
+	s.reconcileRefinedStateMachineLocked()
+	s.FitEpochID++
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateBaseOnly {
+		t.Fatalf("state=%q want base only", s.RefinedState)
+	}
+	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
+		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	}
+}
+
+func TestCandidateObservingResetInvalidatesBackToRefining(t *testing.T) {
+	s := makePromotionCandidateSyncState()
+	s.RefinedState = RefinedStateCandidateObserving
+	s.CandidateObservingFitEpochID = s.FitEpochID
+	s.CandidateObservingBasePeriodS = s.BasePeriodS
+	s.FitEpochID++
+	s.reconcileRefinedStateMachineLocked()
+	if s.RefinedState != RefinedStateCandidateRefining {
+		t.Fatalf("state=%q want candidate refining", s.RefinedState)
+	}
+	if s.RefinedStateReason != "candidate_window_invalidated_fit_epoch_reset" {
+		t.Fatalf("reason=%q", s.RefinedStateReason)
+	}
+}
+
+func TestDF11VerificationSameEventComparisonUsesIdenticalEventSet(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	s.BasePeriodS = 4.0
+	s.CandidateDeltaS = 0.01
+	s.CandidateEffectivePeriodS = 4.01
+	s.RefinedState = RefinedStateCandidateVerifying
+	for i := 0; i < 30; i++ {
+		epochUS := float64(i+1) * 1_000_000.0
+		observed := wrap360(s.predictBearingAt(epochUS, s.CandidateEffectivePeriodS*1e6))
+		s.ObserveDF11VerificationSameEvent(epochUS, uint32(0xAB0000+i), observed)
+	}
+	if got := len(s.df11VerificationHistory); got != 30 {
+		t.Fatalf("history len=%d want 30", got)
+	}
+	if s.DF11VerificationSampleCount != 30 {
+		t.Fatalf("sample count=%d want 30", s.DF11VerificationSampleCount)
+	}
+	if s.DF11VerificationState != DF11VerificationRefinedBetter {
+		t.Fatalf("state=%q want refined_better", s.DF11VerificationState)
+	}
+	if s.DF11VerificationAlignmentDelta >= 0 {
+		t.Fatalf("alignment delta=%.6f want negative when candidate beats base", s.DF11VerificationAlignmentDelta)
+	}
+}
+
+func TestDF11VerificationWrongSignCandidateDoesNotPass(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
+	s.BasePeriodS = 4.0
+	s.CandidateDeltaS = -0.01
+	s.CandidateEffectivePeriodS = 3.99
+	s.RefinedState = RefinedStateCandidateVerifying
+	trueCandidatePeriodS := 4.01
+	for i := 0; i < 30; i++ {
+		epochUS := float64(i+1) * 1_000_000.0
+		observed := wrap360(s.predictBearingAt(epochUS, trueCandidatePeriodS*1e6))
+		s.ObserveDF11VerificationSameEvent(epochUS, uint32(0xCD0000+i), observed)
+	}
+	if s.DF11VerificationState != DF11VerificationRefinedWorse {
+		t.Fatalf("state=%q want refined_worse", s.DF11VerificationState)
+	}
+	if s.DF11VerificationCandidateBetterThanBase {
+		t.Fatal("candidate should not verify better with wrong-sign delta")
 	}
 }

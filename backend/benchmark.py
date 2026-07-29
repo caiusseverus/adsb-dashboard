@@ -66,7 +66,7 @@ def _target_decode_batch_size(current_qsize: int, *, base: int, max_size: int, b
     return min(max_size, max(base, current_qsize + 1))
 
 
-def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
+def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None, raw_frame_sink=None):
     """Return a _run() function for the decoder thread that honours pause events.
 
     Drains up to DECODE_BATCH_SIZE messages per lock acquisition to reduce
@@ -76,6 +76,9 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
     radar_event_sink: optional callback; if provided, receives each predecoded
     DF11 radar event tuple so radar processing can be isolated from the main
     decoder thread.
+    raw_frame_sink: optional callback; if provided, receives the original Beast
+    frames from the batch as `(raw_bytes, signal, timestamp)` tuples so Go can
+    shadow-decode the same DF11 population without Python per-event packing.
     """
     import logging
     import queue as _queue
@@ -116,6 +119,16 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
                         radar_events = state.process_messages_batch(batch)
                         process_cpu_s = time.thread_time() - t_process_cpu_start
                         process_wall_s = time.perf_counter() - t_process_start
+                        if raw_frame_sink is not None:
+                            raw_frame_sink([
+                                (
+                                    bytes(msg.get("raw") or b""),
+                                    int(msg.get("signal", 0) or 0),
+                                    int(msg.get("timestamp", 0) or 0),
+                                )
+                                for msg, _mlat_source in batch
+                                if msg.get("raw") is not None
+                            ])
                         if radar_event_sink is not None:
                             for radar_event in radar_events:
                                 radar_event_sink(radar_event)
@@ -141,6 +154,16 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
             radar_events = state.process_messages_batch(batch)
             process_cpu_s = time.thread_time() - t_process_cpu_start
             process_wall_s = time.perf_counter() - t_process_start
+            if raw_frame_sink is not None:
+                raw_frame_sink([
+                    (
+                        bytes(msg.get("raw") or b""),
+                        int(msg.get("signal", 0) or 0),
+                        int(msg.get("timestamp", 0) or 0),
+                    )
+                    for msg, _mlat_source in batch
+                    if msg.get("raw") is not None
+                ])
             if radar_event_sink is not None:
                 for radar_event in radar_events:
                     radar_event_sink(radar_event)

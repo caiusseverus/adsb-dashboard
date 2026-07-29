@@ -2174,6 +2174,299 @@ def test_go_sync_snapshot_without_live_sync_state_ready_like_maps_to_hysteresis(
     assert sync_state["handoff_reason"] != "go_state_unclassified"
 
 
+def test_go_sync_snapshot_without_base_period_uses_typed_unavailable_blocker(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = RadarState()
+    state._go_sync_states_by_iid[73] = {
+        "source": "go_frame_sync",
+        "period_refinement_status": "",
+        "base_period_s": None,
+        "refined_state": "",
+    }
+    snapshot = state.get_live_sync_snapshot(73, window_s=90.0, debug_limit=20)
+    sync_state = snapshot["sync_state"]
+    assert sync_state is not None
+    assert sync_state["go_readiness_state"] == "unavailable"
+    assert sync_state["go_readiness_reason"] == "base_period_unavailable"
+    assert sync_state["go_readiness_blocking_gate"] == "go_readiness.base_period_available"
+    assert sync_state["go_operational_blocking_gate"] == "go_readiness.base_period_available"
+    assert sync_state["handoff_reason"] == "base_period_unavailable"
+    assert sync_state["handoff_reason"] != "go_state_unclassified"
+
+
+def test_go_sync_snapshot_candidate_verifying_without_go_readiness_uses_df11_blocker(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = RadarState()
+    state._go_sync_states_by_iid[74] = {
+        "source": "go_frame_sync",
+        "base_period_s": 4.0,
+        "effective_period_s": 4.001,
+        "period_s": 4.001,
+        "refined_state": "CANDIDATE_VERIFYING",
+        "refined_state_reason": "candidate_verification_unavailable",
+        "go_df11_verification_state": "unavailable",
+        "go_df11_verification_confidence": "low",
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_holdover_ok": True,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_strict_gate_pass": True,
+    }
+    snapshot = state.get_live_sync_snapshot(74, window_s=90.0, debug_limit=20)
+    sync_state = snapshot["sync_state"]
+    assert sync_state is not None
+    assert sync_state["go_readiness_state"] == "candidate_verifying"
+    assert sync_state["go_readiness_reason"] == "df11_verification_pending"
+    assert sync_state["go_readiness_blocking_gate"] == "go_readiness.df11_verified"
+    assert sync_state["go_operational_blocking_gate"] == "go_readiness.df11_verified"
+    assert sync_state["handoff_reason"] == "df11_verification_pending"
+    assert sync_state["handoff_reason"] != "go_state_unclassified"
+
+
+def test_go_sync_snapshot_candidate_verifying_refined_worse_uses_typed_df11_blocker(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = RadarState()
+    state._go_sync_states_by_iid[75] = {
+        "source": "go_frame_sync",
+        "base_period_s": 4.0,
+        "effective_period_s": 4.001,
+        "period_s": 4.001,
+        "refined_state": "CANDIDATE_VERIFYING",
+        "refined_state_reason": "df11_refined_worse_than_base",
+        "go_df11_verification_state": "refined_worse",
+        "go_df11_verification_confidence": "high",
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_holdover_ok": True,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_strict_gate_pass": True,
+    }
+    snapshot = state.get_live_sync_snapshot(75, window_s=90.0, debug_limit=20)
+    sync_state = snapshot["sync_state"]
+    assert sync_state is not None
+    assert sync_state["go_readiness_state"] == "candidate_verifying"
+    assert sync_state["go_readiness_reason"] == "df11_refined_worse_than_base"
+    assert sync_state["go_readiness_blocking_gate"] == "go_readiness.df11_verified"
+    assert sync_state["go_operational_blocking_gate"] == "go_readiness.df11_verified"
+    assert sync_state["handoff_reason"] == "df11_refined_worse_than_base"
+
+
+def test_go_sync_snapshot_candidate_observing_fallback_preserves_candidate_internal_gate_fields(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = RadarState()
+    state._go_sync_states_by_iid[76] = {
+        "source": "go_frame_sync",
+        "base_period_s": 4.0,
+        "effective_period_s": 4.001,
+        "period_s": 4.001,
+        "refined_state": "CANDIDATE_OBSERVING",
+        "refined_state_reason": "strict_gate_failed",
+        "candidate_internal_gate_pass": False,
+        "candidate_internal_gate_first_failed": "strict_gate_failed",
+        "candidate_lock_eligible": False,
+        "candidate_observing_reason": "strict_gate_failed",
+        "candidate_verify_entry_reason": "",
+        "candidate_observing_age_s": 0.0,
+        "candidate_verify_age_s": 0.0,
+        "candidate_reset_rebase_invalidated": False,
+        "candidate_strict_gate_pass": False,
+        "candidate_refinement_gate_pass": False,
+        "candidate_df11_gate_pass": False,
+        "period_refinement_status": "stable",
+        "refinement_status_raw": "base_only",
+        "refinement_status_display": "stable",
+        "refinement_fit_status": "stable",
+        "refinement_lock_eligible": False,
+        "refinement_lock_block_reason": "refinement_status_base_only",
+        "refinement_gate_pass": False,
+        "refinement_gate_first_failed": "refinement_status_base_only",
+        "refinement_reset_rebase_active": False,
+        "refinement_out_of_bounds_active": False,
+        "refinement_slope_gate_pass": True,
+        "refinement_candidate_stability_pass": False,
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_holdover_ok": True,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_strict_gate_pass": False,
+    }
+    snapshot = state.get_live_sync_snapshot(76, window_s=90.0, debug_limit=20)
+    sync_state = snapshot["sync_state"]
+    assert sync_state is not None
+    assert sync_state["stage10_serializer_fallback_path"] == "sync_state_none_go_sync"
+    assert sync_state["go_readiness_state"] == "candidate_observing"
+    assert sync_state["go_readiness_reason"] == "strict_gate_failed"
+    assert sync_state["candidate_internal_gate_pass"] is False
+    assert sync_state["candidate_internal_gate_first_failed"] == "strict_gate_failed"
+    assert sync_state["candidate_lock_eligible"] is False
+    assert sync_state["candidate_observing_reason"] == "strict_gate_failed"
+    assert sync_state["candidate_verify_entry_reason"] == ""
+    assert sync_state["candidate_observing_age_s"] == 0.0
+    assert sync_state["candidate_verify_age_s"] == 0.0
+    assert sync_state["candidate_reset_rebase_invalidated"] is False
+    assert sync_state["candidate_strict_gate_pass"] is False
+    assert sync_state["candidate_refinement_gate_pass"] is False
+    assert sync_state["candidate_df11_gate_pass"] is False
+    assert sync_state["period_refinement_status"] == "stable"
+    assert sync_state["refinement_status_raw"] == "base_only"
+    assert sync_state["refinement_status_display"] == "stable"
+    assert sync_state["refinement_lock_eligible"] is False
+    assert sync_state["refinement_lock_block_reason"] == "refinement_status_base_only"
+
+
+def test_update_go_snapshot_preserves_go_readiness_fields():
+    state = RadarState()
+    state.update_go_snapshot({
+        "iids": {
+            "76": {
+                "iid": 76,
+                "sync_state_present": True,
+                "sync_state_usable": False,
+                "sync_period_s": 4.0,
+                "sync_phase_epoch_us": 1000.0,
+                "sync_phase_offset_deg": 10.0,
+                "sync_quality": 0.5,
+                "sync_holdover": False,
+                "base_period_s": 4.0,
+                "effective_period_s": 4.001,
+                "refined_state": "CANDIDATE_REFINING",
+                "refined_state_reason": "candidate_refining",
+                "go_readiness_state": "candidate_refining",
+                "go_readiness_reason": "candidate_refining",
+                "go_readiness_blocking_gate": "go_readiness.refined_state_locked",
+                "go_readiness_source_version": "go_readiness_stage_c_v1",
+            }
+        }
+    })
+    go_sync = state.get_go_live_sync_state(76)
+    assert go_sync["go_readiness_state"] == "candidate_refining"
+    assert go_sync["go_readiness_reason"] == "candidate_refining"
+    assert go_sync["go_readiness_blocking_gate"] == "go_readiness.refined_state_locked"
+    assert go_sync["go_readiness_source_version"] == "go_readiness_stage_c_v1"
+
+
+def test_update_go_snapshot_preserves_candidate_internal_gate_fields():
+    state = RadarState()
+    state.update_go_snapshot({
+        "iids": {
+            "77": {
+                "iid": 77,
+                "sync_state_present": True,
+                "sync_state_usable": False,
+                "sync_period_s": 4.0,
+                "sync_phase_epoch_us": 1000.0,
+                "sync_phase_offset_deg": 10.0,
+                "sync_quality": 1.0,
+                "sync_holdover": False,
+                "base_period_s": 4.0,
+                "effective_period_s": 4.001,
+                "refined_state": "CANDIDATE_OBSERVING",
+                "refined_state_reason": "strict_gate_failed",
+                "candidate_internal_gate_pass": False,
+                "candidate_internal_gate_first_failed": "strict_gate_failed",
+                "candidate_lock_eligible": False,
+                "candidate_observing_reason": "strict_gate_failed",
+                "candidate_verify_entry_reason": "",
+                "candidate_observing_age_s": 0.0,
+                "candidate_verify_age_s": 0.0,
+                "candidate_reset_rebase_invalidated": False,
+                "candidate_strict_gate_pass": False,
+                "candidate_refinement_gate_pass": False,
+                "candidate_df11_gate_pass": False,
+                "period_refinement_status": "stable",
+                "refinement_status_raw": "base_only",
+                "refinement_status_display": "stable",
+                "refinement_fit_status": "stable",
+                "refinement_lock_eligible": False,
+                "refinement_lock_block_reason": "refinement_status_base_only",
+                "refinement_gate_pass": False,
+                "refinement_gate_first_failed": "refinement_status_base_only",
+                "refinement_reset_rebase_active": False,
+                "refinement_out_of_bounds_active": False,
+                "refinement_slope_gate_pass": True,
+                "refinement_candidate_stability_pass": False,
+            }
+        }
+    })
+    go_sync = state.get_go_live_sync_state(77)
+    assert go_sync is not None
+    assert go_sync["candidate_internal_gate_pass"] is False
+    assert go_sync["candidate_internal_gate_first_failed"] == "strict_gate_failed"
+    assert go_sync["candidate_lock_eligible"] is False
+    assert go_sync["candidate_observing_reason"] == "strict_gate_failed"
+    assert go_sync["candidate_verify_entry_reason"] == ""
+    assert go_sync["candidate_observing_age_s"] == 0.0
+    assert go_sync["candidate_verify_age_s"] == 0.0
+    assert go_sync["candidate_reset_rebase_invalidated"] is False
+    assert go_sync["candidate_strict_gate_pass"] is False
+    assert go_sync["candidate_refinement_gate_pass"] is False
+    assert go_sync["candidate_df11_gate_pass"] is False
+    assert go_sync["period_refinement_status"] == "stable"
+    assert go_sync["refinement_status_raw"] == "base_only"
+    assert go_sync["refinement_status_display"] == "stable"
+    assert go_sync["refinement_lock_block_reason"] == "refinement_status_base_only"
+
+
+def test_live_sync_state_to_dict_preserves_candidate_internal_false_zero_values():
+    from radar.sync_models import LiveSyncState
+
+    sync = LiveSyncState(
+        iid=602,
+        period_s=4.0,
+        period_base_s=4.0,
+        phase_epoch_us=1000.0,
+        phase_offset_deg=10.0,
+        sync_quality=0.9,
+        sync_jitter_deg=1.0,
+        last_sync_update_ts=2000.0,
+        source="go_frame_sync",
+        usable=False,
+    )
+    payload = sweep._live_sync_state_to_dict(
+        sync,
+        go_sync={
+            "candidate_internal_gate_pass": False,
+            "candidate_internal_gate_first_failed": "strict_gate_failed",
+            "candidate_lock_eligible": False,
+            "candidate_observing_reason": "strict_gate_failed",
+            "candidate_verify_entry_reason": "",
+            "candidate_observing_age_s": 0.0,
+            "candidate_verify_age_s": 0.0,
+            "candidate_reset_rebase_invalidated": False,
+            "candidate_strict_gate_pass": False,
+            "candidate_refinement_gate_pass": False,
+            "candidate_df11_gate_pass": False,
+            "period_refinement_status": "stable",
+            "refinement_status_raw": "base_only",
+            "refinement_status_display": "stable",
+            "refinement_fit_status": "stable",
+            "refinement_lock_eligible": False,
+            "refinement_lock_block_reason": "refinement_status_base_only",
+            "refinement_gate_pass": False,
+            "refinement_gate_first_failed": "refinement_status_base_only",
+            "refinement_reset_rebase_active": False,
+            "refinement_out_of_bounds_active": False,
+            "refinement_slope_gate_pass": True,
+            "refinement_candidate_stability_pass": False,
+        },
+    )
+    assert payload["candidate_internal_gate_pass"] is False
+    assert payload["candidate_internal_gate_first_failed"] == "strict_gate_failed"
+    assert payload["candidate_lock_eligible"] is False
+    assert payload["candidate_observing_reason"] == "strict_gate_failed"
+    assert payload["candidate_verify_entry_reason"] is None
+    assert payload["candidate_observing_age_s"] == 0.0
+    assert payload["candidate_verify_age_s"] == 0.0
+    assert payload["candidate_reset_rebase_invalidated"] is False
+    assert payload["candidate_strict_gate_pass"] is False
+    assert payload["candidate_refinement_gate_pass"] is False
+    assert payload["candidate_df11_gate_pass"] is False
+    assert payload["refinement_status_raw"] == "base_only"
+    assert payload["refinement_status_display"] == "stable"
+    assert payload["refinement_lock_block_reason"] == "refinement_status_base_only"
+
+
 def test_sync_mode_diagnostics_exposes_transition_quarantine_counters():
     state = RadarState()
     sync = LiveSyncState(
@@ -2705,7 +2998,7 @@ def test_go_unclassified_stale_evidence_shape_maps_to_concrete_freshness_gate(mo
         handoff_reason="go_state_unclassified",
         blocking_gate="go_readiness.unclassified_state",
         period_refinement_status="stable",
-        contamination_state="not_evaluated",
+        contamination_state="insufficient_data",
         phase_basis="anchor_relative",
         phase_status="trusted",
         phase_anchor_icao="ABC123",
@@ -4541,6 +4834,52 @@ def test_handoff_transition_log_only_on_state_change(caplog):
     assert second_count == 1
 
 
+def test_update_go_iid_state_tolerates_missing_deep_diagnostics():
+    state = RadarState()
+    state._models[35] = RadarIID(iid=35, status="SINGLE_RADAR", period_s=4.0, primary_support_count=8)
+    state.update_go_iid_state({
+        "i": 35,
+        "sp": True,
+        "su": True,
+        "sps": 4.0,
+        "sep": 1000.0,
+        "sod": 10.0,
+        "sq": 0.9,
+        "sj": 1.0,
+        "sre": 2.0,
+        "slr": 1.5,
+        "snf": 10,
+        "snr": 1,
+        "sh": False,
+        "lu": 2000.0,
+        "rv": 1,
+        "psrc": "df_alignment",
+        "bps": 4.0,
+        "pds": 0.0,
+        "eps": 4.0,
+        "rfs": "BASE_ONLY",
+        "rfr": "candidate_not_locked",
+        "grs": "sync_unusable",
+        "grr": "strict_gate_failed",
+        "grbg": "go_readiness.go_sync_state_usable",
+        "grsv": "go_readiness_stage_c_v1",
+        "gdfs": "unavailable",
+        "gdfr": "not_go_owned_yet",
+        "gdfc": "low",
+        "gdfn": 0,
+        "nb": 12,
+    })
+
+    go_sync = state.get_go_live_sync_state(35)
+    assert go_sync["period_source"] == "df_alignment"
+    assert go_sync["refined_state"] == "BASE_ONLY"
+    assert go_sync["candidate_lock_eligible"] is None
+    assert go_sync["fit_observation_count"] == 0
+    assert go_sync["reacquire_support_obs_count"] == 0
+    assert go_sync["go_readiness_state"] == "sync_unusable"
+    assert go_sync["go_df11_verification_state"] == "unavailable"
+
+
 def test_update_go_burst_fired_bridges_aligned_obs_and_calls_solver(monkeypatch):
     """Go burst events bridge into _live_aligned_burst_obs and trigger the
     Python sync solver when geometry and period are available and the burst is
@@ -5129,6 +5468,48 @@ def test_diagnostic_hard_bound_false_when_fit_insufficient():
     assert fields["go_diagnostic_hard_bound_reason"] == "requested_delta_exceeds_hard_bound"
 
 
+def test_refined_state_diagnostics_pass_through():
+    from radar.sweep import _build_go_diagnostic_fields
+
+    fields = _build_go_diagnostic_fields(
+        LiveSyncState(
+            iid=211,
+            period_s=4.0,
+            phase_epoch_us=0.0,
+            phase_offset_deg=0.0,
+            sync_quality=0.9,
+            sync_jitter_deg=2.0,
+            last_sync_update_ts=1_000.0,
+            source="go_frame_sync",
+            usable=False,
+            period_base_s=4.0,
+        ),
+        go_sync={
+            "base_period_s": 4.0,
+            "effective_period_s": 4.0,
+            "period_delta_s": 0.001,
+            "refined_state": "CANDIDATE_VERIFYING",
+            "refined_state_reason": "candidate_waiting_for_external_verification",
+            "candidate_delta_s": 0.001,
+            "candidate_effective_period_s": 4.001,
+            "locked_delta_s": 0.0,
+            "locked_effective_period_s": 4.0,
+            "drift_delta_s": 0.0,
+            "operational_effective_period_s": 4.0,
+            "operational_period_source": "df_alignment",
+            "candidate_delta_drives_operational_period": False,
+        },
+    )
+
+    assert fields["refined_state"] == "CANDIDATE_VERIFYING"
+    assert fields["refined_state_reason"] == "candidate_waiting_for_external_verification"
+    assert fields["candidate_delta_s"] == pytest.approx(0.001)
+    assert fields["candidate_effective_period_s"] == pytest.approx(4.001)
+    assert fields["operational_effective_period_s"] == pytest.approx(4.0)
+    assert fields["operational_period_source"] == "df_alignment"
+    assert fields["candidate_delta_drives_operational_period"] is False
+
+
 def test_diagnostic_last_rejected_fields_exposed():
     from radar.sweep import _build_go_diagnostic_fields
 
@@ -5483,6 +5864,35 @@ def test_stage5_flag_enabled_go_ready_becomes_operational(monkeypatch):
     assert state._go_operational_by_iid.get(200, False) is True
 
 
+def test_stage5_candidate_refined_state_cannot_become_operational(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = _make_state_with_stable_history(203)
+    msg = _go_sync_for_gates(203, 4.0)
+    msg.update({
+        "rfs": "CANDIDATE_REFINING",
+        "rfr": "candidate_refinement_observing",
+        "cdt": 0.001,
+        "cep": 4.001,
+        "ldt": 0.0,
+        "lep": 4.0,
+        "ddt": 0.0,
+        "oep": 4.0,
+        "ops": "df_alignment",
+        "cdo": False,
+    })
+    state.update_go_iid_state(msg)
+    _drive_go_handoff_cycles(state, 203, cycles=3)
+
+    payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(203))
+    assert payload["period_authority"] == "py_base"
+    assert payload["sync_authority"] == "py_bootstrap"
+    assert payload["phase_authority"] != "go_runtime"
+    assert payload["candidate_delta_drives_operational_period"] is False
+    assert payload["go_operational_blocking_gate"] == "go_readiness.go_refined_state_operational"
+    assert state._go_operational_by_iid.get(203, False) is False
+
+
 def test_stage5_flag_enabled_go_ready_effective_equals_base_plus_delta(monkeypatch):
     """When Go is operational, the operational period triple must satisfy
     Effective = Base + Delta."""
@@ -5492,8 +5902,8 @@ def test_stage5_flag_enabled_go_ready_effective_equals_base_plus_delta(monkeypat
     state.update_go_iid_state({
         "i": 201, "sp": True, "su": True, "sps": 4.001, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": 2000.0, "rv": 1,
-        "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
-        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
+            "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
+            "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     _drive_go_handoff_cycles(state, 201, cycles=3)
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(201))
@@ -5796,12 +6206,12 @@ def test_stage5_serializer_promotes_go_frame_sync_when_flag_true(monkeypatch):
         sync_quality=0.9,
         sync_jitter_deg=1.0,
         last_sync_update_ts=2000.0,
-        source="go_frame_sync",
-        usable=True,
-        handoff_state="GO_REFINED_READY",
-        holdover=False,
-        fit_inlier_ratio=0.8,
-        fit_total_observations=10,
+            source="go_frame_sync",
+            usable=True,
+            handoff_state="GO_REFINED_READY",
+            holdover=False,
+            fit_inlier_ratio=0.8,
+            fit_total_observations=10,
     )
     payload = sweep._live_sync_state_to_dict(sync)
     assert payload["period_authority"] == "go_refined"
@@ -5859,8 +6269,8 @@ def test_stage10_operational_invariants_when_go_active(monkeypatch):
     state.update_go_iid_state({
         "i": 1801, "sp": True, "su": True, "sps": 4.001, "sep": 1000.0, "sod": 10.0,
         "sq": 0.9, "sj": 1.0, "snf": 10, "sh": False, "lu": 2000.0, "rv": 1,
-        "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
-        "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
+            "bps": 4.0, "eps": 4.001, "pag": True, "pds": 0.001,
+            "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     _drive_go_handoff_cycles(state, 1801, cycles=3)
     payload = sweep._live_sync_state_to_dict(
@@ -6601,7 +7011,7 @@ def test_stage10_live_unclassified_shape_with_diag_usable_flags_maps_to_hysteres
         handoff_gate_failures={},
         fit_total_observations=13,
         fit_icao_count=0,
-        contamination_state="not_evaluated",
+        contamination_state="insufficient_data",
         population_validation_state="pass",
         period_refinement_status="stable",
     )
@@ -7912,6 +8322,41 @@ def test_normalise_go_sync_state_fit_inlier_ratio_none_when_null():
     assert result["fit_inlier_ratio"] is None
 
 
+def test_normalise_go_sync_state_preserves_refinement_raw_display_and_blocker():
+    from radar.sweep import RadarState
+
+    entry = {
+        "sync_state_present": True,
+        "sync_period_s": 4.0,
+        "sync_phase_epoch_us": 1000.0,
+        "sync_phase_offset_deg": 10.0,
+        "period_refinement_status": "base_only",
+        "refinement_status_raw": "base_only",
+        "refinement_status_display": "stable",
+        "refinement_fit_status": "stable",
+        "refinement_lock_eligible": False,
+        "refinement_lock_block_reason": "refinement_status_base_only",
+        "refinement_gate_pass": False,
+        "refinement_gate_first_failed": "refinement_status_base_only",
+        "refinement_reset_rebase_active": False,
+        "refinement_out_of_bounds_active": False,
+        "refinement_slope_gate_pass": True,
+        "refinement_candidate_stability_pass": False,
+    }
+    result = RadarState._normalise_go_sync_state(entry)
+    assert result is not None
+    assert result["period_refinement_status"] == "stable"
+    assert result["refinement_status_raw"] == "base_only"
+    assert result["refinement_status_display"] == "stable"
+    assert result["refinement_fit_status"] == "stable"
+    assert result["refinement_lock_eligible"] is False
+    assert result["refinement_lock_block_reason"] == "refinement_status_base_only"
+    assert result["refinement_gate_pass"] is False
+    assert result["refinement_gate_first_failed"] == "refinement_status_base_only"
+    assert result["refinement_slope_gate_pass"] is True
+    assert result["refinement_candidate_stability_pass"] is False
+
+
 def test_normalise_go_sync_state_reacquire_and_epoch_diagnostics():
     from radar.sweep import RadarState
 
@@ -7928,6 +8373,40 @@ def test_normalise_go_sync_state_reacquire_and_epoch_diagnostics():
         "current_phase_epoch_us": 9_000_000.0,
         "candidate_epoch_us": 9_004_000.0,
         "sync_reacquired_provisional": True,
+        "go_holdover_active": False,
+        "go_holdover_reason": "reacquired_provisional",
+        "go_reacquire_first_failed_gate": "reacquire_hard_reject_condition",
+        "go_reacquire_ref_position_present": True,
+        "go_reacquire_ref_pos_age_s": 0.5,
+        "go_reacquire_ref_pos_age_limit_s": 8.0,
+        "go_reacquire_n_aircraft": 4,
+        "go_reacquire_min_aircraft": 2,
+        "go_reacquire_aircraft_count_ok": True,
+        "go_reacquire_support_obs_count": 12,
+        "go_reacquire_support_icao_count": 3,
+        "go_reacquire_fit_support_ok": True,
+        "go_reacquire_hard_reject_streak": 3,
+        "go_reacquire_min_hard_reject_streak": 3,
+        "go_reacquire_hard_reject_condition_ok": True,
+        "go_operational_ready_streak": 1,
+        "go_operational_promotion_threshold": 3,
+        "go_operational_hysteresis_decision": "pending",
+        "go_operational_hysteresis_reason": "go_ready_pending_hysteresis",
+        "go_operational_hysteresis_blocking": True,
+        "go_operational_hysteresis_required_consecutive": 3,
+        "go_operational_hysteresis_current_consecutive": 1,
+        "go_operational_hysteresis_gate_ready": True,
+        "go_operational_hysteresis_gate_reason": "go_ready_pending_hysteresis",
+        "refined_state": "CANDIDATE_REFINING",
+        "refined_state_reason": "candidate_refinement_observing",
+        "candidate_delta_s": 0.001,
+        "candidate_effective_period_s": 4.001,
+        "locked_delta_s": 0.0,
+        "locked_effective_period_s": 4.0,
+        "drift_delta_s": 0.0,
+        "operational_effective_period_s": 4.0,
+        "operational_period_source": "df_alignment",
+        "candidate_delta_drives_operational_period": False,
     }
 
     result = RadarState._normalise_go_sync_state(entry)
@@ -7940,6 +8419,22 @@ def test_normalise_go_sync_state_reacquire_and_epoch_diagnostics():
     assert result["current_phase_epoch_us"] == pytest.approx(9_000_000.0)
     assert result["candidate_epoch_us"] == pytest.approx(9_004_000.0)
     assert result["sync_reacquired_provisional"] is True
+    assert result["go_holdover_reason"] == "reacquired_provisional"
+    assert result["go_reacquire_first_failed_gate"] == "reacquire_hard_reject_condition"
+    assert result["go_reacquire_ref_pos_age_s"] == pytest.approx(0.5)
+    assert result["go_reacquire_aircraft_count_ok"] is True
+    assert result["go_reacquire_support_obs_count"] == 12
+    assert result["go_reacquire_fit_support_ok"] is True
+    assert result["go_reacquire_hard_reject_condition_ok"] is True
+    assert result["go_operational_ready_streak"] == 1
+    assert result["go_operational_hysteresis_decision"] == "pending"
+    assert result["go_operational_hysteresis_gate_ready"] is True
+    assert result["refined_state"] == "CANDIDATE_REFINING"
+    assert result["candidate_delta_s"] == pytest.approx(0.001)
+    assert result["candidate_effective_period_s"] == pytest.approx(4.001)
+    assert result["operational_effective_period_s"] == pytest.approx(4.0)
+    assert result["operational_period_source"] == "df_alignment"
+    assert result["candidate_delta_drives_operational_period"] is False
 
 
 def test_live_sync_state_carries_fit_inlier_ratio():
@@ -8925,6 +9420,429 @@ def test_sync_snapshot_stage10_hysteresis_diagnostics_fields():
     assert payload["go_operational_hysteresis_decision"] == "pending"
 
 
+def test_sync_snapshot_adds_ownership_markers_without_changing_readiness():
+    sync = LiveSyncState(
+        iid=92, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    sync.handoff_state = "GO_REFINING"
+    sync.handoff_reason = "strict_gate_failed"
+    sync.go_sync_unusable_reason = "strict_gate_failed"
+
+    payload = sweep._live_sync_state_to_dict(sync)
+
+    assert payload["readiness_state"] == "sync_unusable"
+    assert payload["readiness_reason"] == "strict_gate_failed"
+    markers = payload["field_source_markers"]
+    assert markers["readiness_state"] == "python_derived"
+    assert markers["readiness_reason"] == "python_derived"
+    assert markers["go_operational_blocking_gate"] == "python_derived"
+    assert markers["handoff_state"] == "python_derived"
+    assert markers["handoff_reason"] == "python_derived"
+    assert markers["contamination_state"] == "python_derived"
+    assert markers["family_id"] == "python_derived"
+    assert markers["family_role"] == "python_derived"
+    assert markers["residual_class"] == "python_derived"
+    assert markers["classifier_input"] == "python_derived"
+    assert markers["chart_only_diagnostic"] == "python_derived"
+    assert markers["phase_basis"] == "python_derived"
+    assert markers["phase_authority"] == "python_derived"
+    assert markers["localisation_safe_phase"] == "python_derived"
+    assert set(payload["field_source_marker_taxonomy"]) == {
+        "go_authoritative",
+        "python_derived",
+        "python_compat_fallback",
+        "python_debug_shadow",
+        "offline_tool_only",
+    }
+
+
+def test_go_readiness_fields_pass_through_and_mismatch_is_measured():
+    sync = LiveSyncState(
+        iid=93, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    sync.handoff_state = "GO_REFINING"
+    sync.handoff_reason = "strict_gate_failed"
+    sync.go_sync_unusable_reason = "strict_gate_failed"
+    go_sync = {
+        "go_readiness_state": "sync_unusable",
+        "go_readiness_reason": "strict_gate_failed",
+        "go_readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+        "go_readiness_source_version": "go_readiness_stage_c_v1",
+        "go_df11_verification_state": "unavailable",
+        "go_df11_verification_reason": "not_go_owned_yet",
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["python_readiness_state"] == "sync_unusable"
+    assert payload["python_readiness_reason"] == "strict_gate_failed"
+    assert payload["go_readiness_state"] == "sync_unusable"
+    assert payload["go_readiness_reason"] == "strict_gate_failed"
+    assert payload["go_readiness_blocking_gate"] == "go_readiness.go_sync_state_usable"
+    assert payload["go_readiness_source_version"] == "go_readiness_stage_c_v1"
+    assert payload["readiness_source_mismatch"] is False
+    assert payload["readiness_source_mismatch_reason"] is None
+
+    go_sync["go_readiness_reason"] = "quality_below_threshold"
+    mismatch_payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+    assert mismatch_payload["readiness_source_mismatch"] is True
+    assert "python=sync_unusable:strict_gate_failed" in mismatch_payload["readiness_source_mismatch_reason"]
+    assert "go=sync_unusable:quality_below_threshold" in mismatch_payload["readiness_source_mismatch_reason"]
+
+
+def test_go_holdover_reacquire_fields_pass_through_and_mismatches_are_measured():
+    sync = LiveSyncState(
+        iid=193, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    sync.handoff_state = "HOLDOVER"
+    sync.handoff_reason = "go_holdover"
+    sync.holdover = True
+    sync.holdover_reason = "insufficient_aircraft"
+    go_sync = {
+        "go_holdover_active": True,
+        "go_holdover_reason": "stale_reference_position",
+        "go_holdover_entered_ts": 1234.5,
+        "go_holdover_age_s": 6.5,
+        "go_reacquire_first_failed_gate": "reacquire_ref_pos_fresh",
+        "go_reacquire_temporal_pending": False,
+        "go_readiness_state": "holdover",
+        "go_readiness_reason": "reacquire_ref_pos_fresh",
+        "go_readiness_blocking_gate": "go_readiness.go_not_holdover",
+        "go_readiness_source_version": "go_readiness_stage_c_v1",
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["go_holdover_active"] is True
+    assert payload["go_holdover_reason"] == "stale_reference_position"
+    assert payload["go_holdover_entered_ts"] == pytest.approx(1234.5)
+    assert payload["go_holdover_age_s"] == pytest.approx(6.5)
+    assert payload["python_holdover_reason"] == "insufficient_aircraft"
+    assert payload["holdover_reason_source_mismatch"] is True
+    assert payload["python_reacquire_first_failed_gate"] == "reacquire_valid_ref_icao"
+    assert payload["go_reacquire_first_failed_gate"] == "reacquire_ref_pos_fresh"
+    assert payload["reacquire_gate_source_mismatch"] is True
+
+
+def test_go_hysteresis_fields_pass_through_and_mismatches_are_measured():
+    sync = LiveSyncState(
+        iid=194, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=time.time(),
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    sync.handoff_state = "GO_REFINED_READY"
+    sync.handoff_reason = "go_ready_pending_hysteresis"
+    sync.go_operational_hysteresis_decision = "pending"
+    sync.go_operational_ready_streak = 1
+    sync.go_operational_promotion_threshold = 3
+    go_sync = {
+        "go_operational_ready_streak": 0,
+        "go_operational_promotion_threshold": 3,
+        "go_operational_hysteresis_decision": "not_started",
+        "go_operational_hysteresis_reason": "go_ready_hysteresis_not_started",
+        "go_operational_hysteresis_blocking": True,
+        "go_operational_hysteresis_required_consecutive": 3,
+        "go_operational_hysteresis_current_consecutive": 0,
+        "go_operational_hysteresis_gate_ready": True,
+        "go_operational_hysteresis_gate_reason": "go_ready_hysteresis_not_started",
+        "go_readiness_state": "hysteresis_not_started",
+        "go_readiness_reason": "go_ready_hysteresis_not_started",
+        "go_readiness_blocking_gate": "go_readiness_hysteresis",
+        "go_readiness_source_version": "go_readiness_stage_c_v1",
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["readiness_state"] == "pending_hysteresis"
+    assert payload["readiness_reason"] == "go_ready_pending_hysteresis"
+    assert payload["go_operational_hysteresis_decision"] == "not_started"
+    assert payload["go_operational_hysteresis_reason"] == "go_ready_hysteresis_not_started"
+    assert payload["go_operational_hysteresis_required_consecutive"] == 3
+    assert payload["python_hysteresis_decision"] == "pending"
+    assert payload["go_hysteresis_decision"] == "not_started"
+    assert payload["python_ready_streak"] == 1
+    assert payload["go_ready_streak"] == 0
+    assert payload["python_promotion_threshold"] == 3
+    assert payload["go_promotion_threshold"] == 3
+    assert payload["hysteresis_source_mismatch"] is True
+    assert payload["readiness_source_mismatch"] is True
+
+
+def test_python_readiness_fallback_remains_unchanged_when_go_readiness_absent():
+    sync = LiveSyncState(
+        iid=94, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    sync.handoff_state = "HOLDOVER"
+    sync.handoff_reason = "go_holdover"
+    sync.holdover = True
+    sync.holdover_reason = "hard_residual_reject"
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync={})
+
+    assert payload["readiness_state"] == "holdover"
+    assert payload["readiness_reason"] == "reacquire_valid_ref_icao"
+    assert payload["python_readiness_state"] == "holdover"
+    assert payload["python_readiness_reason"] == "reacquire_valid_ref_icao"
+    assert payload["go_readiness_state"] == "unavailable"
+    assert payload["go_readiness_reason"] == "go_readiness_fields_absent"
+    assert payload["field_source_markers"]["go_readiness_state"] == "python_compat_fallback"
+
+
+def test_df11_verification_fields_marked_python_debug_shadow():
+    sync = LiveSyncState(
+        iid=95, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+
+    payload = sweep._live_sync_state_to_dict(sync)
+
+    markers = payload["field_source_markers"]
+    assert markers["df11_verification_state"] == "python_debug_shadow"
+    assert markers["df11_refined_better_than_base"] == "python_debug_shadow"
+    assert markers["df11_verification_confidence"] == "python_debug_shadow"
+    assert markers["df11_verification_blocker_if_enforced"] == "python_debug_shadow"
+
+
+def test_go_iid_state_normalisation_passes_readiness_and_df11_placeholders():
+    state = RadarState()
+    state.update_go_iid_state({
+        "i": 96,
+        "rv": 1,
+        "sp": True,
+        "su": False,
+        "sps": 4.79,
+        "sep": 1000.0,
+        "sod": 10.0,
+        "sq": 0.5,
+        "sh": False,
+        "lu": 123.0,
+        "rfs": "CANDIDATE_REFINING",
+        "rfr": "candidate_refinement_observing",
+        "cdt": 0.001,
+        "cep": 4.791,
+        "ldt": 0.0,
+        "lep": 4.79,
+        "ddt": 0.0,
+        "oep": 4.79,
+        "ops": "df_alignment",
+        "cdo": False,
+        "rla2": False,
+        "rll2": False,
+        "rlr": "candidate_waiting_for_external_verification",
+        "rllr": "",
+        "rlds": 0.0,
+        "rldc": 0,
+        "rlcd": 0.001,
+        "rlld": 0.0,
+        "rlcf": 0.001,
+        "rldb": False,
+        "grs": "sync_unusable",
+        "grr": "strict_gate_failed",
+        "grbg": "go_readiness.go_sync_state_usable",
+        "grsv": "go_readiness_stage_c_v1",
+        "gors": 1,
+        "gopt": 3,
+        "gohd": "pending",
+        "gohr": "go_ready_pending_hysteresis",
+        "gohb": True,
+        "gohrc": 3,
+        "gohcc": 1,
+        "gohg": True,
+        "gohgr": "go_ready_pending_hysteresis",
+        "gdfs": "unavailable",
+        "gdfr": "not_go_owned_yet",
+        "gdfc": "low",
+        "gdfn": 0,
+        "gdfw": 90.0,
+        "gdfx": -1.5,
+        "gdfot": 2,
+        "gdfct": 3,
+        "gdfbs": 7.0,
+        "gdfcs": 4.0,
+    })
+
+    go_sync = state.get_go_live_sync_state(96)
+    assert go_sync["go_readiness_state"] == "sync_unusable"
+    assert go_sync["go_readiness_reason"] == "strict_gate_failed"
+    assert go_sync["go_readiness_blocking_gate"] == "go_readiness.go_sync_state_usable"
+    assert go_sync["go_readiness_source_version"] == "go_readiness_stage_c_v1"
+    assert go_sync["go_operational_ready_streak"] == 1
+    assert go_sync["go_operational_hysteresis_decision"] == "pending"
+    assert go_sync["go_operational_hysteresis_gate_reason"] == "go_ready_pending_hysteresis"
+    assert go_sync["go_df11_verification_state"] == "unavailable"
+    assert go_sync["go_df11_verification_reason"] == "not_go_owned_yet"
+    assert go_sync["go_df11_verification_confidence"] == "low"
+    assert go_sync["go_df11_verification_window_s"] == pytest.approx(90.0)
+    assert go_sync["go_df11_alignment_delta"] == pytest.approx(-1.5)
+    assert go_sync["go_df11_base_on_time_count"] == 2
+    assert go_sync["go_df11_candidate_on_time_count"] == 3
+    assert go_sync["go_df11_base_residual_spread_deg"] == pytest.approx(7.0)
+    assert go_sync["go_df11_candidate_residual_spread_deg"] == pytest.approx(4.0)
+    assert go_sync["refined_lock_reason"] == "candidate_waiting_for_external_verification"
+    assert go_sync["refined_lock_candidate_delta_s"] == pytest.approx(0.001)
+    assert go_sync["refined_state"] == "CANDIDATE_REFINING"
+    assert go_sync["candidate_delta_s"] == pytest.approx(0.001)
+    assert go_sync["candidate_delta_drives_operational_period"] is False
+
+
+def test_python_pass_through_does_not_promote_from_go_df11_candidate_only():
+    sync = LiveSyncState(
+        iid=196, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.9, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+        period_authority="py_base", sync_authority="py_bootstrap",
+    )
+    sync.handoff_state = "GO_REFINING"
+    sync.handoff_reason = "candidate_verification_unavailable"
+    go_sync = {
+        "refined_state": "CANDIDATE_VERIFYING",
+        "refined_state_reason": "candidate_verification_unavailable",
+        "candidate_delta_s": 0.0011,
+        "candidate_effective_period_s": 4.7911,
+        "locked_delta_s": 0.0,
+        "operational_effective_period_s": 4.79,
+        "operational_period_source": "df_alignment",
+        "go_df11_verification_state": "refined_better",
+        "go_df11_verification_reason": "ok",
+        "go_df11_verification_confidence": "high",
+        "go_df11_verification_sample_count": 8,
+        "go_df11_verification_window_s": 90.0,
+        "go_df11_verification_base_alignment_score": 12.0,
+        "go_df11_verification_candidate_alignment_score": 9.0,
+        "go_df11_verification_score_delta": 3.0,
+        "go_df11_alignment_delta": -3.0,
+        "go_df11_base_on_time_count": 5,
+        "go_df11_candidate_on_time_count": 8,
+        "go_df11_base_residual_spread_deg": 7.5,
+        "go_df11_candidate_residual_spread_deg": 4.0,
+        "go_df11_verification_candidate_better_than_base": True,
+        "go_readiness_state": "candidate_verifying",
+        "go_readiness_reason": "df11_verification_pending",
+        "go_readiness_blocking_gate": "go_readiness.df11_verified",
+        "go_readiness_source_version": "go_readiness_stage_c_v1",
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["go_df11_verification_state"] == "refined_better"
+    assert payload["go_df11_verification_reason"] == "ok"
+    assert payload["go_df11_verification_window_s"] == pytest.approx(90.0)
+    assert payload["go_df11_alignment_delta"] == pytest.approx(-3.0)
+    assert payload["go_df11_base_on_time_count"] == 5
+    assert payload["go_df11_candidate_on_time_count"] == 8
+    assert payload["period_authority"] == "py_base"
+    assert payload["sync_authority"] == "py_bootstrap"
+    assert payload["go_operational_active"] is False
+
+
+def test_df11_verification_mismatch_fields_emitted_separately():
+    sync = LiveSyncState(
+        iid=197, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.9, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=False,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+    )
+    go_sync = {
+        "go_df11_verification_state": "refined_better",
+        "go_df11_verification_reason": "ok",
+        "go_df11_verification_confidence": "medium",
+        "go_df11_verification_sample_count": 30,
+        "go_df11_alignment_delta": -2.0,
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["python_df11_verification_state"] is None
+    assert payload["go_df11_verification_state"] == "refined_better"
+    assert payload["python_df11_alignment_delta"] is None
+    assert payload["go_df11_alignment_delta"] == pytest.approx(-2.0)
+    assert payload["df11_verification_source_mismatch"] is True
+
+
+def test_go_readiness_scaffold_does_not_change_authority_fields():
+    sync = LiveSyncState(
+        iid=97, period_s=4.79, phase_epoch_us=0.0, phase_offset_deg=0.0,
+        sync_quality=0.8, sync_jitter_deg=1.0, last_sync_update_ts=1000.0,
+        source="go_frame_sync", usable=True,
+        period_base_s=4.79, base_period_s=4.79, effective_period_s=4.79,
+        period_authority="py_base", sync_authority="py_bootstrap",
+    )
+    go_sync = {
+        "go_readiness_state": "not_go_owned_yet",
+        "go_readiness_reason": "hysteresis_or_contamination_not_go_owned_yet",
+        "go_readiness_blocking_gate": "go_readiness.not_go_owned_yet",
+        "go_readiness_source_version": "go_readiness_stage_c_v1",
+    }
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync=go_sync)
+
+    assert payload["period_authority"] == "py_base"
+    assert payload["sync_authority"] == "py_bootstrap"
+    assert payload["go_operational_active"] is False
+
+
+def test_readiness_parity_analyzer_separates_hysteresis_from_synthesized_fallback():
+    import importlib.util
+    from pathlib import Path
+
+    tool_path = Path(__file__).resolve().parents[2] / "tools" / "readiness_parity_analysis.py"
+    spec = importlib.util.spec_from_file_location("readiness_parity_analysis", tool_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+
+    before_rows = [
+        {
+            "python_readiness_state": "pending_hysteresis",
+            "python_readiness_reason": "go_ready_pending_hysteresis",
+            "go_readiness_state": "not_go_owned_yet",
+            "go_readiness_reason": "hysteresis_or_contamination_not_go_owned_yet",
+            "readiness_source_mismatch": True,
+        },
+        {
+            "python_readiness_state": "unknown",
+            "python_readiness_reason": "go_state_unclassified",
+            "go_readiness_state": "unavailable",
+            "go_readiness_reason": "go_readiness_fields_absent",
+            "readiness_source_mismatch": True,
+        },
+    ]
+    after_rows = [
+        {
+            "python_readiness_state": "pending_hysteresis",
+            "python_readiness_reason": "go_ready_pending_hysteresis",
+            "go_readiness_state": "pending_hysteresis",
+            "go_readiness_reason": "go_ready_pending_hysteresis",
+            "readiness_source_mismatch": False,
+        },
+        before_rows[1],
+    ]
+
+    before = module.summarize_readiness_rows(before_rows)
+    after = module.summarize_readiness_rows(after_rows)
+
+    assert before["categories"]["go_missing_hysteresis_state"] == 1
+    assert after["categories"].get("go_missing_hysteresis_state", 0) == 0
+    assert before["categories"]["python_synthesized_sync_state_path"] == 1
+    assert after["categories"]["python_synthesized_sync_state_path"] == 1
+
+
 def test_stage3_sync_accessor_includes_promoted_go_runtime_sync():
     state = RadarState()
     go_sync = LiveSyncState(
@@ -8980,3 +9898,456 @@ def test_stage3_sync_accessor_keeps_python_fallback_when_go_not_operational():
     all_stage3 = state.get_all_stage3_live_sync_states()
     assert 902 in all_stage3
     assert 903 not in all_stage3
+def test_go_sync_snapshot_candidate_observing_uses_internal_gate_blocker(monkeypatch):
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+    state = RadarState()
+    state._go_sync_states_by_iid[77] = {
+        "source": "go_frame_sync",
+        "base_period_s": 4.0,
+        "effective_period_s": 4.001,
+        "period_s": 4.001,
+        "refined_state": "CANDIDATE_OBSERVING",
+        "refined_state_reason": "strict_gate_failed",
+        "candidate_internal_gate_first_failed": "strict_gate_failed",
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_holdover_ok": True,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_strict_gate_pass": False,
+    }
+    snapshot = state.get_live_sync_snapshot(77, window_s=90.0, debug_limit=20)
+    sync_state = snapshot["sync_state"]
+    assert sync_state is not None
+    assert sync_state["go_readiness_state"] == "candidate_observing"
+    assert sync_state["go_readiness_reason"] == "strict_gate_failed"
+    assert sync_state["go_readiness_blocking_gate"] == "go_readiness.candidate_internal_gates"
+    assert sync_state["go_operational_blocking_gate"] == "go_readiness.candidate_internal_gates"
+
+
+def test_normalise_go_sync_state_preserves_last_update_epoch_exclusion_counters():
+    from radar.sweep import RadarState
+
+    entry = {
+        "sync_state_present": True,
+        "sync_period_s": 4.0,
+        "sync_phase_epoch_us": 1000.0,
+        "sync_phase_offset_deg": 10.0,
+        "sync_quality": 0.9,
+        "sync_state_usable": True,
+        "sync_jitter_deg": 1.0,
+        "sync_residual_ema_deg": 3.0,
+        "sync_last_residual_deg": 2.0,
+        "sync_n_frames": 10,
+        "sync_n_rejected_frames": 2,
+        "sync_holdover": False,
+        "sync_last_updated": 2000.0,
+        "period_source": "df_alignment",
+        "base_period_s": 4.0,
+        "period_delta_s": 0.1,
+        "effective_period_s": 4.1,
+        "refined_state": "CANDIDATE_OBSERVING",
+        "refined_state_reason": "ok",
+        "candidate_delta_s": 0.1,
+        "candidate_effective_period_s": 4.1,
+        "locked_delta_s": 0.0,
+        "locked_effective_period_s": 4.0,
+        "drift_delta_s": 0.0,
+        "operational_effective_period_s": 4.1,
+        "operational_period_source": "df_alignment",
+        "candidate_delta_drives_operational_period": False,
+        "period_refinement_status": "stable",
+        "refinement_status_raw": "stable",
+        "refinement_status_display": "stable",
+        "refinement_fit_status": "stable",
+        "period_agrees_with_df": True,
+        "period_reject_reason": "",
+        "fit_observation_count": 20,
+        "fit_span_s": 30.0,
+        "fit_icao_count": 5,
+        "fit_observations_per_icao_min": 2,
+        "fit_observations_per_icao_max": 8,
+        "fit_retention_window_s": 120.0,
+        "fit_global_cap_hit": False,
+        "fit_last_eviction_reason": "",
+        "suspicious_icao_count": 0,
+        "suspicious_icao_last_reason": "",
+        "residual_slope_deg_per_s": 0.01,
+        "slope_ema_deg_per_s": 0.02,
+        "slope_std_deg_per_s": 0.03,
+        "proposed_delta_s": 0.1,
+        "applied_delta_s": 0.05,
+        "last_slew_limited": False,
+        "last_hard_bound": False,
+        "hard_bound_reason": "",
+        "requested_delta_s": 0.1,
+        "requested_delta_ppm": 100.0,
+        "current_delta_s": 0.05,
+        "current_delta_ppm": 50.0,
+        "delta_to_base_s": 0.05,
+        "delta_to_base_ppm": 50.0,
+        "df_base_period_s": 4.0,
+        "period_disagreement_s": 0.0,
+        "period_disagreement_ppm": 0.0,
+        "fit_epoch_id": 1,
+        "fit_epoch_observation_count": 20,
+        "fit_epoch_span_s": 30.0,
+        "fit_dropped_on_epoch_reset": 0,
+        "fit_segment_count": 1,
+        "slope_sign_convention": "observed_minus_predicted",
+        "holdover_reason": "",
+        "go_holdover_active": False,
+        "go_holdover_reason": "",
+        "holdover_quality_gate_failed": 0,
+        "holdover_missing_df_base_period": 0,
+        "holdover_hard_residual_reject": 0,
+        "holdover_no_reference": 0,
+        "holdover_stale_reference_position": 0,
+        "holdover_period_disagreement": 0,
+        "holdover_insufficient_aircraft": 0,
+        "holdover_no_dominant_family": 0,
+        "holdover_sync_state_missing": 0,
+        "update_epoch_attempts": 5,
+        "update_epoch_accepts": 3,
+        "update_epoch_rejects": 2,
+        "last_update_epoch_reject_reason": "hard_residual_reject",
+        "last_update_epoch_n_aircraft": 3,
+        "last_update_epoch_ref_pos_age_s": 12.3,
+        "last_update_epoch_ref_icao": "ABC123",
+        "update_epoch_reject_quality_gate": 0,
+        "update_epoch_reject_missing_base": 0,
+        "update_epoch_reject_hard_residual": 1,
+        "update_epoch_reject_no_reference": 0,
+        "update_epoch_reject_stale_ref_pos": 1,
+        "update_epoch_reject_insufficient_aircraft": 0,
+        "update_epoch_last_strict_gate_pass": True,
+        "last_update_epoch_residual_deg": 27.5,
+        "last_update_epoch_predicted_deg": 180.0,
+        "last_update_epoch_observed_deg": 207.5,
+        "last_update_epoch_outcome": "rejected",
+        "last_update_epoch_candidate_epoch_age_s": 0.5,
+        "phase_offset_candidate_raw_deg": 207.5,
+        "phase_offset_candidate_wrapped_deg": 207.5,
+        "phase_offset_blended_deg": 207.5,
+        "phase_offset_blend_delta_deg": 0.0,
+        "phase_offset_delta_before_blend_deg": 0.0,
+        "phase_offset_delta_after_blend_deg": 0.0,
+        "phase_offset_previous_deg": 200.0,
+        "phase_offset_previous_fit_epoch_deg": 199.5,
+        "consecutive_hard_residual_rejects": 1,
+        "sync_epoch_age_s": 0.5,
+        "current_phase_epoch_us": 999.5,
+        "candidate_epoch_us": 1000.5,
+        "sync_reacquired_provisional": False,
+        "update_epoch_last_strict_gate_pass": True,
+        "reacquire_support_obs_count": 10,
+        "reacquire_support_icao_count": 4,
+        "go_sync_unusable_reason": "",
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_quality_value": 0.9,
+        "go_sync_usable_holdover_ok": True,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_period_reject_reason": "",
+        "go_sync_usable_strict_gate_pass": True,
+        # New exclusion counters with explicit non-zero values:
+        "last_update_epoch_raw_candidate_aircraft_count": 10,
+        "last_update_epoch_positioned_aircraft_count": 6,
+        "last_update_epoch_dominant_aircraft_count": 3,
+        "last_update_epoch_frame_observation_count": 17,
+        "last_update_epoch_input_reference_icao": "XYZ789",
+        "last_update_epoch_input_reference_burst_us": 500123.5,
+        "last_update_epoch_input_reference_pos_age_s": 5.5,
+        "last_update_epoch_excluded_missing_position": 2,
+        "last_update_epoch_excluded_stale_position": 1,
+        "last_update_epoch_excluded_not_dominant": 1,
+        "last_update_epoch_excluded_outside_window": 0,
+    }
+
+    result = RadarState._normalise_go_sync_state(entry)
+    assert result is not None, "_normalise_go_sync_state returned None"
+
+    assert result["last_update_epoch_raw_candidate_aircraft_count"] == 10
+    assert result["last_update_epoch_positioned_aircraft_count"] == 6
+    assert result["last_update_epoch_dominant_aircraft_count"] == 3
+    assert result["last_update_epoch_frame_observation_count"] == 17
+    assert result["last_update_epoch_input_reference_icao"] == "XYZ789"
+    assert result["last_update_epoch_input_reference_burst_us"] == 500123.5
+    assert result["last_update_epoch_input_reference_pos_age_s"] == 5.5
+    assert result["last_update_epoch_excluded_missing_position"] == 2
+    assert result["last_update_epoch_excluded_stale_position"] == 1
+    assert result["last_update_epoch_excluded_not_dominant"] == 1
+    # Zero value is preserved as 0, not None
+    assert result["last_update_epoch_excluded_outside_window"] == 0
+
+
+def test_normalise_go_sync_state_preserves_exclusion_counters_zero_values():
+    from radar.sweep import RadarState
+
+    entry = {
+        "sync_state_present": True,
+        "sync_period_s": 4.0,
+        "sync_phase_epoch_us": 1000.0,
+        "sync_phase_offset_deg": 10.0,
+        "sync_quality": 0.3,
+        "sync_state_usable": False,
+        "sync_jitter_deg": 5.0,
+        "sync_residual_ema_deg": 5.0,
+        "sync_last_residual_deg": 0.0,
+        "sync_n_frames": 0,
+        "sync_n_rejected_frames": 0,
+        "sync_holdover": True,
+        "sync_last_updated": 2000.0,
+        "period_source": "df_alignment",
+        "base_period_s": 4.0,
+        "period_delta_s": 0.0,
+        "effective_period_s": 4.0,
+        "refined_state": "HOLDOVER",
+        "refined_state_reason": "holdover_started",
+        "candidate_delta_s": 0.0,
+        "candidate_effective_period_s": 4.0,
+        "locked_delta_s": 0.0,
+        "locked_effective_period_s": 4.0,
+        "drift_delta_s": 0.0,
+        "operational_effective_period_s": 4.0,
+        "operational_period_source": "df_alignment",
+        "candidate_delta_drives_operational_period": False,
+        "period_refinement_status": "holdover",
+        "refinement_status_raw": "holdover",
+        "refinement_status_display": "holdover",
+        "refinement_fit_status": "unavailable",
+        "period_agrees_with_df": True,
+        "period_reject_reason": "",
+        "fit_observation_count": 0,
+        "fit_span_s": None,
+        "fit_icao_count": 0,
+        "fit_observations_per_icao_min": 0,
+        "fit_observations_per_icao_max": 0,
+        "fit_retention_window_s": 120.0,
+        "fit_global_cap_hit": False,
+        "fit_last_eviction_reason": "",
+        "suspicious_icao_count": 0,
+        "suspicious_icao_last_reason": "",
+        "residual_slope_deg_per_s": 0.0,
+        "slope_ema_deg_per_s": 0.0,
+        "slope_std_deg_per_s": 0.0,
+        "proposed_delta_s": 0.0,
+        "applied_delta_s": 0.0,
+        "last_slew_limited": False,
+        "last_hard_bound": False,
+        "hard_bound_reason": "",
+        "requested_delta_s": 0.0,
+        "requested_delta_ppm": 0.0,
+        "current_delta_s": 0.0,
+        "current_delta_ppm": 0.0,
+        "delta_to_base_s": 0.0,
+        "delta_to_base_ppm": 0.0,
+        "df_base_period_s": 4.0,
+        "period_disagreement_s": 0.0,
+        "period_disagreement_ppm": 0.0,
+        "fit_epoch_id": 0,
+        "fit_epoch_observation_count": 0,
+        "fit_epoch_span_s": None,
+        "fit_dropped_on_epoch_reset": 0,
+        "fit_segment_count": 0,
+        "slope_sign_convention": "observed_minus_predicted",
+        "holdover_reason": "insufficient_aircraft",
+        "go_holdover_active": True,
+        "go_holdover_reason": "insufficient_aircraft",
+        "holdover_quality_gate_failed": 0,
+        "holdover_missing_df_base_period": 0,
+        "holdover_hard_residual_reject": 0,
+        "holdover_no_reference": 0,
+        "holdover_stale_reference_position": 0,
+        "holdover_period_disagreement": 0,
+        "holdover_insufficient_aircraft": 1,
+        "holdover_no_dominant_family": 0,
+        "holdover_sync_state_missing": 0,
+        "update_epoch_attempts": 0,
+        "update_epoch_accepts": 0,
+        "update_epoch_rejects": 0,
+        "last_update_epoch_reject_reason": "",
+        "last_update_epoch_n_aircraft": 0,
+        "last_update_epoch_ref_pos_age_s": None,
+        "last_update_epoch_ref_icao": "",
+        "update_epoch_reject_quality_gate": 0,
+        "update_epoch_reject_missing_base": 0,
+        "update_epoch_reject_hard_residual": 0,
+        "update_epoch_reject_no_reference": 0,
+        "update_epoch_reject_stale_ref_pos": 0,
+        "update_epoch_reject_insufficient_aircraft": 0,
+        "update_epoch_last_strict_gate_pass": False,
+        "last_update_epoch_residual_deg": None,
+        "last_update_epoch_predicted_deg": None,
+        "last_update_epoch_observed_deg": None,
+        "last_update_epoch_outcome": "",
+        "last_update_epoch_candidate_epoch_age_s": None,
+        "phase_offset_candidate_raw_deg": None,
+        "phase_offset_candidate_wrapped_deg": None,
+        "phase_offset_blended_deg": None,
+        "phase_offset_blend_delta_deg": None,
+        "phase_offset_delta_before_blend_deg": None,
+        "phase_offset_delta_after_blend_deg": None,
+        "phase_offset_previous_deg": None,
+        "phase_offset_previous_fit_epoch_deg": None,
+        "consecutive_hard_residual_rejects": 0,
+        "sync_epoch_age_s": None,
+        "current_phase_epoch_us": None,
+        "candidate_epoch_us": None,
+        "sync_reacquired_provisional": False,
+        "reacquire_support_obs_count": 0,
+        "reacquire_support_icao_count": 0,
+        "go_sync_unusable_reason": "holdover",
+        "go_sync_usable_quality_ok": True,
+        "go_sync_usable_quality_value": 0.3,
+        "go_sync_usable_holdover_ok": False,
+        "go_sync_usable_period_agrees": True,
+        "go_sync_usable_period_reject_reason": "",
+        "go_sync_usable_strict_gate_pass": False,
+        # Exclusion counters all zero/missing (holdover scenario):
+        "last_update_epoch_raw_candidate_aircraft_count": 0,
+        "last_update_epoch_positioned_aircraft_count": 0,
+        "last_update_epoch_dominant_aircraft_count": 0,
+        "last_update_epoch_frame_observation_count": 0,
+        "last_update_epoch_input_reference_icao": "",
+        "last_update_epoch_input_reference_burst_us": None,
+        "last_update_epoch_input_reference_pos_age_s": None,
+        "last_update_epoch_excluded_missing_position": 0,
+        "last_update_epoch_excluded_stale_position": 0,
+        "last_update_epoch_excluded_not_dominant": 0,
+        "last_update_epoch_excluded_outside_window": 0,
+    }
+
+    result = RadarState._normalise_go_sync_state(entry)
+    assert result is not None
+
+    # Zero values preserved as 0
+    assert result["last_update_epoch_raw_candidate_aircraft_count"] == 0
+    assert result["last_update_epoch_positioned_aircraft_count"] == 0
+    assert result["last_update_epoch_dominant_aircraft_count"] == 0
+    assert result["last_update_epoch_frame_observation_count"] == 0
+    assert result["last_update_epoch_excluded_missing_position"] == 0
+    assert result["last_update_epoch_excluded_stale_position"] == 0
+    assert result["last_update_epoch_excluded_not_dominant"] == 0
+    assert result["last_update_epoch_excluded_outside_window"] == 0
+    # String field preserves empty string
+    assert result["last_update_epoch_input_reference_icao"] == ""
+    # None-preserving float fields
+    assert result["last_update_epoch_input_reference_burst_us"] is None
+    assert result["last_update_epoch_input_reference_pos_age_s"] is None
+
+
+def test_live_sync_state_to_dict_includes_exclusion_counters_from_dataclass():
+    from radar.sync_models import LiveSyncState
+
+    sync = LiveSyncState(
+        iid=700,
+        period_s=4.0,
+        period_base_s=4.0,
+        phase_epoch_us=1000.0,
+        phase_offset_deg=10.0,
+        sync_quality=0.9,
+        sync_jitter_deg=1.0,
+        last_sync_update_ts=2000.0,
+        source="go_frame_sync",
+        usable=True,
+        last_update_epoch_raw_candidate_aircraft_count=10,
+        last_update_epoch_positioned_aircraft_count=6,
+        last_update_epoch_dominant_aircraft_count=3,
+        last_update_epoch_frame_observation_count=17,
+        last_update_epoch_input_reference_icao="XYZ789",
+        last_update_epoch_input_reference_burst_us=500123.5,
+        last_update_epoch_input_reference_pos_age_s=5.5,
+        last_update_epoch_excluded_missing_position=2,
+        last_update_epoch_excluded_stale_position=1,
+        last_update_epoch_excluded_not_dominant=1,
+        last_update_epoch_excluded_outside_window=0,
+    )
+
+    payload = sweep._live_sync_state_to_dict(sync, go_sync={})
+
+    assert payload["last_update_epoch_raw_candidate_aircraft_count"] == 10
+    assert payload["last_update_epoch_positioned_aircraft_count"] == 6
+    assert payload["last_update_epoch_dominant_aircraft_count"] == 3
+    assert payload["last_update_epoch_frame_observation_count"] == 17
+    assert payload["last_update_epoch_input_reference_icao"] == "XYZ789"
+    assert payload["last_update_epoch_input_reference_burst_us"] == 500123.5
+    assert payload["last_update_epoch_input_reference_pos_age_s"] == 5.5
+    assert payload["last_update_epoch_excluded_missing_position"] == 2
+    assert payload["last_update_epoch_excluded_stale_position"] == 1
+    assert payload["last_update_epoch_excluded_not_dominant"] == 1
+    # Zero value preserved
+    assert payload["last_update_epoch_excluded_outside_window"] == 0
+
+
+def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
+    state = RadarState()
+    state.update_forward_model_from_go({
+        "i": 23,
+        "ca": True,
+        "la": 51.501,
+        "lo": -0.141,
+        "cep": 850.0,
+        "ci": 7,
+        "ts": 1_700_000_000.0,
+        "fs": True,
+    })
+
+    model = state.get_rotation_model(23)
+    assert model is not None
+    assert model.fm_lat == pytest.approx(51.501)
+    assert model.fm_lon == pytest.approx(-0.141)
+    assert model.fm_cep_m == pytest.approx(850.0)
+    assert model.fm_source == "go_frame_accumulation"
+    assert model.fm_n_observations == 7
+    assert len(model.fm_convergence_history) == 1
+
+    state.update_forward_model_from_go({
+        "i": 23,
+        "ca": False,
+        "ci": 0,
+        "ts": 1_700_000_005.0,
+        "fs": False,
+        "frr": "no valid centroid",
+    })
+
+    model = state.get_rotation_model(23)
+    assert model is not None
+    assert model.fm_lat is None
+    assert model.fm_lon is None
+    assert model.fm_cep_m is None
+    assert model.fm_source is None
+    assert model.fm_n_observations == 0
+    assert len(model.fm_convergence_history) == 1
+    assert model.fm_last_run["lat"] is None
+    assert model.fm_last_run["lon"] is None
+    assert model.fm_last_run["cep_m"] is None
+
+
+def test_go_fm_unavailable_state_is_not_authoritative():
+    state = RadarState()
+    state.update_forward_model_from_go({
+        "i": 24,
+        "ca": True,
+        "la": 51.501,
+        "lo": -0.141,
+        "cep": 850.0,
+        "ci": 7,
+        "ts": 1_700_000_000.0,
+        "fs": True,
+    })
+    state.update_forward_model_from_go({
+        "i": 24,
+        "ca": False,
+        "ci": 0,
+        "ts": 1_700_000_005.0,
+        "fs": False,
+    })
+
+    position = sweep._get_authoritative_radar_position(
+        state.get_rotation_model(24)
+    )
+    assert position == {
+        "source": "none",
+        "lat": None,
+        "lon": None,
+        "cep_m": None,
+    }

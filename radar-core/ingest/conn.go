@@ -8,8 +8,10 @@ package ingest
 import (
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/rawbeast"
 )
 
 // Handlers holds callbacks for each inbound message type.
@@ -26,13 +28,25 @@ type Handlers struct {
 
 // Listener accepts connections on a Unix socket and dispatches messages.
 type Listener struct {
-	socketPath string
-	handlers   Handlers
-	outbound   chan<- []byte // serialised outbound frames → output.Writer
+	socketPath      string
+	handlers        Handlers
+	outbound        chan<- []byte // serialised outbound frames → output.Writer
+	metrics         *RadarEventMetrics
+	rawBeastDecoder rawbeast.BatchDecoder
 }
 
 func NewListener(socketPath string, h Handlers, outbound chan<- []byte) *Listener {
-	return &Listener{socketPath: socketPath, handlers: h, outbound: outbound}
+	return &Listener{
+		socketPath:      socketPath,
+		handlers:        h,
+		outbound:        outbound,
+		metrics:         NewRadarEventMetrics(),
+		rawBeastDecoder: rawbeast.NewDecoder(),
+	}
+}
+
+func (l *Listener) Metrics() *RadarEventMetrics {
+	return l.metrics
 }
 
 // Run binds the socket and serves clients sequentially.
@@ -90,16 +104,121 @@ func (l *Listener) serveConn(conn net.Conn, stop <-chan struct{}) {
 		default:
 		}
 
+		tReadStart := time.Now()
 		payload, err := framer.Read()
 		if err != nil {
 			return // EOF or conn reset — caller will Accept a new client
 		}
+		readUS := float64(time.Since(tReadStart)) / float64(time.Microsecond)
+		msgType, peekErr := protocol.PeekMessageType(payload)
+
+		tDecodeStart := time.Now()
 		msg, err := protocol.Decode(payload)
 		if err != nil {
+			if peekErr == nil && l.metrics != nil {
+				switch msgType {
+				case protocol.MsgRadarEvent:
+					l.metrics.RecordReceived(readUS)
+					l.metrics.RecordDecodeError()
+				case protocol.MsgRadarEventBatch:
+					l.metrics.RecordBatchDecodeError()
+				case protocol.MsgRawBeastFrameBatch:
+					l.metrics.RecordRawBeastDecodeError()
+				}
+			}
 			slog.Warn("radar-core: decode error", "err", err)
 			continue
 		}
+		decodeUS := float64(time.Since(tDecodeStart)) / float64(time.Microsecond)
+		switch m := msg.(type) {
+		case *protocol.RadarEvent:
+			l.handleRadarEvent(m, readUS, decodeUS)
+			continue
+		case *protocol.RadarEventBatch:
+			l.handleRadarEventBatch(m, readUS, decodeUS)
+			continue
+		case *protocol.RawBeastFrameBatch:
+			l.handleRawBeastFrameBatch(m)
+			continue
+		}
 		l.dispatch(msg)
+	}
+}
+
+func (l *Listener) handleRadarEvent(msg *protocol.RadarEvent, readUS float64, decodeUS float64) {
+	if l.metrics != nil {
+		l.metrics.RecordReceived(readUS)
+		l.metrics.RecordDecoded(msg.IID, decodeUS)
+	}
+	tDispatchStart := time.Now()
+	var panicValue interface{}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				panicValue = r
+			}
+		}()
+		l.dispatch(msg)
+	}()
+	dispatchUS := float64(time.Since(tDispatchStart)) / float64(time.Microsecond)
+	if panicValue != nil {
+		if l.metrics != nil {
+			l.metrics.RecordDispatchError(dispatchUS)
+		}
+		panic(panicValue)
+	}
+	if l.metrics != nil {
+		l.metrics.RecordDispatched(dispatchUS)
+	}
+}
+
+func (l *Listener) handleRadarEventBatch(batch *protocol.RadarEventBatch, readUS float64, decodeUS float64) {
+	if l.metrics != nil {
+		l.metrics.RecordBatchDecoded(batch.Events, readUS, decodeUS)
+	}
+	totalDispatchUS := 0.0
+	for i := range batch.Events {
+		event := &batch.Events[i]
+		if event.MsgType == 0 {
+			event.MsgType = protocol.MsgRadarEvent
+		}
+		tDispatchStart := time.Now()
+		var panicValue interface{}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					panicValue = r
+				}
+			}()
+			l.dispatch(event)
+		}()
+		dispatchUS := float64(time.Since(tDispatchStart)) / float64(time.Microsecond)
+		totalDispatchUS += dispatchUS
+		if panicValue != nil {
+			if l.metrics != nil {
+				l.metrics.RecordDispatchError(dispatchUS)
+				l.metrics.RecordBatchDispatchError(totalDispatchUS)
+			}
+			panic(panicValue)
+		}
+		if l.metrics != nil {
+			l.metrics.RecordDispatched(dispatchUS)
+		}
+	}
+	if l.metrics != nil {
+		l.metrics.RecordBatchDispatched(totalDispatchUS)
+	}
+}
+
+func (l *Listener) handleRawBeastFrameBatch(batch *protocol.RawBeastFrameBatch) {
+	if l.rawBeastDecoder == nil {
+		return
+	}
+	tDecodeStart := time.Now()
+	results := l.rawBeastDecoder.DecodeBatch(batch.Frames)
+	decodeUS := float64(time.Since(tDecodeStart)) / float64(time.Microsecond)
+	if l.metrics != nil {
+		l.metrics.RecordRawBeastBatch(results, len(batch.Frames), decodeUS)
 	}
 }
 

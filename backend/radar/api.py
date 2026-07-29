@@ -13,6 +13,7 @@ import logging
 import math
 import threading
 import time
+import json as _json
 from collections import deque
 from types import SimpleNamespace
 from typing import Callable, Optional, TYPE_CHECKING
@@ -4368,9 +4369,17 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
         for iid, model in sorted(models.items()):
             sync = state._live_sync_states.get(iid)
             go_sync = state._go_sync_states_by_iid.get(iid)
+            def canonical_sync_value(name: str):
+                if sync is not None:
+                    value = getattr(sync, name, None)
+                    if value is not None:
+                        return value
+                return go_sync.get(name) if go_sync is not None else None
+
             entry: dict = {
                 "iid": iid,
                 "status": model.status,
+                # Compatibility alias: operational clients use sync's canonical fields.
                 "period_s": state.get_authoritative_display_period_s(iid),
                 "period_std_s": state.get_authoritative_display_period_std_s(iid),
                 "rpm": state.get_authoritative_display_rpm(iid),
@@ -4386,6 +4395,13 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
             }
             if sync is not None or go_sync is not None:
                 entry["sync"] = {
+                    "base_period_s": canonical_sync_value("base_period_s"),
+                    "period_delta_s": canonical_sync_value("period_delta_s"),
+                    "effective_period_s": canonical_sync_value("effective_period_s"),
+                    "period_authority": canonical_sync_value("period_authority"),
+                    "period_refinement_status": canonical_sync_value("period_refinement_status"),
+                    "sync_authority": canonical_sync_value("sync_authority"),
+                    # Compatibility alias retained for external consumers.
                     "period_s": (
                         go_sync.get("period_s")
                         if go_sync is not None and go_sync.get("period_s") is not None
@@ -4430,6 +4446,8 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                         if go_sync is not None
                         else (sync.sync_quality if sync is not None else None)
                     ),
+                    "period_readiness": canonical_sync_value("period_readiness") or {},
+                    "phase_readiness": canonical_sync_value("phase_readiness") or {},
                 }
             iids_out.append(entry)
 
@@ -4445,6 +4463,13 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
         for iid, model in state._models.items():
             sync = state._live_sync_states.get(iid)
             go_sync = state._go_sync_states_by_iid.get(iid)
+            def canonical_sync_value(name: str):
+                if sync is not None:
+                    value = getattr(sync, name, None)
+                    if value is not None:
+                        return value
+                return go_sync.get(name) if go_sync is not None else None
+
             sig_parts.append((
                 iid,
                 model.period_s,
@@ -4461,6 +4486,14 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
                     if go_sync is not None
                     else getattr(sync, "period_s", None)
                 ),
+                canonical_sync_value("base_period_s"),
+                canonical_sync_value("period_delta_s"),
+                canonical_sync_value("effective_period_s"),
+                canonical_sync_value("period_authority"),
+                canonical_sync_value("period_refinement_status"),
+                canonical_sync_value("sync_authority"),
+                _json.dumps(canonical_sync_value("period_readiness") or {}, sort_keys=True, separators=(",", ":")),
+                _json.dumps(canonical_sync_value("phase_readiness") or {}, sort_keys=True, separators=(",", ":")),
                 (
                     go_sync.get("n_sync_frames")
                     if go_sync is not None

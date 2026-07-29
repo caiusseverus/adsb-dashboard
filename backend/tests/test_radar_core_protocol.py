@@ -59,13 +59,13 @@ class TestFraming:
             P.write_frame(io.BytesIO(), b"\x00" * (P._MAX_FRAME_BYTES + 1))
 
     def test_too_large_read(self):
-        # Craft a header claiming 2 MiB
-        buf = io.BytesIO(struct.pack(">I", 2 * 1024 * 1024))
+        # Craft a header claiming one byte over the shared 16 MiB limit.
+        buf = io.BytesIO(struct.pack(">I", P._MAX_FRAME_BYTES + 1))
         with pytest.raises(P.FrameTooLargeError):
             P.read_frame(buf)
 
     def test_truncated_read(self):
-        buf = io.BytesIO(struct.pack(">I", 100))  # claims 100 bytes, has none
+        buf = io.BytesIO(struct.pack(">I", 2 * 1024 * 1024))  # under limit, but has no payload
         with pytest.raises(EOFError):
             P.read_frame(buf)
 
@@ -96,6 +96,18 @@ class TestRadarEvent:
         large_ts = 259_200_000_000.0  # 72 h in µs
         d = _encode_decode(P.radar_event(large_ts, 1, 0xFFFFFF))
         assert d["a"] == pytest.approx(large_ts)
+
+    def test_raw_beast_frame_batch(self):
+        d = _encode_decode(P.raw_beast_frame_batch([
+            (bytes.fromhex("5DAB1213B2B6C2"), 0x15, 0x00000000000C),
+            (bytes.fromhex("8D400F0620226469C5A3B1"), 0x3A, 0x000000000001),
+        ], batch_created_ts=1714000000.25))
+        assert d["t"] == P.MSG_RAW_BEAST_FRAME_BATCH
+        assert d["n"] == 2
+        assert d["bc"] == pytest.approx(1714000000.25)
+        assert d["f"][0]["p"] == bytes.fromhex("5DAB1213B2B6C2")
+        assert d["f"][0]["sg"] == 0x15
+        assert d["f"][0]["ts"] == 0x00000000000C
 
 
 class TestPositionUpdate:
@@ -228,6 +240,73 @@ class TestIIDStateDecode:
             "qes": "SINGLE_RADAR",
             "qov": 0.0,
             "qef": 1.0,
+            "rfs": "CANDIDATE_REFINING",
+            "rfr": "candidate_refinement_observing",
+            "cdt": 0.001,
+            "cep": 4.009,
+            "ldt": 0.0,
+            "lep": 4.008,
+            "ddt": 0.0,
+            "oep": 4.008,
+            "ops": "df_alignment",
+            "cdo": False,
+            "rlu": 123456789.0,
+            "rla": 2.5,
+            "rdr": "",
+            "cigp": False,
+            "cigf": "strict_gate_failed",
+            "clke": False,
+            "caor": "strict_gate_failed",
+            "cver": "",
+            "caoa": 0.0,
+            "cvaa": 0.0,
+            "crri": False,
+            "csgp": False,
+            "crgp": False,
+            "cdfp": False,
+            "rraw": "base_only",
+            "rdis": "stable",
+            "rfit": "stable",
+            "rleg": False,
+            "rblk": "refinement_status_base_only",
+            "rgps": False,
+            "rgff": "refinement_status_base_only",
+            "rrst": False,
+            "roob": False,
+            "rsgp": True,
+            "rcsp": False,
+            "ghoa": True,
+            "ghor": "hard_residual_reject_holdover",
+            "ghot": 1714000090.0,
+            "ghag": 10.0,
+            "grxd": "pending",
+            "grxr": "reacquire_hard_reject_condition",
+            "grfg": "reacquire_hard_reject_condition",
+            "grhg": "reacquire_hard_reject_condition",
+            "grtp": True,
+            "grvr": True,
+            "grpp": True,
+            "grpa": 0.5,
+            "gral": 8.0,
+            "grfr": True,
+            "grna": 4,
+            "grma": 2,
+            "grac": True,
+            "grso": 12,
+            "grsi": 3,
+            "grfo": True,
+            "grhs": 2,
+            "grmh": 3,
+            "grho": False,
+            "gors": 1,
+            "gopt": 3,
+            "gohd": "pending",
+            "gohr": "go_ready_pending_hysteresis",
+            "gohb": True,
+            "gohrc": 3,
+            "gohcc": 1,
+            "gohg": True,
+            "gohgr": "go_ready_pending_hysteresis",
             "lu": 1714000100.0, "rv": 7,
         })
         assert d["st"] == "SINGLE_RADAR"
@@ -239,6 +318,47 @@ class TestIIDStateDecode:
         assert d["qdd"] is True
         assert d["qos"] == "DF_PERIOD_DISAGREE"
         assert d["qes"] == "SINGLE_RADAR"
+        assert d["rfs"] == "CANDIDATE_REFINING"
+        assert d["rfr"] == "candidate_refinement_observing"
+        assert d["cdt"] == pytest.approx(0.001)
+        assert d["cep"] == pytest.approx(4.009)
+        assert d["oep"] == pytest.approx(4.008)
+        assert d["ops"] == "df_alignment"
+        assert d["cdo"] is False
+        assert d["cigp"] is False
+        assert d["cigf"] == "strict_gate_failed"
+        assert d["clke"] is False
+        assert d["caor"] == "strict_gate_failed"
+        assert d["cver"] == ""
+        assert d["caoa"] == pytest.approx(0.0)
+        assert d["cvaa"] == pytest.approx(0.0)
+        assert d["crri"] is False
+        assert d["csgp"] is False
+        assert d["crgp"] is False
+        assert d["cdfp"] is False
+        assert d["rraw"] == "base_only"
+        assert d["rdis"] == "stable"
+        assert d["rfit"] == "stable"
+        assert d["rleg"] is False
+        assert d["rblk"] == "refinement_status_base_only"
+        assert d["rgps"] is False
+        assert d["rgff"] == "refinement_status_base_only"
+        assert d["rrst"] is False
+        assert d["roob"] is False
+        assert d["rsgp"] is True
+        assert d["rcsp"] is False
+        assert d["ghoa"] is True
+        assert d["ghor"] == "hard_residual_reject_holdover"
+        assert d["grfg"] == "reacquire_hard_reject_condition"
+        assert d["grtp"] is True
+        assert d["grpa"] == pytest.approx(0.5)
+        assert d["grso"] == 12
+        assert d["grho"] is False
+        assert d["gors"] == 1
+        assert d["gopt"] == 3
+        assert d["gohd"] == "pending"
+        assert d["gohb"] is True
+        assert d["gohgr"] == "go_ready_pending_hysteresis"
 
     def test_nil_fields(self):
         d = _make_outbound({

@@ -66,6 +66,18 @@ func Defaults() *Config {
 // Get returns the current live config. The returned pointer is immutable.
 func Get() *Config { return global.Load() }
 
+// SetForTest swaps the active config and returns a restore function.
+func SetForTest(cfg *Config) func() {
+	if cfg == nil {
+		cfg = Defaults()
+	}
+	prev := global.Load()
+	global.Store(cfg)
+	return func() {
+		global.Store(prev)
+	}
+}
+
 // Apply updates a single key. Unknown keys are silently ignored.
 func Apply(key string, value interface{}) {
 	old := global.Load()

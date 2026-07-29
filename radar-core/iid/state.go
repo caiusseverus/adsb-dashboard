@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 )
 
@@ -16,6 +17,13 @@ type BurstRecord struct {
 	CentroidUS float64
 	NReplies   int
 	FiredAt    time.Time
+}
+
+// BurstRecordWindowSummary is a lightweight retained-window view for callers
+// that only need unique ICAO membership rather than the full ordered records.
+type BurstRecordWindowSummary struct {
+	RetainedICAOs int
+	WindowICAOs   []uint32
 }
 
 // RotationModel holds the derived rotation model for one IID.
@@ -99,6 +107,65 @@ type DebugSnapshot struct {
 	BasePeriodS                                   float64
 	PeriodDeltaS                                  float64
 	EffectivePeriodS                              float64
+	CandidateDeltaS                               float64
+	CandidateEffectivePeriodS                     float64
+	LockedDeltaS                                  float64
+	LockedEffectivePeriodS                        float64
+	DriftDeltaS                                   float64
+	OperationalEffectivePeriodS                   float64
+	OperationalPeriodSource                       string
+	CandidateDeltaDrivesOperationalPeriod         bool
+	RefinedState                                  string
+	RefinedStateReason                            string
+	RefinedLockEpochUS                            float64
+	RefinedLockAgeS                               float64
+	RefinedLockAcquired                           bool
+	RefinedLockLost                               bool
+	RefinedLockReason                             string
+	RefinedLockLostReason                         string
+	RefinedLockDF11ScoreDelta                     float64
+	RefinedLockDF11SampleCount                    int
+	RefinedLockCandidateDeltaS                    float64
+	RefinedLockLockedDeltaS                       float64
+	RefinedLockCandidateLockedDeltaDiffS          float64
+	RefinedLockDemoteToBase                       bool
+	RefinedDegradedReason                         string
+	CandidateInternalGatePass                     bool
+	CandidateInternalGateFirstFailed              string
+	CandidateLockEligible                         bool
+	CandidateObservingReason                      string
+	CandidateVerifyEntryReason                    string
+	CandidateObservingAgeS                        float64
+	CandidateVerifyAgeS                           float64
+	CandidateResetRebaseInvalidated               bool
+	CandidateStrictGatePass                       bool
+	CandidateRefinementGatePass                   bool
+	CandidateDF11GatePass                         bool
+	RefinementStatusRaw                           string
+	RefinementStatusDisplay                       string
+	RefinementFitStatus                           string
+	RefinementLockEligible                        bool
+	RefinementLockBlockReason                     string
+	RefinementGatePass                            bool
+	RefinementGateFirstFailed                     string
+	RefinementResetRebaseActive                   bool
+	RefinementOutOfBoundsActive                   bool
+	RefinementSlopeGatePass                       bool
+	RefinementCandidateStabilityPass              bool
+	GoDF11VerificationState                       string
+	GoDF11VerificationReason                      string
+	GoDF11VerificationConfidence                  string
+	GoDF11VerificationSampleCount                 int
+	GoDF11VerificationWindowS                     float64
+	GoDF11VerificationBaseAlignmentScore          float64
+	GoDF11VerificationCandidateAlignmentScore     float64
+	GoDF11VerificationScoreDelta                  float64
+	GoDF11VerificationAlignmentDelta              float64
+	GoDF11VerificationBaseOnTimeCount             int
+	GoDF11VerificationCandidateOnTimeCount        int
+	GoDF11VerificationBaseResidualSpreadDeg       float64
+	GoDF11VerificationCandidateResidualSpreadDeg  float64
+	GoDF11VerificationCandidateBetterThanBase     bool
 	PeriodSource                                  string
 	PeriodAgreesWithDF                            bool
 	PeriodRejectReason                            string
@@ -158,6 +225,8 @@ type DebugSnapshot struct {
 	FitSegmentCount                               uint64
 	SlopeSignConvention                           string
 	HoldoverReason                                string
+	HoldoverEnteredUnix                           float64
+	HoldoverAgeS                                  float64
 	HoldoverQualityGateFailed                     uint64
 	HoldoverMissingDFBasePeriod                   uint64
 	HoldoverHardResidualReject                    uint64
@@ -251,6 +320,23 @@ type DebugSnapshot struct {
 	LastRefSelMissingReason                       string
 	ReacquireSupportObservationCount              int
 	ReacquireSupportICAOCount                     int
+	ReacquireExitDecision                         string
+	ReacquireExitDecisionReason                   string
+	ReacquireFirstFailedGate                      string
+	ReacquireHiddenGateName                       string
+	ReacquireTemporalPending                      bool
+	ReacquireValidRefICAO                         bool
+	ReacquireRefPositionPresent                   bool
+	ReacquireRefPosAgeS                           float64
+	ReacquireRefPosAgeLimitS                      float64
+	ReacquireRefPosFresh                          bool
+	ReacquireNAircraft                            int
+	ReacquireMinAircraft                          int
+	ReacquireAircraftCountOK                      bool
+	ReacquireFitSupportOK                         bool
+	ReacquireHardRejectStreak                     uint64
+	ReacquireMinHardRejectStreak                  uint64
+	ReacquireHardRejectConditionOK                bool
 	PhaseOffsetDiscontinuityOldDeg                float64
 	PhaseOffsetDiscontinuityNewDeg                float64
 	PhaseOffsetDiscontinuityDeltaDeg              float64
@@ -291,6 +377,22 @@ type DebugSnapshot struct {
 	GoDiagnosticQualityOriginalValue              float64
 	GoDiagnosticQualityEffectiveValue             float64
 }
+
+type debugSnapshotOptions struct {
+	includeBurstSummaries bool
+	includeDiagnosticMaps bool
+}
+
+var (
+	fullDebugSnapshotOptions = debugSnapshotOptions{
+		includeBurstSummaries: true,
+		includeDiagnosticMaps: true,
+	}
+	statusDebugSnapshotOptions = debugSnapshotOptions{
+		includeBurstSummaries: true,
+	}
+	emissionDebugSnapshotOptions = debugSnapshotOptions{}
+)
 
 func isSyncQualityMappedStatus(status string) bool {
 	switch status {
@@ -375,7 +477,7 @@ func NewIIDState(iid uint8) *IIDState {
 // density-aware count caps.
 func (s *IIDState) AddBurst(icao uint32, centroidUS float64, nReplies int, activeAircraft int) {
 	cfg := rcconfig.Get()
-	now := time.Now()
+	now := rcclock.Now()
 	cutoff := now.Add(-time.Duration(cfg.BurstRecordMaxAgeS) * time.Second)
 
 	s.mu.Lock()
@@ -451,7 +553,7 @@ func (s *IIDState) ApplyRotation(model *RotationModel) {
 	reinforce(s, model)
 	s.refreshSyncQualityLocked("apply_rotation")
 	s.LastRotationModel = model
-	s.LastUpdated = time.Now()
+	s.LastUpdated = rcclock.Now()
 }
 
 // Reset clears all burst records and reinforced state for this IID.
@@ -505,6 +607,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 			s.Sync.PeriodRejectReason = "missing_df_base_period"
 			s.Sync.PeriodAgreesWithDF = false
 			s.Sync.ResetFitEpochOnModelChange("base_period_unavailable", refICAO, "go_refiner_holdover")
+			s.Sync.resetPeriodRefinement("missing_df_base_period")
 			s.refreshSyncQualityLocked("set_base_period_missing")
 		}
 		return
@@ -525,16 +628,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 			}
 		}
 		s.Sync.BasePeriodS = periodS
-		s.Sync.EffectivePeriodS = s.Sync.BasePeriodS + s.Sync.PeriodDeltaS
-		if s.Sync.EffectivePeriodS <= 0 {
-			s.Sync.resetPeriodRefinement("reset_invalid_effective_period")
-		}
-		s.Sync.PeriodS = s.Sync.EffectivePeriodS
-		if math.Abs(s.Sync.PeriodDeltaS) > 1e-12 {
-			s.Sync.PeriodSource = "df_alignment_plus_residual_slope"
-		} else {
-			s.Sync.PeriodSource = "df_alignment"
-		}
+		s.Sync.refreshOperationalPeriodLocked()
 		s.PeriodDeltaS = s.Sync.PeriodDeltaS
 		effective := s.Sync.EffectivePeriodS
 		s.EffectivePeriodS = &effective
@@ -549,7 +643,10 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 	s.PeriodAgreesWithDF = true
 	s.PeriodRejectReason = ""
 	if s.Sync != nil {
-		refinedEffective := s.Sync.BasePeriodS + s.Sync.PeriodDeltaS
+		refinedEffective := s.Sync.OperationalEffectivePeriodS
+		if refinedEffective <= 0 {
+			refinedEffective, _, _ = s.Sync.SelectOperationalPeriod()
+		}
 		s.PeriodAgreesWithDF = periodsAgree(refinedEffective, periodS)
 		if !s.PeriodAgreesWithDF {
 			s.PeriodRejectReason = "refined_period_disagrees_with_df"
@@ -585,6 +682,13 @@ func (s *IIDState) SetBasePeriod(periodS float64) {
 func (s *IIDState) OperationalPeriodSnapshot() *float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.Sync != nil {
+		s.Sync.refreshOperationalPeriodLocked()
+		if s.Sync.OperationalEffectivePeriodS > 0 {
+			v := s.Sync.OperationalEffectivePeriodS
+			return &v
+		}
+	}
 	if s.EffectivePeriodS == nil || *s.EffectivePeriodS <= 0 {
 		return nil
 	}
@@ -636,7 +740,7 @@ func (s *IIDState) RefreshReference(records []BurstRecord, nowUS float64, positi
 				s.LastRefSelPositionAgeS = -1.0
 				s.LastRefSelMissingReason = "not_in_cache"
 			} else {
-				ageS := time.Since(posRaw.TS).Seconds()
+				ageS := rcclock.Since(posRaw.TS).Seconds()
 				s.LastRefSelPositionAgeS = ageS
 				if ageS <= refinementStalePositionMaxS {
 					s.LastRefSelHasPosition = true
@@ -696,6 +800,7 @@ func (s *IIDState) UpdateSyncEpoch(epochUS, phaseOffsetDeg float64, nAircraft in
 		s.refreshSyncQualityLocked("update_sync_epoch_bootstrap")
 		s.Sync.PeriodAgreesWithDF = s.PeriodAgreesWithDF
 		s.Sync.PeriodRejectReason = s.PeriodRejectReason
+		s.Sync.refreshOperationalPeriodLocked()
 		return
 	}
 	s.refreshSyncQualityLocked("update_sync_epoch")
@@ -706,6 +811,7 @@ func (s *IIDState) UpdateSyncEpoch(epochUS, phaseOffsetDeg float64, nAircraft in
 	}
 	s.Sync.UpdateEpoch(epochUS, phaseOffsetDeg, *s.BasePeriodS, quality, nAircraft, refPosAgeS, refICAO)
 	s.PeriodDeltaS = s.Sync.PeriodDeltaS
+	s.Sync.refreshOperationalPeriodLocked()
 	effective := s.Sync.EffectivePeriodS
 	s.EffectivePeriodS = &effective
 	s.PeriodSource = s.Sync.PeriodSource
@@ -730,6 +836,49 @@ func (s *IIDState) BurstRecordsWindow(centerEpochUS, halfWindowUS float64) []Bur
 		out = append(out, rec)
 	}
 	return out
+}
+
+// BurstRecordWindowSummary returns unique retained/window ICAO membership for
+// callers that only need summary counts for a time window.
+func (s *IIDState) BurstRecordWindowSummary(centerEpochUS, halfWindowUS float64) BurstRecordWindowSummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if halfWindowUS <= 0 || len(s.records) == 0 {
+		return BurstRecordWindowSummary{}
+	}
+	start := centerEpochUS - halfWindowUS
+	end := centerEpochUS + halfWindowUS
+	hint := len(s.records)
+	if activeHint := maxInt(s.lastActiveAircraft*2, 8); activeHint < hint {
+		hint = activeHint
+	}
+	seen := make(map[uint32]uint8, hint)
+	out := BurstRecordWindowSummary{
+		WindowICAOs: make([]uint32, 0, hint),
+	}
+	for _, rec := range s.records {
+		flags := seen[rec.ICAO]
+		if flags&0x1 == 0 {
+			out.RetainedICAOs++
+			flags |= 0x1
+		}
+		if rec.CentroidUS >= start && rec.CentroidUS <= end && flags&0x2 == 0 {
+			out.WindowICAOs = append(out.WindowICAOs, rec.ICAO)
+			flags |= 0x2
+		}
+		seen[rec.ICAO] = flags
+	}
+	if len(out.WindowICAOs) == 0 {
+		out.WindowICAOs = nil
+	}
+	return out
+}
+
+func (s *IIDState) BurstRecordCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.records)
 }
 
 func (s *IIDState) RecordBurstResidualObservation(
@@ -771,9 +920,30 @@ func (s *IIDState) RecordBurstResidualObservation(
 	}
 	s.Sync.AddRefinementResidualValue(epochUS, residual, icao, dominantFamily, nAircraft, refPosAgeS, refICAO, authorityBasis)
 	s.PeriodDeltaS = s.Sync.PeriodDeltaS
+	s.Sync.refreshOperationalPeriodLocked()
 	effective := s.Sync.EffectivePeriodS
 	s.EffectivePeriodS = &effective
 	s.PeriodSource = s.Sync.PeriodSource
+}
+
+func (s *IIDState) RecordDF11VerificationObservation(
+	epochUS float64,
+	icao uint32,
+	observedBearingDeg float64,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sync == nil {
+		return
+	}
+	if s.BasePeriodS == nil || *s.BasePeriodS <= 0 {
+		s.Sync.SetDF11VerificationResult(DF11VerificationUnavailable, "missing_df_base_period", "low", 0, 0, 0)
+		return
+	}
+	s.Sync.BasePeriodS = *s.BasePeriodS
+	s.Sync.refreshCandidateEffectivePeriodLocked()
+	s.Sync.refreshLockedEffectivePeriodLocked()
+	s.Sync.ObserveDF11VerificationSameEvent(epochUS, icao, observedBearingDeg)
 }
 
 func (s *IIDState) RecordBurstResidualValue(
@@ -808,6 +978,7 @@ func (s *IIDState) RecordBurstResidualValue(
 	}
 	s.Sync.AddRefinementResidualValue(epochUS, residualDeg, icao, dominantFamily, nAircraft, refPosAgeS, refICAO, authorityBasis)
 	s.PeriodDeltaS = s.Sync.PeriodDeltaS
+	s.Sync.refreshOperationalPeriodLocked()
 	effective := s.Sync.EffectivePeriodS
 	s.EffectivePeriodS = &effective
 	s.PeriodSource = s.Sync.PeriodSource
@@ -856,10 +1027,14 @@ func (s *IIDState) SyncProtocolSnapshot() (
 	if s.Sync == nil {
 		return false, false, nil, nil, nil, nil, nil, nil, 0, 0, false
 	}
+	s.Sync.refreshOperationalPeriodLocked()
 	present = true
 	usable = s.Sync.refreshSyncUsableDiagnosticsLocked()
 	holdover = s.Sync.Holdover
-	periodValue := s.Sync.EffectivePeriodS
+	periodValue := s.Sync.OperationalEffectivePeriodS
+	if periodValue <= 0 {
+		periodValue = s.Sync.EffectivePeriodS
+	}
 	phaseEpochValue := s.Sync.PhaseEpochUS
 	phaseOffsetValue := s.Sync.PhaseOffsetDeg
 	jitterValue := float32(s.Sync.SyncJitterDeg)
@@ -897,8 +1072,27 @@ func (s *IIDState) Snapshot() (status string, periodS *float64, rpm *float64, su
 
 // DebugStateSnapshot returns current Stage-2/3 state for observability payloads.
 func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
+	return s.debugStateSnapshot(fullDebugSnapshotOptions)
+}
+
+// DebugStateSnapshotForEmission returns the subset of snapshot-derived fields
+// needed for IID_STATE emission without rebuilding retained-history summaries
+// that are only consumed by broader observability snapshots.
+func (s *IIDState) DebugStateSnapshotForEmission() DebugSnapshot {
+	return s.debugStateSnapshot(emissionDebugSnapshotOptions)
+}
+
+// DebugStateSnapshotForStatus returns the subset of snapshot-derived fields
+// needed by routine operational status polling while preserving retained-state
+// summaries expected by pipeline/debug status views.
+func (s *IIDState) DebugStateSnapshotForStatus() DebugSnapshot {
+	return s.debugStateSnapshot(statusDebugSnapshotOptions)
+}
+
+func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	nowS := rcclock.UnixSeconds()
 	out := DebugSnapshot{
 		Status: s.Status,
 	}
@@ -921,6 +1115,88 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 	out.CompactPeriodDisagreementS = s.CompactPeriodDisagreementS
 	out.CompactPeriodDisagreementPPM = s.CompactPeriodDisagreementPPM
 	if s.Sync != nil {
+		s.Sync.refreshOperationalPeriodLocked()
+		out.CandidateDeltaS = s.Sync.CandidateDeltaS
+		out.CandidateEffectivePeriodS = s.Sync.CandidateEffectivePeriodS
+		out.LockedDeltaS = s.Sync.LockedDeltaS
+		out.LockedEffectivePeriodS = s.Sync.LockedEffectivePeriodS
+		out.DriftDeltaS = s.Sync.DriftDeltaS
+		out.OperationalEffectivePeriodS = s.Sync.OperationalEffectivePeriodS
+		out.OperationalPeriodSource = s.Sync.OperationalPeriodSource
+		out.CandidateDeltaDrivesOperationalPeriod = s.Sync.CandidateDeltaDrivesOperationalPeriod
+		out.RefinedState = string(s.Sync.RefinedState)
+		out.RefinedStateReason = s.Sync.RefinedStateReason
+		out.RefinedLockEpochUS = s.Sync.RefinedLockEpochUS
+		if s.Sync.RefinedLockUnix > 0 {
+			ageS := nowS - s.Sync.RefinedLockUnix
+			if ageS < 0 {
+				ageS = 0
+			}
+			out.RefinedLockAgeS = ageS
+		}
+		out.RefinedLockAcquired = s.Sync.RefinedLockAcquired
+		out.RefinedLockLost = s.Sync.RefinedLockLost
+		out.RefinedLockReason = s.Sync.RefinedLockReason
+		out.RefinedLockLostReason = s.Sync.RefinedLockLostReason
+		out.RefinedLockDF11ScoreDelta = s.Sync.RefinedLockDF11ScoreDelta
+		out.RefinedLockDF11SampleCount = s.Sync.RefinedLockDF11SampleCount
+		out.RefinedLockCandidateDeltaS = s.Sync.CandidateDeltaS
+		out.RefinedLockLockedDeltaS = s.Sync.LockedDeltaS
+		out.RefinedLockCandidateLockedDeltaDiffS = s.Sync.CandidateDeltaS - s.Sync.LockedDeltaS
+		out.RefinedLockDemoteToBase = s.Sync.RefinedLockDemoteToBase
+		out.RefinedDegradedReason = s.Sync.RefinedDegradedReason
+		out.CandidateInternalGatePass = s.Sync.CandidateInternalGatePass
+		out.CandidateInternalGateFirstFailed = s.Sync.CandidateInternalGateFirstFailed
+		out.CandidateLockEligible = s.Sync.CandidateLockEligible
+		if s.Sync.RefinedState == RefinedStateCandidateObserving {
+			out.CandidateObservingReason = s.Sync.RefinedStateReason
+		}
+		if s.Sync.RefinedState == RefinedStateCandidateVerifying {
+			out.CandidateVerifyEntryReason = s.Sync.CandidateVerifyEntryReason
+		}
+		if s.Sync.RefinedState == RefinedStateCandidateObserving && s.Sync.CandidateObservingStartedUnix > 0 {
+			ageS := nowS - s.Sync.CandidateObservingStartedUnix
+			if ageS < 0 {
+				ageS = 0
+			}
+			out.CandidateObservingAgeS = ageS
+		}
+		if s.Sync.RefinedState == RefinedStateCandidateVerifying && s.Sync.CandidateVerificationStartedUnix > 0 {
+			ageS := nowS - s.Sync.CandidateVerificationStartedUnix
+			if ageS < 0 {
+				ageS = 0
+			}
+			out.CandidateVerifyAgeS = ageS
+		}
+		out.CandidateResetRebaseInvalidated = s.Sync.CandidateResetRebaseInvalidated
+		out.CandidateStrictGatePass = s.Sync.CandidateStrictGatePass
+		out.CandidateRefinementGatePass = s.Sync.CandidateRefinementGatePass
+		out.CandidateDF11GatePass = s.Sync.CandidateDF11GatePass
+		out.RefinementStatusRaw = s.Sync.refinementStatusRawLocked()
+		out.RefinementStatusDisplay = s.Sync.refinementStatusDisplayLocked()
+		out.RefinementFitStatus = s.Sync.refinementFitStatusLocked()
+		out.RefinementLockEligible = s.Sync.CandidateRefinementGatePass
+		out.RefinementLockBlockReason = s.Sync.refinementLockBlockReasonLocked()
+		out.RefinementGatePass = s.Sync.CandidateRefinementGatePass
+		out.RefinementGateFirstFailed = out.RefinementLockBlockReason
+		out.RefinementResetRebaseActive = s.Sync.refinementResetRebaseActiveLocked()
+		out.RefinementOutOfBoundsActive = s.Sync.refinementOutOfBoundsActiveLocked()
+		out.RefinementSlopeGatePass = s.Sync.refinementSlopeGatePassLocked()
+		out.RefinementCandidateStabilityPass = s.Sync.refinementCandidateStabilityPassLocked()
+		out.GoDF11VerificationState = string(s.Sync.DF11VerificationState)
+		out.GoDF11VerificationReason = s.Sync.DF11VerificationReason
+		out.GoDF11VerificationConfidence = s.Sync.DF11VerificationConfidence
+		out.GoDF11VerificationSampleCount = s.Sync.DF11VerificationSampleCount
+		out.GoDF11VerificationWindowS = s.Sync.DF11VerificationWindowS
+		out.GoDF11VerificationBaseAlignmentScore = s.Sync.DF11VerificationBaseAlignmentScore
+		out.GoDF11VerificationCandidateAlignmentScore = s.Sync.DF11VerificationCandidateAlignmentScore
+		out.GoDF11VerificationScoreDelta = s.Sync.DF11VerificationScoreDelta
+		out.GoDF11VerificationAlignmentDelta = s.Sync.DF11VerificationAlignmentDelta
+		out.GoDF11VerificationBaseOnTimeCount = s.Sync.DF11VerificationBaseOnTimeCount
+		out.GoDF11VerificationCandidateOnTimeCount = s.Sync.DF11VerificationCandidateOnTimeCount
+		out.GoDF11VerificationBaseResidualSpreadDeg = s.Sync.DF11VerificationBaseResidualSpreadDeg
+		out.GoDF11VerificationCandidateResidualSpreadDeg = s.Sync.DF11VerificationCandidateResidualSpreadDeg
+		out.GoDF11VerificationCandidateBetterThanBase = s.Sync.DF11VerificationCandidateBetterThanBase
 		out.ResidualSlopeDegPerS = s.Sync.ResidualSlopeDegPerS
 		out.ResidualSlopeEMADegPerS = s.Sync.ResidualSlopeEMADegPerS
 		out.ResidualSlopeStdDegPerS = s.Sync.ResidualSlopeStdDegPerS
@@ -953,6 +1229,14 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 		out.FitSegmentCount = s.Sync.FitSegmentCount
 		out.SlopeSignConvention = s.Sync.SlopeSignConvention
 		out.HoldoverReason = s.Sync.HoldoverReason
+		out.HoldoverEnteredUnix = s.Sync.HoldoverEnteredUnix
+		if s.Sync.Holdover && s.Sync.HoldoverEnteredUnix > 0 {
+			ageS := nowS - s.Sync.HoldoverEnteredUnix
+			if ageS < 0 {
+				ageS = 0
+			}
+			out.HoldoverAgeS = ageS
+		}
 		out.HoldoverQualityGateFailed = s.Sync.HoldoverReasonCounts["quality_gate_failed"]
 		out.HoldoverMissingDFBasePeriod = s.Sync.HoldoverReasonCounts["missing_df_base_period"]
 		out.HoldoverHardResidualReject = s.Sync.HoldoverReasonCounts["hard_residual_reject"]
@@ -1038,7 +1322,7 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 		out.SuspiciousICAOCount = s.Sync.SuspiciousICAOCount
 		out.SuspiciousICAOLastReason = s.Sync.SuspiciousICAOLastReason
 		if s.Sync.RefinementLastObservationUnix > 0 {
-			ageS := float64(time.Now().UnixNano())/1e9 - s.Sync.RefinementLastObservationUnix
+			ageS := nowS - s.Sync.RefinementLastObservationUnix
 			if ageS < 0 {
 				ageS = 0
 			}
@@ -1063,9 +1347,12 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 		out.SyncNRejectedFrames = s.Sync.NRejectedFrames
 		out.SyncLastUpdatedUnix = float64(s.Sync.LastUpdated.UnixNano()) / 1e9
 		out.SyncUsable = s.Sync.refreshSyncUsableDiagnosticsLocked()
-		out.FitEpochResetCountByReason = s.Sync.FitEpochResetCountByReason
+		if opts.includeDiagnosticMaps {
+			out.FitEpochResetCountByReason = s.Sync.FitEpochResetCountByReason
+			out.ObservationDropCountsByReason = s.Sync.ObservationDropCountsByReason
+		}
 		if s.Sync.LastFitEpochResetUnix > 0 {
-			ageS := float64(time.Now().UnixNano())/1e9 - s.Sync.LastFitEpochResetUnix
+			ageS := nowS - s.Sync.LastFitEpochResetUnix
 			if ageS < 0 {
 				ageS = 0
 			}
@@ -1078,15 +1365,30 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 		out.PreviousReferenceICAO = s.Sync.PreviousReferenceICAO
 		out.ReferenceChangeCount = s.Sync.ReferenceChangeCount
 		if s.Sync.ReferenceChangeCount > 0 && s.Sync.FitEpochStartedUnix > 0 {
-			nowS := float64(time.Now().UnixNano()) / 1e9
 			elapsed := nowS - s.Sync.FitEpochStartedUnix
 			if elapsed > 0 {
 				out.ReferenceChurnRate = float64(s.Sync.ReferenceChangeCount) / elapsed * 60.0
 			}
 		}
-		out.ObservationDropCountsByReason = s.Sync.ObservationDropCountsByReason
 		out.ReacquireSupportObservationCount = s.Sync.ReacquireSupportObservationCount
 		out.ReacquireSupportICAOCount = s.Sync.ReacquireSupportICAOCount
+		out.ReacquireExitDecision = s.Sync.ReacquireExitDecision
+		out.ReacquireExitDecisionReason = s.Sync.ReacquireExitDecisionReason
+		out.ReacquireFirstFailedGate = s.Sync.ReacquireFirstFailedGate
+		out.ReacquireHiddenGateName = s.Sync.ReacquireHiddenGateName
+		out.ReacquireTemporalPending = s.Sync.ReacquireTemporalPending
+		out.ReacquireValidRefICAO = s.Sync.ReacquireValidRefICAO
+		out.ReacquireRefPositionPresent = s.Sync.ReacquireRefPositionPresent
+		out.ReacquireRefPosAgeS = s.Sync.ReacquireRefPosAgeS
+		out.ReacquireRefPosAgeLimitS = s.Sync.ReacquireRefPosAgeLimitS
+		out.ReacquireRefPosFresh = s.Sync.ReacquireRefPosFresh
+		out.ReacquireNAircraft = s.Sync.ReacquireNAircraft
+		out.ReacquireMinAircraft = s.Sync.ReacquireMinAircraft
+		out.ReacquireAircraftCountOK = s.Sync.ReacquireAircraftCountOK
+		out.ReacquireFitSupportOK = s.Sync.ReacquireFitSupportOK
+		out.ReacquireHardRejectStreak = s.Sync.ReacquireHardRejectStreak
+		out.ReacquireMinHardRejectStreak = s.Sync.ReacquireMinHardRejectStreak
+		out.ReacquireHardRejectConditionOK = s.Sync.ReacquireHardRejectConditionOK
 		out.PhaseOffsetDiscontinuityOldDeg = s.Sync.PhaseOffsetDiscontinuityOldDeg
 		out.PhaseOffsetDiscontinuityNewDeg = s.Sync.PhaseOffsetDiscontinuityNewDeg
 		out.PhaseOffsetDiscontinuityDeltaDeg = s.Sync.PhaseOffsetDiscontinuityDeltaDeg
@@ -1123,7 +1425,7 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 			math.Abs(s.Sync.SyncQuality-expectedFromExported) > 1e-9
 		out.GoDiagnosticQualityEvalSeq = s.Sync.QualityEvalSeq
 		if s.Sync.QualityEvalUnix > 0 {
-			ageS := float64(time.Now().UnixNano())/1e9 - s.Sync.QualityEvalUnix
+			ageS := rcclock.UnixSeconds() - s.Sync.QualityEvalUnix
 			if ageS < 0 {
 				ageS = 0
 			}
@@ -1150,30 +1452,32 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 		out.DominantFamilyAircraft = len(s.LastRotationModel.Family.FoldedICAOs)
 	}
 
-	byICAO := make(map[uint32]int, len(s.records))
-	for _, rec := range s.records {
-		byICAO[rec.ICAO]++
-	}
-	out.BurstRecordsICAOs = len(byICAO)
-	if len(byICAO) > 0 {
-		perICAO := make([]int, 0, len(byICAO))
-		for _, count := range byICAO {
-			perICAO = append(perICAO, count)
-			if count >= 4 {
-				out.ReferenceEligibleAircraft++
+	if opts.includeBurstSummaries {
+		byICAO := make(map[uint32]int, len(s.records))
+		for _, rec := range s.records {
+			byICAO[rec.ICAO]++
+		}
+		out.BurstRecordsICAOs = len(byICAO)
+		if len(byICAO) > 0 {
+			perICAO := make([]int, 0, len(byICAO))
+			for _, count := range byICAO {
+				perICAO = append(perICAO, count)
+				if count >= 4 {
+					out.ReferenceEligibleAircraft++
+				}
+			}
+			sort.Ints(perICAO)
+			out.BurstRecordsPerICAOMin = perICAO[0]
+			out.BurstRecordsPerICAOMax = perICAO[len(perICAO)-1]
+			if len(perICAO)%2 == 0 {
+				i := len(perICAO) / 2
+				out.BurstRecordsPerICAOMedian = float64(perICAO[i-1]+perICAO[i]) / 2.0
+			} else {
+				out.BurstRecordsPerICAOMedian = float64(perICAO[len(perICAO)/2])
 			}
 		}
-		sort.Ints(perICAO)
-		out.BurstRecordsPerICAOMin = perICAO[0]
-		out.BurstRecordsPerICAOMax = perICAO[len(perICAO)-1]
-		if len(perICAO)%2 == 0 {
-			i := len(perICAO) / 2
-			out.BurstRecordsPerICAOMedian = float64(perICAO[i-1]+perICAO[i]) / 2.0
-		} else {
-			out.BurstRecordsPerICAOMedian = float64(perICAO[len(perICAO)/2])
-		}
+		out.ReferenceSelectionSparseHistory = out.HasPeriod && !out.HasRefICAO && out.ReferenceEligibleAircraft == 0
 	}
-	out.ReferenceSelectionSparseHistory = out.HasPeriod && !out.HasRefICAO && out.ReferenceEligibleAircraft == 0
 	out.LastRefSelHasPosition = s.LastRefSelHasPosition
 	out.LastRefSelPositionAgeS = s.LastRefSelPositionAgeS
 	out.LastRefSelMissingReason = s.LastRefSelMissingReason

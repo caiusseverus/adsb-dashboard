@@ -4,6 +4,31 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
+)
+
+type DF11VerificationState string
+
+const (
+	DF11VerificationUnavailable   DF11VerificationState = "unavailable"
+	DF11VerificationInsufficient  DF11VerificationState = "insufficient_data"
+	DF11VerificationRefinedBetter DF11VerificationState = "refined_better"
+	DF11VerificationRefinedWorse  DF11VerificationState = "refined_worse"
+	DF11VerificationTie           DF11VerificationState = "tie"
+)
+
+type RefinedState string
+
+const (
+	RefinedStateBaseOnly           RefinedState = "BASE_ONLY"
+	RefinedStateCandidateRefining  RefinedState = "CANDIDATE_REFINING"
+	RefinedStateCandidateObserving RefinedState = "CANDIDATE_OBSERVING"
+	RefinedStateCandidateVerifying RefinedState = "CANDIDATE_VERIFYING"
+	RefinedStateLocked             RefinedState = "REFINED_LOCKED"
+	RefinedStateDriftTracking      RefinedState = "REFINED_DRIFT_TRACKING"
+	RefinedStateDegraded           RefinedState = "REFINED_DEGRADED"
+	RefinedStateHoldover           RefinedState = "HOLDOVER"
 )
 
 // SyncState tracks the live sweep-phase synchronisation for one IID.
@@ -16,8 +41,61 @@ type SyncState struct {
 	IID                                           uint8
 	PeriodS                                       float64 // deprecated alias for EffectivePeriodS; kept for tests/compatibility only.
 	BasePeriodS                                   float64
-	PeriodDeltaS                                  float64
+	PeriodDeltaS                                  float64 // compatibility alias for CandidateDeltaS; not operational outside locked states.
 	EffectivePeriodS                              float64
+	CandidateDeltaS                               float64
+	CandidateEffectivePeriodS                     float64
+	LockedDeltaS                                  float64
+	LockedEffectivePeriodS                        float64
+	DriftDeltaS                                   float64
+	OperationalEffectivePeriodS                   float64
+	OperationalPeriodSource                       string
+	CandidateDeltaDrivesOperationalPeriod         bool
+	RefinedState                                  RefinedState
+	RefinedStateReason                            string
+	RefinedLockEpochUS                            float64
+	RefinedLockUnix                               float64
+	RefinedLockReason                             string
+	RefinedLockLostReason                         string
+	RefinedLockAcquired                           bool
+	RefinedLockLost                               bool
+	RefinedLockDemoteToBase                       bool
+	RefinedLockDF11ScoreDelta                     float64
+	RefinedLockDF11SampleCount                    int
+	RefinedDegradedReason                         string
+	DF11VerificationState                         DF11VerificationState
+	DF11VerificationReason                        string
+	DF11VerificationConfidence                    string
+	DF11VerificationSampleCount                   int
+	DF11VerificationWindowS                       float64
+	DF11VerificationBaseAlignmentScore            float64
+	DF11VerificationCandidateAlignmentScore       float64
+	DF11VerificationScoreDelta                    float64
+	DF11VerificationAlignmentDelta                float64
+	DF11VerificationBaseOnTimeCount               int
+	DF11VerificationCandidateOnTimeCount          int
+	DF11VerificationBaseResidualSpreadDeg         float64
+	DF11VerificationCandidateResidualSpreadDeg    float64
+	DF11VerificationCandidateBetterThanBase       bool
+	DF11VerificationUpdatedUnix                   float64
+	CandidateStableDeltaStepStreak                int
+	CandidateStableDeltaWindowPass                bool
+	CandidateStableDeltaLastStepS                 float64
+	CandidateObservingStartedUnix                 float64
+	CandidateObservingFitEpochID                  uint64
+	CandidateObservingBasePeriodS                 float64
+	CandidateVerificationStartedUnix              float64
+	CandidateVerificationFitEpochID               uint64
+	CandidateVerificationBasePeriodS              float64
+	CandidateVerificationBlockedReason            string
+	CandidateVerifyEntryReason                    string
+	CandidateInternalGatePass                     bool
+	CandidateInternalGateFirstFailed              string
+	CandidateLockEligible                         bool
+	CandidateResetRebaseInvalidated               bool
+	CandidateStrictGatePass                       bool
+	CandidateRefinementGatePass                   bool
+	CandidateDF11GatePass                         bool
 	PhaseEpochUS                                  float64 // Beast-monotonic centroid of last accepted reference burst
 	PhaseOffsetDeg                                float64 // Geometric bearing from radar to ref aircraft at epoch (0 until radar pos known)
 	SyncQuality                                   float64 // 0.0–1.0 from rotation model status
@@ -80,6 +158,7 @@ type SyncState struct {
 	FitSegmentCount                               uint64
 	SlopeSignConvention                           string
 	HoldoverReason                                string
+	HoldoverEnteredUnix                           float64
 	HoldoverReasonCounts                          map[string]uint64
 	UpdateEpochAttempts                           uint64
 	UpdateEpochAccepts                            uint64
@@ -145,6 +224,7 @@ type SyncState struct {
 	fitEpochBasePeriodS                           float64
 	fitEpochAuthorityBasis                        string
 	residualHistory                               []residualObservation
+	df11VerificationHistory                       []df11VerificationObservation
 	icaoRejectHistory                             map[uint32][]float64
 	icaoSuspiciousUntil                           map[uint32]float64
 	slopeHistory                                  []float64
@@ -161,6 +241,23 @@ type SyncState struct {
 	LastUpdateEpochRefPosMissingReason            string // "not_in_cache", "stale", or ""
 	ReacquireSupportObservationCount              int    // preserved across reacquire for canReacquireInHoldover
 	ReacquireSupportICAOCount                     int    // preserved across reacquire for canReacquireInHoldover
+	ReacquireExitDecision                         string
+	ReacquireExitDecisionReason                   string
+	ReacquireFirstFailedGate                      string
+	ReacquireHiddenGateName                       string
+	ReacquireTemporalPending                      bool
+	ReacquireValidRefICAO                         bool
+	ReacquireRefPositionPresent                   bool
+	ReacquireRefPosAgeS                           float64
+	ReacquireRefPosAgeLimitS                      float64
+	ReacquireRefPosFresh                          bool
+	ReacquireNAircraft                            int
+	ReacquireMinAircraft                          int
+	ReacquireAircraftCountOK                      bool
+	ReacquireFitSupportOK                         bool
+	ReacquireHardRejectStreak                     uint64
+	ReacquireMinHardRejectStreak                  uint64
+	ReacquireHardRejectConditionOK                bool
 	PhaseOffsetDiscontinuityOldDeg                float64
 	PhaseOffsetDiscontinuityNewDeg                float64
 	PhaseOffsetDiscontinuityDeltaDeg              float64
@@ -241,6 +338,14 @@ const (
 	fitEpochPhaseOffsetResetDeg        = 30.0
 	fitEpochBaseRelChangeThreshold     = 0.001
 	hardBoundHistoryResetThreshold     = 3
+	refinedCandidateStableRequired     = 4
+	refinedCandidateStableStepFrac     = 0.1
+	df11VerificationWindowS            = 90.0
+	df11VerificationMinSamples         = 30
+	df11VerificationHighSamples        = 100
+	df11VerificationStaleMaxS          = 30.0
+	df11VerificationTieEpsilon         = 1.0
+	df11VerificationOnTimeThresholdDeg = 6.0
 )
 
 type fitEpochContext struct {
@@ -266,6 +371,13 @@ type residualObservation struct {
 	Dominant    bool
 	Soft        bool
 	Weight      float64
+}
+
+type df11VerificationObservation struct {
+	EpochUS              float64
+	ICAO                 uint32
+	BaseResidualDeg      float64
+	CandidateResidualDeg float64
 }
 
 // syncQuality derives a 0-1 quality score from a rotation status string.
@@ -297,6 +409,17 @@ func NewSyncState(iid uint8, periodS, epochUS, phaseOffsetDeg, quality float64) 
 		BasePeriodS:                      periodS,
 		PeriodDeltaS:                     0,
 		EffectivePeriodS:                 periodS,
+		CandidateEffectivePeriodS:        periodS,
+		OperationalEffectivePeriodS:      periodS,
+		OperationalPeriodSource:          "df_alignment",
+		RefinedState:                     RefinedStateBaseOnly,
+		RefinedStateReason:               "initialized_from_df_base",
+		RefinedLockReason:                "",
+		RefinedLockLostReason:            "",
+		DF11VerificationState:            DF11VerificationUnavailable,
+		DF11VerificationReason:           "candidate_verification_unavailable",
+		DF11VerificationConfidence:       "low",
+		DF11VerificationWindowS:          df11VerificationWindowS,
 		PhaseEpochUS:                     epochUS,
 		PhaseOffsetDeg:                   phaseOffsetDeg,
 		SyncQuality:                      quality,
@@ -304,7 +427,7 @@ func NewSyncState(iid uint8, periodS, epochUS, phaseOffsetDeg, quality float64) 
 		ResidualEMA:                      5.0,
 		NSyncFrames:                      1,
 		Holdover:                         false,
-		LastUpdated:                      time.Now(),
+		LastUpdated:                      rcclock.Now(),
 		PeriodSource:                     "df_alignment",
 		PeriodAgreesWithDF:               true,
 		PeriodRefinementStatus:           "base_only",
@@ -321,12 +444,767 @@ func NewSyncState(iid uint8, periodS, epochUS, phaseOffsetDeg, quality float64) 
 		LastAcceptedEpochUS:              epochUS,
 		ReacquireSupportObservationCount: 0,
 		ReacquireSupportICAOCount:        0,
-		LastAcceptedEpochAtUnix:          float64(time.Now().UnixNano()) / 1e9,
+		LastAcceptedEpochAtUnix:          rcclock.UnixSeconds(),
+	}
+}
+
+func (s *SyncState) setRefinedState(state RefinedState, reason string) {
+	if state == "" {
+		state = RefinedStateBaseOnly
+	}
+	s.RefinedState = state
+	s.RefinedStateReason = reason
+	switch state {
+	case RefinedStateBaseOnly, RefinedStateCandidateRefining, RefinedStateDegraded, RefinedStateHoldover:
+		s.clearCandidateObservationWindowLocked()
+	}
+	if state != RefinedStateDegraded && reason != "" {
+		s.RefinedDegradedReason = ""
+	}
+}
+
+func (s *SyncState) clearRefinedLockTransitionFlagsLocked() {
+	s.RefinedLockAcquired = false
+	s.RefinedLockLost = false
+	s.RefinedLockDemoteToBase = false
+}
+
+func (s *SyncState) clearCandidateVerificationWindowLocked() {
+	s.CandidateVerificationStartedUnix = 0
+	s.CandidateVerificationFitEpochID = 0
+	s.CandidateVerificationBasePeriodS = 0
+	s.CandidateVerificationBlockedReason = ""
+	s.CandidateVerifyEntryReason = ""
+}
+
+func (s *SyncState) clearCandidateObservationWindowLocked() {
+	s.CandidateObservingStartedUnix = 0
+	s.CandidateObservingFitEpochID = 0
+	s.CandidateObservingBasePeriodS = 0
+	s.clearCandidateVerificationWindowLocked()
+}
+
+func (s *SyncState) SetDF11VerificationResult(
+	state DF11VerificationState,
+	reason string,
+	confidence string,
+	sampleCount int,
+	baseScore float64,
+	candidateScore float64,
+) {
+	if state == "" {
+		state = DF11VerificationUnavailable
+	}
+	if confidence == "" {
+		confidence = "low"
+	}
+	if reason == "" {
+		reason = "candidate_verification_unavailable"
+	}
+	s.DF11VerificationState = state
+	s.DF11VerificationReason = reason
+	s.DF11VerificationConfidence = confidence
+	s.DF11VerificationSampleCount = sampleCount
+	s.DF11VerificationWindowS = df11VerificationWindowS
+	s.DF11VerificationBaseAlignmentScore = baseScore
+	s.DF11VerificationCandidateAlignmentScore = candidateScore
+	s.DF11VerificationScoreDelta = baseScore - candidateScore
+	s.DF11VerificationAlignmentDelta = candidateScore - baseScore
+	s.DF11VerificationCandidateBetterThanBase = candidateScore < baseScore
+	s.DF11VerificationUpdatedUnix = rcclock.UnixSeconds()
+}
+
+func (s *SyncState) verificationPeriodForStateLocked() (float64, bool) {
+	switch s.RefinedState {
+	case RefinedStateLocked, RefinedStateDriftTracking:
+		if s.LockedEffectivePeriodS > 0 {
+			return s.LockedEffectivePeriodS, true
+		}
+		if s.BasePeriodS+s.LockedDeltaS > 0 {
+			return s.BasePeriodS + s.LockedDeltaS, true
+		}
+	default:
+		if s.CandidateEffectivePeriodS > 0 {
+			return s.CandidateEffectivePeriodS, true
+		}
+		if s.BasePeriodS+s.CandidateDeltaS > 0 {
+			return s.BasePeriodS + s.CandidateDeltaS, true
+		}
+	}
+	return 0, false
+}
+
+func (s *SyncState) ObserveDF11VerificationSameEvent(epochUS float64, icao uint32, observedBearingDeg float64) {
+	if s.BasePeriodS <= 0 {
+		s.SetDF11VerificationResult(DF11VerificationUnavailable, "missing_df_base_period", "low", 0, 0, 0)
+		return
+	}
+	candidatePeriodS, ok := s.verificationPeriodForStateLocked()
+	if !ok || candidatePeriodS <= 0 {
+		s.SetDF11VerificationResult(DF11VerificationUnavailable, "candidate_verification_unavailable", "low", 0, 0, 0)
+		return
+	}
+	baseResidual := circularDiff(observedBearingDeg, wrap360(s.predictBearingAt(epochUS, s.BasePeriodS*1e6)))
+	candidateResidual := circularDiff(observedBearingDeg, wrap360(s.predictBearingAt(epochUS, candidatePeriodS*1e6)))
+	s.df11VerificationHistory = append(s.df11VerificationHistory, df11VerificationObservation{
+		EpochUS:              epochUS,
+		ICAO:                 icao,
+		BaseResidualDeg:      baseResidual,
+		CandidateResidualDeg: candidateResidual,
+	})
+	s.pruneDF11VerificationHistoryLocked(epochUS)
+	s.refreshDF11VerificationSummaryLocked()
+}
+
+func (s *SyncState) pruneDF11VerificationHistoryLocked(epochUS float64) {
+	if len(s.df11VerificationHistory) == 0 {
+		return
+	}
+	cutoffUS := epochUS - df11VerificationWindowS*1e6
+	keep := s.df11VerificationHistory[:0]
+	for _, obs := range s.df11VerificationHistory {
+		if obs.EpochUS >= cutoffUS {
+			keep = append(keep, obs)
+		}
+	}
+	s.df11VerificationHistory = keep
+}
+
+func df11VerificationScore(residuals []float64) (score, spread float64) {
+	if len(residuals) == 0 {
+		return 0, 0
+	}
+	absVals := make([]float64, 0, len(residuals))
+	for _, residual := range residuals {
+		absVals = append(absVals, math.Abs(residual))
+	}
+	sort.Float64s(absVals)
+	p50 := percentileSorted(absVals, 0.50)
+	p95 := percentileSorted(absVals, 0.95)
+	spread = circularSpreadDeg(residuals)
+	return p50 + p95 + spread, spread
+}
+
+func percentileSorted(sortedVals []float64, q float64) float64 {
+	if len(sortedVals) == 0 {
+		return 0
+	}
+	if len(sortedVals) == 1 {
+		return sortedVals[0]
+	}
+	if q <= 0 {
+		return sortedVals[0]
+	}
+	if q >= 1 {
+		return sortedVals[len(sortedVals)-1]
+	}
+	pos := q * float64(len(sortedVals)-1)
+	lo := int(math.Floor(pos))
+	hi := int(math.Ceil(pos))
+	if lo == hi {
+		return sortedVals[lo]
+	}
+	frac := pos - float64(lo)
+	return sortedVals[lo] + (sortedVals[hi]-sortedVals[lo])*frac
+}
+
+func circularSpreadDeg(vals []float64) float64 {
+	if len(vals) == 0 {
+		return 0
+	}
+	var sumSin, sumCos float64
+	for _, deg := range vals {
+		rad := deg * math.Pi / 180.0
+		sumSin += math.Sin(rad)
+		sumCos += math.Cos(rad)
+	}
+	r := math.Sqrt(sumSin*sumSin+sumCos*sumCos) / float64(len(vals))
+	if r <= 0 {
+		return 180.0
+	}
+	if r > 1 {
+		r = 1
+	}
+	return math.Sqrt(-2.0*math.Log(r)) * 180.0 / math.Pi
+}
+
+func (s *SyncState) refreshDF11VerificationSummaryLocked() {
+	s.DF11VerificationWindowS = df11VerificationWindowS
+	s.DF11VerificationUpdatedUnix = rcclock.UnixSeconds()
+	n := len(s.df11VerificationHistory)
+	s.DF11VerificationSampleCount = n
+	if n == 0 {
+		s.DF11VerificationState = DF11VerificationInsufficient
+		s.DF11VerificationReason = "insufficient_same_event_df11_samples"
+		s.DF11VerificationConfidence = "low"
+		s.DF11VerificationBaseAlignmentScore = 0
+		s.DF11VerificationCandidateAlignmentScore = 0
+		s.DF11VerificationScoreDelta = 0
+		s.DF11VerificationAlignmentDelta = 0
+		s.DF11VerificationBaseOnTimeCount = 0
+		s.DF11VerificationCandidateOnTimeCount = 0
+		s.DF11VerificationBaseResidualSpreadDeg = 0
+		s.DF11VerificationCandidateResidualSpreadDeg = 0
+		s.DF11VerificationCandidateBetterThanBase = false
+		return
+	}
+	baseResiduals := make([]float64, 0, n)
+	candidateResiduals := make([]float64, 0, n)
+	baseOnTime := 0
+	candidateOnTime := 0
+	for _, obs := range s.df11VerificationHistory {
+		baseResiduals = append(baseResiduals, obs.BaseResidualDeg)
+		candidateResiduals = append(candidateResiduals, obs.CandidateResidualDeg)
+		if math.Abs(obs.BaseResidualDeg) <= df11VerificationOnTimeThresholdDeg {
+			baseOnTime++
+		}
+		if math.Abs(obs.CandidateResidualDeg) <= df11VerificationOnTimeThresholdDeg {
+			candidateOnTime++
+		}
+	}
+	baseScore, baseSpread := df11VerificationScore(baseResiduals)
+	candidateScore, candidateSpread := df11VerificationScore(candidateResiduals)
+	s.DF11VerificationBaseAlignmentScore = baseScore
+	s.DF11VerificationCandidateAlignmentScore = candidateScore
+	s.DF11VerificationScoreDelta = baseScore - candidateScore
+	s.DF11VerificationAlignmentDelta = candidateScore - baseScore
+	s.DF11VerificationBaseOnTimeCount = baseOnTime
+	s.DF11VerificationCandidateOnTimeCount = candidateOnTime
+	s.DF11VerificationBaseResidualSpreadDeg = baseSpread
+	s.DF11VerificationCandidateResidualSpreadDeg = candidateSpread
+	s.DF11VerificationCandidateBetterThanBase = candidateScore < baseScore
+	switch {
+	case n >= df11VerificationHighSamples:
+		s.DF11VerificationConfidence = "high"
+	case n >= df11VerificationMinSamples:
+		s.DF11VerificationConfidence = "medium"
+	default:
+		s.DF11VerificationConfidence = "low"
+	}
+	if n < df11VerificationMinSamples {
+		s.DF11VerificationState = DF11VerificationInsufficient
+		s.DF11VerificationReason = "insufficient_same_event_df11_samples"
+		return
+	}
+	s.DF11VerificationReason = "ok"
+	delta := candidateScore - baseScore
+	switch {
+	case delta < -df11VerificationTieEpsilon:
+		s.DF11VerificationState = DF11VerificationRefinedBetter
+	case delta > df11VerificationTieEpsilon:
+		s.DF11VerificationState = DF11VerificationRefinedWorse
+	default:
+		s.DF11VerificationState = DF11VerificationTie
+	}
+}
+
+func (s *SyncState) refreshCandidateEffectivePeriodLocked() {
+	if s.BasePeriodS <= 0 {
+		s.CandidateEffectivePeriodS = 0
+		return
+	}
+	s.CandidateEffectivePeriodS = s.BasePeriodS + s.CandidateDeltaS
+	if s.CandidateEffectivePeriodS <= 0 || math.IsNaN(s.CandidateEffectivePeriodS) || math.IsInf(s.CandidateEffectivePeriodS, 0) {
+		s.CandidateDeltaS = 0
+		s.PeriodDeltaS = 0
+		s.CandidateEffectivePeriodS = s.BasePeriodS
+	}
+}
+
+func (s *SyncState) refreshLockedEffectivePeriodLocked() {
+	if s.BasePeriodS <= 0 {
+		s.LockedEffectivePeriodS = 0
+		return
+	}
+	s.LockedEffectivePeriodS = s.BasePeriodS + s.LockedDeltaS
+	if s.LockedEffectivePeriodS <= 0 || math.IsNaN(s.LockedEffectivePeriodS) || math.IsInf(s.LockedEffectivePeriodS, 0) {
+		s.LockedDeltaS = 0
+		s.LockedEffectivePeriodS = s.BasePeriodS
+	}
+}
+
+func (s *SyncState) SelectOperationalPeriod() (periodS float64, source string, candidateDrives bool) {
+	if s.BasePeriodS <= 0 || math.IsNaN(s.BasePeriodS) || math.IsInf(s.BasePeriodS, 0) {
+		return 0, "unavailable", false
+	}
+	switch s.RefinedState {
+	case RefinedStateLocked:
+		period := s.BasePeriodS + s.LockedDeltaS
+		if period > 0 && !math.IsNaN(period) && !math.IsInf(period, 0) {
+			return period, "go_refined_locked", false
+		}
+	case RefinedStateDriftTracking:
+		period := s.BasePeriodS + s.LockedDeltaS + s.DriftDeltaS
+		if period > 0 && !math.IsNaN(period) && !math.IsInf(period, 0) {
+			return period, "go_refined_drift_tracking", false
+		}
+	}
+	return s.BasePeriodS, "df_alignment", false
+}
+
+func (s *SyncState) refreshOperationalPeriodLocked() {
+	s.refreshCandidateEffectivePeriodLocked()
+	s.refreshLockedEffectivePeriodLocked()
+	period, source, candidateDrives := s.SelectOperationalPeriod()
+	s.OperationalEffectivePeriodS = period
+	s.EffectivePeriodS = period
+	s.PeriodS = period
+	s.OperationalPeriodSource = source
+	s.CandidateDeltaDrivesOperationalPeriod = candidateDrives
+	if source == "df_alignment" {
+		s.PeriodSource = "df_alignment"
+	} else {
+		s.PeriodSource = source
+	}
+}
+
+func (s *SyncState) candidateStableStepThresholdLocked() float64 {
+	if s.BasePeriodS <= 0 {
+		return 0
+	}
+	slew := s.BasePeriodS * refinementSlewFractionPerStep
+	threshold := slew * refinedCandidateStableStepFrac
+	if threshold < 1e-9 {
+		threshold = 1e-9
+	}
+	return threshold
+}
+
+func (s *SyncState) updateCandidateStabilityLocked(step float64) {
+	s.CandidateStableDeltaLastStepS = step
+	threshold := s.candidateStableStepThresholdLocked()
+	if threshold <= 0 {
+		s.CandidateStableDeltaStepStreak = 0
+		s.CandidateStableDeltaWindowPass = false
+		return
+	}
+	if math.Abs(step) <= threshold && math.Abs(s.CandidateDeltaS) > 0 {
+		s.CandidateStableDeltaStepStreak++
+	} else {
+		s.CandidateStableDeltaStepStreak = 0
+	}
+	s.CandidateStableDeltaWindowPass = s.CandidateStableDeltaStepStreak >= refinedCandidateStableRequired
+}
+
+func (s *SyncState) df11VerificationAvailableLocked() bool {
+	switch s.DF11VerificationState {
+	case DF11VerificationRefinedBetter, DF11VerificationRefinedWorse, DF11VerificationTie, DF11VerificationInsufficient:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SyncState) df11VerificationStaleLocked(nowUnix float64) bool {
+	if s.DF11VerificationUpdatedUnix <= 0 {
+		return true
+	}
+	age := nowUnix - s.DF11VerificationUpdatedUnix
+	return age > df11VerificationStaleMaxS
+}
+
+func (s *SyncState) candidateObservationReadyLocked() bool {
+	return s.CandidateStableDeltaWindowPass && s.CandidateDeltaS != 0
+}
+
+func (s *SyncState) candidateInternalGatePassesLocked() (bool, string) {
+	if s.BasePeriodS <= 0 {
+		return false, "missing_df_base_period"
+	}
+	if s.LastUpdateEpochDominantAircraftCount <= 0 && s.FitICAOCount <= 0 {
+		return false, "no_dominant_family"
+	}
+	if !s.LastUpdateEpochStrictGatePass {
+		return false, "strict_gate_failed"
+	}
+	if s.SyncQuality < 0.3 {
+		return false, "quality_gate_failed"
+	}
+	if s.Holdover {
+		return false, "holdover"
+	}
+	if s.PeriodRejectReason != "" {
+		return false, s.PeriodRejectReason
+	}
+	switch s.PeriodRefinementStatus {
+	case "held", "applied_slew_limited":
+	default:
+		return false, "refinement_gates_failed"
+	}
+	if !s.CandidateStableDeltaWindowPass {
+		return false, "candidate_delta_not_stable"
+	}
+	if s.CandidateObservingFitEpochID != 0 && s.FitEpochID != s.CandidateObservingFitEpochID {
+		return false, "candidate_window_invalidated_fit_epoch_reset"
+	}
+	if s.CandidateObservingBasePeriodS > 0 {
+		rel := math.Abs(s.BasePeriodS-s.CandidateObservingBasePeriodS) / math.Max(s.BasePeriodS, s.CandidateObservingBasePeriodS)
+		if rel > fitEpochBaseRelChangeThreshold {
+			return false, "candidate_window_invalidated_base_period_change"
+		}
+	}
+	return true, "ok"
+}
+
+func (s *SyncState) candidateDF11GatePassesLocked(nowUnix float64) (bool, string) {
+	if !s.df11VerificationAvailableLocked() {
+		return false, "candidate_verification_unavailable"
+	}
+	if s.df11VerificationStaleLocked(nowUnix) {
+		return false, "candidate_verification_stale"
+	}
+	if s.DF11VerificationState != DF11VerificationRefinedBetter {
+		if s.DF11VerificationState == DF11VerificationRefinedWorse {
+			return false, "df11_refined_worse_than_base"
+		}
+		return false, "df11_verification_not_refined_better"
+	}
+	if s.DF11VerificationSampleCount < df11VerificationMinSamples {
+		return false, "df11_insufficient_verification"
+	}
+	if s.DF11VerificationReason != "ok" {
+		return false, s.DF11VerificationReason
+	}
+	if s.DF11VerificationConfidence != "medium" && s.DF11VerificationConfidence != "high" {
+		return false, "df11_verification_low_confidence"
+	}
+	if !s.DF11VerificationCandidateBetterThanBase {
+		return false, "df11_candidate_not_better_than_base"
+	}
+	return true, "ok"
+}
+
+func (s *SyncState) candidateShouldReturnToRefiningLocked(reason string) bool {
+	switch reason {
+	case "candidate_delta_not_stable",
+		"candidate_window_invalidated_fit_epoch_reset",
+		"candidate_window_invalidated_base_period_change",
+		"refinement_out_of_bounds":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SyncState) enterCandidateObservingLocked(reason string, nowUnix float64) {
+	if s.RefinedState != RefinedStateCandidateObserving {
+		s.CandidateObservingStartedUnix = nowUnix
+		s.CandidateObservingFitEpochID = s.FitEpochID
+		s.CandidateObservingBasePeriodS = s.BasePeriodS
+	}
+	s.clearCandidateVerificationWindowLocked()
+	s.setRefinedState(RefinedStateCandidateObserving, reason)
+}
+
+func (s *SyncState) enterCandidateVerifyingLocked(reason string, nowUnix float64) {
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		s.CandidateVerificationStartedUnix = nowUnix
+	}
+	s.CandidateVerificationFitEpochID = s.FitEpochID
+	s.CandidateVerificationBasePeriodS = s.BasePeriodS
+	s.CandidateVerifyEntryReason = reason
+	if s.CandidateVerificationBlockedReason == "" {
+		s.CandidateVerificationBlockedReason = "candidate_verification_unavailable"
+	}
+	s.setRefinedState(RefinedStateCandidateVerifying, reason)
+}
+
+func (s *SyncState) refreshCandidateGateDiagnosticsLocked(nowUnix float64) {
+	internalPass, internalReason := s.candidateInternalGatePassesLocked()
+	s.CandidateInternalGatePass = internalPass
+	if internalPass {
+		s.CandidateInternalGateFirstFailed = ""
+	} else {
+		s.CandidateInternalGateFirstFailed = internalReason
+	}
+	s.CandidateLockEligible = internalPass
+	s.CandidateStrictGatePass = s.LastUpdateEpochStrictGatePass
+	s.CandidateRefinementGatePass = s.PeriodRejectReason == "" && (s.PeriodRefinementStatus == "held" || s.PeriodRefinementStatus == "applied_slew_limited")
+	s.CandidateResetRebaseInvalidated = internalReason == "candidate_window_invalidated_fit_epoch_reset" || internalReason == "candidate_window_invalidated_base_period_change"
+	df11Pass, _ := s.candidateDF11GatePassesLocked(nowUnix)
+	s.CandidateDF11GatePass = df11Pass
+}
+
+func (s *SyncState) refinementStatusRawLocked() string {
+	return s.PeriodRefinementStatus
+}
+
+func (s *SyncState) refinementOutOfBoundsActiveLocked() bool {
+	return s.PeriodRefinementStatus == "proposed_out_of_bounds_decay" || s.PeriodRejectReason == "refinement_out_of_bounds"
+}
+
+func (s *SyncState) refinementResetRebaseActiveLocked() bool {
+	if s.CandidateResetRebaseInvalidated {
+		return true
+	}
+	return s.PeriodRefinementStatus == "reset_invalid_effective_period"
+}
+
+func (s *SyncState) refinementFitStatusLocked() string {
+	if s.Holdover || s.PeriodRefinementStatus == "holdover" {
+		return "unavailable"
+	}
+	if s.refinementOutOfBoundsActiveLocked() {
+		return "out_of_bounds"
+	}
+	if s.refinementResetRebaseActiveLocked() {
+		return "reset_rebase_pending"
+	}
+	switch s.PeriodRefinementStatus {
+	case "held", "applied_slew_limited", "base_only", "stable":
+		return "stable"
+	case "insufficient_history", "insufficient_span", "insufficient_icaos":
+		return "insufficient_history"
+	case "missing_df_base_period", "no_reference", "":
+		return "unavailable"
+	default:
+		return "unstable"
+	}
+}
+
+func (s *SyncState) refinementStatusDisplayLocked() string {
+	if s.Holdover || s.PeriodRefinementStatus == "holdover" {
+		return "holdover"
+	}
+	switch s.refinementFitStatusLocked() {
+	case "stable":
+		return "stable"
+	case "insufficient_history":
+		return "insufficient_history"
+	case "reset_rebase_pending":
+		return "reset_rebase_pending"
+	case "out_of_bounds":
+		return "out_of_bounds"
+	case "unavailable":
+		return "unavailable"
+	default:
+		return "unstable"
+	}
+}
+
+func (s *SyncState) refinementSlopeGatePassLocked() bool {
+	switch s.PeriodRefinementStatus {
+	case "held", "applied_slew_limited", "base_only", "stable", "proposed_out_of_bounds_decay":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SyncState) refinementCandidateStabilityPassLocked() bool {
+	return s.CandidateStableDeltaWindowPass && s.CandidateDeltaS != 0
+}
+
+func (s *SyncState) refinementLockBlockReasonLocked() string {
+	if s.CandidateRefinementGatePass {
+		return ""
+	}
+	if s.refinementResetRebaseActiveLocked() {
+		return "reset_rebase_pending"
+	}
+	if s.refinementOutOfBoundsActiveLocked() {
+		return "refinement_out_of_bounds"
+	}
+	switch s.PeriodRefinementStatus {
+	case "base_only":
+		return "refinement_status_base_only"
+	case "stable":
+		return "refinement_status_stable_display_only"
+	case "insufficient_history", "insufficient_span", "insufficient_icaos":
+		return s.PeriodRefinementStatus
+	case "missing_df_base_period", "no_reference", "no_dominant_family":
+		return s.PeriodRefinementStatus
+	case "fit_invalid_decay":
+		if s.PeriodRejectReason != "" {
+			return s.PeriodRejectReason
+		}
+		if s.RefinementLastRejectReason != "" {
+			return s.RefinementLastRejectReason
+		}
+		return "fit_invalid_decay"
+	case "all_rejected":
+		if s.RefinementLastRejectReason != "" {
+			return s.RefinementLastRejectReason
+		}
+		return "all_rejected"
+	case "reset_invalid_effective_period":
+		return "invalid_effective_period"
+	case "":
+		return "unknown"
+	default:
+		if s.PeriodRejectReason != "" {
+			return s.PeriodRejectReason
+		}
+		return s.PeriodRefinementStatus
+	}
+}
+
+func (s *SyncState) promotionGatePassesLocked() (bool, string) {
+	if s.RefinedState != RefinedStateCandidateVerifying {
+		return false, "not_candidate_verifying"
+	}
+	if ok, reason := s.candidateInternalGatePassesLocked(); !ok {
+		return false, reason
+	}
+	if s.CandidateVerificationFitEpochID != 0 && s.FitEpochID != s.CandidateVerificationFitEpochID {
+		return false, "candidate_window_invalidated_fit_epoch_reset"
+	}
+	if s.CandidateVerificationBasePeriodS > 0 {
+		rel := math.Abs(s.BasePeriodS-s.CandidateVerificationBasePeriodS) / math.Max(s.BasePeriodS, s.CandidateVerificationBasePeriodS)
+		if rel > fitEpochBaseRelChangeThreshold {
+			return false, "candidate_window_invalidated_base_period_change"
+		}
+	}
+	return s.candidateDF11GatePassesLocked(rcclock.UnixSeconds())
+}
+
+func (s *SyncState) acquireRefinedLockLocked(reason string) {
+	nowUnix := rcclock.UnixSeconds()
+	s.LockedDeltaS = s.CandidateDeltaS
+	s.RefinedLockEpochUS = s.CandidateEpochUS
+	s.RefinedLockUnix = nowUnix
+	s.RefinedLockReason = reason
+	s.RefinedLockLostReason = ""
+	s.RefinedLockDF11ScoreDelta = s.DF11VerificationScoreDelta
+	s.RefinedLockDF11SampleCount = s.DF11VerificationSampleCount
+	s.setRefinedState(RefinedStateLocked, reason)
+	s.clearRefinedLockTransitionFlagsLocked()
+	s.RefinedLockAcquired = true
+	s.refreshOperationalPeriodLocked()
+}
+
+func (s *SyncState) demoteRefinedLockLocked(state RefinedState, reason string, demoteToBase bool) {
+	if state == "" {
+		state = RefinedStateDegraded
+	}
+	s.RefinedDegradedReason = reason
+	s.RefinedLockLostReason = reason
+	s.clearCandidateObservationWindowLocked()
+	s.clearRefinedLockTransitionFlagsLocked()
+	s.RefinedLockLost = true
+	s.RefinedLockDemoteToBase = demoteToBase
+	if state == RefinedStateBaseOnly {
+		s.setRefinedState(RefinedStateBaseOnly, reason)
+	} else {
+		s.setRefinedState(state, reason)
+	}
+	s.refreshOperationalPeriodLocked()
+}
+
+func (s *SyncState) reconcileRefinedStateMachineLocked() {
+	nowUnix := rcclock.UnixSeconds()
+	defer s.refreshCandidateGateDiagnosticsLocked(nowUnix)
+	if s.Holdover {
+		if s.RefinedState == RefinedStateLocked || s.RefinedState == RefinedStateDriftTracking || s.RefinedLockLostReason == "holdover_started" {
+			s.RefinedLockLost = true
+			s.RefinedLockLostReason = "holdover_started"
+			s.RefinedLockDemoteToBase = true
+		}
+		return
+	}
+	s.clearRefinedLockTransitionFlagsLocked()
+	switch s.RefinedState {
+	case RefinedStateLocked, RefinedStateDriftTracking:
+		if s.DF11VerificationState == DF11VerificationRefinedWorse {
+			s.demoteRefinedLockLocked(RefinedStateDegraded, "df11_refined_worse_than_base", true)
+			return
+		}
+		if !s.df11VerificationAvailableLocked() {
+			s.demoteRefinedLockLocked(RefinedStateDegraded, "candidate_verification_unavailable", true)
+			return
+		}
+		if s.df11VerificationStaleLocked(rcclock.UnixSeconds()) {
+			s.demoteRefinedLockLocked(RefinedStateDegraded, "candidate_verification_stale", true)
+			return
+		}
+		if s.FitEpochID != 0 && s.CandidateVerificationFitEpochID != 0 && s.FitEpochID != s.CandidateVerificationFitEpochID {
+			s.demoteRefinedLockLocked(RefinedStateBaseOnly, "fit_epoch_reset_invalidated_lock", true)
+			return
+		}
+		if s.CandidateVerificationBasePeriodS > 0 {
+			rel := math.Abs(s.BasePeriodS-s.CandidateVerificationBasePeriodS) / math.Max(s.BasePeriodS, s.CandidateVerificationBasePeriodS)
+			if rel > fitEpochBaseRelChangeThreshold {
+				s.demoteRefinedLockLocked(RefinedStateBaseOnly, "base_period_changed_invalidated_lock", true)
+				return
+			}
+		}
+		if math.Abs(s.CandidateDeltaS-s.LockedDeltaS) > s.candidateStableStepThresholdLocked()*4.0 {
+			s.demoteRefinedLockLocked(RefinedStateDegraded, "candidate_delta_diverged_from_lock", true)
+			return
+		}
+	case RefinedStateCandidateRefining, RefinedStateBaseOnly, RefinedStateDegraded:
+		if s.candidateObservationReadyLocked() {
+			s.enterCandidateObservingLocked("candidate_observing_external_verification", nowUnix)
+			s.CandidateVerificationBlockedReason = "candidate_verification_unavailable"
+		}
+	case RefinedStateCandidateObserving:
+		if !s.candidateObservationReadyLocked() {
+			s.clearCandidateObservationWindowLocked()
+			s.setRefinedState(RefinedStateCandidateRefining, "candidate_delta_not_stable")
+			return
+		}
+		if ok, reason := s.candidateInternalGatePassesLocked(); ok {
+			s.enterCandidateVerifyingLocked("df11_verification_pending", nowUnix)
+			return
+		} else {
+			s.RefinedStateReason = reason
+			s.CandidateVerificationBlockedReason = reason
+			if s.candidateShouldReturnToRefiningLocked(reason) {
+				s.clearCandidateObservationWindowLocked()
+				s.setRefinedState(RefinedStateCandidateRefining, reason)
+			}
+		}
+	case RefinedStateCandidateVerifying:
+		if !s.candidateObservationReadyLocked() {
+			s.clearCandidateObservationWindowLocked()
+			s.setRefinedState(RefinedStateCandidateRefining, "candidate_delta_not_stable")
+			return
+		}
+		if s.CandidateObservingFitEpochID == 0 {
+			s.CandidateObservingFitEpochID = s.FitEpochID
+		}
+		if s.CandidateObservingBasePeriodS <= 0 {
+			s.CandidateObservingBasePeriodS = s.BasePeriodS
+		}
+		if s.CandidateVerificationFitEpochID == 0 {
+			s.CandidateVerificationFitEpochID = s.FitEpochID
+		}
+		if s.CandidateVerificationBasePeriodS <= 0 {
+			s.CandidateVerificationBasePeriodS = s.BasePeriodS
+		}
+		if ok, reason := s.candidateInternalGatePassesLocked(); !ok {
+			s.CandidateVerificationBlockedReason = reason
+			if s.candidateShouldReturnToRefiningLocked(reason) {
+				s.clearCandidateObservationWindowLocked()
+				s.setRefinedState(RefinedStateCandidateRefining, reason)
+				return
+			}
+			s.enterCandidateObservingLocked(reason, nowUnix)
+			s.CandidateVerificationBlockedReason = reason
+			return
+		}
+		if ok, reason := s.promotionGatePassesLocked(); ok {
+			s.acquireRefinedLockLocked("df11_verified_refined_better")
+			return
+		} else {
+			s.CandidateVerificationBlockedReason = reason
+			s.RefinedStateReason = reason
+		}
 	}
 }
 
 func (s *SyncState) enterHoldover(reason string) {
+	if s.RefinedState == RefinedStateLocked || s.RefinedState == RefinedStateDriftTracking {
+		s.RefinedLockLost = true
+		s.RefinedLockLostReason = "holdover_started"
+		s.RefinedLockDemoteToBase = true
+	}
+	if !s.Holdover {
+		s.HoldoverEnteredUnix = rcclock.UnixSeconds()
+	}
 	s.Holdover = true
+	s.setRefinedState(RefinedStateHoldover, reason)
+	s.refreshOperationalPeriodLocked()
 	s.HoldoverReason = reason
 	if reason != "" {
 		s.HoldoverReasonCounts[reason] = s.HoldoverReasonCounts[reason] + 1
@@ -365,7 +1243,7 @@ func (s *SyncState) setUpdateEpochDiagnostics(candidateEpochUS, observedDeg, pre
 	s.HardRejectTransitionConsecutiveBefore = s.ConsecutiveHardResidualRejects
 	s.HardRejectTransitionConsecutiveAfter = s.ConsecutiveHardResidualRejects
 	s.HardRejectGateReason = ""
-	nowUnix := float64(time.Now().UnixNano()) / 1e9
+	nowUnix := rcclock.UnixSeconds()
 	if s.LastAcceptedEpochAtUnix > 0 {
 		age := nowUnix - s.LastAcceptedEpochAtUnix
 		if age < 0 {
@@ -396,18 +1274,16 @@ func (s *SyncState) setUpdateEpochDiagnostics(candidateEpochUS, observedDeg, pre
 }
 
 func (s *SyncState) canReacquireInHoldover(periodS float64, nAircraft int, refPosAgeS float64, refICAO uint32) bool {
-	if periodS <= 0 || math.IsNaN(periodS) || math.IsInf(periodS, 0) {
-		return false
-	}
-	if refICAO == 0 {
-		return false
-	}
-	if refPosAgeS < 0 || math.IsNaN(refPosAgeS) || math.IsInf(refPosAgeS, 0) || refPosAgeS > refinementStalePositionMaxS {
-		return false
-	}
-	if nAircraft < 2 {
-		return false
-	}
+	return s.updateReacquireDiagnosticsLocked(periodS, nAircraft, refPosAgeS, refICAO, true)
+}
+
+func (s *SyncState) updateReacquireDiagnosticsLocked(periodS float64, nAircraft int, refPosAgeS float64, refICAO uint32, hardRejectConditionOK bool) bool {
+	periodOK := periodS > 0 && !math.IsNaN(periodS) && !math.IsInf(periodS, 0)
+	refOK := refICAO != 0
+	refPresent := refPosAgeS >= 0 && !math.IsNaN(refPosAgeS) && !math.IsInf(refPosAgeS, 0)
+	refFresh := refPresent && refPosAgeS <= refinementStalePositionMaxS
+	minAircraft := 2
+	aircraftOK := nAircraft >= minAircraft
 	obsCount := s.FitObservationCount
 	if s.ReacquireSupportObservationCount > obsCount {
 		obsCount = s.ReacquireSupportObservationCount
@@ -416,10 +1292,54 @@ func (s *SyncState) canReacquireInHoldover(periodS float64, nAircraft int, refPo
 	if s.ReacquireSupportICAOCount > icaoCount {
 		icaoCount = s.ReacquireSupportICAOCount
 	}
-	if obsCount < reacquireMinFitObs || icaoCount < reacquireMinFitICAOs {
-		return false
+	fitSupportOK := obsCount >= reacquireMinFitObs && icaoCount >= reacquireMinFitICAOs
+	s.ReacquireValidRefICAO = refOK
+	s.ReacquireRefPositionPresent = refPresent
+	s.ReacquireRefPosAgeS = refPosAgeS
+	s.ReacquireRefPosAgeLimitS = refinementStalePositionMaxS
+	s.ReacquireRefPosFresh = refFresh
+	s.ReacquireNAircraft = nAircraft
+	s.ReacquireMinAircraft = minAircraft
+	s.ReacquireAircraftCountOK = aircraftOK
+	s.ReacquireSupportObservationCount = obsCount
+	s.ReacquireSupportICAOCount = icaoCount
+	s.ReacquireFitSupportOK = fitSupportOK
+	s.ReacquireHardRejectStreak = s.ConsecutiveHardResidualRejects
+	s.ReacquireMinHardRejectStreak = reacquireMinConsecutiveHardRejects
+	s.ReacquireHardRejectConditionOK = hardRejectConditionOK
+	s.ReacquireTemporalPending = false
+	s.ReacquireHiddenGateName = ""
+	s.ReacquireFirstFailedGate = ""
+	switch {
+	case !periodOK:
+		s.ReacquireFirstFailedGate = "reacquire_period_valid"
+	case !refOK:
+		s.ReacquireFirstFailedGate = "reacquire_valid_ref_icao"
+	case !refPresent:
+		s.ReacquireFirstFailedGate = "reacquire_ref_position_present"
+	case !refFresh:
+		s.ReacquireFirstFailedGate = "reacquire_ref_pos_fresh"
+	case !aircraftOK:
+		s.ReacquireFirstFailedGate = "reacquire_aircraft_count"
+	case !fitSupportOK:
+		s.ReacquireFirstFailedGate = "reacquire_fit_support"
+	case !hardRejectConditionOK:
+		s.ReacquireFirstFailedGate = "reacquire_hard_reject_condition"
+		s.ReacquireHiddenGateName = "reacquire_hard_reject_condition"
+		s.ReacquireTemporalPending = true
 	}
-	return true
+	supportOK := periodOK && refOK && refPresent && refFresh && aircraftOK && fitSupportOK
+	if supportOK && hardRejectConditionOK {
+		s.ReacquireExitDecision = "reacquired_provisional"
+		s.ReacquireExitDecisionReason = "all_reacquire_gates_passed"
+	} else if s.ReacquireTemporalPending {
+		s.ReacquireExitDecision = "pending"
+		s.ReacquireExitDecisionReason = s.ReacquireFirstFailedGate
+	} else {
+		s.ReacquireExitDecision = "blocked"
+		s.ReacquireExitDecisionReason = s.ReacquireFirstFailedGate
+	}
+	return supportOK
 }
 
 func (s *SyncState) hasStrongResidualSupport() bool {
@@ -471,6 +1391,8 @@ func (s *SyncState) resetFitEpochLocked(reason string) {
 	s.fitEpochLastEpochUS = 0
 	s.ProposedDeltaS = 0
 	s.AppliedDeltaS = 0
+	s.refreshCandidateEffectivePeriodLocked()
+	s.refreshOperationalPeriodLocked()
 	s.LastSlewLimited = false
 	s.LastHardBound = false
 	s.HardBoundReason = ""
@@ -491,7 +1413,7 @@ func (s *SyncState) startFitEpochIfNeededLocked(ctx fitEpochContext) {
 		s.FitSegmentCount = 1
 	}
 	if s.FitEpochStartedUnix <= 0 {
-		nowUnix := float64(time.Now().UnixNano()) / 1e9
+		nowUnix := rcclock.UnixSeconds()
 		s.FitEpochStartedUnix = nowUnix
 		s.fitEpochFirstEpochUS = ctx.epochUS
 		s.fitEpochLastEpochUS = ctx.epochUS
@@ -510,7 +1432,7 @@ func (s *SyncState) startFitEpochIfNeededLocked(ctx fitEpochContext) {
 func (s *SyncState) rotateFitEpochLocked(reason string, ctx fitEpochContext) {
 	s.resetFitEpochLocked(reason)
 	s.FitEpochResetCountByReason[reason] = s.FitEpochResetCountByReason[reason] + 1
-	s.LastFitEpochResetUnix = float64(time.Now().UnixNano()) / 1e9
+	s.LastFitEpochResetUnix = rcclock.UnixSeconds()
 	s.FitEpochID++
 	s.FitEpochStartedUnix = 0
 	s.FitEpochResetReason = reason
@@ -544,6 +1466,8 @@ func (s *SyncState) reacquireClearSlopeFitHistoryLocked() {
 	s.fitEpochLastEpochUS = 0
 	s.ProposedDeltaS = 0
 	s.AppliedDeltaS = 0
+	s.refreshCandidateEffectivePeriodLocked()
+	s.refreshOperationalPeriodLocked()
 	s.LastSlewLimited = false
 	s.LastHardBound = false
 	s.HardBoundReason = ""
@@ -554,7 +1478,7 @@ func (s *SyncState) reacquireClearSlopeFitHistoryLocked() {
 	s.FitObservationsRejectedSinceReset = 0
 	s.LastFitObservationRejectReason = ""
 	s.FitEpochResetCountByReason["phase_epoch_reacquired"] = s.FitEpochResetCountByReason["phase_epoch_reacquired"] + 1
-	s.LastFitEpochResetUnix = float64(time.Now().UnixNano()) / 1e9
+	s.LastFitEpochResetUnix = rcclock.UnixSeconds()
 }
 
 func (s *SyncState) maybeResetFitEpochLocked(ctx fitEpochContext) {
@@ -688,7 +1612,10 @@ func (s *SyncState) markFitEpochObservationLocked(epochUS float64, referenceICAO
 
 func (s *SyncState) updateHardBoundDiagnosticsLocked(absBound float64, hardBoundReason string) {
 	base := s.BasePeriodS
-	effective := base + s.PeriodDeltaS
+	effective := s.OperationalEffectivePeriodS
+	if effective <= 0 {
+		effective, _, _ = s.SelectOperationalPeriod()
+	}
 	s.DFBasePeriodS = base
 	s.HardBoundLimitS = absBound
 	s.HardBoundLimitPPM = refinementAbsBoundFraction * 1e6
@@ -696,15 +1623,15 @@ func (s *SyncState) updateHardBoundDiagnosticsLocked(absBound float64, hardBound
 	s.RequestedDeltaS = s.ProposedDeltaS
 	if base > 0 {
 		s.RequestedDeltaPPM = s.ProposedDeltaS / base * 1e6
-		s.CurrentDeltaPPM = s.PeriodDeltaS / base * 1e6
-		s.DeltaToBasePPM = s.PeriodDeltaS / base * 1e6
+		s.CurrentDeltaPPM = s.CandidateDeltaS / base * 1e6
+		s.DeltaToBasePPM = (effective - base) / base * 1e6
 	} else {
 		s.RequestedDeltaPPM = 0
 		s.CurrentDeltaPPM = 0
 		s.DeltaToBasePPM = 0
 	}
-	s.CurrentDeltaS = s.PeriodDeltaS
-	s.DeltaToBaseS = s.PeriodDeltaS
+	s.CurrentDeltaS = s.CandidateDeltaS
+	s.DeltaToBaseS = effective - base
 	s.PeriodDisagreementS = effective - base
 	if base > 0 {
 		s.PeriodDisagreementPPM = s.PeriodDisagreementS / base * 1e6
@@ -762,10 +1689,17 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.LastUpdateEpochStrictGatePass = false
 	if periodS <= 0 || math.IsNaN(periodS) || math.IsInf(periodS, 0) {
 		s.enterHoldover("missing_df_base_period")
+		s.reconcileRefinedStateMachineLocked()
 		s.PeriodRejectReason = "missing_df_base_period"
 		s.PeriodRefinementStatus = "missing_df_base_period"
 		s.PeriodDeltaS = 0
+		s.CandidateDeltaS = 0
+		s.CandidateEffectivePeriodS = 0
+		s.LockedDeltaS = 0
+		s.LockedEffectivePeriodS = 0
+		s.DriftDeltaS = 0
 		s.EffectivePeriodS = 0
+		s.OperationalEffectivePeriodS = 0
 		s.PeriodS = 0
 		s.ResidualSlopeDegPerS = 0
 		return s.rejectUpdateEpoch("missing_df_base_period")
@@ -776,6 +1710,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	// Note: -1.0 would pass the gate checks below (−1 ≤ 8), so intercept here.
 	if refPosAgeS < 0 {
 		s.enterHoldover("missing_reference_position")
+		s.reconcileRefinedStateMachineLocked()
 		return s.rejectUpdateEpoch("missing_reference_position")
 	}
 
@@ -793,6 +1728,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 		} else {
 			s.enterHoldover("stale_reference_position")
 		}
+		s.reconcileRefinedStateMachineLocked()
 		if nAircraft < 2 {
 			return s.rejectUpdateEpoch("insufficient_aircraft")
 		}
@@ -827,20 +1763,23 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 		s.HardRejectGateReason = "wrapped_abs_residual_gt_50deg"
 		if s.Holdover {
 			s.enterHoldover("hard_residual_reject_holdover")
-			if s.canReacquireInHoldover(periodS, nAircraft, refPosAgeS, refICAO) &&
-				(s.ConsecutiveHardResidualRejects >= reacquireMinConsecutiveHardRejects ||
-					(s.ConsecutiveHardResidualRejects >= reacquireFallbackHardRejects && s.LastAcceptedEpochAgeS >= reacquireFallbackNoAcceptAgeS)) {
+			hardRejectConditionOK := s.ConsecutiveHardResidualRejects >= reacquireMinConsecutiveHardRejects ||
+				(s.ConsecutiveHardResidualRejects >= reacquireFallbackHardRejects && s.LastAcceptedEpochAgeS >= reacquireFallbackNoAcceptAgeS)
+			canReacquire := s.updateReacquireDiagnosticsLocked(periodS, nAircraft, refPosAgeS, refICAO, hardRejectConditionOK)
+			if canReacquire && hardRejectConditionOK {
 				s.PhaseEpochUS = newEpochUS
 				s.PhaseOffsetDeg = wrap360(newOffsetDeg)
 				s.SyncQuality = quality
 				s.Holdover = false
 				s.HoldoverReason = "reacquired_provisional"
+				s.setRefinedState(RefinedStateCandidateRefining, "reacquired_provisional")
+				s.refreshOperationalPeriodLocked()
 				s.LastUpdateEpochStrictGatePass = false
 				s.ReacquiredProvisional = true
 				s.LastUpdateEpochOutcome = "provisional_reacquire"
 				s.UpdateEpochAccepts++
 				s.LastUpdateEpochRejectReason = ""
-				s.LastUpdated = time.Now()
+				s.LastUpdated = rcclock.Now()
 				s.LastAcceptedEpochUS = newEpochUS
 				s.LastAcceptedEpochAtUnix = float64(s.LastUpdated.UnixNano()) / 1e9
 				s.ConsecutiveHardResidualRejects = 0
@@ -861,6 +1800,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 		} else {
 			s.HardRejectEnteredHoldover = true
 			s.enterHoldover("hard_residual_reject")
+			s.reconcileRefinedStateMachineLocked()
 		}
 		return s.rejectUpdateEpoch("hard_residual_reject")
 	}
@@ -878,6 +1818,9 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.setPhaseOffsetBlendDiagnostics(existingAtNewEpoch, newOffsetDeg, blendedOffset)
 
 	s.BasePeriodS = periodS
+	if !s.Holdover && (s.RefinedState == "" || s.RefinedState == RefinedStateBaseOnly) {
+		s.setRefinedState(RefinedStateCandidateRefining, "candidate_refinement_observing")
+	}
 	s.maybeResetFitEpochLocked(fitEpochContext{
 		epochUS:            newEpochUS,
 		residualBasis:      "observed_minus_predicted",
@@ -892,18 +1835,10 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.markFitEpochObservationLocked(newEpochUS, refICAO, blendedOffset, s.BasePeriodS, s.Holdover, "go_refiner_active")
 	s.RefinementReferenceUpdates++
 	s.applyBoundedPeriodRefinement()
-	s.EffectivePeriodS = s.BasePeriodS + s.PeriodDeltaS
-	if s.EffectivePeriodS <= 0 {
-		s.EffectivePeriodS = s.BasePeriodS
-		s.PeriodDeltaS = 0
+	s.refreshOperationalPeriodLocked()
+	if s.OperationalEffectivePeriodS <= 0 {
 		s.PeriodRefinementStatus = "reset_invalid_effective_period"
 		s.PeriodRejectReason = "invalid_effective_period"
-	}
-	s.PeriodS = s.EffectivePeriodS
-	if math.Abs(s.PeriodDeltaS) > 1e-12 {
-		s.PeriodSource = "df_alignment_plus_residual_slope"
-	} else {
-		s.PeriodSource = "df_alignment"
 	}
 	s.PeriodAgreesWithDF = true
 	s.PhaseEpochUS = newEpochUS
@@ -921,16 +1856,51 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.LastUpdateEpochRejectReason = ""
 	s.LastUpdateEpochStrictGatePass = strictEligible
 	s.LastAcceptedEpochUS = newEpochUS
-	s.LastAcceptedEpochAtUnix = float64(time.Now().UnixNano()) / 1e9
+	s.LastAcceptedEpochAtUnix = rcclock.UnixSeconds()
 	s.ConsecutiveHardResidualRejects = 0
 	s.LastAcceptedEpochAgeS = 0
 	s.SyncEpochAgeS = 0
-	s.LastUpdated = time.Now()
+	s.LastUpdated = rcclock.Now()
+	s.reconcileRefinedStateMachineLocked()
 	return true
 }
 
 func (s *SyncState) resetPeriodRefinement(reason string) {
+	preserveLockedDelta := s.LockedDeltaS
+	preserveLockEpochUS := s.RefinedLockEpochUS
+	preserveLockUnix := s.RefinedLockUnix
+	preserveLockReason := s.RefinedLockReason
+	preserveLockScoreDelta := s.RefinedLockDF11ScoreDelta
+	preserveLockSampleCount := s.RefinedLockDF11SampleCount
+	keepLockedDiagnostics := preserveLockedDelta != 0 || preserveLockEpochUS > 0 || preserveLockUnix > 0
 	s.PeriodDeltaS = 0
+	s.CandidateDeltaS = 0
+	s.CandidateEffectivePeriodS = s.BasePeriodS
+	if keepLockedDiagnostics {
+		s.LockedDeltaS = preserveLockedDelta
+		s.LockedEffectivePeriodS = s.BasePeriodS + preserveLockedDelta
+		s.RefinedLockEpochUS = preserveLockEpochUS
+		s.RefinedLockUnix = preserveLockUnix
+		s.RefinedLockReason = preserveLockReason
+		s.RefinedLockDF11ScoreDelta = preserveLockScoreDelta
+		s.RefinedLockDF11SampleCount = preserveLockSampleCount
+	} else {
+		s.LockedDeltaS = 0
+		s.LockedEffectivePeriodS = s.BasePeriodS
+		s.RefinedLockEpochUS = 0
+		s.RefinedLockUnix = 0
+		s.RefinedLockReason = ""
+		s.RefinedLockDF11ScoreDelta = 0
+		s.RefinedLockDF11SampleCount = 0
+	}
+	s.DriftDeltaS = 0
+	s.OperationalEffectivePeriodS = s.BasePeriodS
+	s.CandidateDeltaDrivesOperationalPeriod = false
+	if reason == "holdover" {
+		s.setRefinedState(RefinedStateHoldover, reason)
+	} else {
+		s.setRefinedState(RefinedStateBaseOnly, reason)
+	}
 	s.ResidualSlopeDegPerS = 0
 	s.PeriodRefinementStatus = reason
 	s.PeriodRejectReason = ""
@@ -938,6 +1908,7 @@ func (s *SyncState) resetPeriodRefinement(reason string) {
 	s.EffectivePeriodS = s.BasePeriodS
 	s.PeriodS = s.EffectivePeriodS
 	s.PeriodSource = "df_alignment"
+	s.OperationalPeriodSource = "df_alignment"
 	s.FitEligibleObservations = 0
 	s.FitRejectedObservations = 0
 	s.ProposedDeltaS = 0
@@ -963,6 +1934,10 @@ func (s *SyncState) resetPeriodRefinement(reason string) {
 	s.PeriodDisagreementPPM = 0
 	s.ResidualSlopeEMADegPerS = 0
 	s.ResidualSlopeStdDegPerS = 0
+	s.CandidateStableDeltaStepStreak = 0
+	s.CandidateStableDeltaWindowPass = false
+	s.CandidateStableDeltaLastStepS = 0
+	s.refreshOperationalPeriodLocked()
 }
 
 func (s *SyncState) appendResidualObservationLocked(
@@ -1123,7 +2098,7 @@ func (s *SyncState) AddRefinementResidualObservation(
 	authorityBasis string,
 ) {
 	s.RefinementPlottedCount++
-	s.RefinementLastObservationUnix = float64(time.Now().UnixNano()) / 1e9
+	s.RefinementLastObservationUnix = rcclock.UnixSeconds()
 	defer s.computeFitInlierRatio()
 	nowS := s.RefinementLastObservationUnix
 	s.updateSuspiciousCountLocked(nowS)
@@ -1224,17 +2199,7 @@ func (s *SyncState) AddRefinementResidualObservation(
 	s.FitObservationsAddedSinceReset++
 	s.LastFitObservationRejectReason = ""
 	s.applyBoundedPeriodRefinement()
-	s.EffectivePeriodS = s.BasePeriodS + s.PeriodDeltaS
-	if s.EffectivePeriodS <= 0 {
-		s.EffectivePeriodS = s.BasePeriodS
-		s.PeriodDeltaS = 0
-	}
-	s.PeriodS = s.EffectivePeriodS
-	if math.Abs(s.PeriodDeltaS) > 1e-12 {
-		s.PeriodSource = "df_alignment_plus_residual_slope"
-	} else {
-		s.PeriodSource = "df_alignment"
-	}
+	s.refreshOperationalPeriodLocked()
 	s.RefinementLastRejectReason = ""
 }
 
@@ -1260,12 +2225,14 @@ func (s *SyncState) RecordReferenceChange(newICAO uint32) {
 	if s.PreviousReferenceICAO != 0 {
 		s.ReferenceChangeCount++
 	}
-	s.ReferenceLastChangeUnix = float64(time.Now().UnixNano()) / 1e9
+	s.ReferenceLastChangeUnix = rcclock.UnixSeconds()
 }
 
 func (s *SyncState) applyBoundedPeriodRefinement() {
 	if s.BasePeriodS <= 0 {
 		s.PeriodDeltaS = 0
+		s.CandidateDeltaS = 0
+		s.CandidateEffectivePeriodS = 0
 		s.ResidualSlopeDegPerS = 0
 		s.PeriodRefinementStatus = "missing_df_base_period"
 		s.PeriodRejectReason = "missing_df_base_period"
@@ -1280,6 +2247,9 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 		s.PeriodRejectReason = ""
 		s.LastHardBound = false
 		s.HardBoundReason = ""
+		s.updateCandidateStabilityLocked(0)
+		s.reconcileRefinedStateMachineLocked()
+		s.refreshOperationalPeriodLocked()
 		return
 	}
 	if s.FitSpanS < residualFitMinSpanS {
@@ -1290,6 +2260,9 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 		s.PeriodRejectReason = ""
 		s.LastHardBound = false
 		s.HardBoundReason = ""
+		s.updateCandidateStabilityLocked(0)
+		s.reconcileRefinedStateMachineLocked()
+		s.refreshOperationalPeriodLocked()
 		return
 	}
 	if s.FitICAOCount < residualFitMinICAOs {
@@ -1300,15 +2273,22 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 		s.PeriodRejectReason = ""
 		s.LastHardBound = false
 		s.HardBoundReason = ""
+		s.updateCandidateStabilityLocked(0)
+		s.reconcileRefinedStateMachineLocked()
+		s.refreshOperationalPeriodLocked()
 		return
 	}
 
 	slope, ok, reason := fitResidualSlopeDegPerS(s.residualHistory)
 	if !ok {
-		s.PeriodDeltaS *= refinementDecayOnReject
+		s.CandidateDeltaS *= refinementDecayOnReject
+		s.PeriodDeltaS = s.CandidateDeltaS
 		s.ResidualSlopeDegPerS = 0
 		s.PeriodRefinementStatus = "fit_invalid_decay"
 		s.PeriodRejectReason = reason
+		s.updateCandidateStabilityLocked(0)
+		s.reconcileRefinedStateMachineLocked()
+		s.refreshOperationalPeriodLocked()
 		return
 	}
 	s.ResidualSlopeDegPerS = slope
@@ -1326,7 +2306,8 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 	s.HardBoundLimitS = absBound
 	s.HardBoundLimitPPM = refinementAbsBoundFraction * 1e6
 	if math.Abs(proposedDelta) > absBound {
-		s.PeriodDeltaS *= refinementDecayOnReject
+		s.CandidateDeltaS *= refinementDecayOnReject
+		s.PeriodDeltaS = s.CandidateDeltaS
 		s.PeriodRefinementStatus = "proposed_out_of_bounds_decay"
 		s.PeriodRejectReason = "refinement_out_of_bounds"
 		s.LastHardBound = true
@@ -1345,6 +2326,9 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 		s.ProposedDeltaS = 0
 		s.RequestedDeltaS = 0
 		s.RequestedDeltaPPM = 0
+		s.updateCandidateStabilityLocked(0)
+		s.reconcileRefinedStateMachineLocked()
+		s.refreshOperationalPeriodLocked()
 		if s.Holdover {
 			s.HoldoverReasonCounts["hard_bound_reject"] = s.HoldoverReasonCounts["hard_bound_reject"] + 1
 		}
@@ -1364,21 +2348,29 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 
 	slew := s.BasePeriodS * refinementSlewFractionPerStep
 	target := clamp(proposedDelta, -absBound, absBound)
-	step := target - s.PeriodDeltaS
+	step := target - s.CandidateDeltaS
 	rawStep := step
 	step = clamp(step, -slew, slew)
 	if math.Abs(rawStep-step) > 1e-12 {
 		s.LastSlewLimited = true
 	}
-	s.PeriodDeltaS = clamp(s.PeriodDeltaS+step, -absBound, absBound)
+	s.CandidateDeltaS = clamp(s.CandidateDeltaS+step, -absBound, absBound)
+	s.PeriodDeltaS = s.CandidateDeltaS
 	s.AppliedDeltaS = step
-	if math.Abs(s.PeriodDeltaS) < 1e-12 {
+	if math.Abs(s.CandidateDeltaS) < 1e-12 {
+		s.CandidateDeltaS = 0
 		s.PeriodDeltaS = 0
 	}
 	s.ConsecutiveHardBoundRejects = 0
+	if !s.Holdover && s.RefinedState != RefinedStateLocked && s.RefinedState != RefinedStateDriftTracking {
+		s.setRefinedState(RefinedStateCandidateRefining, "candidate_delta_updated")
+	}
+	s.updateCandidateStabilityLocked(step)
+	s.reconcileRefinedStateMachineLocked()
+	s.refreshOperationalPeriodLocked()
 	s.updateHardBoundDiagnosticsLocked(absBound, "")
 	s.PeriodRejectReason = ""
-	if s.PeriodDeltaS == 0 {
+	if s.CandidateDeltaS == 0 {
 		s.PeriodRefinementStatus = "base_only"
 		return
 	}

@@ -56,6 +56,28 @@ def test_extract_compact_fields_and_preserve_zero_false_values():
             "readiness_state": "sync_unusable",
             "readiness_reason": "strict_gate_failed",
             "readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+            "candidate_internal_gate_pass": False,
+            "candidate_internal_gate_first_failed": "strict_gate_failed",
+            "candidate_lock_eligible": False,
+            "candidate_observing_reason": "strict_gate_failed",
+            "candidate_verify_entry_reason": "",
+            "candidate_observing_age_s": 0.0,
+            "candidate_verify_age_s": 0.0,
+            "candidate_reset_rebase_invalidated": False,
+            "candidate_strict_gate_pass": False,
+            "candidate_refinement_gate_pass": False,
+            "candidate_df11_gate_pass": False,
+            "refinement_status_raw": "base_only",
+            "refinement_status_display": "stable",
+            "refinement_fit_status": "stable",
+            "refinement_lock_eligible": False,
+            "refinement_lock_block_reason": "refinement_status_base_only",
+            "refinement_gate_pass": False,
+            "refinement_gate_first_failed": "refinement_status_base_only",
+            "refinement_reset_rebase_active": False,
+            "refinement_out_of_bounds_active": False,
+            "refinement_slope_gate_pass": True,
+            "refinement_candidate_stability_pass": False,
             "blocking_gate": "go_sync_state_usable",
             "handoff_state": "GO_REFINING",
             "handoff_reason": "strict_gate_failed",
@@ -204,6 +226,26 @@ def test_extract_compact_fields_and_preserve_zero_false_values():
     assert row["readiness_state"] == "sync_unusable"
     assert row["readiness_reason"] == "strict_gate_failed"
     assert row["readiness_blocking_gate"] == "go_readiness.go_sync_state_usable"
+    assert row["candidate_internal_gate_pass"] is False
+    assert row["candidate_internal_gate_first_failed"] == "strict_gate_failed"
+    assert row["candidate_lock_eligible"] is False
+    assert row["candidate_observing_reason"] == "strict_gate_failed"
+    assert row["candidate_verify_entry_reason"] == ""
+    assert row["candidate_observing_age_s"] == 0.0
+    assert row["candidate_verify_age_s"] == 0.0
+    assert row["candidate_reset_rebase_invalidated"] is False
+    assert row["candidate_strict_gate_pass"] is False
+    assert row["candidate_refinement_gate_pass"] is False
+    assert row["candidate_df11_gate_pass"] is False
+    assert row["refinement_status"] == "stable"
+    assert row["refinement_status_raw"] == "base_only"
+    assert row["refinement_status_display"] == "stable"
+    assert row["refinement_lock_eligible"] is False
+    assert row["refinement_lock_block_reason"] == "refinement_status_base_only"
+    assert row["refinement_gate_pass"] is False
+    assert row["refinement_gate_first_failed"] == "refinement_status_base_only"
+    assert row["refinement_slope_gate_pass"] is True
+    assert row["refinement_candidate_stability_pass"] is False
     assert row["blocking_gate"] == "go_sync_state_usable"
     assert row["handoff_state"] == "GO_REFINING"
     assert row["handoff_reason"] == "strict_gate_failed"
@@ -431,6 +473,16 @@ def test_strict_gate_failed_strict_epoch_and_holdover_shapes():
             "last_update_epoch_ref_icao": "ABC123",
             "last_update_epoch_ref_pos_age_s": 12.3,
             "strict_gate_ref_range_nm": 45.6,
+            "last_update_epoch_raw_candidate_aircraft_count": 6,
+            "last_update_epoch_positioned_aircraft_count": 4,
+            "last_update_epoch_dominant_aircraft_count": 2,
+            "last_update_epoch_frame_observation_count": 17,
+            "last_update_epoch_input_reference_icao": "ABC123",
+            "last_update_epoch_input_reference_pos_age_s": 12.3,
+            "last_update_epoch_excluded_missing_position": 1,
+            "last_update_epoch_excluded_stale_position": 2,
+            "last_update_epoch_excluded_not_dominant": 1,
+            "last_update_epoch_excluded_outside_window": 0,
             "last_update_epoch_residual_deg": -27.5,
             "go_diagnostic_last_update_epoch_outcome": "rejected",
             "holdover": False,
@@ -458,6 +510,16 @@ def test_strict_gate_failed_strict_epoch_and_holdover_shapes():
     assert strict_row["last_update_epoch_ref_icao"] == "ABC123"
     assert strict_row["last_update_epoch_ref_pos_age_s"] == 12.3
     assert strict_row["last_update_epoch_ref_range_nm"] == 45.6
+    assert strict_row["last_update_epoch_raw_candidate_aircraft_count"] == 6
+    assert strict_row["last_update_epoch_positioned_aircraft_count"] == 4
+    assert strict_row["last_update_epoch_dominant_aircraft_count"] == 2
+    assert strict_row["last_update_epoch_frame_observation_count"] == 17
+    assert strict_row["last_update_epoch_input_reference_icao"] == "ABC123"
+    assert strict_row["last_update_epoch_input_reference_pos_age_s"] == 12.3
+    assert strict_row["last_update_epoch_excluded_missing_position"] == 1
+    assert strict_row["last_update_epoch_excluded_stale_position"] == 2
+    assert strict_row["last_update_epoch_excluded_not_dominant"] == 1
+    assert strict_row["last_update_epoch_excluded_outside_window"] == 0
     assert strict_row["last_update_epoch_residual_deg"] == -27.5
     assert strict_row["last_update_epoch_abs_residual_deg"] == 27.5
     assert strict_row["last_update_epoch_outcome"] == "rejected"

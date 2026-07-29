@@ -3,6 +3,8 @@ package iid
 import (
 	"sync"
 	"time"
+
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 )
 
 const positionMaxAgeS = 30.0 // stale after 30s — mirrors ADSB_POSITION_MAX_AGE in Python
@@ -59,7 +61,7 @@ func (c *PositionCache) Get(icao uint32) *AircraftPosition {
 	if pos == nil {
 		return nil
 	}
-	if time.Since(pos.TS).Seconds() > positionMaxAgeS {
+	if rcclock.Since(pos.TS).Seconds() > positionMaxAgeS {
 		return nil
 	}
 	return pos
@@ -67,7 +69,7 @@ func (c *PositionCache) Get(icao uint32) *AircraftPosition {
 
 // Prune removes positions older than positionMaxAgeS. Returns count removed.
 func (c *PositionCache) Prune() int {
-	cutoff := time.Now().Add(-positionMaxAgeS * time.Second)
+	cutoff := rcclock.Now().Add(-positionMaxAgeS * time.Second)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0

@@ -3,7 +3,8 @@ package iid
 import (
 	"math"
 	"sort"
-	"time"
+
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 )
 
 // Reference aircraft selection constants (match sweep.py _select_reference_from_live_bursts).
@@ -90,7 +91,7 @@ func SelectReference(records []BurstRecord, periodS float64, currentRef uint32, 
 	if positions != nil {
 		for icao := range candidates {
 			posRaw, exists := positions.GetRaw(icao)
-			if exists && posRaw != nil && time.Since(posRaw.TS).Seconds() <= refinementStalePositionMaxS {
+			if exists && posRaw != nil && rcclock.Since(posRaw.TS).Seconds() <= refinementStalePositionMaxS {
 				withFreshPos[icao] = true
 				anyWithFreshPos = true
 			}

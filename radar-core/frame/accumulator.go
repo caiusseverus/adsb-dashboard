@@ -11,8 +11,10 @@ package frame
 import (
 	"log/slog"
 	"math"
+	"sync"
 	"time"
 
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/output"
@@ -61,8 +63,16 @@ type DiagnosticsSnapshot struct {
 	CentroidHistoryCapHitsTotal uint64
 }
 
+type stageObservation struct {
+	stage    string
+	duration time.Duration
+}
+
+const maxStageObservationsPerBurst = 4
+
 // Accumulator manages live frame state for one IID.
 type Accumulator struct {
+	mu               sync.RWMutex
 	iidNum           uint8
 	writer           *output.Writer
 	positions        *iid.PositionCache
@@ -93,6 +103,9 @@ func New(iidNum uint8, writer *output.Writer, positions *iid.PositionCache) *Acc
 
 // Reset clears all frame state (called on RESET_IID).
 func (a *Accumulator) Reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
 	a.frame = nil
 	a.lastFrameStartUS = 0
 	a.centroidHistory = make(map[uint32][]float64)
@@ -110,6 +123,53 @@ func (a *Accumulator) OnBurst(
 	nReplies int,
 	sigPtr *float64,
 	state *iid.IIDState,
+) {
+	var emitted *protocol.FrameReady
+	var stages [maxStageObservationsPerBurst]stageObservation
+	stageCount := 0
+	var observer func(stage string, dur time.Duration)
+	var onFrameEmitted func(*protocol.FrameReady)
+
+	func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+
+		observer = a.ObserveStage
+		onFrameEmitted = a.OnFrameEmitted
+		a.onBurstLocked(
+			icao,
+			centroidUS,
+			nReplies,
+			sigPtr,
+			state,
+			&emitted,
+			&stages,
+			&stageCount,
+		)
+	}()
+
+	if emitted != nil {
+		a.writer.SendFrameReady(emitted)
+		if onFrameEmitted != nil {
+			onFrameEmitted(emitted)
+		}
+	}
+	if observer != nil {
+		for i := 0; i < stageCount; i++ {
+			observer(stages[i].stage, stages[i].duration)
+		}
+	}
+}
+
+func (a *Accumulator) onBurstLocked(
+	icao uint32,
+	centroidUS float64,
+	nReplies int,
+	sigPtr *float64,
+	state *iid.IIDState,
+	emitted **protocol.FrameReady,
+	stages *[maxStageObservationsPerBurst]stageObservation,
+	stageCount *int,
 ) {
 	// Append to centroid history first — used by phase-family check.
 	a.appendCentroid(icao, centroidUS)
@@ -135,7 +195,7 @@ func (a *Accumulator) OnBurst(
 
 	// ---- Frame timeout: close if this burst is past the sweep window ----
 	if a.frame != nil && centroidUS >= a.frame.refArrivalUS+periodUS {
-		a.finalizeFrame(periodS)
+		*emitted = a.finalizeFrameLocked(periodS, stages, stageCount)
 		a.frame = nil
 	}
 
@@ -146,9 +206,7 @@ func (a *Accumulator) OnBurst(
 		}
 		tDominant := time.Now()
 		matchesDominant := a.matchesDominant(icao, periodS, family)
-		if a.ObserveStage != nil {
-			a.ObserveStage("dominant_check", time.Since(tDominant))
-		}
+		appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 		if !matchesDominant {
 			a.recordGate("ref_not_dominant", icao)
 			return
@@ -164,7 +222,7 @@ func (a *Accumulator) OnBurst(
 			a.recordGate("missing_ref_position", icao)
 			return // can't start frame without ref position
 		}
-		refPosAgeS := float64(time.Since(pos.TS).Seconds())
+		refPosAgeS := float64(rcclock.Since(pos.TS).Seconds())
 
 		tMutation := time.Now()
 		a.frame = &liveFrame{
@@ -176,9 +234,7 @@ func (a *Accumulator) OnBurst(
 			nAircraft:    1,
 			seenICAOs:    map[uint32]struct{}{icao: {}},
 		}
-		if a.ObserveStage != nil {
-			a.ObserveStage("frame_mutation", time.Since(tMutation))
-		}
+		appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
 		a.lastFrameStartUS = centroidUS
 		return
 	}
@@ -202,18 +258,14 @@ func (a *Accumulator) OnBurst(
 	}
 	tDominant := time.Now()
 	matchesDominant := a.matchesDominant(icao, periodS, family)
-	if a.ObserveStage != nil {
-		a.ObserveStage("dominant_check", time.Since(tDominant))
-	}
+	appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 	if !matchesDominant {
 		a.recordGate("obs_not_dominant", icao)
 		return
 	}
 	tPhase := time.Now()
 	matchesPhase := a.matchesPhaseFamily(refICAO, a.frame.refArrivalUS, icao, centroidUS, periodUS)
-	if a.ObserveStage != nil {
-		a.ObserveStage("phase_check", time.Since(tPhase))
-	}
+	appendStageObservation(stages, stageCount, "phase_check", tPhase)
 	if !matchesPhase {
 		a.recordGate("phase_mismatch", icao)
 		return
@@ -224,7 +276,7 @@ func (a *Accumulator) OnBurst(
 		return // no position for this aircraft
 	}
 
-	posAgeS := float32(time.Since(pos.TS).Seconds())
+	posAgeS := float32(rcclock.Since(pos.TS).Seconds())
 
 	nR := nReplies
 	if nR > 255 {
@@ -241,27 +293,28 @@ func (a *Accumulator) OnBurst(
 	})
 	a.frame.seenICAOs[icao] = struct{}{}
 	a.frame.nAircraft++
-	if a.ObserveStage != nil {
-		a.ObserveStage("frame_mutation", time.Since(tMutation))
-	}
+	appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
 }
 
-// finalizeFrame closes the current frame and emits FRAME_READY if sufficient.
-func (a *Accumulator) finalizeFrame(periodS float64) {
+// finalizeFrameLocked closes the current frame and prepares FRAME_READY if
+// sufficient. The caller emits the message after releasing a.mu.
+func (a *Accumulator) finalizeFrameLocked(
+	periodS float64,
+	stages *[maxStageObservationsPerBurst]stageObservation,
+	stageCount *int,
+) (msg *protocol.FrameReady) {
 	tFinalize := time.Now()
 	defer func() {
-		if a.ObserveStage != nil {
-			a.ObserveStage("frame_finalisation", time.Since(tFinalize))
-		}
+		appendStageObservation(stages, stageCount, "frame_finalisation", tFinalize)
 	}()
 	f := a.frame
 	if f == nil {
-		return
+		return nil
 	}
 	nAircraft := f.nAircraft
 	if nAircraft < 3 {
 		a.recordGate("insufficient_aircraft", f.refICAO)
-		return // insufficient — discard without emitting
+		return nil // insufficient — discard without emitting
 	}
 	quality := "marginal"
 	if nAircraft >= 4 {
@@ -278,7 +331,7 @@ func (a *Accumulator) finalizeFrame(periodS float64) {
 		"ref_icao", f.refICAO,
 	)
 	refPosAgeF32 := float32(f.refPosAgeS)
-	msg := &protocol.FrameReady{
+	return &protocol.FrameReady{
 		MsgType:      protocol.MsgFrameReady,
 		IID:          a.iidNum,
 		FrameIndex:   a.frameIndex,
@@ -291,10 +344,22 @@ func (a *Accumulator) finalizeFrame(periodS float64) {
 		Observations: f.observations,
 		Quality:      quality,
 	}
-	a.writer.SendFrameReady(msg)
-	if a.OnFrameEmitted != nil {
-		a.OnFrameEmitted(msg)
+}
+
+func appendStageObservation(
+	stages *[maxStageObservationsPerBurst]stageObservation,
+	stageCount *int,
+	stage string,
+	started time.Time,
+) {
+	if *stageCount >= len(stages) {
+		return
 	}
+	stages[*stageCount] = stageObservation{
+		stage:    stage,
+		duration: time.Since(started),
+	}
+	*stageCount = *stageCount + 1
 }
 
 // appendCentroid adds a centroid to the per-ICAO history, capping at max size.
@@ -432,9 +497,12 @@ func (a *Accumulator) recordGate(reason string, icao uint32) {
 	}
 }
 
-// Diagnostics returns a copy of the current gate counters and frame state.
-// Called from the ingest goroutine (same as OnBurst), so no extra locking is needed.
+// Diagnostics returns a coherent copy of the current gate counters and frame
+// state. Snapshot workers call this concurrently with the ingest goroutine.
 func (a *Accumulator) Diagnostics() DiagnosticsSnapshot {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
 	diag := DiagnosticsSnapshot{
 		FrameIndex:       a.frameIndex,
 		OpenFrame:        a.frame != nil,

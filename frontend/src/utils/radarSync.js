@@ -123,7 +123,7 @@ export function formatOperationalBlocker(syncState) {
   const phaseAbsolute = raw.phase_is_absolute
   const geoPhaseStatus = String(raw.geographic_phase_status ?? '')
   const geoInvalidReason = String(raw.geographic_phase_invalid_reason ?? '')
-  const refinementStatus = String(raw.operational_period_refinement_status ?? raw.refinement_status ?? '')
+  const refinementStatus = String(raw.period_refinement_status ?? '')
   const slopeSubreason = String(raw.slope_not_converged_subreason ?? '')
   const slopeNearZeroFail = String(raw.slope_near_zero_fail_reason ?? '')
   const slopeRegressionFail = String(raw.slope_regression_fail_reason ?? '')

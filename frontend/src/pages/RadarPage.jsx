@@ -277,7 +277,7 @@ function useRadarLiveStream() {
             const prev = rollingHistoryRef.current[entry.iid] ?? { period: [], jitter: [], residual: [], cep: [] }
             const push = (arr, v) => v != null ? [...arr.slice(-(ROLLING_HISTORY_MAX - 1)), { ts, v }] : arr
             rollingHistoryRef.current[entry.iid] = {
-              period:   push(prev.period,   entry.period_s),
+              period:   push(prev.period,   entry.sync?.effective_period_s),
               jitter:   push(prev.jitter,   entry.sync?.sync_jitter_deg),
               residual: push(prev.residual, entry.sync?.residual_ema_deg),
               cep:      push(prev.cep,      entry.localiser?.cep_m),
@@ -316,7 +316,12 @@ function useRadarLiveStream() {
       return {
         iid: entry.iid,
         status: entry.status,
-        period_s: entry.period_s,
+        effective_period_s: entry.sync?.effective_period_s ?? null,
+        base_period_s: entry.sync?.base_period_s ?? null,
+        period_delta_s: entry.sync?.period_delta_s ?? null,
+        period_authority: entry.sync?.period_authority ?? null,
+        period_refinement_status: entry.sync?.period_refinement_status ?? null,
+        sync_authority: entry.sync?.sync_authority ?? null,
         period_std_s: entry.period_std_s,
         rpm: entry.rpm,
         last_updated: entry.last_updated,
@@ -1172,7 +1177,9 @@ function IIDTable({ rows, selectedIid, onSelect, onResetAll, resettingAll }) {
                       )}
                     </td>
                     <td className={styles.monoCell}>
-                      {row.period_s != null ? `${row.period_s.toFixed(3)}s` : '—'}
+                      {row.effective_period_s != null
+                        ? `${row.effective_period_s.toFixed(3)}s`
+                        : <span title="Canonical radar sync period unavailable">unavailable</span>}
                     </td>
                     <td className={styles.monoCell}>
                       {row.period_std_s != null ? `±${(row.period_std_s * 1000).toFixed(1)}ms` : '—'}
@@ -2408,6 +2415,7 @@ function SyncModeStatusPanel({
   const authoritySummary = authorityModeLabel(syncState)
   const goDeltaVisible = Number.isFinite(Number(syncState.go_diagnostic_period_delta_s))
   const recordedMode = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
+  const periodReadiness = syncState.period_readiness ?? syncState.readiness?.period
   return (
     <div style={{ padding: '6px 8px', marginBottom: '0.5rem', border: '1px solid #30363d', borderRadius: '4px', background: '#0b0f14' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px', marginBottom: '0.35rem' }}>
@@ -2425,6 +2433,11 @@ function SyncModeStatusPanel({
           <span className={styles.metricPill}>Operational period mode <span className={styles.metricValue}>{authoritySummary}</span></span>
           <span className={styles.metricPill}>Sync authority <span className={styles.metricValue}>{formatAuthorityLabel(syncState.sync_authority)}</span></span>
           <span className={styles.metricPill}>Period authority <span className={styles.metricValue}>{formatAuthorityLabel(syncState.period_authority)}</span></span>
+          <span className={styles.metricPill}>Period readiness <span className={styles.metricValue}>{formatAuthorityLabel(periodReadiness?.state)}</span></span>
+          <span className={styles.metricPill}>Period readiness reason <span className={styles.metricValue}>{humanizeSyncReason(periodReadiness?.reason ?? 'unavailable')}</span></span>
+          {periodReadiness?.blocking_gate && (
+            <span className={styles.metricPill} style={{ color: '#ff7b72' }}>Period blocking gate <span className={styles.metricValue}>{periodReadiness.blocking_gate}</span></span>
+          )}
           <span className={styles.metricPill} title="Handoff/operational-level authority. Separate from anchor-relative phase trust. py_bootstrap / unavailable when RADAR_SYNC_GO_REFINER_OPERATIONAL is disabled, even if anchor-relative phase is trusted.">Phase authority <span className={styles.metricValue}>{formatAuthorityLabel(syncState.phase_authority)}</span></span>
           <span className={styles.metricPill}>Handoff state <span className={styles.metricValue}>{formatAuthorityLabel(syncState.handoff_state)}</span></span>
           <span className={styles.metricPill}>Handoff reason <span className={styles.metricValue}>{formatAuthorityLabel(syncState.handoff_reason)}</span></span>
@@ -2433,7 +2446,7 @@ function SyncModeStatusPanel({
           {syncState.blocking_gate && (
             <span className={styles.metricPill} style={{ color: '#ff7b72' }}>Blocking gate <span className={styles.metricValue}>{syncState.blocking_gate}</span></span>
           )}
-          <span className={styles.metricPill}>Refinement status <span className={styles.metricValue}>{formatAuthorityLabel(syncState.operational_period_refinement_status)}</span></span>
+          <span className={styles.metricPill}>Refinement status <span className={styles.metricValue}>{formatAuthorityLabel(syncState.period_refinement_status)}</span></span>
           <span className={styles.metricPill}>Effective period source <span className={styles.metricValue}>{formatAuthorityLabel(syncState.effective_period_source)}</span></span>
           <span className={styles.metricPill}>Period Δ source <span className={styles.metricValue}>{formatAuthorityLabel(syncState.period_delta_source)}</span></span>
           <span className={styles.metricPill}>Python sync <span className={styles.metricValue}>{pythonSync.usable ? 'usable' : pythonSync.present ? 'present' : 'absent'}</span></span>
@@ -2459,7 +2472,7 @@ function SyncModeStatusPanel({
                 ? `${syncState.operational_fit_eligible_observations ?? 0}/${syncState.operational_fit_total_observations ?? 0}`
                 : 'unavailable'}
             </span></span>
-            <span className={styles.metricPill}>Operational refinement <span className={styles.metricValue}>{formatAuthorityLabel(syncState.operational_period_refinement_status)}</span></span>
+            <span className={styles.metricPill}>Operational refinement <span className={styles.metricValue}>{formatAuthorityLabel(syncState.period_refinement_status)}</span></span>
           </div>
           {!operationalPeriod && (isFiniteValue(syncState.base_period_s) || isFiniteValue(syncState.period_delta_s) || isFiniteValue(syncState.effective_period_s)) && (
             <div style={{ marginTop: '6px', paddingTop: '6px', borderTop: '1px solid #30363d' }}>
@@ -2785,6 +2798,7 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
     ? 'Radar beam direction known'
     : 'Phase is unavailable'
   const trustDisplay = phaseTrustDisplay(syncState)
+  const phaseReadiness = syncState.phase_readiness ?? syncState.readiness?.phase
 
   return (
     <div style={{ padding: '6px 8px', marginBottom: '0.5rem', border: '1px solid #30363d', borderRadius: '4px', background: '#0b0f14' }}>
@@ -2794,6 +2808,11 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
           <div style={{ color: '#8b949e', fontSize: '0.72rem' }}>{phaseDescription}</div>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '4px', fontSize: '0.72rem' }}>
+          <span className={styles.metricPill}>Phase readiness <span className={styles.metricValue}>{formatAuthorityLabel(phaseReadiness?.state)}</span></span>
+          <span className={styles.metricPill}>Phase readiness reason <span className={styles.metricValue}>{humanizeSyncReason(phaseReadiness?.reason ?? 'unavailable')}</span></span>
+          {phaseReadiness?.blocking_gate && (
+            <span className={styles.metricPill} style={{ color: '#ff7b72' }}>Phase blocking gate <span className={styles.metricValue}>{phaseReadiness.blocking_gate}</span></span>
+          )}
           {phaseBasis === 'sweep_epoch_only' && (
             <>
               <span className={styles.metricPill}>Current phase basis: sweep epoch only</span>
@@ -3151,11 +3170,11 @@ function RotationAlignmentPanel({
     summaryWindowS: chartHistory?.window_s ?? burstTimeline?.population_residual_monitor?.window_s ?? null,
   }), [chartHistory, syncSnapshot, streamStatus.sequence, burstTimeline])
   const loading = legacyLoading || streamStatus.mode === 'connecting' || streamStatus.mode === 'reconnecting'
-  const periodS = isFiniteValue(syncState?.effective_period_s)
-    ? Number(syncState.effective_period_s)
-    : (rotation?.period_s ?? selectedRow?.period_s ?? null)
-  const legacyPeriodS = legacyTimeline?.dominant_period_s ?? rotation?.period_s ?? selectedRow?.period_s ?? null
-  const legacyPeriodUs = legacyPeriodS != null ? legacyPeriodS * 1_000_000 : null
+  const operationalPeriod = getOperationalPeriodTriple(syncState)
+  const periodS = operationalPeriod?.effective ?? null
+  // Compatibility-only view: this legacy timeline is never used by operational mode.
+  const legacyCompatibilityPeriodS = legacyTimeline?.dominant_period_s ?? rotation?.period_s ?? selectedRow?.effective_period_s ?? null
+  const legacyPeriodUs = legacyCompatibilityPeriodS != null ? legacyCompatibilityPeriodS * 1_000_000 : null
   const bufferWindowUs = Math.max(
     10 * 1_000_000,
     Number(burstTimeline?.window_s ?? BURST_SYNC_ALIGNMENT_WINDOW_S) * 1_000_000,
@@ -3542,7 +3561,7 @@ function RotationAlignmentPanel({
   const legacyVisibleSpanUs = legacyPeriodUs != null
     ? Math.max(60 * 1_000_000, legacyPeriodUs * 6)
     : null
-  const shownPeriodS = alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY ? legacyPeriodS : periodS
+  const shownPeriodS = alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY ? legacyCompatibilityPeriodS : periodS
   const phaseChartH = 220
   const auxChartH = 220
   const phasePadL = 58
@@ -4495,7 +4514,7 @@ function RotationAlignmentPanel({
                           strokeDasharray={idx === 0 ? '0' : '4 4'}
                         />
                         <text x={x} y={18} textAnchor="middle" className={styles.axisLabel}>
-                          {(idx * legacyPeriodS).toFixed(1)}s
+                          {(idx * legacyCompatibilityPeriodS).toFixed(1)}s
                         </text>
                       </g>
                     )
@@ -4608,7 +4627,8 @@ function computePropagationDelayUs(rangeNm) {
 
 function predictBearingFromSyncModel(syncState, arrivalUs, { rangeNm = null } = {}) {
   if (!syncState) return null
-  const periodUs = Number(syncState.period_s) * 1_000_000
+  const operationalPeriod = getOperationalPeriodTriple(syncState)
+  const periodUs = operationalPeriod ? operationalPeriod.effective * 1_000_000 : null
   const phaseEpochUs = Number(syncState.phase_epoch_us)
   const phaseOffsetDeg = Number(syncState.phase_offset_deg)
   if (!Number.isFinite(periodUs) || periodUs <= 0 || !Number.isFinite(phaseEpochUs) || !Number.isFinite(phaseOffsetDeg)) {
@@ -4696,16 +4716,15 @@ function ReceiverCentredRadarField({
     return currentRefIcao ? f.ref_icao === currentRefIcao : true
   }) ?? [...frames].reverse().find(f => f.quality === 'good' || f.quality === 'marginal')
   const syncState = burstTimeline?.sync_state ?? null
+  const operationalPeriod = getOperationalPeriodTriple(syncState)
   const hasAuthoritativeSync = (
     Boolean(syncState?.usable)
-    && Number.isFinite(Number(syncState?.period_s))
-    && Number(syncState?.period_s) > 0
+    && operationalPeriod != null
+    && operationalPeriod.effective > 0
     && Number.isFinite(Number(syncState?.phase_epoch_us))
     && Number.isFinite(Number(syncState?.phase_offset_deg))
   )
-  const period_s = hasAuthoritativeSync
-    ? Number(syncState.period_s)
-    : (beamAnchorRef.current?.period_s ?? latestFrame?.period_s ?? selectedRow?.period_s ?? null)
+  const operationalPeriodS = operationalPeriod?.effective ?? null
   const fmPos = fmLocationData?.status === 'LOCALISED' ? fmLocationData : null
 
   useEffect(() => {
@@ -4747,14 +4766,12 @@ function ReceiverCentredRadarField({
       ref_icao: latestFrame.ref_icao,
       ref_arrival_us: latestFrame.ref_arrival_us,
       ref_bearing_deg: bearing(fmPos.lat, fmPos.lon, latestFrame.ref_lat, latestFrame.ref_lon),
-      period_s: latestFrame.period_s ?? selectedRow?.period_s ?? null,
     }
     const current = beamAnchorRef.current
     if (
       current == null
       || nextAnchor.ref_arrival_us > current.ref_arrival_us
       || nextAnchor.ref_icao !== current.ref_icao
-      || !Number.isFinite(current.period_s)
     ) {
       beamAnchorRef.current = nextAnchor
       setDisplaySyncIcao(nextAnchor.ref_icao)
@@ -4764,12 +4781,10 @@ function ReceiverCentredRadarField({
     fmPos?.lat,
     fmPos?.lon,
     latestFrame?.frame_index,
-    latestFrame?.period_s,
     latestFrame?.ref_icao,
     latestFrame?.ref_arrival_us,
     latestFrame?.ref_lat,
     latestFrame?.ref_lon,
-    selectedRow?.period_s,
   ])
 
   function handleResetSync() {
@@ -4859,8 +4874,8 @@ function ReceiverCentredRadarField({
       let beamOrigin = { x: cx, y: cy }
       let beamSweepDeg = null
       const beamAnchor = beamAnchorRef.current
-      const periodUs = beamAnchor?.period_s != null && beamAnchor.period_s > 0
-        ? beamAnchor.period_s * 1_000_000
+      const periodUs = operationalPeriodS != null && operationalPeriodS > 0
+        ? operationalPeriodS * 1_000_000
         : null
       const hasRadarOrigin = (
         fmPos
@@ -4971,7 +4986,7 @@ function ReceiverCentredRadarField({
     fmPos?.lon,
     iid,
     latestFrame?.frame_index,
-    period_s,
+    operationalPeriodS,
     preferredRefIcao,
     radarFieldEvents,
     receiverPos?.lat,
@@ -5011,7 +5026,7 @@ function ReceiverCentredRadarField({
             Raw DF11 <span className={styles.metricValue}>{rawDf11Count}</span>
           </span>
           <span className={styles.metricPill}>
-            Period <span className={styles.metricValue}>{period_s != null ? `${period_s.toFixed(4)}s` : '—'}</span>
+            Period <span className={styles.metricValue}>{operationalPeriodS != null ? `${operationalPeriodS.toFixed(4)}s` : 'unavailable'}</span>
           </span>
           <span className={styles.metricPill}>
             Refresh <span className={styles.metricValue}>{timingView?.nowUs ? 'live stream' : 'connecting'}</span>
@@ -5115,7 +5130,7 @@ function FMDataFunnel({ iid }) {
   )
 }
 
-function FMStatusPanel({ iid, panelData = null, loading = false }) {
+function FMStatusPanel({ iid, panelData = null, loading = false, syncState = null }) {
 
   if (iid == null) {
     return (
@@ -5155,9 +5170,10 @@ function FMStatusPanel({ iid, panelData = null, loading = false }) {
   const fm = panelData.forward_model ?? {}
   const acc = panelData.frame_accumulation ?? {}
   const lastRun = fm.last_run ?? null
+  const operationalPeriod = getOperationalPeriodTriple(syncState)
   const blocker = funnel.bottleneck
     || (rotation.multi_radar_flag ? 'Multi-radar IID is excluded from FM.' : null)
-    || (rotation.period_s == null ? 'Waiting for a stable radar period.' : null)
+    || (!operationalPeriod ? 'Canonical radar sync period unavailable.' : null)
 
   const centroid = acc.centroid ?? null
   const nEstimates = acc.n_estimates ?? 0
@@ -6373,6 +6389,7 @@ return (
             iid={selectedIid}
             panelData={sharedFmSummary}
             loading={selectedIid != null && sharedFmSummary == null}
+            syncState={selectCurrentSyncState(syncSnapshot, chartHistory)}
           />
         </div>
       )}

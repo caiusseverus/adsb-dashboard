@@ -12,7 +12,7 @@ import (
 	"net"
 )
 
-const maxFrameBytes = 1 << 20 // 1 MiB hard cap
+const maxFrameBytes = 16 << 20 // 16 MiB — SnapshotResp with 79 IIDs can reach ~9 MB
 
 var ErrFrameTooLarge = errors.New("protocol: frame exceeds maximum size")
 

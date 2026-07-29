@@ -68,6 +68,8 @@ from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
 from radar_core.client import RadarCoreClient
+from radar_core.raw_shadow import RawBeastShadowBatcher
+from radar_core.writer_metrics import project_writer_profile
 from radar_core.worker import RadarCoreWorker
 
 
@@ -109,6 +111,7 @@ aircraft_localiser._ray_retention_s = config.STAGE3_RAY_RETENTION_S
 # mailbox and Python frame-building is suppressed.
 _radar_core_client: RadarCoreClient | None = None
 _radar_core_worker: RadarCoreWorker | None = None
+_raw_shadow_forwarder: RawBeastShadowBatcher | None = None
 if config.RADAR_CORE_ENABLED:
     def _rc_on_frame_ready(frame_dict: dict) -> None:
         radar_state.update_go_frame_ready(frame_dict)
@@ -135,7 +138,21 @@ if config.RADAR_CORE_ENABLED:
         on_snapshot=radar_state.update_go_snapshot,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
+        replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
+        raw_shadow_enabled=config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED,
+        raw_shadow_queue_max_batches=config.RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES,
+        raw_shadow_batch_max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,
+        raw_shadow_batch_wait_s=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S,
+        raw_shadow_primary_queue_suppress_depth=config.RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH,
+        raw_shadow_primary_send_age_suppress_ms=config.RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS,
+        raw_shadow_max_frames_per_s=config.RADAR_CORE_RAW_BEAST_SHADOW_MAX_FRAMES_PER_S,
     )
+    if config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED:
+        _raw_shadow_forwarder = RawBeastShadowBatcher(
+            _radar_core_client.send_raw_beast_frame_batch,
+            max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,
+            max_wait_s=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S,
+        )
     radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
     radar_state.radar_core_config_sink = _radar_core_client.send_config_update
 
@@ -259,12 +276,13 @@ _fm_run_timings: _deque[dict] = _deque(maxlen=240)
 _fm_worker_timings: _deque[dict] = _deque(maxlen=400)
 _radar_ws_timings: _deque[dict] = _deque(maxlen=400)
 _RADAR_CORE_POSITION_INTERVAL_S = 2.0
-_RADAR_CORE_POSITION_REFRESH_S = 10.0
+_RADAR_CORE_POSITION_REFRESH_S = 5.0  # must be < Go's 8s reacquire freshness threshold
 _RADAR_CORE_POSITION_MIN_MOVE_DEG = 0.00005  # ~5 m latitude; cheap flood guard.
 _RADAR_CORE_POSITION_ALT_DELTA_FT = 100
 _radar_core_position_last_sent: dict[str, tuple[float, float, int | None, float]] = {}
 _radar_core_position_sent: int = 0
 _radar_core_position_skipped: int = 0
+_radar_core_position_forced_refresh: int = 0
 _timing_ws_timings: _deque[dict] = _deque(maxlen=400)
 _http_request_timings: _deque[dict] = _deque(maxlen=800)
 _http_inflight_requests: int = 0
@@ -364,6 +382,8 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
     enabled = bool(config.RADAR_CORE_ENABLED)
     frames_enabled = bool(enabled and config.RADAR_CORE_FRAMES_ENABLED)
     managed_mode = bool(enabled and config.RADAR_CORE_MANAGED)
+    deep_transport_metrics = bool(config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED)
+    deep_profile_metrics = bool(config.RADAR_CORE_PROFILE_METRICS_ENABLED)
 
     client_stats = _radar_core_client.stats() if _radar_core_client is not None else {}
     worker_stats = _radar_core_worker.stats() if _radar_core_worker is not None else {}
@@ -373,11 +393,106 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
     worker_exit_code = worker_stats.get("exit_code")
     latest_health = client_stats.get("latest_health") or {}
     latest_snapshot = client_stats.get("latest_snapshot") or {}
+    latest_ingest = latest_snapshot.get("ingest") or {}
+    latest_handler_profile = latest_snapshot.get("handler_profile") or {}
+    latest_writer_profile = latest_snapshot.get("writer_profile") or {}
     go_frames_emitted = latest_snapshot.get("frames_emitted", latest_health.get("fe"))
 
     memory_stats = radar_state_stats if radar_state_stats is not None else radar_state.get_memory_stats()
     python_legacy_total = int(memory_stats.get("python_frames_finalized_total", 0))
     go_injected_total = int(memory_stats.get("radar_core_frames_injected", 0))
+
+    handler_profile = {
+        "uptime_s": latest_handler_profile.get("uptime_s", 0.0),
+        "timings": dict(latest_handler_profile.get("timings") or {}),
+        "counters": dict(latest_handler_profile.get("counters") or {}),
+        "rates_per_s": dict(latest_handler_profile.get("rates_per_s") or {}),
+    }
+    if deep_profile_metrics:
+        handler_profile["handler_iids_top"] = list(latest_handler_profile.get("handler_iids_top") or [])
+        handler_profile["burst_iids_top"] = list(latest_handler_profile.get("burst_iids_top") or [])
+
+    writer_profile = project_writer_profile(
+        latest_writer_profile,
+        include_deep_messages=deep_profile_metrics,
+    )
+
+    transport_python_event_queue = {
+        "radar_events_seen_total": int(client_stats.get("radar_events_seen_total", 0)),
+        "radar_events_queued_total": int(client_stats.get("radar_events_queued_total", 0)),
+        "radar_events_sent_total": int(client_stats.get("radar_events_sent_total", 0)),
+        "radar_events_dropped_total": int(client_stats.get("radar_events_dropped_total", 0)),
+        "radar_event_batches_sent": int(client_stats.get("radar_event_batches_sent", 0)),
+        "config_updates_seen_total": int(client_stats.get("config_updates_seen_total", 0)),
+        "config_updates_queued_total": int(client_stats.get("config_updates_queued_total", 0)),
+        "config_updates_sent_total": int(client_stats.get("config_updates_sent_total", 0)),
+        "config_updates_dropped_total": int(client_stats.get("config_updates_dropped_total", 0)),
+        "event_queue_depth_current": int(client_stats.get("event_queue_depth_current", 0)),
+        "event_queue_depth_p95": int(client_stats.get("event_queue_depth_p95", 0)),
+        "event_queue_depth_max": int(client_stats.get("event_queue_depth_max", 0)),
+        "event_enqueue_to_send_age_ms_p95": float(client_stats.get("event_enqueue_to_send_age_ms_p95", 0.0)),
+        "event_enqueue_to_send_age_ms_max": float(client_stats.get("event_enqueue_to_send_age_ms_max", 0.0)),
+        "event_drop_policy": client_stats.get("event_drop_policy", "drop_newest_on_full"),
+        "dropped_sample_count": int(client_stats.get("dropped_sample_count", 0)),
+        "dropped_unknown_iid_count": int(client_stats.get("dropped_unknown_iid_count", 0)),
+    }
+    if deep_transport_metrics:
+        transport_python_event_queue.update({
+            "event_queue_depth_p50": int(client_stats.get("event_queue_depth_p50", 0)),
+            "event_enqueue_to_send_age_ms_p50": float(client_stats.get("event_enqueue_to_send_age_ms_p50", 0.0)),
+            "radar_event_batch_size_p50": float(client_stats.get("radar_event_batch_size_p50", 0.0)),
+            "radar_event_batch_size_p95": float(client_stats.get("radar_event_batch_size_p95", 0.0)),
+            "radar_event_batch_size_max": float(client_stats.get("radar_event_batch_size_max", 0.0)),
+            "radar_event_batch_wait_ms_p50": float(client_stats.get("radar_event_batch_wait_ms_p50", 0.0)),
+            "radar_event_batch_wait_ms_p95": float(client_stats.get("radar_event_batch_wait_ms_p95", 0.0)),
+            "sender_loop_encode_time_us_p50": float(client_stats.get("sender_loop_encode_time_us_p50", 0.0)),
+            "sender_loop_encode_time_us_p95": float(client_stats.get("sender_loop_encode_time_us_p95", 0.0)),
+            "sender_loop_write_time_us_p50": float(client_stats.get("sender_loop_write_time_us_p50", 0.0)),
+            "sender_loop_write_time_us_p95": float(client_stats.get("sender_loop_write_time_us_p95", 0.0)),
+            "radar_event_batch_write_time_us_p50": float(client_stats.get("radar_event_batch_write_time_us_p50", 0.0)),
+            "radar_event_batch_write_time_us_p95": float(client_stats.get("radar_event_batch_write_time_us_p95", 0.0)),
+            "radar_event_batch_write_time_us_max": float(client_stats.get("radar_event_batch_write_time_us_max", 0.0)),
+            "sender_loop_write_time_per_event_us_p50": float(client_stats.get("sender_loop_write_time_per_event_us_p50", 0.0)),
+            "sender_loop_write_time_per_event_us_p95": float(client_stats.get("sender_loop_write_time_per_event_us_p95", 0.0)),
+            "dropped_by_iid": client_stats.get("dropped_by_iid", {}),
+            "dropped_by_df_type": client_stats.get("dropped_by_df_type", {}),
+            "dropped_recent_iids_top_n": client_stats.get("dropped_recent_iids_top_n", []),
+        })
+
+    transport_python_raw_beast_queue = {
+        "raw_shadow_enabled": bool(client_stats.get("raw_shadow_enabled", False)),
+        "raw_beast_frames_seen_total": int(client_stats.get("raw_beast_frames_seen_total", 0)),
+        "raw_beast_frames_queued_total": int(client_stats.get("raw_beast_frames_queued_total", 0)),
+        "raw_beast_frames_sent_total": int(client_stats.get("raw_beast_frames_sent_total", 0)),
+        "raw_beast_frames_dropped_total": int(client_stats.get("raw_beast_frames_dropped_total", 0)),
+        "raw_beast_batches_seen_total": int(client_stats.get("raw_beast_batches_seen_total", 0)),
+        "raw_beast_batches_queued_total": int(client_stats.get("raw_beast_batches_queued_total", 0)),
+        "raw_beast_batches_sent_total": int(client_stats.get("raw_beast_batches_sent_total", 0)),
+        "raw_beast_batches_dropped_total": int(client_stats.get("raw_beast_batches_dropped_total", 0)),
+        "raw_beast_throttled_total": int(client_stats.get("raw_beast_throttled_total", 0)),
+        "raw_beast_primary_backpressure_suppression_total": int(client_stats.get("raw_beast_primary_backpressure_suppression_total", 0)),
+        "raw_beast_queue_depth_batches_current": int(client_stats.get("raw_beast_queue_depth_batches_current", 0)),
+        "raw_beast_queue_depth_batches_p95": int(client_stats.get("raw_beast_queue_depth_batches_p95", 0)),
+        "raw_beast_queue_depth_batches_max": int(client_stats.get("raw_beast_queue_depth_batches_max", 0)),
+        "raw_beast_queue_depth_frames_current": int(client_stats.get("raw_beast_queue_depth_frames_current", 0)),
+        "raw_beast_queue_depth_frames_p95": int(client_stats.get("raw_beast_queue_depth_frames_p95", 0)),
+        "raw_beast_queue_depth_frames_max": int(client_stats.get("raw_beast_queue_depth_frames_max", 0)),
+        "raw_beast_enqueue_to_send_age_ms_p95": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_p95", 0.0)),
+        "raw_beast_enqueue_to_send_age_ms_max": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_max", 0.0)),
+    }
+    if deep_transport_metrics:
+        transport_python_raw_beast_queue.update({
+            "raw_beast_batch_size_p50": float(client_stats.get("raw_beast_batch_size_p50", 0.0)),
+            "raw_beast_batch_size_p95": float(client_stats.get("raw_beast_batch_size_p95", 0.0)),
+            "raw_beast_batch_size_max": float(client_stats.get("raw_beast_batch_size_max", 0.0)),
+            "raw_beast_queue_depth_batches_p50": int(client_stats.get("raw_beast_queue_depth_batches_p50", 0)),
+            "raw_beast_queue_depth_frames_p50": int(client_stats.get("raw_beast_queue_depth_frames_p50", 0)),
+            "raw_beast_enqueue_to_send_age_ms_p50": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_p50", 0.0)),
+            "raw_beast_write_time_us_p50": float(client_stats.get("raw_beast_write_time_us_p50", 0.0)),
+            "raw_beast_write_time_us_p95": float(client_stats.get("raw_beast_write_time_us_p95", 0.0)),
+            "raw_beast_write_time_us_max": float(client_stats.get("raw_beast_write_time_us_max", 0.0)),
+            "raw_beast_drop_reasons": client_stats.get("raw_beast_drop_reasons", {}),
+        })
 
     return {
         "enabled": enabled,
@@ -399,8 +514,14 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "radar_core_last_error": worker_stats.get("last_error"),
         "client_connected": bool(client_stats.get("connected", False)),
         "events_sent_to_worker": int(client_stats.get("events_sent", 0)),
+        "position_updates_seen": int(client_stats.get("position_updates_seen", 0)),
+        "position_updates_coalesced": int(client_stats.get("position_updates_coalesced", 0)),
         "position_updates_sent_to_worker": int(client_stats.get("position_updates_sent", 0)),
+        "position_updates_dropped": int(client_stats.get("position_updates_dropped", 0)),
+        "position_updates_pending": int(client_stats.get("position_updates_pending", 0)),
+        "position_updates_pending_max": int(client_stats.get("position_updates_pending_max", 0)),
         "events_dropped_before_send": int(client_stats.get("events_dropped", 0)),
+        "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
         "go_frames_received_by_python": int(client_stats.get("frames_received", 0)),
         "go_frames_injected_into_python": go_injected_total,
@@ -412,10 +533,56 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "python_frame_builder_frames_legacy_total": python_legacy_total,
         "position_updates_queued": _radar_core_position_sent,
         "position_updates_skipped": _radar_core_position_skipped,
+        "position_updates_forced_refresh": _radar_core_position_forced_refresh,
         "position_cache_entries": len(_radar_core_position_last_sent),
         "position_interval_s": _RADAR_CORE_POSITION_INTERVAL_S,
         "position_refresh_s": _RADAR_CORE_POSITION_REFRESH_S,
-        "client": client_stats,
+        "handler_profile": handler_profile,
+        "writer_profile": writer_profile,
+        "snapshot": {
+            "requests_total": int(client_stats.get("snapshots_requested", 0)),
+            "requests_by_scope": dict(client_stats.get("snapshots_requested_by_scope") or {}),
+            "responses_total": int(client_stats.get("snapshots_received", 0)),
+            "responses_by_scope": dict(client_stats.get("snapshots_received_by_scope") or {}),
+            "pending_count": int(client_stats.get("snapshot_pending_count", 0)),
+            "responses_matched": int(client_stats.get("snapshot_responses_matched", 0)),
+            "responses_unmatched": int(client_stats.get("snapshot_responses_unmatched", 0)),
+            "last_req_id_received": int(client_stats.get("snapshot_last_req_id_received", 0)),
+            "rtt_ms": dict(client_stats.get("snapshot_rtt_ms") or {}),
+            "latest_scope": client_stats.get("latest_snapshot_scope"),
+            "latest_mode": client_stats.get("latest_snapshot_mode"),
+            "latest_age_s": client_stats.get("latest_snapshot_age_s"),
+            "latest_full_age_s": client_stats.get("latest_full_snapshot_age_s"),
+            "lifecycle": {
+                "go_status_requests_received": int(latest_health.get("ssrr", 0)),
+                "go_status_requests_coalesced": int(latest_health.get("ssrc", 0)),
+                "go_status_worker_starts": int(latest_health.get("ssws", 0)),
+                "go_status_responses_built": int(latest_health.get("ssrb", 0)),
+                "go_status_last_req_received": int(latest_health.get("sslr", 0)),
+                "go_status_last_req_built": int(latest_health.get("sslb", 0)),
+                "writer_status_enqueued": int(latest_health.get("sswe", 0)),
+                "writer_status_started": int(latest_health.get("sswt", 0)),
+                "writer_status_written": int(latest_health.get("ssww", 0)),
+                "writer_status_skipped": int(latest_health.get("sswk", 0)),
+                "writer_status_dropped": int(latest_health.get("sswd", 0)),
+                "writer_status_coalesced": int(latest_health.get("sswc", 0)),
+                "writer_status_pending": int(latest_health.get("sswp", 0)),
+                "writer_status_last_req_enqueued": int(latest_health.get("ssle", 0)),
+                "writer_status_last_req_started": int(latest_health.get("ssls", 0)),
+                "writer_status_last_req_written": int(latest_health.get("sslw", 0)),
+                "writer_normal_depth": int(latest_health.get("wnd", 0)),
+                "writer_low_depth": int(latest_health.get("wld", 0)),
+                "writer_normal_oldest_age_ms": int(latest_health.get("wna", 0)),
+                "writer_low_oldest_age_ms": int(latest_health.get("wla", 0)),
+            },
+        },
+        "transport": {
+            "python_event_queue": transport_python_event_queue,
+            "python_raw_beast_queue": transport_python_raw_beast_queue,
+            "go_ingest": latest_ingest,
+            "python_outbound_receive": dict(client_stats.get("outbound_receive") or {}),
+        },
+        "client": client_stats if deep_transport_metrics else {},
         "worker": worker_stats,
     }
 
@@ -423,10 +590,28 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
 def _start_msg_processor() -> threading.Thread:
     """Start the daemon thread that decodes Beast messages from _msg_queue.
     Uses make_pause_aware_decoder so the benchmark can pause it cleanly."""
-    _run = make_pause_aware_decoder(_msg_queue, state, _DECODE_SENTINEL, radar_event_sink=_enqueue_radar_event)
+    raw_frame_sink = _forward_raw_frame_batch if config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED else None
+    _run = make_pause_aware_decoder(
+        _msg_queue,
+        state,
+        _DECODE_SENTINEL,
+        radar_event_sink=_enqueue_radar_event,
+        raw_frame_sink=raw_frame_sink,
+    )
     t = threading.Thread(target=_run, daemon=True, name="beast-decoder")
     t.start()
     return t
+
+
+def _forward_raw_frame_batch(raw_frames: list[tuple[bytes, int, int]]) -> None:
+    if not raw_frames:
+        return
+    if _raw_shadow_forwarder is not None:
+        _raw_shadow_forwarder.submit(raw_frames)
+        return
+    client = _radar_core_client
+    if client is not None:
+        client.send_raw_beast_frame_batch(raw_frames)
 
 
 def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> None:
@@ -1200,6 +1385,8 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
         return True
     prev_lat, prev_lon, prev_alt, prev_sent_ts = previous
     if now - prev_sent_ts >= _RADAR_CORE_POSITION_REFRESH_S:
+        global _radar_core_position_forced_refresh
+        _radar_core_position_forced_refresh += 1
         return True
     if abs(lat - prev_lat) >= _RADAR_CORE_POSITION_MIN_MOVE_DEG:
         return True
@@ -1901,6 +2088,8 @@ async def lifespan(app: FastAPI):
     yield
 
     # --- Graceful shutdown ---
+    if _raw_shadow_forwarder is not None:
+        _raw_shadow_forwarder.flush()
     if _radar_core_client is not None:
         _radar_core_client.stop()
     if _radar_core_worker is not None:

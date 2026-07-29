@@ -116,6 +116,7 @@ def test_go_runtime_blocked_when_fit_inlier_ratio_missing(monkeypatch):
     go_sync = _go_sync_for_gates(1003, 4.0)
     go_sync.pop("fir")
     state.update_go_iid_state(go_sync)
+
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1003))
     gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
     assert gate["state"] == "missing_fit_inlier_ratio"
@@ -135,6 +136,7 @@ def test_go_runtime_blocked_when_fit_inlier_ratio_too_low(monkeypatch):
     go_sync = _go_sync_for_gates(1004, 4.0)
     go_sync["fir"] = 0.64
     state.update_go_iid_state(go_sync)
+
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1004))
     gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
     assert gate["state"] == "fit_inlier_ratio_too_low"
@@ -151,6 +153,7 @@ def test_go_runtime_fit_inlier_ratio_gate_passes_with_sufficient_fit(monkeypatch
     _inject_stable_slope_history(state, 1005, near_zero=True)
     state.update_go_iid_state(_go_sync_for_gates(1005, 4.0))
     _drive_go_handoff_cycles(state, 1005, cycles=3)
+
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1005))
     gate = payload["handoff_gate_failures"]["go_readiness"]["fit_inlier_ratio_ok"]
     assert gate["state"] == "pass"
@@ -169,6 +172,7 @@ def test_fit_inlier_gate_is_diagnostic_only_when_go_disabled(monkeypatch):
     go_sync = _go_sync_for_gates(1006, 4.0)
     go_sync.pop("fir")
     state.update_go_iid_state(go_sync)
+
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(1006))
     assert payload["go_refiner_operational_enabled"] is False
     assert payload["fit_inlier_ratio_state"] == "missing_fit_inlier_ratio"
@@ -372,7 +376,7 @@ def test_period_stability_gate_insufficient_when_no_history():
 # ===========================================================================
 
 def test_contamination_flag_disabled_nonblocking_even_if_detected(monkeypatch):
-    """With flag disabled, contaminated diagnosis is preserved but gate is non-blocking."""
+    """With flag disabled, the typed disabled state is non-blocking."""
     import config as _cfg
     state = _setup_contamination_test(monkeypatch, 3001)
     monkeypatch.setattr(_cfg, "RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", False)
@@ -387,15 +391,17 @@ def test_contamination_flag_disabled_nonblocking_even_if_detected(monkeypatch):
     state.update_go_iid_state(_go_sync_for_gates(3001, 4.0))
     go_gates = state._evaluate_go_readiness_gates_locked(3001, 4.0)
     contamination_gate = go_gates["gates"].get("go_contamination_state", {})
-    assert contamination_gate.get("reason") == "contamination_detected_nonblocking_flag_disabled"
+    assert contamination_gate.get("state") == "disabled"
+    assert contamination_gate.get("reason") == "contamination_detection_disabled"
     assert contamination_gate.get("passed") is None
 
 
 def test_contamination_flag_disabled_sync_retains_detected_state(monkeypatch):
-    """When flag disabled, contamination diagnosis still populates sync state fields."""
+    """When flag disabled, sync state exposes disabled without blocking fallback."""
     import config as _cfg
     state = _make_state_with_python_model(3002)
     monkeypatch.setattr(_cfg, "RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", False)
+    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)
     events = []
     for icao in ["AAAAAA", "BBBBBB", "CCCCCC", "DDDDDD"]:
         for r in [-2.0, -0.5, 0.5, 2.0]:
@@ -407,8 +413,9 @@ def test_contamination_flag_disabled_sync_retains_detected_state(monkeypatch):
     state.update_go_iid_state(_go_sync_for_gates(3002, 4.0))
     state._evaluate_go_readiness_gates_locked(3002, 4.0)
     sync = state.get_live_sync_state(3002)
-    assert sync.contamination_state == "contaminated"
-    assert "secondary_family_detected" in str(sync.contamination_reason)
+    assert sync.contamination_state == "disabled"
+    assert sync.contamination_reason == "contamination_detection_disabled"
+    assert sync.sync_authority != "go_runtime"
 
 
 def test_contamination_disabled_nonblocking_for_authority():
@@ -434,6 +441,9 @@ def test_stage3_operational_gate_reasons_do_not_emit_not_evaluated():
         if isinstance(v, dict)
     ]
     assert "not_evaluated" not in all_reasons
+    assert go_gates["go_contamination_state"]["state"] in {
+        "disabled", "insufficient_data", "single_family", "multi_family_possible", "contaminated",
+    }
 
 
 # ===========================================================================
@@ -695,7 +705,9 @@ def test_snapshot_exposes_contamination_state(monkeypatch):
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(6002))
     assert "contamination_state" in payload
     assert payload["contamination_state"] != "not_evaluated"
-    assert payload["contamination_state"] in ("single_family", "insufficient_data", "contaminated")
+    assert payload["contamination_state"] in (
+        "disabled", "single_family", "insufficient_data", "multi_family_possible", "contaminated",
+    )
 
 
 def test_snapshot_exposes_slope_trend_state(monkeypatch):
@@ -1032,7 +1044,7 @@ def test_single_family_permits_go_readiness(monkeypatch):
 
 
 def test_isolated_outliers_do_not_emit_contaminated(monkeypatch):
-    """Isolated outliers (a few far residuals from one ICAO) do not cause contamination."""
+    """Isolated outliers are visible as possible contamination, not contamination."""
     state = _setup_contamination_test(monkeypatch, 9103)
     # 12 observations from 3 ICAOs near zero, plus 2 from one far ICAO
     events = [("AAAAAA", r) for r in [0.5, -0.3, 1.0, -1.0]]
@@ -1042,8 +1054,48 @@ def test_isolated_outliers_do_not_emit_contaminated(monkeypatch):
     events += [("DDDDDD", 50.0), ("DDDDDD", 52.0)]
     _inject_burst_residual_events(state, 9103, events)
     result = state._detect_contamination_locked(9103)
-    assert result["state"] == "single_family"
+    assert result["state"] == "multi_family_possible"
     assert result["secondary_icaos"] > 0  # outlier ICAO detected but rejected
+
+
+def test_multi_family_possible_blocks_go_and_phase_authority(monkeypatch):
+    """Possible secondary-family evidence blocks both operational authorities."""
+    state = _setup_contamination_test(monkeypatch, 91035)
+    events = [("AAAAAA", r) for r in [0.5, -0.3, 1.0, -1.0]]
+    events += [("BBBBBB", r) for r in [-0.5, 0.0, 0.8, -1.2]]
+    events += [("CCCCCC", r) for r in [1.5, -0.5, 0.2, -0.1]]
+    events += [("DDDDDD", 50.0), ("DDDDDD", 52.0)]
+    _inject_burst_residual_events(state, 91035, events)
+    state.update_go_iid_state(_go_sync_for_gates(91035, 4.0))
+    updated = state.get_live_sync_state(91035)
+    go_gate = updated.handoff_gate_failures["go_readiness"]["go_contamination_state"]
+    phase_gate = updated.handoff_gate_failures["phase_readiness"]["phase_not_contaminated"]
+    assert updated.contamination_state == "multi_family_possible"
+    assert go_gate["passed"] is False
+    assert phase_gate["passed"] is False
+    assert updated.sync_authority != "go_runtime"
+    assert updated.phase_authority != "go_runtime"
+
+
+def test_not_evaluated_is_not_an_operative_contamination_state(monkeypatch):
+    """Legacy not_evaluated values cannot pass the contamination gate."""
+    state = _make_state_with_python_model(91036)
+    sync = LiveSyncState(
+        iid=91036,
+        period_s=4.0,
+        phase_epoch_us=0.0,
+        phase_offset_deg=0.0,
+        sync_quality=1.0,
+        sync_jitter_deg=0.0,
+        last_sync_update_ts=time.time(),
+        source="python",
+        usable=True,
+        contamination_state="not_evaluated",
+    )
+    state._live_sync_states[91036] = sync
+    phase_gates = state._evaluate_phase_authority_gates_locked(91036, sync)["gates"]
+    assert phase_gates["phase_not_contaminated"]["passed"] is False
+    assert phase_gates["phase_not_contaminated"]["reason"] == "invalid_contamination_state"
 
 
 def test_coherent_secondary_family_emits_contaminated(monkeypatch):
@@ -1168,7 +1220,7 @@ def test_wrap_boundary_clusters_treated_as_single_family(monkeypatch):
 
 
 def test_weak_secondary_family_not_contaminated(monkeypatch):
-    """Secondary family below support threshold remains non-blocking."""
+    """Secondary family below the contamination threshold is still gate-visible."""
     state = _setup_contamination_test(monkeypatch, 9110)
     events = []
     for icao in ["AAAAAA", "BBBBBB", "CCCCCC", "DDDDDD", "EEEEEE"]:
@@ -1178,7 +1230,7 @@ def test_weak_secondary_family_not_contaminated(monkeypatch):
     events.extend([("FFFFFF", 80.0), ("FFFFFF", 82.0)])
     _inject_burst_residual_events(state, 9110, events)
     result = state._detect_contamination_locked(9110)
-    assert result["state"] in {"single_family", "insufficient_data"}
+    assert result["state"] == "multi_family_possible"
 
 
 def test_diffuse_noise_not_forced_to_contaminated(monkeypatch):

@@ -24,7 +24,8 @@ MSG_POSITION_UPDATE  = 2
 MSG_CONFIG_UPDATE    = 3
 MSG_SNAPSHOT_REQ     = 4
 MSG_RESET_IID        = 5
-# 6 reserved — SHUTDOWN not used; radar-core is stopped via SIGTERM
+MSG_RADAR_EVENT_BATCH = 6
+MSG_RAW_BEAST_FRAME_BATCH = 7
 
 # Outbound (radar-core → Python)
 MSG_BURST_FIRED   = 10
@@ -35,12 +36,13 @@ MSG_HEALTH        = 14
 MSG_FM_FRAME_RESULT  = 15
 MSG_FM_STATE         = 16
 MSG_MULTI_SYNC_STATE = 17  # per-IID multi-aircraft sync refinement state
+MSG_BURST_FIRED_BATCH = 18
 
 # ---------------------------------------------------------------------------
 # Framing
 # ---------------------------------------------------------------------------
 
-_MAX_FRAME_BYTES = 1 << 20  # 1 MiB
+_MAX_FRAME_BYTES = 16 << 20  # 16 MiB — SnapshotResp with 79 IIDs can reach ~9 MB
 
 
 class FrameTooLargeError(Exception):
@@ -98,12 +100,41 @@ def radar_event(
     icao: int,
     signal_dbfs: Optional[float] = None,
 ) -> bytes:
+    return encode(_radar_event_message(arrival_us, iid, icao, signal_dbfs))
+
+
+def radar_event_batch(
+    events: list[tuple[float, int, int, Optional[float]]],
+    batch_created_ts: Optional[float] = None,
+) -> bytes:
+    first_arrival_us = events[0][0] if events else None
+    last_arrival_us = events[-1][0] if events else None
     return encode({
-        "t": MSG_RADAR_EVENT,
-        "a": arrival_us,
-        "i": iid,
-        "c": icao,
-        "s": signal_dbfs,
+        "t": MSG_RADAR_EVENT_BATCH,
+        "e": [_radar_event_message(arrival_us, iid, icao, signal_dbfs) for arrival_us, iid, icao, signal_dbfs in events],
+        "n": len(events),
+        "bc": batch_created_ts,
+        "fa": first_arrival_us,
+        "la": last_arrival_us,
+    })
+
+
+def raw_beast_frame_batch(
+    frames: list[tuple[bytes, int, int]],
+    batch_created_ts: Optional[float] = None,
+) -> bytes:
+    return encode({
+        "t": MSG_RAW_BEAST_FRAME_BATCH,
+        "f": [
+            {
+                "p": payload,
+                "sg": int(signal) & 0xFF,
+                "ts": int(timestamp) & 0xFFFFFFFFFFFF,
+            }
+            for payload, signal, timestamp in frames
+        ],
+        "n": len(frames),
+        "bc": batch_created_ts,
     })
 
 
@@ -170,11 +201,27 @@ def dispatch(payload: bytes) -> dict:
     d = decode(payload)
     msg_type = d["t"]
     if msg_type not in (
-        MSG_BURST_FIRED, MSG_FRAME_READY, MSG_IID_STATE,
+        MSG_BURST_FIRED, MSG_BURST_FIRED_BATCH, MSG_FRAME_READY, MSG_IID_STATE,
         MSG_SNAPSHOT_RESP, MSG_HEALTH, MSG_FM_FRAME_RESULT, MSG_FM_STATE,
         MSG_MULTI_SYNC_STATE,
         MSG_RADAR_EVENT, MSG_POSITION_UPDATE, MSG_CONFIG_UPDATE,
-        MSG_SNAPSHOT_REQ, MSG_RESET_IID,
+        MSG_SNAPSHOT_REQ, MSG_RESET_IID, MSG_RADAR_EVENT_BATCH,
+        MSG_RAW_BEAST_FRAME_BATCH,
     ):
         raise ValueError(f"unknown message type {msg_type}")
     return d
+
+
+def _radar_event_message(
+    arrival_us: float,
+    iid: int,
+    icao: int,
+    signal_dbfs: Optional[float],
+) -> dict:
+    return {
+        "t": MSG_RADAR_EVENT,
+        "a": arrival_us,
+        "i": iid,
+        "c": icao,
+        "s": signal_dbfs,
+    }

@@ -3,6 +3,7 @@ package frame
 import (
 	"math"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -325,6 +326,99 @@ func TestAccumulator_CentroidHistoryCapDiagnostics(t *testing.T) {
 	}
 	if diag.CentroidHistoryCapHitsTotal == 0 {
 		t.Fatal("expected centroid history cap hit counter > 0")
+	}
+}
+
+func TestAccumulator_ConcurrentOnBurstAndDiagnostics(t *testing.T) {
+	acc, _, _ := newTestAccumulator()
+	state := iid.NewIIDState(3)
+
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(3)
+
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 5_000; i++ {
+			acc.OnBurst(
+				uint32(0xAA+i%8),
+				float64(i)*1_000.0,
+				2,
+				nil,
+				state,
+			)
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 5_000; i++ {
+			diag := acc.Diagnostics()
+			if diag.GateCounts == nil {
+				t.Error("diagnostics returned a nil gate-count snapshot")
+				return
+			}
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 500; i++ {
+			acc.Reset()
+		}
+	}()
+
+	close(start)
+	workers.Wait()
+}
+
+func TestAccumulator_CallbacksCanReadDiagnostics(t *testing.T) {
+	acc, _, pos := newTestAccumulator()
+	now := float64(time.Now().Unix())
+	pos.Update(0xAA, 51.5, -0.1, nil, now)
+	pos.Update(0xBB, 51.6, -0.2, nil, now)
+	pos.Update(0xCC, 51.7, -0.3, nil, now)
+
+	state := iid.NewIIDState(3)
+	const period = 4.0
+	injectRef(state, 0xAA, period, 10)
+	_, refICAOPtr := state.SyncSnapshot()
+	if refICAOPtr == nil || *refICAOPtr != 0xAA {
+		t.Skip("reference ICAO not selected")
+	}
+	for i := 0; i < 5; i++ {
+		acc.appendCentroid(0xBB, float64(i)*4_000_000.0)
+		acc.appendCentroid(0xCC, float64(i)*4_000_000.0+500_000.0)
+	}
+
+	acc.ObserveStage = func(_ string, _ time.Duration) {
+		_ = acc.Diagnostics()
+	}
+	frameCallback := make(chan struct{}, 1)
+	acc.OnFrameEmitted = func(_ *protocol.FrameReady) {
+		_ = acc.Diagnostics()
+		frameCallback <- struct{}{}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		acc.OnBurst(0xAA, 40_000_000.0, 2, nil, state)
+		acc.OnBurst(0xBB, 40_500_000.0, 2, nil, state)
+		acc.OnBurst(0xCC, 41_000_000.0, 2, nil, state)
+		acc.OnBurst(0xAA, 44_000_000.0, 2, nil, state)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("accumulator callbacks deadlocked while reading diagnostics")
+	}
+	select {
+	case <-frameCallback:
+	default:
+		t.Fatal("frame callback was not invoked")
 	}
 }
 

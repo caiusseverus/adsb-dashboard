@@ -25,6 +25,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--selected-iids", default="", help="Comma-separated IID allowlist for residual-family capture.")
     parser.add_argument("--per-iid-cap", type=int, default=5000)
     parser.add_argument("--run-cap", type=int, default=50000)
+    parser.add_argument("--include-status", action="store_true", help="Capture /api/status each poll cycle.")
+    parser.add_argument("--include-debug-perf", action="store_true", help="Capture /api/debug/perf each poll cycle.")
     args = parser.parse_args(argv)
     if args.iid is None and not args.all_active:
         parser.error("--iid is required unless --all-active is used")
@@ -188,10 +190,17 @@ def run_capture(args: argparse.Namespace) -> tuple[int, int, pathlib.Path]:
                                 "endpoint": endpoint,
                                 "row_origin": row.get("row_origin"),
                                 "event_id": row.get("event_id"),
+                                "event_key": row.get("event_key"),
                                 "wall_ts": row.get("wall_ts"),
+                                "timestamp": row.get("timestamp"),
+                                "event_time_basis": row.get("event_time_basis"),
                                 "icao": row.get("icao"),
                                 "residual_deg": row.get("residual_deg"),
                                 "corrected_residual_deg": row.get("corrected_residual_deg"),
+                                "residual_basis": row.get("residual_basis"),
+                                "residual_basis_period_s": row.get("residual_basis_period_s"),
+                                "residual_basis_phase_offset_deg": row.get("residual_basis_phase_offset_deg"),
+                                "residual_basis_authority": row.get("residual_basis_authority"),
                                 "residual_class": row.get("residual_class") or row.get("classification"),
                                 "display_residual_class": row.get("display_residual_class"),
                                 "sync_update_eligible": row.get("sync_update_eligible"),
@@ -206,17 +215,54 @@ def run_capture(args: argparse.Namespace) -> tuple[int, int, pathlib.Path]:
                                 "phase_basis": row.get("phase_basis"),
                                 "period_authority": row.get("period_authority"),
                                 "sync_authority": row.get("sync_authority"),
+                                "phase_authority": row.get("phase_authority"),
                                 "source_path": row.get("source_path"),
                                 "reject_reason": row.get("reject_reason"),
                                 "exclusion_reason": row.get("exclusion_reason"),
+                                "hard_reject_reason": row.get("hard_reject_reason"),
+                                "soft_reason": row.get("soft_reason"),
                                 "position_age_s": row.get("position_age_s") or row.get("pos_age_s"),
                                 "range_nm": row.get("range_nm"),
+                                "bearing_deg": row.get("bearing_deg"),
+                                "reference_icao": row.get("reference_icao"),
+                                "anchor_icao": row.get("anchor_icao"),
+                                "anchor_status": row.get("anchor_status"),
+                                "anchor_trust": row.get("anchor_trust"),
+                                "dominant_family_id": row.get("dominant_family_id"),
+                                "secondary_family_id": row.get("secondary_family_id"),
+                                "sync_revision": row.get("sync_revision"),
+                                "sync_seq": row.get("sync_seq"),
                                 "classifier_input": row.get("classifier_input"),
                                 "chart_only_diagnostic": row.get("chart_only_diagnostic"),
                             }
                             fp.write(json.dumps(out_row, separators=(",", ":")) + "\n")
                             family_rows_by_iid[iid] = iid_count + 1
                             family_rows_written += 1
+            extra_endpoints: list[str] = []
+            if args.include_status:
+                extra_endpoints.append("/api/status")
+            if args.include_debug_perf:
+                extra_endpoints.append("/api/debug/perf")
+            for endpoint in extra_endpoints:
+                url = f"{base_url}{endpoint}"
+                status, payload, error = _http_json(url, timeout_s=10.0)
+                record = {
+                    "ts_iso": capture_iso,
+                    "capture_monotonic_s": elapsed,
+                    "git_sha": git_sha,
+                    "iid": None,
+                    "endpoint": endpoint.lstrip("/"),
+                    "url": url,
+                    "http_status": status,
+                    "ok": bool(status == 200 and error is None),
+                }
+                if error is not None:
+                    record["error"] = error
+                    fail += 1
+                else:
+                    record["payload"] = payload
+                    ok += 1
+                fp.write(json.dumps(record, separators=(",", ":")) + "\n")
             fp.flush()
             sleep_s = args.interval_s - (time.monotonic() - now_mono)
             if sleep_s > 0:

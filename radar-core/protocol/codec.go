@@ -27,14 +27,23 @@ func Encode(msg interface{}) ([]byte, error) {
 // Decode deserialises a raw msgpack payload into the correct concrete type,
 // dispatching on the "t" field.
 func Decode(payload []byte) (interface{}, error) {
+	msgType, err := PeekMessageType(payload)
+	if err != nil {
+		return nil, err
+	}
+	return decodeTyped(msgType, payload)
+}
+
+// PeekMessageType extracts the msgpack "t" field without decoding the full payload.
+func PeekMessageType(payload []byte) (uint8, error) {
 	var peek struct {
 		MsgType uint8 `codec:"t"`
 	}
 	dec := codec.NewDecoderBytes(payload, mh)
 	if err := dec.Decode(&peek); err != nil {
-		return nil, fmt.Errorf("protocol: peek failed: %w", err)
+		return 0, fmt.Errorf("protocol: peek failed: %w", err)
 	}
-	return decodeTyped(peek.MsgType, payload)
+	return peek.MsgType, nil
 }
 
 func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
@@ -42,6 +51,12 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 	switch msgType {
 	case MsgRadarEvent:
 		var m RadarEvent
+		return &m, newDec().Decode(&m)
+	case MsgRadarEventBatch:
+		var m RadarEventBatch
+		return &m, newDec().Decode(&m)
+	case MsgRawBeastFrameBatch:
+		var m RawBeastFrameBatch
 		return &m, newDec().Decode(&m)
 	case MsgPositionUpdate:
 		var m PositionUpdate
@@ -57,6 +72,9 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 		return &m, newDec().Decode(&m)
 	case MsgBurstFired:
 		var m BurstFired
+		return &m, newDec().Decode(&m)
+	case MsgBurstFiredBatch:
+		var m BurstFiredBatch
 		return &m, newDec().Decode(&m)
 	case MsgFrameReady:
 		var m FrameReady

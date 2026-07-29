@@ -2,6 +2,7 @@ package iid
 
 import (
 	"math"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -181,6 +182,85 @@ func TestDFBasePeriodAliasImmunityDuringSyncRefinement(t *testing.T) {
 	}
 }
 
+func TestBurstRecordsWindowPreservesOrderWithinWindow(t *testing.T) {
+	s := NewIIDState(31)
+	now := time.Now()
+	s.records = []BurstRecord{
+		{ICAO: 0xAA, CentroidUS: 90, FiredAt: now},
+		{ICAO: 0xBB, CentroidUS: 100, FiredAt: now},
+		{ICAO: 0xAA, CentroidUS: 110, FiredAt: now},
+		{ICAO: 0xCC, CentroidUS: 120, FiredAt: now},
+		{ICAO: 0xDD, CentroidUS: 130, FiredAt: now},
+	}
+
+	window := s.BurstRecordsWindow(115, 15)
+	if len(window) != 4 {
+		t.Fatalf("window len=%d, want 4", len(window))
+	}
+	got := []uint32{window[0].ICAO, window[1].ICAO, window[2].ICAO, window[3].ICAO}
+	want := []uint32{0xBB, 0xAA, 0xCC, 0xDD}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("window order=%#v, want %#v", got, want)
+	}
+}
+
+func TestBurstRecordWindowSummaryMatchesFullWindowDerivedSummary(t *testing.T) {
+	s := NewIIDState(32)
+	now := time.Now()
+	s.lastActiveAircraft = 4
+	s.records = []BurstRecord{
+		{ICAO: 0xAA, CentroidUS: 80, FiredAt: now},
+		{ICAO: 0xBB, CentroidUS: 100, FiredAt: now},
+		{ICAO: 0xAA, CentroidUS: 110, FiredAt: now},
+		{ICAO: 0xCC, CentroidUS: 112, FiredAt: now},
+		{ICAO: 0xDD, CentroidUS: 160, FiredAt: now},
+		{ICAO: 0xCC, CentroidUS: 170, FiredAt: now},
+	}
+
+	fullWindow := s.BurstRecordsWindow(115, 20)
+	summary := s.BurstRecordWindowSummary(115, 20)
+
+	retainedSet := map[uint32]struct{}{}
+	windowSet := map[uint32]struct{}{}
+	for _, rec := range s.records {
+		retainedSet[rec.ICAO] = struct{}{}
+	}
+	for _, rec := range fullWindow {
+		windowSet[rec.ICAO] = struct{}{}
+	}
+	if summary.RetainedICAOs != len(retainedSet) {
+		t.Fatalf("retained icaos=%d, want %d", summary.RetainedICAOs, len(retainedSet))
+	}
+	if len(summary.WindowICAOs) != len(windowSet) {
+		t.Fatalf("window icaos len=%d, want %d", len(summary.WindowICAOs), len(windowSet))
+	}
+	for _, icao := range summary.WindowICAOs {
+		if _, ok := windowSet[icao]; !ok {
+			t.Fatalf("summary window missing/extra ICAO %06X", icao)
+		}
+		delete(windowSet, icao)
+	}
+	if len(windowSet) != 0 {
+		t.Fatalf("summary window missed ICAOs: %#v", windowSet)
+	}
+}
+
+func TestBurstRecordWindowSummaryZeroCases(t *testing.T) {
+	s := NewIIDState(33)
+
+	empty := s.BurstRecordWindowSummary(100, 20)
+	if empty.RetainedICAOs != 0 || len(empty.WindowICAOs) != 0 {
+		t.Fatalf("empty summary=%+v, want zero values", empty)
+	}
+
+	now := time.Now()
+	s.records = []BurstRecord{{ICAO: 0xAA, CentroidUS: 100, FiredAt: now}}
+	zeroWindow := s.BurstRecordWindowSummary(100, 0)
+	if zeroWindow.RetainedICAOs != 0 || len(zeroWindow.WindowICAOs) != 0 {
+		t.Fatalf("zero-window summary=%+v, want zero values", zeroWindow)
+	}
+}
+
 func TestSetBasePeriod_MaterialChangeResetsRefinementDeltaAndHistory(t *testing.T) {
 	s := NewIIDState(19)
 	base := 4.0
@@ -278,8 +358,39 @@ func TestPeriodRefinement_MultiAircraftResidualStreamDrivesDelta(t *testing.T) {
 	if s.PeriodDeltaS == 0 {
 		t.Fatal("expected non-zero period delta from multi-aircraft residual slope")
 	}
-	if s.PeriodSource != "df_alignment_plus_residual_slope" {
-		t.Fatalf("period source=%q, want df_alignment_plus_residual_slope", s.PeriodSource)
+	if s.Sync.CandidateDeltaS == 0 {
+		t.Fatal("expected non-zero candidate delta from multi-aircraft residual slope")
+	}
+	if s.PeriodSource != "df_alignment" {
+		t.Fatalf("period source=%q, want df_alignment while candidate is unlocked", s.PeriodSource)
+	}
+	if math.Abs(*s.EffectivePeriodS-base) > 1e-12 {
+		t.Fatalf("operational effective period=%.9f, want base %.9f", *s.EffectivePeriodS, base)
+	}
+}
+
+func TestIIDStateDebugSnapshotUsesOperationalSelector(t *testing.T) {
+	s := NewIIDState(221)
+	base := 4.0
+	s.SetBasePeriod(base)
+	s.Sync = NewSyncState(s.IID, base, 0.0, 0.0, 1.0)
+	s.Sync.RefinedState = RefinedStateCandidateRefining
+	s.Sync.CandidateDeltaS = 0.01
+	s.Sync.PeriodDeltaS = s.Sync.CandidateDeltaS
+	s.Sync.refreshOperationalPeriodLocked()
+
+	snap := s.DebugStateSnapshot()
+	if math.Abs(snap.CandidateEffectivePeriodS-4.01) > 1e-12 {
+		t.Fatalf("candidate effective=%.12f want 4.01", snap.CandidateEffectivePeriodS)
+	}
+	if math.Abs(snap.OperationalEffectivePeriodS-base) > 1e-12 {
+		t.Fatalf("operational effective=%.12f want base", snap.OperationalEffectivePeriodS)
+	}
+	if math.Abs(snap.EffectivePeriodS-base) > 1e-12 {
+		t.Fatalf("exported effective=%.12f want base", snap.EffectivePeriodS)
+	}
+	if snap.CandidateDeltaDrivesOperationalPeriod {
+		t.Fatal("candidate delta must not drive exported operational period")
 	}
 }
 
@@ -725,8 +836,9 @@ func TestDFPeriodDisagreeWithRefinedDisagreementRemainsBlocking(t *testing.T) {
 	*s.RefICAO = 0xAAAAAA
 	s.Sync = NewSyncState(s.IID, dfBasePeriod, 0.0, 0.0, 1.0)
 	s.Sync.BasePeriodS = dfBasePeriod
-	s.Sync.PeriodDeltaS = dfBasePeriod * 0.02
-	s.Sync.EffectivePeriodS = s.Sync.BasePeriodS + s.Sync.PeriodDeltaS
+	s.Sync.LockedDeltaS = dfBasePeriod * 0.02
+	s.Sync.RefinedState = RefinedStateLocked
+	s.Sync.refreshOperationalPeriodLocked()
 	compactPeriod := 2.01
 	reinforce(s, &RotationModel{
 		DominantPeriodS:    &compactPeriod,
@@ -1016,8 +1128,9 @@ func TestSetBasePeriod_HoldoverOnRefinedDisagreement(t *testing.T) {
 	*s.RefICAO = 0xAAAAAA
 	s.Sync = NewSyncState(s.IID, dfBasePeriod, 0.0, 0.0, 1.0)
 	s.Sync.BasePeriodS = dfBasePeriod
-	s.Sync.PeriodDeltaS = dfBasePeriod * 0.02 // 2% delta -> refined effective is 2% off base
-	s.Sync.EffectivePeriodS = s.Sync.BasePeriodS + s.Sync.PeriodDeltaS
+	s.Sync.LockedDeltaS = dfBasePeriod * 0.02 // 2% delta -> locked refined effective is 2% off base
+	s.Sync.RefinedState = RefinedStateLocked
+	s.Sync.refreshOperationalPeriodLocked()
 
 	// Calling SetBasePeriod again should trigger operational holdover because
 	// the refined effective is >1% away from the incoming DF base.
@@ -1042,8 +1155,9 @@ func TestSetBasePeriod_SmallDeltaDoesNotTriggerRefinedDisagreement(t *testing.T)
 	*s.RefICAO = 0xBBBBBB
 	s.Sync = NewSyncState(s.IID, dfBasePeriod, 0.0, 0.0, 1.0)
 	s.Sync.BasePeriodS = dfBasePeriod
-	s.Sync.PeriodDeltaS = retainedDelta
-	s.Sync.EffectivePeriodS = s.Sync.BasePeriodS + s.Sync.PeriodDeltaS
+	s.Sync.LockedDeltaS = retainedDelta
+	s.Sync.RefinedState = RefinedStateLocked
+	s.Sync.refreshOperationalPeriodLocked()
 
 	s.SetBasePeriod(dfBasePeriod)
 
@@ -1080,5 +1194,205 @@ func TestReinforceCompactDisagreementIsDiagnosticOnly(t *testing.T) {
 	// Status still reflects the diagnostic disagreement.
 	if s.Status != "DF_PERIOD_DISAGREE" {
 		t.Fatalf("Status=%q, want DF_PERIOD_DISAGREE", s.Status)
+	}
+}
+
+func makeDebugSnapshotBenchmarkState() *IIDState {
+	s := NewIIDState(7)
+	base := 4.0
+	s.Status = "SINGLE_RADAR"
+	s.SetBasePeriod(base)
+	s.PeriodS = &base
+	s.EffectivePeriodS = &base
+	ref := uint32(0xABCDEF)
+	s.RefICAO = &ref
+	s.records = []BurstRecord{
+		{ICAO: 0xABCDEF, CentroidUS: 0},
+		{ICAO: 0xABCDEF, CentroidUS: 4_000_000},
+		{ICAO: 0xAAAAAA, CentroidUS: 8_000_000},
+		{ICAO: 0xBBBBBB, CentroidUS: 12_000_000},
+		{ICAO: 0xBBBBBB, CentroidUS: 16_000_000},
+		{ICAO: 0xCCCCCC, CentroidUS: 20_000_000},
+	}
+	s.burstDynamicCap = 800
+	s.burstCapHitsTotal = 3
+	s.lastActiveAircraft = 4
+	s.LastRotationModel = &RotationModel{
+		DominantPeriodS: &base,
+		Family: &ICAOFamily{
+			FoldedICAOs: map[uint32]struct{}{
+				0xABCDEF: {},
+				0xAAAAAA: {},
+			},
+		},
+	}
+	s.LastRefSelHasPosition = true
+	s.LastRefSelPositionAgeS = 0.4
+	s.LastRefSelMissingReason = ""
+
+	s.Sync = NewSyncState(s.IID, base, 2_000_000, 45.0, 1.0)
+	s.Sync.BasePeriodS = base
+	s.Sync.PeriodRefinementStatus = "stable"
+	s.Sync.CandidateDeltaS = 0.01
+	s.Sync.CandidateEffectivePeriodS = 4.01
+	s.Sync.LockedDeltaS = 0.02
+	s.Sync.LockedEffectivePeriodS = 4.02
+	s.Sync.DriftDeltaS = 0.03
+	s.Sync.RefinedState = RefinedStateLocked
+	s.Sync.RefinedStateReason = "locked_for_benchmark"
+	s.Sync.RefinedLockUnix = float64(time.Now().Add(-2*time.Second).UnixNano()) / 1e9
+	s.Sync.RefinedLockEpochUS = 1_000_000
+	s.Sync.RefinedLockAcquired = true
+	s.Sync.RefinedLockReason = "df11_verified"
+	s.Sync.CandidateLockEligible = true
+	s.Sync.CandidateInternalGatePass = true
+	s.Sync.CandidateInternalGateFirstFailed = ""
+	s.Sync.CandidateStrictGatePass = true
+	s.Sync.CandidateRefinementGatePass = true
+	s.Sync.CandidateDF11GatePass = true
+	s.Sync.DF11VerificationState = DF11VerificationTie
+	s.Sync.DF11VerificationReason = "stable"
+	s.Sync.DF11VerificationConfidence = "high"
+	s.Sync.DF11VerificationSampleCount = 7
+	s.Sync.DF11VerificationWindowS = 90.0
+	s.Sync.DF11VerificationBaseAlignmentScore = 0.5
+	s.Sync.DF11VerificationCandidateAlignmentScore = 0.55
+	s.Sync.DF11VerificationScoreDelta = 0.05
+	s.Sync.DF11VerificationAlignmentDelta = 0.1
+	s.Sync.DF11VerificationBaseOnTimeCount = 12
+	s.Sync.DF11VerificationCandidateOnTimeCount = 13
+	s.Sync.DF11VerificationBaseResidualSpreadDeg = 2.0
+	s.Sync.DF11VerificationCandidateResidualSpreadDeg = 1.5
+	s.Sync.DF11VerificationCandidateBetterThanBase = true
+	s.Sync.ProposedDeltaS = 0.01
+	s.Sync.AppliedDeltaS = 0.005
+	s.Sync.RequestedDeltaS = 0.01
+	s.Sync.RequestedDeltaPPM = 2500
+	s.Sync.CurrentDeltaS = 0.02
+	s.Sync.CurrentDeltaPPM = 5000
+	s.Sync.DeltaToBaseS = 0.02
+	s.Sync.DeltaToBasePPM = 5000
+	s.Sync.DFBasePeriodS = base
+	s.Sync.PeriodDisagreementS = 0.02
+	s.Sync.PeriodDisagreementPPM = 5000
+	s.Sync.FitObservationCount = 14
+	s.Sync.FitSpanS = 87.0
+	s.Sync.FitICAOCount = 4
+	s.Sync.FitPerICAOMin = 2
+	s.Sync.FitPerICAOMedian = 3
+	s.Sync.FitPerICAOMax = 5
+	s.Sync.FitRetentionWindowS = 120
+	s.Sync.FitGlobalCapHit = true
+	s.Sync.FitLastEvictionReason = "window_prune"
+	s.Sync.FitInlierRatio = 0.8
+	s.Sync.SuspiciousICAOCount = 2
+	s.Sync.SuspiciousICAOLastReason = "hard_outlier"
+	s.Sync.FitEpochResetCountByReason["phase_epoch_reacquired"] = 1
+	s.Sync.ObservationDropCountsByReason["hard_outlier"] = 2
+	s.Sync.ReacquireSupportObservationCount = 6
+	s.Sync.ReacquireSupportICAOCount = 3
+	s.Sync.ReacquireExitDecision = "blocked"
+	s.Sync.ReacquireExitDecisionReason = "insufficient_aircraft"
+	s.Sync.ReacquireFirstFailedGate = "reacquire_aircraft_count"
+	s.Sync.ReacquireRefPositionPresent = true
+	s.Sync.ReacquireRefPosAgeS = 0.25
+	s.Sync.ReacquireRefPosAgeLimitS = 8.0
+	s.Sync.ReacquireRefPosFresh = true
+	s.Sync.ReacquireNAircraft = 3
+	s.Sync.ReacquireMinAircraft = 4
+	s.Sync.ReacquireAircraftCountOK = false
+	s.Sync.ReacquireFitSupportOK = true
+	s.Sync.ReacquireHardRejectStreak = 2
+	s.Sync.ReacquireMinHardRejectStreak = 3
+	s.Sync.ReacquireHardRejectConditionOK = false
+	s.Sync.SyncUsableQualityOK = true
+	s.Sync.SyncUsableQualityValue = 1.0
+	s.Sync.SyncUsableHoldoverOK = true
+	s.Sync.SyncUsablePeriodAgrees = true
+	s.Sync.SyncUsableStrictGatePass = true
+	s.Sync.SyncQuality = 1.0
+	s.Sync.SyncUnusableReason = ""
+	s.Sync.CurrentReferenceICAO = ref
+	s.Sync.ReferenceChangeCount = 2
+	s.Sync.FitEpochStartedUnix = float64(time.Now().Add(-10*time.Second).UnixNano()) / 1e9
+	s.Sync.refreshOperationalPeriodLocked()
+
+	return s
+}
+
+func TestDebugStateSnapshotForEmissionMatchesFullForIIDStateFields(t *testing.T) {
+	s := makeDebugSnapshotBenchmarkState()
+
+	full := s.DebugStateSnapshot()
+	emission := s.DebugStateSnapshotForEmission()
+
+	full.BurstRecordsICAOs = 0
+	full.BurstRecordsPerICAOMin = 0
+	full.BurstRecordsPerICAOMedian = 0
+	full.BurstRecordsPerICAOMax = 0
+	full.ReferenceEligibleAircraft = 0
+	full.ReferenceSelectionSparseHistory = false
+	full.FitEpochResetCountByReason = nil
+	full.ObservationDropCountsByReason = nil
+	full.RefinedLockAgeS = 0
+	emission.RefinedLockAgeS = 0
+	full.ReferenceChurnRate = 0
+	emission.ReferenceChurnRate = 0
+
+	if !reflect.DeepEqual(full, emission) {
+		fullValue := reflect.ValueOf(full)
+		emissionValue := reflect.ValueOf(emission)
+		fullType := fullValue.Type()
+		for i := 0; i < fullValue.NumField(); i++ {
+			if reflect.DeepEqual(fullValue.Field(i).Interface(), emissionValue.Field(i).Interface()) {
+				continue
+			}
+			t.Logf("field %s full=%#v emission=%#v", fullType.Field(i).Name, fullValue.Field(i).Interface(), emissionValue.Field(i).Interface())
+		}
+		t.Fatalf("emission snapshot diverged from full snapshot beyond omitted debug-only fields")
+	}
+}
+
+func BenchmarkDebugStateSnapshotHotPath(b *testing.B) {
+	s := makeDebugSnapshotBenchmarkState()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.DebugStateSnapshot()
+	}
+}
+
+func BenchmarkDebugStateSnapshotForEmissionHotPath(b *testing.B) {
+	s := makeDebugSnapshotBenchmarkState()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.DebugStateSnapshotForEmission()
+	}
+}
+
+func BenchmarkBurstRecordsWindowHotPath(b *testing.B) {
+	s := makeDebugSnapshotBenchmarkState()
+	center := s.records[len(s.records)-1].CentroidUS - 8_000_000.0
+	halfWindowUS := 4_000_000.0
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.BurstRecordsWindow(center, halfWindowUS)
+	}
+}
+
+func BenchmarkBurstRecordWindowSummaryHotPath(b *testing.B) {
+	s := makeDebugSnapshotBenchmarkState()
+	center := s.records[len(s.records)-1].CentroidUS - 8_000_000.0
+	halfWindowUS := 4_000_000.0
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.BurstRecordWindowSummary(center, halfWindowUS)
 	}
 }

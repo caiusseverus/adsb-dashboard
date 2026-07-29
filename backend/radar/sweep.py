@@ -72,6 +72,7 @@ from .simple_sync import (
     update_simple_live_sync_state,
 )
 from .sync_models import AlignedBurstSyncObs, IcaoSyncQuality, LiveSyncState
+from .sync_readiness import build_stage10_readiness
 from .sync_population_monitor import compute_population_residual_summary
 from .sweep_diagnostics import (
     apply_selected_anchor_relative_offsets as _apply_selected_anchor_relative_offsets_helper,
@@ -406,6 +407,43 @@ def _build_go_diagnostic_fields(
             "fit_epoch_last_observation_age_s": getattr(sync, "fit_epoch_last_observation_age_s", None),
             "last_sync_driving_fit_observation_age_s": getattr(sync, "last_sync_driving_fit_observation_age_s", None),
             "anchor_last_validation_age_s": getattr(sync, "anchor_last_validation_age_s", None),
+            "refined_state": getattr(sync, "refined_state", None),
+            "refined_state_reason": getattr(sync, "refined_state_reason", None),
+            "candidate_delta_s": getattr(sync, "candidate_delta_s", None),
+            "candidate_effective_period_s": getattr(sync, "candidate_effective_period_s", None),
+            "locked_delta_s": getattr(sync, "locked_delta_s", None),
+            "locked_effective_period_s": getattr(sync, "locked_effective_period_s", None),
+            "drift_delta_s": getattr(sync, "drift_delta_s", None),
+            "operational_effective_period_s": getattr(sync, "operational_effective_period_s", None),
+            "operational_period_source": getattr(sync, "operational_period_source", None),
+            "candidate_delta_drives_operational_period": getattr(sync, "candidate_delta_drives_operational_period", None),
+            "refined_lock_epoch_us": getattr(sync, "refined_lock_epoch_us", None),
+            "refined_lock_age_s": getattr(sync, "refined_lock_age_s", None),
+            "refined_lock_acquired": getattr(sync, "refined_lock_acquired", None),
+            "refined_lock_lost": getattr(sync, "refined_lock_lost", None),
+            "refined_lock_reason": getattr(sync, "refined_lock_reason", None),
+            "refined_lock_lost_reason": getattr(sync, "refined_lock_lost_reason", None),
+            "refined_lock_df11_score_delta": getattr(sync, "refined_lock_df11_score_delta", None),
+            "refined_lock_df11_sample_count": getattr(sync, "refined_lock_df11_sample_count", None),
+            "refined_lock_candidate_delta_s": getattr(sync, "refined_lock_candidate_delta_s", None),
+            "refined_lock_locked_delta_s": getattr(sync, "refined_lock_locked_delta_s", None),
+            "refined_lock_candidate_locked_delta_diff_s": getattr(sync, "refined_lock_candidate_locked_delta_diff_s", None),
+            "refined_lock_demote_to_base": getattr(sync, "refined_lock_demote_to_base", None),
+            "refined_degraded_reason": getattr(sync, "refined_degraded_reason", None),
+            "go_df11_verification_state": getattr(sync, "go_df11_verification_state", None),
+            "go_df11_verification_reason": getattr(sync, "go_df11_verification_reason", None),
+            "go_df11_verification_confidence": getattr(sync, "go_df11_verification_confidence", None),
+            "go_df11_verification_sample_count": getattr(sync, "go_df11_verification_sample_count", None),
+            "go_df11_verification_window_s": getattr(sync, "go_df11_verification_window_s", None),
+            "go_df11_verification_base_alignment_score": getattr(sync, "go_df11_verification_base_alignment_score", None),
+            "go_df11_verification_candidate_alignment_score": getattr(sync, "go_df11_verification_candidate_alignment_score", None),
+            "go_df11_verification_score_delta": getattr(sync, "go_df11_verification_score_delta", None),
+            "go_df11_alignment_delta": getattr(sync, "go_df11_alignment_delta", None),
+            "go_df11_base_on_time_count": getattr(sync, "go_df11_base_on_time_count", None),
+            "go_df11_candidate_on_time_count": getattr(sync, "go_df11_candidate_on_time_count", None),
+            "go_df11_base_residual_spread_deg": getattr(sync, "go_df11_base_residual_spread_deg", None),
+            "go_df11_candidate_residual_spread_deg": getattr(sync, "go_df11_candidate_residual_spread_deg", None),
+            "go_df11_verification_candidate_better_than_base": getattr(sync, "go_df11_verification_candidate_better_than_base", None),
         }
     base_period_s = go_payload.get("base_period_s")
     period_delta_s = go_payload.get("period_delta_s")
@@ -458,6 +496,36 @@ def _build_go_diagnostic_fields(
     _fit_obs_count = int(go_payload.get("fit_observation_count") or 0)
     _fit_icao_count = int(go_payload.get("fit_icao_count") or 0)
     fit_epoch_empty = (not ref_status) and (_fit_obs_count == 0 or _fit_icao_count == 0)
+    ref_status_raw = str(go_payload.get("refinement_status_raw") or ref_status or "")
+    if go_payload.get("refinement_status_display") is not None:
+        ref_status_display = str(go_payload.get("refinement_status_display") or "")
+    elif ref_status_raw in {"held", "applied_slew_limited", "base_only", "stable"}:
+        ref_status_display = "stable"
+    elif ref_status_raw in {"insufficient_history", "insufficient_span", "insufficient_icaos"}:
+        ref_status_display = "insufficient_history"
+    elif ref_status_raw == "proposed_out_of_bounds_decay":
+        ref_status_display = "out_of_bounds"
+    elif ref_status_raw == "reset_invalid_effective_period":
+        ref_status_display = "reset_rebase_pending"
+    elif ref_status_raw:
+        ref_status_display = ref_status_raw
+    else:
+        ref_status_display = (
+            "holdover"
+            if go_payload.get("holdover")
+            else "insufficient_history" if fit_epoch_empty and _is_finite_number(effective_period_s)
+            else "stable" if _is_finite_number(effective_period_s)
+            else "unavailable"
+        )
+    ref_fit_status = str(go_payload.get("refinement_fit_status") or "")
+    ref_lock_eligible = go_payload.get("refinement_lock_eligible")
+    ref_lock_block_reason = go_payload.get("refinement_lock_block_reason")
+    ref_gate_pass = go_payload.get("refinement_gate_pass")
+    ref_gate_first_failed = go_payload.get("refinement_gate_first_failed")
+    ref_reset_rebase_active = go_payload.get("refinement_reset_rebase_active")
+    ref_out_of_bounds_active = go_payload.get("refinement_out_of_bounds_active")
+    ref_slope_gate_pass = go_payload.get("refinement_slope_gate_pass")
+    ref_candidate_stability_pass = go_payload.get("refinement_candidate_stability_pass")
     if fit_epoch_empty:
         fit_insufficient = True
     hard_bound_reason = go_payload.get("hard_bound_reason")
@@ -488,11 +556,74 @@ def _build_go_diagnostic_fields(
         getattr(sync, "transition_quarantine_window_s", None),
     )
 
+    def _go_or_sync(go_key: str, sync_attr: str):
+        value = go_payload.get(go_key)
+        return value if value is not None else getattr(sync, sync_attr, None)
+
     return {
         "go_diagnostic_base_period_s": float(base_period_s) if _is_finite_number(base_period_s) else None,
         "go_diagnostic_period_delta_s": float(period_delta_s) if _is_finite_number(period_delta_s) else None,
         "go_diagnostic_effective_period_s": float(effective_period_s) if _is_finite_number(effective_period_s) else None,
         "go_diagnostic_period_source": go_payload.get("period_source") or None,
+        "refined_state": go_payload.get("refined_state") or None,
+        "refined_state_reason": go_payload.get("refined_state_reason") or None,
+        "candidate_delta_s": go_payload.get("candidate_delta_s"),
+        "candidate_effective_period_s": go_payload.get("candidate_effective_period_s"),
+        "locked_delta_s": go_payload.get("locked_delta_s"),
+        "locked_effective_period_s": go_payload.get("locked_effective_period_s"),
+        "drift_delta_s": go_payload.get("drift_delta_s"),
+        "operational_effective_period_s": go_payload.get("operational_effective_period_s"),
+        "operational_period_source": go_payload.get("operational_period_source"),
+        "candidate_delta_drives_operational_period": go_payload.get("candidate_delta_drives_operational_period"),
+        "refined_lock_epoch_us": go_payload.get("refined_lock_epoch_us"),
+        "refined_lock_age_s": go_payload.get("refined_lock_age_s"),
+        "refined_lock_acquired": go_payload.get("refined_lock_acquired"),
+        "refined_lock_lost": go_payload.get("refined_lock_lost"),
+        "refined_lock_reason": go_payload.get("refined_lock_reason") or None,
+        "refined_lock_lost_reason": go_payload.get("refined_lock_lost_reason") or None,
+        "refined_lock_df11_score_delta": go_payload.get("refined_lock_df11_score_delta"),
+        "refined_lock_df11_sample_count": go_payload.get("refined_lock_df11_sample_count"),
+        "refined_lock_candidate_delta_s": go_payload.get("refined_lock_candidate_delta_s"),
+        "refined_lock_locked_delta_s": go_payload.get("refined_lock_locked_delta_s"),
+        "refined_lock_candidate_locked_delta_diff_s": go_payload.get("refined_lock_candidate_locked_delta_diff_s"),
+        "refined_lock_demote_to_base": go_payload.get("refined_lock_demote_to_base"),
+        "refined_degraded_reason": go_payload.get("refined_degraded_reason") or None,
+        "candidate_internal_gate_pass": go_payload.get("candidate_internal_gate_pass"),
+        "candidate_internal_gate_first_failed": go_payload.get("candidate_internal_gate_first_failed"),
+        "candidate_lock_eligible": go_payload.get("candidate_lock_eligible"),
+        "candidate_observing_reason": go_payload.get("candidate_observing_reason") or None,
+        "candidate_verify_entry_reason": go_payload.get("candidate_verify_entry_reason") or None,
+        "candidate_observing_age_s": go_payload.get("candidate_observing_age_s"),
+        "candidate_verify_age_s": go_payload.get("candidate_verify_age_s"),
+        "candidate_reset_rebase_invalidated": go_payload.get("candidate_reset_rebase_invalidated"),
+        "candidate_strict_gate_pass": go_payload.get("candidate_strict_gate_pass"),
+        "candidate_refinement_gate_pass": go_payload.get("candidate_refinement_gate_pass"),
+        "candidate_df11_gate_pass": go_payload.get("candidate_df11_gate_pass"),
+        "refinement_status_raw": ref_status_raw or None,
+        "refinement_status_display": ref_status_display or None,
+        "refinement_fit_status": ref_fit_status or None,
+        "refinement_lock_eligible": ref_lock_eligible,
+        "refinement_lock_block_reason": ref_lock_block_reason or None,
+        "refinement_gate_pass": ref_gate_pass,
+        "refinement_gate_first_failed": ref_gate_first_failed or None,
+        "refinement_reset_rebase_active": ref_reset_rebase_active,
+        "refinement_out_of_bounds_active": ref_out_of_bounds_active,
+        "refinement_slope_gate_pass": ref_slope_gate_pass,
+        "refinement_candidate_stability_pass": ref_candidate_stability_pass,
+        "go_df11_verification_state": go_payload.get("go_df11_verification_state"),
+        "go_df11_verification_reason": go_payload.get("go_df11_verification_reason"),
+        "go_df11_verification_confidence": go_payload.get("go_df11_verification_confidence"),
+        "go_df11_verification_sample_count": go_payload.get("go_df11_verification_sample_count"),
+        "go_df11_verification_window_s": go_payload.get("go_df11_verification_window_s"),
+        "go_df11_verification_base_alignment_score": go_payload.get("go_df11_verification_base_alignment_score"),
+        "go_df11_verification_candidate_alignment_score": go_payload.get("go_df11_verification_candidate_alignment_score"),
+        "go_df11_verification_score_delta": go_payload.get("go_df11_verification_score_delta"),
+        "go_df11_alignment_delta": go_payload.get("go_df11_alignment_delta"),
+        "go_df11_base_on_time_count": go_payload.get("go_df11_base_on_time_count"),
+        "go_df11_candidate_on_time_count": go_payload.get("go_df11_candidate_on_time_count"),
+        "go_df11_base_residual_spread_deg": go_payload.get("go_df11_base_residual_spread_deg"),
+        "go_df11_candidate_residual_spread_deg": go_payload.get("go_df11_candidate_residual_spread_deg"),
+        "go_df11_verification_candidate_better_than_base": go_payload.get("go_df11_verification_candidate_better_than_base"),
         "go_diagnostic_refinement_status": ref_status or (
             "holdover"
             if go_payload.get("holdover")
@@ -524,6 +655,10 @@ def _build_go_diagnostic_fields(
         "go_diagnostic_reject_reason": go_payload.get("period_reject_reason"),
         "go_diagnostic_holdover": go_payload.get("holdover"),
         "go_diagnostic_holdover_reason": go_payload.get("holdover_reason"),
+        "go_holdover_active": go_payload.get("go_holdover_active"),
+        "go_holdover_reason": go_payload.get("go_holdover_reason"),
+        "go_holdover_entered_ts": go_payload.get("go_holdover_entered_ts"),
+        "go_holdover_age_s": go_payload.get("go_holdover_age_s"),
         "go_diagnostic_last_updated": go_payload.get("last_updated"),
         "go_diagnostic_hard_bound_reason": hard_bound_reason,
         "go_diagnostic_hard_bound_limit_s": hard_bound_limit_s,
@@ -570,6 +705,34 @@ def _build_go_diagnostic_fields(
         "go_diagnostic_consecutive_hard_bound_rejects": go_payload.get("consecutive_hard_bound_rejects"),
         "go_diagnostic_reacquire_support_obs_count": go_payload.get("reacquire_support_obs_count"),
         "go_diagnostic_reacquire_support_icao_count": go_payload.get("reacquire_support_icao_count"),
+        "go_reacquire_exit_decision": go_payload.get("go_reacquire_exit_decision"),
+        "go_reacquire_exit_decision_reason": go_payload.get("go_reacquire_exit_decision_reason"),
+        "go_reacquire_first_failed_gate": go_payload.get("go_reacquire_first_failed_gate"),
+        "go_reacquire_hidden_gate_name": go_payload.get("go_reacquire_hidden_gate_name"),
+        "go_reacquire_temporal_pending": go_payload.get("go_reacquire_temporal_pending"),
+        "go_reacquire_valid_ref_icao": go_payload.get("go_reacquire_valid_ref_icao"),
+        "go_reacquire_ref_position_present": go_payload.get("go_reacquire_ref_position_present"),
+        "go_reacquire_ref_pos_age_s": go_payload.get("go_reacquire_ref_pos_age_s"),
+        "go_reacquire_ref_pos_age_limit_s": go_payload.get("go_reacquire_ref_pos_age_limit_s"),
+        "go_reacquire_ref_pos_fresh": go_payload.get("go_reacquire_ref_pos_fresh"),
+        "go_reacquire_n_aircraft": go_payload.get("go_reacquire_n_aircraft"),
+        "go_reacquire_min_aircraft": go_payload.get("go_reacquire_min_aircraft"),
+        "go_reacquire_aircraft_count_ok": go_payload.get("go_reacquire_aircraft_count_ok"),
+        "go_reacquire_support_obs_count": go_payload.get("go_reacquire_support_obs_count"),
+        "go_reacquire_support_icao_count": go_payload.get("go_reacquire_support_icao_count"),
+        "go_reacquire_fit_support_ok": go_payload.get("go_reacquire_fit_support_ok"),
+        "go_reacquire_hard_reject_streak": go_payload.get("go_reacquire_hard_reject_streak"),
+        "go_reacquire_min_hard_reject_streak": go_payload.get("go_reacquire_min_hard_reject_streak"),
+        "go_reacquire_hard_reject_condition_ok": go_payload.get("go_reacquire_hard_reject_condition_ok"),
+        "go_operational_ready_streak": _go_or_sync("go_operational_ready_streak", "go_operational_ready_streak"),
+        "go_operational_promotion_threshold": _go_or_sync("go_operational_promotion_threshold", "go_operational_promotion_threshold"),
+        "go_operational_hysteresis_decision": _go_or_sync("go_operational_hysteresis_decision", "go_operational_hysteresis_decision"),
+        "go_operational_hysteresis_reason": go_payload.get("go_operational_hysteresis_reason"),
+        "go_operational_hysteresis_blocking": go_payload.get("go_operational_hysteresis_blocking"),
+        "go_operational_hysteresis_required_consecutive": go_payload.get("go_operational_hysteresis_required_consecutive"),
+        "go_operational_hysteresis_current_consecutive": go_payload.get("go_operational_hysteresis_current_consecutive"),
+        "go_operational_hysteresis_gate_ready": go_payload.get("go_operational_hysteresis_gate_ready"),
+        "go_operational_hysteresis_gate_reason": go_payload.get("go_operational_hysteresis_gate_reason"),
         "go_diagnostic_phase_offset_discontinuity_old_deg": go_payload.get("phase_offset_discontinuity_old_deg"),
         "go_diagnostic_phase_offset_discontinuity_new_deg": go_payload.get("phase_offset_discontinuity_new_deg"),
         "go_diagnostic_phase_offset_discontinuity_delta_deg": go_payload.get("phase_offset_discontinuity_delta_deg"),
@@ -1512,6 +1675,7 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
     This is serialization-only attribution; it must not change runtime gating
     or promotion decisions.
     """
+    typed_readiness = build_stage10_readiness(payload)
     raw_blocking_gate = str(payload.get("go_operational_blocking_gate") or payload.get("blocking_gate") or "")
     handoff_state = str(payload.get("handoff_state") or "")
     handoff_reason = str(payload.get("handoff_reason") or "")
@@ -1541,6 +1705,9 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
             "readiness_reason": reason,
             "readiness_blocking_gate": raw_blocking_gate or None,
             "readiness_source_fields": source_fields,
+            "readiness": typed_readiness,
+            "period_readiness": typed_readiness["period"],
+            "phase_readiness": typed_readiness["phase"],
         }
 
     if go_operational_active:
@@ -1581,38 +1748,6 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
             "period_refinement_status",
             "go_operational_blocking_gate",
         )
-    if "contributing_icaos" in raw_blocking_gate or handoff_reason in {"insufficient_contributing_icaos", "insufficient_support"}:
-        return _result("insufficient_contributing_icaos", handoff_reason or "insufficient_contributing_icaos", "handoff_reason")
-    if raw_blocking_gate == "go_readiness.slope_converged" or handoff_reason == "slope_not_converged":
-        slope_reason = (
-            str(payload.get("slope_not_converged_subreason") or "")
-            or str(payload.get("slope_regression_fail_reason") or "")
-            or str(payload.get("slope_near_zero_fail_reason") or "")
-            or handoff_reason
-            or "slope_not_converged"
-        )
-        return _result("slope_not_converged", slope_reason, "slope_not_converged_subreason", "go_operational_blocking_gate")
-    if raw_blocking_gate == "go_readiness.go_evidence_fresh" or handoff_reason == "stale_go_evidence" or stale_evidence:
-        return _result("stale_evidence", "stale_go_evidence", "stale_go_evidence_effective", "go_operational_blocking_gate")
-    if (
-        raw_blocking_gate == "go_readiness.contamination_free"
-        or handoff_reason == "contamination_detected"
-        or contamination_state == "contaminated"
-    ):
-        return _result(
-            "contamination_blocked",
-            handoff_reason or "contamination_detected",
-            "contamination_state",
-            "contamination_reason",
-            "go_operational_blocking_gate",
-        )
-    if raw_blocking_gate.startswith("phase_readiness.") or phase_blocking_gate:
-        return _result(
-            "phase_not_ready",
-            phase_blocking_reason or handoff_reason or "phase_basis_not_supported",
-            "phase_blocking_gate",
-            "phase_blocking_reason",
-        )
     if go_operational_enabled and (
         raw_blocking_gate == "go_readiness.fit_inlier_ratio_ok"
         or str(payload.get("fit_inlier_ratio_state") or "") in {
@@ -1629,11 +1764,387 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
             "fit_inlier_ratio_reason",
             "go_operational_blocking_gate",
         )
+    if "contributing_icaos" in raw_blocking_gate or handoff_reason in {"insufficient_contributing_icaos", "insufficient_support"}:
+        return _result("insufficient_contributing_icaos", handoff_reason or "insufficient_contributing_icaos", "handoff_reason")
+    if raw_blocking_gate == "go_readiness.slope_converged" or handoff_reason == "slope_not_converged":
+        slope_reason = (
+            str(payload.get("slope_not_converged_subreason") or "")
+            or str(payload.get("slope_regression_fail_reason") or "")
+            or str(payload.get("slope_near_zero_fail_reason") or "")
+            or handoff_reason
+            or "slope_not_converged"
+        )
+        return _result("slope_not_converged", slope_reason, "slope_not_converged_subreason", "go_operational_blocking_gate")
+    if raw_blocking_gate == "go_readiness.go_evidence_fresh" or handoff_reason == "stale_go_evidence" or stale_evidence:
+        return _result("stale_evidence", "stale_go_evidence", "stale_go_evidence_effective", "go_operational_blocking_gate")
+    if (
+        raw_blocking_gate in {"go_readiness.contamination_free", "go_readiness.go_contamination_state"}
+        or handoff_reason in {"contamination_detected", "multi_family_possible", "contaminated"}
+        or contamination_state in {"multi_family_possible", "contaminated"}
+    ):
+        return _result(
+            "contamination_blocked",
+            handoff_reason or "contamination_detected",
+            "contamination_state",
+            "contamination_reason",
+            "go_operational_blocking_gate",
+        )
+    if raw_blocking_gate.startswith("phase_readiness.") or phase_blocking_gate:
+        return _result(
+            "phase_not_ready",
+            phase_blocking_reason or handoff_reason or "phase_basis_not_supported",
+            "phase_blocking_gate",
+            "phase_blocking_reason",
+        )
     if handoff_state in {"BOOTSTRAPPING_PY", "BASE_PERIOD_READY"}:
         return _result("bootstrap", handoff_reason or "insufficient_history", "handoff_state", "handoff_reason")
     if not go_operational_enabled:
         return _result("unavailable", handoff_reason or "operational_refiner_disabled", "go_operational_enabled")
     return _result("unknown", handoff_reason or "go_state_unclassified", "handoff_state", "handoff_reason")
+
+
+_SYNC_FIELD_SOURCE_MARKERS = {
+    "readiness_state": "python_derived",
+    "readiness_reason": "python_derived",
+    "go_operational_blocking_gate": "python_derived",
+    "handoff_state": "python_derived",
+    "handoff_reason": "python_derived",
+    "contamination_state": "python_derived",
+    "family_id": "python_derived",
+    "family_role": "python_derived",
+    "residual_class": "python_derived",
+    "classifier_input": "python_derived",
+    "chart_only_diagnostic": "python_derived",
+    "df11_verification_state": "python_debug_shadow",
+    "df11_refined_better_than_base": "python_debug_shadow",
+    "df11_verification_confidence": "python_debug_shadow",
+    "df11_verification_blocker_if_enforced": "python_debug_shadow",
+    "phase_basis": "python_derived",
+    "phase_authority": "python_derived",
+    "localisation_safe_phase": "python_derived",
+    "go_readiness_state": "go_authoritative",
+    "go_readiness_reason": "go_authoritative",
+    "go_readiness_blocking_gate": "go_authoritative",
+    "go_readiness_source_version": "go_authoritative",
+    "go_df11_verification_state": "go_authoritative",
+    "go_df11_verification_reason": "go_authoritative",
+    "go_df11_verification_confidence": "go_authoritative",
+    "go_df11_verification_sample_count": "go_authoritative",
+    "go_df11_verification_window_s": "go_authoritative",
+    "go_df11_verification_base_alignment_score": "go_authoritative",
+    "go_df11_verification_candidate_alignment_score": "go_authoritative",
+    "go_df11_verification_score_delta": "go_authoritative",
+    "go_df11_alignment_delta": "go_authoritative",
+    "go_df11_base_on_time_count": "go_authoritative",
+    "go_df11_candidate_on_time_count": "go_authoritative",
+    "go_df11_base_residual_spread_deg": "go_authoritative",
+    "go_df11_candidate_residual_spread_deg": "go_authoritative",
+    "go_df11_verification_candidate_better_than_base": "go_authoritative",
+    "refined_state": "go_authoritative",
+    "refined_state_reason": "go_authoritative",
+    "candidate_delta_s": "go_authoritative",
+    "candidate_effective_period_s": "go_authoritative",
+    "locked_delta_s": "go_authoritative",
+    "locked_effective_period_s": "go_authoritative",
+    "drift_delta_s": "go_authoritative",
+    "operational_effective_period_s": "go_authoritative",
+    "operational_period_source": "go_authoritative",
+    "candidate_delta_drives_operational_period": "go_authoritative",
+    "refined_lock_epoch_us": "go_authoritative",
+    "refined_lock_age_s": "go_authoritative",
+    "refined_lock_acquired": "go_authoritative",
+    "refined_lock_lost": "go_authoritative",
+    "refined_lock_reason": "go_authoritative",
+    "refined_lock_lost_reason": "go_authoritative",
+    "refined_lock_df11_score_delta": "go_authoritative",
+    "refined_lock_df11_sample_count": "go_authoritative",
+    "refined_lock_candidate_delta_s": "go_authoritative",
+    "refined_lock_locked_delta_s": "go_authoritative",
+    "refined_lock_candidate_locked_delta_diff_s": "go_authoritative",
+    "refined_lock_demote_to_base": "go_authoritative",
+    "refined_degraded_reason": "go_authoritative",
+    "go_holdover_active": "go_authoritative",
+    "go_holdover_reason": "go_authoritative",
+    "go_holdover_entered_ts": "go_authoritative",
+    "go_holdover_age_s": "go_authoritative",
+    "go_reacquire_exit_decision": "go_authoritative",
+    "go_reacquire_exit_decision_reason": "go_authoritative",
+    "go_reacquire_first_failed_gate": "go_authoritative",
+    "go_reacquire_hidden_gate_name": "go_authoritative",
+    "go_reacquire_temporal_pending": "go_authoritative",
+    "go_reacquire_valid_ref_icao": "go_authoritative",
+    "go_reacquire_ref_position_present": "go_authoritative",
+    "go_reacquire_ref_pos_age_s": "go_authoritative",
+    "go_reacquire_ref_pos_age_limit_s": "go_authoritative",
+    "go_reacquire_ref_pos_fresh": "go_authoritative",
+    "go_reacquire_n_aircraft": "go_authoritative",
+    "go_reacquire_min_aircraft": "go_authoritative",
+    "go_reacquire_aircraft_count_ok": "go_authoritative",
+    "go_reacquire_support_obs_count": "go_authoritative",
+    "go_reacquire_support_icao_count": "go_authoritative",
+    "go_reacquire_fit_support_ok": "go_authoritative",
+    "go_reacquire_hard_reject_streak": "go_authoritative",
+    "go_reacquire_min_hard_reject_streak": "go_authoritative",
+    "go_reacquire_hard_reject_condition_ok": "go_authoritative",
+    "go_operational_ready_streak": "go_authoritative",
+    "go_operational_promotion_threshold": "go_authoritative",
+    "go_operational_hysteresis_decision": "go_authoritative",
+    "go_operational_hysteresis_reason": "go_authoritative",
+    "go_operational_hysteresis_blocking": "go_authoritative",
+    "go_operational_hysteresis_required_consecutive": "go_authoritative",
+    "go_operational_hysteresis_current_consecutive": "go_authoritative",
+    "go_operational_hysteresis_gate_ready": "go_authoritative",
+    "go_operational_hysteresis_gate_reason": "go_authoritative",
+}
+
+_SYNC_FIELD_SOURCE_MARKER_TAXONOMY = [
+    "go_authoritative",
+    "python_derived",
+    "python_compat_fallback",
+    "python_debug_shadow",
+    "offline_tool_only",
+]
+
+
+def _annotate_sync_field_sources(payload: dict) -> dict:
+    markers = dict(_SYNC_FIELD_SOURCE_MARKERS)
+    if not payload.get("go_readiness_source_version"):
+        for field in (
+            "go_readiness_state",
+            "go_readiness_reason",
+            "go_readiness_blocking_gate",
+            "go_readiness_source_version",
+            "go_df11_verification_state",
+            "go_df11_verification_reason",
+            "go_operational_ready_streak",
+            "go_operational_promotion_threshold",
+            "go_operational_hysteresis_decision",
+            "go_operational_hysteresis_reason",
+            "go_operational_hysteresis_blocking",
+            "go_operational_hysteresis_required_consecutive",
+            "go_operational_hysteresis_current_consecutive",
+            "go_operational_hysteresis_gate_ready",
+            "go_operational_hysteresis_gate_reason",
+        ):
+            markers[field] = "python_compat_fallback"
+    payload["field_source_markers"] = markers
+    payload["field_source_marker_version"] = "sync_field_sources_stage_a_v1"
+    payload["field_source_marker_taxonomy"] = list(_SYNC_FIELD_SOURCE_MARKER_TAXONOMY)
+    return payload
+
+
+def _derive_go_readiness_compat_fields(entry: dict) -> dict:
+    if not isinstance(entry, dict):
+        return {}
+    if str(entry.get("go_readiness_source_version") or "").strip():
+        return {}
+
+    def _text(key: str) -> str:
+        return str(entry.get(key) or "").strip()
+
+    holdover = bool(entry.get("go_holdover_active", entry.get("holdover", False)))
+    if holdover:
+        return {
+            "go_readiness_state": "holdover",
+            "go_readiness_reason": (
+                _text("go_reacquire_first_failed_gate")
+                or _text("go_holdover_reason")
+                or _text("holdover_reason")
+                or "go_holdover"
+            ),
+            "go_readiness_blocking_gate": "go_readiness.go_not_holdover",
+        }
+
+    refined_state = _text("refined_state")
+    refined_reason = _text("refined_state_reason")
+    if refined_state == "CANDIDATE_REFINING":
+        return {
+            "go_readiness_state": "candidate_refining",
+            "go_readiness_reason": refined_reason or "candidate_refining",
+            "go_readiness_blocking_gate": "go_readiness.refined_state_locked",
+        }
+    if refined_state == "CANDIDATE_OBSERVING":
+        return {
+            "go_readiness_state": "candidate_observing",
+            "go_readiness_reason": (
+                _text("candidate_internal_gate_first_failed")
+                or _text("candidate_observing_reason")
+                or refined_reason
+                or "candidate_internal_gates_pending"
+            ),
+            "go_readiness_blocking_gate": "go_readiness.candidate_internal_gates",
+        }
+    if refined_state == "CANDIDATE_VERIFYING":
+        df11_state = _text("go_df11_verification_state")
+        df11_confidence = _text("go_df11_verification_confidence")
+        reason = refined_reason
+        if df11_state in {"", "unavailable", "insufficient_data"}:
+            reason = "df11_verification_pending"
+        elif df11_state == "refined_worse":
+            reason = "df11_refined_worse_than_base"
+        elif df11_confidence == "low":
+            reason = "df11_verification_low_confidence"
+        if not reason:
+            reason = "df11_verification_pending"
+        return {
+            "go_readiness_state": "candidate_verifying",
+            "go_readiness_reason": reason,
+            "go_readiness_blocking_gate": "go_readiness.df11_verified",
+        }
+
+    go_sync_unusable_reason = _text("go_sync_unusable_reason")
+    if go_sync_unusable_reason:
+        return {
+            "go_readiness_state": "sync_unusable",
+            "go_readiness_reason": go_sync_unusable_reason,
+            "go_readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+        }
+    if entry.get("go_sync_usable_quality_ok") is False:
+        return {
+            "go_readiness_state": "sync_unusable",
+            "go_readiness_reason": "quality_below_threshold",
+            "go_readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+        }
+    if entry.get("go_sync_usable_period_agrees") is False:
+        return {
+            "go_readiness_state": "sync_unusable",
+            "go_readiness_reason": _text("go_sync_usable_period_reject_reason") or "period_disagreement",
+            "go_readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+        }
+    if entry.get("go_sync_usable_strict_gate_pass") is False:
+        return {
+            "go_readiness_state": "sync_unusable",
+            "go_readiness_reason": "strict_gate_failed",
+            "go_readiness_blocking_gate": "go_readiness.go_sync_state_usable",
+        }
+
+    ready_like = (
+        _text("period_refinement_status") == "stable"
+        and entry.get("go_sync_usable_quality_ok") is True
+        and entry.get("go_sync_usable_holdover_ok") is True
+        and entry.get("go_sync_usable_period_agrees") is True
+        and entry.get("go_sync_usable_strict_gate_pass") is True
+    )
+    base_period_s = entry.get("base_period_s")
+    if ready_like and refined_state in {"", "REFINED_LOCKED", "REFINED_DRIFT_TRACKING"}:
+        return {}
+    if not _is_finite_number(base_period_s) or float(base_period_s) <= 0.0:
+        return {
+            "go_readiness_state": "unavailable",
+            "go_readiness_reason": "base_period_unavailable",
+            "go_readiness_blocking_gate": "go_readiness.base_period_available",
+        }
+    if refined_state in {"", "BASE_ONLY"}:
+        return {
+            "go_readiness_state": "base_only",
+            "go_readiness_reason": refined_reason or "candidate_not_locked",
+            "go_readiness_blocking_gate": "go_readiness.refined_state_locked",
+        }
+    if refined_state == "REFINED_DEGRADED":
+        return {
+            "go_readiness_state": "refined_degraded",
+            "go_readiness_reason": _text("refined_degraded_reason") or refined_reason or "refined_degraded",
+            "go_readiness_blocking_gate": "go_readiness.refined_state_healthy",
+        }
+    if refined_state == "HOLDOVER":
+        return {
+            "go_readiness_state": "holdover",
+            "go_readiness_reason": (
+                _text("go_reacquire_first_failed_gate")
+                or _text("go_holdover_reason")
+                or _text("holdover_reason")
+                or "go_holdover"
+            ),
+            "go_readiness_blocking_gate": "go_readiness.go_not_holdover",
+        }
+    return {}
+
+
+def _annotate_readiness_source_comparison(payload: dict) -> dict:
+    python_state = payload.get("readiness_state")
+    python_reason = payload.get("readiness_reason")
+    go_state = payload.get("go_readiness_state")
+    go_reason = payload.get("go_readiness_reason")
+    if not go_state:
+        go_state = "unavailable"
+    if not go_reason:
+        go_reason = "go_readiness_fields_absent"
+
+    payload["python_readiness_state"] = python_state
+    payload["python_readiness_reason"] = python_reason
+    payload["go_readiness_state"] = go_state
+    payload["go_readiness_reason"] = go_reason
+    mismatch = bool((python_state, python_reason) != (go_state, go_reason))
+    payload["readiness_source_mismatch"] = mismatch
+    if mismatch:
+        payload["readiness_source_mismatch_reason"] = (
+            f"python={python_state or 'none'}:{python_reason or 'none'};"
+            f"go={go_state or 'none'}:{go_reason or 'none'}"
+        )
+    else:
+        payload["readiness_source_mismatch_reason"] = None
+    python_holdover_reason = payload.get("holdover_reason")
+    go_holdover_reason = payload.get("go_holdover_reason")
+    python_reacquire_first_failed_gate = payload.get("holdover_exit_first_failed_gate")
+    go_reacquire_first_failed_gate = payload.get("go_reacquire_first_failed_gate")
+    payload["python_holdover_reason"] = python_holdover_reason
+    payload["go_holdover_reason"] = go_holdover_reason
+    payload["holdover_reason_source_mismatch"] = bool(
+        go_holdover_reason not in (None, "") and python_holdover_reason != go_holdover_reason
+    )
+    payload["python_reacquire_first_failed_gate"] = python_reacquire_first_failed_gate
+    payload["go_reacquire_first_failed_gate"] = go_reacquire_first_failed_gate
+    payload["reacquire_gate_source_mismatch"] = bool(
+        go_reacquire_first_failed_gate not in (None, "")
+        and python_reacquire_first_failed_gate != go_reacquire_first_failed_gate
+    )
+    python_hysteresis_decision = payload.get("go_operational_hysteresis_decision")
+    go_hysteresis_decision = payload.get("go_operational_hysteresis_decision")
+    python_ready_streak = payload.get("go_operational_ready_streak")
+    go_ready_streak = payload.get("go_operational_ready_streak")
+    python_promotion_threshold = payload.get("go_operational_promotion_threshold")
+    go_promotion_threshold = payload.get("go_operational_promotion_threshold")
+    if payload.get("go_readiness_source_version"):
+        python_hysteresis_decision = payload.get("python_hysteresis_decision", python_hysteresis_decision)
+        python_ready_streak = payload.get("python_ready_streak", python_ready_streak)
+        python_promotion_threshold = payload.get("python_promotion_threshold", python_promotion_threshold)
+    payload["python_hysteresis_decision"] = python_hysteresis_decision
+    payload["go_hysteresis_decision"] = go_hysteresis_decision
+    payload["python_ready_streak"] = python_ready_streak
+    payload["go_ready_streak"] = go_ready_streak
+    payload["python_promotion_threshold"] = python_promotion_threshold
+    payload["go_promotion_threshold"] = go_promotion_threshold
+    payload["hysteresis_source_mismatch"] = bool(
+        go_hysteresis_decision not in (None, "")
+        and (
+            python_hysteresis_decision != go_hysteresis_decision
+            or python_ready_streak != go_ready_streak
+            or python_promotion_threshold != go_promotion_threshold
+        )
+    )
+    return payload
+
+
+def _annotate_sync_ownership_and_comparison(payload: dict) -> dict:
+    _annotate_readiness_source_comparison(payload)
+    python_df11_state = payload.get("df11_verification_state")
+    go_df11_state = payload.get("go_df11_verification_state") or "unavailable"
+    python_df11_alignment_delta = payload.get("df11_refined_alignment_delta")
+    go_df11_alignment_delta = payload.get("go_df11_alignment_delta")
+    payload["python_df11_verification_state"] = python_df11_state
+    payload["go_df11_verification_state"] = go_df11_state
+    payload["python_df11_alignment_delta"] = python_df11_alignment_delta
+    payload["go_df11_alignment_delta"] = go_df11_alignment_delta
+    payload["df11_verification_source_mismatch"] = bool(
+        (python_df11_state or "unavailable") != go_df11_state
+        or (
+            python_df11_alignment_delta is not None
+            and go_df11_alignment_delta is not None
+            and abs(float(python_df11_alignment_delta) - float(go_df11_alignment_delta)) > 1.0
+        )
+    )
+    _annotate_sync_field_sources(payload)
+    return payload
 
 
 def _live_sync_state_to_dict(
@@ -1846,6 +2357,11 @@ def _live_sync_state_to_dict(
                 ) if go_sync else _finite_positive(effective_period_s)
                 python_base_ok = _finite_positive(base_period_s)
                 not_holdover = not holdover
+                refined_state = str((go_sync or {}).get("refined_state") or "")
+                refined_state_ok = (
+                    refined_state in {"REFINED_LOCKED", "REFINED_DRIFT_TRACKING"}
+                    if refined_state else True
+                )
                 fit_inlier_ratio_raw = (go_sync or {}).get("fit_inlier_ratio")
                 if fit_inlier_ratio_raw is None:
                     fit_inlier_ratio_raw = getattr(sync, "fit_inlier_ratio", None)
@@ -1870,6 +2386,7 @@ def _live_sync_state_to_dict(
                 gates_ok = (
                     python_base_ok
                     and not_holdover
+                    and refined_state_ok
                     and fit_gate_ok
                     and handoff_ready
                     and go_effective_finite
@@ -2104,8 +2621,17 @@ def _live_sync_state_to_dict(
             return _bool_or_none(diagnostic), True
 
         blocking_gate_is_unclassified_placeholder = str(blocking_gate or "") == "go_readiness.unclassified_state"
-        if (not blocking_gate or blocking_gate_is_unclassified_placeholder) and isinstance(handoff_gate_failures, dict):
-            if blocking_gate_is_unclassified_placeholder:
+        blocking_gate_needs_source_prefix = bool(
+            blocking_gate
+            and str(blocking_gate) != "go_readiness_hysteresis"
+            and not str(blocking_gate).startswith(("python_base.", "go_readiness.", "phase_readiness."))
+        )
+        if (
+            not blocking_gate
+            or blocking_gate_is_unclassified_placeholder
+            or blocking_gate_needs_source_prefix
+        ) and isinstance(handoff_gate_failures, dict):
+            if blocking_gate_is_unclassified_placeholder or blocking_gate_needs_source_prefix:
                 blocking_gate = None
             for section_name in ("python_base", "go_readiness", "phase_readiness"):
                 gates = handoff_gate_failures.get(section_name) or {}
@@ -2615,6 +3141,47 @@ def _live_sync_state_to_dict(
             or (str(go_sync.get("go_sync_unusable_reason") or "").strip() if isinstance(go_sync, dict) else "")
             or None
         ),
+        "go_holdover_active": (go_sync or {}).get("go_holdover_active") if isinstance(go_sync, dict) else None,
+        "go_holdover_reason": (go_sync or {}).get("go_holdover_reason") if isinstance(go_sync, dict) else None,
+        "go_holdover_entered_ts": (go_sync or {}).get("go_holdover_entered_ts") if isinstance(go_sync, dict) else None,
+        "go_holdover_age_s": (go_sync or {}).get("go_holdover_age_s") if isinstance(go_sync, dict) else None,
+        "go_reacquire_exit_decision": (go_sync or {}).get("go_reacquire_exit_decision") if isinstance(go_sync, dict) else None,
+        "go_reacquire_exit_decision_reason": (go_sync or {}).get("go_reacquire_exit_decision_reason") if isinstance(go_sync, dict) else None,
+        "go_reacquire_first_failed_gate": (go_sync or {}).get("go_reacquire_first_failed_gate") if isinstance(go_sync, dict) else None,
+        "go_reacquire_hidden_gate_name": (go_sync or {}).get("go_reacquire_hidden_gate_name") if isinstance(go_sync, dict) else None,
+        "go_reacquire_temporal_pending": (go_sync or {}).get("go_reacquire_temporal_pending") if isinstance(go_sync, dict) else None,
+        "go_reacquire_valid_ref_icao": (go_sync or {}).get("go_reacquire_valid_ref_icao") if isinstance(go_sync, dict) else None,
+        "go_reacquire_ref_position_present": (go_sync or {}).get("go_reacquire_ref_position_present") if isinstance(go_sync, dict) else None,
+        "go_reacquire_ref_pos_age_s": (go_sync or {}).get("go_reacquire_ref_pos_age_s") if isinstance(go_sync, dict) else None,
+        "go_reacquire_ref_pos_age_limit_s": (go_sync or {}).get("go_reacquire_ref_pos_age_limit_s") if isinstance(go_sync, dict) else None,
+        "go_reacquire_ref_pos_fresh": (go_sync or {}).get("go_reacquire_ref_pos_fresh") if isinstance(go_sync, dict) else None,
+        "go_reacquire_n_aircraft": (go_sync or {}).get("go_reacquire_n_aircraft") if isinstance(go_sync, dict) else None,
+        "go_reacquire_min_aircraft": (go_sync or {}).get("go_reacquire_min_aircraft") if isinstance(go_sync, dict) else None,
+        "go_reacquire_aircraft_count_ok": (go_sync or {}).get("go_reacquire_aircraft_count_ok") if isinstance(go_sync, dict) else None,
+        "go_reacquire_support_obs_count": (go_sync or {}).get("go_reacquire_support_obs_count") if isinstance(go_sync, dict) else None,
+        "go_reacquire_support_icao_count": (go_sync or {}).get("go_reacquire_support_icao_count") if isinstance(go_sync, dict) else None,
+        "go_reacquire_fit_support_ok": (go_sync or {}).get("go_reacquire_fit_support_ok") if isinstance(go_sync, dict) else None,
+        "go_reacquire_hard_reject_streak": (go_sync or {}).get("go_reacquire_hard_reject_streak") if isinstance(go_sync, dict) else None,
+        "go_reacquire_min_hard_reject_streak": (go_sync or {}).get("go_reacquire_min_hard_reject_streak") if isinstance(go_sync, dict) else None,
+        "go_reacquire_hard_reject_condition_ok": (go_sync or {}).get("go_reacquire_hard_reject_condition_ok") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_reason": (go_sync or {}).get("go_operational_hysteresis_reason") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_blocking": (go_sync or {}).get("go_operational_hysteresis_blocking") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_required_consecutive": (go_sync or {}).get("go_operational_hysteresis_required_consecutive") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_current_consecutive": (go_sync or {}).get("go_operational_hysteresis_current_consecutive") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_gate_ready": (go_sync or {}).get("go_operational_hysteresis_gate_ready") if isinstance(go_sync, dict) else None,
+        "go_operational_hysteresis_gate_reason": (go_sync or {}).get("go_operational_hysteresis_gate_reason") if isinstance(go_sync, dict) else None,
+        "go_readiness_state": (go_sync or {}).get("go_readiness_state") if isinstance(go_sync, dict) else None,
+        "go_readiness_reason": (go_sync or {}).get("go_readiness_reason") if isinstance(go_sync, dict) else None,
+        "go_readiness_blocking_gate": (go_sync or {}).get("go_readiness_blocking_gate") if isinstance(go_sync, dict) else None,
+        "go_readiness_source_version": (go_sync or {}).get("go_readiness_source_version") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_state": (go_sync or {}).get("go_df11_verification_state") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_reason": (go_sync or {}).get("go_df11_verification_reason") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_confidence": (go_sync or {}).get("go_df11_verification_confidence") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_sample_count": (go_sync or {}).get("go_df11_verification_sample_count") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_base_alignment_score": (go_sync or {}).get("go_df11_verification_base_alignment_score") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_candidate_alignment_score": (go_sync or {}).get("go_df11_verification_candidate_alignment_score") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_score_delta": (go_sync or {}).get("go_df11_verification_score_delta") if isinstance(go_sync, dict) else None,
+        "go_df11_verification_candidate_better_than_base": (go_sync or {}).get("go_df11_verification_candidate_better_than_base") if isinstance(go_sync, dict) else None,
         "phase_anchor_retention_reason": getattr(sync, "phase_anchor_retention_reason", None),
         "phase_anchor_retained_without_current_evidence": phase_anchor_retained_without_current_evidence,
         "stale_go_evidence_raw": bool(stale_readiness_evidence),
@@ -2648,8 +3215,19 @@ def _live_sync_state_to_dict(
         "python_base_period_s": base_period_s,
         "go_operational_enabled": bool(go_refiner_operational_enabled),
         "go_operational_active": go_operational_active,
-        "go_operational_ready_streak": getattr(sync, "go_operational_ready_streak", None),
-        "go_operational_promotion_threshold": getattr(sync, "go_operational_promotion_threshold", None),
+        "python_ready_streak": getattr(sync, "go_operational_ready_streak", None),
+        "python_promotion_threshold": getattr(sync, "go_operational_promotion_threshold", None),
+        "python_hysteresis_decision": getattr(sync, "go_operational_hysteresis_decision", None),
+        "go_operational_ready_streak": (
+            (go_sync or {}).get("go_operational_ready_streak")
+            if isinstance(go_sync, dict) and (go_sync or {}).get("go_operational_ready_streak") is not None
+            else getattr(sync, "go_operational_ready_streak", None)
+        ),
+        "go_operational_promotion_threshold": (
+            (go_sync or {}).get("go_operational_promotion_threshold")
+            if isinstance(go_sync, dict) and (go_sync or {}).get("go_operational_promotion_threshold") is not None
+            else getattr(sync, "go_operational_promotion_threshold", None)
+        ),
         "go_operational_ready_streak_age_s": getattr(sync, "go_operational_ready_streak_age_s", None),
         "go_operational_last_ready_ts": getattr(sync, "go_operational_last_ready_ts", None),
         "go_operational_last_not_ready_ts": getattr(sync, "go_operational_last_not_ready_ts", None),
@@ -2660,7 +3238,11 @@ def _live_sync_state_to_dict(
         "go_operational_soft_failure_until_ts": getattr(sync, "go_operational_soft_failure_until_ts", None),
         "go_operational_soft_failure_remaining_s": getattr(sync, "go_operational_soft_failure_remaining_s", None),
         "go_operational_soft_failure_reason": getattr(sync, "go_operational_soft_failure_reason", None),
-        "go_operational_hysteresis_decision": getattr(sync, "go_operational_hysteresis_decision", None),
+        "go_operational_hysteresis_decision": (
+            (go_sync or {}).get("go_operational_hysteresis_decision")
+            if isinstance(go_sync, dict) and (go_sync or {}).get("go_operational_hysteresis_decision") is not None
+            else getattr(sync, "go_operational_hysteresis_decision", None)
+        ),
         "operational_source_path": _source_path_from_period_authority(period_authority),
         "consistency_warnings": consistency_warnings,
         "fit_icao_count": getattr(sync, "fit_icao_count", None),
@@ -3454,6 +4036,7 @@ def _live_sync_state_to_dict(
     # --- Enforce phase semantics invariants before serialisation ---
     payload = _normalise_phase_fields(payload)
     payload.update(_derive_stage10_readiness_fields(payload))
+    _annotate_sync_ownership_and_comparison(payload)
 
     return payload
 
@@ -6200,6 +6783,16 @@ class RadarState:
                     model.fm_convergence_history.append(entry)
                     if len(model.fm_convergence_history) > 50:
                         model.fm_convergence_history = model.fm_convergence_history[-50:]
+                else:
+                    # FM_STATE is a current-state projection, not an append-only
+                    # success event. Once Go reports that no centroid is
+                    # available, retaining the previous coordinates would keep
+                    # a stale Go solve eligible for operational authority.
+                    model.fm_lat = None
+                    model.fm_lon = None
+                    model.fm_cep_m = None
+                    model.fm_source = None
+                    model.fm_n_observations = 0
                 model.fm_last_run = {
                     "ts": updated_ts,
                     "success": bool(state_dict.get("fs")),
@@ -6415,7 +7008,7 @@ class RadarState:
         if not isinstance(entry, dict) or not bool(entry.get("sync_state_present")):
             return None
         try:
-            return {
+            payload = {
                 "period_s": (
                     float(entry["sync_period_s"])
                     if entry.get("sync_period_s") is not None else None
@@ -6461,6 +7054,151 @@ class RadarState:
                 "effective_period_s": (
                     float(entry["effective_period_s"])
                     if entry.get("effective_period_s") is not None else None
+                ),
+                "refined_state": str(entry.get("refined_state") or ""),
+                "refined_state_reason": str(entry.get("refined_state_reason") or ""),
+                "candidate_delta_s": (
+                    float(entry["candidate_delta_s"])
+                    if entry.get("candidate_delta_s") is not None else None
+                ),
+                "candidate_effective_period_s": (
+                    float(entry["candidate_effective_period_s"])
+                    if entry.get("candidate_effective_period_s") is not None else None
+                ),
+                "locked_delta_s": (
+                    float(entry["locked_delta_s"])
+                    if entry.get("locked_delta_s") is not None else None
+                ),
+                "locked_effective_period_s": (
+                    float(entry["locked_effective_period_s"])
+                    if entry.get("locked_effective_period_s") is not None else None
+                ),
+                "drift_delta_s": (
+                    float(entry["drift_delta_s"])
+                    if entry.get("drift_delta_s") is not None else None
+                ),
+                "operational_effective_period_s": (
+                    float(entry["operational_effective_period_s"])
+                    if entry.get("operational_effective_period_s") is not None else None
+                ),
+                "operational_period_source": str(entry.get("operational_period_source") or ""),
+                "candidate_delta_drives_operational_period": bool(
+                    entry.get("candidate_delta_drives_operational_period", False)
+                ),
+                "refined_lock_epoch_us": (
+                    float(entry["refined_lock_epoch_us"])
+                    if entry.get("refined_lock_epoch_us") is not None else None
+                ),
+                "refined_lock_age_s": (
+                    float(entry["refined_lock_age_s"])
+                    if entry.get("refined_lock_age_s") is not None else None
+                ),
+                "refined_lock_acquired": bool(entry.get("refined_lock_acquired", False)),
+                "refined_lock_lost": bool(entry.get("refined_lock_lost", False)),
+                "refined_lock_reason": str(entry.get("refined_lock_reason") or ""),
+                "refined_lock_lost_reason": str(entry.get("refined_lock_lost_reason") or ""),
+                "refined_lock_df11_score_delta": (
+                    float(entry["refined_lock_df11_score_delta"])
+                    if entry.get("refined_lock_df11_score_delta") is not None else None
+                ),
+                "refined_lock_df11_sample_count": int(entry.get("refined_lock_df11_sample_count") or 0),
+                "refined_lock_candidate_delta_s": (
+                    float(entry["refined_lock_candidate_delta_s"])
+                    if entry.get("refined_lock_candidate_delta_s") is not None else None
+                ),
+                "refined_lock_locked_delta_s": (
+                    float(entry["refined_lock_locked_delta_s"])
+                    if entry.get("refined_lock_locked_delta_s") is not None else None
+                ),
+                "refined_lock_candidate_locked_delta_diff_s": (
+                    float(entry["refined_lock_candidate_locked_delta_diff_s"])
+                    if entry.get("refined_lock_candidate_locked_delta_diff_s") is not None else None
+                ),
+                "refined_lock_demote_to_base": bool(entry.get("refined_lock_demote_to_base", False)),
+                "refined_degraded_reason": str(entry.get("refined_degraded_reason") or ""),
+                "candidate_internal_gate_pass": (
+                    bool(entry.get("candidate_internal_gate_pass"))
+                    if entry.get("candidate_internal_gate_pass") is not None else None
+                ),
+                "candidate_internal_gate_first_failed": (
+                    str(entry.get("candidate_internal_gate_first_failed") or "")
+                    if entry.get("candidate_internal_gate_first_failed") is not None else None
+                ),
+                "candidate_lock_eligible": (
+                    bool(entry.get("candidate_lock_eligible"))
+                    if entry.get("candidate_lock_eligible") is not None else None
+                ),
+                "candidate_observing_reason": (
+                    str(entry.get("candidate_observing_reason") or "")
+                    if entry.get("candidate_observing_reason") is not None else None
+                ),
+                "candidate_verify_entry_reason": (
+                    str(entry.get("candidate_verify_entry_reason") or "")
+                    if entry.get("candidate_verify_entry_reason") is not None else None
+                ),
+                "candidate_observing_age_s": (
+                    float(entry["candidate_observing_age_s"])
+                    if entry.get("candidate_observing_age_s") is not None else None
+                ),
+                "candidate_verify_age_s": (
+                    float(entry["candidate_verify_age_s"])
+                    if entry.get("candidate_verify_age_s") is not None else None
+                ),
+                "candidate_reset_rebase_invalidated": (
+                    bool(entry.get("candidate_reset_rebase_invalidated"))
+                    if entry.get("candidate_reset_rebase_invalidated") is not None else None
+                ),
+                "candidate_strict_gate_pass": (
+                    bool(entry.get("candidate_strict_gate_pass"))
+                    if entry.get("candidate_strict_gate_pass") is not None else None
+                ),
+                "candidate_refinement_gate_pass": (
+                    bool(entry.get("candidate_refinement_gate_pass"))
+                    if entry.get("candidate_refinement_gate_pass") is not None else None
+                ),
+                "candidate_df11_gate_pass": (
+                    bool(entry.get("candidate_df11_gate_pass"))
+                    if entry.get("candidate_df11_gate_pass") is not None else None
+                ),
+                "period_refinement_status": str(
+                    entry.get("refinement_status_display")
+                    or entry.get("period_refinement_status")
+                    or ""
+                ),
+                "refinement_status_raw": str(entry.get("refinement_status_raw") or ""),
+                "refinement_status_display": str(entry.get("refinement_status_display") or ""),
+                "refinement_fit_status": str(entry.get("refinement_fit_status") or ""),
+                "refinement_lock_eligible": (
+                    bool(entry.get("refinement_lock_eligible"))
+                    if entry.get("refinement_lock_eligible") is not None else None
+                ),
+                "refinement_lock_block_reason": (
+                    str(entry.get("refinement_lock_block_reason") or "")
+                    if entry.get("refinement_lock_block_reason") is not None else None
+                ),
+                "refinement_gate_pass": (
+                    bool(entry.get("refinement_gate_pass"))
+                    if entry.get("refinement_gate_pass") is not None else None
+                ),
+                "refinement_gate_first_failed": (
+                    str(entry.get("refinement_gate_first_failed") or "")
+                    if entry.get("refinement_gate_first_failed") is not None else None
+                ),
+                "refinement_reset_rebase_active": (
+                    bool(entry.get("refinement_reset_rebase_active"))
+                    if entry.get("refinement_reset_rebase_active") is not None else None
+                ),
+                "refinement_out_of_bounds_active": (
+                    bool(entry.get("refinement_out_of_bounds_active"))
+                    if entry.get("refinement_out_of_bounds_active") is not None else None
+                ),
+                "refinement_slope_gate_pass": (
+                    bool(entry.get("refinement_slope_gate_pass"))
+                    if entry.get("refinement_slope_gate_pass") is not None else None
+                ),
+                "refinement_candidate_stability_pass": (
+                    bool(entry.get("refinement_candidate_stability_pass"))
+                    if entry.get("refinement_candidate_stability_pass") is not None else None
                 ),
                 "period_agrees_with_df": bool(entry.get("period_agrees_with_df", False)),
                 "period_reject_reason": str(entry.get("period_reject_reason") or ""),
@@ -6551,6 +7289,14 @@ class RadarState:
                 "fit_segment_count": int(entry.get("fit_segment_count") or 0),
                 "slope_sign_convention": str(entry.get("slope_sign_convention") or ""),
                 "holdover_reason": str(entry.get("holdover_reason") or ""),
+                "go_holdover_active": bool(entry.get("go_holdover_active", entry.get("sync_holdover", False))),
+                "go_holdover_reason": str(entry.get("go_holdover_reason") or entry.get("holdover_reason") or ""),
+                "go_holdover_entered_ts": (
+                    float(entry["go_holdover_entered_ts"]) if entry.get("go_holdover_entered_ts") is not None else None
+                ),
+                "go_holdover_age_s": (
+                    float(entry["go_holdover_age_s"]) if entry.get("go_holdover_age_s") is not None else None
+                ),
                 "holdover_quality_gate_failed": int(entry.get("holdover_quality_gate_failed") or 0),
                 "holdover_missing_df_base_period": int(entry.get("holdover_missing_df_base_period") or 0),
                 "holdover_hard_residual_reject": int(entry.get("holdover_hard_residual_reject") or 0),
@@ -6589,6 +7335,21 @@ class RadarState:
                 "last_update_epoch_candidate_epoch_age_s": (
                     float(entry["last_update_epoch_candidate_epoch_age_s"]) if entry.get("last_update_epoch_candidate_epoch_age_s") is not None else None
                 ),
+                "last_update_epoch_raw_candidate_aircraft_count": int(entry.get("last_update_epoch_raw_candidate_aircraft_count") or 0),
+                "last_update_epoch_positioned_aircraft_count": int(entry.get("last_update_epoch_positioned_aircraft_count") or 0),
+                "last_update_epoch_dominant_aircraft_count": int(entry.get("last_update_epoch_dominant_aircraft_count") or 0),
+                "last_update_epoch_frame_observation_count": int(entry.get("last_update_epoch_frame_observation_count") or 0),
+                "last_update_epoch_input_reference_icao": str(entry.get("last_update_epoch_input_reference_icao") or ""),
+                "last_update_epoch_input_reference_burst_us": (
+                    float(entry["last_update_epoch_input_reference_burst_us"]) if entry.get("last_update_epoch_input_reference_burst_us") is not None else None
+                ),
+                "last_update_epoch_input_reference_pos_age_s": (
+                    float(entry["last_update_epoch_input_reference_pos_age_s"]) if entry.get("last_update_epoch_input_reference_pos_age_s") is not None else None
+                ),
+                "last_update_epoch_excluded_missing_position": int(entry.get("last_update_epoch_excluded_missing_position") or 0),
+                "last_update_epoch_excluded_stale_position": int(entry.get("last_update_epoch_excluded_stale_position") or 0),
+                "last_update_epoch_excluded_not_dominant": int(entry.get("last_update_epoch_excluded_not_dominant") or 0),
+                "last_update_epoch_excluded_outside_window": int(entry.get("last_update_epoch_excluded_outside_window") or 0),
                 "phase_offset_candidate_raw_deg": (
                     float(entry["phase_offset_candidate_raw_deg"]) if entry.get("phase_offset_candidate_raw_deg") is not None else None
                 ),
@@ -6626,6 +7387,38 @@ class RadarState:
                 "sync_reacquired_provisional": bool(entry.get("sync_reacquired_provisional", False)),
                 "reacquire_support_obs_count": int(entry.get("reacquire_support_obs_count") or 0),
                 "reacquire_support_icao_count": int(entry.get("reacquire_support_icao_count") or 0),
+                "go_reacquire_exit_decision": str(entry.get("go_reacquire_exit_decision") or ""),
+                "go_reacquire_exit_decision_reason": str(entry.get("go_reacquire_exit_decision_reason") or ""),
+                "go_reacquire_first_failed_gate": str(entry.get("go_reacquire_first_failed_gate") or ""),
+                "go_reacquire_hidden_gate_name": str(entry.get("go_reacquire_hidden_gate_name") or ""),
+                "go_reacquire_temporal_pending": bool(entry.get("go_reacquire_temporal_pending", False)),
+                "go_reacquire_valid_ref_icao": bool(entry.get("go_reacquire_valid_ref_icao", False)),
+                "go_reacquire_ref_position_present": bool(entry.get("go_reacquire_ref_position_present", False)),
+                "go_reacquire_ref_pos_age_s": (
+                    float(entry["go_reacquire_ref_pos_age_s"]) if entry.get("go_reacquire_ref_pos_age_s") is not None else None
+                ),
+                "go_reacquire_ref_pos_age_limit_s": (
+                    float(entry["go_reacquire_ref_pos_age_limit_s"]) if entry.get("go_reacquire_ref_pos_age_limit_s") is not None else None
+                ),
+                "go_reacquire_ref_pos_fresh": bool(entry.get("go_reacquire_ref_pos_fresh", False)),
+                "go_reacquire_n_aircraft": int(entry.get("go_reacquire_n_aircraft") or 0),
+                "go_reacquire_min_aircraft": int(entry.get("go_reacquire_min_aircraft") or 0),
+                "go_reacquire_aircraft_count_ok": bool(entry.get("go_reacquire_aircraft_count_ok", False)),
+                "go_reacquire_support_obs_count": int(entry.get("go_reacquire_support_obs_count") or 0),
+                "go_reacquire_support_icao_count": int(entry.get("go_reacquire_support_icao_count") or 0),
+                "go_reacquire_fit_support_ok": bool(entry.get("go_reacquire_fit_support_ok", False)),
+                "go_reacquire_hard_reject_streak": int(entry.get("go_reacquire_hard_reject_streak") or 0),
+                "go_reacquire_min_hard_reject_streak": int(entry.get("go_reacquire_min_hard_reject_streak") or 0),
+                "go_reacquire_hard_reject_condition_ok": bool(entry.get("go_reacquire_hard_reject_condition_ok", False)),
+                "go_operational_ready_streak": int(entry.get("go_operational_ready_streak") or 0),
+                "go_operational_promotion_threshold": int(entry.get("go_operational_promotion_threshold") or 0),
+                "go_operational_hysteresis_decision": str(entry.get("go_operational_hysteresis_decision") or ""),
+                "go_operational_hysteresis_reason": str(entry.get("go_operational_hysteresis_reason") or ""),
+                "go_operational_hysteresis_blocking": bool(entry.get("go_operational_hysteresis_blocking", False)),
+                "go_operational_hysteresis_required_consecutive": int(entry.get("go_operational_hysteresis_required_consecutive") or 0),
+                "go_operational_hysteresis_current_consecutive": int(entry.get("go_operational_hysteresis_current_consecutive") or 0),
+                "go_operational_hysteresis_gate_ready": bool(entry.get("go_operational_hysteresis_gate_ready", False)),
+                "go_operational_hysteresis_gate_reason": str(entry.get("go_operational_hysteresis_gate_reason") or ""),
                 "phase_offset_discontinuity_old_deg": (
                     float(entry["phase_offset_discontinuity_old_deg"]) if entry.get("phase_offset_discontinuity_old_deg") is not None else None
                 ),
@@ -6670,6 +7463,49 @@ class RadarState:
                 "go_sync_usable_period_agrees": bool(entry.get("go_sync_usable_period_agrees", False)),
                 "go_sync_usable_period_reject_reason": str(entry.get("go_sync_usable_period_reject_reason") or ""),
                 "go_sync_usable_strict_gate_pass": bool(entry.get("go_sync_usable_strict_gate_pass", False)),
+                "go_readiness_state": str(entry.get("go_readiness_state") or ""),
+                "go_readiness_reason": str(entry.get("go_readiness_reason") or ""),
+                "go_readiness_blocking_gate": str(entry.get("go_readiness_blocking_gate") or ""),
+                "go_readiness_source_version": str(entry.get("go_readiness_source_version") or ""),
+                "go_df11_verification_state": str(entry.get("go_df11_verification_state") or ""),
+                "go_df11_verification_reason": str(entry.get("go_df11_verification_reason") or ""),
+                "go_df11_verification_confidence": str(entry.get("go_df11_verification_confidence") or ""),
+                "go_df11_verification_sample_count": int(entry.get("go_df11_verification_sample_count") or 0),
+                "go_df11_verification_window_s": (
+                    float(entry["go_df11_verification_window_s"])
+                    if entry.get("go_df11_verification_window_s") is not None else None
+                ),
+                "go_df11_verification_base_alignment_score": (
+                    float(entry["go_df11_verification_base_alignment_score"])
+                    if entry.get("go_df11_verification_base_alignment_score") is not None else None
+                ),
+                "go_df11_verification_candidate_alignment_score": (
+                    float(entry["go_df11_verification_candidate_alignment_score"])
+                    if entry.get("go_df11_verification_candidate_alignment_score") is not None else None
+                ),
+                "go_df11_verification_score_delta": (
+                    float(entry["go_df11_verification_score_delta"])
+                    if entry.get("go_df11_verification_score_delta") is not None else None
+                ),
+                "go_df11_alignment_delta": (
+                    float(entry["go_df11_alignment_delta"])
+                    if entry.get("go_df11_alignment_delta") is not None else None
+                ),
+                "go_df11_base_on_time_count": int(entry.get("go_df11_base_on_time_count") or 0),
+                "go_df11_candidate_on_time_count": int(entry.get("go_df11_candidate_on_time_count") or 0),
+                "go_df11_base_residual_spread_deg": (
+                    float(entry["go_df11_base_residual_spread_deg"])
+                    if entry.get("go_df11_base_residual_spread_deg") is not None else None
+                ),
+                "go_df11_candidate_residual_spread_deg": (
+                    float(entry["go_df11_candidate_residual_spread_deg"])
+                    if entry.get("go_df11_candidate_residual_spread_deg") is not None else None
+                ),
+                "go_df11_verification_candidate_better_than_base": (
+                    None
+                    if entry.get("go_df11_verification_candidate_better_than_base") is None
+                    else bool(entry.get("go_df11_verification_candidate_better_than_base"))
+                ),
                 "status_at_quality_eval": str(entry.get("status_at_quality_eval") or ""),
                 "exported_rotation_status": str(entry.get("exported_rotation_status") or ""),
                 "has_base_period_at_quality_eval": (
@@ -6709,6 +7545,12 @@ class RadarState:
                     if entry.get("quality_effective_value") is not None else None
                 ),
             }
+            payload.update({
+                key: value
+                for key, value in _derive_go_readiness_compat_fields(payload).items()
+                if value not in (None, "")
+            })
+            return payload
         except Exception:
             return None
 
@@ -7146,30 +7988,42 @@ class RadarState:
         gates["go_refinement_history_sufficient"] = _gate_value(history_sufficient, None if history_sufficient is not False else "go_refinement_history_insufficient")
         holdover = bool(go_sync.get("holdover", False)) if present else False
         gates["go_not_holdover"] = _gate_value((not holdover) if present else None, None if not holdover else "go_holdover")
+        refined_state = str(go_sync.get("refined_state") or "") if present else ""
+        if refined_state:
+            refined_operational = refined_state in {"REFINED_LOCKED", "REFINED_DRIFT_TRACKING"}
+            gates["go_refined_state_operational"] = _gate_value(
+                refined_operational,
+                None if refined_operational else f"go_refined_state_{refined_state.lower()}_not_operational",
+            )
+        else:
+            gates["go_refined_state_operational"] = _gate_value(None, "go_refined_state_unavailable")
         gates["fit_inlier_ratio_ok"] = self._evaluate_fit_inlier_ratio_gate_locked(iid)
         # Stage 8: real phase-family contamination detection.
-        import config as _cfg
         contamination = self._detect_contamination_locked(iid)
-        contamination_enabled = bool(getattr(_cfg, "RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", False))
         c_state = contamination["state"]
         c_reason = contamination["reason"]
-        if c_state == "contaminated" and contamination_enabled:
-            gates["go_contamination_state"] = _gate_value(False, c_reason)
-        elif c_state == "contaminated" and not contamination_enabled:
-            gates["go_contamination_state"] = _gate_value(None, "contamination_detected_nonblocking_flag_disabled")
+        if c_state == "disabled":
+            contamination_gate = _gate_value(None, c_reason or "contamination_detection_disabled")
         elif c_state == "single_family":
-            gates["go_contamination_state"] = _gate_value(True, c_reason)
+            contamination_gate = _gate_value(True, c_reason or "single_family")
         elif c_state == "insufficient_data":
-            gates["go_contamination_state"] = _gate_value(None, c_reason)
+            contamination_gate = _gate_value(None, c_reason or "insufficient_family_data")
+        elif c_state in {"multi_family_possible", "contaminated"}:
+            contamination_gate = _gate_value(False, c_reason or c_state)
         else:
-            gates["go_contamination_state"] = _gate_value(None, c_reason or "insufficient_family_data")
+            contamination_gate = _gate_value(False, "invalid_contamination_state")
+        gates["go_contamination_state"] = {
+            **contamination_gate,
+            "state": c_state,
+            "blocking": c_state in {"multi_family_possible", "contaminated"},
+        }
         sync = self._live_sync_states.get(iid)
         if sync is not None:
             typed_state = c_state
             typed_reason = str(c_reason) if c_reason else None
-            if c_state not in {"contaminated", "single_family", "insufficient_data"}:
+            if c_state not in self._CONTAMINATION_STATES:
                 typed_state = "insufficient_data"
-                typed_reason = typed_reason or "insufficient_family_data"
+                typed_reason = typed_reason or "invalid_contamination_state"
             sync.contamination_state = typed_state
             sync.contamination_reason = typed_reason
             sync.contamination_total_observations = contamination["total_observations"]
@@ -7215,6 +8069,9 @@ class RadarState:
     _CONTAMINATION_DETECTION_WINDOW_BASE_S = 120.0
     _CONTAMINATION_PRIMARY_TOLERANCE_DEG = 15.0
     _CONTAMINATION_PER_ICAO_MIN_OBS = 2
+    _CONTAMINATION_STATES = frozenset({
+        "disabled", "insufficient_data", "single_family", "multi_family_possible", "contaminated",
+    })
 
     def _detect_contamination_locked(self, iid: int) -> dict:
         """Stage 8: detect phase-family contamination from recent residual observations.
@@ -7223,10 +8080,12 @@ class RadarState:
         gate evaluation and snapshot exposure.
 
         States:
+            disabled         — feature flag is off
             single_family    — one coherent residual phase family
+            multi_family_possible — secondary-family evidence is present but not
+                                    strong enough to classify as contaminated
             contaminated     — evidence of >=2 stable residual phase families
             insufficient_data — not enough observations or ICAOs to decide
-            disabled         — feature flag is off
 
         The detector groups recent fit-eligible burst residuals by ICAO, computes
         per-ICAO circular median residuals, finds the dominant cluster, and checks
@@ -7234,6 +8093,19 @@ class RadarState:
         """
         import config as _cfg
         enabled = bool(getattr(_cfg, "RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", False))
+
+        if not enabled:
+            return {
+                "state": "disabled", "reason": "contamination_detection_disabled",
+                "total_observations": 0, "distinct_icaos": 0,
+                "primary_observations": 0, "secondary_observations": 0,
+                "secondary_icaos": 0, "family_separation_deg": None,
+                "secondary_support_ratio": None, "family_count": 0,
+                "confidence": None, "enabled": False,
+                "dominant_family_id": None, "secondary_family_id": None,
+                "primary_icaos": 0, "primary_spread_deg": None, "secondary_spread_deg": None,
+                "inlier_count": 0, "outlier_count": 0,
+            }
 
         sync = self._live_sync_states.get(iid)
         event_buf = self._live_burst_residual_events.get(iid)
@@ -7379,8 +8251,9 @@ class RadarState:
 
         secondary_n_icaos = len(secondary_icaos)
         if secondary_n_icaos < self._CONTAMINATION_SECONDARY_MIN_ICAOS:
+            state = "multi_family_possible" if secondary_n_icaos else "single_family"
             return {
-                "state": "single_family", "reason": f"secondary_icaos_{secondary_n_icaos}_lt_{self._CONTAMINATION_SECONDARY_MIN_ICAOS}",
+                "state": state, "reason": f"secondary_icaos_{secondary_n_icaos}_lt_{self._CONTAMINATION_SECONDARY_MIN_ICAOS}",
                 "total_observations": total_obs, "distinct_icaos": len(per_icao_median),
                 "primary_observations": primary_count, "secondary_observations": secondary_count,
                 "secondary_icaos": secondary_n_icaos, "family_separation_deg": None,
@@ -7393,7 +8266,7 @@ class RadarState:
 
         if secondary_count < self._CONTAMINATION_SECONDARY_MIN_OBS:
             return {
-                "state": "single_family", "reason": f"secondary_observations_{secondary_count}_lt_{self._CONTAMINATION_SECONDARY_MIN_OBS}",
+                "state": "multi_family_possible", "reason": f"secondary_observations_{secondary_count}_lt_{self._CONTAMINATION_SECONDARY_MIN_OBS}",
                 "total_observations": total_obs, "distinct_icaos": len(per_icao_median),
                 "primary_observations": primary_count, "secondary_observations": secondary_count,
                 "secondary_icaos": secondary_n_icaos, "family_separation_deg": None,
@@ -7407,7 +8280,7 @@ class RadarState:
         support_ratio = secondary_count / max(total_obs, 1)
         if support_ratio < self._CONTAMINATION_SECONDARY_SUPPORT_RATIO:
             return {
-                "state": "single_family", "reason": f"secondary_support_ratio_{support_ratio:.3f}_lt_{self._CONTAMINATION_SECONDARY_SUPPORT_RATIO}",
+                "state": "multi_family_possible", "reason": f"secondary_support_ratio_{support_ratio:.3f}_lt_{self._CONTAMINATION_SECONDARY_SUPPORT_RATIO}",
                 "total_observations": total_obs, "distinct_icaos": len(per_icao_median),
                 "primary_observations": primary_count, "secondary_observations": secondary_count,
                 "secondary_icaos": secondary_n_icaos, "family_separation_deg": None,
@@ -7423,7 +8296,7 @@ class RadarState:
         secondary_center = _circular_weighted_mean_deg(secondary_medians, secondary_counts)
         if secondary_center is None:
             return {
-                "state": "single_family", "reason": "secondary_center_not_computable",
+                "state": "multi_family_possible", "reason": "secondary_center_not_computable",
                 "total_observations": total_obs, "distinct_icaos": len(per_icao_median),
                 "primary_observations": primary_count, "secondary_observations": secondary_count,
                 "secondary_icaos": secondary_n_icaos, "family_separation_deg": None,
@@ -7574,14 +8447,16 @@ class RadarState:
         gates["phase_state_trusted"] = _gate_value(trusted, None if trusted else "phase_untrusted")
 
         c_state = str(getattr(sync, "contamination_state", "") or "")
-        if c_state == "contaminated":
-            gates["phase_not_contaminated"] = _gate_value(False, "phase_family_contaminated")
+        if c_state in {"multi_family_possible", "contaminated"}:
+            gates["phase_not_contaminated"] = _gate_value(False, f"phase_family_{c_state}")
         elif c_state == "disabled":
             gates["phase_not_contaminated"] = _gate_value(None, "contamination_detection_disabled")
         elif c_state == "insufficient_data":
             gates["phase_not_contaminated"] = _gate_value(None, "contamination_insufficient_data")
+        elif c_state == "single_family":
+            gates["phase_not_contaminated"] = _gate_value(True, "single_family")
         else:
-            gates["phase_not_contaminated"] = _gate_value(True, None)
+            gates["phase_not_contaminated"] = _gate_value(False, "invalid_contamination_state")
 
         ready = all(v["passed"] is not False for v in gates.values())
         blocking_gate = None
@@ -7652,6 +8527,12 @@ class RadarState:
             "go_readiness": go_gates["gates"],
             "phase_readiness": phase_eval["gates"],
         }
+        readiness_source = dict(self._go_sync_states_by_iid.get(iid) or {})
+        readiness_source.update(vars(sync))
+        readiness_source["handoff_gate_failures"] = failures
+        typed_readiness = build_stage10_readiness(readiness_source)
+        sync.period_readiness = typed_readiness["period"]
+        sync.phase_readiness = typed_readiness["phase"]
         if phase_eval.get("blocking_gate"):
             sync.phase_blocking_gate = phase_eval["blocking_gate"]["gate"]
             sync.phase_blocking_reason = phase_eval["blocking_gate"]["reason"]
@@ -7859,7 +8740,7 @@ class RadarState:
                         "go_mirrored_base_period_valid",
                         "go_effective_period_finite_positive",
                         "go_contamination_state",
-                        "fit_inlier_ratio_ok",
+                        "go_refined_state_operational",
                     }
                     break
 
@@ -8517,6 +9398,23 @@ class RadarState:
                 if go_sync.get("candidate_epoch_us") is not None else None
             ),
             sync_reacquired_provisional=bool(go_sync.get("sync_reacquired_provisional", False)),
+            last_update_epoch_raw_candidate_aircraft_count=int(go_sync.get("last_update_epoch_raw_candidate_aircraft_count") or 0),
+            last_update_epoch_positioned_aircraft_count=int(go_sync.get("last_update_epoch_positioned_aircraft_count") or 0),
+            last_update_epoch_dominant_aircraft_count=int(go_sync.get("last_update_epoch_dominant_aircraft_count") or 0),
+            last_update_epoch_frame_observation_count=int(go_sync.get("last_update_epoch_frame_observation_count") or 0),
+            last_update_epoch_input_reference_icao=str(go_sync.get("last_update_epoch_input_reference_icao") or "") or None,
+            last_update_epoch_input_reference_burst_us=(
+                float(go_sync["last_update_epoch_input_reference_burst_us"])
+                if go_sync.get("last_update_epoch_input_reference_burst_us") is not None else None
+            ),
+            last_update_epoch_input_reference_pos_age_s=(
+                float(go_sync["last_update_epoch_input_reference_pos_age_s"])
+                if go_sync.get("last_update_epoch_input_reference_pos_age_s") is not None else None
+            ),
+            last_update_epoch_excluded_missing_position=int(go_sync.get("last_update_epoch_excluded_missing_position") or 0),
+            last_update_epoch_excluded_stale_position=int(go_sync.get("last_update_epoch_excluded_stale_position") or 0),
+            last_update_epoch_excluded_not_dominant=int(go_sync.get("last_update_epoch_excluded_not_dominant") or 0),
+            last_update_epoch_excluded_outside_window=int(go_sync.get("last_update_epoch_excluded_outside_window") or 0),
             handoff_state=(
                 str(getattr(existing, "handoff_state", "") or "UNTRUSTED")
                 if existing is not None else
@@ -8556,6 +9454,22 @@ class RadarState:
             burst_rows_absence_reason=evidence_diag.get("burst_rows_absence_reason"),
             fit_counters_source=evidence_diag.get("fit_counters_source"),
         )
+        for key in (
+            "refined_state",
+            "refined_state_reason",
+            "candidate_delta_s",
+            "candidate_effective_period_s",
+            "locked_delta_s",
+            "locked_effective_period_s",
+            "drift_delta_s",
+            "operational_effective_period_s",
+            "operational_period_source",
+            "candidate_delta_drives_operational_period",
+            "refined_lock_epoch_us",
+            "refined_lock_age_s",
+            "refined_degraded_reason",
+        ):
+            setattr(self._live_sync_states[iid], key, go_sync.get(key))
         fit_total = int(go_sync.get("fit_observation_count") or 0)
         fit_span = float(go_sync.get("fit_span_s") or 0.0)
         fit_icao = int(go_sync.get("fit_icao_count") or 0)
@@ -8606,6 +9520,52 @@ class RadarState:
                 "base_period_s": iid_state.get("bps"),
                 "period_delta_s": iid_state.get("pds"),
                 "effective_period_s": iid_state.get("eps"),
+                "refined_state": iid_state.get("rfs"),
+                "refined_state_reason": iid_state.get("rfr"),
+                "candidate_delta_s": iid_state.get("cdt"),
+                "candidate_effective_period_s": iid_state.get("cep"),
+                "locked_delta_s": iid_state.get("ldt"),
+                "locked_effective_period_s": iid_state.get("lep"),
+                "drift_delta_s": iid_state.get("ddt"),
+                "operational_effective_period_s": iid_state.get("oep"),
+                "operational_period_source": iid_state.get("ops"),
+                "candidate_delta_drives_operational_period": iid_state.get("cdo"),
+                "refined_lock_epoch_us": iid_state.get("rlu"),
+                "refined_lock_age_s": iid_state.get("rla"),
+                "refined_lock_acquired": iid_state.get("rla2"),
+                "refined_lock_lost": iid_state.get("rll2"),
+                "refined_lock_reason": iid_state.get("rlr"),
+                "refined_lock_lost_reason": iid_state.get("rllr"),
+                "refined_lock_df11_score_delta": iid_state.get("rlds"),
+                "refined_lock_df11_sample_count": iid_state.get("rldc"),
+                "refined_lock_candidate_delta_s": iid_state.get("rlcd"),
+                "refined_lock_locked_delta_s": iid_state.get("rlld"),
+                "refined_lock_candidate_locked_delta_diff_s": iid_state.get("rlcf"),
+                "refined_lock_demote_to_base": iid_state.get("rldb"),
+                "refined_degraded_reason": iid_state.get("rdr"),
+                "candidate_internal_gate_pass": iid_state.get("cigp"),
+                "candidate_internal_gate_first_failed": iid_state.get("cigf"),
+                "candidate_lock_eligible": iid_state.get("clke"),
+                "candidate_observing_reason": iid_state.get("caor"),
+                "candidate_verify_entry_reason": iid_state.get("cver"),
+                "candidate_observing_age_s": iid_state.get("caoa"),
+                "candidate_verify_age_s": iid_state.get("cvaa"),
+                "candidate_reset_rebase_invalidated": iid_state.get("crri"),
+                "candidate_strict_gate_pass": iid_state.get("csgp"),
+                "candidate_refinement_gate_pass": iid_state.get("crgp"),
+                "candidate_df11_gate_pass": iid_state.get("cdfp"),
+                "period_refinement_status": iid_state.get("rdis") or iid_state.get("prs"),
+                "refinement_status_raw": iid_state.get("rraw"),
+                "refinement_status_display": iid_state.get("rdis"),
+                "refinement_fit_status": iid_state.get("rfit"),
+                "refinement_lock_eligible": iid_state.get("rleg"),
+                "refinement_lock_block_reason": iid_state.get("rblk"),
+                "refinement_gate_pass": iid_state.get("rgps"),
+                "refinement_gate_first_failed": iid_state.get("rgff"),
+                "refinement_reset_rebase_active": iid_state.get("rrst"),
+                "refinement_out_of_bounds_active": iid_state.get("roob"),
+                "refinement_slope_gate_pass": iid_state.get("rsgp"),
+                "refinement_candidate_stability_pass": iid_state.get("rcsp"),
                 "period_agrees_with_df": iid_state.get("pag"),
                 "period_reject_reason": iid_state.get("prr"),
                 "residual_slope_deg_per_s": iid_state.get("rsps"),
@@ -8715,6 +9675,56 @@ class RadarState:
                 "go_sync_usable_period_agrees": iid_state.get("gsup"),
                 "go_sync_usable_period_reject_reason": iid_state.get("gsupr"),
                 "go_sync_usable_strict_gate_pass": iid_state.get("gsus"),
+                "go_holdover_active": iid_state.get("ghoa"),
+                "go_holdover_reason": iid_state.get("ghor"),
+                "go_holdover_entered_ts": iid_state.get("ghot"),
+                "go_holdover_age_s": iid_state.get("ghag"),
+                "go_reacquire_exit_decision": iid_state.get("grxd"),
+                "go_reacquire_exit_decision_reason": iid_state.get("grxr"),
+                "go_reacquire_first_failed_gate": iid_state.get("grfg"),
+                "go_reacquire_hidden_gate_name": iid_state.get("grhg"),
+                "go_reacquire_temporal_pending": iid_state.get("grtp"),
+                "go_reacquire_valid_ref_icao": iid_state.get("grvr"),
+                "go_reacquire_ref_position_present": iid_state.get("grpp"),
+                "go_reacquire_ref_pos_age_s": iid_state.get("grpa"),
+                "go_reacquire_ref_pos_age_limit_s": iid_state.get("gral"),
+                "go_reacquire_ref_pos_fresh": iid_state.get("grfr"),
+                "go_reacquire_n_aircraft": iid_state.get("grna"),
+                "go_reacquire_min_aircraft": iid_state.get("grma"),
+                "go_reacquire_aircraft_count_ok": iid_state.get("grac"),
+                "go_reacquire_support_obs_count": iid_state.get("grso"),
+                "go_reacquire_support_icao_count": iid_state.get("grsi"),
+                "go_reacquire_fit_support_ok": iid_state.get("grfo"),
+                "go_reacquire_hard_reject_streak": iid_state.get("grhs"),
+                "go_reacquire_min_hard_reject_streak": iid_state.get("grmh"),
+                "go_reacquire_hard_reject_condition_ok": iid_state.get("grho"),
+                "go_operational_ready_streak": iid_state.get("gors"),
+                "go_operational_promotion_threshold": iid_state.get("gopt"),
+                "go_operational_hysteresis_decision": iid_state.get("gohd"),
+                "go_operational_hysteresis_reason": iid_state.get("gohr"),
+                "go_operational_hysteresis_blocking": iid_state.get("gohb"),
+                "go_operational_hysteresis_required_consecutive": iid_state.get("gohrc"),
+                "go_operational_hysteresis_current_consecutive": iid_state.get("gohcc"),
+                "go_operational_hysteresis_gate_ready": iid_state.get("gohg"),
+                "go_operational_hysteresis_gate_reason": iid_state.get("gohgr"),
+                "go_readiness_state": iid_state.get("grs"),
+                "go_readiness_reason": iid_state.get("grr"),
+                "go_readiness_blocking_gate": iid_state.get("grbg"),
+                "go_readiness_source_version": iid_state.get("grsv"),
+                "go_df11_verification_state": iid_state.get("gdfs"),
+                "go_df11_verification_reason": iid_state.get("gdfr"),
+                "go_df11_verification_confidence": iid_state.get("gdfc"),
+                "go_df11_verification_sample_count": iid_state.get("gdfn"),
+                "go_df11_verification_window_s": iid_state.get("gdfw"),
+                "go_df11_verification_base_alignment_score": iid_state.get("gdfb"),
+                "go_df11_verification_candidate_alignment_score": iid_state.get("gdfa"),
+                "go_df11_verification_score_delta": iid_state.get("gdfd"),
+                "go_df11_alignment_delta": iid_state.get("gdfx"),
+                "go_df11_base_on_time_count": iid_state.get("gdfot"),
+                "go_df11_candidate_on_time_count": iid_state.get("gdfct"),
+                "go_df11_base_residual_spread_deg": iid_state.get("gdfbs"),
+                "go_df11_candidate_residual_spread_deg": iid_state.get("gdfcs"),
+                "go_df11_verification_candidate_better_than_base": iid_state.get("gdfg"),
                 "status_at_quality_eval": iid_state.get("qst"),
                 "exported_rotation_status": iid_state.get("qrs"),
                 "has_base_period_at_quality_eval": iid_state.get("qbp"),
@@ -8732,6 +9742,28 @@ class RadarState:
                 "quality_effective_value": iid_state.get("qef"),
             })
             if go_sync is not None:
+                # Carry forward last_update_epoch_* exclusion counters from any
+                # previously-stored go_sync when the compact protocol IIDState
+                # does not supply them (it lacks these diagnostic fields).
+                _prev = self._go_sync_states_by_iid.get(iid)
+                _excl_fields = (
+                    "last_update_epoch_raw_candidate_aircraft_count",
+                    "last_update_epoch_positioned_aircraft_count",
+                    "last_update_epoch_dominant_aircraft_count",
+                    "last_update_epoch_frame_observation_count",
+                    "last_update_epoch_input_reference_icao",
+                    "last_update_epoch_input_reference_burst_us",
+                    "last_update_epoch_input_reference_pos_age_s",
+                    "last_update_epoch_excluded_missing_position",
+                    "last_update_epoch_excluded_stale_position",
+                    "last_update_epoch_excluded_not_dominant",
+                    "last_update_epoch_excluded_outside_window",
+                )
+                if isinstance(_prev, dict):
+                    for _f in _excl_fields:
+                        _prev_val = _prev.get(_f)
+                        if _prev_val is not None and not go_sync.get(_f):
+                            go_sync[_f] = _prev_val
                 self._go_sync_states_by_iid[iid] = go_sync
                 existing_ref = (self._go_reference_aircraft_by_iid.get(iid) or {}).get("ref_icao")
                 self._record_compact_sync_transition_locked(
@@ -9431,7 +10463,21 @@ class RadarState:
             "classifier_input": bool(fit_eligible),
             "chart_only_diagnostic": not bool(fit_eligible),
             "dominant_family": bool(dominant_family) if dominant_family is not None else bool(sync_update_eligible),
-            "refinement_status": sync_snapshot.get("period_refinement_status"),
+            "refinement_status": (
+                sync_snapshot.get("refinement_status_display")
+                or sync_snapshot.get("period_refinement_status")
+            ),
+            "refinement_status_raw": sync_snapshot.get("refinement_status_raw"),
+            "refinement_status_display": sync_snapshot.get("refinement_status_display"),
+            "refinement_fit_status": sync_snapshot.get("refinement_fit_status"),
+            "refinement_lock_eligible": sync_snapshot.get("refinement_lock_eligible"),
+            "refinement_lock_block_reason": sync_snapshot.get("refinement_lock_block_reason"),
+            "refinement_gate_pass": sync_snapshot.get("refinement_gate_pass"),
+            "refinement_gate_first_failed": sync_snapshot.get("refinement_gate_first_failed"),
+            "refinement_reset_rebase_active": sync_snapshot.get("refinement_reset_rebase_active"),
+            "refinement_out_of_bounds_active": sync_snapshot.get("refinement_out_of_bounds_active"),
+            "refinement_slope_gate_pass": sync_snapshot.get("refinement_slope_gate_pass"),
+            "refinement_candidate_stability_pass": sync_snapshot.get("refinement_candidate_stability_pass"),
             "reject_reason": reject_reason,
             "exclusion_reason": reject_reason,
             "hard_reject_reason": hard_reject_reason,
@@ -12977,8 +14023,20 @@ class RadarState:
             except Exception:
                 go_operational_enabled = False
             if go_operational_enabled:
+                compat_go_readiness = _derive_go_readiness_compat_fields(go_sync)
+                if compat_go_readiness:
+                    go_sync = {
+                        **go_sync,
+                        **{
+                            key: value
+                            for key, value in compat_go_readiness.items()
+                            if not go_sync.get(key)
+                        },
+                    }
                 handoff_reason = str(go_sync.get("handoff_reason") or "").strip()
                 blocking_gate = str(go_sync.get("blocking_gate") or "").strip()
+                go_readiness_reason = str(go_sync.get("go_readiness_reason") or "").strip()
+                go_readiness_blocking_gate = str(go_sync.get("go_readiness_blocking_gate") or "").strip()
                 phase_blocking_gate = str(go_sync.get("phase_blocking_gate") or "").strip()
                 if phase_blocking_gate and not phase_blocking_gate.startswith("phase_readiness."):
                     phase_blocking_gate = f"phase_readiness.{phase_blocking_gate}"
@@ -13007,7 +14065,9 @@ class RadarState:
                     "insufficient_contributing_icaos": "python_base.enough_icaos",
                 }
                 go_blocking_gate = None
-                if blocking_gate.startswith(("python_base.", "go_readiness.")):
+                if go_readiness_blocking_gate.startswith("go_readiness."):
+                    go_blocking_gate = go_readiness_blocking_gate
+                elif blocking_gate.startswith(("python_base.", "go_readiness.")):
                     go_blocking_gate = blocking_gate
                 elif blocking_gate.startswith("phase_readiness."):
                     # Never treat phase blockers as Go operational blockers.
@@ -13020,6 +14080,8 @@ class RadarState:
                             break
                 if not go_blocking_gate:
                     go_blocking_gate = handoff_reason_to_gate.get(handoff_reason)
+                if not handoff_reason and go_readiness_reason:
+                    handoff_reason = go_readiness_reason
                 if not go_blocking_gate:
                     if holdover or diag_unusable_reason == "holdover":
                         go_blocking_gate = "go_readiness.go_not_holdover"
@@ -13106,7 +14168,7 @@ class RadarState:
                     "holdover_reason": holdover_reason or None,
                     "go_sync_unusable_reason": go_sync_unusable_reason,
                     "go_diagnostic_go_sync_unusable_reason": diag_unusable_reason,
-                    "go_diagnostic_refinement_status": refinement_status,
+                    "go_diagnostic_refinement_status": go_sync.get("refinement_status_display") or refinement_status,
                     "phase_evidence_fresh": phase_evidence_fresh,
                     "go_operational_enabled": True,
                     "go_operational_active": False,
@@ -13123,8 +14185,55 @@ class RadarState:
                     "go_operational_soft_failure_remaining_s": go_sync.get("go_operational_soft_failure_remaining_s"),
                     "go_operational_soft_failure_reason": go_sync.get("go_operational_soft_failure_reason"),
                     "go_operational_hysteresis_decision": go_sync.get("go_operational_hysteresis_decision"),
+                    "go_operational_hysteresis_reason": go_sync.get("go_operational_hysteresis_reason"),
+                    "go_operational_hysteresis_blocking": go_sync.get("go_operational_hysteresis_blocking"),
+                    "go_operational_hysteresis_required_consecutive": go_sync.get("go_operational_hysteresis_required_consecutive"),
+                    "go_operational_hysteresis_current_consecutive": go_sync.get("go_operational_hysteresis_current_consecutive"),
+                    "go_operational_hysteresis_gate_ready": go_sync.get("go_operational_hysteresis_gate_ready"),
+                    "go_operational_hysteresis_gate_reason": go_sync.get("go_operational_hysteresis_gate_reason"),
                     "go_operational_blocking_gate": go_blocking_gate,
                     "go_operational_blocking_reason": handoff_reason,
+                    "go_readiness_state": go_sync.get("go_readiness_state") or "unavailable",
+                    "go_readiness_reason": go_sync.get("go_readiness_reason") or "go_readiness_fields_absent",
+                    "go_readiness_blocking_gate": go_sync.get("go_readiness_blocking_gate"),
+                    "go_readiness_source_version": go_sync.get("go_readiness_source_version"),
+                    "candidate_internal_gate_pass": go_sync.get("candidate_internal_gate_pass"),
+                    "candidate_internal_gate_first_failed": go_sync.get("candidate_internal_gate_first_failed"),
+                    "candidate_lock_eligible": go_sync.get("candidate_lock_eligible"),
+                    "candidate_observing_reason": go_sync.get("candidate_observing_reason"),
+                    "candidate_verify_entry_reason": go_sync.get("candidate_verify_entry_reason"),
+                    "candidate_observing_age_s": go_sync.get("candidate_observing_age_s"),
+                    "candidate_verify_age_s": go_sync.get("candidate_verify_age_s"),
+                    "candidate_reset_rebase_invalidated": go_sync.get("candidate_reset_rebase_invalidated"),
+                    "candidate_strict_gate_pass": go_sync.get("candidate_strict_gate_pass"),
+                    "candidate_refinement_gate_pass": go_sync.get("candidate_refinement_gate_pass"),
+                    "candidate_df11_gate_pass": go_sync.get("candidate_df11_gate_pass"),
+                    "period_refinement_status": go_sync.get("refinement_status_display") or go_sync.get("period_refinement_status"),
+                    "refinement_status_raw": go_sync.get("refinement_status_raw"),
+                    "refinement_status_display": go_sync.get("refinement_status_display"),
+                    "refinement_fit_status": go_sync.get("refinement_fit_status"),
+                    "refinement_lock_eligible": go_sync.get("refinement_lock_eligible"),
+                    "refinement_lock_block_reason": go_sync.get("refinement_lock_block_reason"),
+                    "refinement_gate_pass": go_sync.get("refinement_gate_pass"),
+                    "refinement_gate_first_failed": go_sync.get("refinement_gate_first_failed"),
+                    "refinement_reset_rebase_active": go_sync.get("refinement_reset_rebase_active"),
+                    "refinement_out_of_bounds_active": go_sync.get("refinement_out_of_bounds_active"),
+                    "refinement_slope_gate_pass": go_sync.get("refinement_slope_gate_pass"),
+                    "refinement_candidate_stability_pass": go_sync.get("refinement_candidate_stability_pass"),
+                    "go_df11_verification_state": go_sync.get("go_df11_verification_state") or "unavailable",
+                    "go_df11_verification_reason": go_sync.get("go_df11_verification_reason") or "not_go_owned_yet",
+                    "go_df11_verification_confidence": go_sync.get("go_df11_verification_confidence") or "low",
+                    "go_df11_verification_sample_count": go_sync.get("go_df11_verification_sample_count"),
+                    "go_df11_verification_window_s": go_sync.get("go_df11_verification_window_s"),
+                    "go_df11_verification_base_alignment_score": go_sync.get("go_df11_verification_base_alignment_score"),
+                    "go_df11_verification_candidate_alignment_score": go_sync.get("go_df11_verification_candidate_alignment_score"),
+                    "go_df11_verification_score_delta": go_sync.get("go_df11_verification_score_delta"),
+                    "go_df11_alignment_delta": go_sync.get("go_df11_alignment_delta"),
+                    "go_df11_base_on_time_count": go_sync.get("go_df11_base_on_time_count"),
+                    "go_df11_candidate_on_time_count": go_sync.get("go_df11_candidate_on_time_count"),
+                    "go_df11_base_residual_spread_deg": go_sync.get("go_df11_base_residual_spread_deg"),
+                    "go_df11_candidate_residual_spread_deg": go_sync.get("go_df11_candidate_residual_spread_deg"),
+                    "go_df11_verification_candidate_better_than_base": go_sync.get("go_df11_verification_candidate_better_than_base"),
                     "phase_authority_blocking_gate": phase_blocking_gate or None,
                     "phase_authority_blocking_reason": str(go_sync.get("phase_blocking_reason") or "") or None,
                     "go_diagnostic_go_sync_usable_quality_ok": go_sync.get("go_diagnostic_go_sync_usable_quality_ok", go_sync.get("go_sync_usable_quality_ok")),
@@ -13157,6 +14266,28 @@ class RadarState:
                     "go_diagnostic_last_update_epoch_n_aircraft": go_sync.get("last_update_epoch_n_aircraft"),
                     "go_diagnostic_sync_epoch_age_s": go_sync.get("sync_epoch_age_s"),
                     "go_diagnostic_consecutive_hard_residual_rejects": go_sync.get("consecutive_hard_residual_rejects"),
+                    "go_diagnostic_last_update_epoch_raw_candidate_aircraft_count": go_sync.get("last_update_epoch_raw_candidate_aircraft_count"),
+                    "go_diagnostic_last_update_epoch_positioned_aircraft_count": go_sync.get("last_update_epoch_positioned_aircraft_count"),
+                    "go_diagnostic_last_update_epoch_dominant_aircraft_count": go_sync.get("last_update_epoch_dominant_aircraft_count"),
+                    "go_diagnostic_last_update_epoch_frame_observation_count": go_sync.get("last_update_epoch_frame_observation_count"),
+                    "go_diagnostic_last_update_epoch_input_reference_icao": go_sync.get("last_update_epoch_input_reference_icao"),
+                    "go_diagnostic_last_update_epoch_input_reference_burst_us": go_sync.get("last_update_epoch_input_reference_burst_us"),
+                    "go_diagnostic_last_update_epoch_input_reference_pos_age_s": go_sync.get("last_update_epoch_input_reference_pos_age_s"),
+                    "go_diagnostic_last_update_epoch_excluded_missing_position": go_sync.get("last_update_epoch_excluded_missing_position"),
+                    "go_diagnostic_last_update_epoch_excluded_stale_position": go_sync.get("last_update_epoch_excluded_stale_position"),
+                    "go_diagnostic_last_update_epoch_excluded_not_dominant": go_sync.get("last_update_epoch_excluded_not_dominant"),
+                    "go_diagnostic_last_update_epoch_excluded_outside_window": go_sync.get("last_update_epoch_excluded_outside_window"),
+                    "last_update_epoch_raw_candidate_aircraft_count": go_sync.get("last_update_epoch_raw_candidate_aircraft_count"),
+                    "last_update_epoch_positioned_aircraft_count": go_sync.get("last_update_epoch_positioned_aircraft_count"),
+                    "last_update_epoch_dominant_aircraft_count": go_sync.get("last_update_epoch_dominant_aircraft_count"),
+                    "last_update_epoch_frame_observation_count": go_sync.get("last_update_epoch_frame_observation_count"),
+                    "last_update_epoch_input_reference_icao": go_sync.get("last_update_epoch_input_reference_icao"),
+                    "last_update_epoch_input_reference_burst_us": go_sync.get("last_update_epoch_input_reference_burst_us"),
+                    "last_update_epoch_input_reference_pos_age_s": go_sync.get("last_update_epoch_input_reference_pos_age_s"),
+                    "last_update_epoch_excluded_missing_position": go_sync.get("last_update_epoch_excluded_missing_position"),
+                    "last_update_epoch_excluded_stale_position": go_sync.get("last_update_epoch_excluded_stale_position"),
+                    "last_update_epoch_excluded_not_dominant": go_sync.get("last_update_epoch_excluded_not_dominant"),
+                    "last_update_epoch_excluded_outside_window": go_sync.get("last_update_epoch_excluded_outside_window"),
                     "go_diagnostic_phase_offset_discontinuity_reference_changed": go_sync.get("phase_offset_discontinuity_reference_changed"),
                     "go_diagnostic_hard_bound_limit_s": go_sync.get("hard_bound_limit_s"),
                     "go_diagnostic_hard_bound_limit_ppm": go_sync.get("hard_bound_limit_ppm"),
@@ -13166,11 +14297,12 @@ class RadarState:
                     # Temporary runtime marker: proves this synthesized fallback
                     # branch is executing in the live backend process.
                     "stage10_serializer_fallback_path": "sync_state_none_go_sync",
-                    "stage10_serializer_fallback_version": "491e8fff",
+                    "stage10_serializer_fallback_version": "a1b2c3d4",
                     "stage10_serializer_fallback_applied": True,
                 }
                 sync_state.update(_build_go_promotion_failure_diagnostic_aliases(sync_state, go_sync=go_sync))
                 sync_state.update(_derive_stage10_readiness_fields(sync_state))
+                _annotate_sync_ownership_and_comparison(sync_state)
         if sync_state:
             sync_state.update(slope_target_movement)
             sync_state.update(shadow_freeze_monitor)
@@ -13220,6 +14352,7 @@ class RadarState:
                 window_s=window_s,
                 on_time_threshold_deg=_DF11_RESIDUAL_ON_TIME_THRESHOLD_DEG,
             ))
+            _annotate_sync_ownership_and_comparison(sync_state)
 
         snapshot = {
             "type": "radar_sync",
