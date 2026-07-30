@@ -10897,11 +10897,9 @@ class RadarState:
         geometry_available = radar_lat is not None and radar_lon is not None
         if not geometry_available:
             self._recorded_event_counters(iid)["dropped_reason_counts"]["missing_geometry"] += 1
-        centroid_us = (
-            evidence.get("weighted_centroid_us")
-            if evidence.get("weighted_centroid_us") is not None
-            else evidence.get("arrival_us")
-        )
+        # Alternate burst timestamps are diagnostic candidates only. The
+        # canonical Go centroid is the operational timestamp on every path.
+        centroid_us = evidence.get("arrival_us")
         if not _is_finite_number(centroid_us):
             return
         bearing_deg = (

@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+var benchmarkBurstSummary BurstSummary
+
+func BenchmarkSummarizeModes(b *testing.B) {
+	for _, captureDiagnostics := range []bool{false, true} {
+		mode := "compact"
+		if captureDiagnostics {
+			mode = "detailed"
+		}
+		for _, count := range []int{1, 4, 32, 256} {
+			replies := make([]Reply, count)
+			for index := range replies {
+				replies[index] = Reply{
+					ArrivalUS:  float64(index * 100),
+					SignalDBFS: -10 - float64(index%20),
+					HasSignal:  index%3 != 0,
+				}
+			}
+			b.Run(fmt.Sprintf("%s_%d", mode, count), func(b *testing.B) {
+				b.ReportAllocs()
+				for iteration := 0; iteration < b.N; iteration++ {
+					benchmarkBurstSummary = summarize(replies, captureDiagnostics)
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkBuilderOnEventActiveSet(b *testing.B) {
 	for _, depth := range []int{1, 64, 4096} {
 		b.Run(fmt.Sprintf("depth_%d", depth), func(b *testing.B) {

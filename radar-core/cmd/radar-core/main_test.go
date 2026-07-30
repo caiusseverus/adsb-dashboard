@@ -1006,6 +1006,90 @@ func TestEmitIIDStateIncludesDeepDiagnosticsWhenEnabled(t *testing.T) {
 	}
 }
 
+func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
+	encodedSizes := make(map[string]int)
+	for _, tc := range []struct {
+		name         string
+		deep         string
+		eventHistory string
+		wantDetails  bool
+	}{
+		{name: "default compact"},
+		{name: "deep diagnostics", deep: "1", wantDetails: true},
+		{name: "event history", eventHistory: "1", wantDetails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deep)
+			t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", tc.eventHistory)
+			t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "")
+			e := newEngine()
+			defer e.writer.Close()
+			conn := &captureConn{}
+			e.writer.SetConn(conn)
+			signal := -12.0
+			weighted := 1_010.0
+			strongest := 1_000.0
+			midStrong := 1_005.0
+			e.emitBurstFired(iid.NewIIDState(7), &burst.FiredBurst{
+				IID:                7,
+				ICAO:               0xABCDEF,
+				CentroidUS:         1_006,
+				NReplies:           3,
+				SignalDBFS:         &signal,
+				SimpleCentroidUS:   1_005,
+				WeightedCentroidUS: &weighted,
+				CentroidDeltaUS:    5,
+				FirstReplyUS:       1_000,
+				StrongestReplyUS:   &strongest,
+				MidStrongWindowUS:  &midStrong,
+				LastReplyUS:        1_010,
+				SpanUS:             10,
+				PeakAmplitude:      &signal,
+			})
+			waitForCompleteFrames(t, conn, 1)
+			encodedSizes[tc.name] = len(conn.Bytes())
+			batch := decodeRawFrameMap(t, conn.Bytes())
+			events, ok := batch["e"].([]interface{})
+			if !ok || len(events) != 1 {
+				t.Fatalf("batch events=%T %#v", batch["e"], batch["e"])
+			}
+			rawMessage, ok := events[0].(map[interface{}]interface{})
+			if !ok {
+				t.Fatalf("event=%T want map", events[0])
+			}
+			message := make(map[string]interface{}, len(rawMessage))
+			for key, value := range rawMessage {
+				message[key.(string)] = value
+			}
+			number := func(value interface{}) float64 {
+				switch typed := value.(type) {
+				case int64:
+					return float64(typed)
+				case uint64:
+					return float64(typed)
+				case float64:
+					return typed
+				default:
+					t.Fatalf("numeric value=%T", value)
+					return 0
+				}
+			}
+			if number(message["cu"]) != 1_006 || number(message["n"]) != 3 {
+				t.Fatalf("canonical fields changed: cu=%v n=%v", message["cu"], message["n"])
+			}
+			for _, key := range []string{"cs", "cw", "cd", "cf", "ct", "cm", "cl", "cp", "pk"} {
+				_, present := message[key]
+				if present != tc.wantDetails {
+					t.Fatalf("field %q present=%v want %v", key, present, tc.wantDetails)
+				}
+			}
+		})
+	}
+	if encodedSizes["default compact"] >= encodedSizes["deep diagnostics"] {
+		t.Fatalf("compact bytes=%d detailed bytes=%d", encodedSizes["default compact"], encodedSizes["deep diagnostics"])
+	}
+}
+
 func TestBuildFullSnapshotPayloadOmitsHeavyExportsByDefault(t *testing.T) {
 	e := newEngine()
 	if e.exports != nil {

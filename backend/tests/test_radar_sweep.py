@@ -1133,6 +1133,50 @@ def test_update_go_burst_fired_records_immutable_burst_event(monkeypatch):
     assert timeline["recorded_event_diagnostics"]["recorded_burst_event_count_in_window"] == 1
 
 
+def test_go_burst_operational_paths_use_canonical_centroid_not_diagnostic_candidate(monkeypatch):
+    state = RadarState()
+    now_ts = 1_000.0
+    monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
+    state._live_sync_states[7] = LiveSyncState(
+        iid=7,
+        period_s=4.0,
+        phase_epoch_us=0.0,
+        phase_offset_deg=0.0,
+        sync_quality=1.0,
+        sync_jitter_deg=3.0,
+        last_sync_update_ts=now_ts,
+        source="multi_aircraft_burst",
+        usable=True,
+    )
+
+    state.update_go_burst_fired({
+        "i": 7,
+        "c": int("BBBBBB", 16),
+        "cu": 8_200_000.0,
+        "cw": 8_250_000.0,
+        "n": 4,
+        "s": -15.0,
+        "la": 51.1,
+        "lo": 0.2,
+        "pa": 0.3,
+        "df": True,
+        "fe": "eligible",
+    })
+
+    recorded = state.get_burst_sync_timeline(7, window_s=60.0)["recorded_observations"]
+    assert recorded[-1]["centroid_timestamp_us"] == pytest.approx(8_200_000.0)
+    assert recorded[-1]["beam_center_us"] == pytest.approx(8_200_000.0)
+    assert state._live_aligned_burst_obs[7][-1].burst_centroid_us == pytest.approx(8_200_000.0)
+
+
 def test_go_family_eligibility_is_tri_state_and_unknown_fails_closed(monkeypatch):
     state = RadarState()
     now_ts = 1_000.0

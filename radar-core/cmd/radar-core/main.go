@@ -388,7 +388,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	b, ok := e.builders[msg.IID]
 	if !ok {
-		b = burst.NewBuilder(msg.IID)
+		b = burst.NewBuilderWithDiagnostics(msg.IID, e.syncDeepDiagnosticsEnabled || e.exports != nil)
 		e.builders[msg.IID] = b
 	}
 	s, ok := e.states[msg.IID]
@@ -662,39 +662,39 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 	}
 	familyEligibility := burstFamilyEligibility(s, f.ICAO)
 	dominantFamily := familyEligibility == iid.FamilyEligible
-	simpleCentroid := f.SimpleCentroidUS
-	centroidDelta := f.CentroidDeltaUS
-	firstReply := f.FirstReplyUS
-	lastReply := f.LastReplyUS
-	spanUS := f.SpanUS
-	var peakAmplitude *float32
-	if f.PeakAmplitude != nil {
-		v := float32(*f.PeakAmplitude)
-		peakAmplitude = &v
+	message := &protocol.BurstFired{
+		MsgType:           protocol.MsgBurstFired,
+		IID:               f.IID,
+		ICAO:              f.ICAO,
+		CentroidUS:        f.CentroidUS,
+		NReplies:          uint8(nReplies),
+		SignalDBFS:        sig,
+		Lat:               latPtr,
+		Lon:               lonPtr,
+		PosAgeS:           posAgePtr,
+		DominantFamily:    dominantFamily,
+		FamilyEligibility: string(familyEligibility),
 	}
-
-	e.writer.Send(&protocol.BurstFired{
-		MsgType:            protocol.MsgBurstFired,
-		IID:                f.IID,
-		ICAO:               f.ICAO,
-		CentroidUS:         f.CentroidUS,
-		SimpleCentroidUS:   &simpleCentroid,
-		WeightedCentroidUS: f.WeightedCentroidUS,
-		CentroidDeltaUS:    &centroidDelta,
-		FirstReplyUS:       &firstReply,
-		StrongestReplyUS:   f.StrongestReplyUS,
-		MidStrongWindowUS:  f.MidStrongWindowUS,
-		LastReplyUS:        &lastReply,
-		SpanUS:             &spanUS,
-		PeakAmplitude:      peakAmplitude,
-		NReplies:           uint8(nReplies),
-		SignalDBFS:         sig,
-		Lat:                latPtr,
-		Lon:                lonPtr,
-		PosAgeS:            posAgePtr,
-		DominantFamily:     dominantFamily,
-		FamilyEligibility:  string(familyEligibility),
-	})
+	if e.syncDeepDiagnosticsEnabled || e.exports != nil {
+		simpleCentroid := f.SimpleCentroidUS
+		centroidDelta := f.CentroidDeltaUS
+		firstReply := f.FirstReplyUS
+		lastReply := f.LastReplyUS
+		spanUS := f.SpanUS
+		message.SimpleCentroidUS = &simpleCentroid
+		message.WeightedCentroidUS = f.WeightedCentroidUS
+		message.CentroidDeltaUS = &centroidDelta
+		message.FirstReplyUS = &firstReply
+		message.StrongestReplyUS = f.StrongestReplyUS
+		message.MidStrongWindowUS = f.MidStrongWindowUS
+		message.LastReplyUS = &lastReply
+		message.SpanUS = &spanUS
+		if f.PeakAmplitude != nil {
+			value := float32(*f.PeakAmplitude)
+			message.PeakAmplitude = &value
+		}
+	}
+	e.writer.Send(message)
 }
 
 func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) {

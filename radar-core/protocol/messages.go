@@ -99,15 +99,15 @@ type BurstFired struct {
 	IID                uint8    `codec:"i"`
 	ICAO               uint32   `codec:"c"`
 	CentroidUS         float64  `codec:"cu"`
-	SimpleCentroidUS   *float64 `codec:"cs"`
-	WeightedCentroidUS *float64 `codec:"cw"`
-	CentroidDeltaUS    *float64 `codec:"cd"`
-	FirstReplyUS       *float64 `codec:"cf"`
-	StrongestReplyUS   *float64 `codec:"ct"`
-	MidStrongWindowUS  *float64 `codec:"cm"`
-	LastReplyUS        *float64 `codec:"cl"`
-	SpanUS             *float64 `codec:"cp"`
-	PeakAmplitude      *float32 `codec:"pk"`
+	SimpleCentroidUS   *float64 `codec:"cs,omitempty"`
+	WeightedCentroidUS *float64 `codec:"cw,omitempty"`
+	CentroidDeltaUS    *float64 `codec:"cd,omitempty"`
+	FirstReplyUS       *float64 `codec:"cf,omitempty"`
+	StrongestReplyUS   *float64 `codec:"ct,omitempty"`
+	MidStrongWindowUS  *float64 `codec:"cm,omitempty"`
+	LastReplyUS        *float64 `codec:"cl,omitempty"`
+	SpanUS             *float64 `codec:"cp,omitempty"`
+	PeakAmplitude      *float32 `codec:"pk,omitempty"`
 	NReplies           uint8    `codec:"n"`
 	SignalDBFS         *float32 `codec:"s"`
 	Lat                *float64 `codec:"la"`

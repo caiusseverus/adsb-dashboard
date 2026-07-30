@@ -70,19 +70,26 @@ func (h *pendingHeap) Pop() interface{} {
 // Builder accumulates replies for one IID and fires bursts on gap detection.
 // Not safe for concurrent use; the caller serialises access per IID.
 type Builder struct {
-	iid           uint8
-	pending       map[uint32]*pendingBurst // active bursts keyed by ICAO
-	deadlines     pendingHeap
-	burstGapUS    float64
-	gapConfigured bool
+	iid                uint8
+	pending            map[uint32]*pendingBurst // active bursts keyed by ICAO
+	deadlines          pendingHeap
+	burstGapUS         float64
+	gapConfigured      bool
+	captureDiagnostics bool
 }
 
 // NewBuilder creates a Builder for the given IID.
 func NewBuilder(iid uint8) *Builder {
+	return NewBuilderWithDiagnostics(iid, true)
+}
+
+// NewBuilderWithDiagnostics creates a Builder with explicit alternate timestamp capture.
+func NewBuilderWithDiagnostics(iid uint8, captureDiagnostics bool) *Builder {
 	return &Builder{
-		iid:       iid,
-		pending:   make(map[uint32]*pendingBurst),
-		deadlines: make(pendingHeap, 0),
+		iid:                iid,
+		pending:            make(map[uint32]*pendingBurst),
+		deadlines:          make(pendingHeap, 0),
+		captureDiagnostics: captureDiagnostics,
 	}
 }
 
@@ -156,23 +163,22 @@ func (b *Builder) expireThrough(cutoffUS float64, firedAt time.Time) []FiredBurs
 }
 
 func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
-	centroidUS, sig, n := Centroid(pb.replies)
-	diag := ComputeDiagnostics(pb.replies)
+	summary := summarize(pb.replies, b.captureDiagnostics)
 	return FiredBurst{
 		IID:                b.iid,
 		ICAO:               pb.icao,
-		CentroidUS:         centroidUS,
-		NReplies:           n,
-		SignalDBFS:         sig,
-		SimpleCentroidUS:   diag.SimpleCentroidUS,
-		WeightedCentroidUS: diag.WeightedCentroidUS,
-		CentroidDeltaUS:    diag.CentroidDeltaUS,
-		FirstReplyUS:       diag.FirstReplyUS,
-		StrongestReplyUS:   diag.StrongestReplyUS,
-		MidStrongWindowUS:  diag.MidStrongWindowUS,
-		LastReplyUS:        diag.LastReplyUS,
-		SpanUS:             diag.SpanUS,
-		PeakAmplitude:      diag.PeakAmplitude,
+		CentroidUS:         summary.CentroidUS,
+		NReplies:           summary.NReplies,
+		SignalDBFS:         summary.SignalDBFS,
+		SimpleCentroidUS:   summary.SimpleCentroidUS,
+		WeightedCentroidUS: summary.WeightedCentroidUS,
+		CentroidDeltaUS:    summary.CentroidDeltaUS,
+		FirstReplyUS:       summary.FirstReplyUS,
+		StrongestReplyUS:   summary.StrongestReplyUS,
+		MidStrongWindowUS:  summary.MidStrongWindowUS,
+		LastReplyUS:        summary.LastReplyUS,
+		SpanUS:             summary.SpanUS,
+		PeakAmplitude:      summary.PeakAmplitude,
 		FiredAt:            firedAt,
 	}
 }

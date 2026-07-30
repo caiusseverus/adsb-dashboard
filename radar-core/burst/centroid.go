@@ -25,6 +25,153 @@ type Diagnostics struct {
 	PeakAmplitude      *float64
 }
 
+// BurstSummary is the complete canonical and diagnostic summary of one burst.
+type BurstSummary struct {
+	CentroidUS float64
+	SignalDBFS *float64
+	NReplies   int
+	Diagnostics
+}
+
+// Summarize computes canonical burst fields and alternate timestamp diagnostics
+// in one allocation-light operation.
+func Summarize(replies []Reply) BurstSummary {
+	return summarize(replies, true)
+}
+
+func summarize(replies []Reply, captureDiagnostics bool) BurstSummary {
+	if !captureDiagnostics {
+		return summarizeCanonical(replies)
+	}
+	nReplies := len(replies)
+	if nReplies == 0 {
+		return BurstSummary{}
+	}
+
+	var canonicalWeight, canonicalWeightedSum float64
+	var simpleSum float64
+	var signalWeight, signalWeightedSum float64
+	var bestSignal, strongestReplyUS float64
+	hasSignal := false
+
+	for _, reply := range replies {
+		simpleSum += reply.ArrivalUS
+		weight := 1.0
+		if reply.HasSignal {
+			weight = math.Pow(10.0, reply.SignalDBFS/20.0)
+			if !hasSignal || reply.SignalDBFS > bestSignal {
+				bestSignal = reply.SignalDBFS
+				strongestReplyUS = reply.ArrivalUS
+				hasSignal = true
+			}
+			if weight > 0 {
+				signalWeightedSum += reply.ArrivalUS * weight
+				signalWeight += weight
+			}
+		}
+		canonicalWeightedSum += reply.ArrivalUS * weight
+		canonicalWeight += weight
+	}
+
+	centroidUS := replies[nReplies-1].ArrivalUS
+	if canonicalWeight > 0 {
+		centroidUS = canonicalWeightedSum / canonicalWeight
+	}
+
+	var signalDBFS *float64
+	if hasSignal {
+		signalDBFS = &bestSignal
+	}
+	summary := BurstSummary{
+		CentroidUS: centroidUS,
+		SignalDBFS: signalDBFS,
+		NReplies:   nReplies,
+	}
+	simpleCentroidUS := simpleSum / float64(nReplies)
+	var strongestReply *float64
+	var weightedCentroid *float64
+	var midStrongWindow *float64
+	if hasSignal {
+		strongestReply = &strongestReplyUS
+		threshold := bestSignal - 6.0
+		var minStrong, maxStrong float64
+		hasStrong := false
+		for _, reply := range replies {
+			if !reply.HasSignal || reply.SignalDBFS < threshold {
+				continue
+			}
+			if !hasStrong || reply.ArrivalUS < minStrong {
+				minStrong = reply.ArrivalUS
+			}
+			if !hasStrong || reply.ArrivalUS > maxStrong {
+				maxStrong = reply.ArrivalUS
+			}
+			hasStrong = true
+		}
+		if hasStrong {
+			value := (minStrong + maxStrong) / 2.0
+			midStrongWindow = &value
+		}
+	}
+	if nReplies >= 2 && signalWeight > 0 {
+		value := signalWeightedSum / signalWeight
+		weightedCentroid = &value
+	}
+	centroidDeltaUS := 0.0
+	if weightedCentroid != nil {
+		centroidDeltaUS = *weightedCentroid - simpleCentroidUS
+	}
+
+	firstReplyUS := replies[0].ArrivalUS
+	lastReplyUS := replies[nReplies-1].ArrivalUS
+	summary.Diagnostics = Diagnostics{
+		SimpleCentroidUS:   simpleCentroidUS,
+		WeightedCentroidUS: weightedCentroid,
+		CentroidDeltaUS:    centroidDeltaUS,
+		FirstReplyUS:       firstReplyUS,
+		StrongestReplyUS:   strongestReply,
+		MidStrongWindowUS:  midStrongWindow,
+		LastReplyUS:        lastReplyUS,
+		SpanUS:             lastReplyUS - firstReplyUS,
+		PeakAmplitude:      signalDBFS,
+	}
+	return summary
+}
+
+func summarizeCanonical(replies []Reply) BurstSummary {
+	nReplies := len(replies)
+	if nReplies == 0 {
+		return BurstSummary{}
+	}
+	var totalWeight, weightedSum, bestSignal float64
+	hasSignal := false
+	for _, reply := range replies {
+		weight := 1.0
+		if reply.HasSignal {
+			weight = math.Pow(10.0, reply.SignalDBFS/20.0)
+			if !hasSignal || reply.SignalDBFS > bestSignal {
+				bestSignal = reply.SignalDBFS
+				hasSignal = true
+			}
+		}
+		weightedSum += reply.ArrivalUS * weight
+		totalWeight += weight
+	}
+	centroidUS := replies[nReplies-1].ArrivalUS
+	if totalWeight > 0 {
+		centroidUS = weightedSum / totalWeight
+	}
+	var signalDBFS *float64
+	if hasSignal {
+		signalDBFS = &bestSignal
+	}
+	return BurstSummary{
+		CentroidUS: centroidUS,
+		SignalDBFS: signalDBFS,
+		NReplies:   nReplies,
+	}
+}
+
 // Centroid computes the signal-weighted burst centroid from a slice of replies.
 //
 // Weight per reply: w = 10^(signal_dbfs/20) if signal present, else 1.0.
@@ -32,127 +179,12 @@ type Diagnostics struct {
 // Fallback: if total weight is zero (no replies), returns 0.
 // Signal: max (least negative) signal_dbfs among all replies; nil if none have signal.
 func Centroid(replies []Reply) (centroidUS float64, signalDBFS *float64, nReplies int) {
-	nReplies = len(replies)
-	if nReplies == 0 {
-		return 0, nil, 0
-	}
-
-	var totalW, weightedSum float64
-	var bestSignal float64
-	hasSignal := false
-
-	for _, r := range replies {
-		var w float64
-		if r.HasSignal {
-			w = math.Pow(10.0, r.SignalDBFS/20.0)
-			if !hasSignal || r.SignalDBFS > bestSignal {
-				bestSignal = r.SignalDBFS
-				hasSignal = true
-			}
-		} else {
-			w = 1.0
-		}
-		weightedSum += r.ArrivalUS * w
-		totalW += w
-	}
-
-	if totalW > 0 {
-		centroidUS = weightedSum / totalW
-	} else {
-		centroidUS = replies[len(replies)-1].ArrivalUS
-	}
-
-	if hasSignal {
-		v := bestSignal
-		signalDBFS = &v
-	}
-	return centroidUS, signalDBFS, nReplies
+	summary := Summarize(replies)
+	return summary.CentroidUS, summary.SignalDBFS, summary.NReplies
 }
 
 // ComputeDiagnostics mirrors Python's refine_burst_center() and
 // _compute_burst_timestamp_candidates() helpers for one burst.
 func ComputeDiagnostics(replies []Reply) Diagnostics {
-	if len(replies) == 0 {
-		return Diagnostics{}
-	}
-
-	arrivalsUS := make([]float64, 0, len(replies))
-	for _, r := range replies {
-		arrivalsUS = append(arrivalsUS, r.ArrivalUS)
-	}
-
-	simpleCentroid := 0.0
-	for _, arrival := range arrivalsUS {
-		simpleCentroid += arrival
-	}
-	simpleCentroid /= float64(len(arrivalsUS))
-
-	var weightedSum, weightSum float64
-	var weightedCentroid *float64
-	var strongestReplyUS *float64
-	var strongestSignal *float64
-	strongArrivals := make([]float64, 0, len(replies))
-	for _, r := range replies {
-		if !r.HasSignal {
-			continue
-		}
-		signal := r.SignalDBFS
-		if strongestSignal == nil || signal > *strongestSignal {
-			vSignal := signal
-			vArrival := r.ArrivalUS
-			strongestSignal = &vSignal
-			strongestReplyUS = &vArrival
-		}
-		w := math.Pow(10.0, signal/20.0)
-		if w > 0 {
-			weightedSum += r.ArrivalUS * w
-			weightSum += w
-		}
-	}
-	if len(replies) >= 2 && weightSum > 0 {
-		v := weightedSum / weightSum
-		weightedCentroid = &v
-	}
-	if strongestSignal != nil {
-		threshold := *strongestSignal - 6.0
-		for _, r := range replies {
-			if r.HasSignal && r.SignalDBFS >= threshold {
-				strongArrivals = append(strongArrivals, r.ArrivalUS)
-			}
-		}
-	}
-	var midStrongWindow *float64
-	if len(strongArrivals) > 0 {
-		minArrival := strongArrivals[0]
-		maxArrival := strongArrivals[0]
-		for _, arrival := range strongArrivals[1:] {
-			if arrival < minArrival {
-				minArrival = arrival
-			}
-			if arrival > maxArrival {
-				maxArrival = arrival
-			}
-		}
-		v := (minArrival + maxArrival) / 2.0
-		midStrongWindow = &v
-	}
-
-	centroidDelta := 0.0
-	if weightedCentroid != nil {
-		centroidDelta = *weightedCentroid - simpleCentroid
-	}
-
-	firstReply := arrivalsUS[0]
-	lastReply := arrivalsUS[len(arrivalsUS)-1]
-	return Diagnostics{
-		SimpleCentroidUS:   simpleCentroid,
-		WeightedCentroidUS: weightedCentroid,
-		CentroidDeltaUS:    centroidDelta,
-		FirstReplyUS:       firstReply,
-		StrongestReplyUS:   strongestReplyUS,
-		MidStrongWindowUS:  midStrongWindow,
-		LastReplyUS:        lastReply,
-		SpanUS:             lastReply - firstReply,
-		PeakAmplitude:      strongestSignal,
-	}
+	return Summarize(replies).Diagnostics
 }
