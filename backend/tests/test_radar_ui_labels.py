@@ -150,7 +150,8 @@ def test_radar_page_uses_dedicated_endpoints_not_state_bulk_sections():
     assert "/api/radar/iids/${iid}/control" in text
     assert "/api/radar/iids/${iid}/solution-comparison" in text
     assert "/api/radar/iids/${iid}/position-accumulation" in text
-    assert "const sharedSweepFrames = useSweepFrames(selectedIid)" in text
+    assert "function SelectedIidWorkspace(" in text
+    assert "const sharedSweepFrames = useSweepFrames(iid)" in text
     assert "frameData={sharedSweepFrames}" in text
     assert "selectedIidState?.frames" not in text
     assert "selectedIidState?.sync" not in text

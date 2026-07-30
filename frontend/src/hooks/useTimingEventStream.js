@@ -12,7 +12,7 @@ export function useTimingEventStream(options = {}) {
   const [packet, setPacket] = useState(null)
   const retryRef = useRef(null)
   const pollRef = useRef(null)
-  const lastEventWallRef = useRef(0)
+  const lastStreamPacketWallRef = useRef(0)
   const sinceSeqRef = useRef(0)
   const activeRef = useRef(true)
 
@@ -27,7 +27,6 @@ export function useTimingEventStream(options = {}) {
     if (events.length) {
       const lastSeq = Number(events[events.length - 1]?.[0] ?? 0)
       sinceSeqRef.current = Math.max(sinceSeqRef.current, lastSeq)
-      lastEventWallRef.current = performance.now()
     }
     setPacket(nextPacket)
   }, [])
@@ -38,8 +37,11 @@ export function useTimingEventStream(options = {}) {
       return
     }
     sinceSeqRef.current = 0
+    lastStreamPacketWallRef.current = 0
     let ws
     let closed = false
+    let streamRevision = 0
+    let fallbackInFlight = false
     const params = new URLSearchParams()
     if (iid != null) params.set('iid', String(iid))
     if (df11Only) params.set('df11_only', '1')
@@ -48,11 +50,18 @@ export function useTimingEventStream(options = {}) {
     const apiUrl = `${API_BASE}/api/timing/events${query ? `?${query}&` : '?'}since_seq=`
 
     const pollOnce = () => {
-      if (closed || !activeRef.current) return
+      if (closed || !activeRef.current || fallbackInFlight) return
+      fallbackInFlight = true
+      const streamRevisionAtRequest = streamRevision
       fetch(`${apiUrl}${sinceSeqRef.current}`)
         .then(r => r.ok ? r.json() : null)
-        .then(payload => { if (payload) ingestPacket(payload) })
+        .then(payload => {
+          if (payload && !closed && streamRevision === streamRevisionAtRequest) {
+            ingestPacket(payload)
+          }
+        })
         .catch(() => {})
+        .finally(() => { fallbackInFlight = false })
     }
 
     const connect = () => {
@@ -72,6 +81,9 @@ export function useTimingEventStream(options = {}) {
 
       ws.onmessage = event => {
         try {
+          const nextPacket = JSON.parse(event.data)
+          streamRevision += 1
+          lastStreamPacketWallRef.current = performance.now()
           if (typeof window !== 'undefined' && debugLabel) {
             const store = window.__RADAR_PAGE_REQUEST_METRICS__
             if (store) {
@@ -82,7 +94,7 @@ export function useTimingEventStream(options = {}) {
               store.streams[key] = bucket
             }
           }
-          ingestPacket(JSON.parse(event.data))
+          ingestPacket(nextPacket)
         } catch {
           // ignore malformed frames
         }
@@ -109,7 +121,7 @@ export function useTimingEventStream(options = {}) {
     pollOnce()
     pollRef.current = setInterval(() => {
       if (closed) return
-      if (performance.now() - lastEventWallRef.current > 1500) {
+      if (performance.now() - lastStreamPacketWallRef.current > 1500) {
         pollOnce()
       }
     }, TIMING_POLL_FALLBACK_MS)

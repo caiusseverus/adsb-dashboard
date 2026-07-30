@@ -7,7 +7,7 @@
  *  - use the later sections as secondary context
  */
 
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import styles from './RadarPage.module.css'
@@ -38,6 +38,9 @@ const RADAR_SYNC_WS_BASE = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`
   : 'ws://localhost:8000'
 const BURST_SYNC_POLL_MS = 1500
+const RADAR_LIVE_STALE_MS = 7500
+const RADAR_LIVE_FALLBACK_CHECK_MS = 1000
+const RADAR_LIVE_FALLBACK_POLL_MS = 5000
 const RADAR_SYNC_SCHEMA_VERSION = 1
 const RADAR_SYNC_STALE_MS = 2500
 const RADAR_SYNC_FALLBACK_CHECK_MS = 1000
@@ -240,43 +243,57 @@ function qualityColor(pct) {
   return '#ff7b72'
 }
 
-const ROLLING_HISTORY_MAX = 300
-
 function useRadarLiveStream() {
   const [iidMap, setIidMap] = useState({})
-  const rollingHistoryRef = useRef({})
 
   useEffect(() => {
     let ws = null
     let closed = false
     let retryTimeout = null
+    let streamRevision = 0
+    let lastStreamMessageAt = 0
+    let lastFallbackAttemptAt = 0
+    let fallbackInFlight = false
+    const controller = new AbortController()
 
-    async function pollFallback() {
-      const payload = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids?window_s=600`, {
-        endpoint: 'iids',
-        trigger: 'radar_live_fallback_poll',
-      })
-      const iids = Array.isArray(payload?.iids) ? payload.iids : []
-      if (closed || iids.length === 0) return
-      const ts = Date.now() / 1000
-      setIidMap(prev => {
-        const next = { ...prev }
-        for (const entry of iids) {
-          next[entry.iid] = {
-            ...(next[entry.iid] ?? {}),
-            ...entry,
-            localiser: {
-              lat: entry.display_lat ?? entry.fm_lat ?? null,
-              lon: entry.display_lon ?? entry.fm_lon ?? null,
-              cep_m: entry.fm_cep_m ?? null,
-              source: entry.display_source ?? null,
-            },
-            sync: (next[entry.iid] ?? {}).sync ?? null,
-            server_ts: ts,
+    async function pollFallback(force = false) {
+      if (closed || fallbackInFlight) return
+      const now = performance.now()
+      if (!force && now - lastStreamMessageAt < RADAR_LIVE_STALE_MS) return
+      if (!force && now - lastFallbackAttemptAt < RADAR_LIVE_FALLBACK_POLL_MS) return
+      fallbackInFlight = true
+      lastFallbackAttemptAt = now
+      const streamRevisionAtRequest = streamRevision
+      try {
+        const payload = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids?window_s=600`, {
+          endpoint: 'iids',
+          trigger: 'radar_live_fallback_poll',
+          signal: controller.signal,
+        })
+        const iids = Array.isArray(payload?.iids) ? payload.iids : []
+        if (closed || streamRevision !== streamRevisionAtRequest || iids.length === 0) return
+        const ts = Date.now() / 1000
+        setIidMap(prev => {
+          const next = { ...prev }
+          for (const entry of iids) {
+            next[entry.iid] = {
+              ...(next[entry.iid] ?? {}),
+              ...entry,
+              localiser: {
+                lat: entry.display_lat ?? entry.fm_lat ?? null,
+                lon: entry.display_lon ?? entry.fm_lon ?? null,
+                cep_m: entry.fm_cep_m ?? null,
+                source: entry.display_source ?? null,
+              },
+              sync: (next[entry.iid] ?? {}).sync ?? null,
+              server_ts: ts,
+            }
           }
-        }
-        return next
-      })
+          return next
+        })
+      } finally {
+        fallbackInFlight = false
+      }
     }
 
     function connect() {
@@ -286,18 +303,14 @@ function useRadarLiveStream() {
       ws.onmessage = event => {
         try {
           const msg = JSON.parse(event.data)
-          if (msg.type !== 'radar_live') return
-          const ts = msg.server_ts
-          for (const entry of msg.iids) {
-            const prev = rollingHistoryRef.current[entry.iid] ?? { period: [], jitter: [], residual: [], cep: [] }
-            const push = (arr, v) => v != null ? [...arr.slice(-(ROLLING_HISTORY_MAX - 1)), { ts, v }] : arr
-            rollingHistoryRef.current[entry.iid] = {
-              period:   push(prev.period,   entry.sync?.effective_period_s),
-              jitter:   push(prev.jitter,   entry.sync?.sync_jitter_deg),
-              residual: push(prev.residual, entry.sync?.residual_ema_deg),
-              cep:      push(prev.cep,      entry.localiser?.cep_m),
-            }
+          if (msg.type === 'radar_live_heartbeat') {
+            streamRevision += 1
+            lastStreamMessageAt = performance.now()
+            return
           }
+          if (msg.type !== 'radar_live') return
+          streamRevision += 1
+          lastStreamMessageAt = performance.now()
           setIidMap(prev => {
             const next = { ...prev }
             for (const entry of msg.iids) next[entry.iid] = entry
@@ -307,15 +320,19 @@ function useRadarLiveStream() {
       }
 
       ws.onclose = () => {
-        if (!closed) retryTimeout = setTimeout(connect, 3000)
+        if (!closed) {
+          pollFallback(true)
+          retryTimeout = setTimeout(connect, 3000)
+        }
       }
     }
 
     connect()
-    pollFallback()
-    const fallbackInterval = setInterval(pollFallback, 5000)
+    pollFallback(true)
+    const fallbackInterval = setInterval(pollFallback, RADAR_LIVE_FALLBACK_CHECK_MS)
     return () => {
       closed = true
+      controller.abort()
       clearTimeout(retryTimeout)
       clearInterval(fallbackInterval)
       ws?.close()
@@ -360,7 +377,7 @@ function useRadarLiveStream() {
     [iidMap],
   )
 
-  return { rows, iidMap, rollingHistory: rollingHistoryRef }
+  return { rows }
 }
 
 function smoothAxisMax(nextTarget, axisState, nowMs) {
@@ -6324,61 +6341,187 @@ function ConvergencePlot({ iid }) {
   )
 }
 
-export default function RadarPage() {
-  const { rows, iidMap, rollingHistory } = useRadarLiveStream()
-  const [selectedIid, setSelectedIid] = useState(null)
+const MemoIIDTable = memo(IIDTable)
+const MemoLocalisationControlPanel = memo(LocalisationControlPanel)
+const MemoSolutionComparisonPanel = memo(SolutionComparisonPanel)
+const MemoSweepFrameStrips = memo(SweepFrameStrips)
+const MemoFMStatusPanel = memo(FMStatusPanel)
+const MemoEvidenceMapPanel = memo(EvidenceMapPanel)
+const MemoRotationAlignmentPanel = memo(RotationAlignmentPanel)
+const MemoReceiverCentredRadarField = memo(ReceiverCentredRadarField)
+const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
+
+function RadarTimingPanels({
+  iid,
+  selectedRow,
+  rows,
+  onSelectIid,
+  syncSnapshot,
+  chartHistory,
+  chartPointBudgets,
+  syncFeedStatus,
+  frameData,
+  fmLocationData,
+  refInfo,
+  receiverPosition,
+}) {
   const [selectedIcao, setSelectedIcao] = useState(null)
-  const [selectedFrame, setSelectedFrame] = useState(null)
-  const [resettingAll, setResettingAll] = useState(false)
-  const [panelRefreshKey, setPanelRefreshKey] = useState(0)
-  const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
-  const receiverPosition = useReceiverPosition()
-  const sharedTimingPacket = useTimingEventStream({
-    enabled: selectedIid != null,
-    iid: selectedIid,
+  const timingPacket = useTimingEventStream({
+    enabled: iid != null,
+    iid,
     df11Only: true,
     debugLabel: 'radar_page_df11',
   })
-  const sharedSweepFrames = useSweepFrames(selectedIid)
-  const sharedReferenceAircraft = useReferenceAircraft(selectedIid)
-  const { data: sharedFmLocation } = useFmLocation(selectedIid)
-  const sharedControl = useIidControl(selectedIid, panelRefreshKey)
-  const sharedSolution = useIidSolutionComparison(selectedIid, panelRefreshKey)
-  const { data: sharedFmSummary } = useFmDiagnostics(selectedIid, panelRefreshKey)
-  const sharedEvidence = useIidPositionAccumulation(selectedIid, panelRefreshKey)
+
+  return (
+    <>
+      <div data-slot="rotation-alignment">
+        <MemoRotationAlignmentPanel
+          iid={iid}
+          selectedRow={selectedRow}
+          selectedIcao={selectedIcao}
+          onSelectIcao={setSelectedIcao}
+          rows={rows}
+          onSelectIid={onSelectIid}
+          syncSnapshot={syncSnapshot}
+          chartHistory={chartHistory}
+          chartPointBudgets={chartPointBudgets}
+          syncFeedStatus={syncFeedStatus}
+          timingPacket={timingPacket}
+        />
+      </div>
+
+      <div data-slot="position-verification">
+        <MemoReceiverCentredRadarField
+          iid={iid}
+          selectedRow={selectedRow}
+          syncSnapshot={syncSnapshot}
+          frameData={frameData}
+          fmLocationData={fmLocationData}
+          refInfo={refInfo}
+          receiverPos={receiverPosition}
+          timingPacket={timingPacket}
+        />
+      </div>
+    </>
+  )
+}
+
+const MemoRadarTimingPanels = memo(RadarTimingPanels)
+
+function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
+  const [selectedFrame, setSelectedFrame] = useState(null)
+  const [panelRefreshKey, setPanelRefreshKey] = useState(0)
+  const receiverPosition = useReceiverPosition()
+  const sharedSweepFrames = useSweepFrames(iid)
+  const sharedReferenceAircraft = useReferenceAircraft(iid)
+  const { data: sharedFmLocation } = useFmLocation(iid)
+  const sharedControl = useIidControl(iid, panelRefreshKey)
+  const sharedSolution = useIidSolutionComparison(iid, panelRefreshKey)
+  const { data: sharedFmSummary } = useFmDiagnostics(iid, panelRefreshKey)
+  const sharedEvidence = useIidPositionAccumulation(iid, panelRefreshKey)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
-    selectedIid,
+    iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
   )
   const chartPointBudgets = useChartPointBudgets()
   const { data: chartHistory } = useChartHistory(
-    selectedIid,
+    iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
     chartPointBudgets.burst,
     chartPointBudgets.df11,
     'recorded',
   )
 
-  useEffect(() => {
-    if (rows.length === 0) return
-    if (selectedIid == null || !rows.some(row => row.iid === selectedIid)) {
-      setSelectedIid(rows[0].iid)
-      setSelectedIcao(null)
-      setSelectedFrame(null)
-    }
-  }, [rows, selectedIid])
-
-  function handleSelectIid(iid) {
-    setSelectedIid(iid)
-    setSelectedIcao(null)
-    setSelectedFrame(null)
-  }
-
   const handlePanelChanged = useCallback(() => {
     setPanelRefreshKey(key => key + 1)
   }, [])
 
-  async function handleResetAll() {
+  return (
+    <>
+      <div data-slot="localisation-control">
+        <MemoLocalisationControlPanel
+          iid={iid}
+          controlData={sharedControl}
+          feedStatus={syncFeedStatus}
+          onChanged={handlePanelChanged}
+        />
+      </div>
+
+      <div data-slot="position-sources">
+        <MemoSolutionComparisonPanel
+          iid={iid}
+          comparisonData={sharedSolution}
+        />
+      </div>
+
+      <div data-slot="sweep-frames">
+        <MemoSweepFrameStrips
+          iid={iid}
+          selectedFrame={selectedFrame}
+          onSelectFrame={setSelectedFrame}
+          frameData={sharedSweepFrames}
+        />
+      </div>
+
+      <div data-slot="fm-status">
+        <MemoFMStatusPanel
+          iid={iid}
+          panelData={sharedFmSummary}
+          loading={sharedFmSummary == null}
+          syncState={selectCurrentSyncState(syncSnapshot, chartHistory)}
+        />
+      </div>
+
+      <div data-slot="evidence-map">
+        <MemoEvidenceMapPanel
+          iid={iid}
+          controlData={sharedControl}
+          evidenceData={sharedEvidence}
+          evidenceRevision={sharedEvidence?.frame_position_count ?? 0}
+        />
+      </div>
+
+      <MemoRadarTimingPanels
+        iid={iid}
+        selectedRow={selectedRow}
+        rows={rows}
+        onSelectIid={onSelectIid}
+        syncSnapshot={syncSnapshot}
+        chartHistory={chartHistory}
+        chartPointBudgets={chartPointBudgets}
+        syncFeedStatus={syncFeedStatus}
+        frameData={sharedSweepFrames}
+        fmLocationData={sharedFmLocation}
+        refInfo={sharedReferenceAircraft}
+        receiverPosition={receiverPosition}
+      />
+
+      <MemoRadarEndpointDiagnostics iid={iid} />
+    </>
+  )
+}
+
+const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
+
+export default function RadarPage() {
+  const { rows } = useRadarLiveStream()
+  const [selectedIid, setSelectedIid] = useState(null)
+  const [resettingAll, setResettingAll] = useState(false)
+  const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
+
+  useEffect(() => {
+    if (rows.length === 0) return
+    if (selectedIid == null || !rows.some(row => row.iid === selectedIid)) {
+      setSelectedIid(rows[0].iid)
+    }
+  }, [rows, selectedIid])
+
+  const handleSelectIid = useCallback(iid => {
+    setSelectedIid(iid)
+  }, [])
+
+  const handleResetAll = useCallback(async () => {
     if (resettingAll) return
     const confirmed = window.confirm(
       'Purge all radar learning?\n\nThis deletes:\n• IID rotation models\n• Co-sweep calibration pairs\n• Accumulated frame positions (FM solver input)\n\nEvery IID will relearn from scratch.',
@@ -6389,103 +6532,33 @@ export default function RadarPage() {
     try {
       await resetAllRadarLearning()
       setSelectedIid(null)
-      setSelectedIcao(null)
     } catch {}
     setResettingAll(false)
-  }
+  }, [resettingAll])
 
-return (
-  <main className={styles.main}>
-    <div className={styles.stack}>
-      <div data-slot="iid-selector">
-        <IIDTable
-          rows={rows}
-          selectedIid={selectedIid}
-          onSelect={handleSelectIid}
-          onResetAll={handleResetAll}
-          resettingAll={resettingAll}
-        />
-      </div>
-
-      <div data-slot="localisation-control">
-        <LocalisationControlPanel
-          iid={selectedIid}
-          controlData={sharedControl}
-          feedStatus={syncFeedStatus}
-          onChanged={handlePanelChanged}
-        />
-      </div>
-
-      <div data-slot="position-sources">
-        <SolutionComparisonPanel
-          iid={selectedIid}
-          comparisonData={sharedSolution}
-        />
-      </div>
-
-      <div data-slot="sweep-frames">
-        <SweepFrameStrips
-          iid={selectedIid}
-          selectedFrame={selectedFrame}
-          onSelectFrame={setSelectedFrame}
-          frameData={sharedSweepFrames}
-        />
-      </div>
-
-      {selectedIid != null && (
-        <div data-slot="fm-status">
-          <FMStatusPanel
-            iid={selectedIid}
-            panelData={sharedFmSummary}
-            loading={selectedIid != null && sharedFmSummary == null}
-            syncState={selectCurrentSyncState(syncSnapshot, chartHistory)}
+  return (
+    <main className={styles.main}>
+      <div className={styles.stack}>
+        <div data-slot="iid-selector">
+          <MemoIIDTable
+            rows={rows}
+            selectedIid={selectedIid}
+            onSelect={handleSelectIid}
+            onResetAll={handleResetAll}
+            resettingAll={resettingAll}
           />
         </div>
-      )}
 
-      {selectedIid != null && (
-        <div data-slot="evidence-map">
-          <EvidenceMapPanel
-            iid={selectedIid}
-            controlData={sharedControl}
-            evidenceData={sharedEvidence}
-            evidenceRevision={sharedEvidence?.frame_position_count ?? 0}
-          />
-        </div>
-      )}
-
-      {selectedIid != null && (
-        <div data-slot="rotation-alignment">
-          <RotationAlignmentPanel
+        {selectedIid != null && (
+          <MemoSelectedIidWorkspace
+            key={selectedIid}
             iid={selectedIid}
             selectedRow={selectedRow}
-            selectedIcao={selectedIcao}
-            onSelectIcao={setSelectedIcao}
             rows={rows}
             onSelectIid={handleSelectIid}
-            syncSnapshot={syncSnapshot}
-            chartHistory={chartHistory}
-            chartPointBudgets={chartPointBudgets}
-            syncFeedStatus={syncFeedStatus}
-            timingPacket={sharedTimingPacket}
           />
-        </div>
-      )}
-
-      <div data-slot="position-verification">
-        <ReceiverCentredRadarField
-          iid={selectedIid}
-          selectedRow={selectedRow}
-          syncSnapshot={syncSnapshot}
-          frameData={sharedSweepFrames}
-          fmLocationData={sharedFmLocation}
-          refInfo={sharedReferenceAircraft}
-          receiverPos={receiverPosition}
-          timingPacket={sharedTimingPacket}
-        />
+        )}
       </div>
-      <RadarEndpointDiagnostics iid={selectedIid} />
-    </div>
-  </main>
-)
+    </main>
+  )
 }
