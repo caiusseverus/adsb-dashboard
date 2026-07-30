@@ -331,6 +331,36 @@ RADAR_CORE_FRAMES_ENABLED: bool = _bool("RADAR_CORE_FRAMES_ENABLED", False)
 # RADAR_CORE_FM_ENABLED: make radar-core authoritative for operational FM
 # frame solving/accumulation when RADAR_CORE_ENABLED is true.
 RADAR_CORE_FM_ENABLED: bool = _bool("RADAR_CORE_FM_ENABLED", True)
+
+
+def radar_core_frame_ready_output_enabled(
+    *,
+    frames_enabled: bool,
+    fm_enabled: bool,
+    radar_diagnostics: bool,
+    deep_diagnostics: bool,
+    event_history: bool,
+    residual_replay: bool,
+) -> bool:
+    return bool(
+        (frames_enabled and not fm_enabled)
+        or radar_diagnostics
+        or deep_diagnostics
+        or event_history
+        or residual_replay
+    )
+
+
+# External FRAME_READY is needed only by Python FM fallback or explicit
+# diagnostic/history consumers. Go's internal FM worker always receives frames.
+RADAR_CORE_FRAME_READY_OUTPUT_ENABLED: bool = radar_core_frame_ready_output_enabled(
+    frames_enabled=RADAR_CORE_FRAMES_ENABLED,
+    fm_enabled=RADAR_CORE_FM_ENABLED,
+    radar_diagnostics=RADAR_DIAGNOSTICS,
+    deep_diagnostics=RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED,
+    event_history=RADAR_SYNC_EVENT_HISTORY_ENABLED,
+    residual_replay=RADAR_SYNC_RESIDUAL_REPLAY_ENABLED,
+)
 # RADAR_CORE_MANAGED: when true, backend launches/stops radar-core itself.
 # When false, backend waits for an externally managed radar-core at RADAR_CORE_SOCKET.
 RADAR_CORE_MANAGED: bool = _bool("RADAR_CORE_MANAGED", True)

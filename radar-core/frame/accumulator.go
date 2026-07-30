@@ -80,7 +80,9 @@ type Accumulator struct {
 	frameIndex       uint32
 	frame            *liveFrame
 	lastFrameStartUS float64
-	// Optional callback invoked after each FRAME_READY emission.
+	emitFrameReady   bool
+	// Optional callback invoked after each completed frame, independently of
+	// whether external FRAME_READY protocol output is enabled.
 	OnFrameEmitted func(*protocol.FrameReady)
 	// Per-ICAO centroid history for phase-family checks.
 	centroidHistory        map[uint32][]float64
@@ -97,9 +99,18 @@ func New(iidNum uint8, writer *output.Writer, positions *iid.PositionCache) *Acc
 		iidNum:          iidNum,
 		writer:          writer,
 		positions:       positions,
+		emitFrameReady:  true,
 		centroidHistory: make(map[uint32][]float64),
 		gateCounts:      make(map[string]uint64),
 	}
+}
+
+// SetFrameReadyOutputEnabled controls only external protocol delivery. Internal
+// consumers registered through OnFrameEmitted continue receiving every frame.
+func (a *Accumulator) SetFrameReadyOutputEnabled(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.emitFrameReady = enabled
 }
 
 // Reset clears all frame state (called on RESET_IID).
@@ -150,6 +161,7 @@ func (a *Accumulator) OnBurstContext(
 	stageCount := 0
 	var observer func(stage string, dur time.Duration)
 	var onFrameEmitted func(*protocol.FrameReady)
+	var emitFrameReady bool
 
 	func() {
 		a.mu.Lock()
@@ -157,6 +169,7 @@ func (a *Accumulator) OnBurstContext(
 
 		observer = a.ObserveStage
 		onFrameEmitted = a.OnFrameEmitted
+		emitFrameReady = a.emitFrameReady
 		a.onBurstLocked(
 			icao,
 			centroidUS,
@@ -171,7 +184,9 @@ func (a *Accumulator) OnBurstContext(
 	}()
 
 	if emitted != nil {
-		a.writer.SendFrameReady(emitted)
+		if emitFrameReady {
+			a.writer.SendFrameReady(emitted)
+		}
 		if onFrameEmitted != nil {
 			onFrameEmitted(emitted)
 		}

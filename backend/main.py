@@ -131,7 +131,11 @@ if config.RADAR_CORE_ENABLED:
     _radar_core_client = RadarCoreClient(
         config.RADAR_CORE_SOCKET,
         on_burst_fired=radar_state.update_go_burst_fired,
-        on_frame_ready=_rc_on_frame_ready,
+        on_frame_ready=(
+            _rc_on_frame_ready
+            if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
+            else None
+        ),
         on_iid_state=radar_state.update_go_iid_state,
         on_fm_frame_result=radar_state.update_go_frame_position_result if config.RADAR_CORE_FM_ENABLED else None,
         on_fm_state=radar_state.update_forward_model_from_go if config.RADAR_CORE_FM_ENABLED else None,
@@ -139,6 +143,7 @@ if config.RADAR_CORE_ENABLED:
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
+        frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
         raw_shadow_enabled=config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED,
         raw_shadow_queue_max_batches=config.RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES,
         raw_shadow_batch_max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,

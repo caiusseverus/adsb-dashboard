@@ -134,6 +134,7 @@ class RadarCoreClient:
         replay_capture_path: Optional[str] = None,
         radar_event_batch_max: int = _RADAR_EVENT_BATCH_MAX,
         radar_event_batch_wait_s: float = _RADAR_EVENT_BATCH_WAIT_S,
+        frame_ready_output_enabled: Optional[bool] = None,
         raw_shadow_enabled: bool = True,
         raw_shadow_queue_max_batches: int = _RAW_SHADOW_QUEUE_MAX_BATCHES,
         raw_shadow_batch_max_frames: int = _RAW_SHADOW_BATCH_MAX_FRAMES,
@@ -154,6 +155,11 @@ class RadarCoreClient:
         self._replay_capture = _ReplayCaptureWriter(replay_capture_path) if replay_capture_path else None
         self._radar_event_batch_max = max(1, int(radar_event_batch_max))
         self._radar_event_batch_wait_s = max(0.0, float(radar_event_batch_wait_s))
+        self._frame_ready_output_enabled = (
+            None
+            if frame_ready_output_enabled is None
+            else bool(frame_ready_output_enabled)
+        )
         self._raw_shadow_enabled = bool(raw_shadow_enabled)
         self._raw_shadow_queue_max_batches = max(1, int(raw_shadow_queue_max_batches))
         self._raw_shadow_batch_max_frames = max(1, int(raw_shadow_batch_max_frames))
@@ -199,6 +205,7 @@ class RadarCoreClient:
         self._config_updates_queued_total = 0
         self._config_updates_sent_total = 0
         self._config_updates_dropped_total = 0
+        self._frame_ready_output_configs_sent_total = 0
         self._position_updates_seen = 0
         self._position_updates_coalesced = 0
         self._position_updates_sent = 0
@@ -528,6 +535,7 @@ class RadarCoreClient:
                 "config_updates_queued_total": self._config_updates_queued_total,
                 "config_updates_sent_total": self._config_updates_sent_total,
                 "config_updates_dropped_total": self._config_updates_dropped_total,
+                "frame_ready_output_configs_sent_total": self._frame_ready_output_configs_sent_total,
                 "position_updates_seen": self._position_updates_seen,
                 "position_updates_coalesced": self._position_updates_coalesced,
                 "position_updates_sent": self._position_updates_sent,
@@ -749,6 +757,9 @@ class RadarCoreClient:
             generation, _rfile, wfile = conn
 
             if generation != snapshot_generation:
+                if not self._send_frame_ready_output_config(wfile, generation):
+                    next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
+                    continue
                 if not self._send_snapshot_request(wfile, generation, _FULL_SNAPSHOT_SCOPE):
                     next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
                     continue
@@ -816,6 +827,27 @@ class RadarCoreClient:
                 log.debug("RadarCoreClient: send error: %s", e)
                 self._drop_connection(generation)
                 next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
+
+    def _send_frame_ready_output_config(self, wfile, generation: int) -> bool:
+        enabled = self._frame_ready_output_enabled
+        if enabled is None:
+            return True
+        try:
+            with self._send_lock:
+                P.write_frame(
+                    wfile,
+                    P.config_update("FRAME_READY_OUTPUT_ENABLED", enabled),
+                )
+            with self._stats_lock:
+                self._frame_ready_output_configs_sent_total += 1
+            return True
+        except (OSError, ValueError) as exc:
+            log.debug(
+                "RadarCoreClient: FRAME_READY output config send error: %s",
+                exc,
+            )
+            self._drop_connection(generation)
+            return False
 
     def _send_snapshot_request(self, wfile, generation: int, scope: str) -> bool:
         req_id = 0

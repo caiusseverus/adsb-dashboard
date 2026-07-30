@@ -411,6 +411,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	acc, ok := e.accumulators[msg.IID]
 	if !ok {
 		acc = frame.New(msg.IID, e.writer, e.positions)
+		acc.SetFrameReadyOutputEnabled(rcconfig.Get().FrameReadyOutputEnabled)
 		acc.ObserveStage = e.profiler.Observe
 		acc.OnFrameEmitted = func(frameMsg *protocol.FrameReady) {
 			e.framesEmitted.Add(1)
@@ -892,6 +893,13 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 		e.mapMu.RLock()
 		for _, builder := range e.builders {
 			builder.ConfigureGap(cfg.BurstGapUS)
+		}
+		e.mapMu.RUnlock()
+	}
+	if msg.Key == "FRAME_READY_OUTPUT_ENABLED" {
+		e.mapMu.RLock()
+		for _, accumulator := range e.accumulators {
+			accumulator.SetFrameReadyOutputEnabled(cfg.FrameReadyOutputEnabled)
 		}
 		e.mapMu.RUnlock()
 	}

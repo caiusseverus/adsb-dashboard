@@ -1089,6 +1089,36 @@ def test_stats_reports_coalesced_and_pending():
     assert stats["position_updates_pending"] == 2
 
 
+def test_frame_ready_output_config_is_sent_for_each_connection_generation():
+    client = RadarCoreClient(
+        "/tmp/unused-radar-core.sock",
+        frame_ready_output_enabled=False,
+    )
+    wire = io.BytesIO()
+
+    assert client._send_frame_ready_output_config(wire, generation=1) is True
+    assert client._send_frame_ready_output_config(wire, generation=2) is True
+
+    wire.seek(0)
+    messages = [
+        P.dispatch(P.read_frame(wire)),
+        P.dispatch(P.read_frame(wire)),
+    ]
+    assert messages == [
+        {
+            "t": P.MSG_CONFIG_UPDATE,
+            "k": "FRAME_READY_OUTPUT_ENABLED",
+            "v": False,
+        },
+        {
+            "t": P.MSG_CONFIG_UPDATE,
+            "k": "FRAME_READY_OUTPUT_ENABLED",
+            "v": False,
+        },
+    ]
+    assert client.stats()["frame_ready_output_configs_sent_total"] == 2
+
+
 def test_drain_pending_positions_sends_to_wire(tmp_path):
     sock_path = str(tmp_path / "radar-core.sock")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
