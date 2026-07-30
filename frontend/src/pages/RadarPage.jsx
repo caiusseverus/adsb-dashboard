@@ -1020,7 +1020,7 @@ function formatMethodName(source) {
   }
 }
 
-function IIDTable({ rows, selectedIid, onSelect, onResetAll, resettingAll }) {
+function IIDTable({ rows, selectedIid, onSelect }) {
   return (
     <section className={styles.card} data-panel="iid-selector">
       <div className={styles.cardHeader}>
@@ -1030,17 +1030,7 @@ function IIDTable({ rows, selectedIid, onSelect, onResetAll, resettingAll }) {
             Click a row to inspect.
           </div>
         </div>
-        <div className={styles.metricRow}>
-          <span className={styles.cardSub}>{rows.length} IID{rows.length !== 1 ? 's' : ''}</span>
-          <button
-            type="button"
-            className={styles.resetButton}
-            onClick={onResetAll}
-            disabled={resettingAll}
-          >
-            {resettingAll ? 'Purging…' : 'Purge Radar Learning'}
-          </button>
-        </div>
+        <span className={styles.cardSub}>{rows.length} IID{rows.length !== 1 ? 's' : ''}</span>
       </div>
       {rows.length === 0 ? (
         <div className={styles.empty}>Accumulating DF11 data…</div>
@@ -1143,42 +1133,9 @@ function IIDTable({ rows, selectedIid, onSelect, onResetAll, resettingAll }) {
   )
 }
 
-function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStatus = null, debugMode = false }) {
+function LocalisationControlPanel({ iid, controlData = null, feedStatus = null, debugMode = false }) {
   const data = controlData
   const loading = iid != null && data == null
-  const [manualLat, setManualLat] = useState('')
-  const [manualLon, setManualLon] = useState('')
-  const [manualNote, setManualNote] = useState('')
-  const [unresolvableReason, setUnresolvableReason] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    setManualLat(data?.manual_lat != null ? String(data.manual_lat) : '')
-    setManualLon(data?.manual_lon != null ? String(data.manual_lon) : '')
-    setManualNote(data?.manual_note ?? '')
-    setUnresolvableReason(data?.unresolvable_reason ?? '')
-  }, [data?.manual_lat, data?.manual_lon, data?.manual_note, data?.unresolvable_reason])
-
-  async function call(path, options = {}) {
-    if (iid == null) return
-    setBusy(true)
-    try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
-      onChanged?.()
-    } catch {}
-    setBusy(false)
-  }
-
-  async function saveManual() {
-    const lat = Number(manualLat)
-    const lon = Number(manualLon)
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
-    await call('/manual-position', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lat, lon, note: manualNote || null }),
-    })
-  }
 
   if (iid == null) {
     return (
@@ -1199,7 +1156,7 @@ function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStat
         <div>
           <div className={styles.cardTitle}>Localisation Control</div>
           <div className={styles.sectionLead}>
-            Lock a known site position, return an IID to automatic solving, or mark it unresolvable so background solvers stop spending CPU on it.
+            Current position authority and localisation mode. Use Actions to edit expert state.
           </div>
         </div>
         <div className={styles.metricRow}>
@@ -1228,28 +1185,78 @@ function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStat
           )}
         </div>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem', marginBottom: '0.9rem' }}>
+    </section>
+  )
+}
+
+function LocalisationActions({ iid, controlData, onChanged }) {
+  const [manualLat, setManualLat] = useState('')
+  const [manualLon, setManualLon] = useState('')
+  const [manualNote, setManualNote] = useState('')
+  const [unresolvableReason, setUnresolvableReason] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setManualLat(controlData?.manual_lat != null ? String(controlData.manual_lat) : '')
+    setManualLon(controlData?.manual_lon != null ? String(controlData.manual_lon) : '')
+    setManualNote(controlData?.manual_note ?? '')
+    setUnresolvableReason(controlData?.unresolvable_reason ?? '')
+  }, [controlData?.manual_lat, controlData?.manual_lon, controlData?.manual_note, controlData?.unresolvable_reason])
+
+  async function call(path, options = {}) {
+    if (iid == null) return
+    setBusy(true)
+    try {
+      await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
+      onChanged?.()
+    } catch {}
+    setBusy(false)
+  }
+
+  async function saveManual() {
+    const lat = Number(manualLat)
+    const lon = Number(manualLon)
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
+    await call('/manual-position', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat, lon, note: manualNote || null }),
+    })
+  }
+
+  return (
+    <section className={styles.actionSection}>
+      <div className={styles.actionSectionHeader}>
+        <div>
+          <h3>Localisation state</h3>
+          <p>Set a known position, control automatic solving, or stop work for an unresolvable IID.</p>
+        </div>
+        <span className={styles.metricPill}>
+          Mode <span className={styles.metricValue}>{controlData?.resolution_mode ?? 'auto'}</span>
+        </span>
+      </div>
+      <div className={styles.actionFormGrid}>
         <label>
-          <div className={styles.cardSub} style={{ marginBottom: '0.25rem' }}>Manual Latitude</div>
+          <span>Manual latitude</span>
           <input value={manualLat} onChange={e => setManualLat(e.target.value)} className={styles.controlInput} />
         </label>
         <label>
-          <div className={styles.cardSub} style={{ marginBottom: '0.25rem' }}>Manual Longitude</div>
+          <span>Manual longitude</span>
           <input value={manualLon} onChange={e => setManualLon(e.target.value)} className={styles.controlInput} />
         </label>
-        <label style={{ gridColumn: '1 / -1' }}>
-          <div className={styles.cardSub} style={{ marginBottom: '0.25rem' }}>Name</div>
+        <label className={styles.actionFormWide}>
+          <span>Name</span>
           <input value={manualNote} onChange={e => setManualNote(e.target.value)} className={styles.controlInput} />
         </label>
       </div>
-      <div className={styles.metricRow} style={{ marginBottom: '0.9rem' }}>
-        <button type="button" className={styles.actionButton} onClick={saveManual} disabled={busy}>Save Manual Position</button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/lock-position', { method: 'POST' })} disabled={busy}>Lock Position</button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/unlock-position', { method: 'POST' })} disabled={busy}>Return To Auto</button>
+      <div className={styles.metricRow}>
+        <button type="button" className={styles.actionButton} onClick={saveManual} disabled={busy}>Save manual position</button>
+        <button type="button" className={styles.actionButton} onClick={() => call('/lock-position', { method: 'POST' })} disabled={busy}>Lock position</button>
+        <button type="button" className={styles.actionButton} onClick={() => call('/unlock-position', { method: 'POST' })} disabled={busy}>Return to auto</button>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: '0.75rem', alignItems: 'end' }}>
+      <div className={styles.actionInlineForm}>
         <label>
-          <div className={styles.cardSub} style={{ marginBottom: '0.25rem' }}>Unresolvable Reason</div>
+          <span>Unresolvable reason</span>
           <input value={unresolvableReason} onChange={e => setUnresolvableReason(e.target.value)} className={styles.controlInput} />
         </label>
         <button
@@ -1262,7 +1269,7 @@ function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStat
             body: JSON.stringify({ reason: unresolvableReason || null }),
           })}
         >
-          Mark Unresolvable
+          Mark unresolvable
         </button>
         <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' })} disabled={busy}>Clear</button>
       </div>
@@ -2205,8 +2212,8 @@ function SyncModeStatusPanel({
   )
 }
 
-function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }) {
-  const [geoCalForm, setGeoCalForm] = useState({
+function GeographicCalibrationActions({ iid, syncState }) {
+  const [form, setForm] = useState({
     offsetDeg: '',
     maxAgeS: '1800',
     confidence: '',
@@ -2214,39 +2221,46 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
     locationLat: '',
     locationLon: '',
   })
-  const [geoCalBusy, setGeoCalBusy] = useState(false)
-  const [geoCalError, setGeoCalError] = useState(null)
-  const [geoCalApiStatus, setGeoCalApiStatus] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [apiStatus, setApiStatus] = useState(null)
 
-  const refreshGeoCalibration = useCallback(async () => {
+  const refresh = useCallback(async () => {
     if (iid == null) return
-    setGeoCalBusy(true)
-    setGeoCalError(null)
+    setBusy(true)
+    setError(null)
     try {
       const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`)
       if (!response.ok) {
-        setGeoCalError(`Refresh failed: HTTP ${response.status}`)
+        setError(`Refresh failed: HTTP ${response.status}`)
         return
       }
       const payload = await response.json()
-      setGeoCalApiStatus(payload)
+      setApiStatus(payload)
+      const calibration = payload?.calibration
+      if (calibration) {
+        setForm({
+          offsetDeg: calibration.offset_deg != null ? String(calibration.offset_deg) : '',
+          maxAgeS: calibration.max_age_s != null ? String(calibration.max_age_s) : '1800',
+          confidence: calibration.confidence_operator != null ? String(calibration.confidence_operator) : '',
+          notes: calibration.notes ?? '',
+          locationLat: calibration.location_lat != null ? String(calibration.location_lat) : '',
+          locationLon: calibration.location_lon != null ? String(calibration.location_lon) : '',
+        })
+      }
     } catch {
-      setGeoCalError('Refresh failed')
+      setError('Refresh failed')
     } finally {
-      setGeoCalBusy(false)
+      setBusy(false)
     }
   }, [iid])
 
   useEffect(() => {
-    if (iid == null) {
-      setGeoCalApiStatus(null)
-      return
-    }
-    refreshGeoCalibration()
-  }, [iid, refreshGeoCalibration])
+    refresh()
+  }, [refresh])
 
   useEffect(() => {
-    setGeoCalForm(prev => ({
+    setForm(prev => ({
       ...prev,
       confidence: syncState?.geographic_phase_confidence_operator != null ? String(syncState.geographic_phase_confidence_operator) : prev.confidence,
       notes: syncState?.geographic_phase_notes ?? prev.notes,
@@ -2255,35 +2269,35 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
     }))
   }, [syncState?.geographic_phase_confidence_operator, syncState?.geographic_phase_notes, syncState?.geographic_phase_location_lat, syncState?.geographic_phase_location_lon])
 
-  const saveGeoCalibration = useCallback(async () => {
+  const save = useCallback(async () => {
     if (iid == null) return
-    const offset = Number(geoCalForm.offsetDeg)
-    const maxAge = Number(geoCalForm.maxAgeS)
-    const confidence = geoCalForm.confidence.trim() === '' ? null : Number(geoCalForm.confidence)
-    const locationLat = geoCalForm.locationLat.trim() === '' ? null : Number(geoCalForm.locationLat)
-    const locationLon = geoCalForm.locationLon.trim() === '' ? null : Number(geoCalForm.locationLon)
+    const offset = Number(form.offsetDeg)
+    const maxAge = Number(form.maxAgeS)
+    const confidence = form.confidence.trim() === '' ? null : Number(form.confidence)
+    const locationLat = form.locationLat.trim() === '' ? null : Number(form.locationLat)
+    const locationLon = form.locationLon.trim() === '' ? null : Number(form.locationLon)
     if (!Number.isFinite(offset)) {
-      setGeoCalError('offset_deg must be a finite number')
+      setError('offset_deg must be a finite number')
       return
     }
     if (!Number.isFinite(maxAge) || maxAge <= 0) {
-      setGeoCalError('max_age_s must be a positive number')
+      setError('max_age_s must be a positive number')
       return
     }
     if (confidence != null && !Number.isFinite(confidence)) {
-      setGeoCalError('confidence must be numeric when provided')
+      setError('confidence must be numeric when provided')
       return
     }
     if (locationLat != null && !Number.isFinite(locationLat)) {
-      setGeoCalError('location_lat must be numeric when provided')
+      setError('location_lat must be numeric when provided')
       return
     }
     if (locationLon != null && !Number.isFinite(locationLon)) {
-      setGeoCalError('location_lon must be numeric when provided')
+      setError('location_lon must be numeric when provided')
       return
     }
-    setGeoCalBusy(true)
-    setGeoCalError(null)
+    setBusy(true)
+    setError(null)
     try {
       const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`, {
         method: 'PUT',
@@ -2292,42 +2306,240 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
           offset_deg: offset,
           max_age_s: maxAge,
           confidence_operator: confidence,
-          notes: geoCalForm.notes.trim() || null,
+          notes: form.notes.trim() || null,
           location_lat: locationLat,
           location_lon: locationLon,
         }),
       })
       const payload = await response.json().catch(() => null)
-      setGeoCalApiStatus(payload)
+      setApiStatus(payload)
       if (!response.ok || payload?.updated === false) {
-        setGeoCalError(payload?.reason ? `Save failed: ${payload.reason}` : `Save failed: HTTP ${response.status}`)
-        return
+        setError(payload?.reason ? `Save failed: ${payload.reason}` : `Save failed: HTTP ${response.status}`)
       }
     } catch {
-      setGeoCalError('Save failed')
+      setError('Save failed')
     } finally {
-      setGeoCalBusy(false)
+      setBusy(false)
     }
-  }, [geoCalForm, iid])
+  }, [form, iid])
 
-  const clearGeoCalibration = useCallback(async () => {
+  const clear = useCallback(async () => {
     if (iid == null) return
-    setGeoCalBusy(true)
-    setGeoCalError(null)
+    setBusy(true)
+    setError(null)
     try {
       const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`, { method: 'DELETE' })
       const payload = await response.json().catch(() => null)
-      setGeoCalApiStatus(payload)
+      setApiStatus(payload)
       if (!response.ok) {
-        setGeoCalError(`Clear failed: HTTP ${response.status}`)
+        setError(`Clear failed: HTTP ${response.status}`)
+      } else {
+        setForm({
+          offsetDeg: '',
+          maxAgeS: '1800',
+          confidence: '',
+          notes: '',
+          locationLat: '',
+          locationLon: '',
+        })
       }
     } catch {
-      setGeoCalError('Clear failed')
+      setError('Clear failed')
     } finally {
-      setGeoCalBusy(false)
+      setBusy(false)
     }
   }, [iid])
 
+  return (
+    <section className={styles.actionSection}>
+      <div className={styles.actionSectionHeader}>
+        <div>
+          <h3>Geographic phase calibration</h3>
+          <p>Incorrect offsets produce incorrect bearings. Calibration is usable only while current sync remains operational.</p>
+        </div>
+        <span className={styles.metricPill}>
+          Status <span className={styles.metricValue}>{syncState?.geographic_phase_status ?? '—'}</span>
+        </span>
+      </div>
+      <div className={styles.actionFormGrid}>
+        <label><span>Offset (deg)</span><input className={styles.controlInput} value={form.offsetDeg} onChange={e => setForm(prev => ({ ...prev, offsetDeg: e.target.value }))} /></label>
+        <label><span>Maximum age (s)</span><input className={styles.controlInput} value={form.maxAgeS} onChange={e => setForm(prev => ({ ...prev, maxAgeS: e.target.value }))} /></label>
+        <label><span>Confidence</span><input className={styles.controlInput} value={form.confidence} onChange={e => setForm(prev => ({ ...prev, confidence: e.target.value }))} /></label>
+        <label><span>Location latitude (optional)</span><input className={styles.controlInput} value={form.locationLat} onChange={e => setForm(prev => ({ ...prev, locationLat: e.target.value }))} /></label>
+        <label><span>Location longitude (optional)</span><input className={styles.controlInput} value={form.locationLon} onChange={e => setForm(prev => ({ ...prev, locationLon: e.target.value }))} /></label>
+        <label className={styles.actionFormWide}><span>Notes</span><input className={styles.controlInput} value={form.notes} onChange={e => setForm(prev => ({ ...prev, notes: e.target.value }))} /></label>
+      </div>
+      <div className={styles.metricRow}>
+        <button type="button" className={styles.actionButton} onClick={save} disabled={busy || iid == null}>Save calibration</button>
+        <button type="button" className={styles.actionButton} onClick={clear} disabled={busy || iid == null}>Clear calibration</button>
+        <button type="button" className={styles.actionButton} onClick={refresh} disabled={busy || iid == null}>Refresh status</button>
+      </div>
+      {error && <div className={styles.actionError}>{error}</div>}
+      {apiStatus && (
+        <div className={styles.actionStatus}>
+          API status: {apiStatus.status ?? '—'} {apiStatus.reason ? `(${apiStatus.reason})` : ''}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function RadarActionsModal({
+  open,
+  onClose,
+  iid,
+  controlData,
+  syncState,
+  referenceIcaos,
+  onControlChanged,
+  onResetIid,
+  resettingIid,
+  debugMode,
+  onResetAll,
+  resettingAll,
+}) {
+  const closeButtonRef = useRef(null)
+  const [referenceOverride, setReferenceOverride] = useState('')
+  const [referenceBusy, setReferenceBusy] = useState(false)
+  const [referenceError, setReferenceError] = useState(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    closeButtonRef.current?.focus()
+    const handleKeyDown = event => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose, open])
+
+  useEffect(() => {
+    setReferenceOverride('')
+    setReferenceError(null)
+  }, [iid])
+
+  async function handleSetReference() {
+    if (iid == null || referenceBusy) return
+    setReferenceBusy(true)
+    setReferenceError(null)
+    try {
+      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/set-reference-aircraft`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ icao: referenceOverride || null }),
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    } catch (error) {
+      setReferenceError(`Reference update failed: ${error.message}`)
+    } finally {
+      setReferenceBusy(false)
+    }
+  }
+
+  if (!open) return null
+
+  return (
+    <div
+      className={styles.actionOverlay}
+      onMouseDown={event => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <div
+        className={styles.actionModal}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="radar-actions-title"
+      >
+        <div className={styles.actionModalHeader}>
+          <div>
+            <h2 id="radar-actions-title">Actions for IID {iid}</h2>
+            <p>Operator changes are grouped here to keep the live workspace focused on radar state.</p>
+          </div>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className={styles.actionClose}
+            onClick={onClose}
+            aria-label="Close actions"
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.actionModalBody}>
+          <LocalisationActions iid={iid} controlData={controlData} onChanged={onControlChanged} />
+          <GeographicCalibrationActions iid={iid} syncState={syncState} />
+
+          {debugMode && (
+            <section className={`${styles.actionSection} ${styles.actionDanger}`}>
+              <div className={styles.actionSectionHeader}>
+                <div>
+                  <h3>Advanced learning controls</h3>
+                  <p>These diagnostic actions change or delete learned radar state.</p>
+                </div>
+              </div>
+
+              <div className={styles.actionInlineForm}>
+                <label>
+                  <span>Reference aircraft for next FM run</span>
+                  <select
+                    className={styles.controlInput}
+                    value={referenceOverride}
+                    onChange={event => setReferenceOverride(event.target.value)}
+                  >
+                    <option value="">Automatic selection</option>
+                    {referenceIcaos.map(icao => <option key={icao} value={icao}>{icao}</option>)}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  className={styles.actionButton}
+                  onClick={handleSetReference}
+                  disabled={referenceBusy}
+                >
+                  {referenceBusy ? 'Applying…' : 'Apply reference'}
+                </button>
+              </div>
+              {referenceError && <div className={styles.actionError}>{referenceError}</div>}
+
+              <div className={styles.actionDangerRow}>
+                <div>
+                  <strong>Reset this IID</strong>
+                  <p>Deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state.</p>
+                </div>
+                <button
+                  type="button"
+                  className={styles.actionDangerButton}
+                  onClick={onResetIid}
+                  disabled={resettingIid}
+                >
+                  {resettingIid ? 'Resetting…' : 'Reset IID'}
+                </button>
+              </div>
+
+              <div className={styles.actionDangerRow}>
+                <div>
+                  <strong>Purge all radar learning</strong>
+                  <p>Deletes learned rotation models, calibration pairs, and accumulated frame positions for every IID.</p>
+                </div>
+                <button
+                  type="button"
+                  className={styles.actionDangerButton}
+                  onClick={onResetAll}
+                  disabled={resettingAll}
+                >
+                  {resettingAll ? 'Purging…' : 'Purge Radar Learning'}
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function PhaseAnchorPanel({ syncState, observations, candidates, identity }) {
   if (!syncState) {
     return (
       <div style={{ padding: '6px 8px', marginBottom: '0.5rem', border: '1px solid #30363d', borderRadius: '4px', background: '#0b0f14' }}>
@@ -2529,64 +2741,6 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
         </span></span>
         <span className={styles.metricPill}>Anchor ICAO <span className={styles.metricValue}>{identity?.anchorIcao ?? anchorIcao ?? '—'}</span></span>
       </div>
-      <div style={{ border: '1px solid #30363d', background: '#0f141b', padding: '8px', marginBottom: '8px' }}>
-        <div style={{ color: '#c9d1d9', fontWeight: 600, marginBottom: '4px' }}>Manual Geographic Phase Calibration</div>
-        <div style={{ color: '#8b949e', fontSize: '0.74rem', marginBottom: '6px' }}>
-          Manual geographic phase calibration makes this radar localisation-capable only while current sync is operational. Incorrect offsets produce incorrect bearings.
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px', fontSize: '0.72rem' }}>
-          <span className={styles.metricPill}>Geographic status <span className={styles.metricValue}>{syncState.geographic_phase_status ?? '—'}</span></span>
-          <span className={styles.metricPill}>Geo invalid reason <span className={styles.metricValue}>{syncState.geographic_phase_invalid_reason ?? '—'}</span></span>
-          <span className={styles.metricPill}>Geo source <span className={styles.metricValue}>{syncState.geographic_phase_source ?? '—'}</span></span>
-          <span className={styles.metricPill}>Geo age <span className={styles.metricValue}>{Number.isFinite(Number(syncState.geographic_phase_age_s)) ? `${Number(syncState.geographic_phase_age_s).toFixed(0)}s` : '—'}</span></span>
-          <span className={styles.metricPill}>Geo confidence <span className={styles.metricValue}>{fmtNumber(syncState.geographic_phase_confidence_operator, 2)}</span></span>
-          <span className={styles.metricPill}>Localisation-safe phase <span className={styles.metricValue} style={{ color: localisationSafePhase ? '#3fb950' : '#ff7b72' }}>{localisationSafePhase ? 'yes' : 'no'}</span></span>
-          <span className={styles.metricPill}>Safe reason <span className={styles.metricValue}>{syncState.localisation_safe_phase_reason ?? '—'}</span></span>
-          <span className={styles.metricPill}>Underlying basis <span className={styles.metricValue}>{syncState.underlying_phase_basis ?? '—'}</span></span>
-          <span className={styles.metricPill}>Underlying authority <span className={styles.metricValue}>{syncState.underlying_phase_authority ?? '—'}</span></span>
-          <span className={styles.metricPill}>Geographic offset (active) <span className={styles.metricValue}>{fmtNumber(syncState.phase_offset_geographic_deg, 2, '°')}</span></span>
-          {syncState.geographic_phase_notes && (
-            <span className={styles.metricPill}>Calibration note <span className={styles.metricValue}>{syncState.geographic_phase_notes}</span></span>
-          )}
-          {syncState.geographic_phase_notes && /test/i.test(String(syncState.geographic_phase_notes)) && (
-            <span className={styles.metricPill} style={{ color: '#d29922' }}>Calibration note type <span className={styles.metricValue}>test-only</span></span>
-          )}
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px', marginBottom: '8px' }}>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem' }}>offset_deg
-            <input className={styles.controlInput} value={geoCalForm.offsetDeg} onChange={e => setGeoCalForm(prev => ({ ...prev, offsetDeg: e.target.value }))} />
-          </label>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem' }}>max_age_s
-            <input className={styles.controlInput} value={geoCalForm.maxAgeS} onChange={e => setGeoCalForm(prev => ({ ...prev, maxAgeS: e.target.value }))} />
-          </label>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem' }}>confidence
-            <input className={styles.controlInput} value={geoCalForm.confidence} onChange={e => setGeoCalForm(prev => ({ ...prev, confidence: e.target.value }))} />
-          </label>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem' }}>location_lat (optional)
-            <input className={styles.controlInput} value={geoCalForm.locationLat} onChange={e => setGeoCalForm(prev => ({ ...prev, locationLat: e.target.value }))} />
-          </label>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem' }}>location_lon (optional)
-            <input className={styles.controlInput} value={geoCalForm.locationLon} onChange={e => setGeoCalForm(prev => ({ ...prev, locationLon: e.target.value }))} />
-          </label>
-          <label style={{ color: '#8b949e', fontSize: '0.72rem', gridColumn: '1 / -1' }}>notes
-            <input className={styles.controlInput} value={geoCalForm.notes} onChange={e => setGeoCalForm(prev => ({ ...prev, notes: e.target.value }))} />
-          </label>
-        </div>
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button type="button" className={styles.actionButton} onClick={saveGeoCalibration} disabled={geoCalBusy || iid == null}>Save calibration</button>
-          <button type="button" className={styles.actionButton} onClick={clearGeoCalibration} disabled={geoCalBusy || iid == null}>Clear calibration</button>
-          <button type="button" className={styles.actionButton} onClick={refreshGeoCalibration} disabled={geoCalBusy || iid == null}>Refresh status</button>
-        </div>
-        {geoCalError && (
-          <div style={{ color: '#ff7b72', fontSize: '0.72rem', marginTop: '6px' }}>{geoCalError}</div>
-        )}
-        {geoCalApiStatus && (
-          <div style={{ color: '#8b949e', fontSize: '0.72rem', marginTop: '6px' }}>
-            API status: {geoCalApiStatus.status ?? '—'} {geoCalApiStatus.reason ? `(${geoCalApiStatus.reason})` : ''}
-          </div>
-        )}
-      </div>
-
       {phaseBasis === 'anchor_relative' && syncState.phase_anchor_replacement_reason && (
         <div style={{ color: '#8b949e', fontSize: '0.72rem', marginBottom: '0.35rem' }}>
           Replacement reason <span className={styles.metricValue}>{syncState.phase_anchor_replacement_reason}</span>
@@ -2705,6 +2859,7 @@ function OperatorRadarSummary({
   selectedRow,
   syncSnapshot,
   syncFeedStatus,
+  onOpenActions,
 }) {
   const syncState = selectCurrentSyncState(syncSnapshot)
   const operationalBlocker = formatOperationalBlocker(syncState)
@@ -2746,6 +2901,9 @@ function OperatorRadarSummary({
             Operational trust, location, timing authority, freshness, and the primary blocker.
           </div>
         </div>
+        <button type="button" className={styles.actionsButton} onClick={onOpenActions}>
+          Actions
+        </button>
       </div>
       <div className={styles.operatorSummary}>
         <div className={styles.operatorSummaryCard}>
@@ -2867,9 +3025,6 @@ function RotationAlignmentPanel({
   const [residualChartMode, setResidualChartMode] = useState(RESIDUAL_CHART_MODE_RECORDED)
   const [syncDrivingOnlyMode, setSyncDrivingOnlyMode] = useState('sync')
   const [showDf11Overlay, setShowDf11Overlay] = useState('show')
-  const [resetting, setResetting] = useState(false)
-  const [refOverride, setRefOverride] = useState(null)
-  const [refOverrideSent, setRefOverrideSent] = useState(false)
   const [residualBasisMode, setResidualBasisMode] = useState(RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
   const [chartHostRef, chartW] = useObservedWidth()
   const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS
@@ -2885,13 +3040,6 @@ function RotationAlignmentPanel({
     sequence: null,
     fallback: false,
   }
-  useEffect(() => {
-    if (iid == null) {
-      setRefOverride(null)
-      setRefOverrideSent(false)
-    }
-  }, [iid])
-
   const burstTimeline = chartHistory
   const rotation = syncSnapshot?.rotation ?? null
   const rawRecordedObservations = Array.isArray(burstTimeline?.recorded_observations)
@@ -3109,33 +3257,6 @@ function RotationAlignmentPanel({
       setSyncDrivingOnlyMode('sync')
       setShowDf11Overlay('hide')
     }
-  }
-
-  async function handleReset() {
-    if (iid == null || resetting) return
-    setResetting(true)
-    try {
-      await resetIid(iid)
-      onSelectIcao(null)
-      setRefOverride(null)
-      setRefOverrideSent(false)
-    } catch {
-    } finally {
-      setResetting(false)
-    }
-  }
-
-  async function handleSetRefOverride(icao) {
-    if (iid == null) return
-    setRefOverride(icao)
-    setRefOverrideSent(true)
-    try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}/set-reference-aircraft`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ icao: icao || null }),
-      })
-    } catch {}
   }
 
   const residualChartH = 340
@@ -3690,28 +3811,6 @@ function RotationAlignmentPanel({
           <span className={styles.metricPill}>
             Seq <span className={styles.metricValue}>{streamStatus.sequence ?? '—'}</span>
           </span>
-          <span className={styles.metricPill} title="Set reference aircraft for next FM run">
-            Ref A/C
-            <select
-              value={refOverride ?? ''}
-              onChange={e => handleSetRefOverride(e.target.value || null)}
-              style={{
-                background: refOverride ? '#d2992222' : 'transparent',
-                border: '1px solid #30363d',
-                borderRadius: '3px',
-                color: '#c9d1d9',
-                fontSize: '0.72rem',
-                marginLeft: '4px',
-                padding: '1px 3px',
-              }}
-            >
-              <option value="">auto</option>
-              {sortedIcaos.map(entry => (
-                <option key={entry.icao} value={entry.icao}>{entry.icao}</option>
-              ))}
-            </select>
-            {refOverrideSent && refOverride && <span style={{ color: '#d29922', marginLeft: '3px' }}>⚑</span>}
-          </span>
           {alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS ? (
             <>
               <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#3fb950' }} />Burst inlier (classifier-fit)</span>
@@ -3730,14 +3829,6 @@ function RotationAlignmentPanel({
               <span className={styles.legendChip}><span className={styles.legendDotResidual} />Residual</span>
             </>
           )}
-          <button
-            type="button"
-            className={styles.resetButton}
-            onClick={handleReset}
-            disabled={resetting}
-          >
-            {resetting ? 'Resetting…' : 'Reset IID'}
-          </button>
         </div>
         )}
       </div>
@@ -3765,7 +3856,6 @@ function RotationAlignmentPanel({
       />
 
       <PhaseAnchorPanel
-        iid={iid}
         syncState={syncState}
         observations={filteredObservations}
         candidates={burstTimeline?.phase_anchor_candidates}
@@ -5618,6 +5708,8 @@ const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
 
 function RadarTimingPanels({
   iid,
+  selectedIcao,
+  onSelectIcao,
   syncSnapshot,
   chartHistory,
   syncFeedStatus,
@@ -5625,7 +5717,6 @@ function RadarTimingPanels({
   receiverPosition,
   debugMode = false,
 }) {
-  const [selectedIcao, setSelectedIcao] = useState(null)
   const timingPacket = useTimingEventStream({
     enabled: iid != null,
     iid,
@@ -5652,7 +5743,7 @@ function RadarTimingPanels({
         <MemoRotationAlignmentPanel
           iid={iid}
           selectedIcao={selectedIcao}
-          onSelectIcao={setSelectedIcao}
+          onSelectIcao={onSelectIcao}
           syncSnapshot={syncSnapshot}
           chartHistory={chartHistory}
           syncFeedStatus={syncFeedStatus}
@@ -5676,8 +5767,17 @@ function RadarTimingPanels({
 
 const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
-function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
+function SelectedIidWorkspace({
+  iid,
+  selectedRow,
+  debugMode = false,
+  onResetAll,
+  resettingAll,
+}) {
   const [selectedFrame, setSelectedFrame] = useState(null)
+  const [selectedIcao, setSelectedIcao] = useState(null)
+  const [actionsOpen, setActionsOpen] = useState(false)
+  const [resettingIid, setResettingIid] = useState(false)
   const [panelRefreshKey, setPanelRefreshKey] = useState(0)
   const receiverPosition = useReceiverPosition()
   const sharedSweepFrames = useSweepFrames(iid)
@@ -5703,6 +5803,46 @@ function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
     setPanelRefreshKey(key => key + 1)
   }, [])
 
+  const handleCloseActions = useCallback(() => {
+    setActionsOpen(false)
+  }, [])
+
+  const handleResetIid = useCallback(async () => {
+    if (iid == null || resettingIid) return
+    const confirmed = window.confirm(
+      `Reset IID ${iid}?\n\nThis deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state.\n\nThe IID will relearn from scratch.`,
+    )
+    if (!confirmed) return
+
+    setResettingIid(true)
+    try {
+      await resetIid(iid)
+      setSelectedIcao(null)
+      setPanelRefreshKey(key => key + 1)
+      setActionsOpen(false)
+    } catch {
+    } finally {
+      setResettingIid(false)
+    }
+  }, [iid, resettingIid])
+
+  const referenceIcaos = useMemo(() => {
+    const counts = new Map()
+    const observations = [
+      ...(Array.isArray(chartHistory?.recorded_observations) ? chartHistory.recorded_observations : []),
+      ...(Array.isArray(chartHistory?.recorded_df11_residual_observations)
+        ? chartHistory.recorded_df11_residual_observations
+        : []),
+    ]
+    for (const observation of observations) {
+      if (!observation?.icao) continue
+      counts.set(observation.icao, (counts.get(observation.icao) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+      .map(([icao]) => icao)
+  }, [chartHistory])
+
   return (
     <div className={styles.workspaceGrid}>
       <div data-slot="operator-summary">
@@ -5710,6 +5850,7 @@ function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
           selectedRow={selectedRow}
           syncSnapshot={syncSnapshot}
           syncFeedStatus={syncFeedStatus}
+          onOpenActions={() => setActionsOpen(true)}
         />
       </div>
 
@@ -5718,7 +5859,6 @@ function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
           iid={iid}
           controlData={sharedControl}
           feedStatus={syncFeedStatus}
-          onChanged={handlePanelChanged}
           debugMode={debugMode}
         />
       </div>
@@ -5760,6 +5900,8 @@ function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
 
       <MemoRadarTimingPanels
         iid={iid}
+        selectedIcao={selectedIcao}
+        onSelectIcao={setSelectedIcao}
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
         syncFeedStatus={syncFeedStatus}
@@ -5773,6 +5915,21 @@ function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
           <MemoRadarEndpointDiagnostics iid={iid} />
         </div>
       )}
+
+      <RadarActionsModal
+        open={actionsOpen}
+        onClose={handleCloseActions}
+        iid={iid}
+        controlData={sharedControl}
+        syncState={selectCurrentSyncState(syncSnapshot)}
+        referenceIcaos={referenceIcaos}
+        onControlChanged={handlePanelChanged}
+        onResetIid={handleResetIid}
+        resettingIid={resettingIid}
+        debugMode={debugMode}
+        onResetAll={onResetAll}
+        resettingAll={resettingAll}
+      />
     </div>
   )
 }
@@ -5819,8 +5976,6 @@ export default function RadarPage({ debugMode = false }) {
             rows={rows}
             selectedIid={selectedIid}
             onSelect={handleSelectIid}
-            onResetAll={handleResetAll}
-            resettingAll={resettingAll}
           />
         </div>
 
@@ -5830,6 +5985,8 @@ export default function RadarPage({ debugMode = false }) {
             iid={selectedIid}
             selectedRow={selectedRow}
             debugMode={debugMode}
+            onResetAll={handleResetAll}
+            resettingAll={resettingAll}
           />
         )}
       </div>

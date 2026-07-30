@@ -9,6 +9,30 @@ const operatorSummary = radarPage.slice(
   radarPage.indexOf('function OperatorRadarSummary('),
   radarPage.indexOf('function RotationAlignmentPanel('),
 )
+const iidTable = radarPage.slice(
+  radarPage.indexOf('function IIDTable('),
+  radarPage.indexOf('function LocalisationControlPanel('),
+)
+const localisationControl = radarPage.slice(
+  radarPage.indexOf('function LocalisationControlPanel('),
+  radarPage.indexOf('function LocalisationActions('),
+)
+const localisationActions = radarPage.slice(
+  radarPage.indexOf('function LocalisationActions('),
+  radarPage.indexOf('function SolutionComparisonPanel('),
+)
+const geographicActions = radarPage.slice(
+  radarPage.indexOf('function GeographicCalibrationActions('),
+  radarPage.indexOf('function RadarActionsModal('),
+)
+const actionsModal = radarPage.slice(
+  radarPage.indexOf('function RadarActionsModal('),
+  radarPage.indexOf('function PhaseAnchorPanel('),
+)
+const phaseAnchor = radarPage.slice(
+  radarPage.indexOf('function PhaseAnchorPanel('),
+  radarPage.indexOf('function OperatorRadarSummary('),
+)
 
 test('radar overview provides prioritized operator answers', () => {
   assert.match(radarPage, /useState\(RADAR_WORKSPACE_OPERATOR\)/)
@@ -33,12 +57,48 @@ test('diagnostic-only controls and panels require explicit debug mode', () => {
   assert.match(radarPage, /<SyncModeStatusPanel/)
   assert.match(radarPage, /<PopulationResidualMonitorPanel/)
   assert.match(radarPage, /<PhaseAnchorPanel/)
-  assert.match(radarPage, /Reset IID/)
+  assert.match(actionsModal, /\{debugMode && \([\s\S]*Reset IID/)
   assert.match(
     radarPage,
     /diagnosticsVisible && \(\s*<>\s*<SyncModeStatusPanel/,
   )
   assert.match(radarPage, /\{debugMode && \(\s*<div data-slot="diagnostics">\s*<MemoRadarEndpointDiagnostics iid=\{iid\} \/>/)
+})
+
+test('expert controls live in one accessible actions modal', () => {
+  const alignment = radarPage.slice(
+    radarPage.indexOf('function RotationAlignmentPanel('),
+    radarPage.indexOf('// Bearing from'),
+  )
+
+  assert.match(operatorSummary, /className=\{styles\.actionsButton\}[\s\S]*Actions/)
+  assert.match(actionsModal, /role="dialog"/)
+  assert.match(actionsModal, /aria-modal="true"/)
+  assert.match(actionsModal, /event\.key === 'Escape'/)
+  assert.match(actionsModal, /event\.target === event\.currentTarget/)
+  assert.match(actionsModal, /<LocalisationActions/)
+  assert.match(actionsModal, /<GeographicCalibrationActions/)
+  assert.match(localisationActions, /\/manual-position/)
+  assert.match(localisationActions, /\/lock-position/)
+  assert.match(localisationActions, /\/unlock-position/)
+  assert.match(localisationActions, /\/mark-unresolvable/)
+  assert.match(localisationActions, /\/clear-unresolvable/)
+  assert.match(geographicActions, /\/geographic_phase_calibration/)
+  assert.match(geographicActions, /method: 'PUT'/)
+  assert.match(geographicActions, /method: 'DELETE'/)
+  assert.match(actionsModal, /\/set-reference-aircraft/)
+  assert.doesNotMatch(iidTable, /Purge Radar Learning/)
+  assert.doesNotMatch(localisationControl, /Save manual position|Mark unresolvable|controlInput/)
+  assert.doesNotMatch(phaseAnchor, /geographic_phase_calibration|Save calibration/)
+  assert.doesNotMatch(alignment, /set-reference-aircraft|Reset IID/)
+  assert.match(
+    radarPage,
+    /Reset IID \$\{iid\}\?\\n\\nThis deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state/,
+  )
+  assert.match(
+    radarPage,
+    /Purge all radar learning\?\\n\\nThis deletes:\\n• IID rotation models\\n• Co-sweep calibration pairs\\n• Accumulated frame positions/,
+  )
 })
 
 test('workspace uses a responsive semantic layout without duplicate IID controls', () => {
@@ -92,7 +152,7 @@ test('charts and controls adapt without nested card scroll regions', () => {
 test('returning to operator mode restores safe chart defaults and preserves range evidence', () => {
   const handler = radarPage.slice(
     radarPage.indexOf('function handleWorkspaceView('),
-    radarPage.indexOf('async function handleReset('),
+    radarPage.indexOf('const residualChartH = 340'),
   )
   assert.match(handler, /setAlignmentMode\(BURST_SYNC_VIEW_MODE_RESIDUALS\)/)
   assert.match(handler, /setResidualChartMode\(RESIDUAL_CHART_MODE_RECORDED\)/)
@@ -107,10 +167,6 @@ test('production avoids diagnostic timers and keeps evidence geometry memoized',
   const evidenceMap = radarPage.slice(
     radarPage.indexOf('function EvidenceMapPanel('),
     radarPage.indexOf('function burstSyncClassColor('),
-  )
-  const localisationControl = radarPage.slice(
-    radarPage.indexOf('function LocalisationControlPanel('),
-    radarPage.indexOf('function SolutionComparisonPanel('),
   )
 
   assert.doesNotMatch(evidenceMap, /setInterval/)
