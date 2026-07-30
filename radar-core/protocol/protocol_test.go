@@ -107,32 +107,6 @@ func TestRadarEventBatchRoundTrip(t *testing.T) {
 	}
 }
 
-func TestRawBeastFrameBatchRoundTrip(t *testing.T) {
-	createdTS := 1714000000.25
-	orig := &protocol.RawBeastFrameBatch{
-		MsgType:        protocol.MsgRawBeastFrameBatch,
-		Count:          2,
-		BatchCreatedTS: &createdTS,
-		Frames: []protocol.RawBeastFrame{
-			{Payload: []byte{0x5d, 0xab, 0x12, 0x13, 0xb2, 0xb6, 0xc2}, Signal: 0x15, Timestamp: 12},
-			{Payload: []byte{0x8d, 0x40, 0x0f, 0x06, 0x20, 0x22, 0x64, 0x69, 0xc5, 0xa3, 0xb1}, Signal: 0x3A, Timestamp: 1},
-		},
-	}
-	got := roundTrip(t, orig).(*protocol.RawBeastFrameBatch)
-	if got.Count != 2 {
-		t.Fatalf("Count: got %d want 2", got.Count)
-	}
-	if len(got.Frames) != 2 {
-		t.Fatalf("len(Frames): got %d want 2", len(got.Frames))
-	}
-	if !bytes.Equal(got.Frames[0].Payload, orig.Frames[0].Payload) {
-		t.Fatalf("frame[0].payload=%x want %x", got.Frames[0].Payload, orig.Frames[0].Payload)
-	}
-	if got.Frames[1].Signal != 0x3A || got.Frames[1].Timestamp != 1 {
-		t.Fatalf("frame[1]=%+v", got.Frames[1])
-	}
-}
-
 func TestPositionUpdateRoundTrip(t *testing.T) {
 	orig := &protocol.PositionUpdate{
 		MsgType: protocol.MsgPositionUpdate,
@@ -655,27 +629,6 @@ func TestPeekMessageTypeBatch(t *testing.T) {
 	}
 	if msgType != protocol.MsgRadarEventBatch {
 		t.Fatalf("msgType=%d want %d", msgType, protocol.MsgRadarEventBatch)
-	}
-}
-
-func TestPeekMessageTypeRawBeastBatch(t *testing.T) {
-	payload, err := protocol.Encode(&protocol.RawBeastFrameBatch{
-		MsgType: protocol.MsgRawBeastFrameBatch,
-		Count:   1,
-		Frames: []protocol.RawBeastFrame{
-			{Payload: []byte{0x5d, 0xab, 0x12, 0x13, 0xb2, 0xb6, 0xc2}, Signal: 0x15, Timestamp: 12},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Encode raw beast batch failed: %v", err)
-	}
-
-	msgType, err := protocol.PeekMessageType(payload)
-	if err != nil {
-		t.Fatalf("PeekMessageType failed: %v", err)
-	}
-	if msgType != protocol.MsgRawBeastFrameBatch {
-		t.Fatalf("msgType=%d want %d", msgType, protocol.MsgRawBeastFrameBatch)
 	}
 }
 

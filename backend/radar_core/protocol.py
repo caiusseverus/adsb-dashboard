@@ -25,7 +25,6 @@ MSG_CONFIG_UPDATE    = 3
 MSG_SNAPSHOT_REQ     = 4
 MSG_RESET_IID        = 5
 MSG_RADAR_EVENT_BATCH = 6
-MSG_RAW_BEAST_FRAME_BATCH = 7
 
 # Outbound (radar-core → Python)
 MSG_BURST_FIRED   = 10
@@ -119,25 +118,6 @@ def radar_event_batch(
     })
 
 
-def raw_beast_frame_batch(
-    frames: list[tuple[bytes, int, int]],
-    batch_created_ts: Optional[float] = None,
-) -> bytes:
-    return encode({
-        "t": MSG_RAW_BEAST_FRAME_BATCH,
-        "f": [
-            {
-                "p": payload,
-                "sg": int(signal) & 0xFF,
-                "ts": int(timestamp) & 0xFFFFFFFFFFFF,
-            }
-            for payload, signal, timestamp in frames
-        ],
-        "n": len(frames),
-        "bc": batch_created_ts,
-    })
-
-
 def position_update(
     icao: int,
     lat: float,
@@ -206,7 +186,6 @@ def dispatch(payload: bytes) -> dict:
         MSG_MULTI_SYNC_STATE,
         MSG_RADAR_EVENT, MSG_POSITION_UPDATE, MSG_CONFIG_UPDATE,
         MSG_SNAPSHOT_REQ, MSG_RESET_IID, MSG_RADAR_EVENT_BATCH,
-        MSG_RAW_BEAST_FRAME_BATCH,
     ):
         raise ValueError(f"unknown message type {msg_type}")
     return d

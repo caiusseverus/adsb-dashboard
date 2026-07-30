@@ -103,7 +103,7 @@ def test_reset_iid_is_queued_and_encoded():
 
 def test_radar_core_client_handles_burst_fired_batch_in_order():
     callbacks: list[dict] = []
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", on_burst_fired=callbacks.append, raw_shadow_enabled=False)
+    client = RadarCoreClient("/tmp/unused-radar-core.sock", on_burst_fired=callbacks.append)
 
     batch = {
         "t": P.MSG_BURST_FIRED_BATCH,
@@ -136,12 +136,10 @@ def test_radar_core_client_batch_matches_equivalent_single_burst_callbacks():
     batch_client = RadarCoreClient(
         "/tmp/unused-radar-core.sock",
         on_burst_fired=lambda event: batch_callbacks.append((event["c"], event["cu"])),
-        raw_shadow_enabled=False,
     )
     single_client = RadarCoreClient(
         "/tmp/unused-radar-core.sock",
         on_burst_fired=lambda event: single_callbacks.append((event["c"], event["cu"])),
-        raw_shadow_enabled=False,
     )
     events = [
         {"t": P.MSG_BURST_FIRED, "i": 7, "c": 1, "cu": 10.0, "n": 1, "s": None},
@@ -159,7 +157,7 @@ def test_radar_core_client_batch_matches_equivalent_single_burst_callbacks():
 
 def test_replay_capture_records_protocol_batch(tmp_path):
     capture_path = tmp_path / "replay.ndjson"
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", replay_capture_path=str(capture_path), raw_shadow_enabled=False)
+    client = RadarCoreClient("/tmp/unused-radar-core.sock", replay_capture_path=str(capture_path))
     assert client._replay_capture is not None
     client._replay_capture.record((
         "radar_event_batch",
@@ -199,33 +197,6 @@ def test_radar_core_client_encodes_position_update_with_nullable_altitude():
         "al": None,
         "ts": 1_700_000_000.5,
     }
-
-
-def test_radar_core_client_encodes_raw_beast_frame_batch():
-    payload = RadarCoreClient._encode_item((
-        "raw_beast_frame_batch",
-        [
-            (bytes.fromhex("5DAB1213B2B6C2"), 0x15, 0x00000000000C),
-            (bytes.fromhex("8D400F0620226469C5A3B1"), 0x3A, 0x000000000001),
-        ],
-        1.25,
-    ))
-    msg = P.dispatch(payload)
-    assert msg["t"] == P.MSG_RAW_BEAST_FRAME_BATCH
-    assert msg["n"] == 2
-    assert msg["f"][0]["p"] == bytes.fromhex("5DAB1213B2B6C2")
-    assert msg["f"][1]["sg"] == 0x3A
-    assert msg["f"][1]["ts"] == 0x000000000001
-
-
-def test_raw_shadow_disabled_has_zero_overhead():
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", raw_shadow_enabled=False)
-    client.send_raw_beast_frame_batch([(b"1234567", 0x11, 1)])
-    stats = client.stats()
-    assert stats["raw_shadow_enabled"] is False
-    assert stats["raw_beast_frames_seen_total"] == 0
-    assert stats["raw_beast_frames_queued_total"] == 0
-    assert stats["raw_beast_frames_dropped_total"] == 0
 
 
 def test_radar_core_client_frame_ready_callback_and_stats():
@@ -885,46 +856,6 @@ def test_collect_radar_event_batch_honors_time_budget():
     assert client._send_queue.qsize() == 1
 
 
-def test_collect_raw_beast_batch_coalesces_multiple_input_batches_preserving_order():
-    client = RadarCoreClient(
-        "/tmp/unused-radar-core.sock",
-        raw_shadow_batch_max_frames=5,
-        raw_shadow_batch_wait_s=0.01,
-    )
-    first = ("raw_beast_frame_batch", [(b"a", 1, 1), (b"b", 2, 2)], 1.0)
-    client._raw_shadow_queue.put_nowait(("raw_beast_frame_batch", [(b"c", 3, 3), (b"d", 4, 4)], 1.1))
-    client._raw_shadow_queue.put_nowait(("raw_beast_frame_batch", [(b"e", 5, 5), (b"f", 6, 6)], 1.2))
-    with client._stats_lock:
-        client._raw_shadow_frames_pending = 6
-
-    frames, _wait_ms, oldest_enqueue = client._collect_raw_beast_batch(first)
-
-    assert oldest_enqueue == 1.0
-    assert frames == [(b"a", 1, 1), (b"b", 2, 2), (b"c", 3, 3), (b"d", 4, 4), (b"e", 5, 5)]
-    assert client._raw_shadow_queue.qsize() == 1
-    remainder = client._raw_shadow_queue.get_nowait()
-    assert remainder[1] == [(b"f", 6, 6)]
-
-
-def test_record_send_metrics_tracks_raw_shadow_batch_stats():
-    client = RadarCoreClient("/tmp/unused-radar-core.sock")
-    with client._stats_lock:
-        client._raw_shadow_frames_pending = 2
-        old_enqueue = time.monotonic() - 0.250
-        client._record_send_metrics_locked((
-            "raw_beast_frame_batch",
-            [(b"a", 1, 1), (b"b", 2, 2)],
-            old_enqueue,
-            1.5,
-        ))
-
-    stats = client.stats()
-    assert stats["raw_beast_frames_sent_total"] == 2
-    assert stats["raw_beast_batch_size_p50"] == 2
-    assert stats["raw_beast_enqueue_to_send_age_ms_p50"] >= 200.0
-    assert stats["raw_beast_queue_depth_frames_current"] == 0
-
-
 def test_record_send_metrics_tracks_batch_stats_and_order():
     client = RadarCoreClient("/tmp/unused-radar-core.sock")
     old_enqueue = time.monotonic() - 0.250
@@ -987,49 +918,6 @@ def test_sender_prioritises_positions_before_event_batch():
     second = P.dispatch(P.read_frame(wire))
     assert first["t"] == P.MSG_POSITION_UPDATE
     assert second["t"] == P.MSG_RADAR_EVENT_BATCH
-
-
-def test_next_send_item_prefers_primary_over_raw_shadow():
-    client = RadarCoreClient("/tmp/unused-radar-core.sock")
-    client._raw_shadow_queue.put_nowait(("raw_beast_frame_batch", [(b"a", 1, 1)], 1.0))
-    client._send_queue.put_nowait(("config_update", "RADAR_DIAGNOSTICS", True, 1.2))
-
-    item = client._next_send_item()
-
-    assert item[0] == "config_update"
-    assert client._raw_shadow_queue.qsize() == 1
-
-
-def test_raw_shadow_is_suppressed_before_primary_when_primary_queue_under_pressure():
-    client = RadarCoreClient(
-        "/tmp/unused-radar-core.sock",
-        raw_shadow_primary_queue_suppress_depth=1,
-    )
-    client.send_radar_event(100.0, 7, 0xAAAAAA, None)
-    client.send_raw_beast_frame_batch([(b"a", 1, 1), (b"b", 2, 2)])
-
-    stats = client.stats()
-    assert stats["radar_events_queued_total"] == 1
-    assert stats["raw_beast_frames_queued_total"] == 0
-    assert stats["raw_beast_frames_dropped_total"] == 2
-    assert stats["raw_beast_throttled_total"] == 2
-    assert stats["raw_beast_primary_backpressure_suppression_total"] == 2
-    assert stats["raw_beast_drop_reasons"]["primary_backpressure"] == 2
-
-
-def test_raw_shadow_rate_limit_increments_throttle_counters():
-    client = RadarCoreClient(
-        "/tmp/unused-radar-core.sock",
-        raw_shadow_max_frames_per_s=2,
-    )
-    client.send_raw_beast_frame_batch([(b"a", 1, 1), (b"b", 2, 2)])
-    client.send_raw_beast_frame_batch([(b"c", 3, 3)])
-
-    stats = client.stats()
-    assert stats["raw_beast_frames_queued_total"] == 2
-    assert stats["raw_beast_frames_dropped_total"] == 1
-    assert stats["raw_beast_throttled_total"] == 1
-    assert stats["raw_beast_drop_reasons"]["rate_limited"] == 1
 
 
 def test_sender_does_not_batch_config_update_with_radar_events():

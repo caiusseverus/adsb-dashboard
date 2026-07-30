@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/rawbeast"
 )
 
 // Handlers holds callbacks for each inbound message type.
@@ -28,20 +27,18 @@ type Handlers struct {
 
 // Listener accepts connections on a Unix socket and dispatches messages.
 type Listener struct {
-	socketPath      string
-	handlers        Handlers
-	outbound        chan<- []byte // serialised outbound frames → output.Writer
-	metrics         *RadarEventMetrics
-	rawBeastDecoder rawbeast.BatchDecoder
+	socketPath string
+	handlers   Handlers
+	outbound   chan<- []byte // serialised outbound frames → output.Writer
+	metrics    *RadarEventMetrics
 }
 
 func NewListener(socketPath string, h Handlers, outbound chan<- []byte) *Listener {
 	return &Listener{
-		socketPath:      socketPath,
-		handlers:        h,
-		outbound:        outbound,
-		metrics:         NewRadarEventMetrics(),
-		rawBeastDecoder: rawbeast.NewDecoder(),
+		socketPath: socketPath,
+		handlers:   h,
+		outbound:   outbound,
+		metrics:    NewRadarEventMetrics(),
 	}
 }
 
@@ -122,8 +119,6 @@ func (l *Listener) serveConn(conn net.Conn, stop <-chan struct{}) {
 					l.metrics.RecordDecodeError()
 				case protocol.MsgRadarEventBatch:
 					l.metrics.RecordBatchDecodeError()
-				case protocol.MsgRawBeastFrameBatch:
-					l.metrics.RecordRawBeastDecodeError()
 				}
 			}
 			slog.Warn("radar-core: decode error", "err", err)
@@ -136,9 +131,6 @@ func (l *Listener) serveConn(conn net.Conn, stop <-chan struct{}) {
 			continue
 		case *protocol.RadarEventBatch:
 			l.handleRadarEventBatch(m, readUS, decodeUS)
-			continue
-		case *protocol.RawBeastFrameBatch:
-			l.handleRawBeastFrameBatch(m)
 			continue
 		}
 		l.dispatch(msg)
@@ -214,18 +206,6 @@ func (l *Listener) handleRadarEventBatch(batch *protocol.RadarEventBatch, readUS
 	}
 	if l.metrics != nil {
 		l.metrics.RecordBatchDispatched(dispatchSamples, totalDispatchUS)
-	}
-}
-
-func (l *Listener) handleRawBeastFrameBatch(batch *protocol.RawBeastFrameBatch) {
-	if l.rawBeastDecoder == nil {
-		return
-	}
-	tDecodeStart := time.Now()
-	results := l.rawBeastDecoder.DecodeBatch(batch.Frames)
-	decodeUS := float64(time.Since(tDecodeStart)) / float64(time.Microsecond)
-	if l.metrics != nil {
-		l.metrics.RecordRawBeastBatch(results, len(batch.Frames), decodeUS)
 	}
 }
 

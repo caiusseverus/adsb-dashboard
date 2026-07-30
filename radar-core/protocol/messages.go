@@ -2,13 +2,12 @@ package protocol
 
 // Message type constants — inbound (Python → radar-core).
 const (
-	MsgRadarEvent         uint8 = 1
-	MsgPositionUpdate     uint8 = 2
-	MsgConfigUpdate       uint8 = 3
-	MsgSnapshotReq        uint8 = 4
-	MsgResetIID           uint8 = 5
-	MsgRadarEventBatch    uint8 = 6
-	MsgRawBeastFrameBatch uint8 = 7
+	MsgRadarEvent      uint8 = 1
+	MsgPositionUpdate  uint8 = 2
+	MsgConfigUpdate    uint8 = 3
+	MsgSnapshotReq     uint8 = 4
+	MsgResetIID        uint8 = 5
+	MsgRadarEventBatch uint8 = 6
 )
 
 // Message type constants — outbound (radar-core → Python).
@@ -42,19 +41,6 @@ type RadarEventBatch struct {
 	BatchCreatedTS *float64     `codec:"bc"`
 	FirstArrivalUS *float64     `codec:"fa"`
 	LastArrivalUS  *float64     `codec:"la"`
-}
-
-type RawBeastFrame struct {
-	Payload   []byte `codec:"p"`
-	Signal    uint8  `codec:"sg"`
-	Timestamp uint64 `codec:"ts"`
-}
-
-type RawBeastFrameBatch struct {
-	MsgType        uint8           `codec:"t"`
-	Frames         []RawBeastFrame `codec:"f"`
-	Count          uint16          `codec:"n"`
-	BatchCreatedTS *float64        `codec:"bc"`
 }
 
 // PositionUpdate carries the latest ADS-B position for one aircraft.

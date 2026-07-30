@@ -68,7 +68,6 @@ from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
 from radar_core.client import RadarCoreClient
-from radar_core.raw_shadow import RawBeastShadowBatcher
 from radar_core.writer_metrics import project_writer_profile
 from radar_core.worker import RadarCoreWorker
 
@@ -111,7 +110,6 @@ aircraft_localiser._ray_retention_s = config.STAGE3_RAY_RETENTION_S
 # mailbox and Python frame-building is suppressed.
 _radar_core_client: RadarCoreClient | None = None
 _radar_core_worker: RadarCoreWorker | None = None
-_raw_shadow_forwarder: RawBeastShadowBatcher | None = None
 if config.RADAR_CORE_ENABLED:
     def _rc_on_frame_ready(frame_dict: dict) -> None:
         radar_state.update_go_frame_ready(frame_dict)
@@ -145,20 +143,7 @@ if config.RADAR_CORE_ENABLED:
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
         operational_refiner_enabled=config.RADAR_SYNC_GO_REFINER_OPERATIONAL,
-        raw_shadow_enabled=config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED,
-        raw_shadow_queue_max_batches=config.RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES,
-        raw_shadow_batch_max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,
-        raw_shadow_batch_wait_s=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S,
-        raw_shadow_primary_queue_suppress_depth=config.RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH,
-        raw_shadow_primary_send_age_suppress_ms=config.RADAR_CORE_RAW_BEAST_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS,
-        raw_shadow_max_frames_per_s=config.RADAR_CORE_RAW_BEAST_SHADOW_MAX_FRAMES_PER_S,
     )
-    if config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED:
-        _raw_shadow_forwarder = RawBeastShadowBatcher(
-            _radar_core_client.send_raw_beast_frame_batch,
-            max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,
-            max_wait_s=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_WAIT_S,
-        )
     radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
     radar_state.radar_core_config_sink = _radar_core_client.send_config_update
     radar_state.radar_core_reset_sink = _radar_core_client.send_reset_iid
@@ -464,41 +449,6 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
             "dropped_recent_iids_top_n": client_stats.get("dropped_recent_iids_top_n", []),
         })
 
-    transport_python_raw_beast_queue = {
-        "raw_shadow_enabled": bool(client_stats.get("raw_shadow_enabled", False)),
-        "raw_beast_frames_seen_total": int(client_stats.get("raw_beast_frames_seen_total", 0)),
-        "raw_beast_frames_queued_total": int(client_stats.get("raw_beast_frames_queued_total", 0)),
-        "raw_beast_frames_sent_total": int(client_stats.get("raw_beast_frames_sent_total", 0)),
-        "raw_beast_frames_dropped_total": int(client_stats.get("raw_beast_frames_dropped_total", 0)),
-        "raw_beast_batches_seen_total": int(client_stats.get("raw_beast_batches_seen_total", 0)),
-        "raw_beast_batches_queued_total": int(client_stats.get("raw_beast_batches_queued_total", 0)),
-        "raw_beast_batches_sent_total": int(client_stats.get("raw_beast_batches_sent_total", 0)),
-        "raw_beast_batches_dropped_total": int(client_stats.get("raw_beast_batches_dropped_total", 0)),
-        "raw_beast_throttled_total": int(client_stats.get("raw_beast_throttled_total", 0)),
-        "raw_beast_primary_backpressure_suppression_total": int(client_stats.get("raw_beast_primary_backpressure_suppression_total", 0)),
-        "raw_beast_queue_depth_batches_current": int(client_stats.get("raw_beast_queue_depth_batches_current", 0)),
-        "raw_beast_queue_depth_batches_p95": int(client_stats.get("raw_beast_queue_depth_batches_p95", 0)),
-        "raw_beast_queue_depth_batches_max": int(client_stats.get("raw_beast_queue_depth_batches_max", 0)),
-        "raw_beast_queue_depth_frames_current": int(client_stats.get("raw_beast_queue_depth_frames_current", 0)),
-        "raw_beast_queue_depth_frames_p95": int(client_stats.get("raw_beast_queue_depth_frames_p95", 0)),
-        "raw_beast_queue_depth_frames_max": int(client_stats.get("raw_beast_queue_depth_frames_max", 0)),
-        "raw_beast_enqueue_to_send_age_ms_p95": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_p95", 0.0)),
-        "raw_beast_enqueue_to_send_age_ms_max": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_max", 0.0)),
-    }
-    if deep_transport_metrics:
-        transport_python_raw_beast_queue.update({
-            "raw_beast_batch_size_p50": float(client_stats.get("raw_beast_batch_size_p50", 0.0)),
-            "raw_beast_batch_size_p95": float(client_stats.get("raw_beast_batch_size_p95", 0.0)),
-            "raw_beast_batch_size_max": float(client_stats.get("raw_beast_batch_size_max", 0.0)),
-            "raw_beast_queue_depth_batches_p50": int(client_stats.get("raw_beast_queue_depth_batches_p50", 0)),
-            "raw_beast_queue_depth_frames_p50": int(client_stats.get("raw_beast_queue_depth_frames_p50", 0)),
-            "raw_beast_enqueue_to_send_age_ms_p50": float(client_stats.get("raw_beast_enqueue_to_send_age_ms_p50", 0.0)),
-            "raw_beast_write_time_us_p50": float(client_stats.get("raw_beast_write_time_us_p50", 0.0)),
-            "raw_beast_write_time_us_p95": float(client_stats.get("raw_beast_write_time_us_p95", 0.0)),
-            "raw_beast_write_time_us_max": float(client_stats.get("raw_beast_write_time_us_max", 0.0)),
-            "raw_beast_drop_reasons": client_stats.get("raw_beast_drop_reasons", {}),
-        })
-
     return {
         "enabled": enabled,
         "frames_enabled": frames_enabled,
@@ -583,7 +533,6 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         },
         "transport": {
             "python_event_queue": transport_python_event_queue,
-            "python_raw_beast_queue": transport_python_raw_beast_queue,
             "go_ingest": latest_ingest,
             "python_outbound_receive": dict(client_stats.get("outbound_receive") or {}),
         },
@@ -595,28 +544,15 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
 def _start_msg_processor() -> threading.Thread:
     """Start the daemon thread that decodes Beast messages from _msg_queue.
     Uses make_pause_aware_decoder so the benchmark can pause it cleanly."""
-    raw_frame_sink = _forward_raw_frame_batch if config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED else None
     _run = make_pause_aware_decoder(
         _msg_queue,
         state,
         _DECODE_SENTINEL,
         radar_event_sink=_enqueue_radar_event,
-        raw_frame_sink=raw_frame_sink,
     )
     t = threading.Thread(target=_run, daemon=True, name="beast-decoder")
     t.start()
     return t
-
-
-def _forward_raw_frame_batch(raw_frames: list[tuple[bytes, int, int]]) -> None:
-    if not raw_frames:
-        return
-    if _raw_shadow_forwarder is not None:
-        _raw_shadow_forwarder.submit(raw_frames)
-        return
-    client = _radar_core_client
-    if client is not None:
-        client.send_raw_beast_frame_batch(raw_frames)
 
 
 def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> None:
@@ -2095,8 +2031,6 @@ async def lifespan(app: FastAPI):
     yield
 
     # --- Graceful shutdown ---
-    if _raw_shadow_forwarder is not None:
-        _raw_shadow_forwarder.flush()
     if _radar_core_client is not None:
         _radar_core_client.stop()
     if _radar_core_worker is not None:

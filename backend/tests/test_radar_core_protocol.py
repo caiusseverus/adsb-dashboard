@@ -97,19 +97,6 @@ class TestRadarEvent:
         d = _encode_decode(P.radar_event(large_ts, 1, 0xFFFFFF))
         assert d["a"] == pytest.approx(large_ts)
 
-    def test_raw_beast_frame_batch(self):
-        d = _encode_decode(P.raw_beast_frame_batch([
-            (bytes.fromhex("5DAB1213B2B6C2"), 0x15, 0x00000000000C),
-            (bytes.fromhex("8D400F0620226469C5A3B1"), 0x3A, 0x000000000001),
-        ], batch_created_ts=1714000000.25))
-        assert d["t"] == P.MSG_RAW_BEAST_FRAME_BATCH
-        assert d["n"] == 2
-        assert d["bc"] == pytest.approx(1714000000.25)
-        assert d["f"][0]["p"] == bytes.fromhex("5DAB1213B2B6C2")
-        assert d["f"][0]["sg"] == 0x15
-        assert d["f"][0]["ts"] == 0x00000000000C
-
-
 class TestPositionUpdate:
     def test_full(self):
         d = _encode_decode(P.position_update(0x400F3C, 51.4775, -0.4614, 35000, 1714000000.123))

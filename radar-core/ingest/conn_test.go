@@ -7,20 +7,7 @@ import (
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/rawbeast"
 )
-
-type fakeRawBeastDecoder struct {
-	results []rawbeast.DecodedFrame
-	frames  []protocol.RawBeastFrame
-}
-
-func (f *fakeRawBeastDecoder) DecodeBatch(frames []protocol.RawBeastFrame) []rawbeast.DecodedFrame {
-	f.frames = append([]protocol.RawBeastFrame(nil), frames...)
-	out := make([]rawbeast.DecodedFrame, len(f.results))
-	copy(out, f.results)
-	return out
-}
 
 func TestListenerServeConnRecordsRadarEventMetrics(t *testing.T) {
 	listener := NewListener("/tmp/unused.sock", Handlers{}, nil)
@@ -351,65 +338,5 @@ func TestListenerServeConnPreservesPerIIDOrderAcrossBatchAndSingleEvent(t *testi
 	}
 	if !reflect.DeepEqual(byIID[8], []float64{200.0}) {
 		t.Fatalf("iid8 order=%v", byIID[8])
-	}
-}
-
-func TestListenerServeConnRecordsRawBeastShadowMetrics(t *testing.T) {
-	listener := NewListener("/tmp/unused.sock", Handlers{}, nil)
-	decoder := &fakeRawBeastDecoder{
-		results: []rawbeast.DecodedFrame{
-			{DF: 11, IID: 7, ICAO: 0xAAAAAA, DecodeOK: true, Event: &protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, ArrivalUS: 100.0, IID: 7, ICAO: 0xAAAAAA}},
-			{DF: 17, DecodeOK: true},
-			{DecodeOK: false},
-		},
-	}
-	listener.rawBeastDecoder = decoder
-
-	server, client := net.Pipe()
-	defer client.Close()
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		listener.serveConn(server, stop)
-	}()
-
-	payload, err := protocol.Encode(&protocol.RawBeastFrameBatch{
-		MsgType: protocol.MsgRawBeastFrameBatch,
-		Count:   3,
-		Frames: []protocol.RawBeastFrame{
-			{Payload: []byte{0x01}, Signal: 1, Timestamp: 1},
-			{Payload: []byte{0x02}, Signal: 2, Timestamp: 2},
-			{Payload: []byte{0x03}, Signal: 3, Timestamp: 3},
-		},
-	})
-	if err != nil {
-		t.Fatalf("encode raw beast batch: %v", err)
-	}
-	if err := protocol.WriteFrame(client, payload); err != nil {
-		t.Fatalf("write raw beast batch: %v", err)
-	}
-
-	client.Close()
-	<-done
-
-	if len(decoder.frames) != 3 {
-		t.Fatalf("decoded frames=%d want 3", len(decoder.frames))
-	}
-	exported := listener.Metrics().Export()
-	if exported["raw_beast_batches_received_total"].(uint64) != 1 {
-		t.Fatalf("raw_beast_batches_received_total=%v want 1", exported["raw_beast_batches_received_total"])
-	}
-	if exported["raw_beast_frames_received_total"].(uint64) != 3 {
-		t.Fatalf("raw_beast_frames_received_total=%v want 3", exported["raw_beast_frames_received_total"])
-	}
-	if exported["raw_beast_frames_decoded_total"].(uint64) != 2 {
-		t.Fatalf("raw_beast_frames_decoded_total=%v want 2", exported["raw_beast_frames_decoded_total"])
-	}
-	if exported["raw_beast_decode_errors_total"].(uint64) != 1 {
-		t.Fatalf("raw_beast_decode_errors_total=%v want 1", exported["raw_beast_decode_errors_total"])
-	}
-	if exported["raw_beast_df11_extracted_total"].(uint64) != 1 {
-		t.Fatalf("raw_beast_df11_extracted_total=%v want 1", exported["raw_beast_df11_extracted_total"])
 	}
 }

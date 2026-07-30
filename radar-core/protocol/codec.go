@@ -55,9 +55,6 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 	case MsgRadarEventBatch:
 		var m RadarEventBatch
 		return &m, newDec().Decode(&m)
-	case MsgRawBeastFrameBatch:
-		var m RawBeastFrameBatch
-		return &m, newDec().Decode(&m)
 	case MsgPositionUpdate:
 		var m PositionUpdate
 		return &m, newDec().Decode(&m)

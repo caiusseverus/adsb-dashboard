@@ -51,12 +51,7 @@ _PENDING_POSITIONS_MAX = 10_000
 _POSITION_DRAIN_BATCH = 128
 _RADAR_EVENT_BATCH_MAX = 64
 _RADAR_EVENT_BATCH_WAIT_S = 0.005
-_RAW_SHADOW_QUEUE_MAX_BATCHES = 1024
-_RAW_SHADOW_BATCH_MAX_FRAMES = 256
-_RAW_SHADOW_BATCH_WAIT_S = 0.02
-_RAW_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH = 1500
-_RAW_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS = 5000.0
-_RAW_SHADOW_PRIMARY_POLL_TIMEOUT_S = 0.05
+_SEND_QUEUE_POLL_TIMEOUT_S = 0.05
 _EVENT_DIAGNOSTIC_SAMPLE_MAX = 4096
 _DROP_RECENT_SAMPLE_MAX = 2048
 _DROP_TOP_N = 8
@@ -136,13 +131,6 @@ class RadarCoreClient:
         radar_event_batch_wait_s: float = _RADAR_EVENT_BATCH_WAIT_S,
         frame_ready_output_enabled: Optional[bool] = None,
         operational_refiner_enabled: Optional[bool] = None,
-        raw_shadow_enabled: bool = True,
-        raw_shadow_queue_max_batches: int = _RAW_SHADOW_QUEUE_MAX_BATCHES,
-        raw_shadow_batch_max_frames: int = _RAW_SHADOW_BATCH_MAX_FRAMES,
-        raw_shadow_batch_wait_s: float = _RAW_SHADOW_BATCH_WAIT_S,
-        raw_shadow_primary_queue_suppress_depth: int = _RAW_SHADOW_PRIMARY_QUEUE_SUPPRESS_DEPTH,
-        raw_shadow_primary_send_age_suppress_ms: float = _RAW_SHADOW_PRIMARY_SEND_AGE_SUPPRESS_MS,
-        raw_shadow_max_frames_per_s: int = 0,
     ):
         self._socket_path = socket_path
         self._on_burst_fired = on_burst_fired
@@ -166,16 +154,7 @@ class RadarCoreClient:
             if operational_refiner_enabled is None
             else bool(operational_refiner_enabled)
         )
-        self._raw_shadow_enabled = bool(raw_shadow_enabled)
-        self._raw_shadow_queue_max_batches = max(1, int(raw_shadow_queue_max_batches))
-        self._raw_shadow_batch_max_frames = max(1, int(raw_shadow_batch_max_frames))
-        self._raw_shadow_batch_wait_s = max(0.0, float(raw_shadow_batch_wait_s))
-        self._raw_shadow_primary_queue_suppress_depth = max(0, int(raw_shadow_primary_queue_suppress_depth))
-        self._raw_shadow_primary_send_age_suppress_ms = max(0.0, float(raw_shadow_primary_send_age_suppress_ms))
-        self._raw_shadow_max_frames_per_s = max(0, int(raw_shadow_max_frames_per_s))
-
         self._send_queue: queue.Queue = queue.Queue(maxsize=_SEND_QUEUE_MAX)
-        self._raw_shadow_queue: queue.Queue = queue.Queue(maxsize=self._raw_shadow_queue_max_batches)
         self._stop_event = threading.Event()
         self._connected = threading.Event()
 
@@ -197,16 +176,6 @@ class RadarCoreClient:
         self._radar_events_sent_total = 0
         self._radar_event_batches_sent = 0
         self._radar_events_dropped_total = 0
-        self._raw_beast_frames_seen_total = 0
-        self._raw_beast_frames_queued_total = 0
-        self._raw_beast_frames_sent_total = 0
-        self._raw_beast_frames_dropped_total = 0
-        self._raw_beast_batches_seen_total = 0
-        self._raw_beast_batches_queued_total = 0
-        self._raw_beast_batches_sent_total = 0
-        self._raw_beast_batches_dropped_total = 0
-        self._raw_beast_throttled_total = 0
-        self._raw_beast_primary_backpressure_suppression_total = 0
         self._config_updates_seen_total = 0
         self._config_updates_queued_total = 0
         self._config_updates_sent_total = 0
@@ -222,11 +191,6 @@ class RadarCoreClient:
         self._event_queue_depth_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._event_enqueue_to_send_age_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._radar_event_batch_size_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
-        self._raw_beast_batch_size_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
-        self._raw_beast_queue_depth_batches_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
-        self._raw_beast_queue_depth_frames_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
-        self._raw_beast_enqueue_to_send_age_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
-        self._raw_beast_write_time_us_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._radar_event_batch_wait_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._sender_loop_encode_time_us_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._sender_loop_write_time_us_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
@@ -234,14 +198,9 @@ class RadarCoreClient:
         self._sender_loop_write_time_per_event_us_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._dropped_by_iid: Counter[int] = Counter()
         self._dropped_by_df_type: Counter[str] = Counter()
-        self._raw_beast_drop_reasons: Counter[str] = Counter()
         self._dropped_recent_iids: deque[int] = deque(maxlen=_DROP_RECENT_SAMPLE_MAX)
         self._dropped_sample_count = 0
         self._dropped_unknown_iid_count = 0
-        self._raw_shadow_frames_pending = 0
-        self._last_primary_send_age_ms = 0.0
-        self._raw_shadow_rate_window_start_mono = time.monotonic()
-        self._raw_shadow_rate_window_frames = 0
         self._sender_loop_errors = 0
         self._bursts_received = 0
         self._burst_fired_batches_received = 0
@@ -396,43 +355,6 @@ class RadarCoreClient:
             self._sample_event_queue_depth_locked()
         return True
 
-    def send_raw_beast_frame_batch(self, frames: list[tuple[bytes, int, int]]) -> None:
-        """Queue one raw Beast frame batch for Go shadow ingest. Non-blocking."""
-        if not frames or not self._raw_shadow_enabled:
-            return
-        enqueue_mono = time.monotonic()
-        frame_count = len(frames)
-        with self._stats_lock:
-            self._raw_beast_batches_seen_total += 1
-            self._raw_beast_frames_seen_total += frame_count
-            drop_reason = self._raw_shadow_enqueue_drop_reason_locked(frame_count)
-            if drop_reason is not None:
-                self._raw_beast_frames_dropped_total += frame_count
-                self._raw_beast_batches_dropped_total += 1
-                self._raw_beast_drop_reasons[drop_reason] += frame_count
-                if drop_reason != "queue_full":
-                    self._raw_beast_throttled_total += frame_count
-                if drop_reason == "primary_backpressure":
-                    self._raw_beast_primary_backpressure_suppression_total += frame_count
-                self._record_drop_attribution_locked(iid=None, df_type="raw_beast")
-                self._sample_raw_shadow_queue_depth_locked()
-                return
-        try:
-            self._raw_shadow_queue.put_nowait(("raw_beast_frame_batch", list(frames), enqueue_mono))
-            with self._stats_lock:
-                self._raw_shadow_mark_rate_window_locked(frame_count)
-                self._raw_shadow_frames_pending += frame_count
-                self._raw_beast_batches_queued_total += 1
-                self._raw_beast_frames_queued_total += frame_count
-                self._sample_raw_shadow_queue_depth_locked()
-        except queue.Full:
-            with self._stats_lock:
-                self._raw_beast_frames_dropped_total += frame_count
-                self._raw_beast_batches_dropped_total += 1
-                self._raw_beast_drop_reasons["queue_full"] += frame_count
-                self._record_drop_attribution_locked(iid=None, df_type="raw_beast")
-                self._sample_raw_shadow_queue_depth_locked()
-
     def _drain_pending_positions(self, wfile, generation: int) -> int:
         """Drain up to _POSITION_DRAIN_BATCH pending positions and send them.
 
@@ -491,11 +413,6 @@ class RadarCoreClient:
             depth_summary = _int_percentile_summary(list(self._event_queue_depth_samples))
             age_summary = _percentile_summary(list(self._event_enqueue_to_send_age_ms_samples))
             batch_size_summary = _int_percentile_summary(list(self._radar_event_batch_size_samples))
-            raw_beast_batch_size_summary = _int_percentile_summary(list(self._raw_beast_batch_size_samples))
-            raw_queue_depth_batches_summary = _int_percentile_summary(list(self._raw_beast_queue_depth_batches_samples))
-            raw_queue_depth_frames_summary = _int_percentile_summary(list(self._raw_beast_queue_depth_frames_samples))
-            raw_age_summary = _percentile_summary(list(self._raw_beast_enqueue_to_send_age_ms_samples))
-            raw_write_summary = _percentile_summary(list(self._raw_beast_write_time_us_samples))
             batch_wait_summary = _percentile_summary(list(self._radar_event_batch_wait_ms_samples))
             encode_summary = _percentile_summary(list(self._sender_loop_encode_time_us_samples))
             write_summary = _percentile_summary(list(self._sender_loop_write_time_us_samples))
@@ -527,17 +444,6 @@ class RadarCoreClient:
                 "radar_events_sent_total": self._radar_events_sent_total,
                 "radar_event_batches_sent": self._radar_event_batches_sent,
                 "radar_events_dropped_total": self._radar_events_dropped_total,
-                "raw_shadow_enabled": self._raw_shadow_enabled,
-                "raw_beast_frames_seen_total": self._raw_beast_frames_seen_total,
-                "raw_beast_frames_queued_total": self._raw_beast_frames_queued_total,
-                "raw_beast_frames_sent_total": self._raw_beast_frames_sent_total,
-                "raw_beast_frames_dropped_total": self._raw_beast_frames_dropped_total,
-                "raw_beast_batches_seen_total": self._raw_beast_batches_seen_total,
-                "raw_beast_batches_queued_total": self._raw_beast_batches_queued_total,
-                "raw_beast_batches_sent_total": self._raw_beast_batches_sent_total,
-                "raw_beast_batches_dropped_total": self._raw_beast_batches_dropped_total,
-                "raw_beast_throttled_total": self._raw_beast_throttled_total,
-                "raw_beast_primary_backpressure_suppression_total": self._raw_beast_primary_backpressure_suppression_total,
                 "config_updates_seen_total": self._config_updates_seen_total,
                 "config_updates_queued_total": self._config_updates_queued_total,
                 "config_updates_sent_total": self._config_updates_sent_total,
@@ -604,23 +510,6 @@ class RadarCoreClient:
                 "radar_event_batch_size_p50": batch_size_summary["p50"],
                 "radar_event_batch_size_p95": batch_size_summary["p95"],
                 "radar_event_batch_size_max": batch_size_summary["max"],
-                "raw_beast_batch_size_p50": raw_beast_batch_size_summary["p50"],
-                "raw_beast_batch_size_p95": raw_beast_batch_size_summary["p95"],
-                "raw_beast_batch_size_max": raw_beast_batch_size_summary["max"],
-                "raw_beast_queue_depth_batches_current": self._raw_shadow_queue.qsize(),
-                "raw_beast_queue_depth_batches_p50": raw_queue_depth_batches_summary["p50"],
-                "raw_beast_queue_depth_batches_p95": raw_queue_depth_batches_summary["p95"],
-                "raw_beast_queue_depth_batches_max": raw_queue_depth_batches_summary["max"],
-                "raw_beast_queue_depth_frames_current": self._raw_shadow_frames_pending,
-                "raw_beast_queue_depth_frames_p50": raw_queue_depth_frames_summary["p50"],
-                "raw_beast_queue_depth_frames_p95": raw_queue_depth_frames_summary["p95"],
-                "raw_beast_queue_depth_frames_max": raw_queue_depth_frames_summary["max"],
-                "raw_beast_enqueue_to_send_age_ms_p50": raw_age_summary["p50"],
-                "raw_beast_enqueue_to_send_age_ms_p95": raw_age_summary["p95"],
-                "raw_beast_enqueue_to_send_age_ms_max": raw_age_summary["max"],
-                "raw_beast_write_time_us_p50": raw_write_summary["p50"],
-                "raw_beast_write_time_us_p95": raw_write_summary["p95"],
-                "raw_beast_write_time_us_max": raw_write_summary["max"],
                 "radar_event_batch_wait_ms_p50": batch_wait_summary["p50"],
                 "radar_event_batch_wait_ms_p95": batch_wait_summary["p95"],
                 "event_drop_policy": "drop_newest_on_full",
@@ -635,7 +524,6 @@ class RadarCoreClient:
                 "sender_loop_write_time_per_event_us_p95": write_per_event_summary["p95"],
                 "dropped_by_iid": dict(sorted(self._dropped_by_iid.items())),
                 "dropped_by_df_type": dict(self._dropped_by_df_type),
-                "raw_beast_drop_reasons": dict(self._raw_beast_drop_reasons),
                 "dropped_recent_iids_top_n": [
                     {"iid": iid, "drops": count}
                     for iid, count in Counter(self._dropped_recent_iids).most_common(_DROP_TOP_N)
@@ -798,10 +686,6 @@ class RadarCoreClient:
                 batch_items, pending_item, batch_wait_ms = self._collect_radar_event_batch(item)
                 if len(batch_items) > 1:
                     send_item = ("radar_event_batch", batch_items, batch_wait_ms)
-            elif item[0] == "raw_beast_frame_batch":
-                raw_frames, batch_wait_ms, oldest_enqueue_mono = self._collect_raw_beast_batch(item)
-                send_item = ("raw_beast_frame_batch", raw_frames, oldest_enqueue_mono, batch_wait_ms)
-
             try:
                 t_encode_start = time.perf_counter()
                 payload = self._encode_item(send_item)
@@ -826,9 +710,6 @@ class RadarCoreClient:
                                 self._radar_event_batches_sent += 1
                                 self._radar_event_batch_write_time_us_samples.append(round(write_us, 3))
                                 self._sender_loop_write_time_per_event_us_samples.append(round(write_us / float(max(1, batch_size)), 3))
-                            elif send_item[0] == "raw_beast_frame_batch":
-                                self._raw_beast_batches_sent_total += 1
-                                self._raw_beast_write_time_us_samples.append(round(write_us, 3))
                             self._sample_event_queue_depth_locked()
                             self._record_send_metrics_locked(send_item)
             except (OSError, ValueError) as e:
@@ -907,13 +788,7 @@ class RadarCoreClient:
 
     def _next_send_item(self) -> tuple | None:
         try:
-            return self._send_queue.get(timeout=_RAW_SHADOW_PRIMARY_POLL_TIMEOUT_S)
-        except queue.Empty:
-            pass
-        if self._has_pending_positions():
-            return None
-        try:
-            return self._raw_shadow_queue.get(timeout=max(0.0, 0.5 - _RAW_SHADOW_PRIMARY_POLL_TIMEOUT_S))
+            return self._send_queue.get(timeout=_SEND_QUEUE_POLL_TIMEOUT_S)
         except queue.Empty:
             return None
 
@@ -1129,12 +1004,6 @@ class RadarCoreClient:
                 for _kind, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type in batch_items
             ]
             return P.radar_event_batch(events, batch_created_ts=time.time())
-        elif kind == "raw_beast_frame_batch":
-            if len(item) == 4:
-                _, frames, _enqueue_mono, _batch_wait_ms = item
-            else:
-                _, frames, _enqueue_mono = item
-            return P.raw_beast_frame_batch(frames, batch_created_ts=time.time())
         elif kind == "position_update":
             _, icao, lat, lon, alt_ft, ts = item
             return P.position_update(icao, lat, lon, alt_ft, ts)
@@ -1148,10 +1017,6 @@ class RadarCoreClient:
 
     def _sample_event_queue_depth_locked(self) -> None:
         self._event_queue_depth_samples.append(self._send_queue.qsize())
-
-    def _sample_raw_shadow_queue_depth_locked(self) -> None:
-        self._raw_beast_queue_depth_batches_samples.append(self._raw_shadow_queue.qsize())
-        self._raw_beast_queue_depth_frames_samples.append(self._raw_shadow_frames_pending)
 
     def _record_drop_attribution_locked(self, iid: int | None, df_type: str) -> None:
         self._dropped_sample_count += 1
@@ -1168,7 +1033,6 @@ class RadarCoreClient:
             enqueue_mono = float(item[5])
             age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
-            self._last_primary_send_age_ms = age_ms
             self._radar_events_sent_total += 1
         elif kind == "radar_event_batch":
             batch_items = item[1]
@@ -1176,100 +1040,20 @@ class RadarCoreClient:
             self._radar_event_batch_size_samples.append(len(batch_items))
             self._radar_event_batch_wait_ms_samples.append(round(batch_wait_ms, 3))
             now_mono = time.monotonic()
-            max_age_ms = 0.0
             for radar_item in batch_items:
                 enqueue_mono = float(radar_item[5])
                 age_ms = max(0.0, (now_mono - enqueue_mono) * 1000.0)
                 self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
-                if age_ms > max_age_ms:
-                    max_age_ms = age_ms
-            self._last_primary_send_age_ms = max_age_ms
             self._radar_events_sent_total += len(batch_items)
         elif kind == "config_update":
             enqueue_mono = float(item[3])
             age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
-            self._last_primary_send_age_ms = age_ms
             self._config_updates_sent_total += 1
         elif kind == "reset_iid":
             enqueue_mono = float(item[2])
             age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
-            self._last_primary_send_age_ms = age_ms
-        elif kind == "raw_beast_frame_batch":
-            frames = item[1]
-            enqueue_mono = float(item[2])
-            age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
-            self._raw_beast_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
-            self._raw_beast_batch_size_samples.append(len(frames))
-            self._raw_beast_frames_sent_total += len(frames)
-            self._raw_shadow_frames_pending = max(0, self._raw_shadow_frames_pending - len(frames))
-            self._sample_raw_shadow_queue_depth_locked()
-
-    def _collect_raw_beast_batch(self, first_item: tuple) -> tuple[list[tuple[bytes, int, int]], float, float]:
-        batch_frames = list(first_item[1])
-        oldest_enqueue_mono = float(first_item[2])
-        start_mono = time.monotonic()
-        deadline = start_mono + self._raw_shadow_batch_wait_s
-
-        while len(batch_frames) < self._raw_shadow_batch_max_frames:
-            if time.monotonic() >= deadline:
-                break
-            if self._send_queue.qsize() > 0 or self._has_pending_positions():
-                break
-            try:
-                next_item = self._raw_shadow_queue.get_nowait()
-            except queue.Empty:
-                break
-            next_frames = next_item[1]
-            next_enqueue_mono = float(next_item[2])
-            take = min(self._raw_shadow_batch_max_frames - len(batch_frames), len(next_frames))
-            batch_frames.extend(next_frames[:take])
-            oldest_enqueue_mono = min(oldest_enqueue_mono, next_enqueue_mono)
-            if take < len(next_frames):
-                remainder = next_frames[take:]
-                try:
-                    self._raw_shadow_queue.put_nowait(("raw_beast_frame_batch", remainder, next_enqueue_mono))
-                except queue.Full:
-                    with self._stats_lock:
-                        dropped = len(remainder)
-                        self._raw_shadow_frames_pending = max(0, self._raw_shadow_frames_pending - dropped)
-                        self._raw_beast_frames_dropped_total += dropped
-                        self._raw_beast_batches_dropped_total += 1
-                        self._raw_beast_drop_reasons["requeue_full"] += dropped
-                        self._record_drop_attribution_locked(iid=None, df_type="raw_beast")
-                        self._sample_raw_shadow_queue_depth_locked()
-                break
-        wait_ms = max(0.0, (time.monotonic() - start_mono) * 1000.0)
-        return batch_frames, round(wait_ms, 3), oldest_enqueue_mono
-
-    def _raw_shadow_enqueue_drop_reason_locked(self, frame_count: int) -> str | None:
-        if not self._raw_shadow_enabled:
-            return "disabled"
-        if self._raw_shadow_primary_queue_suppress_depth > 0 and self._send_queue.qsize() >= self._raw_shadow_primary_queue_suppress_depth:
-            return "primary_backpressure"
-        if (
-            self._raw_shadow_primary_send_age_suppress_ms > 0.0
-            and self._last_primary_send_age_ms >= self._raw_shadow_primary_send_age_suppress_ms
-        ):
-            return "primary_backpressure"
-        if self._raw_shadow_max_frames_per_s > 0:
-            now_mono = time.monotonic()
-            if now_mono - self._raw_shadow_rate_window_start_mono >= 1.0:
-                self._raw_shadow_rate_window_start_mono = now_mono
-                self._raw_shadow_rate_window_frames = 0
-            if self._raw_shadow_rate_window_frames + frame_count > self._raw_shadow_max_frames_per_s:
-                return "rate_limited"
-        return None
-
-    def _raw_shadow_mark_rate_window_locked(self, frame_count: int) -> None:
-        if self._raw_shadow_max_frames_per_s <= 0:
-            return
-        now_mono = time.monotonic()
-        if now_mono - self._raw_shadow_rate_window_start_mono >= 1.0:
-            self._raw_shadow_rate_window_start_mono = now_mono
-            self._raw_shadow_rate_window_frames = 0
-        self._raw_shadow_rate_window_frames += frame_count
 
     def _collect_radar_event_batch(self, first_item: tuple) -> tuple[list[tuple], tuple | None, float]:
         batch_items = [first_item]
@@ -1300,8 +1084,6 @@ class RadarCoreClient:
     @staticmethod
     def _send_item_event_count(item: tuple) -> int:
         if item[0] == "radar_event_batch":
-            return len(item[1])
-        if item[0] == "raw_beast_frame_batch":
             return len(item[1])
         if item[0] in {"radar_event", "config_update", "reset_iid"}:
             return 1
