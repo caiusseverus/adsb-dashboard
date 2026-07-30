@@ -224,6 +224,11 @@ type SyncState struct {
 	fitEpochBasePeriodS                           float64
 	fitEpochAuthorityBasis                        string
 	residualHistory                               []residualObservation
+	residualPerICAO                               map[uint32]int
+	residualCountFrequency                        [refinementPerICAOCap + 2]int
+	residualHardInlierCount                       int
+	fitValidScratch                               []residualObservation
+	fitUnwrappedScratch                           []float64
 	df11VerificationHistory                       df11VerificationWindow
 	df11VerificationBaseScratch                   []float64
 	df11VerificationCandidateScratch              []float64
@@ -448,6 +453,7 @@ func NewSyncState(iid uint8, periodS, epochUS, phaseOffsetDeg, quality float64) 
 		UpdateEpochRejectCounts:          make(map[string]uint64),
 		icaoRejectHistory:                make(map[uint32][]float64),
 		icaoSuspiciousUntil:              make(map[uint32]float64),
+		slopeHistory:                     make([]float64, 0, slopeStdWindow),
 		FitEpochResetCountByReason:       make(map[string]uint64),
 		ObservationDropCountsByReason:    make(map[string]uint64),
 		LastAcceptedEpochUS:              epochUS,
@@ -1448,8 +1454,13 @@ func (s *SyncState) resetFitEpochLocked(reason string) {
 		s.FitDroppedOnEpochReset += dropped
 		s.FitSegmentCount++
 	}
-	s.residualHistory = nil
-	s.slopeHistory = nil
+	s.residualHistory = s.residualHistory[:0]
+	s.slopeHistory = s.slopeHistory[:0]
+	clear(s.residualPerICAO)
+	s.residualCountFrequency = [refinementPerICAOCap + 2]int{}
+	s.residualHardInlierCount = 0
+	s.fitValidScratch = s.fitValidScratch[:0]
+	s.fitUnwrappedScratch = s.fitUnwrappedScratch[:0]
 	s.FitObservationCount = 0
 	s.FitSpanS = 0
 	s.FitICAOCount = 0
@@ -1523,8 +1534,13 @@ func (s *SyncState) reacquireClearSlopeFitHistoryLocked() {
 	if dropped > 0 {
 		s.FitDroppedOnEpochReset += dropped
 	}
-	s.residualHistory = nil
-	s.slopeHistory = nil
+	s.residualHistory = s.residualHistory[:0]
+	s.slopeHistory = s.slopeHistory[:0]
+	clear(s.residualPerICAO)
+	s.residualCountFrequency = [refinementPerICAOCap + 2]int{}
+	s.residualHardInlierCount = 0
+	s.fitValidScratch = s.fitValidScratch[:0]
+	s.fitUnwrappedScratch = s.fitUnwrappedScratch[:0]
 	s.FitObservationCount = 0
 	s.FitSpanS = 0
 	s.FitICAOCount = 0
@@ -2029,37 +2045,95 @@ func (s *SyncState) appendResidualObservationLocked(
 		EpochUS: epochUS, ResidualDeg: residualDeg, NAircraft: nAircraft, RefPosAgeS: refPosAgeS,
 		ICAO: icao, Dominant: dominant, Soft: soft, Weight: weight,
 	}
-	if icao != 0 {
-		count := 0
-		for i := len(s.residualHistory) - 1; i >= 0; i-- {
+	if s.residualPerICAO == nil {
+		s.residualPerICAO = make(map[uint32]int)
+		s.residualHistory = make([]residualObservation, 0, refinementGlobalCap)
+		s.fitValidScratch = make([]residualObservation, 0, refinementGlobalCap)
+		s.fitUnwrappedScratch = make([]float64, 0, refinementGlobalCap)
+	}
+	insertAt := len(s.residualHistory)
+	if insertAt > 0 && epochUS < s.residualHistory[insertAt-1].EpochUS {
+		// Normal live and replay input is chronological. Keep rare late
+		// observations ordered so pruning and phase unwrapping agree.
+		insertAt = sort.Search(len(s.residualHistory), func(i int) bool {
+			return s.residualHistory[i].EpochUS > epochUS
+		})
+		s.residualHistory = append(s.residualHistory, residualObservation{})
+		copy(s.residualHistory[insertAt+1:], s.residualHistory[insertAt:])
+		s.residualHistory[insertAt] = obs
+	} else {
+		s.residualHistory = append(s.residualHistory, obs)
+	}
+	s.addResidualAccountingLocked(obs)
+	if icao != 0 && s.residualPerICAO[icao] > refinementPerICAOCap {
+		for i := range s.residualHistory {
 			if s.residualHistory[i].ICAO == icao {
-				count++
-				if count >= refinementPerICAOCap {
-					s.residualHistory = append(s.residualHistory[:i], s.residualHistory[i+1:]...)
-					s.FitLastEvictionReason = "per_icao_cap"
-					break
-				}
+				s.removeResidualObservationLocked(i)
+				s.FitLastEvictionReason = "per_icao_cap"
+				break
 			}
 		}
 	}
-	s.residualHistory = append(s.residualHistory, obs)
-	cutoffUS := epochUS - refinementFitWindowS*1e6
+	newestEpochUS := s.residualHistory[len(s.residualHistory)-1].EpochUS
+	cutoffUS := newestEpochUS - refinementFitWindowS*1e6
 	idx := 0
 	for idx < len(s.residualHistory) && s.residualHistory[idx].EpochUS < cutoffUS {
 		idx++
 	}
 	if idx > 0 {
-		s.residualHistory = s.residualHistory[idx:]
+		for i := 0; i < idx; i++ {
+			s.removeResidualAccountingLocked(s.residualHistory[i])
+		}
+		copy(s.residualHistory, s.residualHistory[idx:])
+		s.residualHistory = s.residualHistory[:len(s.residualHistory)-idx]
 		s.FitLastEvictionReason = "window_prune"
 	}
 	for len(s.residualHistory) > refinementGlobalCap {
-		s.residualHistory = s.residualHistory[1:]
+		s.removeResidualObservationLocked(0)
 		s.FitGlobalCapHit = true
 		s.FitLastEvictionReason = "global_cap"
 	}
 	s.FitObservationCount = len(s.residualHistory)
 	s.FitEpochObservationCount = len(s.residualHistory)
 	s.computeFitDistributionLocked()
+}
+
+func (s *SyncState) addResidualAccountingLocked(obs residualObservation) {
+	if obs.ICAO != 0 {
+		oldCount := s.residualPerICAO[obs.ICAO]
+		if oldCount > 0 {
+			s.residualCountFrequency[oldCount]--
+		}
+		newCount := oldCount + 1
+		s.residualPerICAO[obs.ICAO] = newCount
+		s.residualCountFrequency[newCount]++
+	}
+	if !obs.Soft {
+		s.residualHardInlierCount++
+	}
+}
+
+func (s *SyncState) removeResidualAccountingLocked(obs residualObservation) {
+	if obs.ICAO != 0 {
+		oldCount := s.residualPerICAO[obs.ICAO]
+		s.residualCountFrequency[oldCount]--
+		newCount := oldCount - 1
+		if newCount <= 0 {
+			delete(s.residualPerICAO, obs.ICAO)
+		} else {
+			s.residualPerICAO[obs.ICAO] = newCount
+			s.residualCountFrequency[newCount]++
+		}
+	}
+	if !obs.Soft {
+		s.residualHardInlierCount--
+	}
+}
+
+func (s *SyncState) removeResidualObservationLocked(index int) {
+	s.removeResidualAccountingLocked(s.residualHistory[index])
+	copy(s.residualHistory[index:], s.residualHistory[index+1:])
+	s.residualHistory = s.residualHistory[:len(s.residualHistory)-1]
 }
 
 func (s *SyncState) computeFitDistributionLocked() {
@@ -2074,32 +2148,41 @@ func (s *SyncState) computeFitDistributionLocked() {
 	first := s.residualHistory[0].EpochUS
 	last := s.residualHistory[len(s.residualHistory)-1].EpochUS
 	s.FitSpanS = (last - first) / 1e6
-	byICAO := map[uint32]int{}
-	for _, o := range s.residualHistory {
-		if o.ICAO != 0 {
-			byICAO[o.ICAO]++
-		}
-	}
-	s.FitICAOCount = len(byICAO)
-	if len(byICAO) == 0 {
+	s.FitICAOCount = len(s.residualPerICAO)
+	if len(s.residualPerICAO) == 0 {
 		s.FitPerICAOMin = 0
 		s.FitPerICAOMedian = 0
 		s.FitPerICAOMax = 0
 		return
 	}
-	per := make([]int, 0, len(byICAO))
-	for _, c := range byICAO {
-		per = append(per, c)
+	minCount := 0
+	maxCount := 0
+	lowerRank := (s.FitICAOCount - 1) / 2
+	upperRank := s.FitICAOCount / 2
+	lowerCount := 0
+	upperCount := 0
+	cumulative := 0
+	for count := 1; count <= refinementPerICAOCap; count++ {
+		frequency := s.residualCountFrequency[count]
+		if frequency == 0 {
+			continue
+		}
+		if minCount == 0 {
+			minCount = count
+		}
+		maxCount = count
+		nextCumulative := cumulative + frequency
+		if lowerCount == 0 && lowerRank < nextCumulative {
+			lowerCount = count
+		}
+		if upperCount == 0 && upperRank < nextCumulative {
+			upperCount = count
+		}
+		cumulative = nextCumulative
 	}
-	sort.Ints(per)
-	s.FitPerICAOMin = per[0]
-	s.FitPerICAOMax = per[len(per)-1]
-	if len(per)%2 == 0 {
-		i := len(per) / 2
-		s.FitPerICAOMedian = float64(per[i-1]+per[i]) / 2.0
-	} else {
-		s.FitPerICAOMedian = float64(per[len(per)/2])
-	}
+	s.FitPerICAOMin = minCount
+	s.FitPerICAOMax = maxCount
+	s.FitPerICAOMedian = float64(lowerCount+upperCount) / 2
 }
 
 func (s *SyncState) computeFitInlierRatio() {
@@ -2113,13 +2196,7 @@ func (s *SyncState) computeFitInlierRatio() {
 		s.FitInlierRatio = -1.0 // sentinel for "no data" — Python maps this to None
 		return
 	}
-	inlierCount := 0
-	for _, o := range s.residualHistory {
-		if !o.Soft {
-			inlierCount++
-		}
-	}
-	s.FitInlierRatio = float64(inlierCount) / float64(eligible)
+	s.FitInlierRatio = float64(s.residualHardInlierCount) / float64(eligible)
 	if s.FitInlierRatio < 0.0 {
 		s.FitInlierRatio = 0.0
 	} else if s.FitInlierRatio > 1.0 {
@@ -2352,7 +2429,7 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 		return
 	}
 
-	slope, ok, reason := fitResidualSlopeDegPerS(s.residualHistory)
+	slope, ok, reason := s.fitResidualSlopeDegPerSLocked()
 	if !ok {
 		s.CandidateDeltaS *= refinementDecayOnReject
 		s.PeriodDeltaS = s.CandidateDeltaS
@@ -2456,9 +2533,11 @@ func (s *SyncState) applyBoundedPeriodRefinement() {
 
 func (s *SyncState) updateSlopeDiagnosticsLocked(slope float64) {
 	s.ResidualSlopeEMADegPerS = (1.0-slopeEMAAlpha)*s.ResidualSlopeEMADegPerS + slopeEMAAlpha*slope
-	s.slopeHistory = append(s.slopeHistory, slope)
-	if len(s.slopeHistory) > slopeStdWindow {
-		s.slopeHistory = s.slopeHistory[len(s.slopeHistory)-slopeStdWindow:]
+	if len(s.slopeHistory) < slopeStdWindow {
+		s.slopeHistory = append(s.slopeHistory, slope)
+	} else {
+		copy(s.slopeHistory, s.slopeHistory[1:])
+		s.slopeHistory[len(s.slopeHistory)-1] = slope
 	}
 	if len(s.slopeHistory) == 0 {
 		s.ResidualSlopeStdDegPerS = 0
@@ -2481,8 +2560,32 @@ func fitResidualSlopeDegPerS(obs []residualObservation) (float64, bool, string) 
 	if len(obs) < residualFitMinObs {
 		return 0, false, "insufficient_history"
 	}
+	ordered := append([]residualObservation(nil), obs...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].EpochUS < ordered[j].EpochUS })
+	slope, ok, reason, _, _ := fitResidualSlopeDegPerSWithScratch(ordered, nil, nil)
+	return slope, ok, reason
+}
 
-	valid := make([]residualObservation, 0, len(obs))
+func (s *SyncState) fitResidualSlopeDegPerSLocked() (float64, bool, string) {
+	slope, ok, reason, valid, unwrapped := fitResidualSlopeDegPerSWithScratch(
+		s.residualHistory,
+		s.fitValidScratch[:0],
+		s.fitUnwrappedScratch[:0],
+	)
+	s.fitValidScratch = valid
+	s.fitUnwrappedScratch = unwrapped
+	return slope, ok, reason
+}
+
+func fitResidualSlopeDegPerSWithScratch(
+	obs []residualObservation,
+	valid []residualObservation,
+	unwrapped []float64,
+) (float64, bool, string, []residualObservation, []float64) {
+	if len(obs) < residualFitMinObs {
+		return 0, false, "insufficient_history", valid, unwrapped
+	}
+
 	for _, o := range obs {
 		if o.EpochUS <= 0 || math.IsNaN(o.EpochUS) || math.IsInf(o.EpochUS, 0) {
 			continue
@@ -2497,17 +2600,20 @@ func fitResidualSlopeDegPerS(obs []residualObservation) (float64, bool, string) 
 		valid = append(valid, o)
 	}
 	if len(valid) < residualFitMinObs {
-		return 0, false, "insufficient_history"
+		return 0, false, "insufficient_history", valid, unwrapped
 	}
-	sort.Slice(valid, func(i, j int) bool { return valid[i].EpochUS < valid[j].EpochUS })
 
 	t0US := valid[0].EpochUS
 	spanS := (valid[len(valid)-1].EpochUS - t0US) / 1e6
 	if spanS < residualFitMinSpanS {
-		return 0, false, "insufficient_fit_span"
+		return 0, false, "insufficient_fit_span", valid, unwrapped
 	}
 
-	unwrapped := make([]float64, len(valid))
+	if cap(unwrapped) < len(valid) {
+		unwrapped = make([]float64, len(valid))
+	} else {
+		unwrapped = unwrapped[:len(valid)]
+	}
 	unwrapped[0] = valid[0].ResidualDeg
 	prev := unwrapped[0]
 	for i := 1; i < len(valid); i++ {
@@ -2531,7 +2637,7 @@ func fitResidualSlopeDegPerS(obs []residualObservation) (float64, bool, string) 
 		sumY += w * unwrapped[i]
 	}
 	if sumW <= 0 {
-		return 0, false, "fit_degenerate"
+		return 0, false, "fit_degenerate", valid, unwrapped
 	}
 	meanT := sumT / sumW
 	meanY := sumY / sumW
@@ -2544,13 +2650,13 @@ func fitResidualSlopeDegPerS(obs []residualObservation) (float64, bool, string) 
 		den += w * dt * dt
 	}
 	if den <= 0 || math.IsNaN(den) || math.IsInf(den, 0) {
-		return 0, false, "fit_degenerate"
+		return 0, false, "fit_degenerate", valid, unwrapped
 	}
 	slope := num / den
 	if math.IsNaN(slope) || math.IsInf(slope, 0) {
-		return 0, false, "fit_invalid"
+		return 0, false, "fit_invalid", valid, unwrapped
 	}
-	return slope, true, ""
+	return slope, true, "", valid, unwrapped
 }
 
 // PredictBearing returns the predicted bearing in [0, 360) for an arrival at
