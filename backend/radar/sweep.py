@@ -4696,6 +4696,9 @@ class RadarState:
         # between pruning cycles at high DF11 rates (oldest events evicted first).
         self._iid_events: deque[tuple[float, int, str, float | None]] = deque(maxlen=_IID_EVENTS_MAX)
         self._df11_residual_events: deque[tuple[float, int, str, float | None]] = deque(maxlen=_IID_EVENTS_MAX)
+        self._df11_residual_events_by_iid: dict[
+            int, deque[tuple[float, int, str, float | None]]
+        ] = {}
         self._iid_latest_arrival_us: dict[int, float] = {}
 
         # Per-IID compact burst records: {iid: deque[BurstRecord]}
@@ -5802,7 +5805,7 @@ class RadarState:
 
             with self._lock:
                 self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
-                self._df11_residual_events.append((arrival_us, iid, icao_hex, signal_dbfs))
+                self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                 self._iid_latest_arrival_us[iid] = arrival_us
                 self._dirty_iids.add(iid)
 
@@ -5823,6 +5826,21 @@ class RadarState:
         This avoids decoding the same Beast frame twice on the decoder thread.
         """
         self.on_df11_batch([(timestamp, iid, icao_hex, signal_dbfs)])
+
+    def _append_df11_residual_event_locked(
+        self,
+        arrival_us: float,
+        iid: int,
+        icao_hex: str,
+        signal_dbfs: float | None,
+    ) -> None:
+        event = (arrival_us, iid, icao_hex, signal_dbfs)
+        self._df11_residual_events.append(event)
+        per_iid = self._df11_residual_events_by_iid.get(iid)
+        if per_iid is None:
+            per_iid = deque(maxlen=_IID_EVENTS_MAX)
+            self._df11_residual_events_by_iid[iid] = per_iid
+        per_iid.append(event)
 
     def _ensure_live_builder_state(self, iid: int) -> None:
         if iid not in self._live_bursts:
@@ -6739,7 +6757,7 @@ class RadarState:
             with self._lock:
                 for iid, icao_hex, signal_dbfs, arrival_us in prepared:
                     self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
-                    self._df11_residual_events.append((arrival_us, iid, icao_hex, signal_dbfs))
+                    self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                     self._iid_latest_arrival_us[iid] = arrival_us
                     self._dirty_iids.add(iid)
             append_s = time.perf_counter() - t_append
@@ -12485,6 +12503,11 @@ class RadarState:
                 df11_residual_cutoff_us = now_us - int(DF11_RESIDUAL_EVENT_MAX_AGE_S * 1_000_000)
                 while self._df11_residual_events and self._df11_residual_events[0][0] < df11_residual_cutoff_us:
                     self._df11_residual_events.popleft()
+                for iid, events in list(self._df11_residual_events_by_iid.items()):
+                    while events and events[0][0] < df11_residual_cutoff_us:
+                        events.popleft()
+                    if not events:
+                        del self._df11_residual_events_by_iid[iid]
                 # Burst-evidence buffer: time-prune to the same display retention so
                 # the chart can render the configured display window even if the
                 # underlying count cap would otherwise hold only ~30s of bursts.
@@ -12977,6 +13000,9 @@ class RadarState:
                 )
                 had_any = had_any or len(filtered_residual_events) != len(self._df11_residual_events)
                 self._df11_residual_events = filtered_residual_events
+            if iid in self._df11_residual_events_by_iid:
+                del self._df11_residual_events_by_iid[iid]
+                had_any = True
             if self._live_detection_buffer:
                 filtered_detections = deque(
                     (det for det in self._live_detection_buffer if det.iid != iid),
@@ -13051,6 +13077,7 @@ class RadarState:
             self._sweep_history.clear()
             self._iid_events.clear()
             self._df11_residual_events.clear()
+            self._df11_residual_events_by_iid.clear()
             self._burst_records.clear()
             self._dirty_iids.clear()
             self._iid_latest_arrival_us.clear()
@@ -14370,13 +14397,17 @@ class RadarState:
             df11_recorded_len = len(df11_recorded_buf) if df11_recorded_buf else 0
             burst_residual_seq = self._chart_burst_residual_seq.get(iid, 0)
             df11_residual_seq = self._chart_df11_residual_seq.get(iid, 0)
-            sig = self._live_sync_snapshot_sig_tuple(iid, window_s, debug_limit, sync, model,
-                                                       burst_recorded_len, df11_recorded_len,
-                                                       burst_residual_seq, df11_residual_seq)
+            sig = self._live_sync_snapshot_sig_tuple(iid, window_s, debug_limit, sync, model)
             cached = self._live_sync_snapshot_cache.get(iid)
             if cached is not None and cached[0] == sig:
                 self._live_sync_snapshot_last_cache_hit[iid] = True
-                return cached[1]
+                return self._materialise_live_sync_snapshot(
+                    cached[1],
+                    burst_recorded_len=burst_recorded_len,
+                    df11_recorded_len=df11_recorded_len,
+                    burst_residual_seq=burst_residual_seq,
+                    df11_residual_seq=df11_residual_seq,
+                )
             self._live_sync_snapshot_last_cache_hit[iid] = False
             update_history = list(self._live_period_update_history.get(iid) or [])
             slope_history = list(self._live_slope_history.get(iid) or [])
@@ -14388,8 +14419,9 @@ class RadarState:
             latest_arrival_us_for_iid = self._iid_latest_arrival_us.get(iid)
             df11_cutoff_us = (latest_arrival_us_for_iid or 0.0) - window_s * 1_000_000.0
             iid_events_for_df11 = [
-                event for event in self._df11_residual_events
-                if event[0] >= df11_cutoff_us and event[1] == iid
+                event
+                for event in self._df11_residual_events_by_iid.get(iid, ())
+                if event[0] >= df11_cutoff_us
             ]
         finally:
             hold_s = time.perf_counter() - t_hold_start
@@ -14752,13 +14784,51 @@ class RadarState:
             ))
             _annotate_sync_ownership_and_comparison(sync_state)
 
-        snapshot = {
+        snapshot_core = {
             "type": "radar_sync",
             "iid": iid,
             "sequence": sequence,
             "server_ts": time.time(),
             "window_s": window_s,
             "sync_state": sync_state,
+            "period_update_history": update_history,
+            "slope_history": slope_history,
+            "period_history": period_history,
+            **slope_target_movement,
+            **shadow_freeze_monitor,
+            "sync_horizons": sync_horizons,
+            "period_authority_transitions": authority_transitions,
+        }
+        t_wait_start = time.perf_counter()
+        self._lock.acquire()
+        wait_s = time.perf_counter() - t_wait_start
+        t_hold_start = time.perf_counter()
+        try:
+            self._live_sync_snapshot_cache[iid] = (sig, snapshot_core)
+        finally:
+            hold_s = time.perf_counter() - t_hold_start
+            self._lock.release()
+            self._record_lock_timing("get_live_sync_snapshot_cache_store", wait_s, hold_s)
+        return self._materialise_live_sync_snapshot(
+            snapshot_core,
+            burst_recorded_len=burst_recorded_len,
+            df11_recorded_len=df11_recorded_len,
+            burst_residual_seq=burst_residual_seq,
+            df11_residual_seq=df11_residual_seq,
+        )
+
+    @staticmethod
+    def _materialise_live_sync_snapshot(
+        snapshot_core: dict,
+        *,
+        burst_recorded_len: int,
+        df11_recorded_len: int,
+        burst_residual_seq: int,
+        df11_residual_seq: int,
+    ) -> dict:
+        """Attach mutable chart transport metadata to a cached state core."""
+        return {
+            **snapshot_core,
             "chart_streams": {
                 "burst_residual_seq": burst_residual_seq,
                 "df11_residual_seq": df11_residual_seq,
@@ -14767,26 +14837,8 @@ class RadarState:
                 "burst_recorded": burst_recorded_len,
                 "df11_recorded": df11_recorded_len,
             },
-            "period_update_history": update_history,
-            "slope_history": slope_history,
-            "period_history": period_history,
-            **slope_target_movement,
-            **shadow_freeze_monitor,
-            "sync_horizons": sync_horizons,
-            "period_authority_transitions": authority_transitions,
             "transport": {"source": "compact_sync_snapshot", "cached": False},
         }
-        t_wait_start = time.perf_counter()
-        self._lock.acquire()
-        wait_s = time.perf_counter() - t_wait_start
-        t_hold_start = time.perf_counter()
-        try:
-            self._live_sync_snapshot_cache[iid] = (sig, snapshot)
-        finally:
-            hold_s = time.perf_counter() - t_hold_start
-            self._lock.release()
-            self._record_lock_timing("get_live_sync_snapshot_cache_store", wait_s, hold_s)
-        return snapshot
 
     def _live_sync_snapshot_sig_tuple(
         self,
@@ -14795,15 +14847,22 @@ class RadarState:
         debug_limit: int,
         sync,
         model,
-        burst_recorded_len: int,
-        df11_recorded_len: int,
-        burst_residual_seq: int,
-        df11_residual_seq: int,
     ) -> tuple:
+        operational_contract = self._go_operational_contract_by_iid.get(iid)
+        operational_contract_sig = (
+            tuple(
+                sorted(
+                    (key, value)
+                    for key, value in operational_contract.items()
+                    if key not in {"revision", "updated_at"}
+                )
+            )
+            if isinstance(operational_contract, dict)
+            else None
+        )
         return (
             float(window_s),
             int(debug_limit),
-            self._iid_latest_arrival_us.get(iid),
             getattr(sync, "last_sync_update_ts", None) if sync is not None else None,
             getattr(sync, "period_s", None) if sync is not None else None,
             getattr(sync, "period_correction_ppm", None) if sync is not None else None,
@@ -14818,10 +14877,8 @@ class RadarState:
             getattr(sync, "fit_total_observations", 0) if sync is not None else 0,
             getattr(sync, "period_refinement_status", None) if sync is not None else None,
             self._shadow_freeze_monitor_revision_by_iid.get(iid, 0),
-            burst_recorded_len,
-            df11_recorded_len,
-            burst_residual_seq,
-            df11_residual_seq,
+            operational_contract_sig,
+            self._go_operational_contract_error_by_iid.get(iid),
         )
 
     def get_live_sync_snapshot_last_cache_hit(self, iid: int) -> bool:

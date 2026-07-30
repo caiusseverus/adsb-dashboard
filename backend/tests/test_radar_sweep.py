@@ -455,6 +455,10 @@ def test_reset_iid_clears_in_memory_learning_state():
         (2_000_000, 9, "BBBBBB", None),
         (3_000_000, 10, "CCCCCC", None),
     ])
+    state._df11_residual_events_by_iid = {
+        9: deque([(1_000_000, 9, "AAAAAA", None)]),
+        10: deque([(3_000_000, 10, "CCCCCC", None)]),
+    }
     state._models = {
         9: RadarIID(iid=9, period_s=4.0, primary_support_count=8),
         10: RadarIID(iid=10, period_s=5.0, primary_support_count=4),
@@ -483,6 +487,8 @@ def test_reset_iid_clears_in_memory_learning_state():
     assert 9 not in state._dwell_profiles
     assert 9 not in state._last_simple_sync_update_ts
     assert 9 not in state._live_icao_sync_quality
+    assert 9 not in state._df11_residual_events_by_iid
+    assert 10 in state._df11_residual_events_by_iid
     assert all(event[1] != 9 for event in state._iid_events)
     assert 10 in state._models
     assert 10 in state._burst_records
@@ -503,6 +509,9 @@ def test_reset_all_clears_sync_refinement_state():
         fm_config_epoch=401,
     )}
     state._iid_events = deque([(1_000_000, 7, "AAAAAA", None)])
+    state._df11_residual_events_by_iid = {
+        7: deque([(1_000_000, 7, "AAAAAA", None)]),
+    }
     state._burst_records = {
         7: deque([BurstRecord(iid=7, icao="AAAAAA", centroid_us=1_000_000, n_replies=2)]),
     }
@@ -536,6 +545,7 @@ def test_reset_all_clears_sync_refinement_state():
     assert state._dwell_profiles == {}
     assert state._live_icao_sync_quality == {}
     assert state._last_simple_sync_update_ts == {}
+    assert state._df11_residual_events_by_iid == {}
     assert reset_iids == [7]
 
     state.update_forward_model_from_go({
@@ -655,6 +665,8 @@ def test_on_df11_batch_marks_iids_dirty_for_rotation_updates():
 
     assert {event[1] for event in state._iid_events} == {7, 8}
     assert state._dirty_iids == {7, 8}
+    assert [event[1] for event in state._df11_residual_events_by_iid[7]] == [7]
+    assert [event[1] for event in state._df11_residual_events_by_iid[8]] == [8]
 
 
 def test_get_iid_latest_arrival_us_tracks_and_clears_per_iid():
@@ -1894,10 +1906,26 @@ def test_live_sync_snapshot_reuses_cached_payload_until_sync_inputs_change(monke
     ], maxlen=state._BURST_SYNC_TIMELINE_OBS_MAX)
 
     first = state.get_live_sync_snapshot(7, window_s=90.0, debug_limit=20)
+    state._chart_burst_residual_seq[7] = 4
+    state._chart_df11_residual_seq[7] = 9
+    state._live_burst_residual_events[7] = deque([{"seq": 4}])
+    state._live_df11_recorded_residual_events[7] = deque([{"seq": 9}])
+    state._iid_latest_arrival_us[7] = 5_000_000.0
+    first["chart_streams"]["burst_residual_seq"] = 999
+    first["buffer_sizes"]["burst_recorded"] = 999
     second = state.get_live_sync_snapshot(7, window_s=90.0, debug_limit=20)
 
-    assert first is second
+    assert first is not second
     assert first["sequence"] == second["sequence"]
+    assert state.get_live_sync_snapshot_last_cache_hit(7) is True
+    assert second["chart_streams"] == {
+        "burst_residual_seq": 4,
+        "df11_residual_seq": 9,
+    }
+    assert second["buffer_sizes"] == {
+        "burst_recorded": 1,
+        "df11_recorded": 1,
+    }
     assert first["type"] == "radar_sync"
     assert "chart_streams" in first
     assert "buffer_sizes" in first
@@ -1916,6 +1944,61 @@ def test_live_sync_snapshot_reuses_cached_payload_until_sync_inputs_change(monke
     assert first["sync_state"]["effective_period_source"] == "python_simple_sync.period_base_s"
     assert first["transport"]["source"] == "compact_sync_snapshot"
     assert not first["transport"]["cached"]
+
+    state._live_sync_states[7].period_s = 4.001
+    changed = state.get_live_sync_snapshot(7, window_s=90.0, debug_limit=20)
+
+    assert changed["sequence"] == first["sequence"] + 1
+    assert state.get_live_sync_snapshot_last_cache_hit(7) is False
+    assert changed["sync_state"]["effective_period_s"] == pytest.approx(4.001)
+
+
+def test_live_sync_snapshot_ignores_contract_emission_metadata_but_not_state():
+    state = RadarState()
+    contract = {
+        "version": "radar_operational_iid_v1",
+        "iid": 7,
+        "revision": 1,
+        "rotation_status": "SINGLE_RADAR",
+        "base_period_s": 4.0,
+        "candidate_period_s": None,
+        "locked_period_s": None,
+        "operational_period_s": None,
+        "period_source": "df_alignment",
+        "reference_icao": None,
+        "readiness_state": "candidate_refining",
+        "readiness_reason": "candidate_refining",
+        "readiness_blocking_gate": "go_readiness.refined_state_locked",
+        "owner_enabled": True,
+        "operational": False,
+        "handoff_state": "GO_REFINING",
+        "period_authority": "unavailable",
+        "sync_authority": "unavailable",
+        "phase_authority": "unavailable",
+        "usable": False,
+        "holdover": False,
+        "phase_basis": "unavailable",
+        "phase_epoch_us": None,
+        "phase_offset_deg": None,
+        "phase_timing_usable": False,
+        "phase_absolute": False,
+        "updated_at": 1_000.0,
+    }
+    state._go_operational_contract_by_iid[7] = contract
+
+    first = state.get_live_sync_snapshot(7)
+    contract["revision"] = 2
+    contract["updated_at"] = 1_001.0
+    second = state.get_live_sync_snapshot(7)
+
+    assert second["sequence"] == first["sequence"]
+    assert state.get_live_sync_snapshot_last_cache_hit(7) is True
+
+    contract["readiness_reason"] = "candidate_internal_gates_pending"
+    changed = state.get_live_sync_snapshot(7)
+
+    assert changed["sequence"] == first["sequence"] + 1
+    assert state.get_live_sync_snapshot_last_cache_hit(7) is False
 
 
 def test_canonical_period_invariant_for_python_refined_state():
@@ -5528,6 +5611,10 @@ def test_df11_residual_dots_use_retained_residual_event_history(monkeypatch):
 
 
 def test_live_sync_snapshot_exposes_df11_shadow_verification_fields(monkeypatch):
+    class UnexpectedGlobalScan(deque):
+        def __iter__(self):
+            raise AssertionError("compact snapshot scanned the global DF11 residual buffer")
+
     state = RadarState()
     state._models[8] = RadarIID(iid=8, status="SINGLE_RADAR", period_s=4.0)
     state._live_sync_states[8] = LiveSyncState(
@@ -5550,11 +5637,19 @@ def test_live_sync_snapshot_exposes_df11_shadow_verification_fields(monkeypatch)
         "phase_epoch_us": 0.0,
         "phase_offset_deg": 0.0,
     }
-    state._df11_residual_events = deque([
+    df11_events = [
         (10_000_000.0, 8, "AAAAAA", -20.0),
         (11_000_000.0, 8, "BBBBBB", -21.0),
         (12_000_000.0, 8, "CCCCCC", -22.0),
-    ], maxlen=sweep._IID_EVENTS_MAX)
+    ]
+    state._df11_residual_events = UnexpectedGlobalScan(
+        df11_events,
+        maxlen=sweep._IID_EVENTS_MAX,
+    )
+    state._df11_residual_events_by_iid[8] = deque(
+        df11_events,
+        maxlen=sweep._IID_EVENTS_MAX,
+    )
     state._iid_latest_arrival_us[8] = 12_000_000.0
 
     def fake_build_df11_residuals(**kwargs):
