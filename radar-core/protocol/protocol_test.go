@@ -458,9 +458,35 @@ func TestIIDStateRoundTrip(t *testing.T) {
 		GoDF11VerificationBaseResidualSpreadDeg:      &baseSpread,
 		GoDF11VerificationCandidateResidualSpreadDeg: &candidateSpread,
 		GoDF11VerificationCandidateBetterThanBase:    true,
-		NBurstRecords:                                212,
-		LastUpdated:                                  1714000100.0,
-		Revision:                                     7,
+		Operational: protocol.OperationalIIDState{
+			Version:            "radar_operational_iid_v1",
+			IID:                3,
+			Revision:           7,
+			RotationStatus:     "SINGLE_RADAR",
+			BasePeriodS:        &period,
+			CandidatePeriodS:   &candidateEffective,
+			LockedPeriodS:      &lockedEffective,
+			OperationalPeriodS: &operationalEffective,
+			PeriodSource:       "go_refined_drift_tracking",
+			ReferenceICAO:      &refICAO,
+			ReadinessState:     "operational",
+			ReadinessReason:    "go_runtime_operational",
+			OwnerEnabled:       true,
+			Operational:        true,
+			HandoffState:       "GO_REFINED_READY",
+			PeriodAuthority:    "go_refined",
+			SyncAuthority:      "go_runtime",
+			PhaseAuthority:     "go_runtime",
+			Usable:             true,
+			PhaseBasis:         "anchor_relative",
+			PhaseEpochUS:       &lockEpochUS,
+			PhaseOffsetDeg:     &alignmentDelta,
+			PhaseTimingUsable:  true,
+			UpdatedAt:          1714000100.0,
+		},
+		NBurstRecords: 212,
+		LastUpdated:   1714000100.0,
+		Revision:      7,
 	}
 	got := roundTrip(t, orig).(*protocol.IIDState)
 	if got.Status != orig.Status {
@@ -477,6 +503,9 @@ func TestIIDStateRoundTrip(t *testing.T) {
 	}
 	if got.SlopeSignConvention != orig.SlopeSignConvention {
 		t.Errorf("SlopeSignConvention: got %q want %q", got.SlopeSignConvention, orig.SlopeSignConvention)
+	}
+	if !reflect.DeepEqual(got.Operational, orig.Operational) {
+		t.Errorf("Operational: got %+v want %+v", got.Operational, orig.Operational)
 	}
 	if got.RefinedState != orig.RefinedState ||
 		got.RefinedStateReason != orig.RefinedStateReason ||

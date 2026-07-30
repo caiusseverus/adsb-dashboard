@@ -947,6 +947,90 @@ func TestGoHysteresisPassedReadiness(t *testing.T) {
 	}
 }
 
+func TestBuildOperationalIIDStatePublishesFinalAuthorityAndPhasePrimitives(t *testing.T) {
+	snap := readyHysteresisTestState().EmissionSnapshot()
+	snap.Status = "SINGLE_RADAR"
+	snap.SyncPresent = true
+	snap.SyncUsable = true
+	snap.SyncHoldover = false
+	snap.SyncPhaseEpochUS = 1_234_567.0
+	snap.SyncPhaseOffsetDeg = 42.5
+	readiness := goReadinessFields{
+		State:  "operational",
+		Reason: "go_runtime_operational",
+	}
+
+	got := buildOperationalIIDState(42, 9, 123.5, &snap, readiness, true)
+
+	if got.Version != operationalIIDStateVersion || got.IID != 42 || got.Revision != 9 {
+		t.Fatalf("identity=%+v", got)
+	}
+	if !got.OwnerEnabled || !got.Operational || !got.Usable || got.Holdover {
+		t.Fatalf("operational flags=%+v", got)
+	}
+	if got.HandoffState != "GO_REFINED_READY" ||
+		got.PeriodAuthority != "go_refined" ||
+		got.SyncAuthority != "go_runtime" ||
+		got.PhaseAuthority != "go_runtime" {
+		t.Fatalf("authority=%+v", got)
+	}
+	if !got.PhaseTimingUsable || got.PhaseAbsolute || got.PhaseBasis != "anchor_relative" {
+		t.Fatalf("phase primitives=%+v", got)
+	}
+	if got.PhaseEpochUS == nil || *got.PhaseEpochUS != snap.SyncPhaseEpochUS ||
+		got.PhaseOffsetDeg == nil || *got.PhaseOffsetDeg != snap.SyncPhaseOffsetDeg {
+		t.Fatalf("phase values=%+v", got)
+	}
+}
+
+func TestBuildOperationalIIDStateFailsClosedBeforePromotion(t *testing.T) {
+	snap := readyHysteresisTestState().EmissionSnapshot()
+	readiness := goReadinessFields{
+		State:        "pending_hysteresis",
+		Reason:       "go_ready_pending_hysteresis",
+		BlockingGate: "go_readiness_hysteresis",
+	}
+
+	got := buildOperationalIIDState(42, 1, 10.0, &snap, readiness, true)
+
+	if got.Operational || got.Usable {
+		t.Fatalf("pre-promotion state became usable: %+v", got)
+	}
+	if got.PeriodAuthority != "unavailable" ||
+		got.SyncAuthority != "unavailable" ||
+		got.PhaseAuthority != "unavailable" {
+		t.Fatalf("pre-promotion authority did not fail closed: %+v", got)
+	}
+	if got.HandoffState != "GO_REFINING" {
+		t.Fatalf("handoff=%q", got.HandoffState)
+	}
+}
+
+func TestBuildOperationalIIDStatePreservesExplicitLegacyOwnerMode(t *testing.T) {
+	snap := readyHysteresisTestState().EmissionSnapshot()
+	readiness := goReadinessFields{
+		State:  "operational",
+		Reason: "go_runtime_operational",
+	}
+
+	got := buildOperationalIIDState(42, 1, 10.0, &snap, readiness, false)
+
+	if got.OwnerEnabled || got.Operational || got.Usable {
+		t.Fatalf("disabled owner became operational: %+v", got)
+	}
+	if got.ReadinessState != "unavailable" ||
+		got.ReadinessReason != "operational_refiner_disabled" ||
+		got.ReadinessBlockingGate != "go_operational.enabled" {
+		t.Fatalf("disabled owner readiness=%+v", got)
+	}
+	if got.HandoffState != "BOOTSTRAPPING_PY" ||
+		got.PeriodAuthority != "py_base" ||
+		got.SyncAuthority != "py_bootstrap" ||
+		got.PhaseAuthority != "py_bootstrap" {
+		t.Fatalf("legacy owner authority=%+v", got)
+	}
+}
+
 func TestGoHysteresisUnavailableWhenPrimitiveGateBlocked(t *testing.T) {
 	e := newEngine()
 	s := iid.NewIIDState(42)
@@ -1301,8 +1385,25 @@ func TestEmitIIDStateMatchesLegacySnapshotsForCompactAndDeep(t *testing.T) {
 			if msg.CandidateDeltaS == nil || *msg.CandidateDeltaS != legacyDebug.CandidateDeltaS {
 				t.Fatalf("CandidateDeltaS=%v want %.12f", msg.CandidateDeltaS, legacyDebug.CandidateDeltaS)
 			}
+			if msg.Operational.Version != operationalIIDStateVersion ||
+				msg.Operational.IID != msg.IID ||
+				msg.Operational.Revision != msg.Revision {
+				t.Fatalf("operational contract identity=%+v outer=%d/%d", msg.Operational, msg.IID, msg.Revision)
+			}
+			if msg.Operational.OwnerEnabled ||
+				msg.Operational.Operational ||
+				msg.Operational.ReadinessState != "unavailable" ||
+				msg.Operational.ReadinessReason != "operational_refiner_disabled" {
+				t.Fatalf("default operational contract=%+v", msg.Operational)
+			}
+			assertFloat64Ptr("Operational.BasePeriodS", msg.Operational.BasePeriodS, &legacyDebug.BasePeriodS)
 
 			raw := decodeRawFrameMap(t, conn.Bytes())
+			switch raw["op"].(type) {
+			case map[string]interface{}, map[interface{}]interface{}:
+			default:
+				t.Fatalf("raw operational contract missing or malformed: %T", raw["op"])
+			}
 			_, hasFitCount := raw["foc"]
 			if hasFitCount != (tc.deep == "1") {
 				t.Fatalf("fit observation field present=%v deep=%q", hasFitCount, tc.deep)

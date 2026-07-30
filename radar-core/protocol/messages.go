@@ -166,6 +166,41 @@ type FrameReady struct {
 	Quality             string             `codec:"q"`
 }
 
+// OperationalIIDState is the small, versioned operational contract authored by
+// radar-core. Consumers must validate Version before treating any authority or
+// readiness field as canonical.
+type OperationalIIDState struct {
+	Version               string   `codec:"v"`
+	IID                   uint8    `codec:"i"`
+	Revision              uint32   `codec:"rv"`
+	RotationStatus        string   `codec:"st"`
+	BasePeriodS           *float64 `codec:"bp"`
+	CandidatePeriodS      *float64 `codec:"cp"`
+	LockedPeriodS         *float64 `codec:"lp"`
+	OperationalPeriodS    *float64 `codec:"op"`
+	PeriodSource          string   `codec:"ps"`
+	ReferenceICAO         *uint32  `codec:"rc"`
+	ReadinessState        string   `codec:"rs"`
+	ReadinessReason       string   `codec:"rr"`
+	ReadinessBlockingGate string   `codec:"bg"`
+	OwnerEnabled          bool     `codec:"oe"`
+	Operational           bool     `codec:"ok"`
+	HandoffState          string   `codec:"hs"`
+	PeriodAuthority       string   `codec:"pa"`
+	SyncAuthority         string   `codec:"sa"`
+	PhaseAuthority        string   `codec:"pha"`
+	Usable                bool     `codec:"u"`
+	Holdover              bool     `codec:"h"`
+	PhaseBasis            string   `codec:"pb"`
+	PhaseEpochUS          *float64 `codec:"pe"`
+	PhaseOffsetDeg        *float64 `codec:"po"`
+	PhaseTimingUsable     bool     `codec:"pt"`
+	PhaseAbsolute         bool     `codec:"abs"`
+	UpdatedAt             float64  `codec:"ts"`
+}
+
+type Op = OperationalIIDState
+
 // IIDState is emitted after each rotation model update for one IID.
 // Revision is a monotonically increasing counter per IID; Python discards
 // messages with a revision lower than the last seen.
@@ -413,6 +448,7 @@ type IIDState struct {
 	QualityEffectiveStatus                       string   `codec:"qes"`
 	QualityOriginalValue                         *float64 `codec:"qov"`
 	QualityEffectiveValue                        *float64 `codec:"qef"`
+	Operational                                  Op       `codec:"op"`
 	NBurstRecords                                uint16   `codec:"nb"`
 	LastUpdated                                  float64  `codec:"lu"`
 	Revision                                     uint32   `codec:"rv"`
@@ -493,6 +529,7 @@ type IIDStateCompact struct {
 	GoDF11VerificationScoreDelta           *float64 `codec:"gdfd"`
 	GoDF11VerificationBaseOnTimeCount      uint16   `codec:"gdfot"`
 	GoDF11VerificationCandidateOnTimeCount uint16   `codec:"gdfct"`
+	Operational                            Op       `codec:"op"`
 	NBurstRecords                          uint16   `codec:"nb"`
 	LastUpdated                            float64  `codec:"lu"`
 	Revision                               uint32   `codec:"rv"`

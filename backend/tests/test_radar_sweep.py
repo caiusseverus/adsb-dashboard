@@ -5097,6 +5097,223 @@ def test_update_go_iid_state_tolerates_missing_deep_diagnostics():
     assert go_sync["go_df11_verification_state"] == "unavailable"
 
 
+def _operational_iid_contract(
+    *,
+    iid: int,
+    revision: int,
+    owner_enabled: bool = True,
+    operational: bool = True,
+) -> dict:
+    if operational:
+        return {
+            "v": "radar_operational_iid_v1",
+            "i": iid,
+            "rv": revision,
+            "st": "SINGLE_RADAR",
+            "bp": 4.0,
+            "cp": 4.001,
+            "lp": 4.0005,
+            "op": 4.0005,
+            "ps": "go_refined_locked",
+            "rc": 0xABCDEF,
+            "rs": "operational",
+            "rr": "go_runtime_operational",
+            "bg": "",
+            "oe": owner_enabled,
+            "ok": owner_enabled,
+            "hs": "GO_REFINED_READY" if owner_enabled else "BOOTSTRAPPING_PY",
+            "pa": "go_refined" if owner_enabled else "py_base",
+            "sa": "go_runtime" if owner_enabled else "py_bootstrap",
+            "pha": "go_runtime" if owner_enabled else "py_bootstrap",
+            "u": owner_enabled,
+            "h": False,
+            "pb": "anchor_relative",
+            "pe": 1000.0,
+            "po": 10.0,
+            "pt": True,
+            "abs": False,
+            "ts": 2000.0,
+        }
+    return {
+        "v": "radar_operational_iid_v1",
+        "i": iid,
+        "rv": revision,
+        "st": "SINGLE_RADAR",
+        "bp": 4.0,
+        "cp": 4.001,
+        "lp": None,
+        "op": 4.0,
+        "ps": "df_alignment",
+        "rc": 0xABCDEF,
+        "rs": "pending_hysteresis",
+        "rr": "go_ready_pending_hysteresis",
+        "bg": "go_readiness_hysteresis",
+        "oe": owner_enabled,
+        "ok": False,
+        "hs": "GO_REFINING",
+        "pa": "unavailable",
+        "sa": "unavailable",
+        "pha": "unavailable",
+        "u": False,
+        "h": False,
+        "pb": "anchor_relative",
+        "pe": 1000.0,
+        "po": 10.0,
+        "pt": True,
+        "abs": False,
+        "ts": 2000.0,
+    }
+
+
+def test_operational_iid_contract_bypasses_python_handoff_and_readiness_derivation():
+    state = RadarState()
+    state._models[36] = RadarIID(
+        iid=36,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        primary_support_count=8,
+    )
+    contract = _operational_iid_contract(iid=36, revision=1)
+    state.update_go_iid_state({
+        "i": 36,
+        "sp": True,
+        "su": True,
+        "sps": 4.0005,
+        "sep": 1000.0,
+        "sod": 10.0,
+        "sq": 0.9,
+        "sj": 1.0,
+        "snf": 10,
+        "sh": False,
+        "lu": 2000.0,
+        "rv": 1,
+        "bps": 4.0,
+        "eps": 4.0005,
+        "grs": "sync_unusable",
+        "grr": "conflicting_legacy_field",
+        "op": contract,
+    })
+
+    sync = state.get_live_sync_state(36)
+    payload = state.get_live_sync_state_payload(36)
+    assert sync is not None
+    assert sync.handoff_state == "GO_REFINED_READY"
+    assert sync.period_authority == "go_refined"
+    assert sync.sync_authority == "go_runtime"
+    assert sync.phase_authority == "go_runtime"
+    assert sync.go_operational_active is True
+    assert payload["readiness_state"] == "operational"
+    assert payload["readiness_reason"] == "go_runtime_operational"
+    assert payload["readiness_source_fields"] == ["operational_contract"]
+
+    contract["pa"] = "unavailable"
+    mirrored = state.get_go_live_sync_state(36)
+    assert mirrored["operational_contract"]["period_authority"] == "go_refined"
+
+
+def test_operational_iid_contract_fails_closed_before_go_promotion():
+    state = RadarState()
+    state._models[37] = RadarIID(
+        iid=37,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        primary_support_count=8,
+    )
+    state.update_go_iid_state({
+        "i": 37,
+        "sp": True,
+        "su": True,
+        "sps": 4.0,
+        "sep": 1000.0,
+        "sod": 10.0,
+        "sq": 0.9,
+        "sj": 1.0,
+        "snf": 10,
+        "sh": False,
+        "lu": 2000.0,
+        "rv": 2,
+        "bps": 4.0,
+        "eps": 4.0,
+        "op": _operational_iid_contract(iid=37, revision=2, operational=False),
+    })
+
+    sync = state.get_live_sync_state(37)
+    assert sync is not None
+    assert sync.usable is False
+    assert sync.handoff_state == "GO_REFINING"
+    assert sync.period_authority == "unavailable"
+    assert sync.sync_authority == "unavailable"
+    assert sync.phase_authority == "unavailable"
+    assert state.is_go_operational(37) is False
+
+
+def test_operational_iid_contract_rejects_unknown_version_and_mismatched_identity():
+    valid = _operational_iid_contract(iid=38, revision=3)
+    assert sweep._normalise_operational_iid_contract(
+        {**valid, "v": "radar_operational_iid_v2"},
+        expected_iid=38,
+        expected_revision=3,
+    ) is None
+    assert sweep._normalise_operational_iid_contract(
+        {**valid, "i": 39},
+        expected_iid=38,
+        expected_revision=3,
+    ) is None
+    assert sweep._normalise_operational_iid_contract(
+        {**valid, "abs": True},
+        expected_iid=38,
+        expected_revision=3,
+    ) is None
+    assert sweep._normalise_operational_iid_contract(
+        {**valid, "u": False},
+        expected_iid=38,
+        expected_revision=3,
+    ) is None
+
+
+def test_present_invalid_operational_contract_does_not_activate_legacy_authority():
+    state = RadarState()
+    state._models[39] = RadarIID(
+        iid=39,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        primary_support_count=8,
+    )
+    invalid = {
+        **_operational_iid_contract(iid=39, revision=1),
+        "v": "radar_operational_iid_v2",
+    }
+    state.update_go_iid_state({
+        "i": 39,
+        "sp": True,
+        "su": True,
+        "sps": 4.0005,
+        "sep": 1000.0,
+        "sod": 10.0,
+        "sq": 0.9,
+        "sj": 1.0,
+        "snf": 10,
+        "sh": False,
+        "lu": 2000.0,
+        "rv": 1,
+        "bps": 4.0,
+        "eps": 4.0005,
+        "op": invalid,
+    })
+
+    sync = state.get_live_sync_state(39)
+    payload = state.get_live_sync_state_payload(39)
+    assert sync is not None
+    assert sync.usable is False
+    assert sync.handoff_state == "UNAVAILABLE"
+    assert sync.period_authority == "unavailable"
+    assert sync.sync_authority == "unavailable"
+    assert sync.phase_authority == "unavailable"
+    assert payload["readiness_state"] == "unavailable"
+    assert payload["readiness_reason"] == "invalid_operational_contract"
+    assert payload["readiness_blocking_gate"] == "go_operational.contract_valid"
+
+
 def test_update_go_burst_fired_bridges_aligned_obs_and_calls_solver(monkeypatch):
     """Go burst events bridge into _live_aligned_burst_obs and trigger the
     Python sync solver when geometry and period are available and the burst is

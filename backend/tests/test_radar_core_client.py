@@ -1119,6 +1119,33 @@ def test_frame_ready_output_config_is_sent_for_each_connection_generation():
     assert client.stats()["frame_ready_output_configs_sent_total"] == 2
 
 
+def test_connection_configs_include_operational_owner_for_each_generation():
+    client = RadarCoreClient(
+        "/tmp/unused-radar-core.sock",
+        frame_ready_output_enabled=False,
+        operational_refiner_enabled=True,
+    )
+    wire = io.BytesIO()
+
+    assert client._send_connection_configs(wire, generation=1) is True
+    assert client._send_connection_configs(wire, generation=2) is True
+
+    wire.seek(0)
+    messages = [
+        P.dispatch(P.read_frame(wire))
+        for _ in range(4)
+    ]
+    assert messages == [
+        {"t": P.MSG_CONFIG_UPDATE, "k": "FRAME_READY_OUTPUT_ENABLED", "v": False},
+        {"t": P.MSG_CONFIG_UPDATE, "k": "OPERATIONAL_REFINER_ENABLED", "v": True},
+        {"t": P.MSG_CONFIG_UPDATE, "k": "FRAME_READY_OUTPUT_ENABLED", "v": False},
+        {"t": P.MSG_CONFIG_UPDATE, "k": "OPERATIONAL_REFINER_ENABLED", "v": True},
+    ]
+    stats = client.stats()
+    assert stats["frame_ready_output_configs_sent_total"] == 2
+    assert stats["operational_refiner_configs_sent_total"] == 2
+
+
 def test_drain_pending_positions_sends_to_wire(tmp_path):
     sock_path = str(tmp_path / "radar-core.sock")
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

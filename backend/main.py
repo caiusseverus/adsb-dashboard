@@ -144,6 +144,7 @@ if config.RADAR_CORE_ENABLED:
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
+        operational_refiner_enabled=config.RADAR_SYNC_GO_REFINER_OPERATIONAL,
         raw_shadow_enabled=config.RADAR_CORE_RAW_BEAST_SHADOW_ENABLED,
         raw_shadow_queue_max_batches=config.RADAR_CORE_RAW_BEAST_SHADOW_QUEUE_MAX_BATCHES,
         raw_shadow_batch_max_frames=config.RADAR_CORE_RAW_BEAST_SHADOW_BATCH_MAX_FRAMES,

@@ -1940,6 +1940,7 @@ func floatPtr(v *float64) *float64 {
 }
 
 const goReadinessSourceVersion = "go_readiness_stage_c_v1"
+const operationalIIDStateVersion = "radar_operational_iid_v1"
 const goOperationalHysteresisRequiredConsecutive = 3
 
 type goReadinessFields struct {
@@ -2216,6 +2217,101 @@ func deriveGoReadinessFields(s *iid.IIDState, syncPresent bool, syncHoldover boo
 	return deriveGoReadinessFieldsFromSnapshot(&snap, syncPresent, syncHoldover, hysteresis)
 }
 
+func buildOperationalIIDState(
+	iidNum uint8,
+	revision uint32,
+	updatedAt float64,
+	snap *iid.DebugSnapshot,
+	readiness goReadinessFields,
+	ownerEnabled bool,
+) protocol.OperationalIIDState {
+	operationalReadiness := readiness
+	phaseTimingUsable := snap.SyncPresent &&
+		snap.SyncUsable &&
+		!snap.SyncHoldover &&
+		snap.SyncPhaseEpochUS > 0 &&
+		!math.IsNaN(snap.SyncPhaseEpochUS) &&
+		!math.IsInf(snap.SyncPhaseEpochUS, 0) &&
+		!math.IsNaN(snap.SyncPhaseOffsetDeg) &&
+		!math.IsInf(snap.SyncPhaseOffsetDeg, 0)
+	handoffState := "UNAVAILABLE"
+	if snap.BasePeriodS > 0 {
+		handoffState = "GO_REFINING"
+	}
+	periodAuthority := "unavailable"
+	syncAuthority := "unavailable"
+	phaseAuthority := "unavailable"
+	usable := false
+	operational := false
+	if !ownerEnabled {
+		operationalReadiness = goReadinessFields{
+			State:        "unavailable",
+			Reason:       "operational_refiner_disabled",
+			BlockingGate: "go_operational.enabled",
+		}
+		handoffState = "BOOTSTRAPPING_PY"
+		if snap.BasePeriodS > 0 {
+			periodAuthority = "py_base"
+			syncAuthority = "py_bootstrap"
+			phaseAuthority = "py_bootstrap"
+		}
+	} else if readiness.State == "operational" {
+		handoffState = "GO_REFINED_READY"
+		periodAuthority = "go_refined"
+		syncAuthority = "go_runtime"
+		if phaseTimingUsable {
+			phaseAuthority = "go_runtime"
+		}
+		usable = true
+		operational = true
+	} else if readiness.State == "holdover" {
+		handoffState = "HOLDOVER"
+		periodAuthority = "holdover"
+		syncAuthority = "holdover"
+		phaseAuthority = "holdover"
+	}
+	phaseBasis := "unavailable"
+	var phaseEpochUS, phaseOffsetDeg *float64
+	if phaseTimingUsable {
+		phaseBasis = "anchor_relative"
+		phaseEpochUS = floatPtr(&snap.SyncPhaseEpochUS)
+		phaseOffsetDeg = floatPtr(&snap.SyncPhaseOffsetDeg)
+	}
+	var referenceICAO *uint32
+	if snap.HasRefICAO {
+		referenceICAO = &snap.RefICAO
+	}
+	return protocol.OperationalIIDState{
+		Version:               operationalIIDStateVersion,
+		IID:                   iidNum,
+		Revision:              revision,
+		RotationStatus:        snap.Status,
+		BasePeriodS:           positiveFloatPtr(&snap.BasePeriodS),
+		CandidatePeriodS:      positiveFloatPtr(&snap.CandidateEffectivePeriodS),
+		LockedPeriodS:         positiveFloatPtr(&snap.LockedEffectivePeriodS),
+		OperationalPeriodS:    positiveFloatPtr(&snap.OperationalEffectivePeriodS),
+		PeriodSource:          snap.OperationalPeriodSource,
+		ReferenceICAO:         referenceICAO,
+		ReadinessState:        operationalReadiness.State,
+		ReadinessReason:       operationalReadiness.Reason,
+		ReadinessBlockingGate: operationalReadiness.BlockingGate,
+		OwnerEnabled:          ownerEnabled,
+		Operational:           operational,
+		HandoffState:          handoffState,
+		PeriodAuthority:       periodAuthority,
+		SyncAuthority:         syncAuthority,
+		PhaseAuthority:        phaseAuthority,
+		Usable:                usable,
+		Holdover:              operationalReadiness.State == "holdover",
+		PhaseBasis:            phaseBasis,
+		PhaseEpochUS:          phaseEpochUS,
+		PhaseOffsetDeg:        phaseOffsetDeg,
+		PhaseTimingUsable:     phaseTimingUsable,
+		PhaseAbsolute:         false,
+		UpdatedAt:             updatedAt,
+	}
+}
+
 func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint16) {
 	tEmit := time.Now()
 	defer func() {
@@ -2267,6 +2363,15 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 	_, goHysteresisGateReady, goHysteresisGateReason := deriveGoPrimitiveReadinessFromSnapshot(snapPtr, syncPresent, syncHoldover)
 	goHysteresis := e.updateGoHysteresisDiagnostics(iidNum, goHysteresisGateReady, goHysteresisGateReason)
 	goReadiness := deriveGoReadinessFieldsFromSnapshot(snapPtr, syncPresent, syncHoldover, goHysteresis)
+	updatedAt := rcclock.UnixSeconds()
+	operational := buildOperationalIIDState(
+		iidNum,
+		rev,
+		updatedAt,
+		snapPtr,
+		goReadiness,
+		rcconfig.Get().OperationalRefinerEnabled,
+	)
 	var goReacquireRefPosAgeS *float64
 	if snap.ReacquireRefPositionPresent {
 		goReacquireRefPosAgeS = &snap.ReacquireRefPosAgeS
@@ -2523,8 +2628,9 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 			QualityEffectiveStatus:                       snapQualityEffectiveStatus(snapPtr),
 			QualityOriginalValue:                         snapQualityOriginalValue(snapPtr),
 			QualityEffectiveValue:                        snapQualityEffectiveValue(snapPtr),
+			Operational:                                  operational,
 			NBurstRecords:                                nBurstRecords,
-			LastUpdated:                                  rcclock.UnixSeconds(),
+			LastUpdated:                                  updatedAt,
 			Revision:                                     rev,
 		}
 		e.writer.SendIIDState(msg)
@@ -2601,8 +2707,9 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 			GoDF11VerificationScoreDelta:           floatPtr(&snap.GoDF11VerificationScoreDelta),
 			GoDF11VerificationBaseOnTimeCount:      uint16(minInt(snap.GoDF11VerificationBaseOnTimeCount, 65535)),
 			GoDF11VerificationCandidateOnTimeCount: uint16(minInt(snap.GoDF11VerificationCandidateOnTimeCount, 65535)),
+			Operational:                            operational,
 			NBurstRecords:                          nBurstRecords,
-			LastUpdated:                            rcclock.UnixSeconds(),
+			LastUpdated:                            updatedAt,
 			Revision:                               rev,
 		}
 		e.writer.Send(msg)

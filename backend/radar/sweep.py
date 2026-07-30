@@ -1681,6 +1681,36 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
     This is serialization-only attribution; it must not change runtime gating
     or promotion decisions.
     """
+    operational_contract_error = str(payload.get("operational_contract_error") or "")
+    if operational_contract_error:
+        typed_readiness = build_stage10_readiness(payload)
+        return {
+            "readiness_state": "unavailable",
+            "readiness_reason": operational_contract_error,
+            "readiness_blocking_gate": "go_operational.contract_valid",
+            "readiness_source_fields": ["operational_contract_error"],
+            "readiness": typed_readiness,
+            "period_readiness": typed_readiness["period"],
+            "phase_readiness": typed_readiness["phase"],
+        }
+
+    operational_contract = payload.get("operational_contract")
+    if isinstance(operational_contract, dict):
+        state = str(operational_contract.get("readiness_state") or "")
+        reason = str(operational_contract.get("readiness_reason") or "")
+        blocking_gate = str(operational_contract.get("readiness_blocking_gate") or "")
+        if state and reason:
+            typed_readiness = build_stage10_readiness(payload)
+            return {
+                "readiness_state": state,
+                "readiness_reason": reason,
+                "readiness_blocking_gate": blocking_gate or None,
+                "readiness_source_fields": ["operational_contract"],
+                "readiness": typed_readiness,
+                "period_readiness": typed_readiness["period"],
+                "phase_readiness": typed_readiness["phase"],
+            }
+
     typed_readiness = build_stage10_readiness(payload)
     raw_blocking_gate = str(payload.get("go_operational_blocking_gate") or payload.get("blocking_gate") or "")
     handoff_state = str(payload.get("handoff_state") or "")
@@ -1807,6 +1837,201 @@ def _derive_stage10_readiness_fields(payload: dict) -> dict:
     if not go_operational_enabled:
         return _result("unavailable", handoff_reason or "operational_refiner_disabled", "go_operational_enabled")
     return _result("unknown", handoff_reason or "go_state_unclassified", "handoff_state", "handoff_reason")
+
+
+_OPERATIONAL_IID_VERSION = "radar_operational_iid_v1"
+_OPERATIONAL_READINESS_STATES = frozenset({
+    "unavailable",
+    "sync_unusable",
+    "base_only",
+    "candidate_refining",
+    "candidate_observing",
+    "candidate_verifying",
+    "refined_degraded",
+    "holdover",
+    "pending_hysteresis",
+    "hysteresis_not_started",
+    "operational",
+    "not_go_owned_yet",
+})
+_OPERATIONAL_HANDOFF_STATES = frozenset({
+    "UNAVAILABLE",
+    "BOOTSTRAPPING_PY",
+    "BASE_PERIOD_READY",
+    "GO_REFINING",
+    "GO_REFINED_READY",
+    "HOLDOVER",
+})
+_OPERATIONAL_AUTHORITIES = frozenset({
+    "unavailable",
+    "py_base",
+    "py_bootstrap",
+    "go_refined",
+    "go_runtime",
+    "holdover",
+})
+
+
+def _normalise_operational_iid_contract(
+    entry: object,
+    *,
+    expected_iid: int,
+    expected_revision: int,
+) -> dict | None:
+    """Validate and detach the Go-authored operational IID contract."""
+    if not isinstance(entry, dict) or entry.get("v") != _OPERATIONAL_IID_VERSION:
+        return None
+    try:
+        iid = int(entry["i"])
+        revision = int(entry["rv"])
+        updated_at = float(entry["ts"])
+        if iid != expected_iid or revision != expected_revision:
+            return None
+        if not _math.isfinite(updated_at) or updated_at < 0.0:
+            return None
+
+        readiness_state = str(entry["rs"])
+        readiness_reason = str(entry["rr"])
+        blocking_gate = str(entry.get("bg") or "")
+        handoff_state = str(entry["hs"])
+        period_authority = str(entry["pa"])
+        sync_authority = str(entry["sa"])
+        phase_authority = str(entry["pha"])
+        phase_basis = str(entry["pb"])
+        if readiness_state not in _OPERATIONAL_READINESS_STATES or not readiness_reason:
+            return None
+        if handoff_state not in _OPERATIONAL_HANDOFF_STATES:
+            return None
+        if any(
+            authority not in _OPERATIONAL_AUTHORITIES
+            for authority in (period_authority, sync_authority, phase_authority)
+        ):
+            return None
+        if phase_basis not in {"unavailable", "anchor_relative"}:
+            return None
+
+        def _period(key: str) -> float | None:
+            value = entry.get(key)
+            if value is None:
+                return None
+            parsed = float(value)
+            if not _math.isfinite(parsed) or parsed <= 0.0:
+                raise ValueError(key)
+            return parsed
+
+        owner_enabled = entry.get("oe")
+        operational = entry.get("ok")
+        usable = entry.get("u")
+        holdover = entry.get("h")
+        phase_timing_usable = entry.get("pt")
+        phase_absolute = entry.get("abs")
+        if any(
+            not isinstance(value, bool)
+            for value in (
+                owner_enabled,
+                operational,
+                usable,
+                holdover,
+                phase_timing_usable,
+                phase_absolute,
+            )
+        ):
+            return None
+        if phase_absolute:
+            return None
+
+        phase_epoch_us = entry.get("pe")
+        phase_offset_deg = entry.get("po")
+        if phase_timing_usable:
+            phase_epoch_us = float(phase_epoch_us)
+            phase_offset_deg = float(phase_offset_deg)
+            if (
+                phase_basis != "anchor_relative"
+                or not _math.isfinite(phase_epoch_us)
+                or phase_epoch_us <= 0.0
+                or not _math.isfinite(phase_offset_deg)
+            ):
+                return None
+        elif phase_epoch_us is not None or phase_offset_deg is not None or phase_basis != "unavailable":
+            return None
+
+        expected_operational = owner_enabled and readiness_state == "operational"
+        expected_holdover = owner_enabled and readiness_state == "holdover"
+        if operational != expected_operational or usable != expected_operational:
+            return None
+        if holdover != expected_holdover:
+            return None
+        if operational and (
+            period_authority != "go_refined"
+            or sync_authority != "go_runtime"
+        ):
+            return None
+        if holdover and (
+            usable
+            or any(
+                authority != "holdover"
+                for authority in (period_authority, sync_authority, phase_authority)
+            )
+        ):
+            return None
+        if owner_enabled and not operational and not holdover and any(
+            authority != "unavailable"
+            for authority in (period_authority, sync_authority, phase_authority)
+        ):
+            return None
+        if not owner_enabled:
+            if (
+                readiness_state != "unavailable"
+                or readiness_reason != "operational_refiner_disabled"
+                or blocking_gate != "go_operational.enabled"
+                or handoff_state != "BOOTSTRAPPING_PY"
+            ):
+                return None
+            legacy_authorities = (
+                (period_authority, sync_authority, phase_authority)
+                in {
+                    ("unavailable", "unavailable", "unavailable"),
+                    ("py_base", "py_bootstrap", "py_bootstrap"),
+                }
+            )
+            if not legacy_authorities:
+                return None
+
+        reference_icao = int(entry["rc"]) if entry.get("rc") is not None else None
+        if reference_icao is not None and not 0 <= reference_icao <= 0xFFFFFF:
+            return None
+
+        return {
+            "version": _OPERATIONAL_IID_VERSION,
+            "iid": iid,
+            "revision": revision,
+            "rotation_status": str(entry.get("st") or ""),
+            "base_period_s": _period("bp"),
+            "candidate_period_s": _period("cp"),
+            "locked_period_s": _period("lp"),
+            "operational_period_s": _period("op"),
+            "period_source": str(entry.get("ps") or ""),
+            "reference_icao": reference_icao,
+            "readiness_state": readiness_state,
+            "readiness_reason": readiness_reason,
+            "readiness_blocking_gate": blocking_gate or None,
+            "owner_enabled": owner_enabled,
+            "operational": operational,
+            "handoff_state": handoff_state,
+            "period_authority": period_authority,
+            "sync_authority": sync_authority,
+            "phase_authority": phase_authority,
+            "usable": usable,
+            "holdover": holdover,
+            "phase_basis": phase_basis,
+            "phase_epoch_us": phase_epoch_us,
+            "phase_offset_deg": phase_offset_deg,
+            "phase_timing_usable": phase_timing_usable,
+            "phase_absolute": False,
+            "updated_at": updated_at,
+        }
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
 
 
 _SYNC_FIELD_SOURCE_MARKERS = {
@@ -3180,6 +3405,16 @@ def _live_sync_state_to_dict(
         "go_readiness_reason": (go_sync or {}).get("go_readiness_reason") if isinstance(go_sync, dict) else None,
         "go_readiness_blocking_gate": (go_sync or {}).get("go_readiness_blocking_gate") if isinstance(go_sync, dict) else None,
         "go_readiness_source_version": (go_sync or {}).get("go_readiness_source_version") if isinstance(go_sync, dict) else None,
+        "operational_contract": (
+            dict(go_sync["operational_contract"])
+            if isinstance(go_sync, dict) and isinstance(go_sync.get("operational_contract"), dict)
+            else None
+        ),
+        "operational_contract_error": (
+            str(go_sync.get("operational_contract_error") or "")
+            if isinstance(go_sync, dict)
+            else ""
+        ) or None,
         "go_df11_verification_state": (go_sync or {}).get("go_df11_verification_state") if isinstance(go_sync, dict) else None,
         "go_df11_verification_reason": (go_sync or {}).get("go_df11_verification_reason") if isinstance(go_sync, dict) else None,
         "go_df11_verification_confidence": (go_sync or {}).get("go_df11_verification_confidence") if isinstance(go_sync, dict) else None,
@@ -4429,6 +4664,8 @@ class RadarState:
         self._GO_EVIDENCE_EVENTS_MAX = 60_000
         self._GO_SWEEP_FRAMES_MAX = 256
         self._go_sync_states_by_iid: dict[int, dict] = {}
+        self._go_operational_contract_by_iid: dict[int, dict] = {}
+        self._go_operational_contract_error_by_iid: dict[int, str] = {}
         self._go_operational_by_iid: dict[int, bool] = {}
         self._go_operational_ready_streak_by_iid: dict[int, int] = {}
         self._go_operational_ready_streak_started_ts_by_iid: dict[int, float] = {}
@@ -7619,6 +7856,11 @@ class RadarState:
                     float(entry["quality_effective_value"])
                     if entry.get("quality_effective_value") is not None else None
                 ),
+                "operational_contract": (
+                    dict(entry["operational_contract"])
+                    if isinstance(entry.get("operational_contract"), dict)
+                    else None
+                ),
             }
             payload.update({
                 key: value
@@ -8593,6 +8835,50 @@ class RadarState:
     def _apply_go_handoff_state_locked(self, iid: int) -> None:
         sync = self._live_sync_states.get(iid)
         if sync is None or str(getattr(sync, "source", "") or "") != "go_frame_sync":
+            return
+        contract_error = self._go_operational_contract_error_by_iid.get(iid)
+        if contract_error:
+            sync.usable = False
+            sync.holdover = False
+            sync.go_operational_enabled = False
+            sync.go_operational_active = False
+            sync.blocking_gate = "go_operational.contract_valid"
+            sync.phase_basis = "unavailable"
+            sync.phase_is_absolute = False
+            sync.phase_absolute_available = False
+            self._go_operational_by_iid[iid] = False
+            self._set_handoff_state_locked(
+                iid,
+                sync,
+                handoff_state="UNAVAILABLE",
+                handoff_reason=contract_error,
+                handoff_gate_failures={},
+                period_authority="unavailable",
+                sync_authority="unavailable",
+                phase_authority="unavailable",
+            )
+            return
+        operational = self._go_operational_contract_by_iid.get(iid)
+        if isinstance(operational, dict):
+            sync.usable = bool(operational["usable"])
+            sync.holdover = bool(operational["holdover"])
+            sync.go_operational_enabled = bool(operational["owner_enabled"])
+            sync.go_operational_active = bool(operational["operational"])
+            sync.blocking_gate = operational.get("readiness_blocking_gate")
+            self._go_operational_by_iid[iid] = bool(operational["operational"])
+            sync.phase_basis = str(operational["phase_basis"])
+            sync.phase_is_absolute = False
+            sync.phase_absolute_available = False
+            self._set_handoff_state_locked(
+                iid,
+                sync,
+                handoff_state=str(operational["handoff_state"]),
+                handoff_reason=str(operational["readiness_reason"]),
+                handoff_gate_failures={},
+                period_authority=str(operational["period_authority"]),
+                sync_authority=str(operational["sync_authority"]),
+                phase_authority=str(operational["phase_authority"]),
+            )
             return
         py_gates = self._evaluate_python_base_validity_gates_locked(iid)
         go_gates = self._evaluate_go_readiness_gates_locked(iid, py_gates.get("python_base_period_s"))
@@ -9579,6 +9865,20 @@ class RadarState:
                 return
             if revision:
                 self._go_iid_state_revision[iid] = revision
+            operational_contract = _normalise_operational_iid_contract(
+                iid_state.get("op"),
+                expected_iid=iid,
+                expected_revision=revision,
+            )
+            if operational_contract is not None:
+                self._go_operational_contract_by_iid[iid] = operational_contract
+                self._go_operational_contract_error_by_iid.pop(iid, None)
+            else:
+                self._go_operational_contract_by_iid.pop(iid, None)
+                if "op" in iid_state:
+                    self._go_operational_contract_error_by_iid[iid] = "invalid_operational_contract"
+                else:
+                    self._go_operational_contract_error_by_iid.pop(iid, None)
             go_sync = self._normalise_go_sync_state({
                 "sync_state_present": iid_state.get("sp"),
                 "sync_state_usable": iid_state.get("su"),
@@ -9817,6 +10117,7 @@ class RadarState:
                 "quality_effective_status": iid_state.get("qes"),
                 "quality_original_value": iid_state.get("qov"),
                 "quality_effective_value": iid_state.get("qef"),
+                "operational_contract": operational_contract,
             })
             if go_sync is not None:
                 # Carry forward last_update_epoch_* exclusion counters from any
@@ -12631,6 +12932,12 @@ class RadarState:
             if iid in self._go_sync_states_by_iid:
                 del self._go_sync_states_by_iid[iid]
                 had_any = True
+            if iid in self._go_operational_contract_by_iid:
+                del self._go_operational_contract_by_iid[iid]
+                had_any = True
+            if iid in self._go_operational_contract_error_by_iid:
+                del self._go_operational_contract_error_by_iid[iid]
+                had_any = True
             if iid in self._go_multi_sync_admission_by_iid:
                 del self._go_multi_sync_admission_by_iid[iid]
                 had_any = True
@@ -12801,6 +13108,8 @@ class RadarState:
             self._go_sweep_frames_by_iid.clear()
             self._go_sweep_frames_revision.clear()
             self._go_sync_states_by_iid.clear()
+            self._go_operational_contract_by_iid.clear()
+            self._go_operational_contract_error_by_iid.clear()
             self._go_multi_sync_admission_by_iid.clear()
             self._go_sync_diagnostic_history_revision.clear()
             self._compact_sync_debug_by_iid.clear()
@@ -16318,13 +16627,28 @@ class RadarState:
     def get_go_live_sync_state(self, iid: int) -> dict | None:
         """Return the compact mirrored Go sync state for one IID, or None."""
         state = self._go_sync_states_by_iid.get(iid)
-        if state is None:
+        operational = self._go_operational_contract_by_iid.get(iid)
+        contract_error = self._go_operational_contract_error_by_iid.get(iid)
+        if state is None and operational is None and contract_error is None:
             return None
-        return dict(state)
+        result = dict(state or {})
+        if operational is not None:
+            result["operational_contract"] = dict(operational)
+        if contract_error is not None:
+            result["operational_contract_error"] = contract_error
+        return result
 
     def get_all_go_live_sync_states(self) -> dict[int, dict]:
         """Return a snapshot of compact mirrored Go sync state for all IIDs."""
-        return {iid: dict(state) for iid, state in self._go_sync_states_by_iid.items()}
+        iids = (
+            set(self._go_sync_states_by_iid)
+            | set(self._go_operational_contract_by_iid)
+            | set(self._go_operational_contract_error_by_iid)
+        )
+        return {
+            iid: self.get_go_live_sync_state(iid) or {}
+            for iid in iids
+        }
 
     def get_py_shadow_sync_state(self, iid: int) -> dict | None:
         """Return Python shadow refinement data for one IID, or None."""
