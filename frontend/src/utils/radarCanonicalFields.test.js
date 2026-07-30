@@ -24,8 +24,8 @@ describe('RadarPage canonical period field enforcement', () => {
     const alignmentCompatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
     assert.notStrictEqual(alignmentCompatibilityStart, -1)
     const operationalAlignmentSource = alignmentSource.slice(0, alignmentCompatibilityStart)
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMDataFunnel')
-    const fmSource = sourceBetween('function FMStatusPanel(', 'function AirportHypothesisTable')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
+    const fmSource = sourceBetween('function FMStatusPanel(', 'const STRIP_COLOURS')
     const operationalSources = [
       liveStreamSource,
       iidTableSource,
@@ -69,7 +69,7 @@ describe('RadarPage canonical period field enforcement', () => {
   })
 
   it('fails closed when canonical live timing authority is unavailable', () => {
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMDataFunnel')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
     const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 

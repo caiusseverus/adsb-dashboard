@@ -93,10 +93,44 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.doesNotMatch(controller, /useTimingEventStream/)
 
   const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
-  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'function FMDataFunnel(')
+  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'function FMStatusPanel(')
   assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
+})
+
+test('dead radar panels and their private polling paths stay removed', () => {
+  for (const symbol of [
+    'useSelectedIidPageState',
+    'TdoaDiagnosticsPanel',
+    'rollingHistoryRef',
+    'PipelineHealthBar',
+    'usePipelineHealth',
+    'useAllPipelineHealth',
+    'ReferenceAircraftPanel',
+    'useReferenceAircraft',
+    'AirportHypothesisTable',
+    'useAirportHypothesis',
+    'FMDataFunnel',
+    'ConvergencePlot',
+    'useFmConvergence',
+    'healthIcon',
+    'stageIcon',
+  ]) {
+    assert.doesNotMatch(radarPage, new RegExp(`\\b${symbol}\\b`))
+  }
+
+  for (const path of [
+    '/pipeline-health',
+    '/reference-aircraft',
+    '/airport-hypothesis',
+    '/fm-convergence',
+  ]) {
+    assert.doesNotMatch(radarPage, new RegExp(path))
+  }
+
+  assert.match(radarPage, /function sourceColor\(/)
+  assert.match(radarPage, /\/fm-diagnostics/)
 })
 
 test('residual histories use one bounded view model and canvas point layers', () => {
