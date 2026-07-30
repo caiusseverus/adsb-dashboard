@@ -34,10 +34,6 @@ def _model(**overrides):
         "fm_cep_m": None,
         "fm_source": None,
         "fm_n_observations": 0,
-        "lat": None,
-        "lon": None,
-        "cep_m": None,
-        "n_pairs": 0,
         "last_updated": 0.0,
         "multi_radar_flag": False,
     }
@@ -67,7 +63,7 @@ def test_resolver_returns_typed_manual_authority_and_metadata():
     assert result.provenance["note"] == "surveyed"
 
 
-def test_resolver_ranks_canonical_automatic_candidates_and_excludes_multi_tdoa():
+def test_resolver_ranks_canonical_automatic_candidates():
     updated_at = time.time()
     model = _model(
         ci_lat=51.1,
@@ -91,10 +87,6 @@ def test_resolver_ranks_canonical_automatic_candidates_and_excludes_multi_tdoa()
         fm_config_epoch=7,
         fm_solve_epoch=3,
         position_config_epoch=7,
-        lat=51.3,
-        lon=-0.3,
-        cep_m=100.0,
-        multi_radar_flag=True,
         last_updated=1300.0,
     )
 
@@ -149,24 +141,6 @@ def test_ci_authority_fails_closed_for_stale_missing_or_wrong_epoch_metadata():
         assert candidate.valid is False
         assert candidate.provenance["ineligible_reason"] == reason
         assert resolver.resolve(_model(**(base | overrides))).source == "none"
-
-
-def test_disabled_tdoa_coordinates_remain_diagnostic_only():
-    model = _model(
-        lat=51.3,
-        lon=-0.3,
-        cep_m=100.0,
-        n_pairs=20,
-        last_updated=1000.0,
-    )
-
-    candidate = get_radar_position_candidates(model)[0]
-
-    assert candidate.source == "tdoa"
-    assert candidate.valid is False
-    assert candidate.quality == "solver_disabled"
-    assert candidate.provenance["ineligible_reason"] == "solver_disabled"
-    assert resolve_radar_position(model).source == "none"
 
 
 def test_resolver_fails_closed_for_unresolvable_and_invalid_coordinates():

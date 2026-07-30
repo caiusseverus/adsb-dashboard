@@ -489,7 +489,7 @@ def test_geographic_phase_calibration_stale_demotes(tmp_path):
 
 def test_get_iid_data_path_diagnostics_endpoint_reports_compact_counters():
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
     state._go_evidence_events = deque([
         {"kind": "burst_fired", "iid": 7, "icao": "AAAAAA", "arrival_us": 4_000_000.0, "wall_ts": 1_000.0},
     ], maxlen=state._GO_EVIDENCE_EVENTS_MAX)
@@ -1659,8 +1659,6 @@ def test_get_iid_sweeps_suppresses_azimuth_for_non_localisable_iid(monkeypatch):
             iid=62,
             status="CHECK_MULTI",
             multi_radar_flag=True,
-            lat=51.0,
-            lon=-1.0,
         ),
     }
 
@@ -1799,7 +1797,14 @@ def test_control_payload_reports_manual_reference_error_against_best_effort():
 def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monkeypatch):
     state = RadarState()
     state._models = {
-        45: RadarIID(iid=45, status="SINGLE_RADAR", lat=51.0, lon=-1.0, cep_m=1200.0),
+        45: RadarIID(
+            iid=45,
+            status="SINGLE_RADAR",
+            fm_lat=51.0,
+            fm_lon=-1.0,
+            fm_cep_m=1200.0,
+            **_fm_authority_metadata(),
+        ),
     }
 
     class FakeStatsDB:
@@ -1835,43 +1840,6 @@ def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monke
     assert cleared["resolution_mode"] == "auto"
 
 
-def test_manual_tdoa_run_returns_disabled():
-    # TDOA solver is disabled; the endpoint must return immediately without computation.
-    prior_state = radar_api._state
-    radar_api._state = RadarState()
-    try:
-        payload = asyncio.run(radar_api.run_iid_tdoa(46))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["success"] is False
-    assert payload["reason"] == "TDOA solver is disabled"
-
-
-def test_get_iid_tdoa_diagnostics_returns_disabled_stub():
-    # TDOA solver is disabled; endpoint must return a fast stub without loading pairs.
-    state = RadarState()
-    state._models = {
-        46: RadarIID(
-            iid=46,
-            resolution_mode="auto",
-            tdoa_last_run={"ts": 1300.0, "success": False},
-        )
-    }
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_tdoa_diagnostics(46))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is False
-    assert payload["status"] == "disabled"
-    assert payload["iid"] == 46
-    assert "last_run" in payload
-
-
 def test_get_radar_map_uses_authoritative_display_position():
     state = RadarState()
     state._models = {
@@ -1881,8 +1849,6 @@ def test_get_radar_map_uses_authoritative_display_position():
             manual_lat=51.501,
             manual_lon=-0.141,
             manual_note="Visual confirmation",
-            lat=51.0,
-            lon=-1.0,
             fm_lat=52.0,
             fm_lon=-2.0,
         ),
@@ -1899,8 +1865,6 @@ def test_get_radar_map_uses_authoritative_display_position():
         9: RadarIID(
             iid=9,
             resolution_mode="locked_unresolvable",
-            lat=54.0,
-            lon=-4.0,
             fm_lat=55.0,
             fm_lon=-5.0,
         ),
@@ -1931,11 +1895,8 @@ def test_get_iid_location_prefers_manual_when_locked():
             manual_lat=51.61,
             manual_lon=-0.22,
             manual_updated_ts=1234.0,
-            lat=51.0,
-            lon=-1.0,
             fm_lat=52.0,
             fm_lon=-2.0,
-            n_pairs=4,
             status="SINGLE_RADAR",
         ),
     }
@@ -1961,9 +1922,6 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
         30: RadarIID(
             iid=30,
             resolution_mode="auto",
-            lat=51.0,
-            lon=-1.0,
-            cep_m=5000.0,
             fm_lat=51.1,
             fm_lon=-1.1,
             fm_cep_m=1200.0,
@@ -2003,63 +1961,11 @@ def test_solution_comparison_prefers_best_automatic_method(monkeypatch):
 
     assert payload["selected"]["source"] == "fm"
     methods = {method["source"]: method for method in payload["methods"]}
-    assert set(methods) >= {"manual", "fm", "tdoa", "coincident_illumination", "inscribed_angle", "combined"}
+    assert set(methods) >= {"manual", "fm", "coincident_illumination", "inscribed_angle", "combined"}
     assert methods["fm"]["status"] == "solved"
-    assert methods["tdoa"]["status"] == "collecting"
     assert methods["coincident_illumination"]["status"] == "solved"
     assert methods["combined"]["status"] == "solved"
     assert methods["combined"]["authority_eligible"] is False
-
-
-def test_solution_comparison_reports_tdoa_inactive_when_pairs_exist_but_no_solution(monkeypatch):
-    import config as _cfg
-    monkeypatch.setattr(_cfg, "RADAR_DIAGNOSTICS", True)
-    state = RadarState()
-    state._models = {
-        30: RadarIID(
-            iid=30,
-            resolution_mode="auto",
-            period_s=4.0,
-        )
-    }
-
-    class FakeStatsDB:
-        def load_calibration_pairs(self, iid, limit=2000):
-            assert iid == 30
-            return [{
-                "iid": 30,
-                "ts": 1000.0,
-                "icao_a": "AAAAAA",
-                "icao_b": "BBBBBB",
-                "lat_a": 51.0,
-                "lon_a": -1.0,
-                "lat_b": 51.2,
-                "lon_b": -1.2,
-                "tdoa_us": 45.0,
-                "receiver_lat": 51.1,
-                "receiver_lon": -1.1,
-            }]
-
-        def count_calibration_pairs(self, iid):
-            assert iid == 30
-            return 1
-
-    prior_state = radar_api._state
-    prior_db_module = sys.modules.get("db")
-    radar_api._state = state
-    sys.modules["db"] = SimpleNamespace(stats_db=FakeStatsDB())
-    try:
-        payload = asyncio.run(radar_api.get_iid_solution_comparison(30))
-    finally:
-        radar_api._state = prior_state
-        if prior_db_module is not None:
-            sys.modules["db"] = prior_db_module
-        else:
-            del sys.modules["db"]
-
-    methods = {method["source"]: method for method in payload["methods"]}
-    assert methods["tdoa"]["status"] == "inactive"
-    assert "no active TDOA background solver" in methods["tdoa"]["notes"]
 
 
 def test_get_iid_location_can_return_coincident_solution():
@@ -2099,9 +2005,6 @@ def test_get_iid_location_keeps_combined_solution_diagnostic_only():
         32: RadarIID(
             iid=32,
             resolution_mode="auto",
-            lat=51.000,
-            lon=-1.000,
-            cep_m=4000.0,
             fm_lat=51.010,
             fm_lon=-1.010,
             fm_cep_m=1200.0,
@@ -2121,23 +2024,6 @@ def test_get_iid_location_keeps_combined_solution_diagnostic_only():
 
     assert payload["source"] == "fm"
     assert payload["cep_m"] == 1200.0
-
-
-def test_get_iid_tdoa_evidence_returns_disabled():
-    # TDOA solver is disabled; evidence endpoint must return available=False with no layers.
-    state = RadarState()
-    state._models = {7: RadarIID(iid=7, status="SINGLE_RADAR")}
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_evidence_method(7, "tdoa"))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is False
-    assert payload["method"] == "tdoa"
-    assert payload["layers"] == []
 
 
 def test_get_iid_coincident_illumination_evidence_returns_predicted_fm_rays():
@@ -2350,7 +2236,6 @@ def test_get_iid_inscribed_angle_and_forward_model_evidence_returns_geometry_lay
     assert bearing_layer["features"]
     assert combined["available"] is True
     assert {method["method"] for method in combined["methods"]} == {
-        "tdoa",
         "coincident_illumination",
         "forward_model",
         "inscribed_angle",

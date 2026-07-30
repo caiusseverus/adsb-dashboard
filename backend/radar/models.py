@@ -105,22 +105,12 @@ class RadarIID:
     secondary_period_s: Optional[float] = None
     period_std_s: Optional[float] = None
     rpm: Optional[float] = None
-    # Stage 2 localisation results (TDOA)
-    lat: Optional[float] = None
-    lon: Optional[float] = None
-    cep_m: Optional[float] = None
-    n_pairs: int = 0
     last_updated: float = 0.0
     multi_radar_flag: bool = False
     primary_support_count: int = 0
     secondary_support_count: int = 0
     rotation_model: Optional[RotationModel] = None
-    # [{ts, lat, lon, cep_m}] — TDOA convergence history (runtime only)
-    convergence_history: list = field(default_factory=list)
-    # Runtime-only last manual TDOA run result/diagnostics.
-    tdoa_last_run: Optional[dict] = None
-
-    # Forward model localisation results (parallel to TDOA, stored separately)
+    # Forward model localisation results
     fm_lat: Optional[float] = None
     fm_lon: Optional[float] = None
     fm_cep_m: Optional[float] = None

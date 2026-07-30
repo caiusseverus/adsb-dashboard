@@ -123,6 +123,25 @@ def test_duplicate_selected_iid_state_transport_is_removed():
     assert "sequence != last_sequence or now - last_emission >= 1.0" in backend_main
 
 
+def test_direct_radar_tdoa_interfaces_and_solver_are_removed():
+    root = Path(__file__).resolve().parents[2]
+    radar_api = (root / "backend" / "radar" / "api.py").read_text(encoding="utf-8")
+    localiser = (root / "backend" / "radar" / "localiser.py").read_text(encoding="utf-8")
+    radar_page = (root / "frontend" / "src" / "pages" / "RadarPage.jsx").read_text(encoding="utf-8")
+
+    assert "/tdoa-run" not in radar_api
+    assert "/tdoa-diagnostics" not in radar_api
+    assert "/hyperbolas" not in radar_api
+    assert "_build_tdoa" not in radar_api
+    assert "def solve(" not in localiser
+    assert "def solve_sweep_group" not in localiser
+    assert "def compute_hyperbola_points" not in localiser
+    assert "def tdoa_residuals" not in localiser
+    assert "useTdoaDiagnostics" not in radar_page
+    assert "TdoaDiagnosticsPanel" not in radar_page
+    assert "case 'tdoa'" not in radar_page
+
+
 def test_radar_page_uses_dedicated_endpoints_not_state_bulk_sections():
     radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
     text = radar_page.read_text(encoding="utf-8")

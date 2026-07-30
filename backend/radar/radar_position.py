@@ -11,7 +11,6 @@ RadarPositionSource = Literal[
     "manual",
     "coincident_illumination",
     "fm",
-    "tdoa",
 ]
 
 
@@ -238,27 +237,6 @@ class RadarPositionResolver:
                 valid=fm_valid,
                 quality=str(getattr(model, "fm_quality", None) or "unavailable"),
                 provenance=provenance,
-            ))
-
-        tdoa_coordinates = _valid_coordinates(
-            getattr(model, "lat", None),
-            getattr(model, "lon", None),
-        )
-        if tdoa_coordinates is not None and not bool(getattr(model, "multi_radar_flag", False)):
-            candidates.append(RadarPosition(
-                source="tdoa",
-                lat=tdoa_coordinates[0],
-                lon=tdoa_coordinates[1],
-                cep_m=_optional_cep(getattr(model, "cep_m", None)),
-                updated_at=_optional_timestamp(getattr(model, "last_updated", None)),
-                config_epoch=_config_epoch(model, "tdoa"),
-                valid=False,
-                quality="solver_disabled",
-                provenance={
-                    "method": "tdoa",
-                    "n_pairs": int(getattr(model, "n_pairs", 0) or 0),
-                    "ineligible_reason": "solver_disabled",
-                },
             ))
 
         candidates.sort(key=lambda candidate: (

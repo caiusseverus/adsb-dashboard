@@ -594,10 +594,6 @@ class StatsDB:
                     secondary_period_s REAL,
                     period_std_s    REAL,
                     rpm             REAL,
-                    lat             REAL,
-                    lon             REAL,
-                    cep_m           REAL,
-                    n_pairs         INTEGER NOT NULL DEFAULT 0,
                     last_updated    REAL    NOT NULL DEFAULT 0,
                     multi_radar_flag INTEGER NOT NULL DEFAULT 0,
                     primary_support_count INTEGER NOT NULL DEFAULT 0,
@@ -3745,7 +3741,6 @@ class StatsDB:
     def _radar_iid_values(model) -> tuple:
         return (
             model.iid, model.resolution_mode, model.status, model.period_s, model.secondary_period_s, model.period_std_s, model.rpm,
-            model.lat, model.lon, model.cep_m, model.n_pairs,
             model.last_updated, int(model.multi_radar_flag),
             model.primary_support_count, model.secondary_support_count,
             model.fm_lat, model.fm_lon, model.fm_cep_m, model.fm_source,
@@ -3774,7 +3769,7 @@ class StatsDB:
                 sql = """
                 INSERT INTO radar_iids
                     (iid, resolution_mode, status, period_s, secondary_period_s, period_std_s, rpm,
-                     lat, lon, cep_m, n_pairs, last_updated, multi_radar_flag,
+                     last_updated, multi_radar_flag,
                      primary_support_count, secondary_support_count,
                      fm_lat, fm_lon, fm_cep_m, fm_source,
                      fm_updated_ts, fm_valid, fm_quality, fm_provenance,
@@ -3785,7 +3780,7 @@ class StatsDB:
                      ci_config_epoch, ci_retired_config_epoch, ci_solve_epoch,
                      manual_lat, manual_lon, manual_note, manual_updated_ts,
                      unresolvable_reason, unresolvable_updated_ts)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(iid) DO UPDATE SET
                     resolution_mode  = excluded.resolution_mode,
                     status           = excluded.status,
@@ -3793,10 +3788,6 @@ class StatsDB:
                     secondary_period_s = excluded.secondary_period_s,
                     period_std_s     = excluded.period_std_s,
                     rpm              = excluded.rpm,
-                    lat              = excluded.lat,
-                    lon              = excluded.lon,
-                    cep_m            = excluded.cep_m,
-                    n_pairs          = excluded.n_pairs,
                     last_updated     = excluded.last_updated,
                     multi_radar_flag = excluded.multi_radar_flag,
                     primary_support_count = excluded.primary_support_count,

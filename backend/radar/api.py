@@ -288,22 +288,6 @@ def _build_method_statuses(iid: int, model) -> list[dict]:
     else:
         methods.append({"source": "fm", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"{good_frame_count} usable sweep frames available; no accepted FM solution yet"})
 
-    if "tdoa" in solved and solved["tdoa"].get("valid"):
-        tdoa = solved["tdoa"]
-        methods.append({
-            **tdoa,
-            "status": "solved",
-            "notes": f"{tdoa.get('n_pairs', 0)} pairs",
-        })
-    elif model is None:
-        methods.append({"source": "tdoa", "status": "unavailable", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": "IID not available"})
-    elif model.multi_radar_flag:
-        methods.append({"source": "tdoa", "status": "blocked", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": "IID is flagged multi-radar, so single-site TDOA is suppressed"})
-    elif pair_count == 0:
-        methods.append({"source": "tdoa", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": "No calibration pairs captured yet"})
-    else:
-        methods.append({"source": "tdoa", "status": "inactive", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"{pair_count} calibration pairs stored, but no active TDOA background solver is running"})
-
     if (
         "coincident_illumination" in solved
         and solved["coincident_illumination"].get("valid")
@@ -391,7 +375,7 @@ def _build_method_statuses(iid: int, model) -> list[dict]:
             "notes": "Requires at least two automatic solved methods that agree closely enough",
         })
 
-    order = {"manual": 0, "fm": 1, "tdoa": 2, "coincident_illumination": 3, "inscribed_angle": 4, "combined": 5}
+    order = {"manual": 0, "fm": 1, "coincident_illumination": 2, "inscribed_angle": 3, "combined": 4}
     methods.sort(key=lambda method: order.get(method["source"], 99))
     return methods
 
@@ -579,17 +563,6 @@ def _evidence_meta(iid: int, method: str, model) -> dict:
             "lon": auth["lon"],
             "cep_m": auth["cep_m"],
         },
-    }
-
-
-def _build_tdoa_evidence(iid: int, model) -> dict:
-    # TDOA solver disabled — return empty evidence so the map layer slot still
-    # exists but renders nothing.
-    return {
-        **_evidence_meta(iid, "tdoa", model),
-        "available": False,
-        "reason": "TDOA solver is disabled",
-        "layers": [],
     }
 
 
@@ -803,22 +776,6 @@ def _build_coincident_diagnostics(iid: int, model) -> dict:
     })
     _set_diag_cache(cache_key, diagnostics)
     return diagnostics
-
-
-def _build_tdoa_diagnostics(iid: int, model) -> dict:
-    # TDOA solver disabled: O(N²) pair filtering and unbounded scipy sweep-solve
-    # loop caused multi-minute CPU spikes that blocked message decoding.
-    # Returns a stub so the endpoint remains callable without triggering computation.
-    return {
-        "iid": iid,
-        "available": False,
-        "status": "disabled",
-        "blocker": "TDOA solver is disabled pending a bounded-cost reimplementation.",
-        "resolution_mode": model.resolution_mode if model is not None else "auto",
-        "stored_solution": None,
-        "last_run": model.tdoa_last_run if model is not None else None,
-        "display_position": _authoritative_position(model),
-    }
 
 
 def _build_forward_model_evidence(iid: int, model) -> dict:
@@ -1655,21 +1612,6 @@ async def get_iid_coincident_diagnostics(iid: int):
         _record_api_timing("iid_coincident_diagnostics", t0)
 
 
-@router.get("/iids/{iid}/tdoa-diagnostics")
-async def get_iid_tdoa_diagnostics(iid: int):
-    """Expose TDOA readiness, sweep viability, and last manual-run outcome."""
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_rotation_model(iid)
-        payload = await asyncio.to_thread(_build_tdoa_diagnostics, iid, model)
-        return payload
-    finally:
-        _record_api_timing("iid_tdoa_diagnostics", t0)
-
-
 @router.post("/iids/{iid}/manual-position")
 async def set_iid_manual_position(iid: int, payload: ManualPositionPayload):
     """Set or update the operator-supplied manual position for one IID."""
@@ -2027,11 +1969,9 @@ async def get_iid_location(iid: int):
             "lat": auth["lat"],
             "lon": auth["lon"],
             "cep_m": None,
-            "n_pairs": model.n_pairs,
             "status": model.status,
             "source": "manual",
             "last_updated": model.manual_updated_ts,
-            "convergence_history": model.convergence_history[-20:],
             **_control_payload(model),
         }
 
@@ -2041,10 +1981,10 @@ async def get_iid_location(iid: int):
             "lat": auth["lat"],
             "lon": auth["lon"],
             "cep_m": auth["cep_m"],
-            "n_pairs": model.n_pairs,
+            "n_observations": model.fm_n_observations,
             "status": model.status,
             "source": "fm",
-            "last_updated": model.last_updated,
+            "last_updated": model.fm_updated_ts,
             "convergence_history": model.fm_convergence_history[-20:],
             **_control_payload(model),
         }
@@ -2069,7 +2009,6 @@ async def get_iid_location(iid: int):
             "lat": auth["lat"],
             "lon": auth["lon"],
             "cep_m": auth["cep_m"],
-            "n_pairs": model.n_pairs,
             "status": model.status,
             "source": "combined",
             "last_updated": auth.get("updated_ts"),
@@ -2078,81 +2017,16 @@ async def get_iid_location(iid: int):
             **_control_payload(model),
         }
 
-    if model.multi_radar_flag:
-        return {"iid": iid, "status": "NOT_LOCALISED", "reason": "multi-radar IID", **_control_payload(model)}
-
-    if model.lat is None:
-        return {
-            "iid": iid,
-            "status": "NOT_LOCALISED",
-            "reason": "insufficient calibration pairs",
-            **_control_payload(model),
-        }
-
     return {
         "iid": iid,
-        "lat": model.lat,
-        "lon": model.lon,
-        "cep_m": model.cep_m,
-        "n_pairs": model.n_pairs,
-        "status": model.status,
-        "source": "tdoa",
-        "last_updated": model.last_updated,
-        "convergence_history": model.convergence_history[-20:],
+        "status": "NOT_LOCALISED",
+        "reason": "no accepted localisation solution",
         **_control_payload(model),
     }
 
 
-@router.get("/iids/{iid}/hyperbolas")
-async def get_iid_hyperbolas(iid: int):
-    """TDOA hyperbola curves for map overlay (Stage 2)."""
-    from db import stats_db
-    from .localiser import RadarLocaliser
-
-    pairs_rows = stats_db.load_calibration_pairs(iid)
-    if not pairs_rows:
-        return {"iid": iid, "hyperbolas": []}
-
-    from .models import CalibrationPair
-    pairs = [
-        CalibrationPair(
-            iid=row["iid"],
-            ts=row["ts"],
-            icao_a=row["icao_a"],
-            icao_b=row["icao_b"],
-            lat_a=row["lat_a"],
-            lon_a=row["lon_a"],
-            lat_b=row["lat_b"],
-            lon_b=row["lon_b"],
-            tdoa_us=row["tdoa_us"],
-            receiver_lat=row["receiver_lat"],
-            receiver_lon=row["receiver_lon"],
-        )
-        for row in pairs_rows[:20]  # limit to 20 hyperbolas
-    ]
-
-    localiser = RadarLocaliser()
-    hyperbolas = []
-    for i, pair in enumerate(pairs):
-        try:
-            pts = localiser.compute_hyperbola_points(pair, n_points=50)
-            hyperbolas.append({
-                "pair_id": i,
-                "icao_a": pair.icao_a,
-                "icao_b": pair.icao_b,
-                "tdoa_us": pair.tdoa_us,
-                "hyperbola_points": pts,
-            })
-        except Exception as e:
-            log.debug("Hyperbola compute failed for pair %d: %s", i, e)
-
-    return {"iid": iid, "hyperbolas": hyperbolas}
-
-
 def _build_evidence_for_method(iid: int, method: str):
     model = _state.get_rotation_model(iid) if _state is not None else None
-    if method == "tdoa":
-        return _build_tdoa_evidence(iid, model)
     if method == "coincident_illumination":
         return _build_coincident_illumination_evidence(iid, model)
     if method == "forward_model":
@@ -2178,7 +2052,6 @@ async def get_iid_evidence(iid: int):
         model = _state.get_rotation_model(iid)
         methods = await asyncio.to_thread(
             lambda: [
-                _build_tdoa_evidence(iid, model),
                 _build_coincident_illumination_evidence(iid, model),
                 _build_forward_model_evidence(iid, model),
                 _build_inscribed_angle_evidence(iid, model),
@@ -2198,7 +2071,7 @@ async def get_iid_evidence(iid: int):
 async def get_iid_evidence_method(iid: int, method: str):
     """Return one method-specific localisation evidence payload."""
     t0 = time.perf_counter()
-    safe_method = method if method in {"tdoa", "coincident_illumination", "forward_model", "inscribed_angle"} else "unknown"
+    safe_method = method if method in {"coincident_illumination", "forward_model", "inscribed_angle"} else "unknown"
     try:
         if _state is None:
             return {"iid": iid, "method": method, "available": False, "reason": "radar module not initialised", "layers": []}
@@ -2226,7 +2099,7 @@ async def get_radar_map():
             "rpm": model.rpm,
             "cep_m": auth["cep_m"],
             "status": model.status,
-            "n_pairs": model.n_pairs,
+            "n_pairs": int(auth.get("n_pairs", 0) or 0),
             "last_updated": auth.get("updated_ts", model.last_updated),
             "source": auth["source"],
             "resolution_mode": model.resolution_mode,
@@ -2578,12 +2451,6 @@ async def run_iid_coincident(iid: int):
     except Exception:
         log.exception("CI manual run failed for IID %d", iid)
         return {"iid": iid, "success": False, "reason": "unexpected solver error"}
-
-
-@router.post("/iids/{iid}/tdoa-run")
-async def run_iid_tdoa(iid: int):
-    """TDOA solver is disabled — returns immediately without running any computation."""
-    return {"iid": iid, "success": False, "reason": "TDOA solver is disabled"}
 
 
 @router.get("/iids/{iid}/airport-hypothesis")
@@ -3619,7 +3486,7 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                 "rpm": state.get_authoritative_display_rpm(iid),
                 "last_updated": model.last_updated,
                 "ref_icao": model.reference_aircraft.ref_icao if model.reference_aircraft else None,
-                # Localiser best-estimate (first non-None source wins: manual > CI > FM > TDOA)
+                # Localiser best-estimate (manual > coincident illumination > FM)
                 "localiser": _authoritative_position(model),
                 # Operator-set labels (slow-changing, needed for IID table)
                 "manual_note": model.manual_note,
@@ -3708,7 +3575,6 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
                 iid,
                 model.period_s,
                 model.last_updated,
-                model.lat, model.lon,
                 model.fm_lat, model.fm_lon,
                 (
                     go_sync.get("last_updated")

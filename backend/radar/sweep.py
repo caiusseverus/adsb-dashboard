@@ -16563,10 +16563,6 @@ class RadarState:
                     secondary_period_s=row.get("secondary_period_s"),
                     period_std_s=row.get("period_std_s"),
                     rpm=row.get("rpm"),
-                    lat=row.get("lat"),
-                    lon=row.get("lon"),
-                    cep_m=row.get("cep_m"),
-                    n_pairs=row.get("n_pairs", 0),
                     last_updated=row.get("last_updated", 0.0),
                     multi_radar_flag=bool(row.get("multi_radar_flag", 0)),
                     primary_support_count=row.get("primary_support_count", 0),
@@ -16604,40 +16600,6 @@ class RadarState:
                 )
                 self._models[iid] = model
         log.info("RadarState: loaded %d IID models from DB", len(db_models))
-
-    def update_localisation(
-        self,
-        iid: int,
-        lat: float,
-        lon: float,
-        cep_m: float,
-        n_pairs: int,
-        n_sweeps: int | None = None,
-        method: str = "solver",
-    ) -> None:
-        """Update the stored radar position for an IID after solver converges."""
-        with self._lock:
-            if iid not in self._models:
-                self._models[iid] = RadarIID(iid=iid)
-            model = self._models[iid]
-            model.lat = lat
-            model.lon = lon
-            model.cep_m = cep_m
-            model.n_pairs = n_pairs
-            model.last_updated = time.time()
-            model.convergence_history.append({
-                "ts": model.last_updated,
-                "lat": lat,
-                "lon": lon,
-                "cep_m": cep_m,
-                "n_pairs": n_pairs,
-                "n_sweeps": n_sweeps,
-                "method": method,
-            })
-            # Keep last 50 convergence entries
-            if len(model.convergence_history) > 50:
-                model.convergence_history = model.convergence_history[-50:]
-        self._bootstrap_live_sync_from_recent_frame_if_possible(iid)
 
     def update_forward_model_location(
         self,

@@ -614,31 +614,6 @@ function useFmDiagnostics(iid, refreshKey = 0) {
   return { data, loading }
 }
 
-function useTdoaDiagnostics(iid, refreshKey = 0) {
-  const [data, setData] = useState(null)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    let cancelled = false
-    async function poll() {
-      try {
-        const r = await fetch(`${API_BASE}/api/radar/iids/${iid}/tdoa-diagnostics`, {
-          signal: controller.signal,
-        })
-        if (!r.ok) return
-        const d = await r.json()
-        if (!cancelled) setData(d)
-      } catch {}
-    }
-    poll()
-    const id = setInterval(poll, 60_000)
-    return () => { cancelled = true; controller.abort(); clearInterval(id) }
-  }, [iid, refreshKey])
-
-  return data
-}
-
 function useIidControl(iid, refreshKey = 0) {
   const [data, setData] = useState(null)
 
@@ -1131,7 +1106,6 @@ function sourceColor(source) {
     case 'fm': return '#d29922'
     case 'frame_accumulation': return '#3fb950'
     case 'coincident_illumination': return '#bc8cff'
-    case 'tdoa': return '#ff7b72'
     default: return '#8b949e'
   }
 }
@@ -1649,130 +1623,6 @@ function SolutionComparisonPanel({ iid, comparisonData = null }) {
             </tbody>
           </table>
         </div>
-      )}
-    </section>
-  )
-}
-
-function TdoaDiagnosticsPanel({ iid, refreshKey = 0 }) {
-  const data = useTdoaDiagnostics(iid, refreshKey)
-
-  if (iid == null) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div><div className={styles.cardTitle}>TDOA Solver</div></div>
-        </div>
-        <div className={styles.empty}>Select an IID to inspect TDOA readiness and the last manual solve attempt.</div>
-      </section>
-    )
-  }
-
-  const sweepDiag = data?.sweep_diagnostics ?? {}
-  const lastRun = data?.last_run
-  const statusColorValue = data?.status === 'ready'
-    ? '#3fb950'
-    : data?.status === 'poor_geometry'
-      ? '#ff7b72'
-      : '#d29922'
-
-  return (
-    <section className={styles.card}>
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>TDOA Solver</div>
-          <div className={styles.sectionLead}>
-            Monitor calibration-pair readiness, per-sweep solve viability, and the outcome of the last manual TDOA run.
-          </div>
-        </div>
-        {data?.status && (
-          <span className={styles.metricPill}>
-            Status <span className={styles.metricValue} style={{ color: statusColorValue }}>{data.status}</span>
-          </span>
-        )}
-      </div>
-      {!data?.available ? (
-        <div className={styles.empty}>No TDOA diagnostics available yet.</div>
-      ) : (
-        <>
-          <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-            <span className={styles.metricPill}>Pairs <span className={styles.metricValue}>{data.total_pairs ?? 0}</span></span>
-            <span className={styles.metricPill}>Consistent <span className={styles.metricValue}>{data.consistent_pairs ?? 0}</span></span>
-            <span className={styles.metricPill}>Selected <span className={styles.metricValue}>{data.selected_pairs ?? 0}</span></span>
-            <span className={styles.metricPill}>Sweeps <span className={styles.metricValue}>{data.sweep_groups ?? 0}</span></span>
-            <span className={styles.metricPill}>Solved Sweeps <span className={styles.metricValue}>{sweepDiag.solved ?? 0}</span></span>
-            <span className={styles.metricPill}>Az Spread <span className={styles.metricValue}>{data.selected_pair_azimuth_spread_deg != null ? `${data.selected_pair_azimuth_spread_deg.toFixed(1)}°` : '—'}</span></span>
-          </div>
-          <div className={styles.metricRow} style={{ marginBottom: '0.9rem' }}>
-            <span className={styles.metricPill}>
-              Current Gate <span className={styles.metricValue}>{data.blocker ?? 'Ready to solve'}</span>
-            </span>
-            {data.stored_solution && (
-              <span className={styles.metricPill}>
-                Stored TDOA <span className={styles.metricValue}>{data.stored_solution.lat.toFixed(4)}, {data.stored_solution.lon.toFixed(4)} / {formatUncertainty(data.stored_solution.cep_m)}</span>
-              </span>
-            )}
-          </div>
-          <div className={styles.tableWrap} style={{ marginBottom: '0.9rem' }}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Metric</th>
-                  <th>Value</th>
-                  <th>Meaning</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className={styles.monoCell}>mean_pairs_in_sweep</td>
-                  <td className={styles.monoCell}>{data.mean_pairs_in_sweep != null ? data.mean_pairs_in_sweep.toFixed(1) : '—'}</td>
-                  <td className={styles.monoCell}>Average calibration-pair count per detected sweep group.</td>
-                </tr>
-                <tr>
-                  <td className={styles.monoCell}>max_pairs_in_sweep</td>
-                  <td className={styles.monoCell}>{data.max_pairs_in_sweep ?? '—'}</td>
-                  <td className={styles.monoCell}>Best single sweep group seen so far.</td>
-                </tr>
-                <tr>
-                  <td className={styles.monoCell}>too_few_aircraft</td>
-                  <td className={styles.monoCell}>{sweepDiag.too_few_aircraft ?? 0}</td>
-                  <td className={styles.monoCell}>Sweep groups that lacked enough connected aircraft to solve.</td>
-                </tr>
-                <tr>
-                  <td className={styles.monoCell}>poor_geometry</td>
-                  <td className={styles.monoCell}>{sweepDiag.poor_geometry ?? 0}</td>
-                  <td className={styles.monoCell}>Sweep groups whose aircraft azimuth spread was too narrow.</td>
-                </tr>
-                <tr>
-                  <td className={styles.monoCell}>residual_too_large</td>
-                  <td className={styles.monoCell}>{sweepDiag.residual_too_large ?? 0}</td>
-                  <td className={styles.monoCell}>Sweeps that solved numerically but failed residual/uncertainty quality gates.</td>
-                </tr>
-                <tr>
-                  <td className={styles.monoCell}>insufficient_connected_component</td>
-                  <td className={styles.monoCell}>{sweepDiag.insufficient_connected_component ?? 0}</td>
-                  <td className={styles.monoCell}>Pairs existed, but the aircraft graph was too fragmented to reconstruct one sweep.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div className={styles.cardHeader} style={{ marginBottom: '0.35rem' }}>
-            <div><div className={styles.cardTitle}>Last Manual Run</div></div>
-          </div>
-          {lastRun ? (
-            <div className={styles.metricRow}>
-              <span className={styles.metricPill}>Result <span className={styles.metricValue} style={{ color: lastRun.success ? '#3fb950' : '#ff7b72' }}>{lastRun.success ? 'success' : 'failed'}</span></span>
-              <span className={styles.metricPill}>Method <span className={styles.metricValue}>{lastRun.method ?? '—'}</span></span>
-              <span className={styles.metricPill}>Elapsed <span className={styles.metricValue}>{lastRun.elapsed_ms != null ? `${lastRun.elapsed_ms.toFixed(0)} ms` : '—'}</span></span>
-              <span className={styles.metricPill}>Pairs <span className={styles.metricValue}>{lastRun.pair_count ?? '—'}</span></span>
-              {lastRun.n_sweeps != null && <span className={styles.metricPill}>Good Sweeps <span className={styles.metricValue}>{lastRun.n_sweeps}</span></span>}
-              {lastRun.reason && <span className={styles.metricPill}>Reason <span className={styles.metricValue}>{lastRun.reason}</span></span>}
-              {lastRun.fallback_from && <span className={styles.metricPill}>Sweep Failure <span className={styles.metricValue}>{lastRun.fallback_from}</span></span>}
-            </div>
-          ) : (
-            <div className={styles.empty}>No manual TDOA run recorded yet.</div>
-          )}
-        </>
       )}
     </section>
   )

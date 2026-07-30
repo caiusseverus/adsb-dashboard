@@ -1253,7 +1253,7 @@ def test_recorded_go_burst_event_retained_without_radar_position(monkeypatch):
     state = RadarState()
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=None, lon=None)
+    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
         period_s=4.0,
@@ -1293,7 +1293,7 @@ def test_recorded_go_burst_event_retained_without_radar_position(monkeypatch):
 def test_go_sweep_frame_timeline_rows_do_not_require_radar_position():
     state = RadarState()
     iid = 19
-    state._models[iid] = RadarIID(iid=iid, status="SINGLE_RADAR", period_s=4.0, lat=None, lon=None)
+    state._models[iid] = RadarIID(iid=iid, status="SINGLE_RADAR", period_s=4.0)
     state._live_sync_states[iid] = LiveSyncState(
         iid=iid,
         period_s=4.0,
@@ -5617,7 +5617,7 @@ def test_update_go_burst_fired_does_not_call_solver_when_geometry_missing(monkey
     """Go burst events: the Python sync solver is not invoked when geometry
     is missing (no radar position or no truth lat/lon)."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=None, lon=None)
+    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
     state._live_sync_states[7] = LiveSyncState(
         iid=7, period_s=4.0, phase_epoch_us=0.0, phase_offset_deg=0.0,
         sync_quality=1.0, sync_jitter_deg=3.0, last_sync_update_ts=1_000.0,
@@ -9325,7 +9325,14 @@ def test_go_residual_recording_refuses_when_period_invalid():
     """Go burst-fired residuals are NOT recorded when sync.period_s is
     zero or missing, because a period is needed to compute residuals."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
         period_s=0.0,
@@ -9661,7 +9668,14 @@ def test_go_burst_aligned_obs_bridge_preserves_source_field(monkeypatch):
     state = RadarState()
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
         period_s=4.0,
@@ -9690,7 +9704,14 @@ def test_go_path_burst_residual_chart_has_points():
     """After Go bursts with geometry arrive, the burst residual chart must
     have non-zero recorded observations."""
     state = RadarState()
-    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, lat=51.0, lon=0.0)
+    state._models[7] = RadarIID(
+        iid=7,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        resolution_mode="locked_position",
+        manual_lat=51.0,
+        manual_lon=0.0,
+    )
     state._live_sync_states[7] = LiveSyncState(
         iid=7,
         period_s=4.0,
