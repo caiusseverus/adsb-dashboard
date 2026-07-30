@@ -12,7 +12,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import styles from './RadarPage.module.css'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
-import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
+import { selectTimingEventWindow, useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import {
   MESSAGE_FIELD_RENDER_HOLDBACK_US,
   selectMessageFieldEvents,
@@ -3060,7 +3060,7 @@ function RotationAlignmentPanel({
   chartHistory,
   chartPointBudgets,
   syncFeedStatus,
-  timingPacket,
+  timingNowUs,
 }) {
   const [workspaceView, setWorkspaceView] = useState(RADAR_WORKSPACE_OPERATOR)
   const [alignmentMode, setAlignmentMode] = useState(BURST_SYNC_VIEW_MODE_RESIDUALS)
@@ -3089,12 +3089,6 @@ function RotationAlignmentPanel({
     sequence: null,
     fallback: false,
   }
-  const timingView = useTimingEventBuffer(
-    timingPacket,
-    BURST_SYNC_ALIGNMENT_WINDOW_S * 1_000_000,
-    RADAR_FIELD_BUFFER_MAX,
-  )
-
   useEffect(() => {
     if (iid == null) {
       setRefOverride(null)
@@ -3189,7 +3183,7 @@ function RotationAlignmentPanel({
         return Number.isFinite(eventUs) ? Math.max(max, eventUs) : max
       }, 0)
       const horizonUs = Math.max(
-        Number(timingView?.nowUs ?? 0),
+        Number(timingNowUs ?? 0),
         maxEventTimestampUs(prevForIid.bursts),
         maxEventTimestampUs(prevForIid.df11),
         maxEventTimestampUs(rawRecordedObservations),
@@ -3243,7 +3237,7 @@ function RotationAlignmentPanel({
     rawRecordedDf11ResidualDots,
     rawRecordedObservations,
     bufferWindowUs,
-    timingView?.nowUs,
+    timingNowUs,
     chartPointBudgets?.burst,
     chartPointBudgets?.df11,
   ])
@@ -3275,7 +3269,6 @@ function RotationAlignmentPanel({
         const value = Number(dot?.arrival_beast_us ?? 0)
         return Number.isFinite(value) ? Math.max(max, value) : max
       }, 0)
-  const timingNowUs = Number(timingView?.nowUs ?? 0)
   const windowSpanUs = bufferWindowUs
   const latestResidualUs = Math.max(latestBurstUs, latestDf11ResidualUs)
   const windowEndUs = latestResidualUs > 0 ? latestResidualUs : timingNowUs
@@ -4731,7 +4724,7 @@ function ReceiverCentredRadarField({
   fmLocationData,
   refInfo,
   receiverPos,
-  timingPacket,
+  timingView,
 }) {
   const canvasRef = useRef(null)
   const rafRef = useRef(null)
@@ -4746,7 +4739,6 @@ function ReceiverCentredRadarField({
   const [displaySyncIcao, setDisplaySyncIcao] = useState(null)
 
   const burstTimeline = syncSnapshot
-  const timingView = useTimingEventBuffer(timingPacket, RADAR_FIELD_PERSISTENCE_US, RADAR_FIELD_BUFFER_MAX)
 
   useEffect(() => {
     const packetNowUs = Number(timingView?.nowUs ?? 0)
@@ -6372,6 +6364,19 @@ function RadarTimingPanels({
     df11Only: true,
     debugLabel: 'radar_page_df11',
   })
+  const timingView = useTimingEventBuffer(
+    timingPacket,
+    RADAR_FIELD_PERSISTENCE_US,
+    RADAR_FIELD_BUFFER_MAX,
+  )
+  const radarFieldTimingView = useMemo(
+    () => selectTimingEventWindow(
+      timingView,
+      RADAR_FIELD_PERSISTENCE_US + MESSAGE_FIELD_RENDER_HOLDBACK_US,
+      0,
+    ),
+    [timingView],
+  )
 
   return (
     <>
@@ -6387,7 +6392,7 @@ function RadarTimingPanels({
           chartHistory={chartHistory}
           chartPointBudgets={chartPointBudgets}
           syncFeedStatus={syncFeedStatus}
-          timingPacket={timingPacket}
+          timingNowUs={timingView.nowUs}
         />
       </div>
 
@@ -6400,7 +6405,7 @@ function RadarTimingPanels({
           fmLocationData={fmLocationData}
           refInfo={refInfo}
           receiverPos={receiverPosition}
-          timingPacket={timingPacket}
+          timingView={radarFieldTimingView}
         />
       </div>
     </>

@@ -48,6 +48,10 @@ test('root page no longer owns selected-IID or timing subscriptions', () => {
 test('selected-IID controller owns polling while timing has a narrow boundary', () => {
   const timingPanels = sourceSlice(radarPage, 'function RadarTimingPanels(', 'const MemoRadarTimingPanels')
   assert.match(timingPanels, /useTimingEventStream/)
+  assert.match(timingPanels, /useTimingEventBuffer\(/)
+  assert.match(timingPanels, /selectTimingEventWindow\(/)
+  assert.match(timingPanels, /timingNowUs=\{timingView\.nowUs\}/)
+  assert.match(timingPanels, /timingView=\{radarFieldTimingView\}/)
   assert.match(timingPanels, /<MemoRotationAlignmentPanel/)
   assert.match(timingPanels, /<MemoReceiverCentredRadarField/)
   assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips/)
@@ -64,4 +68,10 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(controller, /<MemoEvidenceMapPanel/)
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
+
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
+  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'function FMDataFunnel(')
+  assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
+  assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
+  assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
 })

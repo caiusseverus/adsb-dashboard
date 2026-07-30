@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
 const TIMING_BUFFER_MAX = 60_000
+const TIMING_BUFFER_HEADROOM_US = 1_000_000
 
-function normalizeTimingEvent(ev) {
+export function normalizeTimingEvent(ev) {
   const [
     seq,
     arrival_us,
@@ -34,42 +35,135 @@ function normalizeTimingEvent(ev) {
   }
 }
 
+export class TimingEventRing {
+  constructor(maxEvents = TIMING_BUFFER_MAX) {
+    this.capacity = Math.max(1, Math.floor(Number(maxEvents) || TIMING_BUFFER_MAX))
+    this.slots = new Array(this.capacity)
+    this.head = 0
+    this.length = 0
+    this.sequences = new Set()
+    this.nowUs = 0
+    this.snapshotEvents = []
+  }
+
+  eventAt(index) {
+    return this.slots[(this.head + index) % this.capacity]
+  }
+
+  clear() {
+    this.slots.fill(undefined)
+    this.head = 0
+    this.length = 0
+    this.sequences.clear()
+    this.snapshotEvents = []
+  }
+
+  removeOldest() {
+    if (this.length === 0) return
+    const event = this.slots[this.head]
+    this.sequences.delete(event?.seq)
+    this.slots[this.head] = undefined
+    this.head = (this.head + 1) % this.capacity
+    this.length -= 1
+    this.snapshotEvents = null
+  }
+
+  append(event) {
+    if (this.sequences.has(event.seq)) return
+    if (this.length === this.capacity) this.removeOldest()
+    const index = (this.head + this.length) % this.capacity
+    this.slots[index] = event
+    this.sequences.add(event.seq)
+    this.length += 1
+    this.snapshotEvents = null
+  }
+
+  toArray() {
+    if (this.snapshotEvents == null) {
+      this.snapshotEvents = Array.from({ length: this.length }, (_, index) => this.eventAt(index))
+    }
+    return this.snapshotEvents
+  }
+
+  replace(events) {
+    this.clear()
+    const start = Math.max(0, events.length - this.capacity)
+    for (let index = start; index < events.length; index += 1) {
+      this.append(events[index])
+    }
+  }
+
+  prune(cutoffUs) {
+    while (this.length > 0 && Number(this.eventAt(0)?.arrival_us ?? 0) < cutoffUs) {
+      this.removeOldest()
+    }
+  }
+
+  ingest(timingPacket, windowUs) {
+    if (!timingPacket) return { nowUs: this.nowUs, events: this.toArray() }
+    const packetNowUs = Number(timingPacket.now_us ?? 0)
+    if (packetNowUs < this.nowUs) {
+      this.clear()
+      this.nowUs = packetNowUs
+    } else {
+      this.nowUs = packetNowUs
+    }
+    const cutoffUs = Math.max(0, this.nowUs - Number(windowUs) - TIMING_BUFFER_HEADROOM_US)
+    this.prune(cutoffUs)
+
+    const incomingBySequence = new Map()
+    for (const rawEvent of timingPacket.events ?? []) {
+      const event = normalizeTimingEvent(rawEvent)
+      if (Number(event.arrival_us) >= cutoffUs) incomingBySequence.set(event.seq, event)
+    }
+    const incoming = [...incomingBySequence.values()]
+    if (incoming.length > 0) {
+      const lastSeq = this.length > 0 ? Number(this.eventAt(this.length - 1)?.seq) : -Infinity
+      const firstIncomingSeq = Number(incoming[0]?.seq ?? -Infinity)
+      if (firstIncomingSeq > lastSeq) {
+        for (const event of incoming) this.append(event)
+      } else {
+        const merged = new Map(this.toArray().map(event => [event.seq, event]))
+        for (const event of incoming) merged.set(event.seq, event)
+        this.replace([...merged.values()].sort((left, right) => Number(left.seq) - Number(right.seq)))
+      }
+    }
+
+    return { nowUs: this.nowUs, events: this.toArray() }
+  }
+}
+
+export function selectTimingEventWindow(timingView, windowUs, headroomUs = TIMING_BUFFER_HEADROOM_US) {
+  const events = timingView?.events ?? []
+  const nowUs = Number(timingView?.nowUs ?? 0)
+  const cutoffUs = Math.max(0, nowUs - Number(windowUs) - Number(headroomUs))
+  let low = 0
+  let high = events.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (Number(events[mid]?.arrival_us ?? 0) < cutoffUs) low = mid + 1
+    else high = mid
+  }
+  let upperLow = low
+  let upperHigh = events.length
+  while (upperLow < upperHigh) {
+    const mid = Math.floor((upperLow + upperHigh) / 2)
+    if (Number(events[mid]?.arrival_us ?? 0) <= nowUs) upperLow = mid + 1
+    else upperHigh = mid
+  }
+  return { nowUs, events: events.slice(low, upperLow) }
+}
+
 export function useTimingEventBuffer(timingPacket, windowUs, maxEvents = TIMING_BUFFER_MAX) {
   const [view, setView] = useState({ nowUs: 0, events: [] })
-  const bufRef = useRef([])
+  const storeRef = useRef(null)
+  if (storeRef.current == null || storeRef.current.capacity !== maxEvents) {
+    storeRef.current = new TimingEventRing(maxEvents)
+  }
 
   useEffect(() => {
     if (!timingPacket) return
-    const nowUs = Number(timingPacket.now_us ?? 0)
-    const cutoffUs = Math.max(0, nowUs - windowUs - 1_000_000)
-    const newEvents = timingPacket.events ?? []
-    const previous = bufRef.current
-    const pruned = previous.filter(ev => ev.arrival_us >= cutoffUs)
-
-    if (!newEvents.length) {
-      bufRef.current = pruned
-      setView({ nowUs, events: pruned })
-      return
-    }
-
-    const lastSeq = pruned.length ? pruned[pruned.length - 1].seq : -Infinity
-    const firstIncomingSeq = Number(newEvents[0]?.[0] ?? -Infinity)
-
-    let merged
-    if (firstIncomingSeq > lastSeq) {
-      merged = pruned.concat(newEvents.map(normalizeTimingEvent).filter(ev => ev.arrival_us >= cutoffUs))
-    } else {
-      const mergedMap = new Map()
-      for (const ev of pruned) mergedMap.set(ev.seq, ev)
-      for (const ev of newEvents.map(normalizeTimingEvent)) {
-        if (ev.arrival_us >= cutoffUs) mergedMap.set(ev.seq, ev)
-      }
-      merged = [...mergedMap.values()].sort((a, b) => a.seq - b.seq)
-    }
-
-    if (merged.length > maxEvents) merged = merged.slice(merged.length - maxEvents)
-    bufRef.current = merged
-    setView({ nowUs, events: merged })
+    setView(storeRef.current.ingest(timingPacket, windowUs))
   }, [maxEvents, timingPacket, windowUs])
 
   return view
