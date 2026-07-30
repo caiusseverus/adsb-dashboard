@@ -1,4 +1,10 @@
 .main {
+  --radar-surface: #161b22;
+  --radar-surface-inset: #0f141b;
+  --radar-border: #30363d;
+  --radar-text: #e6edf3;
+  --radar-text-secondary: #9da7b3;
+  --radar-control-text: 0.875rem;
   flex: 1;
   padding: 1.25rem 1.5rem;
   max-width: 1500px;
@@ -12,20 +18,67 @@
   gap: 1.25rem;
 }
 
+.workspaceGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
+  grid-template-areas:
+    "summary summary"
+    "verification control"
+    "verification sources"
+    "alignment alignment"
+    "evidence fm"
+    "sweeps sweeps"
+    "diagnostics diagnostics";
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.workspaceGrid > [data-slot] {
+  min-width: 0;
+}
+
+.workspaceGrid > [data-slot='operator-summary'] { grid-area: summary; }
+.workspaceGrid > [data-slot='position-verification'] { grid-area: verification; }
+.workspaceGrid > [data-slot='localisation-control'] { grid-area: control; }
+.workspaceGrid > [data-slot='position-sources'] { grid-area: sources; }
+.workspaceGrid > [data-slot='rotation-alignment'] { grid-area: alignment; }
+.workspaceGrid > [data-slot='evidence-map'] { grid-area: evidence; }
+.workspaceGrid > [data-slot='fm-status'] { grid-area: fm; }
+.workspaceGrid > [data-slot='sweep-frames'] { grid-area: sweeps; }
+.workspaceGrid > [data-slot='diagnostics'] { grid-area: diagnostics; }
+
+.workspaceGrid > [data-slot='position-verification'] > .card,
+.workspaceGrid > [data-slot='evidence-map'] > .cardMap {
+  height: 100%;
+}
+
 .card {
-  background: #161b22;
+  min-width: 0;
+  background: var(--radar-surface);
   border: 1px solid #21262d;
   border-radius: 10px;
   padding: 1.25rem 1.5rem;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .cardMap {
-  background: #161b22;
+  min-width: 0;
+  background: var(--radar-surface);
   border: 1px solid #21262d;
   border-radius: 10px;
   padding: 1.25rem 1.5rem 0;
   overflow: hidden;
+}
+
+.card button,
+.card select,
+.card input,
+.card textarea,
+.cardMap button,
+.cardMap select,
+.cardMap input,
+.cardMap textarea {
+  font-size: var(--radar-control-text) !important;
 }
 
 .cardHeader {
@@ -38,21 +91,20 @@
 }
 
 .cardTitle {
-  font-size: 0.75rem;
-  color: #484f58;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 500;
+  font-size: 1rem;
+  color: var(--radar-text);
+  letter-spacing: 0.01em;
+  font-weight: 650;
 }
 
 .cardSub {
-  font-size: 0.75rem;
-  color: #8b949e;
+  font-size: var(--radar-control-text);
+  color: var(--radar-text-secondary);
 }
 
 .sectionLead {
   margin-top: 0.35rem;
-  color: #8b949e;
+  color: var(--radar-text-secondary);
   font-size: 0.92rem;
   line-height: 1.45;
   max-width: 58rem;
@@ -86,7 +138,7 @@
   padding: 0.42rem 0.75rem;
   color: #8b949e;
   background: transparent;
-  font-size: 0.78rem;
+  font-size: var(--radar-control-text);
   cursor: pointer;
 }
 
@@ -100,16 +152,6 @@
   box-shadow: inset 0 0 0 1px #388bfd66;
 }
 
-.compactSelect {
-  margin-left: 0.25rem;
-  padding: 0.1rem 0.3rem;
-  border: 1px solid #30363d;
-  border-radius: 4px;
-  color: #c9d1d9;
-  background: #0f141b;
-  font-size: 0.78rem;
-}
-
 .metricPill {
   display: inline-flex;
   gap: 0.45rem;
@@ -117,9 +159,13 @@
   padding: 0.4rem 0.6rem;
   border: 1px solid #30363d;
   border-radius: 999px;
-  color: #8b949e;
-  font-size: 0.76rem;
-  background: #0f141b;
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
+  background: var(--radar-surface-inset);
+}
+
+.operatorOverview {
+  padding-bottom: 1rem;
 }
 
 .operatorSummary {
@@ -139,8 +185,8 @@
 
 .operatorSummaryLabel {
   margin-bottom: 0.35rem;
-  color: #6e7681;
-  font-size: 0.68rem;
+  color: var(--radar-text-secondary);
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -154,10 +200,15 @@
   font-weight: 600;
 }
 
+.operatorSummaryValue[data-status='operational'] { color: #3fb950; }
+.operatorSummaryValue[data-status='holdover'] { color: #d29922; }
+.operatorSummaryValue[data-status='unavailable'] { color: #ff7b72; }
+.operatorSummaryValue[data-status='waiting'] { color: var(--radar-text-secondary); }
+
 .operatorSummaryDetail {
   margin-top: 0.35rem;
-  color: #8b949e;
-  font-size: 0.75rem;
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
   line-height: 1.4;
 }
 
@@ -167,8 +218,8 @@
 
 .operatorChartContext {
   margin-bottom: 0.75rem;
-  color: #8b949e;
-  font-size: 0.78rem;
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
 }
 
 .legendChip {
@@ -178,9 +229,9 @@
   padding: 0.4rem 0.6rem;
   border: 1px solid #30363d;
   border-radius: 999px;
-  color: #8b949e;
-  font-size: 0.76rem;
-  background: #0f141b;
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
+  background: var(--radar-surface-inset);
 }
 
 .resetButton {
@@ -190,7 +241,7 @@
   color: #ffb3ba;
   border-radius: 999px;
   padding: 0.42rem 0.75rem;
-  font-size: 0.76rem;
+  font-size: var(--radar-control-text);
   cursor: pointer;
 }
 
@@ -210,7 +261,7 @@
   color: #d2e4ff;
   border-radius: 999px;
   padding: 0.42rem 0.75rem;
-  font-size: 0.76rem;
+  font-size: var(--radar-control-text);
   cursor: pointer;
 }
 
@@ -230,7 +281,17 @@
   border-radius: 8px;
   color: #e6edf3;
   padding: 0.55rem 0.7rem;
-  font-size: 0.84rem;
+  font-size: var(--radar-control-text);
+}
+
+.diagnosticSelect {
+  margin-left: 0.25rem;
+  padding: 0.2rem 0.35rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 4px;
+  color: #c9d1d9;
+  background: transparent;
+  font-size: var(--radar-control-text);
 }
 
 .legendDotPrimary,
@@ -310,7 +371,8 @@
 }
 
 .alignmentWrap {
-  overflow: auto;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid #21262d;
   border-radius: 8px;
   background: linear-gradient(180deg, #0d131a 0%, #101820 100%);
@@ -318,17 +380,29 @@
 
 .alignmentSvg {
   display: block;
-  min-width: 100%;
+  width: 100%;
+  max-width: 100%;
 }
 
 .chartLayer {
   position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.chartGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  margin-top: 0.8rem;
 }
 
 .chartCanvas {
   position: absolute;
   inset: 0;
   display: block;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
 }
 
@@ -363,7 +437,7 @@
 }
 
 .empty {
-  color: #484f58;
+  color: var(--radar-text-secondary);
   font-size: 0.9rem;
   text-align: center;
   padding: 2rem 0;
@@ -382,7 +456,7 @@
   background: rgba(15, 20, 27, 0.92);
   backdrop-filter: blur(8px);
   color: #c9d1d9;
-  font-size: 0.76rem;
+  font-size: var(--radar-control-text);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
 }
 
@@ -462,6 +536,20 @@
 
   .sectionLead {
     font-size: 0.88rem;
+  }
+
+  .workspaceGrid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "summary"
+      "verification"
+      "control"
+      "sources"
+      "alignment"
+      "evidence"
+      "fm"
+      "sweeps"
+      "diagnostics";
   }
 
   .operatorSummary {

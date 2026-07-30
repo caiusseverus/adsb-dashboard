@@ -2703,15 +2703,19 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
 
 function OperatorRadarSummary({
   selectedRow,
-  syncState,
-  operationalBlocker,
-  operationalPeriod,
-  syncFeedAgeS,
+  syncSnapshot,
+  syncFeedStatus,
 }) {
+  const syncState = selectCurrentSyncState(syncSnapshot)
+  const operationalBlocker = formatOperationalBlocker(syncState)
+  const operationalPeriod = getOperationalPeriodTriple(syncState)
+  const syncFeedAgeS = syncFeedStatus?.lastUpdateAt != null
+    ? Math.max(0, (Date.now() - syncFeedStatus.lastUpdateAt) / 1000)
+    : null
   const operational = syncState?.go_operational_active === true
   const holdover = !operational && syncState?.holdover === true
   const usabilityLabel = operational ? 'Usable' : holdover ? 'Holdover' : syncState ? 'Not usable' : 'Waiting'
-  const usabilityTone = operational ? '#3fb950' : holdover ? '#d29922' : syncState ? '#ff7b72' : '#8b949e'
+  const usabilityStatus = operational ? 'operational' : holdover ? 'holdover' : syncState ? 'unavailable' : 'waiting'
   const hasLatitude = selectedRow?.display_lat != null
   const hasLongitude = selectedRow?.display_lon != null
   const displayLat = Number(selectedRow?.display_lat)
@@ -2734,41 +2738,80 @@ function OperatorRadarSummary({
     : operationalBlocker.explanation
 
   return (
-    <div className={styles.operatorSummary} data-view="operator-workspace">
-      <div className={styles.operatorSummaryCard}>
-        <div className={styles.operatorSummaryLabel}>Usability</div>
-        <div className={styles.operatorSummaryValue} style={{ color: usabilityTone }}>{usabilityLabel}</div>
-        <div className={styles.operatorSummaryDetail}>
-          {syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}
+    <section className={`${styles.card} ${styles.operatorOverview}`} data-view="operator-workspace">
+      <div className={styles.cardHeader}>
+        <div>
+          <div className={styles.cardTitle}>Radar overview</div>
+          <div className={styles.sectionLead}>
+            Operational trust, location, timing authority, freshness, and the primary blocker.
+          </div>
         </div>
       </div>
-      <div className={styles.operatorSummaryCard}>
-        <div className={styles.operatorSummaryLabel}>Radar location</div>
-        <div className={styles.operatorSummaryValue}>
-          {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'Not located'}
+      <div className={styles.operatorSummary}>
+        <div className={styles.operatorSummaryCard}>
+          <div className={styles.operatorSummaryLabel}>Usability</div>
+          <div className={styles.operatorSummaryValue} data-status={usabilityStatus}>{usabilityLabel}</div>
+          <div className={styles.operatorSummaryDetail}>
+            {syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}
+          </div>
         </div>
-        <div className={styles.operatorSummaryDetail}>
-          {sourceLabel}
-          {hasUncertainty ? ` · uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
+        <div className={styles.operatorSummaryCard}>
+          <div className={styles.operatorSummaryLabel}>Radar location</div>
+          <div className={styles.operatorSummaryValue}>
+            {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'Not located'}
+          </div>
+          <div className={styles.operatorSummaryDetail}>
+            {sourceLabel}
+            {hasUncertainty ? ` · uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
+          </div>
+        </div>
+        <div className={`${styles.operatorSummaryCard} ${styles.operatorBlockerCard}`}>
+          <div className={styles.operatorSummaryLabel}>Primary reason</div>
+          <div className={styles.operatorSummaryValue}>{blockerTitle}</div>
+          <div className={styles.operatorSummaryDetail}>{blockerExplanation}</div>
+        </div>
+        <div className={styles.operatorSummaryCard}>
+          <div className={styles.operatorSummaryLabel}>Timing &amp; phase</div>
+          <div className={styles.operatorSummaryValue}>
+            {operationalPeriod?.effective != null ? `${Number(operationalPeriod.effective).toFixed(4)}s` : 'Period unavailable'}
+          </div>
+          <div className={styles.operatorSummaryDetail}>
+            {hasQuality ? `${qualityPct}% coherent · ` : ''}
+            {phaseSafe ? 'Geographic phase safe' : 'Phase not location-safe'}
+          </div>
         </div>
       </div>
-      <div className={`${styles.operatorSummaryCard} ${styles.operatorBlockerCard}`}>
-        <div className={styles.operatorSummaryLabel}>Primary reason</div>
-        <div className={styles.operatorSummaryValue}>{blockerTitle}</div>
-        <div className={styles.operatorSummaryDetail}>{blockerExplanation}</div>
-      </div>
-      <div className={styles.operatorSummaryCard}>
-        <div className={styles.operatorSummaryLabel}>Timing &amp; phase</div>
-        <div className={styles.operatorSummaryValue}>
-          {operationalPeriod?.effective != null ? `${Number(operationalPeriod.effective).toFixed(4)}s` : 'Period unavailable'}
-        </div>
-        <div className={styles.operatorSummaryDetail}>
-          {hasQuality ? `${qualityPct}% coherent · ` : ''}
-          {phaseSafe ? 'Geographic phase safe' : 'Phase not location-safe'}
-        </div>
-      </div>
-    </div>
+    </section>
   )
+}
+
+function useObservedWidth(fallbackWidth = 980) {
+  const elementRef = useRef(null)
+  const [width, setWidth] = useState(fallbackWidth)
+
+  useEffect(() => {
+    const element = elementRef.current
+    if (!element) return undefined
+
+    const applyWidth = nextWidth => {
+      if (!Number.isFinite(nextWidth) || nextWidth <= 0) return
+      setWidth(current => {
+        const measured = Math.max(160, Math.floor(nextWidth))
+        return current === measured ? current : measured
+      })
+    }
+
+    applyWidth(element.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return undefined
+
+    const observer = new ResizeObserver(entries => {
+      applyWidth(entries[0]?.contentRect?.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  return [elementRef, width]
 }
 
 const CanvasScatterLayer = memo(function CanvasScatterLayer({ width, height, points, label }) {
@@ -2803,7 +2846,6 @@ const CanvasScatterLayer = memo(function CanvasScatterLayer({ width, height, poi
     <canvas
       ref={canvasRef}
       className={styles.chartCanvas}
-      style={{ width, height }}
       role="img"
       aria-label={label}
     />
@@ -2812,11 +2854,8 @@ const CanvasScatterLayer = memo(function CanvasScatterLayer({ width, height, poi
 
 function RotationAlignmentPanel({
   iid,
-  selectedRow,
   selectedIcao,
   onSelectIcao,
-  rows,
-  onSelectIid,
   syncSnapshot,
   chartHistory,
   syncFeedStatus,
@@ -2832,6 +2871,7 @@ function RotationAlignmentPanel({
   const [refOverride, setRefOverride] = useState(null)
   const [refOverrideSent, setRefOverrideSent] = useState(false)
   const [residualBasisMode, setResidualBasisMode] = useState(RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
+  const [chartHostRef, chartW] = useObservedWidth()
   const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS
   const { data: legacyTimeline, loading: legacyLoading } = useIidTimeline(
     iid,
@@ -3098,7 +3138,6 @@ function RotationAlignmentPanel({
     } catch {}
   }
 
-  const chartW = 980
   const residualChartH = 340
   const padL = 58
   const padR = 26
@@ -3325,37 +3364,21 @@ function RotationAlignmentPanel({
   }
 
   return (
-    <section className={styles.card} data-panel="rotation-alignment">
+    <section ref={chartHostRef} className={styles.card} data-panel="rotation-alignment">
       <div className={styles.cardHeader}>
         <div>
           <div className={styles.cardTitle}>
-            {workspaceView === RADAR_WORKSPACE_OPERATOR ? 'Radar Operator Workspace' : 'Burst Sync Diagnostics'}
+            {workspaceView === RADAR_WORKSPACE_OPERATOR ? 'Alignment evidence' : 'Burst Sync Diagnostics'}
           </div>
           <div className={styles.sectionLead}>
             {workspaceView === RADAR_WORKSPACE_OPERATOR
-              ? 'Is this radar usable, where is it, and what is preventing operation? Recorded sync-driving residuals provide supporting evidence.'
+              ? 'Recorded sync-driving residuals show whether the maintained timing model remains aligned.'
               : alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS
                 ? `Chart mode: ${residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? 'Recorded immutable event history' : 'Recomputed current projection'}. Residual basis: ${displayedResidualBasis}.`
                 : 'Legacy view: per-aircraft live DF alignment across the rolling window for broad multi-aircraft timing context.'}
           </div>
         </div>
         <div className={styles.workspaceControls}>
-          <span className={styles.metricPill}>
-            IID{' '}
-            {rows && rows.length > 1 ? (
-              <select
-                value={iid ?? ''}
-                onChange={e => onSelectIid?.(e.target.value || null)}
-                className={styles.compactSelect}
-              >
-                {rows.map(r => (
-                  <option key={r.iid} value={r.iid}>{r.iid}</option>
-                ))}
-              </select>
-            ) : (
-              <span className={styles.metricValue}>{iid}</span>
-            )}
-          </span>
           <div className={styles.workspaceTabs} role="tablist" aria-label="Radar workspace view">
             <button
               type="button"
@@ -3386,15 +3409,7 @@ function RotationAlignmentPanel({
             <select
               value={alignmentMode}
               onChange={e => setAlignmentMode(e.target.value)}
-              style={{
-                background: 'transparent',
-                border: '1px solid #30363d',
-                borderRadius: '3px',
-                color: '#c9d1d9',
-                fontSize: '0.72rem',
-                marginLeft: '4px',
-                padding: '1px 3px',
-              }}
+              className={styles.diagnosticSelect}
             >
               <option value={BURST_SYNC_VIEW_MODE_RESIDUALS}>Burst Sync Residuals</option>
               <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Live DF Alignment (Legacy)</option>
@@ -3409,15 +3424,7 @@ function RotationAlignmentPanel({
               <select
                 value={residualChartMode}
                 onChange={e => setResidualChartMode(e.target.value)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #30363d',
-                  borderRadius: '3px',
-                  color: '#c9d1d9',
-                  fontSize: '0.72rem',
-                  marginLeft: '4px',
-                  padding: '1px 3px',
-                }}
+                className={styles.diagnosticSelect}
               >
                 <option value={RESIDUAL_CHART_MODE_RECORDED}>Recorded residuals</option>
                 <option value={RESIDUAL_CHART_MODE_RECOMPUTED}>Recomputed residuals</option>
@@ -3430,15 +3437,7 @@ function RotationAlignmentPanel({
               <select
                 value={syncDrivingOnlyMode}
                 onChange={e => setSyncDrivingOnlyMode(e.target.value)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #30363d',
-                  borderRadius: '3px',
-                  color: syncDrivingOnlyMode === 'sync' ? '#58a6ff' : '#c9d1d9',
-                  fontSize: '0.72rem',
-                  marginLeft: '4px',
-                  padding: '1px 3px',
-                }}
+                className={styles.diagnosticSelect}
               >
                 <option value="all">All diagnostics</option>
                 <option value="sync">Sync-driving only</option>
@@ -3451,15 +3450,7 @@ function RotationAlignmentPanel({
               <select
                 value={showDf11Overlay}
                 onChange={e => setShowDf11Overlay(e.target.value)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #30363d',
-                  borderRadius: '3px',
-                  color: '#c9d1d9',
-                  fontSize: '0.72rem',
-                  marginLeft: '4px',
-                  padding: '1px 3px',
-                }}
+                className={styles.diagnosticSelect}
               >
                 <option value="show">Show DF11 dots</option>
                 <option value="hide">Hide DF11 dots</option>
@@ -3472,15 +3463,7 @@ function RotationAlignmentPanel({
               <select
                 value={residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? RESIDUAL_BASIS_RECORDED_EVENT : activeRecomputedBasis}
                 onChange={e => setResidualBasisMode(e.target.value)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #30363d',
-                  borderRadius: '3px',
-                  color: '#c9d1d9',
-                  fontSize: '0.72rem',
-                  marginLeft: '4px',
-                  padding: '1px 3px',
-                }}
+                className={styles.diagnosticSelect}
               >
                 {residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? (
                   <option value={RESIDUAL_BASIS_RECORDED_EVENT}>recorded event basis</option>
@@ -3760,18 +3743,9 @@ function RotationAlignmentPanel({
       </div>
 
       {workspaceView === RADAR_WORKSPACE_OPERATOR && (
-        <>
-          <OperatorRadarSummary
-            selectedRow={selectedRow}
-            syncState={syncState}
-            operationalBlocker={operationalBlocker}
-            operationalPeriod={operationalPeriod}
-            syncFeedAgeS={syncFeedAgeS}
-          />
-          <div className={styles.operatorChartContext}>
-            Recorded sync-driving burst residuals are shown below. Select an aircraft to focus both operational charts.
-          </div>
-        </>
+        <div className={styles.operatorChartContext}>
+          Recorded sync-driving burst residuals are shown below. Select an aircraft to focus both operational charts.
+        </div>
       )}
 
       {diagnosticsVisible && (
@@ -3908,7 +3882,7 @@ function RotationAlignmentPanel({
                 </div>
               )}
               <div className={styles.alignmentWrap}>
-                <div className={styles.chartLayer} style={{ width: chartW, height: chartH }}>
+                <div className={styles.chartLayer} style={{ height: chartH }}>
                 <CanvasScatterLayer
                   width={chartW}
                   height={chartH}
@@ -4040,10 +4014,10 @@ function RotationAlignmentPanel({
               )}
               </>
               )}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '12px', marginTop: '0.8rem' }}>
+              <div className={styles.chartGrid}>
                 {diagnosticsVisible && (
                 <div className={styles.alignmentWrap}>
-                  <div className={styles.chartLayer} style={{ width: chartW, height: phaseChartH }}>
+                  <div className={styles.chartLayer} style={{ height: phaseChartH }}>
                   <CanvasScatterLayer
                     width={chartW}
                     height={phaseChartH}
@@ -4119,7 +4093,7 @@ function RotationAlignmentPanel({
                 </div>
                 )}
                 <div className={styles.alignmentWrap}>
-                  <div className={styles.chartLayer} style={{ width: chartW, height: auxChartH }}>
+                  <div className={styles.chartLayer} style={{ height: auxChartH }}>
                   <CanvasScatterLayer
                     width={chartW}
                     height={auxChartH}
@@ -5644,9 +5618,6 @@ const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
 
 function RadarTimingPanels({
   iid,
-  selectedRow,
-  rows,
-  onSelectIid,
   syncSnapshot,
   chartHistory,
   syncFeedStatus,
@@ -5680,11 +5651,8 @@ function RadarTimingPanels({
       <div data-slot="rotation-alignment">
         <MemoRotationAlignmentPanel
           iid={iid}
-          selectedRow={selectedRow}
           selectedIcao={selectedIcao}
           onSelectIcao={setSelectedIcao}
-          rows={rows}
-          onSelectIid={onSelectIid}
           syncSnapshot={syncSnapshot}
           chartHistory={chartHistory}
           syncFeedStatus={syncFeedStatus}
@@ -5708,7 +5676,7 @@ function RadarTimingPanels({
 
 const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
-function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid, debugMode = false }) {
+function SelectedIidWorkspace({ iid, selectedRow, debugMode = false }) {
   const [selectedFrame, setSelectedFrame] = useState(null)
   const [panelRefreshKey, setPanelRefreshKey] = useState(0)
   const receiverPosition = useReceiverPosition()
@@ -5736,7 +5704,15 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid, debugMode =
   }, [])
 
   return (
-    <>
+    <div className={styles.workspaceGrid}>
+      <div data-slot="operator-summary">
+        <OperatorRadarSummary
+          selectedRow={selectedRow}
+          syncSnapshot={syncSnapshot}
+          syncFeedStatus={syncFeedStatus}
+        />
+      </div>
+
       <div data-slot="localisation-control">
         <MemoLocalisationControlPanel
           iid={iid}
@@ -5784,9 +5760,6 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid, debugMode =
 
       <MemoRadarTimingPanels
         iid={iid}
-        selectedRow={selectedRow}
-        rows={rows}
-        onSelectIid={onSelectIid}
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
         syncFeedStatus={syncFeedStatus}
@@ -5795,8 +5768,12 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid, debugMode =
         debugMode={debugMode}
       />
 
-      {debugMode && <MemoRadarEndpointDiagnostics iid={iid} />}
-    </>
+      {debugMode && (
+        <div data-slot="diagnostics">
+          <MemoRadarEndpointDiagnostics iid={iid} />
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -5852,8 +5829,6 @@ export default function RadarPage({ debugMode = false }) {
             key={selectedIid}
             iid={selectedIid}
             selectedRow={selectedRow}
-            rows={rows}
-            onSelectIid={handleSelectIid}
             debugMode={debugMode}
           />
         )}
