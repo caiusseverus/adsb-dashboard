@@ -134,7 +134,7 @@ type Stats struct {
 }
 
 type State struct {
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	recvLat     float64
 	recvLon     float64
 	hasRecv     bool
@@ -142,15 +142,63 @@ type State struct {
 	nextEpoch   uint64
 	iidEpochs   map[uint8]uint64
 	perIID      map[uint8]*iidState
-	lastEmit    map[uint8]Stats
 }
 
 type iidState struct {
-	positions         []FrameEstimate
+	processMu         sync.Mutex
+	mu                sync.Mutex
+	positions         frameEstimateWindow
 	stats             Stats
 	configEpoch       uint64
 	solveEpoch        uint64
 	lastAccumulatedAt float64
+	centroid          centroidResult
+	centroidCached    bool
+}
+
+type frameEstimateWindow struct {
+	entries []FrameEstimate
+	start   int
+}
+
+func (w *frameEstimateWindow) append(est FrameEstimate) {
+	if len(w.entries) < bufferMaxFramePositions {
+		w.entries = append(w.entries, est)
+		return
+	}
+	w.entries[w.start] = est
+	w.start = (w.start + 1) % len(w.entries)
+}
+
+func (w *frameEstimateWindow) len() int {
+	return len(w.entries)
+}
+
+func (w *frameEstimateWindow) spans() ([]FrameEstimate, []FrameEstimate) {
+	if w.start == 0 || len(w.entries) == 0 {
+		return w.entries, nil
+	}
+	return w.entries[w.start:], w.entries[:w.start]
+}
+
+func (w *frameEstimateWindow) copyChronological() []FrameEstimate {
+	if len(w.entries) == 0 {
+		return nil
+	}
+	out := make([]FrameEstimate, 0, len(w.entries))
+	first, second := w.spans()
+	out = append(out, first...)
+	out = append(out, second...)
+	return out
+}
+
+func (w *frameEstimateWindow) firstLast() (FrameEstimate, FrameEstimate, bool) {
+	if len(w.entries) == 0 {
+		return FrameEstimate{}, FrameEstimate{}, false
+	}
+	firstIndex := w.start
+	lastIndex := (w.start + len(w.entries) - 1) % len(w.entries)
+	return w.entries[firstIndex], w.entries[lastIndex], true
 }
 
 func NewState(receiverLat, receiverLon float64, hasReceiver bool) *State {
@@ -162,7 +210,7 @@ func NewState(receiverLat, receiverLon float64, hasReceiver bool) *State {
 		recvLat: receiverLat, recvLon: receiverLon, hasRecv: hasReceiver,
 		configEpoch: epoch, nextEpoch: epoch,
 		iidEpochs: make(map[uint8]uint64),
-		perIID:    make(map[uint8]*iidState), lastEmit: make(map[uint8]Stats),
+		perIID:    make(map[uint8]*iidState),
 	}
 }
 
@@ -179,41 +227,72 @@ func (s *State) SetReceiver(lat, lon float64) {
 	s.configEpoch = s.nextEpoch
 	clear(s.iidEpochs)
 	clear(s.perIID)
-	clear(s.lastEmit)
 }
 
 func (s *State) Reset(iid uint8) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.perIID, iid)
-	delete(s.lastEmit, iid)
 	s.nextEpoch++
 	s.iidEpochs[iid] = s.nextEpoch
 }
 
 func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResult, *protocol.FMState) {
+	if frame == nil {
+		return nil, nil
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := s.perIID[frame.IID]
 	if st == nil {
 		configEpoch := s.configEpoch
 		if epoch := s.iidEpochs[frame.IID]; epoch > configEpoch {
 			configEpoch = epoch
 		}
-		st = &iidState{stats: newStats(), configEpoch: configEpoch}
+		st = &iidState{
+			stats:          newStats(),
+			configEpoch:    configEpoch,
+			centroid:       emptyCentroidResult(),
+			centroidCached: true,
+		}
 		s.perIID[frame.IID] = st
 	}
+	recvLat, recvLon, hasRecv := s.recvLat, s.recvLon, s.hasRecv
+	configEpoch := s.configEpoch
+	s.mu.Unlock()
+
+	// Preserve same-IID frame order while allowing all state-independent solve
+	// work to run without the global registry/config lock or the IID state lock.
+	st.processMu.Lock()
+	defer st.processMu.Unlock()
+
+	var est *FrameEstimate
+	var solve *SolveResult
+	var solved bool
+	if hasRecv {
+		est, solved, solve = solveSingleFrame(frame, recvLat, recvLon)
+	}
+
+	// Reset and receiver changes replace/remove the registry entry. Verify the
+	// exact entry and receiver generation before committing the out-of-lock solve.
+	s.mu.RLock()
+	if s.perIID[frame.IID] != st || s.configEpoch != configEpoch {
+		s.mu.RUnlock()
+		return nil, nil
+	}
+	defer s.mu.RUnlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
 	st.stats.FramesReachingSolver++
 	st.stats.LastFrameIndex = frame.FrameIndex
 	st.stats.LastFrameSuccess = false
 	st.stats.LastFrameHadCandidatePosition = false
-	if !s.hasRecv {
+	if !hasRecv {
 		st.stats.SolverNoCandidate++
 		st.stats.LastFrameReason = "receiver_coordinates_not_configured"
 		return frameResult(frame, nil, false, false, "receiver_coordinates_not_configured", "", nil), s.protocolState(frame.IID, st)
 	}
 
-	est, solved, solve := solveSingleFrame(frame, s.recvLat, s.recvLon)
 	if solve != nil && solve.Success {
 		st.stats.SolverSuccess++
 	}
@@ -247,14 +326,11 @@ func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResul
 	st.stats.LastAdmissionTier = tier
 	st.stats.LastFrameSuccess = true
 	st.stats.LastFrameReason = "accepted"
-	st.positions = append(st.positions, *est)
+	st.positions.append(*est)
 	st.solveEpoch++
 	st.lastAccumulatedAt = float64(time.Now().UnixMicro()) / 1e6
-	if len(st.positions) > bufferMaxFramePositions {
-		copy(st.positions, st.positions[len(st.positions)-bufferMaxFramePositions:])
-		st.positions = st.positions[:bufferMaxFramePositions]
-	}
 	st.stats.AccumulationWritten++
+	st.centroidCached = false
 
 	return frameResult(frame, est, true, true, "accepted", tier, solve), s.protocolState(frame.IID, st)
 }
@@ -268,31 +344,50 @@ func newStats() Stats {
 }
 
 func (s *State) Snapshot(iid uint8) *protocol.FMState {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	st := s.perIID[iid]
 	if st == nil {
 		return nil
 	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	return s.protocolState(iid, st)
 }
 
 func (s *State) SnapshotFrameEstimates(iid uint8) []FrameEstimate {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	st := s.perIID[iid]
-	if st == nil || len(st.positions) == 0 {
+	if st == nil {
 		return nil
 	}
-	out := make([]FrameEstimate, len(st.positions))
-	copy(out, st.positions)
-	return out
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.positions.copyChronological()
+}
+
+func (s *State) SnapshotDetails(iid uint8) (*protocol.FMState, []FrameEstimate) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := s.perIID[iid]
+	if st == nil {
+		return nil, nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return s.protocolState(iid, st), st.positions.copyChronological()
 }
 
 func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
 	stats := st.stats
-	stats.AccumulatedFramePositions = len(st.positions)
-	centroid := computeCentroid(st.positions, s.recvLat, s.recvLon)
+	stats.AccumulatedFramePositions = st.positions.len()
+	if !st.centroidCached {
+		first, second := st.positions.spans()
+		st.centroid = computeCentroidSpans(first, second, s.recvLat, s.recvLon)
+		st.centroidCached = true
+	}
+	centroid := st.centroid
 	stats.CentroidAvailable = centroid.Available
 	stats.CentroidLat = nil
 	stats.CentroidLon = nil
@@ -318,11 +413,9 @@ func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
 	if msg.Valid {
 		msg.LastValidAt = st.lastAccumulatedAt
 	}
-	if len(st.positions) > 1 {
-		first := st.positions[0].SweepStartUS
-		last := st.positions[len(st.positions)-1].SweepStartUS
-		if last > first {
-			msg.InputWindowS = (last - first) / 1_000_000.0
+	if first, last, ok := st.positions.firstLast(); ok && st.positions.len() > 1 {
+		if last.SweepStartUS > first.SweepStartUS {
+			msg.InputWindowS = (last.SweepStartUS - first.SweepStartUS) / 1_000_000.0
 		}
 	}
 	return msg

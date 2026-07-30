@@ -481,16 +481,29 @@ type centroidFrame struct {
 }
 
 func computeCentroid(est []FrameEstimate, recvLat, recvLon float64) centroidResult {
+	return computeCentroidSpans(est, nil, recvLat, recvLon)
+}
+
+func emptyCentroidResult() centroidResult {
+	return centroidResult{RejectionCounts: map[string]int{
+		"stage0": 0, "stage0_excessive_cep": 0, "stage1": 0,
+		"stage1_excessive_absolute_distance": 0, "stage2": 0,
+	}}
+}
+
+func computeCentroidSpans(first, second []FrameEstimate, recvLat, recvLon float64) centroidResult {
 	rej := map[string]int{"stage0": 0, "stage0_excessive_cep": 0, "stage1": 0, "stage1_excessive_absolute_distance": 0, "stage2": 0}
-	n := len(est)
+	n := len(first) + len(second)
 	if n == 0 {
 		return centroidResult{RejectionCounts: rej}
 	}
-	frames := []centroidFrame{}
-	for _, e := range est {
-		x, y := latlonToENU(e.Lat, e.Lon, recvLat, recvLon)
-		sigma := math.Max(e.CEPKM*1000, filterMinSigmaM)
-		frames = append(frames, centroidFrame{e: e, x: x, y: y, sigma2: sigma * sigma})
+	frames := make([]centroidFrame, 0, n)
+	for _, span := range [][]FrameEstimate{first, second} {
+		for _, e := range span {
+			x, y := latlonToENU(e.Lat, e.Lon, recvLat, recvLon)
+			sigma := math.Max(e.CEPKM*1000, filterMinSigmaM)
+			frames = append(frames, centroidFrame{e: e, x: x, y: y, sigma2: sigma * sigma})
+		}
 	}
 	surv := []centroidFrame{}
 	for _, f := range frames {

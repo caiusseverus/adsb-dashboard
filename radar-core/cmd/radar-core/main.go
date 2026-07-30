@@ -1733,7 +1733,7 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 				"centroid_history_cap_hits_total": accDiag.CentroidHistoryCapHitsTotal,
 			}
 		}
-		if fmState := e.fmState.Snapshot(iidNum); fmState != nil {
+		if fmState, estimates := e.fmState.SnapshotDetails(iidNum); fmState != nil {
 			iidPayload["forward_model"] = map[string]interface{}{
 				"has_position":          fmState.CentroidAvailable,
 				"lat":                   fmState.CentroidLat,
@@ -1770,7 +1770,7 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 				"last_support_dominance_ratio":     fmState.LastSupportDominanceRatio,
 				"last_pairwise_rms_deg":            fmState.LastPairwiseRMSDeg,
 			}
-			if estimates := e.fmState.SnapshotFrameEstimates(iidNum); len(estimates) > 0 {
+			if len(estimates) > 0 {
 				framePositions := make([]map[string]interface{}, 0, len(estimates))
 				for _, est := range estimates {
 					framePositions = append(framePositions, map[string]interface{}{

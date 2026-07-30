@@ -79,9 +79,11 @@ func TestProtocolStatePublishesLastAcceptedAuthorityMetadata(t *testing.T) {
 		solveEpoch:        2,
 		lastAccumulatedAt: 1714000100.25,
 		stats:             newStats(),
-		positions: []FrameEstimate{
-			{SweepStartUS: 1_000_000, Lat: 51.5, Lon: -1.2, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
-			{SweepStartUS: 6_000_000, Lat: 51.5001, Lon: -1.2001, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
+		positions: frameEstimateWindow{
+			entries: []FrameEstimate{
+				{SweepStartUS: 1_000_000, Lat: 51.5, Lon: -1.2, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
+				{SweepStartUS: 6_000_000, Lat: 51.5001, Lon: -1.2001, CEPKM: 1, NContributingArcs: 4, AzimuthSpreadDeg: 90, ClusterDominanceRatio: 2},
+			},
 		},
 	}
 
