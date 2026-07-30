@@ -93,11 +93,16 @@ describe('radarSync', () => {
   })
 
   describe('snapshot consistency policy', () => {
-    it('prefers compact sync snapshot for current sync state', () => {
+    it('uses the compact sync snapshot for current sync state', () => {
       const syncSnapshot = { sync_state: { phase_anchor_icao: '4D2270', sequence: 120 } }
       const burstTimeline = { sync_state: { phase_anchor_icao: 'AAD213', sequence: 119 } }
-      const selected = selectCurrentSyncState(syncSnapshot, burstTimeline)
+      const selected = selectCurrentSyncState(syncSnapshot)
       assert.deepStrictEqual(selected, syncSnapshot.sync_state)
+    })
+
+    it('does not revive current state from chart history', () => {
+      const burstTimeline = { sync_state: { phase_anchor_icao: 'AAD213', sequence: 119 } }
+      assert.strictEqual(selectCurrentSyncState(null, burstTimeline), null)
     })
 
     it('flags mismatch between current and windowed anchors', () => {

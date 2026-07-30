@@ -15202,7 +15202,6 @@ class RadarState:
             "sequence": burst_timeline.get("sequence"),
             "server_ts": time.time(),
             "window_s": window_s,
-            "sync_state": burst_timeline.get("sync_state"),
             "chart_overlay_consistent": burst_timeline.get("chart_overlay_consistent", False),
             "residual_chart_default_mode": burst_timeline.get("residual_chart_default_mode", "recorded"),
             "projection_basis_options": burst_timeline.get("projection_basis_options", []),

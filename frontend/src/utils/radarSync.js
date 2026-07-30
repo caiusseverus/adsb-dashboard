@@ -61,8 +61,8 @@ export function fmtNumber(value, digits = 2, suffix = '') {
   return Number.isFinite(n) ? `${n.toFixed(digits)}${suffix}` : '-'
 }
 
-export function selectCurrentSyncState(syncSnapshot, burstTimeline) {
-  return syncSnapshot?.sync_state ?? burstTimeline?.sync_state ?? null
+export function selectCurrentSyncState(syncSnapshot) {
+  return syncSnapshot?.sync_state ?? null
 }
 
 export function isWindowedPopulationAnchorMismatch(currentAnchorIcao, windowedAnchorIcao) {

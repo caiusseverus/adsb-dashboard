@@ -15,14 +15,37 @@ function sourceSlice(source, startMarker, endMarker) {
 
 test('all-IID HTTP transport is a guarded stale-stream fallback', () => {
   const liveHook = sourceSlice(radarPage, 'function useRadarLiveStream()', 'function smoothAxisMax(')
+  assert.match(liveHook, /\/api\/radar\/live\/latest/)
+  assert.doesNotMatch(liveHook, /\/api\/radar\/iids\?window_s=/)
   assert.match(liveHook, /msg\.type === 'radar_live_heartbeat'/)
   assert.match(liveHook, /now - lastStreamMessageAt < RADAR_LIVE_STALE_MS/)
   assert.match(liveHook, /fallbackInFlight/)
   assert.match(liveHook, /streamRevisionAtRequest = streamRevision/)
   assert.match(liveHook, /streamRevision !== streamRevisionAtRequest/)
   assert.match(liveHook, /signal: controller\.signal/)
+  assert.match(liveHook, /setIidMap\(Object\.fromEntries\(iids\.map/)
+  assert.doesNotMatch(liveHook, /sync: \(next\[entry\.iid\]/)
+  assert.doesNotMatch(liveHook, /const next = \{ \.\.\.prev \}/)
   assert.doesNotMatch(liveHook, /ROLLING_HISTORY_MAX/)
   assert.doesNotMatch(liveHook, /rollingHistory/)
+})
+
+test('current authority and chart history have separate canonical sources', () => {
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
+  const syncMode = sourceSlice(radarPage, 'function SyncModeStatusPanel(', 'function PhaseAnchorPanel(')
+  const phasePanel = sourceSlice(radarPage, 'function PhaseAnchorPanel(', 'function RotationAlignmentPanel(')
+  const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
+
+  assert.match(alignment, /const burstTimeline = chartHistory\b/)
+  assert.doesNotMatch(alignment, /chartHistory \?\? syncSnapshot/)
+  assert.match(alignment, /selectCurrentSyncState\(syncSnapshot\)/)
+  assert.doesNotMatch(alignment, /burstTimeline\?\.recomputed_observations(?!_)/)
+  assert.match(alignment, /recomputed basis unavailable/)
+  assert.doesNotMatch(syncMode, /syncState\.readiness\?\.period/)
+  assert.doesNotMatch(phasePanel, /syncState\.readiness\?\.phase/)
+  assert.doesNotMatch(phasePanel, /phase_basis \?\? 'sweep_epoch_only'/)
+  assert.match(controller, /selectCurrentSyncState\(syncSnapshot\)/)
+  assert.doesNotMatch(controller, /selectCurrentSyncState\(syncSnapshot, chartHistory\)/)
 })
 
 test('timing HTTP transport stays idle on empty websocket heartbeats', () => {

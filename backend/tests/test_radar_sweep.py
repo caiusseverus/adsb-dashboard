@@ -847,8 +847,15 @@ def test_burst_residual_recorded_events_are_immutable_across_period_change(monke
     payload = state.get_burst_sync_timeline(7, window_s=300.0)
     recorded = payload["recorded_observations"]
     recomputed = payload["recomputed_observations"]
+    chart = state.get_chart_history(7, window_s=300.0, mode="recorded")
 
     assert len(recorded) == 2
+    assert "sync_state" not in chart
+    assert chart["recorded_observations"][0]["event_time_basis"] == recorded[0]["event_time_basis"]
+    assert chart["recorded_observations"][0]["event_period_authority"] == recorded[0]["event_period_authority"]
+    assert chart["recorded_observations"][0]["event_sync_authority"] == recorded[0]["event_sync_authority"]
+    assert chart["recorded_observations"][0]["residual_basis"] == recorded[0]["residual_basis"]
+    assert chart["recorded_observations"][0]["sync_revision"] == recorded[0]["sync_revision"]
     assert recorded[0]["effective_period_s"] == pytest.approx(4.0)
     assert recorded[1]["effective_period_s"] == pytest.approx(5.0)
     assert recorded[0]["event_effective_period_s"] == pytest.approx(4.0)

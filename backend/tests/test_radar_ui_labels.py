@@ -100,6 +100,8 @@ def test_radar_page_uses_versioned_sync_stream_with_stale_only_http_fallback():
     radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
     text = radar_page.read_text(encoding="utf-8")
     assert "radar_live_fallback_poll" in text
+    assert "/api/radar/live/latest" in text
+    assert "/api/radar/iids?window_s=600" not in text
     assert "/ws/radar/iids/${iid}/sync" in text
     assert "RADAR_SYNC_SCHEMA_VERSION = 1" in text
     assert "now - lastStreamSnapshotAt < RADAR_SYNC_STALE_MS" in text

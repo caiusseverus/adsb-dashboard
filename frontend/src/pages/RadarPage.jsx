@@ -269,32 +269,14 @@ function useRadarLiveStream() {
       lastFallbackAttemptAt = now
       const streamRevisionAtRequest = streamRevision
       try {
-        const payload = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids?window_s=600`, {
-          endpoint: 'iids',
+        const payload = await trackedRadarFetchJson(`${API_BASE}/api/radar/live/latest`, {
+          endpoint: 'radar_live_latest',
           trigger: 'radar_live_fallback_poll',
           signal: controller.signal,
         })
         const iids = Array.isArray(payload?.iids) ? payload.iids : []
-        if (closed || streamRevision !== streamRevisionAtRequest || iids.length === 0) return
-        const ts = Date.now() / 1000
-        setIidMap(prev => {
-          const next = { ...prev }
-          for (const entry of iids) {
-            next[entry.iid] = {
-              ...(next[entry.iid] ?? {}),
-              ...entry,
-              localiser: {
-                lat: entry.display_lat ?? entry.fm_lat ?? null,
-                lon: entry.display_lon ?? entry.fm_lon ?? null,
-                cep_m: entry.fm_cep_m ?? null,
-                source: entry.display_source ?? null,
-              },
-              sync: (next[entry.iid] ?? {}).sync ?? null,
-              server_ts: ts,
-            }
-          }
-          return next
-        })
+        if (closed || streamRevision !== streamRevisionAtRequest) return
+        setIidMap(Object.fromEntries(iids.map(entry => [entry.iid, entry])))
       } finally {
         fallbackInFlight = false
       }
@@ -315,11 +297,8 @@ function useRadarLiveStream() {
           if (msg.type !== 'radar_live') return
           streamRevision += 1
           lastStreamMessageAt = performance.now()
-          setIidMap(prev => {
-            const next = { ...prev }
-            for (const entry of msg.iids) next[entry.iid] = entry
-            return next
-          })
+          const iids = Array.isArray(msg.iids) ? msg.iids : []
+          setIidMap(Object.fromEntries(iids.map(entry => [entry.iid, entry])))
         } catch {}
       }
 
@@ -2333,7 +2312,7 @@ function SyncModeStatusPanel({
   const authoritySummary = authorityModeLabel(syncState)
   const goDeltaVisible = Number.isFinite(Number(syncState.go_diagnostic_period_delta_s))
   const recordedMode = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
-  const periodReadiness = syncState.period_readiness ?? syncState.readiness?.period
+  const periodReadiness = syncState.period_readiness ?? null
   return (
     <div style={{ padding: '6px 8px', marginBottom: '0.5rem', border: '1px solid #30363d', borderRadius: '4px', background: '#0b0f14' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px', marginBottom: '0.35rem' }}>
@@ -2699,9 +2678,9 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
   const tdRight = { textAlign: 'right', padding: '2px 5px', fontFamily: 'SFMono-Regular, Consolas, monospace', borderTop: '1px solid #21262d' }
   const tdLeft = { textAlign: 'left', padding: '2px 5px', borderTop: '1px solid #21262d' }
 
-  const phaseBasis = syncState.phase_basis ?? 'sweep_epoch_only'
+  const phaseBasis = syncState.phase_basis ?? 'unavailable'
   const localisationSafePhase = Boolean(syncState.localisation_safe_phase)
-  const geographicPhaseStatus = syncState.geographic_phase_status ?? 'absent'
+  const geographicPhaseStatus = syncState.geographic_phase_status ?? 'unavailable'
   const geographicPhaseReason = syncState.geographic_phase_invalid_reason ?? syncState.localisation_safe_phase_reason ?? null
   const geographicPhaseAgeS = Number(syncState.geographic_phase_age_s)
   const phaseLabel = phaseBasis === 'sweep_epoch_only' ? 'Sweep-relative phase'
@@ -2716,7 +2695,7 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
     ? 'Radar beam direction known'
     : 'Phase is unavailable'
   const trustDisplay = phaseTrustDisplay(syncState)
-  const phaseReadiness = syncState.phase_readiness ?? syncState.readiness?.phase
+  const phaseReadiness = syncState.phase_readiness ?? null
 
   return (
     <div style={{ padding: '6px 8px', marginBottom: '0.5rem', border: '1px solid #30363d', borderRadius: '4px', background: '#0b0f14' }}>
@@ -3132,7 +3111,7 @@ function RotationAlignmentPanel({
     }
   }, [iid])
 
-  const burstTimeline = chartHistory ?? syncSnapshot    // chart data from chart-history, compact state from sync-snapshot
+  const burstTimeline = chartHistory
   const rotation = syncSnapshot?.rotation ?? null
   const rawRecordedObservations = Array.isArray(burstTimeline?.recorded_observations)
     ? burstTimeline.recorded_observations
@@ -3151,16 +3130,23 @@ function RotationAlignmentPanel({
   )
   const availableRecomputedBasisIds = useMemo(
     () => projectionBasisOptions
-      .filter(option => option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED && option?.available)
+      .filter(option => (
+        option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED
+        && option?.available
+        && (
+          Array.isArray(recomputedObservationsByBasis?.[option.id])
+          || Array.isArray(recomputedDf11ByBasis?.[option.id])
+        )
+      ))
       .map(option => option.id),
-    [projectionBasisOptions],
+    [projectionBasisOptions, recomputedDf11ByBasis, recomputedObservationsByBasis],
   )
   const activeRecomputedBasis = availableRecomputedBasisIds.includes(residualBasisMode)
     ? residualBasisMode
-    : (availableRecomputedBasisIds[0] ?? RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
+    : (availableRecomputedBasisIds[0] ?? '')
   const recomputedObservations = Array.isArray(recomputedObservationsByBasis?.[activeRecomputedBasis])
     ? recomputedObservationsByBasis[activeRecomputedBasis]
-    : (Array.isArray(burstTimeline?.recomputed_observations) ? burstTimeline.recomputed_observations : [])
+    : []
   const recomputedDf11ResidualDots = Array.isArray(recomputedDf11ByBasis?.[activeRecomputedBasis])
     ? recomputedDf11ByBasis[activeRecomputedBasis]
     : []
@@ -3170,7 +3156,7 @@ function RotationAlignmentPanel({
   const displayRetentionDiagnostic = burstTimeline?.display_retention_diagnostic ?? null
   const syncHorizons = burstTimeline?.sync_horizons ?? null
   const legacyIcaosRaw = Array.isArray(legacyTimeline?.icaos) ? legacyTimeline.icaos : []
-  const syncState = selectCurrentSyncState(syncSnapshot, burstTimeline)
+  const syncState = selectCurrentSyncState(syncSnapshot)
   const hardRejectCounters = formatHardResidualRejectCounters(syncState)
   const operationalBlocker = useMemo(
     () => formatOperationalBlocker(syncState),
@@ -3189,7 +3175,7 @@ function RotationAlignmentPanel({
     syncSequence: syncSnapshot?.sequence ?? streamStatus.sequence ?? null,
     snapshotTs: chartHistory?.server_ts ?? null,
     summaryTs: chartHistory?.server_ts ?? null,
-    summaryWindowS: chartHistory?.window_s ?? burstTimeline?.population_residual_monitor?.window_s ?? null,
+    summaryWindowS: chartHistory?.window_s ?? chartHistory?.population_residual_monitor?.window_s ?? null,
   }), [chartHistory, syncSnapshot, streamStatus.sequence, burstTimeline])
   const loading = legacyLoading || streamStatus.mode === 'connecting' || streamStatus.mode === 'reconnecting'
   const operationalPeriod = getOperationalPeriodTriple(syncState)
@@ -3276,7 +3262,7 @@ function RotationAlignmentPanel({
   const activeProjectionOption = projectionBasisOptions.find(option => option?.id === activeRecomputedBasis)
   const displayedResidualBasis = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
     ? 'recorded event basis'
-    : (activeProjectionOption?.label ?? activeRecomputedBasis)
+    : (activeProjectionOption?.label ?? 'recomputed basis unavailable')
   const burstResidualValue = (obs) => Number(obs?.residual_deg)
   const burstResidualLabel = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
     ? 'recorded event residual'
@@ -3329,7 +3315,7 @@ function RotationAlignmentPanel({
       return
     }
     if (!availableRecomputedBasisIds.includes(residualBasisMode)) {
-      setResidualBasisMode(availableRecomputedBasisIds[0] ?? RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
+      setResidualBasisMode(availableRecomputedBasisIds[0] ?? '')
     }
   }, [availableRecomputedBasisIds, residualBasisMode, residualChartMode])
 
@@ -3755,11 +3741,24 @@ function RotationAlignmentPanel({
               >
                 {residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? (
                   <option value={RESIDUAL_BASIS_RECORDED_EVENT}>recorded event basis</option>
-                ) : projectionBasisOptions
-                  .filter(option => option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED)
-                  .map(option => (
-                    <option key={option.id} value={option.id} disabled={!option.available}>{option.label}</option>
-                  ))}
+                ) : (
+                  <>
+                    {availableRecomputedBasisIds.length === 0 && (
+                      <option value="">recomputed basis unavailable</option>
+                    )}
+                    {projectionBasisOptions
+                      .filter(option => option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED)
+                      .map(option => (
+                        <option
+                          key={option.id}
+                          value={option.id}
+                          disabled={!availableRecomputedBasisIds.includes(option.id)}
+                        >
+                          {option.label}
+                        </option>
+                      ))}
+                  </>
+                )}
               </select>
             </span>
           )}
@@ -3885,7 +3884,7 @@ function RotationAlignmentPanel({
           </span></span>
           <span className={styles.metricPill}>Diag: effective period source <span className={styles.metricValue}>{formatAuthorityLabel(syncState?.effective_period_source)}</span></span>
           <span className={styles.metricPill}>Diag: period Δ source <span className={styles.metricValue}>{formatAuthorityLabel(syncState?.period_delta_source)}</span></span>
-          <span className={styles.metricPill}>Phase basis <span className={styles.metricValue}>{syncState?.phase_basis ?? 'sweep_epoch_only'}</span></span>
+          <span className={styles.metricPill}>Phase basis <span className={styles.metricValue}>{syncState?.phase_basis ?? 'unavailable'}</span></span>
           <span className={styles.metricPill}>Phase absolute? <span className={styles.metricValue}>{syncState?.phase_is_absolute ? 'yes' : 'no'}</span></span>
           <span className={styles.metricPill}>Anchor ICAO <span className={styles.metricValue}>{syncState?.phase_anchor_icao ?? '—'}</span></span>
           <span className={styles.metricPill}>Anchor age <span className={styles.metricValue}>{syncState?.phase_anchor_since_ts ? `${Math.max(0, (Date.now() / 1000) - Number(syncState.phase_anchor_since_ts)).toFixed(0)}s` : '—'}</span></span>
@@ -6403,7 +6402,7 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
           iid={iid}
           panelData={sharedFmSummary}
           loading={sharedFmSummary == null}
-          syncState={selectCurrentSyncState(syncSnapshot, chartHistory)}
+          syncState={selectCurrentSyncState(syncSnapshot)}
         />
       </div>
 
