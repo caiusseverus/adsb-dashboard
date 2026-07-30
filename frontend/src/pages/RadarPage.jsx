@@ -4617,11 +4617,16 @@ function predictBearingFromSyncModel(syncState, arrivalUs, { rangeNm = null } = 
   if (!syncState) return null
   const operationalPeriod = getOperationalPeriodTriple(syncState)
   const periodUs = operationalPeriod ? operationalPeriod.effective * 1_000_000 : null
-  const phaseEpochUs = Number(syncState.phase_epoch_us)
-  const phaseOffsetDeg = Number(syncState.phase_offset_deg)
-  if (!Number.isFinite(periodUs) || periodUs <= 0 || !Number.isFinite(phaseEpochUs) || !Number.isFinite(phaseOffsetDeg)) {
+  if (
+    !Number.isFinite(periodUs)
+    || periodUs <= 0
+    || !isFiniteValue(syncState.phase_epoch_us)
+    || !isFiniteValue(syncState.phase_offset_deg)
+  ) {
     return null
   }
+  const phaseEpochUs = Number(syncState.phase_epoch_us)
+  const phaseOffsetDeg = Number(syncState.phase_offset_deg)
   const propDelayEnabled = Boolean(syncState.prop_delay_enabled)
   const effectiveUs = propDelayEnabled ? (arrivalUs - computePropagationDelayUs(rangeNm)) : arrivalUs
   const phaseInRotDeg = ((((effectiveUs - phaseEpochUs) / periodUs) * 360) % 360 + 360) % 360
@@ -4629,30 +4634,10 @@ function predictBearingFromSyncModel(syncState, arrivalUs, { rangeNm = null } = 
   return { predictedDeg, phaseInRotDeg }
 }
 
-function beamResidualAtTimestampDeg(bearingDeg, sampleUs, beamAnchor, periodUs) {
-  if (
-    beamAnchor == null
-    || periodUs == null
-    || !Number.isFinite(bearingDeg)
-    || !Number.isFinite(sampleUs)
-  ) {
-    return null
-  }
-  const beamAtSample = (
-    (beamAnchor.ref_bearing_deg + ((sampleUs - beamAnchor.ref_arrival_us) / periodUs) * 360) % 360 + 360
-  ) % 360
-  return wrapSignedResidualDeg(bearingDeg, beamAtSample)
-}
-
-const SYNC_STALE_US = 15_000_000  // 15 s without DF11 updates → re-evaluate anchor
-
 function ReceiverCentredRadarField({
   iid,
-  selectedRow,
   syncSnapshot,
-  frameData,
   fmLocationData,
-  refInfo,
   receiverPos,
   timingView,
 }) {
@@ -4661,14 +4646,8 @@ function ReceiverCentredRadarField({
   const rangeAxisMaxRef = useRef(null)
   const displayNowUsRef = useRef(0)
   const displayNowWallRef = useRef(performance.now())
-  const beamAnchorRef = useRef(null)
   const lastDrawMsRef = useRef(0)
   const canvasSizeRef = useRef({ width: 0, height: 0 })
-  const lastSeenUsRef = useRef({})   // icao → latest DF11 arrival_us seen
-  const [syncOverrideIcao, setSyncOverrideIcao] = useState(null)
-  const [displaySyncIcao, setDisplaySyncIcao] = useState(null)
-
-  const burstTimeline = syncSnapshot
 
   useEffect(() => {
     const packetNowUs = Number(timingView?.nowUs ?? 0)
@@ -4684,9 +4663,6 @@ function ReceiverCentredRadarField({
     rangeAxisMaxRef.current = null
   }, [iid])
 
-  const frames = frameData?.frames ?? []
-  const preferredRefIcao = refInfo?.ref_icao ?? null
-  const effectivePrefIcao = syncOverrideIcao ?? preferredRefIcao
   const radarFieldEvents = useMemo(() => {
     return selectMessageFieldEvents({
       events: timingView?.events ?? [],
@@ -4696,96 +4672,17 @@ function ReceiverCentredRadarField({
       iidFilter: iid == null ? 'all' : iid,
     }).filter(ev => Number.isFinite(ev.bearing_deg) && Number.isFinite(ev.range_nm))
   }, [iid, timingView?.events, timingView?.nowUs])
-  const latestFrame = [...frames].reverse().find(f => {
-    if (!(f.quality === 'good' || f.quality === 'marginal')) return false
-    if (effectivePrefIcao != null) return f.ref_icao === effectivePrefIcao
-    const currentRefIcao = beamAnchorRef.current?.ref_icao
-    return currentRefIcao ? f.ref_icao === currentRefIcao : true
-  }) ?? [...frames].reverse().find(f => f.quality === 'good' || f.quality === 'marginal')
-  const syncState = burstTimeline?.sync_state ?? null
+  const syncState = syncSnapshot?.sync_state ?? null
   const operationalPeriod = getOperationalPeriodTriple(syncState)
   const hasAuthoritativeSync = (
     Boolean(syncState?.usable)
     && operationalPeriod != null
     && operationalPeriod.effective > 0
-    && Number.isFinite(Number(syncState?.phase_epoch_us))
-    && Number.isFinite(Number(syncState?.phase_offset_deg))
+    && isFiniteValue(syncState?.phase_epoch_us)
+    && isFiniteValue(syncState?.phase_offset_deg)
   )
   const operationalPeriodS = operationalPeriod?.effective ?? null
   const fmPos = fmLocationData?.status === 'LOCALISED' ? fmLocationData : null
-
-  useEffect(() => {
-    for (const ev of radarFieldEvents) {
-      if (ev.df !== 11 || ev.iid !== iid) continue
-      const prev = lastSeenUsRef.current[ev.icao] ?? 0
-      if (ev.arrival_us > prev) lastSeenUsRef.current[ev.icao] = ev.arrival_us
-    }
-  }, [radarFieldEvents, iid])
-
-  useEffect(() => {
-    if (hasAuthoritativeSync) return
-    const anchor = beamAnchorRef.current
-    if (!anchor) return
-    const nowUs = Number(timingView?.nowUs ?? 0)
-    if (nowUs === 0) return
-    const lastSeen = lastSeenUsRef.current[anchor.ref_icao] ?? 0
-    if (lastSeen === 0 || nowUs - lastSeen <= SYNC_STALE_US) return
-    const candidates = [preferredRefIcao, ...frames.map(f => f.ref_icao)].filter(Boolean)
-    const newIcao = candidates.find(icao => (lastSeenUsRef.current[icao] ?? 0) > nowUs - SYNC_STALE_US) ?? null
-    if (newIcao === anchor.ref_icao) return
-    beamAnchorRef.current = null
-    setSyncOverrideIcao(newIcao !== preferredRefIcao ? newIcao : null)
-    setDisplaySyncIcao(null)
-  }, [hasAuthoritativeSync, timingView?.nowUs, preferredRefIcao, frames])
-
-  useEffect(() => {
-    if (hasAuthoritativeSync) {
-      beamAnchorRef.current = null
-      setDisplaySyncIcao(null)
-      return
-    }
-    if (!fmPos || !latestFrame) {
-      beamAnchorRef.current = null
-      return
-    }
-    const nextAnchor = {
-      frame_index: latestFrame.frame_index,
-      ref_icao: latestFrame.ref_icao,
-      ref_arrival_us: latestFrame.ref_arrival_us,
-      ref_bearing_deg: bearing(fmPos.lat, fmPos.lon, latestFrame.ref_lat, latestFrame.ref_lon),
-    }
-    const current = beamAnchorRef.current
-    if (
-      current == null
-      || nextAnchor.ref_arrival_us > current.ref_arrival_us
-      || nextAnchor.ref_icao !== current.ref_icao
-    ) {
-      beamAnchorRef.current = nextAnchor
-      setDisplaySyncIcao(nextAnchor.ref_icao)
-    }
-  }, [
-    hasAuthoritativeSync,
-    fmPos?.lat,
-    fmPos?.lon,
-    latestFrame?.frame_index,
-    latestFrame?.ref_icao,
-    latestFrame?.ref_arrival_us,
-    latestFrame?.ref_lat,
-    latestFrame?.ref_lon,
-  ])
-
-  function handleResetSync() {
-    beamAnchorRef.current = null
-    setDisplaySyncIcao(null)
-    const nowUs = Number(timingView?.nowUs ?? 0)
-    if (nowUs > 0) {
-      const candidates = [preferredRefIcao, ...frames.map(f => f.ref_icao)].filter(Boolean)
-      const newIcao = candidates.find(icao => (lastSeenUsRef.current[icao] ?? 0) > nowUs - SYNC_STALE_US) ?? null
-      setSyncOverrideIcao(newIcao !== preferredRefIcao ? newIcao : null)
-    } else {
-      setSyncOverrideIcao(null)
-    }
-  }
 
   useEffect(() => {
     const draw = () => {
@@ -4860,10 +4757,6 @@ function ReceiverCentredRadarField({
 
       let beamOrigin = { x: cx, y: cy }
       let beamSweepDeg = null
-      const beamAnchor = beamAnchorRef.current
-      const periodUs = operationalPeriodS != null && operationalPeriodS > 0
-        ? operationalPeriodS * 1_000_000
-        : null
       const hasRadarOrigin = (
         fmPos
         && receiverPos
@@ -4884,10 +4777,6 @@ function ReceiverCentredRadarField({
           if (prediction) {
             beamSweepDeg = prediction.predictedDeg
           }
-        } else if (beamAnchor?.ref_bearing_deg != null && beamAnchor?.ref_arrival_us != null && periodUs != null && renderNowUs > 0) {
-          const sweepTurns = ((renderNowUs - beamAnchor.ref_arrival_us) / periodUs) % 1
-          const normalizedTurns = (sweepTurns + 1) % 1
-          beamSweepDeg = (beamAnchor.ref_bearing_deg + normalizedTurns * 360.0) % 360.0
         }
       }
 
@@ -4934,7 +4823,7 @@ function ReceiverCentredRadarField({
             })
             return prediction ? wrapSignedResidualDeg(ev.bearing_deg, prediction.predictedDeg) : null
           })()
-          : beamResidualAtTimestampDeg(ev.bearing_deg, ev.arrival_us, beamAnchor, periodUs)
+          : null
         const timingClass = classifyTimingResidual(timingResidual, POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG)
         ctx.fillStyle = timingClassColor(timingClass)
         ctx.globalAlpha = alpha
@@ -4972,28 +4861,17 @@ function ReceiverCentredRadarField({
     fmPos?.lat,
     fmPos?.lon,
     iid,
-    latestFrame?.frame_index,
-    operationalPeriodS,
-    preferredRefIcao,
     radarFieldEvents,
     receiverPos?.lat,
     receiverPos?.lon,
     syncState,
   ])
 
-  const syncLabel = hasAuthoritativeSync
-    ? (
-      <span style={{ color: '#3fb950', marginLeft: '0.6rem', fontSize: '0.82rem' }}>
-        sync: refined model
-      </span>
-    )
-    : displaySyncIcao
-    ? (
-      <span style={{ fontFamily: 'SFMono-Regular, Consolas, monospace', color: '#58a6ff', marginLeft: '0.6rem', fontSize: '0.82rem' }}>
-        sync: {displaySyncIcao}
-      </span>
-    )
-    : null
+  const syncLabel = (
+    <span style={{ color: hasAuthoritativeSync ? '#3fb950' : '#d29922', marginLeft: '0.6rem', fontSize: '0.82rem' }}>
+      {hasAuthoritativeSync ? 'sync: refined model' : 'live timing classification unavailable'}
+    </span>
+  )
   const rawDf11Count = radarFieldEvents.length
 
   return (
@@ -5004,8 +4882,9 @@ function ReceiverCentredRadarField({
             Position Verification{syncLabel}
           </div>
           <div className={styles.sectionLead}>
-            Live DF11 arrivals are the primary beam-versus-reply check on this receiver-centred field.
-            {' '}Blue = early, green = on time, red = late.
+            {hasAuthoritativeSync
+              ? 'Live DF11 arrivals are the primary beam-versus-reply check. Blue = early, green = on time, red = late.'
+              : 'Live DF11 arrivals remain visible, but live timing classification is unavailable until canonical period and phase are available.'}
           </div>
         </div>
         <div className={styles.metricRow}>
@@ -5019,16 +4898,8 @@ function ReceiverCentredRadarField({
             Refresh <span className={styles.metricValue}>{timingView?.nowUs ? 'live stream' : 'connecting'}</span>
           </span>
           <span className={styles.metricPill}>
-            Predictor <span className={styles.metricValue}>{hasAuthoritativeSync ? 'refined sync' : 'frame anchor'}</span>
+            Predictor <span className={styles.metricValue}>{hasAuthoritativeSync ? 'refined sync' : 'unavailable'}</span>
           </span>
-          <button
-            type="button"
-            className={styles.actionButton}
-            onClick={handleResetSync}
-            title="Re-assess the fallback frame-anchor synchronisation"
-          >
-            Reset Sync
-          </button>
         </div>
       </div>
       <div style={{ display: 'flex', justifyContent: 'center', padding: '0.5rem 0' }}>
@@ -5040,13 +4911,21 @@ function ReceiverCentredRadarField({
         />
       </div>
       <div style={{ display: 'flex', justifyContent: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
-        <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#58a6ff' }} />Early</span>
-        <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#3fb950' }} />On time</span>
-        <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#ff7b72' }} />Late</span>
+        {hasAuthoritativeSync ? (
+          <>
+            <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#58a6ff' }} />Early</span>
+            <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#3fb950' }} />On time</span>
+            <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#ff7b72' }} />Late</span>
+          </>
+        ) : (
+          <span className={styles.legendChip}><span style={{ ...legendDotStyle, background: '#8b949e' }} />Unclassified</span>
+        )}
       </div>
       <div style={{ fontSize: '0.72rem', color: '#8b949e', textAlign: 'center', marginTop: '0.25rem' }}>
         Receiver shown in blue. {fmPos ? 'Solved radar shown in amber.' : 'Run FM to project the radar beam origin.'}
-        {' '}Use live DF11 point motion against the beam sweep as the primary sync check.
+        {hasAuthoritativeSync
+          ? ' Use live DF11 point motion against the beam sweep as the primary sync check.'
+          : ' Canonical period/phase unavailable; no beam or early/on-time/late classification is shown.'}
       </div>
     </section>
   )
@@ -6281,9 +6160,7 @@ function RadarTimingPanels({
   syncSnapshot,
   chartHistory,
   syncFeedStatus,
-  frameData,
   fmLocationData,
-  refInfo,
   receiverPosition,
 }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
@@ -6327,11 +6204,8 @@ function RadarTimingPanels({
       <div data-slot="position-verification">
         <MemoReceiverCentredRadarField
           iid={iid}
-          selectedRow={selectedRow}
           syncSnapshot={syncSnapshot}
-          frameData={frameData}
           fmLocationData={fmLocationData}
-          refInfo={refInfo}
           receiverPos={receiverPosition}
           timingView={radarFieldTimingView}
         />
@@ -6347,7 +6221,6 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
   const [panelRefreshKey, setPanelRefreshKey] = useState(0)
   const receiverPosition = useReceiverPosition()
   const sharedSweepFrames = useSweepFrames(iid)
-  const sharedReferenceAircraft = useReferenceAircraft(iid)
   const { data: sharedFmLocation } = useFmLocation(iid)
   const sharedControl = useIidControl(iid, panelRefreshKey)
   const sharedSolution = useIidSolutionComparison(iid, panelRefreshKey)
@@ -6423,9 +6296,7 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
         syncFeedStatus={syncFeedStatus}
-        frameData={sharedSweepFrames}
         fmLocationData={sharedFmLocation}
-        refInfo={sharedReferenceAircraft}
         receiverPosition={receiverPosition}
       />
 

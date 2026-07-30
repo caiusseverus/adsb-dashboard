@@ -67,4 +67,25 @@ describe('RadarPage canonical period field enforcement', () => {
       assert.match(radarPageSource, new RegExp(`\\b${field}\\b`))
     }
   })
+
+  it('fails closed when canonical live timing authority is unavailable', () => {
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMDataFunnel')
+    const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
+    const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
+
+    assert.match(receiverSource, /live timing classification unavailable/)
+    assert.match(receiverSource, /Canonical period\/phase unavailable/)
+    assert.match(receiverSource, /hasAuthoritativeSync[\s\S]*\? \(\(\) => \{[\s\S]*: null/)
+    assert.match(receiverSource, /isFiniteValue\(syncState\?\.phase_epoch_us\)/)
+    assert.match(receiverSource, /isFiniteValue\(syncState\?\.phase_offset_deg\)/)
+    assert.match(receiverSource, /predictBearingFromSyncModel\(syncState/)
+    assert.doesNotMatch(receiverSource, /beamAnchor/)
+    assert.doesNotMatch(receiverSource, /latestFrame/)
+    assert.doesNotMatch(receiverSource, /frame anchor/)
+    assert.doesNotMatch(receiverSource, /Reset Sync/)
+    assert.doesNotMatch(timingPanelsSource, /frameData/)
+    assert.doesNotMatch(timingPanelsSource, /refInfo/)
+    assert.doesNotMatch(selectedWorkspaceSource, /sharedReferenceAircraft/)
+    assert.doesNotMatch(radarPageSource, /function beamResidualAtTimestampDeg/)
+  })
 })
