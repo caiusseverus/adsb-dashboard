@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
@@ -81,6 +82,152 @@ func TestBearingDegCardinalDirections(t *testing.T) {
 	}
 }
 
+func TestBuildBurstContextCopiesInputsAndPreservesFreshnessBoundaries(t *testing.T) {
+	now := time.Unix(2_000_000, 0).UTC()
+	manual := rcclock.NewManual(now)
+	restoreClock := rcclock.Set(manual)
+	t.Cleanup(restoreClock)
+
+	cfg := *rcconfig.Defaults()
+	cfg.ReceiverLat = 51.5
+	cfg.ReceiverLon = -0.1
+	cfg.ReceiverLatSet = true
+	cfg.ReceiverLonSet = true
+	cfg.HasReceiver = true
+	restoreConfig := rcconfig.SetForTest(&cfg)
+	t.Cleanup(restoreConfig)
+
+	e := newEngine()
+	t.Cleanup(func() { e.writer.Close() })
+	s := iid.NewIIDState(7)
+	periodS := 4.0
+	icao := uint32(0xABCDEF)
+	s.SetBasePeriod(periodS)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &periodS,
+		Family: &iid.ICAOFamily{
+			FoldedICAOs: map[uint32]struct{}{icao: {}},
+		},
+	})
+	fired := &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: 1_000_000}
+
+	missing := e.buildBurstContext(s, fired, 17)
+	if missing.position.Present || missing.position.Fresh || missing.bearingPresent {
+		t.Fatalf("missing position context=%+v", missing)
+	}
+	if missing.activeAircraft != 17 {
+		t.Fatalf("activeAircraft=%d want 17", missing.activeAircraft)
+	}
+	if !missing.receiverPresent || missing.receiverLat != cfg.ReceiverLat || missing.receiverLon != cfg.ReceiverLon {
+		t.Fatalf("receiver context=%+v", missing)
+	}
+	if missing.familyEligibility != iid.FamilyEligible {
+		t.Fatalf("familyEligibility=%q want eligible", missing.familyEligibility)
+	}
+	if missing.wallTS != float64(now.UnixNano())/1e9 {
+		t.Fatalf("wallTS=%.9f want %.9f", missing.wallTS, float64(now.UnixNano())/1e9)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		age           time.Duration
+		wantFresh     bool
+		wantDF11Fresh bool
+	}{
+		{name: "fresh", age: time.Second, wantFresh: true, wantDF11Fresh: true},
+		{name: "exactly 8 seconds", age: 8 * time.Second, wantFresh: true, wantDF11Fresh: true},
+		{name: "past 8 seconds", age: 8*time.Second + time.Millisecond, wantFresh: true},
+		{name: "exactly 30 seconds", age: 30 * time.Second, wantFresh: true},
+		{name: "past 30 seconds", age: 30*time.Second + time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := now.Add(-tc.age)
+			e.positions.Update(
+				icao,
+				51.6,
+				-0.2,
+				nil,
+				float64(source.UnixNano())/1e9,
+			)
+			ctx := e.buildBurstContext(s, fired, 23)
+			if !ctx.position.Present {
+				t.Fatal("position not present")
+			}
+			if ctx.position.Fresh != tc.wantFresh {
+				t.Fatalf("Fresh=%v want %v (age=%v)", ctx.position.Fresh, tc.wantFresh, tc.age)
+			}
+			gotDF11Fresh := ctx.position.Fresh && ctx.position.AgeS <= 8.0
+			if gotDF11Fresh != tc.wantDF11Fresh {
+				t.Fatalf("DF11 fresh=%v want %v (ageS=%.9f)", gotDF11Fresh, tc.wantDF11Fresh, ctx.position.AgeS)
+			}
+			if math.Abs(ctx.position.AgeS-tc.age.Seconds()) > 1e-6 {
+				t.Fatalf("AgeS=%.9f want %.9f", ctx.position.AgeS, tc.age.Seconds())
+			}
+			if !ctx.bearingPresent {
+				t.Fatal("bearing not captured for raw position")
+			}
+			if ctx.activeAircraft != 23 {
+				t.Fatalf("activeAircraft=%d want 23", ctx.activeAircraft)
+			}
+		})
+	}
+
+	e.positions.Update(icao, 51.61, -0.21, nil, float64(now.Add(-2*time.Second).UnixNano())/1e9)
+	copied := e.buildBurstContext(s, fired, 29)
+	e.positions.Update(icao, 60.0, 10.0, nil, float64(now.UnixNano())/1e9)
+	rcconfig.Apply("RECEIVER_LAT", 40.0)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &periodS,
+		Family: &iid.ICAOFamily{
+			ResidualICAOs: map[uint32]struct{}{icao: {}},
+		},
+	})
+	if copied.position.Lat != 51.61 || copied.position.Lon != -0.21 {
+		t.Fatalf("position context mutated after capture: %+v", copied.position)
+	}
+	if copied.receiverLat != 51.5 || copied.receiverLon != -0.1 {
+		t.Fatalf("receiver context mutated after capture: %+v", copied)
+	}
+	if copied.familyEligibility != iid.FamilyEligible || copied.activeAircraft != 29 {
+		t.Fatalf("family/active context mutated after capture: %+v", copied)
+	}
+}
+
+func BenchmarkBuildBurstContext(b *testing.B) {
+	now := time.Unix(2_000_000, 0).UTC()
+	manual := rcclock.NewManual(now)
+	restoreClock := rcclock.Set(manual)
+	defer restoreClock()
+
+	cfg := *rcconfig.Defaults()
+	cfg.ReceiverLat = 51.5
+	cfg.ReceiverLon = -0.1
+	cfg.HasReceiver = true
+	restoreConfig := rcconfig.SetForTest(&cfg)
+	defer restoreConfig()
+
+	e := newEngine()
+	defer e.writer.Close()
+	s := iid.NewIIDState(7)
+	periodS := 4.0
+	icao := uint32(0xABCDEF)
+	s.SetBasePeriod(periodS)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &periodS,
+		Family: &iid.ICAOFamily{
+			FoldedICAOs: map[uint32]struct{}{icao: {}},
+		},
+	})
+	e.positions.Update(icao, 51.6, -0.2, nil, float64(now.Add(-time.Second).UnixNano())/1e9)
+	fired := &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: 1_000_000}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = e.buildBurstContext(s, fired, 16)
+	}
+}
+
 func TestComputeSyncPopulationDiagnostics_UsesBurstNeighborhoodPositionedDominantCount(t *testing.T) {
 	e := newEngine()
 	s := iid.NewIIDState(7)
@@ -111,7 +258,7 @@ func TestComputeSyncPopulationDiagnostics_UsesBurstNeighborhoodPositionedDominan
 	// Residual family burst should be excluded by dominant-family filter.
 	s.AddBurst(0xDD, 100_300_000.0, 3, 4)
 
-	diag := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_000_000.0)
+	diag := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_000_000.0, nil)
 	if diag.rawCandidateAircraftCount < 3 {
 		t.Fatalf("raw candidate count=%d, want >=3", diag.rawCandidateAircraftCount)
 	}
@@ -184,7 +331,7 @@ func TestComputeSyncPopulationDiagnostics_MatchesLegacyWindowSemantics(t *testin
 	s.AddBurst(0xDD, 100_200_000.0, 3, 5)
 	s.AddBurst(0xEE, 106_500_000.0, 3, 5)
 
-	got := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_100_000.0)
+	got := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_100_000.0, nil)
 
 	halfWindowUS := math.Max(base*1_000_000.0, 2_000_000.0)
 	records := s.BurstRecordsWindow(100_100_000.0, halfWindowUS)
@@ -236,7 +383,7 @@ func TestComputeSyncPopulationDiagnostics_PreservesObservedZeros(t *testing.T) {
 	base := 4.0
 	s.SetBasePeriod(base)
 
-	got := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_000_000.0)
+	got := e.computeSyncPopulationDiagnostics(s, 0xAA, 100_000_000.0, nil)
 
 	if got.rawCandidateAircraftCount != 0 {
 		t.Fatalf("raw candidate count=%d, want 0", got.rawCandidateAircraftCount)
@@ -503,7 +650,9 @@ func TestMaybeObserveDF11VerificationExcludesStalePosition(t *testing.T) {
 
 	oldTS := float64(time.Now().Add(-9 * time.Second).Unix())
 	e.positions.Update(0xAA, 51.6, -0.1, nil, oldTS)
-	e.maybeObserveDF11Verification(s, &burst.FiredBurst{IID: 8, ICAO: 0xAA, CentroidUS: 1_000_000.0})
+	fired := &burst.FiredBurst{IID: 8, ICAO: 0xAA, CentroidUS: 1_000_000.0}
+	ctx := e.buildBurstContext(s, fired, 1)
+	e.maybeObserveDF11Verification(s, fired, &ctx)
 
 	if snap := s.DebugStateSnapshot(); snap.GoDF11VerificationSampleCount != 0 {
 		t.Fatalf("sample count=%d want 0 for stale position exclusion", snap.GoDF11VerificationSampleCount)
@@ -903,6 +1052,159 @@ func benchmarkReadyEngine() *engine {
 	return e
 }
 
+func TestEmitIIDStateMatchesLegacySnapshotsForCompactAndDeep(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		deep string
+	}{
+		{name: "compact"},
+		{name: "deep", deep: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deep)
+			e := benchmarkReadyEngine()
+			defer e.writer.Close()
+			s := e.states[7]
+			s.Sync.SyncJitterDeg = 1.25
+			s.Sync.ResidualEMA = -2.5
+			s.Sync.LastResidualDeg = 3.75
+			s.Sync.NSyncFrames = 23
+			s.Sync.NRejectedFrames = 4
+			s.Sync.FitObservationCount = 19
+			s.Sync.CandidateDeltaS = 0.0125
+			s.Sync.PeriodDeltaS = 0.0125
+			s.Sync.CandidateEffectivePeriodS = 4.0125
+
+			legacyStatus, legacyPeriod, legacyRPM, _ := s.Snapshot()
+			legacyQuality, legacyRef := s.SyncSnapshot()
+			legacySyncPresent,
+				legacySyncUsable,
+				legacySyncPeriod,
+				legacyPhaseEpoch,
+				legacyPhaseOffset,
+				legacyJitter,
+				legacyResidualEMA,
+				legacyLastResidual,
+				legacyNFrames,
+				legacyNRejected,
+				legacyHoldover := s.SyncProtocolSnapshot()
+			legacyDebug := s.DebugStateSnapshotForEmission()
+
+			conn := &captureConn{}
+			e.writer.SetConn(conn)
+			e.emitIIDState(7, s, 64)
+			waitForCompleteFrames(t, conn, 1)
+
+			frameBytes, err := protocol.ReadFrame(bytes.NewReader(conn.Bytes()))
+			if err != nil {
+				t.Fatalf("ReadFrame failed: %v", err)
+			}
+			decoded, err := protocol.Decode(frameBytes)
+			if err != nil {
+				t.Fatalf("Decode failed: %v", err)
+			}
+			msg, ok := decoded.(*protocol.IIDState)
+			if !ok {
+				t.Fatalf("decoded message type %T, want *protocol.IIDState", decoded)
+			}
+
+			assertFloat64Ptr := func(name string, got, want *float64) {
+				t.Helper()
+				if got == nil || want == nil {
+					if got != nil || want != nil {
+						t.Fatalf("%s=%v want %v", name, got, want)
+					}
+					return
+				}
+				if math.Float64bits(*got) != math.Float64bits(*want) {
+					t.Fatalf("%s=%.12f want %.12f", name, *got, *want)
+				}
+			}
+			assertFloat32Ptr := func(name string, got, want *float32) {
+				t.Helper()
+				if got == nil || want == nil {
+					if got != nil || want != nil {
+						t.Fatalf("%s=%v want %v", name, got, want)
+					}
+					return
+				}
+				if math.Float32bits(*got) != math.Float32bits(*want) {
+					t.Fatalf("%s=%.7f want %.7f", name, *got, *want)
+				}
+			}
+
+			if msg.Status != legacyStatus {
+				t.Fatalf("Status=%q want %q", msg.Status, legacyStatus)
+			}
+			assertFloat64Ptr("PeriodS", msg.PeriodS, legacyPeriod)
+			if legacyRPM == nil {
+				if msg.RPM != nil {
+					t.Fatalf("RPM=%v want nil", msg.RPM)
+				}
+			} else if msg.RPM == nil || *msg.RPM != float32(*legacyRPM) {
+				t.Fatalf("RPM=%v want %.7f", msg.RPM, float32(*legacyRPM))
+			}
+			if legacyRef == nil {
+				if msg.RefICAO != nil {
+					t.Fatalf("RefICAO=%v want nil", msg.RefICAO)
+				}
+			} else if msg.RefICAO == nil || *msg.RefICAO != *legacyRef {
+				t.Fatalf("RefICAO=%v want %06X", msg.RefICAO, *legacyRef)
+			}
+			if msg.SyncQuality != legacyQuality ||
+				msg.SyncStatePresent != legacySyncPresent ||
+				msg.SyncStateUsable != legacySyncUsable ||
+				msg.SyncHoldover != legacyHoldover {
+				t.Fatalf(
+					"sync flags=(%.3f,%v,%v,%v) want (%.3f,%v,%v,%v)",
+					msg.SyncQuality,
+					msg.SyncStatePresent,
+					msg.SyncStateUsable,
+					msg.SyncHoldover,
+					legacyQuality,
+					legacySyncPresent,
+					legacySyncUsable,
+					legacyHoldover,
+				)
+			}
+			assertFloat64Ptr("SyncPeriodS", msg.SyncPeriodS, legacySyncPeriod)
+			assertFloat64Ptr("SyncPhaseEpochUS", msg.SyncPhaseEpochUS, legacyPhaseEpoch)
+			assertFloat64Ptr("SyncPhaseOffsetDeg", msg.SyncPhaseOffsetDeg, legacyPhaseOffset)
+			assertFloat32Ptr("SyncJitterDeg", msg.SyncJitterDeg, legacyJitter)
+			assertFloat32Ptr("SyncResidualEMA", msg.SyncResidualEMA, legacyResidualEMA)
+			assertFloat32Ptr("SyncLastResidual", msg.SyncLastResidual, legacyLastResidual)
+			if msg.SyncNFrames != legacyNFrames || msg.SyncNRejected != legacyNRejected {
+				t.Fatalf(
+					"sync counts=(%d,%d) want (%d,%d)",
+					msg.SyncNFrames,
+					msg.SyncNRejected,
+					legacyNFrames,
+					legacyNRejected,
+				)
+			}
+			if msg.BasePeriodS == nil || *msg.BasePeriodS != legacyDebug.BasePeriodS {
+				t.Fatalf("BasePeriodS=%v want %.12f", msg.BasePeriodS, legacyDebug.BasePeriodS)
+			}
+			if msg.CandidateDeltaS == nil || *msg.CandidateDeltaS != legacyDebug.CandidateDeltaS {
+				t.Fatalf("CandidateDeltaS=%v want %.12f", msg.CandidateDeltaS, legacyDebug.CandidateDeltaS)
+			}
+
+			raw := decodeRawFrameMap(t, conn.Bytes())
+			_, hasFitCount := raw["foc"]
+			if hasFitCount != (tc.deep == "1") {
+				t.Fatalf("fit observation field present=%v deep=%q", hasFitCount, tc.deep)
+			}
+			if tc.deep == "1" && msg.FitObservationCount != uint16(legacyDebug.FitObservationCount) {
+				t.Fatalf(
+					"FitObservationCount=%d want %d",
+					msg.FitObservationCount,
+					legacyDebug.FitObservationCount,
+				)
+			}
+		})
+	}
+}
+
 func TestEmitIIDStateSnapshotBackedFieldsRemainStableAfterStateMutation(t *testing.T) {
 	e := benchmarkReadyEngine()
 	s := e.states[7]
@@ -1030,7 +1332,7 @@ func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
 			weighted := 1_010.0
 			strongest := 1_000.0
 			midStrong := 1_005.0
-			e.emitBurstFired(iid.NewIIDState(7), &burst.FiredBurst{
+			e.emitBurstFired(&burst.FiredBurst{
 				IID:                7,
 				ICAO:               0xABCDEF,
 				CentroidUS:         1_006,
@@ -1045,7 +1347,7 @@ func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
 				LastReplyUS:        1_010,
 				SpanUS:             10,
 				PeakAmplitude:      &signal,
-			})
+			}, &burstContext{familyEligibility: iid.FamilyUnknown})
 			waitForCompleteFrames(t, conn, 1)
 			encodedSizes[tc.name] = len(conn.Bytes())
 			batch := decodeRawFrameMap(t, conn.Bytes())
@@ -1087,6 +1389,142 @@ func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
 	}
 	if encodedSizes["default compact"] >= encodedSizes["deep diagnostics"] {
 		t.Fatalf("compact bytes=%d detailed bytes=%d", encodedSizes["default compact"], encodedSizes["deep diagnostics"])
+	}
+}
+
+func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
+	t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", "1")
+	t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "")
+	now := time.Now().UTC().Truncate(time.Second)
+	manual := rcclock.NewManual(now)
+	restoreClock := rcclock.Set(manual)
+	t.Cleanup(restoreClock)
+
+	cfg := *rcconfig.Defaults()
+	cfg.ReceiverLat = 51.5
+	cfg.ReceiverLon = -0.1
+	cfg.HasReceiver = true
+	restoreConfig := rcconfig.SetForTest(&cfg)
+	t.Cleanup(restoreConfig)
+
+	e := newEngine()
+	defer e.writer.Close()
+	conn := &captureConn{}
+	e.writer.SetConn(conn)
+
+	periodS := 4.0
+	icao := uint32(0xABCDEF)
+	s := iid.NewIIDState(7)
+	s.SetBasePeriod(periodS)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &periodS,
+		Family: &iid.ICAOFamily{
+			FoldedICAOs: map[uint32]struct{}{icao: {}},
+		},
+	})
+	source := now.Add(-5 * time.Second)
+	e.positions.Update(icao, 51.61, -0.21, nil, float64(source.UnixNano())/1e9)
+	signal := -12.5
+	weighted := 1_005.0
+	strongest := 1_004.0
+	midStrong := 1_005.0
+	fired := &burst.FiredBurst{
+		IID:                7,
+		ICAO:               icao,
+		CentroidUS:         1_006.0,
+		NReplies:           3,
+		SignalDBFS:         &signal,
+		SimpleCentroidUS:   1_004.0,
+		WeightedCentroidUS: &weighted,
+		CentroidDeltaUS:    1.0,
+		FirstReplyUS:       1_000.0,
+		StrongestReplyUS:   &strongest,
+		MidStrongWindowUS:  &midStrong,
+		LastReplyUS:        1_010.0,
+		SpanUS:             10.0,
+		PeakAmplitude:      &signal,
+	}
+	ctx := e.buildBurstContext(s, fired, 9)
+
+	// Mutate every backing source after capture. Both consumers must still use
+	// the same immutable context values.
+	e.positions.Update(icao, 60.0, 10.0, nil, float64(now.UnixNano())/1e9)
+	s.ApplyRotation(&iid.RotationModel{
+		DominantPeriodS: &periodS,
+		Family: &iid.ICAOFamily{
+			ResidualICAOs: map[uint32]struct{}{icao: {}},
+		},
+	})
+	rcconfig.Apply("RECEIVER_LAT", 40.0)
+
+	e.recordObservationExports(fired, &ctx)
+	e.emitBurstFired(fired, &ctx)
+	waitForCompleteFrames(t, conn, 1)
+
+	tracks, evidence, _ := e.exports.Snapshot(nil)
+	if len(tracks) != 1 || len(evidence) != 1 {
+		t.Fatalf("export lengths tracks=%d evidence=%d", len(tracks), len(evidence))
+	}
+	track := tracks[0]
+	event := evidence[0]
+	if track.TruthLat == nil || track.TruthLon == nil ||
+		*track.TruthLat != ctx.position.Lat || *track.TruthLon != ctx.position.Lon {
+		t.Fatalf("track position=(%v,%v) want (%.6f,%.6f)", track.TruthLat, track.TruthLon, ctx.position.Lat, ctx.position.Lon)
+	}
+	if track.PositionAgeS == nil || *track.PositionAgeS != float32(ctx.position.AgeS) {
+		t.Fatalf("track age=%v want %.6f", track.PositionAgeS, ctx.position.AgeS)
+	}
+	if !track.DominantFamily || track.FamilyEligibility != string(iid.FamilyEligible) {
+		t.Fatalf("track family dominant=%v eligibility=%q", track.DominantFamily, track.FamilyEligibility)
+	}
+	if track.WallTS != ctx.wallTS || event.WallTS != ctx.wallTS {
+		t.Fatalf("export wall timestamps track=%.9f event=%.9f want %.9f", track.WallTS, event.WallTS, ctx.wallTS)
+	}
+	if event.ArrivalUS != fired.CentroidUS ||
+		event.SignalDBFS == nil || *event.SignalDBFS != float32(signal) ||
+		event.TruthLat == nil || *event.TruthLat != ctx.position.Lat ||
+		event.FamilyEligibility != string(iid.FamilyEligible) {
+		t.Fatalf("evidence did not preserve burst context: %+v", event)
+	}
+
+	batch := decodeRawFrameMap(t, conn.Bytes())
+	events, ok := batch["e"].([]interface{})
+	if !ok || len(events) != 1 {
+		t.Fatalf("batch events=%T %#v", batch["e"], batch["e"])
+	}
+	rawEvent, ok := events[0].(map[interface{}]interface{})
+	if !ok {
+		t.Fatalf("event=%T want map", events[0])
+	}
+	message := make(map[string]interface{}, len(rawEvent))
+	for key, value := range rawEvent {
+		message[key.(string)] = value
+	}
+	number := func(key string) float64 {
+		t.Helper()
+		switch value := message[key].(type) {
+		case int64:
+			return float64(value)
+		case uint64:
+			return float64(value)
+		case float32:
+			return float64(value)
+		case float64:
+			return value
+		default:
+			t.Fatalf("%s=%T want numeric", key, message[key])
+			return 0
+		}
+	}
+	if number("cu") != fired.CentroidUS ||
+		number("la") != ctx.position.Lat ||
+		number("lo") != ctx.position.Lon ||
+		math.Abs(number("pa")-ctx.position.AgeS) > 1e-6 ||
+		number("s") != float64(float32(signal)) {
+		t.Fatalf("emitted burst did not preserve context: %#v", message)
+	}
+	if message["df"] != true || message["fe"] != string(iid.FamilyEligible) {
+		t.Fatalf("emitted family df=%v fe=%v", message["df"], message["fe"])
 	}
 }
 

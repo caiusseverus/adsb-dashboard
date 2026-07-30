@@ -18,6 +18,18 @@ type AircraftPosition struct {
 	TS    time.Time // wall-clock time of last update
 }
 
+// PositionSnapshot is an immutable point-in-time copy of one cached position.
+// Present reports whether a raw cache entry exists; Fresh applies the same
+// positionMaxAgeS boundary as Get.
+type PositionSnapshot struct {
+	Present     bool
+	Fresh       bool
+	Lat         float64
+	Lon         float64
+	AgeS        float64
+	SourceUnixS float64
+}
+
 // PositionCache is a thread-safe map of ICAO → latest ADS-B fix.
 type PositionCache struct {
 	mu        sync.RWMutex
@@ -65,6 +77,29 @@ func (c *PositionCache) Get(icao uint32) *AircraftPosition {
 		return nil
 	}
 	return pos
+}
+
+// SnapshotAt returns one copied position view using the supplied clock instant.
+// It performs one cache lookup and preserves raw-presence versus freshness.
+func (c *PositionCache) SnapshotAt(icao uint32, now time.Time) PositionSnapshot {
+	c.mu.RLock()
+	pos := c.positions[icao]
+	if pos == nil {
+		c.mu.RUnlock()
+		return PositionSnapshot{}
+	}
+	lat, lon, ts := pos.Lat, pos.Lon, pos.TS
+	c.mu.RUnlock()
+
+	ageS := now.Sub(ts).Seconds()
+	return PositionSnapshot{
+		Present:     true,
+		Fresh:       ageS <= positionMaxAgeS,
+		Lat:         lat,
+		Lon:         lon,
+		AgeS:        ageS,
+		SourceUnixS: float64(ts.UnixNano()) / 1e9,
+	}
 }
 
 // Prune removes positions older than positionMaxAgeS. Returns count removed.

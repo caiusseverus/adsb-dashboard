@@ -50,6 +50,18 @@ type syncPopulationDiagnostics struct {
 	excludedOutsideWindow     int
 }
 
+type burstContext struct {
+	activeAircraft    int
+	receiverPresent   bool
+	receiverLat       float64
+	receiverLon       float64
+	position          iid.PositionSnapshot
+	bearingPresent    bool
+	bearingDeg        float64
+	familyEligibility iid.FamilyEligibility
+	wallTS            float64
+}
+
 const (
 	rotationAnalysisInterval = 5 * time.Second
 	healthInterval           = 10 * time.Second
@@ -443,59 +455,98 @@ func (e *engine) processFiredBursts(
 		f := &fired[i]
 		tBurst := time.Now()
 		tAddBurst := time.Now()
-		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, b.ActiveICAOs())
+		activeAircraft := b.ActiveICAOs()
+		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
 		e.profiler.Observe("add_burst", time.Since(tAddBurst))
+		ctx := e.buildBurstContext(s, f, activeAircraft)
 
 		tDF11 := time.Now()
-		e.maybeObserveDF11Verification(s, f)
+		e.maybeObserveDF11Verification(s, f, &ctx)
 		e.profiler.Observe("df11_verification", time.Since(tDF11))
 
 		// Stage 3: advance sync epoch when reference ICAO fires.
 		tSync := time.Now()
-		e.maybeUpdateSync(s, f)
+		e.maybeUpdateSync(s, f, &ctx, acc)
 		e.profiler.Observe("sync_update", time.Since(tSync))
 		tResidual := time.Now()
-		e.maybeObserveRefinementResidual(s, f)
+		e.maybeObserveRefinementResidual(s, f, &ctx)
 		e.profiler.Observe("refinement_residual", time.Since(tResidual))
 
 		// Stage 4: feed the frame accumulator.
 		tFrame := time.Now()
-		acc.OnBurst(f.ICAO, f.CentroidUS, f.NReplies, f.SignalDBFS, s)
+		acc.OnBurstContext(
+			f.ICAO,
+			f.CentroidUS,
+			f.NReplies,
+			f.SignalDBFS,
+			s.FrameStateSnapshot(f.ICAO),
+			ctx.position,
+		)
 		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
 		tExport := time.Now()
-		e.recordObservationExports(s, f)
+		e.recordObservationExports(f, &ctx)
 		e.profiler.Observe("observation_export", time.Since(tExport))
 		tEmit := time.Now()
-		e.emitBurstFired(s, f)
+		e.emitBurstFired(f, &ctx)
 		e.profiler.Observe("burst_emission", time.Since(tEmit))
 
 		e.profiler.Observe("burst_processing", time.Since(tBurst))
 	}
 }
 
-func (e *engine) maybeObserveDF11Verification(s *iid.IIDState, f *burst.FiredBurst) {
+func (e *engine) buildBurstContext(
+	s *iid.IIDState,
+	f *burst.FiredBurst,
+	activeAircraft int,
+) burstContext {
+	now := rcclock.Now()
 	cfg := rcconfig.Get()
-	if !cfg.HasReceiver {
+	position := e.positions.SnapshotAt(f.ICAO, now)
+	ctx := burstContext{
+		activeAircraft:    activeAircraft,
+		receiverPresent:   cfg.HasReceiver,
+		receiverLat:       cfg.ReceiverLat,
+		receiverLon:       cfg.ReceiverLon,
+		position:          position,
+		familyEligibility: burstFamilyEligibility(s, f.ICAO),
+		wallTS:            float64(now.UnixNano()) / 1e9,
+	}
+	if ctx.receiverPresent && position.Present {
+		ctx.bearingPresent = true
+		ctx.bearingDeg = bearingDeg(
+			ctx.receiverLat,
+			ctx.receiverLon,
+			position.Lat,
+			position.Lon,
+		)
+	}
+	return ctx
+}
+
+func (e *engine) maybeObserveDF11Verification(
+	s *iid.IIDState,
+	f *burst.FiredBurst,
+	ctx *burstContext,
+) {
+	if !ctx.bearingPresent || !ctx.position.Fresh {
 		return
 	}
-	pos := e.positions.Get(f.ICAO)
-	if pos == nil {
+	if ctx.position.AgeS > 8.0 {
 		return
 	}
-	refPosAgeS := rcclock.Since(pos.TS).Seconds()
-	if refPosAgeS > 8.0 {
+	if ctx.familyEligibility != iid.FamilyEligible {
 		return
 	}
-	observedBearingDeg := bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, pos.Lat, pos.Lon)
-	familyEligibility := burstFamilyEligibility(s, f.ICAO)
-	if familyEligibility != iid.FamilyEligible {
-		return
-	}
-	s.RecordDF11VerificationObservation(f.CentroidUS, f.ICAO, observedBearingDeg)
+	s.RecordDF11VerificationObservation(f.CentroidUS, f.ICAO, ctx.bearingDeg)
 }
 
 // maybeUpdateSync advances the sync epoch when the reference aircraft fires.
-func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
+func (e *engine) maybeUpdateSync(
+	s *iid.IIDState,
+	f *burst.FiredBurst,
+	ctx *burstContext,
+	acc *frame.Accumulator,
+) {
 	syncQ, refICAO := s.SyncSnapshot()
 	_ = syncQ
 	if refICAO == nil || *refICAO != f.ICAO {
@@ -507,51 +558,54 @@ func (e *engine) maybeUpdateSync(s *iid.IIDState, f *burst.FiredBurst) {
 	// (sentinel -1.0) from a genuinely stale position (positive age > 8s).
 	refPosAgeS := -1.0 // sentinel: not in Go position cache
 	refPosMissingReason := "not_in_cache"
-	posRaw, posExists := e.positions.GetRaw(f.ICAO)
-	if posExists {
-		rawAge := rcclock.Since(posRaw.TS).Seconds()
-		refPosAgeS = rawAge
-		if rawAge > 8.0 {
+	if ctx.position.Present {
+		refPosAgeS = ctx.position.AgeS
+		if ctx.position.AgeS > 8.0 {
 			refPosMissingReason = "stale"
 		} else {
 			refPosMissingReason = ""
 		}
 	}
 
-	popDiag := e.computeSyncPopulationDiagnostics(s, f.ICAO, f.CentroidUS)
+	popDiag := e.computeSyncPopulationDiagnostics(s, f.ICAO, f.CentroidUS, acc)
 	effectiveAircraftCount := popDiag.positionedAircraftCount
 	if effectiveAircraftCount < 1 {
 		effectiveAircraftCount = 1
 	}
-	if s.Sync != nil {
-		s.Sync.SetLastUpdateEpochInputDiagnostics(
-			popDiag.rawCandidateAircraftCount,
-			popDiag.positionedAircraftCount,
-			popDiag.dominantAircraftCount,
-			popDiag.frameObservationCount,
-			f.ICAO,
-			f.CentroidUS,
-			refPosAgeS,
-			popDiag.excludedMissingPosition,
-			popDiag.excludedStalePosition,
-			popDiag.excludedNotDominant,
-			popDiag.excludedOutsideWindow,
-		)
-	}
 
 	phaseOffsetDeg := 0.0
-	cfg := rcconfig.Get()
-	if posExists && posRaw != nil && cfg.HasReceiver {
-		phaseOffsetDeg = bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, posRaw.Lat, posRaw.Lon)
+	if ctx.bearingPresent {
+		phaseOffsetDeg = ctx.bearingDeg
 	}
-	if s.Sync != nil {
-		s.Sync.LastUpdateEpochRefPosMissingReason = refPosMissingReason
-	}
-	s.UpdateSyncEpoch(f.CentroidUS, phaseOffsetDeg, effectiveAircraftCount, refPosAgeS)
+	s.UpdateSyncEpochWithInputDiagnostics(
+		f.CentroidUS,
+		phaseOffsetDeg,
+		effectiveAircraftCount,
+		refPosAgeS,
+		iid.SyncEpochInputDiagnostics{
+			RawCandidateAircraftCount: popDiag.rawCandidateAircraftCount,
+			PositionedAircraftCount:   popDiag.positionedAircraftCount,
+			DominantAircraftCount:     popDiag.dominantAircraftCount,
+			FrameObservationCount:     popDiag.frameObservationCount,
+			ReferenceICAO:             f.ICAO,
+			ReferenceBurstUS:          f.CentroidUS,
+			ReferencePosAgeS:          refPosAgeS,
+			ExcludedMissingPosition:   popDiag.excludedMissingPosition,
+			ExcludedStalePosition:     popDiag.excludedStalePosition,
+			ExcludedNotDominant:       popDiag.excludedNotDominant,
+			ExcludedOutsideWindow:     popDiag.excludedOutsideWindow,
+			ReferencePosMissingReason: refPosMissingReason,
+		},
+	)
 	e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
 }
 
-func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint32, refEpochUS float64) syncPopulationDiagnostics {
+func (e *engine) computeSyncPopulationDiagnostics(
+	s *iid.IIDState,
+	refICAO uint32,
+	refEpochUS float64,
+	acc *frame.Accumulator,
+) syncPopulationDiagnostics {
 	var diag syncPopulationDiagnostics
 	periodS := 4.0
 	if p := s.OperationalPeriodSnapshot(); p != nil && *p > 0 {
@@ -589,39 +643,32 @@ func (e *engine) computeSyncPopulationDiagnostics(s *iid.IIDState, refICAO uint3
 	if windowSummary.RetainedICAOs > len(windowSummary.WindowICAOs) {
 		diag.excludedOutsideWindow = windowSummary.RetainedICAOs - len(windowSummary.WindowICAOs)
 	}
-	e.mapMu.RLock()
-	acc, ok := e.accumulators[s.IID]
-	e.mapMu.RUnlock()
-	if ok {
+	if acc != nil {
 		accDiag := acc.Diagnostics()
 		diag.frameObservationCount = accDiag.OpenFrameNObs
 	}
 	return diag
 }
 
-func (e *engine) maybeObserveRefinementResidual(s *iid.IIDState, f *burst.FiredBurst) {
-	cfg := rcconfig.Get()
-	if !cfg.HasReceiver {
+func (e *engine) maybeObserveRefinementResidual(
+	s *iid.IIDState,
+	f *burst.FiredBurst,
+	ctx *burstContext,
+) {
+	if !ctx.bearingPresent || !ctx.position.Fresh {
 		return
 	}
-	pos := e.positions.Get(f.ICAO)
-	if pos == nil {
+	if ctx.familyEligibility != iid.FamilyEligible {
 		return
 	}
-	observedBearingDeg := bearingDeg(cfg.ReceiverLat, cfg.ReceiverLon, pos.Lat, pos.Lon)
-	refPosAgeS := rcclock.Since(pos.TS).Seconds()
-	nAircraft := 1
-	e.mapMu.RLock()
-	b, ok := e.builders[s.IID]
-	e.mapMu.RUnlock()
-	if ok {
-		nAircraft = b.ActiveICAOs()
-	}
-	familyEligibility := burstFamilyEligibility(s, f.ICAO)
-	if familyEligibility != iid.FamilyEligible {
-		return
-	}
-	s.RecordBurstResidualObservation(f.CentroidUS, f.ICAO, observedBearingDeg, nAircraft, refPosAgeS, true)
+	s.RecordBurstResidualObservation(
+		f.CentroidUS,
+		f.ICAO,
+		ctx.bearingDeg,
+		ctx.activeAircraft,
+		ctx.position.AgeS,
+		true,
+	)
 }
 
 func bearingDeg(lat1, lon1, lat2, lon2 float64) float64 {
@@ -638,7 +685,7 @@ func bearingDeg(lat1, lon1, lat2, lon2 float64) float64 {
 	return b
 }
 
-func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
+func (e *engine) emitBurstFired(f *burst.FiredBurst, ctx *burstContext) {
 	e.burstsFired.Add(1)
 
 	var sig *float32
@@ -654,14 +701,13 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 
 	var latPtr, lonPtr *float64
 	var posAgePtr *float32
-	if pos := e.positions.Get(f.ICAO); pos != nil {
-		lat, lon := pos.Lat, pos.Lon
+	if ctx.position.Fresh {
+		lat, lon := ctx.position.Lat, ctx.position.Lon
 		latPtr, lonPtr = &lat, &lon
-		posAge := float32(rcclock.Since(pos.TS).Seconds())
+		posAge := float32(ctx.position.AgeS)
 		posAgePtr = &posAge
 	}
-	familyEligibility := burstFamilyEligibility(s, f.ICAO)
-	dominantFamily := familyEligibility == iid.FamilyEligible
+	dominantFamily := ctx.familyEligibility == iid.FamilyEligible
 	message := &protocol.BurstFired{
 		MsgType:           protocol.MsgBurstFired,
 		IID:               f.IID,
@@ -673,7 +719,7 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 		Lon:               lonPtr,
 		PosAgeS:           posAgePtr,
 		DominantFamily:    dominantFamily,
-		FamilyEligibility: string(familyEligibility),
+		FamilyEligibility: string(ctx.familyEligibility),
 	}
 	if e.syncDeepDiagnosticsEnabled || e.exports != nil {
 		simpleCentroid := f.SimpleCentroidUS
@@ -697,7 +743,7 @@ func (e *engine) emitBurstFired(s *iid.IIDState, f *burst.FiredBurst) {
 	e.writer.Send(message)
 }
 
-func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) {
+func (e *engine) recordObservationExports(f *burst.FiredBurst, ctx *burstContext) {
 	if e.exports == nil {
 		return
 	}
@@ -709,16 +755,15 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 	var latPtr, lonPtr *float64
 	var posAgePtr *float32
 	assoc := float32(0.0)
-	if pos := e.positions.Get(f.ICAO); pos != nil {
-		lat, lon := pos.Lat, pos.Lon
+	if ctx.position.Fresh {
+		lat, lon := ctx.position.Lat, ctx.position.Lon
 		latPtr, lonPtr = &lat, &lon
-		posAge := float32(rcclock.Since(pos.TS).Seconds())
+		posAge := float32(ctx.position.AgeS)
 		posAgePtr = &posAge
 		assoc = 1.0
 	}
-	familyEligibility := burstFamilyEligibility(s, f.ICAO)
-	dominantFamily := familyEligibility == iid.FamilyEligible
-	wallTS := rcclock.UnixSeconds()
+	dominantFamily := ctx.familyEligibility == iid.FamilyEligible
+	wallTS := ctx.wallTS
 	track := rcexport.TrackObservation{
 		IID:                   f.IID,
 		ICAO:                  f.ICAO,
@@ -730,7 +775,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		PositionAgeS:          posAgePtr,
 		AssociationConfidence: assoc,
 		DominantFamily:        dominantFamily,
-		FamilyEligibility:     string(familyEligibility),
+		FamilyEligibility:     string(ctx.familyEligibility),
 	}
 	tExport := time.Now()
 	e.exports.RecordBurstActivity(track, rcexport.EvidenceEvent{
@@ -760,7 +805,7 @@ func (e *engine) recordObservationExports(s *iid.IIDState, f *burst.FiredBurst) 
 		TruthLon:              lonPtr,
 		PositionAgeS:          posAgePtr,
 		DominantFamily:        dominantFamily,
-		FamilyEligibility:     string(familyEligibility),
+		FamilyEligibility:     string(ctx.familyEligibility),
 		AssociationConfidence: assoc,
 	})
 	e.profiler.Observe("evidence_export", time.Since(tExport))
@@ -2125,11 +2170,41 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 	rev := e.revisions[iidNum]
 	e.mapMu.Unlock()
 
-	status, periodS, rpm, _ := s.Snapshot()
-	syncQuality, refICAO := s.SyncSnapshot()
-	syncPresent, syncUsable, syncPeriodS, syncPhaseEpochUS, syncPhaseOffsetDeg, syncJitterDeg, syncResidualEMA, syncLastResidual, syncNFrames, syncNRejected, syncHoldover := s.SyncProtocolSnapshot()
-	snap := s.DebugStateSnapshotForEmission()
+	snap := s.EmissionSnapshot()
 	snapPtr := &snap
+	status := snap.Status
+	var periodS *float64
+	if snap.HasPeriod {
+		periodS = &snap.PeriodS
+	}
+	var refICAO *uint32
+	if snap.HasRefICAO {
+		refICAO = &snap.RefICAO
+	}
+	syncQuality := float32(snap.SyncQuality)
+	syncPresent := snap.SyncPresent
+	syncUsable := snap.SyncUsable
+	syncHoldover := snap.SyncHoldover
+	var syncPeriodS, syncPhaseEpochUS, syncPhaseOffsetDeg *float64
+	var syncJitterDeg, syncResidualEMA, syncLastResidual *float32
+	var syncNFrames, syncNRejected uint16
+	if syncPresent {
+		if snap.OperationalEffectivePeriodS > 0 {
+			syncPeriodS = &snap.OperationalEffectivePeriodS
+		} else {
+			syncPeriodS = &snap.SyncPeriodS
+		}
+		jitterValue := float32(snap.SyncJitterDeg)
+		residualEMAValue := float32(snap.SyncResidualEMA)
+		lastResidualValue := float32(snap.SyncLastResidualDeg)
+		syncPhaseEpochUS = &snap.SyncPhaseEpochUS
+		syncPhaseOffsetDeg = &snap.SyncPhaseOffsetDeg
+		syncJitterDeg = &jitterValue
+		syncResidualEMA = &residualEMAValue
+		syncLastResidual = &lastResidualValue
+		syncNFrames = uint16(minInt(snap.SyncNSyncFrames, 65535))
+		syncNRejected = uint16(minInt(snap.SyncNRejectedFrames, 65535))
+	}
 	_, goHysteresisGateReady, goHysteresisGateReason := deriveGoPrimitiveReadinessFromSnapshot(snapPtr, syncPresent, syncHoldover)
 	goHysteresis := e.updateGoHysteresisDiagnostics(iidNum, goHysteresisGateReady, goHysteresisGateReason)
 	goReadiness := deriveGoReadinessFieldsFromSnapshot(snapPtr, syncPresent, syncHoldover, goHysteresis)
@@ -2139,8 +2214,8 @@ func (e *engine) emitIIDState(iidNum uint8, s *iid.IIDState, nBurstRecords uint1
 	}
 
 	var rpmMsg *float32
-	if rpm != nil {
-		v := float32(*rpm)
+	if snap.HasRPM {
+		v := float32(snap.RPM)
 		rpmMsg = &v
 	}
 

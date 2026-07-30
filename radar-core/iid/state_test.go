@@ -3,8 +3,11 @@ package iid
 import (
 	"math"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
+
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 )
 
 func TestRefreshReference_PrefersDominantFamily(t *testing.T) {
@@ -1353,6 +1356,241 @@ func TestDebugStateSnapshotForEmissionMatchesFullForIIDStateFields(t *testing.T)
 	}
 }
 
+func TestFrameStateSnapshotPeriodReferenceAndFamilyTriState(t *testing.T) {
+	const (
+		eligibleICAO   = uint32(0xAAAAAA)
+		ineligibleICAO = uint32(0xBBBBBB)
+		unknownICAO    = uint32(0xCCCCCC)
+	)
+
+	t.Run("empty state", func(t *testing.T) {
+		got := NewIIDState(7).FrameStateSnapshot(eligibleICAO)
+		if got.HasPeriod || got.HasReference || got.FamilyEligibility != FamilyUnknown {
+			t.Fatalf("snapshot=%+v, want no period, no reference, unknown family", got)
+		}
+	})
+
+	s := NewIIDState(7)
+	period := 4.0
+	s.SetBasePeriod(period)
+	ref := eligibleICAO
+	s.RefICAO = &ref
+	s.LastRotationModel = &RotationModel{
+		DominantPeriodS: &period,
+		Family: &ICAOFamily{
+			FoldedICAOs:   map[uint32]struct{}{eligibleICAO: {}},
+			ResidualICAOs: map[uint32]struct{}{ineligibleICAO: {}},
+		},
+	}
+
+	for _, tt := range []struct {
+		name string
+		icao uint32
+		want FamilyEligibility
+	}{
+		{name: "eligible", icao: eligibleICAO, want: FamilyEligible},
+		{name: "ineligible", icao: ineligibleICAO, want: FamilyIneligible},
+		{name: "unclassified", icao: unknownICAO, want: FamilyUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := s.FrameStateSnapshot(tt.icao)
+			if !got.HasPeriod || got.PeriodS != period {
+				t.Fatalf("period=(%v,%v), want (true,%v)", got.HasPeriod, got.PeriodS, period)
+			}
+			if !got.HasReference || got.ReferenceICAO != ref {
+				t.Fatalf("reference=(%v,%06X), want (true,%06X)", got.HasReference, got.ReferenceICAO, ref)
+			}
+			if got.FamilyEligibility != tt.want {
+				t.Fatalf("FamilyEligibility=%q, want %q", got.FamilyEligibility, tt.want)
+			}
+		})
+	}
+
+	disagreeing := 2.0
+	s.LastRotationModel.DominantPeriodS = &disagreeing
+	if got := s.FrameStateSnapshot(eligibleICAO); got.FamilyEligibility != FamilyUnknown {
+		t.Fatalf("disagreeing rotation family=%q, want unknown", got.FamilyEligibility)
+	}
+}
+
+func TestEmissionSnapshotMatchesLegacyEmissionFields(t *testing.T) {
+	manual := rcclock.NewManual(time.Unix(1_700_000_000, 0))
+	restore := rcclock.Set(manual)
+	defer restore()
+
+	s := makeDebugSnapshotBenchmarkState()
+	emission := s.EmissionSnapshot()
+	status, periodS, rpm, _ := s.Snapshot()
+	syncQuality, refICAO := s.SyncSnapshot()
+	present, usable, syncPeriodS, phaseEpochUS, phaseOffsetDeg, jitterDeg,
+		residualEMA, lastResidual, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
+
+	if emission.Status != status {
+		t.Fatalf("Status=%q, legacy=%q", emission.Status, status)
+	}
+	if emission.HasPeriod != (periodS != nil) || periodS == nil || emission.PeriodS != *periodS {
+		t.Fatalf("period snapshot=%v/%v, legacy=%v", emission.HasPeriod, emission.PeriodS, periodS)
+	}
+	if emission.HasRPM != (rpm != nil) {
+		t.Fatalf("rpm snapshot=%v/%v, legacy=%v", emission.HasRPM, emission.RPM, rpm)
+	}
+	if rpm != nil && emission.RPM != *rpm {
+		t.Fatalf("RPM=%v, legacy=%v", emission.RPM, *rpm)
+	}
+	if emission.HasRefICAO != (refICAO != nil) || refICAO == nil || emission.RefICAO != *refICAO {
+		t.Fatalf("reference snapshot=%v/%06X, legacy=%v", emission.HasRefICAO, emission.RefICAO, refICAO)
+	}
+	if emission.SyncPresent != present || emission.SyncUsable != usable ||
+		float32(emission.SyncQuality) != syncQuality || emission.SyncHoldover != holdover {
+		t.Fatalf("sync flags/quality snapshot=%+v, legacy present=%v usable=%v quality=%v holdover=%v",
+			emission, present, usable, syncQuality, holdover)
+	}
+	if syncPeriodS == nil || emission.SyncPeriodS != *syncPeriodS ||
+		phaseEpochUS == nil || emission.SyncPhaseEpochUS != *phaseEpochUS ||
+		phaseOffsetDeg == nil || emission.SyncPhaseOffsetDeg != *phaseOffsetDeg ||
+		jitterDeg == nil || float32(emission.SyncJitterDeg) != *jitterDeg ||
+		residualEMA == nil || float32(emission.SyncResidualEMA) != *residualEMA ||
+		lastResidual == nil || float32(emission.SyncLastResidualDeg) != *lastResidual {
+		t.Fatalf("canonical sync values diverged from legacy protocol snapshot")
+	}
+	clampUint16 := func(value int) uint16 {
+		if value <= 0 {
+			return 0
+		}
+		if value > math.MaxUint16 {
+			return math.MaxUint16
+		}
+		return uint16(value)
+	}
+	wantFrames := clampUint16(emission.SyncNSyncFrames)
+	wantRejected := clampUint16(emission.SyncNRejectedFrames)
+	if nFrames != wantFrames || nRejected != wantRejected {
+		t.Fatalf("sync counts legacy=%d/%d canonical=%d/%d", nFrames, nRejected, wantFrames, wantRejected)
+	}
+}
+
+func TestEmissionSnapshotIsDetachedFromStatePointers(t *testing.T) {
+	s := makeDebugSnapshotBenchmarkState()
+	period := 4.0
+	rpm := 15.0
+	refICAO := uint32(0xAAAAAA)
+	s.PeriodS = &period
+	s.RPM = &rpm
+	s.RefICAO = &refICAO
+	got := s.EmissionSnapshot()
+	want := got
+
+	*s.PeriodS = 9.0
+	*s.RPM = 99.0
+	*s.RefICAO = 0x111111
+	s.Sync.SyncQuality = 0.25
+	s.Sync.PhaseEpochUS = 99_000_000
+	s.Reset()
+
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("emission snapshot changed after source mutation:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestUpdateSyncEpochWithInputDiagnosticsMatchesLegacySequence(t *testing.T) {
+	manual := rcclock.NewManual(time.Unix(1_700_000_000, 0))
+	restore := rcclock.Set(manual)
+	defer restore()
+
+	newState := func() *IIDState {
+		s := NewIIDState(61)
+		base := 4.0
+		s.SetBasePeriod(base)
+		s.Status = "SINGLE_RADAR"
+		s.Sync = NewSyncState(s.IID, base, 0, 0, 1)
+		ref := uint32(0xAAAAAA)
+		s.RefICAO = &ref
+		return s
+	}
+	diagnostics := SyncEpochInputDiagnostics{
+		RawCandidateAircraftCount: 7,
+		PositionedAircraftCount:   6,
+		DominantAircraftCount:     5,
+		FrameObservationCount:     4,
+		ReferenceICAO:             0xAAAAAA,
+		ReferenceBurstUS:          4_000_000,
+		ReferencePosAgeS:          0.75,
+		ExcludedMissingPosition:   1,
+		ExcludedStalePosition:     2,
+		ExcludedNotDominant:       3,
+		ExcludedOutsideWindow:     4,
+		ReferencePosMissingReason: "stale",
+	}
+
+	legacy := newState()
+	legacy.Sync.SetLastUpdateEpochInputDiagnostics(
+		diagnostics.RawCandidateAircraftCount,
+		diagnostics.PositionedAircraftCount,
+		diagnostics.DominantAircraftCount,
+		diagnostics.FrameObservationCount,
+		diagnostics.ReferenceICAO,
+		diagnostics.ReferenceBurstUS,
+		diagnostics.ReferencePosAgeS,
+		diagnostics.ExcludedMissingPosition,
+		diagnostics.ExcludedStalePosition,
+		diagnostics.ExcludedNotDominant,
+		diagnostics.ExcludedOutsideWindow,
+	)
+	legacy.Sync.LastUpdateEpochRefPosMissingReason = diagnostics.ReferencePosMissingReason
+	legacy.UpdateSyncEpoch(4_000_000, 0, 4, 0.75)
+
+	atomic := newState()
+	atomic.UpdateSyncEpochWithInputDiagnostics(4_000_000, 0, 4, 0.75, diagnostics)
+
+	if got, want := atomic.EmissionSnapshot(), legacy.EmissionSnapshot(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("atomic update diverged from legacy sequence:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestUpdateSyncEpochWithInputDiagnosticsPublishesAtomically(t *testing.T) {
+	s := NewIIDState(62)
+	base := 4.0
+	s.SetBasePeriod(base)
+	s.Status = "SINGLE_RADAR"
+	s.Sync = NewSyncState(s.IID, base, 0, 0, 1)
+
+	publish := func(marker int) {
+		s.UpdateSyncEpochWithInputDiagnostics(
+			float64(marker)*1_000_000,
+			0,
+			marker,
+			0.5,
+			SyncEpochInputDiagnostics{RawCandidateAircraftCount: marker},
+		)
+	}
+	publish(1)
+
+	var workers sync.WaitGroup
+	workers.Add(2)
+	start := make(chan struct{})
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 2_000; i++ {
+			publish(1 + i%2)
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		<-start
+		for i := 0; i < 2_000; i++ {
+			snap := s.EmissionSnapshot()
+			if snap.LastUpdateEpochRawCandidateAircraftCount != snap.LastUpdateEpochNAircraft {
+				t.Errorf("mixed update snapshot: raw_candidates=%d n_aircraft=%d",
+					snap.LastUpdateEpochRawCandidateAircraftCount, snap.LastUpdateEpochNAircraft)
+				return
+			}
+		}
+	}()
+	close(start)
+	workers.Wait()
+}
+
 func BenchmarkDebugStateSnapshotHotPath(b *testing.B) {
 	s := makeDebugSnapshotBenchmarkState()
 
@@ -1370,6 +1608,16 @@ func BenchmarkDebugStateSnapshotForEmissionHotPath(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = s.DebugStateSnapshotForEmission()
+	}
+}
+
+func BenchmarkEmissionSnapshotHotPath(b *testing.B) {
+	s := makeDebugSnapshotBenchmarkState()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = s.EmissionSnapshot()
 	}
 }
 

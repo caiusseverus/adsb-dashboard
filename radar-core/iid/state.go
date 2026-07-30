@@ -89,6 +89,8 @@ type DebugSnapshot struct {
 	Status                                        string
 	HasPeriod                                     bool
 	PeriodS                                       float64
+	HasRPM                                        bool
+	RPM                                           float64
 	HasRefICAO                                    bool
 	RefICAO                                       uint32
 	SyncPresent                                   bool
@@ -376,6 +378,37 @@ type DebugSnapshot struct {
 	GoDiagnosticQualityEffectiveStatus            string
 	GoDiagnosticQualityOriginalValue              float64
 	GoDiagnosticQualityEffectiveValue             float64
+}
+
+// EmissionSnapshot is the canonical protocol-neutral source for one IID_STATE
+// packet. It aliases the copied debug fields needed by the wire DTO.
+type EmissionSnapshot = DebugSnapshot
+
+// FrameStateSnapshot contains the post-sync state required to process one
+// burst in the frame accumulator without acquiring the IID lock there.
+type FrameStateSnapshot struct {
+	HasPeriod         bool
+	PeriodS           float64
+	HasReference      bool
+	ReferenceICAO     uint32
+	FamilyEligibility FamilyEligibility
+}
+
+// SyncEpochInputDiagnostics captures the population and reference inputs
+// published alongside a sync-epoch update.
+type SyncEpochInputDiagnostics struct {
+	RawCandidateAircraftCount int
+	PositionedAircraftCount   int
+	DominantAircraftCount     int
+	FrameObservationCount     int
+	ReferenceICAO             uint32
+	ReferenceBurstUS          float64
+	ReferencePosAgeS          float64
+	ExcludedMissingPosition   int
+	ExcludedStalePosition     int
+	ExcludedNotDominant       int
+	ExcludedOutsideWindow     int
+	ReferencePosMissingReason string
 }
 
 type debugSnapshotOptions struct {
@@ -685,18 +718,24 @@ func (s *IIDState) SetBasePeriod(periodS float64) bool {
 func (s *IIDState) OperationalPeriodSnapshot() *float64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	value, ok := s.operationalPeriodValueLocked()
+	if !ok {
+		return nil
+	}
+	return &value
+}
+
+func (s *IIDState) operationalPeriodValueLocked() (float64, bool) {
 	if s.Sync != nil {
 		s.Sync.refreshOperationalPeriodLocked()
 		if s.Sync.OperationalEffectivePeriodS > 0 {
-			v := s.Sync.OperationalEffectivePeriodS
-			return &v
+			return s.Sync.OperationalEffectivePeriodS, true
 		}
 	}
 	if s.EffectivePeriodS == nil || *s.EffectivePeriodS <= 0 {
-		return nil
+		return 0, false
 	}
-	v := *s.EffectivePeriodS
-	return &v
+	return *s.EffectivePeriodS, true
 }
 
 // RefreshReference re-evaluates reference aircraft selection from current records.
@@ -777,6 +816,39 @@ func (s *IIDState) RefreshReference(records []BurstRecord, nowUS float64, positi
 func (s *IIDState) UpdateSyncEpoch(epochUS, phaseOffsetDeg float64, nAircraft int, refPosAgeS float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.updateSyncEpochLocked(epochUS, phaseOffsetDeg, nAircraft, refPosAgeS)
+}
+
+// UpdateSyncEpochWithInputDiagnostics publishes the sync-update inputs and
+// advances the epoch atomically under the IID state lock.
+func (s *IIDState) UpdateSyncEpochWithInputDiagnostics(
+	epochUS, phaseOffsetDeg float64,
+	nAircraft int,
+	refPosAgeS float64,
+	diagnostics SyncEpochInputDiagnostics,
+) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sync != nil {
+		s.Sync.SetLastUpdateEpochInputDiagnostics(
+			diagnostics.RawCandidateAircraftCount,
+			diagnostics.PositionedAircraftCount,
+			diagnostics.DominantAircraftCount,
+			diagnostics.FrameObservationCount,
+			diagnostics.ReferenceICAO,
+			diagnostics.ReferenceBurstUS,
+			diagnostics.ReferencePosAgeS,
+			diagnostics.ExcludedMissingPosition,
+			diagnostics.ExcludedStalePosition,
+			diagnostics.ExcludedNotDominant,
+			diagnostics.ExcludedOutsideWindow,
+		)
+		s.Sync.LastUpdateEpochRefPosMissingReason = diagnostics.ReferencePosMissingReason
+	}
+	s.updateSyncEpochLocked(epochUS, phaseOffsetDeg, nAircraft, refPosAgeS)
+}
+
+func (s *IIDState) updateSyncEpochLocked(epochUS, phaseOffsetDeg float64, nAircraft int, refPosAgeS float64) {
 	if s.BasePeriodS == nil || *s.BasePeriodS <= 0 {
 		if s.Sync != nil {
 			s.Sync.enterHoldover("missing_df_base_period")
@@ -992,6 +1064,10 @@ func (s *IIDState) RecordBurstResidualValue(
 func (s *IIDState) FamilySnapshot() *ICAOFamily {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.familySnapshotLocked()
+}
+
+func (s *IIDState) familySnapshotLocked() *ICAOFamily {
 	if !s.goFamilyAgreesWithDFLocked() {
 		return nil
 	}
@@ -999,6 +1075,25 @@ func (s *IIDState) FamilySnapshot() *ICAOFamily {
 		return nil
 	}
 	return s.LastRotationModel.Family
+}
+
+// FrameStateSnapshot returns the period, reference, and current burst family
+// classification required by frame accumulation from one state instant.
+func (s *IIDState) FrameStateSnapshot(icao uint32) FrameStateSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var out FrameStateSnapshot
+	if period, ok := s.operationalPeriodValueLocked(); ok {
+		out.HasPeriod = true
+		out.PeriodS = period
+	}
+	if s.RefICAO != nil {
+		out.HasReference = true
+		out.ReferenceICAO = *s.RefICAO
+	}
+	out.FamilyEligibility = ClassifyFamily(s.familySnapshotLocked(), icao)
+	return out
 }
 
 // SyncSnapshot returns sync state fields for IID_STATE emission.
@@ -1078,11 +1173,17 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 	return s.debugStateSnapshot(fullDebugSnapshotOptions)
 }
 
+// EmissionSnapshot returns the canonical immutable source for IID_STATE
+// construction. All embedded state is copied during one IIDState lock.
+func (s *IIDState) EmissionSnapshot() EmissionSnapshot {
+	return s.debugStateSnapshot(emissionDebugSnapshotOptions)
+}
+
 // DebugStateSnapshotForEmission returns the subset of snapshot-derived fields
 // needed for IID_STATE emission without rebuilding retained-history summaries
 // that are only consumed by broader observability snapshots.
 func (s *IIDState) DebugStateSnapshotForEmission() DebugSnapshot {
-	return s.debugStateSnapshot(emissionDebugSnapshotOptions)
+	return s.EmissionSnapshot()
 }
 
 // DebugStateSnapshotForStatus returns the subset of snapshot-derived fields
@@ -1102,6 +1203,10 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 	if s.PeriodS != nil {
 		out.HasPeriod = true
 		out.PeriodS = *s.PeriodS
+	}
+	if s.RPM != nil {
+		out.HasRPM = true
+		out.RPM = *s.RPM
 	}
 	if s.BasePeriodS != nil {
 		out.BasePeriodS = *s.BasePeriodS

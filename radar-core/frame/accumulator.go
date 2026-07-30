@@ -125,6 +125,26 @@ func (a *Accumulator) OnBurst(
 	sigPtr *float64,
 	state *iid.IIDState,
 ) {
+	a.OnBurstContext(
+		icao,
+		centroidUS,
+		nReplies,
+		sigPtr,
+		state.FrameStateSnapshot(icao),
+		a.positions.SnapshotAt(icao, rcclock.Now()),
+	)
+}
+
+// OnBurstContext processes one fired burst using immutable state and position
+// inputs captured before the accumulator lock is acquired.
+func (a *Accumulator) OnBurstContext(
+	icao uint32,
+	centroidUS float64,
+	nReplies int,
+	sigPtr *float64,
+	state iid.FrameStateSnapshot,
+	position iid.PositionSnapshot,
+) {
 	var emitted *protocol.FrameReady
 	var stages [maxStageObservationsPerBurst]stageObservation
 	stageCount := 0
@@ -143,6 +163,7 @@ func (a *Accumulator) OnBurst(
 			nReplies,
 			sigPtr,
 			state,
+			position,
 			&emitted,
 			&stages,
 			&stageCount,
@@ -167,7 +188,8 @@ func (a *Accumulator) onBurstLocked(
 	centroidUS float64,
 	nReplies int,
 	sigPtr *float64,
-	state *iid.IIDState,
+	state iid.FrameStateSnapshot,
+	position iid.PositionSnapshot,
 	emitted **protocol.FrameReady,
 	stages *[maxStageObservationsPerBurst]stageObservation,
 	stageCount *int,
@@ -175,24 +197,18 @@ func (a *Accumulator) onBurstLocked(
 	// Append to centroid history first — used by phase-family check.
 	a.appendCentroid(icao, centroidUS)
 
-	status, _, _, _ := state.Snapshot()
-	_ = status
-	periodSPtr := state.OperationalPeriodSnapshot()
-	if periodSPtr == nil {
+	if !state.HasPeriod {
 		a.recordGate("no_df_base_period", icao)
 		return // no DF-authoritative base period — can't accumulate frames
 	}
-	periodS := *periodSPtr
+	periodS := state.PeriodS
 	periodUS := periodS * 1_000_000.0
 
-	_, refICAOPtr := state.SyncSnapshot()
-	if refICAOPtr == nil {
+	if !state.HasReference {
 		a.recordGate("no_reference", icao)
 		return // no reference aircraft selected yet
 	}
-	refICAO := *refICAOPtr
-
-	family := state.FamilySnapshot()
+	refICAO := state.ReferenceICAO
 
 	// ---- Frame timeout: close if this burst is past the sweep window ----
 	if a.frame != nil && centroidUS >= a.frame.refArrivalUS+periodUS {
@@ -206,7 +222,7 @@ func (a *Accumulator) onBurstLocked(
 			return // frame already open; don't restart mid-sweep
 		}
 		tDominant := time.Now()
-		matchesDominant := a.matchesDominant(icao, periodS, family)
+		matchesDominant := a.matchesDominantEligibility(icao, periodS, state.FamilyEligibility)
 		appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 		if !matchesDominant {
 			a.recordGate("ref_not_dominant", icao)
@@ -217,22 +233,20 @@ func (a *Accumulator) onBurstLocked(
 			a.recordGate("start_suppressed", icao)
 			return
 		}
-		pos := a.positions.Get(icao)
-		if pos == nil {
+		if !position.Fresh {
 			a.frame = nil
 			a.recordGate("missing_ref_position", icao)
 			return // can't start frame without ref position
 		}
-		refPosAgeS := float64(rcclock.Since(pos.TS).Seconds())
 
 		tMutation := time.Now()
 		a.frame = &liveFrame{
 			refICAO:             icao,
-			refLat:              pos.Lat,
-			refLon:              pos.Lon,
+			refLat:              position.Lat,
+			refLon:              position.Lon,
 			refArrivalUS:        centroidUS,
-			refPosAgeS:          refPosAgeS,
-			refPositionSourceTS: float64(pos.TS.UnixNano()) / 1e9,
+			refPosAgeS:          position.AgeS,
+			refPositionSourceTS: position.SourceUnixS,
 			nAircraft:           1,
 			seenICAOs:           map[uint32]struct{}{icao: {}},
 		}
@@ -259,7 +273,7 @@ func (a *Accumulator) onBurstLocked(
 		return // one observation per aircraft per frame
 	}
 	tDominant := time.Now()
-	matchesDominant := a.matchesDominant(icao, periodS, family)
+	matchesDominant := a.matchesDominantEligibility(icao, periodS, state.FamilyEligibility)
 	appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 	if !matchesDominant {
 		a.recordGate("obs_not_dominant", icao)
@@ -272,13 +286,12 @@ func (a *Accumulator) onBurstLocked(
 		a.recordGate("phase_mismatch", icao)
 		return
 	}
-	pos := a.positions.Get(icao)
-	if pos == nil {
+	if !position.Fresh {
 		a.recordGate("missing_obs_position", icao)
 		return // no position for this aircraft
 	}
 
-	posAgeS := float32(rcclock.Since(pos.TS).Seconds())
+	posAgeS := float32(position.AgeS)
 
 	nR := nReplies
 	if nR > 255 {
@@ -287,13 +300,13 @@ func (a *Accumulator) onBurstLocked(
 	tMutation := time.Now()
 	a.frame.observations = append(a.frame.observations, protocol.FrameObservation{
 		ICAO:             icao,
-		Lat:              pos.Lat,
-		Lon:              pos.Lon,
+		Lat:              position.Lat,
+		Lon:              position.Lon,
 		ArrivalUS:        centroidUS,
 		NReplies:         uint8(nR),
 		PosAgeS:          posAgeS,
 		Interpolated:     false,
-		PositionSourceTS: float64(pos.TS.UnixNano()) / 1e9,
+		PositionSourceTS: position.SourceUnixS,
 	})
 	a.frame.seenICAOs[icao] = struct{}{}
 	a.frame.nAircraft++
@@ -395,14 +408,19 @@ func (a *Accumulator) centroidHistoryCapPerICAO() int {
 // matchesDominant checks whether an ICAO belongs to the dominant period family.
 // Falls back to burst-history-based check when family snapshot is not yet available.
 func (a *Accumulator) matchesDominant(icao uint32, periodS float64, family *iid.ICAOFamily) bool {
-	if family != nil {
-		if _, ok := family.FoldedICAOs[icao]; ok {
-			return true
-		}
-		if _, ok := family.ResidualICAOs[icao]; ok {
-			return false
-		}
-		// ICAO not in either set — fall through to history check.
+	return a.matchesDominantEligibility(icao, periodS, iid.ClassifyFamily(family, icao))
+}
+
+func (a *Accumulator) matchesDominantEligibility(
+	icao uint32,
+	periodS float64,
+	eligibility iid.FamilyEligibility,
+) bool {
+	switch eligibility {
+	case iid.FamilyEligible:
+		return true
+	case iid.FamilyIneligible:
+		return false
 	}
 	// Fallback: check burst history median period.
 	hist := a.centroidHistory[icao]
