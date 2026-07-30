@@ -38,6 +38,10 @@ const RADAR_SYNC_WS_BASE = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`
   : 'ws://localhost:8000'
 const BURST_SYNC_POLL_MS = 1500
+const RADAR_SYNC_SCHEMA_VERSION = 1
+const RADAR_SYNC_STALE_MS = 2500
+const RADAR_SYNC_FALLBACK_CHECK_MS = 1000
+const RADAR_SYNC_FALLBACK_POLL_MS = 5000
 const BURST_SYNC_ALIGNMENT_WINDOW_S = 300
 const CHART_BURST_POINTS_PER_PIXEL = 2
 const CHART_DF11_POINTS_PER_PIXEL = 1
@@ -154,9 +158,12 @@ async function trackedRadarFetchJson(url, { endpoint, trigger, signal, ...option
     const payload = await response.json()
     let schemaMismatch = false
     let schemaMismatchReason = null
-    if (endpoint === 'iid_selected_state' && payload?.type !== 'radar_selected_iid_state') {
+    if (
+      endpoint === 'iid_sync_snapshot'
+      && (payload?.type !== 'radar_sync' || payload?.schema_version !== RADAR_SYNC_SCHEMA_VERSION)
+    ) {
       schemaMismatch = true
-      schemaMismatchReason = 'expected_type_radar_selected_iid_state'
+      schemaMismatchReason = 'expected_radar_sync_v1'
     } else if (endpoint === 'iid_position_accumulation' && !Array.isArray(payload?.frame_positions)) {
       schemaMismatch = true
       schemaMismatchReason = 'missing_frame_positions_array'
@@ -700,37 +707,150 @@ function useIidPositionAccumulation(iid, refreshKey = 0) {
 
 function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
   const [data, setData] = useState(null)
-  const [status, setStatus] = useState({ connected: false, mode: 'idle', lastUpdateAt: null, sequence: null })
+  const [status, setStatus] = useState({
+    connected: false,
+    mode: 'idle',
+    lastUpdateAt: null,
+    sequence: null,
+    fallback: false,
+  })
 
   useEffect(() => {
     if (iid == null) {
       setData(null)
-      setStatus({ connected: false, mode: 'idle', lastUpdateAt: null, sequence: null })
+      setStatus({
+        connected: false,
+        mode: 'idle',
+        lastUpdateAt: null,
+        sequence: null,
+        fallback: false,
+      })
       return
     }
+
+    let closed = false
+    let ws = null
+    let retryId = null
+    let streamRevision = 0
+    let lastStreamSnapshotAt = performance.now()
+    let lastFallbackAttemptAt = 0
+    let fallbackInFlight = false
     const controller = new AbortController()
-    async function poll() {
-      const d = await trackedRadarFetchJson(
-        `${API_BASE}/api/radar/iids/${iid}/sync-snapshot?window_s=${windowS}&debug_limit=${debugLimit}`,
-        {
-          endpoint: 'iid_sync_snapshot',
-          trigger: 'iid_change_or_poll',
-          signal: controller.signal,
-        },
-      )
-      if (controller.signal.aborted || !d) return
-      setData(d)
+
+    setData(null)
+    setStatus({
+      connected: false,
+      mode: 'connecting',
+      lastUpdateAt: null,
+      sequence: null,
+      fallback: false,
+    })
+
+    const isValidSnapshot = payload => (
+      payload?.type === 'radar_sync'
+      && payload?.schema_version === RADAR_SYNC_SCHEMA_VERSION
+      && payload?.iid === iid
+    )
+
+    const ingestStreamSnapshot = payload => {
+      if (!isValidSnapshot(payload)) {
+        setStatus(prev => ({ ...prev, mode: 'schema_mismatch' }))
+        return
+      }
+      streamRevision += 1
+      lastStreamSnapshotAt = performance.now()
+      recordRadarPageStream('ws_iid_sync_snapshot', 'message', {
+        iid,
+        sequence: payload.sequence ?? null,
+        schemaVersion: payload.schema_version,
+      })
+      startTransition(() => setData(payload))
       setStatus({
         connected: true,
-        mode: 'poll',
+        mode: 'stream',
         lastUpdateAt: Date.now(),
-        sequence: d.sequence ?? null,
+        sequence: payload.sequence ?? null,
+        fallback: false,
       })
     }
-    poll()
-    const id = setInterval(poll, BURST_SYNC_POLL_MS)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, windowS, debugLimit])
+
+    const pollFallback = async () => {
+      if (closed || fallbackInFlight) return
+      const now = performance.now()
+      if (now - lastStreamSnapshotAt < RADAR_SYNC_STALE_MS) return
+      if (now - lastFallbackAttemptAt < RADAR_SYNC_FALLBACK_POLL_MS) return
+
+      fallbackInFlight = true
+      lastFallbackAttemptAt = now
+      const streamRevisionAtRequest = streamRevision
+      try {
+        const payload = await trackedRadarFetchJson(
+          `${API_BASE}/api/radar/iids/${iid}/sync-snapshot?window_s=${windowS}&debug_limit=${debugLimit}`,
+          {
+            endpoint: 'iid_sync_snapshot',
+            trigger: 'sync_snapshot_stream_fallback',
+            signal: controller.signal,
+          },
+        )
+        if (closed || !isValidSnapshot(payload) || streamRevision !== streamRevisionAtRequest) return
+        startTransition(() => setData(payload))
+        setStatus({
+          connected: ws?.readyState === WebSocket.OPEN,
+          mode: 'fallback',
+          lastUpdateAt: Date.now(),
+          sequence: payload.sequence ?? null,
+          fallback: true,
+        })
+      } finally {
+        fallbackInFlight = false
+      }
+    }
+
+    const connect = () => {
+      if (closed) return
+      ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/sync`)
+      ws.onopen = () => {
+        recordRadarPageStream('ws_iid_sync_snapshot', 'open', { iid })
+        try {
+          ws.send(JSON.stringify({ window_s: windowS, debug_limit: debugLimit }))
+        } catch {}
+        setStatus(prev => ({
+          ...prev,
+          connected: true,
+          mode: prev.fallback ? 'fallback' : 'connecting',
+        }))
+      }
+      ws.onmessage = event => {
+        try {
+          ingestStreamSnapshot(JSON.parse(event.data))
+        } catch {
+          setStatus(prev => ({ ...prev, mode: 'schema_mismatch' }))
+        }
+      }
+      ws.onclose = () => {
+        recordRadarPageStream('ws_iid_sync_snapshot', 'close', { iid })
+        if (closed) return
+        setStatus(prev => ({
+          ...prev,
+          connected: false,
+          mode: prev.fallback ? 'fallback' : 'reconnecting',
+        }))
+        retryId = setTimeout(connect, 1000)
+      }
+      ws.onerror = () => ws.close()
+    }
+
+    connect()
+    const fallbackId = setInterval(pollFallback, RADAR_SYNC_FALLBACK_CHECK_MS)
+
+    return () => {
+      closed = true
+      controller.abort()
+      clearTimeout(retryId)
+      clearInterval(fallbackId)
+      ws?.close()
+    }
+  }, [debugLimit, iid, windowS])
 
   return { data, status }
 }
@@ -934,7 +1054,7 @@ function RadarEndpointDiagnostics({ iid }) {
   const store = getRadarPageMetricsStore()
   const requests = store?.requests ?? {}
   const rows = Object.entries(requests)
-    .filter(([endpoint]) => endpoint.startsWith('iid_') || endpoint === 'iid_selected_state')
+    .filter(([endpoint]) => endpoint.startsWith('iid_'))
     .sort(([a], [b]) => a.localeCompare(b))
   if (iid == null) return null
   return (
@@ -2136,194 +2256,6 @@ function timingClassColor(timingClass) {
   }
 }
 
-function useSelectedIidPageState(iid, windowS, debugLimit = 120) {
-  const [snapshot, setSnapshot] = useState(null)
-  const [status, setStatus] = useState({
-    connected: false,
-    mode: 'idle',
-    lastUpdateAt: null,
-    sequence: null,
-    fallback: false,
-    changedSections: [],
-  })
-  const retryRef = useRef(null)
-  const fallbackRef = useRef(null)
-  const fallbackInFlightRef = useRef(false)
-  const lastUpdateRef = useRef(0)
-  const revisionsRef = useRef(null)
-  const snapshotRef = useRef(null)
-
-  useEffect(() => {
-    snapshotRef.current = snapshot
-  }, [snapshot])
-
-  useEffect(() => {
-    if (iid == null) {
-      setSnapshot(null)
-      setStatus({
-        connected: false,
-        mode: 'idle',
-        lastUpdateAt: null,
-        sequence: null,
-        fallback: false,
-        changedSections: [],
-      })
-      revisionsRef.current = null
-      return
-    }
-
-    let closed = false
-    let ws = null
-    revisionsRef.current = null
-
-    const getChangedSections = revisions => {
-      const next = revisions && typeof revisions === 'object' ? revisions : {}
-      const prev = revisionsRef.current
-      revisionsRef.current = next
-      if (!prev) return Object.keys(next)
-      return Object.entries(next)
-        .filter(([section, revision]) => prev?.[section] !== revision)
-        .map(([section]) => section)
-    }
-
-    const ingestSnapshot = payload => {
-      if (!payload || payload.type !== 'radar_selected_iid_state') {
-        setStatus(prev => ({
-          ...prev,
-          connected: prev.connected,
-          mode: 'schema_mismatch',
-          fallback: true,
-        }))
-        return
-      }
-      const changedSections = getChangedSections(payload.revisions)
-      recordRadarPageStream('ws_selected_iid_state', 'message', {
-        iid,
-        sequence: payload.sequence ?? null,
-        changedSections,
-        revisions: payload.revisions ?? null,
-      })
-      lastUpdateRef.current = performance.now()
-      startTransition(() => setSnapshot(payload))
-      setStatus({
-        connected: true,
-        mode: 'stream',
-        lastUpdateAt: Date.now(),
-        sequence: payload.sequence ?? null,
-        fallback: false,
-        changedSections,
-      })
-    }
-
-    const pollFallback = () => {
-      if (closed) return
-      if (fallbackInFlightRef.current) return
-      const nowPerf = performance.now()
-      const staleForMs = lastUpdateRef.current > 0 ? nowPerf - lastUpdateRef.current : Number.POSITIVE_INFINITY
-      if (staleForMs < 2500) return
-      fallbackInFlightRef.current = true
-      trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/state?window_s=${windowS}&debug_limit=${debugLimit}`, {
-        endpoint: 'iid_selected_state',
-        trigger: 'selected_state_stream_fallback',
-      })
-        .then(payload => {
-          if (closed || !payload) return
-          if (payload.type !== 'radar_selected_iid_state') {
-            setStatus(prev => ({ ...prev, connected: false, mode: 'schema_mismatch', fallback: true }))
-            return
-          }
-          const currentSnapshot = snapshotRef.current
-          if (
-            currentSnapshot
-            && currentSnapshot.iid === iid
-            && payload.sequence === currentSnapshot.sequence
-            && Array.isArray(payload.frames?.frames)
-            && payload.frames.frames.length === 0
-            && Array.isArray(currentSnapshot.frames?.frames)
-            && currentSnapshot.frames.frames.length > 0
-          ) {
-            return
-          }
-          const changedSections = getChangedSections(payload.revisions)
-          lastUpdateRef.current = performance.now()
-          startTransition(() => setSnapshot(payload))
-          setStatus({
-            connected: false,
-            mode: 'fallback',
-            lastUpdateAt: Date.now(),
-            sequence: payload.sequence ?? null,
-            fallback: true,
-            changedSections,
-          })
-        })
-        .catch(() => {
-          if (!closed) {
-            setStatus(prev => ({ ...prev, connected: false, mode: 'disconnected', fallback: true }))
-          }
-        })
-        .finally(() => {
-          fallbackInFlightRef.current = false
-        })
-    }
-
-    const connect = () => {
-      if (closed) return
-      ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/state`)
-      ws.onopen = () => {
-        recordRadarPageStream('ws_selected_iid_state', 'open', { iid })
-        try {
-          ws.send(JSON.stringify({ window_s: windowS, debug_limit: debugLimit }))
-        } catch {}
-        setStatus(prev => ({ ...prev, connected: true, mode: 'connecting', fallback: false }))
-      }
-      ws.onmessage = event => {
-        try {
-          const payload = JSON.parse(event.data)
-          if (payload.type === 'radar_selected_iid_state_heartbeat') {
-            recordRadarPageStream('ws_selected_iid_state', 'heartbeat', { iid, sequence: payload.sequence ?? null })
-            lastUpdateRef.current = performance.now()
-            setStatus(prev => ({
-              ...prev,
-              connected: true,
-              mode: 'stream',
-              sequence: payload.sequence ?? prev.sequence,
-              fallback: false,
-              changedSections: [],
-            }))
-            return
-          }
-          ingestSnapshot(payload)
-        } catch {}
-      }
-      ws.onclose = () => {
-        recordRadarPageStream('ws_selected_iid_state', 'close', { iid })
-        if (closed) return
-        setStatus(prev => ({ ...prev, connected: false, mode: 'reconnecting' }))
-        retryRef.current = setTimeout(connect, 1000)
-      }
-      ws.onerror = () => ws.close()
-    }
-
-    pollFallback()
-    connect()
-    fallbackRef.current = setInterval(() => {
-      if (closed) return
-      // Safety net: keep a low-rate HTTP poll even when websocket heartbeats are flowing.
-      // This avoids stale UI when websocket snapshots are starved by upstream cache/signature issues.
-      pollFallback()
-    }, 5000)
-
-    return () => {
-      closed = true
-      clearTimeout(retryRef.current)
-      clearInterval(fallbackRef.current)
-      ws?.close()
-    }
-  }, [debugLimit, iid, windowS])
-
-  return { snapshot, status }
-}
-
 const legendDotStyle = {
   width: '0.55rem',
   height: '0.55rem',
@@ -3287,7 +3219,7 @@ function RotationAlignmentPanel({
   const operationalPeriod = getOperationalPeriodTriple(syncState)
   const periodS = operationalPeriod?.effective ?? null
   // Compatibility-only view: this legacy timeline is never used by operational mode.
-  const legacyCompatibilityPeriodS = legacyTimeline?.dominant_period_s ?? rotation?.period_s ?? selectedRow?.effective_period_s ?? null
+  const legacyCompatibilityPeriodS = legacyTimeline?.dominant_period_s ?? rotation?.period_s ?? null
   const legacyPeriodUs = legacyCompatibilityPeriodS != null ? legacyCompatibilityPeriodS * 1_000_000 : null
   const bufferWindowUs = Math.max(
     10 * 1_000_000,

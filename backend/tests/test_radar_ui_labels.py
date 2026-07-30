@@ -93,11 +93,34 @@ def test_radar_page_initialises_legacy_timeline_fetch_without_view_toggle_primin
     assert "if (iid == null) {" in text
 
 
-def test_radar_page_has_http_safety_polls_for_live_stream_and_selected_state():
+def test_radar_page_uses_versioned_sync_stream_with_stale_only_http_fallback():
     radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
     text = radar_page.read_text(encoding="utf-8")
     assert "radar_live_fallback_poll" in text
-    assert "selected_state_stream_fallback" in text
+    assert "/ws/radar/iids/${iid}/sync" in text
+    assert "RADAR_SYNC_SCHEMA_VERSION = 1" in text
+    assert "now - lastStreamSnapshotAt < RADAR_SYNC_STALE_MS" in text
+    assert "sync_snapshot_stream_fallback" in text
+    assert "streamRevision !== streamRevisionAtRequest" in text
+    assert "mode: 'stream'" in text
+    assert "fallback: false" in text
+    assert "useSelectedIidPageState" not in text
+    assert "selected_state_stream_fallback" not in text
+    assert "/ws/radar/iids/${iid}/state" not in text
+
+
+def test_duplicate_selected_iid_state_transport_is_removed():
+    root = Path(__file__).resolve().parents[2]
+    radar_api = (root / "backend" / "radar" / "api.py").read_text(encoding="utf-8")
+    backend_main = (root / "backend" / "main.py").read_text(encoding="utf-8")
+    backend_status = (root / "backend" / "status.py").read_text(encoding="utf-8")
+
+    assert '@router.get("/iids/{iid}/state")' not in radar_api
+    assert "build_selected_iid_page_state_payload" not in radar_api
+    assert '@app.websocket("/ws/radar/iids/{iid}/state")' not in backend_main
+    assert "ws_selected_state_rebuilds" not in backend_main
+    assert "selected_state_rebuilds" not in backend_status
+    assert "sequence != last_sequence or now - last_emission >= 1.0" in backend_main
 
 
 def test_radar_page_uses_dedicated_endpoints_not_state_bulk_sections():

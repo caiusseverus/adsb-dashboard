@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import math
-import threading
 import time
 import json as _json
 from collections import deque
@@ -71,17 +70,6 @@ def _record_api_timing(endpoint: str, started_at: float, **meta) -> None:
 _diag_cache: dict[str, tuple[float, dict]] = {}
 _DIAG_CACHE_TTL_S = 30.0
 _frame_geometry_cache: dict[tuple, dict] = {}
-_selected_iid_state_section_cache: dict[int, dict[str, dict]] = {}
-_selected_iid_state_section_signatures: dict[int, dict[str, tuple]] = {}
-_selected_iid_state_section_signature_maps: dict[int, dict[str, dict]] = {}
-_selected_iid_state_section_revisions: dict[int, dict[str, int]] = {}
-_selected_iid_state_snapshot_cache: dict[int, tuple[tuple, dict]] = {}
-_selected_iid_state_snapshot_seq: dict[int, int] = {}
-_selected_iid_state_last_cache_hit: dict[int, bool] = {}
-_selected_iid_state_ttl_cache: dict[tuple[int, float, int], tuple[float, dict]] = {}
-_selected_iid_state_build_locks: dict[tuple[int, float, int], threading.Lock] = {}
-_selected_iid_state_build_locks_guard = threading.Lock()
-_SELECTED_IID_STATE_TTL_S = 1.5
 
 
 def _frame_geometry_signature(frame, period_s: float | None, sweep_direction: int) -> tuple:
@@ -1154,6 +1142,7 @@ def build_iid_sync_snapshot_payload(
     if state is None:
         return {
             "type": "radar_sync",
+            "schema_version": 1,
             "iid": iid,
             "sequence": 0,
             "server_ts": time.time(),
@@ -1165,6 +1154,7 @@ def build_iid_sync_snapshot_payload(
         }
     snapshot = state.get_live_sync_snapshot(iid, window_s=window_s, debug_limit=debug_limit)
     payload = dict(snapshot)
+    payload["schema_version"] = 1
     payload["rotation"] = build_iid_rotation_payload(state, iid)
     payload["rotation"].update(_control_payload(state.get_rotation_model(iid)))
     payload["data_path_diagnostics"] = state.get_data_path_diagnostics(iid)
@@ -1517,51 +1507,6 @@ async def get_iid_data_path_diagnostics(iid: int):
     return {"iid": iid, "available": True, **_state.get_data_path_diagnostics(iid)}
 
 
-@router.get("/iids/{iid}/state")
-async def get_iid_selected_state(
-    iid: int,
-    window_s: float = Query(default=90.0, ge=10, le=300),
-    debug_limit: int = Query(default=120, ge=1, le=300),
-):
-    """Shared selected-IID lightweight page state for RadarPage live use."""
-    t0 = time.perf_counter()
-    cache_hit = False
-    try:
-        payload = build_selected_iid_page_state_payload(
-            _state,
-            iid,
-            window_s=window_s,
-            debug_limit=debug_limit,
-        )
-        section_meta = (payload or {}).get("transport", {}).get("sections", {})
-        cache_hit = get_selected_iid_page_state_last_cache_hit(iid) or (
-            bool(section_meta)
-            and all(bool(meta.get("cached")) for meta in section_meta.values())
-        )
-        if payload is not None:
-            current_transport = payload.get("transport") or {}
-            source = (
-                current_transport.get("source")
-                if cache_hit and current_transport.get("source")
-                else ("selected_iid_state_snapshot_cache" if cache_hit else (current_transport.get("source") or "selected_iid_state_snapshot"))
-            )
-            payload = {
-                **payload,
-                "transport": {
-                    **current_transport,
-                    "cached": cache_hit,
-                    "source": source,
-                },
-            }
-        return payload
-    finally:
-        _record_api_timing(
-            "iid_selected_state",
-            t0,
-            cache_status="hit" if cache_hit else "miss",
-        )
-
-
 @router.get("/iids/{iid}/rotation")
 async def get_iid_rotation(iid: int):
     """Current rotation model for a single IID."""
@@ -1591,6 +1536,54 @@ async def get_iid_control(iid: int):
         }
     finally:
         _record_api_timing("iid_control", t0)
+
+
+def _build_selected_iid_evidence_light(iid: int, model, control_payload: dict) -> dict:
+    frame_positions = _state.get_go_frame_positions(iid) if _state is not None else []
+    display_position = None
+    if control_payload.get("display_lat") is not None and control_payload.get("display_lon") is not None:
+        display_position = {
+            "source": control_payload.get("display_source"),
+            "lat": control_payload.get("display_lat"),
+            "lon": control_payload.get("display_lon"),
+            "cep_m": control_payload.get("display_cep_m"),
+        }
+    fm_estimate = None
+    if model is not None and model.fm_lat is not None and model.fm_lon is not None:
+        fm_estimate = {
+            "source": "fm",
+            "lat": model.fm_lat,
+            "lon": model.fm_lon,
+            "cep_m": model.fm_cep_m,
+        }
+    manual_position = None
+    if model is not None and model.manual_lat is not None and model.manual_lon is not None:
+        manual_position = {
+            "lat": model.manual_lat,
+            "lon": model.manual_lon,
+            "note": model.manual_note,
+        }
+    return {
+        "iid": iid,
+        "available": True,
+        "frame_positions": [
+            {
+                "frame_index": fp.get("frame_index"),
+                "sweep_start_us": fp.get("sweep_start_us"),
+                "lat": fp.get("lat"),
+                "lon": fp.get("lon"),
+                "cep_km": fp.get("cep_km"),
+                "n_contributing_arcs": fp.get("n_contributing_arcs"),
+                "azimuth_spread_deg": fp.get("azimuth_spread_deg"),
+                "weight": fp.get("weight"),
+            }
+            for fp in frame_positions
+        ],
+        "frame_position_count": len(frame_positions),
+        "fm_estimate": fm_estimate,
+        "display_position": display_position,
+        "manual_position": manual_position,
+    }
 
 
 @router.get("/iids/{iid}/position-accumulation")
@@ -2367,731 +2360,6 @@ _FM_DIAG_CACHE_TTL_S = 3.0
 _fm_diag_cache: dict[int, tuple[float, dict]] = {}
 
 
-def _json_size_bytes(payload: object) -> int:
-    try:
-        return len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"))
-    except Exception:
-        return 0
-
-
-def _section_item_count(payload: object) -> int:
-    if isinstance(payload, list):
-        return len(payload)
-    if isinstance(payload, dict):
-        for key in ("n_frames", "frame_position_count", "count", "n_observations"):
-            value = payload.get(key)
-            if isinstance(value, (int, float)):
-                return int(value)
-        return len(payload)
-    return 1 if payload is not None else 0
-
-
-def _signature_changed_fields(previous: dict | None, current: dict) -> list[str]:
-    if previous is None:
-        return ["initial_build"]
-    keys = set(previous.keys()) | set(current.keys())
-    changed = [key for key in sorted(keys) if previous.get(key) != current.get(key)]
-    return changed if changed else ["none"]
-
-
-def _selected_iid_section_entry(
-    iid: int,
-    section: str,
-    signature_map: dict,
-    builder: Callable[[], dict],
-) -> tuple[dict, int, bool, dict]:
-    section_cache = _selected_iid_state_section_cache.setdefault(iid, {})
-    section_signatures = _selected_iid_state_section_signatures.setdefault(iid, {})
-    section_signature_maps = _selected_iid_state_section_signature_maps.setdefault(iid, {})
-    section_revisions = _selected_iid_state_section_revisions.setdefault(iid, {})
-    signature = tuple(sorted(signature_map.items()))
-    cached_payload = section_cache.get(section)
-    previous_map = section_signature_maps.get(section)
-    if cached_payload is not None and section_signatures.get(section) == signature:
-        revision = int(section_revisions.get(section, 0))
-        section_meta = {
-            "name": section,
-            "cache": "hit",
-            "signature": signature,
-            "signature_changed_fields": [],
-            "signature_change_reason": "unchanged",
-            "build_ms": 0.0,
-            "payload_size_bytes": _json_size_bytes(cached_payload),
-            "item_count": _section_item_count(cached_payload),
-            "revision": revision,
-        }
-        return cached_payload, revision, True, section_meta
-
-    t0 = time.perf_counter()
-    payload = builder()
-    build_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-    revision = int(section_revisions.get(section, 0)) + 1
-    changed_fields = _signature_changed_fields(previous_map, signature_map)
-    section_cache[section] = payload
-    section_signatures[section] = signature
-    section_signature_maps[section] = dict(signature_map)
-    section_revisions[section] = revision
-    section_meta = {
-        "name": section,
-        "cache": "miss",
-        "signature": signature,
-        "signature_changed_fields": changed_fields,
-        "signature_change_reason": "signature_changed" if changed_fields and changed_fields != ["initial_build"] else "initial_build",
-        "build_ms": build_ms,
-        "payload_size_bytes": _json_size_bytes(payload),
-        "item_count": _section_item_count(payload),
-        "revision": revision,
-    }
-    log.debug(
-        "selected-state section=%s iid=%s cache=miss changed=%s build_ms=%.3f size=%s",
-        section,
-        iid,
-        ",".join(changed_fields),
-        build_ms,
-        section_meta["payload_size_bytes"],
-    )
-    return payload, revision, False, section_meta
-
-
-def _build_selected_iid_fm_summary(iid: int, model, frame_counts: dict) -> dict:
-    if model is None:
-        return {"iid": iid, "available": False, "reason": "IID not seen"}
-
-    accumulation = _build_frame_accumulation_summary(iid, model)
-    bottleneck = None
-    if model.multi_radar_flag:
-        bottleneck = "Multi-radar IID is excluded from FM."
-    elif model.period_s is None:
-        bottleneck = "Waiting for a stable radar period."
-    elif frame_counts.get("n_good", 0) <= 0:
-        usable = frame_counts.get("n_usable", frame_counts.get("n_good", 0))
-        if usable > 0:
-            bottleneck = f"{usable} usable frame(s) available; waiting for a good frame set."
-        elif frame_counts.get("n_frames", 0) > 0:
-            bottleneck = "Sweep frames exist, but none are usable yet."
-        else:
-            bottleneck = "Waiting for sweep frames."
-
-    top_candidate = model.airport_hypothesis[0] if model.airport_hypothesis else None
-    return {
-        "iid": iid,
-        "available": True,
-        "location": {
-            "iid": iid,
-            "lat": model.fm_lat,
-            "lon": model.fm_lon,
-            "cep_m": model.fm_cep_m,
-            "source": model.fm_source,
-            "n_observations": model.fm_n_observations,
-            "window_s": model.fm_window_s,
-            "status": "LOCALISED" if model.fm_lat is not None else "NOT_LOCALISED",
-            "last_updated": model.last_updated,
-            "convergence_history": model.fm_convergence_history[-20:],
-        },
-        "rotation_model": {
-            "period_s": model.period_s,
-            "rpm": model.rpm,
-            "status": model.status,
-            "multi_radar_flag": model.multi_radar_flag,
-        },
-        "data_funnel": {
-            "good_frames": frame_counts.get("n_good", 0),
-            "marginal_frames": frame_counts.get("n_marginal", 0),
-            "sweep_frames_built": frame_counts.get("n_frames", 0),
-            "unique_aircraft": None,
-            "bottleneck": bottleneck,
-        },
-        "forward_model": {
-            "has_position": model.fm_lat is not None,
-            "fm_lat": model.fm_lat,
-            "fm_lon": model.fm_lon,
-            "fm_cep_m": model.fm_cep_m,
-            "fm_source": model.fm_source,
-            "n_observations": model.fm_n_observations,
-            "window_s": model.fm_window_s,
-            "n_convergence_entries": len(model.fm_convergence_history),
-            "n_airport_candidates": len(model.airport_hypothesis),
-            "coincident_validation": getattr(model, "fm_coincident_validation", None),
-            "last_run": getattr(model, "fm_last_run", None),
-            "top_candidate": (
-                {
-                    "airport_icao": top_candidate.get("airport_icao"),
-                    "airport_name": top_candidate.get("airport_name") or top_candidate.get("name"),
-                    "score": top_candidate.get("score"),
-                    "residual_sigma_deg": top_candidate.get("residual_sigma_deg"),
-                    "residual_sigma_ms": top_candidate.get("residual_sigma_ms"),
-                    "n_aircraft": top_candidate.get("n_aircraft"),
-                    "directional_signal": top_candidate.get("directional_signal"),
-                }
-                if top_candidate is not None else None
-            ),
-        },
-        "frame_accumulation": accumulation,
-    }
-
-
-def _build_selected_iid_evidence_light(iid: int, model, control_payload: dict) -> dict:
-    frame_positions = _state.get_go_frame_positions(iid) if _state is not None else []
-    display_position = None
-    if control_payload.get("display_lat") is not None and control_payload.get("display_lon") is not None:
-        display_position = {
-            "source": control_payload.get("display_source"),
-            "lat": control_payload.get("display_lat"),
-            "lon": control_payload.get("display_lon"),
-            "cep_m": control_payload.get("display_cep_m"),
-        }
-    fm_estimate = None
-    if model is not None and model.fm_lat is not None and model.fm_lon is not None:
-        fm_estimate = {
-            "source": "fm",
-            "lat": model.fm_lat,
-            "lon": model.fm_lon,
-            "cep_m": model.fm_cep_m,
-        }
-    manual_position = None
-    if model is not None and model.manual_lat is not None and model.manual_lon is not None:
-        manual_position = {
-            "lat": model.manual_lat,
-            "lon": model.manual_lon,
-            "note": model.manual_note,
-        }
-    return {
-        "iid": iid,
-        "available": True,
-        "frame_positions": [
-            {
-                "frame_index": fp.get("frame_index"),
-                "sweep_start_us": fp.get("sweep_start_us"),
-                "lat": fp.get("lat"),
-                "lon": fp.get("lon"),
-                "cep_km": fp.get("cep_km"),
-                "n_contributing_arcs": fp.get("n_contributing_arcs"),
-                "azimuth_spread_deg": fp.get("azimuth_spread_deg"),
-                "weight": fp.get("weight"),
-            }
-            for fp in frame_positions
-        ],
-        "frame_position_count": len(frame_positions),
-        "fm_estimate": fm_estimate,
-        "display_position": display_position,
-        "manual_position": manual_position,
-    }
-
-
-def _build_selected_iid_solution_summary(iid: int, model, fm_summary: dict, control_payload: dict) -> dict:
-    if model is None:
-        return {"iid": iid, "available": False, "reason": "IID not seen", "methods": []}
-
-    methods: list[dict] = []
-    if model.manual_lat is not None and model.manual_lon is not None:
-        methods.append({
-            "source": "manual",
-            "status": "locked" if model.resolution_mode == "locked_position" else "available",
-            "lat": model.manual_lat,
-            "lon": model.manual_lon,
-            "cep_m": None,
-            "updated_ts": model.manual_updated_ts,
-        })
-    else:
-        methods.append({
-            "source": "manual",
-            "status": "unset",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-        })
-
-    methods.append({
-        "source": "fm",
-        "status": "solved" if model.fm_lat is not None and model.fm_lon is not None else (
-            "paused" if model.resolution_mode != "auto" else "collecting"
-        ),
-        "lat": model.fm_lat,
-        "lon": model.fm_lon,
-        "cep_m": model.fm_cep_m,
-        "updated_ts": model.last_updated if model.fm_lat is not None else None,
-    })
-
-    accumulation = fm_summary.get("frame_accumulation") or {}
-    centroid = accumulation.get("centroid") or {}
-    methods.append({
-        "source": "frame_accumulation",
-        "status": "available" if centroid.get("lat") is not None and centroid.get("lon") is not None else "collecting",
-        "lat": centroid.get("lat"),
-        "lon": centroid.get("lon"),
-        "cep_m": (centroid.get("cep_km") or 0.0) * 1000.0 if centroid.get("cep_km") is not None else None,
-        "updated_ts": getattr(model, "fm_last_run", {}).get("ts") if getattr(model, "fm_last_run", None) else None,
-    })
-
-    selected = {
-        "source": control_payload.get("display_source"),
-        "lat": control_payload.get("display_lat"),
-        "lon": control_payload.get("display_lon"),
-        "cep_m": control_payload.get("display_cep_m"),
-    }
-    return {
-        "iid": iid,
-        "available": True,
-        "resolution_mode": model.resolution_mode,
-        "selected": selected,
-        "methods": methods,
-    }
-
-
-def _selected_iid_state_lock_key(iid: int, window_s: float, debug_limit: int) -> tuple[int, float, int]:
-    return (int(iid), float(window_s), int(debug_limit))
-
-
-def _selected_iid_state_build_lock(lock_key: tuple[int, float, int]) -> threading.Lock:
-    with _selected_iid_state_build_locks_guard:
-        return _selected_iid_state_build_locks.setdefault(lock_key, threading.Lock())
-
-
-def build_selected_iid_page_state_payload(
-    state: "RadarState" | None,
-    iid: int,
-    *,
-    window_s: float = 90.0,
-    debug_limit: int = 120,
-) -> dict:
-    lock_key = _selected_iid_state_lock_key(iid, window_s, debug_limit)
-    build_lock = _selected_iid_state_build_lock(lock_key)
-    with build_lock:
-        now_mono = time.monotonic()
-        cached_entry = _selected_iid_state_ttl_cache.get(lock_key)
-        if cached_entry is not None and (now_mono - cached_entry[0]) <= _SELECTED_IID_STATE_TTL_S:
-            cached_payload = cached_entry[1]
-            cached_transport = dict(cached_payload.get("transport") or {})
-            payload = {
-                **cached_payload,
-                "transport": {
-                    **cached_transport,
-                    "cached": True,
-                    "cache_ttl_s": _SELECTED_IID_STATE_TTL_S,
-                    "cache_age_s": round(max(0.0, now_mono - cached_entry[0]), 3),
-                    "source": "selected_iid_state_ttl_cache",
-                },
-            }
-            _selected_iid_state_last_cache_hit[iid] = True
-            _selected_iid_state_ttl_cache[lock_key] = (cached_entry[0], payload)
-            return payload
-
-        started_at = time.perf_counter()
-        now_ts = time.time()
-        section_timings: dict[str, dict] = {}
-        sections_transport: dict[str, dict] = {}
-
-        if state is None:
-            payload = {
-                "type": "radar_selected_iid_state",
-                "iid": iid,
-                "sequence": int(_selected_iid_state_snapshot_seq.get(iid, 0)),
-                "server_ts": now_ts,
-                "summary": {
-                    "iid": iid,
-                    "available": False,
-                    "reason": "radar module not initialised",
-                    "status": None,
-                    "period_s": None,
-                    "rpm": None,
-                    "sync": {"present": False, "usable": False, "reason": "sync_state_unavailable"},
-                    "frames": {"n_frames": 0, "n_good": 0, "n_marginal": 0, "reason": "no_frames_for_this_iid"},
-                    "ages": {"model_update_age_s": None, "sync_update_age_s": None},
-                    "availability": {
-                        "burst_sync": {"available": False, "reason": "use /iids/{iid}/burst_sync_timeline"},
-                        "df_alignment": {"available": False, "reason": "use /iids/{iid}/timeline"},
-                        "sweep_frames": {"available": False, "reason": "use /iids/{iid}/sweep-frames"},
-                        "fm_diagnostics": {"available": False, "reason": "use /iids/{iid}/fm-diagnostics"},
-                        "position_accumulation": {"available": False, "reason": "use /iids/{iid}/position-accumulation"},
-                    },
-                },
-                "transport": {
-                    "cached": False,
-                    "source": "selected_iid_state_unavailable",
-                    "cache_ttl_s": _SELECTED_IID_STATE_TTL_S,
-                    "source_revisions": {
-                        "sync_source_revision": None,
-                        "sync_last_update_ts": None,
-                        "go_runtime_last_updated": None,
-                        "go_sync_history_revision": 0,
-                        "go_sweep_frame_revision": 0,
-                        "sweep_frame_revision": 0,
-                    },
-                },
-            }
-            payload_bytes = _json_size_bytes(payload)
-            payload["transport"]["performance"] = {
-                "build_ms": round((time.perf_counter() - started_at) * 1000.0, 3),
-                "serialization_ms": 0.0,
-                "payload_size_bytes": payload_bytes,
-                "sections": section_timings,
-            }
-            _selected_iid_state_last_cache_hit[iid] = False
-            _selected_iid_state_ttl_cache[lock_key] = (time.monotonic(), payload)
-            return payload
-
-        model = state.get_rotation_model(iid)
-        legacy_frame_counts = state.get_live_frame_counts(iid)
-        sweep_summary_payload = state.get_sweep_frame_summary_payload(iid)
-        sweep_summary_transport = sweep_summary_payload.get("transport") or {}
-        sweep_summary_revision = int(
-            sweep_summary_transport.get("revision")
-            or state.get_sweep_frame_summary_revision(iid)
-            or 0
-        )
-        sweep_summary_cached = bool(state.get_sweep_frame_summary_last_cache_hit(iid))
-        go_runtime_sync = state.get_go_live_sync_state(iid) or {}
-        legacy_python_sync = state.get_stage3_live_sync_state(iid)
-        if legacy_python_sync is None:
-            fallback_sync = state.get_live_sync_state(iid)
-            if fallback_sync is not None and getattr(fallback_sync, "source", None) == "multi_aircraft_burst":
-                legacy_python_sync = fallback_sync
-        operational_sync = state.get_live_sync_state(iid)
-        import config as _cfg
-        sync_state = (
-            state.get_live_sync_state_payload(
-                iid,
-                sync=operational_sync,
-                go_sync=go_runtime_sync,
-                py_shadow=state.get_py_shadow_sync_state(iid),
-                authority_transitions=state.get_period_authority_transitions(iid),
-                go_refiner_operational_enabled=bool(getattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)),
-            )
-            if operational_sync is not None
-            else {}
-        )
-        with state._lock:
-            latest_arrival_us = state._iid_latest_arrival_us.get(iid)
-            go_sweep_frame_count = int(len(state._go_sweep_frames_by_iid.get(iid, ())))
-            go_sweep_frame_revision = int(state._go_sweep_frames_revision.get(iid, 0))
-            go_sync_history_revision = int(state._go_sync_diagnostic_history_revision.get(iid, 0))
-
-        sync_last_update_ts = sync_state.get("last_sync_update_ts")
-        go_runtime_last_updated = go_runtime_sync.get("last_updated")
-        sync_source_revision = (
-            f"sync:{sync_last_update_ts}|"
-            f"go:{go_runtime_last_updated}|"
-            f"go_hist:{go_sync_history_revision}|"
-            f"frames:{go_sweep_frame_revision}"
-        )
-
-        displayed_frames = sweep_summary_payload.get("frames")
-        if not isinstance(displayed_frames, list):
-            displayed_frames = []
-        displayed_frame_count = int(sweep_summary_payload.get("n_frames", len(displayed_frames)) or 0)
-        displayed_good_count = sum(1 for frame in displayed_frames if frame.get("quality") == "good")
-        displayed_marginal_count = sum(1 for frame in displayed_frames if frame.get("quality") == "marginal")
-        legacy_live_frame_count = int(legacy_frame_counts.get("n_frames", 0))
-
-        selected_payload, selected_revision, selected_cached, selected_meta = _selected_iid_section_entry(
-            iid,
-            "selected",
-            {
-                "model_present": bool(model is not None),
-                "status": getattr(model, "status", None) if model is not None else None,
-            },
-            lambda: {
-                "iid": iid,
-                "available": model is not None,
-                "reason": None if model is not None else "IID not seen",
-            },
-        )
-        section_timings["core_iid_sync_summary"] = dict(selected_meta)
-        sections_transport["selected"] = {
-            "cached": selected_cached,
-            "revision": selected_revision,
-            "signature": selected_meta.get("signature"),
-            "signature_change_reason": selected_meta.get("signature_change_reason"),
-            "signature_changed_fields": selected_meta.get("signature_changed_fields"),
-            "build_ms": selected_meta.get("build_ms"),
-            "payload_size_bytes": selected_meta.get("payload_size_bytes"),
-            "item_count": selected_meta.get("item_count"),
-        }
-
-        sync_summary_payload, sync_revision, sync_cached, sync_meta = _selected_iid_section_entry(
-            iid,
-            "sync_summary",
-            {
-                "sync_source_revision": sync_source_revision,
-                "sync_source": sync_state.get("source"),
-                "sync_usable": bool(sync_state.get("usable")) if sync_state else False,
-                "operational_period_authority": sync_state.get("period_authority"),
-                "operational_sync_authority": sync_state.get("sync_authority"),
-                "effective_period_source": sync_state.get("effective_period_source"),
-                "legacy_python_update_ts": getattr(legacy_python_sync, "last_sync_update_ts", None) if legacy_python_sync is not None else None,
-                "go_runtime_last_updated": go_runtime_last_updated,
-            },
-            lambda: {
-                "present": bool(sync_state),
-                "usable": bool(sync_state.get("usable")) if sync_state else False,
-                "source": sync_state.get("source"),
-                "sync_quality": sync_state.get("sync_quality"),
-                "period_s": sync_state.get("period_s"),
-                "period_authority": sync_state.get("period_authority"),
-                "sync_authority": sync_state.get("sync_authority"),
-                "phase_authority": sync_state.get("phase_authority"),
-                "handoff_state": sync_state.get("handoff_state"),
-                "handoff_reason": sync_state.get("handoff_reason"),
-                "last_sync_update_ts": sync_state.get("last_sync_update_ts"),
-                "operational_period_authority": sync_state.get("period_authority"),
-                "operational_sync_authority": sync_state.get("sync_authority"),
-                "go_runtime_authority": (
-                    "go_runtime"
-                    if bool(go_runtime_sync)
-                    else "unavailable"
-                ),
-                "legacy_python_authority": (
-                    str(getattr(legacy_python_sync, "sync_authority", None) or getattr(legacy_python_sync, "period_authority", None) or "py_bootstrap")
-                    if legacy_python_sync is not None
-                    else "unavailable"
-                ),
-                "go_runtime_state_present": bool(go_runtime_sync),
-                "legacy_python_state_present": bool(legacy_python_sync is not None),
-                "sync_source_revision": sync_source_revision,
-            },
-        )
-        section_timings["sync_authority_summary"] = dict(sync_meta)
-        sections_transport["sync_summary"] = {
-            "cached": sync_cached,
-            "revision": sync_revision,
-            "signature": sync_meta.get("signature"),
-            "signature_change_reason": sync_meta.get("signature_change_reason"),
-            "signature_changed_fields": sync_meta.get("signature_changed_fields"),
-            "build_ms": sync_meta.get("build_ms"),
-            "payload_size_bytes": sync_meta.get("payload_size_bytes"),
-            "item_count": sync_meta.get("item_count"),
-            "source_cached": False,
-            "source_revision": sync_source_revision,
-            "source_transport": "live_sync_state",
-        }
-
-        frame_summary_payload, frames_revision, frames_cached, frames_meta = _selected_iid_section_entry(
-            iid,
-            "frame_counts",
-            {
-                "sweep_summary_revision": sweep_summary_revision,
-                "displayed_frame_count": displayed_frame_count,
-                "go_sweep_frame_count": go_sweep_frame_count,
-                "legacy_live_frame_count": legacy_live_frame_count,
-                "latest_arrival_us": latest_arrival_us,
-            },
-            lambda: {
-                "n_frames": displayed_frame_count,
-                "n_good": int(displayed_good_count),
-                "n_marginal": int(displayed_marginal_count),
-                "go_sweep_frame_count": int(go_sweep_frame_count),
-                "legacy_live_frame_count": int(legacy_live_frame_count),
-                "displayed_frame_count": int(displayed_frame_count),
-                "frame_source": "go_sweep_frames" if go_sweep_frame_count > 0 else ("legacy_live_frames" if legacy_live_frame_count > 0 else "none"),
-                "reason": (
-                    "no_frames_for_this_iid"
-                    if int(displayed_frame_count) <= 0 and int(go_sweep_frame_count) <= 0
-                    else "frames_available"
-                ),
-            },
-        )
-        section_timings["frame_counts"] = dict(frames_meta)
-        sections_transport["frame_counts"] = {
-            "cached": frames_cached,
-            "revision": frames_revision,
-            "signature": frames_meta.get("signature"),
-            "signature_change_reason": frames_meta.get("signature_change_reason"),
-            "signature_changed_fields": frames_meta.get("signature_changed_fields"),
-            "build_ms": frames_meta.get("build_ms"),
-            "payload_size_bytes": frames_meta.get("payload_size_bytes"),
-            "item_count": frames_meta.get("item_count"),
-            "source_cached": sweep_summary_cached,
-            "source_revision": sweep_summary_revision,
-            "source_transport": sweep_summary_transport.get("source"),
-        }
-
-        availability_payload, availability_revision, availability_cached, availability_meta = _selected_iid_section_entry(
-            iid,
-            "availability",
-            {
-                "model_present": bool(model is not None),
-                "sync_present": bool(sync_state),
-                "displayed_frame_count": frame_summary_payload.get("displayed_frame_count", frame_summary_payload.get("n_frames", 0)),
-                "fm_present": bool(model is not None and model.fm_lat is not None and model.fm_lon is not None),
-            },
-            lambda: {
-                "burst_sync": {
-                    "available": bool(sync_state),
-                    "reason": "use /api/radar/iids/{iid}/burst_sync_timeline",
-                },
-                "df_alignment": {
-                    "available": bool(sync_state),
-                    "reason": "use /api/radar/iids/{iid}/timeline",
-                },
-                "sweep_frames": {
-                    "available": int(frame_summary_payload.get("displayed_frame_count", frame_summary_payload.get("n_frames", 0))) > 0,
-                    "reason": "use /api/radar/iids/{iid}/sweep-frames",
-                },
-                "frame_accumulation": {
-                    "available": bool(model is not None and model.fm_lat is not None and model.fm_lon is not None),
-                    "reason": "use /api/radar/iids/{iid}/fm-diagnostics",
-                },
-                "fm_location": {
-                    "available": bool(model is not None and model.fm_lat is not None and model.fm_lon is not None),
-                    "reason": "use /api/radar/iids/{iid}/fm-location",
-                },
-                "position_accumulation": {
-                    "available": True,
-                    "reason": "use /api/radar/iids/{iid}/position-accumulation",
-                },
-                "recorded_residuals": {
-                    "available": True,
-                    "reason": "use /api/radar/iids/{iid}/burst_sync_timeline",
-                },
-            },
-        )
-        section_timings["availability_reasons"] = dict(availability_meta)
-        sections_transport["availability"] = {
-            "cached": availability_cached,
-            "revision": availability_revision,
-            "signature": availability_meta.get("signature"),
-            "signature_change_reason": availability_meta.get("signature_change_reason"),
-            "signature_changed_fields": availability_meta.get("signature_changed_fields"),
-            "build_ms": availability_meta.get("build_ms"),
-            "payload_size_bytes": availability_meta.get("payload_size_bytes"),
-            "item_count": availability_meta.get("item_count"),
-        }
-
-        skipped_sections = {
-            "burst_sync_timeline_summary": "dedicated_endpoint:/api/radar/iids/{iid}/burst_sync_timeline",
-            "df_alignment_data": "dedicated_endpoint:/api/radar/iids/{iid}/timeline",
-            "sweep_frames": "dedicated_endpoint:/api/radar/iids/{iid}/sweep-frames",
-            "frame_accumulation": "dedicated_endpoint:/api/radar/iids/{iid}/fm-diagnostics",
-            "fm_location": "dedicated_endpoint:/api/radar/iids/{iid}/fm-location",
-            "fm_diagnostics": "dedicated_endpoint:/api/radar/iids/{iid}/fm-diagnostics",
-            "position_accumulation_convergence": "dedicated_endpoint:/api/radar/iids/{iid}/position-accumulation,/api/radar/iids/{iid}/fm-convergence",
-            "recorded_residual_diagnostics": "dedicated_endpoint:/api/radar/iids/{iid}/burst_sync_timeline",
-            "geometry_enrichment": "dedicated_endpoint:/api/radar/iids/{iid}/evidence/{method}",
-            "database_reads": "none",
-        }
-        for section_name, reason in skipped_sections.items():
-            section_timings[section_name] = {
-                "name": section_name,
-                "cache": "dedicated",
-                "signature": None,
-                "signature_changed_fields": [],
-                "signature_change_reason": reason,
-                "build_ms": 0.0,
-                "payload_size_bytes": 0,
-                "item_count": 0,
-                "skipped": True,
-            }
-
-        model_update_age_s = (
-            max(0.0, now_ts - float(model.last_updated))
-            if model is not None and model.last_updated is not None else None
-        )
-        sync_update_ts = sync_state.get("last_sync_update_ts")
-        sync_update_age_s = (
-            max(0.0, now_ts - float(sync_update_ts))
-            if sync_update_ts is not None else None
-        )
-        summary_payload = {
-            "iid": iid,
-            "available": bool(model is not None),
-            "reason": None if model is not None else "IID not seen",
-            "status": model.status if model is not None else None,
-            "period_s": model.period_s if model is not None else None,
-            "rpm": model.rpm if model is not None else None,
-            "period_std_s": model.period_std_s if model is not None else None,
-            "sync": sync_summary_payload,
-            "frames": frame_summary_payload,
-            "ages": {
-                "model_update_age_s": model_update_age_s,
-                "sync_update_age_s": sync_update_age_s,
-            },
-            "availability": availability_payload,
-            "display_source": _control_payload(model).get("display_source") if model is not None else "none",
-            "source_revisions": {
-                "sync_source_revision": sync_source_revision,
-                "sync_last_update_ts": sync_last_update_ts,
-                "go_runtime_last_updated": go_runtime_last_updated,
-                "go_sync_history_revision": go_sync_history_revision,
-                "go_sweep_frame_revision": go_sweep_frame_revision,
-                "sweep_frame_revision": sweep_summary_revision,
-            },
-        }
-
-        revisions = {
-            "selected": selected_revision,
-            "sync_summary": sync_revision,
-            "frame_counts": frames_revision,
-            "availability": availability_revision,
-        }
-        snapshot_signature = tuple(revisions.values())
-        cached_snapshot = _selected_iid_state_snapshot_cache.get(iid)
-        if cached_snapshot is not None and cached_snapshot[0] == snapshot_signature:
-            cached_payload = cached_snapshot[1]
-            cached_transport = dict(cached_payload.get("transport") or {})
-            cached_payload = {
-                **cached_payload,
-                "transport": {
-                    **cached_transport,
-                    "cached": True,
-                    "source": "selected_iid_state_snapshot_cache",
-                    "cache_ttl_s": _SELECTED_IID_STATE_TTL_S,
-                    "sections": sections_transport,
-                },
-            }
-            _selected_iid_state_last_cache_hit[iid] = True
-            _selected_iid_state_ttl_cache[lock_key] = (time.monotonic(), cached_payload)
-            _selected_iid_state_snapshot_cache[iid] = (snapshot_signature, cached_payload)
-            return cached_payload
-
-        sequence = int(_selected_iid_state_snapshot_seq.get(iid, 0)) + 1
-        _selected_iid_state_snapshot_seq[iid] = sequence
-        payload = {
-            "type": "radar_selected_iid_state",
-            "iid": iid,
-            "sequence": sequence,
-            "server_ts": now_ts,
-            "revisions": revisions,
-            "summary": summary_payload,
-            "transport": {
-                "cached": False,
-                "source": "selected_iid_state_summary",
-                "cache_ttl_s": _SELECTED_IID_STATE_TTL_S,
-                "sections": sections_transport,
-                "source_revisions": {
-                    "sync_source_revision": sync_source_revision,
-                    "sync_last_update_ts": sync_last_update_ts,
-                    "go_runtime_last_updated": go_runtime_last_updated,
-                    "go_sync_history_revision": go_sync_history_revision,
-                    "go_sweep_frame_revision": go_sweep_frame_revision,
-                    "sweep_frame_revision": sweep_summary_revision,
-                },
-                "source_cache_status": {
-                    "sync_snapshot_cached": False,
-                    "sweep_summary_cached": sweep_summary_cached,
-                },
-            },
-        }
-        serialization_t0 = time.perf_counter()
-        payload_size_bytes = _json_size_bytes(payload)
-        serialization_ms = round((time.perf_counter() - serialization_t0) * 1000.0, 3)
-        payload["transport"]["performance"] = {
-            "build_ms": round((time.perf_counter() - started_at) * 1000.0, 3),
-            "serialization_ms": serialization_ms,
-            "payload_size_bytes": payload_size_bytes,
-            "sections": section_timings,
-        }
-        _selected_iid_state_snapshot_cache[iid] = (snapshot_signature, payload)
-        _selected_iid_state_last_cache_hit[iid] = False
-        _selected_iid_state_ttl_cache[lock_key] = (time.monotonic(), payload)
-        return payload
-
-
-def get_selected_iid_page_state_last_cache_hit(iid: int) -> bool:
-    return bool(_selected_iid_state_last_cache_hit.get(iid, False))
-
-
-@router.get("/iids/{iid}/fm-diagnostics")
 async def get_iid_fm_diagnostics(iid: int):
     """Show the data funnel: how many burst centroids become usable SweepFrames.
 
