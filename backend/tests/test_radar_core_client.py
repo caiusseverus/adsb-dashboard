@@ -7,6 +7,7 @@ import io
 from unittest.mock import patch
 
 import msgpack
+import pytest
 
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
@@ -580,6 +581,50 @@ def test_radar_state_prefers_go_track_observations_for_live_detections():
     assert detections[0].iid == 2
     assert detections[0].icao == "ABCDEF"
     assert detections[0].truth_lat == 52.0
+
+
+def test_stage3_detection_snapshot_is_latest_fresh_immutable_and_go_authoritative():
+    from radar.sweep import RadarState
+
+    radar_state = RadarState(receiver_lat=51.5, receiver_lon=-0.12)
+    now = time.time()
+    radar_state.record_live_radar_detection(
+        iid=1,
+        icao="PYTHON",
+        arrival_us=10.0,
+        df=11,
+        signal_dbfs=-20.0,
+    )
+    for arrival_us, wall_offset_s in ((30.0, -0.5), (20.0, -2.0)):
+        radar_state.update_go_burst_fired({
+            "i": 2,
+            "c": 0xABCDEF,
+            "cu": arrival_us,
+            "n": 3,
+            "s": -18.0,
+            "df": True,
+            "se": True,
+        })
+        radar_state._go_track_observations[-1]["wall_ts"] = now + wall_offset_s
+    radar_state.update_go_burst_fired({
+        "i": 3,
+        "c": 0x123456,
+        "cu": 40.0,
+        "n": 3,
+        "s": -19.0,
+        "df": True,
+        "se": True,
+    })
+    radar_state._go_track_observations[-1]["wall_ts"] = now - 60.0
+
+    snapshot = radar_state.get_stage3_detection_snapshot(max_age_s=30.0, now_ts=now)
+
+    assert snapshot.active_icaos == ("ABCDEF",)
+    assert snapshot.get("ABCDEF", 2).arrival_us == 30.0
+    assert snapshot.get("PYTHON", 1) is None
+    assert snapshot.get("123456", 3) is None
+    with pytest.raises(TypeError):
+        snapshot.latest_by_target[("OTHER", 9)] = snapshot.get("ABCDEF", 2)
 
 
 def test_radar_state_prefers_go_frame_ready_for_sweep_frame_reads():

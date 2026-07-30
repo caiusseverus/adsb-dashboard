@@ -19,6 +19,7 @@ import time
 import traceback
 from collections import defaultdict, deque
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Optional, Any
 
 try:
@@ -33,7 +34,7 @@ from .models import (
     CalibrationPair,
     BurstRecord,
 )
-from .aircraft_models import Stage3LiveDetection
+from .aircraft_models import Stage3DetectionSnapshot, Stage3LiveDetection
 from .angular import (
     _compute_sync_residual_deg,
     _circular_delta_deg,
@@ -16830,6 +16831,48 @@ class RadarState:
     # ------------------------------------------------------------------
     # Stage 3: live detection buffer accessors
     # ------------------------------------------------------------------
+
+    def get_stage3_detection_snapshot(
+        self,
+        max_age_s: float = 30.0,
+        *,
+        now_ts: float | None = None,
+    ) -> Stage3DetectionSnapshot:
+        """Build one immutable latest-detection index for a localisation cycle."""
+        created_ts = time.time() if now_ts is None else float(now_ts)
+        cutoff = created_ts - max_age_s
+        with self._lock:
+            use_go = bool(self._go_track_observations)
+            source_snapshot = list(
+                self._go_track_observations if use_go else self._live_detection_buffer
+            )
+
+        latest_by_target: dict[tuple[str, int], Stage3LiveDetection] = {}
+        for entry in source_snapshot:
+            entry_wall_ts = (
+                float(entry["wall_ts"])
+                if use_go
+                else entry.wall_ts
+            )
+            if entry_wall_ts < cutoff:
+                continue
+            detection = (
+                self._stage3_detection_from_go_observation(entry)
+                if use_go
+                else entry
+            )
+            if detection.icao is None:
+                continue
+            key = (detection.icao, detection.iid)
+            previous = latest_by_target.get(key)
+            if previous is None or detection.wall_ts > previous.wall_ts:
+                latest_by_target[key] = detection
+
+        return Stage3DetectionSnapshot(
+            created_ts=created_ts,
+            latest_by_target=MappingProxyType(latest_by_target),
+            active_icaos=tuple(sorted({key[0] for key in latest_by_target})),
+        )
 
     def get_recent_live_detections_for_iid(
         self,

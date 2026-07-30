@@ -8,6 +8,7 @@ They must not be stored inside RadarIID or RadarState.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Mapping
 
 
 @dataclass
@@ -28,6 +29,18 @@ class Stage3LiveDetection:
     bearing_rate_deg_s: float | None = None
     motion_comp_dt_us: float | None = None
     motion_comp_block_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Stage3DetectionSnapshot:
+    """Immutable latest-detection view shared by one localisation cycle."""
+
+    created_ts: float
+    latest_by_target: Mapping[tuple[str, int], Stage3LiveDetection]
+    active_icaos: tuple[str, ...]
+
+    def get(self, icao: str, iid: int) -> Stage3LiveDetection | None:
+        return self.latest_by_target.get((icao, iid))
 
 
 @dataclass

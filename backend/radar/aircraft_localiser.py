@@ -30,6 +30,7 @@ from .aircraft_models import (
     AircraftTrackState,
     RadarBearingCalibration,
     RadarBearingObservation,
+    Stage3DetectionSnapshot,
     Stage3LiveRay,
 )
 from .radar_position import get_authoritative_radar_position
@@ -1264,6 +1265,8 @@ class AircraftLocaliser:
         icao: str,
         iid_subset: set[int] | None,
         now_ts: float,
+        *,
+        detection_snapshot: Stage3DetectionSnapshot | None = None,
     ) -> dict:
         """Select exactly one live bearing observation per eligible radar.
 
@@ -1288,6 +1291,11 @@ class AircraftLocaliser:
         with self._lock:
             cals = dict(self._calibrations)
 
+        if detection_snapshot is None:
+            detection_snapshot = self._radar_state.get_stage3_detection_snapshot(
+                max_age_s=self._ray_retention_s,
+                now_ts=now_ts,
+            )
         sync_states = self._radar_state.get_all_stage3_live_sync_states()
         all_sync_states = self._radar_state.get_all_live_sync_states()
         eligible = self.get_eligible_iids()
@@ -1425,44 +1433,33 @@ class AircraftLocaliser:
                 per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason, sync_state_payload)
                 continue
 
-            # Pull all recent detections for this ICAO from the shared buffer.
-            detections = self._radar_state.get_recent_live_detections_for_icao(
-                icao, max_age_s=self._ray_retention_s,
-            )
-            detections = [d for d in detections if d.iid == iid]
-            if not detections:
+            detection = detection_snapshot.get(icao, iid)
+            if detection is None:
                 reason = REASON_NO_DETECTIONS
                 per_radar_reasons[iid] = reason
                 per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason, sync_state_payload)
                 continue
 
-            # detections are returned newest-first — select the newest that passes
-            # both freshness gates (wall-clock and period-multiple).
+            # The snapshot contains the newest detection for this target/radar.
+            # If it fails either freshness gate, every older observation also fails.
             period_s = sync_state.period_s
             max_age_periods_s = _MAX_OBS_AGE_PERIODS * period_s
             effective_gate = min(_MAX_OBS_AGE_S, max_age_periods_s)
-
-            chosen = None
-            for det in detections:
-                age_s = now_ts - det.wall_ts
-                if age_s <= effective_gate:
-                    chosen = det
-                    break
+            age_s = now_ts - detection.wall_ts
 
             # The observation sigma is computed inside _bearing_from_live_detection
             # as quadrature(calibration_sigma, sync_jitter).  We do not override
             # the jitter here: clamping it down to the calibration sigma would
             # systematically under-estimate uncertainty when sync jitter is the
             # dominant term.  Shared sync state is never mutated.
-            if chosen is None:
+            if age_s > effective_gate:
                 reason = REASON_STALE_OBSERVATION
                 per_radar_reasons[iid] = reason
                 per_radar_decisions[iid] = _decision(sync_state, all_sync_states.get(iid), reason, sync_state_payload)
-                # Emit a rejection ray from the newest stale detection so the
+                # Emit a rejection ray from the stale latest detection so the
                 # evidence layer can show operators which radars fell behind.
-                stale = detections[0]
                 stale_obs = self._bearing_from_live_detection(
-                    stale, sync_state, auth["lat"], auth["lon"], cal,
+                    detection, sync_state, auth["lat"], auth["lon"], cal,
                 )
                 if stale_obs is not None:
                     rejected_rays.append(self._obs_to_live_ray(
@@ -1472,7 +1469,7 @@ class AircraftLocaliser:
                 continue
 
             obs = self._bearing_from_live_detection(
-                chosen, sync_state, auth["lat"], auth["lon"], cal,
+                detection, sync_state, auth["lat"], auth["lon"], cal,
             )
             if obs is None:
                 reason = REASON_OBS_BUILD_FAILED
@@ -1483,7 +1480,7 @@ class AircraftLocaliser:
             accepted.append(obs)
             decision = _decision(sync_state, all_sync_states.get(iid), None, sync_state_payload)
             decision.update(self._bearing_truth_diagnostic(
-                obs, chosen, auth["lat"], auth["lon"],
+                obs, detection, auth["lat"], auth["lon"],
             ))
             per_radar_decisions[iid] = decision
 
@@ -1528,6 +1525,8 @@ class AircraftLocaliser:
         icao: str,
         iid_subset: set[int] | None = None,
         max_cep_m: float | None = None,
+        *,
+        detection_snapshot: Stage3DetectionSnapshot | None = None,
     ) -> AircraftFix | None:
         """Run the full per-aircraft localisation pipeline.
 
@@ -1539,7 +1538,12 @@ class AircraftLocaliser:
         max_cep_m = max_cep_m or self._max_cep_m
         now_ts = time.time()
 
-        selection = self.select_authoritative_observations(icao, iid_subset, now_ts)
+        selection = self.select_authoritative_observations(
+            icao,
+            iid_subset,
+            now_ts,
+            detection_snapshot=detection_snapshot,
+        )
         accepted_obs: list[RadarBearingObservation] = selection["accepted"]
         rejected_rays: list[Stage3LiveRay] = selection["rejected_rays"]
         per_radar_reasons: dict[int, str] = selection["per_radar_reasons"]
@@ -1629,6 +1633,8 @@ class AircraftLocaliser:
         target_icaos: list[str],
         max_targets: int = 20,
         iid_subset: set[int] | None = None,
+        *,
+        detection_snapshot: Stage3DetectionSnapshot | None = None,
     ) -> list[AircraftFix]:
         """Solve aircraft positions for a list of ICAOs.
 
@@ -1637,12 +1643,21 @@ class AircraftLocaliser:
         t0 = time.time()
         fixes: list[AircraftFix] = []
         now = time.time()
+        if detection_snapshot is None:
+            detection_snapshot = self._radar_state.get_stage3_detection_snapshot(
+                max_age_s=self._ray_retention_s,
+                now_ts=now,
+            )
 
         with self._lock:
             self._expire_old_tracks(now)
 
         for icao in target_icaos[:max_targets]:
-            fix = self._solve_for_icao(icao, iid_subset)
+            fix = self._solve_for_icao(
+                icao,
+                iid_subset,
+                detection_snapshot=detection_snapshot,
+            )
             if fix is None:
                 continue
 

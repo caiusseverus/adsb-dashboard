@@ -22,6 +22,7 @@ import config
 
 if TYPE_CHECKING:
     from .aircraft_localiser import AircraftLocaliser
+    from .aircraft_models import Stage3DetectionSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -174,18 +175,22 @@ async def run_localisation(icaos: str | None = None):
 
     from aircraft_state import AircraftState
 
+    detection_snapshot = _localiser._radar_state.get_stage3_detection_snapshot(
+        max_age_s=config.STAGE3_RAY_RETENTION_S,
+    )
+
     # Resolve target ICAOs
     if icaos:
         target_list = [i.strip().upper() for i in icaos.split(",") if i.strip()]
     else:
-        # Use currently active aircraft from radar frames
-        target_list = _get_active_icaos()
+        target_list = _get_active_icaos(detection_snapshot)
 
     t0 = time.time()
     fixes = await asyncio.to_thread(
         _localiser.run_localisation_cycle,
         target_list,
         config.STAGE3_MAX_TARGETS_PER_CYCLE,
+        detection_snapshot=detection_snapshot,
     )
 
     return {
@@ -256,7 +261,9 @@ async def reset_calibrations():
 # Helper: active ICAOs from live detection buffer
 # ---------------------------------------------------------------------------
 
-def _get_active_icaos() -> list[str]:
+def _get_active_icaos(
+    detection_snapshot: "Stage3DetectionSnapshot | None" = None,
+) -> list[str]:
     """Collect ICAOs recently seen in the Stage 3 live detection buffer.
 
     Uses live detections instead of sweep frames so that aircraft not admitted
@@ -264,10 +271,11 @@ def _get_active_icaos() -> list[str]:
     """
     if _localiser is None:
         return []
-    detections = _localiser._radar_state.get_recent_live_detections(
-        max_age_s=config.STAGE3_RAY_RETENTION_S
-    )
-    icaos = {d.icao for d in detections if d.icao}
+    if detection_snapshot is None:
+        detection_snapshot = _localiser._radar_state.get_stage3_detection_snapshot(
+            max_age_s=config.STAGE3_RAY_RETENTION_S,
+        )
+    icaos = set(detection_snapshot.active_icaos)
     if not icaos:
         # Fallback: any ICAO from the last few sweep frames (for warm-up before
         # live detection buffer is populated).

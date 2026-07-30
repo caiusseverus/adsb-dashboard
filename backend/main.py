@@ -1955,7 +1955,10 @@ async def _aircraft_localisation_loop() -> None:
                 log.debug("Stage3 loc loop: skipped — queue backlog %d", _msg_queue.qsize())
                 continue
 
-            target_icaos = radar_aircraft_api._get_active_icaos()
+            detection_snapshot = radar_state.get_stage3_detection_snapshot(
+                max_age_s=config.STAGE3_RAY_RETENTION_S,
+            )
+            target_icaos = radar_aircraft_api._get_active_icaos(detection_snapshot)
 
             if not target_icaos:
                 continue
@@ -1964,6 +1967,7 @@ async def _aircraft_localisation_loop() -> None:
                 aircraft_localiser.run_localisation_cycle,
                 target_icaos,
                 config.STAGE3_MAX_TARGETS_PER_CYCLE,
+                detection_snapshot=detection_snapshot,
             )
             if fixes:
                 log.debug("Stage3: produced %d fix(es) for %d target(s)", len(fixes), len(target_icaos))

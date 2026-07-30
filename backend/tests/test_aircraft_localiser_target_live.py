@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import os
 import sys
-from types import SimpleNamespace
+import time
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -37,11 +38,13 @@ from radar.aircraft_localiser import (
     _select_best_live_ray_per_radar,
     generate_seeds,
 )
+from radar import aircraft_api
 from radar.aircraft_models import (
     AircraftFix,
     AircraftTrackState,
     RadarBearingCalibration,
     RadarBearingObservation,
+    Stage3DetectionSnapshot,
     Stage3LiveDetection,
     Stage3LiveRay,
 )
@@ -114,6 +117,7 @@ class FakeRadarState:
         self._models = models
         self._syncs = syncs
         self._detections = detections_by_icao
+        self.snapshot_calls = 0
 
     def get_all_rotation_models(self):
         return dict(self._models)
@@ -147,9 +151,26 @@ class FakeRadarState:
         return []
 
     def get_recent_live_detections_for_icao(self, icao, max_age_s: float = 30.0):
-        # Newest-first, matching the real implementation.
-        dets = list(self._detections.get(icao, []))
-        return sorted(dets, key=lambda d: d.wall_ts, reverse=True)
+        raise AssertionError("operational localisation must not scan detection history")
+
+    def get_stage3_detection_snapshot(self, max_age_s: float = 30.0, *, now_ts=None):
+        self.snapshot_calls += 1
+        created_ts = time.time() if now_ts is None else float(now_ts)
+        cutoff = created_ts - max_age_s
+        latest = {}
+        for detections in self._detections.values():
+            for detection in detections:
+                if detection.icao is None or detection.wall_ts < cutoff:
+                    continue
+                key = (detection.icao, detection.iid)
+                previous = latest.get(key)
+                if previous is None or detection.wall_ts > previous.wall_ts:
+                    latest[key] = detection
+        return Stage3DetectionSnapshot(
+            created_ts=created_ts,
+            latest_by_target=MappingProxyType(latest),
+            active_icaos=tuple(sorted({key[0] for key in latest})),
+        )
 
     def get_live_sync_state_payload(self, iid, sync=None, **kwargs):
         subject = sync if sync is not None else self._syncs.get(iid)
@@ -285,6 +306,49 @@ def test_one_observation_per_radar_newest_wins():
         1: REASON_PHASE_BASIS_ANCHOR_RELATIVE,
         2: REASON_PHASE_BASIS_ANCHOR_RELATIVE,
     }
+
+
+def test_localisation_cycle_reuses_one_detection_snapshot_for_all_targets():
+    now = time.time()
+    models = {
+        1: _radar_iid(lat=51.05, lon=-1.05),
+        2: _radar_iid(lat=51.10, lon=-0.95),
+    }
+    syncs = {1: _sync(1), 2: _sync(2)}
+    radar_state = FakeRadarState(
+        models,
+        syncs,
+        {
+            "ABC": [_det(1, "ABC", now - 0.5), _det(2, "ABC", now - 0.4)],
+            "XYZ": [_det(1, "XYZ", now - 0.3), _det(2, "XYZ", now - 0.2)],
+        },
+    )
+    loc = _make_localiser(radar_state)
+
+    loc.run_localisation_cycle(["ABC", "XYZ"])
+
+    assert radar_state.snapshot_calls == 1
+
+
+def test_active_icaos_uses_provided_detection_snapshot_without_rescanning_state():
+    detection = _det(1, "XYZ", time.time())
+    snapshot = Stage3DetectionSnapshot(
+        created_ts=time.time(),
+        latest_by_target=MappingProxyType({("XYZ", 1): detection}),
+        active_icaos=("XYZ",),
+    )
+    prior_localiser = aircraft_api._localiser
+    aircraft_api._localiser = SimpleNamespace(
+        _radar_state=SimpleNamespace(
+            get_stage3_detection_snapshot=lambda **_kwargs: pytest.fail(
+                "provided snapshot must be reused"
+            )
+        )
+    )
+    try:
+        assert aircraft_api._get_active_icaos(snapshot) == ["XYZ"]
+    finally:
+        aircraft_api._localiser = prior_localiser
 
 
 def test_stage3_selection_ignores_go_frame_sync_states():
