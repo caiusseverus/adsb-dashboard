@@ -64,6 +64,52 @@
   gap: 0.5rem;
 }
 
+.workspaceControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.workspaceTabs {
+  display: inline-flex;
+  padding: 0.2rem;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  background: #0f141b;
+}
+
+.workspaceTab {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.42rem 0.75rem;
+  color: #8b949e;
+  background: transparent;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.workspaceTab:hover {
+  color: #c9d1d9;
+}
+
+.workspaceTabActive {
+  color: #d2e4ff;
+  background: #1f6feb33;
+  box-shadow: inset 0 0 0 1px #388bfd66;
+}
+
+.compactSelect {
+  margin-left: 0.25rem;
+  padding: 0.1rem 0.3rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  color: #c9d1d9;
+  background: #0f141b;
+  font-size: 0.78rem;
+}
+
 .metricPill {
   display: inline-flex;
   gap: 0.45rem;
@@ -74,6 +120,55 @@
   color: #8b949e;
   font-size: 0.76rem;
   background: #0f141b;
+}
+
+.operatorSummary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.operatorSummaryCard {
+  min-width: 0;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  background: #0f141b;
+}
+
+.operatorSummaryLabel {
+  margin-bottom: 0.35rem;
+  color: #6e7681;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.operatorSummaryValue {
+  overflow-wrap: anywhere;
+  color: #e6edf3;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.operatorSummaryDetail {
+  margin-top: 0.35rem;
+  color: #8b949e;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.operatorBlockerCard {
+  grid-column: span 2;
+}
+
+.operatorChartContext {
+  margin-bottom: 0.75rem;
+  color: #8b949e;
+  font-size: 0.78rem;
 }
 
 .legendChip {
@@ -352,9 +447,23 @@
     font-size: 0.88rem;
   }
 
+  .operatorSummary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .evidenceLegend {
     position: static;
     margin: 0.75rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .operatorSummary {
+    grid-template-columns: 1fr;
+  }
+
+  .operatorBlockerCard {
+    grid-column: auto;
   }
 }
 

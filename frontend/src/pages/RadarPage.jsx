@@ -64,6 +64,8 @@ const RESIDUAL_BASIS_RUNTIME_EFFECTIVE = 'runtime_effective'
 const RESIDUAL_BASIS_GO_RUNTIME_DIAGNOSTIC = 'go_runtime_diagnostic'
 const RESIDUAL_CHART_MODE_RECORDED = 'recorded'
 const RESIDUAL_CHART_MODE_RECOMPUTED = 'recomputed'
+const RADAR_WORKSPACE_OPERATOR = 'operator'
+const RADAR_WORKSPACE_DIAGNOSTICS = 'diagnostics'
 function getRadarPageMetricsStore() {
   if (typeof window === 'undefined') return null
   if (!window.__RADAR_PAGE_REQUEST_METRICS__) {
@@ -2960,6 +2962,76 @@ function PhaseAnchorPanel({ iid, syncState, observations, candidates, identity }
   )
 }
 
+function OperatorRadarSummary({
+  selectedRow,
+  syncState,
+  operationalBlocker,
+  operationalPeriod,
+  syncFeedAgeS,
+}) {
+  const operational = syncState?.go_operational_active === true
+  const holdover = !operational && syncState?.holdover === true
+  const usabilityLabel = operational ? 'Usable' : holdover ? 'Holdover' : syncState ? 'Not usable' : 'Waiting'
+  const usabilityTone = operational ? '#3fb950' : holdover ? '#d29922' : syncState ? '#ff7b72' : '#8b949e'
+  const hasLatitude = selectedRow?.display_lat != null
+  const hasLongitude = selectedRow?.display_lon != null
+  const displayLat = Number(selectedRow?.display_lat)
+  const displayLon = Number(selectedRow?.display_lon)
+  const hasLocation = hasLatitude && hasLongitude && Number.isFinite(displayLat) && Number.isFinite(displayLon)
+  const locationSource = selectedRow?.display_source
+  const sourceLabel = locationSource === 'manual'
+    ? 'Confirmed manually'
+    : locationSource === 'fm' || locationSource === 'frame_accumulation'
+      ? 'Estimated from radar evidence'
+      : hasLocation ? formatAuthorityLabel(locationSource) : 'No location available'
+  const uncertaintyM = Number(selectedRow?.fm_cep_m)
+  const qualityPct = Number(selectedRow?.quality_pct)
+  const hasUncertainty = selectedRow?.fm_cep_m != null && Number.isFinite(uncertaintyM)
+  const hasQuality = selectedRow?.quality_pct != null && Number.isFinite(qualityPct)
+  const phaseSafe = syncState?.localisation_safe_phase === true
+  const blockerTitle = operational ? 'Operational' : operationalBlocker.title
+  const blockerExplanation = operational
+    ? 'Maintained Go sync is active and available to the radar pipeline.'
+    : operationalBlocker.explanation
+
+  return (
+    <div className={styles.operatorSummary} data-view="operator-workspace">
+      <div className={styles.operatorSummaryCard}>
+        <div className={styles.operatorSummaryLabel}>Usability</div>
+        <div className={styles.operatorSummaryValue} style={{ color: usabilityTone }}>{usabilityLabel}</div>
+        <div className={styles.operatorSummaryDetail}>
+          {syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}
+        </div>
+      </div>
+      <div className={styles.operatorSummaryCard}>
+        <div className={styles.operatorSummaryLabel}>Radar location</div>
+        <div className={styles.operatorSummaryValue}>
+          {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'Not located'}
+        </div>
+        <div className={styles.operatorSummaryDetail}>
+          {sourceLabel}
+          {hasUncertainty ? ` · uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
+        </div>
+      </div>
+      <div className={`${styles.operatorSummaryCard} ${styles.operatorBlockerCard}`}>
+        <div className={styles.operatorSummaryLabel}>Primary reason</div>
+        <div className={styles.operatorSummaryValue}>{blockerTitle}</div>
+        <div className={styles.operatorSummaryDetail}>{blockerExplanation}</div>
+      </div>
+      <div className={styles.operatorSummaryCard}>
+        <div className={styles.operatorSummaryLabel}>Timing &amp; phase</div>
+        <div className={styles.operatorSummaryValue}>
+          {operationalPeriod?.effective != null ? `${Number(operationalPeriod.effective).toFixed(4)}s` : 'Period unavailable'}
+        </div>
+        <div className={styles.operatorSummaryDetail}>
+          {hasQuality ? `${qualityPct}% coherent · ` : ''}
+          {phaseSafe ? 'Geographic phase safe' : 'Phase not location-safe'}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function RotationAlignmentPanel({
   iid,
   selectedRow,
@@ -2973,6 +3045,7 @@ function RotationAlignmentPanel({
   syncFeedStatus,
   timingPacket,
 }) {
+  const [workspaceView, setWorkspaceView] = useState(RADAR_WORKSPACE_OPERATOR)
   const [alignmentMode, setAlignmentMode] = useState(BURST_SYNC_VIEW_MODE_RESIDUALS)
   const [residualChartMode, setResidualChartMode] = useState(RESIDUAL_CHART_MODE_RECORDED)
   const [syncDrivingOnlyMode, setSyncDrivingOnlyMode] = useState('sync')
@@ -3317,6 +3390,17 @@ function RotationAlignmentPanel({
     }
   }, [availableRecomputedBasisIds, residualBasisMode, residualChartMode])
 
+  function handleWorkspaceView(nextView) {
+    setWorkspaceView(nextView)
+    if (nextView === RADAR_WORKSPACE_OPERATOR) {
+      setAlignmentMode(BURST_SYNC_VIEW_MODE_RESIDUALS)
+      setResidualChartMode(RESIDUAL_CHART_MODE_RECORDED)
+      setResidualBasisMode(RESIDUAL_BASIS_RECORDED_EVENT)
+      setSyncDrivingOnlyMode('sync')
+      setShowDf11Overlay('hide')
+    }
+  }
+
   async function handleReset() {
     if (iid == null || resetting) return
     setResetting(true)
@@ -3349,9 +3433,9 @@ function RotationAlignmentPanel({
       <section className={styles.card}>
         <div className={styles.cardHeader}>
           <div>
-            <div className={styles.cardTitle}>Burst Sync Alignment</div>
+            <div className={styles.cardTitle}>Radar Operator Workspace</div>
             <div className={styles.sectionLead}>
-              Select an IID to inspect burst-centre residuals against the maintained sync model.
+              Select an IID to review radar usability, location, and the primary operational blocker.
             </div>
           </div>
         </div>
@@ -3535,29 +3619,25 @@ function RotationAlignmentPanel({
     <section className={styles.card} data-panel="rotation-alignment">
       <div className={styles.cardHeader}>
         <div>
-          <div className={styles.cardTitle}>Burst Sync Alignment</div>
+          <div className={styles.cardTitle}>
+            {workspaceView === RADAR_WORKSPACE_OPERATOR ? 'Radar Operator Workspace' : 'Burst Sync Diagnostics'}
+          </div>
           <div className={styles.sectionLead}>
-            {alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS
-              ? `Chart mode: ${residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? 'Recorded immutable event history' : 'Recomputed current projection'}. Residual basis: ${displayedResidualBasis}.`
-              : 'Legacy view: per-aircraft live DF alignment across the rolling window for broad multi-aircraft timing context.'}
+            {workspaceView === RADAR_WORKSPACE_OPERATOR
+              ? 'Is this radar usable, where is it, and what is preventing operation? Recorded sync-driving residuals provide supporting evidence.'
+              : alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS
+                ? `Chart mode: ${residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? 'Recorded immutable event history' : 'Recomputed current projection'}. Residual basis: ${displayedResidualBasis}.`
+                : 'Legacy view: per-aircraft live DF alignment across the rolling window for broad multi-aircraft timing context.'}
           </div>
         </div>
-        <div className={styles.metricRow}>
+        <div className={styles.workspaceControls}>
           <span className={styles.metricPill}>
             IID{' '}
             {rows && rows.length > 1 ? (
               <select
                 value={iid ?? ''}
                 onChange={e => onSelectIid?.(e.target.value || null)}
-                style={{
-                  background: 'transparent',
-                  border: '1px solid #30363d',
-                  borderRadius: '3px',
-                  color: '#c9d1d9',
-                  fontSize: '0.78rem',
-                  marginLeft: '4px',
-                  padding: '1px 4px',
-                }}
+                className={styles.compactSelect}
               >
                 {rows.map(r => (
                   <option key={r.iid} value={r.iid}>{r.iid}</option>
@@ -3567,6 +3647,29 @@ function RotationAlignmentPanel({
               <span className={styles.metricValue}>{iid}</span>
             )}
           </span>
+          <div className={styles.workspaceTabs} role="tablist" aria-label="Radar workspace view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === RADAR_WORKSPACE_OPERATOR}
+              className={`${styles.workspaceTab} ${workspaceView === RADAR_WORKSPACE_OPERATOR ? styles.workspaceTabActive : ''}`}
+              onClick={() => handleWorkspaceView(RADAR_WORKSPACE_OPERATOR)}
+            >
+              Operator
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === RADAR_WORKSPACE_DIAGNOSTICS}
+              className={`${styles.workspaceTab} ${workspaceView === RADAR_WORKSPACE_DIAGNOSTICS ? styles.workspaceTabActive : ''}`}
+              onClick={() => handleWorkspaceView(RADAR_WORKSPACE_DIAGNOSTICS)}
+            >
+              Diagnostics
+            </button>
+          </div>
+        </div>
+        {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+        <div className={styles.metricRow} data-view="diagnostics-workspace">
           <span className={styles.metricPill}>
             View
             <select
@@ -3929,8 +4032,26 @@ function RotationAlignmentPanel({
             {resetting ? 'Resetting…' : 'Reset IID'}
           </button>
         </div>
+        )}
       </div>
 
+      {workspaceView === RADAR_WORKSPACE_OPERATOR && (
+        <>
+          <OperatorRadarSummary
+            selectedRow={selectedRow}
+            syncState={syncState}
+            operationalBlocker={operationalBlocker}
+            operationalPeriod={operationalPeriod}
+            syncFeedAgeS={syncFeedAgeS}
+          />
+          <div className={styles.operatorChartContext}>
+            Recorded sync-driving burst residuals are shown below. Select an aircraft to focus both operational charts.
+          </div>
+        </>
+      )}
+
+      {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+      <>
       <SyncModeStatusPanel
         syncState={syncState}
         modeDiagnostics={syncModeDiagnostics}
@@ -3952,6 +4073,8 @@ function RotationAlignmentPanel({
         candidates={burstTimeline?.phase_anchor_candidates}
         identity={phaseIdentity}
       />
+      </>
+      )}
 
       {alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS ? (
         <>
@@ -3965,7 +4088,7 @@ function RotationAlignmentPanel({
                       ? 'No recomputed burst-sync or DF11 residual data yet for this IID.'
                       : 'Waiting for a maintained sync model before recomputed residual projections can be built.'))}
               </div>
-              {burstSyncDiagnostic && (
+              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && burstSyncDiagnostic && (
                 <div style={{ marginTop: '0.5rem', fontSize: '0.74rem', color: '#8b949e', fontFamily: 'SFMono-Regular, Consolas, monospace' }}>
                   <span style={{ marginRight: '1rem' }}>
                     reason: <span style={{ color: '#d29922' }}>{burstSyncDiagnostic.no_obs_reason ?? '—'}</span>
@@ -4022,7 +4145,7 @@ function RotationAlignmentPanel({
                 </button>
               ))}
               </div>
-              {filteredObservations.length === 0 && burstSyncDiagnostic && (
+              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && filteredObservations.length === 0 && burstSyncDiagnostic && (
                 <div style={{
                   background: '#161b22',
                   border: '1px solid #30363d',
@@ -4115,7 +4238,9 @@ function RotationAlignmentPanel({
                     )
                   })}
                   <text x={padL + plotW / 2} y={18} textAnchor="middle" className={styles.axisLabel}>
-                    {residualChartMode === RESIDUAL_CHART_MODE_RECORDED
+                    {workspaceView === RADAR_WORKSPACE_OPERATOR
+                      ? 'Burst-centre residuals — recorded event basis'
+                      : residualChartMode === RESIDUAL_CHART_MODE_RECORDED
                       ? 'Burst-centre and DF11 residuals — recorded event basis'
                       : `Burst-centre and DF11 residuals — ${displayedResidualBasis}`}
                   </text>
@@ -4181,28 +4306,30 @@ function RotationAlignmentPanel({
                 </svg>
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
-                Burst inlier {inlierCount} · Soft {softCount} · Rejected {rejectedCount}
-                {' · '}Sync-driving fit points {syncDrivingCount}
-                {nonSyncDrivingCount > 0 ? ` · Excluded burst diagnostics ${nonSyncDrivingCount}` : ''}
-                {` · DF11 early ${dfEarlyCount} · on time ${dfOnTimeCount} · late ${dfLateCount}`}
-                {syncState?.sync_jitter_deg != null ? ` · Sync jitter ±${syncState.sync_jitter_deg.toFixed(1)}°` : ''}
-                {residualChartMode === RESIDUAL_CHART_MODE_RECORDED && recordedEventDiagnostics?.recorded_event_count_total != null
-                  ? ` · total retained ${recordedEventDiagnostics.recorded_event_count_total} · oldest age ${recordedEventDiagnostics.oldest_recorded_event_age_s != null ? `${Number(recordedEventDiagnostics.oldest_recorded_event_age_s).toFixed(0)}s` : '—'}`
-                  : ''}
-                {syncDrivingOnlyMode !== 'sync' ? (
+                {workspaceView === RADAR_WORKSPACE_OPERATOR ? (
                   <>
-                    {' · '}Full: inlier {fullInlierCount} · soft {fullSoftCount} · rejected {fullRejectedCount}
-                    {' · '}sync-fit {fullSyncFitCount} · excluded diagnostics {fullNonSyncBurstCount}
-                    {fullDfOnTimeCount + fullDfEarlyCount + fullDfLateCount > 0
-                      ? ` · DF11 on-time ${fullDfOnTimeCount} early ${fullDfEarlyCount} late ${fullDfLateCount}`
-                      : ''}
+                    Sync-driving observations {syncDrivingCount}
+                    {syncState?.sync_jitter_deg != null ? ` · jitter ±${syncState.sync_jitter_deg.toFixed(1)}°` : ''}
+                    {selectedIcao ? ` · focused on ${selectedIcao}` : ' · all aircraft'}
                   </>
                 ) : (
                   <>
-                    {' · '}Sync-fit only: {syncDrivingCount} of {fullInlierCount + fullSoftCount + fullRejectedCount} burst points · {fullNonSyncBurstCount} excluded diagnostics · {fullDfOnTimeCount + fullDfEarlyCount + fullDfLateCount} DF11 hidden
+                    Burst inlier {inlierCount} · Soft {softCount} · Rejected {rejectedCount}
+                    {' · '}Sync-driving fit points {syncDrivingCount}
+                    {nonSyncDrivingCount > 0 ? ` · Excluded burst diagnostics ${nonSyncDrivingCount}` : ''}
+                    {` · DF11 early ${dfEarlyCount} · on time ${dfOnTimeCount} · late ${dfLateCount}`}
+                    {syncState?.sync_jitter_deg != null ? ` · Sync jitter ±${syncState.sync_jitter_deg.toFixed(1)}°` : ''}
+                    {residualChartMode === RESIDUAL_CHART_MODE_RECORDED && recordedEventDiagnostics?.recorded_event_count_total != null
+                      ? ` · total retained ${recordedEventDiagnostics.recorded_event_count_total} · oldest age ${recordedEventDiagnostics.oldest_recorded_event_age_s != null ? `${Number(recordedEventDiagnostics.oldest_recorded_event_age_s).toFixed(0)}s` : '—'}`
+                      : ''}
+                    {syncDrivingOnlyMode !== 'sync'
+                      ? ` · Full: inlier ${fullInlierCount} · soft ${fullSoftCount} · rejected ${fullRejectedCount} · sync-fit ${fullSyncFitCount} · excluded diagnostics ${fullNonSyncBurstCount}${fullDfOnTimeCount + fullDfEarlyCount + fullDfLateCount > 0 ? ` · DF11 on-time ${fullDfOnTimeCount} early ${fullDfEarlyCount} late ${fullDfLateCount}` : ''}`
+                      : ` · Sync-fit only: ${syncDrivingCount} of ${fullInlierCount + fullSoftCount + fullRejectedCount} burst points · ${fullNonSyncBurstCount} excluded diagnostics · ${fullDfOnTimeCount + fullDfEarlyCount + fullDfLateCount} DF11 hidden`}
                   </>
                 )}
               </div>
+              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+              <>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.3rem', textAlign: 'center' }}>
                 Classifier inputs {residualDiagSummary.classifierInputs} · Chart-only diagnostics {residualDiagSummary.chartOnlyDiagnostics}
                 {` · DF11 early/late diagnostics ${residualDiagSummary.df11Early + residualDiagSummary.df11Late}`}
@@ -4220,7 +4347,10 @@ function RotationAlignmentPanel({
                   ) : null}
                 </div>
               )}
+              </>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '12px', marginTop: '0.8rem' }}>
+                {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
                 <div className={styles.alignmentWrap}>
                   <svg
                     width="100%"
@@ -4300,6 +4430,7 @@ function RotationAlignmentPanel({
                     </div>
                   )}
                 </div>
+                )}
                 <div className={styles.alignmentWrap}>
                   <svg
                     width="100%"
