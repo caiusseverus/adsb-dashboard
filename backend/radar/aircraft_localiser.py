@@ -32,6 +32,7 @@ from .aircraft_models import (
     RadarBearingObservation,
     Stage3DetectionSnapshot,
     Stage3LiveRay,
+    TrackEvidenceState,
 )
 from .radar_position import get_authoritative_radar_position
 from .sync_models import LiveSyncState
@@ -65,6 +66,7 @@ _MAX_PHASE_RANGE_DEG = 170.0
 
 # Track timeout
 _TRACK_TIMEOUT_S = 120.0
+_MAX_EVIDENCE_TARGETS = 512
 
 # Minimum observations to attempt a solve
 _MIN_OBS_FOR_SOLVE = 2
@@ -755,38 +757,9 @@ class AircraftLocaliser:
         self._last_localisation_ts = 0.0
         self._backlog_skips = 0
 
-        # Evidence buffers, keyed by ICAO.  Populated during _solve_for_icao;
-        # read by build_evidence().
-        #
-        #   _current_rays_by_icao
-        #     The authoritative live bearing ray set from the most recent
-        #     solve cycle — exactly one per contributing radar, the identical
-        #     set used as solver input.  This is what the primary
-        #     "Bearing Rays" display layer renders.
-        #
-        #   _current_rejected_rays_by_icao
-        #     Rays from the most recent solve cycle that were built but
-        #     rejected (stale, no sync, no calibration, etc.), each with a
-        #     populated rejection_reason.
-        #
-        #   _historical_rays_by_icao
-        #     Rolling deque of accepted rays from prior solve cycles, used
-        #     only for the separate "Recent Ray History" evidence layer.
-        #     Never used as solver input.
-        #
-        #   _recent_seed_points_by_icao
-        #     Seed points generated from forward-ray intersections.
-        #
-        #   _last_rejection_reasons_by_icao
-        #     Structured rejection state from the most recent solve: per-radar
-        #     reasons and an optional global failure reason.
-        _RAY_BUF = 200
-        self._current_rays_by_icao: dict[str, list[Stage3LiveRay]] = {}
-        self._current_rejected_rays_by_icao: dict[str, list[Stage3LiveRay]] = {}
-        self._historical_rays_by_icao: dict[str, deque] = {}
-        self._recent_seed_points_by_icao: dict[str, deque] = {}
-        self._last_rejection_reasons_by_icao: dict[str, dict] = {}
-        self._RAY_BUFFER_MAX = _RAY_BUF
+        # Evidence is consolidated per target so its lifecycle cannot diverge
+        # across parallel dictionaries. Historical deques are diagnostic-only.
+        self._evidence_by_icao: dict[str, TrackEvidenceState] = {}
         self._ray_retention_s: float = 30.0   # overridden by config in main.py
 
     # ------------------------------------------------------------------
@@ -1520,6 +1493,39 @@ class AircraftLocaliser:
     # Stage 3: Combined solve for one target
     # ------------------------------------------------------------------
 
+    def _get_or_create_evidence_state_locked(
+        self,
+        icao: str,
+        now_ts: float,
+    ) -> TrackEvidenceState:
+        state = self._evidence_by_icao.get(icao)
+        if state is not None:
+            state.last_seen_ts = now_ts
+            return state
+
+        if len(self._evidence_by_icao) >= _MAX_EVIDENCE_TARGETS:
+            oldest_icao = min(
+                self._evidence_by_icao,
+                key=lambda key: (
+                    self._evidence_by_icao[key].last_seen_ts,
+                    key,
+                ),
+            )
+            self._evidence_by_icao.pop(oldest_icao, None)
+
+        state = TrackEvidenceState(last_seen_ts=now_ts)
+        self._evidence_by_icao[icao] = state
+        return state
+
+    def _prune_evidence_locked(self, now_ts: float) -> None:
+        stale_icaos = [
+            icao
+            for icao, state in self._evidence_by_icao.items()
+            if now_ts - state.last_seen_ts > _TRACK_TIMEOUT_S
+        ]
+        for icao in stale_icaos:
+            self._evidence_by_icao.pop(icao, None)
+
     def _solve_for_icao(
         self,
         icao: str,
@@ -1566,14 +1572,12 @@ class AircraftLocaliser:
         # Publish current-cycle evidence buffers under the same lock used by
         # build_evidence() so readers never see torn state mid-update.
         with self._lock:
-            self._current_rays_by_icao[icao] = accepted_rays
-            self._current_rejected_rays_by_icao[icao] = rejected_rays
-            self._last_rejection_reasons_by_icao[icao] = reasons
+            evidence = self._get_or_create_evidence_state_locked(icao, now_ts)
+            evidence.current_rays = accepted_rays
+            evidence.current_rejected_rays = rejected_rays
+            evidence.rejection_reasons = reasons
             if accepted_rays:
-                hist_buf = self._historical_rays_by_icao.setdefault(
-                    icao, deque(maxlen=self._RAY_BUFFER_MAX),
-                )
-                hist_buf.extend(accepted_rays)
+                evidence.historical_rays.extend(accepted_rays)
 
         if not accepted_obs:
             reasons["global"] = self._derive_global_rejection_reason(per_radar_reasons)
@@ -1590,10 +1594,10 @@ class AircraftLocaliser:
 
         seed_lat, seed_lon = seeds[0]
         with self._lock:
-            seed_buf = self._recent_seed_points_by_icao.setdefault(
-                icao, deque(maxlen=20),
+            evidence = self._get_or_create_evidence_state_locked(icao, now_ts)
+            evidence.recent_seed_points.append(
+                {"lat": seed_lat, "lon": seed_lon, "ts": now_ts}
             )
-            seed_buf.append({"lat": seed_lat, "lon": seed_lon, "ts": now_ts})
             cals = dict(self._calibrations)
 
         fix = solve_snapshot(accepted_obs, cals, seed_lat, seed_lon)
@@ -1623,6 +1627,7 @@ class AircraftLocaliser:
                    if now - t.last_update_ts > _TRACK_TIMEOUT_S]
         for tid in expired:
             del self._tracks[tid]
+        self._prune_evidence_locked(now)
 
     # ------------------------------------------------------------------
     # Main localisation cycle
@@ -1736,6 +1741,7 @@ class AircraftLocaliser:
     def reset_tracks(self) -> None:
         with self._lock:
             self._tracks.clear()
+            self._evidence_by_icao.clear()
         log.info("Stage3: runtime tracks cleared")
 
     def reset_calibrations(self) -> None:
@@ -1781,19 +1787,22 @@ class AircraftLocaliser:
         with self._lock:
             cals = dict(self._calibrations)
             track = self._tracks.get(icao)
+            evidence = self._evidence_by_icao.get(icao)
             # Snapshot evidence buffers under the same lock for consistency.
             current_rays: list[Stage3LiveRay] = list(
-                self._current_rays_by_icao.get(icao, [])
+                evidence.current_rays if evidence is not None else ()
             )
             current_rejected: list[Stage3LiveRay] = list(
-                self._current_rejected_rays_by_icao.get(icao, [])
+                evidence.current_rejected_rays if evidence is not None else ()
             )
             historical_rays: list[Stage3LiveRay] = list(
-                self._historical_rays_by_icao.get(icao, [])
+                evidence.historical_rays if evidence is not None else ()
             )
-            recent_seeds: list[dict] = list(self._recent_seed_points_by_icao.get(icao, []))
+            recent_seeds: list[dict] = list(
+                evidence.recent_seed_points if evidence is not None else ()
+            )
             rejection_reasons: dict = dict(
-                self._last_rejection_reasons_by_icao.get(icao, {})
+                evidence.rejection_reasons if evidence is not None else {}
             )
 
         # Filter history + seeds to retention window (current-cycle buffers

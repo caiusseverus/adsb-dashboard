@@ -7,6 +7,7 @@ They must not be stored inside RadarIID or RadarState.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -58,6 +59,22 @@ class Stage3LiveRay:
     rejection_reason: str | None = None
     arrival_us: float = 0.0         # Beast-monotonic burst-centre timestamp (microseconds)
     association_confidence: float = 1.0  # Copied from the source observation for ranking
+
+
+@dataclass
+class TrackEvidenceState:
+    """All retained diagnostic evidence for one Stage 3 target."""
+
+    last_seen_ts: float
+    current_rays: list[Stage3LiveRay] = field(default_factory=list)
+    current_rejected_rays: list[Stage3LiveRay] = field(default_factory=list)
+    historical_rays: deque[Stage3LiveRay] = field(
+        default_factory=lambda: deque(maxlen=200)
+    )
+    recent_seed_points: deque[dict] = field(
+        default_factory=lambda: deque(maxlen=20)
+    )
+    rejection_reasons: dict = field(default_factory=dict)
 
 
 @dataclass

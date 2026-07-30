@@ -39,6 +39,7 @@ from radar.aircraft_localiser import (
     generate_seeds,
 )
 from radar import aircraft_api
+from radar import aircraft_localiser as aircraft_localiser_module
 from radar.aircraft_models import (
     AircraftFix,
     AircraftTrackState,
@@ -210,6 +211,10 @@ def _make_localiser(radar_state):
     for iid in radar_state.get_all_rotation_models():
         loc._calibrations[iid] = _cal(iid)
     return loc
+
+
+def _evidence_state(localiser: AircraftLocaliser, icao: str):
+    return localiser._evidence_by_icao.get(icao)
 
 
 # ---------------------------------------------------------------------------
@@ -551,13 +556,15 @@ def test_display_set_matches_solver_input_set():
     loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
     loc._solve_for_icao("ABC")
 
-    current_rays = loc._current_rays_by_icao.get("ABC", [])
+    evidence = _evidence_state(loc, "ABC")
+    assert evidence is not None
+    current_rays = evidence.current_rays
     # All radars have anchor_relative phase → geographic phase gate rejects
     # before any ray construction, so no display rays are produced.
     assert current_rays == []
-    rejected = loc._current_rejected_rays_by_icao.get("ABC", [])
+    rejected = evidence.current_rejected_rays
     assert rejected == []
-    reasons = loc._last_rejection_reasons_by_icao["ABC"]
+    reasons = evidence.rejection_reasons
     assert reasons["global"] == REASON_PHASE_BASIS_ANCHOR_RELATIVE
 
 
@@ -602,11 +609,13 @@ def test_rejected_ray_buffer_populated_when_only_stale():
     fix = loc._solve_for_icao("ABC")
 
     assert fix is None
-    assert len(loc._current_rays_by_icao.get("ABC", [])) == 0
-    rejected = loc._current_rejected_rays_by_icao.get("ABC", [])
+    evidence = _evidence_state(loc, "ABC")
+    assert evidence is not None
+    assert len(evidence.current_rays) == 0
+    rejected = evidence.current_rejected_rays
     # Geographic phase gate rejects anchor_relative before ray construction.
     assert len(rejected) == 0
-    reasons = loc._last_rejection_reasons_by_icao["ABC"]
+    reasons = evidence.rejection_reasons
     assert reasons["global"] == REASON_PHASE_BASIS_ANCHOR_RELATIVE
 
 
@@ -644,6 +653,62 @@ def test_fix_history_exposed_in_evidence():
     assert history_layer["source_count"] >= 3
 
 
+def test_trackless_evidence_expires_on_track_ttl():
+    now = time.time()
+    loc = _make_localiser(FakeRadarState({}, {}, {"ABC": []}))
+
+    assert loc._solve_for_icao("ABC") is None
+    assert "ABC" in loc._evidence_by_icao
+    assert "ABC" not in loc._tracks
+
+    loc._evidence_by_icao["ABC"].last_seen_ts = now - 120.001
+    with loc._lock:
+        loc._expire_old_tracks(now)
+
+    assert "ABC" not in loc._evidence_by_icao
+
+
+def test_evidence_cap_evicts_oldest_target_deterministically(monkeypatch):
+    loc = _make_localiser(FakeRadarState({}, {}, {}))
+    monkeypatch.setattr(aircraft_localiser_module, "_MAX_EVIDENCE_TARGETS", 2)
+
+    with loc._lock:
+        loc._get_or_create_evidence_state_locked("B", 100.0)
+        loc._get_or_create_evidence_state_locked("A", 100.0)
+        loc._get_or_create_evidence_state_locked("C", 101.0)
+
+    assert set(loc._evidence_by_icao) == {"B", "C"}
+
+
+def test_reset_tracks_clears_evidence_but_preserves_calibrations():
+    models = {1: _radar_iid(lat=51.05, lon=-1.05)}
+    loc = _make_localiser(FakeRadarState(models, {}, {}))
+    with loc._lock:
+        loc._get_or_create_evidence_state_locked("ABC", time.time())
+
+    loc.reset_tracks()
+
+    assert loc._evidence_by_icao == {}
+    assert 1 in loc._calibrations
+
+
+def test_evidence_state_is_bounded_and_legacy_parallel_maps_are_absent():
+    loc = _make_localiser(FakeRadarState({}, {}, {}))
+    with loc._lock:
+        evidence = loc._get_or_create_evidence_state_locked("ABC", time.time())
+
+    assert evidence.historical_rays.maxlen == 200
+    assert evidence.recent_seed_points.maxlen == 20
+    for attribute in (
+        "_current_rays_by_icao",
+        "_current_rejected_rays_by_icao",
+        "_historical_rays_by_icao",
+        "_recent_seed_points_by_icao",
+        "_last_rejection_reasons_by_icao",
+    ):
+        assert not hasattr(loc, attribute)
+
+
 def test_seed_failure_reason_recorded():
     now = __import__("time").time()
     # Two radars at the same location — any bearing pair yields zero base
@@ -664,7 +729,7 @@ def test_seed_failure_reason_recorded():
     fix = loc._solve_for_icao("ABC")
     # Coincident radars — either no forward intersection or insufficient radars
     # worth of geometry; in either case the failure reason must be recorded.
-    reasons = loc._last_rejection_reasons_by_icao["ABC"]
+    reasons = loc._evidence_by_icao["ABC"].rejection_reasons
     assert fix is None
     assert reasons["global"] is not None
 
@@ -871,5 +936,5 @@ def test_solve_for_icao_global_reason_uses_derive():
     loc = _make_localiser(FakeRadarState(models, syncs, det_by_icao))
     fix = loc._solve_for_icao("ABC")
     assert fix is None
-    reasons = loc._last_rejection_reasons_by_icao["ABC"]
+    reasons = loc._evidence_by_icao["ABC"].rejection_reasons
     assert reasons["global"] == REASON_PHASE_BASIS_ANCHOR_RELATIVE
