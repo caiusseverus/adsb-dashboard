@@ -11435,17 +11435,45 @@ class RadarState:
         Falls back to uniform stride when class information is unavailable.
         """
         n = len(entries)
+        max_points = max(1, int(max_points))
         if n <= max_points:
             return entries
         classes: dict[str, list[int]] = {}
         for i, entry in enumerate(entries):
             cls = str(entry.get(class_key) or "unclassified")
             classes.setdefault(cls, []).append(i)
+
+        def strictly_bound(indices: set[int]) -> list[int]:
+            ordered = sorted(indices | {0, n - 1})
+            if len(ordered) <= max_points:
+                return ordered
+            if max_points == 1:
+                return [n - 1]
+
+            retained = {0, n - 1}
+            for class_indices in sorted(classes.values(), key=len):
+                if len(retained) >= max_points:
+                    break
+                retained.add(class_indices[-1])
+
+            candidates = [index for index in ordered if index not in retained]
+            remaining = max_points - len(retained)
+            if remaining > 0 and candidates:
+                if remaining >= len(candidates):
+                    retained.update(candidates)
+                elif remaining == 1:
+                    retained.add(candidates[len(candidates) // 2])
+                else:
+                    last = len(candidates) - 1
+                    for slot in range(remaining):
+                        retained.add(candidates[round(slot * last / (remaining - 1))])
+            return sorted(retained)[:max_points]
+
         n_classes = sum(1 for idxs in classes.values() if idxs)
         if n_classes <= 1:
             stride = max(1, (n + max_points - 1) // max_points)
-            indices = sorted({0, n - 1} | set(range(0, n, stride)))
-            return [entries[i] for i in sorted(indices) if i < n]
+            indices = strictly_bound(set(range(0, n, stride)))
+            return [entries[i] for i in indices]
         budget = max(n_classes, max_points)
         per_class = max(1, budget // n_classes)
         selected: set[int] = set()
@@ -11459,15 +11487,7 @@ class RadarState:
                 selected.add(idxs[j])
             selected.add(idxs[0])
             selected.add(idxs[-1])
-        if len(selected) > max_points:
-            stride = max(1, (len(selected) + max_points - 1) // max_points)
-            sorted_selected = sorted(selected)
-            selected = {sorted_selected[0], sorted_selected[-1]}
-            for j in range(0, len(sorted_selected), stride):
-                selected.add(sorted_selected[j])
-        selected.add(0)
-        selected.add(n - 1)
-        return [entries[i] for i in sorted(selected) if i < n]
+        return [entries[i] for i in strictly_bound(selected)]
 
     @staticmethod
     def _classify_sync_residual(abs_residual_deg: float) -> str:

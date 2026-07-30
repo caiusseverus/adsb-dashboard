@@ -2935,6 +2935,36 @@ def test_chart_history_incremental_reads_selected_iid_buffers_without_full_rebui
     assert newer_cursor["recorded_df11_residual_observations"] == []
 
 
+def test_chart_history_decimation_strictly_respects_budget_and_endpoints():
+    entries = [
+        {"beam_center_us": float(index), "classification": "inlier"}
+        for index in range(100)
+    ]
+
+    sampled = RadarState._decimate_observations(entries, 10)
+
+    assert len(sampled) <= 10
+    assert sampled[0] is entries[0]
+    assert sampled[-1] is entries[-1]
+
+
+def test_chart_history_decimation_retains_rare_classes_within_strict_budget():
+    entries = [
+        {
+            "beam_center_us": float(index),
+            "classification": "soft" if index == 20 else "rejected" if index == 70 else "inlier",
+        }
+        for index in range(100)
+    ]
+
+    sampled = RadarState._decimate_observations(entries, 6)
+
+    assert len(sampled) <= 6
+    assert sampled[0] is entries[0]
+    assert sampled[-1] is entries[-1]
+    assert {entry["classification"] for entry in sampled} == {"inlier", "soft", "rejected"}
+
+
 @pytest.mark.parametrize(
     ("since_burst_seq", "expected_reason"),
     [

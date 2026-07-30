@@ -75,3 +75,15 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
 })
+
+test('residual histories use one bounded view model and canvas point layers', () => {
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
+  assert.match(alignment, /buildResidualChartViewModel\(/)
+  assert.match(alignment, /downsampleScatterByPixel\(/)
+  assert.doesNotMatch(alignment, /setRecordedEventBuffer/)
+  assert.doesNotMatch(alignment, /recordedEventBuffer/)
+  assert.equal((alignment.match(/<CanvasScatterLayer/g) ?? []).length, 3)
+  assert.match(alignment, /styles\.chartAxes/)
+  assert.doesNotMatch(alignment, /phaseResidualRows\.map\(row => \(/)
+  assert.doesNotMatch(alignment, /rangeResidualRows\.map\(row => \(/)
+})

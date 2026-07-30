@@ -58,11 +58,14 @@ def test_radar_page_labels_recomputed_mode_as_projection_and_uses_explicit_bases
     assert "RESIDUAL_BASIS_GO_RUNTIME_DIAGNOSTIC" in text
 
 
-def test_radar_page_uses_recorded_event_buffer_and_explicit_empty_reasons():
+def test_radar_page_uses_bounded_chart_history_and_explicit_empty_reasons():
     radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
     text = radar_page.read_text(encoding="utf-8")
-    assert "setRecordedEventBuffer" in text
-    assert "event?.event_id" in text
+    assert "setRecordedEventBuffer" not in text
+    assert "buildResidualChartViewModel" in text
+    assert "downsampleScatterByPixel" in text
+    assert text.count("<CanvasScatterLayer") == 3
+    assert "chartAxes" in text
     assert "Residual-vs-bearing empty:" in text
     assert "Residual-vs-range empty:" in text
     assert "recorded events missing bearing/range because radar position is unavailable" in text

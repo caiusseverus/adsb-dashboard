@@ -321,6 +321,23 @@
   min-width: 100%;
 }
 
+.chartLayer {
+  position: relative;
+}
+
+.chartCanvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+}
+
+.chartAxes {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
 .axisLabel {
   font-size: 11px;
   fill: #6e7681;

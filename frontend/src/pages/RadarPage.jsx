@@ -32,6 +32,10 @@ import {
   classifyResidualDiagnosticRow,
   summarizeResidualDiagnostics,
 } from '../utils/radarSync'
+import {
+  buildResidualChartViewModel,
+  downsampleScatterByPixel,
+} from '../utils/radarChartView'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_WS_BASE = import.meta.env.PROD
@@ -3049,6 +3053,45 @@ function OperatorRadarSummary({
   )
 }
 
+const CanvasScatterLayer = memo(function CanvasScatterLayer({ width, height, points, label }) {
+  const canvasRef = useRef(null)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ratio = Math.max(1, Number(window.devicePixelRatio) || 1)
+    canvas.width = Math.round(width * ratio)
+    canvas.height = Math.round(height * ratio)
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.setTransform(ratio, 0, 0, ratio, 0, 0)
+    context.clearRect(0, 0, width, height)
+    for (const point of points) {
+      context.globalAlpha = point.opacity ?? 1
+      context.beginPath()
+      context.arc(point.x, point.y, point.radius ?? 2, 0, Math.PI * 2)
+      context.fillStyle = point.fill
+      context.fill()
+      if (point.stroke && (point.strokeWidth ?? 0) > 0) {
+        context.lineWidth = point.strokeWidth
+        context.strokeStyle = point.stroke
+        context.stroke()
+      }
+    }
+    context.globalAlpha = 1
+  }, [height, points, width])
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className={styles.chartCanvas}
+      style={{ width, height }}
+      role="img"
+      aria-label={label}
+    />
+  )
+})
+
 function RotationAlignmentPanel({
   iid,
   selectedRow,
@@ -3058,7 +3101,6 @@ function RotationAlignmentPanel({
   onSelectIid,
   syncSnapshot,
   chartHistory,
-  chartPointBudgets,
   syncFeedStatus,
   timingNowUs,
 }) {
@@ -3071,12 +3113,6 @@ function RotationAlignmentPanel({
   const [refOverride, setRefOverride] = useState(null)
   const [refOverrideSent, setRefOverrideSent] = useState(false)
   const [residualBasisMode, setResidualBasisMode] = useState(RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
-  const [recordedEventBuffer, setRecordedEventBuffer] = useState({
-    iid: null,
-    bursts: [],
-    df11: [],
-    lastAppendAtMs: null,
-  })
   const { data: legacyTimeline, loading: legacyLoading } = useIidTimeline(
     iid,
     alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY,
@@ -3107,12 +3143,18 @@ function RotationAlignmentPanel({
   const recomputedObservationsByBasis = burstTimeline?.recomputed_observations_by_basis ?? {}
   const recomputedDf11ByBasis = burstTimeline?.recomputed_df11_residual_observations_by_basis ?? {}
   const backendRecordedEventDiagnostics = burstTimeline?.recorded_event_diagnostics ?? null
-  const projectionBasisOptions = Array.isArray(burstTimeline?.projection_basis_options)
-    ? burstTimeline.projection_basis_options
-    : []
-  const availableRecomputedBasisIds = projectionBasisOptions
-    .filter(option => option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED && option?.available)
-    .map(option => option.id)
+  const projectionBasisOptions = useMemo(
+    () => Array.isArray(burstTimeline?.projection_basis_options)
+      ? burstTimeline.projection_basis_options
+      : [],
+    [burstTimeline?.projection_basis_options],
+  )
+  const availableRecomputedBasisIds = useMemo(
+    () => projectionBasisOptions
+      .filter(option => option?.mode === RESIDUAL_CHART_MODE_RECOMPUTED && option?.available)
+      .map(option => option.id),
+    [projectionBasisOptions],
+  )
   const activeRecomputedBasis = availableRecomputedBasisIds.includes(residualBasisMode)
     ? residualBasisMode
     : (availableRecomputedBasisIds[0] ?? RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
@@ -3159,145 +3201,78 @@ function RotationAlignmentPanel({
     10 * 1_000_000,
     Number(burstTimeline?.window_s ?? BURST_SYNC_ALIGNMENT_WINDOW_S) * 1_000_000,
   )
-
-  useEffect(() => {
-    if (iid == null) {
-      setRecordedEventBuffer({
-        iid: null,
-        bursts: [],
-        df11: [],
-        lastAppendAtMs: null,
-      })
-      return
-    }
-    setRecordedEventBuffer(prev => {
-      const prevForIid = prev?.iid === iid
-        ? prev
-        : { iid, bursts: [], df11: [], lastAppendAtMs: null }
-      const burstTimestampUs = event => Number(event?.beam_center_us ?? 0)
-      const df11TimestampUs = event => Number(event?.arrival_beast_us ?? 0)
-      const maxEventTimestampUs = events => events.reduce((max, event) => {
-        const burstUs = burstTimestampUs(event)
-        const df11Us = df11TimestampUs(event)
-        const eventUs = Number.isFinite(burstUs) && burstUs > 0 ? burstUs : df11Us
-        return Number.isFinite(eventUs) ? Math.max(max, eventUs) : max
-      }, 0)
-      const horizonUs = Math.max(
-        Number(timingNowUs ?? 0),
-        maxEventTimestampUs(prevForIid.bursts),
-        maxEventTimestampUs(prevForIid.df11),
-        maxEventTimestampUs(rawRecordedObservations),
-        maxEventTimestampUs(rawRecordedDf11ResidualDots),
-      )
-      const cutoffUs = horizonUs > 0 ? horizonUs - bufferWindowUs : 0
-      let appended = 0
-      const mergeEvents = (existingEvents, incomingEvents, timestampGetter, eventKind, maxPoints) => {
-        const merged = new Map()
-        for (const event of existingEvents) {
-          const eventUs = timestampGetter(event)
-          if (Number.isFinite(eventUs) && eventUs >= cutoffUs) {
-            const key = String(event?.event_id ?? `${eventKind}:${event?.icao ?? 'unknown'}:${eventUs}`)
-            merged.set(key, event)
-          }
-        }
-        for (const event of incomingEvents) {
-          const eventUs = timestampGetter(event)
-          if (!Number.isFinite(eventUs) || eventUs < cutoffUs) continue
-          const key = String(event?.event_id ?? `${eventKind}:${event?.icao ?? 'unknown'}:${eventUs}`)
-          if (!merged.has(key)) appended += 1
-          merged.set(key, event)
-        }
-        const ordered = [...merged.values()].sort((a, b) => timestampGetter(a) - timestampGetter(b))
-        return ordered.length > maxPoints ? ordered.slice(-maxPoints) : ordered
-      }
-      const nextBursts = mergeEvents(
-        prevForIid.bursts,
-        rawRecordedObservations,
-        burstTimestampUs,
-        'burst',
-        chartPointBudgets?.burst ?? CHART_MAX_BURST_POINTS,
-      )
-      const nextDf11 = mergeEvents(
-        prevForIid.df11,
-        rawRecordedDf11ResidualDots,
-        df11TimestampUs,
-        'df11',
-        chartPointBudgets?.df11 ?? CHART_MAX_DF11_POINTS,
-      )
-      const nextState = {
-        iid,
-        bursts: nextBursts,
-        df11: nextDf11,
-        lastAppendAtMs: appended > 0 ? Date.now() : prevForIid.lastAppendAtMs,
-      }
-      return nextState
-    })
-  }, [
-    iid,
-    rawRecordedDf11ResidualDots,
-    rawRecordedObservations,
-    bufferWindowUs,
-    timingNowUs,
-    chartPointBudgets?.burst,
-    chartPointBudgets?.df11,
-  ])
-
-  const bufferedRecordedEvents = recordedEventBuffer?.iid === iid
-    ? recordedEventBuffer
-    : { iid, bursts: [], df11: [], lastAppendAtMs: null }
-  const recordedObservations = bufferedRecordedEvents.bursts
-  const recordedDf11ResidualDots = bufferedRecordedEvents.df11
+  const recordedObservations = rawRecordedObservations
+  const recordedDf11ResidualDots = rawRecordedDf11ResidualDots
   const frontendRecordedBufferSize = recordedObservations.length + recordedDf11ResidualDots.length
-  const frontendRecordedBufferLastAppendAgeS = bufferedRecordedEvents.lastAppendAtMs != null
-    ? Math.max(0, (Date.now() - bufferedRecordedEvents.lastAppendAtMs) / 1000)
-    : null
   const recordedEventDiagnostics = {
     ...(backendRecordedEventDiagnostics ?? {}),
     frontend_recorded_buffer_size: frontendRecordedBufferSize,
-    frontend_recorded_buffer_last_append_age_s: frontendRecordedBufferLastAppendAgeS,
   }
   const observations = residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
     ? recomputedObservations
     : recordedObservations
-  const latestBurstUs = observations.reduce((max, obs) => {
-    const value = Number(obs?.beam_center_us ?? 0)
-    return Number.isFinite(value) ? Math.max(max, value) : max
-  }, 0)
-  const latestDf11ResidualUs = (residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
+  const activeDf11ResidualDots = residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
     ? recomputedDf11ResidualDots
-    : recordedDf11ResidualDots).reduce((max, dot) => {
-        const value = Number(dot?.arrival_beast_us ?? 0)
-        return Number.isFinite(value) ? Math.max(max, value) : max
-      }, 0)
+    : recordedDf11ResidualDots
+  const latestResidualUs = useMemo(() => {
+    let latestUs = 0
+    for (const observation of observations) {
+      const value = Number(observation?.beam_center_us ?? 0)
+      if (Number.isFinite(value)) latestUs = Math.max(latestUs, value)
+    }
+    for (const dot of activeDf11ResidualDots) {
+      const value = Number(dot?.arrival_beast_us ?? 0)
+      if (Number.isFinite(value)) latestUs = Math.max(latestUs, value)
+    }
+    return latestUs
+  }, [activeDf11ResidualDots, observations])
   const windowSpanUs = bufferWindowUs
-  const latestResidualUs = Math.max(latestBurstUs, latestDf11ResidualUs)
   const windowEndUs = latestResidualUs > 0 ? latestResidualUs : timingNowUs
   const windowStartUs = Math.max(0, windowEndUs - windowSpanUs)
-  // DF11 residual dots for the burst-sync chart are now backend-derived.
-  // The backend computes them via _build_df11_residual_observations() using the
-  // same predict_sync_observation() call and the same sync snapshot as burst
-  // observations, so both chart layers are timing-consistent and directly comparable.
-  // Frontend residual math (predictBearingFromSyncModel / wrapSignedResidualDeg) is
-  // no longer used for this chart — residual_deg and timing_class come from the backend.
-  const df11ResidualDots = useMemo(() => {
-    const backendDots = residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
-      ? recomputedDf11ResidualDots
-      : recordedDf11ResidualDots
-    return backendDots.filter(dot => {
-      const sampleUs = Number(dot?.arrival_beast_us ?? 0)
-      if (!Number.isFinite(sampleUs) || sampleUs < windowStartUs || sampleUs > windowEndUs) return false
-      if (selectedIcao && dot.icao !== selectedIcao) return false
-      return true
-    })
-  }, [recomputedDf11ResidualDots, recordedDf11ResidualDots, residualChartMode, selectedIcao, windowEndUs, windowStartUs])
-  const filteredObservations = observations.filter(obs => {
-    const sampleUs = Number(obs?.beam_center_us ?? 0)
-    if (!Number.isFinite(sampleUs) || sampleUs < windowStartUs || sampleUs > windowEndUs) return false
-    if (selectedIcao && obs?.icao !== selectedIcao) return false
-    const meta = classifyResidualDiagnosticRow(obs)
-    if (syncDrivingOnlyMode === 'sync' && !meta.classifierInput) return false
-    return true
-  })
+  const residualChartView = useMemo(
+    () => buildResidualChartViewModel({
+      observations,
+      df11Dots: activeDf11ResidualDots,
+      windowStartUs,
+      windowEndUs,
+      selectedIcao,
+      syncDrivingOnly: syncDrivingOnlyMode === 'sync',
+      classifyObservation: classifyResidualDiagnosticRow,
+    }),
+    [
+      observations,
+      activeDf11ResidualDots,
+      selectedIcao,
+      syncDrivingOnlyMode,
+      windowEndUs,
+      windowStartUs,
+    ],
+  )
+  const {
+    allObservations: allFilteredObs,
+    allDf11Dots: allDf11ResidualDots,
+    visibleObservations: filteredObservations,
+    inlierCount,
+    softCount,
+    rejectedCount,
+    syncDrivingCount,
+    nonSyncDrivingCount,
+    fullInlierCount,
+    fullSoftCount,
+    fullRejectedCount,
+    fullSyncFitCount,
+    fullNonSyncBurstCount,
+    fullDfEarlyCount,
+    fullDfOnTimeCount,
+    fullDfLateCount,
+    phaseBasisCounts,
+    sourceCounts,
+    phaseResidualRows,
+    rangeResidualRows,
+    foldedPhaseCurve,
+    maxAbsResidualBursts,
+    maxAbsResidualDf11: visibleDf11MaxAbsResidual,
+  } = residualChartView
   const activeProjectionOption = projectionBasisOptions.find(option => option?.id === activeRecomputedBasis)
   const displayedResidualBasis = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
     ? 'recorded event basis'
@@ -3306,59 +3281,14 @@ function RotationAlignmentPanel({
   const burstResidualLabel = residualChartMode === RESIDUAL_CHART_MODE_RECORDED
     ? 'recorded event residual'
     : `${displayedResidualBasis} residual`
-  const visibleDf11ResidualDots = syncDrivingOnlyMode === 'sync' ? [] : (showDf11Overlay === 'show' ? df11ResidualDots : [])
-  const allDf11ResidualDots = df11ResidualDots
-  const inlierCount = filteredObservations.filter(obs => obs.classification === 'inlier').length
-  const softCount = filteredObservations.filter(obs => obs.classification === 'soft').length
-  const rejectedCount = filteredObservations.filter(obs => obs.classification === 'rejected').length
-  const syncDrivingCount = filteredObservations.filter(obs => classifyResidualDiagnosticRow(obs).classifierInput).length
-  const nonSyncDrivingCount = filteredObservations.length - syncDrivingCount
-  // Full-population counts (before syncDrivingOnlyMode filter)
-  const allFilteredObs = observations.filter(obs => {
-    const sampleUs = Number(obs?.beam_center_us ?? 0)
-    if (!Number.isFinite(sampleUs) || sampleUs < windowStartUs || sampleUs > windowEndUs) return false
-    if (selectedIcao && obs?.icao !== selectedIcao) return false
-    return true
-  })
-  const fullInlierCount = allFilteredObs.filter(obs => obs.classification === 'inlier').length
-  const fullSoftCount = allFilteredObs.filter(obs => obs.classification === 'soft').length
-  const fullRejectedCount = allFilteredObs.filter(obs => obs.classification === 'rejected').length
-  const fullNonSyncBurstCount = allFilteredObs.filter(obs => !classifyResidualDiagnosticRow(obs).classifierInput).length
-  const fullSyncFitCount = allFilteredObs.filter(obs => classifyResidualDiagnosticRow(obs).classifierInput).length
-  const fullDfEarlyCount = allDf11ResidualDots.filter(dot => dot.timing_class === 'early').length
-  const fullDfOnTimeCount = allDf11ResidualDots.filter(dot => dot.timing_class === 'on_time').length
-  const fullDfLateCount = allDf11ResidualDots.filter(dot => dot.timing_class === 'late').length
-  const phaseBasisCounts = useMemo(() => {
-    const counts = {}
-    for (const obs of allFilteredObs) {
-      const pb = obs?.phase_basis || 'unspecified'
-      counts[pb] = (counts[pb] || 0) + 1
-    }
-    for (const dot of allDf11ResidualDots) {
-      const pb = dot?.phase_basis || 'unspecified'
-      counts[pb] = (counts[pb] || 0) + 1
-    }
-    return counts
-  }, [allFilteredObs, allDf11ResidualDots])
-  const sourceCounts = useMemo(() => {
-    const counts = { go: 0, python: 0, holdover: 0, unknown: 0 }
-    for (const obs of allFilteredObs) {
-      const path = obs?.source_path || ''
-      if (path.startsWith('recorded_go_')) counts.go++
-      else if (path.startsWith('recorded_python_') || path.startsWith('recorded_burst_alignment')) counts.python++
-      else if (path === 'recorded_df11_timing') { /* df11 events counted separately */ }
-      else counts.unknown++
-    }
-    for (const dot of allDf11ResidualDots) {
-      const src = dot?.residual_source || ''
-      if (src && src.startsWith('go_')) counts.go++
-      else if (src) counts.python++
-    }
-    return counts
-  }, [allFilteredObs, allDf11ResidualDots])
-  const dfEarlyCount = visibleDf11ResidualDots.filter(dot => dot.timing_class === 'early').length
-  const dfOnTimeCount = visibleDf11ResidualDots.filter(dot => dot.timing_class === 'on_time').length
-  const dfLateCount = visibleDf11ResidualDots.filter(dot => dot.timing_class === 'late').length
+  const visibleDf11ResidualDots = useMemo(
+    () => showDf11Overlay === 'show' ? residualChartView.visibleDf11Dots : [],
+    [residualChartView.visibleDf11Dots, showDf11Overlay],
+  )
+  const maxAbsResidualDf11 = showDf11Overlay === 'show' ? visibleDf11MaxAbsResidual : 0
+  const dfEarlyCount = visibleDf11ResidualDots.length > 0 ? fullDfEarlyCount : 0
+  const dfOnTimeCount = visibleDf11ResidualDots.length > 0 ? fullDfOnTimeCount : 0
+  const dfLateCount = visibleDf11ResidualDots.length > 0 ? fullDfLateCount : 0
   const residualDiagSummary = useMemo(
     () => summarizeResidualDiagnostics(allFilteredObs, allDf11ResidualDots),
     [allFilteredObs, allDf11ResidualDots],
@@ -3385,10 +3315,13 @@ function RotationAlignmentPanel({
       .map(([icao, count]) => ({ icao, count }))
       .sort((a, b) => (b.count - a.count) || a.icao.localeCompare(b.icao))
   }, [observations, sortedLegacyIcaos])
-  const recordedBurstEventsInWindow = recordedObservations.filter(obs => {
-    const sampleUs = Number(obs?.beam_center_us ?? 0)
-    return Number.isFinite(sampleUs) && sampleUs >= windowStartUs && sampleUs <= windowEndUs
-  })
+  const recordedBurstEventsInWindow = useMemo(
+    () => recordedObservations.filter(obs => {
+      const sampleUs = Number(obs?.beam_center_us ?? 0)
+      return Number.isFinite(sampleUs) && sampleUs >= windowStartUs && sampleUs <= windowEndUs
+    }),
+    [recordedObservations, windowEndUs, windowStartUs],
+  )
 
   useEffect(() => {
     if (residualChartMode === RESIDUAL_CHART_MODE_RECORDED) {
@@ -3438,22 +3371,6 @@ function RotationAlignmentPanel({
     } catch {}
   }
 
-  if (iid == null) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div>
-            <div className={styles.cardTitle}>Radar Operator Workspace</div>
-            <div className={styles.sectionLead}>
-              Select an IID to review radar usability, location, and the primary operational blocker.
-            </div>
-          </div>
-        </div>
-        <div className={styles.empty}>Choose an IID from the selector above.</div>
-      </section>
-    )
-  }
-
   const chartW = 980
   const residualChartH = 340
   const padL = 58
@@ -3464,36 +3381,12 @@ function RotationAlignmentPanel({
   const plotW = chartW - padL - padR
   const plotH = chartH - padT - padB
   const spanUs = Math.max(1, windowEndUs - windowStartUs)
-  const maxAbsResidualBursts = filteredObservations.reduce((max, obs) => {
-    const value = Math.abs(burstResidualValue(obs))
-    return Number.isFinite(value) ? Math.max(max, value) : max
-  }, 0)
-  const maxAbsResidualDf11 = visibleDf11ResidualDots.reduce((max, dot) => {
-    const value = Math.abs(Number(dot?.residual_deg ?? 0))
-    return Number.isFinite(value) ? Math.max(max, value) : max
-  }, 0)
   const jitterDeg = Number(syncState?.sync_jitter_deg)
   const yAbs = Math.min(
     180,
     Math.max(45, Math.max(maxAbsResidualBursts, maxAbsResidualDf11) * 1.25, Number.isFinite(jitterDeg) ? jitterDeg * 4 : 0),
   )
-  const phaseResidualRows = filteredObservations
-    .map(obs => ({
-      key: `${obs?.icao ?? 'unknown'}-${Number(obs?.beam_center_us ?? obs?.raw_arrival_us ?? 0)}-${Number(obs?.residual_deg ?? 0).toFixed(3)}`,
-      phaseDeg: Number(obs?.bearing_deg),
-      residualDeg: burstResidualValue(obs),
-      residualCorrectedDeg: Number(obs?.residual_corrected_deg ?? obs?.residual_deg),
-      classification: obs?.classification,
-      icao: obs?.icao,
-      bearingDeg: Number(obs?.bearing_deg),
-      rangeNm: Number(obs?.range_nm),
-    }))
-    .filter(row => Number.isFinite(row.phaseDeg) && Number.isFinite(row.residualDeg))
-    .sort((a, b) => (a.phaseDeg - b.phaseDeg) || a.key.localeCompare(b.key))
-  const rangeResidualRows = phaseResidualRows
-    .filter(row => Number.isFinite(row.rangeNm) && Number.isFinite(row.residualCorrectedDeg))
-    .sort((a, b) => (a.rangeNm - b.rangeNm) || a.key.localeCompare(b.key))
-  const recordedPhaseEmptyReason = useMemo(() => {
+  const recordedPhaseEmptyReason = (() => {
     if (residualChartMode !== RESIDUAL_CHART_MODE_RECORDED) {
       return phaseResidualRows.length === 0 ? 'No projected residual-vs-bearing rows for this view.' : null
     }
@@ -3507,17 +3400,8 @@ function RotationAlignmentPanel({
       return `recorded events missing bearing (${recordedEventDiagnostics?.recorded_events_missing_bearing ?? recordedBurstEventsInWindow.length})`
     }
     return null
-  }, [
-    burstSyncDiagnostic?.radar_position_available,
-    filteredObservations.length,
-    phaseResidualRows.length,
-    recordedBurstEventsInWindow.length,
-    recordedEventDiagnostics?.recorded_events_missing_bearing,
-    recordedObservations.length,
-    residualChartMode,
-    selectedIcao,
-  ])
-  const recordedRangeEmptyReason = useMemo(() => {
+  })()
+  const recordedRangeEmptyReason = (() => {
     if (residualChartMode !== RESIDUAL_CHART_MODE_RECORDED) {
       return rangeResidualRows.length === 0 ? 'No projected residual-vs-range rows for this view.' : null
     }
@@ -3537,37 +3421,6 @@ function RotationAlignmentPanel({
       return 'all events filtered by classification'
     }
     return null
-  }, [
-    burstSyncDiagnostic?.radar_position_available,
-    filteredObservations,
-    rangeResidualRows.length,
-    recordedBurstEventsInWindow.length,
-    recordedEventDiagnostics?.recorded_events_missing_corrected_residual,
-    recordedEventDiagnostics?.recorded_events_missing_range,
-    recordedObservations.length,
-    residualChartMode,
-    selectedIcao,
-  ])
-  const foldedPhaseCurve = (() => {
-    const bins = Array.from({ length: 24 }, (_, idx) => ({
-      phaseCenterDeg: (idx + 0.5) * (360 / 24),
-      values: [],
-    }))
-    for (const row of phaseResidualRows) {
-      const phaseDeg = ((row.phaseDeg % 360) + 360) % 360
-      const index = Math.min(bins.length - 1, Math.floor((phaseDeg / 360) * bins.length))
-      bins[index].values.push(row.residualDeg)
-    }
-    return bins
-      .filter(bin => bin.values.length > 0)
-      .map(bin => {
-        const sorted = bin.values.slice().sort((a, b) => a - b)
-        const mid = Math.floor(sorted.length / 2)
-        const median = sorted.length % 2 === 1
-          ? sorted[mid]
-          : (sorted[mid - 1] + sorted[mid]) / 2
-        return { phaseCenterDeg: bin.phaseCenterDeg, residualDeg: median }
-      })
   })()
   const legacyVisibleSpanUs = legacyPeriodUs != null
     ? Math.max(60 * 1_000_000, legacyPeriodUs * 6)
@@ -3610,6 +3463,109 @@ function RotationAlignmentPanel({
     return phasePadL + (Math.max(0, Number(rangeNm)) / Math.max(1, maxRangeNm)) * phasePlotW
   }
 
+  const mainCanvasPoints = useMemo(() => {
+    const burstRows = downsampleScatterByPixel(filteredObservations, {
+      x: observation => (
+        (Number(observation?.beam_center_us ?? windowStartUs) - windowStartUs)
+        / spanUs
+      ) * plotW,
+      y: observation => Number(observation?.residual_deg),
+      series: observation => {
+        const meta = classifyResidualDiagnosticRow(observation)
+        return `burst:${observation?.classification ?? 'unknown'}:${meta.familyRole}:${meta.classifierInput}`
+      },
+      width: plotW,
+    })
+    const df11Rows = downsampleScatterByPixel(visibleDf11ResidualDots, {
+      x: dot => (
+        (Number(dot?.arrival_beast_us ?? windowStartUs) - windowStartUs)
+        / spanUs
+      ) * plotW,
+      y: dot => Number(dot?.residual_deg),
+      series: dot => `df11:${dot?.timing_class ?? 'unknown'}`,
+      width: plotW,
+    })
+    return [
+      ...df11Rows.map(dot => ({
+        x: padL + (
+          (Number(dot?.arrival_beast_us ?? windowStartUs) - windowStartUs)
+          / spanUs
+        ) * plotW,
+        y: padT + ((yAbs - Number(dot?.residual_deg ?? 0)) / (2 * yAbs)) * plotH,
+        radius: 1.9,
+        fill: timingClassColor(dot?.timing_class),
+        opacity: 0.35,
+      })),
+      ...burstRows.map(observation => {
+        const meta = classifyResidualDiagnosticRow(observation)
+        const syncEligible = meta.classifierInput
+        const familyAccent = meta.familyRole === 'dominant'
+          ? '#3fb950'
+          : (meta.familyRole === 'secondary' || meta.familyRole === 'outlier')
+            ? '#d29922'
+            : null
+        const radiusBase = syncEligible ? 2.7 : 2.1
+        const weight = Number(observation?.weight ?? 0)
+        return {
+          x: padL + (
+            (Number(observation?.beam_center_us ?? windowStartUs) - windowStartUs)
+            / spanUs
+          ) * plotW,
+          y: padT + ((yAbs - Number(observation?.residual_deg ?? 0)) / (2 * yAbs)) * plotH,
+          radius: Math.max(radiusBase, Math.min(5.4, radiusBase + weight * 2.2)),
+          fill: burstSyncClassColor(observation?.classification),
+          opacity: syncEligible ? 0.92 : 0.45,
+          stroke: selectedIcao === observation?.icao
+            ? '#ffd166'
+            : (familyAccent ?? (syncEligible ? null : '#30363d')),
+          strokeWidth: selectedIcao === observation?.icao ? 1.2 : (familyAccent ? 1.1 : (syncEligible ? 0 : 0.8)),
+        }
+      }),
+    ]
+  }, [
+    filteredObservations,
+    padL,
+    padT,
+    plotH,
+    plotW,
+    selectedIcao,
+    spanUs,
+    visibleDf11ResidualDots,
+    windowStartUs,
+    yAbs,
+  ])
+  const phaseCanvasPoints = useMemo(() => {
+    const rows = downsampleScatterByPixel(phaseResidualRows, {
+      x: row => (((Number(row?.phaseDeg) % 360) + 360) % 360) / 360 * phasePlotW,
+      y: row => Number(row?.residualDeg),
+      series: row => row?.classification ?? 'unknown',
+      width: phasePlotW,
+    })
+    return rows.map(row => ({
+      x: phasePadL + (((Number(row?.phaseDeg) % 360) + 360) % 360) / 360 * phasePlotW,
+      y: phasePadT + ((yAbs - Number(row?.residualDeg)) / (2 * yAbs)) * phasePlotH,
+      radius: 2.2,
+      fill: burstSyncClassColor(row?.classification),
+      opacity: 0.78,
+    }))
+  }, [phasePadL, phasePadT, phasePlotH, phasePlotW, phaseResidualRows, yAbs])
+  const rangeCanvasPoints = useMemo(() => {
+    const rows = downsampleScatterByPixel(rangeResidualRows, {
+      x: row => Math.max(0, Number(row?.rangeNm)) / Math.max(1, maxRangeNm) * phasePlotW,
+      y: row => Number(row?.residualCorrectedDeg),
+      series: row => row?.classification ?? 'unknown',
+      width: phasePlotW,
+    })
+    return rows.map(row => ({
+      x: phasePadL + Math.max(0, Number(row?.rangeNm)) / Math.max(1, maxRangeNm) * phasePlotW,
+      y: phasePadT + ((yAbs - Number(row?.residualCorrectedDeg)) / (2 * yAbs)) * phasePlotH,
+      radius: 2.2,
+      fill: burstSyncClassColor(row?.classification),
+      opacity: 0.78,
+    }))
+  }, [maxRangeNm, phasePadL, phasePadT, phasePlotH, phasePlotW, rangeResidualRows, yAbs])
+  const latestBurstAnnotation = filteredObservations.at(-1) ?? null
+
   function legacyClassColor(classification, selected) {
     switch (classification) {
       case 'primary': return '#58a6ff'
@@ -3624,6 +3580,22 @@ function RotationAlignmentPanel({
   const syncFeedAgeS = streamStatus.lastUpdateAt != null
     ? Math.max(0, (Date.now() - streamStatus.lastUpdateAt) / 1000)
     : null
+
+  if (iid == null) {
+    return (
+      <section className={styles.card}>
+        <div className={styles.cardHeader}>
+          <div>
+            <div className={styles.cardTitle}>Radar Operator Workspace</div>
+            <div className={styles.sectionLead}>
+              Select an IID to review radar usability, location, and the primary operational blocker.
+            </div>
+          </div>
+        </div>
+        <div className={styles.empty}>Choose an IID from the selector above.</div>
+      </section>
+    )
+  }
 
   return (
     <section className={styles.card} data-panel="rotation-alignment">
@@ -4194,11 +4166,18 @@ function RotationAlignmentPanel({
                 </div>
               )}
               <div className={styles.alignmentWrap}>
+                <div className={styles.chartLayer} style={{ width: chartW, height: chartH }}>
+                <CanvasScatterLayer
+                  width={chartW}
+                  height={chartH}
+                  points={mainCanvasPoints}
+                  label={`${mainCanvasPoints.length} residual chart points`}
+                />
                 <svg
                   width={chartW}
                   height={chartH}
                   viewBox={`0 0 ${chartW} ${chartH}`}
-                  className={styles.alignmentSvg}
+                  className={`${styles.alignmentSvg} ${styles.chartAxes}`}
                 >
                   {[1, 0.5, 0, -0.5, -1].map(f => {
                     const residual = yAbs * f
@@ -4257,63 +4236,23 @@ function RotationAlignmentPanel({
                   <text x={padL + plotW / 2} y={chartH - 4} textAnchor="middle" className={styles.axisLabel}>
                     Elapsed seconds across rolling window
                   </text>
-                  {(() => {
-                    // Backend-derived DF11 residual dots — timing_class and residual_deg
-                    // come from predict_sync_observation() on the backend, same path as burst obs.
-                    const stride = Math.max(1, Math.ceil(visibleDf11ResidualDots.length / 2400))
-                    return visibleDf11ResidualDots
-                      .filter((_, idx) => idx % stride === 0)
-                      .map((dot, idx) => (
-                        <circle
-                          key={`df11-dot-${dot.icao ?? ''}-${dot.arrival_beast_us ?? idx}`}
-                          cx={sampleUsToX(Number(dot.arrival_beast_us ?? windowStartUs))}
-                          cy={residualToY(Number(dot.residual_deg ?? 0))}
-                          r={1.9}
-                          fill={timingClassColor(dot.timing_class)}
-                          opacity={0.35}
-                        >
-                          <title>
-                            {`${dot.icao ?? 'DF11'} ${(dot.timing_class ?? '').replace('_', ' ')} ${displayedResidualBasis} residual ${Number(dot.residual_deg ?? 0).toFixed(2)}° | classifier input: no | sync update eligible: ${dot?.sync_update_eligible === true ? 'yes' : 'no'} | fit eligible: ${dot?.fit_eligible === true ? 'yes' : 'no'} | family ${dot?.family_id ?? 'unknown'} / ${dot?.family_role ?? 'unknown'} | reject ${dot?.reject_reason ?? dot?.exclusion_reason ?? 'n/a'} | residual class ${dot?.residual_class ?? dot?.display_residual_class ?? 'unknown'} | stage8 ${dot?.contamination_state ?? 'unknown'} (${dot?.contamination_reason ?? 'unknown'})`}
-                          </title>
-                        </circle>
-                      ))
-                  })()}
-                  {filteredObservations.map(obs => {
-                    const x = obsToX(obs)
-                    const displayedResidual = burstResidualValue(obs)
-                    const y = residualToY(displayedResidual)
-                    const weight = Number(obs.weight ?? 0)
-                    const rowMeta = classifyResidualDiagnosticRow(obs)
-                    const syncEligible = rowMeta.classifierInput
-                    const familyAccent = rowMeta.familyRole === 'dominant'
-                      ? '#3fb950'
-                      : (rowMeta.familyRole === 'secondary' || rowMeta.familyRole === 'outlier')
-                        ? '#d29922'
-                        : null
-                    const radiusBase = syncEligible ? 2.7 : 2.1
-                    const radius = Math.max(radiusBase, Math.min(5.4, radiusBase + weight * 2.2))
-                    return (
-                      <circle
-                        key={`${obs.icao}-${obs.beam_center_us}-${obs.residual_deg}-${syncEligible ? 'sync' : 'vis'}`}
-                        cx={x}
-                        cy={y}
-                        r={radius}
-                        fill={burstSyncClassColor(obs.classification)}
-                        opacity={syncEligible ? 0.92 : 0.45}
-                        stroke={selectedIcao === obs.icao ? '#ffd166' : (familyAccent ?? (syncEligible ? 'none' : '#30363d'))}
-                        strokeWidth={selectedIcao === obs.icao ? 1.2 : (familyAccent ? 1.1 : (syncEligible ? 0 : 0.8))}
-                      >
-                        <title>
-                          {`${obs.icao} ${burstResidualLabel} ${Number(displayedResidual ?? 0).toFixed(2)}° | predicted ${Number(obs.predicted_deg ?? 0).toFixed(1)}° | replies ${obs.n_replies ?? 0} | classifier input: ${rowMeta.classifierInput ? 'yes' : 'no'} | sync update eligible: ${rowMeta.syncUpdateEligible ? 'yes' : 'no'} | fit eligible: ${rowMeta.fitEligible ? 'yes' : 'no'} | family ${rowMeta.familyId}/${rowMeta.familyRole} | reject ${rowMeta.rejectReason ?? rowMeta.exclusionReason ?? 'n/a'} | residual class ${rowMeta.residualClass} | stage8 ${rowMeta.contaminationState} (${rowMeta.contaminationReason})${
-                            residualChartMode === RESIDUAL_CHART_MODE_RECORDED
-                              ? ` | event authority ${formatAuthorityLabel(obs.event_period_authority ?? obs.period_authority)} / ${formatAuthorityLabel(obs.event_sync_authority ?? obs.sync_authority)} | event handoff ${formatAuthorityLabel(obs.event_handoff_state ?? obs.handoff_state)} | event effective ${fmtNumber(obs.event_effective_period_s ?? obs.effective_period_s, 4, 's')} | event Δ ${fmtNumber((obs.event_period_delta_s ?? obs.period_delta_s) != null ? Number(obs.event_period_delta_s ?? obs.period_delta_s) * 1000 : null, 3, 'ms')}`
-                              : ''
-                          }`}
-                        </title>
-                      </circle>
-                    )
-                  })}
+                  {latestBurstAnnotation && (
+                    <circle
+                      cx={obsToX(latestBurstAnnotation)}
+                      cy={residualToY(burstResidualValue(latestBurstAnnotation))}
+                      r={5}
+                      fill="none"
+                      stroke="#ffd166"
+                      strokeWidth={1.4}
+                      style={{ pointerEvents: 'auto' }}
+                    >
+                      <title>
+                        {`${latestBurstAnnotation.icao ?? '—'} latest ${burstResidualLabel} ${Number(burstResidualValue(latestBurstAnnotation)).toFixed(2)}°`}
+                      </title>
+                    </circle>
+                  )}
                 </svg>
+                </div>
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
                 {workspaceView === RADAR_WORKSPACE_OPERATOR ? (
@@ -4362,11 +4301,18 @@ function RotationAlignmentPanel({
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '12px', marginTop: '0.8rem' }}>
                 {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
                 <div className={styles.alignmentWrap}>
+                  <div className={styles.chartLayer} style={{ width: chartW, height: phaseChartH }}>
+                  <CanvasScatterLayer
+                    width={chartW}
+                    height={phaseChartH}
+                    points={phaseCanvasPoints}
+                    label={`${phaseCanvasPoints.length} residual-by-bearing chart points`}
+                  />
                   <svg
                     width="100%"
                     height={phaseChartH}
                     viewBox={`0 0 ${chartW} ${phaseChartH}`}
-                    className={styles.alignmentSvg}
+                    className={`${styles.alignmentSvg} ${styles.chartAxes}`}
                   >
                     {[1, 0.5, 0, -0.5, -1].map(f => {
                       const residual = yAbs * f
@@ -4411,18 +4357,6 @@ function RotationAlignmentPanel({
                     <text x={phasePadL + phasePlotW / 2} y={phaseChartH - 4} textAnchor="middle" className={styles.axisLabel}>
                       {'Static 0-360° rotation domain'}
                     </text>
-                    {phaseResidualRows.map(row => (
-                      <circle
-                        key={row.key}
-                        cx={phaseToX(row.phaseDeg)}
-                        cy={phaseResidualToY(row.residualDeg)}
-                        r={2.2}
-                        fill={burstSyncClassColor(row.classification)}
-                        opacity={0.78}
-                      >
-                        <title>{`${row.icao ?? '—'} bearing ${row.phaseDeg.toFixed(1)}° ${displayedResidualBasis} residual ${row.residualDeg.toFixed(2)}°`}</title>
-                      </circle>
-                    ))}
                     {foldedPhaseCurve.length > 1 && (
                       <polyline
                         fill="none"
@@ -4434,6 +4368,7 @@ function RotationAlignmentPanel({
                       />
                     )}
                   </svg>
+                  </div>
                   {recordedPhaseEmptyReason && (
                     <div style={{ marginTop: '0.45rem', fontSize: '0.72rem', color: '#8b949e', textAlign: 'center' }}>
                       {`Residual-vs-bearing empty: ${recordedPhaseEmptyReason}.`}
@@ -4442,11 +4377,18 @@ function RotationAlignmentPanel({
                 </div>
                 )}
                 <div className={styles.alignmentWrap}>
+                  <div className={styles.chartLayer} style={{ width: chartW, height: auxChartH }}>
+                  <CanvasScatterLayer
+                    width={chartW}
+                    height={auxChartH}
+                    points={rangeCanvasPoints}
+                    label={`${rangeCanvasPoints.length} residual-by-range chart points`}
+                  />
                   <svg
                     width="100%"
                     height={auxChartH}
                     viewBox={`0 0 ${chartW} ${auxChartH}`}
-                    className={styles.alignmentSvg}
+                    className={`${styles.alignmentSvg} ${styles.chartAxes}`}
                   >
                     {[1, 0.5, 0, -0.5, -1].map(f => {
                       const residual = yAbs * f
@@ -4492,19 +4434,8 @@ function RotationAlignmentPanel({
                     <text x={phasePadL + phasePlotW / 2} y={auxChartH - 4} textAnchor="middle" className={styles.axisLabel}>
                       {'Corrected residual by aircraft range'}
                     </text>
-                    {rangeResidualRows.map(row => (
-                      <circle
-                        key={`range-${row.key}`}
-                        cx={rangeToX(row.rangeNm)}
-                        cy={phaseResidualToY(row.residualCorrectedDeg)}
-                        r={2.2}
-                        fill={burstSyncClassColor(row.classification)}
-                        opacity={0.78}
-                      >
-                        <title>{`${row.icao ?? '—'} range ${row.rangeNm.toFixed(1)} NM ${displayedResidualBasis} residual ${row.residualCorrectedDeg.toFixed(2)}°`}</title>
-                      </circle>
-                    ))}
                   </svg>
+                  </div>
                   {recordedRangeEmptyReason && (
                     <div style={{ marginTop: '0.45rem', fontSize: '0.72rem', color: '#8b949e', textAlign: 'center' }}>
                       {`Residual-vs-range empty: ${recordedRangeEmptyReason}.`}
@@ -6350,7 +6281,6 @@ function RadarTimingPanels({
   onSelectIid,
   syncSnapshot,
   chartHistory,
-  chartPointBudgets,
   syncFeedStatus,
   frameData,
   fmLocationData,
@@ -6390,7 +6320,6 @@ function RadarTimingPanels({
           onSelectIid={onSelectIid}
           syncSnapshot={syncSnapshot}
           chartHistory={chartHistory}
-          chartPointBudgets={chartPointBudgets}
           syncFeedStatus={syncFeedStatus}
           timingNowUs={timingView.nowUs}
         />
@@ -6494,7 +6423,6 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
         onSelectIid={onSelectIid}
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
-        chartPointBudgets={chartPointBudgets}
         syncFeedStatus={syncFeedStatus}
         frameData={sharedSweepFrames}
         fmLocationData={sharedFmLocation}
