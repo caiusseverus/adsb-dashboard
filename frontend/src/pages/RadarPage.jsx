@@ -1424,7 +1424,7 @@ function IIDTable({ rows, selectedIid, onSelect, onResetAll, resettingAll }) {
   )
 }
 
-function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStatus = null }) {
+function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStatus = null, debugMode = false }) {
   const data = controlData
   const loading = iid != null && data == null
   const [manualLat, setManualLat] = useState('')
@@ -1487,14 +1487,18 @@ function LocalisationControlPanel({ iid, onChanged, controlData = null, feedStat
           <span className={styles.metricPill}>
             Mode <span className={styles.metricValue}>{data?.resolution_mode ?? (loading ? 'loading' : 'auto')}</span>
           </span>
-          <span className={styles.metricPill}>
-            Feed <span className={styles.metricValue}>{feedStatus?.mode ?? 'idle'}</span>
-          </span>
-          <span className={styles.metricPill} title="Sections changed in the latest selected-IID pushed snapshot">
-            Changed <span className={styles.metricValue}>
-              {feedStatus?.changedSections?.length ? feedStatus.changedSections.join(',') : '—'}
+          {debugMode && (
+            <span className={styles.metricPill}>
+              Feed <span className={styles.metricValue}>{feedStatus?.mode ?? 'idle'}</span>
             </span>
-          </span>
+          )}
+          {debugMode && (
+            <span className={styles.metricPill} title="Sections changed in the latest selected-IID pushed snapshot">
+              Changed <span className={styles.metricValue}>
+                {feedStatus?.changedSections?.length ? feedStatus.changedSections.join(',') : '—'}
+              </span>
+            </span>
+          )}
           <span className={styles.metricPill}>
             Display <span className={styles.metricValue}>{data?.display_source ?? '—'}</span>
           </span>
@@ -1704,16 +1708,16 @@ function formatDistance(distanceM) {
   return `${(distanceM / 1000).toFixed(1)} km`
 }
 
-function EvidenceMapPanel({ iid, controlData = null, evidenceData = null, evidenceRevision = 0 }) {
+function EvidenceMapPanel({
+  iid,
+  controlData = null,
+  evidenceData = null,
+  evidenceRevision = 0,
+  debugMode = false,
+}) {
   const [outlierResult, setOutlierResult] = useState(null)  // null | {outlierSet, n_outliers, n_inliers, n_total, rejection_counts}
   const [analyseRunning, setAnalyseRunning] = useState(false)
   const [deleteRunning, setDeleteRunning] = useState(false)
-  const [diagTick, setDiagTick] = useState(0)
-
-  useEffect(() => {
-    const id = setInterval(() => setDiagTick(v => v + 1), 1000)
-    return () => clearInterval(id)
-  }, [])
 
   useEffect(() => {
     setOutlierResult(null)
@@ -1763,40 +1767,59 @@ function EvidenceMapPanel({ iid, controlData = null, evidenceData = null, eviden
   }
 
   const loading = iid != null && evidenceData == null
-  const scatterPoints = Array.isArray(evidenceData?.frame_positions)
-    ? evidenceData.frame_positions
-        .filter(point => point?.lat != null && point?.lon != null)
-        .map(point => ({
-          lat: point.lat,
-          lon: point.lon,
-          frameIndex: point.frame_index,
-          sweepStartUs: point.sweep_start_us,
-        }))
-    : []
-  const fmEstimate = evidenceData?.fm_estimate ?? null
-  const manualEstimate = evidenceData?.manual_position ?? (
-    controlData?.manual_lat != null && controlData?.manual_lon != null
-      ? { lat: controlData.manual_lat, lon: controlData.manual_lon }
-      : null
-  )
-
-  const ringAnchor = (() => {
-    if (controlData?.display_lat != null) return { lat: controlData.display_lat, lon: controlData.display_lon }
-    return fmEstimate?.lat != null ? { lat: fmEstimate.lat, lon: fmEstimate.lon } : null
-  })()
-
-  const maxDistKm = ringAnchor && scatterPoints.length > 0
-    ? Math.max(...scatterPoints.map(point => flatDistKm(ringAnchor.lat, ringAnchor.lon, point.lat, point.lon)))
-    : 0
-  const ringDistances = niceRingDistances(maxDistKm)
-  const solutionPoints = collectSolutionPoints(controlData, fmEstimate)
-  const innerRing = ringAnchor && ringDistances.length > 0 ? ringDistances[0] : 0
-  const ringContextPoints = ringAnchor && innerRing > 0 ? [
-    { lat: ringAnchor.lat + innerRing / 111.32, lon: ringAnchor.lon },
-    { lat: ringAnchor.lat - innerRing / 111.32, lon: ringAnchor.lon },
-    { lat: ringAnchor.lat, lon: ringAnchor.lon + innerRing / kmPerLonDegree(ringAnchor.lat) },
-    { lat: ringAnchor.lat, lon: ringAnchor.lon - innerRing / kmPerLonDegree(ringAnchor.lat) },
-  ] : []
+  const {
+    scatterPoints,
+    fmEstimate,
+    manualEstimate,
+    ringAnchor,
+    ringDistances,
+    points,
+  } = useMemo(() => {
+    const nextScatterPoints = Array.isArray(evidenceData?.frame_positions)
+      ? evidenceData.frame_positions
+          .filter(point => point?.lat != null && point?.lon != null)
+          .map(point => ({
+            lat: point.lat,
+            lon: point.lon,
+            frameIndex: point.frame_index,
+            sweepStartUs: point.sweep_start_us,
+          }))
+      : []
+    const nextFmEstimate = evidenceData?.fm_estimate ?? null
+    const nextManualEstimate = evidenceData?.manual_position ?? (
+      controlData?.manual_lat != null && controlData?.manual_lon != null
+        ? { lat: controlData.manual_lat, lon: controlData.manual_lon }
+        : null
+    )
+    const nextRingAnchor = controlData?.display_lat != null
+      ? { lat: controlData.display_lat, lon: controlData.display_lon }
+      : (nextFmEstimate?.lat != null ? { lat: nextFmEstimate.lat, lon: nextFmEstimate.lon } : null)
+    const maxDistKm = nextRingAnchor && nextScatterPoints.length > 0
+      ? Math.max(...nextScatterPoints.map(
+          point => flatDistKm(nextRingAnchor.lat, nextRingAnchor.lon, point.lat, point.lon),
+        ))
+      : 0
+    const nextRingDistances = niceRingDistances(maxDistKm)
+    const solutionPoints = collectSolutionPoints(controlData, nextFmEstimate)
+    const innerRing = nextRingAnchor && nextRingDistances.length > 0 ? nextRingDistances[0] : 0
+    const ringContextPoints = nextRingAnchor && innerRing > 0 ? [
+      { lat: nextRingAnchor.lat + innerRing / 111.32, lon: nextRingAnchor.lon },
+      { lat: nextRingAnchor.lat - innerRing / 111.32, lon: nextRingAnchor.lon },
+      { lat: nextRingAnchor.lat, lon: nextRingAnchor.lon + innerRing / kmPerLonDegree(nextRingAnchor.lat) },
+      { lat: nextRingAnchor.lat, lon: nextRingAnchor.lon - innerRing / kmPerLonDegree(nextRingAnchor.lat) },
+    ] : []
+    const manualPoints = nextManualEstimate
+      ? [{ lat: nextManualEstimate.lat, lon: nextManualEstimate.lon }]
+      : []
+    return {
+      scatterPoints: nextScatterPoints,
+      fmEstimate: nextFmEstimate,
+      manualEstimate: nextManualEstimate,
+      ringAnchor: nextRingAnchor,
+      ringDistances: nextRingDistances,
+      points: [...nextScatterPoints, ...solutionPoints, ...ringContextPoints, ...manualPoints],
+    }
+  }, [controlData, evidenceData])
 
   const width = 600
   const height = 600
@@ -1805,7 +1828,9 @@ function EvidenceMapPanel({ iid, controlData = null, evidenceData = null, eviden
     : null
   const frameCount = Number(evidenceData?.frame_position_count ?? scatterPoints.length)
   const endpointUrl = `${API_BASE}/api/radar/iids/${iid}/position-accumulation`
-  const positionFetchBucket = getRadarPageMetricsStore()?.requests?.iid_position_accumulation ?? null
+  const positionFetchBucket = debugMode
+    ? (getRadarPageMetricsStore()?.requests?.iid_position_accumulation ?? null)
+    : null
   const positionFetchMeta = positionFetchBucket?.lastMeta ?? {}
   const positionFetchStatus = positionFetchMeta.httpStatus ?? null
   const positionFetchPayloadCount = Number.isFinite(Number(positionFetchMeta.payloadCount))
@@ -1815,11 +1840,6 @@ function EvidenceMapPanel({ iid, controlData = null, evidenceData = null, eviden
     ? (positionFetchMeta.schemaMismatchReason ?? 'payload schema mismatch')
     : null
   const positionPollingActive = Object.keys(positionFetchBucket?.triggers ?? {}).some(key => key.includes('poll'))
-  const _diagnosticTick = diagTick
-  void _diagnosticTick
-
-  const manualPoint = manualEstimate ? [{ lat: manualEstimate.lat, lon: manualEstimate.lon }] : []
-  const points = [...scatterPoints, ...solutionPoints, ...ringContextPoints, ...manualPoint]
 
   const bounds = useMemo(() => {
     if (points.length === 0) return null
@@ -1951,7 +1971,7 @@ function EvidenceMapPanel({ iid, controlData = null, evidenceData = null, eviden
       {loading || !bounds ? (
         <div className={styles.empty}>
           <div>{loading ? 'Loading…' : (frameCount > 0 ? 'Frame positions present but map points are not renderable.' : 'No frame estimates yet.')}</div>
-          {!loading && (
+          {!loading && debugMode && (
             <div style={{ marginTop: '0.45rem', fontSize: '0.74rem', color: '#8b949e', fontFamily: 'SFMono-Regular, Consolas, monospace' }}>
               <div>endpoint: {positionFetchMeta.url ?? endpointUrl}</div>
               <div>http: {positionFetchStatus ?? '—'}</div>
@@ -3082,6 +3102,7 @@ function RotationAlignmentPanel({
   chartHistory,
   syncFeedStatus,
   timingNowUs,
+  debugMode = false,
 }) {
   const [workspaceView, setWorkspaceView] = useState(RADAR_WORKSPACE_OPERATOR)
   const [alignmentMode, setAlignmentMode] = useState(BURST_SYNC_VIEW_MODE_RESIDUALS)
@@ -3092,6 +3113,7 @@ function RotationAlignmentPanel({
   const [refOverride, setRefOverride] = useState(null)
   const [refOverrideSent, setRefOverrideSent] = useState(false)
   const [residualBasisMode, setResidualBasisMode] = useState(RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
+  const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS
   const { data: legacyTimeline, loading: legacyLoading } = useIidTimeline(
     iid,
     alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY,
@@ -3625,18 +3647,20 @@ function RotationAlignmentPanel({
             >
               Operator
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspaceView === RADAR_WORKSPACE_DIAGNOSTICS}
-              className={`${styles.workspaceTab} ${workspaceView === RADAR_WORKSPACE_DIAGNOSTICS ? styles.workspaceTabActive : ''}`}
-              onClick={() => handleWorkspaceView(RADAR_WORKSPACE_DIAGNOSTICS)}
-            >
-              Diagnostics
-            </button>
+            {debugMode && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={diagnosticsVisible}
+                className={`${styles.workspaceTab} ${diagnosticsVisible ? styles.workspaceTabActive : ''}`}
+                onClick={() => handleWorkspaceView(RADAR_WORKSPACE_DIAGNOSTICS)}
+              >
+                Diagnostics
+              </button>
+            )}
           </div>
         </div>
-        {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+        {diagnosticsVisible && (
         <div className={styles.metricRow} data-view="diagnostics-workspace">
           <span className={styles.metricPill}>
             View
@@ -4031,7 +4055,7 @@ function RotationAlignmentPanel({
         </>
       )}
 
-      {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+      {diagnosticsVisible && (
       <>
       <SyncModeStatusPanel
         syncState={syncState}
@@ -4069,7 +4093,7 @@ function RotationAlignmentPanel({
                       ? 'No recomputed burst-sync or DF11 residual data yet for this IID.'
                       : 'Waiting for a maintained sync model before recomputed residual projections can be built.'))}
               </div>
-              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && burstSyncDiagnostic && (
+              {diagnosticsVisible && burstSyncDiagnostic && (
                 <div style={{ marginTop: '0.5rem', fontSize: '0.74rem', color: '#8b949e', fontFamily: 'SFMono-Regular, Consolas, monospace' }}>
                   <span style={{ marginRight: '1rem' }}>
                     reason: <span style={{ color: '#d29922' }}>{burstSyncDiagnostic.no_obs_reason ?? '—'}</span>
@@ -4126,7 +4150,7 @@ function RotationAlignmentPanel({
                 </button>
               ))}
               </div>
-              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && filteredObservations.length === 0 && burstSyncDiagnostic && (
+              {diagnosticsVisible && filteredObservations.length === 0 && burstSyncDiagnostic && (
                 <div style={{
                   background: '#161b22',
                   border: '1px solid #30363d',
@@ -4276,7 +4300,7 @@ function RotationAlignmentPanel({
                   </>
                 )}
               </div>
-              {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+              {diagnosticsVisible && (
               <>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.3rem', textAlign: 'center' }}>
                 Classifier inputs {residualDiagSummary.classifierInputs} · Chart-only diagnostics {residualDiagSummary.chartOnlyDiagnostics}
@@ -4298,7 +4322,7 @@ function RotationAlignmentPanel({
               </>
               )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '12px', marginTop: '0.8rem' }}>
-                {workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && (
+                {diagnosticsVisible && (
                 <div className={styles.alignmentWrap}>
                   <div className={styles.chartLayer} style={{ width: chartW, height: phaseChartH }}>
                   <CanvasScatterLayer
@@ -6162,6 +6186,7 @@ function RadarTimingPanels({
   syncFeedStatus,
   fmLocationData,
   receiverPosition,
+  debugMode = false,
 }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
   const timingPacket = useTimingEventStream({
@@ -6198,6 +6223,7 @@ function RadarTimingPanels({
           chartHistory={chartHistory}
           syncFeedStatus={syncFeedStatus}
           timingNowUs={timingView.nowUs}
+          debugMode={debugMode}
         />
       </div>
 
@@ -6216,7 +6242,7 @@ function RadarTimingPanels({
 
 const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
-function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
+function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid, debugMode = false }) {
   const [selectedFrame, setSelectedFrame] = useState(null)
   const [panelRefreshKey, setPanelRefreshKey] = useState(0)
   const receiverPosition = useReceiverPosition()
@@ -6251,6 +6277,7 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
           controlData={sharedControl}
           feedStatus={syncFeedStatus}
           onChanged={handlePanelChanged}
+          debugMode={debugMode}
         />
       </div>
 
@@ -6285,6 +6312,7 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
           controlData={sharedControl}
           evidenceData={sharedEvidence}
           evidenceRevision={sharedEvidence?.frame_position_count ?? 0}
+          debugMode={debugMode}
         />
       </div>
 
@@ -6298,16 +6326,17 @@ function SelectedIidWorkspace({ iid, selectedRow, rows, onSelectIid }) {
         syncFeedStatus={syncFeedStatus}
         fmLocationData={sharedFmLocation}
         receiverPosition={receiverPosition}
+        debugMode={debugMode}
       />
 
-      <MemoRadarEndpointDiagnostics iid={iid} />
+      {debugMode && <MemoRadarEndpointDiagnostics iid={iid} />}
     </>
   )
 }
 
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
-export default function RadarPage() {
+export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
   const [selectedIid, setSelectedIid] = useState(null)
   const [resettingAll, setResettingAll] = useState(false)
@@ -6359,6 +6388,7 @@ export default function RadarPage() {
             selectedRow={selectedRow}
             rows={rows}
             onSelectIid={handleSelectIid}
+            debugMode={debugMode}
           />
         )}
       </div>

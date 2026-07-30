@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const radarPage = readFileSync(new URL('../pages/RadarPage.jsx', import.meta.url), 'utf8')
+const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
 const operatorSummary = radarPage.slice(
   radarPage.indexOf('function OperatorRadarSummary('),
   radarPage.indexOf('function RotationAlignmentPanel('),
@@ -21,7 +22,9 @@ test('radar alignment defaults to the operator workspace with prioritized answer
   assert.doesNotMatch(operatorSummary, /compatibility/i)
 })
 
-test('diagnostic-only controls and panels require the diagnostics workspace', () => {
+test('diagnostic-only controls and panels require explicit debug mode', () => {
+  assert.match(app, /<RadarPage debugMode=\{debugMode\}/)
+  assert.match(radarPage, /const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS/)
   assert.match(radarPage, />\s*Operator\s*</)
   assert.match(radarPage, />\s*Diagnostics\s*</)
   assert.match(radarPage, /data-view="diagnostics-workspace"/)
@@ -32,8 +35,9 @@ test('diagnostic-only controls and panels require the diagnostics workspace', ()
   assert.match(radarPage, /Reset IID/)
   assert.match(
     radarPage,
-    /workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && \(\s*<>\s*<SyncModeStatusPanel/,
+    /diagnosticsVisible && \(\s*<>\s*<SyncModeStatusPanel/,
   )
+  assert.match(radarPage, /\{debugMode && <MemoRadarEndpointDiagnostics iid=\{iid\} \/>\}/)
 })
 
 test('returning to operator mode restores safe chart defaults and preserves range evidence', () => {
@@ -46,6 +50,25 @@ test('returning to operator mode restores safe chart defaults and preserves rang
   assert.match(handler, /setResidualBasisMode\(RESIDUAL_BASIS_RECORDED_EVENT\)/)
   assert.match(handler, /setSyncDrivingOnlyMode\('sync'\)/)
   assert.match(handler, /setShowDf11Overlay\('hide'\)/)
-  assert.match(radarPage, /workspaceView === RADAR_WORKSPACE_DIAGNOSTICS && \(\s*<div className=\{styles\.alignmentWrap\}>[\s\S]*Folded residual vs bearing/)
+  assert.match(radarPage, /diagnosticsVisible && \(\s*<div className=\{styles\.alignmentWrap\}>[\s\S]*Folded residual vs bearing/)
   assert.match(radarPage, /Residual vs range — \$\{displayedResidualBasis\}/)
+})
+
+test('production avoids diagnostic timers and keeps evidence geometry memoized', () => {
+  const evidenceMap = radarPage.slice(
+    radarPage.indexOf('function EvidenceMapPanel('),
+    radarPage.indexOf('function burstSyncClassColor('),
+  )
+  const localisationControl = radarPage.slice(
+    radarPage.indexOf('function LocalisationControlPanel('),
+    radarPage.indexOf('function SolutionComparisonPanel('),
+  )
+
+  assert.doesNotMatch(evidenceMap, /setInterval/)
+  assert.doesNotMatch(evidenceMap, /diagTick/)
+  assert.match(evidenceMap, /\} = useMemo\(\(\) => \{/)
+  assert.match(evidenceMap, /\}, \[controlData, evidenceData\]\)/)
+  assert.match(evidenceMap, /!loading && debugMode &&/)
+  assert.match(localisationControl, /\{debugMode && \(\s*<span className=\{styles\.metricPill\}>\s*Feed/)
+  assert.match(localisationControl, /\{debugMode && \(\s*<span className=\{styles\.metricPill\} title="Sections changed/)
 })

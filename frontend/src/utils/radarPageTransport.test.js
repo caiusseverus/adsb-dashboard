@@ -58,7 +58,7 @@ test('timing HTTP transport stays idle on empty websocket heartbeats', () => {
 })
 
 test('root page no longer owns selected-IID or timing subscriptions', () => {
-  const root = radarPage.slice(radarPage.indexOf('export default function RadarPage()'))
+  const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
   assert.match(root, /const \{ rows \} = useRadarLiveStream\(\)/)
   assert.match(root, /<MemoIIDTable/)
   assert.match(root, /<MemoSelectedIidWorkspace/)

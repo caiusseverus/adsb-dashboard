@@ -231,7 +231,7 @@ export default function App() {
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}
         {tab === 'sky' && <SkyView snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'positionqa' && debugMode && <PositionQualityPage />}
-        {tab === 'radar' && <RadarPage />}
+        {tab === 'radar' && <RadarPage debugMode={debugMode} />}
         {tab === 'stage3' && <Stage3Page snapshot={snapshot} />}
         {tab === 'status' && <StatusPage />}
         {tab === 'settings' && <SettingsPage />}
