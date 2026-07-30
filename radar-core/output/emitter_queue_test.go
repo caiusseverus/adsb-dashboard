@@ -10,6 +10,41 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
+func TestSnapshotRequestIDsStayBoundedAcrossWriterCoalescing(t *testing.T) {
+	firstIDs := make([]uint32, snapshotReqIDsMax)
+	secondIDs := make([]uint32, snapshotReqIDsMax)
+	for index := 0; index < snapshotReqIDsMax; index++ {
+		firstIDs[index] = uint32(index + 1)
+		secondIDs[index] = uint32(snapshotReqIDsMax + index + 1)
+	}
+	pending := &queuedItem{
+		snapshotData: &snapshotBatch{
+			scope:  "all",
+			reqIDs: firstIDs,
+		},
+	}
+	incoming := &queuedItem{
+		snapshotData: &snapshotBatch{
+			scope:  "all",
+			reqIDs: secondIDs,
+		},
+	}
+
+	if superseded := pending.supersededBy(incoming); superseded != snapshotReqIDsMax {
+		t.Fatalf("superseded=%d want %d", superseded, snapshotReqIDsMax)
+	}
+	pending.merge(incoming)
+	if len(pending.snapshotData.reqIDs) != snapshotReqIDsMax {
+		t.Fatalf("merged request IDs=%d want %d", len(pending.snapshotData.reqIDs), snapshotReqIDsMax)
+	}
+	if got := pending.snapshotData.reqIDs[0]; got != uint32(snapshotReqIDsMax+1) {
+		t.Fatalf("oldest retained request ID=%d want %d", got, snapshotReqIDsMax+1)
+	}
+	if got := pending.snapshotData.reqIDs[len(pending.snapshotData.reqIDs)-1]; got != uint32(snapshotReqIDsMax*2) {
+		t.Fatalf("latest retained request ID=%d want %d", got, snapshotReqIDsMax*2)
+	}
+}
+
 type queueBlockingConn struct {
 	release <-chan struct{}
 	started chan<- struct{}

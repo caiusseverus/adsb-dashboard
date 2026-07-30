@@ -29,6 +29,7 @@ const (
 
 	burstFiredBatchMax     = 64
 	burstFiredBatchMaxWait = 10 * time.Millisecond
+	snapshotReqIDsMax      = 64
 )
 
 type writerPriority int
@@ -340,11 +341,16 @@ func (w *Writer) SendSnapshotResponses(scope string, mode string, payload map[st
 	if len(reqIDs) == 0 {
 		return
 	}
-	pendingReqIDs := append([]uint32(nil), reqIDs...)
 	superseded := 0
-	if scope == "status" && len(pendingReqIDs) > 1 {
-		superseded = len(pendingReqIDs) - 1
-		pendingReqIDs = latestReqIDOnly(pendingReqIDs)
+	var pendingReqIDs []uint32
+	if scope == "status" {
+		superseded = len(reqIDs) - 1
+		pendingReqIDs = latestReqIDOnly(reqIDs)
+	} else {
+		if len(reqIDs) > snapshotReqIDsMax {
+			superseded = len(reqIDs) - snapshotReqIDsMax
+		}
+		pendingReqIDs = latestReqIDs(reqIDs, snapshotReqIDsMax)
 	}
 	item := &queuedItem{
 		priority:     lowPriority,
@@ -920,7 +926,10 @@ func (i *queuedItem) merge(other *queuedItem) {
 	if i.snapshotData.scope == "status" {
 		i.snapshotData.reqIDs = latestReqIDOnly(other.snapshotData.reqIDs)
 	} else {
-		i.snapshotData.reqIDs = append(i.snapshotData.reqIDs, other.snapshotData.reqIDs...)
+		combined := make([]uint32, 0, len(i.snapshotData.reqIDs)+len(other.snapshotData.reqIDs))
+		combined = append(combined, i.snapshotData.reqIDs...)
+		combined = append(combined, other.snapshotData.reqIDs...)
+		i.snapshotData.reqIDs = latestReqIDs(combined, snapshotReqIDsMax)
 	}
 	if other.snapshotMode != "" {
 		i.snapshotMode = other.snapshotMode
@@ -932,6 +941,10 @@ func (i *queuedItem) supersededBy(other *queuedItem) int {
 		return 0
 	}
 	if i.snapshotData.scope != "status" {
+		total := len(i.snapshotData.reqIDs) + len(other.snapshotData.reqIDs)
+		if total > snapshotReqIDsMax {
+			return total - snapshotReqIDsMax
+		}
 		return 0
 	}
 	total := len(i.snapshotData.reqIDs) + len(other.snapshotData.reqIDs)
@@ -939,6 +952,16 @@ func (i *queuedItem) supersededBy(other *queuedItem) int {
 		return 0
 	}
 	return total - 1
+}
+
+func latestReqIDs(reqIDs []uint32, limit int) []uint32 {
+	if len(reqIDs) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(reqIDs) > limit {
+		reqIDs = reqIDs[len(reqIDs)-limit:]
+	}
+	return append([]uint32(nil), reqIDs...)
 }
 
 func (i *queuedItem) messageCount() int {

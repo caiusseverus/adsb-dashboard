@@ -77,7 +77,7 @@ type ConfigUpdate struct {
 }
 
 // SnapshotReq asks radar-core to return a SnapshotResp.
-// Scope is "all", "iid:N" (N decimal), or "health".
+// Scope is "all", "status", "iid:N" (N decimal, 0..255), or "health".
 type SnapshotReq struct {
 	MsgType uint8  `codec:"t"`
 	ReqID   uint32 `codec:"r"`
@@ -498,8 +498,9 @@ type IIDStateCompact struct {
 	Revision                               uint32   `codec:"rv"`
 }
 
-// SnapshotResp is the response to a SnapshotReq.
-// Payload is a free-form msgpack map; exact shape depends on the requested scope.
+// SnapshotResp is the response to a SnapshotReq. Rejected requests retain the
+// request ID and use snapshot_scope="error" with a bounded snapshot_error map.
+// Successful payload shape depends on the requested scope.
 type SnapshotResp struct {
 	MsgType uint8                  `codec:"t"`
 	ReqID   uint32                 `codec:"r"`

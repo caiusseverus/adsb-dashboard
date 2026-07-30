@@ -63,13 +63,14 @@ type burstContext struct {
 }
 
 const (
-	rotationAnalysisInterval = 5 * time.Second
-	healthInterval           = 10 * time.Second
-	positionPruneInterval    = 60 * time.Second
-	burstExpiryPollInterval  = 10 * time.Millisecond
-	snapshotRequestQueueSize = 64
-	fullSnapshotCacheMaxAge  = 30 * time.Second
-	fullSnapshotFreshAge     = 5 * time.Second
+	rotationAnalysisInterval   = 5 * time.Second
+	healthInterval             = 10 * time.Second
+	positionPruneInterval      = 60 * time.Second
+	burstExpiryPollInterval    = 10 * time.Millisecond
+	snapshotRequestQueueSize   = 64
+	snapshotWaitersPerScopeMax = 64
+	fullSnapshotCacheMaxAge    = 30 * time.Second
+	fullSnapshotFreshAge       = 5 * time.Second
 )
 
 type snapshotWaiterState struct {
@@ -928,7 +929,14 @@ func numericConfigValue(v interface{}) (float64, bool) {
 
 func (e *engine) onSnapshotReq(msg *protocol.SnapshotReq) {
 	tReq := time.Now()
-	scope := normalizeSnapshotScope(msg.Scope)
+	scope, valid := normalizeSnapshotScope(msg.Scope)
+	if !valid {
+		e.profiler.AddCounter("snapshot_requests_total", 1)
+		e.profiler.AddCounter("snapshot_requests_rejected_total", 1)
+		e.sendSnapshotError([]uint32{msg.ReqID}, "invalid_scope")
+		e.profiler.Observe("snapshot_request_enqueue", time.Since(tReq))
+		return
+	}
 	if scope == "status" {
 		e.snapshotStatusRequestsReceived.Add(1)
 		e.snapshotStatusLastReqReceived.Store(msg.ReqID)
@@ -940,7 +948,6 @@ func (e *engine) onSnapshotReq(msg *protocol.SnapshotReq) {
 }
 
 func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
-	scope = normalizeSnapshotScope(scope)
 	switch {
 	case scope == "health":
 		tSnapshot := time.Now()
@@ -969,6 +976,13 @@ func (e *engine) enqueueSnapshotRequest(scope string, reqID uint32) {
 		superseded = len(state.waiters)
 		state.waiters = []uint32{reqID}
 	} else {
+		if len(state.waiters) >= snapshotWaitersPerScopeMax {
+			e.snapshotMu.Unlock()
+			e.profiler.AddCounter("snapshot_requests_rejected_total", 1)
+			e.profiler.AddCounter("snapshot_waiter_limit_rejections_total", 1)
+			e.sendSnapshotError([]uint32{reqID}, "waiter_limit")
+			return
+		}
 		state.waiters = append(state.waiters, reqID)
 	}
 	if state.running || state.queued {
@@ -991,8 +1005,32 @@ func (e *engine) enqueueSnapshotRequest(scope string, reqID uint32) {
 	select {
 	case e.snapshotReqCh <- scope:
 	default:
-		go func() { e.snapshotReqCh <- scope }()
+		e.snapshotMu.Lock()
+		state = e.snapshotState[scope]
+		var dropped []uint32
+		if state != nil && state.queued && !state.running {
+			dropped = append(dropped, state.waiters...)
+			delete(e.snapshotState, scope)
+		}
+		e.snapshotMu.Unlock()
+		e.profiler.AddCounter("snapshot_requests_rejected_total", uint64(len(dropped)))
+		e.profiler.AddCounter("snapshot_queue_full_rejections_total", uint64(len(dropped)))
+		e.sendSnapshotError(dropped, "queue_full")
 	}
+}
+
+func (e *engine) sendSnapshotError(reqIDs []uint32, code string) {
+	if len(reqIDs) == 0 {
+		return
+	}
+	payload := map[string]interface{}{
+		"snapshot_scope": "error",
+		"snapshot_mode":  "error",
+		"snapshot_error": map[string]interface{}{
+			"code": code,
+		},
+	}
+	e.writer.SendSnapshotResponses("error:"+code, "error", payload, reqIDs)
 }
 
 func (e *engine) runSnapshotWorker(stop <-chan struct{}) {
@@ -1067,19 +1105,32 @@ func (e *engine) snapshotPayloadForScope(scope string) (map[string]interface{}, 
 	return payload, generatedAt, false
 }
 
-func normalizeSnapshotScope(scope string) string {
+func normalizeSnapshotScope(scope string) (string, bool) {
 	scope = strings.TrimSpace(scope)
 	switch {
-	case scope == "", scope == "all":
-		return "all"
+	case scope == "all":
+		return "all", true
 	case scope == "health":
-		return "health"
-	case scope == "status", scope == "compact":
-		return "status"
+		return "health", true
+	case scope == "status":
+		return "status", true
 	case strings.HasPrefix(scope, "iid:"):
-		return scope
+		rawIID := strings.TrimPrefix(scope, "iid:")
+		if rawIID == "" {
+			return "", false
+		}
+		for _, char := range rawIID {
+			if char < '0' || char > '9' {
+				return "", false
+			}
+		}
+		iidNum, err := strconv.Atoi(rawIID)
+		if err != nil || iidNum < 0 || iidNum > 255 {
+			return "", false
+		}
+		return "iid:" + strconv.Itoa(iidNum), true
 	default:
-		return scope
+		return "", false
 	}
 }
 

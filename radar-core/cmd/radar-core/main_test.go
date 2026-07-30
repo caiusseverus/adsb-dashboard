@@ -543,6 +543,119 @@ func TestStatusSnapshotRequestsKeepLatestReqIDOnly(t *testing.T) {
 	}
 }
 
+func TestNormalizeSnapshotScopeAcceptsOnlyBoundedCanonicalScopes(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+		ok    bool
+	}{
+		{input: "health", want: "health", ok: true},
+		{input: " status ", want: "status", ok: true},
+		{input: "all", want: "all", ok: true},
+		{input: "iid:0", want: "iid:0", ok: true},
+		{input: "iid:003", want: "iid:3", ok: true},
+		{input: "iid:255", want: "iid:255", ok: true},
+		{input: "", ok: false},
+		{input: "compact", ok: false},
+		{input: "unknown", ok: false},
+		{input: "iid:", ok: false},
+		{input: "iid:-1", ok: false},
+		{input: "iid:+1", ok: false},
+		{input: "iid: 1", ok: false},
+		{input: "iid:256", ok: false},
+		{input: "iid:1:extra", ok: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got, ok := normalizeSnapshotScope(tt.input)
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("normalizeSnapshotScope(%q)=(%q,%v), want=(%q,%v)", tt.input, got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestInvalidSnapshotScopeReturnsBoundedProtocolError(t *testing.T) {
+	e := newEngine()
+	conn := &captureConn{}
+	e.writer.SetConn(conn)
+
+	for reqID := uint32(1); reqID <= 3; reqID++ {
+		e.onSnapshotReq(&protocol.SnapshotReq{ReqID: reqID, Scope: "unbounded:" + strconv.Itoa(int(reqID))})
+	}
+
+	frames := waitForSnapshotResponses(t, conn, 3)
+	for _, payload := range frames {
+		if payload["snapshot_scope"] != "error" || payload["snapshot_mode"] != "error" {
+			t.Fatalf("unexpected error payload: %+v", payload)
+		}
+		if snapshotErrorCode(payload) != "invalid_scope" {
+			t.Fatalf("missing invalid_scope error: %+v", payload)
+		}
+	}
+	e.snapshotMu.Lock()
+	defer e.snapshotMu.Unlock()
+	if len(e.snapshotState) != 0 || len(e.snapshotCache) != 0 {
+		t.Fatalf("invalid scopes allocated snapshot keys: state=%d cache=%d", len(e.snapshotState), len(e.snapshotCache))
+	}
+}
+
+func TestSnapshotWaitersAndWorkerQueueAreBounded(t *testing.T) {
+	t.Run("waiters", func(t *testing.T) {
+		e := newEngine()
+		conn := &captureConn{}
+		e.writer.SetConn(conn)
+
+		for reqID := uint32(1); reqID <= snapshotWaitersPerScopeMax+1; reqID++ {
+			e.onSnapshotReq(&protocol.SnapshotReq{ReqID: reqID, Scope: "all"})
+		}
+		e.snapshotMu.Lock()
+		waiters := len(e.snapshotState["all"].waiters)
+		e.snapshotMu.Unlock()
+		if waiters != snapshotWaitersPerScopeMax {
+			t.Fatalf("waiters=%d want %d", waiters, snapshotWaitersPerScopeMax)
+		}
+		errorFrames := waitForSnapshotResponses(t, conn, 1)
+		if snapshotErrorCode(errorFrames[0]) != "waiter_limit" {
+			t.Fatalf("waiter limit error=%+v", errorFrames[0])
+		}
+	})
+
+	t.Run("queue full", func(t *testing.T) {
+		e := newEngine()
+		conn := &captureConn{}
+		e.writer.SetConn(conn)
+		for index := 0; index < cap(e.snapshotReqCh); index++ {
+			e.snapshotReqCh <- "status"
+		}
+
+		e.onSnapshotReq(&protocol.SnapshotReq{ReqID: 77, Scope: "all"})
+		e.snapshotMu.Lock()
+		_, retained := e.snapshotState["all"]
+		e.snapshotMu.Unlock()
+		if retained {
+			t.Fatal("queue-full request left unreachable snapshot state")
+		}
+		errorFrames := waitForSnapshotResponses(t, conn, 1)
+		if snapshotErrorCode(errorFrames[0]) != "queue_full" {
+			t.Fatalf("queue full error=%+v", errorFrames[0])
+		}
+	})
+}
+
+func snapshotErrorCode(payload map[string]interface{}) string {
+	switch errorPayload := payload["snapshot_error"].(type) {
+	case map[string]interface{}:
+		code, _ := errorPayload["code"].(string)
+		return code
+	case map[interface{}]interface{}:
+		code, _ := errorPayload["code"].(string)
+		return code
+	default:
+		return ""
+	}
+}
+
 func decodeSnapshotResponses(t *testing.T, data []byte) []map[string]interface{} {
 	t.Helper()
 	reader := bytes.NewReader(data)
