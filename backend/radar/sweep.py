@@ -4863,7 +4863,7 @@ class RadarState:
         self._chart_burst_residual_seq: dict[int, int] = {}
         self._chart_df11_residual_seq: dict[int, int] = {}
         self._chart_history_cache: dict[tuple, tuple[float, dict]] = {}
-        self._chart_history_last_cache_hit: dict[tuple, bool] = {}
+        self._chart_history_last_cache_hit: dict[int, bool] = {}
         self._live_sweep_frame_summary_cache: dict[int, dict] = {}
         self._live_sweep_frame_summary_signature: dict[int, tuple] = {}
         self._live_sweep_frame_summary_revision: dict[int, int] = {}
@@ -14896,6 +14896,7 @@ class RadarState:
         basis: str = "runtime_effective",
         since_burst_seq: int = 0,
         since_df11_seq: int = 0,
+        incremental: bool = False,
     ) -> dict:
         """Return bounded, cached chart history for one IID.
 
@@ -14906,6 +14907,130 @@ class RadarState:
         """
         import config as _cfg
 
+        cache_ttl_s = getattr(_cfg, "CHART_HISTORY_CACHE_TTL_S", 2.0) or 2.0
+        now = time.monotonic()
+        cursor_reset_reason = None
+        with self._lock:
+            bootstrap_burst_seq = int(self._chart_burst_residual_seq.get(iid, 0) or 0)
+            bootstrap_df11_seq = int(self._chart_df11_residual_seq.get(iid, 0) or 0)
+
+        if incremental and mode == "recorded":
+            def _cursor_gap_reason(requested: int, latest: int, first_retained: int, stream: str) -> str | None:
+                if requested > latest:
+                    return f"{stream}_cursor_ahead"
+                if requested == latest:
+                    return None
+                if requested < first_retained - 1:
+                    return f"{stream}_cursor_gap"
+                return None
+
+            with self._lock:
+                burst_event_buf = self._live_burst_residual_events.get(iid)
+                df11_event_buf = self._live_df11_recorded_residual_events.get(iid)
+                latest_arrival_us = self._iid_latest_arrival_us.get(iid)
+                latest_burst_seq = int(self._chart_burst_residual_seq.get(iid, 0) or 0)
+                latest_df11_seq = int(self._chart_df11_residual_seq.get(iid, 0) or 0)
+                first_burst_seq = (
+                    int(burst_event_buf[0].get("event_seq", 0) or 0)
+                    if burst_event_buf else latest_burst_seq + 1
+                )
+                first_df11_seq = (
+                    int(df11_event_buf[0].get("event_seq", 0) or 0)
+                    if df11_event_buf else latest_df11_seq + 1
+                )
+                cursor_reset_reason = (
+                    _cursor_gap_reason(since_burst_seq, latest_burst_seq, first_burst_seq, "burst")
+                    or _cursor_gap_reason(since_df11_seq, latest_df11_seq, first_df11_seq, "df11")
+                )
+                if cursor_reset_reason is None:
+                    burst_delta = []
+                    for event in reversed(burst_event_buf or ()):
+                        if int(event.get("event_seq", 0) or 0) <= since_burst_seq:
+                            break
+                        burst_delta.append(event)
+                    burst_delta.reverse()
+                    df11_delta = []
+                    for event in reversed(df11_event_buf or ()):
+                        if int(event.get("event_seq", 0) or 0) <= since_df11_seq:
+                            break
+                        df11_delta.append(event)
+                    df11_delta.reverse()
+
+            if cursor_reset_reason is None:
+                stream_revision = (latest_burst_seq, latest_df11_seq)
+                cache_key = (
+                    iid,
+                    window_s,
+                    max_burst_points,
+                    max_df11_points,
+                    mode,
+                    basis,
+                    True,
+                    int(since_burst_seq),
+                    int(since_df11_seq),
+                    stream_revision,
+                )
+                cached = self._chart_history_cache.get(cache_key)
+                if cached is not None:
+                    cache_ts, cache_payload = cached
+                    if now - cache_ts < cache_ttl_s:
+                        self._chart_history_last_cache_hit[iid] = True
+                        return cache_payload
+                self._chart_history_last_cache_hit[iid] = False
+
+                cutoff_us = (
+                    float(latest_arrival_us) - float(window_s) * 1_000_000.0
+                    if _is_finite_number(latest_arrival_us)
+                    else None
+                )
+                burst_delta = [
+                    event
+                    for event in burst_delta
+                    if (
+                        cutoff_us is None
+                        or float(event.get("beam_center_us") or 0.0) >= cutoff_us
+                    )
+                ]
+                df11_delta = [
+                    event
+                    for event in df11_delta
+                    if (
+                        cutoff_us is None
+                        or float(event.get("arrival_beast_us") or 0.0) >= cutoff_us
+                    )
+                ]
+                burst_delta = self._decimate_observations(
+                    burst_delta,
+                    max_burst_points,
+                    class_key="classification",
+                    time_key="beam_center_us",
+                )
+                df11_delta = self._decimate_observations(
+                    df11_delta,
+                    max_df11_points,
+                    class_key="timing_class",
+                    time_key="arrival_beast_us",
+                )
+                payload = {
+                    "type": "radar_chart_history",
+                    "iid": iid,
+                    "sequence": max(latest_burst_seq, latest_df11_seq),
+                    "server_ts": time.time(),
+                    "window_s": window_s,
+                    "recorded_observations": burst_delta,
+                    "recorded_df11_residual_observations": df11_delta,
+                    "chart_cursors": {
+                        "burst_seq": latest_burst_seq,
+                        "df11_seq": latest_df11_seq,
+                        "delta": True,
+                        "reset_required": False,
+                        "reset_reason": None,
+                    },
+                    "transport": {"source": "chart_history_delta", "cached": False},
+                }
+                self._chart_history_cache[cache_key] = (now, payload)
+                return payload
+
         cache_key = (
             iid,
             window_s,
@@ -14913,27 +15038,32 @@ class RadarState:
             max_df11_points,
             mode,
             basis,
+            bool(incremental),
+            int(since_burst_seq),
+            int(since_df11_seq),
+            (
+                bootstrap_burst_seq,
+                bootstrap_df11_seq,
+            ) if incremental else None,
         )
-        now = time.monotonic()
         cached = self._chart_history_cache.get(cache_key)
         if cached is not None:
             cache_ts, cache_payload = cached
-            if now - cache_ts < (getattr(_cfg, "CHART_HISTORY_CACHE_TTL_S", 2.0) or 2.0):
-                self._chart_history_last_cache_hit[cache_key] = True
+            if now - cache_ts < cache_ttl_s:
+                self._chart_history_last_cache_hit[iid] = True
                 return cache_payload
-        self._chart_history_last_cache_hit[cache_key] = False
+        self._chart_history_last_cache_hit[iid] = False
 
         burst_timeline = self.get_burst_sync_timeline(iid, window_s=window_s)
 
         recorded_burst = burst_timeline.get("recorded_observations") or []
         recorded_df11 = burst_timeline.get("recorded_df11_residual_observations") or []
-
-        if since_burst_seq > 0:
-            recorded_burst = [e for e in recorded_burst
-                              if int(e.get("event_seq", 0) or 0) > since_burst_seq]
-        if since_df11_seq > 0:
-            recorded_df11 = [e for e in recorded_df11
-                             if int(e.get("event_seq", 0) or 0) > since_df11_seq]
+        returned_burst_seq = max(
+            [bootstrap_burst_seq, *[int(event.get("event_seq", 0) or 0) for event in recorded_burst]]
+        )
+        returned_df11_seq = max(
+            [bootstrap_df11_seq, *[int(event.get("event_seq", 0) or 0) for event in recorded_df11]]
+        )
 
         recomputed_burst: list[dict] = []
         recomputed_df11: list[dict] = []
@@ -15007,6 +15137,13 @@ class RadarState:
             "sync_horizons": burst_timeline.get("sync_horizons"),
             "phase_anchor_candidates": burst_timeline.get("phase_anchor_candidates", []),
             "recorded_event_time_notice": burst_timeline.get("recorded_event_time_notice"),
+            "chart_cursors": {
+                "burst_seq": returned_burst_seq,
+                "df11_seq": returned_df11_seq,
+                "delta": False,
+                "reset_required": cursor_reset_reason is not None,
+                "reset_reason": cursor_reset_reason,
+            },
             "transport": {"source": "chart_history", "cached": False},
         }
 
@@ -15015,7 +15152,7 @@ class RadarState:
 
     def get_chart_history_last_cache_hit(self, iid: int) -> bool:
         with self._lock:
-            return bool(self._chart_history_last_cache_hit.get((iid,), False))
+            return bool(self._chart_history_last_cache_hit.get(iid, False))
 
     def get_sync_debug_payload(self, iid: int, window_s: float = 60.0, limit: int = 80) -> dict:
         """Return per-observation sync consistency diagnostics for one IID.

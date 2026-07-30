@@ -69,6 +69,21 @@ def test_radar_page_uses_recorded_event_buffer_and_explicit_empty_reasons():
     assert "frontend_recorded_buffer_size" in text
 
 
+def test_radar_page_chart_history_uses_cursors_and_bounded_viewport_budgets():
+    radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
+    text = radar_page.read_text(encoding="utf-8")
+    assert "params.set('incremental', 'true')" in text
+    assert "params.set('since_burst_seq'" in text
+    assert "params.set('since_df11_seq'" in text
+    assert "mergeChartHistoryPayload" in text
+    assert "cursors.reset_required" in text
+    assert "useChartPointBudgets()" in text
+    assert "chartPointBudgets.burst" in text
+    assert "chartPointBudgets.df11" in text
+    assert "max_burst_points: String(maxBurstPoints ?? -1)" not in text
+    assert "max_df11_points: String(maxDf11Points ?? -1)" not in text
+
+
 def test_radar_page_initialises_legacy_timeline_fetch_without_view_toggle_priming():
     radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
     text = radar_page.read_text(encoding="utf-8")

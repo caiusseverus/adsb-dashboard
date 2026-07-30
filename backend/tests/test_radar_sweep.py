@@ -2845,6 +2845,159 @@ def test_go_sync_snapshot_falls_back_to_sweep_frames_when_burst_evidence_aged_ou
     assert chart["alignment_status"]["reason"] == "go_sweep_frames_projected"
 
 
+def test_chart_history_incremental_reads_selected_iid_buffers_without_full_rebuild(monkeypatch):
+    state = RadarState()
+    state._iid_latest_arrival_us[7] = 12_000_000.0
+    state._chart_burst_residual_seq[7] = 3
+    state._chart_df11_residual_seq[7] = 2
+    state._live_burst_residual_events[7] = deque([
+        {"event_id": "b1", "event_kind": "burst", "event_seq": 1, "beam_center_us": 10_000_000.0},
+        {"event_id": "b2", "event_kind": "burst", "event_seq": 2, "beam_center_us": 11_000_000.0},
+        {"event_id": "b3", "event_kind": "burst", "event_seq": 3, "beam_center_us": 12_000_000.0},
+    ])
+    state._live_df11_recorded_residual_events[7] = deque([
+        {
+            "event_id": "d1",
+            "event_kind": "df11",
+            "event_seq": 1,
+            "arrival_beast_us": 11_000_000.0,
+            "timing_class": "on_time",
+        },
+        {
+            "event_id": "d2",
+            "event_kind": "df11",
+            "event_seq": 2,
+            "arrival_beast_us": 12_000_000.0,
+            "timing_class": "early",
+        },
+    ])
+    monkeypatch.setattr(
+        state,
+        "get_burst_sync_timeline",
+        lambda *_args, **_kwargs: pytest.fail("incremental request rebuilt full chart history"),
+    )
+
+    payload = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=1,
+        since_df11_seq=1,
+        max_burst_points=20,
+        max_df11_points=20,
+    )
+
+    assert [event["event_seq"] for event in payload["recorded_observations"]] == [2, 3]
+    assert [event["event_seq"] for event in payload["recorded_df11_residual_observations"]] == [2]
+    assert payload["chart_cursors"] == {
+        "burst_seq": 3,
+        "df11_seq": 2,
+        "delta": True,
+        "reset_required": False,
+        "reset_reason": None,
+    }
+    assert payload["transport"]["source"] == "chart_history_delta"
+
+    same = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=1,
+        since_df11_seq=1,
+        max_burst_points=20,
+        max_df11_points=20,
+    )
+    assert same is payload
+    assert state.get_chart_history_last_cache_hit(7) is True
+
+    state._chart_burst_residual_seq[7] = 4
+    state._live_burst_residual_events[7].append(
+        {"event_id": "b4", "event_kind": "burst", "event_seq": 4, "beam_center_us": 12_500_000.0}
+    )
+    advanced_stream = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=1,
+        since_df11_seq=1,
+        max_burst_points=20,
+        max_df11_points=20,
+    )
+    assert advanced_stream is not payload
+    assert [event["event_seq"] for event in advanced_stream["recorded_observations"]] == [2, 3, 4]
+
+    newer_cursor = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=2,
+        since_df11_seq=2,
+        max_burst_points=20,
+        max_df11_points=20,
+    )
+    assert [event["event_seq"] for event in newer_cursor["recorded_observations"]] == [3, 4]
+    assert newer_cursor["recorded_df11_residual_observations"] == []
+
+
+@pytest.mark.parametrize(
+    ("since_burst_seq", "expected_reason"),
+    [
+        (1, "burst_cursor_gap"),
+        (6, "burst_cursor_ahead"),
+    ],
+)
+def test_chart_history_invalid_cursor_falls_back_to_explicit_full_bootstrap(
+    monkeypatch,
+    since_burst_seq,
+    expected_reason,
+):
+    state = RadarState()
+    state._chart_burst_residual_seq[7] = 5
+    state._live_burst_residual_events[7] = deque([
+        {"event_id": "b4", "event_kind": "burst", "event_seq": 4, "beam_center_us": 11_000_000.0},
+        {"event_id": "b5", "event_kind": "burst", "event_seq": 5, "beam_center_us": 12_000_000.0},
+    ])
+    monkeypatch.setattr(
+        state,
+        "get_burst_sync_timeline",
+        lambda *_args, **_kwargs: {
+            "recorded_observations": list(state._live_burst_residual_events[7]),
+            "recorded_df11_residual_observations": [],
+        },
+    )
+
+    payload = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=since_burst_seq,
+        since_df11_seq=0,
+        max_burst_points=20,
+        max_df11_points=20,
+    )
+
+    assert [event["event_seq"] for event in payload["recorded_observations"]] == [4, 5]
+    assert payload["chart_cursors"]["delta"] is False
+    assert payload["chart_cursors"]["reset_required"] is True
+    assert payload["chart_cursors"]["reset_reason"] == expected_reason
+    assert payload["transport"]["source"] == "chart_history"
+
+
+def test_chart_history_incremental_empty_stream_does_not_rebuild(monkeypatch):
+    state = RadarState()
+    monkeypatch.setattr(
+        state,
+        "get_burst_sync_timeline",
+        lambda *_args, **_kwargs: pytest.fail("empty cursor poll rebuilt full chart history"),
+    )
+
+    payload = state.get_chart_history(
+        7,
+        incremental=True,
+        since_burst_seq=0,
+        since_df11_seq=0,
+    )
+
+    assert payload["recorded_observations"] == []
+    assert payload["recorded_df11_residual_observations"] == []
+    assert payload["chart_cursors"]["delta"] is True
+
+
 def test_resolve_phase_anchor_state_population_demoted_keeps_mixed_fallback(monkeypatch):
     state = RadarState()
     existing = LiveSyncState(

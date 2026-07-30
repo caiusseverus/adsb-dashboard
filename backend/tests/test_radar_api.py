@@ -141,6 +141,59 @@ def test_get_iid_timeline_falls_back_to_go_evidence_when_burst_records_absent():
     assert rows["BBBBBB"]["arrivals_us"] == [10_500_000.0]
 
 
+def test_chart_history_endpoint_forwards_incremental_cursor_contract():
+    calls = []
+
+    class FakeState:
+        def get_chart_history(self, iid, **kwargs):
+            calls.append((iid, kwargs))
+            return {
+                "iid": iid,
+                "recorded_observations": [],
+                "recorded_df11_residual_observations": [],
+                "chart_cursors": {
+                    "burst_seq": 12,
+                    "df11_seq": 8,
+                    "delta": True,
+                    "reset_required": False,
+                },
+            }
+
+    prior_state = radar_api._state
+    radar_api._state = FakeState()
+    try:
+        payload = asyncio.run(radar_api.get_iid_chart_history(
+            iid=7,
+            window_s=300.0,
+            max_burst_points=1200,
+            max_df11_points=600,
+            mode="recorded",
+            basis="runtime_effective",
+            since_burst_seq=10,
+            since_df11_seq=6,
+            incremental=True,
+        ))
+    finally:
+        radar_api._state = prior_state
+
+    assert calls == [(
+        7,
+        {
+            "window_s": 300.0,
+            "max_burst_points": 1200,
+            "max_df11_points": 600,
+            "mode": "recorded",
+            "basis": "runtime_effective",
+            "since_burst_seq": 10,
+            "since_df11_seq": 6,
+            "incremental": True,
+        },
+    )]
+    assert payload["request"]["incremental"] is True
+    assert payload["request"]["since_burst_seq"] == 10
+    assert payload["request"]["since_df11_seq"] == 6
+
+
 def test_get_iid_sync_snapshot_reports_bootstrap_reason_and_consistent_source_labels(monkeypatch):
     import radar.sweep as sweep_module
 

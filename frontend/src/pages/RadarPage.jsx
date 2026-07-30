@@ -39,6 +39,12 @@ const RADAR_SYNC_WS_BASE = import.meta.env.PROD
   : 'ws://localhost:8000'
 const BURST_SYNC_POLL_MS = 1500
 const BURST_SYNC_ALIGNMENT_WINDOW_S = 300
+const CHART_BURST_POINTS_PER_PIXEL = 2
+const CHART_DF11_POINTS_PER_PIXEL = 1
+const CHART_MIN_BURST_POINTS = 480
+const CHART_MAX_BURST_POINTS = 2400
+const CHART_MIN_DF11_POINTS = 240
+const CHART_MAX_DF11_POINTS = 1200
 const BURST_SYNC_DF11_ON_TIME_THRESHOLD_DEG = 6
 const POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG = 6
 const RADAR_FIELD_PERSISTENCE_US = 3_000_000
@@ -731,31 +737,60 @@ function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
 
 function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points, mode, basis) {
   const [data, setData] = useState(null)
+  const cursorsRef = useRef({ burstSeq: 0, df11Seq: 0, bootstrapped: false })
 
   useEffect(() => {
     if (iid == null) {
       setData(null)
+      cursorsRef.current = { burstSeq: 0, df11Seq: 0, bootstrapped: false }
       return
     }
+    setData(null)
+    cursorsRef.current = { burstSeq: 0, df11Seq: 0, bootstrapped: false }
     const controller = new AbortController()
+    let inFlight = false
     async function poll() {
+      if (inFlight) return
+      inFlight = true
+      const cursor = cursorsRef.current
       const params = new URLSearchParams({
         window_s: String(windowS),
-        max_burst_points: String(maxBurstPoints ?? -1),
-        max_df11_points: String(maxDf11Points ?? -1),
+        max_burst_points: String(maxBurstPoints),
+        max_df11_points: String(maxDf11Points),
         mode: mode ?? 'recorded',
         basis: basis ?? 'runtime_effective',
       })
-      const d = await trackedRadarFetchJson(
-        `${API_BASE}/api/radar/iids/${iid}/chart-history?${params}`,
-        {
-          endpoint: 'chart_history',
-          trigger: 'iid_change_or_poll',
-          signal: controller.signal,
-        },
-      )
-      if (controller.signal.aborted || !d) return
-      setData(d)
+      if (cursor.bootstrapped && (mode ?? 'recorded') === 'recorded') {
+        params.set('incremental', 'true')
+        params.set('since_burst_seq', String(cursor.burstSeq))
+        params.set('since_df11_seq', String(cursor.df11Seq))
+      }
+      try {
+        const d = await trackedRadarFetchJson(
+          `${API_BASE}/api/radar/iids/${iid}/chart-history?${params}`,
+          {
+            endpoint: 'chart_history',
+            trigger: cursor.bootstrapped ? 'cursor_poll' : 'iid_change_or_bootstrap',
+            signal: controller.signal,
+          },
+        )
+        if (controller.signal.aborted || !d) return
+        setData(previous => mergeChartHistoryPayload(
+          previous,
+          d,
+          windowS,
+          maxBurstPoints,
+          maxDf11Points,
+        ))
+        const nextCursors = d.chart_cursors ?? {}
+        cursorsRef.current = {
+          burstSeq: Number(nextCursors.burst_seq ?? 0),
+          df11Seq: Number(nextCursors.df11_seq ?? 0),
+          bootstrapped: true,
+        }
+      } finally {
+        inFlight = false
+      }
     }
     poll()
     const id = setInterval(poll, BURST_SYNC_POLL_MS)
@@ -763,6 +798,84 @@ function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points, mode, basi
   }, [iid, windowS, maxBurstPoints, maxDf11Points, mode, basis])
 
   return { data }
+}
+
+function mergeChartEvents(existing, incoming, timeKey, windowS, maxPoints) {
+  const merged = new Map()
+  for (const event of [...(existing ?? []), ...(incoming ?? [])]) {
+    const eventUs = Number(event?.[timeKey] ?? 0)
+    if (!Number.isFinite(eventUs) || eventUs <= 0) continue
+    const key = String(
+      event?.event_id
+      ?? `${event?.event_kind ?? timeKey}:${event?.event_seq ?? 0}:${event?.icao ?? 'unknown'}:${eventUs}`,
+    )
+    merged.set(key, event)
+  }
+  const ordered = [...merged.values()].sort(
+    (left, right) => Number(left?.[timeKey] ?? 0) - Number(right?.[timeKey] ?? 0),
+  )
+  const latestUs = Number(ordered.at(-1)?.[timeKey] ?? 0)
+  const cutoffUs = latestUs > 0 ? latestUs - Number(windowS) * 1_000_000 : 0
+  const windowed = ordered.filter(event => Number(event?.[timeKey] ?? 0) >= cutoffUs)
+  return windowed.length > maxPoints ? windowed.slice(-maxPoints) : windowed
+}
+
+function mergeChartHistoryPayload(previous, incoming, windowS, maxBurstPoints, maxDf11Points) {
+  const cursors = incoming?.chart_cursors ?? {}
+  if (
+    !previous
+    || !cursors.delta
+    || cursors.reset_required
+    || previous.iid !== incoming.iid
+  ) {
+    return incoming
+  }
+  return {
+    ...previous,
+    ...incoming,
+    recorded_observations: mergeChartEvents(
+      previous.recorded_observations,
+      incoming.recorded_observations,
+      'beam_center_us',
+      windowS,
+      maxBurstPoints,
+    ),
+    recorded_df11_residual_observations: mergeChartEvents(
+      previous.recorded_df11_residual_observations,
+      incoming.recorded_df11_residual_observations,
+      'arrival_beast_us',
+      windowS,
+      maxDf11Points,
+    ),
+  }
+}
+
+function useChartPointBudgets() {
+  const calculate = useCallback(() => {
+    const viewportWidth = typeof window === 'undefined' ? 720 : window.innerWidth
+    const plotWidth = Math.max(320, Math.min(1200, viewportWidth - 96))
+    return {
+      burst: Math.max(
+        CHART_MIN_BURST_POINTS,
+        Math.min(CHART_MAX_BURST_POINTS, Math.round(plotWidth * CHART_BURST_POINTS_PER_PIXEL)),
+      ),
+      df11: Math.max(
+        CHART_MIN_DF11_POINTS,
+        Math.min(CHART_MAX_DF11_POINTS, Math.round(plotWidth * CHART_DF11_POINTS_PER_PIXEL)),
+      ),
+    }
+  }, [])
+  const [budgets, setBudgets] = useState(calculate)
+
+  useEffect(() => {
+    function update() {
+      setBudgets(calculate())
+    }
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [calculate])
+
+  return budgets
 }
 
 function useIidTimeline(iid, enabled, windowS = BURST_SYNC_ALIGNMENT_WINDOW_S) {
@@ -3074,6 +3187,7 @@ function RotationAlignmentPanel({
   onSelectIid,
   syncSnapshot,
   chartHistory,
+  chartPointBudgets,
   syncFeedStatus,
   timingPacket,
 }) {
@@ -3211,7 +3325,7 @@ function RotationAlignmentPanel({
       )
       const cutoffUs = horizonUs > 0 ? horizonUs - bufferWindowUs : 0
       let appended = 0
-      const mergeEvents = (existingEvents, incomingEvents, timestampGetter, eventKind) => {
+      const mergeEvents = (existingEvents, incomingEvents, timestampGetter, eventKind, maxPoints) => {
         const merged = new Map()
         for (const event of existingEvents) {
           const eventUs = timestampGetter(event)
@@ -3227,10 +3341,23 @@ function RotationAlignmentPanel({
           if (!merged.has(key)) appended += 1
           merged.set(key, event)
         }
-        return [...merged.values()].sort((a, b) => timestampGetter(a) - timestampGetter(b))
+        const ordered = [...merged.values()].sort((a, b) => timestampGetter(a) - timestampGetter(b))
+        return ordered.length > maxPoints ? ordered.slice(-maxPoints) : ordered
       }
-      const nextBursts = mergeEvents(prevForIid.bursts, rawRecordedObservations, burstTimestampUs, 'burst')
-      const nextDf11 = mergeEvents(prevForIid.df11, rawRecordedDf11ResidualDots, df11TimestampUs, 'df11')
+      const nextBursts = mergeEvents(
+        prevForIid.bursts,
+        rawRecordedObservations,
+        burstTimestampUs,
+        'burst',
+        chartPointBudgets?.burst ?? CHART_MAX_BURST_POINTS,
+      )
+      const nextDf11 = mergeEvents(
+        prevForIid.df11,
+        rawRecordedDf11ResidualDots,
+        df11TimestampUs,
+        'df11',
+        chartPointBudgets?.df11 ?? CHART_MAX_DF11_POINTS,
+      )
       const nextState = {
         iid,
         bursts: nextBursts,
@@ -3239,7 +3366,15 @@ function RotationAlignmentPanel({
       }
       return nextState
     })
-  }, [iid, rawRecordedDf11ResidualDots, rawRecordedObservations, bufferWindowUs, timingView?.nowUs])
+  }, [
+    iid,
+    rawRecordedDf11ResidualDots,
+    rawRecordedObservations,
+    bufferWindowUs,
+    timingView?.nowUs,
+    chartPointBudgets?.burst,
+    chartPointBudgets?.df11,
+  ])
 
   const bufferedRecordedEvents = recordedEventBuffer?.iid === iid
     ? recordedEventBuffer
@@ -6302,11 +6437,12 @@ export default function RadarPage() {
     selectedIid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
   )
+  const chartPointBudgets = useChartPointBudgets()
   const { data: chartHistory } = useChartHistory(
     selectedIid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
-    -1,
-    -1,
+    chartPointBudgets.burst,
+    chartPointBudgets.df11,
     'recorded',
   )
 
@@ -6416,6 +6552,7 @@ return (
             onSelectIid={handleSelectIid}
             syncSnapshot={syncSnapshot}
             chartHistory={chartHistory}
+            chartPointBudgets={chartPointBudgets}
             syncFeedStatus={syncFeedStatus}
             timingPacket={sharedTimingPacket}
           />

@@ -1446,6 +1446,7 @@ async def get_iid_chart_history(
     basis: str = Query(default="runtime_effective"),
     since_burst_seq: int = Query(default=0, ge=0),
     since_df11_seq: int = Query(default=0, ge=0),
+    incremental: bool = Query(default=False),
 ):
     """Bounded chart history endpoint — burst residuals, DF11 dots, diagnostics.
 
@@ -1472,6 +1473,7 @@ async def get_iid_chart_history(
             basis=basis,
             since_burst_seq=since_burst_seq,
             since_df11_seq=since_df11_seq,
+            incremental=incremental,
         )
         monitor = payload.get("population_residual_monitor")
         if isinstance(monitor, dict):
@@ -1491,6 +1493,7 @@ async def get_iid_chart_history(
             "basis": basis,
             "since_burst_seq": since_burst_seq,
             "since_df11_seq": since_df11_seq,
+            "incremental": incremental,
         }
         burst_count = len(payload.get("recorded_observations") or [])
         df11_count = len(payload.get("recorded_df11_residual_observations") or [])
