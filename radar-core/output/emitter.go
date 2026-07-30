@@ -1245,7 +1245,7 @@ func messageTypeLabel(msg interface{}) string {
 		return "FRAME_READY"
 	case *protocol.IIDState:
 		return "IID_STATE"
-	case *protocol.IIDStateCompact:
+	case *protocol.OperationalIIDStateMessage:
 		return "IID_STATE"
 	case *protocol.SnapshotResp:
 		return snapshotMessageLabel(snapshotScopeLabel(typed.Payload))

@@ -1005,14 +1005,16 @@ class RadarCoreClient:
         elif msg_type == P.MSG_IID_STATE:
             with self._stats_lock:
                 self._iid_states_received += 1
+            operational = d.get("op") if isinstance(d.get("op"), dict) else {}
             # Shadow-mode comparison logging for Stage 2/3 parity verification.
             log.debug(
-                "RadarCoreClient: IID_STATE iid=%d status=%s period_s=%s rpm=%s "
-                "sync_quality=%.2f n_burst_records=%d revision=%d",
-                d.get("i", "?"), d.get("st", "?"),
-                f"{d['p']:.4f}" if d.get("p") is not None else "None",
-                f"{d['rpm']:.2f}" if d.get("rpm") is not None else "None",
-                d.get("sq", 0.0), d.get("nb", 0), d.get("rv", 0),
+                "RadarCoreClient: IID_STATE iid=%s status=%s period_s=%s "
+                "usable=%s revision=%s",
+                d.get("i", operational.get("i", "?")),
+                d.get("st", operational.get("st", "?")),
+                d.get("p", operational.get("op")),
+                operational.get("u", d.get("su", False)),
+                d.get("rv", operational.get("rv", 0)),
             )
             if self._on_iid_state:
                 try:

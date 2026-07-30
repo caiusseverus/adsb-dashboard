@@ -201,9 +201,17 @@ type OperationalIIDState struct {
 
 type Op = OperationalIIDState
 
-// IIDState is emitted after each rotation model update for one IID.
-// Revision is a monotonically increasing counter per IID; Python discards
-// messages with a revision lower than the last seen.
+// OperationalIIDStateMessage is the live IID_STATE envelope. Deep diagnostic
+// state is available through snapshot requests instead of being repeated on
+// every operational update.
+type OperationalIIDStateMessage struct {
+	MsgType     uint8 `codec:"t"`
+	Operational Op    `codec:"op"`
+}
+
+// IIDState is the legacy full decode shape retained for rolling compatibility.
+// New live messages use OperationalIIDStateMessage. Revision is monotonically
+// increasing per IID; Python discards messages older than the last seen.
 type IIDState struct {
 	MsgType                                      uint8    `codec:"t"`
 	IID                                          uint8    `codec:"i"`
@@ -452,87 +460,6 @@ type IIDState struct {
 	NBurstRecords                                uint16   `codec:"nb"`
 	LastUpdated                                  float64  `codec:"lu"`
 	Revision                                     uint32   `codec:"rv"`
-}
-
-// IIDStateCompact is the default low-cost IID_STATE wire shape used in normal
-// runtime. It preserves operational and semantic-replay fields while omitting
-// deep investigation diagnostics.
-type IIDStateCompact struct {
-	MsgType                                uint8    `codec:"t"`
-	IID                                    uint8    `codec:"i"`
-	PeriodS                                *float64 `codec:"p"`
-	RPM                                    *float32 `codec:"rpm"`
-	Status                                 string   `codec:"st"`
-	RefICAO                                *uint32  `codec:"rc"`
-	SyncQuality                            float32  `codec:"sq"`
-	SyncStatePresent                       bool     `codec:"sp"`
-	SyncStateUsable                        bool     `codec:"su"`
-	SyncPeriodS                            *float64 `codec:"sps"`
-	SyncPhaseEpochUS                       *float64 `codec:"sep"`
-	SyncPhaseOffsetDeg                     *float64 `codec:"sod"`
-	SyncJitterDeg                          *float32 `codec:"sj"`
-	SyncResidualEMA                        *float32 `codec:"sre"`
-	SyncLastResidual                       *float32 `codec:"slr"`
-	SyncNFrames                            uint16   `codec:"snf"`
-	SyncNRejected                          uint16   `codec:"snr"`
-	SyncHoldover                           bool     `codec:"sh"`
-	PeriodSource                           string   `codec:"psrc"`
-	BasePeriodS                            *float64 `codec:"bps"`
-	PeriodDeltaS                           *float64 `codec:"pds"`
-	EffectivePeriodS                       *float64 `codec:"eps"`
-	RefinedState                           string   `codec:"rfs"`
-	RefinedStateReason                     string   `codec:"rfr"`
-	CandidateDeltaS                        *float64 `codec:"cdt"`
-	CandidateEffectivePeriodS              *float64 `codec:"cep"`
-	LockedDeltaS                           *float64 `codec:"ldt"`
-	LockedEffectivePeriodS                 *float64 `codec:"lep"`
-	DriftDeltaS                            *float64 `codec:"ddt"`
-	OperationalEffectivePeriodS            *float64 `codec:"oep"`
-	OperationalPeriodSource                string   `codec:"ops"`
-	CandidateDeltaDrivesOperationalPeriod  bool     `codec:"cdo"`
-	RefinedLockAcquired                    bool     `codec:"rla2"`
-	RefinedLockLost                        bool     `codec:"rll2"`
-	RefinedLockReason                      string   `codec:"rlr"`
-	RefinedLockLostReason                  string   `codec:"rllr"`
-	CandidateInternalGateFirstFailed       string   `codec:"cigf"`
-	CandidateLockEligible                  bool     `codec:"clke"`
-	HoldoverReason                         string   `codec:"shr"`
-	LastUpdateEpochRejectReason            string   `codec:"uel"`
-	LastUpdateEpochOutcome                 string   `codec:"ueou"`
-	GoSyncUnusableReason                   string   `codec:"gsur"`
-	GoHoldoverActive                       bool     `codec:"ghoa"`
-	GoHoldoverReason                       string   `codec:"ghor"`
-	GoReacquireExitDecision                string   `codec:"grxd"`
-	GoReacquireExitDecisionReason          string   `codec:"grxr"`
-	GoReacquireFirstFailedGate             string   `codec:"grfg"`
-	GoReacquireRefPositionPresent          bool     `codec:"grpp"`
-	GoReacquireRefPosAgeS                  *float64 `codec:"grpa"`
-	GoReacquireRefPosAgeLimitS             *float64 `codec:"gral"`
-	GoReacquireRefPosFresh                 bool     `codec:"grfr"`
-	GoOperationalReadyStreak               uint16   `codec:"gors"`
-	GoOperationalPromotionThreshold        uint16   `codec:"gopt"`
-	GoOperationalHysteresisDecision        string   `codec:"gohd"`
-	GoOperationalHysteresisReason          string   `codec:"gohr"`
-	GoOperationalHysteresisBlocking        bool     `codec:"gohb"`
-	GoOperationalHysteresisRequiredConsec  uint16   `codec:"gohrc"`
-	GoOperationalHysteresisCurrentConsec   uint16   `codec:"gohcc"`
-	GoOperationalHysteresisGateReady       bool     `codec:"gohg"`
-	GoOperationalHysteresisGateReason      string   `codec:"gohgr"`
-	GoReadinessState                       string   `codec:"grs"`
-	GoReadinessReason                      string   `codec:"grr"`
-	GoReadinessBlockingGate                string   `codec:"grbg"`
-	GoReadinessSourceVersion               string   `codec:"grsv"`
-	GoDF11VerificationState                string   `codec:"gdfs"`
-	GoDF11VerificationReason               string   `codec:"gdfr"`
-	GoDF11VerificationConfidence           string   `codec:"gdfc"`
-	GoDF11VerificationSampleCount          uint16   `codec:"gdfn"`
-	GoDF11VerificationScoreDelta           *float64 `codec:"gdfd"`
-	GoDF11VerificationBaseOnTimeCount      uint16   `codec:"gdfot"`
-	GoDF11VerificationCandidateOnTimeCount uint16   `codec:"gdfct"`
-	Operational                            Op       `codec:"op"`
-	NBurstRecords                          uint16   `codec:"nb"`
-	LastUpdated                            float64  `codec:"lu"`
-	Revision                               uint32   `codec:"rv"`
 }
 
 // SnapshotResp is the response to a SnapshotReq. Rejected requests retain the

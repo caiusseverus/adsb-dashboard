@@ -250,11 +250,12 @@ def test_radar_core_client_frame_ready_callback_and_stats():
     assert client.stats()["frames_received"] == 1
 
 
-def test_radar_core_client_iid_state_callback_and_stats():
+@pytest.mark.parametrize("op_only", [False, True])
+def test_radar_core_client_iid_state_callback_and_stats(op_only):
     states: list[dict] = []
     client = RadarCoreClient("/tmp/unused-radar-core.sock", on_iid_state=states.append)
 
-    msg = {
+    legacy_msg = {
         "t": P.MSG_IID_STATE,
         "i": 2,
         "st": "SINGLE_RADAR",
@@ -275,6 +276,20 @@ def test_radar_core_client_iid_state_callback_and_stats():
         "lu": 1000.0,
         "rv": 3,
     }
+    msg = (
+        {
+            "t": P.MSG_IID_STATE,
+            "op": {
+                "v": "radar_operational_iid_v1",
+                "i": 2,
+                "rv": 3,
+                "st": "SINGLE_RADAR",
+                "op": 4.0,
+                "u": True,
+            },
+        }
+        if op_only else legacy_msg
+    )
     client._handle_outbound(msg)
 
     assert states == [msg]

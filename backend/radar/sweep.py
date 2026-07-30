@@ -2035,6 +2035,40 @@ def _normalise_operational_iid_contract(
         return None
 
 
+def _go_sync_entry_from_operational_contract(
+    contract: dict,
+    previous: dict | None = None,
+) -> dict:
+    """Adapt the canonical live DTO to the existing internal sync model."""
+    operational_period_s = contract.get("operational_period_s")
+    base_period_s = contract.get("base_period_s")
+    period_delta_s = None
+    if operational_period_s is not None and base_period_s is not None:
+        period_delta_s = float(operational_period_s) - float(base_period_s)
+    entry = dict(previous or {})
+    entry.update({
+        "period_s": operational_period_s,
+        "phase_epoch_us": contract.get("phase_epoch_us"),
+        "phase_offset_deg": contract.get("phase_offset_deg"),
+        "usable": bool(contract.get("usable")),
+        "holdover": bool(contract.get("holdover")),
+        "last_updated": contract.get("updated_at"),
+        "period_source": contract.get("period_source"),
+        "base_period_s": base_period_s,
+        "period_delta_s": period_delta_s,
+        "effective_period_s": operational_period_s,
+        "candidate_effective_period_s": contract.get("candidate_period_s"),
+        "locked_effective_period_s": contract.get("locked_period_s"),
+        "operational_effective_period_s": operational_period_s,
+        "operational_period_source": contract.get("period_source"),
+        "go_readiness_state": contract.get("readiness_state"),
+        "go_readiness_reason": contract.get("readiness_reason"),
+        "go_readiness_blocking_gate": contract.get("readiness_blocking_gate"),
+        "operational_contract": contract,
+    })
+    return entry
+
+
 _SYNC_FIELD_SOURCE_MARKERS = {
     "readiness_state": "python_derived",
     "readiness_reason": "python_derived",
@@ -9873,12 +9907,25 @@ class RadarState:
         self._apply_go_handoff_state_locked(iid)
 
     def update_go_iid_state(self, iid_state: dict) -> None:
+        wire_contract = iid_state.get("op")
+        operational_envelope = (
+            isinstance(wire_contract, dict)
+            and set(iid_state).issubset({"t", "op"})
+        )
         try:
-            iid = int(iid_state["i"])
+            iid = int(
+                iid_state["i"]
+                if "i" in iid_state
+                else wire_contract["i"]
+            )
         except Exception:
             log.debug("RadarState: malformed radar-core IID_STATE ignored", exc_info=True)
             return
-        revision = int(iid_state.get("rv") or 0)
+        revision = int(
+            iid_state.get("rv")
+            or (wire_contract.get("rv") if isinstance(wire_contract, dict) else 0)
+            or 0
+        )
         with self._lock:
             if revision and revision < self._go_iid_state_revision.get(iid, 0):
                 return
@@ -9898,7 +9945,13 @@ class RadarState:
                     self._go_operational_contract_error_by_iid[iid] = "invalid_operational_contract"
                 else:
                     self._go_operational_contract_error_by_iid.pop(iid, None)
-            go_sync = self._normalise_go_sync_state({
+            go_sync_entry = (
+                _go_sync_entry_from_operational_contract(
+                    operational_contract,
+                    self._go_sync_states_by_iid.get(iid),
+                )
+                if operational_envelope and operational_contract is not None
+                else {
                 "sync_state_present": iid_state.get("sp"),
                 "sync_state_usable": iid_state.get("su"),
                 "sync_period_s": iid_state.get("sps"),
@@ -10136,8 +10189,20 @@ class RadarState:
                 "quality_effective_status": iid_state.get("qes"),
                 "quality_original_value": iid_state.get("qov"),
                 "quality_effective_value": iid_state.get("qef"),
-                "operational_contract": operational_contract,
-            })
+                    "operational_contract": operational_contract,
+                }
+            )
+            go_sync = (
+                go_sync_entry
+                if operational_envelope and operational_contract is not None
+                else self._normalise_go_sync_state(go_sync_entry)
+            )
+            if (
+                operational_envelope
+                and operational_contract is not None
+                and not operational_contract["phase_timing_usable"]
+            ):
+                go_sync = None
             if go_sync is not None:
                 # Carry forward last_update_epoch_* exclusion counters from any
                 # previously-stored go_sync when the compact protocol IIDState

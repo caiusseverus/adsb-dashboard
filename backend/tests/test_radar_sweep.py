@@ -5447,6 +5447,79 @@ def test_operational_iid_contract_bypasses_python_handoff_and_readiness_derivati
     assert mirrored["operational_contract"]["period_authority"] == "go_refined"
 
 
+def test_op_only_iid_envelope_bypasses_legacy_projection_and_preserves_diagnostics(monkeypatch):
+    state = RadarState()
+    state._models[40] = RadarIID(
+        iid=40,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        primary_support_count=8,
+    )
+    state.update_go_iid_state({
+        "i": 40,
+        "sp": True,
+        "su": True,
+        "sps": 4.0,
+        "sep": 900.0,
+        "sod": 9.0,
+        "sq": 0.87,
+        "sj": 1.25,
+        "sre": 2.5,
+        "snf": 12,
+        "sh": False,
+        "lu": 1900.0,
+        "rv": 1,
+        "bps": 4.0,
+        "eps": 4.0,
+    })
+    monkeypatch.setattr(
+        state,
+        "_normalise_go_sync_state",
+        lambda _entry: pytest.fail("op-only envelope used legacy projection"),
+    )
+    contract = _operational_iid_contract(iid=40, revision=2)
+
+    state.update_go_iid_state({"t": 12, "op": contract})
+
+    mirrored = state.get_go_live_sync_state(40)
+    sync = state.get_live_sync_state(40)
+    assert mirrored["period_s"] == pytest.approx(4.0005)
+    assert mirrored["sync_quality"] == pytest.approx(0.87)
+    assert mirrored["sync_jitter_deg"] == pytest.approx(1.25)
+    assert mirrored["n_sync_frames"] == 12
+    assert sync is not None
+    assert sync.period_s == pytest.approx(4.0005)
+    assert sync.handoff_state == "GO_REFINED_READY"
+    assert sync.period_authority == "go_refined"
+
+
+def test_op_only_iid_envelope_rejects_stale_revision_and_invalid_version():
+    state = RadarState()
+    state._models[41] = RadarIID(
+        iid=41,
+        status="SINGLE_RADAR",
+        period_s=4.0,
+        primary_support_count=8,
+    )
+    current = _operational_iid_contract(iid=41, revision=3)
+    state.update_go_iid_state({"t": 12, "op": current})
+    stale = {
+        **_operational_iid_contract(iid=41, revision=2),
+        "op": 4.25,
+    }
+
+    state.update_go_iid_state({"t": 12, "op": stale})
+
+    assert state.get_go_live_sync_state(41)["period_s"] == pytest.approx(4.0005)
+    invalid = {
+        **_operational_iid_contract(iid=42, revision=1),
+        "v": "radar_operational_iid_v2",
+    }
+    state.update_go_iid_state({"t": 12, "op": invalid})
+    assert state._go_operational_contract_error_by_iid[42] == "invalid_operational_contract"
+    assert state.is_go_operational(42) is False
+
+
 def test_operational_iid_contract_fails_closed_before_go_promotion():
     state = RadarState()
     state._models[37] = RadarIID(

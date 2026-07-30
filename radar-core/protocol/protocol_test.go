@@ -679,6 +679,43 @@ func TestPeekMessageTypeRawBeastBatch(t *testing.T) {
 	}
 }
 
+func TestOperationalIIDStateEnvelopeRoundTrip(t *testing.T) {
+	period := 4.001
+	original := &protocol.OperationalIIDStateMessage{
+		MsgType: protocol.MsgIIDState,
+		Operational: protocol.OperationalIIDState{
+			Version:            "radar_operational_iid_v1",
+			IID:                7,
+			Revision:           42,
+			RotationStatus:     "SINGLE_RADAR",
+			OperationalPeriodS: &period,
+			ReadinessState:     "operational",
+			ReadinessReason:    "go_runtime_operational",
+			UpdatedAt:          1234.5,
+		},
+	}
+	payload, err := protocol.Encode(original)
+	if err != nil {
+		t.Fatalf("Encode failed: %v", err)
+	}
+	decoded, err := protocol.Decode(payload)
+	if err != nil {
+		t.Fatalf("Decode failed: %v", err)
+	}
+	got, ok := decoded.(*protocol.IIDState)
+	if !ok {
+		t.Fatalf("decoded type=%T want *protocol.IIDState", decoded)
+	}
+	if got.MsgType != protocol.MsgIIDState ||
+		got.Operational.Version != original.Operational.Version ||
+		got.Operational.IID != original.Operational.IID ||
+		got.Operational.Revision != original.Operational.Revision ||
+		got.Operational.OperationalPeriodS == nil ||
+		*got.Operational.OperationalPeriodS != period {
+		t.Fatalf("decoded operational envelope=%+v", got)
+	}
+}
+
 // TestFraming verifies that WriteFrame / ReadFrame round-trip arbitrary payloads.
 func TestFraming(t *testing.T) {
 	cases := [][]byte{

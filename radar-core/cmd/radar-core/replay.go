@@ -33,33 +33,33 @@ var replayIgnoredFields = []string{
 }
 
 type replayFixture struct {
-	Version     int              `json:"version"`
-	Description string           `json:"description,omitempty"`
-	StartUnixS  float64          `json:"start_unix_s"`
-	Steps       []replayStep     `json:"steps"`
-	Metadata    map[string]any   `json:"metadata,omitempty"`
-	Limitations []string         `json:"limitations,omitempty"`
+	Version     int            `json:"version"`
+	Description string         `json:"description,omitempty"`
+	StartUnixS  float64        `json:"start_unix_s"`
+	Steps       []replayStep   `json:"steps"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+	Limitations []string       `json:"limitations,omitempty"`
 }
 
 type replayStep struct {
-	Kind           string             `json:"kind"`
-	Label          string             `json:"label,omitempty"`
-	AtUnixS        *float64           `json:"at_unix_s,omitempty"`
-	AdvanceMS      *float64           `json:"advance_ms,omitempty"`
-	Capture        bool               `json:"capture,omitempty"`
-	SeedProfile    string             `json:"seed_profile,omitempty"`
-	IID            *uint8             `json:"iid,omitempty"`
-	ICAO           *uint32            `json:"icao,omitempty"`
-	ArrivalUS      *float64           `json:"arrival_us,omitempty"`
-	SignalDBFS     *float32           `json:"signal_dbfs,omitempty"`
-	Lat            *float64           `json:"lat,omitempty"`
-	Lon            *float64           `json:"lon,omitempty"`
-	AltFt          *int32             `json:"alt_ft,omitempty"`
-	TS             *float64           `json:"ts,omitempty"`
-	Key            string             `json:"key,omitempty"`
-	Value          any                `json:"value,omitempty"`
-	Events         []replayRadarEvent `json:"events,omitempty"`
-	ReferenceICAO  *uint32            `json:"reference_icao,omitempty"`
+	Kind          string             `json:"kind"`
+	Label         string             `json:"label,omitempty"`
+	AtUnixS       *float64           `json:"at_unix_s,omitempty"`
+	AdvanceMS     *float64           `json:"advance_ms,omitempty"`
+	Capture       bool               `json:"capture,omitempty"`
+	SeedProfile   string             `json:"seed_profile,omitempty"`
+	IID           *uint8             `json:"iid,omitempty"`
+	ICAO          *uint32            `json:"icao,omitempty"`
+	ArrivalUS     *float64           `json:"arrival_us,omitempty"`
+	SignalDBFS    *float32           `json:"signal_dbfs,omitempty"`
+	Lat           *float64           `json:"lat,omitempty"`
+	Lon           *float64           `json:"lon,omitempty"`
+	AltFt         *int32             `json:"alt_ft,omitempty"`
+	TS            *float64           `json:"ts,omitempty"`
+	Key           string             `json:"key,omitempty"`
+	Value         any                `json:"value,omitempty"`
+	Events        []replayRadarEvent `json:"events,omitempty"`
+	ReferenceICAO *uint32            `json:"reference_icao,omitempty"`
 }
 
 type replayRadarEvent struct {
@@ -70,12 +70,12 @@ type replayRadarEvent struct {
 }
 
 type semanticOutput struct {
-	FixturePath  string               `json:"fixture_path"`
-	Description  string               `json:"description,omitempty"`
-	Ignored      []string             `json:"ignored_fields"`
-	Limitations  []string             `json:"limitations"`
-	Checkpoints  []semanticCheckpoint `json:"checkpoints"`
-	Emissions    []semanticEmission   `json:"emissions"`
+	FixturePath string               `json:"fixture_path"`
+	Description string               `json:"description,omitempty"`
+	Ignored     []string             `json:"ignored_fields"`
+	Limitations []string             `json:"limitations"`
+	Checkpoints []semanticCheckpoint `json:"checkpoints"`
+	Emissions   []semanticEmission   `json:"emissions"`
 }
 
 type semanticCheckpoint struct {
@@ -86,96 +86,69 @@ type semanticCheckpoint struct {
 }
 
 type semanticEmission struct {
-	StepIndex int              `json:"step_index"`
-	IID       uint8            `json:"iid"`
-	Fields    semanticEmitted  `json:"fields"`
+	StepIndex int             `json:"step_index"`
+	IID       uint8           `json:"iid"`
+	Fields    semanticEmitted `json:"fields"`
 }
 
 type semanticIIDState struct {
-	IID                                  uint8   `json:"iid"`
-	Status                               string  `json:"status"`
-	PeriodS                              float64 `json:"period_s"`
-	PeriodSource                         string  `json:"period_source"`
-	OperationalPeriodS                   float64 `json:"operational_period_s"`
-	OperationalPeriodSource              string  `json:"operational_period_source"`
-	RefinedState                         string  `json:"refined_state"`
-	RefinedStateReason                   string  `json:"refined_state_reason"`
-	CandidateDeltaS                      float64 `json:"candidate_delta_s"`
-	LockedDeltaS                         float64 `json:"locked_delta_s"`
-	CandidateLockEligible                bool    `json:"candidate_lock_eligible"`
-	CandidateInternalGateFirstFailed     string  `json:"candidate_internal_gate_first_failed"`
-	Holdover                             bool    `json:"holdover"`
-	HoldoverReason                       string  `json:"holdover_reason"`
-	ReacquireDecision                    string  `json:"reacquire_decision"`
-	ReacquireDecisionReason              string  `json:"reacquire_decision_reason"`
-	ReacquireFirstFailedGate             string  `json:"reacquire_first_failed_gate"`
-	HardResidualRejects                  uint64  `json:"hard_residual_rejects"`
-	HardBoundReason                      string  `json:"hard_bound_reason"`
-	DF11VerificationState                string  `json:"df11_verification_state"`
-	DF11VerificationReason               string  `json:"df11_verification_reason"`
-	DF11VerificationConfidence           string  `json:"df11_verification_confidence"`
-	DF11VerificationSampleCount          int     `json:"df11_verification_sample_count"`
-	DF11VerificationScoreDelta           float64 `json:"df11_verification_score_delta"`
-	GoReadinessState                     string  `json:"go_readiness_state"`
-	GoReadinessReason                    string  `json:"go_readiness_reason"`
-	GoReadinessBlockingGate              string  `json:"go_readiness_blocking_gate"`
-	RefinedLockAcquired                  bool    `json:"refined_lock_acquired"`
-	RefinedLockLost                      bool    `json:"refined_lock_lost"`
-	RefinedLockReason                    string  `json:"refined_lock_reason"`
-	RefinedLockLostReason                string  `json:"refined_lock_lost_reason"`
-	SyncHoldover                         bool    `json:"sync_holdover"`
-	LastUpdateEpochRejectReason          string  `json:"last_update_epoch_reject_reason"`
-	LastUpdateEpochOutcome               string  `json:"last_update_epoch_outcome"`
-	RefinedDegradedReason                string  `json:"refined_degraded_reason"`
-	RefinementStatusRaw                  string  `json:"refinement_status_raw"`
-	RefinementStatusDisplay              string  `json:"refinement_status_display"`
-	RefinementGateFirstFailed            string  `json:"refinement_gate_first_failed"`
-	ReacquireSupportObservationCount     int     `json:"reacquire_support_observation_count"`
-	ReacquireSupportICAOCount            int     `json:"reacquire_support_icao_count"`
+	IID                              uint8   `json:"iid"`
+	Status                           string  `json:"status"`
+	PeriodS                          float64 `json:"period_s"`
+	PeriodSource                     string  `json:"period_source"`
+	OperationalPeriodS               float64 `json:"operational_period_s"`
+	OperationalPeriodSource          string  `json:"operational_period_source"`
+	RefinedState                     string  `json:"refined_state"`
+	RefinedStateReason               string  `json:"refined_state_reason"`
+	CandidateDeltaS                  float64 `json:"candidate_delta_s"`
+	LockedDeltaS                     float64 `json:"locked_delta_s"`
+	CandidateLockEligible            bool    `json:"candidate_lock_eligible"`
+	CandidateInternalGateFirstFailed string  `json:"candidate_internal_gate_first_failed"`
+	Holdover                         bool    `json:"holdover"`
+	HoldoverReason                   string  `json:"holdover_reason"`
+	ReacquireDecision                string  `json:"reacquire_decision"`
+	ReacquireDecisionReason          string  `json:"reacquire_decision_reason"`
+	ReacquireFirstFailedGate         string  `json:"reacquire_first_failed_gate"`
+	HardResidualRejects              uint64  `json:"hard_residual_rejects"`
+	HardBoundReason                  string  `json:"hard_bound_reason"`
+	DF11VerificationState            string  `json:"df11_verification_state"`
+	DF11VerificationReason           string  `json:"df11_verification_reason"`
+	DF11VerificationConfidence       string  `json:"df11_verification_confidence"`
+	DF11VerificationSampleCount      int     `json:"df11_verification_sample_count"`
+	DF11VerificationScoreDelta       float64 `json:"df11_verification_score_delta"`
+	GoReadinessState                 string  `json:"go_readiness_state"`
+	GoReadinessReason                string  `json:"go_readiness_reason"`
+	GoReadinessBlockingGate          string  `json:"go_readiness_blocking_gate"`
+	RefinedLockAcquired              bool    `json:"refined_lock_acquired"`
+	RefinedLockLost                  bool    `json:"refined_lock_lost"`
+	RefinedLockReason                string  `json:"refined_lock_reason"`
+	RefinedLockLostReason            string  `json:"refined_lock_lost_reason"`
+	SyncHoldover                     bool    `json:"sync_holdover"`
+	LastUpdateEpochRejectReason      string  `json:"last_update_epoch_reject_reason"`
+	LastUpdateEpochOutcome           string  `json:"last_update_epoch_outcome"`
+	RefinedDegradedReason            string  `json:"refined_degraded_reason"`
+	RefinementStatusRaw              string  `json:"refinement_status_raw"`
+	RefinementStatusDisplay          string  `json:"refinement_status_display"`
+	RefinementGateFirstFailed        string  `json:"refinement_gate_first_failed"`
+	ReacquireSupportObservationCount int     `json:"reacquire_support_observation_count"`
+	ReacquireSupportICAOCount        int     `json:"reacquire_support_icao_count"`
 }
 
 type semanticEmitted struct {
-	Revision                             uint32  `json:"revision"`
-	Status                               string  `json:"status"`
-	PeriodS                              float64 `json:"period_s"`
-	PeriodSource                         string  `json:"period_source"`
-	OperationalPeriodS                   float64 `json:"operational_period_s"`
-	OperationalPeriodSource              string  `json:"operational_period_source"`
-	RefinedState                         string  `json:"refined_state"`
-	RefinedStateReason                   string  `json:"refined_state_reason"`
-	CandidateDeltaS                      float64 `json:"candidate_delta_s"`
-	LockedDeltaS                         float64 `json:"locked_delta_s"`
-	CandidateLockEligible                bool    `json:"candidate_lock_eligible"`
-	CandidateInternalGateFirstFailed     string  `json:"candidate_internal_gate_first_failed"`
-	HoldoverReason                       string  `json:"holdover_reason"`
-	ReacquireDecision                    string  `json:"reacquire_decision"`
-	ReacquireDecisionReason              string  `json:"reacquire_decision_reason"`
-	ReacquireFirstFailedGate             string  `json:"reacquire_first_failed_gate"`
-	DF11VerificationState                string  `json:"df11_verification_state"`
-	DF11VerificationReason               string  `json:"df11_verification_reason"`
-	DF11VerificationConfidence           string  `json:"df11_verification_confidence"`
-	DF11VerificationSampleCount          uint16  `json:"df11_verification_sample_count"`
-	DF11VerificationScoreDelta           float64 `json:"df11_verification_score_delta"`
-	GoReadinessState                     string  `json:"go_readiness_state"`
-	GoReadinessReason                    string  `json:"go_readiness_reason"`
-	GoReadinessBlockingGate              string  `json:"go_readiness_blocking_gate"`
-	RefinedLockAcquired                  bool    `json:"refined_lock_acquired"`
-	RefinedLockLost                      bool    `json:"refined_lock_lost"`
-	RefinedLockReason                    string  `json:"refined_lock_reason"`
-	RefinedLockLostReason                string  `json:"refined_lock_lost_reason"`
-	SyncHoldover                         bool    `json:"sync_holdover"`
-	LastUpdateEpochRejectReason          string  `json:"last_update_epoch_reject_reason"`
-	LastUpdateEpochOutcome               string  `json:"last_update_epoch_outcome"`
+	Revision                uint32  `json:"revision"`
+	Status                  string  `json:"status"`
+	OperationalPeriodS      float64 `json:"operational_period_s"`
+	OperationalPeriodSource string  `json:"operational_period_source"`
 }
 
 type replayDiff struct {
-	MatchedRows      int            `json:"matched_rows"`
-	MismatchedRows   int            `json:"mismatched_rows"`
-	FirstMismatch    string         `json:"first_mismatch,omitempty"`
-	FieldSummary     map[string]int `json:"field_mismatch_summary"`
-	PerIIDSummary    map[string]int `json:"per_iid_mismatch_summary"`
-	IgnoredFields    []string       `json:"allowed_ignored_fields"`
-	Details          []string       `json:"details,omitempty"`
+	MatchedRows    int            `json:"matched_rows"`
+	MismatchedRows int            `json:"mismatched_rows"`
+	FirstMismatch  string         `json:"first_mismatch,omitempty"`
+	FieldSummary   map[string]int `json:"field_mismatch_summary"`
+	PerIIDSummary  map[string]int `json:"per_iid_mismatch_summary"`
+	IgnoredFields  []string       `json:"allowed_ignored_fields"`
+	Details        []string       `json:"details,omitempty"`
 }
 
 type replayCaptureConn struct {
@@ -575,41 +548,15 @@ func decodeReplayEmissions(raw []byte, offset int, stepIndex int) ([]semanticEmi
 		if !ok {
 			continue
 		}
+		operational := iidMsg.Operational
 		emissions = append(emissions, semanticEmission{
 			StepIndex: stepIndex,
-			IID:       iidMsg.IID,
+			IID:       operational.IID,
 			Fields: semanticEmitted{
-				Revision:                         iidMsg.Revision,
-				Status:                           iidMsg.Status,
-				PeriodS:                          derefFloat(iidMsg.PeriodS),
-				PeriodSource:                     iidMsg.PeriodSource,
-				OperationalPeriodS:               derefFloat(iidMsg.OperationalEffectivePeriodS),
-				OperationalPeriodSource:          iidMsg.OperationalPeriodSource,
-				RefinedState:                     iidMsg.RefinedState,
-				RefinedStateReason:               iidMsg.RefinedStateReason,
-				CandidateDeltaS:                  derefFloat(iidMsg.CandidateDeltaS),
-				LockedDeltaS:                     derefFloat(iidMsg.LockedDeltaS),
-				CandidateLockEligible:            iidMsg.CandidateLockEligible,
-				CandidateInternalGateFirstFailed: iidMsg.CandidateInternalGateFirstFailed,
-				HoldoverReason:                   iidMsg.HoldoverReason,
-				ReacquireDecision:                iidMsg.GoReacquireExitDecision,
-				ReacquireDecisionReason:          iidMsg.GoReacquireExitDecisionReason,
-				ReacquireFirstFailedGate:         iidMsg.GoReacquireFirstFailedGate,
-				DF11VerificationState:            iidMsg.GoDF11VerificationState,
-				DF11VerificationReason:           iidMsg.GoDF11VerificationReason,
-				DF11VerificationConfidence:       iidMsg.GoDF11VerificationConfidence,
-				DF11VerificationSampleCount:      iidMsg.GoDF11VerificationSampleCount,
-				DF11VerificationScoreDelta:       derefFloat(iidMsg.GoDF11VerificationScoreDelta),
-				GoReadinessState:                 iidMsg.GoReadinessState,
-				GoReadinessReason:                iidMsg.GoReadinessReason,
-				GoReadinessBlockingGate:          iidMsg.GoReadinessBlockingGate,
-				RefinedLockAcquired:              iidMsg.RefinedLockAcquired,
-				RefinedLockLost:                  iidMsg.RefinedLockLost,
-				RefinedLockReason:                iidMsg.RefinedLockReason,
-				RefinedLockLostReason:            iidMsg.RefinedLockLostReason,
-				SyncHoldover:                     iidMsg.SyncHoldover,
-				LastUpdateEpochRejectReason:      iidMsg.LastUpdateEpochRejectReason,
-				LastUpdateEpochOutcome:           iidMsg.LastUpdateEpochOutcome,
+				Revision:                operational.Revision,
+				Status:                  operational.RotationStatus,
+				OperationalPeriodS:      derefFloat(operational.OperationalPeriodS),
+				OperationalPeriodSource: operational.PeriodSource,
 			},
 		})
 	}

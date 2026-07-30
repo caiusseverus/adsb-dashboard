@@ -1249,52 +1249,29 @@ func benchmarkReadyEngine() *engine {
 	return e
 }
 
-func TestEmitIIDStateMatchesLegacySnapshotsForCompactAndDeep(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		deep string
-	}{
-		{name: "compact"},
-		{name: "deep", deep: "1"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deep)
+func TestEmitIIDStateUsesOperationalEnvelopeForAllDiagnosticModes(t *testing.T) {
+	for _, deep := range []string{"", "1"} {
+		t.Run("deep="+deep, func(t *testing.T) {
+			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", deep)
 			e := benchmarkReadyEngine()
 			defer e.writer.Close()
 			s := e.states[7]
-			s.Sync.SyncJitterDeg = 1.25
-			s.Sync.ResidualEMA = -2.5
-			s.Sync.LastResidualDeg = 3.75
-			s.Sync.NSyncFrames = 23
-			s.Sync.NRejectedFrames = 4
-			s.Sync.FitObservationCount = 19
 			s.Sync.CandidateDeltaS = 0.0125
 			s.Sync.PeriodDeltaS = 0.0125
 			s.Sync.CandidateEffectivePeriodS = 4.0125
-
-			legacyStatus, legacyPeriod, legacyRPM, _ := s.Snapshot()
-			legacyQuality, legacyRef := s.SyncSnapshot()
-			legacySyncPresent,
-				legacySyncUsable,
-				legacySyncPeriod,
-				legacyPhaseEpoch,
-				legacyPhaseOffset,
-				legacyJitter,
-				legacyResidualEMA,
-				legacyLastResidual,
-				legacyNFrames,
-				legacyNRejected,
-				legacyHoldover := s.SyncProtocolSnapshot()
-			legacyDebug := s.DebugStateSnapshotForEmission()
-
+			expected := s.EmissionSnapshot()
 			conn := &captureConn{}
 			e.writer.SetConn(conn)
-			e.emitIIDState(7, s, 64)
-			waitForCompleteFrames(t, conn, 1)
 
+			e.emitIIDState(7, s, 64)
+
+			waitForCompleteFrames(t, conn, 1)
 			frameBytes, err := protocol.ReadFrame(bytes.NewReader(conn.Bytes()))
 			if err != nil {
 				t.Fatalf("ReadFrame failed: %v", err)
+			}
+			if len(frameBytes) > 768 {
+				t.Fatalf("operational IID_STATE payload=%d bytes want <=768", len(frameBytes))
 			}
 			decoded, err := protocol.Decode(frameBytes)
 			if err != nil {
@@ -1304,146 +1281,48 @@ func TestEmitIIDStateMatchesLegacySnapshotsForCompactAndDeep(t *testing.T) {
 			if !ok {
 				t.Fatalf("decoded message type %T, want *protocol.IIDState", decoded)
 			}
-
-			assertFloat64Ptr := func(name string, got, want *float64) {
-				t.Helper()
-				if got == nil || want == nil {
-					if got != nil || want != nil {
-						t.Fatalf("%s=%v want %v", name, got, want)
-					}
-					return
-				}
-				if math.Float64bits(*got) != math.Float64bits(*want) {
-					t.Fatalf("%s=%.12f want %.12f", name, *got, *want)
-				}
+			op := msg.Operational
+			if op.Version != operationalIIDStateVersion || op.IID != 7 || op.Revision != 1 {
+				t.Fatalf("operational identity=%+v", op)
 			}
-			assertFloat32Ptr := func(name string, got, want *float32) {
-				t.Helper()
-				if got == nil || want == nil {
-					if got != nil || want != nil {
-						t.Fatalf("%s=%v want %v", name, got, want)
-					}
-					return
-				}
-				if math.Float32bits(*got) != math.Float32bits(*want) {
-					t.Fatalf("%s=%.7f want %.7f", name, *got, *want)
-				}
+			if op.RotationStatus != expected.Status ||
+				op.BasePeriodS == nil ||
+				*op.BasePeriodS != expected.BasePeriodS {
+				t.Fatalf("operational rotation/period=%+v", op)
 			}
-
-			if msg.Status != legacyStatus {
-				t.Fatalf("Status=%q want %q", msg.Status, legacyStatus)
-			}
-			assertFloat64Ptr("PeriodS", msg.PeriodS, legacyPeriod)
-			if legacyRPM == nil {
-				if msg.RPM != nil {
-					t.Fatalf("RPM=%v want nil", msg.RPM)
-				}
-			} else if msg.RPM == nil || *msg.RPM != float32(*legacyRPM) {
-				t.Fatalf("RPM=%v want %.7f", msg.RPM, float32(*legacyRPM))
-			}
-			if legacyRef == nil {
-				if msg.RefICAO != nil {
-					t.Fatalf("RefICAO=%v want nil", msg.RefICAO)
-				}
-			} else if msg.RefICAO == nil || *msg.RefICAO != *legacyRef {
-				t.Fatalf("RefICAO=%v want %06X", msg.RefICAO, *legacyRef)
-			}
-			if msg.SyncQuality != legacyQuality ||
-				msg.SyncStatePresent != legacySyncPresent ||
-				msg.SyncStateUsable != legacySyncUsable ||
-				msg.SyncHoldover != legacyHoldover {
+			if op.CandidatePeriodS == nil ||
+				*op.CandidatePeriodS != expected.CandidateEffectivePeriodS {
 				t.Fatalf(
-					"sync flags=(%.3f,%v,%v,%v) want (%.3f,%v,%v,%v)",
-					msg.SyncQuality,
-					msg.SyncStatePresent,
-					msg.SyncStateUsable,
-					msg.SyncHoldover,
-					legacyQuality,
-					legacySyncPresent,
-					legacySyncUsable,
-					legacyHoldover,
+					"candidate period=%v want %.12f",
+					op.CandidatePeriodS,
+					expected.CandidateEffectivePeriodS,
 				)
 			}
-			assertFloat64Ptr("SyncPeriodS", msg.SyncPeriodS, legacySyncPeriod)
-			assertFloat64Ptr("SyncPhaseEpochUS", msg.SyncPhaseEpochUS, legacyPhaseEpoch)
-			assertFloat64Ptr("SyncPhaseOffsetDeg", msg.SyncPhaseOffsetDeg, legacyPhaseOffset)
-			assertFloat32Ptr("SyncJitterDeg", msg.SyncJitterDeg, legacyJitter)
-			assertFloat32Ptr("SyncResidualEMA", msg.SyncResidualEMA, legacyResidualEMA)
-			assertFloat32Ptr("SyncLastResidual", msg.SyncLastResidual, legacyLastResidual)
-			if msg.SyncNFrames != legacyNFrames || msg.SyncNRejected != legacyNRejected {
-				t.Fatalf(
-					"sync counts=(%d,%d) want (%d,%d)",
-					msg.SyncNFrames,
-					msg.SyncNRejected,
-					legacyNFrames,
-					legacyNRejected,
-				)
-			}
-			if msg.BasePeriodS == nil || *msg.BasePeriodS != legacyDebug.BasePeriodS {
-				t.Fatalf("BasePeriodS=%v want %.12f", msg.BasePeriodS, legacyDebug.BasePeriodS)
-			}
-			if msg.CandidateDeltaS == nil || *msg.CandidateDeltaS != legacyDebug.CandidateDeltaS {
-				t.Fatalf("CandidateDeltaS=%v want %.12f", msg.CandidateDeltaS, legacyDebug.CandidateDeltaS)
-			}
-			if msg.Operational.Version != operationalIIDStateVersion ||
-				msg.Operational.IID != msg.IID ||
-				msg.Operational.Revision != msg.Revision {
-				t.Fatalf("operational contract identity=%+v outer=%d/%d", msg.Operational, msg.IID, msg.Revision)
-			}
-			if msg.Operational.OwnerEnabled ||
-				msg.Operational.Operational ||
-				msg.Operational.ReadinessState != "unavailable" ||
-				msg.Operational.ReadinessReason != "operational_refiner_disabled" {
-				t.Fatalf("default operational contract=%+v", msg.Operational)
-			}
-			assertFloat64Ptr("Operational.BasePeriodS", msg.Operational.BasePeriodS, &legacyDebug.BasePeriodS)
-
 			raw := decodeRawFrameMap(t, conn.Bytes())
-			switch raw["op"].(type) {
-			case map[string]interface{}, map[interface{}]interface{}:
-			default:
-				t.Fatalf("raw operational contract missing or malformed: %T", raw["op"])
-			}
-			_, hasFitCount := raw["foc"]
-			if hasFitCount != (tc.deep == "1") {
-				t.Fatalf("fit observation field present=%v deep=%q", hasFitCount, tc.deep)
-			}
-			if tc.deep == "1" && msg.FitObservationCount != uint16(legacyDebug.FitObservationCount) {
-				t.Fatalf(
-					"FitObservationCount=%d want %d",
-					msg.FitObservationCount,
-					legacyDebug.FitObservationCount,
-				)
+			if len(raw) != 2 || raw["t"] == nil || raw["op"] == nil {
+				t.Fatalf("live IID_STATE keys=%v want only t/op", raw)
 			}
 		})
 	}
 }
 
-func TestEmitIIDStateSnapshotBackedFieldsRemainStableAfterStateMutation(t *testing.T) {
+func TestEmitIIDStateOperationalSnapshotRemainsStableAfterMutation(t *testing.T) {
 	e := benchmarkReadyEngine()
 	s := e.states[7]
 	conn := &captureConn{}
 	e.writer.SetConn(conn)
 
-	s.Sync.CandidateDeltaS = 0.01
-	s.Sync.PeriodDeltaS = s.Sync.CandidateDeltaS
 	s.Sync.CandidateEffectivePeriodS = 4.01
-	s.Sync.LockedDeltaS = 0.02
 	s.Sync.LockedEffectivePeriodS = 4.02
 	s.Sync.OperationalEffectivePeriodS = 4.02
 	s.Sync.RefinedState = iid.RefinedStateLocked
-	s.Sync.RefinedStateReason = "locked_for_test"
-
+	expected := s.EmissionSnapshot()
 	e.emitIIDState(7, s, 64)
 
 	s.SetBasePeriod(5.0)
-	s.Sync.CandidateDeltaS = 0.25
-	s.Sync.PeriodDeltaS = s.Sync.CandidateDeltaS
 	s.Sync.CandidateEffectivePeriodS = 5.25
-	s.Sync.LockedDeltaS = 0.5
 	s.Sync.LockedEffectivePeriodS = 5.5
 	s.Sync.OperationalEffectivePeriodS = 5.5
-	s.Sync.RefinedStateReason = "mutated_after_emit"
 
 	waitForCompleteFrames(t, conn, 1)
 	frame, err := protocol.ReadFrame(bytes.NewReader(conn.Bytes()))
@@ -1454,71 +1333,52 @@ func TestEmitIIDStateSnapshotBackedFieldsRemainStableAfterStateMutation(t *testi
 	if err != nil {
 		t.Fatalf("Decode failed: %v", err)
 	}
-	msg, ok := decoded.(*protocol.IIDState)
-	if !ok {
-		t.Fatalf("decoded message type %T, want *protocol.IIDState", decoded)
+	op := decoded.(*protocol.IIDState).Operational
+	if op.BasePeriodS == nil || math.Abs(*op.BasePeriodS-expected.BasePeriodS) > 1e-12 {
+		t.Fatalf("BasePeriodS=%v want %.12f", op.BasePeriodS, expected.BasePeriodS)
 	}
-	if msg.BasePeriodS == nil || math.Abs(*msg.BasePeriodS-4.0) > 1e-12 {
-		t.Fatalf("BasePeriodS=%v want 4.0", msg.BasePeriodS)
+	if op.CandidatePeriodS == nil ||
+		math.Abs(*op.CandidatePeriodS-expected.CandidateEffectivePeriodS) > 1e-12 {
+		t.Fatalf(
+			"CandidatePeriodS=%v want %.12f",
+			op.CandidatePeriodS,
+			expected.CandidateEffectivePeriodS,
+		)
 	}
-	if msg.CandidateDeltaS == nil || math.Abs(*msg.CandidateDeltaS-0.01) > 1e-12 {
-		t.Fatalf("CandidateDeltaS=%v want 0.01", msg.CandidateDeltaS)
+	if op.LockedPeriodS == nil ||
+		math.Abs(*op.LockedPeriodS-expected.LockedEffectivePeriodS) > 1e-12 {
+		t.Fatalf("LockedPeriodS=%v want %.12f", op.LockedPeriodS, expected.LockedEffectivePeriodS)
 	}
-	if msg.LockedDeltaS == nil || math.Abs(*msg.LockedDeltaS-0.02) > 1e-12 {
-		t.Fatalf("LockedDeltaS=%v want 0.02", msg.LockedDeltaS)
-	}
-	if msg.OperationalEffectivePeriodS == nil || math.Abs(*msg.OperationalEffectivePeriodS-4.02) > 1e-12 {
-		t.Fatalf("OperationalEffectivePeriodS=%v want 4.02", msg.OperationalEffectivePeriodS)
-	}
-	if msg.RefinedStateReason != "locked_for_test" {
-		t.Fatalf("RefinedStateReason=%q want locked_for_test", msg.RefinedStateReason)
+	if op.OperationalPeriodS == nil ||
+		math.Abs(*op.OperationalPeriodS-expected.OperationalEffectivePeriodS) > 1e-12 {
+		t.Fatalf(
+			"OperationalPeriodS=%v want %.12f",
+			op.OperationalPeriodS,
+			expected.OperationalEffectivePeriodS,
+		)
 	}
 }
 
-func TestEmitIIDStateOmitsDeepDiagnosticsByDefault(t *testing.T) {
+func TestDeepIIDDiagnosticsRemainInPullSnapshot(t *testing.T) {
 	e := benchmarkReadyEngine()
 	s := e.states[7]
-	s.Sync.CandidateDeltaS = 0.01
-	s.Sync.PeriodDeltaS = s.Sync.CandidateDeltaS
+	s.Sync.FitObservationCount = 19
 	s.Sync.CandidateInternalGateFirstFailed = "strict_gate_failed"
-	s.Sync.RefinedState = iid.RefinedStateCandidateObserving
-	s.Sync.RefinedStateReason = "strict_gate_failed"
-	conn := &captureConn{}
-	e.writer.SetConn(conn)
 
-	e.emitIIDState(7, s, 64)
-
-	waitForCompleteFrames(t, conn, 1)
-	msg := decodeRawFrameMap(t, conn.Bytes())
-	if _, ok := msg["foc"]; ok {
-		t.Fatalf("default IID_STATE unexpectedly included fit_observation_count")
+	payload := e.buildFullSnapshotPayload("iid:7")
+	iids, ok := payload["iids"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("snapshot iids=%T", payload["iids"])
 	}
-	if _, ok := msg["rsgp"]; ok {
-		t.Fatalf("default IID_STATE unexpectedly included refinement_slope_gate_pass")
+	iidPayload, ok := iids["7"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("snapshot iid 7=%T", iids["7"])
 	}
-	if got := msg["cigf"]; got != "strict_gate_failed" {
-		t.Fatalf("candidate_internal_gate_first_failed=%v want strict_gate_failed", got)
+	if got := iidPayload["fit_observation_count"]; got != 19 {
+		t.Fatalf("fit_observation_count=%v want 19", got)
 	}
-}
-
-func TestEmitIIDStateIncludesDeepDiagnosticsWhenEnabled(t *testing.T) {
-	t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", "1")
-	e := benchmarkReadyEngine()
-	s := e.states[7]
-	s.Sync.CandidateDeltaS = 0.01
-	s.Sync.PeriodDeltaS = s.Sync.CandidateDeltaS
-	conn := &captureConn{}
-	e.writer.SetConn(conn)
-
-	e.emitIIDState(7, s, 64)
-
-	waitForCompleteFrames(t, conn, 1)
-	msg := decodeRawFrameMap(t, conn.Bytes())
-	if _, ok := msg["foc"]; !ok {
-		t.Fatal("deep IID_STATE omitted fit_observation_count")
-	}
-	if _, ok := msg["rsgp"]; !ok {
-		t.Fatal("deep IID_STATE omitted refinement_slope_gate_pass")
+	if got := iidPayload["candidate_internal_gate_first_failed"]; got != "strict_gate_failed" {
+		t.Fatalf("candidate_internal_gate_first_failed=%v", got)
 	}
 }
 

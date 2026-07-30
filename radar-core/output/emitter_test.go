@@ -389,25 +389,36 @@ func TestWriterPreservesIIDStateOrdering(t *testing.T) {
 	}
 }
 
-func TestWriterLabelsCompactIIDState(t *testing.T) {
-	w := output.NewWriter()
-	t.Cleanup(w.Close)
-	conn := &spyConn{}
-	w.SetConn(conn)
+func TestWriterLabelsIIDStateShapes(t *testing.T) {
+	for _, msg := range []interface{}{
+		&protocol.IIDState{
+			MsgType:  protocol.MsgIIDState,
+			IID:      7,
+			Status:   "SINGLE_RADAR",
+			Revision: 1,
+		},
+		&protocol.OperationalIIDStateMessage{
+			MsgType: protocol.MsgIIDState,
+			Operational: protocol.OperationalIIDState{
+				Version:  "radar_operational_iid_v1",
+				IID:      7,
+				Revision: 2,
+			},
+		},
+	} {
+		w := output.NewWriter()
+		conn := &spyConn{}
+		w.SetConn(conn)
+		w.Send(msg)
 
-	w.Send(&protocol.IIDStateCompact{
-		MsgType:  protocol.MsgIIDState,
-		IID:      7,
-		Status:   "SINGLE_RADAR",
-		Revision: 1,
-	})
-
-	waitFor(t, 2*time.Second, func() bool {
-		return countFrames(t, conn.Bytes()) == 1
-	})
-	stats := messageStatsForTest(t, w.StatsSnapshot(), "IID_STATE")
-	if got := stats["sent_total"].(uint64); got != 1 {
-		t.Fatalf("sent_total=%d want 1", got)
+		waitFor(t, 2*time.Second, func() bool {
+			return countFrames(t, conn.Bytes()) == 1
+		})
+		stats := messageStatsForTest(t, w.StatsSnapshot(), "IID_STATE")
+		if got := stats["sent_total"].(uint64); got != 1 {
+			t.Fatalf("message %T sent_total=%d want 1", msg, got)
+		}
+		w.Close()
 	}
 }
 
