@@ -321,41 +321,30 @@ TERRAIN_ENABLED: bool = os.getenv("TERRAIN_ENABLED", "true").lower() not in ("fa
 # ---------------------------------------------------------------------------
 # radar-core Go service integration
 # ---------------------------------------------------------------------------
-# RADAR_CORE_ENABLED: enable radar-core IPC integration.
-RADAR_CORE_ENABLED: bool = _bool("RADAR_CORE_ENABLED", False)
+# RADAR_CORE_ENABLED: enable the production radar frame/localisation service.
+# radar-core is the sole live frame/FM owner; disabling it leaves radar
+# localisation unavailable rather than activating a Python fallback.
+RADAR_CORE_ENABLED: bool = _bool("RADAR_CORE_ENABLED", True)
 # Unix-domain socket used by radar-core and the Python client.
 RADAR_CORE_SOCKET: str = os.getenv("RADAR_CORE_SOCKET", "/run/adsb/radar-core.sock")
-# RADAR_CORE_FRAMES_ENABLED: route FRAME_READY messages from radar-core to
-# the FM worker instead of building frames in Python.  Requires RADAR_CORE_ENABLED.
-RADAR_CORE_FRAMES_ENABLED: bool = _bool("RADAR_CORE_FRAMES_ENABLED", False)
-# RADAR_CORE_FM_ENABLED: make radar-core authoritative for operational FM
-# frame solving/accumulation when RADAR_CORE_ENABLED is true.
-RADAR_CORE_FM_ENABLED: bool = _bool("RADAR_CORE_FM_ENABLED", True)
-
-
 def radar_core_frame_ready_output_enabled(
     *,
-    frames_enabled: bool,
-    fm_enabled: bool,
     radar_diagnostics: bool,
     deep_diagnostics: bool,
     event_history: bool,
     residual_replay: bool,
 ) -> bool:
     return bool(
-        (frames_enabled and not fm_enabled)
-        or radar_diagnostics
+        radar_diagnostics
         or deep_diagnostics
         or event_history
         or residual_replay
     )
 
 
-# External FRAME_READY is needed only by Python FM fallback or explicit
-# diagnostic/history consumers. Go's internal FM worker always receives frames.
+# External FRAME_READY is a diagnostic projection only. Go's internal FM worker
+# always receives frames and is the sole production owner.
 RADAR_CORE_FRAME_READY_OUTPUT_ENABLED: bool = radar_core_frame_ready_output_enabled(
-    frames_enabled=RADAR_CORE_FRAMES_ENABLED,
-    fm_enabled=RADAR_CORE_FM_ENABLED,
     radar_diagnostics=RADAR_DIAGNOSTICS,
     deep_diagnostics=RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED,
     event_history=RADAR_SYNC_EVENT_HISTORY_ENABLED,

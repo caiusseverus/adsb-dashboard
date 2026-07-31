@@ -107,8 +107,7 @@ class RadarCoreClient:
 
     on_burst_fired: optional callback(dict) called for each received BURST_FIRED.
     on_frame_ready: optional callback(dict) called for each received FRAME_READY.
-      When RADAR_CORE_FRAMES_ENABLED is True this callback injects the frame
-      into RadarState's FM mailbox.
+      This is a diagnostic projection; Go retains production frame/FM ownership.
     on_fm_frame_result: optional callback(dict) called for each received
       FM_FRAME_RESULT so Python can mirror the authoritative Go accumulation set.
     on_snapshot: optional callback(dict) called for each received SNAPSHOT_RESP

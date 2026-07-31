@@ -104,20 +104,11 @@ aircraft_localiser = AircraftLocaliser(
 # Wire live-path config into localiser
 aircraft_localiser._ray_retention_s = config.STAGE3_RAY_RETENTION_S
 
-# radar-core IPC client.
-# Sends DF11 events and position updates to the radar-core process.
-# When RADAR_CORE_FRAMES_ENABLED, FRAME_READY messages are routed to the FM
-# mailbox and Python frame-building is suppressed.
+# radar-core IPC client. Go is the sole production frame/FM owner. External
+# FRAME_READY is retained only for diagnostic sweep-frame projections.
 _radar_core_client: RadarCoreClient | None = None
 _radar_core_worker: RadarCoreWorker | None = None
 if config.RADAR_CORE_ENABLED:
-    def _rc_on_frame_ready(frame_dict: dict) -> None:
-        radar_state.update_go_frame_ready(frame_dict)
-        if config.RADAR_CORE_FRAMES_ENABLED and not config.RADAR_CORE_FM_ENABLED:
-            radar_state.inject_frame_from_go(frame_dict)
-
-    if config.RADAR_CORE_FRAMES_ENABLED and not config.RADAR_CORE_FM_ENABLED:
-        radar_state.enable_radar_core_frames(True)
     _radar_core_worker = RadarCoreWorker(
         binary_path=config.RADAR_CORE_BINARY,
         socket_path=config.RADAR_CORE_SOCKET,
@@ -130,13 +121,13 @@ if config.RADAR_CORE_ENABLED:
         config.RADAR_CORE_SOCKET,
         on_burst_fired=radar_state.update_go_burst_fired,
         on_frame_ready=(
-            _rc_on_frame_ready
+            radar_state.update_go_frame_ready
             if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
             else None
         ),
         on_iid_state=radar_state.update_go_iid_state,
-        on_fm_frame_result=radar_state.update_go_frame_position_result if config.RADAR_CORE_FM_ENABLED else None,
-        on_fm_state=radar_state.update_forward_model_from_go if config.RADAR_CORE_FM_ENABLED else None,
+        on_fm_frame_result=radar_state.update_go_frame_position_result,
+        on_fm_state=radar_state.update_forward_model_from_go,
         on_snapshot=radar_state.update_go_snapshot,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
@@ -147,66 +138,6 @@ if config.RADAR_CORE_ENABLED:
     radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
     radar_state.radar_core_config_sink = _radar_core_client.send_config_update
     radar_state.radar_core_reset_sink = _radar_core_client.send_reset_iid
-
-# FM solve runs on a dedicated worker thread that drains RadarState's per-IID
-# mailbox.  Keeping FM work off the radar worker thread prevents burst
-# processing from stalling when a solve is slow.  Latest-wins: a newer frame
-# for the same IID supersedes any unsolved older frame before the worker picks
-# it up, and at most one solve is in flight per IID at a time.
-_fm_worker_thread: threading.Thread | None = None
-_fm_worker_stop = threading.Event()
-
-
-def _start_fm_worker() -> threading.Thread | None:
-    if config.RADAR_CORE_ENABLED and config.RADAR_CORE_FM_ENABLED:
-        log.info("ForwardModel: Python per-frame FM worker disabled; radar-core FM is authoritative")
-        return None
-    try:
-        from radar.api import _get_fm
-    except Exception:
-        log.exception("ForwardModel: worker failed to import _get_fm")
-        return None
-
-    def _run() -> None:
-        while not _fm_worker_stop.is_set():
-            # Block until there is work, with a short timeout so shutdown is responsive.
-            radar_state.wait_for_pending_fm_frames(timeout=0.5)
-            if _fm_worker_stop.is_set():
-                return
-            pending = radar_state.claim_pending_fm_frames()
-            if not pending:
-                continue
-            # Single-threaded worker: there is at most one solve in flight per
-            # IID because we process the claimed batch sequentially before
-            # re-draining.  Any frames arriving mid-solve overwrite the
-            # mailbox entry for that IID (latest wins) and are picked up on
-            # the next drain.
-            for iid, frame, period_s in pending:
-                try:
-                    _t0_wall = time.perf_counter()
-                    _t0_cpu = time.thread_time()
-                    _get_fm().on_new_frame(
-                        iid, frame, period_s,
-                        getattr(config, "RECEIVER_LAT", None),
-                        getattr(config, "RECEIVER_LON", None),
-                    )
-                    _wall_ms = (time.perf_counter() - _t0_wall) * 1000
-                    _cpu_ms = (time.thread_time() - _t0_cpu) * 1000
-                    _fm_worker_timings.append({
-                        "iid": iid,
-                        "wall_ms": round(_wall_ms, 2),
-                        "cpu_ms": round(_cpu_ms, 2),
-                        "offcpu_ms": round(_wall_ms - _cpu_ms, 2),
-                    })
-                except Exception:
-                    log.exception("fm-worker: solve failed for IID %d", iid)
-
-    t = threading.Thread(target=_run, daemon=True, name="fm-worker")
-    t.start()
-    return t
-
-
-_fm_worker_thread = _start_fm_worker()
 
 # Each connected WebSocket gets its own bounded send queue.
 # _push_updates enqueues the serialised payload and returns immediately;
@@ -262,8 +193,6 @@ _TIMING_PAGE_BATCH_LIMIT = 60_000
 _AGGREGATE_REBUILD_INTERVAL_S = 0.25
 _RADAR_IID_REBUILD_INTERVAL_S = max(1.0, config.RADAR_IID_WS_REBUILD_INTERVAL_S)
 _radar_loop_timings: _deque[dict] = _deque(maxlen=240)
-_fm_run_timings: _deque[dict] = _deque(maxlen=240)
-_fm_worker_timings: _deque[dict] = _deque(maxlen=400)
 _radar_ws_timings: _deque[dict] = _deque(maxlen=400)
 _RADAR_CORE_POSITION_INTERVAL_S = 2.0
 _RADAR_CORE_POSITION_REFRESH_S = 5.0  # must be < Go's 8s reacquire freshness threshold
@@ -280,7 +209,6 @@ _stall_watchdog_thread: threading.Thread | None = None
 _stall_watchdog_stop = threading.Event()
 _perf_probe_thread: threading.Thread | None = None
 _BACKGROUND_QUEUE_BACKLOG_SKIP = 100
-_FM_MAX_IIDS_PER_CYCLE = 1
 _CI_MAX_IIDS_PER_CYCLE = 1
 _RADAR_BATCH_SIZE = 16
 _RADAR_BATCH_SIZE_MAX = 128
@@ -370,7 +298,6 @@ def _start_perf_probe() -> None:
 
 def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
     enabled = bool(config.RADAR_CORE_ENABLED)
-    frames_enabled = bool(enabled and config.RADAR_CORE_FRAMES_ENABLED)
     managed_mode = bool(enabled and config.RADAR_CORE_MANAGED)
     deep_transport_metrics = bool(config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED)
     deep_profile_metrics = bool(config.RADAR_CORE_PROFILE_METRICS_ENABLED)
@@ -387,10 +314,6 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
     latest_handler_profile = latest_snapshot.get("handler_profile") or {}
     latest_writer_profile = latest_snapshot.get("writer_profile") or {}
     go_frames_emitted = latest_snapshot.get("frames_emitted", latest_health.get("fe"))
-
-    memory_stats = radar_state_stats if radar_state_stats is not None else radar_state.get_memory_stats()
-    python_legacy_total = int(memory_stats.get("python_frames_finalized_total", 0))
-    go_injected_total = int(memory_stats.get("radar_core_frames_injected", 0))
 
     handler_profile = {
         "uptime_s": latest_handler_profile.get("uptime_s", 0.0),
@@ -451,7 +374,15 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
 
     return {
         "enabled": enabled,
-        "frames_enabled": frames_enabled,
+        "frames_enabled": enabled,
+        "frame_owner": "go",
+        "frame_pipeline_status": (
+            "disabled"
+            if not enabled else
+            "active"
+            if bool(client_stats.get("connected", False)) else
+            "degraded_disconnected"
+        ),
         "backend_managed_autostart": managed_mode,
         "mode": (
             "disabled"
@@ -479,13 +410,6 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
         "go_frames_received_by_python": int(client_stats.get("frames_received", 0)),
-        "go_frames_injected_into_python": go_injected_total,
-        "go_frame_inject_errors": int(memory_stats.get("radar_core_frame_inject_errors", 0)),
-        "python_frame_builder_active": not frames_enabled,
-        "python_frame_builder_status": (
-            "suppressed_by_go_frames" if frames_enabled else "active"
-        ),
-        "python_frame_builder_frames_legacy_total": python_legacy_total,
         "position_updates_queued": _radar_core_position_sent,
         "position_updates_skipped": _radar_core_position_skipped,
         "position_updates_forced_refresh": _radar_core_position_forced_refresh,
@@ -1513,15 +1437,6 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     if _radar_thread is not None:
         _radar_thread.join(timeout=2.0)
 
-    log.info("Shutdown: stopping FM worker…")
-    _fm_worker_stop.set()
-    try:
-        radar_state._fm_mailbox_event.set()  # wake the worker immediately
-    except Exception:
-        pass
-    if _fm_worker_thread is not None:
-        _fm_worker_thread.join(timeout=2.0)
-
     log.info("Shutdown: closing in-progress visits…")
     try:
         await _close_expired_visits(state.drain_all())
@@ -1637,116 +1552,6 @@ async def _radar_loop() -> None:
             "msg_queue_depth": _msg_queue.qsize(),
             "skipped_for_backlog": False,
         })
-
-
-async def _fm_loop() -> None:
-    """Background task: commit per-frame position accumulation for eligible IIDs.
-
-    Wakes every 30 s and runs run_full_pipeline for each auto-mode IID that has
-    accumulated at least one new frame since the last run.  When ≥20 per-frame
-    estimates are in the buffer, the pipeline takes the fast path (weighted
-    centroid only — no expensive intersection solve).  The intersection solver
-    only runs as a bootstrap when the buffer is still too thin.
-    """
-    from radar.api import _get_fm
-
-    _last_frame_count: dict[int, int] = {}   # iid → frame count at last run
-    _iid_locks: dict[int, asyncio.Lock] = {}  # iid → lock
-
-    while True:
-        await asyncio.sleep(30)
-        if config.RADAR_CORE_ENABLED and config.RADAR_CORE_FM_ENABLED:
-            continue
-        if radar_state.is_update_active() or _msg_queue.qsize() >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-            continue
-        try:
-            models = radar_state.get_all_rotation_models()
-        except Exception:
-            log.exception("FM loop: get_all_rotation_models failed")
-            continue
-
-        candidates: list[tuple[int, int]] = []
-        for iid, model in models.items():
-            if model.resolution_mode == "locked_unresolvable":
-                continue
-            if model.period_s is None:
-                continue  # rotation model not ready
-
-            frames = radar_state.get_sweep_frames(iid)
-            completed = [f for f in frames if f.quality in ("good", "marginal")]
-            n_frames = len(completed)
-
-            if n_frames == 0:
-                continue
-            if n_frames == _last_frame_count.get(iid, 0):
-                continue  # no new frames since last run
-            candidates.append((iid, n_frames))
-
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        for iid, n_frames in candidates[:_FM_MAX_IIDS_PER_CYCLE]:
-            model = models.get(iid)
-            if model is None or model.period_s is None or model.resolution_mode != "auto":
-                continue
-
-            lock = _iid_locks.setdefault(iid, asyncio.Lock())
-            if lock.locked():
-                continue  # previous run still in progress — skip this cycle
-
-            async def _run_fm(iid=iid, lock=lock, n_frames=n_frames) -> None:
-                async with lock:
-                    try:
-                        t0 = time.perf_counter()
-                        result = await asyncio.to_thread(_get_fm().run_full_pipeline, iid, radar_state)
-                        elapsed_ms = (time.perf_counter() - t0) * 1000
-                        await asyncio.to_thread(radar_state.record_forward_model_attempt, iid, result, elapsed_ms)
-                    except Exception:
-                        log.exception("FM loop: pipeline failed for IID %d", iid)
-                        try:
-                            await asyncio.to_thread(
-                                radar_state.record_forward_model_attempt,
-                                iid,
-                                {"error": "pipeline exception", "stage": "exception"},
-                                0.0,
-                            )
-                        except Exception:
-                            pass
-                        return
-
-                    if result is None or "error" in result:
-                        # Update frame count even on failure so we don't retry
-                        # until enough new frames have accumulated.
-                        _last_frame_count[iid] = n_frames
-                        _fm_run_timings.append({
-                            "ts_s": time.time(),
-                            "iid": iid,
-                            "elapsed_ms": round(elapsed_ms, 2),
-                            "frame_count": n_frames,
-                            "stored": False,
-                            "ok": False,
-                        })
-                        log.info("FM loop: IID %d — failed in %.0f ms: %s", iid, elapsed_ms,
-                                 (result or {}).get("error", "unknown"))
-                        return
-
-                    _last_frame_count[iid] = n_frames
-                    stored = result.get("stored", True)
-                    _fm_run_timings.append({
-                        "ts_s": time.time(),
-                        "iid": iid,
-                        "elapsed_ms": round(elapsed_ms, 2),
-                        "frame_count": n_frames,
-                        "stored": bool(stored),
-                        "ok": True,
-                    })
-                    log.info(
-                        "FM loop: IID %d — (%.4f, %.4f) cep=%.0f m from %d frames in %.0f ms%s",
-                        iid, result["lat"], result["lon"], result.get("cep_m", 0),
-                        n_frames, elapsed_ms, "" if stored else " (not stored — regression guard)",
-                    )
-
-            if _msg_queue.qsize() >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-                break
-            await _run_fm()
 
 
 async def _coincident_loop() -> None:
@@ -1996,7 +1801,6 @@ async def lifespan(app: FastAPI):
         _bg(_radar_core_position_loop())
     if config.RADAR_COINCIDENT_BACKGROUND_ENABLED:
         _bg(_coincident_loop())
-    _bg(_fm_loop())
     if config.STAGE3_ENABLED:
         _bg(_aircraft_bearing_calibration_loop())
         _bg(_aircraft_localisation_loop())

@@ -1710,90 +1710,6 @@ def test_get_sync_debug_payload_compares_predictor_paths_on_same_observation(mon
     assert payload["summary"]["retention_diagnostics"]["timeline"]["count"] == 1
 
 
-def test_native_burst_path_populates_observation_model_timestamp_candidates(monkeypatch):
-    import radar.sweep as sweep_module
-
-    class FakeNativeBurstProcessor:
-        def __init__(self):
-            self.pending = {}
-
-        def process_batch(self, events, burst_gap_us):
-            fired = []
-            for arrival_us, icao, signal_dbfs in events:
-                replies = self.pending.get(icao, [])
-                if replies and arrival_us - replies[-1][0] > burst_gap_us:
-                    fired.append({
-                        "icao": icao,
-                        "burst_centroid_us": 1_003_000.0,
-                        "burst_signal": max(s for _arrival, s in replies if s is not None),
-                        "trigger_arrival_us": arrival_us,
-                        "n_replies": len(replies),
-                    })
-                    replies = []
-                replies.append((arrival_us, signal_dbfs))
-                self.pending[icao] = replies
-            return fired
-
-        def matches_dominant_period(self, *args, **kwargs):
-            return True
-
-        def select_reference(self, **kwargs):
-            return "AAAAAA"
-
-    monkeypatch.setattr(
-        sweep_module,
-        "_decode_cffi",
-        SimpleNamespace(RadarBurstProcessor=FakeNativeBurstProcessor),
-    )
-    monkeypatch.setattr(sweep_module.time, "time", lambda: 1_000.0)
-
-    state = RadarState()
-    state._models[31] = RadarIID(
-        iid=31,
-        period_s=4.0,
-        manual_lat=51.0,
-        manual_lon=-1.0,
-        resolution_mode="locked_position",
-    )
-    state._live_sync_states[31] = LiveSyncState(
-        iid=31,
-        period_s=4.0,
-        phase_epoch_us=0.0,
-        phase_offset_deg=0.0,
-        sync_quality=1.0,
-        sync_jitter_deg=3.0,
-        last_sync_update_ts=1_000.0,
-        source="multi_aircraft_burst",
-        usable=True,
-    )
-    state._adsb_tracker.update("AAAAAA", 51.1, -1.1, ts=1_000.0)
-
-    state.on_df11_batch([
-        (int(1_000_000.0 * 12), 31, "AAAAAA", -24.0),
-        (int(1_004_000.0 * 12), 31, "AAAAAA", -6.0),
-        (int(1_008_000.0 * 12), 31, "AAAAAA", -18.0),
-    ])
-    state.on_df11_batch([
-        (int(1_500_000.0 * 12), 31, "AAAAAA", -12.0),
-    ])
-
-    payload = state.get_sync_debug_payload(31, window_s=60.0)
-
-    assert payload["observations"]
-    obs = payload["observations"][0]
-    assert obs["burst_ts_first_reply_beast_us"] == pytest.approx(0.0)
-    assert obs["burst_ts_strongest_reply_beast_us"] == pytest.approx(4_000.0)
-    assert obs["burst_ts_simple_centroid_beast_us"] == pytest.approx(4_000.0)
-    assert obs["burst_ts_last_reply_beast_us"] == pytest.approx(8_000.0)
-    assert obs["resid_first_reply_deg"] is not None
-    assert obs["phase_first_reply_deg"] is not None
-    assert obs["resid_improvement_first_reply_deg"] is not None
-    diag = payload["observation_model_diagnostics"]
-    assert "first_reply" in diag["available_burst_timestamp_methods"]
-    assert "simple_centroid" in diag["available_burst_timestamp_methods"]
-    assert diag["method_summary_overall"][0]["count"] > 0
-    assert diag["best_diagnostic_burst_timestamp_method"] is not None
-
 
 def test_authoritative_sync_predictor_applies_propagation():
     sync = LiveSyncState(
@@ -3615,126 +3531,7 @@ def test_update_rotation_models_emits_radar_core_base_period_each_valid_update(m
     assert all(value > 0 for _key, value in sent)
 
 
-def test_live_frame_builder_uses_fixed_reference_window_and_period_family_admission(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
 
-    state = RadarState()
-    model = RadarIID(
-        iid=7,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(
-            folded={"AAAAAA": {"multiplier": 1}, "BBBBBB": {"multiplier": 1}, "DDDDDD": {"multiplier": 1}},
-            residual={"CCCCCC": 4.0},
-        ),
-    )
-    state._models[7] = model
-
-    for icao, lat, lon in (
-        ("AAAAAA", 51.0, -1.0),
-        ("BBBBBB", 51.1, -1.1),
-        ("CCCCCC", 51.2, -1.2),
-        ("DDDDDD", 51.3, -1.3),
-        ("EEEEEE", 51.4, -1.4),
-    ):
-        state._adsb_tracker.update(icao, lat, lon, ts=1000.0)
-
-    state._on_df11_frame_builder(7, "AAAAAA", 0.0, -10.0)
-    state._on_df11_frame_builder(7, "AAAAAA", 300_000.0, -10.0)
-    assert state._live_frames[7] is not None
-    assert state._live_frames[7].ref_icao == "AAAAAA"
-    assert state._live_frames[7].ref_arrival_us == pytest.approx(0.0)
-
-    state._on_df11_frame_builder(7, "BBBBBB", 100_000.0, -20.0)
-    state._on_df11_frame_builder(7, "BBBBBB", 400_000.0, -30.0)
-    assert len(state._live_frames[7].observations) == 1
-    assert state._live_frames[7].observations[0].icao == "BBBBBB"
-    assert state._live_frames[7].observations[0].arrival_us == pytest.approx(100_000.0)
-
-    state._on_df11_frame_builder(7, "BBBBBB", 700_000.0, -5.0)
-    assert len(state._live_frames[7].observations) == 1
-    assert state._live_frames[7].observations[0].arrival_us == pytest.approx(100_000.0)
-
-    state._on_df11_frame_builder(7, "CCCCCC", 200_000.0, -15.0)
-    state._on_df11_frame_builder(7, "CCCCCC", 500_000.0, -15.0)
-    assert [obs.icao for obs in state._live_frames[7].observations] == ["BBBBBB"]
-
-    state._on_df11_frame_builder(7, "DDDDDD", 300_000.0, -18.0)
-    state._on_df11_frame_builder(7, "DDDDDD", 600_000.0, -18.0)
-    assert [obs.icao for obs in state._live_frames[7].observations] == ["BBBBBB", "DDDDDD"]
-
-    state._on_df11_frame_builder(7, "EEEEEE", 4_100_000.0, -15.0)
-    state._on_df11_frame_builder(7, "EEEEEE", 4_400_000.0, -15.0)
-
-    frames = state.build_sweep_frames(7)
-    assert len(frames) == 1
-    frame = frames[0]
-    assert frame.ref_icao == "AAAAAA"
-    assert frame.ref_arrival_us == pytest.approx(0.0)
-    assert frame.sweep_start_us == pytest.approx(0.0)
-    assert [obs.icao for obs in frame.observations] == ["BBBBBB", "DDDDDD"]
-
-
-def test_on_df11_batch_builds_live_frame_via_native_burst_path(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    state = RadarState()
-    model = RadarIID(
-        iid=13,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(
-            folded={"AAAAAA": {"multiplier": 1}, "BBBBBB": {"multiplier": 1}},
-        ),
-    )
-    state._models[13] = model
-    state._adsb_tracker.update("AAAAAA", 51.0, -1.0, ts=1000.0)
-    state._adsb_tracker.update("BBBBBB", 51.1, -1.1, ts=1000.0)
-
-    state.on_df11_batch([
-        (0, 13, "AAAAAA", -10.0),
-        (3_600_000, 13, "AAAAAA", -10.0),
-        (1_200_000, 13, "BBBBBB", -20.0),
-        (4_800_000, 13, "BBBBBB", -18.0),
-    ])
-
-    assert state._live_frames[13] is not None
-    assert state._live_frames[13].ref_icao == "AAAAAA"
-    assert [obs.icao for obs in state._live_frames[13].observations] == ["BBBBBB"]
-
-
-def test_on_df11_batch_native_path_handles_many_burst_expiries(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    state = RadarState()
-    folded = {"AAAAAA": {"multiplier": 1}}
-    for index in range(70):
-        folded[f"{index + 1:06X}"] = {"multiplier": 1}
-    state._models[17] = RadarIID(
-        iid=17,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(folded=folded),
-    )
-
-    state._adsb_tracker.update("AAAAAA", 51.0, -1.0, ts=1000.0)
-    events = [
-        (0, 17, "AAAAAA", -10.0),
-        (300_000, 17, "AAAAAA", -10.0),
-    ]
-    for index in range(70):
-        icao = f"{index + 1:06X}"
-        state._adsb_tracker.update(icao, 51.0 + index * 0.01, -1.0 - index * 0.01, ts=1000.0)
-        arrival_us = 100_000.0 + index * 1_000.0
-        events.append((int(arrival_us * 12), 17, icao, -20.0))
-        events.append((int((arrival_us + 20_000.0) * 12), 17, icao, -18.0))
-
-    events.append((int(4_500_000.0 * 12), 17, "FFFFFF", -15.0))
-
-    state.on_df11_batch(events)
-
-    assert state._live_frames[17] is not None
-    assert len(state._live_frames[17].observations) == 70
 
 
 def test_native_reference_selection_matches_python_scoring():
@@ -3775,47 +3572,6 @@ def test_native_reference_selection_matches_python_scoring():
     assert python_ref == "AAAAAA"
     assert native_ref == python_ref
 
-
-def test_fired_burst_processing_rescores_once_per_fired_burst_batch():
-    class CountingNativeProcessor:
-        def __init__(self):
-            self.select_calls = 0
-
-        def select_reference(self, **kwargs):
-            self.select_calls += 1
-            return "CCCCCC"
-
-        def matches_dominant_period(self, *args, **kwargs):
-            return True
-
-        def matches_phase_family(self, *args, **kwargs):
-            return True
-
-    state = RadarState()
-    processor = CountingNativeProcessor()
-    state._models[23] = RadarIID(
-        iid=23,
-        period_s=4.0,
-        reference_aircraft=ReferenceAircraftInfo(ref_icao="AAAAAA"),
-    )
-    state._native_burst_processors[23] = processor
-    state._live_bursts[23] = {}
-    state._live_last_arrival[23] = {}
-    state._live_frames[23] = None
-    state._live_completed_frames[23] = deque(maxlen=state._LIVE_FRAMES_MAX)
-    state._live_burst_centroids[23] = {
-        "AAAAAA": [0.0, 4_000_000.0, 8_000_000.0],
-    }
-
-    metrics = state._process_fired_bursts(23, [
-        {"icao": "BBBBBB", "burst_centroid_us": 8_100_000.0, "burst_signal": None},
-        {"icao": "CCCCCC", "burst_centroid_us": 8_200_000.0, "burst_signal": None},
-    ])
-
-    assert processor.select_calls == 1
-    assert metrics["reference_select_count"] == 2
-    assert metrics["reference_reuse_count"] == 1
-    assert metrics["reference_rescore_count"] == 1
 
 
 def test_fired_burst_processing_emits_burst_records_and_diagnostic_dwell():
@@ -3985,158 +3741,8 @@ def test_density_aware_burst_record_retention_scales_with_active_aircraft():
     assert retained["reference_eligible_aircraft_count"] >= 80
 
 
-def test_fired_burst_processing_can_start_frame_after_reference_rescore(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    class CountingNativeProcessor:
-        def __init__(self):
-            self.select_calls = 0
-
-        def select_reference(self, **kwargs):
-            self.select_calls += 1
-            return "CCCCCC"
-
-        def matches_dominant_period(self, *args, **kwargs):
-            return True
-
-        def matches_phase_family(self, *args, **kwargs):
-            return True
-
-    state = RadarState()
-    processor = CountingNativeProcessor()
-    state._models[24] = RadarIID(
-        iid=24,
-        period_s=4.0,
-        reference_aircraft=ReferenceAircraftInfo(ref_icao="AAAAAA"),
-    )
-    state._native_burst_processors[24] = processor
-    state._live_bursts[24] = {}
-    state._live_last_arrival[24] = {}
-    state._live_frames[24] = None
-    state._live_completed_frames[24] = deque(maxlen=state._LIVE_FRAMES_MAX)
-    state._live_burst_centroids[24] = {
-        "AAAAAA": [0.0],
-    }
-    state._adsb_tracker.update("CCCCCC", 51.0, -1.0, ts=1000.0)
-
-    metrics = state._process_fired_bursts(24, [
-        {"icao": "CCCCCC", "burst_centroid_us": 40_100_000.0, "burst_signal": None},
-        {"icao": "DDDDDD", "burst_centroid_us": 40_200_000.0, "burst_signal": None},
-    ])
-
-    assert processor.select_calls == 1
-    assert metrics["reference_select_count"] == 1
-    assert metrics["reference_reuse_count"] == 0
-    assert metrics["reference_rescore_count"] == 1
-    assert state._live_frames[24] is not None
-    assert state._live_frames[24].ref_icao == "CCCCCC"
 
 
-def test_live_frame_builder_ignores_duplicate_reference_bursts_within_open_window(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    state = RadarState()
-    model = RadarIID(
-        iid=9,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(
-            folded={"AAAAAA": {"multiplier": 1}},
-        ),
-    )
-    state._models[9] = model
-    state._adsb_tracker.update("AAAAAA", 51.0, -1.0, ts=1000.0)
-
-    state._on_df11_frame_builder(9, "AAAAAA", 0.0, -10.0)
-    state._on_df11_frame_builder(9, "AAAAAA", 300_000.0, -10.0)
-    assert state._live_frames[9] is not None
-    assert state._live_frames[9].ref_arrival_us == pytest.approx(0.0)
-
-    state._on_df11_frame_builder(9, "AAAAAA", 600_000.0, -10.0)
-
-    assert state._live_frames[9] is not None
-    assert state._live_frames[9].ref_arrival_us == pytest.approx(0.0)
-    assert len(state._live_completed_frames[9]) == 0
-
-
-def test_live_frame_builder_finalizes_stale_non_reference_burst_on_other_icao_activity(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    state = RadarState()
-    model = RadarIID(
-        iid=11,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(
-            folded={"AAAAAA": {"multiplier": 1}, "BBBBBB": {"multiplier": 1}},
-        ),
-    )
-    state._models[11] = model
-
-    for icao, lat, lon in (
-        ("AAAAAA", 51.0, -1.0),
-        ("BBBBBB", 51.1, -1.1),
-        ("CCCCCC", 51.2, -1.2),
-    ):
-        state._adsb_tracker.update(icao, lat, lon, ts=1000.0)
-
-    state._on_df11_frame_builder(11, "AAAAAA", 0.0, -10.0)
-    state._on_df11_frame_builder(11, "AAAAAA", 300_000.0, -10.0)
-    assert state._live_frames[11] is not None
-    assert state._live_frames[11].ref_arrival_us == pytest.approx(0.0)
-
-    state._on_df11_frame_builder(11, "BBBBBB", 100_000.0, -20.0)
-    state._on_df11_frame_builder(11, "BBBBBB", 120_000.0, -18.0)
-    assert state._live_frames[11].observations == []
-
-    state._on_df11_frame_builder(11, "CCCCCC", 500_000.0, -15.0)
-
-    assert len(state._live_frames[11].observations) == 1
-    observation = state._live_frames[11].observations[0]
-    assert observation.icao == "BBBBBB"
-    assert observation.arrival_us == pytest.approx((100_000.0 + 120_000.0) / 2.0, abs=5_000.0)
-
-
-def test_live_frame_builder_rejects_burst_inconsistent_with_historical_phase_family(monkeypatch):
-    monkeypatch.setattr("radar.sweep.time.time", lambda: 1000.0)
-
-    state = RadarState()
-    model = RadarIID(
-        iid=12,
-        period_s=4.0,
-        reference_aircraft_override="AAAAAA",
-        rotation_model=RotationModel(
-            folded={"AAAAAA": {"multiplier": 1}, "BBBBBB": {"multiplier": 1}, "CCCCCC": {"multiplier": 1}},
-        ),
-    )
-    state._models[12] = model
-    state._live_bursts[12] = {}
-    state._live_last_arrival[12] = {}
-    state._live_completed_frames[12] = deque(maxlen=state._LIVE_FRAMES_MAX)
-    state._live_burst_centroids[12] = {
-        "AAAAAA": [-8_000_000.0, -4_000_000.0, 0.0],
-        "BBBBBB": [-7_900_000.0, -3_900_000.0],
-    }
-    state._live_frames[12] = LiveFrameState(
-        ref_icao="AAAAAA",
-        ref_lat=51.0,
-        ref_lon=-1.0,
-        ref_arrival_us=0.0,
-        seen_icaos={"AAAAAA"},
-    )
-
-    for icao, lat, lon in (
-        ("BBBBBB", 51.1, -1.1),
-        ("CCCCCC", 51.2, -1.2),
-    ):
-        state._adsb_tracker.update(icao, lat, lon, ts=1000.0)
-
-    state._on_df11_frame_builder(12, "BBBBBB", 2_000_000.0, -20.0)
-    state._on_df11_frame_builder(12, "BBBBBB", 2_020_000.0, -18.0)
-    state._on_df11_frame_builder(12, "CCCCCC", 2_500_000.0, -15.0)
-
-    assert state._live_frames[12] is not None
-    assert state._live_frames[12].observations == []
 
 
 def test_update_calibration_pairs_uses_historical_track_position_at_sweep_time(monkeypatch):
@@ -4666,138 +4272,13 @@ def test_lookup_adsb_position_does_not_project_beyond_vector_window():
 
 
 # ---------------------------------------------------------------------------
-# FM mailbox semantics — frame finalisation must hand work off to the worker
-# rather than invoking the legacy callback inline.
+# Go diagnostic frame projections must remain stable across unrelated reads.
 # ---------------------------------------------------------------------------
-
-def _seed_live_frame(state: RadarState, iid: int, *, n_observations: int) -> None:
-    """Helper: install a LiveFrameState with enough observations to finalise."""
-    from radar.models import SweepFrameObservation
-    state._ensure_live_builder_state(iid)
-    state._live_frames[iid] = LiveFrameState(
-        ref_icao="AAAAAA",
-        ref_lat=51.0,
-        ref_lon=-1.0,
-        ref_arrival_us=0.0,
-        seen_icaos={"AAAAAA"},
-    )
-    for i in range(n_observations):
-        state._live_frames[iid].observations.append(
-            SweepFrameObservation(
-                icao=f"OBS{i:03d}",
-                lat=51.0 + i * 0.01,
-                lon=-1.0 + i * 0.01,
-                arrival_us=1000.0 * (i + 1),
-            )
-        )
-
-
-def test_finalize_live_frame_enqueues_fm_mailbox_instead_of_inline_callback():
-    state = RadarState()
-    _seed_live_frame(state, iid=41, n_observations=3)  # 4 aircraft → "good"
-
-    callback_invocations: list = []
-    state.per_frame_solve_callback = lambda *args, **kw: callback_invocations.append(args)
-
-    metrics = state._finalize_live_frame(41, period_s=4.0)
-
-    # Legacy callback must NOT be invoked inline any more.
-    assert callback_invocations == []
-    # Mailbox must hold the frame for the worker.
-    pending = state.claim_pending_fm_frames()
-    assert len(pending) == 1
-    enq_iid, enq_frame, enq_period = pending[0]
-    assert enq_iid == 41
-    assert enq_frame.quality == "good"
-    assert enq_period == 4.0
-    # Metrics still report a single handoff.
-    assert metrics["fm_callback_count"] == 1
-
-
-def test_fm_mailbox_latest_frame_wins_for_same_iid():
-    state = RadarState()
-
-    _seed_live_frame(state, iid=42, n_observations=3)
-    state._finalize_live_frame(42, period_s=4.0)
-
-    _seed_live_frame(state, iid=42, n_observations=4)  # 5 aircraft
-    state._finalize_live_frame(42, period_s=4.5)
-
-    pending = state.claim_pending_fm_frames()
-    assert len(pending) == 1  # same IID coalesced
-    _iid, frame, period_s = pending[0]
-    assert period_s == 4.5
-    assert len(frame.observations) == 4
-    # Mailbox cleared on claim.
-    assert state.claim_pending_fm_frames() == []
-
-
-def test_fm_mailbox_preserves_distinct_iids():
-    state = RadarState()
-    _seed_live_frame(state, iid=50, n_observations=3)
-    state._finalize_live_frame(50, period_s=4.0)
-    _seed_live_frame(state, iid=51, n_observations=3)
-    state._finalize_live_frame(51, period_s=5.0)
-
-    pending = {iid: (frame, period_s) for iid, frame, period_s in state.claim_pending_fm_frames()}
-    assert set(pending.keys()) == {50, 51}
-    assert pending[50][1] == 4.0
-    assert pending[51][1] == 5.0
-
-
-def test_radar_core_frame_injection_populates_fm_mailbox_and_completed_buffer():
-    state = RadarState()
-    state.enable_radar_core_frames(True)
-
-    state.inject_frame_from_go({
-        "t": 11,
-        "i": 61,
-        "fi": 12,
-        "p": 4.25,
-        "rc": 0xAAAAAA,
-        "rla": 51.0,
-        "rlo": -1.0,
-        "ra": 123_456.0,
-        "rpa": 0.25,
-        "rip": True,
-        "rpts": 1_714_000_000.25,
-        "obs": [
-            {
-                "c": 0xBBBBBB, "la": 51.1, "lo": -1.1, "a": 124_000.0,
-                "n": 3, "pa": 0.5, "ip": True, "pts": 1_714_000_000.5,
-            },
-        ],
-        "q": "marginal",
-    })
-
-    pending = state.claim_pending_fm_frames()
-    assert len(pending) == 1
-    iid, frame, period_s = pending[0]
-    assert iid == 61
-    assert period_s == 4.25
-    assert frame.frame_index == 12
-    assert frame.ref_icao == "AAAAAA"
-    assert frame.ref_lat == 51.0
-    assert frame.ref_lon == -1.0
-    assert frame.ref_interpolated is True
-    assert frame.ref_position_age_seconds == 0.25
-    assert frame.ref_position_source_timestamp == 1_714_000_000.25
-    assert frame.quality == "marginal"
-    assert frame.observations[0].icao == "BBBBBB"
-    assert frame.observations[0].position_age_seconds == 0.5
-    assert frame.observations[0].interpolated is True
-    assert frame.observations[0].position_source_timestamp == 1_714_000_000.5
-    assert state.get_live_frame_counts(61)["n_frames"] == 1
-    stats = state.get_memory_stats()
-    assert stats["radar_core_frames_enabled"] is True
-    assert stats["radar_core_frames_injected"] == 1
-    assert stats["radar_core_frame_inject_errors"] == 0
 
 
 def test_frame_counts_unchanged_by_recorded_timeline_reads():
     state = RadarState()
-    state.enable_radar_core_frames(True)
-    state.inject_frame_from_go({
+    state.update_go_frame_ready({
         "t": 11,
         "i": 72,
         "fi": 1,
@@ -4816,20 +4297,9 @@ def test_frame_counts_unchanged_by_recorded_timeline_reads():
     assert before == after
 
 
-def test_radar_core_frames_enabled_suppresses_python_fm_mailbox_injection():
-    state = RadarState()
-    state.enable_radar_core_frames(True)
-    _seed_live_frame(state, iid=62, n_observations=3)
-
-    metrics = state._finalize_live_frame(62, period_s=4.0)
-
-    assert metrics["fm_callback_count"] == 0
-    assert state.claim_pending_fm_frames() == []
-
 
 def test_go_iid_state_bootstraps_live_sync_state_when_missing():
     state = RadarState()
-    state.enable_radar_core_frames(True)
     state.update_go_iid_state({
         "t": 12,
         "i": 63,
@@ -5989,17 +5459,12 @@ def test_df11_shadow_verification_classifies_sustained_refined_worse():
 
 
 def test_on_df11_batch_skips_burst_builder_in_radar_core_mode(monkeypatch):
-    """Python burst accumulator must not run when radar-core event sink is active."""
+    """Go-owned batches retain raw diagnostics without a Python frame builder."""
     state = RadarState()
     # Set a non-None sink to signal radar-core mode.
     state.radar_core_event_sink = lambda *a, **kw: None
 
-    builder_calls: list[tuple] = []
-
-    def fake_builder(iid, icao, arrival_us, signal_dbfs):
-        builder_calls.append((iid, icao, arrival_us))
-
-    monkeypatch.setattr(state, "_on_df11_frame_builder", fake_builder)
+    assert not hasattr(state, "_on_df11_frame_builder")
 
     # Patch _unwrap to return the timestamp unchanged (no Beast tick conversion).
     monkeypatch.setattr(state, "_unwrap", lambda ts: ts)
@@ -6011,34 +5476,24 @@ def test_on_df11_batch_skips_burst_builder_in_radar_core_mode(monkeypatch):
     ]
     state.on_df11_batch(events)
 
-    # Builder must not have been called.
-    assert builder_calls == [], f"expected no builder calls, got {builder_calls}"
     # _iid_events must still be populated for update_rotation_models().
     assert len(state._iid_events) == 2
     assert 7 in state._dirty_iids
 
 
-def test_on_df11_batch_runs_burst_builder_without_radar_core(monkeypatch):
-    """Python burst accumulator must run when radar-core is not active."""
+def test_on_df11_batch_does_not_fallback_without_radar_core(monkeypatch):
+    """Core loss retains raw diagnostics without activating Python frame work."""
     state = RadarState()
-    # No event sink → Python-only mode.
+    # No event sink means radar-core is unavailable/disabled.
     assert state.radar_core_event_sink is None
 
-    builder_calls: list[tuple] = []
-
-    def fake_builder(iid, icao, arrival_us, signal_dbfs):
-        builder_calls.append((iid, icao))
-
-    monkeypatch.setattr(state, "_on_df11_frame_builder", fake_builder)
+    assert not hasattr(state, "_on_df11_frame_builder")
     monkeypatch.setattr(state, "_unwrap", lambda ts: ts)
-    # Disable native burst processor so Python fallback path runs.
-    monkeypatch.setattr("radar.sweep._decode_cffi", None)
-
     events = [(4_000_000, 7, "AAAAAA", -15.0)]
     state.on_df11_batch(events)
 
-    assert len(builder_calls) == 1
-    assert builder_calls[0] == (7, "AAAAAA")
+    assert len(state._iid_events) == 1
+    assert 7 in state._dirty_iids
 
 
 # ---------------------------------------------------------------------------

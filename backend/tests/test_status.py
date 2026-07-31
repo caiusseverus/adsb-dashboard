@@ -42,6 +42,7 @@ def test_status_exposes_stage8_and_go_refiner_flags(monkeypatch):
     assert cfg["RADAR_SYNC_GO_REFINER_OPERATIONAL"] is False
     assert cfg["RADAR_CORE_ENABLED"] is True
     assert cfg["RADAR_CORE_MANAGED"] is True
+    assert cfg["radar_core_frame_owner"] == "go"
     assert cfg["RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED"] is False
     assert cfg["RADAR_CORE_PROFILE_METRICS_ENABLED"] is False
 

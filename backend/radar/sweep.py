@@ -4675,15 +4675,6 @@ class RadarState:
         except Exception:
             self._diagnostics_enabled = False
 
-        # When True, FRAME_READY messages from radar-core are routed to the FM
-        # mailbox and Python's own frame-finalization step is suppressed.
-        # Set via enable_radar_core_frames() from main.py after startup.
-        self._radar_core_frames_enabled: bool = False
-        self._radar_core_frames_injected: int = 0
-        self._radar_core_frame_inject_errors: int = 0
-        self._radar_core_frames_injected_by_iid: dict[int, int] = {}
-        self._python_frames_finalized_total: int = 0
-        self._python_frames_finalized_by_iid: dict[int, int] = {}
         self._go_fm_states: dict[int, dict] = {}
         self._go_fm_pipeline_stats: dict[int, dict] = {}
         self._retired_go_fm_epochs_by_iid: dict[int, set[int]] = {}
@@ -4855,11 +4846,7 @@ class RadarState:
         self._update_active = threading.Event()
 
         # Injected at startup; called outside _lock for each completed good/marginal frame.
-        # Signature: (iid: int, frame: SweepFrame, period_s: float) -> None
-        # Kept for backwards-compat / tests, but the hot path now uses the per-IID
-        # mailbox below rather than invoking this callback inline.
         self._load_geographic_phase_calibration_store_locked()
-        self.per_frame_solve_callback = None
 
         # Shadow tap for radar-core Stage 1.
         # If set, called with (arrival_us: float, iid: int, icao: int, signal_dbfs: float|None)
@@ -4868,14 +4855,6 @@ class RadarState:
         self.radar_core_event_sink = None
         self.radar_core_config_sink = None
         self.radar_core_reset_sink = None
-
-        # Per-IID latest-frame mailbox: a background FM worker consumes frames
-        # from here so the radar worker thread is never blocked by FM solves.
-        # "Latest wins": a newer frame for the same IID overwrites an unsolved
-        # older frame — we only care about the most recent estimate.
-        self._fm_mailbox_lock = threading.Lock()
-        self._fm_mailbox: dict[int, tuple] = {}  # {iid: (frame, period_s)}
-        self._fm_mailbox_event = threading.Event()
 
         # Per-IID throttle timestamps for the Python sync solver.
         # Rolling-fit work is skipped if the last update fired recently; the
@@ -5849,8 +5828,6 @@ class RadarState:
                 self._flash_events.append((self._flash_seq, iid, icao_hex, int(arrival_us)))
 
             self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
-            # Live frame building — process each DF11 as it arrives.
-            self._on_df11_frame_builder(iid, icao_hex, arrival_us, signal_dbfs)
 
         except Exception:
             pass  # never let radar errors affect the main decode path
@@ -6280,12 +6257,6 @@ class RadarState:
                 "live_bursts_total":            n_live_bursts,
                 "live_iids":           len(self._live_bursts),
                 "sweep_history_iids":  len(self._sweep_history),
-                "radar_core_frames_enabled": self._radar_core_frames_enabled,
-                "radar_core_frames_injected": self._radar_core_frames_injected,
-                "radar_core_frame_inject_errors": self._radar_core_frame_inject_errors,
-                "radar_core_frames_injected_iids": len(self._radar_core_frames_injected_by_iid),
-                "python_frames_finalized_total": self._python_frames_finalized_total,
-                "python_frames_finalized_iids": len(self._python_frames_finalized_by_iid),
                 "sync_snapshot_cache_size": len(self._live_sync_snapshot_cache),
                 "chart_history_cache_size": len(self._chart_history_cache),
                 "chart_burst_residual_seqs": list(self._chart_burst_residual_seq.values()),
@@ -6463,168 +6434,6 @@ class RadarState:
                         period_s=period_s,
                     )
 
-            # Frame building: skipped when radar-core is the primary frame source.
-            # Sync obs and live detections (above) still run in all modes.
-            if self._radar_core_frames_enabled:
-                continue
-
-            from .models import SweepFrameObservation, LiveFrameState
-
-            current_frame = self._live_frames.get(iid)
-            if current_frame is not None and burst_centroid_us >= current_frame.ref_arrival_us + period_us:
-                t_finalize = time.perf_counter()
-                finalize_metrics = self._finalize_live_frame(iid, period_s)
-                metrics["finalize_ms"] += (time.perf_counter() - t_finalize) * 1000
-                _add_fired_burst_phase_metrics(metrics, finalize_metrics)
-                current_frame = None
-
-            if current_frame is not None:
-                ref_icao = current_frame.ref_icao
-            else:
-                t_reference_select = time.perf_counter()
-                try:
-                    override = model.reference_aircraft_override
-                    prev_ref_icao = model.reference_aircraft.ref_icao if model.reference_aircraft else None
-                    if override is not None:
-                        metrics["reference_select_count"] += 1
-                        ref_icao = override
-                        if prev_ref_icao != override:
-                            from .models import ReferenceAircraftInfo
-                            model.reference_aircraft = ReferenceAircraftInfo(
-                                ref_icao=override,
-                                ref_score=None,
-                                ref_since_sweep=0,
-                                hysteresis_margin=0.0,
-                            )
-                    else:
-                        current_ref_icao = model.reference_aircraft.ref_icao if model.reference_aircraft else None
-                        if batch_ref_icao is not None:
-                            metrics["reference_select_count"] += 1
-                            metrics["reference_reuse_count"] += 1
-                            ref_icao = batch_ref_icao
-                        elif native_processor is not None:
-                            metrics["reference_select_count"] += 1
-                            metrics["reference_rescore_count"] += 1
-                            ref_icao = native_processor.select_reference(
-                                period_s=period_s,
-                                now_us=burst_centroid_us,
-                                min_bursts_for_ref=4,
-                                recency_periods=5.0,
-                                hysteresis=0.25,
-                                current_ref_icao=current_ref_icao,
-                            )
-                            if ref_icao is not None:
-                                from .models import ReferenceAircraftInfo
-                                model.reference_aircraft = ReferenceAircraftInfo(
-                                    ref_icao=ref_icao,
-                                    ref_score=None,
-                                    ref_since_sweep=0,
-                                    hysteresis_margin=0.25,
-                                )
-                                batch_ref_icao = ref_icao
-                        else:
-                            metrics["reference_select_count"] += 1
-                            metrics["reference_rescore_count"] += 1
-                            ref_icao = self._select_reference_from_live_bursts(
-                                iid, period_s, now_us=burst_centroid_us
-                            )
-                            if ref_icao is not None:
-                                batch_ref_icao = ref_icao
-                        if ref_icao is None:
-                            continue
-                finally:
-                    metrics["reference_select_ms"] += (time.perf_counter() - t_reference_select) * 1000
-
-            if fired_icao == ref_icao:
-                if current_frame is not None:
-                    continue
-                metrics["dominant_check_count"] += 1
-                t_dominant = time.perf_counter()
-                matches_dominant = _matches_dominant(fired_icao)
-                metrics["dominant_check_ms"] += (time.perf_counter() - t_dominant) * 1000
-                if not matches_dominant:
-                    continue
-                t_suppression = time.perf_counter()
-                suppress_frame_start = self._should_suppress_frame_start(iid, burst_centroid_us, period_s)
-                metrics["suppression_ms"] += (time.perf_counter() - t_suppression) * 1000
-                if suppress_frame_start:
-                    continue
-                if lat is None or lon is None:
-                    self._live_frames[iid] = None
-                    continue
-                t_frame_mutation = time.perf_counter()
-                self._live_frames[iid] = LiveFrameState(
-                    ref_icao=ref_icao,
-                    ref_lat=lat,
-                    ref_lon=lon,
-                    ref_arrival_us=burst_centroid_us,
-                    seen_icaos={ref_icao},
-                    ref_pos_age_s=position_age_seconds,
-                )
-                self._live_last_frame_start_us[iid] = burst_centroid_us
-                metrics["frame_start_count"] += 1
-                metrics["frame_mutation_ms"] += (time.perf_counter() - t_frame_mutation) * 1000
-            else:
-                current_frame = self._live_frames.get(iid)
-                if current_frame is None:
-                    continue
-                if burst_centroid_us < current_frame.ref_arrival_us:
-                    continue
-                if burst_centroid_us >= current_frame.ref_arrival_us + period_us:
-                    continue
-                if lat is None or lon is None:
-                    continue
-                metrics["dominant_check_count"] += 1
-                t_dominant = time.perf_counter()
-                matches_dominant = _matches_dominant(fired_icao)
-                metrics["dominant_check_ms"] += (time.perf_counter() - t_dominant) * 1000
-                if not matches_dominant:
-                    continue
-                metrics["phase_check_count"] += 1
-                t_phase_check = time.perf_counter()
-                if native_processor is not None:
-                    phase_tolerance_us = max(
-                        CO_SWEEP_WINDOW_US,
-                        period_us * _PHASE_FAMILY_TOLERANCE_FRACTION,
-                    )
-                    matches_phase = native_processor.matches_phase_family(
-                        current_frame.ref_icao,
-                        current_frame.ref_arrival_us,
-                        fired_icao,
-                        burst_centroid_us,
-                        period_s,
-                        _PHASE_FAMILY_HISTORY_MIN,
-                        phase_tolerance_us,
-                    )
-                else:
-                    matches_phase = self._burst_matches_reference_phase_family(
-                        iid,
-                        current_frame.ref_icao,
-                        current_frame.ref_arrival_us,
-                        fired_icao,
-                        burst_centroid_us,
-                        period_s,
-                    )
-                metrics["phase_check_ms"] += (time.perf_counter() - t_phase_check) * 1000
-                if not matches_phase:
-                    continue
-                if fired_icao in current_frame.seen_icaos:
-                    continue
-                t_frame_mutation = time.perf_counter()
-                current_frame.observations.append(SweepFrameObservation(
-                    icao=fired_icao,
-                    lat=lat,
-                    lon=lon,
-                    arrival_us=burst_centroid_us,
-                    signal_dbfs=burst_signal,
-                    interpolated=interpolated,
-                    n_replies=n_replies,
-                    position_age_seconds=position_age_seconds,
-                ))
-                current_frame.seen_icaos.add(fired_icao)
-                current_frame.n_aircraft_seen += 1
-                metrics["observation_count"] += 1
-                metrics["frame_mutation_ms"] += (time.perf_counter() - t_frame_mutation) * 1000
         return metrics
 
     def _finalize_diagnostic_burst(
@@ -6799,64 +6608,12 @@ class RadarState:
             for iid, icao_hex, signal_dbfs, arrival_us in prepared:
                 self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
 
-            # In radar-core mode Go owns DF11 burst detection; skip Python's
-            # accumulator entirely.  _iid_events and _dirty_iids (above) are
-            # still populated so update_rotation_models() continues to run via
-            # its raw-event bootstrap path.
-            if self.radar_core_event_sink is None:
-                t_group = time.perf_counter()
-                grouped_events: dict[int, list[tuple[float, str, float | None]]] = defaultdict(list)
-                for iid, icao_hex, signal_dbfs, arrival_us in prepared:
-                    if self._diagnostics_enabled:
-                        self._flash_seq += 1
-                        self._flash_events.append((self._flash_seq, iid, icao_hex, int(arrival_us)))
-                    grouped_events[iid].append((arrival_us, icao_hex, signal_dbfs))
-                group_s = time.perf_counter() - t_group
-
-                t_builder = time.perf_counter()
-                t_builder_cpu = time.thread_time()
-                native_available = _decode_cffi is not None and hasattr(_decode_cffi, "RadarBurstProcessor")
-                for iid, iid_events in grouped_events.items():
-                    model = self._models.get(iid)
-                    # active_iid_count reflects IIDs with a working period (for metrics).
-                    # Burst accumulation proceeds even during bootstrap (no model/period yet).
-                    if model is not None and model.period_s is not None:
-                        active_iid_count += 1
-                    self._ensure_live_builder_state(iid)
-                    iid_events.sort(key=lambda event: event[0])
-                    if native_available:
-                        processor = self._native_burst_processors.get(iid)
-                        if processor is None:
-                            processor = _decode_cffi.RadarBurstProcessor()
-                            self._native_burst_processors[iid] = processor
-                        diagnostic_bursts = self._collect_native_burst_diagnostics(iid, iid_events)
-                        t_native_burst = time.perf_counter()
-                        fired_bursts = processor.process_batch(iid_events, BURST_GAP_US)
-                        fired_bursts = self._enrich_native_fired_bursts_with_diagnostics(
-                            fired_bursts,
-                            diagnostic_bursts,
-                        )
-                        native_burst_s += time.perf_counter() - t_native_burst
-                        fired_burst_count += len(fired_bursts)
-                        t_process_burst = time.perf_counter()
-                        iid_fired_phase_metrics = self._process_fired_bursts(iid, fired_bursts)
-                        process_burst_s += time.perf_counter() - t_process_burst
-                        _add_fired_burst_phase_metrics(fired_phase_metrics, iid_fired_phase_metrics)
-                    else:
-                        t_process_burst = time.perf_counter()
-                        for arrival_us, icao_hex, signal_dbfs in iid_events:
-                            self._on_df11_frame_builder(iid, icao_hex, arrival_us, signal_dbfs)
-                        process_burst_s += time.perf_counter() - t_process_burst
-                    processed_count += len(iid_events)
-                builder_s = time.perf_counter() - t_builder
-                builder_cpu_s = time.thread_time() - t_builder_cpu
-
-            # Stage 3 live detections are now recorded at burst-fire time inside
-            # _process_fired_bursts() (native path) and _on_df11_frame_builder()
-            # (Python fallback).  Each fired burst produces exactly one
-            # Stage3LiveDetection with arrival_us = burst_centroid_us so that
-            # bearing observations are built from burst-centre timestamps rather
-            # than individual message arrivals.
+            # radar-core is the sole live burst/frame owner. Its BURST_FIRED
+            # callback records Stage 3 detections, timeline observations, and
+            # aligned refinement observations. If the core is unavailable,
+            # decoded events remain available for rotation diagnostics but no
+            # Python burst/frame fallback is activated.
+            processed_count = len(prepared)
         except Exception:
             pass
         finally:
@@ -6890,156 +6647,6 @@ class RadarState:
                 value = fired_phase_metrics.get(key, 0.0)
                 sample[key] = round(value, 2) if key.endswith("_ms") else value
             record_df11_batch_phase_timing(sample)
-
-    # ------------------------------------------------------------------
-    # Live SweepFrame builder — called for every DF11 as it arrives.
-    # ------------------------------------------------------------------
-
-    def _finalize_live_frame(self, iid: int, period_s: float) -> dict:
-        metrics = _new_fired_burst_phase_metrics()
-        current_frame = self._live_frames.get(iid)
-        if current_frame is None:
-            return metrics
-
-        n_obs = len(current_frame.observations)
-        n_aircraft = n_obs + 1
-        if n_aircraft >= 3:
-            metrics["frame_finalized_count"] += 1
-            quality = "good" if n_aircraft >= 4 else "marginal"
-            from .models import SweepFrame
-            next_index = self._live_frame_counters.get(iid, 0)
-            self._live_frame_counters[iid] = next_index + 1
-            frame = SweepFrame(
-                frame_index=next_index,
-                sweep_start_us=current_frame.ref_arrival_us,
-                ref_icao=current_frame.ref_icao,
-                ref_lat=current_frame.ref_lat,
-                ref_lon=current_frame.ref_lon,
-                ref_arrival_us=current_frame.ref_arrival_us,
-                observations=list(current_frame.observations),
-                quality=quality,
-                period_s=period_s,
-            )
-            self._live_completed_frames[iid].append(frame)
-            self._python_frames_finalized_total += 1
-            self._python_frames_finalized_by_iid[iid] = (
-                self._python_frames_finalized_by_iid.get(iid, 0) + 1
-            )
-            if quality in ("good", "marginal") and not self._radar_core_frames_enabled:
-                metrics["fm_callback_count"] += 1
-                t_fm_callback = time.perf_counter()
-                try:
-                    # Non-blocking hand-off to the FM worker — latest frame wins.
-                    with self._fm_mailbox_lock:
-                        self._fm_mailbox[iid] = (frame, period_s)
-                    self._fm_mailbox_event.set()
-                finally:
-                    metrics["fm_callback_ms"] += (time.perf_counter() - t_fm_callback) * 1000
-
-        # Update live sync state for Stage 3 when a usable frame is completed.
-        # Bootstrap only: seed the first sync state from the reference aircraft bearing so
-        # the multi-aircraft estimator has an initial model to compute residuals against.
-        # Once bootstrapped, sync is driven entirely by _record_aligned_burst_sync_obs →
-        # _update_simple_live_sync_state, which fires on every aligned burst arrival.
-        if n_aircraft >= 3:
-            self._seed_live_sync_from_frame(
-                iid, frame, period_s, ref_pos_age_s=current_frame.ref_pos_age_s
-            )
-
-        self._live_frames[iid] = None
-        return metrics
-
-    def claim_pending_fm_frames(self) -> list[tuple]:
-        """Atomically drain the per-IID FM mailbox.
-
-        Returns a list of (iid, frame, period_s) for each IID with a pending
-        frame at call time.  "Latest wins": each IID appears at most once, with
-        its most recent frame.  Clears the wake event.
-        """
-        with self._fm_mailbox_lock:
-            if not self._fm_mailbox:
-                self._fm_mailbox_event.clear()
-                return []
-            items = [(iid, frame, period_s) for iid, (frame, period_s) in self._fm_mailbox.items()]
-            self._fm_mailbox.clear()
-            self._fm_mailbox_event.clear()
-        return items
-
-    def wait_for_pending_fm_frames(self, timeout: float | None = None) -> bool:
-        """Block until the mailbox has pending frames, or timeout."""
-        return self._fm_mailbox_event.wait(timeout=timeout)
-
-    def enable_radar_core_frames(self, enabled: bool = True) -> None:
-        """Switch the FM frame source between Python (False) and radar-core (True).
-
-        When enabled, _finalize_live_frame() skips the FM mailbox injection so
-        only FRAME_READY messages from radar-core reach the FM worker.
-        Call once at startup after the RadarCoreClient is connected.
-        """
-        self._radar_core_frames_enabled = enabled
-
-    def inject_frame_from_go(self, frame_dict: dict) -> None:
-        """Convert a FRAME_READY dict from radar-core into a SweepFrame and
-        inject it into the FM worker mailbox.  Called from the RadarCoreClient
-        receiver thread when RADAR_CORE_FRAMES_ENABLED is True.
-        """
-        from .models import SweepFrame, SweepFrameObservation
-        try:
-            iid = int(frame_dict["i"])
-            period_s = float(frame_dict["p"])
-            ref_icao = f"{int(frame_dict['rc']):06X}"
-            ref_arrival_us = float(frame_dict["ra"])
-            quality = str(frame_dict.get("q", "marginal"))
-
-            obs_list = []
-            for obs in (frame_dict.get("obs") or []):
-                obs_list.append(SweepFrameObservation(
-                    icao=f"{int(obs['c']):06X}",
-                    lat=float(obs["la"]),
-                    lon=float(obs["lo"]),
-                    arrival_us=float(obs["a"]),
-                    n_replies=int(obs.get("n", 1)),
-                    position_age_seconds=float(obs.get("pa", 0.0)),
-                    interpolated=bool(obs.get("ip", False)),
-                    position_source_timestamp=(
-                        float(obs["pts"]) if obs.get("pts") is not None else None
-                    ),
-                ))
-
-            frame = SweepFrame(
-                frame_index=int(frame_dict.get("fi", 0)),
-                sweep_start_us=ref_arrival_us,
-                ref_icao=ref_icao,
-                ref_lat=float(frame_dict["rla"]),
-                ref_lon=float(frame_dict["rlo"]),
-                ref_arrival_us=ref_arrival_us,
-                observations=obs_list,
-                quality=quality,
-                period_s=period_s,
-                ref_interpolated=bool(frame_dict.get("rip", False)),
-                ref_position_age_seconds=float(frame_dict.get("rpa") or 0.0),
-                ref_position_source_timestamp=(
-                    float(frame_dict["rpts"]) if frame_dict.get("rpts") is not None else None
-                ),
-            )
-
-            with self._fm_mailbox_lock:
-                self._fm_mailbox[iid] = (frame, period_s)
-            self._fm_mailbox_event.set()
-            # Store in the completed-frames buffer so _fm_loop() can count Go
-            # frames and trigger run_full_pipeline() without the Python builder.
-            buf = self._live_completed_frames.setdefault(
-                iid, deque(maxlen=self._LIVE_FRAMES_MAX)
-            )
-            buf.append(frame)
-            self._radar_core_frames_injected += 1
-            self._radar_core_frames_injected_by_iid[iid] = (
-                self._radar_core_frames_injected_by_iid.get(iid, 0) + 1
-            )
-
-        except Exception:
-            self._radar_core_frame_inject_errors += 1
-            log.debug("RadarState: malformed radar-core FRAME_READY ignored", exc_info=True)
 
     def update_forward_model_from_go(self, state_dict: dict) -> None:
         """Project radar-core FM_STATE into Python's compatibility model fields.
@@ -10291,10 +9898,9 @@ class RadarState:
     ) -> bool:
         """Seed the live sync state from a completed SweepFrame.
 
-        Shared bootstrap logic used by _finalize_live_frame, inject_frame_from_go,
-        and _bootstrap_live_sync_from_recent_frame_if_possible.  No-op if sync
-        already exists, radar position is unavailable, ref position is absent, or
-        the frame has fewer than 3 aircraft.  Returns True if sync was seeded.
+        Used by retained-frame bootstrap/replay helpers. No-op if sync already
+        exists, radar position is unavailable, ref position is absent, or the
+        frame has fewer than 3 aircraft. Returns True if sync was seeded.
         """
         if self._live_sync_states.get(iid) is not None:
             return False
@@ -12126,263 +11732,6 @@ class RadarState:
             return icao in folded
         return True
 
-    def _on_df11_frame_builder(self, iid: int, icao: str, arrival_us: float, signal_dbfs: float | None) -> None:
-        """Process a single DF11 reply for live frame building.
-
-        Incremental burst detection per aircraft:
-          - Replies within BURST_GAP_US are accumulated into a pending burst.
-          - A gap > BURST_GAP_US finalises the previous burst → centroid computed.
-
-        When a reference aircraft burst fires → close current frame, start new one.
-        When another aircraft burst fires → add to current frame with phase.
-
-        Reference aircraft is selected automatically once enough live burst data
-        has accumulated (≥4 bursts per aircraft, ≥2 aircraft with data).
-        """
-        model = self._models.get(iid)
-        # Compute authoritative period; may be None during bootstrap.  Burst
-        # accumulation and BurstRecord emission proceed regardless — only frame
-        # timing logic is gated on having a valid period.
-        period_s: float | None = None
-        if model is not None and model.period_s is not None:
-            period_s = self._get_authoritative_frame_period_s(iid, model.period_s)
-        period_us = period_s * 1_000_000.0 if period_s is not None else None
-
-        # Ensure per-IID state exists
-        if iid not in self._live_bursts:
-            self._live_bursts[iid] = {}
-            self._live_burst_diagnostic_replies[iid] = {}
-            self._live_last_arrival[iid] = {}
-            self._live_burst_centroids[iid] = {}
-            self._live_frames[iid] = None
-            self._live_completed_frames[iid] = deque(maxlen=self._LIVE_FRAMES_MAX)
-            self._live_frame_counters[iid] = 0
-            self._burst_records.setdefault(iid, deque())
-        if iid not in self._live_burst_diagnostic_replies:
-            self._live_burst_diagnostic_replies[iid] = {}
-        if iid not in self._live_aligned_burst_obs:
-            self._live_aligned_burst_obs[iid] = deque(maxlen=self._MULTI_SYNC_OBS_MAX)
-
-        pending_bursts = self._live_bursts[iid]
-        last_arrival = self._live_last_arrival[iid]
-
-        fired_bursts = self._finalize_expired_pending_bursts(iid, arrival_us)
-
-        # Add this reply to the pending burst
-        pending_bursts.setdefault(icao, []).append((arrival_us, signal_dbfs))
-        last_arrival[icao] = arrival_us
-
-        if not fired_bursts:
-            return  # Still accumulating
-
-        # --- One or more bursts have fired ---
-        for fired_burst in fired_bursts:
-            fired_icao = fired_burst["icao"]
-            burst_centroid_us = fired_burst["burst_centroid_us"]
-            burst_signal = fired_burst["burst_signal"]
-            n_replies = fired_burst.get("n_replies", 1)
-
-            # Emit compact BurstRecord for rotation analysis and sync fitting.
-            # Core fields only; enrichment (position, family flags) can be layered
-            # on separately if needed by other consumers.
-            self._append_burst_record(
-                iid,
-                BurstRecord(
-                    iid=iid,
-                    icao=fired_icao,
-                    centroid_us=burst_centroid_us,
-                    n_replies=n_replies,
-                    signal_dbfs=burst_signal,
-                ),
-            )
-            self._record_dwell_profile(
-                iid=iid,
-                icao=fired_icao,
-                beam_center_us=burst_centroid_us,
-                replies=fired_burst.get("replies"),
-            )
-
-            # All remaining logic requires a usable period; skip during bootstrap
-            # so that burst records and centroid history still accumulate.
-            if period_us is None:
-                continue
-
-            current_frame = self._live_frames.get(iid)
-            if current_frame is not None and burst_centroid_us >= current_frame.ref_arrival_us + period_us:
-                self._finalize_live_frame(iid, period_s)
-                current_frame = None
-
-            # Freeze the reference for an open frame. Only choose/re-evaluate the
-            # reference when no frame is currently in progress.
-            if current_frame is not None:
-                ref_icao = current_frame.ref_icao
-            else:
-                override = model.reference_aircraft_override
-                prev_ref_icao = model.reference_aircraft.ref_icao if model.reference_aircraft else None
-                if override is not None:
-                    ref_icao = override
-                    if prev_ref_icao != override:
-                        from .models import ReferenceAircraftInfo
-                        model.reference_aircraft = ReferenceAircraftInfo(
-                            ref_icao=override,
-                            ref_score=None,
-                            ref_since_sweep=0,
-                            hysteresis_margin=0.0,
-                        )
-                else:
-                    ref_icao = self._select_reference_from_live_bursts(
-                        iid, period_s, now_us=burst_centroid_us
-                    )
-                    if ref_icao is None:
-                        continue  # Not enough data yet
-
-            # Look up position from the ADS-B tracker
-            lat = lon = None
-            interpolated = False
-            position_age_seconds = 0.0
-            position_extrapolated = False
-            position_source_age_s = None
-            position_source_time_offset_s = None
-            position_projection_horizon_s = None
-            pos: dict | None = None
-            try:
-                wall_ts = self._estimate_wall_time_from_arrival_us(burst_centroid_us, arrival_us)
-                if wall_ts is not None:
-                    pos = self._adsb_tracker.get_position_at(fired_icao, wall_ts)
-                    if pos:
-                        lat = pos.get("lat")
-                        lon = pos.get("lon")
-                        interpolated = pos.get("interpolated", False)
-                        position_age_seconds = pos.get("position_age_seconds", 0.0)
-                        position_extrapolated = bool(pos.get("extrapolated", False))
-                        position_source_age_s = pos.get("source_age_seconds")
-                        position_source_time_offset_s = pos.get("source_time_offset_seconds")
-                        position_projection_horizon_s = pos.get("projection_horizon_seconds")
-            except Exception:
-                pass
-
-            from .models import SweepFrameObservation, LiveFrameState
-
-            # Record one burst-centre Stage3LiveDetection per fired burst (Python fallback path).
-            # Done before frame qualification checks so all radar-illuminated ICAOs are captured.
-            self._record_live_burst_detection(iid, fired_icao, burst_centroid_us, burst_signal, pos)
-
-            # Record burst-centre sync observations for both visualisation coverage
-            # and (when dominant) sync maintenance updates.
-            matches_dominant_for_sync = self._burst_matches_dominant_period_family(iid, fired_icao, period_s)
-            if lat is not None and lon is not None:
-                _radar_pos_fb = _get_authoritative_radar_position(model)
-                if _radar_pos_fb["lat"] is not None and _radar_pos_fb["lon"] is not None:
-                    self._record_burst_sync_timeline_obs(
-                        iid=iid,
-                        icao=fired_icao,
-                        burst_centroid_us=burst_centroid_us,
-                        radar_lat=_radar_pos_fb["lat"],
-                        radar_lon=_radar_pos_fb["lon"],
-                        aircraft_lat=lat,
-                        aircraft_lon=lon,
-                        n_replies=fired_burst.get("n_replies", 1),
-                        signal_dbfs=burst_signal,
-                        pos_age_s=position_age_seconds,
-                        sync_update_eligible=matches_dominant_for_sync,
-                        burst_center_method=fired_burst.get("burst_center_method", "centroid"),
-                        burst_center_simple_us=fired_burst.get("burst_center_simple_us"),
-                        burst_center_weighted_us=fired_burst.get("burst_center_weighted_us"),
-                        burst_center_delta_us=fired_burst.get("burst_center_delta_us"),
-                        burst_ts_first_reply_beast_us=fired_burst.get("burst_ts_first_reply_beast_us"),
-                        burst_ts_strongest_reply_beast_us=fired_burst.get("burst_ts_strongest_reply_beast_us"),
-                        burst_ts_simple_centroid_beast_us=fired_burst.get("burst_ts_simple_centroid_beast_us"),
-                        burst_ts_weighted_centroid_beast_us=fired_burst.get("burst_ts_weighted_centroid_beast_us"),
-                        burst_ts_mid_strong_window_beast_us=fired_burst.get("burst_ts_mid_strong_window_beast_us"),
-                        burst_ts_last_reply_beast_us=fired_burst.get("burst_ts_last_reply_beast_us"),
-                        burst_span_us=fired_burst.get("burst_span_us"),
-                        peak_amplitude=fired_burst.get("peak_amplitude"),
-                        position_interpolated=interpolated,
-                        position_extrapolated=position_extrapolated,
-                        position_source_age_s=position_source_age_s,
-                        position_projection_horizon_s=position_projection_horizon_s,
-                        truth_position_ts_beast_us=(
-                            burst_centroid_us - position_source_time_offset_s * 1_000_000.0
-                            if position_source_time_offset_s is not None else None
-                        ),
-                    )
-                    if matches_dominant_for_sync:
-                        self._record_aligned_burst_sync_obs(
-                            iid=iid,
-                            icao=fired_icao,
-                            burst_centroid_us=burst_centroid_us,
-                            radar_lat=_radar_pos_fb["lat"],
-                            radar_lon=_radar_pos_fb["lon"],
-                            aircraft_lat=lat,
-                            aircraft_lon=lon,
-                            n_replies=fired_burst.get("n_replies", 1),
-                            signal_dbfs=burst_signal,
-                            pos_age_s=position_age_seconds,
-                            period_s=period_s,
-                        )
-
-            if fired_icao == ref_icao:
-                # Reference burst inside an already-open frame is treated as a duplicate
-                # hit/sidelobe unless the frame has already expired, which was handled above.
-                if current_frame is not None:
-                    continue
-
-                if not matches_dominant_for_sync:
-                    continue
-
-                if self._should_suppress_frame_start(iid, burst_centroid_us, period_s):
-                    continue
-
-                if lat is None or lon is None:
-                    self._live_frames[iid] = None
-                    continue
-
-                self._live_frames[iid] = LiveFrameState(
-                    ref_icao=ref_icao,
-                    ref_lat=lat,
-                    ref_lon=lon,
-                    ref_arrival_us=burst_centroid_us,
-                    seen_icaos={ref_icao},
-                    ref_pos_age_s=position_age_seconds,
-                )
-                self._live_last_frame_start_us[iid] = burst_centroid_us
-            else:
-                current_frame = self._live_frames.get(iid)
-                if current_frame is None:
-                    continue
-                if burst_centroid_us < current_frame.ref_arrival_us:
-                    continue
-                if burst_centroid_us >= current_frame.ref_arrival_us + period_us:
-                    continue
-                if lat is None or lon is None:
-                    continue
-                if not matches_dominant_for_sync:
-                    continue
-                if not self._burst_matches_reference_phase_family(
-                    iid,
-                    current_frame.ref_icao,
-                    current_frame.ref_arrival_us,
-                    fired_icao,
-                    burst_centroid_us,
-                    period_s,
-                ):
-                    continue
-
-                if fired_icao in current_frame.seen_icaos:
-                    continue
-
-                current_frame.observations.append(SweepFrameObservation(
-                    icao=fired_icao,
-                    lat=lat,
-                    lon=lon,
-                    arrival_us=burst_centroid_us,
-                    signal_dbfs=burst_signal,
-                    interpolated=interpolated,
-                    n_replies=n_replies,
-                    position_age_seconds=position_age_seconds,
-                ))
-                current_frame.seen_icaos.add(fired_icao)
-                current_frame.n_aircraft_seen += 1
 
     def _select_reference_from_live_bursts(self, iid: int, period_s: float, now_us: float = 0.0) -> str | None:
         """Select (or re-evaluate) reference aircraft from completed burst centroid history.
@@ -12715,10 +12064,9 @@ class RadarState:
 
             ordered_iids = sorted(by_iid_bursts.keys() | by_iid_events.keys(), key=_iid_priority)
 
-            # Refresh the live-frame-builder tracker with current aircraft positions.
-            # The live path (_on_df11_frame_builder) uses this for real-time burst
-            # lookups; get_positions_snapshot() is cheap (one brief lock, 5 scalar
-            # fields per aircraft).  At most 30s stale, but velocity projection in
+            # Refresh the diagnostic/refinement position tracker.
+            # get_positions_snapshot() is cheap (one brief lock, 5 scalar fields
+            # per aircraft). At most 30s stale, while velocity projection in
             # get_position_at() handles the delta.
             if self._aircraft_state is not None:
                 try:
@@ -13015,12 +12363,6 @@ class RadarState:
                 if iid in live_dict:
                     del live_dict[iid]
                     had_any = True
-            with self._fm_mailbox_lock:
-                if iid in self._fm_mailbox:
-                    del self._fm_mailbox[iid]
-                    had_any = True
-                if not self._fm_mailbox:
-                    self._fm_mailbox_event.clear()
             if iid in self._native_burst_processors:
                 del self._native_burst_processors[iid]
                 had_any = True
@@ -13061,16 +12403,6 @@ class RadarState:
                 had_any = True
             if iid in self._go_reference_aircraft_by_iid:
                 del self._go_reference_aircraft_by_iid[iid]
-                had_any = True
-            if iid in self._radar_core_frames_injected_by_iid:
-                del self._radar_core_frames_injected_by_iid[iid]
-                had_any = True
-            if iid in self._python_frames_finalized_by_iid:
-                self._python_frames_finalized_total = max(
-                    0,
-                    self._python_frames_finalized_total - self._python_frames_finalized_by_iid[iid],
-                )
-                del self._python_frames_finalized_by_iid[iid]
                 had_any = True
             if self._iid_events:
                 filtered_events = deque(
@@ -13230,12 +12562,6 @@ class RadarState:
             self._go_reference_aircraft_by_iid.clear()
             self._go_track_observations.clear()
             self._go_evidence_events.clear()
-            self._radar_core_frames_injected_by_iid.clear()
-            self._python_frames_finalized_total = 0
-            self._python_frames_finalized_by_iid.clear()
-            with self._fm_mailbox_lock:
-                self._fm_mailbox.clear()
-                self._fm_mailbox_event.clear()
         if self.radar_core_reset_sink is not None:
             for iid in reset_iids:
                 self.radar_core_reset_sink(iid)
@@ -17083,11 +16409,7 @@ class RadarState:
     # ------------------------------------------------------------------
 
     def build_sweep_frames(self, iid: int) -> list:
-        """Return live accumulated SweepFrames for an IID.
-
-        Frames are built in real time by _on_df11_frame_builder as each DF11
-        arrives. This method returns them (including in-progress frame).
-        """
+        """Return Go-owned live frames or retained replay/offline frames."""
         return self.get_sweep_frames(iid)
 
     def get_sweep_frames(self, iid: int) -> list:
@@ -17387,8 +16709,13 @@ class RadarState:
     def get_live_frame_counts(self, iid: int) -> dict[str, int]:
         """Return cheap live SweepFrame counts without materialising frame payloads."""
         with self._lock:
-            completed = list(self._live_completed_frames.get(iid, []))
-            in_progress = self._live_frames.get(iid)
+            go_frames = list(self._go_sweep_frames_by_iid.get(iid, ()))
+            completed = (
+                go_frames
+                if go_frames
+                else list(self._live_completed_frames.get(iid, []))
+            )
+            in_progress = None if go_frames else self._live_frames.get(iid)
 
         n_frames = len(completed)
         n_good = sum(1 for frame in completed if getattr(frame, "quality", None) == "good")
@@ -17449,8 +16776,6 @@ class RadarState:
             completed = list(self._live_completed_frames.get(iid, []))
             burst_records = list(self._burst_records.get(iid, []))
             last_arrival = dict(self._live_last_arrival.get(iid, {}))
-            go_injected = self._radar_core_frames_injected_by_iid.get(iid, 0)
-            python_finalized = self._python_frames_finalized_by_iid.get(iid, 0)
             latest_arrival_us = self._iid_latest_arrival_us.get(iid)
             burst_dynamic_cap = self._burst_record_dynamic_cap_by_iid.get(iid, _BURST_RECORDS_MIN_PER_IID)
             burst_cap_hits = self._burst_record_cap_hits_by_iid.get(iid, 0)
@@ -17531,23 +16856,8 @@ class RadarState:
             "timeline_observation_count": timeline_count,
             "aligned_observation_count": aligned_count,
             "completed_frame_count": completed_count,
-            "go_frames_injected_count": go_injected,
-            "go_frames_enabled": self._radar_core_frames_enabled,
-            "go_frames_injected_total": self._radar_core_frames_injected,
-            "go_frame_inject_errors_total": self._radar_core_frame_inject_errors,
-            "frame_path_mode": (
-                "go_authoritative"
-                if self._radar_core_frames_enabled else
-                "python_builder_authoritative"
-            ),
-            "python_builder_active": not self._radar_core_frames_enabled,
-            "python_builder_status": (
-                "suppressed_by_go_frames"
-                if self._radar_core_frames_enabled else
-                "active"
-            ),
-            "python_builder_frames_finalized_legacy_count": python_finalized,
-            "python_builder_frames_finalized_legacy_total": self._python_frames_finalized_total,
+            "frame_path_mode": "go_authoritative",
+            "frame_owner": "go",
             "latest_arrival_us": latest_arrival_us,
             "sync_snapshot_observations_count": snapshot_observations_count,
             "sync_snapshot_empty_reason": snapshot_empty_reason,

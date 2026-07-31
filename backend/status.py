@@ -122,7 +122,7 @@ async def get_status() -> dict:
             "debug":                       _config.DEBUG_LOG,
             "terrain_enabled":             _config.TERRAIN_ENABLED,
             "radar_core_enabled":          _config.RADAR_CORE_ENABLED,
-            "radar_core_frames_enabled":   _config.RADAR_CORE_FRAMES_ENABLED,
+            "radar_core_frame_owner":      "go",
             "radar_core_managed":          _config.RADAR_CORE_MANAGED,
             "radar_core_socket":           _config.RADAR_CORE_SOCKET,
             "radar_core_binary":           _config.RADAR_CORE_BINARY,
