@@ -335,6 +335,25 @@ func TestAccumulator_CentroidHistoryCapDiagnostics(t *testing.T) {
 	}
 }
 
+func TestAccumulator_CentroidHistoryDropsSilentAircraft(t *testing.T) {
+	acc, _, _ := newTestAccumulator()
+
+	for icao := uint32(1); icao <= 300; icao++ {
+		acc.appendCentroid(icao, 1_000_000.0)
+	}
+	// Keep one aircraft reporting past the idle limit, enough appends to sweep.
+	late := 1_000_000.0 + centroidHistoryIdleLimitUS + 10_000_000.0
+	for i := 0; i < centroidHistorySweepEvery; i++ {
+		acc.appendCentroid(0xBEEF, late+float64(i)*4_000_000.0)
+	}
+	if n := len(acc.centroidHistory); n != 1 {
+		t.Fatalf("%d aircraft kept after going silent, want 1", n)
+	}
+	if len(acc.centroidHistory[0xBEEF]) == 0 {
+		t.Fatal("the reporting aircraft lost its history")
+	}
+}
+
 func TestAccumulator_ConcurrentOnBurstAndDiagnostics(t *testing.T) {
 	acc, _, _ := newTestAccumulator()
 	state := iid.NewIIDState(3)

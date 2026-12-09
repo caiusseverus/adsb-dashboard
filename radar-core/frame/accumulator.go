@@ -23,13 +23,15 @@ import (
 
 // Accumulator constants — match sweep.py.
 const (
-	coSweepWindowUS               = 70_000.0 // max offset for a co-sweep burst
-	phaseFamilyToleranceFraction  = 0.15     // period fraction used when coSweepWindow is narrower
-	phaseFamilyHistoryMin         = 2        // minimum historical offsets for phase check
-	periodMatchTolerance          = 0.15     // max period deviation for dominant-family fallback
-	minFrameSeparationFraction    = 0.5      // minimum frame separation as fraction of period
-	centroidHistoryMinPerICAO     = 30       // lower bound on retained centroids per ICAO
-	centroidHistoryHardMaxPerICAO = 480      // hard ceiling on retained centroids per ICAO
+	coSweepWindowUS               = 70_000.0        // max offset for a co-sweep burst
+	phaseFamilyToleranceFraction  = 0.15            // period fraction used when coSweepWindow is narrower
+	phaseFamilyHistoryMin         = 2               // minimum historical offsets for phase check
+	periodMatchTolerance          = 0.15            // max period deviation for dominant-family fallback
+	minFrameSeparationFraction    = 0.5             // minimum frame separation as fraction of period
+	centroidHistoryMinPerICAO     = 30              // lower bound on retained centroids per ICAO
+	centroidHistoryHardMaxPerICAO = 480             // hard ceiling on retained centroids per ICAO
+	centroidHistoryIdleLimitUS    = 3_600_000_000.0 // an ICAO silent this long loses its history
+	centroidHistorySweepEvery     = 1024            // appends between sweeps for silent ICAOs
 	burstPreferenceMaxErrorDeg    = 6.0
 	burstPreferenceMinGainDeg     = 2.0
 )
@@ -92,6 +94,7 @@ type Accumulator struct {
 	// Per-ICAO centroid history for phase-family checks.
 	centroidHistory        map[uint32][]float64
 	centroidHistoryCapHits uint64
+	centroidAppends        uint64
 	gateCounts             map[string]uint64
 	lastGateReason         string
 	lastGateICAO           uint32
@@ -129,6 +132,7 @@ func (a *Accumulator) Reset() {
 	a.lastFrameStartUS = 0
 	a.centroidHistory = make(map[uint32][]float64)
 	a.centroidHistoryCapHits = 0
+	a.centroidAppends = 0
 	a.gateCounts = make(map[string]uint64)
 	a.lastGateReason = ""
 	a.lastGateICAO = 0
@@ -470,6 +474,21 @@ func (a *Accumulator) appendCentroid(icao uint32, centroidUS float64) {
 		a.centroidHistoryCapHits += uint64(dropped)
 	}
 	a.centroidHistory[icao] = hist
+	a.centroidAppends++
+	if a.centroidAppends%centroidHistorySweepEvery == 0 {
+		a.dropSilentCentroidHistory(centroidUS)
+	}
+}
+
+// dropSilentCentroidHistory forgets aircraft whose newest centroid is more than
+// centroidHistoryIdleLimitUS before nowUS. Per-ICAO lists are capped, but the
+// map would otherwise keep every aircraft seen since the last Reset.
+func (a *Accumulator) dropSilentCentroidHistory(nowUS float64) {
+	for icao, hist := range a.centroidHistory {
+		if len(hist) == 0 || hist[len(hist)-1] < nowUS-centroidHistoryIdleLimitUS {
+			delete(a.centroidHistory, icao)
+		}
+	}
 }
 
 func (a *Accumulator) centroidHistoryCapPerICAO() int {
