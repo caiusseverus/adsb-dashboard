@@ -963,6 +963,7 @@ def test_get_iid_position_accumulation_returns_frame_positions(monkeypatch):
                         "n_contributing_arcs": 6,
                         "azimuth_spread_deg": 78.0,
                         "weight": 2.25,
+                        "centroid_membership": "inlier",
                     }
                 ],
             }
@@ -978,6 +979,24 @@ def test_get_iid_position_accumulation_returns_frame_positions(monkeypatch):
     assert payload["available"] is True
     assert payload["frame_position_count"] == 1
     assert payload["frame_positions"][0]["frame_index"] == 5
+    assert payload["frame_positions"][0]["centroid_membership"] == "inlier"
+
+
+def test_position_accumulation_reads_membership_from_live_fm_state(monkeypatch):
+    state = RadarState()
+    monkeypatch.setattr(radar_api, "_state", state)
+    for index in range(1, 4):
+        state.update_go_frame_position_result({
+            "i": 20, "aa": True, "fi": index, "su": index * 1_000_000,
+            "la": 51.87, "lo": 0.23,
+        })
+    state.update_forward_model_from_go({"i": 20, "cf": [1_000_000.0, -2_000_000.0]})
+
+    payload = asyncio.run(radar_api.get_iid_position_accumulation(20))
+
+    assert [point["centroid_membership"] for point in payload["frame_positions"]] == [
+        "inlier", "outlier", None,
+    ]
 
 
 def test_get_iid_sweep_frame_fm_geometry_uses_cache(monkeypatch):
@@ -2369,3 +2388,82 @@ def test_get_iid_sweep_frame_fm_geometry_returns_frame_estimate_overlay(monkeypa
         for feature in circle_layer["features"]
         if feature["properties"].get("circle_type") == "admitted_pair_circle"
     )
+
+
+def test_radar_live_state_shows_verified_site_and_rate_without_phase():
+    state = RadarState()
+    state.load_from_db([{
+        "iid": 61, "period_s": 4.0, "verified_period_s": 4.001,
+        "fm_lat": 50.506, "fm_lon": -2.523, "fm_cep_m": 136.0,
+        "fm_updated_ts": 1234.0, "fm_valid": True, "fm_quality": "accepted",
+        "fm_source": "go_frame_accumulation", "fm_config_epoch": 21,
+        "fm_solve_epoch": 2, "fm_provenance": {"engine": "go_radar_core"},
+    }])
+
+    row = radar_api.build_radar_live_state_payload(state)["iids"][0]
+    assert row["localiser"]["valid"] is True
+    assert row["localiser"]["verified"] is True
+    assert row["period_s"] == 4.001
+    assert row["sync"]["effective_period_s"] == 4.001
+    assert row["sync"]["period_source"] == "go_refined_retained"
+    assert not row["sync"]["usable"]
+
+
+@pytest.mark.parametrize(
+    ("gate", "phase", "expected_stage"),
+    [
+        (None, None, "site"),
+        ("go_readiness.base_period_available", "unavailable", "period"),
+        ("go_readiness.candidate_internal_gates", "unavailable", "refinement"),
+        (None, "go_runtime", "operational"),
+    ],
+)
+def test_pipeline_acquisition_uses_routine_go_snapshot(monkeypatch, gate, phase, expected_stage):
+    state = RadarState()
+    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
+    state.update_go_snapshot({
+        "snapshot_mode": "status",
+        "iids": {"7": {
+            "has_period": True,
+            "period_s": 4.0,
+            "frame_accumulator": {"completed_frames": 5, "gate_counts": {"no_position": 3}},
+            "retained_state": {"dominant_family_aircraft_count": 2},
+            "sync_evidence": {"candidate_first_failed_gate": "fit_span", "df11_sample_count": 0},
+        }},
+    })
+    if phase:
+        state._go_operational_contract_by_iid[7] = {
+            "readiness_blocking_gate": gate,
+            "phase_authority": phase,
+            "usable": phase == "go_runtime",
+            "readiness_reason": "go_verified_sparse_phase" if phase == "go_runtime" else "blocked",
+        }
+    monkeypatch.setattr(radar_api, "_state", state)
+    monkeypatch.setattr(radar_api, "_radar_core_stats_provider", lambda: {"frames_received": 42})
+    monkeypatch.setattr(radar_api, "_fm", SimpleNamespace(get_frame_pipeline_stats=lambda iid: {}))
+
+    result = asyncio.run(radar_api.get_iid_pipeline_debug(7))["acquisition"]
+
+    assert result["stage"] == expected_stage
+    assert result["blocking_gate"] == (gate or ("eligible_site_unavailable" if phase is None else None))
+    assert result["frames"]["go_completed"] == 5
+    assert result["reference"]["retained_family_aircraft"] == 2
+    assert result["reference"]["positioned_aircraft"] is None
+    assert result["verification"]["candidate_first_failed_gate"] == "fit_span"
+    assert result["verification"]["df11_sample_count"] == 0
+    assert result["site"]["go_solver_attempts"] is None
+    assert result["phase_path"] == ("sparse" if phase == "go_runtime" else None)
+
+
+def test_pipeline_acquisition_does_not_use_global_frame_count(monkeypatch):
+    state = RadarState()
+    state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
+    monkeypatch.setattr(radar_api, "_state", state)
+    monkeypatch.setattr(radar_api, "_radar_core_stats_provider", lambda: {"frames_received": 42})
+    monkeypatch.setattr(radar_api, "_fm", SimpleNamespace(get_frame_pipeline_stats=lambda iid: {}))
+
+    payload = asyncio.run(radar_api.get_iid_pipeline_debug(7))
+
+    assert payload["acquisition"]["stage"] == "frames"
+    assert payload["acquisition"]["frames"]["go_completed"] is None
+    assert payload["go"]["frame_ready_seen"] is False

@@ -19,9 +19,11 @@ from typing import Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
+from .secondary_family import detect_secondary_family
 from .sweep import (
     PRIMARY_CONFIDENCE_TARGET,
     SECONDARY_CONFIDENCE_TARGET,
+    _compatible_verified_period,
     _confidence_from_support,
     detect_bursts,
 )
@@ -29,6 +31,7 @@ from .localiser import _bearing_deg, _haversine_m
 from .radar_position import (
     get_authoritative_radar_position,
     get_radar_position_candidates,
+    has_verified_go_site,
 )
 
 if TYPE_CHECKING:
@@ -1046,11 +1049,43 @@ def build_iid_timeline_payload(state: "RadarState" | None, iid: int, window_s: f
             "family_series": [],
         })
 
+    latest = max((max(arrivals) for arrivals in icao_arrivals.values() if arrivals), default=None)
+    window_start = latest - round(window_s * 1e6) if latest is not None else None
+    secondary = None
+    if window_start is not None and primary_period_s:
+        residual_series = {
+            entry["icao"]: series
+            for entry in icaos_out
+            for series in entry["family_series"]
+            if series["family"] == "residual"
+        }
+        secondary, assignments = detect_secondary_family(
+            {icao: series["arrivals_us"] for icao, series in residual_series.items()},
+            primary_period_s,
+            window_start + round(window_s * 0.65 * 1e6),
+        )
+        for entry in icaos_out:
+            assigned = assignments.get(entry["icao"])
+            if assigned:
+                remaining = residual_series[entry["icao"]]
+                assigned_set = set(assigned)
+                remaining["arrivals_us"] = [
+                    t for t in remaining["arrivals_us"] if t not in assigned_set
+                ]
+                entry["family_series"].append({
+                    "family": "secondary",
+                    "arrivals_us": assigned,
+                    "multiplier": None,
+                    "method": "held_out_period",
+                })
+
     return {
         "iid": iid,
         "window_s": window_s,
+        "window_start_us": window_start,
         "dominant_period_s": primary_period_s,
-        "secondary_period_s": None,
+        "secondary_period_s": secondary["period_s"] if secondary else None,
+        "secondary_candidate": secondary,
         "icaos": icaos_out,
     }
 
@@ -1533,6 +1568,7 @@ def _build_selected_iid_evidence_light(iid: int, model, control_payload: dict) -
                 "n_contributing_arcs": fp.get("n_contributing_arcs"),
                 "azimuth_spread_deg": fp.get("azimuth_spread_deg"),
                 "weight": fp.get("weight"),
+                "centroid_membership": fp.get("centroid_membership"),
             }
             for fp in frame_positions
         ],
@@ -3282,7 +3318,8 @@ async def get_iid_pipeline_debug(iid: int):
             return {"iid": iid, "available": False, "reason": "radar module not initialised"}
 
         python_debug = _state.get_live_pipeline_debug(iid)
-        fm_pipeline = _state.get_go_fm_pipeline_stats(iid)
+        go_fm_pipeline = _state.get_go_fm_pipeline_stats(iid)
+        fm_pipeline = go_fm_pipeline
         if fm_pipeline is None:
             fm_pipeline = _get_fm().get_frame_pipeline_stats(iid)
 
@@ -3295,13 +3332,16 @@ async def get_iid_pipeline_debug(iid: int):
         go_iid = go_iids.get(str(iid))
         if go_iid is None:
             go_iid = go_iids.get(iid)
+        if go_iid is None:
+            go_iid = _state.get_go_iid_snapshot(iid)
 
         go_frame = (go_iid or {}).get("frame_accumulator") or {}
         go_gate_counts = go_frame.get("gate_counts") or {}
         go_frames_emitted_total = latest_snapshot.get("frames_emitted", latest_health.get("fe"))
         python_frames_received = client_stats.get("frames_received")
         go_iid_completed = go_frame.get("completed_frames", 0)
-        frame_ready_seen = bool((python_frames_received or 0) > 0 or go_iid_completed > 0)
+        iid_frames = python_debug.get("completed_frame_count", 0)
+        frame_ready_seen = bool(iid_frames or go_iid_completed)
 
         dominant_blocking_gate = None
         if not frame_ready_seen and go_gate_counts:
@@ -3313,9 +3353,104 @@ async def get_iid_pipeline_debug(iid: int):
             if non_emit:
                 dominant_blocking_gate = max(non_emit.items(), key=lambda item: item[1])[0]
 
+        mirror = _state.get_go_live_sync_state(iid) or {}
+        contract = mirror.get("operational_contract") or {}
+        contract_error = mirror.get("operational_contract_error")
+        model = _state.get_rotation_model(iid)
+        control = _control_payload(model)
+        site_source = control["display_source"]
+        verified_site = model is not None and has_verified_go_site(model)
+        evidence = (go_iid or {}).get("sync_evidence") or {}
+        retained = (go_iid or {}).get("retained_state") or {}
+        display_period = _state.get_authoritative_display_period_s(iid)
+        readiness_reason = contract.get("readiness_reason")
+        readiness_gate = contract.get("readiness_blocking_gate")
+        if contract_error:
+            stage, blocker = "sync", "go_operational.contract_valid"
+        elif contract.get("phase_authority") == "go_runtime" and contract.get("usable"):
+            stage, blocker = "operational", None
+        elif readiness_gate == "go_readiness.base_period_available":
+            stage, blocker = "period", readiness_gate
+        elif contract and readiness_gate != "go_readiness.go_sync_state_present":
+            blocker = readiness_gate
+            stage = "refinement" if blocker in {
+                "go_readiness.candidate_internal_gates",
+                "go_readiness.refined_state_locked",
+                "go_readiness.refined_state_healthy",
+                "go_readiness.df11_verified",
+            } and contract.get("period_source") != "go_refined_retained" else "phase"
+        elif display_period is None:
+            stage, blocker = "period", "display_period_unavailable"
+        elif not verified_site:
+            if frame_ready_seen or (go_fm_pipeline or {}).get("frames_reaching_solver"):
+                stage, blocker = "site", "eligible_site_unavailable"
+            else:
+                stage, blocker = "frames", "no_iid_frames_observed"
+        elif (go_iid or {}).get("has_reference_icao") is False:
+            stage, blocker = "reference", "go_reference_unavailable"
+        else:
+            stage, blocker = "sync", "go_operational_contract_unavailable"
+
         return {
             "iid": iid,
             "available": True,
+            "acquisition": {
+                "stage": stage,
+                "blocking_gate": blocker,
+                "reason": contract_error or readiness_reason,
+                "source": (
+                    "go_operational_contract"
+                    if contract_error or (contract and blocker == readiness_gate)
+                    else "observed_pipeline"
+                ),
+                "go_readiness_gate": readiness_gate,
+                "contract_updated_at": contract.get("updated_at"),
+                "phase_path": evidence.get("phase_path") or {
+                    "go_verified_population_phase": "population",
+                    "go_verified_sparse_phase": "sparse",
+                }.get(readiness_reason),
+                "period": {
+                    "display_s": display_period,
+                    "df_aligned_base_s": contract.get("base_period_s"),
+                    "candidate_s": contract.get("candidate_period_s"),
+                    "operational_s": contract.get("operational_period_s"),
+                    "source": contract.get("period_source"),
+                },
+                "reference": {
+                    "icao": contract.get("reference_icao") or (go_iid or {}).get("reference_icao"),
+                    "position_age_s": evidence.get("reference_position_age_s"),
+                    "positioned_aircraft": evidence.get("positioned_aircraft"),
+                    "retained_family_aircraft": retained.get("dominant_family_aircraft_count"),
+                    "reference_eligible_aircraft": retained.get("reference_eligible_aircraft_count"),
+                },
+                "frames": {
+                    "retained": iid_frames,
+                    "go_completed": go_frame.get("completed_frames"),
+                    "go_admission_counts": go_frame.get("gate_counts"),
+                    "go_last_gate_reason": go_frame.get("last_gate_reason"),
+                },
+                "site": {
+                    "display_source": site_source,
+                    "go_verified": verified_site,
+                    "candidates": [
+                        {key: item.get(key) for key in ("source", "authority_eligible", "updated_at")}
+                        for item in control["available_solutions"]
+                    ],
+                    "go_solver_attempts": (go_fm_pipeline or {}).get("frames_reaching_solver"),
+                    "go_last_rejection_reason": (go_fm_pipeline or {}).get("last_rejection_reason"),
+                    "go_rejection_counts": (go_fm_pipeline or {}).get("accumulation_rejection_reasons"),
+                },
+                "verification": {
+                    "candidate_first_failed_gate": evidence.get("candidate_first_failed_gate") or None,
+                    "fit_observations": evidence.get("fit_observations"),
+                    "df11_state": evidence.get("df11_state") or None,
+                    "df11_sample_count": evidence.get("df11_sample_count"),
+                    "phase_verified_at": evidence.get("phase_verified_at"),
+                    "phase_authority": contract.get("phase_authority"),
+                    "phase_basis": contract.get("phase_basis"),
+                    "holdover": contract.get("holdover"),
+                },
+            },
             "python": python_debug,
             "frame_position_pipeline": {
                 "go_frames_received_by_python": int(python_frames_received or 0),
@@ -3470,7 +3605,33 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
         for iid, model in sorted(models.items()):
             sync = state._live_sync_states.get(iid)
             go_sync = state._go_sync_states_by_iid.get(iid)
+            contract = state._go_operational_contract_by_iid.get(iid)
+            retained = _compatible_verified_period(model.period_s, model.verified_period_s)
+            retains_rate = retained is not None and contract is None
+
             def canonical_sync_value(name: str):
+                if retains_rate:
+                    if name == "effective_period_s":
+                        return retained
+                    if name == "base_period_s":
+                        return model.period_s
+                    if name == "period_delta_s":
+                        return retained - model.period_s
+                    if name == "period_authority":
+                        return "go_refined"
+                    if name == "period_source":
+                        return "go_refined_retained"
+                if contract is not None:
+                    if name == "effective_period_s":
+                        return contract.get("operational_period_s")
+                    if name == "period_delta_s":
+                        period = contract.get("operational_period_s")
+                        base = contract.get("base_period_s")
+                        return period - base if period is not None and base is not None else None
+                    if name in {
+                        "base_period_s", "period_authority", "period_source", "sync_authority", "phase_authority",
+                    }:
+                        return contract.get(name)
                 if sync is not None:
                     value = getattr(sync, name, None)
                     if value is not None:
@@ -3494,12 +3655,21 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                 # Sync health — None when no sync state yet
                 "sync": None,
             }
-            if sync is not None or go_sync is not None:
+            entry["localiser"]["verified"] = has_verified_go_site(model)
+            if sync is not None or go_sync is not None or contract is not None or retained is not None:
+                population_fresh = sync is not None
+                if sync is not None and sync.population_fit_last_observation_ts is not None:
+                    population_fresh = (
+                        server_ts - sync.population_fit_last_observation_ts
+                        <= state._fit_window_s_for_period(sync.period_base_s)
+                    )
                 entry["sync"] = {
                     "base_period_s": canonical_sync_value("base_period_s"),
                     "period_delta_s": canonical_sync_value("period_delta_s"),
                     "effective_period_s": canonical_sync_value("effective_period_s"),
                     "period_authority": canonical_sync_value("period_authority"),
+                    "period_source": canonical_sync_value("period_source"),
+                    "phase_authority": canonical_sync_value("phase_authority"),
                     "period_refinement_status": canonical_sync_value("period_refinement_status"),
                     "sync_authority": canonical_sync_value("sync_authority"),
                     # Compatibility alias retained for external consumers.
@@ -3535,8 +3705,8 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                         else (sync.holdover if sync is not None else None)
                     ),
                     "phase_anchor_icao": sync.phase_anchor_icao if sync is not None else None,
-                    "fit_support_count": sync.n_burst_obs_inliers if sync is not None else None,
-                    "fit_reject_count": sync.n_burst_obs_rejected if sync is not None else None,
+                    "fit_support_count": sync.n_burst_obs_inliers if population_fresh else None,
+                    "fit_reject_count": sync.n_burst_obs_rejected if population_fresh else None,
                     "usable": (
                         go_sync.get("usable")
                         if go_sync is not None
@@ -3564,6 +3734,7 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
         for iid, model in state._models.items():
             sync = state._live_sync_states.get(iid)
             go_sync = state._go_sync_states_by_iid.get(iid)
+            contract = state._go_operational_contract_by_iid.get(iid) or {}
             def canonical_sync_value(name: str):
                 if sync is not None:
                     value = getattr(sync, name, None)
@@ -3574,8 +3745,10 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
             sig_parts.append((
                 iid,
                 model.period_s,
+                model.verified_period_s,
                 model.last_updated,
-                model.fm_lat, model.fm_lon,
+                model.fm_lat, model.fm_lon, has_verified_go_site(model),
+                contract.get("period_source"), contract.get("period_authority"), contract.get("phase_authority"),
                 (
                     go_sync.get("last_updated")
                     if go_sync is not None

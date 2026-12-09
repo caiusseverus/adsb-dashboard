@@ -786,3 +786,83 @@ class TestSignalSemantics:
 
         assert payload["hours"] == 24
         assert payload["points"] == [[123.4, 45.6, 12000, -9.6]]
+
+
+def test_verified_site_and_rate_restore_from_sqlite(db):
+    from radar.models import RadarIID
+    from radar.sweep import RadarState
+
+    db.upsert_radar_iid(RadarIID(
+        iid=61, period_s=3.97653, verified_period_s=3.99914,
+        fm_lat=50.506, fm_lon=-2.523, fm_cep_m=136.0, fm_updated_ts=1234.0,
+        fm_valid=True, fm_quality="accepted", fm_source="go_frame_accumulation",
+        fm_config_epoch=15, fm_solve_epoch=4, position_config_epoch=15,
+        fm_provenance={"engine": "go_radar_core", "n_observations": 5},
+    ))
+    restored = RadarState()
+    restored.load_from_db(db.load_radar_iids())
+    assert restored.go_verified_model_configs() == {
+        "IID_VERIFIED_MODEL:61": {
+            "base_period_s": 3.97653, "verified_period_s": 3.99914,
+            "lat": 50.506, "lon": -2.523, "cep_m": 136.0,
+            "site_verified_at": 1234.0, "site_inliers": 5,
+        }
+    }
+    assert restored.get_authoritative_display_period_s(61) == 3.99914
+    assert restored.reset_forward_model(61)
+    assert restored.go_verified_model_configs() == {
+        "IID_VERIFIED_MODEL:61": {"base_period_s": 3.97653}
+    }
+
+
+def test_range_distribution_uses_only_samples_within_selected_utc_day(db, monkeypatch):
+    from datetime import date
+    import db as db_module
+
+    class FixedDate(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 3, 29)
+
+    monkeypatch.setattr(db_module, "date", FixedDate)
+    start = int(datetime(2026, 3, 29, tzinfo=timezone.utc).timestamp())
+    with db._connect() as conn:
+        conn.executemany(
+            "INSERT INTO coverage_samples (ts, icao, bearing_deg, range_nm) VALUES (?, 'ABC123', 90, ?)",
+            [(start - 1, 100), (start, 10), (start + 86399, 20), (start + 86400, 200)],
+        )
+
+    for window in db.query_distributions()["range"].values():
+        assert window["n"] == 2
+        assert window["mean"] == 17.5
+
+
+def test_range_distribution_reads_today_once_across_windows(db, monkeypatch):
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    conn = db._connect()
+    with conn:
+        conn.execute(
+            "INSERT INTO coverage_samples (ts, icao, bearing_deg, range_nm) VALUES (?, 'ABC123', 90, 10)",
+            (int(now.timestamp()),),
+        )
+        conn.executemany(
+            "INSERT INTO coverage_daily_range_hist (date, sector, bucket, count) VALUES (?, 0, 4, 1)",
+            [((today - timedelta(days=days)).isoformat(),) for days in (3, 14, 60)],
+        )
+
+    import db as db_module
+    class FixedDate(db_module.date):
+        @classmethod
+        def today(cls):
+            return today
+
+    monkeypatch.setattr(db_module, "date", FixedDate)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    monkeypatch.setattr(db, "_connect", lambda: conn)
+    ranges = db.query_distributions()["range"]
+    assert [ranges[key]["n"] for key in ("1d", "7d", "30d", "365d")] == [1, 2, 3, 4]
+    assert sum("FROM coverage_samples" in sql for sql in statements) == 1

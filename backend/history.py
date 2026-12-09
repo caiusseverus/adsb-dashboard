@@ -5,7 +5,7 @@ All DB calls are dispatched via asyncio.to_thread() to avoid blocking the event 
 
 import asyncio
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
 from db import stats_db
 import enrichment
@@ -181,7 +181,8 @@ async def receiver_baseline() -> list[dict]:
 
 
 @router.get("/receiver/distributions")
-async def receiver_distributions() -> dict:
+async def receiver_distributions(response: Response) -> dict:
+    response.headers["Cache-Control"] = "private, max-age=15"
     return await asyncio.to_thread(stats_db.query_distributions)
 
 
@@ -196,8 +197,11 @@ async def receiver_completeness(days: int = Query(90, ge=7, le=365)) -> list[dic
 
 
 @router.get("/receiver/position_decode_rate")
-async def receiver_position_decode_rate(days: int = Query(30, ge=7, le=365)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_position_decode_rate, days)
+async def receiver_position_decode_rate(response: Response, days: int = Query(30, ge=7, le=365)) -> list[dict]:
+    rows, warming = await asyncio.to_thread(stats_db.query_position_decode_rate, days, include_warming=True)
+    if warming:
+        response.headers["X-History-Warming"] = "true"
+    return rows
 
 
 @router.get("/alt_heatmap")

@@ -23,6 +23,7 @@ def normalise_go_frame_position(entry: dict) -> dict | None:
             "n_contributing_arcs": int(entry.get("n_contributing_arcs") or 0),
             "azimuth_spread_deg": float(entry.get("azimuth_spread_deg") or 0.0),
             "weight": float(entry.get("weight") or 0.0),
+            "centroid_membership": entry.get("centroid_membership") or None,
         }
     except Exception:
         return None
@@ -38,6 +39,7 @@ def go_frame_position_signature(entry: dict) -> tuple:
         entry.get("n_contributing_arcs"),
         entry.get("azimuth_spread_deg"),
         entry.get("weight"),
+        entry.get("centroid_membership"),
     )
 
 

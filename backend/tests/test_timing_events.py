@@ -6,7 +6,7 @@ import math
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from aircraft_state import Aircraft, AircraftState, _published_position
-from timing import router, timing_events
+from timing import build_timing_page_events, router, timing_events, timing_page_snapshot
 
 
 def test_timing_events_store_inline_icao_without_aircraft_lookup():
@@ -118,3 +118,64 @@ def test_timing_events_endpoint_serializes_widened_shape():
         "now_us": 13000,
         "events": [[7, 12345, 17, 14, -10.5, 6, "ABC123", 278.6, 52.1, None]],
     }
+
+
+def test_timing_page_keeps_ranking_window_and_returns_incremental_events(monkeypatch):
+    state = AircraftState()
+    for second in range(31):
+        ref = state._timing_arrival_ref(12_000_000 * (second + 1), None)
+        state._record_timing_event(ref, 17, 14, 37, "ABC123", None, None, None)
+    monkeypatch.setattr(state, "get_timing_now_us", lambda: 30_000_000)
+
+    initial = build_timing_page_events(state, 5, 0, None)
+    assert initial["events"][0][1] == 19_000_000
+    assert initial["events"][-1][0] == 31
+
+    ref = state._timing_arrival_ref(12_000_000 * 32, None)
+    state._record_timing_event(ref, 17, 14, 37, "ABC123", None, None, None)
+    incremental = build_timing_page_events(state, 5, 31, initial["epoch"])
+    assert [event[0] for event in incremental["events"]] == [32]
+
+    expanded = build_timing_page_events(state, 10, 0, initial["epoch"])
+    assert expanded["events"][0][1] == 9_000_000
+
+    monkeypatch.setattr(state, "get_timing_now_us", lambda: 70_000_000)
+    quiet = build_timing_page_events(state, 5, 0, initial["epoch"])
+    assert quiet["events"] == []
+    assert quiet["seq"] == 32
+
+
+def test_timing_page_epoch_change_returns_retained_events_even_when_sequence_catches_up(monkeypatch):
+    state = AircraftState()
+    old = build_timing_page_events(state, 5, 0, None)
+    state._timing_arrival_ref(12_000_000 * 40, None)
+    for second in range(3):
+        ref = state._timing_arrival_ref(12_000_000 * (second + 1), None)
+        state._record_timing_event(ref, 17, 14, 37, "ABC123", None, None, None)
+    monkeypatch.setattr(state, "get_timing_now_us", lambda: 2_000_000)
+
+    packet = build_timing_page_events(state, 5, 2, old["epoch"])
+
+    assert packet["epoch"] != old["epoch"]
+    assert [event[0] for event in packet["events"]] == [1, 2, 3]
+    earlier_process = build_timing_page_events(state, 5, 2, "previous-process:1")
+    assert [event[0] for event in earlier_process["events"]] == [1, 2, 3]
+
+
+def test_timing_page_http_fallback_supplies_events_and_requested_interrogator_window(monkeypatch):
+    from interrogators import router as interrogators_router
+
+    state = AircraftState()
+    monkeypatch.setattr(router, "_state", state, raising=False)
+    monkeypatch.setattr(interrogators_router, "_state", state, raising=False)
+    ref = state._timing_arrival_ref(12_000_000, None)
+    state._record_timing_event(ref, 11, 7, 37, "ABC123", None, None, 7)
+    state._iid_events.append((0, ref[0], ref[1], 7, "ABC123"))
+
+    packet = asyncio.run(timing_page_snapshot(5, 10, 0, None))
+
+    assert packet["timing"]["events"][0][0] == 1
+    assert packet["interrogators"]["window_s"] == 10
+    assert packet["interrogators"]["lanes"] == [
+        {"iid": 7, "arrivals_us": [0], "latest_icao": "ABC123"}
+    ]

@@ -99,6 +99,23 @@ def _explicit_config_epoch(model: Any, field: str) -> int | None:
         return None
 
 
+def has_verified_go_site(model: Any) -> bool:
+    """Recognize an accepted Go solve which remains usable through quiet periods."""
+    epoch = _explicit_config_epoch(model, "fm_config_epoch")
+    return bool(
+        getattr(model, "fm_valid", False)
+        and getattr(model, "fm_quality", None) == "accepted"
+        and getattr(model, "fm_source", None) == "go_frame_accumulation"
+        and (getattr(model, "fm_provenance", None) or {}).get("engine") == "go_radar_core"
+        and _valid_coordinates(getattr(model, "fm_lat", None), getattr(model, "fm_lon", None)) is not None
+        and _optional_cep(getattr(model, "fm_cep_m", None)) is not None
+        and int(getattr(model, "fm_solve_epoch", 0) or 0) > 0
+        and epoch is not None
+        and epoch > 0
+        and epoch != _explicit_config_epoch(model, "fm_retired_config_epoch")
+    )
+
+
 def _none_position(reason: str = "unavailable") -> RadarPosition:
     return RadarPosition(
         source="none",
@@ -169,7 +186,7 @@ class RadarPositionResolver:
         age_s = self._now_fn() - updated_at
         if age_s < -self._future_clock_skew_s:
             return False, "future_updated_at"
-        if age_s > self._fm_max_age_s:
+        if age_s > self._fm_max_age_s and not has_verified_go_site(model):
             return False, "stale"
         config_epoch = _explicit_config_epoch(model, "fm_config_epoch")
         current_epoch = _config_epoch(model, "position")

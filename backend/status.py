@@ -1,9 +1,10 @@
 """
 Status API — database size, table row counts, retention info, Pi health.
 
-Two endpoints:
+Endpoints:
   GET /api/status        — fast: config, Pi health, notification prefs (no table scans)
-  GET /api/status/tables — slow: per-table row counts, sizes, backup info
+  GET /api/status/tables — per-table row counts, sizes, and backup info
+  GET /api/status/backup — backup configuration and files
 """
 
 import asyncio
@@ -167,5 +168,11 @@ async def get_status() -> dict:
 
 @router.get("/tables")
 async def get_status_tables() -> dict:
-    """Slow — per-table row counts, sizes, backup info. Runs dbstat scans."""
+    """Return per-table counts, sizes, and backup info."""
     return await asyncio.to_thread(stats_db.query_status_tables)
+
+
+@router.get("/backup")
+async def get_backup_status() -> dict:
+    """Return backup info independently of table statistics."""
+    return await asyncio.to_thread(stats_db.query_backup_status)

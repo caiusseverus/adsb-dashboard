@@ -114,6 +114,8 @@ class RadarCoreClient:
       payload so Python can hydrate/reconcile mirrored Go state after reconnect.
     """
 
+    verified_model_configs: Optional[Callable[[], dict[str, object]]] = None
+
     def __init__(
         self,
         socket_path: str,
@@ -744,6 +746,10 @@ class RadarCoreClient:
                     P.write_frame(wfile, P.config_update(key, enabled))
                 with self._stats_lock:
                     setattr(self, counter_name, getattr(self, counter_name) + 1)
+            if include_operational and self.verified_model_configs is not None:
+                for key, model in self.verified_model_configs().items():
+                    with self._send_lock:
+                        P.write_frame(wfile, P.config_update(key, model))
             return True
         except (OSError, ValueError) as exc:
             log.debug(

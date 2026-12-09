@@ -1223,3 +1223,19 @@ def test_drain_sends_latest_position_only(tmp_path):
         stop.set()
         listener.close()
         server_thread.join(timeout=1.0)
+
+
+def test_connection_configs_restore_current_verified_model():
+    client = RadarCoreClient("/tmp/unused-radar-core.sock")
+    models = {"IID_VERIFIED_MODEL:61": {"base_period_s": 4.0, "verified_period_s": 4.001}}
+    client.verified_model_configs = lambda: dict(models)
+    wire = io.BytesIO()
+    assert client._send_connection_configs(wire, generation=1)
+    models.clear()
+    assert client._send_connection_configs(wire, generation=2)
+    wire.seek(0)
+    assert P.dispatch(P.read_frame(wire)) == {
+        "t": P.MSG_CONFIG_UPDATE, "k": "IID_VERIFIED_MODEL:61",
+        "v": {"base_period_s": 4.0, "verified_period_s": 4.001},
+    }
+    assert wire.read() == b""

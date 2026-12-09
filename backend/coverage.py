@@ -10,7 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from db import stats_db
 import config
 from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
@@ -127,9 +127,12 @@ async def coverage_azimuth_elevation(days: int = Query(default=30, ge=1, le=90))
 
 
 @router.get("/range_trend")
-async def coverage_range_trend(days: int = Query(default=90, ge=7, le=365)) -> list[dict]:
+async def coverage_range_trend(response: Response, days: int = Query(default=90, ge=7, le=365)) -> list[dict]:
     """Daily max and mean range, for the receiver page trend chart."""
-    return await asyncio.to_thread(stats_db.query_coverage_range_trend, days)
+    rows, warming = await asyncio.to_thread(stats_db.query_coverage_range_trend, days, include_warming=True)
+    if warming:
+        response.headers["X-History-Warming"] = "true"
+    return rows
 
 
 @router.get("/flow")

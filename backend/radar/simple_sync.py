@@ -4,11 +4,11 @@ import math as _math
 import statistics
 import time
 from collections import deque
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from .angular import _circular_delta_deg
 from .sync_prediction import predict_sync_observation
-from .sync_models import LiveSyncState
 from .sync_quality import _icao_quality_reject_reason, _update_icao_sync_quality_memory
 
 try:
@@ -602,7 +602,9 @@ def update_simple_live_sync_state(
         bool(getattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False))
         and bool(state._go_operational_by_iid.get(iid, False))
     )
-    if go_is_operational:
+    go_contract = state._go_operational_contract_by_iid.get(iid)
+    go_owns_sync = isinstance(go_contract, dict) and bool(go_contract.get("owner_enabled"))
+    if go_is_operational or go_owns_sync:
         # Store Python shadow refinement data for diagnostics only.
         # Go owns the operational period delta; Python writes base period
         # and captures its would-be refinement as a shadow comparison.
@@ -660,7 +662,8 @@ def update_simple_live_sync_state(
     _update_icao_sync_quality_memory(icao_quality, scored)
 
     existing_source = getattr(existing, "source", "multi_aircraft_burst") or "multi_aircraft_burst"
-    new_state = LiveSyncState(
+    new_state = replace(
+        existing,
         iid=iid,
         period_s=refined_period_s,
         phase_epoch_us=new_epoch_us,
@@ -677,6 +680,7 @@ def update_simple_live_sync_state(
         holdover=False,
         n_burst_obs_inliers=n_inliers,
         n_burst_obs_rejected=n_rejected,
+        population_fit_last_observation_ts=max(o.ts for o in recent_obs),
         contributing_icao_count=len(contributing_icaos),
         period_base_s=base_period_s,
         residual_slope_deg_per_s=smoothed_slope,
@@ -734,6 +738,16 @@ def update_simple_live_sync_state(
         new_state.handoff_gate_failures = getattr(existing, "handoff_gate_failures", None) or {}
         new_state.period_refinement_status = "stable"
     state._live_sync_states[iid] = new_state
+    if go_owns_sync:
+        # Python supplies population/anchor diagnostics, not an alternative
+        # operational model when Go is refining, unavailable, or in holdover.
+        for name in (
+            "period_s", "period_base_s", "base_period_s", "period_delta_s",
+            "effective_period_s", "period_correction_ppm",
+            "phase_epoch_us", "phase_offset_deg", "usable", "holdover",
+        ):
+            setattr(new_state, name, getattr(existing, name))
+        state._apply_go_handoff_state_locked(iid)
 
     state._live_period_history.setdefault(iid, deque(maxlen=80)).append(
         {

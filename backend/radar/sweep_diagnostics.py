@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math as _math
 import time
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from .geo import _bearing_deg_simple, _haversine_nm_simple
@@ -850,3 +851,57 @@ def go_sweep_frame_sync_timeline_snapshot(state: Any, iid: int, window_s: float)
             ))
     observations.sort(key=lambda obs: (obs.ts, obs.burst_centroid_us, obs.icao))
     return observations
+
+
+def evaluate_frame_reference_trial(frames, period_s, site, receiver):
+    """Measure consensus support on completed sweeps without changing membership."""
+    period_us = period_s * 1_000_000
+    switches = original_outliers = consensus_outliers = comparable_bursts = 0
+    original_usable = consensus_usable = frame_count = 0
+    tail_tracks = Counter()
+    for frame in frames:
+        if frame.quality != "good" or frame.ref_interpolated:
+            continue
+        observations = [(frame.ref_icao, frame.ref_lat, frame.ref_lon, frame.ref_arrival_us)]
+        observations.extend(
+            (obs.icao, obs.lat, obs.lon, obs.arrival_us)
+            for obs in frame.observations if not obs.interpolated
+        )
+        phase = {}
+        for icao, lat, lon, arrival in observations:
+            if not icao or not all(v is not None and _math.isfinite(v) for v in (lat, lon, arrival)):
+                continue
+            if icao in phase:
+                continue
+            delay = _compute_propagation_delay_us(_haversine_nm_simple(*receiver, lat, lon))
+            phase[icao] = arrival - delay - period_us * _bearing_deg_simple(*site, lat, lon) / 360
+        reference = frame.ref_icao
+        if reference not in phase or len(phase) < 4:
+            continue
+        frame_count += 1
+        errors = {
+            anchor: {
+                icao: abs((value - anchor_phase + period_us / 2) % period_us - period_us / 2)
+                for icao, value in phase.items()
+            }
+            for anchor, anchor_phase in phase.items()
+        }
+        support = {anchor: sum(value <= 60_000 for value in residuals.values())
+                   for anchor, residuals in errors.items()}
+        best = max(support, key=support.get)
+        chosen = best if support[best] >= support[reference] + 2 else reference
+        switches += chosen != reference
+        original_usable += support[reference] >= 4
+        consensus_usable += support[chosen] >= 4
+        for icao in phase.keys() - {reference, chosen}:
+            comparable_bursts += 1
+            original_outliers += errors[reference][icao] > 60_000
+            if errors[chosen][icao] > 60_000:
+                consensus_outliers += 1
+                tail_tracks[icao] += 1
+    return {
+        "frames": frame_count, "switches": switches, "comparable_bursts": comparable_bursts,
+        "original_usable": original_usable, "consensus_usable": consensus_usable,
+        "original_outliers": original_outliers, "consensus_outliers": consensus_outliers,
+        "tail_tracks": tail_tracks.most_common(5),
+    }
