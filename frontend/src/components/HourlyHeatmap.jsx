@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useMemo } from 'react'
 import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
 import { cellColor } from '../utils/format'
+import { loadHeatmapOptions } from '../utils/heatmapOptions'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const DAYS = 30
@@ -78,13 +79,9 @@ export default function HourlyHeatmap() {
     return ''
   }), [allDays])
 
-  // Load autocomplete options once
-  useEffect(() => {
-    fetch(`${API_BASE}/api/history/heatmap/options`)
-      .then(r => r.json())
-      .then(d => setOptions({ types: [...d.types].sort(), operators: [...d.operators].sort() }))
-      .catch(() => {})
-  }, [])
+  function handleFilterFocus() {
+    loadHeatmapOptions().then(setOptions).catch(() => {})
+  }
 
   // Derive active filter mode
   const filterMode = typeCode ? 'type' : operator ? 'operator' : group ? 'group' : 'metric'
@@ -206,6 +203,7 @@ export default function HourlyHeatmap() {
               list="hm-type-list"
               placeholder="Filter by type…"
               value={typeInput}
+              onFocus={handleFilterFocus}
               onChange={e => setTypeInput(e.target.value)}
               onBlur={e => { if (e.target.value) applyType(e.target.value) }}
               onKeyDown={e => { if (e.key === 'Enter') applyType(e.target.value) }}
@@ -223,6 +221,7 @@ export default function HourlyHeatmap() {
               list="hm-op-list"
               placeholder="Filter by operator…"
               value={opInput}
+              onFocus={handleFilterFocus}
               onChange={e => setOpInput(e.target.value)}
               onBlur={e => { if (e.target.value) applyOperator(e.target.value) }}
               onKeyDown={e => { if (e.key === 'Enter') applyOperator(e.target.value) }}

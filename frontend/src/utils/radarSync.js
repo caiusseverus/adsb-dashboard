@@ -149,6 +149,32 @@ export function formatOperationalBlocker(syncState) {
     }
   }
 
+  const contract = raw.operational_contract
+  const goStage = contract?.readiness_state
+  const goStageTitles = {
+    base_only: 'Base period only',
+    candidate_refining: 'Refining period candidate',
+    candidate_observing: 'Checking period candidate',
+    candidate_verifying: 'Verifying period candidate',
+    refined_degraded: 'Refined sync degraded',
+  }
+  if (contract?.owner_enabled === true && Object.hasOwn(goStageTitles, goStage)) {
+    const goReason = contract.readiness_reason
+    const candidate = finiteOrNull(contract.candidate_period_s)
+    const base = finiteOrNull(contract.base_period_s)
+    if (base != null) facts.push({ label: 'Base period', value: `${base.toFixed(6)} s` })
+    if (candidate != null) facts.push({ label: 'Candidate period', value: `${candidate.toFixed(6)} s` })
+    return {
+      category: goStage,
+      title: goStageTitles[goStage],
+      explanation: goReason === 'candidate_refinement_observing' && candidate != null && candidate === base
+        ? 'Go has no period correction to verify yet.'
+        : humanizeSyncReason(goReason || goStage),
+      facts,
+      raw,
+    }
+  }
+
   if (readinessState && readinessState !== 'unknown') {
     if (readinessState === 'holdover') {
       facts.push({ label: 'Holdover reason', value: holdoverReason || readinessReason || 'unspecified' })

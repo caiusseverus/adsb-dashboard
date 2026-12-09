@@ -3,6 +3,7 @@ import assert from 'node:assert'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { bearingDeg, destinationPoint, haversineNm } from './geo.js'
 
 const thisDirectory = path.dirname(fileURLToPath(import.meta.url))
 const radarPagePath = path.resolve(thisDirectory, '../pages/RadarPage.jsx')
@@ -68,6 +69,12 @@ describe('RadarPage canonical period field enforcement', () => {
     }
   })
 
+  it('shows the canonical base in the IID selector before effective timing is available', () => {
+    const iidTableSource = sourceBetween('function IIDTable(', 'function LocalisationControlPanel')
+    assert.match(iidTableSource, /row\.effective_period_s \?\? row\.base_period_s/)
+    assert.match(iidTableSource, /<small>\{periodLabel\}<\/small>/)
+  })
+
   it('fails closed when canonical live timing authority is unavailable', () => {
     const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
@@ -87,5 +94,26 @@ describe('RadarPage canonical period field enforcement', () => {
     assert.doesNotMatch(timingPanelsSource, /refInfo/)
     assert.doesNotMatch(selectedWorkspaceSource, /sharedReferenceAircraft/)
     assert.doesNotMatch(radarPageSource, /function beamResidualAtTimestampDeg/)
+  })
+
+  it('uses radar-centred geometry for timing while plotting the receiver-centred track', () => {
+    const receiver = [51.566, 0.222]
+    const radar = [50.528, -2.477]
+    const aircraft = [50.595, 1.104]
+    const rxBearing = bearingDeg(...receiver, ...aircraft)
+    const rxRange = haversineNm(...receiver, ...aircraft)
+    const position = destinationPoint(...receiver, rxBearing, rxRange)
+    const radarBearing = bearingDeg(...radar, position.lat, position.lon)
+    const radarRange = haversineNm(...radar, position.lat, position.lon)
+    assert.ok(Math.abs(radarBearing - bearingDeg(...radar, ...aircraft)) < 1e-9)
+    assert.ok(Math.abs(radarRange - haversineNm(...radar, ...aircraft)) < 1e-9)
+    assert.ok(Math.abs(rxBearing - radarBearing) > 6)
+    assert.ok(Math.abs(rxRange - radarRange) > 10)
+
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
+    assert.match(receiverSource, /destinationPoint\(receiverLat, receiverLon, event\.bearing_deg, event\.range_nm\)/)
+    assert.match(receiverSource, /const theta = \(ev\.bearing_deg - 90\)/)
+    assert.match(receiverSource, /rangeNm: ev\.radarRangeNm/)
+    assert.match(receiverSource, /wrapSignedResidualDeg\(ev\.radarBearingDeg, prediction\.predictedDeg\)/)
   })
 })

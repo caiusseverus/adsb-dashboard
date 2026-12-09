@@ -27,3 +27,18 @@ export function bearingDeg(lat1, lon1, lat2, lon2) {
   const y = Math.cos(lat1r) * Math.sin(lat2r) - Math.sin(lat1r) * Math.cos(lat2r) * Math.cos(dLon)
   return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360
 }
+
+/** Great-circle destination from a true bearing and range in nautical miles. */
+export function destinationPoint(lat, lon, bearing, rangeNm) {
+  const latRad = lat * Math.PI / 180
+  const bearingRad = bearing * Math.PI / 180
+  const arc = rangeNm / R_NM
+  const destLat = Math.asin(Math.min(1, Math.max(-1,
+    Math.sin(latRad) * Math.cos(arc) + Math.cos(latRad) * Math.sin(arc) * Math.cos(bearingRad),
+  )))
+  const lonDelta = Math.atan2(
+    Math.sin(bearingRad) * Math.sin(arc) * Math.cos(latRad),
+    Math.cos(arc) - Math.sin(latRad) * Math.sin(destLat),
+  )
+  return { lat: destLat * 180 / Math.PI, lon: ((lon + lonDelta * 180 / Math.PI + 540) % 360) - 180 }
+}

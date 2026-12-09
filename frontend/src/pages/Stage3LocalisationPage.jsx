@@ -16,6 +16,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { darkTiles, streetTiles } from '../utils/mapTiles'
 import styles from './Stage3LocalisationPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -36,24 +37,7 @@ const COLOUR = {
 // ── Earth radius in metres (for CEP circle rendering) ─────────────────────────
 const R_EARTH_M = 6_371_000
 
-// ── Basemaps (same as RadarPage) ──────────────────────────────────────────────
-const BASEMAPS = {
-  dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd', maxZoom: 19,
-  },
-  voyager: {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd', maxZoom: 19,
-  },
-  osm: {
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>',
-    maxZoom: 19,
-  },
-}
+const BASEMAPS = { dark: darkTiles, street: streetTiles }
 
 /**
  * Render a CEP circle as a polygon (flat equirectangular projection) so
@@ -96,7 +80,6 @@ const QUALITY_CHIP_CLASS = { stable: styles.radarChipStable, provisional: styles
 export default function Stage3LocalisationPage({ snapshot }) {
   const mapDivRef = useRef(null)
   const mapRef = useRef(null)
-  const baseTileRef = useRef(null)
   const layerGroupRef = useRef(null)
 
   // UI state
@@ -126,13 +109,6 @@ export default function Stage3LocalisationPage({ snapshot }) {
       attributionControl: true,
     })
 
-    const bm = BASEMAPS.dark
-    baseTileRef.current = L.tileLayer(bm.url, {
-      attribution: bm.attribution,
-      subdomains: bm.subdomains || 'abc',
-      maxZoom: bm.maxZoom,
-    }).addTo(map)
-
     layerGroupRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
 
@@ -144,9 +120,11 @@ export default function Stage3LocalisationPage({ snapshot }) {
 
   // ── Basemap switch ─────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!mapRef.current || !baseTileRef.current) return
-    const bm = BASEMAPS[basemap] || BASEMAPS.dark
-    baseTileRef.current.setUrl(bm.url)
+    const map = mapRef.current
+    if (!map) return
+    const bm = BASEMAPS[basemap] ?? darkTiles
+    const layer = L.tileLayer(bm.url, bm.options).addTo(map)
+    return () => layer.remove()
   }, [basemap])
 
   // ── Status polling (every 5 s) ─────────────────────────────────────────────
@@ -381,7 +359,7 @@ export default function Stage3LocalisationPage({ snapshot }) {
             <button key={key}
               className={basemap === key ? styles.btnActive : styles.btn}
               onClick={() => setBasemap(key)}
-            >{key.charAt(0).toUpperCase() + key.slice(1)}</button>
+            >{bm.label}</button>
           ))}
         </div>
 

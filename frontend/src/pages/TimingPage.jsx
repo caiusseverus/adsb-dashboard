@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { InterrogatorCodes, InterrogatorTimeline, MessageTimingPlot } from './ReceiverPage'
 import {
   buildAirspaceMicroTimelineRows,
@@ -11,6 +11,7 @@ import { buildDfWaterfallRows, WATERFALL_DF_BUCKETS } from '../utils/timingWater
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
 import styles from './ReceiverPage.module.css'
 
+const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const TIMING_PAGE_WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/timing-page`
   : 'ws://localhost:8000/ws/timing-page'
@@ -60,7 +61,7 @@ const DF_COLOURS = {
 
 const RENDER_HOLDBACK_US = 650_000
 const TIMING_BUFFER_MAX = 60_000
-const TIMING_WINDOW_US = 5_000_000
+const EMPTY_TIMING_VIEW = { nowUs: 0, events: [] }
 const SIGNAL_BUCKET_COUNT = 12
 const SIGNAL_BIN_US = 100_000
 const SOURCE_BIN_US = 100_000
@@ -269,23 +270,63 @@ function MessageWaterfall({ timingView, timingWindowUs, sliceMs, onSliceMsChange
   )
 }
 
-function useTimingPageStream({ burstBinMs, cadenceBinMs, interrogatorWindowS = 10, timingWindowS = 5 }) {
+function useTimingPageStream({ interrogatorWindowS, timingWindowS }) {
   const [data, setData] = useState(null)
-  const retryRef = useRef(null)
   const wsRef = useRef(null)
+  const configuration = useMemo(() => ({
+    timing_window_s: timingWindowS,
+    interrogator_window_s: interrogatorWindowS,
+  }), [interrogatorWindowS, timingWindowS])
+  const configurationRef = useRef(configuration)
+  configurationRef.current = configuration
 
   useEffect(() => {
     let closed = false
+    let retryTimer
+    let pollController
+    let lastSocketPacket = performance.now()
+    let sinceSeq = 0
+    let epoch
+    let retainedWindow = 0
 
-    const sendConfig = () => {
-      const ws = wsRef.current
-      if (!ws || ws.readyState !== WebSocket.OPEN) return
-      ws.send(JSON.stringify({
-        timing_window_s: timingWindowS,
-        interrogator_window_s: interrogatorWindowS,
-        burst_bin_ms: burstBinMs,
-        cadence_bin_ms: cadenceBinMs,
+    const ingest = packet => {
+      const timing = packet?.timing
+      if (!timing || !packet.interrogators) return false
+      if (timing.epoch !== epoch) {
+        epoch = timing.epoch
+        sinceSeq = 0
+      }
+      const events = timing.events ?? []
+      sinceSeq = Math.max(sinceSeq, timing.seq ?? events.at(-1)?.[0] ?? 0)
+      const windowS = Number(timing.window_s ?? configurationRef.current.timing_window_s)
+      retainedWindow = windowS
+      setData(previous => ({
+        timing: mergeTimingEvents(previous?.timing, timing, windowS * 1_000_000),
+        interrogators: packet.interrogators,
       }))
+      return true
+    }
+
+    const poll = async () => {
+      if (closed || pollController || performance.now() - lastSocketPacket < 1500) return
+      const config = configurationRef.current
+      const params = new URLSearchParams(config)
+      params.set('since_seq', config.timing_window_s > retainedWindow ? '0' : String(sinceSeq))
+      if (epoch != null) params.set('epoch', String(epoch))
+      const controller = new AbortController()
+      pollController = controller
+      const timeout = setTimeout(() => controller.abort(), 3000)
+      try {
+        const response = await fetch(`${API_BASE}/api/timing/page?${params}`, { signal: controller.signal })
+        if (!response.ok || controller.signal.aborted) return
+        const packet = await response.json()
+        if (!controller.signal.aborted && config === configurationRef.current) ingest(packet)
+      } catch {
+        // Retry on the next poll while the socket is unavailable.
+      } finally {
+        clearTimeout(timeout)
+        pollController = null
+      }
     }
 
     const connect = () => {
@@ -293,32 +334,32 @@ function useTimingPageStream({ burstBinMs, cadenceBinMs, interrogatorWindowS = 1
       const ws = new WebSocket(TIMING_PAGE_WS_URL)
       wsRef.current = ws
 
-      ws.onopen = () => {
-        sendConfig()
-      }
-
+      ws.onopen = () => ws.send(JSON.stringify(configurationRef.current))
       ws.onmessage = event => {
+        if (closed || wsRef.current !== ws) return
         try {
-          const payload = JSON.parse(event.data)
-          setData(payload)
+          if (ingest(JSON.parse(event.data))) {
+            lastSocketPacket = performance.now()
+            pollController?.abort()
+          }
         } catch {
-          // ignore malformed frames
+          // Ignore malformed frames and let the fallback recover.
         }
       }
-
       ws.onclose = () => {
         if (closed) return
         if (wsRef.current === ws) wsRef.current = null
-        retryRef.current = setTimeout(connect, 1000)
+        retryTimer = setTimeout(connect, 1000)
       }
-
-      ws.onerror = () => {}
     }
 
     connect()
+    const pollTimer = setInterval(poll, 300)
     return () => {
       closed = true
-      clearTimeout(retryRef.current)
+      clearTimeout(retryTimer)
+      clearInterval(pollTimer)
+      pollController?.abort()
       wsRef.current?.close()
       wsRef.current = null
     }
@@ -326,70 +367,38 @@ function useTimingPageStream({ burstBinMs, cadenceBinMs, interrogatorWindowS = 1
 
   useEffect(() => {
     const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify({
-      timing_window_s: timingWindowS,
-      interrogator_window_s: interrogatorWindowS,
-      burst_bin_ms: burstBinMs,
-      cadence_bin_ms: cadenceBinMs,
-    }))
-  }, [burstBinMs, cadenceBinMs, interrogatorWindowS, timingWindowS])
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(configuration))
+  }, [configuration])
 
   return data
 }
 
-function useTimingEventBuffer(timingPacket, windowUs = TIMING_WINDOW_US) {
-  const [view, setView] = useState({ nowUs: 0, events: [] })
-  const bufRef = useRef([])
+function mergeTimingEvents(previousView, packet, windowUs) {
+  const nowUs = Number(packet.now_us ?? 0)
+  const cutoffUs = Math.max(0, nowUs - getMicroTimelineRankingWindowUs(windowUs) - RENDER_HOLDBACK_US - 500_000)
+  const previous = previousView?.epoch === packet.epoch
+    ? (previousView?.events ?? []).filter(event => event.arrival_us >= cutoffUs)
+    : []
+  const incoming = (packet.events ?? [])
+    .filter(event => event[1] >= cutoffUs)
+    .map(([seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg]) => ({
+      seq,
+      arrival_us,
+      df,
+      msg_len,
+      signal_dbfs,
+      source_class,
+      icao: `${icao ?? ''}`.toUpperCase(),
+      bearing_deg: bearing_deg == null || !Number.isFinite(Number(bearing_deg)) ? null : Number(bearing_deg),
+    }))
 
-  useEffect(() => {
-    if (!timingPacket) return
-    const nowUs = Number(timingPacket.now_us ?? 0)
-    const cutoffUs = Math.max(0, nowUs - windowUs - 1_000_000)
-    const previous = bufRef.current.filter(ev => ev.arrival_us >= cutoffUs)
-    const rawEvents = timingPacket.events ?? []
+  let events = previous.concat(incoming)
+  if (previous.length && incoming.length && incoming[0].seq <= previous.at(-1).seq) {
+    events = [...new Map(events.map(event => [event.seq, event])).values()].sort((a, b) => a.seq - b.seq)
+  }
 
-    const normalize = ev => {
-      const [seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg] = ev
-      return {
-        seq,
-        arrival_us,
-        df,
-        msg_len,
-        signal_dbfs,
-        source_class,
-        icao: `${icao ?? ''}`.toUpperCase(),
-        bearing_deg: Number.isFinite(Number(bearing_deg)) ? Number(bearing_deg) : null,
-      }
-    }
-
-    if (!rawEvents.length) {
-      bufRef.current = previous
-      setView({ nowUs, events: previous })
-      return
-    }
-
-    const lastSeq = previous.length ? previous[previous.length - 1].seq : -Infinity
-    const firstIncomingSeq = Number(rawEvents[0]?.[0] ?? -Infinity)
-    let merged
-
-    if (firstIncomingSeq > lastSeq) {
-      merged = previous.concat(rawEvents.map(normalize).filter(ev => ev.arrival_us >= cutoffUs))
-    } else {
-      const mergedMap = new Map()
-      for (const ev of previous) mergedMap.set(ev.seq, ev)
-      for (const ev of rawEvents.map(normalize)) {
-        if (ev.arrival_us >= cutoffUs) mergedMap.set(ev.seq, ev)
-      }
-      merged = [...mergedMap.values()].sort((a, b) => a.seq - b.seq)
-    }
-
-    if (merged.length > TIMING_BUFFER_MAX) merged = merged.slice(merged.length - TIMING_BUFFER_MAX)
-    bufRef.current = merged
-    setView({ nowUs, events: merged })
-  }, [timingPacket, windowUs])
-
-  return view
+  if (events.length > TIMING_BUFFER_MAX) events = events.slice(-TIMING_BUFFER_MAX)
+  return { nowUs, epoch: packet.epoch, events }
 }
 
 function BearingTimeSweepHeatmap({ timingView, timingWindowUs }) {
@@ -1239,8 +1248,8 @@ export default function TimingPage({ onSelectIcao }) {
   const [interrogatorWindowS, setInterrogatorWindowS] = useState(10)
   const [timingWindowS, setTimingWindowS] = useState(5)
   const timingWindowUs = timingWindowS * 1_000_000
-  const pageStream = useTimingPageStream({ burstBinMs, cadenceBinMs, interrogatorWindowS, timingWindowS })
-  const timingView = useTimingEventBuffer(pageStream?.timing ?? null, timingWindowUs)
+  const pageStream = useTimingPageStream({ interrogatorWindowS, timingWindowS })
+  const timingView = pageStream?.timing ?? EMPTY_TIMING_VIEW
 
   return (
     <main className={styles.main}>
@@ -1250,49 +1259,53 @@ export default function TimingPage({ onSelectIcao }) {
           Exact-point message-field experimentation now lives on the dedicated <strong style={{ color: '#c9d1d9' }}>Message Field</strong> page.
         </p>
       </div>
-      <div className={styles.row}>
-        <InterrogatorCodes
-          streamData={pageStream?.interrogators ?? null}
-          windowS={interrogatorWindowS}
-          onWindowSChange={setInterrogatorWindowS}
-        />
-        <InterrogatorTimeline
-          onSelectIcao={onSelectIcao}
-          streamData={pageStream?.interrogators ?? null}
-          windowS={interrogatorWindowS}
-          onWindowSChange={setInterrogatorWindowS}
-        />
-      </div>
-      <MessageTimingPlot streamPacket={pageStream?.timing ?? null} />
-      <AirspaceMicroTimeline
-        timingView={timingView}
-        timingWindowUs={timingWindowUs}
-      />
-      <div className={styles.row}>
-        <BurstRateStripChart
-          timingView={timingView}
-          burstBinMs={burstBinMs}
-          onBurstBinMsChange={setBurstBinMs}
-          timingWindowUs={timingWindowUs}
-          onTimingWindowUsChange={us => setTimingWindowS(Math.round(us / 1_000_000))}
-        />
-        <DFCadenceLanes
-          timingView={timingView}
-          cadenceBinMs={cadenceBinMs}
-          onCadenceBinMsChange={setCadenceBinMs}
-          timingWindowUs={timingWindowUs}
-        />
-      </div>
-      <div className={styles.row}>
-        <SignalFloorShimmer
+      <Fragment key={pageStream?.timing?.epoch}>
+        <div className={styles.row}>
+          <InterrogatorCodes
+            streamData={pageStream?.interrogators ?? null}
+            managedStream
+            windowS={interrogatorWindowS}
+            onWindowSChange={setInterrogatorWindowS}
+          />
+          <InterrogatorTimeline
+            onSelectIcao={onSelectIcao}
+            streamData={pageStream?.interrogators ?? null}
+            managedStream
+            windowS={interrogatorWindowS}
+            onWindowSChange={setInterrogatorWindowS}
+          />
+        </div>
+        <MessageTimingPlot timingView={timingView} />
+        <AirspaceMicroTimeline
           timingView={timingView}
           timingWindowUs={timingWindowUs}
         />
-        <SourceMixPulseMonitor
-          timingView={timingView}
-          timingWindowUs={timingWindowUs}
-        />
-      </div>
+        <div className={styles.row}>
+          <BurstRateStripChart
+            timingView={timingView}
+            burstBinMs={burstBinMs}
+            onBurstBinMsChange={setBurstBinMs}
+            timingWindowUs={timingWindowUs}
+            onTimingWindowUsChange={us => setTimingWindowS(Math.round(us / 1_000_000))}
+          />
+          <DFCadenceLanes
+            timingView={timingView}
+            cadenceBinMs={cadenceBinMs}
+            onCadenceBinMsChange={setCadenceBinMs}
+            timingWindowUs={timingWindowUs}
+          />
+        </div>
+        <div className={styles.row}>
+          <SignalFloorShimmer
+            timingView={timingView}
+            timingWindowUs={timingWindowUs}
+          />
+          <SourceMixPulseMonitor
+            timingView={timingView}
+            timingWindowUs={timingWindowUs}
+          />
+        </div>
+      </Fragment>
     </main>
   )
 }

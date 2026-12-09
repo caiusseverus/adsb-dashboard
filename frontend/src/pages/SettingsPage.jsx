@@ -256,7 +256,6 @@ function WatchlistRow({ ac, onRemove, onUpdateRange }) {
 // Backup section
 // ---------------------------------------------------------------------------
 function BackupSection() {
-  const [prefs, setPrefs]     = useState({ backup_path: '', backup_retain: '7' })
   const [files, setFiles]     = useState(null)   // null = not yet loaded
   const [loading, setLoading] = useState(true)
   const [saving, setSaving]   = useState(false)
@@ -272,7 +271,6 @@ function BackupSection() {
     fetch(`${API_BASE}/api/notify/prefs`)
       .then(r => r.ok ? r.json() : {})
       .then(p => {
-        setPrefs(p)
         setEditPath(p.backup_path ?? '')
         setEditRetain(p.backup_retain ?? '7')
         setLoading(false)
@@ -281,9 +279,9 @@ function BackupSection() {
   }, [])
 
   const loadFiles = useCallback(() => {
-    fetch(`${API_BASE}/api/status/tables`)
+    fetch(`${API_BASE}/api/status/backup`)
       .then(r => r.ok ? r.json() : null)
-      .then(d => setFiles(d?.backup?.files ?? []))
+      .then(d => setFiles(d?.files ?? []))
       .catch(() => setFiles([]))
   }, [])
 
@@ -305,6 +303,7 @@ function BackupSection() {
       if (!r1.ok || !r2.ok) throw new Error(`Server error (${!r1.ok ? r1.status : r2.status})`)
       setDirty(false)
       setMsg({ ok: true, text: 'Settings saved.' })
+      loadFiles()
     } catch (e) {
       setMsg({ ok: false, text: String(e) })
     } finally {

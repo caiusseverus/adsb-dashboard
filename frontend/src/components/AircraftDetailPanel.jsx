@@ -1,6 +1,7 @@
 import { Fragment, useState, useEffect, useCallback, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
 import { EMERGENCY_SQUAWKS } from '../utils/squawks'
@@ -70,10 +71,10 @@ function MiniMap({ icao, visitId }) {
     if (!mapRef.current) {
       mapRef.current = L.map(containerRef.current, {
         zoomControl: true,
-        attributionControl: false,
         scrollWheelZoom: false,
       })
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      L.tileLayer(darkTiles.url, {
+        ...darkTiles.options,
         maxZoom: 18,
       }).addTo(mapRef.current)
       // The container is inside a conditionally-rendered table row; Leaflet measures

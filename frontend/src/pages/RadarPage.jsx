@@ -10,13 +10,17 @@
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { darkTiles, streetTiles } from '../utils/mapTiles'
 import styles from './RadarPage.module.css'
+import SweepResidualPanel from '../components/SweepResidualPanel'
+import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { selectTimingEventWindow, useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import {
   MESSAGE_FIELD_RENDER_HOLDBACK_US,
   selectMessageFieldEvents,
 } from '../utils/messageField'
+import { destinationPoint } from '../utils/geo'
 import {
   humanizeSyncReason,
   formatAuthorityLabel,
@@ -65,6 +69,7 @@ const RADAR_FIELD_AXIS_SHRINK_HOLD_MS = 45_000
 const RADAR_FIELD_AXIS_SHRINK_TIME_CONSTANT_MS = 12_000
 const BURST_SYNC_VIEW_MODE_RESIDUALS = 'burst_sync_residuals'
 const BURST_SYNC_VIEW_MODE_LEGACY = 'legacy_live_df_alignment'
+const BURST_SYNC_VIEW_MODE_HISTOGRAM = 'burst_interval_histogram'
 const RESIDUAL_BASIS_RECORDED_EVENT = 'recorded_event_basis'
 const RESIDUAL_BASIS_COMPACT_BOOTSTRAP = 'compact_bootstrap'
 const RESIDUAL_BASIS_RUNTIME_EFFECTIVE = 'runtime_effective'
@@ -335,8 +340,10 @@ function useRadarLiveStream() {
         base_period_s: entry.sync?.base_period_s ?? null,
         period_delta_s: entry.sync?.period_delta_s ?? null,
         period_authority: entry.sync?.period_authority ?? null,
+        period_source: entry.sync?.period_source ?? null,
         period_refinement_status: entry.sync?.period_refinement_status ?? null,
         sync_authority: entry.sync?.sync_authority ?? null,
+        phase_authority: entry.sync?.phase_authority ?? null,
         period_std_s: entry.period_std_s,
         rpm: entry.rpm,
         last_updated: entry.last_updated,
@@ -346,6 +353,7 @@ function useRadarLiveStream() {
         display_lat: loc.lat,
         display_lon: loc.lon,
         display_source: loc.source,
+        site_verified: loc.verified === true,
         manual_lat: loc.source === 'manual' ? loc.lat : null,
         manual_lon: loc.source === 'manual' ? loc.lon : null,
         manual_note: entry.manual_note,
@@ -1041,8 +1049,9 @@ function IIDTable({ rows, selectedIid, onSelect }) {
               <tr>
                 <th>IID</th>
                 <th>Location</th>
-                <th title="Proportion of burst observations classified as inlier (coherent with the sync model) vs rejected. Low-data entries (fewer than 3 observations) are dimmed. Tooltip shows raw counts.">Quality</th>
+                <th title="Inliers as a percentage of classified burst observations in the current fit population. Hover over a score for counts.">Fit coherence</th>
                 <th>Period</th>
+                <th title="Availability of the current beam phase">Beam phase</th>
                 <th title="Period standard deviation">Period σ</th>
                 <th>RPM</th>
                 <th title="FM position uncertainty (CEP)">Uncertainty</th>
@@ -1053,13 +1062,23 @@ function IIDTable({ rows, selectedIid, onSelect }) {
             <tbody>
               {rows.map(row => {
                 const isSelected = selectedIid === row.iid
+                const displayPeriod = row.effective_period_s ?? row.base_period_s
+                const retainedRate = row.period_source === 'go_refined_retained' && row.effective_period_s != null
+                const periodLabel = retainedRate ? 'verified, retained'
+                  : row.period_authority === 'go_refined' ? 'refined'
+                    : row.effective_period_s == null || row.effective_period_s === row.base_period_s ? 'base'
+                      : 'effective'
+                const phaseLabel = row.phase_authority === 'go_runtime' ? 'Synced'
+                  : row.phase_authority === 'holdover' ? 'Holdover'
+                    : row.phase_authority === 'py_bootstrap' ? 'Bootstrap'
+                      : retainedRate && row.site_verified ? 'Awaiting sync' : 'Unavailable'
                 const cepKm = row.fm_cep_m != null ? row.fm_cep_m / 1000 : null
                 const errorKm = row.manual_reference_error_m != null ? row.manual_reference_error_m / 1000 : null
                 const name = row.manual_note || (row.unresolvable_reason ? `Unresolvable: ${row.unresolvable_reason}` : null)
                 const hasManual = row.manual_lat != null
                 const hasEstimate = row.fm_lat != null || row.display_lat != null
-                const locLabel = hasManual ? 'Confirmed' : hasEstimate ? 'Estimated' : 'Not located'
-                const locColor = hasManual ? '#3fb950' : hasEstimate ? '#58a6ff' : '#484f58'
+                const locLabel = hasManual ? 'Confirmed' : row.site_verified ? 'Verified' : hasEstimate ? 'Estimated' : 'Not located'
+                const locColor = hasManual || row.site_verified ? '#3fb950' : hasEstimate ? '#58a6ff' : '#484f58'
                 return (
                   <tr
                     key={row.iid}
@@ -1095,10 +1114,11 @@ function IIDTable({ rows, selectedIid, onSelect }) {
                       )}
                     </td>
                     <td className={styles.monoCell}>
-                      {row.effective_period_s != null
-                        ? `${row.effective_period_s.toFixed(3)}s`
-                        : <span title="Canonical radar sync period unavailable">unavailable</span>}
+                      {displayPeriod != null
+                        ? <span title={retainedRate ? 'Last verified rotation period' : `${periodLabel} rotation period`}>{displayPeriod.toFixed(3)}s <small>{periodLabel}</small></span>
+                        : <span title="No rotation period has been acquired">unavailable</span>}
                     </td>
+                    <td>{phaseLabel}</td>
                     <td className={styles.monoCell}>
                       {row.period_std_s != null ? `±${(row.period_std_s * 1000).toFixed(1)}ms` : '—'}
                     </td>
@@ -1438,59 +1458,18 @@ function EvidenceMapPanel({
   iid,
   controlData = null,
   evidenceData = null,
-  evidenceRevision = 0,
   debugMode = false,
 }) {
-  const [outlierResult, setOutlierResult] = useState(null)  // null | {outlierSet, n_outliers, n_inliers, n_total, rejection_counts}
-  const [analyseRunning, setAnalyseRunning] = useState(false)
-  const [deleteRunning, setDeleteRunning] = useState(false)
+  const [inliersOnly, setInliersOnly] = useState(false)
 
   useEffect(() => {
-    setOutlierResult(null)
-  }, [evidenceRevision])
-
-  useEffect(() => {
-    setOutlierResult(null)
-    setAnalyseRunning(false)
-    setDeleteRunning(false)
+    setInliersOnly(false)
   }, [iid])
 
-  async function handleDeletePoint(frameIndex) {
-    if (frameIndex == null) return
-    try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}/frame-positions/${frameIndex}`, { method: 'DELETE' })
-    } catch {}
-  }
-
-  async function handleAnalyseOutliers() {
-    setAnalyseRunning(true)
-    try {
-      const res = await fetch(`${API_BASE}/api/radar/iids/${iid}/frame-positions/filter-analysis`)
-      const d = await res.json()
-      setOutlierResult({
-        outlierSet: new Set(d.outlier_sweep_start_us),
-        n_outliers: d.n_outliers,
-        n_inliers: d.n_inliers,
-        n_total: d.n_total,
-        rejection_counts: d.rejection_counts,
-      })
-    } catch {}
-    setAnalyseRunning(false)
-  }
-
-  async function handleDeleteOutliers() {
-    if (!outlierResult?.outlierSet?.size) return
-    setDeleteRunning(true)
-    try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}/frame-positions/bulk-delete`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sweep_start_us: [...outlierResult.outlierSet] }),
-      })
-      setOutlierResult(null)
-    } catch {}
-    setDeleteRunning(false)
-  }
+  const framePositions = evidenceData?.frame_positions
+  const inlierCount = framePositions?.filter(point => point.centroid_membership === 'inlier').length ?? 0
+  const outlierCount = framePositions?.filter(point => point.centroid_membership === 'outlier').length ?? 0
+  const filtering = inliersOnly && inlierCount >= 2
 
   const loading = iid != null && evidenceData == null
   const {
@@ -1503,12 +1482,14 @@ function EvidenceMapPanel({
   } = useMemo(() => {
     const nextScatterPoints = Array.isArray(evidenceData?.frame_positions)
       ? evidenceData.frame_positions
-          .filter(point => point?.lat != null && point?.lon != null)
+          .filter(point => point?.lat != null && point?.lon != null
+            && (!filtering || point.centroid_membership === 'inlier'))
           .map(point => ({
             lat: point.lat,
             lon: point.lon,
             frameIndex: point.frame_index,
             sweepStartUs: point.sweep_start_us,
+            centroidMembership: point.centroid_membership,
           }))
       : []
     const nextFmEstimate = evidenceData?.fm_estimate ?? null
@@ -1545,7 +1526,7 @@ function EvidenceMapPanel({
       ringDistances: nextRingDistances,
       points: [...nextScatterPoints, ...solutionPoints, ...ringContextPoints, ...manualPoints],
     }
-  }, [controlData, evidenceData])
+  }, [controlData, evidenceData, filtering])
 
   const width = 600
   const height = 600
@@ -1647,53 +1628,18 @@ function EvidenceMapPanel({
         <button
           type="button"
           className={styles.actionButton}
-          onClick={handleAnalyseOutliers}
-          disabled={analyseRunning || loading}
+          onClick={() => setInliersOnly(previous => !previous)}
+          disabled={inlierCount < 2 || outlierCount === 0}
+          aria-pressed={filtering}
         >
-          {analyseRunning ? 'Analysing…' : 'Analyse Outliers'}
+          {filtering ? 'Show all estimates' : 'Show centroid inliers'}
         </button>
-        {outlierResult && outlierResult.n_inliers >= 2 && outlierResult.n_outliers > 0 && (
-          <button
-            type="button"
-            className={styles.resetButton}
-            onClick={handleDeleteOutliers}
-            disabled={deleteRunning}
-          >
-            {deleteRunning ? 'Deleting…' : `Delete ${outlierResult.n_outliers} Outliers`}
-          </button>
-        )}
-        {outlierResult && (
-          <button
-            type="button"
-            className={styles.actionButton}
-            onClick={() => setOutlierResult(null)}
-          >
-            Clear
-          </button>
-        )}
-        {outlierResult && outlierResult.n_inliers >= 2 && (
-          <span className={styles.metricPill}>
-            Inliers <span className={styles.metricValue} style={{ color: '#3fb950' }}>{outlierResult.n_inliers}</span>
-          </span>
-        )}
-        {outlierResult && outlierResult.n_inliers >= 2 && outlierResult.n_outliers > 0 && (
-          <span className={styles.metricPill}>
-            Outliers <span className={styles.metricValue} style={{ color: '#ff7b72' }}>{outlierResult.n_outliers}</span>
-          </span>
-        )}
-        {outlierResult && outlierResult.rejection_counts && (
-          <span className={styles.metricPill} title="Frames rejected per filter stage">
-            Stage 0 <span className={styles.metricValue}>{outlierResult.rejection_counts.stage0 ?? 0}</span>
-            {' · '}Stage 1 <span className={styles.metricValue}>{outlierResult.rejection_counts.stage1 ?? 0}</span>
-            {' · '}Stage 2 <span className={styles.metricValue}>{outlierResult.rejection_counts.stage2 ?? 0}</span>
-          </span>
+        {inlierCount >= 2 ? (
+          <span className={styles.metricPill}>{inlierCount} inliers · {outlierCount} excluded by Go</span>
+        ) : !loading && (
+          <span className={styles.metricPill}>Centroid membership unavailable</span>
         )}
       </div>
-      {outlierResult && outlierResult.n_inliers < 2 && (
-        <div className={styles.sectionLead} style={{ color: '#d29922', marginBottom: '0.75rem' }}>
-          Filter could not find a reliable cluster. Stage 0 rejected {outlierResult.rejection_counts?.stage0 ?? '?'} of {outlierResult.n_total} frames.
-        </div>
-      )}
       {loading || !bounds ? (
         <div className={styles.empty}>
           <div>{loading ? 'Loading…' : (frameCount > 0 ? 'Frame positions present but map points are not renderable.' : 'No frame estimates yet.')}</div>
@@ -1730,19 +1676,16 @@ function EvidenceMapPanel({
 
             {scatterPoints.map(point => {
               const p = project(point.lat, point.lon, width, height)
-              const isOutlier = outlierResult != null && outlierResult.outlierSet.has(point.sweepStartUs)
-              const dotColor = isOutlier ? '#ff7b72' : '#58a6ff'
-              const dotOpacity = isOutlier ? 0.75 : (outlierResult != null ? 0.2 : 0.3)
-              const dotR = isOutlier ? 3 : 2
+              const isOutlier = point.centroidMembership === 'outlier'
               return (
-                <g
-                  key={`${point.frameIndex}-${point.sweepStartUs}-${point.lat}-${point.lon}`}
-                  onClick={() => handleDeletePoint(point.frameIndex)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <circle cx={p.x} cy={p.y} r="7" fill="transparent" />
-                  <circle cx={p.x} cy={p.y} r={dotR} fill={dotColor} opacity={dotOpacity} />
-                </g>
+                <circle
+                  key={`${point.frameIndex}-${point.sweepStartUs}`}
+                  cx={p.x}
+                  cy={p.y}
+                  r={isOutlier ? 3 : 2}
+                  fill={isOutlier ? '#ff7b72' : '#58a6ff'}
+                  opacity={isOutlier ? 0.65 : 0.45}
+                />
               )
             })}
 
@@ -2864,6 +2807,14 @@ function OperatorRadarSummary({
   const syncState = selectCurrentSyncState(syncSnapshot)
   const operationalBlocker = formatOperationalBlocker(syncState)
   const operationalPeriod = getOperationalPeriodTriple(syncState)
+  const periodContract = syncState?.operational_contract
+  const retainedPeriod = periodContract?.period_source === 'go_refined_retained'
+    ? periodContract.operational_period_s
+    : !syncState && selectedRow?.period_source === 'go_refined_retained'
+      ? selectedRow.effective_period_s
+      : null
+  const retainedRate = isFiniteValue(retainedPeriod)
+  const displayedPeriod = retainedRate ? Number(retainedPeriod) : operationalPeriod?.effective
   const syncFeedAgeS = syncFeedStatus?.lastUpdateAt != null
     ? Math.max(0, (Date.now() - syncFeedStatus.lastUpdateAt) / 1000)
     : null
@@ -2879,14 +2830,20 @@ function OperatorRadarSummary({
   const locationSource = selectedRow?.display_source
   const sourceLabel = locationSource === 'manual'
     ? 'Confirmed manually'
-    : locationSource === 'fm' || locationSource === 'frame_accumulation'
-      ? 'Estimated from radar evidence'
-      : hasLocation ? formatAuthorityLabel(locationSource) : 'No location available'
+    : selectedRow?.site_verified ? 'Verified from radar evidence'
+      : locationSource === 'fm' || locationSource === 'frame_accumulation'
+        ? 'Estimated from radar evidence'
+        : hasLocation ? formatAuthorityLabel(locationSource) : 'No location available'
   const uncertaintyM = Number(selectedRow?.fm_cep_m)
   const qualityPct = Number(selectedRow?.quality_pct)
   const hasUncertainty = selectedRow?.fm_cep_m != null && Number.isFinite(uncertaintyM)
   const hasQuality = selectedRow?.quality_pct != null && Number.isFinite(qualityPct)
   const phaseSafe = syncState?.localisation_safe_phase === true
+  const phaseAuthority = syncState?.phase_authority ?? selectedRow?.phase_authority
+  const phaseLabel = phaseSafe ? 'Geographic phase safe'
+    : phaseAuthority === 'go_runtime' ? 'Beam synced'
+      : phaseAuthority === 'holdover' ? 'Beam phase holdover'
+        : retainedRate ? 'Awaiting beam sync' : 'Phase unavailable for localisation'
   const blockerTitle = operational ? 'Operational' : operationalBlocker.title
   const blockerExplanation = operational
     ? 'Maintained Go sync is active and available to the radar pipeline.'
@@ -2931,11 +2888,12 @@ function OperatorRadarSummary({
         <div className={styles.operatorSummaryCard}>
           <div className={styles.operatorSummaryLabel}>Timing &amp; phase</div>
           <div className={styles.operatorSummaryValue}>
-            {operationalPeriod?.effective != null ? `${Number(operationalPeriod.effective).toFixed(4)}s` : 'Period unavailable'}
+            {displayedPeriod != null ? `${Number(displayedPeriod).toFixed(4)}s` : 'Period unavailable'}
           </div>
           <div className={styles.operatorSummaryDetail}>
+            {retainedRate ? 'Verified period retained · ' : ''}
             {hasQuality ? `${qualityPct}% coherent · ` : ''}
-            {phaseSafe ? 'Geographic phase safe' : 'Phase not location-safe'}
+            {phaseLabel}
           </div>
         </div>
       </div>
@@ -3030,7 +2988,7 @@ function RotationAlignmentPanel({
   const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS
   const { data: legacyTimeline, loading: legacyLoading } = useIidTimeline(
     iid,
-    alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY,
+    alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY || alignmentMode === BURST_SYNC_VIEW_MODE_HISTOGRAM,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
   )
   const streamStatus = syncFeedStatus ?? {
@@ -3111,7 +3069,7 @@ function RotationAlignmentPanel({
   const periodS = operationalPeriod?.effective ?? null
   // Compatibility-only view: this legacy timeline is never used by operational mode.
   const legacyCompatibilityPeriodS = legacyTimeline?.dominant_period_s ?? rotation?.period_s ?? null
-  const legacyPeriodUs = legacyCompatibilityPeriodS != null ? legacyCompatibilityPeriodS * 1_000_000 : null
+  const secondaryCandidate = legacyTimeline?.secondary_candidate ?? null
   const bufferWindowUs = Math.max(
     10 * 1_000_000,
     Number(burstTimeline?.window_s ?? BURST_SYNC_ALIGNMENT_WINDOW_S) * 1_000_000,
@@ -3309,9 +3267,7 @@ function RotationAlignmentPanel({
     }
     return null
   })()
-  const legacyVisibleSpanUs = legacyPeriodUs != null
-    ? Math.max(60 * 1_000_000, legacyPeriodUs * 6)
-    : null
+  const burstIntervalMaxS = 20
   const shownPeriodS = alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY ? legacyCompatibilityPeriodS : periodS
   const phaseChartH = 220
   const auxChartH = 220
@@ -3457,13 +3413,14 @@ function RotationAlignmentPanel({
     switch (classification) {
       case 'primary': return '#58a6ff'
       case 'primary_harmonic': return '#3fb950'
+      case 'secondary': return '#d2a8ff'
       case 'residual': return '#ff7b72'
       default: return selected ? '#ffd166' : '#8b949e'
     }
   }
   const legacyDisplayIcaos = selectedIcao
     ? sortedLegacyIcaos.filter(entry => entry.icao === selectedIcao)
-    : sortedLegacyIcaos
+    : [...sortedLegacyIcaos].sort((a, b) => a.icao.localeCompare(b.icao))
   const syncFeedAgeS = streamStatus.lastUpdateAt != null
     ? Math.max(0, (Date.now() - streamStatus.lastUpdateAt) / 1000)
     : null
@@ -3492,14 +3449,26 @@ function RotationAlignmentPanel({
             {workspaceView === RADAR_WORKSPACE_OPERATOR ? 'Alignment evidence' : 'Burst Sync Diagnostics'}
           </div>
           <div className={styles.sectionLead}>
-            {workspaceView === RADAR_WORKSPACE_OPERATOR
-              ? 'Recorded sync-driving residuals show whether the maintained timing model remains aligned.'
-              : alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS
-                ? `Chart mode: ${residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? 'Recorded immutable event history' : 'Recomputed current projection'}. Residual basis: ${displayedResidualBasis}.`
-                : 'Legacy view: per-aircraft live DF alignment across the rolling window for broad multi-aircraft timing context.'}
+            {alignmentMode !== BURST_SYNC_VIEW_MODE_RESIDUALS
+              ? 'Compare recurring burst intervals across aircraft.'
+              : workspaceView === RADAR_WORKSPACE_OPERATOR
+                ? 'Recorded sync-driving residuals show whether the maintained timing model remains aligned.'
+                : `Chart mode: ${residualChartMode === RESIDUAL_CHART_MODE_RECORDED ? 'Recorded immutable event history' : 'Recomputed current projection'}. Residual basis: ${displayedResidualBasis}.`}
           </div>
         </div>
         <div className={styles.workspaceControls}>
+          <label className={styles.metricPill}>
+            Alignment view
+            <select
+              value={alignmentMode}
+              onChange={e => setAlignmentMode(e.target.value)}
+              className={styles.diagnosticSelect}
+            >
+              <option value={BURST_SYNC_VIEW_MODE_RESIDUALS}>Burst Sync Residuals</option>
+              <option value={BURST_SYNC_VIEW_MODE_HISTOGRAM}>Burst interval histogram</option>
+              <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Shared-IID evidence</option>
+            </select>
+          </label>
           <div className={styles.workspaceTabs} role="tablist" aria-label="Radar workspace view">
             <button
               type="button"
@@ -3525,17 +3494,6 @@ function RotationAlignmentPanel({
         </div>
         {diagnosticsVisible && (
         <div className={styles.metricRow} data-view="diagnostics-workspace">
-          <span className={styles.metricPill}>
-            View
-            <select
-              value={alignmentMode}
-              onChange={e => setAlignmentMode(e.target.value)}
-              className={styles.diagnosticSelect}
-            >
-              <option value={BURST_SYNC_VIEW_MODE_RESIDUALS}>Burst Sync Residuals</option>
-              <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Live DF Alignment (Legacy)</option>
-            </select>
-          </span>
           <span className={styles.metricPill}>
             Sync mode <span className={styles.metricValue}>{syncModeDiagnostics?.active_label ?? '—'}</span>
           </span>
@@ -4252,10 +4210,15 @@ function RotationAlignmentPanel({
             </>
           )}
         </>
+      ) : alignmentMode === BURST_SYNC_VIEW_MODE_HISTOGRAM ? (
+        <BurstIntervalHistogram
+          timeline={legacyTimeline?.iid === iid ? legacyTimeline : null}
+          loading={legacyLoading}
+        />
       ) : (
         <>
-          {legacyPeriodUs == null || legacyPeriodUs <= 0 || legacyVisibleSpanUs == null || sortedLegacyIcaos.length === 0 ? (
-            <div className={styles.empty}>No legacy live DF alignment data yet for this IID.</div>
+          {sortedLegacyIcaos.length === 0 ? (
+            <div className={styles.empty}>No burst timeline data yet for this IID.</div>
           ) : (
             <>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.7rem' }}>
@@ -4288,6 +4251,17 @@ function RotationAlignmentPanel({
                   </button>
                 ))}
               </div>
+              <div className={styles.metricRow}>
+                <span className={styles.metricPill}>
+                  {secondaryCandidate
+                    ? `Secondary candidate ${secondaryCandidate.period_s.toFixed(3)} s · ${secondaryCandidate.supporting_aircraft} aircraft · ${secondaryCandidate.held_out_bursts} later bursts`
+                    : 'No supported secondary period in this window'}
+                </span>
+                <button type="button" className={styles.metricPill}
+                  onClick={() => setAlignmentMode(BURST_SYNC_VIEW_MODE_RESIDUALS)}>
+                  View phase residuals
+                </button>
+              </div>
               <div className={styles.alignmentWrap}>
                 <svg
                   width={chartW}
@@ -4295,21 +4269,20 @@ function RotationAlignmentPanel({
                   viewBox={`0 0 ${chartW} ${padT + padB + Math.max(legacyDisplayIcaos.length, 1) * 18}`}
                   className={styles.alignmentSvg}
                 >
-                  {Array.from({ length: Math.max(1, Math.ceil(legacyVisibleSpanUs / legacyPeriodUs)) + 1 }, (_, idx) => {
-                    const relUs = idx * legacyPeriodUs
-                    const x = padL + (relUs / legacyVisibleSpanUs) * plotW
+                  {[0, 5, 10, 15, burstIntervalMaxS].map(seconds => {
+                    const x = padL + (seconds / burstIntervalMaxS) * plotW
                     return (
-                      <g key={idx}>
+                      <g key={seconds}>
                         <line
                           x1={x}
                           y1={padT - 10}
                           x2={x}
                           y2={padT + Math.max(legacyDisplayIcaos.length, 1) * 18}
-                          stroke={idx === 0 ? '#58a6ff66' : '#30363d'}
-                          strokeDasharray={idx === 0 ? '0' : '4 4'}
+                          stroke={seconds === 0 ? '#58a6ff66' : '#30363d'}
+                          strokeDasharray={seconds === 0 ? '0' : '4 4'}
                         />
                         <text x={x} y={18} textAnchor="middle" className={styles.axisLabel}>
-                          {(idx * legacyCompatibilityPeriodS).toFixed(1)}s
+                          {seconds}s
                         </text>
                       </g>
                     )
@@ -4320,7 +4293,7 @@ function RotationAlignmentPanel({
                     textAnchor="middle"
                     className={styles.axisLabel}
                   >
-                    Elapsed time since each ICAO&apos;s first observed reply
+                    Time between consecutive bursts in each series
                   </text>
                   {legacyDisplayIcaos.map((entry, rowIdx) => {
                     const rowH = 18
@@ -4355,26 +4328,29 @@ function RotationAlignmentPanel({
                           {entry.icao}  {arrivals.length}
                         </text>
                         {familySeries.map((series, seriesIdx) => {
-                          const seriesArrivals = Array.isArray(series.arrivals_us) ? series.arrivals_us : []
-                          const firstArrival = seriesArrivals.length > 0 ? seriesArrivals[0] : null
-                          const relArrivals = firstArrival == null
-                            ? []
-                            : seriesArrivals
-                                .map(arrival => arrival - firstArrival)
-                                .filter(relUs => relUs >= 0 && relUs <= legacyVisibleSpanUs)
+                          const seriesArrivals = [...(series.arrivals_us ?? [])].sort((a, b) => a - b)
+                          const intervalCounts = new Map()
+                          for (let i = 1; i < seriesArrivals.length; i++) {
+                            const seconds = (seriesArrivals[i] - seriesArrivals[i - 1]) / 1_000_000
+                            if (seconds <= 0 || seconds > burstIntervalMaxS) continue
+                            const bin = Math.round(seconds * 20)
+                            intervalCounts.set(bin, (intervalCounts.get(bin) ?? 0) + 1)
+                          }
                           const pointColor = legacyClassColor(series.family, isSelected)
-                          const yOffset = series.family.startsWith('primary') ? -2 : 2
-                          return relArrivals.map((relUs, idx) => (
+                          const yOffset = series.family.startsWith('primary') ? -4 : 4
+                          return [...intervalCounts].map(([bin, count]) => (
                             <circle
-                              key={`${entry.icao}-${series.family}-${seriesIdx}-${idx}-${relUs}`}
-                              cx={padL + (relUs / legacyVisibleSpanUs) * plotW}
+                              key={`${entry.icao}-${series.family}-${seriesIdx}-${bin}`}
+                              cx={padL + (bin / 20 / burstIntervalMaxS) * plotW}
                               cy={y + yOffset}
-                              r={isSelected ? 4 : 3}
+                              r={Math.min(4, 1.5 + Math.sqrt(count))}
                               fill={pointColor}
                               opacity={0.9}
                               stroke={isSelected ? '#ffd166' : 'none'}
-                              strokeWidth={isSelected ? 1.25 : 0}
-                            />
+                              strokeWidth={isSelected ? 1 : 0}
+                            >
+                              <title>{`${entry.icao} · ${series.family} · ${(bin / 20).toFixed(2)} s · ${count} gap${count === 1 ? '' : 's'}`}</title>
+                            </circle>
                           ))
                         })}
                       </g>
@@ -4383,7 +4359,15 @@ function RotationAlignmentPanel({
                 </svg>
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
-                Legacy per-aircraft alignment keeps the broad operational timing picture across all observed ICAOs.
+                <span>Dot size shows how often a gap occurred.</span>
+                {' · '}<span style={{ color: '#58a6ff' }}>Primary</span>
+                {' · '}<span style={{ color: '#3fb950' }}>Primary harmonic</span>
+                {' · '}<span style={{ color: '#ff7b72' }}>Unmatched</span>
+                {secondaryCandidate && (
+                  <>
+                    {' · '}<span style={{ color: '#d2a8ff' }}>Secondary candidate</span>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -4470,26 +4454,41 @@ function ReceiverCentredRadarField({
     rangeAxisMaxRef.current = null
   }, [iid])
 
+  const receiverLat = receiverPos?.lat
+  const receiverLon = receiverPos?.lon
+  const fmPos = fmLocationData?.status === 'LOCALISED' ? fmLocationData : null
+  const radarLat = fmPos?.lat
+  const radarLon = fmPos?.lon
+  const hasRadarOrigin = [receiverLat, receiverLon, radarLat, radarLon].every(Number.isFinite)
   const radarFieldEvents = useMemo(() => {
-    return selectMessageFieldEvents({
+    const events = selectMessageFieldEvents({
       events: timingView?.events ?? [],
       renderNowUs: Number(timingView?.nowUs ?? 0),
       persistenceUs: RADAR_FIELD_PERSISTENCE_US + MESSAGE_FIELD_RENDER_HOLDBACK_US,
       trafficFilter: 'df_surveillance',
       iidFilter: iid == null ? 'all' : iid,
     }).filter(ev => Number.isFinite(ev.bearing_deg) && Number.isFinite(ev.range_nm))
-  }, [iid, timingView?.events, timingView?.nowUs])
+    if (!hasRadarOrigin) return events
+    return events.map(event => {
+      const aircraft = destinationPoint(receiverLat, receiverLon, event.bearing_deg, event.range_nm)
+      return {
+        ...event,
+        radarBearingDeg: bearing(radarLat, radarLon, aircraft.lat, aircraft.lon),
+        radarRangeNm: haversineNm(radarLat, radarLon, aircraft.lat, aircraft.lon),
+      }
+    })
+  }, [hasRadarOrigin, iid, radarLat, radarLon, receiverLat, receiverLon, timingView?.events, timingView?.nowUs])
   const syncState = syncSnapshot?.sync_state ?? null
   const operationalPeriod = getOperationalPeriodTriple(syncState)
   const hasAuthoritativeSync = (
-    Boolean(syncState?.usable)
+    hasRadarOrigin
+    && Boolean(syncState?.usable)
     && operationalPeriod != null
     && operationalPeriod.effective > 0
     && isFiniteValue(syncState?.phase_epoch_us)
     && isFiniteValue(syncState?.phase_offset_deg)
   )
   const operationalPeriodS = operationalPeriod?.effective ?? null
-  const fmPos = fmLocationData?.status === 'LOCALISED' ? fmLocationData : null
 
   useEffect(() => {
     const draw = () => {
@@ -4564,15 +4563,9 @@ function ReceiverCentredRadarField({
 
       let beamOrigin = { x: cx, y: cy }
       let beamSweepDeg = null
-      const hasRadarOrigin = (
-        fmPos
-        && receiverPos
-        && Number.isFinite(receiverPos.lat)
-        && Number.isFinite(receiverPos.lon)
-      )
       if (hasRadarOrigin) {
-        const radarBearingDeg = bearing(receiverPos.lat, receiverPos.lon, fmPos.lat, fmPos.lon)
-        const radarRangeNm = haversineNm(receiverPos.lat, receiverPos.lon, fmPos.lat, fmPos.lon)
+        const radarBearingDeg = bearing(receiverLat, receiverLon, radarLat, radarLon)
+        const radarRangeNm = haversineNm(receiverLat, receiverLon, radarLat, radarLon)
         const radarTheta = (radarBearingDeg - 90) * Math.PI / 180
         const radarRadius = Math.min(radius, (radarRangeNm / Math.max(1e-6, maxRangeNm)) * radius)
         beamOrigin = {
@@ -4626,9 +4619,9 @@ function ReceiverCentredRadarField({
         const timingResidual = hasAuthoritativeSync
           ? (() => {
             const prediction = predictBearingFromSyncModel(syncState, ev.arrival_us, {
-              rangeNm: Number(ev?.range_nm),
+              rangeNm: ev.radarRangeNm,
             })
-            return prediction ? wrapSignedResidualDeg(ev.bearing_deg, prediction.predictedDeg) : null
+            return prediction ? wrapSignedResidualDeg(ev.radarBearingDeg, prediction.predictedDeg) : null
           })()
           : null
         const timingClass = classifyTimingResidual(timingResidual, POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG)
@@ -4665,12 +4658,12 @@ function ReceiverCentredRadarField({
     }
   }, [
     hasAuthoritativeSync,
-    fmPos?.lat,
-    fmPos?.lon,
-    iid,
+    hasRadarOrigin,
     radarFieldEvents,
-    receiverPos?.lat,
-    receiverPos?.lon,
+    radarLat,
+    radarLon,
+    receiverLat,
+    receiverLon,
     syncState,
   ])
 
@@ -4691,7 +4684,7 @@ function ReceiverCentredRadarField({
           <div className={styles.sectionLead}>
             {hasAuthoritativeSync
               ? 'Live DF11 arrivals are the primary beam-versus-reply check. Blue = early, green = on time, red = late.'
-              : 'Live DF11 arrivals remain visible, but live timing classification is unavailable until canonical period and phase are available.'}
+              : 'Live DF11 timing classification requires a radar site, receiver location, canonical period and phase.'}
           </div>
         </div>
         <div className={styles.metricRow}>
@@ -4905,35 +4898,7 @@ function pairLabel(pair) {
   return `${pair?.icao_a ?? '-'} <-> ${pair?.icao_b ?? '-'}`
 }
 
-const FRAME_GEOMETRY_BASEMAPS = {
-  dark: {
-    label: 'Dark',
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 19,
-  },
-  light: {
-    label: 'Light',
-    url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 19,
-  },
-  voyager: {
-    label: 'Street',
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 19,
-  },
-  osm: {
-    label: 'OSM',
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    maxZoom: 19,
-  },
-}
+const FRAME_GEOMETRY_BASEMAPS = { dark: darkTiles, street: streetTiles }
 
 function FrameGeometryDiagnostics({ iid, frameIndex }) {
   const [direction, setDirection] = useState('cw')
@@ -5010,14 +4975,7 @@ function FrameGeometryDiagnostics({ iid, frameIndex }) {
     if (tileLayerRef.current) {
       tileLayerRef.current.remove()
     }
-    const tileOptions = {
-      attribution: basemap.attribution,
-      maxZoom: basemap.maxZoom,
-    }
-    if (basemap.subdomains) {
-      tileOptions.subdomains = basemap.subdomains
-    }
-    tileLayerRef.current = L.tileLayer(basemap.url, tileOptions).addTo(map)
+    tileLayerRef.current = L.tileLayer(basemap.url, basemap.options).addTo(map)
   }, [basemapKey, mapReady])
 
   // Fit bounds when effective geometry or map readiness changes
@@ -5877,6 +5835,13 @@ function SelectedIidWorkspace({
           onSelectFrame={setSelectedFrame}
           frameData={sharedSweepFrames}
         />
+        <SweepResidualPanel
+          key={iid}
+          frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}
+          site={sharedFmLocation?.iid === iid ? sharedFmLocation : null}
+          referenceSite={sharedEvidence?.iid === iid ? sharedEvidence.manual_position : null}
+          sync={syncSnapshot?.iid === iid ? selectCurrentSyncState(syncSnapshot) : null}
+        />
       </div>
 
       <div data-slot="fm-status">
@@ -5893,7 +5858,6 @@ function SelectedIidWorkspace({
           iid={iid}
           controlData={sharedControl}
           evidenceData={sharedEvidence}
-          evidenceRevision={sharedEvidence?.frame_position_count ?? 0}
           debugMode={debugMode}
         />
       </div>

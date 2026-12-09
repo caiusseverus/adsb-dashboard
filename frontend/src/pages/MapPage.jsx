@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { darkTiles, streetTiles } from '../utils/mapTiles'
+import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap, NAMED_PALETTE } from '../utils/typeGroups'
 import styles from './MapPage.module.css'
 
@@ -30,6 +32,38 @@ function altColor(alt_ft) {
     }
   }
   return '#bc8cff'
+}
+
+const MAX_TRAIL_SEGMENTS = 200
+const EMPTY_POINTS = []
+
+function updateTrailSegments(map, segments, points, selected) {
+  const valid = points.filter(point => point.lat != null && point.lon != null)
+  const sampled = valid.length > MAX_TRAIL_SEGMENTS + 1
+    ? [valid[0], ...valid.slice(-MAX_TRAIL_SEGMENTS)]
+    : valid
+  const next = new Map()
+  for (let index = 1; index < sampled.length; index++) {
+    const start = sampled[index - 1]
+    const end = sampled[index]
+    const existing = segments.get(end)
+    if (existing?.start === start) {
+      next.set(end, existing)
+    } else {
+      existing?.layer.remove()
+      const layer = L.polyline([[start.lat, start.lon], [end.lat, end.lon]], {
+        color: altColor(end.altitude_ft),
+        weight: selected ? 2.5 : 1.5,
+        opacity: selected ? 0.85 : 0.55,
+        lineCap: 'round', lineJoin: 'round', smoothFactor: 1,
+      }).addTo(map)
+      next.set(end, { start, layer })
+    }
+  }
+  for (const [end, { layer }] of segments) {
+    if (!next.has(end)) layer.remove()
+  }
+  return next
 }
 
 // Tags: matches SkyView exactly — civil = #3fb950 as requested
@@ -136,8 +170,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const mapRef            = useRef(null)
   const mountRef          = useRef(null)
   const markersRef        = useRef(new Map())   // icao → L.Marker
-  const hiresTrailsRef    = useRef(new Map())   // icao → { line: L.Polyline }
-  const hiresPollRef      = useRef(null)
+  const hiresTrailsRef    = useRef(new Map())
   const labelsRef         = useRef(new Map())   // icao → last label string (for dirty-check)
   const fittedRef         = useRef(false)
   const initCenteredRef   = useRef(false)  // true if map was init'd at receiver pos
@@ -148,7 +181,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const mlatDotsRef       = useRef(new Map())   // icao → Map<source, L.CircleMarker[]>
   const mlatSeenRef       = useRef(new Map())   // icao → Map<source, Set<"lat,lon">>
   const mlatPollRef       = useRef(null)
-  const selectedTrailRef  = useRef([])    // L.Polyline[] — per-segment gradient for selected aircraft
+  const selectedTrailRef  = useRef(new Map())
   const selectedLabelRef  = useRef(null)  // icao of the marker that currently has a pinned label
 
   const [colorMode,       setColorMode]       = useState('altitude')
@@ -157,6 +190,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const [showMlatSources, setShowMlatSources] = useState(false)
   const [showTrails,      setShowTrails]      = useState(false)
   const [showLabels,      setShowLabels]      = useState(false)
+  const tracks = useLiveTracks(showTrails ? '' : selectedIcao ?? null)
+  const selectedPoints = tracks[selectedIcao] ?? EMPTY_POINTS
 
   // ── Init Leaflet (once on mount) ────────────────────────────────────────
   useEffect(() => {
@@ -167,14 +202,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     const initZoom   = receiverPos ? 9 : 8
     if (receiverPos) initCenteredRef.current = true
     const map = L.map(mountRef.current, { center: initCenter, zoom: initZoom, zoomControl: true })
-    // Base layers — CartoDB Dark Matter (default) + OpenTopoMap terrain option
-    const darkLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ' +
-        '&copy; <a href="https://carto.com/attributions">CARTO</a>',
-      subdomains: 'abcd',
-      maxZoom: 19,
-    })
+    const darkLayer = L.tileLayer(darkTiles.url, darkTiles.options)
+    const streetLayer = L.tileLayer(streetTiles.url, streetTiles.options)
     const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
       attribution:
         '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors ' +
@@ -183,13 +212,14 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       maxZoom: 17,
     })
     darkLayer.addTo(map)
-    L.control.layers({ 'Dark': darkLayer, 'Terrain': topoLayer }, {}, { position: 'topleft' }).addTo(map)
+    L.control.layers({ Dark: darkLayer, Street: streetLayer, Terrain: topoLayer }, {}, { position: 'topleft' }).addTo(map)
     mapRef.current = map
     return () => {
       map.remove()
       mapRef.current = null
       markersRef.current.clear()
       hiresTrailsRef.current.clear()
+      selectedTrailRef.current.clear()
       labelsRef.current.clear()
       fittedRef.current = false
       initCenteredRef.current = false
@@ -198,7 +228,6 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       mlatDotsRef.current.clear()
       mlatSeenRef.current.clear()
       clearInterval(mlatPollRef.current)
-      clearInterval(hiresPollRef.current)
     }
   }, [])
 
@@ -235,123 +264,31 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     }
   }, [receiverPos])
 
-  // ── Hi-res trails: poll /api/tracks when enabled ──────────────────────
+  // Reuse every unchanged segment, including when only the trail endpoints move.
   useEffect(() => {
-    const MAX_SEGS = 200
-    const clearEntry = (entry) => entry.segments.forEach(s => s.remove())
-    const clearTrails = () => {
-      hiresTrailsRef.current.forEach(clearEntry)
-      hiresTrailsRef.current.clear()
-    }
-
-    if (!showTrails) {
-      clearTrails()
-      clearInterval(hiresPollRef.current)
-      return
-    }
-
-    const drawTrails = (data) => {
-      const map = mapRef.current
-      if (!map) return
-
-      const incoming = new Set(Object.keys(data))
-
-      // Remove trails for aircraft no longer in track data
-      for (const [icao, entry] of hiresTrailsRef.current) {
-        if (!incoming.has(icao)) {
-          clearEntry(entry)
-          hiresTrailsRef.current.delete(icao)
-        }
-      }
-
-      for (const [icao, points] of Object.entries(data)) {
-        const valid = points.filter(p => p.lat != null && p.lon != null)
-        if (valid.length < 2) continue
-
-        // Downsample to ≤200 segments
-        const sampled = valid.length > MAX_SEGS + 1
-          ? [valid[0], ...valid.slice(-MAX_SEGS)]
-          : valid
-
-        // Remove old segments for this aircraft before redrawing
-        const existing = hiresTrailsRef.current.get(icao)
-        if (existing) clearEntry(existing)
-
-        const segments = []
-        for (let i = 0; i < sampled.length - 1; i++) {
-          const a = sampled[i], b = sampled[i + 1]
-          const seg = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
-            color: altColor(b.altitude_ft), weight: 1.5, opacity: 0.55,
-            lineCap: 'round', lineJoin: 'round', smoothFactor: 1,
-          }).addTo(map)
-          segments.push(seg)
-        }
-        hiresTrailsRef.current.set(icao, { segments })
+    const map = mapRef.current
+    if (!map) return
+    const trails = hiresTrailsRef.current
+    for (const [icao, entry] of trails) {
+      if (!showTrails || !tracks[icao]) {
+        updateTrailSegments(map, entry.segments, EMPTY_POINTS, false)
+        trails.delete(icao)
       }
     }
-
-    const poll = () => {
-      fetch(`${API_BASE}/api/tracks`)
-        .then(r => r.ok ? r.json() : {})
-        .then(drawTrails)
-        .catch(() => {})
+    if (!showTrails) return
+    for (const [icao, points] of Object.entries(tracks)) {
+      const existing = trails.get(icao)
+      if (existing?.points === points) continue
+      const segments = updateTrailSegments(map, existing?.segments ?? new Map(), points, false)
+      trails.set(icao, { points, segments })
     }
+  }, [showTrails, tracks])
 
-    poll()
-    hiresPollRef.current = setInterval(poll, 5000)
-    return () => {
-      clearInterval(hiresPollRef.current)
-      clearTrails()
-    }
-  }, [showTrails])
-
-  // ── Selected aircraft: per-segment gradient trail ─────────────────────────
-  // Renders N-1 two-point polylines for the selected aircraft, each coloured by
-  // the segment's altitude. Capped at 200 segments (downsamples older points).
   useEffect(() => {
-    let cancelled = false
-    const clearSelected = () => {
-      selectedTrailRef.current.forEach(seg => seg.remove())
-      selectedTrailRef.current = []
-    }
-    clearSelected()
-    if (!selectedIcao || !mapRef.current) return
-
-    fetch(`${API_BASE}/api/tracks`)
-      .then(r => r.ok ? r.json() : {})
-      .then(data => {
-        const map = mapRef.current
-        if (!map || cancelled) return
-        const points = (data[selectedIcao] || []).filter(p => p.lat != null && p.lon != null)
-        if (points.length < 2) return
-        // Downsample to ≤200 segments
-        const MAX_SEGS = 200
-        const sampled = points.length > MAX_SEGS + 1
-          ? [points[0], ...points.slice(-(MAX_SEGS))]
-          : points
-        const segments = []
-        for (let i = 0; i < sampled.length - 1; i++) {
-          const a = sampled[i], b = sampled[i + 1]
-          const color = altColor(b.altitude_ft)
-          const seg = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
-            color, weight: 2.5, opacity: 0.85,
-            lineCap: 'round', lineJoin: 'round',
-          }).addTo(map)
-          segments.push(seg)
-        }
-        if (cancelled) {
-          segments.forEach(seg => seg.remove())
-          return
-        }
-        selectedTrailRef.current = segments
-      })
-      .catch(() => {})
-
-    return () => {
-      cancelled = true
-      clearSelected()
-    }
-  }, [selectedIcao])
+    const map = mapRef.current
+    if (!map) return
+    selectedTrailRef.current = updateTrailSegments(map, selectedTrailRef.current, selectedPoints, true)
+  }, [selectedPoints])
 
   // ── Drawer layout: spacer added/removed, let Leaflet re-measure ──────────
   useEffect(() => {

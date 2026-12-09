@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import styles from './AltHeatmap.module.css'
+import { useOnceVisible } from '../hooks/useOnceVisible'
 
 const NORMAL_CEIL_FT = 45000
 const TIME_AXIS_H    = 22     // px below heatmap for hour labels
@@ -113,6 +114,7 @@ function drawHeatmap(canvas, data, ceilFt) {
 }
 
 export default function AltHeatmap() {
+  const [sectionRef, visible] = useOnceVisible()
   const yAxisRef   = useRef(null)
   const heatmapRef = useRef(null)
   const dataRef    = useRef(null)   // last successful fetch; re-used on range toggle
@@ -142,8 +144,9 @@ export default function AltHeatmap() {
     if (heatmapRef.current) drawHeatmap(heatmapRef.current, dataRef.current, ceilFt)
   }, [ceilFt])
 
-  // Fetch when hours changes
+  // Start on first visibility and reload when hours changes.
   useEffect(() => {
+    if (!visible) return
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -166,10 +169,10 @@ export default function AltHeatmap() {
       .catch(e => { if (!cancelled) { setLoading(false); setError(e.message) } })
 
     return () => { cancelled = true }
-  }, [hours])  // extended handled by [ceilFt] effect above; extendedRef keeps it current
+  }, [hours, visible])  // extended handled by [ceilFt] effect above; extendedRef keeps it current
 
   return (
-    <section className={styles.section}>
+    <section className={styles.section} ref={sectionRef}>
       <div className={styles.titleRow}>
         <h2 className={styles.title}>Altitude Distribution</h2>
         <div className={styles.controls}>
@@ -197,7 +200,7 @@ export default function AltHeatmap() {
       </p>
 
       {error   && <div className={styles.status}>Error: {error}</div>}
-      {loading && !error && <div className={styles.status}>Loading…</div>}
+      {visible && loading && !error && <div className={styles.status}>Loading…</div>}
 
       <div className={styles.chartWrap}>
         <canvas

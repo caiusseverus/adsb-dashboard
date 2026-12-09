@@ -1,0 +1,3 @@
+.leaflet-layer.osm-dark-tiles {
+  filter: invert(1) hue-rotate(180deg) brightness(0.82) saturate(0.75);
+}
