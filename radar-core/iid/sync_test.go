@@ -490,14 +490,18 @@ func TestSyncState_HoldoverReason_QualityGateAndHardResidual(t *testing.T) {
 
 func TestSyncState_MaintenanceUpdateClearsHoldoverWithoutStrictGate(t *testing.T) {
 	s := NewSyncState(3, 4.0, 0.0, 0.0, 1.0)
-	s.Holdover = true
-	s.HoldoverReason = "insufficient_aircraft"
+	if s.UpdateEpoch(2_000_000.0, 180.0, 4.0, 1.0, 1, 0.5) || s.RefinedState != RefinedStateHoldover {
+		t.Fatal("one-aircraft epoch should enter holdover")
+	}
 	accepted := s.UpdateEpoch(4_000_000.0, 0.0, 4.0, 1.0, 2, 0.5)
 	if !accepted {
 		t.Fatal("maintenance update should be accepted")
 	}
 	if s.Holdover {
 		t.Fatal("holdover should clear on accepted maintenance update")
+	}
+	if s.RefinedState != RefinedStateCandidateRefining {
+		t.Fatalf("accepted maintenance update left refined state %q, want candidate refinement", s.RefinedState)
 	}
 	if s.LastUpdateEpochStrictGatePass {
 		t.Fatal("strict gate should remain false for n_aircraft=2")
@@ -2198,8 +2202,8 @@ func TestRefinedLockDemotesWhenVerificationBecomesWorse(t *testing.T) {
 	if s.RefinedState != RefinedStateDegraded {
 		t.Fatalf("state=%q want degraded", s.RefinedState)
 	}
-	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
-		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	if math.Abs(s.OperationalEffectivePeriodS-4.0012) > 1e-12 || s.RefinedLockDemoteToBase {
+		t.Fatalf("phase loss discarded verified period: %.12f", s.OperationalEffectivePeriodS)
 	}
 	if !s.RefinedLockLost {
 		t.Fatal("expected refined lock lost flag")
@@ -2215,8 +2219,8 @@ func TestRefinedLockDemotesWhenHoldoverStarts(t *testing.T) {
 	if s.RefinedState != RefinedStateHoldover {
 		t.Fatalf("state=%q want holdover", s.RefinedState)
 	}
-	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
-		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	if math.Abs(s.OperationalEffectivePeriodS-4.0012) > 1e-12 || s.RefinedLockDemoteToBase {
+		t.Fatalf("phase loss discarded verified period: %.12f", s.OperationalEffectivePeriodS)
 	}
 	if !s.RefinedLockLost {
 		t.Fatal("expected refined lock lost flag")
@@ -2232,8 +2236,8 @@ func TestRefinedLockDemotesWhenFitEpochResets(t *testing.T) {
 	if s.RefinedState != RefinedStateBaseOnly {
 		t.Fatalf("state=%q want base only", s.RefinedState)
 	}
-	if math.Abs(s.OperationalEffectivePeriodS-s.BasePeriodS) > 1e-12 {
-		t.Fatalf("operational period=%.12f want base %.12f", s.OperationalEffectivePeriodS, s.BasePeriodS)
+	if math.Abs(s.OperationalEffectivePeriodS-4.0012) > 1e-12 || s.RefinedLockDemoteToBase {
+		t.Fatalf("phase loss discarded verified period: %.12f", s.OperationalEffectivePeriodS)
 	}
 }
 

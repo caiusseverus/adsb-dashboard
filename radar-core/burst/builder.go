@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+const rawReplyTraceLimit = 64
+
+// RawReplyTrace is one observed reply relative to the first recorded reply.
+type RawReplyTrace struct {
+	OffsetUS   float64 `json:"offset_us"`
+	SignalDBFS float64 `json:"signal_dbfs"`
+	HasSignal  bool    `json:"has_signal"`
+}
+
 // FiredBurst is emitted when a burst window closes.
 type FiredBurst struct {
 	IID                uint8
@@ -23,6 +32,8 @@ type FiredBurst struct {
 	SpanUS             float64
 	PeakAmplitude      *float64
 	FiredAt            time.Time
+	RawReplies         []RawReplyTrace `json:"raw_replies,omitempty"`
+	RawReplyTruncated  bool            `json:"raw_reply_truncated,omitempty"`
 }
 
 // pendingBurst tracks in-flight replies for one (IID, ICAO) pair.
@@ -76,6 +87,14 @@ type Builder struct {
 	burstGapUS         float64
 	gapConfigured      bool
 	captureDiagnostics bool
+	captureRawReplies  bool
+}
+
+// EnableRawReplyTrace retains bounded reply timing evidence on fired bursts.
+// Configure it before feeding the builder.
+func (b *Builder) EnableRawReplyTrace() {
+	b.captureRawReplies = true
+	b.captureDiagnostics = true
 }
 
 // NewBuilder creates a Builder for the given IID.
@@ -164,7 +183,7 @@ func (b *Builder) expireThrough(cutoffUS float64, firedAt time.Time) []FiredBurs
 
 func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
 	summary := summarize(pb.replies, b.captureDiagnostics)
-	return FiredBurst{
+	result := FiredBurst{
 		IID:                b.iid,
 		ICAO:               pb.icao,
 		CentroidUS:         summary.CentroidUS,
@@ -181,6 +200,31 @@ func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
 		PeakAmplitude:      summary.PeakAmplitude,
 		FiredAt:            firedAt,
 	}
+	if b.captureRawReplies {
+		result.RawReplies, result.RawReplyTruncated = traceReplies(pb.replies)
+	}
+	return result
+}
+
+func traceReplies(replies []Reply) ([]RawReplyTrace, bool) {
+	if len(replies) == 0 {
+		return nil, false
+	}
+	count := min(len(replies), rawReplyTraceLimit)
+	trace := make([]RawReplyTrace, count)
+	for i := range trace {
+		index := i
+		if len(replies) > count {
+			index = i * (len(replies) - 1) / (count - 1)
+		}
+		reply := replies[index]
+		trace[i] = RawReplyTrace{
+			OffsetUS:   reply.ArrivalUS - replies[0].ArrivalUS,
+			SignalDBFS: reply.SignalDBFS,
+			HasSignal:  reply.HasSignal,
+		}
+	}
+	return trace, len(replies) > count
 }
 
 // NextDeadlineUS returns the earliest active burst deadline.

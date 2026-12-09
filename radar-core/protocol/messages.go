@@ -55,7 +55,7 @@ type PositionUpdate struct {
 }
 
 // ConfigUpdate sets one operational knob by name.
-// Value is any msgpack-compatible scalar (string, int, float, bool).
+// Value is a MessagePack scalar or a key-specific map.
 type ConfigUpdate struct {
 	MsgType uint8       `codec:"t"`
 	Key     string      `codec:"k"`
@@ -544,6 +544,7 @@ type FMState struct {
 	CentroidTotal                 uint32            `codec:"ct"`
 	CentroidStage0Survivors       uint32            `codec:"cs"`
 	CentroidRejectionCounts       map[string]int    `codec:"cr"`
+	CentroidFrameMembership       []float64         `codec:"cf"` // Positive sweep starts are inliers. Negative starts were excluded.
 	LastFrameSuccess              bool              `codec:"fs"`
 	LastFrameReason               string            `codec:"frr"`
 	LastFrameIndex                uint32            `codec:"fi"`

@@ -30,10 +30,13 @@ const (
 	minFrameSeparationFraction    = 0.5      // minimum frame separation as fraction of period
 	centroidHistoryMinPerICAO     = 30       // lower bound on retained centroids per ICAO
 	centroidHistoryHardMaxPerICAO = 480      // hard ceiling on retained centroids per ICAO
+	burstPreferenceMaxErrorDeg    = 6.0
+	burstPreferenceMinGainDeg     = 2.0
 )
 
 // liveFrame is an in-progress sweep frame.
 type liveFrame struct {
+	periodS             float64
 	refICAO             uint32
 	refLat              float64
 	refLon              float64
@@ -43,6 +46,8 @@ type liveFrame struct {
 	nAircraft           int // reference counts as 1
 	observations        []protocol.FrameObservation
 	seenICAOs           map[uint32]struct{}
+	timing              iid.FrameTiming
+	shadowTiming        iid.FrameTiming
 }
 
 // DiagnosticsSnapshot is a point-in-time view of frame accumulator gates/state.
@@ -91,6 +96,8 @@ type Accumulator struct {
 	lastGateReason         string
 	lastGateICAO           uint32
 	ObserveStage           func(stage string, dur time.Duration)
+	familyTrace            []FamilyTraceEntry
+	familyTraceNext        int
 }
 
 // New returns an Accumulator for the given IID.
@@ -125,6 +132,10 @@ func (a *Accumulator) Reset() {
 	a.gateCounts = make(map[string]uint64)
 	a.lastGateReason = ""
 	a.lastGateICAO = 0
+	if a.familyTrace != nil {
+		a.familyTrace = a.familyTrace[:0]
+		a.familyTraceNext = 0
+	}
 }
 
 // OnBurst processes one fired burst. state provides the current period,
@@ -155,6 +166,7 @@ func (a *Accumulator) OnBurstContext(
 	sigPtr *float64,
 	state iid.FrameStateSnapshot,
 	position iid.PositionSnapshot,
+	trace ...*BurstTraceContext,
 ) {
 	var emitted *protocol.FrameReady
 	var stages [maxStageObservationsPerBurst]stageObservation
@@ -162,6 +174,10 @@ func (a *Accumulator) OnBurstContext(
 	var observer func(stage string, dur time.Duration)
 	var onFrameEmitted func(*protocol.FrameReady)
 	var emitFrameReady bool
+	var burstTrace *BurstTraceContext
+	if len(trace) > 0 {
+		burstTrace = trace[0]
+	}
 
 	func() {
 		a.mu.Lock()
@@ -177,6 +193,7 @@ func (a *Accumulator) OnBurstContext(
 			sigPtr,
 			state,
 			position,
+			burstTrace,
 			&emitted,
 			&stages,
 			&stageCount,
@@ -205,6 +222,7 @@ func (a *Accumulator) onBurstLocked(
 	sigPtr *float64,
 	state iid.FrameStateSnapshot,
 	position iid.PositionSnapshot,
+	trace *BurstTraceContext,
 	emitted **protocol.FrameReady,
 	stages *[maxStageObservationsPerBurst]stageObservation,
 	stageCount *int,
@@ -226,8 +244,8 @@ func (a *Accumulator) onBurstLocked(
 	refICAO := state.ReferenceICAO
 
 	// ---- Frame timeout: close if this burst is past the sweep window ----
-	if a.frame != nil && centroidUS >= a.frame.refArrivalUS+periodUS {
-		*emitted = a.finalizeFrameLocked(periodS, stages, stageCount)
+	if a.frame != nil && centroidUS >= a.frame.refArrivalUS+a.frame.periodS*1_000_000 {
+		*emitted = a.finalizeFrameLocked(stages, stageCount)
 		a.frame = nil
 	}
 
@@ -256,6 +274,7 @@ func (a *Accumulator) onBurstLocked(
 
 		tMutation := time.Now()
 		a.frame = &liveFrame{
+			periodS:             periodS,
 			refICAO:             icao,
 			refLat:              position.Lat,
 			refLon:              position.Lon,
@@ -264,6 +283,18 @@ func (a *Accumulator) onBurstLocked(
 			refPositionSourceTS: position.SourceUnixS,
 			nAircraft:           1,
 			seenICAOs:           map[uint32]struct{}{icao: {}},
+		}
+		if state.Timing.ResidualDeg(centroidUS, position.Lat, position.Lon) <= burstPreferenceMaxErrorDeg {
+			a.frame.timing = state.Timing
+		}
+		if a.familyTrace != nil && trace != nil {
+			// The opening burst may have updated sync since the trace snapshot.
+			// Freeze the earlier model only if the origin and rate still agree.
+			if trace.Before.PeriodS == periodS && trace.Before.Origin == state.Timing.Origin &&
+				trace.Before.PeriodS == state.Timing.PeriodS {
+				a.frame.shadowTiming = trace.Before
+			}
+			a.recordFamilyTrace("reference_opened", icao, centroidUS, nReplies, state.FamilyEligibility, position, false, trace)
 		}
 		appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
 		a.lastFrameStartUS = centroidUS
@@ -279,31 +310,55 @@ func (a *Accumulator) onBurstLocked(
 		a.recordGate("predates_frame", icao)
 		return // burst predates this frame
 	}
-	if centroidUS >= a.frame.refArrivalUS+periodUS {
-		a.recordGate("past_frame_window", icao)
-		return // already past sweep window (would have been caught above)
-	}
-	if _, seen := a.frame.seenICAOs[icao]; seen {
-		a.recordGate("duplicate_icao", icao)
-		return // one observation per aircraft per frame
+	_, seen := a.frame.seenICAOs[icao]
+	replacement := -1
+	if seen {
+		timing := a.frame.timing
+		if position.Fresh && timing.PeriodS > 0 && state.Timing.PeriodS == timing.PeriodS && state.Timing.Origin == timing.Origin {
+			newError := timing.ResidualDeg(centroidUS, position.Lat, position.Lon)
+			if newError <= burstPreferenceMaxErrorDeg {
+				for index, previous := range a.frame.observations {
+					if previous.ICAO == icao && timing.ResidualDeg(previous.ArrivalUS, previous.Lat, previous.Lon)-newError >= burstPreferenceMinGainDeg {
+						replacement = index
+						break
+					}
+				}
+			}
+		}
+		if replacement < 0 {
+			a.recordGate("duplicate_icao", icao)
+			if a.familyTrace != nil {
+				a.recordFamilyTrace("duplicate_icao", icao, centroidUS, nReplies, state.FamilyEligibility, position, false, trace)
+			}
+			return
+		}
 	}
 	tDominant := time.Now()
-	matchesDominant := a.matchesDominantEligibility(icao, periodS, state.FamilyEligibility)
+	matchesDominant := a.matchesDominantEligibility(icao, a.frame.periodS, state.FamilyEligibility)
 	appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 	if !matchesDominant {
 		a.recordGate("obs_not_dominant", icao)
+		if a.familyTrace != nil {
+			a.recordFamilyTrace("obs_not_dominant", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
+		}
 		return
 	}
 	tPhase := time.Now()
-	matchesPhase := a.matchesPhaseFamily(refICAO, a.frame.refArrivalUS, icao, centroidUS, periodUS)
+	matchesPhase := a.matchesPhaseFamily(a.frame.refICAO, a.frame.refArrivalUS, icao, centroidUS, a.frame.periodS*1_000_000)
 	appendStageObservation(stages, stageCount, "phase_check", tPhase)
 	if !matchesPhase {
 		a.recordGate("phase_mismatch", icao)
+		if a.familyTrace != nil {
+			a.recordFamilyTrace("phase_mismatch", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
+		}
 		return
 	}
 	if !position.Fresh {
 		a.recordGate("missing_obs_position", icao)
 		return // no position for this aircraft
+	}
+	if a.familyTrace != nil {
+		a.recordFamilyTrace("observation_admitted", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
 	}
 
 	posAgeS := float32(position.AgeS)
@@ -313,7 +368,7 @@ func (a *Accumulator) onBurstLocked(
 		nR = 255
 	}
 	tMutation := time.Now()
-	a.frame.observations = append(a.frame.observations, protocol.FrameObservation{
+	observation := protocol.FrameObservation{
 		ICAO:             icao,
 		Lat:              position.Lat,
 		Lon:              position.Lon,
@@ -322,7 +377,16 @@ func (a *Accumulator) onBurstLocked(
 		PosAgeS:          posAgeS,
 		Interpolated:     false,
 		PositionSourceTS: position.SourceUnixS,
-	})
+	}
+	if replacement >= 0 {
+		// Keep observations in ingest order when the later burst wins.
+		copy(a.frame.observations[replacement:], a.frame.observations[replacement+1:])
+		a.frame.observations[len(a.frame.observations)-1] = observation
+		a.recordGate("duplicate_timing_preferred", icao)
+		appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
+		return
+	}
+	a.frame.observations = append(a.frame.observations, observation)
 	a.frame.seenICAOs[icao] = struct{}{}
 	a.frame.nAircraft++
 	appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
@@ -331,7 +395,6 @@ func (a *Accumulator) onBurstLocked(
 // finalizeFrameLocked closes the current frame and prepares FRAME_READY if
 // sufficient. The caller emits the message after releasing a.mu.
 func (a *Accumulator) finalizeFrameLocked(
-	periodS float64,
 	stages *[maxStageObservationsPerBurst]stageObservation,
 	stageCount *int,
 ) (msg *protocol.FrameReady) {
@@ -367,7 +430,7 @@ func (a *Accumulator) finalizeFrameLocked(
 		MsgType:             protocol.MsgFrameReady,
 		IID:                 a.iidNum,
 		FrameIndex:          a.frameIndex,
-		PeriodS:             periodS,
+		PeriodS:             f.periodS,
 		RefICAO:             f.refICAO,
 		RefLat:              f.refLat,
 		RefLon:              f.refLon,

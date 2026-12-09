@@ -2,6 +2,7 @@
 package iid
 
 import (
+	"log/slog"
 	"math"
 	"sort"
 	"sync"
@@ -45,9 +46,12 @@ type IIDState struct {
 	IID uint8
 
 	// Burst records — bounded ring, protected by mu.
-	mu      sync.Mutex
-	records []BurstRecord
-	dirty   bool // pending rotation analysis
+	mu              sync.Mutex
+	records         []BurstRecord
+	dirty           bool // pending rotation analysis
+	beamOrigin      BeamOrigin
+	retainedPeriodS float64
+	sparsePhase     sparsePhaseFit
 	// Dynamic burst-retention diagnostics.
 	burstDynamicCap    int
 	burstCapHitsTotal  uint64
@@ -98,6 +102,8 @@ type DebugSnapshot struct {
 	SyncUsable                                    bool
 	SyncPeriodS                                   float64
 	SyncPhaseEpochUS                              float64
+	VerifiedPopulationPhase                       bool
+	VerifiedSparsePhase                           bool
 	SyncPhaseOffsetDeg                            float64
 	SyncJitterDeg                                 float64
 	SyncResidualEMA                               float64
@@ -392,6 +398,7 @@ type FrameStateSnapshot struct {
 	HasReference      bool
 	ReferenceICAO     uint32
 	FamilyEligibility FamilyEligibility
+	Timing            FrameTiming
 }
 
 // SyncEpochInputDiagnostics captures the population and reference inputs
@@ -587,6 +594,12 @@ func (s *IIDState) ApplyRotation(model *RotationModel) {
 	s.refreshSyncQualityLocked("apply_rotation")
 	s.LastRotationModel = model
 	s.LastUpdated = rcclock.Now()
+	if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID {
+		slog.Info("radar dominant period", "iid", s.IID,
+			"family_period_s", model.DominantPeriodS, "reinforced_period_s", s.PeriodS,
+			"df_base_s", s.BasePeriodS, "family_status", model.Status,
+			"family_direct_aircraft", model.PrimaryDirectCount)
+	}
 }
 
 // Reset clears all burst records and reinforced state for this IID.
@@ -603,6 +616,9 @@ func (s *IIDState) Reset() {
 	s.LastRotationModel = nil
 	s.RefICAO = nil
 	s.Sync = nil
+	s.beamOrigin = BeamOrigin{}
+	s.retainedPeriodS = 0
+	s.sparsePhase = sparsePhaseFit{}
 	s.BasePeriodS = nil
 	s.PeriodDeltaS = 0
 	s.EffectivePeriodS = nil
@@ -627,6 +643,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) bool {
 		prevBase = *s.BasePeriodS
 	}
 	if periodS <= 0 || math.IsNaN(periodS) || math.IsInf(periodS, 0) {
+		s.sparsePhase = sparsePhaseFit{}
 		s.BasePeriodS = nil
 		s.EffectivePeriodS = nil
 		s.PeriodDeltaS = 0
@@ -641,6 +658,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) bool {
 				refICAO = *s.RefICAO
 			}
 			s.Sync.Holdover = true
+			s.Sync.BasePeriodS = 0
 			s.Sync.PeriodS = 0
 			s.Sync.PeriodRejectReason = "missing_df_base_period"
 			s.Sync.PeriodAgreesWithDF = false
@@ -648,7 +666,17 @@ func (s *IIDState) SetBasePeriod(periodS float64) bool {
 			s.Sync.resetPeriodRefinement("missing_df_base_period")
 			s.refreshSyncQualityLocked("set_base_period_missing")
 		}
+		s.useRetainedRateWithoutPhaseLocked()
 		return hadPrevBase
+	}
+	// An incompatible base signals a change in the IID's timing family.
+	if s.retainedPeriodS > 0 && !periodsAgree(s.retainedPeriodS, periodS) {
+		s.retainedPeriodS = 0
+		s.sparsePhase = sparsePhaseFit{}
+	}
+	if s.Sync != nil && s.Sync.verifiedPeriodS > 0 && !periodsAgree(s.Sync.verifiedPeriodS, periodS) {
+		s.Sync.verifiedPeriodS = 0
+		s.sparsePhase = sparsePhaseFit{}
 	}
 	materialChange := !hadPrevBase
 	if hadPrevBase {
@@ -672,6 +700,7 @@ func (s *IIDState) SetBasePeriod(periodS float64) bool {
 		s.PeriodDeltaS = 0
 		s.EffectivePeriodS = &periodS
 		s.PeriodSource = "df_alignment"
+		s.useRetainedRateWithoutPhaseLocked()
 	}
 
 	// ── Operational check: refined effective period vs DF base ──────────
@@ -871,7 +900,9 @@ func (s *IIDState) updateSyncEpochLocked(epochUS, phaseOffsetDeg float64, nAircr
 			// This is mirrored in DebugStateSnapshot as sync_state_missing-related holdover pressure.
 			return
 		}
-		s.Sync = NewSyncState(s.IID, *s.EffectivePeriodS, epochUS, phaseOffsetDeg, quality)
+		s.Sync = NewSyncState(s.IID, *s.BasePeriodS, epochUS, phaseOffsetDeg, quality)
+		s.Sync.verifiedPeriodS = s.retainedPeriodS
+		s.retainedPeriodS = 0
 		s.refreshSyncQualityLocked("update_sync_epoch_bootstrap")
 		s.Sync.PeriodAgreesWithDF = s.PeriodAgreesWithDF
 		s.Sync.PeriodRejectReason = s.PeriodRejectReason
@@ -1093,6 +1124,7 @@ func (s *IIDState) FrameStateSnapshot(icao uint32) FrameStateSnapshot {
 		out.ReferenceICAO = *s.RefICAO
 	}
 	out.FamilyEligibility = ClassifyFamily(s.familySnapshotLocked(), icao)
+	out.Timing = s.frameTimingLocked(out.PeriodS)
 	return out
 }
 
@@ -1222,6 +1254,11 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 	out.CompactPeriodDiagnosticReason = s.CompactPeriodDiagnosticReason
 	out.CompactPeriodDisagreementS = s.CompactPeriodDisagreementS
 	out.CompactPeriodDisagreementPPM = s.CompactPeriodDisagreementPPM
+	if s.Sync == nil && s.retainedPeriodS > 0 {
+		out.OperationalEffectivePeriodS = s.retainedPeriodS
+		out.OperationalPeriodSource = "go_refined_retained"
+		out.LockedEffectivePeriodS = s.retainedPeriodS
+	}
 	if s.Sync != nil {
 		s.Sync.refreshOperationalPeriodLocked()
 		out.CandidateDeltaS = s.Sync.CandidateDeltaS
@@ -1455,6 +1492,15 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 		out.SyncNRejectedFrames = s.Sync.NRejectedFrames
 		out.SyncLastUpdatedUnix = float64(s.Sync.LastUpdated.UnixNano()) / 1e9
 		out.SyncUsable = s.Sync.refreshSyncUsableDiagnosticsLocked()
+		if phase := &s.Sync.populationPhase; phase.active(s.Sync.verifiedPeriodS, nowS) && s.BasePeriodS != nil {
+			out.VerifiedPopulationPhase = true
+			out.VerifiedSparsePhase = phase.sparse
+			out.SyncPhaseEpochUS = phase.verifiedEpochUS
+			out.SyncPhaseOffsetDeg = phase.verifiedOffsetDeg
+			out.SyncLastUpdatedUnix = phase.verifiedAtS
+			out.SyncUsable = true
+			out.SyncHoldover = false
+		}
 		if opts.includeDiagnosticMaps {
 			out.FitEpochResetCountByReason = s.Sync.FitEpochResetCountByReason
 			out.ObservationDropCountsByReason = s.Sync.ObservationDropCountsByReason

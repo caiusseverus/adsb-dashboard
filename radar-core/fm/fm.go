@@ -103,6 +103,7 @@ type FrameEstimate struct {
 	MemberDominanceRatio         float64
 	WeightDominanceRatio         float64
 	AdmissionTier                string
+	CentroidMembership           string
 }
 
 type Stats struct {
@@ -152,8 +153,11 @@ type iidState struct {
 	configEpoch       uint64
 	solveEpoch        uint64
 	lastAccumulatedAt float64
+	siteValidation    siteValidation
 	centroid          centroidResult
 	centroidCached    bool
+	establishedSite   centroidResult
+	establishedSiteAt float64
 }
 
 type frameEstimateWindow struct {
@@ -237,7 +241,19 @@ func (s *State) Reset(iid uint8) {
 	s.iidEpochs[iid] = s.nextEpoch
 }
 
+// ReceiverGeometry is the receiver origin used for one solver invocation.
+type ReceiverGeometry struct {
+	Lat, Lon float64
+	Present  bool
+}
+
 func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResult, *protocol.FMState) {
+	return s.ProcessFrameWithReceiver(frame, nil)
+}
+
+// ProcessFrameWithReceiver optionally returns the receiver origin from the same
+// configuration generation as the solve.
+func (s *State) ProcessFrameWithReceiver(frame *protocol.FrameReady, receiver *ReceiverGeometry) (*protocol.FMFrameResult, *protocol.FMState) {
 	if frame == nil {
 		return nil, nil
 	}
@@ -257,6 +273,9 @@ func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResul
 		s.perIID[frame.IID] = st
 	}
 	recvLat, recvLon, hasRecv := s.recvLat, s.recvLon, s.hasRecv
+	if receiver != nil {
+		*receiver = ReceiverGeometry{Lat: recvLat, Lon: recvLon, Present: hasRecv}
+	}
 	configEpoch := s.configEpoch
 	s.mu.Unlock()
 
@@ -304,6 +323,7 @@ func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResul
 			reason = solve.Reason
 		}
 		st.stats.LastFrameReason = reason
+		st.revalidateSite(frame, float64(time.Now().UnixMicro())/1e6)
 		return frameResult(frame, nil, false, false, reason, "", solve), s.protocolState(frame.IID, st)
 	}
 	st.stats.CandidatePositions++
@@ -315,6 +335,7 @@ func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResul
 		st.stats.AccumulationRejectionReasons[rejection]++
 		st.stats.LastRejectionReason = rejection
 		st.stats.LastFrameReason = rejection
+		st.revalidateSite(frame, float64(time.Now().UnixMicro())/1e6)
 		return frameResult(frame, est, true, false, rejection, "rejected", solve), s.protocolState(frame.IID, st)
 	}
 	est.AdmissionTier = tier
@@ -331,6 +352,7 @@ func (s *State) ProcessFrame(frame *protocol.FrameReady) (*protocol.FMFrameResul
 	st.lastAccumulatedAt = float64(time.Now().UnixMicro()) / 1e6
 	st.stats.AccumulationWritten++
 	st.centroidCached = false
+	st.siteValidation = siteValidation{}
 
 	return frameResult(frame, est, true, true, "accepted", tier, solve), s.protocolState(frame.IID, st)
 }
@@ -376,7 +398,17 @@ func (s *State) SnapshotDetails(iid uint8) (*protocol.FMState, []FrameEstimate) 
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	return s.protocolState(iid, st), st.positions.copyChronological()
+	state := s.protocolState(iid, st)
+	estimates := st.positions.copyChronological()
+	if st.centroid.Available {
+		for i := range estimates {
+			estimates[i].CentroidMembership = "outlier"
+			if _, inlier := st.centroid.inlierSweepStarts[estimates[i].SweepStartUS]; inlier {
+				estimates[i].CentroidMembership = "inlier"
+			}
+		}
+	}
+	return state, estimates
 }
 
 func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
@@ -388,6 +420,12 @@ func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
 		st.centroidCached = true
 	}
 	centroid := st.centroid
+	if !centroid.Available {
+		centroid = st.establishedSite
+	} else if st.lastAccumulatedAt > 0 {
+		st.establishedSite = centroid
+		st.establishedSiteAt = st.siteLastValidAt()
+	}
 	stats.CentroidAvailable = centroid.Available
 	stats.CentroidLat = nil
 	stats.CentroidLon = nil
@@ -403,7 +441,8 @@ func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
 		stats.CentroidCEPM = &cep
 	}
 	msg := statsToProtocol(iid, stats)
-	msg.Valid = centroid.Available && st.lastAccumulatedAt > 0
+	msg.CentroidFrameMembership = st.centroid.signedSweepStarts
+	msg.Valid = centroid.Available && st.establishedSiteAt > 0
 	msg.Quality = "unavailable"
 	if msg.Valid {
 		msg.Quality = "accepted"
@@ -411,7 +450,7 @@ func (s *State) protocolState(iid uint8, st *iidState) *protocol.FMState {
 	msg.ConfigEpoch = st.configEpoch
 	msg.SolveEpoch = st.solveEpoch
 	if msg.Valid {
-		msg.LastValidAt = st.lastAccumulatedAt
+		msg.LastValidAt = st.establishedSiteAt
 	}
 	if first, last, ok := st.positions.firstLast(); ok && st.positions.len() > 1 {
 		if last.SweepStartUS > first.SweepStartUS {
@@ -657,16 +696,9 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	if frame.PeriodS <= 0 || len(frame.Observations) == 0 {
 		return &SolveResult{Status: "rejected_no_observations", Reason: "no observations"}
 	}
-	cosOrig := math.Cos(rad(originLat))
-	if math.Abs(cosOrig) < 1e-12 {
-		cosOrig = 1e-12
-	}
-	toXY := func(lat, lon float64) (float64, float64) {
-		return (lon - originLon) * rad(1) * rEarthM / 1000 * cosOrig, (lat - originLat) * rad(1) * rEarthM / 1000
-	}
-	fromXY := func(x, y float64) (float64, float64) {
-		return originLat + deg(y/(rEarthM/1000)), originLon + deg(x/((rEarthM/1000)*cosOrig))
-	}
+	// Pair circles need true angles at the radar, which can be hundreds of km
+	// from the receiver.
+	proj := newProjection(originLat, originLon)
 	refPosAgeS := 0.0
 	if frame.RefPosAgeS != nil {
 		refPosAgeS = float64(*frame.RefPosAgeS)
@@ -689,8 +721,8 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	for i := 0; i < len(aircraft); i++ {
 		for j := i + 1; j < len(aircraft); j++ {
 			a, b := aircraft[i], aircraft[j]
-			ax, ay := toXY(a.Lat, a.Lon)
-			bx, by := toXY(b.Lat, b.Lon)
+			ax, ay := proj.toXY(a.Lat, a.Lon)
+			bx, by := proj.toXY(b.Lat, b.Lon)
 			dx, dy := bx-ax, by-ay
 			d := math.Hypot(dx, dy)
 			if d < 0.1 {
@@ -716,7 +748,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 			px, py := -dy/d, dx/d
 			h := -(d / 2) * (math.Cos(signedPhi) / sinPhi)
 			cx, cy := (ax+bx)/2+h*px, (ay+by)/2+h*py
-			midLat, midLon := fromXY((ax+bx)/2, (ay+by)/2)
+			midLat, midLon := proj.fromXY((ax+bx)/2, (ay+by)/2)
 			raw = append(raw, rawCircle{Index: len(raw), IcaoA: a.ICAO, IcaoB: b.ICAO, FrameIndex: frame.FrameIndex, CxKM: cx, CyKM: cy, RKM: R, PairBaselineM: d * 1000, DeltaPhi: deltaPhi, RxBearing: bearingDeg(originLat, originLon, midLat, midLon), LatA: a.Lat, LonA: a.Lon, LatB: b.Lat, LonB: b.Lon, ArrivalA: a.ArrivalUS, ArrivalB: b.ArrivalUS, RepliesA: a.NReplies, RepliesB: b.NReplies, AgeA: a.PosAgeS, AgeB: b.PosAgeS, InterpolatedA: a.Interpolated, InterpolatedB: b.Interpolated, Endpoints: [4]float64{ax, ay, bx, by}})
 		}
 	}
@@ -748,7 +780,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 		if len(inliers) == 0 {
 			continue
 		}
-		lat, lon := fromXY(c.MeanXKM, c.MeanYKM)
+		lat, lon := proj.fromXY(c.MeanXKM, c.MeanYKM)
 		fit := scoreCandidatePairwise(lat, lon, selected, frame.PeriodS, direction, nil)
 		q := scoreClusterQuality(c.MeanXKM, c.MeanYKM, inliers, residuals, selected, plausible, c)
 		ranked = append(ranked, qitem{q: q, fit: fit, c: c})
@@ -802,7 +834,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	if amb.ambiguous {
 		return &SolveResult{Status: "rejected_ambiguous", Reason: amb.reason, NPairs: len(selected), AmbiguitySameLobeBypass: amb.sameLobeBypass}
 	}
-	lat, lon := fromXY(best.c.MeanXKM, best.c.MeanYKM)
+	lat, lon := proj.fromXY(best.c.MeanXKM, best.c.MeanYKM)
 	_, normResiduals := circleSupportAt(best.c.MeanXKM, best.c.MeanYKM, selected)
 	inlierSet := map[int]struct{}{}
 	for i, r := range normResiduals {
