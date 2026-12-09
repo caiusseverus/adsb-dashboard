@@ -51,6 +51,12 @@ from .burst_detection import (
     detect_bursts_with_signals,
     refine_burst_center,
 )
+from .base_period import (
+    evaluate_base_recovery_trial,
+    needs_base_recovery_trial,
+    needs_base_reseed,
+    verified_base_reseed,
+)
 from .geo import _bearing_deg_simple, _haversine_nm_simple
 from .go_diagnostics import (
     GoSweepFrame as _DiagGoSweepFrame,
@@ -69,7 +75,7 @@ from .go_diagnostics import (
     set_go_frame_positions_locked as _set_go_frame_positions_locked_helper,
 )
 from .motion_comp import _estimate_aircraft_bearing_rate
-from .radar_position import get_authoritative_radar_position
+from .radar_position import get_authoritative_radar_position, has_verified_go_site
 from .rotation_analysis import _analyse_burst_records, _analyse_iid_events
 from .simple_sync import (
     _fit_per_aircraft_slope,
@@ -91,6 +97,7 @@ from .sweep_diagnostics import (
     build_display_retention_diagnostic as _build_display_retention_diagnostic_helper,
     build_live_sync_retention_diagnostics as _build_live_sync_retention_diagnostics_helper,
     build_sync_mode_diagnostics as _build_sync_mode_diagnostics_helper,
+    evaluate_frame_reference_trial,
     go_burst_sync_timeline_snapshot as _go_burst_sync_timeline_snapshot_helper,
     go_sweep_frame_sync_timeline_snapshot as _go_sweep_frame_sync_timeline_snapshot_helper,
     summarise_live_sync_observation_buffer as _summarise_live_sync_observation_buffer_helper,
@@ -129,6 +136,8 @@ if TYPE_CHECKING:
     from aircraft_state import AircraftState
 
 log = logging.getLogger(__name__)
+_trial_log = logging.getLogger(f"{__name__}.trial")
+_trial_log.setLevel(logging.INFO)
 _CONSISTENCY_WARNING_THROTTLE_S = 60.0
 
 
@@ -1873,6 +1882,13 @@ _OPERATIONAL_AUTHORITIES = frozenset({
 })
 
 
+def _compatible_verified_period(base: float | None, refined: float | None) -> float | None:
+    # Match radar-core's same-family period tolerance.
+    if not all(_is_finite_number(value) and value > 0 for value in (base, refined)):
+        return None
+    return refined if abs(refined - base) / max(base, refined) <= 0.01 else None
+
+
 def _normalise_operational_iid_contract(
     entry: object,
     *,
@@ -1899,6 +1915,7 @@ def _normalise_operational_iid_contract(
         sync_authority = str(entry["sa"])
         phase_authority = str(entry["pha"])
         phase_basis = str(entry["pb"])
+        period_source = str(entry.get("ps") or "")
         if readiness_state not in _OPERATIONAL_READINESS_STATES or not readiness_reason:
             return None
         if handoff_state not in _OPERATIONAL_HANDOFF_STATES:
@@ -1971,15 +1988,22 @@ def _normalise_operational_iid_contract(
             usable
             or any(
                 authority != "holdover"
-                for authority in (period_authority, sync_authority, phase_authority)
+                for authority in (sync_authority, phase_authority)
             )
         ):
             return None
-        if owner_enabled and not operational and not holdover and any(
-            authority != "unavailable"
-            for authority in (period_authority, sync_authority, phase_authority)
-        ):
+        if holdover and period_authority not in {"holdover", "go_refined"}:
             return None
+        if owner_enabled and not operational and not holdover:
+            if period_authority not in {"unavailable", "go_refined"}:
+                return None
+            if sync_authority != "unavailable" or phase_authority != "unavailable":
+                return None
+        if owner_enabled and not operational and period_authority == "go_refined":
+            if period_source != "go_refined_retained" or _compatible_verified_period(
+                _period("bp"), _period("op")
+            ) is None:
+                return None
         if not owner_enabled:
             if (
                 readiness_state != "unavailable"
@@ -2011,7 +2035,7 @@ def _normalise_operational_iid_contract(
             "candidate_period_s": _period("cp"),
             "locked_period_s": _period("lp"),
             "operational_period_s": _period("op"),
-            "period_source": str(entry.get("ps") or ""),
+            "period_source": period_source,
             "reference_icao": reference_icao,
             "readiness_state": readiness_state,
             "readiness_reason": readiness_reason,
@@ -2726,6 +2750,21 @@ def _live_sync_state_to_dict(
             else "python_simple_sync.period_base_s"
         )
     elif period_authority == "go_refined":
+        # The canonical pair belongs to one operational snapshot. Go diagnostics
+        # can arrive independently and supply a period only for legacy states.
+        if go_sync and not (
+            _is_finite_number(canonical_base) and canonical_base > 0.0
+            and _is_finite_number(canonical_effective) and canonical_effective > 0.0
+        ):
+            go_base = go_sync.get("base_period_s")
+            go_effective = go_sync.get("effective_period_s")
+            if (
+                _is_finite_number(go_base) and go_base > 0.0
+                and _is_finite_number(go_effective) and go_effective > 0.0
+            ):
+                base_period_s = float(go_base)
+                effective_period_s = float(go_effective)
+                period_delta_s = effective_period_s - base_period_s
         if base_period_s is not None and effective_period_s is not None and period_delta_s is None:
             period_delta_s = effective_period_s - base_period_s
         period_delta_source = "go_runtime_delta" if period_delta_s is not None and abs(period_delta_s) > _CANONICAL_PERIOD_INVARIANT_TOL_S else "none"
@@ -2737,14 +2776,6 @@ def _live_sync_state_to_dict(
     elif period_authority in {"holdover", "unavailable"}:
         period_delta_source = "none"
         effective_period_source = "none"
-
-    # When Go is operational authority, use Go's effective period from go_sync
-    # rather than from the local sync state (which may be Python-written with
-    # a different period_s when the feature flag is enabled).
-    if period_authority == "go_refined" and go_sync:
-        go_effective = go_sync.get("effective_period_s")
-        if _is_finite_number(go_effective) and float(go_effective) > 0.0:
-            effective_period_s = float(go_effective)
 
     if period_authority == "py_base" and effective_period_source.startswith("go_runtime"):
         consistency_warnings.append("operational_effective_period_source_demoted_from_go_runtime_for_py_base")
@@ -6743,11 +6774,14 @@ class RadarState:
                     model.fm_convergence_history.append(entry)
                     if len(model.fm_convergence_history) > 50:
                         model.fm_convergence_history = model.fm_convergence_history[-50:]
-                else:
-                    # FM_STATE is a current-state projection, not an append-only
-                    # success event. Once Go reports that no centroid is
-                    # available, retaining the previous coordinates would keep
-                    # a stale Go solve eligible for operational authority.
+                elif not has_verified_go_site(model) or (quality == "family_changed" and epoch_current):
+                    if quality == "family_changed" and epoch_current:
+                        model.verified_period_s = None
+                        if model.fm_config_epoch is not None and model.fm_config_epoch != config_epoch:
+                            self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(model.fm_config_epoch)
+                            model.fm_retired_config_epoch = model.fm_config_epoch
+                    # Keep a verified site through failed solves and worker bootstrap.
+                    # Explicit resets clear the accepted record and retire its epoch.
                     model.fm_lat = None
                     model.fm_lon = None
                     model.fm_cep_m = None
@@ -6883,6 +6917,11 @@ class RadarState:
                     ref_text = None
 
                 go_sync = self._normalise_go_sync_state(iid_payload)
+                operational = self._go_operational_contract_by_iid.get(iid)
+                if operational is not None:
+                    # Periodic diagnostic snapshots cannot replace the newer
+                    # operational IID contract or erase its phase/readiness.
+                    go_sync = _go_sync_entry_from_operational_contract(operational, go_sync)
                 if go_sync is not None:
                     self._go_sync_states_by_iid[iid] = go_sync
                     self._record_compact_sync_transition_locked(
@@ -6971,7 +7010,10 @@ class RadarState:
                         maxlen=self._GO_SWEEP_FRAMES_MAX,
                     )
                     self._go_sweep_frames_revision[iid] = self._go_sweep_frames_revision.get(iid, 0) + 1
-            stale_go_sync_iids = set(self._go_sync_states_by_iid.keys()) - seen_go_sync_iids
+            stale_go_sync_iids = (
+                set(self._go_sync_states_by_iid) - seen_go_sync_iids
+                - set(self._go_operational_contract_by_iid)
+            )
             for iid in stale_go_sync_iids:
                 self._go_sync_states_by_iid.pop(iid, None)
 
@@ -9028,10 +9070,15 @@ class RadarState:
     ) -> dict:
         live_window_s = float(self._LIVE_SYNC_OBS_RETENTION_S)
 
-        go_evidence = [entry for entry in self._go_evidence_events if int(entry.get("iid", -1)) == iid]
+        # Only the newest event matters, so search from the end: this runs for
+        # every IID state update over a buffer holding all IIDs.
+        latest_go_evidence = next(
+            (entry for entry in reversed(self._go_evidence_events) if int(entry.get("iid", -1)) == iid),
+            None,
+        )
         last_go_evidence_event_ts = None
-        if go_evidence:
-            last_go_evidence_event_ts = float(go_evidence[-1].get("wall_ts") or 0.0) or None
+        if latest_go_evidence is not None:
+            last_go_evidence_event_ts = float(latest_go_evidence.get("wall_ts") or 0.0) or None
 
         burst_rows = list(self._live_burst_timeline_obs.get(iid, ()))
         last_burst_sync_observation_ts = None
@@ -9264,6 +9311,13 @@ class RadarState:
             residual_ema_deg=float(go_sync.get("residual_ema_deg") or 5.0),
             n_sync_frames=int(go_sync.get("n_sync_frames") or 0),
             n_rejected_frames=int(go_sync.get("n_rejected_frames") or 0),
+            # These counts belong to the Python population fit, which runs
+            # between Go mirror updates. Missing Go fields are not zero evidence.
+            n_burst_obs_inliers=existing.n_burst_obs_inliers if existing is not None else 0,
+            n_burst_obs_rejected=existing.n_burst_obs_rejected if existing is not None else 0,
+            population_fit_last_observation_ts=(
+                existing.population_fit_last_observation_ts if existing is not None else None
+            ),
             last_residual_deg=float(go_sync.get("last_residual_deg") or 0.0),
             holdover=holdover,
             period_base_s=float(base_period_s),
@@ -9545,6 +9599,16 @@ class RadarState:
             )
             if operational_contract is not None:
                 self._go_operational_contract_by_iid[iid] = operational_contract
+                if operational_contract["period_authority"] == "go_refined" and operational_contract[
+                    "period_source"
+                ] in {"go_refined_locked", "go_refined_retained"}:
+                    period = _compatible_verified_period(
+                        operational_contract["base_period_s"], operational_contract["operational_period_s"]
+                    )
+                    if period is not None:
+                        if iid not in self._models:
+                            self._models[iid] = RadarIID(iid=iid, period_s=operational_contract["base_period_s"])
+                        self._models[iid].verified_period_s = period
                 self._go_operational_contract_error_by_iid.pop(iid, None)
             else:
                 self._go_operational_contract_by_iid.pop(iid, None)
@@ -9804,12 +9868,6 @@ class RadarState:
                 if operational_envelope and operational_contract is not None
                 else self._normalise_go_sync_state(go_sync_entry)
             )
-            if (
-                operational_envelope
-                and operational_contract is not None
-                and not operational_contract["phase_timing_usable"]
-            ):
-                go_sync = None
             if go_sync is not None:
                 # Carry forward last_update_epoch_* exclusion counters from any
                 # previously-stored go_sync when the compact protocol IIDState
@@ -9845,6 +9903,10 @@ class RadarState:
                     source="go_frame_sync",
                 )
                 self._ingest_go_frame_sync_diagnostic_locked(iid, go_sync)
+                # A period contract survives loss of phase. The diagnostic
+                # projector can return early without phase, but authority must
+                # still follow this update rather than the previous model.
+                self._apply_go_handoff_state_locked(iid)
                 self._record_sync_convergence_events_locked(iid)
             else:
                 self._go_sync_states_by_iid.pop(iid, None)
@@ -9876,7 +9938,16 @@ class RadarState:
 
     def get_go_frame_positions(self, iid: int) -> list[dict]:
         with self._lock:
-            return [dict(entry) for entry in self._go_frame_positions.get(iid, ())]
+            entries = [dict(entry) for entry in self._go_frame_positions.get(iid, ())]
+            fm_state = self._go_fm_states.get(iid, {})
+        if entries and "cf" in fm_state:
+            membership = {
+                abs(start): "inlier" if start > 0 else "outlier"
+                for start in fm_state["cf"] or ()
+            }
+            for entry in entries:
+                entry["centroid_membership"] = membership.get(entry["sweep_start_us"])
+        return entries
 
     def get_go_frame_positions_revision(self, iid: int) -> int:
         with self._lock:
@@ -11849,13 +11920,16 @@ class RadarState:
     def get_authoritative_display_period_s(self, iid: int) -> float | None:
         """Return the period currently in use for display in the IID selector.
 
-        Mirrors _get_authoritative_frame_period_s: prefers LiveSyncState.period_s
-        when sync is usable and not in holdover, falls back to the coarse model
-        period.  Used by the /api/radar/iids endpoint so the UI shows the same
-        period the frame builder is actually using rather than the stale coarse value.
+        Prefer the live period when usable. During phase gaps, show the retained
+        verified rate or the base period for IIDs still establishing a rate.
         """
         model = self._models.get(iid)
+        contract = self._go_operational_contract_by_iid.get(iid)
+        if contract is not None and contract.get("period_authority") == "go_refined":
+            return contract.get("operational_period_s")
         fallback = model.period_s if model is not None else None
+        if model is not None and contract is None:
+            fallback = _compatible_verified_period(model.period_s, model.verified_period_s) or fallback
         return self._get_authoritative_frame_period_s(iid, fallback)
 
     def get_authoritative_display_period_std_s(self, iid: int) -> float | None:
@@ -12106,6 +12180,15 @@ class RadarState:
                         and existing_model.rotation_model is not None
                         and prev_count > 0
                         and (len(burst_list) - prev_count) < min_delta
+                        # A full ring can replace every burst without increasing
+                        # its length. Recheck a disagreeing base when frames exist.
+                        and not (
+                            self.radar_core_config_sink is not None
+                            and len(self._go_sweep_frames_by_iid.get(iid, ())) >= 24
+                            and needs_base_reseed(
+                                existing_model.period_s, existing_model.rotation_model.dominant_period_s
+                            )
+                        )
                     ):
                         continue
                     if analysis_cap > 0 and len(burst_list) > analysis_cap:
@@ -12141,6 +12224,53 @@ class RadarState:
                 with self._lock:
                     self._dirty_iids.update(unprocessed_iids)
 
+            # Check a bounded set of completed Go frames outside the state lock.
+            # The result is committed only if the input base and site still match.
+            reseeds = {}
+            reference_trials = []
+            with self._lock:
+                reseed_inputs = []
+                if self.radar_core_config_sink is not None:
+                    for iid, model in analysed_models.items():
+                        current = self._models.get(iid)
+                        observed = model.dominant_period_s
+                        if current is None or observed is None or current.period_s is None:
+                            continue
+                        legacy_eligible = needs_base_reseed(current.period_s, observed)
+                        trial_eligible = (
+                            model.status == "SINGLE_RADAR"
+                            and needs_base_recovery_trial(current.period_s, observed)
+                        )
+                        contract = self._go_operational_contract_by_iid.get(iid, {})
+                        frames = self._go_sweep_frames_by_iid.get(iid)
+                        if str(contract.get("period_source") or "").startswith("go_refined"):
+                            period = contract.get("operational_period_s")
+                            if frames and period is not None and period > 0 and contract.get("phase_timing_usable"):
+                                site = _get_authoritative_radar_position(current)
+                                if site["valid"]:
+                                    reference_trials.append((
+                                        iid, period, (site["lat"], site["lon"]), list(frames)[-12:],
+                                    ))
+                            continue
+                        if not (legacy_eligible or trial_eligible):
+                            continue
+                        site = _get_authoritative_radar_position(current)
+                        if site["valid"] and frames and len(frames) >= 24:
+                            reseed_inputs.append((
+                                iid, current.period_s, observed, site, list(frames)[-96:],
+                                legacy_eligible, trial_eligible,
+                            ))
+                        elif trial_eligible:
+                            reason = "insufficient_frames" if site["valid"] else "site_unavailable"
+                            _trial_log.info("IID %d base recovery trial %s", iid, reason)
+            for iid, base, observed, site, frames, legacy_eligible, _ in reseed_inputs:
+                if budget_s is not None and time.perf_counter() - t_sweeps >= budget_s:
+                    break
+                if legacy_eligible:
+                    candidate = verified_base_reseed(base, observed, frames, site["lat"], site["lon"])
+                    if candidate is not None:
+                        reseeds[iid] = (base, site, candidate)
+
             # Fast pointer/state swap inside the lock only.
             t_analyse = time.perf_counter()
             with self._lock:
@@ -12150,7 +12280,35 @@ class RadarState:
 
                     radar_iid = self._models[iid]
                     radar_iid.rotation_model = model
+                    previous_base = radar_iid.period_s
                     _reinforce_radar_characteristics(radar_iid, model)
+                    reseed = reseeds.get(iid)
+                    if reseed is not None:
+                        old_base, site, candidate = reseed
+                        current_site = _get_authoritative_radar_position(radar_iid)
+                        contract = self._go_operational_contract_by_iid.get(iid, {})
+                        if (
+                            previous_base == old_base
+                            and current_site["valid"]
+                            and current_site["config_epoch"] == site["config_epoch"]
+                            and (current_site["lat"], current_site["lon"]) == (site["lat"], site["lon"])
+                            and not str(contract.get("period_source") or "").startswith("go_refined")
+                        ):
+                            radar_iid.period_s = candidate
+                            radar_iid.rpm = round(60.0 / candidate, 3)
+                            log.info("IID %d verified base reseed %.6fs -> %.6fs", iid, old_base, candidate)
+                    if (
+                        has_verified_go_site(radar_iid)
+                        and previous_base is not None
+                        and radar_iid.period_s is not None
+                        and _compatible_verified_period(previous_base, radar_iid.period_s) is None
+                    ):
+                        # Stop reconnects from pairing the old site with a different family.
+                        radar_iid.fm_valid = False
+                        radar_iid.fm_quality = "family_changed"
+                    radar_iid.verified_period_s = _compatible_verified_period(
+                        radar_iid.period_s, radar_iid.verified_period_s
+                    )
                     radar_iid.last_updated = model.last_updated or time.time()
                     config_sink = self.radar_core_config_sink
                     if config_sink is not None and radar_iid.period_s is not None and radar_iid.period_s > 0:
@@ -12159,6 +12317,27 @@ class RadarState:
                         except Exception:
                             log.debug("RadarState: failed to publish DF base period to radar-core", exc_info=True)
             analyse_swap_s = time.perf_counter() - t_analyse
+            for iid, base, observed, site, frames, _, trial_eligible in reseed_inputs:
+                if budget_s is not None and time.perf_counter() - t_sweeps >= budget_s:
+                    break
+                if trial_eligible and iid not in reseeds:
+                    candidate, reason = evaluate_base_recovery_trial(
+                        base, observed, frames, site["lat"], site["lon"],
+                    )
+                    _trial_log.info(
+                        "IID %d base recovery trial base=%.6fs coarse=%.6fs candidate=%s result=%s",
+                        iid, base, observed, candidate, reason,
+                    )
+
+            for iid, period, site, frames in reference_trials:
+                if budget_s is not None and time.perf_counter() - t_sweeps >= budget_s:
+                    break
+                result = evaluate_frame_reference_trial(
+                    frames, period, site, (self._receiver_lat, self._receiver_lon),
+                )
+                if result["frames"]:
+                    _trial_log.info("IID %d reference timing trial %s", iid, result)
+
             record_rotation_update_timing({
                 "ts_s": time.time(),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 2),
@@ -15971,6 +16150,7 @@ class RadarState:
                     resolution_mode=row.get("resolution_mode", "auto"),
                     status=row.get("status", "UNKNOWN"),
                     period_s=row.get("period_s"),
+                    verified_period_s=_compatible_verified_period(row.get("period_s"), row.get("verified_period_s")),
                     secondary_period_s=row.get("secondary_period_s"),
                     period_std_s=row.get("period_std_s"),
                     rpm=row.get("rpm"),
@@ -16009,8 +16189,36 @@ class RadarState:
                     unresolvable_reason=row.get("unresolvable_reason"),
                     unresolvable_updated_ts=row.get("unresolvable_updated_ts"),
                 )
+                if has_verified_go_site(model):
+                    model.position_config_epoch = model.fm_config_epoch
                 self._models[iid] = model
         log.info("RadarState: loaded %d IID models from DB", len(db_models))
+
+    def go_verified_model_configs(self) -> dict[str, dict]:
+        """Build startup/reconnect config from the current durable estimates."""
+        with self._lock:
+            # The worker may have restarted with a new revision sequence.
+            self._go_iid_state_revision.clear()
+            configs = {}
+            for iid, model in self._models.items():
+                if not 0 < iid <= 255:
+                    continue
+                payload = {}
+                if _is_finite_number(model.period_s) and model.period_s > 0:
+                    payload["base_period_s"] = model.period_s
+                    period = _compatible_verified_period(model.period_s, model.verified_period_s)
+                    if period is not None:
+                        payload["verified_period_s"] = period
+                if has_verified_go_site(model):
+                    payload.update(lat=model.fm_lat, lon=model.fm_lon, cep_m=model.fm_cep_m)
+                    if _is_finite_number(model.fm_updated_ts) and model.fm_updated_ts > 0:
+                        payload["site_verified_at"] = model.fm_updated_ts
+                    count = model.fm_provenance.get("n_observations")
+                    if isinstance(count, int) and count > 0:
+                        payload["site_inliers"] = count
+                if payload:
+                    configs[f"IID_VERIFIED_MODEL:{iid}"] = payload
+            return configs
 
     def update_forward_model_location(
         self,
@@ -16190,6 +16398,12 @@ class RadarState:
             for iid, sync in self._live_sync_states.items()
             if self._is_stage3_sync_authoritative(sync)
         }
+
+    def get_go_iid_snapshot(self, iid: int) -> dict | None:
+        """Read one IID from the cached worker snapshot."""
+        with self._lock:
+            rows = (self._go_snapshot_payload or {}).get("iids") or {}
+            return rows.get(str(iid), rows.get(iid))
 
     def get_go_live_sync_state(self, iid: int) -> dict | None:
         """Return the compact mirrored Go sync state for one IID, or None."""
@@ -16905,6 +17119,8 @@ class RadarState:
             model.fm_window_s = 0.0
             model.fm_valid = False
             model.fm_quality = "reset"
+            # The worker receives RESET_IID and discards the paired verified rate.
+            model.verified_period_s = None
             model.fm_updated_ts = None
             model.fm_provenance = {"reason": "operator_reset"}
             if model.fm_config_epoch is not None:

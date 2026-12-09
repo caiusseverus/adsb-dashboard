@@ -12,11 +12,46 @@ Response:
   }
 """
 
+from uuid import uuid4
+
 from fastapi import APIRouter, Query
+from interrogators import get_timeline
 
 router = APIRouter(prefix="/api/timing")
 
 _MAX_EVENTS = 5000   # hard cap per response (~2.5s at 2000 msg/s)
+_TIMING_STREAM_ID = uuid4().hex
+
+
+def build_timing_page_events(state, window_s: float, since_seq: int, epoch: str | None) -> dict:
+    # The micro timeline ranks over twice the visible window (at least 8 s).
+    # Allow for the 650 ms render holdback and the plot's 500 ms buffer margin.
+    retained_us = int((max(8.0, window_s * 2) + 1.15) * 1_000_000)
+    stream_id, _, epoch_number = (epoch or "").partition(":")
+    source_epoch = int(epoch_number) if stream_id == _TIMING_STREAM_ID and epoch_number.isdecimal() else None
+    now_us, current_epoch, seq, events = state.get_timing_window_events(retained_us, since_seq, source_epoch)
+    return {
+        "now_us": now_us,
+        "window_s": window_s,
+        "epoch": f"{_TIMING_STREAM_ID}:{current_epoch}",
+        "seq": seq,
+        "events": events,
+    }
+
+
+@router.get("/page")
+async def timing_page_snapshot(
+    timing_window_s: float = Query(5.0, ge=2, le=10),
+    interrogator_window_s: float = Query(10.0, ge=2, le=60),
+    since_seq: int = Query(0, ge=0),
+    epoch: str | None = Query(None, max_length=64),
+) -> dict:
+    """Fallback for the multiplexed Timing stream."""
+    return {
+        "type": "timing_page",
+        "timing": build_timing_page_events(router._state, timing_window_s, since_seq, epoch),
+        "interrogators": await get_timeline(interrogator_window_s),
+    }
 
 
 @router.get("/events")

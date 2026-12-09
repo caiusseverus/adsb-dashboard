@@ -1939,6 +1939,22 @@ class AircraftState:
         delta_us = max(0, int((now_mono - self._timing_last_wall_monotonic) * 1_000_000))
         return self._timing_last_arrival_us + delta_us
 
+    def get_timing_window_events(self, window_us: int, since_seq: int = 0, epoch: int | None = None) -> tuple[int, int, int, list]:
+        """Read the event window, Beast clock, epoch, and sequence atomically."""
+        with self._lock:
+            now_us = self.get_timing_now_us()
+            cutoff_us = max(0, now_us - window_us)
+            if epoch != self._timing_epoch or since_seq > self._timing_seq:
+                since_seq = 0
+            events = []
+            for event in reversed(self._timing_events):
+                if event[0] <= since_seq:
+                    break
+                if event[1] >= cutoff_us:
+                    events.append(event)
+            events.reverse()
+            return now_us, self._timing_epoch, self._timing_seq, events
+
     def get_recent_timing_window(self, window_us: int) -> tuple[int, list[tuple[int, int, int, float | None, int, str, float | None, float | None, int | None]]]:
         """Return recent widened timing events without the sequence id."""
         with self._lock:

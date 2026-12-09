@@ -42,6 +42,7 @@ class LiveSyncState:
     holdover: bool = False
     n_burst_obs_inliers: int = 0
     n_burst_obs_rejected: int = 0
+    population_fit_last_observation_ts: float | None = None
     contributing_icao_count: int = 0
     period_base_s: float = 0.0
     residual_slope_deg_per_s: float = 0.0

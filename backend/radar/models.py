@@ -102,6 +102,7 @@ class RadarIID:
     # LIKELY_SINGLE, MULTI_RADAR, CHECK_MULTI
     status: str = "UNKNOWN"
     period_s: Optional[float] = None
+    verified_period_s: Optional[float] = None
     secondary_period_s: Optional[float] = None
     period_std_s: Optional[float] = None
     rpm: Optional[float] = None

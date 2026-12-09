@@ -10574,7 +10574,7 @@ def test_live_sync_state_to_dict_includes_exclusion_counters_from_dataclass():
     assert payload["last_update_epoch_excluded_outside_window"] == 0
 
 
-def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
+def test_go_fm_unavailable_state_preserves_verified_centroid():
     state = RadarState()
     state.update_forward_model_from_go({
         "i": 23,
@@ -10588,7 +10588,7 @@ def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
         "q": "accepted",
         "ce": 101,
         "se": 1,
-        "va": time.time(),
+        "va": time.time() - 600.0,
         "iw": 45.0,
         "fs": True,
     })
@@ -10617,18 +10617,17 @@ def test_go_fm_unavailable_state_invalidates_previous_projected_centroid():
 
     model = state.get_rotation_model(23)
     assert model is not None
-    assert model.fm_lat is None
-    assert model.fm_lon is None
-    assert model.fm_cep_m is None
-    assert model.fm_source is None
-    assert model.fm_n_observations == 0
+    assert model.fm_lat == pytest.approx(51.501)
+    assert model.fm_lon == pytest.approx(-0.141)
+    assert model.fm_cep_m == pytest.approx(850.0)
+    assert model.fm_source == "go_frame_accumulation"
+    assert model.fm_n_observations == 7
     assert len(model.fm_convergence_history) == 1
-    assert model.fm_last_run["lat"] is None
-    assert model.fm_last_run["lon"] is None
-    assert model.fm_last_run["cep_m"] is None
+    assert model.fm_last_run["success"] is False
+    assert model.fm_last_run["reason"] == "no valid centroid"
 
 
-def test_go_fm_unavailable_state_is_not_authoritative():
+def test_go_verified_fm_remains_authoritative_during_silence():
     state = RadarState()
     state.update_forward_model_from_go({
         "i": 24,
@@ -10642,7 +10641,7 @@ def test_go_fm_unavailable_state_is_not_authoritative():
         "q": "accepted",
         "ce": 102,
         "se": 1,
-        "va": time.time(),
+        "va": time.time() - 600.0,
         "fs": True,
     })
     state.update_forward_model_from_go({
@@ -10660,12 +10659,12 @@ def test_go_fm_unavailable_state_is_not_authoritative():
     position = sweep._get_authoritative_radar_position(
         state.get_rotation_model(24)
     )
-    assert position["source"] == "none"
-    assert position["lat"] is None
-    assert position["lon"] is None
-    assert position["cep_m"] is None
-    assert position["valid"] is False
-    assert position["authority_eligible"] is False
+    assert position["source"] == "fm"
+    assert position["lat"] == pytest.approx(51.501)
+    assert position["lon"] == pytest.approx(-0.141)
+    assert position["cep_m"] == pytest.approx(850.0)
+    assert position["valid"] is True
+    assert position["authority_eligible"] is True
 
 
 def test_coincident_update_stamps_authority_metadata_and_reset_retires_it():
@@ -10752,3 +10751,83 @@ def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
     assert model.fm_valid is False
     assert model.fm_lat is None
     assert model.fm_provenance["epoch_current"] is False
+
+
+def test_verified_rate_survives_unavailable_phase_and_reset_discards_it():
+    state = RadarState()
+    contract = _operational_iid_contract(iid=61, revision=1)
+    contract.update(
+        rs="unavailable", rr="sync_state_absent", hs="BOOTSTRAPPING_PY",
+        ps="go_refined_retained", sa="unavailable", pha="unavailable",
+        ok=False, u=False, pt=False, pb="unavailable", pe=None, po=None,
+    )
+    state.update_go_iid_state({"op": contract})
+    assert state.get_rotation_model(61).verified_period_s == 4.0005
+    contract.update(rv=2, ps="df_alignment", pa="unavailable", lp=None, op=4.0)
+    state.update_go_iid_state({"op": contract})
+    assert state.go_verified_model_configs() == {
+        "IID_VERIFIED_MODEL:61": {"base_period_s": 4.0, "verified_period_s": 4.0005},
+    }
+    assert state.reset_iid(61)
+    assert state.go_verified_model_configs() == {}
+
+
+def test_go_family_change_discards_durable_model_and_retires_old_epoch():
+    state = RadarState()
+    state.load_from_db([{
+        "iid": 61, "period_s": 4.0, "verified_period_s": 4.001,
+        "fm_lat": 50.506, "fm_lon": -2.523, "fm_cep_m": 136.0,
+        "fm_updated_ts": 1234.0, "fm_valid": True, "fm_quality": "accepted",
+        "fm_source": "go_frame_accumulation", "fm_config_epoch": 21,
+        "fm_solve_epoch": 2, "fm_provenance": {"engine": "go_radar_core"},
+    }])
+    state.update_forward_model_from_go({"i": 61, "ce": 22, "v": False, "q": "family_changed"})
+    state.update_forward_model_from_go({
+        "i": 61, "ce": 21, "se": 3, "v": True, "ca": True, "q": "accepted",
+        "la": 50.506, "lo": -2.523, "cep": 136.0, "va": 1235.0,
+    })
+
+    assert state.go_verified_model_configs() == {"IID_VERIFIED_MODEL:61": {"base_period_s": 4.0}}
+    assert state.get_rotation_model(61).fm_retired_config_epoch == 21
+
+
+def test_go_refined_serialization_preserves_snapshot_period_pair(caplog):
+    from radar.sync_models import LiveSyncState
+
+    base = 3.991336303382531
+    delta = 0.005671139561738592
+    sync = LiveSyncState(
+        iid=61, period_s=base + delta, period_base_s=base,
+        phase_epoch_us=1000.0, phase_offset_deg=10.0,
+        sync_quality=0.9, sync_jitter_deg=1.0, last_sync_update_ts=2000.0,
+        source="go_frame_sync", usable=True, period_authority="go_refined",
+        base_period_s=base, effective_period_s=base + delta, period_delta_s=delta,
+    )
+    payload = sweep._live_sync_state_to_dict(
+        sync, go_sync={"base_period_s": base, "effective_period_s": 3.997352010409089},
+        go_refiner_operational_enabled=True,
+    )
+
+    assert payload["base_period_s"] == base
+    assert payload["effective_period_s"] == base + delta
+    assert payload["period_delta_s"] == delta
+    assert "canonical_period_invariant_mismatch" not in caplog.text
+
+
+def test_go_evidence_freshness_uses_the_newest_event_for_that_iid():
+    state = sweep.RadarState()
+    now = time.time()
+    state._go_evidence_events.extend([
+        {"iid": 5, "wall_ts": now - 200.0},
+        {"iid": 7, "wall_ts": now - 3.0},
+        {"iid": 5, "wall_ts": now - 100.0},
+        {"iid": 7, "wall_ts": now - 1.0},
+    ])
+    args = {"now_ts": now, "fit_observation_count": 1, "phase_anchor_icao": None}
+
+    found = state._compute_go_evidence_freshness_locked(5, **args)
+    missing = state._compute_go_evidence_freshness_locked(9, **args)
+
+    assert found["last_go_evidence_event_ts"] == now - 100.0
+    assert missing["last_go_evidence_event_ts"] is None
+    assert missing["evidence_known"] is False

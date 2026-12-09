@@ -62,7 +62,7 @@ from position_quality import router as position_quality_router, PositionQualityC
 
 from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
-from timing import router as timing_router
+from timing import build_timing_page_events, router as timing_router
 from radar.sweep import RadarState
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
@@ -135,6 +135,15 @@ if config.RADAR_CORE_ENABLED:
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
         operational_refiner_enabled=config.RADAR_SYNC_GO_REFINER_OPERATIONAL,
     )
+    def _go_startup_configs() -> dict:
+        receiver = {
+            key: value
+            for key, value in (("RECEIVER_LAT", config.RECEIVER_LAT), ("RECEIVER_LON", config.RECEIVER_LON))
+            if value is not None
+        }
+        return receiver | radar_state.go_verified_model_configs()
+
+    _radar_core_client.verified_model_configs = _go_startup_configs
     radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
     radar_state.radar_core_config_sink = _radar_core_client.send_config_update
     radar_state.radar_core_reset_sink = _radar_core_client.send_reset_iid
@@ -189,7 +198,6 @@ _ws_live_emissions: int = 0     # radar-live state payloads sent (change-driven)
 _radar_worker_timings: _deque[dict] = _deque(maxlen=400)
 _TIMING_WS_BATCH_LIMIT = 5_000
 _TIMING_WS_MAX_SENT_EVENTS = int(getattr(config, "TIMING_WS_MAX_SENT_EVENTS", 1000) or 1000)
-_TIMING_PAGE_BATCH_LIMIT = 60_000
 _AGGREGATE_REBUILD_INTERVAL_S = 0.25
 _RADAR_IID_REBUILD_INTERVAL_S = max(1.0, config.RADAR_IID_WS_REBUILD_INTERVAL_S)
 _radar_loop_timings: _deque[dict] = _deque(maxlen=240)
@@ -1454,6 +1462,12 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         log.exception("Shutdown: final DB write failed")
 
     try:
+        models = radar_state.get_all_rotation_models()
+        await asyncio.to_thread(stats_db.upsert_radar_iids, list(models.values()))
+    except Exception:
+        log.exception("Shutdown: final radar model write failed")
+
+    try:
         enrichment.db.flush_hexdb_cache_if_dirty()
     except Exception:
         log.exception("Shutdown: hexdb cache flush failed")
@@ -1469,13 +1483,6 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
 async def _radar_loop() -> None:
     """Background task: update radar rotation models every 30s, flush DB every 60s."""
-    # Load persisted models on startup
-    try:
-        db_models = await asyncio.to_thread(stats_db.load_radar_iids)
-        radar_state.load_from_db(db_models)
-    except Exception:
-        log.exception("Radar: failed to load persisted IID models")
-
     iteration = 0
     while True:
         await asyncio.sleep(30)
@@ -1718,9 +1725,28 @@ async def _aircraft_localisation_loop() -> None:
             log.exception("Stage3 localisation loop error")
 
 
+async def _backfill_receiver_history() -> None:
+    """Build historical receiver summaries in separate day-sized transactions."""
+    await asyncio.sleep(1)
+    while True:
+        try:
+            changed = await asyncio.to_thread(stats_db.backfill_receiver_history_day)
+        except Exception:
+            log.exception("Receiver history backfill failed")
+            changed = False
+        await asyncio.sleep(15 if changed else 300)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await _seed_startup_state()
+
+    # Load persisted models on startup
+    try:
+        db_models = await asyncio.to_thread(stats_db.load_radar_iids)
+        radar_state.load_from_db(db_models)
+    except Exception:
+        log.exception("Radar: failed to load persisted IID models")
 
     _bg_tasks: list[asyncio.Task] = []
     def _bg(coro):
@@ -1743,10 +1769,6 @@ async def lifespan(app: FastAPI):
                 f"radar-core client failed to connect to {config.RADAR_CORE_SOCKET!r} "
                 f"within {config.RADAR_CORE_STARTUP_TIMEOUT_S:.1f}s"
             )
-        if config.RECEIVER_LAT is not None:
-            _radar_core_client.send_config_update("RECEIVER_LAT", config.RECEIVER_LAT)
-        if config.RECEIVER_LON is not None:
-            _radar_core_client.send_config_update("RECEIVER_LON", config.RECEIVER_LON)
 
     global _decoder_thread, _radar_thread
     if config.INGEST_MODE == "beast":
@@ -1779,6 +1801,7 @@ async def lifespan(app: FastAPI):
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
     _bg(_db_writer())
+    _bg(_backfill_receiver_history())
     _bg(_db_update_checker())
     _bg(_hexdb_cache_flusher())
     _bg(_adsbx_task())
@@ -1890,6 +1913,7 @@ app.add_middleware(
     allow_origins=config.CORS_ORIGINS,
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["*"],
+    expose_headers=["X-History-Warming"],
 )
 
 
@@ -2226,18 +2250,14 @@ async def interrogator_timing_websocket_endpoint(ws: WebSocket) -> None:
 
 @app.websocket("/ws/timing-page")
 async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
-    """Multiplexed Timing-page stream carrying message, interrogator, and aggregate panels."""
+    """Multiplexed Timing-page stream carrying recent messages and interrogator lanes."""
     await ws.accept()
     timing_window_s = 5.0
     interrogator_window_s = 10.0
-    burst_bin_ms = 20
-    cadence_bin_ms = 50
-    latency_window_s = 30.0
     since_seq = 0
+    epoch = None
     last_interrogators = None
-    last_aggregates = None
     last_heartbeat = 0.0
-    last_aggregate_rebuild = 0.0
     last_interrogator_rebuild = 0.0
     try:
         while True:
@@ -2247,60 +2267,38 @@ async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
                     payload = json.loads(msg)
                     req_timing_window_s = float(payload.get("timing_window_s", timing_window_s))
                     req_interrogator_window_s = float(payload.get("interrogator_window_s", interrogator_window_s))
-                    req_burst_bin_ms = int(payload.get("burst_bin_ms", burst_bin_ms))
-                    req_cadence_bin_ms = int(payload.get("cadence_bin_ms", cadence_bin_ms))
-                    req_latency_window_s = float(payload.get("latency_window_s", latency_window_s))
                     if 2 <= req_timing_window_s <= 10:
+                        if req_timing_window_s > timing_window_s:
+                            since_seq = 0
                         timing_window_s = req_timing_window_s
                     if 2 <= req_interrogator_window_s <= 60:
+                        if req_interrogator_window_s != interrogator_window_s:
+                            last_interrogator_rebuild = 0.0
                         interrogator_window_s = req_interrogator_window_s
-                    if req_burst_bin_ms in (10, 20, 50):
-                        burst_bin_ms = req_burst_bin_ms
-                    if req_cadence_bin_ms in (20, 50):
-                        cadence_bin_ms = req_cadence_bin_ms
-                    if 10 <= req_latency_window_s <= 60:
-                        latency_window_s = req_latency_window_s
                 except Exception:
                     pass
             except asyncio.TimeoutError:
                 pass
 
             now = time.time()
-            events_raw = state.get_timing_events(since_seq, limit=_TIMING_PAGE_BATCH_LIMIT)
-            if events_raw:
-                since_seq = events_raw[-1][0]
+            timing_payload = build_timing_page_events(state, timing_window_s, since_seq, epoch)
+            epoch_changed = epoch != timing_payload["epoch"]
+            epoch = timing_payload["epoch"]
+            since_seq = timing_payload["seq"]
 
-            timing_payload = {
-                "now_us": state.get_timing_now_us(),
-                "window_s": timing_window_s,
-                "events": [
-                    [seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid]
-                    for seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid in events_raw
-                ],
-            }
             interrogator_payload = last_interrogators
-            if interrogator_payload is None or (now - last_interrogator_rebuild) >= _AGGREGATE_REBUILD_INTERVAL_S:
+            if epoch_changed or interrogator_payload is None or (now - last_interrogator_rebuild) >= _AGGREGATE_REBUILD_INTERVAL_S:
                 interrogator_payload = _build_interrogator_payload(interrogator_window_s)
                 last_interrogator_rebuild = now
 
-            aggregate_payload = last_aggregates
-            if aggregate_payload is None or (now - last_aggregate_rebuild) >= _AGGREGATE_REBUILD_INTERVAL_S:
-                aggregate_payload = _build_highfreq_payload(timing_window_s, burst_bin_ms, cadence_bin_ms, latency_window_s)
-                last_aggregate_rebuild = now
-
             has_interrogator_change = interrogator_payload != last_interrogators
-            has_aggregate_change = aggregate_payload != last_aggregates
-            has_timing_events = bool(events_raw)
-
-            if has_timing_events or has_interrogator_change or has_aggregate_change or now - last_heartbeat >= 1.0:
+            if timing_payload["events"] or epoch_changed or has_interrogator_change or now - last_heartbeat >= 1.0:
                 await ws.send_text(_json_dumps({
                     "type": "timing_page",
                     "timing": timing_payload,
                     "interrogators": interrogator_payload,
-                    "aggregates": aggregate_payload,
                 }))
                 last_interrogators = interrogator_payload
-                last_aggregates = aggregate_payload
                 last_heartbeat = now
             await asyncio.sleep(0.1)
     except WebSocketDisconnect:

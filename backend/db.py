@@ -12,8 +12,11 @@ import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
+from uuid import uuid4
 
 import config
 import enrichment as _enrichment
@@ -23,12 +26,15 @@ log = logging.getLogger(__name__)
 
 _LOCK_RETRY_ATTEMPTS = 5
 _LOCK_RETRY_BASE_DELAY_S = 0.05
+_HEATMAP_HOUR_S = 3600
+_HEATMAP_CACHE_HOURS = 24
 
 
 def _raw_signal_to_dbfs(raw: float | int | None) -> float | None:
     return raw_signal_to_dbfs(raw)
 
 
+@lru_cache(maxsize=256)
 def _raw_signal_to_dbfs_bucket(raw: float | int | None) -> int | None:
     """Convert a raw signal byte to a positive dBFS-magnitude heatmap bucket."""
     dbfs = _raw_signal_to_dbfs(raw)
@@ -245,6 +251,7 @@ class StatsDB:
     def __init__(self) -> None:
         self._last_written_ts: int = 0
         self._local = threading.local()  # thread-local connection storage
+        self._coverage_heatmap_cache: dict[str, dict[int, tuple[int, list[sqlite3.Row]]]] = {}
         # Rarity is time-gated — the rare flag changes only when a new type
         # appears, so a full-table UPDATE every minute is wasteful on Pi SD.
         self._last_rarity_recalc: float = 0.0
@@ -346,6 +353,17 @@ class StatsDB:
                     PRIMARY KEY (date, icao)
                 );
 
+                CREATE TABLE IF NOT EXISTS receiver_daily_history (
+                    date TEXT PRIMARY KEY,
+                    pending_token TEXT,
+                    max_nm REAL,
+                    avg_nm REAL,
+                    total INTEGER,
+                    adsb_count INTEGER,
+                    mlat_count INTEGER,
+                    no_pos_count INTEGER
+                );
+
                 CREATE TABLE IF NOT EXISTS coverage_daily_polar (
                     date   TEXT    NOT NULL,
                     sector INTEGER NOT NULL,
@@ -391,6 +409,11 @@ class StatsDB:
                 );
                 CREATE INDEX IF NOT EXISTS coverage_samples_ts
                     ON coverage_samples(ts);
+
+                CREATE TABLE IF NOT EXISTS coverage_heatmap_revisions (
+                    hour_ts INTEGER PRIMARY KEY,
+                    revision INTEGER NOT NULL
+                );
 
                 CREATE TABLE IF NOT EXISTS visits (
                     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -591,6 +614,7 @@ class StatsDB:
                     resolution_mode TEXT    NOT NULL DEFAULT 'auto',
                     status          TEXT    NOT NULL DEFAULT 'UNKNOWN',
                     period_s        REAL,
+                    verified_period_s REAL,
                     secondary_period_s REAL,
                     period_std_s    REAL,
                     rpm             REAL,
@@ -679,6 +703,7 @@ class StatsDB:
             for stmt in (
                 "ALTER TABLE radar_iids ADD COLUMN resolution_mode TEXT NOT NULL DEFAULT 'auto'",
                 "ALTER TABLE radar_iids ADD COLUMN secondary_period_s REAL",
+                "ALTER TABLE radar_iids ADD COLUMN verified_period_s REAL",
                 "ALTER TABLE radar_iids ADD COLUMN primary_support_count INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE radar_iids ADD COLUMN secondary_support_count INTEGER NOT NULL DEFAULT 0",
                 # Forward model localisation columns
@@ -792,6 +817,11 @@ class StatsDB:
                     for ac in aircraft
                 ),
             )
+            if aircraft:
+                conn.execute(
+                    "DELETE FROM receiver_daily_history WHERE date = ? AND date < date('now')",
+                    (today,),
+                )
 
             # Buffer registry upserts — the latest snapshot value for each ICAO
             # overwrites any earlier buffered entry, so only one upsert per aircraft
@@ -1016,6 +1046,132 @@ class StatsDB:
                      CAST(range_nm    /  5.0 AS INTEGER)
         """, (date_str, date_str))
 
+    @staticmethod
+    def _missing_receiver_days(
+        conn: sqlite3.Connection, cutoff: str, today: str, limit: int,
+        *, ranges: bool, positions: bool,
+    ) -> list[str]:
+        # Probe the date and timestamp indexes for each calendar day. Looking for
+        # any sample, including an invalid range, keeps every probe bounded.
+        return [row[0] for row in conn.execute("""
+            WITH RECURSIVE days(day) AS (
+                SELECT date(?, '-1 day') WHERE date(?, '-1 day') >= ?
+                UNION ALL SELECT date(day, '-1 day') FROM days WHERE day > ?
+            )
+            SELECT day FROM days
+            WHERE NOT EXISTS (
+                SELECT 1 FROM receiver_daily_history WHERE date = day AND pending_token IS NULL
+            )
+              AND (
+                (? AND EXISTS (
+                    SELECT 1 FROM coverage_samples
+                    WHERE ts >= CAST(strftime('%s', day) AS INTEGER) AND ts < CAST(strftime('%s', day, '+1 day') AS INTEGER)
+                ))
+                OR (? AND EXISTS (SELECT 1 FROM daily_aircraft_seen WHERE date = day))
+              )
+            LIMIT ?
+        """, (today, today, cutoff, cutoff, ranges, positions, limit))]
+
+    @staticmethod
+    def _receiver_range_for_day(conn: sqlite3.Connection, day: str) -> sqlite3.Row:
+        return conn.execute("""
+            WITH ranked AS (
+                SELECT range_nm,
+                       ROW_NUMBER() OVER (ORDER BY range_nm) AS rn,
+                       COUNT(*) OVER () AS n
+                FROM coverage_samples
+                WHERE ts >= CAST(strftime('%s', ?) AS INTEGER) AND ts < CAST(strftime('%s', ?, '+1 day') AS INTEGER)
+                  AND range_nm > 0
+            )
+            SELECT ? AS date,
+                   ROUND(MAX(CASE WHEN rn * 100 <= n * 95 THEN range_nm ELSE 0 END), 1) AS max_nm,
+                   ROUND(AVG(range_nm), 1) AS avg_nm
+            FROM ranked
+        """, (day, day, day)).fetchone()
+
+    @staticmethod
+    def _receiver_positions_for_day(conn: sqlite3.Connection, day: str) -> sqlite3.Row:
+        return conn.execute("""
+            WITH pos_flags AS (
+                SELECT icao,
+                       MAX(mlat = 0) AS had_adsb_pos,
+                       MAX(mlat = 1) AS had_mlat_pos
+                FROM coverage_samples
+                WHERE ts >= CAST(strftime('%s', ?) AS INTEGER) AND ts < CAST(strftime('%s', ?, '+1 day') AS INTEGER)
+                GROUP BY icao
+            )
+            SELECT ? AS date,
+                   NULLIF(COUNT(*), 0) AS total,
+                   SUM(COALESCE(pos.had_adsb_pos, 0)) AS adsb_count,
+                   SUM(COALESCE(pos.had_adsb_pos, 0) = 0
+                       AND COALESCE(pos.had_mlat_pos, 0) = 1) AS mlat_count,
+                   SUM(COALESCE(pos.had_adsb_pos, 0) = 0
+                       AND COALESCE(pos.had_mlat_pos, 0) = 0) AS no_pos_count
+            FROM daily_aircraft_seen AS seen
+            LEFT JOIN pos_flags AS pos ON pos.icao = seen.icao
+            WHERE seen.date = ?
+        """, (day, day, day, day)).fetchone()
+
+    def backfill_receiver_history_day(self) -> bool:
+        """Summarize at most one completed UTC day, newest first."""
+        today = datetime.now(timezone.utc).date()
+        cutoff = (date.today() - timedelta(days=365)).isoformat()
+        token = uuid4().hex
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            days = self._missing_receiver_days(
+                conn, cutoff, today.isoformat(), 1, ranges=True, positions=True,
+            )
+            if not days:
+                return False
+            day = days[0]
+            conn.execute("""
+                INSERT INTO receiver_daily_history (date, pending_token) VALUES (?, ?)
+                ON CONFLICT(date) DO UPDATE SET pending_token = excluded.pending_token
+            """, (day, token))
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            ranges = self._receiver_range_for_day(conn, day)
+            positions = self._receiver_positions_for_day(conn, day)
+        with self._connect() as conn:
+            # Any relevant source mutation removes the pending token. Unrelated
+            # commits may run during the expensive scan and sort.
+            conn.execute("""
+                UPDATE receiver_daily_history
+                SET max_nm = ?, avg_nm = ?, total = ?, adsb_count = ?, mlat_count = ?,
+                    no_pos_count = ?, pending_token = NULL
+                WHERE date = ? AND pending_token = ?
+            """, (*tuple(ranges)[1:], *tuple(positions)[1:], day, token))
+        return True
+
+    def _receiver_history_rows(self, days: int, *, ranges: bool) -> tuple[list[sqlite3.Row], bool]:
+        today = datetime.now(timezone.utc).date()
+        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        live_days = [today.isoformat()]
+        local_day = date.today().isoformat()
+        if not ranges and local_day > live_days[0]:
+            # The existing sighting writer uses local dates.
+            live_days.append(local_day)
+        calculate = self._receiver_range_for_day if ranges else self._receiver_positions_for_day
+        field = "max_nm" if ranges else "total"
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            rows = conn.execute(f"""
+                SELECT * FROM receiver_daily_history
+                WHERE date >= ? AND date < ? AND pending_token IS NULL AND {field} IS NOT NULL
+            """, (cutoff, today.isoformat())).fetchall()
+            missing = self._missing_receiver_days(
+                conn, cutoff, today.isoformat(), 2, ranges=ranges, positions=not ranges,
+            )
+            # Keep requests bounded while legacy data warms. One missing day is
+            # served in full, including a day just invalidated by retention.
+            for day in (*missing[:1], *live_days):
+                if day >= cutoff:
+                    row = calculate(conn, day)
+                    if row[field] is not None:
+                        rows.append(row)
+        return sorted(rows, key=lambda row: row["date"]), len(missing) > 1
+
     def backfill_us_mil_years(self) -> None:
         """Set year from FY serial number for US military aircraft lacking a manufacture year."""
         with self._connect() as conn:
@@ -1081,13 +1237,42 @@ class StatsDB:
         coverage_cutoff_ts = int(
             (datetime.now(timezone.utc) - timedelta(days=90)).timestamp()
         )
+        coverage_cutoff_date = datetime.fromtimestamp(coverage_cutoff_ts, timezone.utc).date().isoformat()
         with self._connect() as conn:
             conn.execute("DELETE FROM minute_stats WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_df_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_type_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_operator_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM daily_aircraft_seen WHERE date < ?", (cutoff_date,))
+            conn.execute("""
+                DELETE FROM receiver_daily_history
+                WHERE pending_token IS NOT NULL AND (date < ? OR date < ?)
+            """, (cutoff_date, coverage_cutoff_date))
+            conn.execute("""
+                UPDATE receiver_daily_history
+                SET total = NULL, adsb_count = NULL, mlat_count = NULL, no_pos_count = NULL
+                WHERE date < ? AND total IS NOT NULL
+            """, (cutoff_date,))
+            conn.execute("""
+                UPDATE receiver_daily_history
+                SET max_nm = NULL, avg_nm = NULL,
+                    adsb_count = 0, mlat_count = 0, no_pos_count = total
+                WHERE date < ? AND (max_nm IS NOT NULL OR adsb_count > 0 OR mlat_count > 0)
+            """, (coverage_cutoff_date,))
+            # The oldest retained UTC day can lose only some of its samples.
+            conn.execute("""
+                DELETE FROM receiver_daily_history
+                WHERE date = ? AND EXISTS (
+                    SELECT 1 FROM coverage_samples WHERE ts >= CAST(strftime('%s', ?) AS INTEGER) AND ts < ?
+                )
+            """, (coverage_cutoff_date, coverage_cutoff_date, coverage_cutoff_ts))
+            conn.execute("""
+                DELETE FROM receiver_daily_history WHERE date < ? AND date < ?
+            """, (cutoff_date, coverage_cutoff_date))
             conn.execute("DELETE FROM coverage_samples WHERE ts < ?", (coverage_cutoff_ts,))
+            conn.execute("DELETE FROM coverage_heatmap_revisions WHERE hour_ts < ?", (
+                coverage_cutoff_ts // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
+            ))
             conn.execute("DELETE FROM acas_events WHERE ts < ?", (coverage_cutoff_ts,))
             conn.execute("DELETE FROM squawk_events WHERE ts < ?", (coverage_cutoff_ts,))
             conn.execute("DELETE FROM radar_calibration WHERE ts < ?", (float(coverage_cutoff_ts),))
@@ -1110,18 +1295,46 @@ class StatsDB:
                 "VALUES (:ts, :icao, :bearing_deg, :range_nm, :altitude, :signal, :mlat)",
                 samples,
             )
+            timestamps = {sample["ts"] for sample in samples}
+            self._invalidate_late_coverage(conn, timestamps)
+            self._bump_heatmap_revisions(conn, timestamps)
 
-    def write_coverage_tuples(self, samples: list[tuple]) -> None:
+    def write_coverage_tuples(self, samples: Iterable[tuple]) -> None:
         """Like write_coverage but accepts pre-built (ts, icao, bearing_deg, range_nm,
         altitude, signal, mlat) tuples — avoids per-row dict construction in the caller."""
         if not samples:
             return
+        timestamps: set[int] = set()
+
+        def tracked_samples() -> Iterator[tuple]:
+            for sample in samples:
+                timestamps.add(sample[0])
+                yield sample
+
         with self._connect() as conn:
             conn.executemany(
                 "INSERT OR REPLACE INTO coverage_samples "
                 "(ts, icao, bearing_deg, range_nm, altitude, signal, mlat) VALUES (?,?,?,?,?,?,?)",
-                samples,
+                tracked_samples(),
             )
+            self._invalidate_late_coverage(conn, timestamps)
+            self._bump_heatmap_revisions(conn, timestamps)
+
+    @staticmethod
+    def _bump_heatmap_revisions(conn: sqlite3.Connection, timestamps: set[int]) -> None:
+        hours = {ts // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S for ts in timestamps}
+        conn.executemany("""
+            INSERT INTO coverage_heatmap_revisions (hour_ts, revision) VALUES (?, 1)
+            ON CONFLICT(hour_ts) DO UPDATE SET revision = revision + 1
+        """, ((hour,) for hour in hours))
+
+    @staticmethod
+    def _invalidate_late_coverage(conn: sqlite3.Connection, timestamps: set[int]) -> None:
+        today = datetime.now(timezone.utc).date()
+        midnight = int(datetime(today.year, today.month, today.day, tzinfo=timezone.utc).timestamp())
+        conn.executemany("""
+            DELETE FROM receiver_daily_history WHERE date = date(?, 'unixepoch')
+        """, ((ts,) for ts in timestamps if ts < midnight))
 
     def query_polar(self, days: int, max_points: int = 8000) -> list[dict]:
         """Coverage samples for the last N days, downsampled to max_points for polar scatter plot."""
@@ -2353,14 +2566,15 @@ class StatsDB:
 
             # Today's data always from raw samples
             today_rows = conn.execute("""
-                SELECT CAST(bearing_deg / ? AS INTEGER) AS b,
-                       CAST(range_nm    / ? AS INTEGER) AS r,
+                SELECT CAST(bearing_deg / :sector_width AS INTEGER) AS b,
+                       CAST(range_nm    / :band_nm AS INTEGER) AS r,
                        COUNT(*) AS count
                 FROM coverage_samples
-                WHERE date(ts, 'unixepoch') = ?
+                WHERE ts >= CAST(strftime('%s', :today) AS INTEGER)
+                  AND ts < CAST(strftime('%s', :today, '+1 day') AS INTEGER)
                   AND bearing_deg IS NOT NULL AND range_nm IS NOT NULL
                 GROUP BY b, r
-            """, (sector_width, band_nm, today)).fetchall()
+            """, {"sector_width": sector_width, "band_nm": band_nm, "today": today}).fetchall()
 
         bins_dict: dict = {}
         for r in list(past_rows) + list(today_rows):
@@ -2417,14 +2631,15 @@ class StatsDB:
 
             # Today from raw samples (use same 10° sector width)
             today_rows = conn.execute("""
-                SELECT CAST(bearing_deg / ? AS INTEGER) AS sector,
+                SELECT CAST(bearing_deg / :sector_width AS INTEGER) AS sector,
                        CAST(range_nm    / 5.0 AS INTEGER) AS bucket,
                        COUNT(*) AS count
                 FROM coverage_samples
-                WHERE date(ts, 'unixepoch') = ?
+                WHERE ts >= CAST(strftime('%s', :today) AS INTEGER)
+                  AND ts < CAST(strftime('%s', :today, '+1 day') AS INTEGER)
                   AND bearing_deg IS NOT NULL AND range_nm > 0
                 GROUP BY sector, bucket
-            """, (sector_width, today)).fetchall()
+            """, {"sector_width": sector_width, "today": today}).fetchall()
 
         # Merge into {sector: {bucket: count}}
         sector_buckets: dict = defaultdict(lambda: defaultdict(int))
@@ -2471,28 +2686,15 @@ class StatsDB:
         cutoffs = {"1d": now - 86400, "7d": now - 7 * 86400, "30d": now - 30 * 86400, "365d": now - 365 * 86400}
         today = date.today().isoformat()
 
-        def pct_sql(conn, col, table, cutoff, extra=""):
-            row = conn.execute(f"""
-                WITH ranked AS (
-                    SELECT {col} AS v,
-                           ROW_NUMBER() OVER (ORDER BY {col}) AS rn,
-                           COUNT(*)    OVER ()               AS n
-                    FROM {table}
-                    WHERE ts >= ? {extra}
-                )
-                SELECT COUNT(*) AS n,
-                       AVG(v)   AS mean,
-                       MIN(CASE WHEN rn * 100 >= n *  5 THEN v END) AS p5,
-                       MIN(CASE WHEN rn * 100 >= n * 25 THEN v END) AS p25,
-                       MIN(CASE WHEN rn * 100 >= n * 50 THEN v END) AS p50,
-                       MIN(CASE WHEN rn * 100 >= n * 75 THEN v END) AS p75,
-                       MIN(CASE WHEN rn * 100 >= n * 95 THEN v END) AS p95
-                FROM ranked
-            """, (cutoff,)).fetchone()
-            if not row or not row["n"]:
+        def percentiles(values: list[float]) -> dict | None:
+            n = len(values)
+            if not n:
                 return None
-            return {k: (round(row[k], 2) if row[k] is not None else None)
-                    for k in ("n", "mean", "p5", "p25", "p50", "p75", "p95")}
+            values.sort()
+            return {
+                "n": n, "mean": round(sum(values) / n, 2),
+                **{f"p{p}": round(values[(n * p - 1) // 100], 2) for p in (5, 25, 50, 75, 95)},
+            }
 
         def to_dbfs(d):
             """Convert a percentile dict from raw RSSI bytes to dBFS."""
@@ -2501,7 +2703,7 @@ class StatsDB:
             return {k: (_raw_signal_to_dbfs(v) if k != "n" and v is not None else v)
                     for k, v in d.items()}
 
-        def range_from_hist(conn, cutoff_ts: int) -> dict | None:
+        def range_from_hist(conn, cutoff_ts: int, today_raw) -> dict | None:
             """Compute range percentiles from pre-aggregated daily histograms + today's raw data."""
             cutoff_date = datetime.fromtimestamp(cutoff_ts, tz=timezone.utc).date().isoformat()
             past = conn.execute("""
@@ -2510,15 +2712,9 @@ class StatsDB:
                 WHERE date >= ? AND date < ?
                 GROUP BY bucket
             """, (cutoff_date, today)).fetchall()
-            today_raw = conn.execute("""
-                SELECT CAST(range_nm / 5.0 AS INTEGER) AS bucket, COUNT(*) AS count
-                FROM coverage_samples
-                WHERE date(ts, 'unixepoch') = ? AND range_nm > 0
-                GROUP BY bucket
-            """, (today,)).fetchall()
 
             buckets: dict = defaultdict(int)
-            for r in list(past) + list(today_raw):
+            for r in past + today_raw:
                 buckets[r["bucket"]] += r["count"]
             if not buckets:
                 return None
@@ -2547,12 +2743,25 @@ class StatsDB:
 
         result: dict = {}
         with self._connect() as conn:
+            minute_rows = conn.execute("""
+                SELECT ts, msg_mean, ac_total, signal_avg
+                FROM minute_stats
+                WHERE ts >= ?
+            """, (min(cutoffs.values()),)).fetchall()
+            today_raw = conn.execute("""
+                SELECT CAST(range_nm / 5.0 AS INTEGER) AS bucket, COUNT(*) AS count
+                FROM coverage_samples
+                WHERE ts >= CAST(strftime('%s', :today) AS INTEGER)
+                  AND ts < CAST(strftime('%s', :today, '+1 day') AS INTEGER)
+                  AND range_nm > 0
+                GROUP BY bucket
+            """, {"today": today}).fetchall()
             for window, cutoff in cutoffs.items():
-                msgs = pct_sql(conn, "msg_mean", "minute_stats", cutoff)
-                ac   = pct_sql(conn, "ac_total", "minute_stats", cutoff)
-                sig  = to_dbfs(pct_sql(conn, "signal_avg", "minute_stats", cutoff,
-                                        "AND signal_avg IS NOT NULL"))
-                rng  = range_from_hist(conn, cutoff)
+                values = [row for row in minute_rows if row["ts"] >= cutoff]
+                msgs = percentiles([row["msg_mean"] for row in values])
+                ac   = percentiles([row["ac_total"] for row in values])
+                sig  = to_dbfs(percentiles([row["signal_avg"] for row in values if row["signal_avg"] is not None]))
+                rng  = range_from_hist(conn, cutoff, today_raw)
                 for metric, val in (("msgs", msgs), ("aircraft", ac), ("signal", sig), ("range", rng)):
                     result.setdefault(metric, {})[window] = val
         return result
@@ -2583,49 +2792,11 @@ class StatsDB:
             """, (cutoff,)).fetchall()
         return [{"date": r["day"], "pct": r["pct"]} for r in rows]
 
-    def query_position_decode_rate(self, days: int) -> list[dict]:
-        """Daily position breakdown as % of unique aircraft seen that day.
-        Three mutually-exclusive categories that sum to 100%:
-          adsb_pct   — had at least one non-MLAT position sample
-          mlat_pct   — had MLAT position samples but no non-MLAT position sample
-          no_pos_pct — was seen that day but never produced a position sample
-
-        Classification is derived from coverage_samples rather than the coarse
-        daily_aircraft_seen flags so aircraft that had both ADS-B and MLAT fixes
-        are counted once, in the ADS-B bucket.
-        """
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
-        with self._connect() as conn:
-            rows = conn.execute("""
-                WITH seen AS (
-                    SELECT date, icao
-                    FROM daily_aircraft_seen
-                    WHERE date >= ?
-                ),
-                pos_flags AS (
-                    SELECT
-                        date(ts, 'unixepoch') AS date,
-                        icao,
-                        MAX(CASE WHEN mlat = 0 THEN 1 ELSE 0 END) AS had_adsb_pos,
-                        MAX(CASE WHEN mlat = 1 THEN 1 ELSE 0 END) AS had_mlat_pos
-                    FROM coverage_samples
-                    WHERE date(ts, 'unixepoch') >= ?
-                    GROUP BY date(ts, 'unixepoch'), icao
-                )
-                SELECT
-                    seen.date AS date,
-                    COUNT(*) AS total,
-                    SUM(CASE WHEN COALESCE(pos.had_adsb_pos, 0) = 1 THEN 1 ELSE 0 END) AS adsb_count,
-                    SUM(CASE WHEN COALESCE(pos.had_adsb_pos, 0) = 0
-                               AND COALESCE(pos.had_mlat_pos, 0) = 1 THEN 1 ELSE 0 END) AS mlat_count,
-                    SUM(CASE WHEN COALESCE(pos.had_adsb_pos, 0) = 0
-                               AND COALESCE(pos.had_mlat_pos, 0) = 0 THEN 1 ELSE 0 END) AS no_pos_count
-                FROM seen
-                LEFT JOIN pos_flags AS pos
-                  ON pos.date = seen.date AND pos.icao = seen.icao
-                GROUP BY seen.date
-                ORDER BY seen.date
-            """, (cutoff, cutoff)).fetchall()
+    def query_position_decode_rate(
+        self, days: int, *, include_warming: bool = False,
+    ) -> list[dict] | tuple[list[dict], bool]:
+        """Daily percentages of seen aircraft with ADS-B, MLAT-only, or no position."""
+        rows, warming = self._receiver_history_rows(days, ranges=False)
 
         def _rounded_pct_parts(adsb_count: int, mlat_count: int, no_pos_count: int, total: int) -> tuple[float, float, float]:
             if total <= 0:
@@ -2658,7 +2829,7 @@ class StatsDB:
                 "mlat_pct":   mlat_pct,
                 "no_pos_pct": no_pos_pct,
             })
-        return result
+        return (result, warming) if include_warming else result
 
     def query_military_icaos(self) -> list[str]:
         """Return all ICAO addresses flagged military in the registry."""
@@ -2781,6 +2952,12 @@ class StatsDB:
             """)
             deleted = cursor.rowcount
             if deleted:
+                conn.execute("""
+                    DELETE FROM receiver_daily_history WHERE date IN (
+                        SELECT date FROM daily_aircraft_seen
+                        WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
+                    )
+                """)
                 conn.execute("""
                     DELETE FROM daily_aircraft_seen
                     WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
@@ -3027,37 +3204,13 @@ class StatsDB:
         ]
         return {"start_ts": start_ts, "end_ts": end_ts, "tracks": tracks}
 
-    def query_coverage_range_trend(self, days: int = 90) -> list[dict]:
-        """Daily p95 and median range from coverage_samples, for trend charts.
-
-        Uses p95 instead of MAX to exclude outlier positions (bad CPR decodes
-        that produce unrealistically large range values).
-        """
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
-        with self._connect() as conn:
-            rows = conn.execute("""
-                WITH ranked AS (
-                    SELECT date(ts, 'unixepoch') AS day,
-                           range_nm,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY date(ts, 'unixepoch')
-                               ORDER BY range_nm
-                           ) AS rn,
-                           COUNT(*) OVER (
-                               PARTITION BY date(ts, 'unixepoch')
-                           ) AS n
-                    FROM coverage_samples
-                    WHERE date(ts, 'unixepoch') >= ?
-                      AND range_nm > 0
-                )
-                SELECT day,
-                       ROUND(MAX(CASE WHEN rn * 100 <= n * 95 THEN range_nm ELSE 0 END), 1) AS max_nm,
-                       ROUND(AVG(range_nm), 1) AS avg_nm
-                FROM ranked
-                GROUP BY day
-                ORDER BY day
-            """, (cutoff,)).fetchall()
-        return [{"date": r["day"], "max_nm": r["max_nm"], "avg_nm": r["avg_nm"]} for r in rows]
+    def query_coverage_range_trend(
+        self, days: int = 90, *, include_warming: bool = False,
+    ) -> list[dict] | tuple[list[dict], bool]:
+        """Daily 95th-percentile and mean range from positive coverage samples."""
+        rows, warming = self._receiver_history_rows(days, ranges=True)
+        result = [{"date": r["date"], "max_nm": r["max_nm"], "avg_nm": r["avg_nm"]} for r in rows]
+        return (result, warming) if include_warming else result
 
     def query_coverage_flow(self, days: int = 7, grid_deg: float = 0.05) -> dict:
         """Reconstruct lat/lon from bearing+range, bin to a grid, return cell counts.
@@ -3110,6 +3263,67 @@ class StatsDB:
             "receiver_lon": rlon,
         }
 
+    def _coverage_heatmap_rows(
+        self, bucket_sql: str, filter_sql: str, min_ts: int, current_hour: int,
+    ) -> list[sqlite3.Row]:
+        """Reuse recent complete hours and read the moving edges from the source table."""
+        first_hour = max(
+            -(-min_ts // _HEATMAP_HOUR_S) * _HEATMAP_HOUR_S,
+            current_hour - _HEATMAP_CACHE_HOURS * _HEATMAP_HOUR_S,
+        )
+        previous = self._coverage_heatmap_cache.get(bucket_sql, {})
+        cache: dict[int, tuple[int, list[sqlite3.Row]]] = {}
+        rows: list[sqlite3.Row] = []
+
+        with self._connect() as conn:
+            # Revisions and raw rows must come from the same WAL snapshot when
+            # an ingest worker commits a late sample during this read.
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            revisions = dict(conn.execute("""
+                SELECT hour_ts, revision FROM coverage_heatmap_revisions
+                WHERE hour_ts >= ? AND hour_ts < ?
+            """, (first_hour, current_hour)).fetchall())
+
+            def read_range(start: int, end: int | None) -> None:
+                bounds = "ts >= ?" if end is None else "ts >= ? AND ts < ?"
+                params = (start,) if end is None else (start, end)
+                fetched = conn.execute(f"""
+                    SELECT (ts / 60) * 60 AS minute_ts,
+                           {bucket_sql} AS bucket, COUNT(DISTINCT icao) AS cnt
+                    FROM coverage_samples
+                    WHERE {bounds} AND {filter_sql}
+                    GROUP BY minute_ts, bucket
+                    ORDER BY minute_ts, bucket
+                """, params).fetchall()
+                rows.extend(fetched)
+
+                # Only complete hours within the recent, bounded cache window
+                # are reusable on the next request.
+                start_hour = max(first_hour, -(-start // _HEATMAP_HOUR_S) * _HEATMAP_HOUR_S)
+                end_hour = min(current_hour, end) if end is not None else current_hour
+                for hour in range(start_hour, end_hour, _HEATMAP_HOUR_S):
+                    cache[hour] = (revisions.get(hour, 0), [])
+                for row in fetched:
+                    hour = row["minute_ts"] // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S
+                    if hour in cache:
+                        cache[hour][1].append(row)
+
+            next_ts = min_ts
+            for hour in range(first_hour, current_hour, _HEATMAP_HOUR_S):
+                cached = previous.get(hour)
+                if cached is None or cached[0] != revisions.get(hour, 0):
+                    continue
+                if next_ts < hour:
+                    read_range(next_ts, hour)
+                rows.extend(cached[1])
+                cache[hour] = cached
+                next_ts = hour + _HEATMAP_HOUR_S
+            read_range(next_ts, None)
+
+        self._coverage_heatmap_cache[bucket_sql] = cache
+        return rows
+
     def query_alt_heatmap(self, hours: int = 24) -> dict:
         """Return altitude-time heatmap data from coverage_samples.
 
@@ -3117,34 +3331,25 @@ class StatsDB:
         Altitude is bucketed to 100ft (matching ADS-B Mode C resolution).
         minute_index is relative to min_ts so the frontend needs no timestamp arithmetic.
         """
-        cutoff = int((datetime.now(timezone.utc) - timedelta(hours=hours)).timestamp())
+        now = int(datetime.now(timezone.utc).timestamp())
+        cutoff = now - hours * _HEATMAP_HOUR_S
         # Align cutoff to the nearest minute boundary
         min_ts = (cutoff // 60) * 60
 
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT
-                    (ts / 60) * 60                 AS minute_ts,
-                    (altitude / 100) * 100         AS alt_ft,
-                    COUNT(DISTINCT icao)            AS cnt
-                FROM coverage_samples
-                WHERE ts >= ?
-                  AND altitude IS NOT NULL
-                  AND altitude >= 0
-                  AND altitude <= 60000
-                GROUP BY minute_ts, alt_ft
-                ORDER BY minute_ts
-            """, (min_ts,)).fetchall()
+        rows = self._coverage_heatmap_rows(
+            "(altitude / 100) * 100", "altitude BETWEEN 0 AND 60000",
+            min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
+        )
 
         if not rows:
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_alt_observed": 0}
 
         max_ts = int(rows[-1]["minute_ts"])
         minutes = (max_ts - min_ts) // 60 + 1
-        max_alt_observed = max(int(r["alt_ft"]) for r in rows)
+        max_alt_observed = max(int(r["bucket"]) for r in rows)
 
         cells = [
-            [(int(r["minute_ts"]) - min_ts) // 60, int(r["alt_ft"]), int(r["cnt"])]
+            [(int(r["minute_ts"]) - min_ts) // 60, int(r["bucket"]), int(r["cnt"])]
             for r in rows
         ]
         return {"min_ts": min_ts, "minutes": minutes, "cells": cells, "max_alt_observed": max_alt_observed}
@@ -3155,33 +3360,24 @@ class StatsDB:
         Each cell: [minute_index, range_nm_bucket, distinct_aircraft_count].
         Range is bucketed to 1 nm. minute_index is relative to min_ts.
         """
-        cutoff = int((datetime.now(timezone.utc) - timedelta(hours=hours)).timestamp())
+        now = int(datetime.now(timezone.utc).timestamp())
+        cutoff = now - hours * _HEATMAP_HOUR_S
         min_ts = (cutoff // 60) * 60
 
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT
-                    (ts / 60) * 60            AS minute_ts,
-                    CAST(range_nm AS INTEGER) AS range_bucket,
-                    COUNT(DISTINCT icao)       AS cnt
-                FROM coverage_samples
-                WHERE ts >= ?
-                  AND range_nm IS NOT NULL
-                  AND range_nm >= 0
-                  AND range_nm <= 500
-                GROUP BY minute_ts, range_bucket
-                ORDER BY minute_ts
-            """, (min_ts,)).fetchall()
+        rows = self._coverage_heatmap_rows(
+            "CAST(range_nm AS INTEGER)", "range_nm BETWEEN 0 AND 500",
+            min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
+        )
 
         if not rows:
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_range_observed": 0}
 
         max_ts = int(rows[-1]["minute_ts"])
         minutes = (max_ts - min_ts) // 60 + 1
-        max_range_observed = max(int(r["range_bucket"]) for r in rows)
+        max_range_observed = max(int(r["bucket"]) for r in rows)
 
         cells = [
-            [(int(r["minute_ts"]) - min_ts) // 60, int(r["range_bucket"]), int(r["cnt"])]
+            [(int(r["minute_ts"]) - min_ts) // 60, int(r["bucket"]), int(r["cnt"])]
             for r in rows
         ]
         return {"min_ts": min_ts, "minutes": minutes, "cells": cells, "max_range_observed": max_range_observed}
@@ -3194,21 +3390,14 @@ class StatsDB:
         0 = 0 dBFS (strongest) and larger buckets are weaker. minute_index is
         relative to min_ts.
         """
-        cutoff = int((datetime.now(timezone.utc) - timedelta(hours=hours)).timestamp())
+        now = int(datetime.now(timezone.utc).timestamp())
+        cutoff = now - hours * _HEATMAP_HOUR_S
         min_ts = (cutoff // 60) * 60
 
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT
-                    (ts / 60) * 60 AS minute_ts,
-                    signal,
-                    COUNT(DISTINCT icao) AS cnt
-                FROM coverage_samples
-                WHERE ts >= ?
-                  AND signal IS NOT NULL
-                GROUP BY minute_ts, signal
-                ORDER BY minute_ts, signal
-            """, (min_ts,)).fetchall()
+        rows = self._coverage_heatmap_rows(
+            "signal", "signal IS NOT NULL",
+            min_ts, now // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
+        )
 
         if not rows:
             return {"min_ts": min_ts, "minutes": hours * 60, "cells": [], "max_dbfs_bucket": 0}
@@ -3217,7 +3406,7 @@ class StatsDB:
         max_ts = int(rows[-1]["minute_ts"])
         max_dbfs_bucket = 0
         for row in rows:
-            bucket = _raw_signal_to_dbfs_bucket(row["signal"])
+            bucket = _raw_signal_to_dbfs_bucket(row["bucket"])
             if bucket is None:
                 continue
             minute_ts = int(row["minute_ts"])
@@ -3401,8 +3590,7 @@ class StatsDB:
         }
 
     def query_status_tables(self) -> dict:
-        """DB size, per-table row counts, date ranges, and backup info.
-        This is the slow part — runs dbstat and COUNT(*) per table."""
+        """DB size, per-table row counts, date ranges, and backup info."""
         import os
         db_size = os.path.getsize(str(config.DB_PATH)) if config.DB_PATH.exists() else 0
 
@@ -3419,66 +3607,76 @@ class StatsDB:
             ("squawk_events",         "ts",        True,  90),
         ]
 
-        valid_tables = {t[0] for t in tables}
+        table_names = tuple(table[0] for table in tables)
+        table_params = ",".join("?" for _ in table_names)
         result = []
         with self._connect() as conn:
+            sizes = dict.fromkeys(table_names, 0)
+            try:
+                owners = dict(conn.execute(
+                    f"""
+                    SELECT name, tbl_name FROM sqlite_schema
+                    WHERE tbl_name IN ({table_params}) AND type = 'index'
+                    """,
+                    table_names,
+                ))
+                owners.update({name: name for name in table_names})
+                object_params = ",".join("?" for _ in owners)
+                for name, total in conn.execute(
+                    f"""
+                    SELECT name, SUM(pgsize) FROM dbstat
+                    WHERE name IN ({object_params})
+                    GROUP BY name
+                    """,
+                    tuple(owners),
+                ):
+                    sizes[owners[name]] += total
+            except sqlite3.Error:
+                sizes = dict.fromkeys(table_names)
+
             for tbl, ts_col, expires, ret_days in tables:
-                assert tbl in valid_tables, f"Unexpected table name: {tbl!r}"
-                row_count = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
-                oldest = newest = None
-                if ts_col and row_count:
-                    bounds = conn.execute(
-                        f"SELECT MIN({ts_col}), MAX({ts_col}) FROM {tbl}"
-                    ).fetchone()
-                    oldest, newest = bounds[0], bounds[1]
-                # Table size via dbstat — include the table itself and all its indexes.
-                # Index pages carry their own name in dbstat, so we look up associated
-                # index names from sqlite_master and sum all of them.
-                try:
-                    size_bytes = conn.execute("""
-                        SELECT SUM(d.pgsize)
-                        FROM dbstat d
-                        WHERE d.name = ?
-                           OR d.name IN (
-                               SELECT name FROM sqlite_master
-                               WHERE tbl_name = ? AND type = 'index'
-                           )
-                    """, (tbl, tbl)).fetchone()[0] or 0
-                except Exception:
-                    size_bytes = None
+                bounds_sql = (
+                    f"(SELECT MIN({ts_col}) FROM {tbl}), "
+                    f"(SELECT MAX({ts_col}) FROM {tbl})"
+                    if ts_col else "NULL, NULL"
+                )
+                row_count, oldest, newest = conn.execute(
+                    f"SELECT (SELECT COUNT(*) FROM {tbl}), {bounds_sql}"
+                ).fetchone()
                 result.append({
                     "table":       tbl,
                     "rows":        row_count,
-                    "size_bytes":  size_bytes,
+                    "size_bytes":  sizes[tbl],
                     "oldest":      oldest,
                     "newest":      newest,
                     "expires":     expires,
                     "retain_days": ret_days,
                 })
 
-        # Backup status — use effective config (DB overrides env var)
-        backup_path, backup_retain = self.get_effective_backup_config()
-        backup_info: dict = {"enabled": False, "path": None, "files": []}
-        if backup_path:
-            backup_info["enabled"] = True
-            backup_info["path"]    = str(backup_path)
-            backup_info["retain"]  = backup_retain
-            if backup_path.exists():
-                files = sorted(backup_path.glob("adsb_backup_*.db"), reverse=True)
-                backup_info["files"] = [
-                    {
-                        "name":  f.name,
-                        "size_bytes": f.stat().st_size,
-                        "date":  f.name[12:22],   # YYYY-MM-DD from filename
-                    }
-                    for f in files
-                ]
-
         return {
             "db_size_bytes": db_size,
             "tables": result,
-            "backup": backup_info,
+            "backup": self.query_backup_status(),
         }
+
+    def query_backup_status(self) -> dict:
+        """List backups using the effective backup configuration."""
+        backup_path, backup_retain = self.get_effective_backup_config()
+        if not backup_path:
+            return {"enabled": False, "path": None, "files": []}
+
+        files = []
+        for backup in sorted(backup_path.glob("adsb_backup_*.db"), reverse=True):
+            try:
+                size_bytes = backup.stat().st_size
+            except FileNotFoundError:
+                continue  # A concurrent backup can prune the file.
+            files.append({
+                "name": backup.name,
+                "size_bytes": size_bytes,
+                "date": backup.name[12:22],  # YYYY-MM-DD from filename
+            })
+        return {"enabled": True, "path": str(backup_path), "retain": backup_retain, "files": files}
 
     # ------------------------------------------------------------------
     # Notification prefs and watchlist
@@ -3753,7 +3951,7 @@ class StatsDB:
             json.dumps(model.ci_provenance or {}, separators=(",", ":"), sort_keys=True),
             model.ci_config_epoch, model.ci_retired_config_epoch, model.ci_solve_epoch,
             model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts,
-            model.unresolvable_reason, model.unresolvable_updated_ts,
+            model.unresolvable_reason, model.unresolvable_updated_ts, model.verified_period_s,
         )
 
     def upsert_radar_iid(self, model) -> None:
@@ -3779,8 +3977,8 @@ class StatsDB:
                      ci_valid, ci_quality, ci_provenance,
                      ci_config_epoch, ci_retired_config_epoch, ci_solve_epoch,
                      manual_lat, manual_lon, manual_note, manual_updated_ts,
-                     unresolvable_reason, unresolvable_updated_ts)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     unresolvable_reason, unresolvable_updated_ts, verified_period_s)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(iid) DO UPDATE SET
                     resolution_mode  = excluded.resolution_mode,
                     status           = excluded.status,
@@ -3821,7 +4019,8 @@ class StatsDB:
                     manual_note      = excluded.manual_note,
                     manual_updated_ts = excluded.manual_updated_ts,
                     unresolvable_reason = excluded.unresolvable_reason,
-                    unresolvable_updated_ts = excluded.unresolvable_updated_ts
+                    unresolvable_updated_ts = excluded.unresolvable_updated_ts,
+                    verified_period_s = excluded.verified_period_s
                 """
                 values = [self._radar_iid_values(model) for model in models]
                 if len(values) == 1:
