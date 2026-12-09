@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { streetTiles } from '../utils/mapTiles'
 import styles from './FlowMapPage.module.css'
 
 
@@ -53,8 +54,8 @@ export default function FlowMapPage() {
       zoomControl: true,
     })
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+    L.tileLayer(streetTiles.url, {
+      ...streetTiles.options,
       maxZoom: 18,
     }).addTo(map)
 

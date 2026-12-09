@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import styles from './RangeHeatmap.module.css'
+import { useOnceVisible } from '../hooks/useOnceVisible'
 
 const NORMAL_CEIL_NM = 250
 const PX_PER_NM      = 2      // canvas rows per 1 nm bucket — scales chart to ~500px
@@ -117,6 +118,7 @@ function drawHeatmap(canvas, data, ceilNm) {
 }
 
 export default function RangeHeatmap() {
+  const [sectionRef, visible] = useOnceVisible()
   const yAxisRef   = useRef(null)
   const heatmapRef = useRef(null)
   const dataRef    = useRef(null)
@@ -138,8 +140,9 @@ export default function RangeHeatmap() {
     if (heatmapRef.current) drawHeatmap(heatmapRef.current, dataRef.current, ceilNm)
   }, [ceilNm])
 
-  // Fetch when hours changes
+  // Start on first visibility and reload when hours changes.
   useEffect(() => {
+    if (!visible) return
     let cancelled = false
     setLoading(true)
     setError(null)
@@ -157,10 +160,10 @@ export default function RangeHeatmap() {
 
     return () => { cancelled = true }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hours])
+  }, [hours, visible])
 
   return (
-    <section className={styles.section}>
+    <section className={styles.section} ref={sectionRef}>
       <div className={styles.titleRow}>
         <h2 className={styles.title}>Range Distribution</h2>
         <div className={styles.controls}>
@@ -188,7 +191,7 @@ export default function RangeHeatmap() {
       </p>
 
       {error   && <div className={styles.status}>Error: {error}</div>}
-      {loading && !error && <div className={styles.status}>Loading…</div>}
+      {visible && loading && !error && <div className={styles.status}>Loading…</div>}
 
       <div className={styles.chartWrap}>
         <canvas

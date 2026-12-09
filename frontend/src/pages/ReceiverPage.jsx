@@ -148,11 +148,42 @@ function ScatterPlot({ days, onDaysChange }) {
   )
 }
 
+// Completed-day summaries are filled progressively on existing installations.
+function useReceiverHistory(url) {
+  const [result, setResult] = useState({ data: null, loading: true, warming: false })
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer
+    let warming = false
+    async function refresh() {
+      try {
+        const response = await fetch(url, { signal: controller.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = await response.json()
+        if (controller.signal.aborted) return
+        warming = response.headers.get('X-History-Warming') === 'true'
+        setResult({ data, loading: false, warming })
+      } catch {
+        if (controller.signal.aborted) return
+        setResult(previous => ({ ...previous, loading: false }))
+      }
+      if (warming) timer = setTimeout(refresh, 60000)
+    }
+    setResult({ data: null, loading: true, warming: false })
+    refresh()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [url])
+  return result
+}
+
 // ---------------------------------------------------------------------------
 // 2. Signal strength percentile bands (dBFS) — coverage edge is the key line
 // ---------------------------------------------------------------------------
 function RangeTrend({ days, onDaysChange }) {
-  const { data, loading } = useFetch(`${API_BASE}/api/coverage/range_trend?days=${days}`)
+  const { data, loading, warming } = useReceiverHistory(`${API_BASE}/api/coverage/range_trend?days=${days}`)
 
   const points = useMemo(() => (data || []).map(d => ({
     label:  d.date,
@@ -165,7 +196,8 @@ function RangeTrend({ days, onDaysChange }) {
       title="Daily max range (nm)"
       controls={<DaySelect value={days} onChange={onDaysChange} options={[30, 90, 180, 365]} />}
     >
-      {!points.length ? <Empty loading={loading} /> : (
+      {warming && <p role="status">Preparing older days. This chart updates automatically.</p>}
+      {!points.length ? (warming ? null : <Empty loading={loading} />) : (
         <ResponsiveContainer width="100%" height={220}>
           <AreaChart data={points} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
             <CartesianGrid stroke="#21262d" />
@@ -744,7 +776,7 @@ function ReceptionCompleteness({ days, onDaysChange }) {
 // 11. Position decode rate
 // ---------------------------------------------------------------------------
 function PositionDecodeRate({ days, onDaysChange }) {
-  const { data, loading } = useFetch(`${API_BASE}/api/history/receiver/position_decode_rate?days=${days}`)
+  const { data, loading, warming } = useReceiverHistory(`${API_BASE}/api/history/receiver/position_decode_rate?days=${days}`)
 
   const chartData = useMemo(() => {
     if (!data?.length) return []
@@ -764,7 +796,8 @@ function PositionDecodeRate({ days, onDaysChange }) {
       title="Position decode rate — ADS-B / MLAT / no position"
       controls={<DaySelect value={days} onChange={onDaysChange} options={[30, 90, 365]} />}
     >
-      {!chartData.length ? <Empty loading={loading} /> : (
+      {warming && <p role="status">Preparing older days. This chart updates automatically.</p>}
+      {!chartData.length ? (warming ? null : <Empty loading={loading} />) : (
         <>
           <ResponsiveContainer width="100%" height={200}>
             <BarChart data={chartData} margin={{ top: 8, right: 12, bottom: 8, left: 8 }}
@@ -798,7 +831,7 @@ function PositionDecodeRate({ days, onDaysChange }) {
 // ---------------------------------------------------------------------------
 // Interrogator codes panel
 // ---------------------------------------------------------------------------
-export function InterrogatorCodes({ streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined }) {
+export function InterrogatorCodes({ streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false }) {
   const [windowSLocal, setWindowSLocal] = useState(600)
   const windowS = windowSProp ?? windowSLocal
   const handleWindowChange = (v) => { setWindowSLocal(v); onWindowSChange?.(v) }
@@ -817,12 +850,12 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
   }, [windowS])
 
   useEffect(() => {
-    if (streamData !== null) { setLoading(false); return }
+    if (managedStream || streamData !== null) return
     setData(null)
     fetchData(true)
     const id = setInterval(() => fetchData(false), 1000)
     return () => clearInterval(id)
-  }, [fetchData, streamData])
+  }, [fetchData, managedStream, streamData])
 
   useEffect(() => {
     if (!streamData) return
@@ -856,7 +889,7 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
       title="DF11 Interrogator Codes (IID)"
       controls={
         <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
-          {streamData !== null ? (
+          {managedStream || streamData !== null ? (
             <>
               <option value={5}>5 s</option>
               <option value={10}>10 s</option>
@@ -958,7 +991,7 @@ const TICK_W    = 2    // px tick width
 const TICK_H    = LANE_H - LANE_PAD * 2  // tick height
 const LIVE_RENDER_HOLDBACK_US = 650_000
 
-export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined }) {
+export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false }) {
   const canvasRef  = useRef(null)
   const lanesRef   = useRef(Array.from({ length: 128 }, (_, iid) => ({
     iid,
@@ -1006,7 +1039,7 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
   }, [windowS])
 
   useEffect(() => {
-    if (streamData) return
+    if (managedStream || streamData) return
     let ws
     let closed = false
 
@@ -1040,7 +1073,7 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
       clearTimeout(retryRef.current)
       ws?.close()
     }
-  }, [ingestInterrogatorPacket, streamData, windowS])
+  }, [ingestInterrogatorPacket, managedStream, streamData, windowS])
 
   useEffect(() => {
     if (!streamData) return
@@ -1182,7 +1215,7 @@ const MAX_BUF      = 60_000 // client-side event cap — matches TimingPage buff
 const TIMING_POLL_FALLBACK_MS = 250
 const STACK_LEVELS = 12
 
-export function MessageTimingPlot({ streamPacket = null }) {
+export function MessageTimingPlot({ streamPacket = null, timingView }) {
   const canvasRef  = useRef(null)
   const bufRef     = useRef([])     // [{seq, arrival_us, df, msg_len}] rolling buffer
   const rafRef     = useRef(null)
@@ -1194,6 +1227,8 @@ export function MessageTimingPlot({ streamPacket = null }) {
   const nowUsRef   = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const [laneOrder, setLaneOrder] = useState(DEFAULT_DF_LANES)
+
+  const hasTimingView = timingView != null
 
   // Polling — only when tab is visible
   useEffect(() => {
@@ -1231,7 +1266,7 @@ export function MessageTimingPlot({ streamPacket = null }) {
   }, [])
 
   useEffect(() => {
-    if (streamPacket) return
+    if (hasTimingView || streamPacket) return
     let ws
     let closed = false
 
@@ -1280,12 +1315,24 @@ export function MessageTimingPlot({ streamPacket = null }) {
       clearInterval(pollRef.current)
       ws?.close()
     }
-  }, [ingestTimingPacket, streamPacket])
+  }, [hasTimingView, ingestTimingPacket, streamPacket])
 
   useEffect(() => {
     if (!streamPacket) return
     ingestTimingPacket(streamPacket)
   }, [ingestTimingPacket, streamPacket])
+
+  useEffect(() => {
+    if (timingView == null) return
+    advanceMonotonicNowUs(nowUsRef, nowUsWallRef, timingView.nowUs)
+    const cutoff = timingView.nowUs - PLOT_WIN_US - LIVE_RENDER_HOLDBACK_US - 500_000
+    bufRef.current = timingView.events.filter(event => event.arrival_us >= cutoff)
+    const observed = new Set(DEFAULT_DF_LANES)
+    for (const event of bufRef.current) observed.add(event.df)
+    const lanes = [...observed].sort((a, b) => a - b)
+    setLaneOrder(previous => previous.length === lanes.length && previous.every((df, index) => df === lanes[index])
+      ? previous : lanes)
+  }, [timingView])
 
   // rAF-driven canvas draw
   useEffect(() => {

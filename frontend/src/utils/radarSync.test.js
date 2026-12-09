@@ -141,6 +141,23 @@ describe('radarSync', () => {
       assert.match(result.explanation, /Operational:/)
     })
 
+    it('uses the current Go candidate stage when the diagnostic fit counts are absent', () => {
+      const result = formatOperationalBlocker({
+        readiness_state: 'bootstrap',
+        go_diagnostic_fit_icao_count: 0,
+        operational_contract: {
+          owner_enabled: true,
+          readiness_state: 'candidate_refining',
+          readiness_reason: 'candidate_refinement_observing',
+          base_period_s: 3.79,
+          candidate_period_s: 3.79,
+        },
+      })
+      assert.equal(result.title, 'Refining period candidate')
+      assert.match(result.explanation, /no period correction/)
+      assert.equal(result.facts.some(fact => fact.label === 'Fit ICAOs'), false)
+    })
+
     it('formats holdover/reacquire blocked', () => {
       const result = formatOperationalBlocker({
         holdover: true,

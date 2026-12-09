@@ -1,0 +1,72 @@
+.panel {
+  --radar-residual-grid: #30363d;
+  --radar-residual-zero: #8b949e;
+  --radar-residual-burst: #58a6ff;
+  --radar-residual-median: #e3b341;
+  margin-top: 1rem;
+  padding: 1.1rem;
+  min-width: 0;
+  border: 1px solid #30363d;
+  border-radius: 0.75rem;
+  background: #0d1117;
+}
+.header, .metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.7rem 1rem;
+}
+.header {
+  justify-content: space-between;
+}
+.header h3, .plot h4 {
+  margin: 0;
+  color: #e6edf3;
+}
+.panel p, .metrics {
+  color: #a1aab6;
+  font-size: 0.85rem;
+}
+.header p, .plot p {
+  margin: 0.3rem 0;
+}
+.header button {
+  border: 1px solid #3d444d;
+  border-radius: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  color: #e6edf3;
+  background: #21262d;
+  cursor: pointer;
+}
+.header button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.metrics, .plots {
+  margin-top: 0.85rem;
+}
+.plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
+  gap: 1rem;
+}
+.plot {
+  min-width: 0;
+}
+.plot :global(.recharts-text) {
+  fill: #a1aab6;
+  font-size: 0.72rem;
+}
+.tooltip {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid #3d444d;
+  border-radius: 0.35rem;
+  background: #161b22;
+  color: #e6edf3;
+  font-size: 0.8rem;
+}
+.note {
+  margin-bottom: 0;
+}

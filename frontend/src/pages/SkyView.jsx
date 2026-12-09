@@ -2,11 +2,11 @@ import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import styles from './SkyView.module.css'
 import { EMERGENCY_SQUAWKS } from '../utils/squawks'
 import { useAircraftFilter } from '../hooks/useAircraftFilter'
+import { useLiveTracks } from '../hooks/useLiveTracks'
 import { signalColour } from '../utils/signal'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
 
 const FEET_PER_NM      = 6076.115
-const TRACK_POLL_MS    = 5000
 const CANVAS_SIZE      = 600
 const MARGIN           = 44    // pixels around the polar disc for labels
 const HOVER_RADIUS_PX  = 15   // max distance to register a hover/click
@@ -89,7 +89,7 @@ export default function SkyView({ snapshot, onSelectIcao }) {
   const horizonCanvasRef  = useRef(null)
 
   // ── Track / hit data ────────────────────────────────────────────────
-  const tracksRef          = useRef({})
+  const tracks             = useLiveTracks()
   const hoverRef           = useRef(null)
   const hitboxesRef        = useRef([])
   const horizonHoverRef    = useRef(null)
@@ -125,20 +125,6 @@ export default function SkyView({ snapshot, onSelectIcao }) {
       .then(d => { if (d?.points) setHistData(d) })
       .catch(() => {})
   }, [histMode, histHours])
-
-  // ── Poll track history every 5 s ────────────────────────────────────
-  useEffect(() => {
-    let cancelled = false
-    const fetchTracks = async () => {
-      try {
-        const res = await fetch('/api/tracks')
-        if (res.ok && !cancelled) tracksRef.current = await res.json()
-      } catch { /* backend not ready */ }
-    }
-    fetchTracks()
-    const id = setInterval(fetchTracks, TRACK_POLL_MS)
-    return () => { cancelled = true; clearInterval(id) }
-  }, [])
 
   // ── Filtered aircraft & operator colour map ──────────────────────────
   const baseAircraft = snapshot?.aircraft ?? []
@@ -241,7 +227,6 @@ export default function SkyView({ snapshot, onSelectIcao }) {
     }
 
     // Trails
-    const tracks = tracksRef.current
     Object.values(tracks).forEach(points => {
       if (points.length < 2) return
       const last = points[points.length - 1]
@@ -293,7 +278,7 @@ export default function SkyView({ snapshot, onSelectIcao }) {
       hitboxes.push({ icao: ac.icao, x: pos.x, y: pos.y, ac })
     })
     hitboxesRef.current = hitboxes
-  }, [snapshot, filter, colorMode, typeGroup, typeCode])
+  }, [snapshot, filter, colorMode, typeGroup, typeCode, tracks])
 
   // ── Horizon canvas draw ──────────────────────────────────────────────
   useEffect(() => {
@@ -432,7 +417,6 @@ export default function SkyView({ snapshot, onSelectIcao }) {
     }
 
     // ── Trails ─────────────────────────────────────────────────────────
-    const tracks = tracksRef.current
     Object.values(tracks).forEach(points => {
       if (points.length < 2) return
       const last = points[points.length - 1]
@@ -487,7 +471,7 @@ export default function SkyView({ snapshot, onSelectIcao }) {
       hitboxes.push({ icao: ac.icao, x: pos.x, y: pos.y, ac })
     })
     horizonHitboxesRef.current = hitboxes
-  }, [snapshot, maxElev, horizonScale, filter, colorMode, terrainRanges, histData, typeGroup, typeCode])
+  }, [snapshot, maxElev, horizonScale, filter, colorMode, terrainRanges, histData, typeGroup, typeCode, tracks])
 
   // ── Pointer helpers ──────────────────────────────────────────────────
   const canvasCoords = (e, canvasEl) => {
