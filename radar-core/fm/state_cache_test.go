@@ -140,14 +140,31 @@ func TestSnapshotDetailsReturnsOneIIDGeneration(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		st.positions.append(validFrameEstimate(i))
 	}
+	outlier := validFrameEstimate(12)
+	outlier.Lat += 2
+	st.positions.append(outlier)
 	state.perIID[5] = st
 
 	fmState, estimates := state.SnapshotDetails(5)
-	if fmState == nil || len(estimates) != 12 {
+	if fmState == nil || len(estimates) != 13 {
 		t.Fatalf("combined snapshot missing data: state=%+v estimates=%d", fmState, len(estimates))
 	}
 	if fmState.AccumulatedFramePositions != uint32(len(estimates)) || fmState.SolveEpoch != 7 {
 		t.Fatalf("combined snapshot generation mismatch: state=%+v estimates=%d", fmState, len(estimates))
+	}
+	var inliers uint32
+	for _, estimate := range estimates {
+		if estimate.CentroidMembership == "inlier" {
+			inliers++
+		}
+	}
+	if inliers == 0 || inliers != fmState.CentroidInliers || estimates[12].CentroidMembership != "outlier" {
+		t.Fatalf("frame membership disagrees with centroid: %d inliers, final frame %q", inliers, estimates[12].CentroidMembership)
+	}
+	if len(fmState.CentroidFrameMembership) != len(estimates) ||
+		fmState.CentroidFrameMembership[0] != estimates[0].SweepStartUS ||
+		fmState.CentroidFrameMembership[12] != -outlier.SweepStartUS {
+		t.Fatalf("live FM message lost snapshot membership: %v", fmState.CentroidFrameMembership)
 	}
 	estimates[0].Lat = 0
 	_, again := state.SnapshotDetails(5)

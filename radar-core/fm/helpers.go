@@ -474,6 +474,8 @@ type centroidResult struct {
 	Lat, Lon, SigmaCombinedM           float64
 	NTotal, NStage0Survivors, NInliers int
 	RejectionCounts                    map[string]int
+	inlierSweepStarts                  map[float64]struct{}
+	signedSweepStarts                  []float64
 }
 type centroidFrame struct {
 	e            FrameEstimate
@@ -571,7 +573,22 @@ func computeCentroidSpans(first, second []FrameEstimate, recvLat, recvLon float6
 	}
 	px, py, sig := finalWeightedMean(in)
 	lat, lon := enuToLatlon(px, py, recvLat, recvLon)
-	return centroidResult{Available: true, Lat: lat, Lon: lon, SigmaCombinedM: sig, NTotal: n, NStage0Survivors: len(surv), NInliers: len(in), RejectionCounts: rej}
+	inlierSweepStarts := make(map[float64]struct{}, len(in))
+	for _, frame := range in {
+		inlierSweepStarts[frame.e.SweepStartUS] = struct{}{}
+	}
+	signedSweepStarts := make([]float64, 0, n)
+	for _, frame := range frames {
+		start := frame.e.SweepStartUS
+		if start <= 0 {
+			continue
+		}
+		if _, inlier := inlierSweepStarts[start]; !inlier {
+			start = -start
+		}
+		signedSweepStarts = append(signedSweepStarts, start)
+	}
+	return centroidResult{Available: true, Lat: lat, Lon: lon, SigmaCombinedM: sig, NTotal: n, NStage0Survivors: len(surv), NInliers: len(in), RejectionCounts: rej, inlierSweepStarts: inlierSweepStarts, signedSweepStarts: signedSweepStarts}
 }
 func weightedCentroid(in []centroidFrame) (float64, float64) {
 	tw, sx, sy := 0.0, 0.0, 0.0

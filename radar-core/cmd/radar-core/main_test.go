@@ -163,8 +163,8 @@ func TestBuildBurstContextCopiesInputsAndPreservesFreshnessBoundaries(t *testing
 			if math.Abs(ctx.position.AgeS-tc.age.Seconds()) > 1e-6 {
 				t.Fatalf("AgeS=%.9f want %.9f", ctx.position.AgeS, tc.age.Seconds())
 			}
-			if !ctx.bearingPresent {
-				t.Fatal("bearing not captured for raw position")
+			if ctx.bearingPresent {
+				t.Fatal("receiver geometry must not supply a radar beam bearing")
 			}
 			if ctx.activeAircraft != 23 {
 				t.Fatalf("activeAircraft=%d want 23", ctx.activeAircraft)
@@ -1806,5 +1806,47 @@ func BenchmarkOnRadarEventBurstFiring(b *testing.B) {
 			msg.ArrivalUS = base + msg.ArrivalUS
 			e.onRadarEvent(&msg)
 		}
+	}
+}
+
+func TestVerifiedPopulationPhasePublishesWithoutNewPeriodCandidate(t *testing.T) {
+	snap := iid.DebugSnapshot{
+		BasePeriodS: 4, OperationalEffectivePeriodS: 4.012,
+		OperationalPeriodSource: "go_refined_retained", VerifiedPopulationPhase: true,
+		SyncPresent: true, SyncUsable: true, SyncPhaseEpochUS: 1e6, SyncPhaseOffsetDeg: 12,
+	}
+	readiness := deriveGoReadinessFieldsFromSnapshot(&snap, true, false, goHysteresisDiagnostics{Decision: "passed"})
+	got := buildOperationalIIDState(61, 1, 50, &snap, readiness, true)
+	if !got.Operational || got.PhaseAuthority != "go_runtime" || got.OperationalPeriodS == nil || *got.OperationalPeriodS != 4.012 {
+		t.Fatalf("population phase publication did not preserve the verified rate: %+v", got)
+	}
+}
+
+func TestStatusSnapshotDistinguishesUnobservedSyncEvidence(t *testing.T) {
+	e := newEngine()
+	state := iid.NewIIDState(7)
+	e.states[7] = state
+
+	iidPayload := func() map[string]interface{} {
+		return e.buildStatusSnapshotPayload()["iids"].(map[string]interface{})["7"].(map[string]interface{})
+	}
+	if _, ok := iidPayload()["sync_evidence"]; ok {
+		t.Fatal("sync evidence exported before sync exists")
+	}
+
+	state.Sync = iid.NewSyncState(7, 4.0, 0.0, 0.0, 1.0)
+	state.Sync.CandidateInternalGateFirstFailed = "fit_span"
+	evidence := iidPayload()["sync_evidence"].(map[string]interface{})
+	if got := evidence["candidate_first_failed_gate"]; got != "fit_span" {
+		t.Fatalf("candidate gate = %v, want fit_span", got)
+	}
+	if _, ok := evidence["positioned_aircraft"]; ok {
+		t.Fatal("positioned aircraft count exported before an epoch attempt")
+	}
+	state.Sync.UpdateEpochAttempts = 1
+	state.Sync.LastUpdateEpochPositionedAircraftCount = 3
+	evidence = iidPayload()["sync_evidence"].(map[string]interface{})
+	if got := evidence["positioned_aircraft"]; got != 3 {
+		t.Fatalf("positioned aircraft = %v, want 3", got)
 	}
 }

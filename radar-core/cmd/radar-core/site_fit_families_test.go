@@ -1,0 +1,240 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"math"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
+)
+
+// Synthetic geometry only; not any real receiver or radar.
+var famRx = [2]float64{50, 10}
+
+func famTurn(lat1, lon1, lat2, lon2 float64) float64 {
+	a, b, c, d := lat1*math.Pi/180, lon1*math.Pi/180, lat2*math.Pi/180, lon2*math.Pi/180
+	turn := math.Atan2(math.Sin(d-b)*math.Cos(c),
+		math.Cos(a)*math.Sin(c)-math.Sin(a)*math.Cos(c)*math.Cos(d-b)) / (2 * math.Pi)
+	if turn < 0 {
+		turn++
+	}
+	return turn
+}
+
+type famRadar struct{ lat, lon, period float64 }
+
+// feedSharedCode feeds one IID with bursts from radars sharing its code, and
+// fixes for the static aircraft every 2 s, on a common wall clock.
+func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float64, base time.Time) {
+	rng := rand.New(rand.NewSource(7))
+	type plane struct {
+		icao     uint32
+		lat, lon float64
+	}
+	var planes []plane
+	for i := 0; i < 40; i++ {
+		planes = append(planes, plane{uint32(0xA00000 + i), 50.5 + rng.Float64()*2, 9.5 + rng.Float64()*3})
+	}
+	start := float64(base.UnixNano()) / 1e9
+	for _, p := range planes {
+		for t := 0.0; t <= seconds+10; t += 2 {
+			s.observePosition(p.icao, p.lat, p.lon, start+t)
+		}
+	}
+	type burst struct {
+		icao uint32
+		t    float64
+	}
+	var bursts []burst
+	for _, r := range radars {
+		phase := rng.Float64() * r.period
+		for _, p := range planes {
+			delay := (sitefit.DistanceKM(r.lat, r.lon, p.lat, p.lon) + sitefit.DistanceKM(p.lat, p.lon, famRx[0], famRx[1])) / 299792.458
+			for n := 0; float64(n)*r.period < seconds; n++ {
+				if rng.Float64() > 0.7 {
+					continue
+				}
+				bursts = append(bursts, burst{p.icao, float64(n)*r.period + phase + r.period*famTurn(r.lat, r.lon, p.lat, p.lon) + delay})
+			}
+		}
+	}
+	for _, b := range bursts {
+		if b.t < 0 || b.t > seconds {
+			continue
+		}
+		// The burst's own time is the anchor, so its wall time is exact.
+		s.observeBurst(iid, b.icao, (b.t+1000)*1e6, (b.t+1000)*1e6, base.Add(time.Duration(b.t*float64(time.Second))))
+	}
+}
+
+func readFamilyLog(t *testing.T, path string) (discovery []discoveryRecord, families []familyRecord) {
+	t.Helper()
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		var kind struct{ Kind string }
+		if err := json.Unmarshal(scanner.Bytes(), &kind); err != nil {
+			t.Fatal(err)
+		}
+		switch kind.Kind {
+		case "discovery":
+			var d discoveryRecord
+			if err := json.Unmarshal(scanner.Bytes(), &d); err != nil {
+				t.Fatal(err)
+			}
+			discovery = append(discovery, d)
+		case "family":
+			var f familyRecord
+			if err := json.Unmarshal(scanner.Bytes(), &f); err != nil {
+				t.Fatal(err)
+			}
+			families = append(families, f)
+		}
+	}
+	return discovery, families
+}
+
+func TestFamilyShadowDisabled(t *testing.T) {
+	for _, tc := range [][2]string{{"", "1"}, {"log", ""}, {"log", "0"}} {
+		if s := newFamilyShadow(tc[0], tc[1]); s != nil {
+			t.Fatalf("expected disabled for %v", tc)
+		}
+	}
+	var s *familyShadow
+	s.observePosition(1, 50, 10, 1)
+	s.observeBurst(1, 1, 1, 1, time.Now())
+	s.clear(1)
+}
+
+func TestFamilyInterpolate(t *testing.T) {
+	fixes := []famFix{{10, 50, 10}, {12, 52, 12}, {30, 53, 13}}
+	if lat, lon, ok := interpolate(fixes, 11); !ok || math.Abs(lat-51) > 1e-9 || math.Abs(lon-11) > 1e-9 {
+		t.Fatalf("midpoint %v %v %v", lat, lon, ok)
+	}
+	for _, at := range []float64{9, 31, 20} { // before, after, inside a gap over the limit
+		if _, _, ok := interpolate(fixes, at); ok {
+			t.Fatalf("time %v must not resolve", at)
+		}
+	}
+}
+
+func TestFamilyShadowBoundsMemory(t *testing.T) {
+	s := newFamilyShadow("unused", "1")
+	now := time.Now()
+	for i := 0; i < famRingMax+10; i++ {
+		s.observeBurst(3, 1, float64(i), 0, now)
+	}
+	if n := len(s.iids[3].bursts); n > famRingMax {
+		t.Fatalf("ring holds %d", n)
+	}
+	for i := 0; i < famFixMax+50; i++ {
+		s.observePosition(9, 50, 10, float64(i)*2)
+	}
+	if n := len(s.fixes[9]); n > famFixMax {
+		t.Fatalf("fix history holds %d", n)
+	}
+	s.observePosition(9, 51, 11, 1) // out of order: ignored
+	if last := s.fixes[9][len(s.fixes[9])-1]; last.lat != 50 {
+		t.Fatalf("out-of-order fix kept: %+v", last)
+	}
+}
+
+func TestFamilyShadowForgetsSilentAircraft(t *testing.T) {
+	s := newFamilyShadow("unused", "1")
+	for icao := uint32(1); icao <= 500; icao++ {
+		s.observePosition(icao, 50, 10, 100)
+	}
+	later := 100 + famFixAge.Seconds() + 2*famFixSweepS
+	s.observePosition(9999, 50, 10, later)
+	if n := len(s.fixes); n != 1 {
+		t.Fatalf("%d aircraft kept after they went silent, want 1", n)
+	}
+	s.observePosition(9999, 50, 10, later+5)
+	if _, ok := s.fixes[9999]; !ok {
+		t.Fatal("a reporting aircraft was dropped")
+	}
+}
+
+func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1")
+	base := time.Unix(1_800_000_000, 0)
+	radars := []famRadar{{51.3, 11.7, 4.0}, {49.2, 8.4, 5.3}}
+	feedSharedCode(s, 7, radars, 300, base)
+
+	if _, ok := s.due(base); !ok {
+		t.Fatal("expected the IID to be due")
+	}
+	if _, ok := s.due(base.Add(time.Minute)); ok {
+		t.Fatal("searched again before the interval")
+	}
+	s.prepare(7, famRx, base)
+	if len(s.queue) != 2 {
+		t.Fatalf("expected two jobs, got %d", len(s.queue))
+	}
+	for _, job := range s.queue {
+		s.fit(job)
+	}
+	discovery, families := readFamilyLog(t, path)
+	if len(discovery) != 1 || discovery[0].Positioned < famMinBursts {
+		t.Fatalf("discovery: %+v", discovery)
+	}
+	if len(families) != 2 {
+		t.Fatalf("expected two family records, got %d", len(families))
+	}
+	for _, f := range families {
+		if !f.Usable {
+			t.Fatalf("period %.3f not usable: %+v", f.PeriodS, f.Result)
+		}
+		best := math.Inf(1)
+		for _, r := range radars {
+			best = min(best, sitefit.DistanceKM(f.Fit.Lat, f.Fit.Lon, r.lat, r.lon))
+		}
+		if best > 1 {
+			t.Fatalf("period %.3f fitted %.2f km from the nearest radar", f.PeriodS, best)
+		}
+	}
+}
+
+func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1")
+	base := time.Unix(1_800_000_000, 0)
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0}}, 300, base)
+	s.due(base)
+	s.prepare(7, famRx, base)
+	if len(s.queue) == 0 {
+		t.Fatal("expected a job")
+	}
+	s.clear(7)
+	for _, job := range s.queue {
+		s.fit(job)
+	}
+	if _, families := readFamilyLog(t, path); len(families) != 0 {
+		t.Fatalf("a cleared IID must not log fits: %+v", families)
+	}
+}
+
+func TestFamilyShadowReceiverChangeDropsBursts(t *testing.T) {
+	s := newFamilyShadow("unused", "1")
+	base := time.Unix(1_800_000_000, 0)
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0}}, 60, base)
+	s.snapshot(7, famRx)
+	if len(s.iids[7].bursts) == 0 {
+		t.Fatal("bursts must survive a snapshot at the same receiver")
+	}
+	s.snapshot(7, [2]float64{51, 10})
+	if len(s.iids[7].bursts) != 0 {
+		t.Fatal("a moved receiver must drop earlier bursts")
+	}
+}

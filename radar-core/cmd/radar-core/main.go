@@ -207,6 +207,9 @@ type engine struct {
 	accumulators               map[uint8]*frame.Accumulator // per IID; mutation guarded by burstMu
 	fmState                    *fm.State
 	fmQueue                    chan *protocol.FrameReady
+	siteTrace                  *siteAcquisitionTrace
+	siteFit                    *siteFitShadow
+	siteFamilies               *familyShadow
 	revisions                  map[uint8]uint32 // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
@@ -259,6 +262,9 @@ func newEngine() *engine {
 		accumulators:               make(map[uint8]*frame.Accumulator),
 		fmState:                    fm.NewState(rcconfig.Get().ReceiverLat, rcconfig.Get().ReceiverLon, rcconfig.Get().HasReceiver),
 		fmQueue:                    make(chan *protocol.FrameReady, 256),
+		siteTrace:                  configuredSiteAcquisitionTrace(os.Getenv("RADAR_CORE_SITE_TRACE_PATH"), os.Getenv("RADAR_CORE_SITE_TRACE_IIDS")),
+		siteFit:                    newSiteFitShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH")),
+		siteFamilies:               newFamilyShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH"), os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES")),
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
 		positions:                  iid.NewPositionCache(),
@@ -401,7 +407,11 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	b, ok := e.builders[msg.IID]
 	if !ok {
+		traceIID := e.siteTrace.enabledFor(msg.IID)
 		b = burst.NewBuilderWithDiagnostics(msg.IID, e.syncDeepDiagnosticsEnabled || e.exports != nil)
+		if traceIID {
+			b.EnableRawReplyTrace()
+		}
 		e.builders[msg.IID] = b
 	}
 	s, ok := e.states[msg.IID]
@@ -412,6 +422,9 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	acc, ok := e.accumulators[msg.IID]
 	if !ok {
 		acc = frame.New(msg.IID, e.writer, e.positions)
+		if e.siteTrace.enabledFor(msg.IID) {
+			acc.EnableFamilyTrace()
+		}
 		acc.SetFrameReadyOutputEnabled(rcconfig.Get().FrameReadyOutputEnabled)
 		acc.ObserveStage = e.profiler.Observe
 		acc.OnFrameEmitted = func(frameMsg *protocol.FrameReady) {
@@ -456,6 +469,13 @@ func (e *engine) processFiredBursts(
 	for i := range fired {
 		f := &fired[i]
 		tBurst := time.Now()
+		var trace *frame.BurstTraceContext
+		if e.siteTrace.enabledFor(s.IID) {
+			trace = &frame.BurstTraceContext{
+				Before: s.VerifiedFrameTimingForTrace(),
+				Burst:  *f,
+			}
+		}
 		tAddBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
 		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
@@ -483,8 +503,14 @@ func (e *engine) processFiredBursts(
 			f.SignalDBFS,
 			s.FrameStateSnapshot(f.ICAO),
 			ctx.position,
+			trace,
 		)
 		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
+		if e.siteFamilies != nil {
+			if anchor, ok := e.burstAnchors[s.IID]; ok {
+				e.siteFamilies.observeBurst(s.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received)
+			}
+		}
 		tExport := time.Now()
 		e.recordObservationExports(f, &ctx)
 		e.profiler.Observe("observation_export", time.Since(tExport))
@@ -513,11 +539,13 @@ func (e *engine) buildBurstContext(
 		familyEligibility: burstFamilyEligibility(s, f.ICAO),
 		wallTS:            float64(now.UnixNano()) / 1e9,
 	}
-	if ctx.receiverPresent && position.Present {
+	lat, lon, generation := e.fmState.BeamOrigin(s.IID, ctx.wallTS)
+	origin := s.UseBeamOrigin(iid.BeamOrigin{Lat: lat, Lon: lon, Generation: generation})
+	if origin.Generation != 0 && position.Present {
 		ctx.bearingPresent = true
 		ctx.bearingDeg = bearingDeg(
-			ctx.receiverLat,
-			ctx.receiverLon,
+			origin.Lat,
+			origin.Lon,
 			position.Lat,
 			position.Lon,
 		)
@@ -536,6 +564,9 @@ func (e *engine) maybeObserveDF11Verification(
 	if ctx.position.AgeS > 8.0 {
 		return
 	}
+	if ctx.familyEligibility != iid.FamilyIneligible && s.ObserveSparsePhase(f.CentroidUS, f.ICAO, ctx.bearingDeg) {
+		e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
+	}
 	if ctx.familyEligibility != iid.FamilyEligible {
 		return
 	}
@@ -552,6 +583,9 @@ func (e *engine) maybeUpdateSync(
 	syncQ, refICAO := s.SyncSnapshot()
 	_ = syncQ
 	if refICAO == nil || *refICAO != f.ICAO {
+		return
+	}
+	if !ctx.bearingPresent {
 		return
 	}
 
@@ -575,10 +609,7 @@ func (e *engine) maybeUpdateSync(
 		effectiveAircraftCount = 1
 	}
 
-	phaseOffsetDeg := 0.0
-	if ctx.bearingPresent {
-		phaseOffsetDeg = ctx.bearingDeg
-	}
+	phaseOffsetDeg := ctx.bearingDeg
 	s.UpdateSyncEpochWithInputDiagnostics(
 		f.CentroidUS,
 		phaseOffsetDeg,
@@ -856,9 +887,14 @@ func (e *engine) recordSweepFrame(frameMsg *protocol.FrameReady) {
 
 func (e *engine) onPositionUpdate(msg *protocol.PositionUpdate) {
 	e.positions.Update(msg.ICAO, msg.Lat, msg.Lon, msg.AltFt, msg.TS)
+	e.siteFamilies.observePosition(msg.ICAO, msg.Lat, msg.Lon, msg.TS)
 }
 
 func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
+	if strings.HasPrefix(msg.Key, "IID_VERIFIED_MODEL:") {
+		e.restoreVerifiedModel(msg)
+		return
+	}
 	e.burstMu.Lock()
 	defer e.burstMu.Unlock()
 	if strings.HasPrefix(msg.Key, "IID_BASE_PERIOD_S:") {
@@ -881,8 +917,23 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 			e.states[iidNum] = s
 		}
 		e.mapMu.Unlock()
+		previousBase := s.BasePeriodSnapshot()
 		if s.SetBasePeriod(period) {
-			e.fmState.Reset(iidNum)
+			_, _, siteGeneration := e.fmState.BeamOrigin(iidNum, 0)
+			familyChanged := previousBase > 0 &&
+				math.Abs(period-previousBase) > 0.01*math.Max(period, previousBase)
+			if siteGeneration == 0 || familyChanged {
+				e.fmState.Reset(iidNum)
+			}
+			if familyChanged {
+				e.siteFit.clear(iidNum)
+			}
+			if familyChanged && siteGeneration != 0 {
+				e.writer.SendFMState(&protocol.FMState{
+					MsgType: protocol.MsgFMState, IID: iidNum,
+					Quality: "family_changed", ConfigEpoch: siteGeneration,
+				})
+			}
 		}
 		e.emitIIDState(iidNum, s, 0)
 		slog.Info("radar-core: IID DF base period updated", "iid", iidNum, "base_period_s", period)
@@ -908,6 +959,55 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 		e.fmState.SetReceiver(cfg.ReceiverLat, cfg.ReceiverLon)
 	}
 	slog.Info("radar-core: config updated", "key", msg.Key)
+}
+
+func (e *engine) restoreVerifiedModel(msg *protocol.ConfigUpdate) {
+	number, err := strconv.ParseUint(strings.TrimPrefix(msg.Key, "IID_VERIFIED_MODEL:"), 10, 8)
+	if err != nil {
+		return
+	}
+	value := func(key string) (float64, bool) {
+		switch fields := msg.Value.(type) {
+		case map[string]interface{}:
+			return numericConfigValue(fields[key])
+		case map[interface{}]interface{}:
+			return numericConfigValue(fields[key])
+		default:
+			return 0, false
+		}
+	}
+	iidNum := uint8(number)
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	e.mapMu.Lock()
+	state := e.states[iidNum]
+	if state == nil {
+		state = iid.NewIIDState(iidNum)
+		e.states[iidNum] = state
+	}
+	e.mapMu.Unlock()
+	base, _ := value("base_period_s")
+	if base > 0 && !math.IsInf(base, 0) && state.BasePeriodSnapshot() == 0 {
+		state.SetBasePeriod(base)
+	}
+	currentBase := state.BasePeriodSnapshot()
+	if base > 0 && currentBase > 0 &&
+		math.Abs(base-currentBase) > 0.01*math.Max(base, currentBase) {
+		return
+	}
+	if period, ok := value("verified_period_s"); ok {
+		state.RestoreVerifiedRate(base, period)
+	}
+	lat, hasLat := value("lat")
+	lon, hasLon := value("lon")
+	cep, hasCEP := value("cep_m")
+	at, hasTimestamp := value("site_verified_at")
+	inliers, _ := value("site_inliers")
+	if hasLat && hasLon && hasCEP && hasTimestamp &&
+		e.fmState.RestoreSite(iidNum, lat, lon, cep, at, int(inliers)) {
+		e.writer.SendFMState(e.fmState.Snapshot(iidNum))
+	}
+	e.emitIIDState(iidNum, state, 0)
 }
 
 func numericConfigValue(v interface{}) (float64, bool) {
@@ -1280,6 +1380,24 @@ func (e *engine) buildStatusSnapshotPayload() map[string]interface{} {
 		}
 		if snap.SyncPresent {
 			iidPayload["sync_period_s"] = snap.SyncPeriodS
+			evidence := map[string]interface{}{
+				"candidate_first_failed_gate": snap.CandidateInternalGateFirstFailed,
+				"fit_observations":            snap.FitEpochObservationCount,
+				"df11_state":                  snap.GoDF11VerificationState,
+				"df11_sample_count":           snap.GoDF11VerificationSampleCount,
+			}
+			if snap.UpdateEpochAttempts > 0 {
+				evidence["positioned_aircraft"] = snap.LastUpdateEpochPositionedAircraftCount
+				evidence["reference_position_age_s"] = snap.LastUpdateEpochRefPosAgeS
+			}
+			if snap.VerifiedPopulationPhase {
+				evidence["phase_verified_at"] = snap.SyncLastUpdatedUnix
+				evidence["phase_path"] = "population"
+				if snap.VerifiedSparsePhase {
+					evidence["phase_path"] = "sparse"
+				}
+			}
+			iidPayload["sync_evidence"] = evidence
 		}
 		if acc, ok := accumulators[iidNum]; ok {
 			accDiag := acc.Diagnostics()
@@ -1841,6 +1959,7 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 						"n_contributing_arcs": est.NContributingArcs,
 						"azimuth_spread_deg":  est.AzimuthSpreadDeg,
 						"weight":              est.Weight,
+						"centroid_membership": est.CentroidMembership,
 					})
 				}
 				iidPayload["frame_positions"] = framePositions
@@ -1905,6 +2024,8 @@ func (e *engine) onResetIID(msg *protocol.ResetIID) {
 		a.Reset()
 	}
 	e.fmState.Reset(msg.IID)
+	e.siteFit.clear(msg.IID)
+	e.siteFamilies.clear(msg.IID)
 	if e.exports != nil {
 		e.exports.ResetIID(msg.IID)
 	}
@@ -2040,6 +2161,9 @@ func deriveGoPrimitiveReadinessFromSnapshot(snap *iid.DebugSnapshot, syncPresent
 			BlockingGate: "go_readiness.go_sync_state_present",
 		}
 		return fields, false, fields.Reason
+	}
+	if snap.VerifiedPopulationPhase {
+		return goReadinessFields{}, true, "go_verified_population_phase"
 	}
 	if syncHoldover || !snap.GoSyncUsableHoldoverOK {
 		reason := snap.ReacquireFirstFailedGate
@@ -2185,6 +2309,10 @@ func deriveGoReadinessFieldsFromSnapshot(snap *iid.DebugSnapshot, syncPresent bo
 	if fields, gateReady, _ := deriveGoPrimitiveReadinessFromSnapshot(snap, syncPresent, syncHoldover); !gateReady {
 		return fields
 	}
+	// Sparse phase has already been confirmed on independent later bursts.
+	if snap.VerifiedSparsePhase {
+		return goReadinessFields{State: "operational", Reason: "go_verified_sparse_phase"}
+	}
 	switch hysteresis.Decision {
 	case "pending":
 		return goReadinessFields{
@@ -2199,9 +2327,13 @@ func deriveGoReadinessFieldsFromSnapshot(snap *iid.DebugSnapshot, syncPresent bo
 			BlockingGate: "go_readiness_hysteresis",
 		}
 	case "passed":
+		reason := "go_runtime_operational"
+		if snap.VerifiedPopulationPhase {
+			reason = "go_verified_population_phase"
+		}
 		return goReadinessFields{
 			State:        "operational",
-			Reason:       "go_runtime_operational",
+			Reason:       reason,
 			BlockingGate: "",
 		}
 	}
@@ -2269,6 +2401,9 @@ func buildOperationalIIDState(
 		periodAuthority = "holdover"
 		syncAuthority = "holdover"
 		phaseAuthority = "holdover"
+	}
+	if ownerEnabled && snap.OperationalEffectivePeriodS > 0 && snap.OperationalPeriodSource == "go_refined_retained" {
+		periodAuthority = "go_refined"
 	}
 	phaseBasis := "unavailable"
 	var phaseEpochUS, phaseOffsetDeg *float64
@@ -2909,12 +3044,32 @@ func snapQualityEffectiveValue(snap *iid.DebugSnapshot) *float64 {
 }
 
 func (e *engine) runFMWorker(stop <-chan struct{}) {
+	if e.siteTrace != nil {
+		go e.runSiteTraceExport(stop)
+	}
+	if e.siteFit != nil {
+		go e.siteFit.run(stop)
+	}
+	if e.siteFamilies != nil {
+		go e.siteFamilies.run(stop)
+	}
 	for {
 		select {
 		case <-stop:
 			return
 		case frameMsg := <-e.fmQueue:
-			frameResult, state := e.fmState.ProcessFrame(frameMsg)
+			var receiver *fm.ReceiverGeometry
+			traced := e.siteTrace.enabledFor(frameMsg.IID)
+			if traced || e.siteFit != nil {
+				receiver = new(fm.ReceiverGeometry)
+			}
+			frameResult, state := e.fmState.ProcessFrameWithReceiver(frameMsg, receiver)
+			if receiver != nil && frameResult != nil {
+				if traced {
+					e.siteTrace.record(frameMsg, frameResult, *receiver)
+				}
+				e.siteFit.add(frameMsg, *receiver, time.Now())
+			}
 			if frameResult != nil {
 				e.writer.SendFMFrameResult(frameResult)
 			}
@@ -2949,7 +3104,11 @@ func (e *engine) analyseAllIIDs() {
 
 	for iidNum, s := range states {
 		records := s.TakeIfDirty()
+		expired := s.ExpireVerifiedPhase(rcclock.UnixSeconds())
 		if records == nil {
+			if expired {
+				e.emitIIDState(iidNum, s, uint16(minInt(s.BurstRecordCount(), 65535)))
+			}
 			continue
 		}
 

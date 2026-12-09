@@ -1,0 +1,334 @@
+// Package sitefit estimates a stationary radar site from many sweeps at once.
+//
+// For a candidate site every aircraft in a sweep implies a beam phase
+// (arrival time less its turn fraction and path delay). The correct site makes
+// those phases agree within each sweep. It is a port of the offline experiment
+// that was validated against saved sites; distances are km and times seconds.
+package sitefit
+
+import (
+	"math"
+	"slices"
+
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+)
+
+const (
+	earthDiameterKM = 12742.0
+	lightKMS        = 299792.458
+	capS            = 0.09 // capped absolute loss
+
+	maxAircraft     = 24
+	minObservations = 3
+
+	halfLat = 4.0 // search half-widths around the receiver (about 445 km)
+	halfLon = 6.5
+	gridKM  = 8.0
+	starts  = 24
+
+	agreeKM = 2.0
+	goodS   = 0.06
+)
+
+type vec struct{ x, y, z float64 }
+
+func (a vec) dot(b vec) float64 { return a.x*b.x + a.y*b.y + a.z*b.z }
+
+func unit(lat, lon float64) vec {
+	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
+	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
+	return vec{cosLat * cosLon, cosLat * sinLon, sinLat}
+}
+
+// site is a candidate position with its local east and north axes.
+type site struct{ up, east, north vec }
+
+func newSite(lat, lon float64) site {
+	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
+	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
+	return site{
+		up:    vec{cosLat * cosLon, cosLat * sinLon, sinLat},
+		east:  vec{-sinLon, cosLon, 0},
+		north: vec{-sinLat * cosLon, -sinLat * sinLon, cosLat},
+	}
+}
+
+func chordKM(a, b vec) float64 {
+	x, y, z := a.x-b.x, a.y-b.y, a.z-b.z
+	return earthDiameterKM * math.Asin(math.Min(1, math.Sqrt(x*x+y*y+z*z)/2))
+}
+
+// DistanceKM is the great-circle distance between two positions.
+func DistanceKM(lat1, lon1, lat2, lon2 float64) float64 {
+	return chordKM(unit(lat1, lon1), unit(lat2, lon2))
+}
+
+type aircraft struct {
+	pos vec
+	t   float64 // arrival relative to the reference, receive path removed
+}
+
+// Sweep is one rotation's usable observations.
+type Sweep struct {
+	period       float64
+	rxLat, rxLon float64
+	aircraft     []aircraft
+}
+
+// Aircraft is the number of aircraft kept from the frame.
+func (s Sweep) Aircraft() int { return len(s.aircraft) }
+
+// Receiver is the receiver position the sweep was timed at.
+func (s Sweep) Receiver() (float64, float64) { return s.rxLat, s.rxLon }
+
+func finite(values ...float64) bool {
+	for _, v := range values {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// NewSweep copies what the fit needs from a frame. Large frames are thinned
+// evenly, always keeping the reference.
+func NewSweep(frame *protocol.FrameReady, rxLat, rxLon float64) (Sweep, bool) {
+	s := Sweep{period: frame.PeriodS, rxLat: rxLat, rxLon: rxLon}
+	if !finite(frame.PeriodS, frame.RefArrivalUS, frame.RefLat, frame.RefLon) || frame.PeriodS <= 0 {
+		return s, false
+	}
+	receiver := unit(rxLat, rxLon)
+	all := make([]aircraft, 0, len(frame.Observations)+1)
+	add := func(lat, lon, arrivalUS float64) {
+		if !finite(lat, lon, arrivalUS) {
+			return
+		}
+		pos := unit(lat, lon)
+		all = append(all, aircraft{pos, (arrivalUS-frame.RefArrivalUS)/1e6 - chordKM(pos, receiver)/lightKMS})
+	}
+	add(frame.RefLat, frame.RefLon, frame.RefArrivalUS)
+	for _, o := range frame.Observations {
+		add(o.Lat, o.Lon, o.ArrivalUS)
+	}
+	if len(all) < minObservations+1 {
+		return s, false
+	}
+	s.aircraft = thin(all)
+	return s, true
+}
+
+// thin keeps maxAircraft evenly spaced entries, always including the first
+// and last.
+func thin(all []aircraft) []aircraft {
+	if len(all) <= maxAircraft {
+		return all
+	}
+	kept := make([]aircraft, maxAircraft)
+	for i := range kept {
+		kept[i] = all[i*(len(all)-1)/(maxAircraft-1)]
+	}
+	return kept
+}
+
+// wrap folds a phase into [0, period).
+func wrap(v, period float64) float64 { return v - period*math.Floor(v/period) }
+
+// phases writes each aircraft's implied beam phase, within [0, period), for
+// both directions.
+func (s *Sweep) phases(at site, cw, ccw []float64) {
+	for i, a := range s.aircraft {
+		turn := math.Atan2(a.pos.dot(at.east), a.pos.dot(at.north)) / (2 * math.Pi)
+		base := a.t - chordKM(a.pos, at.up)/lightKMS
+		cw[i] = wrap(base-s.period*turn, s.period)
+		if ccw != nil {
+			ccw[i] = wrap(base+s.period*turn, s.period)
+		}
+	}
+}
+
+// medoid returns the phase with the smallest capped circular distance to the
+// others, and that summed distance. Phases must be within [0, period), which
+// keeps this inner loop free of a general remainder.
+func medoid(r []float64, period float64) (float64, float64) {
+	best, bestSum := 0.0, math.Inf(1)
+	for _, c := range r {
+		sum := 0.0
+		for _, v := range r {
+			d := math.Abs(v - c)
+			if d > period/2 {
+				d = period - d
+			}
+			sum += min(d, capS)
+			if sum >= bestSum {
+				break
+			}
+		}
+		if sum < bestSum {
+			best, bestSum = c, sum
+		}
+	}
+	return best, bestSum
+}
+
+// loss is the mean per-aircraft capped timing disagreement over all sweeps.
+func loss(sweeps []Sweep, lat, lon float64, dir int) float64 {
+	at := newSite(lat, lon)
+	var cw, ccw [maxAircraft]float64
+	total := 0.0
+	for i := range sweeps {
+		s := &sweeps[i]
+		n := len(s.aircraft)
+		r := cw[:n]
+		s.phases(at, cw[:n], ccw[:n])
+		if dir < 0 {
+			r = ccw[:n]
+		}
+		_, sum := medoid(r, s.period)
+		total += sum / float64(n)
+	}
+	return total / float64(len(sweeps))
+}
+
+// Fit is one site estimate.
+type Fit struct {
+	Lat     float64 `json:"lat"`
+	Lon     float64 `json:"lon"`
+	Dir     int     `json:"dir"`
+	LossS   float64 `json:"loss_s"`
+	AtBound bool    `json:"at_bound"`
+}
+
+type candidate struct {
+	value, lat, lon float64
+	dir             int
+}
+
+func steps(low, high, step float64) []float64 {
+	out := make([]float64, int(math.Ceil((high-low)/step)))
+	for i := range out {
+		out[i] = low + float64(i)*step
+	}
+	return out
+}
+
+// coarse evaluates a grid centred on the receiver in both rotation directions.
+func coarse(sweeps []Sweep) []candidate {
+	rlat, rlon := sweeps[0].rxLat, sweeps[0].rxLon
+	lats := steps(rlat-halfLat, rlat+halfLat, gridKM/111.2)
+	lons := steps(rlon-halfLon, rlon+halfLon, gridKM/(111.2*math.Cos(rlat*math.Pi/180)))
+	all := make([]candidate, 0, 2*len(lats)*len(lons))
+	var cw, ccw [maxAircraft]float64
+	for _, lat := range lats {
+		for _, lon := range lons {
+			at := newSite(lat, lon)
+			var sum [2]float64
+			for i := range sweeps {
+				s := &sweeps[i]
+				n := len(s.aircraft)
+				s.phases(at, cw[:n], ccw[:n])
+				_, a := medoid(cw[:n], s.period)
+				_, b := medoid(ccw[:n], s.period)
+				sum[0] += a / float64(n)
+				sum[1] += b / float64(n)
+			}
+			all = append(all,
+				candidate{sum[0] / float64(len(sweeps)), lat, lon, 1},
+				candidate{sum[1] / float64(len(sweeps)), lat, lon, -1})
+		}
+	}
+	slices.SortFunc(all, func(a, b candidate) int {
+		switch {
+		case a.value < b.value:
+			return -1
+		case a.value > b.value:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return all[:min(starts, len(all))]
+}
+
+// Solve fits one site to the sweeps: coarse grid, then local refinement.
+func Solve(sweeps []Sweep) Fit {
+	best := Fit{LossS: math.Inf(1)}
+	for _, c := range coarse(sweeps) {
+		point, value := nelderMead(func(p [2]float64) float64 { return loss(sweeps, p[0], p[1], c.dir) },
+			[3][2]float64{{c.lat, c.lon}, {c.lat + 0.05, c.lon}, {c.lat, c.lon + 0.08}})
+		if value < best.LossS {
+			best = Fit{Lat: point[0], Lon: point[1], Dir: c.dir, LossS: value}
+		}
+	}
+	best.AtBound = math.Abs(best.Lat-sweeps[0].rxLat) > halfLat-0.15 ||
+		math.Abs(best.Lon-sweeps[0].rxLon) > halfLon-0.25
+	return best
+}
+
+// timingShare is the fraction of aircraft whose phase lies within goodS of the
+// phase implied by the other aircraft in the same sweep.
+func timingShare(sweeps []Sweep, fit Fit) float64 {
+	at := newSite(fit.Lat, fit.Lon)
+	var cw, ccw [maxAircraft]float64
+	good, total := 0, 0
+	for i := range sweeps {
+		s := &sweeps[i]
+		n := len(s.aircraft)
+		r := cw[:n]
+		s.phases(at, cw[:n], ccw[:n])
+		if fit.Dir < 0 {
+			r = ccw[:n]
+		}
+		others := make([]float64, 0, n)
+		for j, v := range r {
+			others = append(append(others[:0], r[:j]...), r[j+1:]...)
+			if math.Abs(math.Remainder(v-center(others, s.period), s.period)) <= goodS {
+				good++
+			}
+			total++
+		}
+	}
+	return float64(good) / float64(total)
+}
+
+// center refines the medoid with the median offset of its inliers.
+func center(values []float64, period float64) float64 {
+	c, _ := medoid(values, period)
+	var inliers []float64
+	for _, v := range values {
+		if d := math.Remainder(v-c, period); math.Abs(d) < capS {
+			inliers = append(inliers, d)
+		}
+	}
+	if len(inliers) == 0 {
+		return c
+	}
+	slices.Sort(inliers)
+	n := len(inliers)
+	return c + (inliers[(n-1)/2]+inliers[n/2])/2
+}
+
+// Result is a fit with the evidence for trusting it.
+type Result struct {
+	Fit         Fit     `json:"fit"`
+	FirstHalf   Fit     `json:"first_half"`
+	SecondHalf  Fit     `json:"second_half"`
+	HalvesKM    float64 `json:"halves_km"`
+	TimingShare float64 `json:"timing_share"`
+	// Usable means repeatable, not proven accurate: the estimate is inside the
+	// search area and the two chronological halves agree.
+	Usable bool `json:"usable"`
+}
+
+// Evaluate fits all sweeps and each chronological half. Sweeps must be in time
+// order and share one receiver position; at least two are required.
+func Evaluate(sweeps []Sweep) (Result, bool) {
+	if len(sweeps) < 2 {
+		return Result{}, false
+	}
+	half := len(sweeps) / 2
+	r := Result{Fit: Solve(sweeps), FirstHalf: Solve(sweeps[:half]), SecondHalf: Solve(sweeps[half:])}
+	r.HalvesKM = DistanceKM(r.FirstHalf.Lat, r.FirstHalf.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon)
+	r.TimingShare = timingShare(sweeps, r.Fit)
+	r.Usable = !r.Fit.AtBound && r.HalvesKM <= agreeKM
+	return r, true
+}
