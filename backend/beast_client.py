@@ -40,7 +40,9 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
     chunk_timings.append(sample)
 
 class BeastClient:
-    def __init__(self, host: str, port: int, on_message: Callable[[dict], None]):
+    def __init__(self, host: str, port: int, on_message: Callable[[dict], None],
+                 name: str = "Beast"):
+        self._name = name  # says in the log which stream a line is about
         self._host = host
         self._port = port
         self._on_message = on_message
@@ -60,19 +62,19 @@ class BeastClient:
             try:
                 await self._connect_and_read()
             except asyncio.TimeoutError:
-                log.warning("Beast stream timed out (no data for 30s) – retrying")
+                log.warning("Beast stream timed out: %s (no data for 30s) – retrying", self._name)
             except (ConnectionRefusedError, OSError) as exc:
-                log.warning("Beast connection failed (%s:%s): %s – retrying in 5 s", 
-                            self._host, self._port, exc)
+                log.warning("Beast connection failed: %s (%s:%s): %s – retrying in 5 s",
+                            self._name, self._host, self._port, exc)
                 await asyncio.sleep(5)
             except Exception as exc:
-                log.error("Unexpected error in Beast client: %s – retrying in 5 s", exc)
+                log.error("Unexpected error in Beast client: %s: %s – retrying in 5 s", self._name, exc)
                 await asyncio.sleep(5)
 
     async def _connect_and_read(self) -> None:
-        log.info("Connecting to Beast stream at %s:%s", self._host, self._port)
+        log.info("Connecting to Beast stream: %s at %s:%s", self._name, self._host, self._port)
         reader, writer = await asyncio.open_connection(self._host, self._port)
-        log.info("Beast stream connected")
+        log.info("Beast stream connected: %s", self._name)
         self._buf.clear()
         try:
             while self._running:

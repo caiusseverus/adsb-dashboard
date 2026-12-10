@@ -175,9 +175,11 @@ _cast_enabled_cache_ts: float = 0.0
 # background thread drains the queue calling state.process_message().  This
 # keeps all pyModeS decode work off the asyncio event loop so TCP reads and
 # WebSocket broadcasts are never starved.
-# Bounded at 5000: if the decoder falls behind, drop new arrivals rather than
-# accumulating stale messages that would be decoded minutes late.
-_MSG_QUEUE_MAX = 5000
+# A feed can pause for a few seconds and then deliver its backlog at once: up to
+# 15,000 messages in about a second in recorded traffic.  The queue must hold that.
+# It stays bounded (about 7 s of busy traffic): if the decoder falls behind for
+# good, drop new arrivals rather than decode stale messages ever later.
+_MSG_QUEUE_MAX = 20_000
 _msg_queue: queue.Queue = queue.Queue(maxsize=_MSG_QUEUE_MAX)
 _DECODE_SENTINEL = object()   # placed on queue to signal the decoder thread to exit
 _decoder_thread: threading.Thread | None = None
@@ -584,7 +586,7 @@ async def _beast_runner() -> None:
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
 
-    client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, on_message)
+    client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, on_message, name="receiver")
     await client.run()
 
 
@@ -596,7 +598,7 @@ async def _mlat_runner(name: str, host: str, port: int) -> None:
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
 
-    client = BeastClient(host, port, on_mlat_message)
+    client = BeastClient(host, port, on_mlat_message, name=f"MLAT {name}")
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
     await client.run()
 
