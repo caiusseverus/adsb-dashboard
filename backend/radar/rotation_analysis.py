@@ -1,3 +1,10 @@
+"""Rotation period analysis for one IID.
+
+The Go worker has its own copy in ``radar-core/iid/rotation.go``. Change both
+together: tests on each side read ``radar-core/testdata/rotation_periods.json``
+and must agree with it.
+"""
+
 from __future__ import annotations
 
 import statistics
@@ -10,6 +17,8 @@ from .models import BurstRecord, RotationModel
 
 _MIN_BURSTS = 4
 _SERIES_CLUSTER_TOLERANCE = 0.12
+# Covers the spread that aircraft motion causes, but not a second radar 1 % away.
+_FAMILY_PERIOD_WINDOW = 0.004
 
 
 def analyse_icao(bursts: list[dict]) -> dict | None:
@@ -202,6 +211,7 @@ def _evaluate_base_candidate(candidate: float, icao_results: dict[str, dict], to
                 "multiplier": nearest_int,
                 "folded_period_s": best_match["period_s"] / nearest_int,
                 "detection_rate": detection_rate,
+                "support": best_match["n_intervals"] * detection_rate,
                 "method": "median",
                 "snap_info": None,
             }
@@ -274,6 +284,39 @@ def _evaluate_base_candidate(candidate: float, icao_results: dict[str, dict], to
     }
 
 
+def _weighted_median(members: list[tuple[float, float]]) -> float:
+    """Return the median of (value, weight) pairs, or the midpoint of a tie."""
+    members = sorted(members)
+    half = sum(weight for _, weight in members) / 2
+    reached = 0.0
+    for index, (value, weight) in enumerate(members):
+        reached += weight
+        if abs(reached - half) <= 1e-9 and index + 1 < len(members):
+            return (value + members[index + 1][0]) / 2
+        if reached > half:
+            return value
+    return members[-1][0]
+
+
+def _family_period(members: list[tuple[float, float]]) -> float:
+    """Return the period the best-supported group of (period, support) agrees on.
+
+    Each aircraft's own motion shifts the period it shows. One aircraft's value
+    is therefore no better than another's, and the winning candidate tends to
+    be the most extreme of them.
+    """
+    middle = _weighted_median(members)
+
+    def near(centre: float) -> list[tuple[float, float]]:
+        return [m for m in members if abs(m[0] - centre) <= _FAMILY_PERIOD_WINDOW * centre]
+
+    centre = min(
+        (period for period, _ in members),
+        key=lambda p: (-round(sum(weight for _, weight in sorted(near(p))), 6), abs(p - middle), p),
+    )
+    return _weighted_median(near(centre))
+
+
 def _fold_harmonics(icao_results: dict[str, dict], tolerance: float = 0.05) -> dict:
     """Detect and fold missed-sweep harmonics into the dominant period."""
     if not icao_results:
@@ -306,7 +349,7 @@ def _fold_harmonics(icao_results: dict[str, dict], tolerance: float = 0.05) -> d
     evaluations.sort(
         key=lambda item: (
             item["direct_count"],
-            item["support_weight"],
+            round(item["support_weight"], 6),
             item["folded_count"],
             -len(item["residual"]),
             -item["dominant_period_s"],
@@ -314,8 +357,19 @@ def _fold_harmonics(icao_results: dict[str, dict], tolerance: float = 0.05) -> d
         reverse=True,
     )
     best = evaluations[0]
+    # Aircraft matched by the fallbacks carry no period of their own, only the
+    # candidate's, so they do not vote.
+    members = [
+        (entry["folded_period_s"], entry["support"])
+        for entry in best["folded"].values()
+        if entry["method"] == "median"
+    ]
+    period = _family_period(members) if members else best["dominant_period_s"]
+    for entry in best["folded"].values():
+        if entry["method"] != "median":
+            entry["folded_period_s"] = period
     return {
-        "dominant_period_s": best["dominant_period_s"],
+        "dominant_period_s": period,
         "folded": best["folded"],
         "residual": best["residual"],
         "support_weight": best["support_weight"],
