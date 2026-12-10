@@ -56,10 +56,9 @@ const (
 	accumMinInlierPairCircles        = 6
 	accumMinInlierPairCirclesRelaxed = 4
 	accumRelaxedMinSupportScore      = 1.1
-	accumRelaxedMaxPairwiseRMSDeg    = 25.0
-	accumMinSupportScore             = 0.8
+	accumMinSupportScore             = 0.4
 	accumMinSupportDominanceRatio    = 1.25
-	accumMaxPairwiseRMSDeg           = 35.0
+	accumMaxPairwiseRMSDeg           = 5.0
 	accumGeomDomMinMemberCount       = 6
 	accumGeomDomMinMemberRatio       = 2.0
 	accumGeomDomMinWeightRatio       = 1.5

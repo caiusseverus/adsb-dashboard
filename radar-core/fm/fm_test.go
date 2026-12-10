@@ -1,17 +1,50 @@
 package fm
 
 import (
+	"encoding/json"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
-func TestClassifyFrameForAccumulationMatchesPythonReducedArcTier(t *testing.T) {
-	r := &SolveResult{CentroidUncertaintyKM: 6.0, NInlierPairCircles: 5, BestClusterSupportScore: 1.2, SupportDominanceRatio: 1.4, PairwiseWeightedRMSDeg: 20.0}
-	rej, tier := classifyFrameForAccumulation(r)
-	if rej != "" || tier != "accepted_reduced_arc_high_quality" {
-		t.Fatalf("got rejection=%q tier=%q", rej, tier)
+func TestFrameAcceptanceMatchesSharedCases(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/frame_acceptance.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name          string  `json:"name"`
+		CEPKM         float64 `json:"cep_km"`
+		Inliers       int     `json:"inliers"`
+		Support       float64 `json:"support"`
+		Dominance     float64 `json:"dominance"`
+		RMSDeg        float64 `json:"rms_deg"`
+		Members       int     `json:"members"`
+		SecondMembers int     `json:"second_members"`
+		MemberRatio   float64 `json:"member_ratio"`
+		WeightRatio   float64 `json:"weight_ratio"`
+		Reason        string  `json:"reason"`
+		Tier          string  `json:"tier"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			reason, tier := classifyFrameForAccumulation(&SolveResult{
+				CentroidUncertaintyKM: c.CEPKM, NInlierPairCircles: c.Inliers, BestClusterSupportScore: c.Support,
+				SupportDominanceRatio: c.Dominance, PairwiseWeightedRMSDeg: c.RMSDeg, ClusterMemberCount: c.Members,
+				SecondClusterMemberCount: c.SecondMembers, MemberDominanceRatio: c.MemberRatio, WeightDominanceRatio: c.WeightRatio,
+			})
+			if reason != c.Reason || tier != c.Tier {
+				t.Fatalf("got %q %q, want %q %q", reason, tier, c.Reason, c.Tier)
+			}
+		})
 	}
 }
 
