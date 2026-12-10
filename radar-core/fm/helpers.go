@@ -119,37 +119,35 @@ func filterCandidates(cands []intersectionCandidate, selected []scoredCircle) []
 	return out
 }
 
+// buildClusters groups circle crossings that lie within radius of each other.
+// Members are always summed in candidate order, so that the weights the solver
+// ranks on do not depend on how neighbours are found.
 func buildClusters(cands []intersectionCandidate, radius float64) []cluster {
-	neighborhoods := []cluster{}
-	for idx, center := range cands {
-		members := []intersectionCandidate{}
-		for _, c := range cands {
-			if math.Hypot(c.XKM-center.XKM, c.YKM-center.YKM) <= radius {
-				members = append(members, c)
-			}
-		}
-		tw := 0.0
-		for _, m := range members {
+	neighborhoods := make([]cluster, 0, len(cands))
+	grid := newCandidateGrid(cands, radius)
+	for _, center := range cands {
+		members := grid.within(center.XKM, center.YKM, radius)
+		tw, mx, my := 0.0, 0.0, 0.0
+		var contrib arcSet
+		for _, i := range members {
+			m := &cands[i]
 			tw += m.Weight
+			mx += m.XKM * m.Weight
+			my += m.YKM * m.Weight
+			contrib.add(m.ArcI)
+			contrib.add(m.ArcJ)
 		}
 		if tw <= 0 {
 			continue
 		}
-		mx, my := 0.0, 0.0
-		contrib := map[int]struct{}{}
-		for _, m := range members {
-			mx += m.XKM * m.Weight
-			my += m.YKM * m.Weight
-			contrib[m.ArcI] = struct{}{}
-			contrib[m.ArcJ] = struct{}{}
-		}
 		mx /= tw
 		my /= tw
 		ss := 0.0
-		for _, m := range members {
+		for _, i := range members {
+			m := &cands[i]
 			ss += m.Weight * (sq(m.XKM-mx) + sq(m.YKM-my))
 		}
-		neighborhoods = append(neighborhoods, cluster{MeanXKM: mx, MeanYKM: my, RMSKM: math.Sqrt(ss / tw), TotalWeight: tw, MemberCount: len(members), Contributing: contrib, Sources: []int{idx}})
+		neighborhoods = append(neighborhoods, cluster{MeanXKM: mx, MeanYKM: my, RMSKM: math.Sqrt(ss / tw), TotalWeight: tw, MemberCount: len(members), Contributing: contrib})
 	}
 	sort.Slice(neighborhoods, func(i, j int) bool {
 		if neighborhoods[i].TotalWeight != neighborhoods[j].TotalWeight {
@@ -163,8 +161,8 @@ func buildClusters(cands []intersectionCandidate, radius float64) []cluster {
 	merged := []cluster{}
 	for _, c := range neighborhoods {
 		into := -1
-		for i, kept := range merged {
-			if sameLobeMetrics(c, kept, radius).mergeLike {
+		for i := range merged {
+			if mergeLike(&c, &merged[i], radius) {
 				into = i
 				break
 			}
@@ -178,10 +176,7 @@ func buildClusters(cands []intersectionCandidate, radius float64) []cluster {
 		if c.TotalWeight > kept.TotalWeight || (math.Abs(c.TotalWeight-kept.TotalWeight) < 1e-9 && c.MemberCount > kept.MemberCount) {
 			dom, other = c, kept
 		}
-		for k := range other.Contributing {
-			dom.Contributing[k] = struct{}{}
-		}
-		dom.Sources = append(dom.Sources, other.Sources...)
+		dom.Contributing.union(other.Contributing)
 		merged[into] = dom
 	}
 	return merged
@@ -193,20 +188,29 @@ func sameLobeMetrics(a, b cluster, radius float64) lobe {
 	sep := math.Hypot(a.MeanXKM-b.MeanXKM, a.MeanYKM-b.MeanYKM)
 	jac, ov := arcOverlap(a.Contributing, b.Contributing)
 	rmsScale := math.Max(math.Max(a.RMSKM, b.RMSKM), 1e-3)
-	mergeLimit := math.Min(clusterMergeMaxKM, math.Max(clusterMergeDistanceFrac*radius, clusterMergeRMSMult*rmsScale))
 	sameLimit := math.Min(sameLobeMaxKM, math.Max(0.6*radius, sameLobeRMSMult*rmsScale))
 	veryClose := sep <= math.Max(1.0, math.Min(a.RMSKM, b.RMSKM))
-	return lobe{mergeLike: sep <= mergeLimit && (jac >= clusterMergeMinJaccard || ov >= clusterMergeMinOverlap), sameLobe: sep <= sameLimit && (jac >= sameLobeMinJaccard || ov >= sameLobeMinOverlap || veryClose)}
+	return lobe{mergeLike: mergeLike(&a, &b, radius), sameLobe: sep <= sameLimit && (jac >= sameLobeMinJaccard || ov >= sameLobeMinOverlap || veryClose)}
 }
-func arcOverlap(a, b map[int]struct{}) (float64, float64) {
-	inter := 0
-	for k := range a {
-		if _, ok := b[k]; ok {
-			inter++
-		}
+
+// mergeLike checks distance before overlap, since most clusters are far apart.
+func mergeLike(a, b *cluster, radius float64) bool {
+	dx, dy := a.MeanXKM-b.MeanXKM, a.MeanYKM-b.MeanYKM
+	if math.Abs(dx) > clusterMergeMaxKM || math.Abs(dy) > clusterMergeMaxKM {
+		return false
 	}
-	union := len(a) + len(b) - inter
-	minS := minInt(len(a), len(b))
+	rmsScale := math.Max(math.Max(a.RMSKM, b.RMSKM), 1e-3)
+	limit := math.Min(clusterMergeMaxKM, math.Max(clusterMergeDistanceFrac*radius, clusterMergeRMSMult*rmsScale))
+	if !(math.Hypot(dx, dy) <= limit) {
+		return false
+	}
+	jac, ov := arcOverlap(a.Contributing, b.Contributing)
+	return jac >= clusterMergeMinJaccard || ov >= clusterMergeMinOverlap
+}
+
+func arcOverlap(a, b arcSet) (float64, float64) {
+	na, nb, inter := a.len(), b.len(), a.intersectionLen(b)
+	union, minS := na+nb-inter, minInt(na, nb)
 	if union <= 0 || minS <= 0 {
 		return 0, 0
 	}
