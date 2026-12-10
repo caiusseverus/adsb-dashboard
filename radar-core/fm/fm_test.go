@@ -27,7 +27,7 @@ func TestSameLobeMetricsMatchPythonFixture(t *testing.T) {
 	}
 }
 
-func TestProcessSyntheticFramePythonParityFixture(t *testing.T) {
+func TestProcessSyntheticFrameFindsTheRadar(t *testing.T) {
 	state := NewState(51.0, -1.0, true)
 	frame := &protocol.FrameReady{MsgType: protocol.MsgFrameReady, IID: 3, FrameIndex: 1, PeriodS: 10, RefICAO: 0xA00001, RefLat: 51.8, RefLon: -1.6, RefArrivalUS: 1_000_000, Quality: "good"}
 	radarLat, radarLon := 51.5, -1.2
@@ -57,18 +57,35 @@ func TestProcessSyntheticFramePythonParityFixture(t *testing.T) {
 	if result == nil || !result.Success || !result.CandidatePosition {
 		t.Fatalf("expected candidate solve, got result=%+v", result)
 	}
-	if result.Lat == nil || math.Abs(*result.Lat-50.8474) > 0.05 {
-		t.Fatalf("lat drifted from Python fixture: got %v", result.Lat)
+	// The Python solver picks a mirror image 105 km away for this frame, turning
+	// the radar backwards, so it is not a reference here.
+	if result.Lat == nil || result.Lon == nil {
+		t.Fatalf("no position in %+v", result)
 	}
-	if result.Lon == nil || math.Abs(*result.Lon-(-0.1180)) > 0.05 {
-		t.Fatalf("lon drifted from Python fixture: got %v", result.Lon)
+	proj := newProjection(radarLat, radarLon)
+	if x, y := proj.toXY(*result.Lat, *result.Lon); math.Hypot(x, y) > 5 {
+		t.Fatalf("radar found %.1f km out, at %.4f, %.4f", math.Hypot(x, y), *result.Lat, *result.Lon)
 	}
 	if fmState == nil || fmState.FramesReachingSolver != 1 || fmState.CandidatePositions != 1 {
 		t.Fatalf("bad fm state: %+v", fmState)
 	}
+	// One good frame is accepted, but is not enough to publish a position.
 	if fmState.Valid || fmState.Quality != "unavailable" || fmState.ConfigEpoch == 0 ||
-		fmState.SolveEpoch != 0 || fmState.LastValidAt != 0 {
-		t.Fatalf("rejected accumulation published valid authority metadata: %+v", fmState)
+		fmState.SolveEpoch != 1 || fmState.LastValidAt != 0 {
+		t.Fatalf("a single accepted frame published valid authority metadata: %+v", fmState)
+	}
+
+	// The same aircraft with arrival times that fit no radar: a candidate comes out, but is rejected.
+	for idx, phase := range []float64{140, 200, 100, 250} {
+		frame.Observations[idx].ArrivalUS = frame.RefArrivalUS + phase/360*frame.PeriodS*1_000_000
+	}
+	_, rejected := NewState(51.0, -1.0, true).ProcessFrame(frame)
+	if rejected == nil || rejected.AccumulationAccepted != 0 || rejected.CandidatePositions != 1 {
+		t.Fatalf("scrambled frame was not a rejected candidate: %+v", rejected)
+	}
+	if rejected.Valid || rejected.Quality != "unavailable" || rejected.ConfigEpoch == 0 ||
+		rejected.SolveEpoch != 0 || rejected.LastValidAt != 0 {
+		t.Fatalf("rejected accumulation published valid authority metadata: %+v", rejected)
 	}
 }
 

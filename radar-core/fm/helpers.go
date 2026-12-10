@@ -734,12 +734,11 @@ func circularSpreadDeg(vals []float64) float64 {
 	}
 	return 360 - maxGap
 }
+
+// angularSep returns the angle between two bearings, 0 to 180 degrees.
+// math.Mod keeps the sign of its first argument, so it cannot wrap a-b here.
 func angularSep(a, b float64) float64 {
-	d := math.Abs(math.Mod(a-b+180, 360) - 180)
-	if d < 0 {
-		return -d
-	}
-	return d
+	return math.Abs(math.Remainder(a-b, 360))
 }
 func rad(v float64) float64 { return v * math.Pi / 180 }
 func deg(v float64) float64 { return v * 180 / math.Pi }
