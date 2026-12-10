@@ -114,6 +114,7 @@ async def get_status() -> dict:
             "RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED": _config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED,
             "RADAR_CORE_PROFILE_METRICS_ENABLED": _config.RADAR_CORE_PROFILE_METRICS_ENABLED,
             "minute_stats_retention_days": _config.MINUTE_STATS_RETENTION_DAYS,
+            "daily_aircraft_seen_retention_days": _config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS,
             "coverage_retention_days":     90,
             "acas_retention_days":         90,
             "ghost_filter_msgs":           _config.GHOST_FILTER_MSGS,

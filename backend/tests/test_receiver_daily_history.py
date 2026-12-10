@@ -119,6 +119,7 @@ def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
 
     monkeypatch.setattr(db_module, "datetime", Noon)
     monkeypatch.setattr(config, "MINUTE_STATS_RETENTION_DAYS", 95)
+    monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 95)
     db.write_coverage_tuples([
         _sample(boundary, "OLD", 100),
         _sample(boundary, "KEPT", 30, second=13 * 3600),
@@ -137,8 +138,29 @@ def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
     assert db.backfill_receiver_history_day()
     assert not db.backfill_receiver_history_day()
     monkeypatch.setattr(config, "MINUTE_STATS_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 30)
     db.prune()
     assert not db.query_position_decode_rate(100)
+
+
+def test_prune_keeps_daily_aircraft_seen_past_the_minute_stats_window(db, monkeypatch):
+    old, older = _day(100), _day(400)
+    _seen(db, old, "KEEP")
+    _seen(db, older, "DROP")
+    monkeypatch.setattr(config, "MINUTE_STATS_RETENTION_DAYS", 30)
+    monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 365)
+
+    db.prune()
+
+    with db._connect() as conn:
+        dates = [r[0] for r in conn.execute("SELECT date FROM daily_aircraft_seen")]
+    assert dates == [old.isoformat()]
+
+    monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 30)
+    # With a 30-day window the 100-day-old row is dropped.
+    db.prune()
+    with db._connect() as conn:
+        assert not conn.execute("SELECT 1 FROM daily_aircraft_seen").fetchall()
 
 
 @pytest.mark.parametrize("late_write", [False, True])
