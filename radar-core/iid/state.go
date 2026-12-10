@@ -1783,6 +1783,7 @@ func reinforce(s *IIDState, model *RotationModel) {
 			s.EffectivePeriodS = s.BasePeriodS
 			s.PeriodDeltaS = 0
 			s.PeriodSource = "df_alignment"
+			s.useRetainedRateWithoutPhaseLocked()
 		}
 
 		// ── Diagnostic: compact rotation period vs DF base ──────────
