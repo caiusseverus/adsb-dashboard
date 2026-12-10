@@ -60,6 +60,9 @@ class LiveSyncState:
     phase_anchor_spread_deg: float | None = None
     phase_anchor_status: str = "unavailable"
     phase_anchor_since_ts: float | None = None
+    # Last time the population fit found the anchor still good.  Freshness is
+    # judged from this: a long-held anchor is not a stale one.
+    phase_anchor_confirmed_ts: float | None = None
     phase_anchor_replacement_reason: str | None = None
     phase_anchor_candidate_count: int = 0
     phase_anchor_no_candidate_reason: str | None = None
