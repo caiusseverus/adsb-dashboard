@@ -177,10 +177,12 @@ class RadarCoreClient:
         self._radar_events_sent_total = 0
         self._radar_event_batches_sent = 0
         self._radar_events_dropped_total = 0
+        self._radar_events_write_failed_total = 0
         self._config_updates_seen_total = 0
         self._config_updates_queued_total = 0
         self._config_updates_sent_total = 0
         self._config_updates_dropped_total = 0
+        self._config_updates_write_failed_total = 0
         self._frame_ready_output_configs_sent_total = 0
         self._operational_refiner_configs_sent_total = 0
         self._position_updates_seen = 0
@@ -445,10 +447,12 @@ class RadarCoreClient:
                 "radar_events_sent_total": self._radar_events_sent_total,
                 "radar_event_batches_sent": self._radar_event_batches_sent,
                 "radar_events_dropped_total": self._radar_events_dropped_total,
+                "radar_events_write_failed_total": self._radar_events_write_failed_total,
                 "config_updates_seen_total": self._config_updates_seen_total,
                 "config_updates_queued_total": self._config_updates_queued_total,
                 "config_updates_sent_total": self._config_updates_sent_total,
                 "config_updates_dropped_total": self._config_updates_dropped_total,
+                "config_updates_write_failed_total": self._config_updates_write_failed_total,
                 "frame_ready_output_configs_sent_total": self._frame_ready_output_configs_sent_total,
                 "operational_refiner_configs_sent_total": self._operational_refiner_configs_sent_total,
                 "position_updates_seen": self._position_updates_seen,
@@ -715,6 +719,12 @@ class RadarCoreClient:
                             self._record_send_metrics_locked(send_item)
             except (OSError, ValueError) as e:
                 log.debug("RadarCoreClient: send error: %s", e)
+                # The item has left the queue and is not retried, so it is lost.
+                with self._stats_lock:
+                    if send_item[0] in {"radar_event", "radar_event_batch"}:
+                        self._radar_events_write_failed_total += self._send_item_event_count(send_item)
+                    elif send_item[0] == "config_update":
+                        self._config_updates_write_failed_total += 1
                 self._drop_connection(generation)
                 next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
 

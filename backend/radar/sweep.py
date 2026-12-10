@@ -138,6 +138,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 _trial_log = logging.getLogger(f"{__name__}.trial")
 _trial_log.setLevel(logging.INFO)
+# Base period changes must reach production logs, where the default is WARNING.
+_period_log = logging.getLogger(f"{__name__}.period")
+_period_log.setLevel(logging.INFO)
+# Most analyses nudge the base by a few ppm. Log once it has moved this far
+# from the last logged value, so that slow drift is still reported.
+_PERIOD_LOG_MIN_FRACTION = 0.001
 _CONSISTENCY_WARNING_THROTTLE_S = 60.0
 
 
@@ -4918,6 +4924,7 @@ class RadarState:
         # update_rotation_models() uses these to skip _analyse_iid_events for
         # IIDs whose event stream has not meaningfully grown since last run.
         self._rotation_analysis_meta: dict[int, tuple[int, float]] = {}
+        self._period_last_logged_by_iid: dict[int, float | None] = {}
         # Dynamic retention observability for burst-record and analysis caps.
         self._burst_record_dynamic_cap_by_iid: dict[int, int] = {}
         self._burst_record_cap_hits_by_iid: dict[int, int] = {}
@@ -12310,6 +12317,7 @@ class RadarState:
                         radar_iid.period_s, radar_iid.verified_period_s
                     )
                     radar_iid.last_updated = model.last_updated or time.time()
+                    self._log_base_period_change_locked(iid, previous_base, radar_iid)
                     config_sink = self.radar_core_config_sink
                     if config_sink is not None and radar_iid.period_s is not None and radar_iid.period_s > 0:
                         try:
@@ -12484,6 +12492,60 @@ class RadarState:
     def get_rotation_model(self, iid: int) -> RadarIID | None:
         with self._lock:
             return self._models.get(iid)
+
+    def _log_base_period_change_locked(
+        self, iid: int, previous_base: float | None, radar_iid: RadarIID
+    ) -> None:
+        base = radar_iid.period_s
+        if base is None:
+            return
+        logged = self._period_last_logged_by_iid.setdefault(iid, previous_base)
+        if logged is not None and abs(base - logged) < logged * _PERIOD_LOG_MIN_FRACTION:
+            return
+        self._period_last_logged_by_iid[iid] = base
+        observed = radar_iid.rotation_model.dominant_period_s if radar_iid.rotation_model else None
+        if logged is None:
+            _period_log.info("IID %d base period set to %.6fs (analysed %s)", iid, base, observed)
+        else:
+            _period_log.info(
+                "IID %d base period %.6fs -> %.6fs (%+.3f%%, analysed %s)",
+                iid, logged, base, (base / logged - 1.0) * 100.0, observed,
+            )
+
+    def get_period_health(self, iid: int) -> dict | None:
+        """Compare the backend's base period with its own analysis and the worker.
+
+        Analysis age comes from the rotation model. ``RadarIID.last_updated`` is
+        also refreshed by the worker's FM state, so it hides a stalled analysis.
+        """
+        with self._lock:
+            model = self._models.get(iid)
+            if model is None:
+                return None
+            base = model.period_s
+            rotation = model.rotation_model
+            analysed_ts = rotation.last_updated if rotation is not None else None
+            analysed = rotation.dominant_period_s if rotation is not None else None
+            contract = dict(self._go_operational_contract_by_iid.get(iid) or {})
+        # Without refinement the operational period is only the base sent back.
+        source = str(contract.get("period_source") or "")
+        if source.startswith("go_refined"):
+            worker = contract.get("operational_period_s")
+        else:
+            worker, source = contract.get("candidate_period_s"), "candidate"
+            # With no candidate yet the worker reports its base unchanged.
+            if worker == contract.get("base_period_s"):
+                worker = None
+        if not worker:
+            worker = source = None
+        return {
+            "analysis_age_s": round(max(0.0, time.time() - analysed_ts), 1) if analysed_ts else None,
+            "base_period_s": base,
+            "analysis_period_s": analysed,
+            "worker_period_s": worker,
+            "worker_period_source": source,
+            "base_vs_worker_pct": round((base / worker - 1.0) * 100.0, 4) if base and worker else None,
+        }
 
     def reset_iid(self, iid: int) -> bool:
         """Clear learned in-memory state for one IID so it can be relearned."""
