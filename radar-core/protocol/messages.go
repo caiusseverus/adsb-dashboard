@@ -488,6 +488,9 @@ type Health struct {
 	WriterLowDepth                   uint32  `codec:"wld"`
 	WriterNormalOldestAgeMS          uint64  `codec:"wna"`
 	WriterLowOldestAgeMS             uint64  `codec:"wla"`
+	// SolverBusyS is the cumulative wall time spent on queued FM frames.
+	// Workers that send it also fill QueueDepth and DropCount.
+	SolverBusyS float64 `codec:"sbs"`
 }
 
 // FMFrameResult is emitted after radar-core solves/adjudicates one sweep frame.

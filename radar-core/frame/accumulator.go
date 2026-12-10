@@ -78,6 +78,10 @@ type stageObservation struct {
 
 const maxStageObservationsPerBurst = 4
 
+// GateEarlyReference counts reference bursts that could have opened the next
+// frame but arrived while the previous one was still open. Each is a lost sweep.
+const GateEarlyReference = "reference_early_frame_open"
+
 // Accumulator manages live frame state for one IID.
 type Accumulator struct {
 	mu               sync.RWMutex
@@ -256,6 +260,9 @@ func (a *Accumulator) onBurstLocked(
 	if icao == refICAO {
 		// Reference aircraft burst — try to open a new frame.
 		if a.frame != nil {
+			if !a.shouldSuppressStart(centroidUS, periodUS) {
+				a.recordGate(GateEarlyReference, icao)
+			}
 			return // frame already open; don't restart mid-sweep
 		}
 		tDominant := time.Now()

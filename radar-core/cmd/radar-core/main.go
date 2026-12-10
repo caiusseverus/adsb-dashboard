@@ -230,6 +230,8 @@ type engine struct {
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
 	framesEmitted atomic.Uint64
+	fmDrops       atomic.Uint32
+	fmBusyNS      atomic.Int64
 
 	snapshotStatusRequestsReceived   atomic.Uint64
 	snapshotStatusRequestsCoalesced  atomic.Uint64
@@ -430,11 +432,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 		acc.OnFrameEmitted = func(frameMsg *protocol.FrameReady) {
 			e.framesEmitted.Add(1)
 			e.recordSweepFrame(frameMsg)
-			select {
-			case e.fmQueue <- frameMsg:
-			default:
-				slog.Warn("radar-core: FM queue full; dropping frame", "iid", frameMsg.IID, "frame", frameMsg.FrameIndex)
-			}
+			e.enqueueFMFrame(frameMsg)
 		}
 		e.accumulators[msg.IID] = acc
 	}
@@ -3043,6 +3041,16 @@ func snapQualityEffectiveValue(snap *iid.DebugSnapshot) *float64 {
 	return &snap.GoDiagnosticQualityEffectiveValue
 }
 
+// enqueueFMFrame hands a frame to the solver without blocking ingest.
+func (e *engine) enqueueFMFrame(frameMsg *protocol.FrameReady) {
+	select {
+	case e.fmQueue <- frameMsg:
+	default:
+		e.fmDrops.Add(1)
+		slog.Warn("radar-core: FM queue full; dropping frame", "iid", frameMsg.IID, "frame", frameMsg.FrameIndex)
+	}
+}
+
 func (e *engine) runFMWorker(stop <-chan struct{}) {
 	if e.siteTrace != nil {
 		go e.runSiteTraceExport(stop)
@@ -3058,6 +3066,7 @@ func (e *engine) runFMWorker(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case frameMsg := <-e.fmQueue:
+			tBusy := time.Now()
 			var receiver *fm.ReceiverGeometry
 			traced := e.siteTrace.enabledFor(frameMsg.IID)
 			if traced || e.siteFit != nil {
@@ -3076,6 +3085,7 @@ func (e *engine) runFMWorker(stop <-chan struct{}) {
 			if state != nil {
 				e.writer.SendFMState(state)
 			}
+			e.fmBusyNS.Add(int64(time.Since(tBusy)))
 		}
 	}
 }
@@ -3187,6 +3197,45 @@ func (e *engine) expireIdleBurstsAt(now time.Time) {
 	}
 }
 
+func (e *engine) buildHealth() *protocol.Health {
+	e.mapMu.RLock()
+	activeIIDs := len(e.builders)
+	e.mapMu.RUnlock()
+	writerHealth := e.writer.HealthSnapshot()
+	return &protocol.Health{
+		MsgType:                          protocol.MsgHealth,
+		UptimeS:                          time.Since(e.start).Seconds(),
+		EventsIn:                         e.eventsIn.Load(),
+		BurstsFired:                      e.burstsFired.Load(),
+		FramesEmitted:                    e.framesEmitted.Load(),
+		QueueDepth:                       uint16(len(e.fmQueue)),
+		DropCount:                        e.fmDrops.Load(),
+		SolverBusyS:                      time.Duration(e.fmBusyNS.Load()).Seconds(),
+		ActiveIIDs:                       uint8(activeIIDs),
+		SnapshotStatusRequestsReceived:   e.snapshotStatusRequestsReceived.Load(),
+		SnapshotStatusRequestsCoalesced:  e.snapshotStatusRequestsCoalesced.Load(),
+		SnapshotStatusRequestsSuperseded: e.snapshotStatusRequestsSuperseded.Load(),
+		SnapshotStatusWorkerStarts:       e.snapshotStatusWorkerStarts.Load(),
+		SnapshotStatusResponsesBuilt:     e.snapshotStatusResponsesBuilt.Load(),
+		SnapshotStatusLastReqReceived:    e.snapshotStatusLastReqReceived.Load(),
+		SnapshotStatusLastReqBuilt:       e.snapshotStatusLastReqBuilt.Load(),
+		SnapshotStatusWriterEnqueued:     writerHealth["status_enqueued_total"],
+		SnapshotStatusWriterStarted:      writerHealth["status_started_total"],
+		SnapshotStatusWriterWritten:      writerHealth["status_written_total"],
+		SnapshotStatusWriterSkipped:      writerHealth["status_skipped_total"],
+		SnapshotStatusWriterDropped:      writerHealth["status_dropped_total"],
+		SnapshotStatusWriterCoalesced:    writerHealth["status_coalesced_total"],
+		SnapshotStatusWriterPending:      uint32(writerHealth["status_pending_responses"]),
+		SnapshotStatusLastReqEnqueued:    uint32(writerHealth["status_last_req_id_enqueued"]),
+		SnapshotStatusLastReqStarted:     uint32(writerHealth["status_last_req_id_started"]),
+		SnapshotStatusLastReqWritten:     uint32(writerHealth["status_last_req_id_written"]),
+		WriterNormalDepth:                uint32(writerHealth["normal_depth"]),
+		WriterLowDepth:                   uint32(writerHealth["low_depth"]),
+		WriterNormalOldestAgeMS:          writerHealth["normal_oldest_age_ms"],
+		WriterLowOldestAgeMS:             writerHealth["low_oldest_age_ms"],
+	}
+}
+
 // runHealthTicker emits a Health message every 10s.
 func (e *engine) runHealthTicker(stop <-chan struct{}) {
 	ticker := time.NewTicker(healthInterval)
@@ -3196,39 +3245,7 @@ func (e *engine) runHealthTicker(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
-			e.mapMu.RLock()
-			activeIIDs := len(e.builders)
-			e.mapMu.RUnlock()
-			writerHealth := e.writer.HealthSnapshot()
-			e.writer.SendHealth(&protocol.Health{
-				MsgType:                          protocol.MsgHealth,
-				UptimeS:                          time.Since(e.start).Seconds(),
-				EventsIn:                         e.eventsIn.Load(),
-				BurstsFired:                      e.burstsFired.Load(),
-				FramesEmitted:                    e.framesEmitted.Load(),
-				ActiveIIDs:                       uint8(activeIIDs),
-				SnapshotStatusRequestsReceived:   e.snapshotStatusRequestsReceived.Load(),
-				SnapshotStatusRequestsCoalesced:  e.snapshotStatusRequestsCoalesced.Load(),
-				SnapshotStatusRequestsSuperseded: e.snapshotStatusRequestsSuperseded.Load(),
-				SnapshotStatusWorkerStarts:       e.snapshotStatusWorkerStarts.Load(),
-				SnapshotStatusResponsesBuilt:     e.snapshotStatusResponsesBuilt.Load(),
-				SnapshotStatusLastReqReceived:    e.snapshotStatusLastReqReceived.Load(),
-				SnapshotStatusLastReqBuilt:       e.snapshotStatusLastReqBuilt.Load(),
-				SnapshotStatusWriterEnqueued:     writerHealth["status_enqueued_total"],
-				SnapshotStatusWriterStarted:      writerHealth["status_started_total"],
-				SnapshotStatusWriterWritten:      writerHealth["status_written_total"],
-				SnapshotStatusWriterSkipped:      writerHealth["status_skipped_total"],
-				SnapshotStatusWriterDropped:      writerHealth["status_dropped_total"],
-				SnapshotStatusWriterCoalesced:    writerHealth["status_coalesced_total"],
-				SnapshotStatusWriterPending:      uint32(writerHealth["status_pending_responses"]),
-				SnapshotStatusLastReqEnqueued:    uint32(writerHealth["status_last_req_id_enqueued"]),
-				SnapshotStatusLastReqStarted:     uint32(writerHealth["status_last_req_id_started"]),
-				SnapshotStatusLastReqWritten:     uint32(writerHealth["status_last_req_id_written"]),
-				WriterNormalDepth:                uint32(writerHealth["normal_depth"]),
-				WriterLowDepth:                   uint32(writerHealth["low_depth"]),
-				WriterNormalOldestAgeMS:          writerHealth["normal_oldest_age_ms"],
-				WriterLowOldestAgeMS:             writerHealth["low_oldest_age_ms"],
-			})
+			e.writer.SendHealth(e.buildHealth())
 		}
 	}
 }
