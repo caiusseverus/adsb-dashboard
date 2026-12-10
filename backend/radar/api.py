@@ -1506,6 +1506,7 @@ async def get_iid_rotation(iid: int):
     try:
         payload = build_iid_rotation_payload(_state, iid)
         if _state is not None:
+            payload["period_health"] = _state.get_period_health(iid)
             payload.update(_control_payload(_state.get_rotation_model(iid)))
         return payload
     finally:
@@ -1861,6 +1862,7 @@ async def get_all_rotation():
             "primary_confidence": _confidence_from_support(model.primary_support_count, PRIMARY_CONFIDENCE_TARGET),
             "secondary_confidence": 0.0,
             "last_updated": model.last_updated,
+            "period_health": _state.get_period_health(iid),
             # FM fields
             "fm_cep_m": model.fm_cep_m,
             "fm_source": model.fm_source,
@@ -3326,6 +3328,13 @@ async def get_iid_pipeline_debug(iid: int):
         radar_core_stats = _radar_core_stats_provider() if _radar_core_stats_provider is not None else {}
         client_stats = radar_core_stats.get("client") or radar_core_stats
         worker_stats = radar_core_stats.get("worker") or {}
+
+        def core_stat(client_key: str, runtime_key: str):
+            # "client" is empty unless deep metrics are on. The same counts are
+            # then only present at the top level, under other names.
+            value = client_stats.get(client_key)
+            return radar_core_stats.get(runtime_key) if value is None else value
+
         latest_health = client_stats.get("latest_health") or {}
         latest_snapshot = client_stats.get("latest_snapshot") or {}
         go_iids = latest_snapshot.get("iids") or {}
@@ -3338,7 +3347,15 @@ async def get_iid_pipeline_debug(iid: int):
         go_frame = (go_iid or {}).get("frame_accumulator") or {}
         go_gate_counts = go_frame.get("gate_counts") or {}
         go_frames_emitted_total = latest_snapshot.get("frames_emitted", latest_health.get("fe"))
-        python_frames_received = client_stats.get("frames_received")
+        if go_frames_emitted_total is None:
+            go_frames_emitted_total = radar_core_stats.get("go_frames_emitted")
+        python_frames_received = core_stat("frames_received", "go_frames_received_by_python")
+        latest_health_age_s = client_stats.get("latest_health_age_s")
+        if latest_health_age_s is None:
+            latest_health_age_s = (radar_core_stats.get("worker_load") or {}).get("health_age_s")
+        latest_snapshot_age_s = client_stats.get("latest_snapshot_age_s")
+        if latest_snapshot_age_s is None:
+            latest_snapshot_age_s = (radar_core_stats.get("snapshot") or {}).get("latest_age_s")
         go_iid_completed = go_frame.get("completed_frames", 0)
         iid_frames = python_debug.get("completed_frame_count", 0)
         frame_ready_seen = bool(iid_frames or go_iid_completed)
@@ -3415,6 +3432,7 @@ async def get_iid_pipeline_debug(iid: int):
                     "candidate_s": contract.get("candidate_period_s"),
                     "operational_s": contract.get("operational_period_s"),
                     "source": contract.get("period_source"),
+                    "health": _state.get_period_health(iid),
                 },
                 "reference": {
                     "icao": contract.get("reference_icao") or (go_iid or {}).get("reference_icao"),
@@ -3480,17 +3498,19 @@ async def get_iid_pipeline_debug(iid: int):
                 "worker_state": worker_stats.get("state"),
                 "worker_started_by_backend": bool(worker_stats.get("started_by_backend", False)),
                 "worker_pid": worker_stats.get("pid"),
-                "client_connected": bool(client_stats.get("connected", False)),
-                "events_sent_to_worker": client_stats.get("events_sent"),
-                "position_updates_sent_to_worker": client_stats.get("position_updates_sent"),
-                "events_dropped_before_send": client_stats.get("events_dropped"),
+                "client_connected": bool(core_stat("connected", "client_connected")),
+                "events_sent_to_worker": core_stat("events_sent", "events_sent_to_worker"),
+                "position_updates_sent_to_worker": core_stat(
+                    "position_updates_sent", "position_updates_sent_to_worker"
+                ),
+                "events_dropped_before_send": core_stat("events_dropped", "events_dropped_before_send"),
                 "frames_received_by_python": python_frames_received,
                 "frames_emitted_total": go_frames_emitted_total,
                 "frame_ready_seen": frame_ready_seen,
                 "go_frames_injected_into_python_total": python_debug.get("go_frames_injected_total"),
                 "go_frame_inject_errors_total": python_debug.get("go_frame_inject_errors_total"),
-                "latest_health_age_s": client_stats.get("latest_health_age_s"),
-                "latest_snapshot_age_s": client_stats.get("latest_snapshot_age_s"),
+                "latest_health_age_s": latest_health_age_s,
+                "latest_snapshot_age_s": latest_snapshot_age_s,
                 "iid_snapshot_available": go_iid is not None,
                 "iid_state": {
                     "status": (go_iid or {}).get("status"),

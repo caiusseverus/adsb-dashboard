@@ -68,6 +68,7 @@ from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
 from radar_core.client import RadarCoreClient
+from radar_core.losses import event_losses, worker_load
 from radar_core.writer_metrics import project_writer_profile
 from radar_core.worker import RadarCoreWorker
 
@@ -343,11 +344,13 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "radar_events_queued_total": int(client_stats.get("radar_events_queued_total", 0)),
         "radar_events_sent_total": int(client_stats.get("radar_events_sent_total", 0)),
         "radar_events_dropped_total": int(client_stats.get("radar_events_dropped_total", 0)),
+        "radar_events_write_failed_total": int(client_stats.get("radar_events_write_failed_total", 0)),
         "radar_event_batches_sent": int(client_stats.get("radar_event_batches_sent", 0)),
         "config_updates_seen_total": int(client_stats.get("config_updates_seen_total", 0)),
         "config_updates_queued_total": int(client_stats.get("config_updates_queued_total", 0)),
         "config_updates_sent_total": int(client_stats.get("config_updates_sent_total", 0)),
         "config_updates_dropped_total": int(client_stats.get("config_updates_dropped_total", 0)),
+        "config_updates_write_failed_total": int(client_stats.get("config_updates_write_failed_total", 0)),
         "event_queue_depth_current": int(client_stats.get("event_queue_depth_current", 0)),
         "event_queue_depth_p95": int(client_stats.get("event_queue_depth_p95", 0)),
         "event_queue_depth_max": int(client_stats.get("event_queue_depth_max", 0)),
@@ -415,6 +418,8 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "position_updates_pending": int(client_stats.get("position_updates_pending", 0)),
         "position_updates_pending_max": int(client_stats.get("position_updates_pending_max", 0)),
         "events_dropped_before_send": int(client_stats.get("events_dropped", 0)),
+        "event_losses": event_losses(_msg_drops, _radar_drops, client_stats),
+        "worker_load": worker_load(client_stats),
         "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
         "go_frames_received_by_python": int(client_stats.get("frames_received", 0)),
