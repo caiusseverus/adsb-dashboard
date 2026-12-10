@@ -3441,7 +3441,10 @@ def test_update_rotation_models_defers_recently_stable_iids(monkeypatch):
     ])
     state._dirty_iids = {7}
     state._models = {
-        7: RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0, last_updated=950.0),
+        7: RadarIID(
+            iid=7, status="SINGLE_RADAR", period_s=4.0,
+            rotation_model=RotationModel(dominant_period_s=4.0, last_updated=950.0),
+        ),
     }
 
     monkeypatch.setattr(sweep_module, "_analyse_iid_events", lambda events: (_ for _ in ()).throw(AssertionError("unexpected reanalysis")))
