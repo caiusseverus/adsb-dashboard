@@ -179,3 +179,26 @@ class TestParseFrames:
         native_client._parse_frames_native(bytes(stream))
 
         assert native_messages == py_messages
+
+
+# ---------------------------------------------------------------------------
+# Stream names in the log
+# ---------------------------------------------------------------------------
+
+def test_log_lines_name_the_stream(monkeypatch, caplog):
+    """Several streams run at once, so a timeout must say which one went quiet."""
+    import asyncio
+    import logging
+
+    client = BeastClient("localhost", 30005, lambda msg: None, name="feed-a")
+
+    async def quiet_stream():
+        client._running = False
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(client, "_connect_and_read", quiet_stream)
+    with caplog.at_level(logging.WARNING, logger="beast_client"):
+        asyncio.run(client.run())
+
+    assert "feed-a" in caplog.text
+    assert "timed out" in caplog.text

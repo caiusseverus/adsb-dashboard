@@ -1,0 +1,48 @@
+"""The message queue must hold the backlog a paused feed delivers at once."""
+
+import asyncio
+import queue
+
+import main
+
+# Largest delivery in an hour of recorded traffic, after a pause in the feed.
+LARGEST_RECORDED_BURST = 14_995
+
+
+def _run_with_burst(monkeypatch, runner, count):
+    """Run `runner` with a client that delivers `count` messages in one go."""
+    names = []
+
+    class BurstClient:
+        def __init__(self, host, port, on_message, name="Beast"):
+            names.append(name)
+            self._on_message = on_message
+
+        async def run(self):
+            for n in range(count):
+                self._on_message({"n": n})
+
+    monkeypatch.setattr(main, "BeastClient", BurstClient)
+    monkeypatch.setattr(main, "_msg_queue", queue.Queue(maxsize=main._MSG_QUEUE_MAX))
+    monkeypatch.setattr(main, "_msg_drops", 0)
+    asyncio.run(runner())
+    return names
+
+
+def test_largest_recorded_burst_is_not_dropped(monkeypatch):
+    _run_with_burst(monkeypatch, main._beast_runner, LARGEST_RECORDED_BURST)
+    assert main._msg_drops == 0
+    assert main._msg_queue.qsize() == LARGEST_RECORDED_BURST
+
+
+def test_overflow_is_still_bounded_and_counted(monkeypatch):
+    _run_with_burst(monkeypatch, main._beast_runner, main._MSG_QUEUE_MAX + 5)
+    assert main._msg_drops == 5
+    assert main._msg_queue.qsize() == main._MSG_QUEUE_MAX
+
+
+def test_each_runner_names_its_stream(monkeypatch):
+    assert _run_with_burst(monkeypatch, main._beast_runner, 0) == ["receiver"]
+    assert _run_with_burst(
+        monkeypatch, lambda: main._mlat_runner("feed-a", "localhost", 1), 0
+    ) == ["MLAT feed-a"]
