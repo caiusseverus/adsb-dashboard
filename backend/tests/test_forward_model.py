@@ -1,8 +1,10 @@
 """Tests for the forward model phase-difference scoring and SweepFrame logic."""
 
+import json
 import math
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import config
@@ -744,16 +746,26 @@ def _make_frame_estimate(frame_index, lat, lon, cep_km=2.0, n_arcs=8):
 
 # ── run_full_pipeline: centroid fast-path ────────────────────────────────────
 
-def test_classify_frame_for_accumulation_accepts_reduced_arc_high_quality():
+# radar-core runs the same cases: the two copies of this rule must agree.
+_ACCEPTANCE_CASES = json.loads(
+    (Path(__file__).resolve().parents[2] / "radar-core/testdata/frame_acceptance.json").read_text()
+)
+
+
+@pytest.mark.parametrize("case", _ACCEPTANCE_CASES, ids=lambda case: case["name"])
+def test_frame_acceptance_matches_shared_cases(case):
     rejection, tier = ForwardModel._classify_frame_for_accumulation({
-        "centroid_uncertainty_km": 6.0,
-        "n_inlier_pair_circles": 5,
-        "best_cluster_support_score": 1.2,
-        "support_dominance_ratio": 1.4,
-        "pairwise_weighted_rms_deg": 20.0,
+        "centroid_uncertainty_km": case["cep_km"],
+        "n_inlier_pair_circles": case["inliers"],
+        "best_cluster_support_score": case["support"],
+        "support_dominance_ratio": case["dominance"],
+        "pairwise_weighted_rms_deg": case["rms_deg"],
+        "cluster_member_count": case["members"],
+        "second_cluster_member_count": case["second_members"],
+        "member_dominance_ratio": case["member_ratio"],
+        "weight_dominance_ratio": case["weight_ratio"],
     })
-    assert rejection is None
-    assert tier == "accepted_reduced_arc_high_quality"
+    assert (rejection or "", tier) == (case["reason"], case["tier"])
 
 
 def test_on_new_frame_rejection_updates_pipeline_stats(monkeypatch):
@@ -764,7 +776,7 @@ def test_on_new_frame_rejection_updates_pipeline_stats(monkeypatch):
         "result": {
             "centroid_uncertainty_km": 6.0,
             "n_inlier_pair_circles": 5,
-            "best_cluster_support_score": 0.5,
+            "best_cluster_support_score": 0.3,
             "support_dominance_ratio": 1.0,
             "pairwise_weighted_rms_deg": 20.0,
         }
@@ -812,7 +824,7 @@ def test_on_new_frame_acceptance_updates_pipeline_stats_and_buffer(monkeypatch):
             "n_inlier_pair_circles": 5,
             "best_cluster_support_score": 1.2,
             "support_dominance_ratio": 1.4,
-            "pairwise_weighted_rms_deg": 20.0,
+            "pairwise_weighted_rms_deg": 2.0,
         }
     }
     monkeypatch.setattr(fm, "solve_single_frame_with_result", lambda *args, **kwargs: (estimate, solve_result))
