@@ -1231,8 +1231,12 @@ class StatsDB:
             (datetime.now(timezone.utc) - timedelta(days=config.MINUTE_STATS_RETENTION_DAYS))
             .timestamp()
         )
+        # The per-day aircraft list, and the receiver history built from it, outlive
+        # the per-minute tables.
         cutoff_date = (
-            date.today() - timedelta(days=config.MINUTE_STATS_RETENTION_DAYS)
+            date.today() - timedelta(days=max(
+                config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS, config.MINUTE_STATS_RETENTION_DAYS,
+            ))
         ).isoformat()
         coverage_cutoff_ts = int(
             (datetime.now(timezone.utc) - timedelta(days=90)).timestamp()
@@ -3599,7 +3603,7 @@ class StatsDB:
             ("minute_df_counts",      "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
             ("minute_type_counts",    "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
             ("minute_operator_counts","ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("daily_aircraft_seen",   "date",      True,  config.MINUTE_STATS_RETENTION_DAYS),
+            ("daily_aircraft_seen",   "date",      True,  config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS),
             ("day_stats",             "date",      False, None),
             ("aircraft_registry",     None,        False, None),
             ("coverage_samples",      "ts",        True,  90),
