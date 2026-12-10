@@ -4,6 +4,7 @@ One backend thread handles every worker message, so on a Pi this work decides
 whether the dashboard keeps up.
 """
 
+from collections import deque
 from dataclasses import replace
 
 import pytest
@@ -154,3 +155,55 @@ def test_state_update_keeps_the_timing_corrections_on(clock):
     assert sync.prop_delay_enabled is sweep_module.RADAR_SYNC_PROP_DELAY_ENABLED
     assert sync.motion_comp_phase_enabled is sweep_module.RADAR_SYNC_MOTION_COMP_PHASE_ENABLED
     assert sync.motion_comp_fit_enabled is sweep_module.RADAR_SYNC_MOTION_COMP_FIT_ENABLED
+
+
+def test_movement_metrics_read_only_the_last_minute():
+    """The history holds about an hour; the longest window is 60 s."""
+    reads = []
+
+    class Row(dict):
+        def get(self, key, default=None):
+            if key == "ts":
+                reads.append(1)
+            return super().get(key, default)
+
+    now = 1_000_000.0
+    rows = [
+        Row(ts=now - 2.0 * n, retained_go_delta_s=-0.002 * n, proposed_delta_s=None, applied_delta_s=0.5)
+        for n in reversed(range(1500))
+    ]
+    out = RadarState._compute_slope_target_movement_metrics(deque(rows, maxlen=1500), now)
+
+    assert len(reads) <= 35
+    for window in (10, 30, 60):
+        assert out[f"retained_go_delta_rate_s_per_s_{window}s"] == pytest.approx(0.001)
+        assert out[f"retained_go_delta_abs_movement_s_{window}s"] == pytest.approx(0.001 * window)
+        assert out[f"proposed_delta_abs_movement_s_{window}s"] is None
+        assert out[f"applied_delta_abs_movement_s_{window}s"] == 0.0
+        assert out[f"slope_target_moving_{window}s"] is True
+
+
+def test_freeze_counts_are_made_for_the_reader_not_for_every_update(clock, monkeypatch):
+    calls = []
+    real = RadarState._shadow_freeze_rollup_counts
+    monkeypatch.setattr(
+        RadarState, "_shadow_freeze_rollup_counts",
+        staticmethod(lambda rows, window_s: calls.append(window_s) or real(rows, window_s)),
+    )
+    state = _state(clock)
+    for seq in range(1, 4):
+        state.update_go_iid_state(_contract(seq))
+    assert calls == []
+
+    # Two rows inside 10 minutes, three inside 30, one older than both.
+    history = state._shadow_freeze_monitor_history_by_iid[IID]
+    row = {"shadow_delta_freeze_strict_ok": True, "shadow_delta_freeze_support_ok": True,
+           "shadow_delta_freeze_safety_class": "safe_candidate", "shadow_delta_freeze_would_promote": True}
+    history.clear()
+    history.extend({**row, "ts": sweep_module.time.time() - age} for age in (2000.0, 1000.0, 500.0, 1.0))
+
+    shown = state.get_live_sync_snapshot(IID)
+    assert shown["shadow_freeze_candidate_count_10m"] == 2
+    assert shown["shadow_freeze_candidate_count_30m"] == 3
+    assert shown["shadow_freeze_promote_opportunity_count_30m"] == 3
+    assert shown["shadow_freeze_unsafe_candidate_count_30m"] == 0
