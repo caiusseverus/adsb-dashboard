@@ -393,7 +393,7 @@ func evaluateAmbiguity(best cluster, second *cluster, bestQ, secondQ, bestSuppor
 	return ambiguity{ambiguous: amb, sameLobeBypass: same, geometryDominant: geom, reason: reason}
 }
 
-func scoreCandidatePairwise(lat, lon float64, selected []scoredCircle, periodS float64, direction int, only map[int]struct{}) pairwiseFit {
+func scoreCandidatePairwise(lat, lon float64, selected []scoredCircle, periodS float64, only map[int]struct{}) pairwiseFit {
 	res := []float64{}
 	weights := []float64{}
 	ws, wsum := 0.0, 0.0
@@ -413,7 +413,7 @@ func scoreCandidatePairwise(lat, lon float64, selected []scoredCircle, periodS f
 			pred += 360
 		}
 		dt := (sc.ArrivalB - sc.ArrivalA) / 1_000_000
-		obs := math.Mod((dt/periodS)*360*float64(direction), 360)
+		obs := math.Mod((dt/periodS)*360, 360)
 		if obs < 0 {
 			obs += 360
 		}

@@ -39,14 +39,14 @@ func TestProcessSyntheticFrameFindsTheRadar(t *testing.T) {
 		phase := math.Mod(bearingDeg(radarLat, radarLon, ac.lat, ac.lon)-refBearing+360, 360)
 		frame.Observations = append(frame.Observations, protocol.FrameObservation{ICAO: ac.icao, Lat: ac.lat, Lon: ac.lon, ArrivalUS: frame.RefArrivalUS + phase/360*frame.PeriodS*1_000_000, NReplies: 4})
 	}
-	directSolve := solveByIntersection(frame, state.recvLat, state.recvLon, 1)
+	directSolve := solveByIntersection(frame, state.recvLat, state.recvLon)
 	if directSolve == nil || !directSolve.Success || directSolve.InterpolatedFraction != 0 {
 		t.Fatalf("direct solve interpolation summary=%+v", directSolve)
 	}
 	for idx := range frame.Observations {
 		frame.Observations[idx].Interpolated = true
 	}
-	interpolatedSolve := solveByIntersection(frame, state.recvLat, state.recvLon, 1)
+	interpolatedSolve := solveByIntersection(frame, state.recvLat, state.recvLon)
 	if interpolatedSolve == nil || !interpolatedSolve.Success || interpolatedSolve.InterpolatedFraction != 1 {
 		t.Fatalf("interpolated solve summary=%+v", interpolatedSolve)
 	}
