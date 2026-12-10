@@ -224,6 +224,15 @@ _canonical_period_invariant_mismatch_count = 0
 _GO_BASE_AGREE_TOL_S = 0.15
 _GO_EFFECTIVE_AGREE_TOL_S = 0.15
 _PHASE_FRESH_MAX_AGE_S = 8.0
+# Measured by the Python population fit. Worker state updates do not carry
+# these, so they stand until the next fit.
+_POPULATION_FIT_FIELDS = (
+    "sync_jitter_deg", "residual_ema_deg",
+    "phase_validation_contributors", "phase_validation_reject_count",
+    "phase_validation_median_error_deg", "phase_validation_status",
+    "population_validation_state", "population_validation_reason",
+    "phase_trust_reason", "phase_anchor_candidates", "phase_anchor_candidate_count",
+)
 _SLOPE_TREND_NEAR_ZERO_THRESHOLD_DEG_S = 0.5
 _SLOPE_TREND_NEAR_ZERO_MIN_S = 10.0
 _SLOPE_TREND_REGRESSION_WINDOW_S = 30.0
@@ -2487,7 +2496,10 @@ def _live_sync_state_to_dict(
     source = str(getattr(sync, "source", "") or "")
     phase_anchor_status = str(getattr(sync, "phase_anchor_status", "") or "")
     phase_anchor_icao = getattr(sync, "phase_anchor_icao", None)
-    phase_anchor_since_ts = getattr(sync, "phase_anchor_since_ts", None)
+    # Freshness runs from the last confirmation, not from when it was chosen.
+    phase_anchor_since_ts = (
+        getattr(sync, "phase_anchor_confirmed_ts", None) or getattr(sync, "phase_anchor_since_ts", None)
+    )
     raw_phase_status = str(getattr(sync, "phase_status", "") or "")
 
     # Use the typed phase_basis from LiveSyncState if populated; fall back to
@@ -2507,7 +2519,7 @@ def _live_sync_state_to_dict(
             phase_basis_override_reason = "serialization_fallback_no_anchor"
 
     # Compute anchor age from the wall clock: if an anchor exists and we have
-    # its selection timestamp, age is the wall-clock delta.  If no anchor
+    # its last confirmation (or selection), age is the wall-clock delta.  If no anchor
     # exists or the timestamp is missing, age is None so downstream gates
     # fail clearly.
     phase_anchor_age_s: float | None = None
@@ -4910,7 +4922,13 @@ class RadarState:
         # observation buffer keeps growing in the meantime so the next update
         # sees the full set.
         self._SIMPLE_SYNC_UPDATE_MIN_INTERVAL_S = 0.25
+        # With the worker owning sync, the fit only checks the anchor and the
+        # population. Every 2 s is enough, and it must stay well inside
+        # _PHASE_FRESH_MAX_AGE_S or a good anchor would look stale.
+        self._SIMPLE_SYNC_WORKER_OWNED_INTERVAL_S = 2.0
         self._last_simple_sync_update_ts: dict[int, float] = {}
+        # iid -> (sync state, worker sync entry, built at, status) for bursts.
+        self._burst_status_cache: dict[int, tuple[LiveSyncState, dict | None, float, dict]] = {}
 
         # Per-IID per-ICAO residual quality memory, used to downweight
         # repeatedly noisy aircraft in slope fitting.
@@ -9201,13 +9219,23 @@ class RadarState:
         previous_phase_basis = str(getattr(existing, "phase_basis", "") or "") if existing is not None else ""
         previous_phase_anchor_since_ts = getattr(existing, "phase_anchor_since_ts", None) if existing is not None else None
         previous_phase_anchor_age_s = None
-        if previous_phase_anchor_icao and previous_phase_anchor_since_ts is not None:
+        phase_anchor_confirmed_ts = (
+            getattr(existing, "phase_anchor_confirmed_ts", None) or previous_phase_anchor_since_ts
+        )
+        if previous_phase_anchor_icao and phase_anchor_confirmed_ts is not None:
             try:
-                previous_phase_anchor_age_s = max(0.0, last_updated - float(previous_phase_anchor_since_ts))
+                previous_phase_anchor_age_s = max(0.0, last_updated - float(phase_anchor_confirmed_ts))
             except (TypeError, ValueError):
                 previous_phase_anchor_age_s = None
 
-        go_sync_unusable_reason = str(go_sync.get("go_sync_unusable_reason") or "")
+        # A worker state update says whether its timing is usable, but not why:
+        # the detailed verdicts below are then left over from an older snapshot,
+        # or were never sent, and must not count against the anchor.
+        contract = go_sync.get("operational_contract")
+        worker_timing_usable = isinstance(contract, dict) and bool(contract.get("phase_timing_usable"))
+        go_sync_unusable_reason = (
+            "" if worker_timing_usable else str(go_sync.get("go_sync_unusable_reason") or "")
+        )
         holdover = bool(go_sync.get("holdover", False))
         prev_holdover = bool(getattr(existing, "holdover", False)) if existing is not None else False
         prev_holdover_entered_ts = getattr(existing, "holdover_entered_ts", None) if existing is not None else None
@@ -9226,7 +9254,7 @@ class RadarState:
                 else None
             )
         )
-        period_agrees = bool(go_sync.get("go_sync_usable_period_agrees", False))
+        period_agrees = worker_timing_usable or bool(go_sync.get("go_sync_usable_period_agrees", False))
         strict_gate_pass = bool(go_sync.get("go_sync_usable_strict_gate_pass", False))
         population_state = str(getattr(existing, "population_validation_state", "") or "") if existing is not None else ""
         anchor_status = str(getattr(existing, "phase_anchor_status", "") or "") if existing is not None else ""
@@ -9238,17 +9266,21 @@ class RadarState:
                 and anchor_status in {"selected", "anchor_only"}
             )
         )
-        retain_anchor = (
-            go_sync_unusable_reason == "quality_below_threshold"
-            and previous_anchor_relative
-            and previous_phase_status == "trusted"
+        anchor_still_good = (
+            previous_anchor_relative
             and previous_phase_anchor_icao is not None
             and anchor_fresh
             and not holdover
             and period_agrees
-            and strict_gate_pass
             and population_state != "fail"
             and anchor_status not in {"population_demoted", "stale_anchor", "no_anchor"}
+        )
+        keep_population_fit = anchor_still_good and worker_timing_usable
+        retain_anchor = keep_population_fit or (
+            anchor_still_good
+            and go_sync_unusable_reason == "quality_below_threshold"
+            and previous_phase_status == "trusted"
+            and strict_gate_pass
         )
         if retain_anchor:
             phase_anchor_icao = previous_phase_anchor_icao
@@ -9258,10 +9290,15 @@ class RadarState:
             phase_anchor_spread_deg = getattr(existing, "phase_anchor_spread_deg", None)
             phase_anchor_since_ts = previous_phase_anchor_since_ts
             phase_basis = "anchor_relative"
-            phase_status = "provisional"
-            phase_anchor_retention_reason = "transient_go_quality_below_threshold"
+            if keep_population_fit:
+                phase_status = previous_phase_status
+                phase_anchor_retention_reason = "worker_timing_usable"
+                phase_basis_override_reason = None
+            else:
+                phase_status = "provisional"
+                phase_anchor_retention_reason = "transient_go_quality_below_threshold"
+                phase_basis_override_reason = "retained_anchor_relative_due_to_transient_go_quality"
             phase_anchor_clear_reason = None
-            phase_basis_override_reason = "retained_anchor_relative_due_to_transient_go_quality"
             last_phase_anchor_clear_ts = getattr(existing, "last_phase_anchor_clear_ts", None) if existing is not None else None
             go_sync_unusable_reason_at_clear = getattr(existing, "go_sync_unusable_reason_at_clear", None) if existing is not None else None
         else:
@@ -9271,6 +9308,7 @@ class RadarState:
             phase_anchor_obs_count = 0
             phase_anchor_spread_deg = None
             phase_anchor_since_ts = None
+            phase_anchor_confirmed_ts = None
             phase_basis = "sweep_epoch_only"
             phase_anchor_retention_reason = None
             last_phase_anchor_clear_ts = getattr(existing, "last_phase_anchor_clear_ts", None) if existing is not None else None
@@ -9354,6 +9392,9 @@ class RadarState:
             last_residual_deg=float(go_sync.get("last_residual_deg") or 0.0),
             holdover=holdover,
             period_base_s=float(base_period_s),
+            prop_delay_enabled=bool(RADAR_SYNC_PROP_DELAY_ENABLED),
+            motion_comp_phase_enabled=bool(RADAR_SYNC_MOTION_COMP_PHASE_ENABLED),
+            motion_comp_fit_enabled=bool(RADAR_SYNC_MOTION_COMP_FIT_ENABLED),
             fit_total_observations=int(go_sync.get("fit_observation_count") or 0),
             fit_span_s=float(go_sync.get("fit_span_s") or 0.0),
             fit_icao_count=int(go_sync.get("fit_icao_count") or 0),
@@ -9543,6 +9584,7 @@ class RadarState:
             phase_anchor_obs_count=phase_anchor_obs_count,
             phase_anchor_spread_deg=phase_anchor_spread_deg,
             phase_anchor_since_ts=phase_anchor_since_ts,
+            phase_anchor_confirmed_ts=phase_anchor_confirmed_ts,
             phase_basis=phase_basis,
             phase_status=phase_status,
             previous_phase_anchor_icao=previous_phase_anchor_icao,
@@ -9564,6 +9606,9 @@ class RadarState:
             burst_rows_absence_reason=evidence_diag.get("burst_rows_absence_reason"),
             fit_counters_source=evidence_diag.get("fit_counters_source"),
         )
+        if keep_population_fit:
+            for key in _POPULATION_FIT_FIELDS:
+                setattr(self._live_sync_states[iid], key, getattr(existing, key))
         for key in (
             "refined_state",
             "refined_state_reason",
@@ -10218,6 +10263,7 @@ class RadarState:
             phase_anchor_spread_deg=existing.phase_anchor_spread_deg,
             phase_anchor_status=existing.phase_anchor_status,
             phase_anchor_since_ts=existing.phase_anchor_since_ts,
+            phase_anchor_confirmed_ts=existing.phase_anchor_confirmed_ts,
             phase_anchor_replacement_reason=existing.phase_anchor_replacement_reason,
             phase_anchor_candidate_count=existing.phase_anchor_candidate_count,
             phase_anchor_no_candidate_reason=existing.phase_anchor_no_candidate_reason,
@@ -10370,7 +10416,13 @@ class RadarState:
         if period_s > 0.0:
             now_mono = time.monotonic()
             last = self._last_simple_sync_update_ts.get(iid, 0.0)
-            if (now_mono - last) >= self._SIMPLE_SYNC_UPDATE_MIN_INTERVAL_S:
+            contract = self._go_operational_contract_by_iid.get(iid)
+            min_interval_s = (
+                self._SIMPLE_SYNC_WORKER_OWNED_INTERVAL_S
+                if contract is not None and contract.get("owner_enabled")
+                else self._SIMPLE_SYNC_UPDATE_MIN_INTERVAL_S
+            )
+            if (now_mono - last) >= min_interval_s:
                 self._last_simple_sync_update_ts[iid] = now_mono
                 self._update_simple_live_sync_state(iid=iid, period_s=period_s)
 
@@ -10973,13 +11025,33 @@ class RadarState:
             )
             self._append_recorded_event(iid=iid, event=event, event_buf=event_buf, now_ts=wall_ts)
 
+    def _burst_sync_status(self, iid: int, sync: LiveSyncState, go_sync: dict | None) -> dict:
+        """Return the sync status to record with a burst.
+
+        Building it is costly and many bursts share one sync state, so it is
+        reused until that state is replaced. It also holds ages, so never for
+        longer than a second. Callers must not change it.
+        """
+        now = time.monotonic()
+        cached = self._burst_status_cache.get(iid)
+        if cached is not None and cached[0] is sync and cached[1] is go_sync and now - cached[2] < 1.0:
+            return cached[3]
+        status = self.get_live_sync_state_payload(
+            iid,
+            sync=sync,
+            go_sync=dict(go_sync or {}),
+            suppress_consistency_logging=True,
+        )
+        self._burst_status_cache[iid] = (sync, go_sync, now, status)
+        return status
+
     def _record_go_burst_residual_snapshot(self, evidence: dict) -> None:
         iid = int(evidence.get("iid") or 0)
         if iid <= 0:
             return
         with self._lock:
             sync = self._live_sync_states.get(iid)
-            go_sync = dict(self._go_sync_states_by_iid.get(iid) or {})
+            go_sync = self._go_sync_states_by_iid.get(iid)
             model = self._models.get(iid)
         if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
             return
@@ -11036,12 +11108,7 @@ class RadarState:
         elif bearing_deg is None:
             fit_reject_reason = "missing_geometry"
         fit_eligible = fit_reject_reason is None
-        sync_snapshot = self.get_live_sync_state_payload(
-            iid,
-            sync=sync,
-            go_sync=go_sync,
-            suppress_consistency_logging=True,
-        )
+        sync_snapshot = self._burst_sync_status(iid, sync, go_sync)
         event = self._build_recorded_residual_event(
             iid=iid,
             icao=str(evidence.get("icao") or ""),
@@ -12608,6 +12675,7 @@ class RadarState:
                                self._live_df11_recorded_residual_events,
                                self._live_sync_states,
                                self._last_simple_sync_update_ts,
+                               self._burst_status_cache,
                                self._live_icao_sync_quality,
                                self._live_period_update_history,
                                self._live_slope_history,
@@ -12797,6 +12865,7 @@ class RadarState:
             self._shadow_freeze_monitor_last_by_iid.clear()
             self._shadow_freeze_monitor_revision_by_iid.clear()
             self._last_simple_sync_update_ts.clear()
+            self._burst_status_cache.clear()
             self._live_icao_sync_quality.clear()
             self._live_period_update_history.clear()
             self._live_slope_history.clear()

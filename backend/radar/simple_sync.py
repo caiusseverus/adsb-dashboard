@@ -692,6 +692,11 @@ def update_simple_live_sync_state(
         phase_anchor_spread_deg=phase_anchor_spread,
         phase_anchor_status=phase_anchor_status,
         phase_anchor_since_ts=phase_anchor_since_ts,
+        phase_anchor_confirmed_ts=(
+            now_ts
+            if anchor_solution is not None and phase_anchor_status in {"selected", "anchor_only"}
+            else existing.phase_anchor_confirmed_ts
+        ),
         phase_anchor_replacement_reason=phase_anchor_replacement_reason,
         phase_anchor_candidate_count=len(anchor_selection.get("candidates") or []),
         phase_anchor_no_candidate_reason=anchor_selection.get("no_candidate_reason"),
