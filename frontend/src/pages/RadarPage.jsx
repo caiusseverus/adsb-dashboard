@@ -1257,6 +1257,14 @@ function LocalisationActions({ iid, controlData, onChanged }) {
     })
   }
 
+  async function clearManual() {
+    const { manual_lat: lat, manual_lon: lon, manual_note: name } = controlData
+    const confirmed = window.confirm(
+      `Clear the manual position of IID ${iid}?\n\n${name ? `${name}\n` : ''}${lat}, ${lon}\n\nThis cannot be undone.`,
+    )
+    if (confirmed) await call('/clear-manual-position', { method: 'POST' })
+  }
+
   return (
     <section className={styles.actionSection}>
       <div className={styles.actionSectionHeader}>
@@ -1286,6 +1294,7 @@ function LocalisationActions({ iid, controlData, onChanged }) {
         <button type="button" className={styles.actionButton} onClick={saveManual} disabled={busy}>Save manual position</button>
         <button type="button" className={styles.actionButton} onClick={() => call('/lock-position', { method: 'POST' })} disabled={busy}>Lock position</button>
         <button type="button" className={styles.actionButton} onClick={() => call('/unlock-position', { method: 'POST' })} disabled={busy}>Return to auto</button>
+        <button type="button" className={styles.actionButton} onClick={clearManual} disabled={busy || controlData?.manual_lat == null}>Clear manual position</button>
       </div>
       <div className={styles.actionInlineForm}>
         <label>
@@ -2461,7 +2470,7 @@ function RadarActionsModal({
               <div className={styles.actionDangerRow}>
                 <div>
                   <strong>Reset this IID</strong>
-                  <p>Deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state.</p>
+                  <p>Deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions. Keeps its manual position and unresolvable mark.</p>
                 </div>
                 <button
                   type="button"
@@ -2476,7 +2485,7 @@ function RadarActionsModal({
               <div className={styles.actionDangerRow}>
                 <div>
                   <strong>Purge all radar learning</strong>
-                  <p>Deletes learned rotation models, calibration pairs, and accumulated frame positions for every IID.</p>
+                  <p>Deletes learned rotation models, calibration pairs, and accumulated frame positions for every IID. Keeps manual positions and unresolvable marks.</p>
                 </div>
                 <button
                   type="button"
@@ -3244,6 +3253,9 @@ function RotationAlignmentPanel({
     180,
     Math.max(45, Math.max(maxAbsResidualBursts, maxAbsResidualDf11) * 1.25, Number.isFinite(jitterDeg) ? jitterDeg * 4 : 0),
   )
+  const df11DotsNote = burstSyncDiagnostic?.radar_position_available === false && allDf11ResidualDots.length === 0
+    ? 'DF11 early/late dots need a radar position, which this IID does not have yet.'
+    : null
   const recordedPhaseEmptyReason = (() => {
     if (residualChartMode !== RESIDUAL_CHART_MODE_RECORDED) {
       return phaseResidualRows.length === 0 ? 'No projected residual-vs-bearing rows for this view.' : null
@@ -3841,7 +3853,7 @@ function RotationAlignmentPanel({
             <div className={styles.empty}>
               <div>
                 {residualChartMode === RESIDUAL_CHART_MODE_RECORDED
-                  ? 'Recorded residual data is unavailable or still insufficient for this IID.'
+                  ? (df11DotsNote ?? 'Recorded residual data is unavailable or still insufficient for this IID.')
                   : (alignmentStatus?.detail
                     ?? (syncState
                       ? 'No recomputed burst-sync or DF11 residual data yet for this IID.'
@@ -4032,6 +4044,7 @@ function RotationAlignmentPanel({
                 </div>
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
+                {df11DotsNote && <div>{df11DotsNote}</div>}
                 {workspaceView === RADAR_WORKSPACE_OPERATOR ? (
                   <>
                     Sync-driving observations {syncDrivingCount}
@@ -5781,7 +5794,7 @@ function SelectedIidWorkspace({
   const handleResetIid = useCallback(async () => {
     if (iid == null || resettingIid) return
     const confirmed = window.confirm(
-      `Reset IID ${iid}?\n\nThis deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state.\n\nThe IID will relearn from scratch.`,
+      `Reset IID ${iid}?\n\nThis deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions.\n\nIts manual position and unresolvable mark are kept. Everything else is relearned from scratch.`,
     )
     if (!confirmed) return
 
@@ -5934,7 +5947,7 @@ export default function RadarPage({ debugMode = false }) {
   const handleResetAll = useCallback(async () => {
     if (resettingAll) return
     const confirmed = window.confirm(
-      'Purge all radar learning?\n\nThis deletes:\n• IID rotation models\n• Co-sweep calibration pairs\n• Accumulated frame positions (FM solver input)\n\nEvery IID will relearn from scratch.',
+      'Purge all radar learning?\n\nThis deletes:\n• IID rotation models\n• Co-sweep calibration pairs\n• Accumulated frame positions (FM solver input)\n\nManual positions and unresolvable marks are kept. Everything else is relearned from scratch.',
     )
     if (!confirmed) return
 
