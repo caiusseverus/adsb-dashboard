@@ -614,8 +614,7 @@ type intersectionCandidate struct {
 type cluster struct {
 	MeanXKM, MeanYKM, RMSKM, TotalWeight float64
 	MemberCount                          int
-	Contributing                         map[int]struct{}
-	Sources                              []int
+	Contributing                         arcSet
 }
 type pairwiseFit struct {
 	Score, MeanResidualDeg, ResidualSigmaDeg, WeightedRMSDeg float64

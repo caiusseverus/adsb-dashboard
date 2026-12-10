@@ -150,10 +150,9 @@ func TestComputeCentroidInterpolationStage0ParityBoundaries(t *testing.T) {
 	}
 }
 
-func set(vals ...int) map[int]struct{} {
-	m := map[int]struct{}{}
+func set(vals ...int) (out arcSet) {
 	for _, v := range vals {
-		m[v] = struct{}{}
+		out.add(v)
 	}
-	return m
+	return out
 }
