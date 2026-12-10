@@ -306,7 +306,29 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Step 5 — install application dependencies
+# Step 5 — stop the running service before the heavy build steps
+# ---------------------------------------------------------------------------
+# On a 4 GB Pi the running backend can hold 2 GB or more, and the dependency
+# sync, native builds and frontend build run alongside it into swap. Stop it
+# here; it is restarted at the end of this script. The service stays up while
+# the repository update and configuration prompts above run.
+SERVICE_STOPPED=false
+_on_exit() {
+    local rc=$?
+    if [[ "$SERVICE_STOPPED" == true && $rc -ne 0 ]]; then
+        _red "Install failed and $SERVICE_NAME is stopped."
+        _red "Fix the error and re-run install.sh, or start it again with: sudo systemctl start $SERVICE_NAME"
+    fi
+}
+trap _on_exit EXIT
+if systemctl is-active --quiet "$SERVICE_NAME"; then
+    _step "Stopping $SERVICE_NAME for the build"
+    systemctl stop "$SERVICE_NAME"
+    SERVICE_STOPPED=true
+fi
+
+# ---------------------------------------------------------------------------
+# Step 6 — install application dependencies
 # ---------------------------------------------------------------------------
 _step "Installing Python dependencies"
 mkdir -p "$VENV_DIR"
@@ -357,7 +379,7 @@ npm run build
 cd "$INSTALL_DIR"
 
 # ---------------------------------------------------------------------------
-# Step 6 — create service user and set permissions
+# Step 7 — create service user and set permissions
 # ---------------------------------------------------------------------------
 _step "Creating service user '$SERVICE_USER'"
 if ! id "$SERVICE_USER" &>/dev/null; then
@@ -376,7 +398,7 @@ chown "${_env_owner}:${SERVICE_USER}" "$ENV_FILE"
 chmod 640 "$ENV_FILE"
 
 # ---------------------------------------------------------------------------
-# Step 7 — install and start the systemd service
+# Step 8 — install and start the systemd service
 # ---------------------------------------------------------------------------
 _step "Installing systemd service"
 
@@ -421,6 +443,7 @@ EOF
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
 systemctl restart "$SERVICE_NAME"
+SERVICE_STOPPED=false
 
 # ---------------------------------------------------------------------------
 # Done
