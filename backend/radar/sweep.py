@@ -16,7 +16,6 @@ import json
 import statistics
 import threading
 import time
-import traceback
 from collections import defaultdict, deque
 from pathlib import Path
 from types import MappingProxyType
@@ -150,7 +149,11 @@ _CONSISTENCY_WARNING_THROTTLE_S = 60.0
 
 
 class ProfilingLock:
-    """threading.Lock wrapper that tracks current owner and hold duration."""
+    """threading.Lock wrapper that tracks current owner and hold duration.
+
+    Taken several times per DF11 event, so it must not touch files or format
+    stacks: that lets other threads in and stalls the event thread.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -158,7 +161,6 @@ class ProfilingLock:
         self._owner_tid: int | None = None
         self._owner_name: str | None = None
         self._acquired_at_s: float | None = None
-        self._owner_stack_tail: list[str] = []
         self._max_hold_ms: float = 0.0
         self._last_release_ts: float = 0.0
         self._last_owner_name: str | None = None
@@ -172,7 +174,6 @@ class ProfilingLock:
                 self._owner_tid = current.ident
                 self._owner_name = current.name
                 self._acquired_at_s = now
-                self._owner_stack_tail = traceback.format_stack(limit=8)
         return ok
 
     def release(self) -> None:
@@ -187,7 +188,6 @@ class ProfilingLock:
             self._owner_tid = None
             self._owner_name = None
             self._acquired_at_s = None
-            self._owner_stack_tail = []
         self._lock.release()
 
     def __enter__(self):
@@ -210,7 +210,6 @@ class ProfilingLock:
                 "max_hold_ms": round(self._max_hold_ms, 3),
                 "last_release_ts": self._last_release_ts,
                 "last_owner_thread": self._last_owner_name,
-                "owner_stack_tail": self._owner_stack_tail[-5:],
             }
 _consistency_warning_last_emitted: dict[tuple[int | str, str], float] = {}
 
