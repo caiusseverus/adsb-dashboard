@@ -5413,16 +5413,21 @@ class RadarState:
         windows = (10.0, 30.0, 60.0)
         metrics: dict[str, object] = {}
         samples: list[dict] = []
-        for row in list(update_history or ()):
+        # Rows are in time order and the history holds about an hour, so read
+        # back from the newest and stop at the longest window.
+        for row in reversed(update_history or ()):
             ts = row.get("ts")
             if not _is_finite_number(ts):
                 continue
+            if now_ts - float(ts) > windows[-1]:
+                break
             samples.append({
                 "ts": float(ts),
                 "retained": row.get("retained_go_delta_s"),
                 "proposed": row.get("proposed_delta_s"),
                 "applied": row.get("applied_delta_s"),
             })
+        samples.reverse()
 
         def _movement_for(field: str, window_s: float) -> tuple[float | None, float | None]:
             in_window = [r for r in samples if (now_ts - r["ts"]) <= window_s]
@@ -6261,27 +6266,10 @@ class RadarState:
             go_sync=go_sync,
             movement=movement,
         )
-        shadow_history = self._shadow_freeze_monitor_history_by_iid.setdefault(
+        # get_live_sync_snapshot counts over this history; no update needs to.
+        self._shadow_freeze_monitor_history_by_iid.setdefault(
             iid, deque(maxlen=_SYNC_DIAGNOSTIC_HISTORY_MAX)
-        )
-        shadow_history.append(shadow_sample)
-        # Rolling counters over recent monitor samples.
-        roll10 = self._shadow_freeze_rollup_counts(list(shadow_history), 600.0)
-        roll30 = self._shadow_freeze_rollup_counts(list(shadow_history), 1800.0)
-        shadow_sample.update({
-            "shadow_freeze_candidate_count_10m": roll10["shadow_freeze_candidate_count"],
-            "shadow_freeze_safe_candidate_count_10m": roll10["shadow_freeze_safe_candidate_count"],
-            "shadow_freeze_unsafe_candidate_count_10m": roll10["shadow_freeze_unsafe_candidate_count"],
-            "shadow_freeze_transition_contaminated_count_10m": roll10["shadow_freeze_transition_contaminated_count"],
-            "shadow_freeze_promote_opportunity_count_10m": roll10["shadow_freeze_promote_opportunity_count"],
-            "shadow_freeze_false_positive_risk_count_10m": roll10["shadow_freeze_false_positive_risk_count"],
-            "shadow_freeze_candidate_count_30m": roll30["shadow_freeze_candidate_count"],
-            "shadow_freeze_safe_candidate_count_30m": roll30["shadow_freeze_safe_candidate_count"],
-            "shadow_freeze_unsafe_candidate_count_30m": roll30["shadow_freeze_unsafe_candidate_count"],
-            "shadow_freeze_transition_contaminated_count_30m": roll30["shadow_freeze_transition_contaminated_count"],
-            "shadow_freeze_promote_opportunity_count_30m": roll30["shadow_freeze_promote_opportunity_count"],
-            "shadow_freeze_false_positive_risk_count_30m": roll30["shadow_freeze_false_positive_risk_count"],
-        })
+        ).append(shadow_sample)
         self._shadow_freeze_monitor_last_by_iid[iid] = dict(shadow_sample)
         self._shadow_freeze_monitor_revision_by_iid[iid] = (
             self._shadow_freeze_monitor_revision_by_iid.get(iid, 0) + 1
@@ -14185,6 +14173,7 @@ class RadarState:
             slope_history = list(self._live_slope_history.get(iid) or [])
             period_history = list(self._live_period_history.get(iid) or [])
             shadow_freeze_last = dict(self._shadow_freeze_monitor_last_by_iid.get(iid) or {})
+            shadow_freeze_history = list(self._shadow_freeze_monitor_history_by_iid.get(iid) or [])
             py_shadow = self._py_shadow_sync_states.get(iid)
             authority_transitions = self._period_authority_transitions.get(iid)
             sync_horizons = self._sync_horizons_payload(sync, display_window_s=window_s)
@@ -14207,6 +14196,10 @@ class RadarState:
             now_ts=time.time(),
         )
         shadow_freeze_monitor = dict(shadow_freeze_last or {})
+        if shadow_freeze_monitor:
+            for suffix, count_window_s in (("10m", 600.0), ("30m", 1800.0)):
+                counts = self._shadow_freeze_rollup_counts(shadow_freeze_history, count_window_s)
+                shadow_freeze_monitor.update({f"{name}_{suffix}": n for name, n in counts.items()})
         if go_sync is not None:
             go_sync.update(slope_target_movement)
             go_sync.update(shadow_freeze_monitor)
