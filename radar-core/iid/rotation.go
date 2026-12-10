@@ -5,11 +5,16 @@ import (
 	"sort"
 )
 
-// --- constants (match sweep.py) ---
+// The backend has its own copy of this analysis in
+// backend/radar/rotation_analysis.py. Change both together: tests on each side
+// read testdata/rotation_periods.json and must agree with it.
 
 const (
 	minBursts              = 4
 	seriesClusterTolerance = 0.12
+	// Covers the spread that aircraft motion causes, but not a second radar
+	// 1 % away.
+	familyPeriodWindow = 0.004
 )
 
 // --- types ---
@@ -41,6 +46,8 @@ type foldedEntry struct {
 	multiplier    int
 	foldedPeriodS float64
 	detectionRate float64
+	support       float64
+	fallback      bool // matched without a period of its own
 }
 
 type candidateEval struct {
@@ -289,7 +296,7 @@ func clusterIntervals(intervals []float64) []seriesCandidate {
 		if a.StdS != b.StdS {
 			return a.StdS < b.StdS
 		}
-		return a.PeriodS > b.PeriodS
+		return a.PeriodS < b.PeriodS
 	})
 	return candidates
 }
@@ -338,14 +345,15 @@ func foldHarmonics(icaoResults map[uint32]*icaoResult) *candidateEval {
 		evals = append(evals, evaluateBaseCandidate(c, icaoResults, 0.05))
 	}
 
-	// Sort by (directCount desc, supportWeight desc, foldedCount desc, residual asc, period desc).
+	// Sort by (directCount desc, supportWeight desc, foldedCount desc, residual asc, period asc).
+	// Support is rounded because map order changes the last bits of the sum.
 	sort.Slice(evals, func(i, j int) bool {
 		a, b := evals[i], evals[j]
 		if a.directCount != b.directCount {
 			return a.directCount > b.directCount
 		}
-		if a.supportWeight != b.supportWeight {
-			return a.supportWeight > b.supportWeight
+		if x, y := round6(a.supportWeight), round6(b.supportWeight); x != y {
+			return x > y
 		}
 		if a.foldedCount != b.foldedCount {
 			return a.foldedCount > b.foldedCount
@@ -353,9 +361,87 @@ func foldHarmonics(icaoResults map[uint32]*icaoResult) *candidateEval {
 		if len(a.residual) != len(b.residual) {
 			return len(a.residual) < len(b.residual)
 		}
-		return a.dominantPeriodS > b.dominantPeriodS
+		return a.dominantPeriodS < b.dominantPeriodS
 	})
-	return evals[0]
+
+	best := evals[0]
+	// Aircraft matched by the fallbacks carry no period of their own, only the
+	// candidate's, so they do not vote.
+	var members []periodVote
+	for _, fe := range best.folded {
+		if !fe.fallback {
+			members = append(members, periodVote{fe.foldedPeriodS, fe.support})
+		}
+	}
+	if len(members) > 0 {
+		best.dominantPeriodS = familyPeriod(members)
+	}
+	for _, fe := range best.folded {
+		if fe.fallback {
+			fe.foldedPeriodS = best.dominantPeriodS
+		}
+	}
+	return best
+}
+
+type periodVote struct {
+	periodS float64
+	support float64
+}
+
+// familyPeriod returns the period the best-supported group of members agrees
+// on. Each aircraft's own motion shifts the period it shows. One aircraft's
+// value is therefore no better than another's, and the winning candidate tends
+// to be the most extreme of them.
+func familyPeriod(members []periodVote) float64 {
+	sort.Slice(members, func(i, j int) bool {
+		if members[i].periodS != members[j].periodS {
+			return members[i].periodS < members[j].periodS
+		}
+		return members[i].support < members[j].support
+	})
+	middle := weightedMedian(members)
+
+	var best []periodVote
+	bestSupport, bestDistance := 0.0, 0.0
+	// Members are in order, so a full tie keeps the lower period.
+	for _, centre := range members {
+		lo := sort.Search(len(members), func(i int) bool {
+			return members[i].periodS-centre.periodS >= -familyPeriodWindow*centre.periodS
+		})
+		hi := sort.Search(len(members), func(i int) bool {
+			return members[i].periodS-centre.periodS > familyPeriodWindow*centre.periodS
+		})
+		support := 0.0
+		for _, m := range members[lo:hi] {
+			support += m.support
+		}
+		support = round6(support)
+		distance := math.Abs(centre.periodS - middle)
+		if best == nil || support > bestSupport || (support == bestSupport && distance < bestDistance) {
+			best, bestSupport, bestDistance = members[lo:hi], support, distance
+		}
+	}
+	return weightedMedian(best)
+}
+
+// weightedMedian expects members in period order. A tie gives the midpoint.
+func weightedMedian(members []periodVote) float64 {
+	half := 0.0
+	for _, m := range members {
+		half += m.support / 2
+	}
+	reached := 0.0
+	for i, m := range members {
+		reached += m.support
+		if math.Abs(reached-half) <= 1e-9 && i+1 < len(members) {
+			return (m.periodS + members[i+1].periodS) / 2
+		}
+		if reached > half {
+			return m.periodS
+		}
+	}
+	return members[len(members)-1].periodS
 }
 
 // evaluateBaseCandidate — port of _evaluate_base_candidate().
@@ -384,8 +470,9 @@ func evaluateBaseCandidate(candidate float64, icaoResults map[uint32]*icaoResult
 			detectionRate := 1.0 / float64(nint)
 			eval.folded[icao] = &foldedEntry{
 				multiplier:    nint,
-				foldedPeriodS: result.medianPeriodS / float64(nint),
+				foldedPeriodS: best.periodS / float64(nint),
 				detectionRate: detectionRate,
+				support:       float64(best.nIntervals) * detectionRate,
 			}
 			eval.foldedCount++
 			eval.supportWeight += float64(best.nIntervals) * detectionRate
@@ -417,6 +504,7 @@ func evaluateBaseCandidate(candidate float64, icaoResults map[uint32]*icaoResult
 					multiplier:    domMult,
 					foldedPeriodS: candidate,
 					detectionRate: snap.impliedDetect,
+					fallback:      true,
 				}
 				eval.foldedCount++
 				nIntervals := result.nIntervals
@@ -445,6 +533,7 @@ func evaluateBaseCandidate(candidate float64, icaoResults map[uint32]*icaoResult
 				multiplier:    1,
 				foldedPeriodS: candidate,
 				detectionRate: detectionRate,
+				fallback:      true,
 			}
 			eval.foldedCount++
 			sw := math.Max(float64(len(seq)-1), 1) * math.Max(detectionRate, coverage)
@@ -459,6 +548,7 @@ func evaluateBaseCandidate(candidate float64, icaoResults map[uint32]*icaoResult
 
 // findBestSeriesMatch — finds the best matching series for a candidate period.
 type seriesMatchResult struct {
+	periodS    float64
 	nearestInt int
 	nIntervals int
 	relErr     float64
@@ -486,6 +576,7 @@ func findBestSeriesMatch(result *icaoResult, candidate, tolerance float64) *seri
 			continue
 		}
 		candidate_ := &seriesMatchResult{
+			periodS:    sc.PeriodS,
 			nearestInt: nint,
 			nIntervals: sc.NIntervals,
 			relErr:     relErr,
