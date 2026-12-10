@@ -25,3 +25,8 @@ adsb_dashboard_engineering_review.md
 performance_analysis.md
 rpi4_audit_report.md
 .gitnexus
+
+# Development notes and plans (kept locally, not published)
+tasks/
+backend/tasks/
+quality-audit.md
