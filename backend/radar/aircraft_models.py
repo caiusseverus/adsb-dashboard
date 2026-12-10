@@ -21,8 +21,8 @@ class Stage3LiveDetection:
     wall_ts: float                  # Wall-clock time for age filtering
     df: int                         # Downlink format (11 for squitter)
     signal_dbfs: float | None
-    receiver_lat: float
-    receiver_lon: float
+    receiver_lat: float | None
+    receiver_lon: float | None
     truth_lat: float | None = None
     truth_lon: float | None = None
     position_age_seconds: float | None = None

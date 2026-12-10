@@ -1665,6 +1665,25 @@ async def set_iid_manual_position(iid: int, payload: ManualPositionPayload):
     return {"iid": iid, "updated": True, "persisted": True, **_control_payload(_state.get_rotation_model(iid))}
 
 
+@router.post("/iids/{iid}/clear-manual-position")
+async def clear_iid_manual_position(iid: int):
+    """Remove the operator-supplied manual position from one IID."""
+    if _state is None:
+        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
+
+    ok, model = _state.clear_manual_position(iid)
+    if not ok:
+        return {"iid": iid, "updated": False, "reason": "manual position not set"}
+
+    try:
+        await _persist_model(iid)
+    except Exception:
+        log.exception("clear-manual-position: failed to persist IID %d", iid)
+        return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
+
+    return {"iid": iid, "updated": True, "persisted": True, **_control_payload(model)}
+
+
 @router.get("/iids/{iid}/geographic_phase_calibration")
 async def get_geographic_phase_calibration(iid: int):
     if _state is None:
@@ -1785,7 +1804,7 @@ async def clear_iid_unresolvable(iid: int):
 
 @router.post("/iids/{iid}/reset")
 async def reset_iid_rotation(iid: int):
-    """Clear in-memory, persisted, and radar-core learning for one IID."""
+    """Clear in-memory, persisted, and radar-core learning for one IID. Operator entries stay."""
     if _state is None:
         return {"iid": iid, "reset": False, "reason": "radar module not initialised"}
     did_reset = _state.reset_iid(iid)
@@ -1797,7 +1816,10 @@ async def reset_iid_rotation(iid: int):
 
 @router.post("/reset")
 async def reset_all_radar_learning():
-    """Clear all learned passive-radar state: memory, calibration history, and frame positions."""
+    """Clear all learned passive-radar state: memory, calibration history, and frame positions.
+
+    Manual positions and unresolvable marks stay.
+    """
     if _state is None:
         return {"reset": False, "reason": "radar module not initialised"}
 
