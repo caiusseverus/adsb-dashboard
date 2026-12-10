@@ -529,3 +529,31 @@ func TestAccumulator_FrameReady_RefPosAgeS(t *testing.T) {
 		t.Errorf("RefPosAgeS=%.2f, want >= 2 (position was 3s old)", *emittedFrame.RefPosAgeS)
 	}
 }
+
+// A reference burst that arrives just before the open frame times out is
+// dropped, which loses the next sweep. A repeat inside the same beam is not a
+// loss, so it must not be counted.
+func TestAccumulator_CountsEarlyReferenceBurst(t *testing.T) {
+	acc, _, pos := newTestAccumulator()
+	pos.Update(0xAA, 51.5, -0.1, nil, float64(time.Now().Unix()))
+	s := iid.NewIIDState(3)
+	injectRef(s, 0xAA, 4.0, 10)
+	if _, ref := s.SyncSnapshot(); ref == nil || *ref != 0xAA {
+		t.Fatalf("reference not selected: %v", ref)
+	}
+	early := func() uint64 { return acc.Diagnostics().GateCounts[GateEarlyReference] }
+
+	acc.OnBurst(0xAA, 40_000_000.0, 2, nil, s)
+	acc.OnBurst(0xAA, 40_100_000.0, 2, nil, s)
+	if got := early(); got != 0 {
+		t.Fatalf("repeat in the same beam counted as early: %d", got)
+	}
+	acc.OnBurst(0xAA, 43_990_000.0, 2, nil, s)
+	if got := early(); got != 1 {
+		t.Fatalf("early reference count=%d, want 1", got)
+	}
+	acc.OnBurst(0xAA, 48_000_000.0, 2, nil, s)
+	if got := early(); got != 1 {
+		t.Fatalf("on-time reference counted as early: %d", got)
+	}
+}
