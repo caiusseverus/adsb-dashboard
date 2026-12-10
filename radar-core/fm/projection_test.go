@@ -30,7 +30,7 @@ func TestSolveRecoversDistantRadarFromSphericalBearings(t *testing.T) {
 				}
 				frame.Observations = append(frame.Observations, protocol.FrameObservation{ICAO: 0xA00001 + uint32(i), Lat: lat, Lon: lon, ArrivalUS: arrival, NReplies: 4})
 			}
-			solve := solveByIntersection(frame, recvLat, recvLon, 1)
+			solve := solveByIntersection(frame, recvLat, recvLon)
 			if !solve.Success {
 				t.Fatalf("no solve: %s %s", solve.Status, solve.Reason)
 			}

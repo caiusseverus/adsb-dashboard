@@ -657,17 +657,8 @@ func solveSingleFrame(frame *protocol.FrameReady, recvLat, recvLon float64) (*Fr
 	if frame.Quality == "insufficient" {
 		return nil, false, nil
 	}
-	var best *SolveResult
-	for _, dir := range []int{1, -1} {
-		res := solveByIntersection(frame, recvLat, recvLon, dir)
-		if res == nil || !res.Success {
-			continue
-		}
-		if best == nil || solveRank(res, best) > 0 {
-			best = res
-		}
-	}
-	if best == nil {
+	best := solveByIntersection(frame, recvLat, recvLon)
+	if !best.Success {
 		return nil, false, &SolveResult{Success: false, Status: "rejected_no_candidate", Reason: "no candidate"}
 	}
 	if best.NContributingArcs < perFrameMinContributing || best.CentroidUncertaintyKM >= perFrameMaxCEPKM {
@@ -677,21 +668,9 @@ func solveSingleFrame(frame *protocol.FrameReady, recvLat, recvLon float64) (*Fr
 	return &FrameEstimate{FrameIndex: frame.FrameIndex, SweepStartUS: frame.RefArrivalUS, Lat: best.Lat, Lon: best.Lon, CEPKM: best.CentroidUncertaintyKM, NContributingArcs: best.NContributingArcs, AzimuthSpreadDeg: best.AzimuthSpreadDeg, Weight: weight, ClusterDominanceRatio: best.SupportDominanceRatio, InterpolatedPositionFraction: best.InterpolatedFraction, BestClusterSupportScore: best.BestClusterSupportScore, SupportDominanceRatio: best.SupportDominanceRatio, PairwiseWeightedRMSDeg: best.PairwiseWeightedRMSDeg, ClusterMemberCount: best.ClusterMemberCount, SecondClusterMemberCount: best.SecondClusterMemberCount, MemberDominanceRatio: best.MemberDominanceRatio, WeightDominanceRatio: best.WeightDominanceRatio}, true, best
 }
 
-func solveRank(a, b *SolveResult) int {
-	av := []float64{a.BestClusterQualityScore, float64(a.NInlierPairCircles), -a.PairwiseWeightedRMSDeg, -a.RMSKM}
-	bv := []float64{b.BestClusterQualityScore, float64(b.NInlierPairCircles), -b.PairwiseWeightedRMSDeg, -b.RMSKM}
-	for i := range av {
-		if av[i] > bv[i] {
-			return 1
-		}
-		if av[i] < bv[i] {
-			return -1
-		}
-	}
-	return 0
-}
-
-func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float64, direction int) *SolveResult {
+// solveByIntersection places the radar from one sweep. It assumes the radar turns
+// clockwise, as every known one does.
+func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float64) *SolveResult {
 	if frame.PeriodS <= 0 || len(frame.Observations) == 0 {
 		return &SolveResult{Status: "rejected_no_observations", Reason: "no observations"}
 	}
@@ -728,7 +707,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 				continue
 			}
 			dtS := (b.ArrivalUS - a.ArrivalUS) / 1_000_000.0
-			phaseDeg := math.Mod((dtS/frame.PeriodS)*360.0*float64(direction), 360.0)
+			phaseDeg := math.Mod((dtS/frame.PeriodS)*360.0, 360.0)
 			if phaseDeg < 0 {
 				phaseDeg += 360
 			}
@@ -780,7 +759,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 			continue
 		}
 		lat, lon := proj.fromXY(c.MeanXKM, c.MeanYKM)
-		fit := scoreCandidatePairwise(lat, lon, selected, frame.PeriodS, direction, nil)
+		fit := scoreCandidatePairwise(lat, lon, selected, frame.PeriodS, nil)
 		q := scoreClusterQuality(c.MeanXKM, c.MeanYKM, inliers, residuals, selected, plausible, c)
 		ranked = append(ranked, qitem{q: q, fit: fit, c: c})
 	}
@@ -881,7 +860,7 @@ func solveByIntersection(frame *protocol.FrameReady, originLat, originLon float6
 	}
 	refinedFit := best.fit
 	if len(inlierC) > 0 {
-		refinedFit = scoreCandidatePairwise(lat, lon, inlierC, frame.PeriodS, direction, nil)
+		refinedFit = scoreCandidatePairwise(lat, lon, inlierC, frame.PeriodS, nil)
 	}
 	secMembers, secWeight, secQ, secSupport := 0, 0.0, 0.0, 0.0
 	if second != nil {

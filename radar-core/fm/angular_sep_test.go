@@ -57,7 +57,7 @@ func TestSolveIsAsGoodNorthOfReceiverAsSouth(t *testing.T) {
 					ICAO: uint32(i + 1), Lat: lat, Lon: lon, ArrivalUS: arrival * 1e6, NReplies: 5,
 				})
 			}
-			res := solveByIntersection(frame, recvLat, recvLon, 1)
+			res := solveByIntersection(frame, recvLat, recvLon)
 			if !res.Success {
 				errors = append(errors, math.Inf(1))
 				continue
