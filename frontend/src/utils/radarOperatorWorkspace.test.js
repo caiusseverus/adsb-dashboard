@@ -81,6 +81,7 @@ test('expert controls live in one accessible actions modal', () => {
   assert.match(localisationActions, /\/manual-position/)
   assert.match(localisationActions, /\/lock-position/)
   assert.match(localisationActions, /\/unlock-position/)
+  assert.match(localisationActions, /window\.confirm\([\s\S]*if \(confirmed\) await call\('\/clear-manual-position'/)
   assert.match(localisationActions, /\/mark-unresolvable/)
   assert.match(localisationActions, /\/clear-unresolvable/)
   assert.match(geographicActions, /\/geographic_phase_calibration/)
@@ -93,11 +94,11 @@ test('expert controls live in one accessible actions modal', () => {
   assert.doesNotMatch(alignment, /set-reference-aircraft|Reset IID/)
   assert.match(
     radarPage,
-    /Reset IID \$\{iid\}\?\\n\\nThis deletes its rotation model, co-sweep calibration pairs, accumulated frame positions, and persisted operator state/,
+    /Reset IID \$\{iid\}\?\\n\\nThis deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions\.\\n\\nIts manual position and unresolvable mark are kept/,
   )
   assert.match(
     radarPage,
-    /Purge all radar learning\?\\n\\nThis deletes:\\n• IID rotation models\\n• Co-sweep calibration pairs\\n• Accumulated frame positions/,
+    /Purge all radar learning\?\\n\\nThis deletes:\\n• IID rotation models\\n• Co-sweep calibration pairs\\n• Accumulated frame positions \(FM solver input\)\\n\\nManual positions and unresolvable marks are kept/,
   )
 })
 
