@@ -91,6 +91,19 @@ class LiveFrameState:
     ref_pos_age_s: float = 0.0  # position age of ref aircraft at frame start (for sync gate)
 
 
+# What the operator entered, as opposed to what the system learned. A reset
+# keeps these, in memory and in the radar_iids table (the names match).
+RADAR_OPERATOR_FIELDS = (
+    "resolution_mode",
+    "manual_lat",
+    "manual_lon",
+    "manual_note",
+    "manual_updated_ts",
+    "unresolvable_reason",
+    "unresolvable_updated_ts",
+)
+
+
 @dataclass
 class RadarIID:
     """Persistent model for one interrogator identifier (IID)."""
@@ -168,6 +181,11 @@ class RadarIID:
 
     # All accumulated SweepFrames for this IID (runtime only, rebuilt each FM pass)
     sweep_frames: list["SweepFrame"] = field(default_factory=list)
+
+    def without_learning(self) -> Optional["RadarIID"]:
+        """Return a fresh model with only the operator's entries, or None if there are none."""
+        kept = RadarIID(iid=self.iid, **{name: getattr(self, name) for name in RADAR_OPERATOR_FIELDS})
+        return None if kept.resolution_mode == "auto" and kept.manual_lat is None else kept
 
 
 @dataclass

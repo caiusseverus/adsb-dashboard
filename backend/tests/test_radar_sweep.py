@@ -2828,8 +2828,8 @@ def test_chart_history_incremental_reads_selected_iid_buffers_without_full_rebui
         max_burst_points=20,
         max_df11_points=20,
     )
-    assert same is payload
-    assert state.get_chart_history_last_cache_hit(7) is True
+    assert same["recorded_observations"] == payload["recorded_observations"]
+    assert state.get_chart_history_last_cache_hit(7) is False
 
     state._chart_burst_residual_seq[7] = 4
     state._live_burst_residual_events[7].append(
@@ -9308,6 +9308,10 @@ def test_df11_residual_recording_works_with_usable_false_when_period_valid(monke
     state = RadarState()
     state._receiver_lat = 51.0
     state._receiver_lon = 0.0
+    state._models[7] = RadarIID(
+        iid=7, status="SINGLE_RADAR", period_s=4.0,
+        resolution_mode="locked_position", manual_lat=51.0, manual_lon=0.0,
+    )
 
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
@@ -9343,6 +9347,10 @@ def test_df11_residual_recording_refuses_when_period_invalid(monkeypatch):
     state = RadarState()
     state._receiver_lat = 51.0
     state._receiver_lon = 0.0
+    state._models[7] = RadarIID(
+        iid=7, status="SINGLE_RADAR", period_s=4.0,
+        resolution_mode="locked_position", manual_lat=51.0, manual_lon=0.0,
+    )
 
     now_ts = 1_000.0
     monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)

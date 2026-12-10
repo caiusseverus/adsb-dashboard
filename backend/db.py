@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import config
 import enrichment as _enrichment
+from radar.models import RADAR_OPERATOR_FIELDS
 from signal_utils import raw_signal_to_dbfs
 
 log = logging.getLogger(__name__)
@@ -4040,12 +4041,26 @@ class StatsDB:
             rows = conn.execute("SELECT * FROM radar_iids").fetchall()
         return [dict(r) for r in rows]
 
+    @staticmethod
+    def _delete_radar_models(conn: sqlite3.Connection, iid: int | None = None) -> int:
+        """Delete learned models for one IID or all, keeping what the operator entered."""
+        where, args = ("WHERE iid = ?", (iid,)) if iid is not None else ("", ())
+        columns = ("iid", *RADAR_OPERATOR_FIELDS)
+        kept = [
+            tuple(row)
+            for row in conn.execute(f"SELECT {', '.join(columns)} FROM radar_iids {where}", args)
+            if row["resolution_mode"] != "auto" or row["manual_lat"] is not None
+        ]
+        deleted = conn.execute(f"DELETE FROM radar_iids {where}", args).rowcount
+        conn.executemany(
+            f"INSERT INTO radar_iids ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", kept,
+        )
+        return int(deleted)
+
     def delete_radar_iid_learning(self, iid: int) -> dict[str, int]:
-        """Delete every persisted passive-radar record owned by one IID."""
+        """Delete everything learned about one IID. Manual positions and marks stay."""
         with self._connect() as conn:
-            model_deleted = conn.execute(
-                "DELETE FROM radar_iids WHERE iid = ?", (iid,)
-            ).rowcount
+            model_deleted = self._delete_radar_models(conn, iid)
             calibration_deleted = conn.execute(
                 "DELETE FROM radar_calibration WHERE iid = ?", (iid,)
             ).rowcount
@@ -4109,12 +4124,11 @@ class StatsDB:
         return int(n)
 
     def clear_radar_learning(self) -> dict:
-        """Delete all persisted passive-radar state: IID models, calibration pairs, and frame positions."""
+        """Delete all learned passive-radar state. Manual positions and marks stay."""
         with self._connect() as conn:
-            radar_iids_deleted = conn.execute("SELECT COUNT(*) FROM radar_iids").fetchone()[0]
             calibration_deleted = conn.execute("SELECT COUNT(*) FROM radar_calibration").fetchone()[0]
             frame_positions_deleted = conn.execute("SELECT COUNT(*) FROM radar_frame_positions").fetchone()[0]
-            conn.execute("DELETE FROM radar_iids")
+            radar_iids_deleted = self._delete_radar_models(conn)
             conn.execute("DELETE FROM radar_calibration")
             conn.execute("DELETE FROM radar_frame_positions")
         return {

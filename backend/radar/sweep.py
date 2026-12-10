@@ -98,6 +98,7 @@ from .sweep_diagnostics import (
     build_live_sync_retention_diagnostics as _build_live_sync_retention_diagnostics_helper,
     build_sync_mode_diagnostics as _build_sync_mode_diagnostics_helper,
     evaluate_frame_reference_trial,
+    receiver_range_nm as _receiver_range_nm,
     go_burst_sync_timeline_snapshot as _go_burst_sync_timeline_snapshot_helper,
     go_sweep_frame_sync_timeline_snapshot as _go_sweep_frame_sync_timeline_snapshot_helper,
     summarise_live_sync_observation_buffer as _summarise_live_sync_observation_buffer_helper,
@@ -144,6 +145,7 @@ _period_log.setLevel(logging.INFO)
 # Most analyses nudge the base by a few ppm. Log once it has moved this far
 # from the last logged value, so that slow drift is still reported.
 _PERIOD_LOG_MIN_FRACTION = 0.001
+_FAILURE_LOG_INTERVAL_S = 60.0
 _CONSISTENCY_WARNING_THROTTLE_S = 60.0
 
 
@@ -4701,8 +4703,10 @@ class RadarState:
     ) -> None:
         self._aircraft_state = aircraft_state
         self._track_store = track_store
-        self._receiver_lat: float = receiver_lat or 0.0
-        self._receiver_lon: float = receiver_lon or 0.0
+        # Both stay None when the receiver position is not configured.
+        self._receiver_lat: float | None = receiver_lat
+        self._receiver_lon: float | None = receiver_lon
+        self._failure_log_by_key: dict[str, tuple[float, int]] = {}
 
         # Diagnostics flag: controls whether expensive debug structures are populated.
         # Read once at startup from config so the hot path avoids attribute lookup cost.
@@ -4947,11 +4951,11 @@ class RadarState:
         return float(offset_deg) % 360.0
 
     @staticmethod
-    def _manual_geographic_receiver_context(receiver_lat: float, receiver_lon: float) -> dict:
+    def _manual_geographic_receiver_context(receiver_lat: float | None, receiver_lon: float | None) -> dict:
         return {
             "receiver_source": "radar_state_receiver",
-            "location_lat": float(receiver_lat),
-            "location_lon": float(receiver_lon),
+            "location_lat": None if receiver_lat is None else float(receiver_lat),
+            "location_lon": None if receiver_lon is None else float(receiver_lon),
         }
 
     def _load_geographic_phase_calibration_store_locked(self) -> None:
@@ -5208,7 +5212,9 @@ class RadarState:
 
         stored_lat = rec.get("geographic_phase_location_lat")
         stored_lon = rec.get("geographic_phase_location_lon")
-        if _is_finite_number(stored_lat) and abs(float(stored_lat) - float(self._receiver_lat)) > 1e-6:
+        if _is_finite_number(stored_lat) and (
+            self._receiver_lat is None or abs(float(stored_lat) - float(self._receiver_lat)) > 1e-6
+        ):
             return _result(
                 active=False,
                 status="invalid",
@@ -5217,7 +5223,9 @@ class RadarState:
                 age_s=age_s,
                 first_failed_gate="geographic_phase_gate_context_match",
             )
-        if _is_finite_number(stored_lon) and abs(float(stored_lon) - float(self._receiver_lon)) > 1e-6:
+        if _is_finite_number(stored_lon) and (
+            self._receiver_lon is None or abs(float(stored_lon) - float(self._receiver_lon)) > 1e-6
+        ):
             return _result(
                 active=False,
                 status="invalid",
@@ -6596,6 +6604,16 @@ class RadarState:
             enriched.append(row)
         return enriched
 
+    def _log_failure(self, key: str, message: str) -> None:
+        """Log the current exception, at most once a minute for each key."""
+        now = time.monotonic()
+        last, hidden = self._failure_log_by_key.get(key, (None, 0))
+        if last is not None and now - last < _FAILURE_LOG_INTERVAL_S:
+            self._failure_log_by_key[key] = (last, hidden + 1)
+            return
+        self._failure_log_by_key[key] = (now, 0)
+        log.warning("%s (%d more since the last report)", message, hidden, exc_info=True)
+
     def on_df11_batch(self, events: list[tuple[int, int, str, float | None]]) -> None:
         """Process a batch of pre-decoded DF11 events from the radar worker."""
         if not events:
@@ -6633,7 +6651,7 @@ class RadarState:
                     for iid, icao_hex, signal_dbfs, arrival_us in prepared:
                         sink(arrival_us, iid, int(icao_hex, 16), signal_dbfs)
                 except Exception:
-                    pass
+                    self._log_failure("worker_sink", "could not pass DF11 events to the radar worker")
 
             t_append = time.perf_counter()
             with self._lock:
@@ -6653,7 +6671,7 @@ class RadarState:
             # Python burst/frame fallback is activated.
             processed_count = len(prepared)
         except Exception:
-            pass
+            self._log_failure("df11_batch", "DF11 batch was not fully processed")
         finally:
             if processed_count <= 0:
                 processed_count = max(1, len(events))
@@ -10875,7 +10893,12 @@ class RadarState:
             sync = self._live_sync_states.get(iid)
             latest_arrival_us = self._iid_latest_arrival_us.get(iid)
             go_sync = dict(self._go_sync_states_by_iid.get(iid) or {})
+            model = self._models.get(iid)
         if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
+            return
+        # Early and late describe the radar's beam, so they need its position.
+        radar_pos = _get_authoritative_radar_position(model)
+        if radar_pos["lat"] is None or radar_pos["lon"] is None:
             return
         wall_ts = self._estimate_wall_time_from_arrival_us(arrival_us, latest_arrival_us)
         if wall_ts is None:
@@ -10883,14 +10906,11 @@ class RadarState:
         pos = self._adsb_tracker.get_position_at(icao, wall_ts)
         if pos is None or pos.get("lat") is None or pos.get("lon") is None:
             return
-        receiver_lat = self._receiver_lat
-        receiver_lon = self._receiver_lon
-        if receiver_lat is None or receiver_lon is None:
-            return
         truth_lat = pos["lat"]
         truth_lon = pos["lon"]
-        bearing_deg = _bearing_deg_simple(receiver_lat, receiver_lon, truth_lat, truth_lon)
-        range_nm = _haversine_nm_simple(receiver_lat, receiver_lon, truth_lat, truth_lon)
+        bearing_deg = _bearing_deg_simple(radar_pos["lat"], radar_pos["lon"], truth_lat, truth_lon)
+        # The reply travels to the receiver, so the delay needs that range.
+        range_nm = _receiver_range_nm(self, truth_lat, truth_lon)
         prediction = predict_sync_observation(
             sync,
             arrival_us,
@@ -12548,7 +12568,10 @@ class RadarState:
         }
 
     def reset_iid(self, iid: int) -> bool:
-        """Clear learned in-memory state for one IID so it can be relearned."""
+        """Clear learned in-memory state for one IID so it can be relearned.
+
+        Manual positions and unresolvable marks were not learned, so they stay.
+        """
         with self._lock:
             had_any = False
             if iid in self._dirty_iids:
@@ -12560,7 +12583,9 @@ class RadarState:
                     self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
                         int(fm_epoch)
                     )
-                del self._models[iid]
+                kept = self._models.pop(iid).without_learning()
+                if kept is not None:
+                    self._models[iid] = kept
                 had_any = True
             if iid in self._sweep_history:
                 del self._sweep_history[iid]
@@ -12708,7 +12733,10 @@ class RadarState:
         return did_reset
 
     def reset_all(self) -> dict:
-        """Clear all in-memory radar learning so every IID is relearned from scratch."""
+        """Clear all in-memory radar learning so every IID is relearned from scratch.
+
+        Manual positions and unresolvable marks were not learned, so they stay.
+        """
         with self._lock:
             reset_iids = sorted(
                 set(self._models)
@@ -12732,7 +12760,9 @@ class RadarState:
                 "simple_sync_throttle": len(self._last_simple_sync_update_ts),
                 "period_update_history": len(self._live_period_update_history),
             }
+            kept_models = [model.without_learning() for model in self._models.values()]
             self._models.clear()
+            self._models.update({model.iid: model for model in kept_models if model is not None})
             self._sweep_history.clear()
             self._iid_events.clear()
             self._df11_residual_events.clear()
@@ -12840,6 +12870,20 @@ class RadarState:
             model.manual_note = note
             model.manual_updated_ts = time.time()
             return model
+
+    def clear_manual_position(self, iid: int) -> tuple[bool, RadarIID | None]:
+        """Remove the operator's position. A lock on that position goes with it."""
+        with self._lock:
+            model = self._models.get(iid)
+            if model is None or model.manual_lat is None:
+                return False, model
+            model.manual_lat = None
+            model.manual_lon = None
+            model.manual_note = None
+            model.manual_updated_ts = None
+            if model.resolution_mode == "locked_position":
+                model.resolution_mode = "auto"
+            return True, model
 
     def lock_manual_position(self, iid: int) -> tuple[bool, RadarIID | None, str | None]:
         with self._lock:
@@ -14610,25 +14654,7 @@ class RadarState:
                     df11_delta.reverse()
 
             if cursor_reset_reason is None:
-                stream_revision = (latest_burst_seq, latest_df11_seq)
-                cache_key = (
-                    iid,
-                    window_s,
-                    max_burst_points,
-                    max_df11_points,
-                    mode,
-                    basis,
-                    True,
-                    int(since_burst_seq),
-                    int(since_df11_seq),
-                    stream_revision,
-                )
-                cached = self._chart_history_cache.get(cache_key)
-                if cached is not None:
-                    cache_ts, cache_payload = cached
-                    if now - cache_ts < cache_ttl_s:
-                        self._chart_history_last_cache_hit[iid] = True
-                        return cache_payload
+                # Not cached: these replies are cheap, and each has its own cursor.
                 self._chart_history_last_cache_hit[iid] = False
 
                 cutoff_us = (
@@ -14681,7 +14707,6 @@ class RadarState:
                     },
                     "transport": {"source": "chart_history_delta", "cached": False},
                 }
-                self._chart_history_cache[cache_key] = (now, payload)
                 return payload
 
         cache_key = (
@@ -14691,13 +14716,7 @@ class RadarState:
             max_df11_points,
             mode,
             basis,
-            bool(incremental),
-            int(since_burst_seq),
-            int(since_df11_seq),
-            (
-                bootstrap_burst_seq,
-                bootstrap_df11_seq,
-            ) if incremental else None,
+            cursor_reset_reason,
         )
         cached = self._chart_history_cache.get(cache_key)
         if cached is not None:
@@ -14799,7 +14818,11 @@ class RadarState:
             "transport": {"source": "chart_history", "cached": False},
         }
 
-        self._chart_history_cache[cache_key] = (now, payload)
+        with self._lock:
+            expired = [key for key, (ts, _) in self._chart_history_cache.items() if now - ts >= cache_ttl_s]
+            for key in expired:
+                del self._chart_history_cache[key]
+            self._chart_history_cache[cache_key] = (now, payload)
         return payload
 
     def get_chart_history_last_cache_hit(self, iid: int) -> bool:

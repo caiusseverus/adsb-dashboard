@@ -269,7 +269,9 @@ def build_compact_burst_sync_timeline_entries(
 def build_compact_residual_observations_from_entries(entries: list[dict], source: str, on_time_threshold_deg: float) -> list[dict]:
     results: list[dict] = []
     for entry in entries:
-        residual_deg = float(entry.get("residual_deg") or 0.0)
+        if entry.get("residual_deg") is None:
+            continue
+        residual_deg = float(entry["residual_deg"])
         abs_res = abs(residual_deg)
         if abs_res <= on_time_threshold_deg:
             timing_class = "on_time"
@@ -437,6 +439,13 @@ def apply_selected_anchor_relative_offsets(circular_delta_deg, rows: list[dict],
     return anchor_offset
 
 
+def receiver_range_nm(state: Any, lat: float, lon: float) -> float | None:
+    """Range from the receiver, or None when its position is not configured."""
+    if state._receiver_lat is None or state._receiver_lon is None:
+        return None
+    return _haversine_nm_simple(state._receiver_lat, state._receiver_lon, lat, lon)
+
+
 def build_df11_residual_observations(
     state: Any,
     sync: "LiveSyncState",
@@ -446,9 +455,8 @@ def build_df11_residual_observations(
 ) -> list[dict]:
     if sync is None or not sync.usable:
         return []
-    receiver_lat = state._receiver_lat
-    receiver_lon = state._receiver_lon
-    if receiver_lat is None or receiver_lon is None:
+    radar_pos = get_authoritative_radar_position(state._models.get(sync.iid))
+    if radar_pos["lat"] is None or radar_pos["lon"] is None:
         return []
     results: list[dict] = []
     for arrival_us, _iid, icao, signal_dbfs in iid_events:
@@ -460,8 +468,8 @@ def build_df11_residual_observations(
             continue
         truth_lat = pos["lat"]
         truth_lon = pos["lon"]
-        bearing_deg = _bearing_deg_simple(receiver_lat, receiver_lon, truth_lat, truth_lon)
-        range_nm = _haversine_nm_simple(receiver_lat, receiver_lon, truth_lat, truth_lon)
+        bearing_deg = _bearing_deg_simple(radar_pos["lat"], radar_pos["lon"], truth_lat, truth_lon)
+        range_nm = receiver_range_nm(state, truth_lat, truth_lon)
         prediction = predict_sync_observation(
             sync,
             arrival_us,
@@ -486,7 +494,7 @@ def build_df11_residual_observations(
             "predicted_deg": round(prediction.predicted_bearing_deg, 4),
             "residual_deg": round(residual_deg, 4),
             "timing_class": timing_class,
-            "range_nm": round(range_nm, 2),
+            "range_nm": round(range_nm, 2) if range_nm is not None else None,
             "pos_age_s": pos.get("position_age_seconds"),
             "signal_dbfs": signal_dbfs,
             "fit_eligible": False,
@@ -873,7 +881,8 @@ def evaluate_frame_reference_trial(frames, period_s, site, receiver):
                 continue
             if icao in phase:
                 continue
-            delay = _compute_propagation_delay_us(_haversine_nm_simple(*receiver, lat, lon))
+            range_nm = None if None in receiver else _haversine_nm_simple(*receiver, lat, lon)
+            delay = _compute_propagation_delay_us(range_nm)
             phase[icao] = arrival - delay - period_us * _bearing_deg_simple(*site, lat, lon) / 360
         reference = frame.ref_icao
         if reference not in phase or len(phase) < 4:
