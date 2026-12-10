@@ -3,6 +3,7 @@ package iid
 
 import (
 	"log/slog"
+	"maps"
 	"math"
 	"sort"
 	"sync"
@@ -1502,8 +1503,8 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 			out.SyncHoldover = false
 		}
 		if opts.includeDiagnosticMaps {
-			out.FitEpochResetCountByReason = s.Sync.FitEpochResetCountByReason
-			out.ObservationDropCountsByReason = s.Sync.ObservationDropCountsByReason
+			out.FitEpochResetCountByReason = maps.Clone(s.Sync.FitEpochResetCountByReason)
+			out.ObservationDropCountsByReason = maps.Clone(s.Sync.ObservationDropCountsByReason)
 		}
 		if s.Sync.LastFitEpochResetUnix > 0 {
 			ageS := nowS - s.Sync.LastFitEpochResetUnix
