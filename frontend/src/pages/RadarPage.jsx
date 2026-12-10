@@ -21,6 +21,7 @@ import {
   selectMessageFieldEvents,
 } from '../utils/messageField'
 import { destinationPoint } from '../utils/geo'
+import { describeEventLosses } from '../utils/radarEventLosses'
 import {
   humanizeSyncReason,
   formatAuthorityLabel,
@@ -395,12 +396,13 @@ function smoothAxisMax(nextTarget, axisState, nowMs) {
   return { value: nextValue, belowSinceMs, lastSampleMs: nowMs }
 }
 
-function useReceiverPosition() {
-  const [data, setData] = useState(null)
+function useRadarStatus() {
+  const [receiverPosition, setReceiverPosition] = useState(null)
+  const [eventLosses, setEventLosses] = useState(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    async function fetchPosition() {
+    async function fetchStatus() {
       const d = await trackedRadarFetchJson(`${API_BASE}/api/status`, {
         endpoint: 'status',
         trigger: 'page_load_or_poll',
@@ -408,19 +410,30 @@ function useReceiverPosition() {
       })
       const lat = d?.config?.receiver_lat
       const lon = d?.config?.receiver_lon
-      if (!controller.signal.aborted && lat != null && lon != null) {
-        setData({ lat, lon })
-      }
+      if (controller.signal.aborted) return
+      if (lat != null && lon != null) setReceiverPosition({ lat, lon })
+      if (d?.radar_core?.event_losses) setEventLosses(d.radar_core.event_losses)
     }
-    fetchPosition()
-    const id = setInterval(fetchPosition, 60_000)
+    fetchStatus()
+    const id = setInterval(fetchStatus, 60_000)
     return () => {
       controller.abort()
       clearInterval(id)
     }
   }, [])
 
-  return data
+  return { receiverPosition, eventLosses }
+}
+
+function EventLossNotice({ losses }) {
+  const summary = describeEventLosses(losses)
+  if (!summary) return null
+  return (
+    <div className={styles.eventLossNotice} role="status">
+      <strong>{summary.title}</strong>
+      <span>{summary.detail}</span>
+    </div>
+  )
 }
 
 /** Shared hook: fetch sweep frames for an IID, polling every 10s. */
@@ -5728,6 +5741,7 @@ const MemoRadarTimingPanels = memo(RadarTimingPanels)
 function SelectedIidWorkspace({
   iid,
   selectedRow,
+  receiverPosition,
   debugMode = false,
   onResetAll,
   resettingAll,
@@ -5737,7 +5751,6 @@ function SelectedIidWorkspace({
   const [actionsOpen, setActionsOpen] = useState(false)
   const [resettingIid, setResettingIid] = useState(false)
   const [panelRefreshKey, setPanelRefreshKey] = useState(0)
-  const receiverPosition = useReceiverPosition()
   const sharedSweepFrames = useSweepFrames(iid)
   const { data: sharedFmLocation } = useFmLocation(iid)
   const sharedControl = useIidControl(iid, panelRefreshKey)
@@ -5902,6 +5915,7 @@ const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
 export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
+  const { receiverPosition, eventLosses } = useRadarStatus()
   const [selectedIid, setSelectedIid] = useState(null)
   const [resettingAll, setResettingAll] = useState(false)
   const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
@@ -5935,6 +5949,7 @@ export default function RadarPage({ debugMode = false }) {
   return (
     <main className={styles.main}>
       <div className={styles.stack}>
+        <EventLossNotice losses={eventLosses} />
         <div data-slot="iid-selector">
           <MemoIIDTable
             rows={rows}
@@ -5948,6 +5963,7 @@ export default function RadarPage({ debugMode = false }) {
             key={selectedIid}
             iid={selectedIid}
             selectedRow={selectedRow}
+            receiverPosition={receiverPosition}
             debugMode={debugMode}
             onResetAll={handleResetAll}
             resettingAll={resettingAll}

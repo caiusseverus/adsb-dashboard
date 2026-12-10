@@ -18,6 +18,21 @@
   gap: 1.25rem;
 }
 
+.eventLossNotice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--radar-border);
+  border-left: 3px solid #d29922;
+  border-radius: 6px;
+  background: var(--radar-surface);
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
+}
+
+.eventLossNotice strong { color: #d29922; }
+
 .workspaceGrid {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
