@@ -1890,6 +1890,15 @@ _OPERATIONAL_AUTHORITIES = frozenset({
 })
 
 
+def _last_analysed_ts(model: RadarIID | None) -> float:
+    """Return when the rotation period was last analysed, or 0 if it never was.
+
+    ``RadarIID.last_updated`` will not do: every site report refreshes it.
+    """
+    rotation = model.rotation_model if model is not None else None
+    return (rotation.last_updated if rotation is not None else None) or 0.0
+
+
 def _compatible_verified_period(base: float | None, refined: float | None) -> float | None:
     # Match radar-core's same-family period tolerance.
     if not all(_is_finite_number(value) and value > 0 for value in (base, refined)):
@@ -12086,8 +12095,7 @@ class RadarState:
                     if (
                         model is not None
                         and model.status in ("SINGLE_RADAR", "LIKELY_SINGLE")
-                        and model.last_updated
-                        and (now_ts - model.last_updated) < STABLE_REANALYZE_INTERVAL_S
+                        and (now_ts - _last_analysed_ts(model)) < STABLE_REANALYZE_INTERVAL_S
                     ):
                         deferred_iids.add(iid)
                     else:
@@ -12160,8 +12168,7 @@ class RadarState:
                 return
 
             def _iid_priority(iid: int) -> tuple[float, int]:
-                model = self._models.get(iid)
-                return ((model.last_updated if model is not None else 0.0) or 0.0, iid)
+                return (_last_analysed_ts(self._models.get(iid)), iid)
 
             ordered_iids = sorted(by_iid_bursts.keys() | by_iid_events.keys(), key=_iid_priority)
 
