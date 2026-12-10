@@ -74,12 +74,11 @@ long-term centroid merely because they claim large uncertainty.
 ACCUM_MIN_INLIER_PAIR_CIRCLES = 6
 ACCUM_MIN_INLIER_PAIR_CIRCLES_RELAXED = 4
 ACCUM_RELAXED_MIN_SUPPORT_SCORE = 1.1
-ACCUM_RELAXED_MAX_PAIRWISE_WEIGHTED_RMS_DEG = 25.0
-ACCUM_MIN_SUPPORT_SCORE = 0.8
+ACCUM_MIN_SUPPORT_SCORE = 0.4
 ACCUM_MIN_SUPPORT_DOMINANCE_RATIO = 1.25
-ACCUM_MAX_PAIRWISE_WEIGHTED_RMS_DEG = 35.0
+ACCUM_MAX_PAIRWISE_WEIGHTED_RMS_DEG = 5.0
 # Geometry-dominant admission tier: strong member/weight dominance can bypass
-# pairwise RMS and support-dominance gates, but at reduced accumulation weight.
+# the support-dominance gate, but at reduced accumulation weight.
 ACCUM_GEOM_DOMINANT_MIN_MEMBER_COUNT = 6      # best cluster must have at least this many members
 ACCUM_GEOM_DOMINANT_MIN_MEMBER_RATIO = 2.0    # best_members / second_members threshold
 ACCUM_GEOM_DOMINANT_MIN_WEIGHT_RATIO = 1.5    # best_weight / second_weight threshold
@@ -2225,9 +2224,12 @@ class ForwardModel:
 
         Three-tier classification:
           - ``accepted_high_confidence``: all quality gates pass
-          - ``accepted_geometry_dominant``: pairwise RMS or support-dominance is weak
-            but the best cluster is clearly dominant by member count and weight
+          - ``accepted_geometry_dominant``: support-dominance is weak but the best
+            cluster is clearly dominant by member count and weight
           - ``rejected``: hard gates failed; do not accumulate
+
+        Every tier checks the fit to the beam. radar-core's
+        classifyFrameForAccumulation must match; frame_acceptance.json checks both.
 
         Returns:
             (rejection_reason, tier) where rejection_reason is None when accepted.
@@ -2249,23 +2251,22 @@ class ForwardModel:
             return "excessive_frame_cep", "rejected"
         if support_score < ACCUM_MIN_SUPPORT_SCORE:
             return "poor_support_score", "rejected"
+        if not math.isfinite(pairwise_rms) or pairwise_rms > ACCUM_MAX_PAIRWISE_WEIGHTED_RMS_DEG:
+            return "poor_pairwise_residual_rms", "rejected"
 
         # Tier 1: full quality gates pass — high confidence
         support_dom_ok = support_dominance >= ACCUM_MIN_SUPPORT_DOMINANCE_RATIO
-        rms_ok = math.isfinite(pairwise_rms) and pairwise_rms <= ACCUM_MAX_PAIRWISE_WEIGHTED_RMS_DEG
-        if n_inliers >= ACCUM_MIN_INLIER_PAIR_CIRCLES and support_dom_ok and rms_ok:
+        if n_inliers >= ACCUM_MIN_INLIER_PAIR_CIRCLES and support_dom_ok:
             return None, "accepted_high_confidence"
         if (
             n_inliers < ACCUM_MIN_INLIER_PAIR_CIRCLES
             and support_score >= ACCUM_RELAXED_MIN_SUPPORT_SCORE
             and support_dom_ok
-            and math.isfinite(pairwise_rms)
-            and pairwise_rms <= ACCUM_RELAXED_MAX_PAIRWISE_WEIGHTED_RMS_DEG
         ):
             return None, "accepted_reduced_arc_high_quality"
 
         # Tier 2: geometry-dominant bypass — strong member/weight dominance can override
-        # noisy pairwise RMS and borderline support-dominance.
+        # borderline support-dominance.
         no_second = second_member_count == 0
         member_dom_ok = member_count >= ACCUM_GEOM_DOMINANT_MIN_MEMBER_COUNT and (
             no_second or member_ratio >= ACCUM_GEOM_DOMINANT_MIN_MEMBER_RATIO
@@ -2277,7 +2278,7 @@ class ForwardModel:
         # Rejected: report the primary failing gate
         if not support_dom_ok:
             return "poor_support_dominance", "rejected"
-        return "poor_pairwise_residual_rms", "rejected"
+        return "poor_support_score", "rejected"  # too few arcs for this much support
 
     @staticmethod
     def _accumulation_rejection_reason(result: dict) -> Optional[str]:

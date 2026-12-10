@@ -2890,7 +2890,7 @@ async def get_iid_sweep_frame_fm_geometry(iid: int, frame_index: int, direction:
                 # This tells us whether the frame would enter the centroid buffer.
                 # The centroid accumulator uses _classify_frame_for_accumulation(), which
                 # enforces a tiered admission policy: high-confidence frames must pass all
-                # quality gates; geometry-dominant frames bypass noisy pairwise RMS when
+                # quality gates; geometry-dominant frames bypass support dominance when
                 # member/weight dominance is strong.
                 from .forward_model import ForwardModel
                 _rej, _tier = ForwardModel._classify_frame_for_accumulation(result)
