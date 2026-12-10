@@ -439,6 +439,12 @@ func scoreCandidatePairwise(lat, lon float64, selected []scoredCircle, periodS f
 	return pairwiseFit{Score: ws, MeanResidualDeg: mean, ResidualSigmaDeg: sig, WeightedRMSDeg: math.Sqrt(ws / wsum), NResiduals: len(res)}
 }
 
+// classifyFrameForAccumulation decides whether one sweep's position is kept.
+// Good sweeps fit the beam to a degree or two, and wrong ones are usually far
+// worse, so every route checks the fit. Support only measures how much data there
+// was: it stays low for radars with few aircraft, however good the position.
+// The backend's _classify_frame_for_accumulation must match;
+// testdata/frame_acceptance.json checks both.
 func classifyFrameForAccumulation(r *SolveResult) (string, string) {
 	if r == nil {
 		return "no_solve", "rejected"
@@ -453,12 +459,14 @@ func classifyFrameForAccumulation(r *SolveResult) (string, string) {
 	if support < accumMinSupportScore {
 		return "poor_support_score", "rejected"
 	}
+	if !isFinite(rms) || rms > accumMaxPairwiseRMSDeg {
+		return "poor_pairwise_residual_rms", "rejected"
+	}
 	supportOK := supportDom >= accumMinSupportDominanceRatio
-	rmsOK := isFinite(rms) && rms <= accumMaxPairwiseRMSDeg
-	if n >= accumMinInlierPairCircles && supportOK && rmsOK {
+	if n >= accumMinInlierPairCircles && supportOK {
 		return "", "accepted_high_confidence"
 	}
-	if n < accumMinInlierPairCircles && support >= accumRelaxedMinSupportScore && supportOK && isFinite(rms) && rms <= accumRelaxedMaxPairwiseRMSDeg {
+	if n < accumMinInlierPairCircles && support >= accumRelaxedMinSupportScore && supportOK {
 		return "", "accepted_reduced_arc_high_quality"
 	}
 	noSecond := r.SecondClusterMemberCount == 0
@@ -470,7 +478,7 @@ func classifyFrameForAccumulation(r *SolveResult) (string, string) {
 	if !supportOK {
 		return "poor_support_dominance", "rejected"
 	}
-	return "poor_pairwise_residual_rms", "rejected"
+	return "poor_support_score", "rejected" // too few arcs for this much support
 }
 
 type centroidResult struct {
