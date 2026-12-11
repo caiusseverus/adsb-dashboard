@@ -30,6 +30,8 @@ except Exception:
 
 from .models import (
     POSITION_CONFIG_EPOCH,
+    PeriodChallenge,
+    PinnedPeriod,
     RadarIID,
     RotationModel,
     CalibrationPair,
@@ -77,6 +79,7 @@ from .go_diagnostics import (
 )
 from .motion_comp import _estimate_aircraft_bearing_rate
 from .radar_position import get_authoritative_radar_position, has_verified_go_site
+from .pinned_period import pinned_period
 from .rotation_analysis import _analyse_burst_records, _analyse_iid_events
 from .simple_sync import (
     _fit_per_aircraft_slope,
@@ -349,6 +352,15 @@ POS_VECTOR_EXTRAP_S = 3.0
 # Minimum qualifying ICAOs for a reliable rotation model
 MIN_QUALIFYING_ICAOS = 4
 PERIOD_MATCH_TOLERANCE = 0.15
+# Radars sharing a code can turn within a few percent of each other (IID 44:
+# 3.80 s and 4.19 s), while one radar's results vary by well under 1 %.
+SAME_RADAR_TOLERANCE = 0.01
+# Results in a row that must agree on another period before it replaces the
+# one in use. The span makes them cover more than one analysis window.
+REPLACE_PERIOD_RESULTS = 3
+REPLACE_PERIOD_SPAN_S = 2 * IID_EVENT_MAX_AGE_S
+# Enough turns of the slowest radars for the pin to tell two periods apart.
+PINNED_PERIOD_WINDOW_S = 120.0
 SUPPORT_CAP = 12
 PRIMARY_CONFIDENCE_TARGET = 12
 SECONDARY_CONFIDENCE_TARGET = 8
@@ -4655,35 +4667,70 @@ def _reinforce_period_slot(existing_period: float | None, support_count: int, ob
     return existing_period, support_count
 
 
-def _reinforce_radar_characteristics(radar_iid: RadarIID, model: RotationModel) -> None:
-    """Maintain a long-term reinforced primary/secondary characteristic per IID."""
-    observed_periods = [period for period in (model.dominant_period_s,) if period is not None]
+def _same_radar(period_a: float | None, period_b: float | None) -> bool:
+    return _periods_match(period_a, period_b, SAME_RADAR_TOLERANCE)
 
+
+def _manual_pin(model: RadarIID | None) -> tuple[float, float] | None:
+    if model is None or model.manual_lat is None or model.manual_lon is None:
+        return None
+    return model.manual_lat, model.manual_lon
+
+
+def _reinforce_radar_characteristics(
+    radar_iid: RadarIID, model: RotationModel, at_pin: PinnedPeriod | None = None
+) -> None:
+    """Follow one radar per IID, and change radar only on good evidence.
+
+    One analysis carries the votes of every aircraft heard, so where radars
+    share a code a single result says little about which one to follow. With a
+    pin, the period that has fitted it best is kept, also while that radar is
+    not heard. Without one, a change takes several results in a row.
+    """
+    observed, support_gain = model.dominant_period_s, model.primary_direct_count
     primary_period = radar_iid.period_s
     primary_support = radar_iid.primary_support_count
 
-    for observed_period in observed_periods:
-        support_gain = 0
-        if model.dominant_period_s is not None and _periods_match(model.dominant_period_s, observed_period):
-            support_gain = max(support_gain, model.primary_direct_count)
+    fit = radar_iid.pinned_fit
+    if fit is not None and fit.pin != _manual_pin(radar_iid):
+        fit = None
+    if at_pin is not None:
+        if fit is None or at_pin.beam_share > fit.beam_share:
+            fit = at_pin
+        elif not _same_radar(primary_period, at_pin.period_s):
+            at_pin = None  # another radar, fitting the pin less well than this one has
+    if at_pin is not None and not _same_radar(observed, at_pin.period_s):
+        observed, support_gain = at_pin.period_s, MIN_QUALIFYING_ICAOS
+    radar_iid.pinned_fit = fit
 
-        if primary_period is not None and _periods_match(primary_period, observed_period):
-            if support_gain > 0:
-                primary_period, blended_support = _blend_period(primary_period, primary_support, observed_period)
-                primary_support = min(blended_support + support_gain - 1, SUPPORT_CAP)
-            continue
+    if observed is not None and support_gain > 0:
         if primary_period is None:
-            if support_gain > 0:
-                primary_period, primary_support = observed_period, support_gain
-            continue
-
-        if support_gain > 0:
-            primary_support = max(primary_support - 1, 0)
-            replacement_threshold = max(MIN_QUALIFYING_ICAOS, primary_support + 1)
-            if support_gain >= replacement_threshold:
-                primary_period = observed_period
-                primary_support = min(support_gain, SUPPORT_CAP)
-            continue
+            primary_period, primary_support = observed, support_gain
+        elif _same_radar(primary_period, observed):
+            primary_period, blended_support = _blend_period(primary_period, primary_support, observed)
+            primary_support = min(blended_support + support_gain - 1, SUPPORT_CAP)
+            radar_iid.period_challenge = None
+        elif at_pin is not None:
+            primary_period, primary_support = observed, min(support_gain, SUPPORT_CAP)
+            radar_iid.period_challenge = None
+        elif fit is not None:
+            radar_iid.period_challenge = None  # the pinned radar is not heard
+        else:
+            challenge = radar_iid.period_challenge
+            if challenge is None or not _same_radar(challenge.period_s, observed):
+                challenge = PeriodChallenge(period_s=observed, since_ts=model.last_updated)
+            else:
+                challenge.period_s = (challenge.period_s * challenge.results + observed) / (challenge.results + 1)
+                challenge.results += 1
+            challenge.support = max(challenge.support, support_gain)
+            radar_iid.period_challenge = challenge
+            if (
+                challenge.results >= REPLACE_PERIOD_RESULTS
+                and model.last_updated - challenge.since_ts >= REPLACE_PERIOD_SPAN_S
+                and challenge.support >= MIN_QUALIFYING_ICAOS
+            ):
+                primary_period, primary_support = challenge.period_s, min(challenge.support, SUPPORT_CAP)
+                radar_iid.period_challenge = None
 
     radar_iid.period_s = primary_period
     radar_iid.secondary_period_s = None
@@ -12366,11 +12413,13 @@ class RadarState:
             self._prune_live_icao_state()
 
             analysed_models: dict[int, RotationModel] = {}
+            pinned_periods: dict[int, PinnedPeriod | None] = {}
             t_sweeps = time.perf_counter()
             history_fetch_s = 0.0
             cache_build_s = 0.0
             unprocessed_iids: set[int] = set()
             min_delta = self._ROTATION_ANALYSIS_MIN_DELTA
+            pinned_bursts = self._pinned_bursts(ordered_iids, now_us)
             for index, iid in enumerate(ordered_iids):
                 analysis_cap = self._rotation_analysis_dynamic_cap(iid, now_us=float(now_us))
                 if iid in by_iid_bursts:
@@ -12419,6 +12468,11 @@ class RadarState:
                     analysed_models[iid] = _analyse_iid_events(iid_events)
                     # Do not update _rotation_analysis_meta: event count is volatile
                     # and the delta-skip guard must not suppress bootstrap cycles.
+                if iid in pinned_bursts:
+                    pin, current_s, bursts = pinned_bursts[iid]
+                    pinned_periods[iid] = pinned_period(
+                        bursts, analysed_models[iid], current_s, pin, (self._receiver_lat, self._receiver_lon),
+                    )
                 if budget_s is not None and (time.perf_counter() - t_sweeps) >= budget_s:
                     unprocessed_iids.update(ordered_iids[index + 1:])
                     break
@@ -12485,7 +12539,10 @@ class RadarState:
                     radar_iid = self._models[iid]
                     radar_iid.rotation_model = model
                     previous_base = radar_iid.period_s
-                    _reinforce_radar_characteristics(radar_iid, model)
+                    at_pin = pinned_periods.get(iid)
+                    if at_pin is not None and at_pin.pin != _manual_pin(radar_iid):
+                        at_pin = None  # the operator moved or cleared it meanwhile
+                    _reinforce_radar_characteristics(radar_iid, model, at_pin)
                     reseed = reseeds.get(iid)
                     if reseed is not None:
                         old_base, site, candidate = reseed
@@ -12563,6 +12620,32 @@ class RadarState:
 
     def is_update_active(self) -> bool:
         return self._update_active.is_set()
+
+    def _pinned_bursts(
+        self, iids: list[int], now_us: float
+    ) -> dict[int, tuple[tuple[float, float], float | None, list[tuple[float, float, float]]]]:
+        """Return pin, period in use and recent placed bursts of each pinned IID.
+
+        The bursts are radar-core's. Without it there are none, and the pin has no say.
+        """
+        if self._receiver_lat is None or self._receiver_lon is None:
+            return {}
+        with self._lock:
+            models = {iid: self._models.get(iid) for iid in iids}
+            found = {
+                iid: (_manual_pin(model), model.period_s, [])
+                for iid, model in models.items() if _manual_pin(model) is not None
+            }
+            if found:
+                # Newest first, so this reads the window and not the whole buffer.
+                for event in reversed(self._go_evidence_events):
+                    at = event["arrival_us"]
+                    if at < now_us - PINNED_PERIOD_WINDOW_S * 1e6:
+                        break
+                    entry = found.get(event["iid"])
+                    if entry is not None and event["truth_lat"] is not None and event["truth_lon"] is not None:
+                        entry[2].append((at, event["truth_lat"], event["truth_lon"]))
+        return found
 
     def _build_sweeps_from_burst_records(
         self, burst_records: list[BurstRecord],

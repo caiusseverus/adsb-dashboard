@@ -105,6 +105,23 @@ RADAR_OPERATOR_FIELDS = (
 
 
 @dataclass
+class PeriodChallenge:
+    """Analyses in a row that agree on a period other than the one in use."""
+    period_s: float
+    since_ts: float
+    results: int = 1
+    support: int = 0
+
+
+@dataclass(frozen=True)
+class PinnedPeriod:
+    """A rotation period whose bursts line up as seen from the operator's pin."""
+    period_s: float
+    beam_share: float  # share of bursts inside one rotating beam
+    pin: tuple[float, float]
+
+
+@dataclass
 class RadarIID:
     """Persistent model for one interrogator identifier (IID)."""
     iid: int
@@ -123,6 +140,8 @@ class RadarIID:
     multi_radar_flag: bool = False
     primary_support_count: int = 0
     secondary_support_count: int = 0
+    period_challenge: Optional[PeriodChallenge] = None  # runtime only
+    pinned_fit: Optional[PinnedPeriod] = None  # best fit to the pin of the period in use, runtime only
     rotation_model: Optional[RotationModel] = None
     # Forward model localisation results
     fm_lat: Optional[float] = None
