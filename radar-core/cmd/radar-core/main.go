@@ -211,7 +211,9 @@ type engine struct {
 	siteFit                    *siteFitShadow
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
-	revisions                  map[uint8]uint32 // monotonic IID_STATE revision counter
+	fitOrigins                 map[uint8]fitOrigin // guarded by burstMu
+	fitOriginSeq               uint64              // guarded by burstMu
+	revisions                  map[uint8]uint32    // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
 	exports                    *rcexport.Store
@@ -283,6 +285,7 @@ func newEngine() *engine {
 		siteTrace:                  configuredSiteAcquisitionTrace(os.Getenv("RADAR_CORE_SITE_TRACE_PATH"), os.Getenv("RADAR_CORE_SITE_TRACE_IIDS")),
 		siteFit:                    siteFit,
 		siteFamilies:               siteFamilies,
+		fitOrigins:                 map[uint8]fitOrigin{},
 		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
@@ -606,8 +609,7 @@ func (e *engine) buildBurstContext(
 		familyEligibility: burstFamilyEligibility(s, f.ICAO),
 		wallTS:            float64(now.UnixNano()) / 1e9,
 	}
-	lat, lon, generation := e.fmState.BeamOrigin(s.IID, ctx.wallTS)
-	origin := s.UseBeamOrigin(iid.BeamOrigin{Lat: lat, Lon: lon, Generation: generation})
+	origin := s.UseBeamOrigin(e.beamOrigin(s, ctx.wallTS))
 	if origin.Generation != 0 && position.Present {
 		ctx.bearingPresent = true
 		ctx.bearingDeg = bearingDeg(
@@ -964,6 +966,10 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 	}
 	e.burstMu.Lock()
 	defer e.burstMu.Unlock()
+	if strings.HasPrefix(msg.Key, fitOriginKeyPrefix) {
+		e.setFitOrigin(msg)
+		return
+	}
 	if strings.HasPrefix(msg.Key, "IID_BASE_PERIOD_S:") {
 		rawIID := strings.TrimPrefix(msg.Key, "IID_BASE_PERIOD_S:")
 		parsed, err := strconv.Atoi(rawIID)
