@@ -4892,8 +4892,16 @@ class RadarState:
         self._live_burst_timeline_obs: dict[int, deque] = {}  # {iid: deque[AlignedBurstSyncObs]}
         self._LIVE_BURST_RESIDUAL_EVENTS_RETENTION_S = 360.0
         self._BURST_SYNC_RESIDUAL_EVENTS_MAX = 12_000
+        # Chart records: large and slow to build, so only kept for IIDs whose
+        # chart is open. Nothing except the chart may read them.
         self._live_burst_residual_events: dict[int, deque] = {}  # {iid: deque[dict]}
         self._live_df11_recorded_residual_events: dict[int, deque] = {}  # {iid: deque[dict]}
+        # A hidden browser tab polls about once a minute, so allow two.
+        self._CHART_VIEW_TTL_S = 120.0
+        self._chart_viewed_until: dict[int, float] = {}  # {iid: monotonic s}
+        # What contamination detection needs from each burst, for every IID:
+        # (wall_ts, icao, residual_deg, fit_eligible).
+        self._burst_residual_evidence: dict[int, deque[tuple[float, str, float, bool]]] = {}
         self._recorded_event_counters_by_iid: dict[int, dict] = {}
         self._recorded_event_diag_last_by_iid: dict[int, dict] = {}
         # Bounded buffer of recent Stage 3-usable live detections.
@@ -4904,6 +4912,7 @@ class RadarState:
 
         import threading
         self._lock = ProfilingLock()
+        self._chart_open_lock = threading.Lock()  # taken before _lock
         self._update_active = threading.Event()
 
         # Injected at startup; called outside _lock for each completed good/marginal frame.
@@ -4927,7 +4936,7 @@ class RadarState:
         # _PHASE_FRESH_MAX_AGE_S or a good anchor would look stale.
         self._SIMPLE_SYNC_WORKER_OWNED_INTERVAL_S = 2.0
         self._last_simple_sync_update_ts: dict[int, float] = {}
-        # iid -> (sync state, worker sync entry, built at, status) for bursts.
+        # iid -> (sync state, worker sync entry, built at, status) for chart records.
         self._burst_status_cache: dict[int, tuple[LiveSyncState, dict | None, float, dict]] = {}
 
         # Per-IID per-ICAO residual quality memory, used to downweight
@@ -5899,12 +5908,14 @@ class RadarState:
                 self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                 self._iid_latest_arrival_us[iid] = arrival_us
                 self._dirty_iids.add(iid)
+                chart_open = self._chart_open_locked(iid)
 
             if self._diagnostics_enabled:
                 self._flash_seq += 1
                 self._flash_events.append((self._flash_seq, iid, icao_hex, int(arrival_us)))
 
-            self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
+            if chart_open:
+                self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
 
         except Exception:
             pass  # never let radar errors affect the main decode path
@@ -6668,14 +6679,18 @@ class RadarState:
                     self._log_failure("worker_sink", "could not pass DF11 events to the radar worker")
 
             t_append = time.perf_counter()
+            chart_events = []
             with self._lock:
+                open_iids = {iid for iid in self._chart_viewed_until if self._chart_open_locked(iid)}
                 for iid, icao_hex, signal_dbfs, arrival_us in prepared:
                     self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
                     self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                     self._iid_latest_arrival_us[iid] = arrival_us
                     self._dirty_iids.add(iid)
+                    if iid in open_iids:
+                        chart_events.append((iid, icao_hex, signal_dbfs, arrival_us))
             append_s = time.perf_counter() - t_append
-            for iid, icao_hex, signal_dbfs, arrival_us in prepared:
+            for iid, icao_hex, signal_dbfs, arrival_us in chart_events:
                 self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
 
             # radar-core is the sole live burst/frame owner. Its BURST_FIRED
@@ -8166,8 +8181,8 @@ class RadarState:
             }
 
         sync = self._live_sync_states.get(iid)
-        event_buf = self._live_burst_residual_events.get(iid)
-        if not event_buf:
+        evidence = self._burst_residual_evidence.get(iid)
+        if not evidence:
             return {
                 "state": "insufficient_data", "reason": "no_recorded_burst_residual_events",
                 "total_observations": 0, "distinct_icaos": 0,
@@ -8188,16 +8203,12 @@ class RadarState:
         cutoff_ts = now_ts - window_s
 
         by_icao: dict[str, list[float]] = defaultdict(list)
-        for event in event_buf:
-            if not event.get("fit_eligible", False):
+        for wall_ts, icao, residual_deg, fit_eligible in evidence:
+            if not fit_eligible or wall_ts < cutoff_ts:
                 continue
-            if float(event.get("wall_ts", 0)) < cutoff_ts:
-                continue
-            icao = str(event.get("icao") or "")
             if not icao or icao == "000000":
                 continue
-            residual = float(event.get("residual_deg", 0))
-            by_icao[icao].append(residual)
+            by_icao[icao].append(residual_deg)
 
         distinct_icaos = len(by_icao)
         total_obs = sum(len(v) for v in by_icao.values())
@@ -9087,8 +9098,9 @@ class RadarState:
             self._go_track_observations.append(entry)
             if evidence is not None:
                 self._go_evidence_events.append(evidence)
+                chart_open = self._chart_open_locked(int(evidence.get("iid") or 0))
         if evidence is not None:
-            self._record_go_burst_residual_snapshot(evidence)
+            self._record_go_burst_residual_snapshot(evidence, chart_open=chart_open)
 
     def _go_track_observation_snapshot(self) -> list[dict]:
         return _go_track_observation_snapshot_helper(self)
@@ -10550,6 +10562,9 @@ class RadarState:
             elif residual_class == "rejected" or self._score_sync_burst_observation(obs) <= 0:
                 fit_reject_reason = "zero_weight"
             fit_eligible = fit_reject_reason is None
+            self._append_burst_residual_evidence(iid, obs.ts, icao, residual_deg, fit_eligible)
+            if not self._chart_open_locked(iid):
+                return
             event_buf = self._live_burst_residual_events.setdefault(
                 iid, deque()
             )
@@ -10615,6 +10630,7 @@ class RadarState:
         pos_age_s: float | None = None,
         dominant_family: bool | None = None,
         prefer_go_runtime: bool = False,
+        recomputed: bool = False,
     ) -> dict:
         timestamp_component = f"{float(centroid_timestamp_us):.3f}"
         event_id = f"{int(iid)}:{event_kind}:{str(icao)}:{timestamp_component}"
@@ -10730,12 +10746,15 @@ class RadarState:
             "event_phase_epoch_us": float(sync_snapshot.get("phase_epoch_us") or 0.0),
             "effective_period_source": sync_snapshot.get("effective_period_source"),
             "period_delta_source": sync_snapshot.get("period_delta_source"),
-            "source_path": _recorded_source_path(
+            # True when worked out from a kept raw event on opening the chart,
+            # with the sync state of that moment and not of the event.
+            "recomputed": recomputed,
+            "source_path": "recomputed_on_open" if recomputed else _recorded_source_path(
                 event_kind=event_kind,
                 sync_snapshot=sync_snapshot,
                 prefer_go_runtime=prefer_go_runtime,
             ),
-            "recording_path_kind": (
+            "recording_path_kind": "recomputed_on_open" if recomputed else (
                 "recorded_df11_timing" if event_kind == "df11" else "recorded_burst_alignment"
             ),
             "handoff_state": sync_snapshot.get("handoff_state"),
@@ -10930,30 +10949,32 @@ class RadarState:
             }
         return diagnostics
 
-    def _record_df11_residual_snapshot(
+    def _df11_chart_event(
         self,
         iid: int,
         icao: str,
         arrival_us: float,
         signal_dbfs: float | None,
-    ) -> None:
-        with self._lock:
-            sync = self._live_sync_states.get(iid)
-            latest_arrival_us = self._iid_latest_arrival_us.get(iid)
-            go_sync = dict(self._go_sync_states_by_iid.get(iid) or {})
-            model = self._models.get(iid)
+        *,
+        sync: LiveSyncState | None,
+        go_sync: dict | None,
+        model: RadarIID | None,
+        latest_arrival_us: float | None,
+        recomputed: bool = False,
+    ) -> dict | None:
+        """Compare one DF11 arrival with the sync state, for the chart."""
         if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
-            return
+            return None
         # Early and late describe the radar's beam, so they need its position.
         radar_pos = _get_authoritative_radar_position(model)
         if radar_pos["lat"] is None or radar_pos["lon"] is None:
-            return
+            return None
         wall_ts = self._estimate_wall_time_from_arrival_us(arrival_us, latest_arrival_us)
         if wall_ts is None:
-            return
+            return None
         pos = self._adsb_tracker.get_position_at(icao, wall_ts)
         if pos is None or pos.get("lat") is None or pos.get("lon") is None:
-            return
+            return None
         truth_lat = pos["lat"]
         truth_lon = pos["lon"]
         bearing_deg = _bearing_deg_simple(radar_pos["lat"], radar_pos["lon"], truth_lat, truth_lon)
@@ -10975,13 +10996,8 @@ class RadarState:
             timing_class = "early"
         else:
             timing_class = "late"
-        sync_snapshot = self.get_live_sync_state_payload(
-            iid,
-            sync=sync,
-            go_sync=go_sync,
-            suppress_consistency_logging=True,
-        )
-        event = self._build_recorded_residual_event(
+        sync_snapshot = self._burst_sync_status(iid, sync, go_sync)
+        return self._build_recorded_residual_event(
             iid=iid,
             icao=icao,
             wall_ts=wall_ts,
@@ -11006,17 +11022,37 @@ class RadarState:
             corrected_residual_deg=residual_deg,
             pos_age_s=pos.get("position_age_seconds"),
             dominant_family=False,
+            recomputed=recomputed,
         )
+
+    def _record_df11_residual_snapshot(
+        self,
+        iid: int,
+        icao: str,
+        arrival_us: float,
+        signal_dbfs: float | None,
+    ) -> None:
+        with self._lock:
+            sync = self._live_sync_states.get(iid)
+            latest_arrival_us = self._iid_latest_arrival_us.get(iid)
+            go_sync = self._go_sync_states_by_iid.get(iid)
+            model = self._models.get(iid)
+        event = self._df11_chart_event(
+            iid, icao, arrival_us, signal_dbfs,
+            sync=sync, go_sync=go_sync, model=model, latest_arrival_us=latest_arrival_us,
+        )
+        if event is None:
+            return
         with self._lock:
             event_buf = self._live_df11_recorded_residual_events.setdefault(
                 iid, deque()
             )
-            self._append_recorded_event(iid=iid, event=event, event_buf=event_buf, now_ts=wall_ts)
+            self._append_recorded_event(iid=iid, event=event, event_buf=event_buf, now_ts=event["wall_ts"])
 
     def _burst_sync_status(self, iid: int, sync: LiveSyncState, go_sync: dict | None) -> dict:
-        """Return the sync status to record with a burst.
+        """Return the sync status to record with a burst or DF11 reply.
 
-        Building it is costly and many bursts share one sync state, so it is
+        Building it is costly and many events share one sync state, so it is
         reused until that state is replaced. It also holds ages, so never for
         longer than a second. Callers must not change it.
         """
@@ -11033,32 +11069,22 @@ class RadarState:
         self._burst_status_cache[iid] = (sync, go_sync, now, status)
         return status
 
-    def _record_go_burst_residual_snapshot(self, evidence: dict) -> None:
-        iid = int(evidence.get("iid") or 0)
-        if iid <= 0:
-            return
-        with self._lock:
-            sync = self._live_sync_states.get(iid)
-            go_sync = self._go_sync_states_by_iid.get(iid)
-            model = self._models.get(iid)
-        if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
-            return
-        truth_lat = evidence.get("truth_lat")
-        truth_lon = evidence.get("truth_lon")
-        if truth_lat is None or truth_lon is None:
-            self._recorded_event_counters(iid)["dropped_reason_counts"]["missing_geometry"] += 1
-            return
+    def _go_burst_fields(self, evidence: dict, sync: LiveSyncState, model: RadarIID | None) -> dict | None:
+        """Compare one worker burst with the sync state.
+
+        The result holds the arguments for its chart record. Without a radar
+        position there is no bearing, and the burst is not eligible for the fit.
+        """
+        truth_lat, truth_lon = evidence["truth_lat"], evidence["truth_lon"]
         radar_pos = _get_authoritative_radar_position(model) if model is not None else {"lat": None, "lon": None}
         radar_lat = radar_pos.get("lat")
         radar_lon = radar_pos.get("lon")
         geometry_available = radar_lat is not None and radar_lon is not None
-        if not geometry_available:
-            self._recorded_event_counters(iid)["dropped_reason_counts"]["missing_geometry"] += 1
         # Alternate burst timestamps are diagnostic candidates only. The
         # canonical Go centroid is the operational timestamp on every path.
         centroid_us = evidence.get("arrival_us")
         if not _is_finite_number(centroid_us):
-            return
+            return None
         bearing_deg = (
             _bearing_deg_simple(radar_lat, radar_lon, float(truth_lat), float(truth_lon))
             if geometry_available else None
@@ -11095,10 +11121,7 @@ class RadarState:
             fit_reject_reason = "stale_position"
         elif bearing_deg is None:
             fit_reject_reason = "missing_geometry"
-        fit_eligible = fit_reject_reason is None
-        sync_snapshot = self._burst_sync_status(iid, sync, go_sync)
-        event = self._build_recorded_residual_event(
-            iid=iid,
+        return dict(
             icao=str(evidence.get("icao") or ""),
             wall_ts=float(evidence.get("wall_ts") or time.time()),
             arrival_beast_us=float(evidence.get("arrival_us") or centroid_us),
@@ -11106,8 +11129,6 @@ class RadarState:
             centroid_timestamp_us=float(centroid_us),
             residual_deg=residual_deg,
             display_residual_class=f"burst_{residual_class}",
-            sync_snapshot=sync_snapshot,
-            sync_revision=int(self._go_sync_diagnostic_history_revision.get(iid, 0)),
             reject_reason=fit_reject_reason,
             predicted_deg=prediction.predicted_bearing_deg,
             bearing_deg=bearing_deg,
@@ -11115,7 +11136,7 @@ class RadarState:
             n_replies=int(evidence.get("n_replies") or 0),
             signal_dbfs=evidence.get("signal_dbfs"),
             sync_update_eligible=sync_update_eligible,
-            fit_eligible=fit_eligible,
+            fit_eligible=fit_reject_reason is None,
             classification=residual_class,
             timing_class=None,
             event_kind="burst",
@@ -11124,36 +11145,155 @@ class RadarState:
             dominant_family=bool(evidence.get("dominant_family", False)),
             prefer_go_runtime=True,
         )
-        _obs_geometry_ok = geometry_available and bearing_deg is not None
-        _obs_period_ok = sync is not None and _finite_positive(getattr(sync, "period_s", None))
-        _obs_dominant = sync_update_eligible
-        _bridge_aligned = _obs_geometry_ok and _obs_period_ok and _obs_dominant
-        if _bridge_aligned:
-            _aligned_period_s = float(getattr(sync, "period_s", 0.0))
-        else:
-            _aligned_period_s = 0.0
+
+    def _append_burst_residual_evidence(
+        self, iid: int, wall_ts: float, icao: str, residual_deg: float, fit_eligible: bool
+    ) -> None:
+        """Keep what contamination detection needs from one burst."""
+        rows = self._burst_residual_evidence.setdefault(iid, deque(maxlen=self._BURST_SYNC_RESIDUAL_EVENTS_MAX))
+        rows.append((wall_ts, icao, residual_deg, fit_eligible))
+        cutoff_ts = wall_ts - self._LIVE_BURST_RESIDUAL_EVENTS_RETENTION_S
+        while rows[0][0] < cutoff_ts:
+            rows.popleft()
+
+    def _record_go_burst_residual_snapshot(self, evidence: dict, *, chart_open: bool) -> None:
+        iid = int(evidence.get("iid") or 0)
+        if iid <= 0:
+            return
         with self._lock:
-            event_buf = self._live_burst_residual_events.setdefault(iid, deque())
-            self._append_recorded_event(
-                iid=iid,
-                event=event,
-                event_buf=event_buf,
-                now_ts=float(evidence.get("wall_ts") or time.time()),
+            sync = self._live_sync_states.get(iid)
+            go_sync = self._go_sync_states_by_iid.get(iid)
+            model = self._models.get(iid)
+        if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
+            return
+        if evidence.get("truth_lat") is None or evidence.get("truth_lon") is None:
+            self._recorded_event_counters(iid)["dropped_reason_counts"]["missing_geometry"] += 1
+            return
+        fields = self._go_burst_fields(evidence, sync, model)
+        if fields is None:
+            return
+        has_bearing = fields["bearing_deg"] is not None
+        if not has_bearing:
+            self._recorded_event_counters(iid)["dropped_reason_counts"]["missing_geometry"] += 1
+        event = self._build_recorded_residual_event(
+            iid=iid,
+            sync_snapshot=self._burst_sync_status(iid, sync, go_sync),
+            sync_revision=int(self._go_sync_diagnostic_history_revision.get(iid, 0)),
+            **fields,
+        ) if chart_open else None
+        with self._lock:
+            self._append_burst_residual_evidence(
+                iid, fields["wall_ts"], fields["icao"], fields["residual_deg"], fields["fit_eligible"],
             )
-        if _bridge_aligned:
+            if event is not None:
+                event_buf = self._live_burst_residual_events.setdefault(iid, deque())
+                self._append_recorded_event(iid=iid, event=event, event_buf=event_buf, now_ts=fields["wall_ts"])
+        if has_bearing and fields["sync_update_eligible"]:
+            radar_pos = _get_authoritative_radar_position(model)
             self._record_aligned_burst_sync_obs(
                 iid=iid,
-                icao=str(evidence.get("icao") or ""),
-                burst_centroid_us=float(centroid_us),
-                radar_lat=float(radar_lat),
-                radar_lon=float(radar_lon),
-                aircraft_lat=float(truth_lat),
-                aircraft_lon=float(truth_lon),
-                n_replies=int(evidence.get("n_replies") or 0),
-                signal_dbfs=evidence.get("signal_dbfs"),
-                pos_age_s=float(pos_age_s or 0.0),
-                period_s=_aligned_period_s,
+                icao=fields["icao"],
+                burst_centroid_us=fields["beam_center_us"],
+                radar_lat=float(radar_pos["lat"]),
+                radar_lon=float(radar_pos["lon"]),
+                aircraft_lat=float(evidence["truth_lat"]),
+                aircraft_lon=float(evidence["truth_lon"]),
+                n_replies=fields["n_replies"],
+                signal_dbfs=fields["signal_dbfs"],
+                pos_age_s=float(fields["pos_age_s"] or 0.0),
+                period_s=float(sync.period_s),
             )
+
+    def _chart_open_locked(self, iid: int) -> bool:
+        return self._chart_viewed_until.get(iid, 0.0) > time.monotonic()
+
+    def _close_chart_locked(self, iid: int) -> None:
+        self._chart_viewed_until.pop(iid, None)
+        self._live_burst_residual_events.pop(iid, None)
+        self._live_df11_recorded_residual_events.pop(iid, None)
+        for key in [key for key in self._chart_history_cache if key[0] == iid]:
+            del self._chart_history_cache[key]
+
+    def _open_chart(self, iid: int) -> None:
+        """Note that someone is viewing this IID's chart, so its events are recorded.
+
+        A chart that was closed starts with points recomputed from the kept raw
+        events, marked as such, or it would stay empty for minutes.
+        """
+        with self._chart_open_lock:
+            with self._lock:
+                if iid in self._chart_viewed_until and not self._chart_open_locked(iid):
+                    self._close_chart_locked(iid)
+                was_open = iid in self._chart_viewed_until
+                # Raw events are stored, and this mark read, under one lock: each
+                # event is either in the copies below or recorded as it arrives.
+                self._chart_viewed_until[iid] = time.monotonic() + self._CHART_VIEW_TTL_S
+                if was_open:
+                    return
+                limit = self._BURST_SYNC_RESIDUAL_EVENTS_MAX
+                latest_arrival_us = self._iid_latest_arrival_us.get(iid)
+                cutoff_ts = time.time() - self._LIVE_BURST_RESIDUAL_EVENTS_RETENTION_S
+                bursts = [
+                    entry for entry in self._go_evidence_events
+                    if int(entry.get("iid", -1)) == iid
+                    and str(entry.get("kind") or "burst_fired") == "burst_fired"
+                    and float(entry.get("wall_ts") or 0.0) >= cutoff_ts
+                ][-limit:]
+                replies = list(self._df11_residual_events_by_iid.get(iid, ()))[-limit:]
+                # Keep the numbers before those of events recorded meanwhile.
+                burst_seq = self._chart_burst_residual_seq.get(iid, 0)
+                df11_seq = self._chart_df11_residual_seq.get(iid, 0)
+                if bursts:
+                    self._chart_burst_residual_seq[iid] = burst_seq + len(bursts)
+                if replies:
+                    self._chart_df11_residual_seq[iid] = df11_seq + len(replies)
+            burst_rows, df11_rows = self._recompute_chart_events(iid, bursts, replies, latest_arrival_us)
+            with self._lock:
+                for rows, first_seq, buffers in (
+                    (burst_rows, burst_seq, self._live_burst_residual_events),
+                    (df11_rows, df11_seq, self._live_df11_recorded_residual_events),
+                ):
+                    if not rows:
+                        continue
+                    for seq, row in enumerate(rows, first_seq + 1):
+                        row["event_seq"] = row["sync_seq"] = seq
+                    buffers[iid] = deque([*rows, *buffers.get(iid, ())])
+
+    def _recompute_chart_events(
+        self,
+        iid: int,
+        bursts: list[dict],
+        replies: list[tuple[float, int, str, float | None]],
+        latest_arrival_us: float | None,
+    ) -> tuple[list[dict], list[dict]]:
+        """Build chart records for kept raw events from the present sync state."""
+        with self._lock:
+            sync = self._live_sync_states.get(iid)
+            go_sync = self._go_sync_states_by_iid.get(iid)
+            model = self._models.get(iid)
+        if sync is None or not _finite_positive(getattr(sync, "period_s", None)):
+            return [], []
+        revision = int(self._go_sync_diagnostic_history_revision.get(iid, 0))
+        burst_rows = []
+        for evidence in bursts:
+            if evidence.get("truth_lat") is None or evidence.get("truth_lon") is None:
+                continue
+            fields = self._go_burst_fields(evidence, sync, model)
+            if fields is not None:
+                burst_rows.append(self._build_recorded_residual_event(
+                    iid=iid, sync_snapshot=self._burst_sync_status(iid, sync, go_sync),
+                    sync_revision=revision, recomputed=True, **fields,
+                ))
+        df11_rows = []
+        for arrival_us, _iid, icao, signal_dbfs in replies:
+            event = self._df11_chart_event(
+                iid, icao, arrival_us, signal_dbfs, sync=sync, go_sync=go_sync, model=model,
+                latest_arrival_us=latest_arrival_us, recomputed=True,
+            )
+            if event is not None:
+                df11_rows.append(event)
+        return burst_rows, df11_rows
+
     @staticmethod
     def _score_sync_burst_observation(obs: AlignedBurstSyncObs) -> float:
         """Quality weight for one aligned burst observation. Higher = more influence.
@@ -12081,6 +12221,8 @@ class RadarState:
             now_ts = time.time()
             with self._lock:
                 t_snapshot = time.perf_counter()
+                for iid in [iid for iid in self._chart_viewed_until if not self._chart_open_locked(iid)]:
+                    self._close_chart_locked(iid)
                 # Estimate "now" in µs: prefer latest burst centroid, fall back to
                 # _iid_latest_arrival_us (avoids scanning the full _iid_events deque).
                 _latest_burst_us = max(
@@ -12661,6 +12803,7 @@ class RadarState:
                                self._live_burst_timeline_obs,
                                self._live_burst_residual_events,
                                self._live_df11_recorded_residual_events,
+                               self._burst_residual_evidence,
                                self._live_sync_states,
                                self._last_simple_sync_update_ts,
                                self._burst_status_cache,
@@ -12846,6 +12989,7 @@ class RadarState:
             self._live_burst_timeline_obs.clear()
             self._live_burst_residual_events.clear()
             self._live_df11_recorded_residual_events.clear()
+            self._burst_residual_evidence.clear()
             self._live_sync_states.clear()
             self._sync_event_history_by_iid.clear()
             self._sync_event_last_signature_by_iid.clear()
@@ -13392,6 +13536,7 @@ class RadarState:
           - "sync_state": current LiveSyncState fields (or None)
           - "window_s": window actually used
         """
+        self._open_chart(iid)
         with self._lock:
             sync = self._live_sync_states.get(iid)
             model = self._models.get(iid)
@@ -14672,6 +14817,7 @@ class RadarState:
         """
         import config as _cfg
 
+        self._open_chart(iid)
         cache_ttl_s = getattr(_cfg, "CHART_HISTORY_CACHE_TTL_S", 2.0) or 2.0
         now = time.monotonic()
         cursor_reset_reason = None

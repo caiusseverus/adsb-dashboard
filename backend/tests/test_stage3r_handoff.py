@@ -927,7 +927,7 @@ def _inject_burst_residual_events(state: RadarState, iid: int,
     """Inject synthetic burst residual events for one IID.
 
     Each tuple is (icao_hex, residual_deg). Events have wall_ts=now and
-    are added to state._live_burst_residual_events[iid].
+    are added where contamination detection and the chart each read them.
     """
     now = time.time()
     events = []
@@ -997,6 +997,10 @@ def _inject_burst_residual_events(state: RadarState, iid: int,
             "sync_revision": 0,
         })
     state._live_burst_residual_events.setdefault(iid, deque()).extend(events)
+    for event in events:
+        state._append_burst_residual_evidence(
+            iid, event["wall_ts"], event["icao"], event["residual_deg"], event["fit_eligible"],
+        )
 
 
 def _setup_contamination_test(monkeypatch, iid: int = 9101,

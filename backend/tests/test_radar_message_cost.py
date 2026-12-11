@@ -122,6 +122,7 @@ def test_python_fit_runs_less_often_when_the_worker_owns_sync(clock, monkeypatch
 
 def test_status_is_built_once_for_bursts_that_share_a_sync_state(clock, monkeypatch):
     state = _state(clock)
+    state._open_chart(IID)
     built = []
     real = state.get_live_sync_state_payload
     monkeypatch.setattr(state, "get_live_sync_state_payload", lambda *a, **kw: built.append(1) or real(*a, **kw))
