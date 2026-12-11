@@ -31,6 +31,7 @@ from radar.sweep import (
     _update_icao_sync_quality_memory,
     predict_sync_observation,
     _reinforce_radar_characteristics,
+    PinnedPeriod,
     detect_bursts,
     detect_bursts_with_signals,
 )
@@ -253,23 +254,93 @@ def test_reinforce_radar_characteristics_ignores_tentative_secondary_family():
     assert iid_model.secondary_period_s is None
 
 
-def test_reinforce_radar_characteristics_can_replace_bad_initial_estimate():
-    iid_model = RadarIID(iid=6, period_s=2.0, primary_support_count=6)
+def _results(radar_iid, *periods, every_s=100.0, direct=12, pinned=None):
+    """Feed one analysis after another and return the period after each."""
+    followed = []
+    for period in periods:
+        _results.now += every_s
+        _reinforce_radar_characteristics(
+            radar_iid,
+            RotationModel(
+                dominant_period_s=period, primary_direct_count=direct,
+                status="LIKELY_SINGLE", last_updated=_results.now,
+            ),
+            pinned,
+        )
+        followed.append(round(radar_iid.period_s, 3))
+    return followed
 
-    stronger_model = RotationModel(
-        dominant_period_s=4.0,
-        primary_direct_count=5,
-        period_std_s=0.02,
-        status="LIKELY_SINGLE",
-    )
 
-    _reinforce_radar_characteristics(iid_model, stronger_model)
-    assert iid_model.period_s == 2.0
-    assert iid_model.primary_support_count == 5
+_results.now = 1_000.0
 
-    _reinforce_radar_characteristics(iid_model, stronger_model)
-    assert iid_model.period_s == 4.0
-    assert iid_model.primary_support_count == 5
+
+def test_period_is_replaced_only_after_several_results_in_a_row():
+    model = RadarIID(iid=6, period_s=2.0, primary_support_count=6)
+    assert _results(model, 4.0, 4.01, 3.99) == [2.0, 2.0, 4.0]
+    assert model.primary_support_count == 12
+    assert model.period_challenge is None
+
+
+def test_one_strong_result_for_another_radar_does_not_move_the_period():
+    model = RadarIID(iid=74, period_s=4.994, primary_support_count=12)
+    assert set(_results(model, 3.932, 4.994, 3.932, 3.932, 4.994, 3.932, direct=50)) == {4.994}
+
+
+def test_results_for_different_other_periods_do_not_add_up():
+    model = RadarIID(iid=1, period_s=4.826, primary_support_count=12)
+    assert set(_results(model, 4.0, 4.0, 6.1, 6.1, 4.0, 4.0)) == {4.826}
+
+
+def test_quick_results_must_still_span_separate_windows():
+    model = RadarIID(iid=1, period_s=4.826, primary_support_count=3)
+    assert _results(model, *[4.0] * 5, every_s=30.0) == [4.826] * 4 + [4.0]
+
+
+def test_two_radars_with_similar_periods_are_not_averaged():
+    """IID 44: 3.80 s and 4.19 s used to blend into 3.88 s, which is neither."""
+    model = RadarIID(iid=44, period_s=3.802, primary_support_count=12)
+    assert set(_results(model, 4.192, 3.802, 4.192, 4.192, 3.802)) == {3.802}
+
+
+def test_weak_results_never_replace_the_period():
+    model = RadarIID(iid=1, period_s=4.826, primary_support_count=1)
+    assert set(_results(model, *[4.0] * 8, direct=3)) == {4.826}
+
+
+_PIN = (49.25, -2.10)
+
+
+def _pinned(**fields):
+    return RadarIID(iid=74, primary_support_count=12, manual_lat=_PIN[0], manual_lon=_PIN[1], **fields)
+
+
+def test_radar_at_the_pin_replaces_the_period_at_once():
+    model = _pinned(period_s=3.932)
+    assert _results(model, 3.932, 3.932, pinned=PinnedPeriod(4.994, 0.45, _PIN)) == [4.994, 4.994]
+
+
+def test_pinned_radar_is_kept_while_it_is_not_heard():
+    model = _pinned(period_s=4.994)
+    _results(model, 4.994, pinned=PinnedPeriod(4.994, 0.45, _PIN))
+    assert set(_results(model, *[3.932] * 8, direct=50)) == {4.994}
+    # A loud radar elsewhere can fit the pin loosely.
+    assert set(_results(model, *[3.932] * 4, pinned=PinnedPeriod(3.932, 0.35, _PIN))) == {4.994}
+
+
+def test_better_fit_to_the_pin_corrects_a_loose_one():
+    model = _pinned(period_s=3.932)
+    _results(model, 3.932, pinned=PinnedPeriod(3.932, 0.35, _PIN))
+    assert _results(model, 3.932, pinned=PinnedPeriod(4.994, 0.45, _PIN)) == [4.994]
+
+
+def test_moving_or_clearing_the_pin_forgets_what_fitted_it():
+    model = _pinned(period_s=4.994)
+    _results(model, 4.994, pinned=PinnedPeriod(4.994, 0.45, _PIN))
+    model.manual_lat = 51.17
+    moved = PinnedPeriod(3.932, 0.35, (51.17, _PIN[1]))
+    assert _results(model, 3.932, pinned=moved) == [3.932]
+    model.manual_lat = model.manual_lon = None
+    assert _results(model, *[4.994] * 3) == [3.932] * 2 + [4.994]
 
 
 def test_reinforce_radar_characteristics_does_not_grow_support_without_direct_cohort_evidence():

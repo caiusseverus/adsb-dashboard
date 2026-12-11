@@ -92,16 +92,21 @@ def test_period_health_is_unknown_without_analysis_or_worker(served):
     assert state.get_period_health(99) is None
 
 
+def _result(run, period_s):
+    return RotationModel(
+        dominant_period_s=period_s, primary_direct_count=4, period_std_s=0.01,
+        status="SINGLE_RADAR", last_updated=1_000.0 + 100 * run,
+    )
+
+
 def test_base_change_is_logged_at_default_level(monkeypatch, caplog):
     # Production root level is WARNING, so only the logger's own level may help.
     caplog.set_level(logging.WARNING)
     caplog.handler.setLevel(logging.NOTSET)  # like the production handler
     state = RadarState()
-    periods = iter([4.0, 4.0, 4.4])
-    monkeypatch.setattr(sweep_module, "_analyse_burst_records", lambda _records: RotationModel(
-        dominant_period_s=next(periods), primary_direct_count=4, period_std_s=0.01, status="SINGLE_RADAR",
-    ))
-    for run in range(3):
+    results = iter(enumerate([4.0, 4.0, 4.4, 4.4, 4.4]))
+    monkeypatch.setattr(sweep_module, "_analyse_burst_records", lambda _records: _result(*next(results)))
+    for run in range(5):
         state._burst_records[7] = deque([
             BurstRecord(iid=7, icao="AAAAAA", centroid_us=1_000_000 + run, n_replies=1),
             BurstRecord(iid=7, icao="AAAAAA", centroid_us=5_000_000 + run, n_replies=1),
