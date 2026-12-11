@@ -1,5 +1,6 @@
 """The list of radars: telling them apart, keeping them, and saving them."""
 
+import asyncio
 import math
 
 import msgpack
@@ -155,3 +156,45 @@ def test_an_impossible_fit_is_refused(changes):
     with pytest.raises(ValueError):
         tracks.on_site_fit(message(**changes))
     assert tracks.snapshot() == []
+
+
+def heard(tracks, iid, radar, times=3, **changes):
+    for n in range(times):
+        tracks.add(iid, fit(radar, 1000.0 + n, **changes))
+
+
+def test_the_overview_compares_radars_with_pins_and_other_codes():
+    tracks = RadarTracks()
+    heard(tracks, 14, WEST)
+    heard(tracks, 14, EAST)
+    heard(tracks, 14, (9.0, 40.0, 0.0), times=1)
+    heard(tracks, 46, WEST, north_km=2.0)
+    heard(tracks, 58, EAST, north_km=7.4)
+    heard(tracks, 70, EAST, north_km=60.0)
+    pins = {iid: (EAST[1], EAST[2], f"pin {iid}") for iid in (14, 58, 70)}
+
+    rows = tracks.overview(pins)
+
+    assert [(r["iid"], r["number"], r["also_on"]) for r in rows] == [
+        (14, 1, [46]), (14, 2, [58]), (14, None, []), (46, 1, [14]), (58, 1, [14]), (70, 1, []),
+    ]
+    assert [r["pin"] and (r["pin"]["note"], round(r["pin"]["distance_km"], 1), r["pin"]["agrees"]) for r in rows] == [
+        None, ("pin 14", 0.0, True), None, None, ("pin 58", 7.4, False), None,
+    ]
+    assert "recent_fits" not in rows[0]
+
+
+def test_the_route_serves_the_list_with_the_operators_pins(monkeypatch):
+    from radar import api
+    from radar.models import RadarIID
+    from radar.sweep import RadarState
+
+    tracks, state = RadarTracks(), RadarState()
+    heard(tracks, 14, WEST)
+    state._models = {14: RadarIID(iid=14, manual_lat=WEST[1], manual_lon=WEST[2], manual_note="Rouen"), 9: RadarIID(iid=9)}
+    monkeypatch.setattr(api, "_state", state)
+    assert asyncio.run(api.get_tracks()) == {"tracks": []}, "before main.py has set the list"
+
+    monkeypatch.setattr(api, "_tracks", tracks)
+    (row,) = asyncio.run(api.get_tracks())["tracks"]
+    assert (row["iid"], row["number"], row["pin"]["note"], row["pin"]["agrees"]) == (14, 1, "Rouen", True)

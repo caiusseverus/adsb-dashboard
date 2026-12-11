@@ -21,6 +21,8 @@ _SAME_PERIOD = 0.01   # relative; one radar's period wanders by up to 0.5 %
 _SAME_SITE_KM = 12.0
 _KEPT_FITS = 20       # the site is the median of these
 _CONFIRMED_FITS = 3
+_PIN_AGREES_KM = 5.0
+_PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 
 
@@ -107,6 +109,33 @@ class RadarTracks:
     def snapshot(self) -> list[dict]:
         with self._lock:
             return [{**track.to_row(), "confirmed": track.confirmed} for track in self._tracks]
+
+    def overview(self, pins: dict[int, tuple[float, float, str | None]]) -> list[dict]:
+        """Every radar for display, by code.
+
+        ``pin`` compares a code's pin with the confirmed radar nearest to it.
+        ``also_on`` lists other codes with a confirmed radar of the same period and place.
+        """
+        rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
+        confirmed = [row for row in rows if row["confirmed"]]
+        for row in rows:
+            del row["recent_fits"]
+            row["pin"] = None
+            row["also_on"] = sorted({
+                other["iid"] for other in confirmed
+                if other["iid"] != row["iid"]
+                and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
+                and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
+            })
+        for iid, (lat, lon, note) in pins.items():
+            near = [
+                (_distance_km(lat, lon, row["lat"], row["lon"]), index)
+                for index, row in enumerate(confirmed) if row["iid"] == iid
+            ]
+            distance, index = min(near, default=(math.inf, -1))
+            if distance < _PIN_SHOWN_KM:
+                confirmed[index]["pin"] = {"note": note, "distance_km": distance, "agrees": distance < _PIN_AGREES_KM}
+        return rows
 
     def on_site_fit(self, message: dict) -> None:
         """Take a SITE_FIT message from the worker."""
