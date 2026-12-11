@@ -645,7 +645,7 @@ def test_on_df11_event_marks_iid_dirty_for_rotation_updates():
     state = RadarState()
 
     state.on_df11_event(
-        timestamp=12_000,
+        ticks=12_000,
         iid=7,
         icao_hex="ABC123",
         signal_dbfs=-10.0,
@@ -678,13 +678,13 @@ def test_get_iid_latest_arrival_us_tracks_and_clears_per_iid():
         (36_000, 8, "DEF456", -12.0),
     ])
 
-    assert state.get_iid_latest_arrival_us(7) == pytest.approx(1_000.0)
-    assert state.get_iid_latest_arrival_us(8) == pytest.approx(2_000.0)
+    assert state.get_iid_latest_arrival_us(7) == pytest.approx(2_000.0)
+    assert state.get_iid_latest_arrival_us(8) == pytest.approx(3_000.0)
 
     state.reset_iid(7)
 
     assert state.get_iid_latest_arrival_us(7) is None
-    assert state.get_iid_latest_arrival_us(8) == pytest.approx(2_000.0)
+    assert state.get_iid_latest_arrival_us(8) == pytest.approx(3_000.0)
 
 
 def test_get_iid_timeline_returns_recent_selected_iid_in_ascending_order():
@@ -5463,7 +5463,7 @@ def test_df11_shadow_verification_classifies_sustained_refined_worse():
     assert payload["df11_verification_blocker_if_enforced"] == "df11_refined_worse_than_base"
 
 
-def test_on_df11_batch_skips_burst_builder_in_radar_core_mode(monkeypatch):
+def test_on_df11_batch_skips_burst_builder_in_radar_core_mode():
     """Go-owned batches retain raw diagnostics without a Python frame builder."""
     state = RadarState()
     # Set a non-None sink to signal radar-core mode.
@@ -5471,10 +5471,7 @@ def test_on_df11_batch_skips_burst_builder_in_radar_core_mode(monkeypatch):
 
     assert not hasattr(state, "_on_df11_frame_builder")
 
-    # Patch _unwrap to return the timestamp unchanged (no Beast tick conversion).
-    monkeypatch.setattr(state, "_unwrap", lambda ts: ts)
-
-    # Feed a batch of synthetic DF11 events (timestamp, iid, icao, signal_dbfs).
+    # Feed a batch of synthetic DF11 events (ticks, iid, icao, signal_dbfs).
     events = [
         (4_000_000, 7, "AAAAAA", -15.0),
         (4_001_000, 7, "BBBBBB", -20.0),
@@ -5486,14 +5483,13 @@ def test_on_df11_batch_skips_burst_builder_in_radar_core_mode(monkeypatch):
     assert 7 in state._dirty_iids
 
 
-def test_on_df11_batch_does_not_fallback_without_radar_core(monkeypatch):
+def test_on_df11_batch_does_not_fallback_without_radar_core():
     """Core loss retains raw diagnostics without activating Python frame work."""
     state = RadarState()
     # No event sink means radar-core is unavailable/disabled.
     assert state.radar_core_event_sink is None
 
     assert not hasattr(state, "_on_df11_frame_builder")
-    monkeypatch.setattr(state, "_unwrap", lambda ts: ts)
     events = [(4_000_000, 7, "AAAAAA", -15.0)]
     state.on_df11_batch(events)
 

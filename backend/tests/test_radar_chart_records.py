@@ -14,7 +14,7 @@ from radar.sweep import LiveSyncState, RadarState
 
 IID = 7
 OTHER = 9
-TICKS_PER_US = sweep_module.BEAST_TICKS_PER_US
+TICKS_PER_US = sweep_module.TICKS_PER_US
 
 
 @pytest.fixture
