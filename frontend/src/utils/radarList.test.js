@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, formatAgo, formatKm, radarLabel } from './radarList.js'
+import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -23,4 +23,23 @@ test('says whether a pin agrees, disagrees or is missing', () => {
 test('counts radars and the codes they share', () => {
   const radars = [{ iid: 14, confirmed: true }, { iid: 14, confirmed: true }, { iid: 9, confirmed: false }]
   assert.equal(countRadars(radars), '2 confirmed on 1 code · 1 tentative')
+})
+
+test('reads a position as copied from a map', () => {
+  assert.deepEqual(parsePosition(' 52.3316, 4.7178 '), { lat: 52.3316, lon: 4.7178 })
+  assert.deepEqual(parsePosition('50.432 -5.01'), { lat: 50.432, lon: -5.01 })
+  for (const text of ['', '52.3', '91, 4', '52, 181', '52.3316, 4.7178, 3', '52,3316, 4,7178', 'Schiphol']) {
+    assert.equal(parsePosition(text), null, text)
+  }
+})
+
+test("changes a code's pin only through the radar that holds it", () => {
+  const pin = { lat: 1, lon: 2, note: null }
+  const paths = radar => [pinRequest(radar, pin), pinRequest(radar, null)].map(r => `${r.options.method} ${r.path}`)
+  const own = ['PUT /api/radar/tracks/7/pin', 'DELETE /api/radar/tracks/7/pin']
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: null }), own)
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: false, agrees: true } }), own)
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: true, agrees: false } }), own)
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: true, agrees: true } }),
+    ['POST /api/radar/iids/44/manual-position', 'POST /api/radar/iids/44/clear-manual-position'])
 })

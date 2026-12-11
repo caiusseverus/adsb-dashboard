@@ -36,3 +36,64 @@
   color: #d29922;
   font-size: 0.84rem;
 }
+
+.pinButton {
+  margin-left: 0.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #58a6ff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pinButton:disabled {
+  color: #484f58;
+  cursor: default;
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: end;
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.editor label {
+  display: grid;
+  gap: 0.35rem;
+  color: #8b949e;
+  font-size: 0.84rem;
+}
+
+.editorTitle,
+.editor .error {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.editorTitle {
+  color: #e6edf3;
+  font-size: 0.9rem;
+}
+
+.editorTitle span {
+  margin-left: 0.6rem;
+  color: #8b949e;
+  font-size: 0.84rem;
+}
+
+.editorButtons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+@media (max-width: 800px) {
+  .editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

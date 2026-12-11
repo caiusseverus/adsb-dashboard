@@ -26,3 +26,26 @@ export function countRadars(radars) {
   const codes = new Set(confirmed.map(radar => radar.iid)).size
   return `${confirmed.length} confirmed on ${codes} code${codes === 1 ? '' : 's'} · ${radars.length - confirmed.length} tentative`
 }
+
+// Takes "52.3316, 4.7178", as copied from a map. Returns null if it is not a position.
+export function parsePosition(text) {
+  const match = /^\s*(-?\d+(?:\.\d+)?)\s*[,\s]\s*(-?\d+(?:\.\d+)?)\s*$/.exec(text)
+  if (!match) return null
+  const [lat, lon] = [Number(match[1]), Number(match[2])]
+  return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null
+}
+
+// A code's own pin is kept with the code, because the live solver uses it.
+export function pinRequest(radar, pin) {
+  const headers = { 'Content-Type': 'application/json' }
+  if (radar.pin?.of_code && radar.pin.agrees) {
+    const path = `/api/radar/iids/${radar.iid}`
+    return pin
+      ? { path: `${path}/manual-position`, options: { method: 'POST', headers, body: JSON.stringify(pin) } }
+      : { path: `${path}/clear-manual-position`, options: { method: 'POST' } }
+  }
+  const path = `/api/radar/tracks/${radar.id}/pin`
+  return pin
+    ? { path, options: { method: 'PUT', headers, body: JSON.stringify(pin) } }
+    : { path, options: { method: 'DELETE' } }
+}
