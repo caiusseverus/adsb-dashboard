@@ -13,18 +13,32 @@ const (
 	populationPhaseWindowSweeps = 2
 	populationPhaseFreshS       = 30
 	populationPhaseInlierDeg    = 8
+	// A verified phase lapses early once the drift measured between its two
+	// windows would carry it this far off. A radar whose rate wanders keeps
+	// passing the check while being used well beyond the span it was checked over.
+	populationPhaseDriftLimitDeg = 5
 )
 
 type populationPhaseFit struct {
 	periodS, epochUS                                float64
 	training, later                                 map[uint32]float64
 	verifiedAtS, verifiedEpochUS, verifiedOffsetDeg float64
-	sparse                                          bool
+	// verifiedDriftDegPerS is the held-out window's mean lead over the training
+	// fit per second of separation; verifiedLagS how far past its epoch the phase
+	// already was when verified.
+	verifiedDriftDegPerS, verifiedLagS float64
+	sparse                             bool
+}
+
+func (p *populationPhaseFit) verify(nowS, epochUS, offsetDeg, driftDegPerS, lagS float64, sparse bool) {
+	p.verifiedAtS, p.verifiedEpochUS, p.verifiedOffsetDeg = nowS, epochUS, offsetDeg
+	p.verifiedDriftDegPerS, p.verifiedLagS, p.sparse = driftDegPerS, lagS, sparse
 }
 
 func (p *populationPhaseFit) active(periodS, nowS float64) bool {
 	return p.periodS == periodS && p.verifiedAtS > 0 &&
-		nowS >= p.verifiedAtS && nowS-p.verifiedAtS <= populationPhaseFreshS
+		nowS >= p.verifiedAtS && nowS-p.verifiedAtS <= populationPhaseFreshS &&
+		math.Abs(p.verifiedDriftDegPerS)*(nowS-p.verifiedAtS+p.verifiedLagS) <= populationPhaseDriftLimitDeg
 }
 
 func populationPhaseConsensus(votes map[uint32]float64) (float64, bool) {
@@ -104,8 +118,8 @@ func (s *SyncState) observePopulationPhase(epochUS float64, icao uint32, bearing
 			matches*4 >= len(p.later)*3 && math.Abs(signedError) <= 4*float64(matches)
 		outcome := "inconclusive"
 		if passed {
-			p.verifiedAtS, p.verifiedEpochUS, p.verifiedOffsetDeg = now, p.epochUS, center
-			p.sparse = false
+			drift := signedError / float64(matches) / (windowUS / 1e6)
+			p.verify(now, p.epochUS, center, drift, elapsed/1e6, false)
 			outcome = "verified"
 		} else if freshWindow && p.active(s.verifiedPeriodS, now) && p.laterContradictsVerified(sweepUS) {
 			p.verifiedAtS = 0
