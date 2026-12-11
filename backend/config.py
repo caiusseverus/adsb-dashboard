@@ -268,6 +268,9 @@ RADAR_SYNC_MOTION_COMP_FIT_ENABLED: bool = _bool("RADAR_SYNC_MOTION_COMP_FIT_ENA
 # False costs the backend about three times the processor time per burst, more
 # than a Raspberry Pi has in busy traffic.
 RADAR_SYNC_GO_REFINER_OPERATIONAL: bool = _bool("RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
+# The worker's refined beam model measures bearings from the radar list's position (a pin, or the
+# site fits' median) for the radar its period belongs to; its own solved site is the fallback.
+RADAR_BEAM_ORIGIN_FROM_LIST: bool = _bool("RADAR_BEAM_ORIGIN_FROM_LIST", True)
 # Population residual monitor: when True (default), per-sweep population
 # validation can demote a phase anchor when the non-anchor population strongly
 # disagrees.  Set to False for immediate rollback without code revert.

@@ -64,7 +64,7 @@ from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
 from timing import build_timing_page_events, router as timing_router
 from radar.sweep import RadarState
-from radar.tracks import RadarTracks
+from radar.tracks import OriginUpdates, RadarTracks
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
@@ -88,6 +88,8 @@ log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBU
 state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
 radar_tracks = RadarTracks()
+# The refined beam model measures from the radar list's positions where it has them.
+beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
 radar_state = RadarState(
     aircraft_state=state,
     track_store=track_store,
@@ -145,7 +147,10 @@ if config.RADAR_CORE_ENABLED:
             for key, value in (("RECEIVER_LAT", config.RECEIVER_LAT), ("RECEIVER_LON", config.RECEIVER_LON))
             if value is not None
         }
-        return receiver | radar_state.go_verified_model_configs()
+        configs = receiver | radar_state.go_verified_model_configs()
+        if beam_origins is not None:
+            configs |= beam_origins.all(radar_state.get_all_rotation_models())
+        return configs
 
     _radar_core_client.verified_model_configs = _go_startup_configs
     radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
@@ -1566,6 +1571,14 @@ async def _radar_loop() -> None:
                 await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
             except Exception:
                 log.exception("Radar: saving the list of radars failed")
+            sink = radar_state.radar_core_config_sink
+            if beam_origins is not None and sink is not None:
+                try:
+                    for key, origin in beam_origins.changed(radar_state.get_all_rotation_models()).items():
+                        sink(key, origin)
+                        log.info("Radar: beam origin %s -> %s", key, origin)
+                except Exception:
+                    log.exception("Radar: sending beam origins failed")
         _radar_loop_timings.append({
             "ts_s": time.time(),
             "update_ms": round(update_ms, 2),
