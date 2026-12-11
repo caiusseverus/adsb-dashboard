@@ -283,6 +283,7 @@ class OriginUpdates:
         self._tracks = tracks
         self._lock = threading.Lock()
         self._sent: dict[str, dict] = {}
+        self._following: dict[int, int | None] = {}  # code -> id of the radar its timing follows
 
     def _current(self, models: dict) -> dict[str, dict]:
         codes = {}
@@ -294,10 +295,17 @@ class OriginUpdates:
             if model.manual_lat is not None and model.manual_lon is not None:
                 pin = Pin(model.manual_lat, model.manual_lon, model.manual_note)
             codes[iid] = (float(period), pin)
+        origins = self._tracks.origins(codes)
+        self._following = {iid: origin["track_id"] for iid, origin in origins.items()}
         return {
             f"{ORIGIN_KEY}{iid}": {"lat": origin["lat"], "lon": origin["lon"], "period_s": origin["period_s"]}
-            for iid, origin in self._tracks.origins(codes).items()
+            for iid, origin in origins.items()
         }
+
+    def following(self) -> dict[int, int | None]:
+        """For each code with an origin, the id of the radar it belongs to, as last sent."""
+        with self._lock:
+            return dict(self._following)
 
     def all(self, models: dict) -> dict[str, dict]:
         """Every origin, for a new connection."""

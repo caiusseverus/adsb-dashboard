@@ -35,7 +35,7 @@ export function parsePosition(text) {
   return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null
 }
 
-// A code's own pin is kept with the code, because the live solver uses it.
+// A code's own pin is kept with the code, because it also helps choose the code's period.
 export function pinRequest(radar, pin) {
   const headers = { 'Content-Type': 'application/json' }
   if (radar.pin?.of_code && radar.pin.agrees) {

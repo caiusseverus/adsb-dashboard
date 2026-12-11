@@ -391,3 +391,21 @@ def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
     monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
     configs = main._radar_core_client.verified_model_configs()
     assert configs["IID_FIT_ORIGIN:14"]["period_s"] == 4.023
+
+
+def test_the_route_marks_the_radar_each_codes_timing_follows(monkeypatch):
+    from radar import api
+
+    tracks = RadarTracks()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    west.id, east.id = 1, 2
+    updates = OriginUpdates(tracks)
+    updates.all({14: Model(4.001)})
+    monkeypatch.setattr(api, "_state", type("S", (), {"get_all_rotation_models": lambda self: {}})())
+    monkeypatch.setattr(api, "_tracks", tracks)
+    monkeypatch.setattr(api, "_beam_origins", None)
+    assert [row["timing"] for row in asyncio.run(api.get_tracks())["tracks"]] == [False, False]
+    monkeypatch.setattr(api, "_beam_origins", updates)
+    rows = asyncio.run(api.get_tracks())["tracks"]
+    assert {row["id"]: row["timing"] for row in rows} == {1: False, 2: True}
+    assert updates.following() == {14: 2}
