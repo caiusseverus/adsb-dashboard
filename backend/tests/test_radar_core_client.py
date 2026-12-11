@@ -94,7 +94,7 @@ def test_reset_iid_is_queued_and_encoded():
     client = RadarCoreClient("/tmp/nonexistent-radar-core.sock")
 
     assert client.send_reset_iid(23) is True
-    item = client._send_queue.get_nowait()
+    [item] = client._pending_control.values()
     decoded = P.decode(RadarCoreClient._encode_item(item))
 
     assert item[0] == "reset_iid"
@@ -814,29 +814,15 @@ def test_radar_event_batch_encode_item_uses_batch_frame():
     assert [event["a"] for event in msg["e"]] == [100.0, 101.0]
 
 
-def test_collect_radar_event_batch_stops_before_config_update():
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", radar_event_batch_max=8, radar_event_batch_wait_s=0.01)
-    first = ("radar_event", 100.0, 7, 0xAAAAAA, None, 1.0, "df11")
-    client._send_queue.put_nowait(("radar_event", 101.0, 7, 0xAAAAAB, None, 1.1, "df11"))
-    client._send_queue.put_nowait(("config_update", "RADAR_DIAGNOSTICS", True, 1.2))
-
-    batch_items, pending_item, _wait_ms = client._collect_radar_event_batch(first)
-
-    assert [item[2] for item in batch_items] == [7, 7]
-    assert len(batch_items) == 2
-    assert pending_item[0] == "config_update"
-
-
 def test_collect_radar_event_batch_honors_batch_size_cap():
     client = RadarCoreClient("/tmp/unused-radar-core.sock", radar_event_batch_max=2, radar_event_batch_wait_s=0.01)
     first = ("radar_event", 100.0, 7, 0xAAAAAA, None, 1.0, "df11")
     client._send_queue.put_nowait(("radar_event", 101.0, 8, 0xAAAAAB, None, 1.1, "df11"))
     client._send_queue.put_nowait(("radar_event", 102.0, 9, 0xAAAAAC, None, 1.2, "df11"))
 
-    batch_items, pending_item, _wait_ms = client._collect_radar_event_batch(first)
+    batch_items, _wait_ms = client._collect_radar_event_batch(first)
 
     assert len(batch_items) == 2
-    assert pending_item is None
     assert client._send_queue.qsize() == 1
 
 
@@ -848,10 +834,9 @@ def test_collect_radar_event_batch_honors_time_budget():
     monotonic_values = iter([10.0, 10.0, 10.0015, 10.0020])
 
     with patch("radar_core.client.time.monotonic", side_effect=lambda: next(monotonic_values)):
-        batch_items, pending_item, wait_ms = client._collect_radar_event_batch(first)
+        batch_items, wait_ms = client._collect_radar_event_batch(first)
 
     assert len(batch_items) == 2
-    assert pending_item is None
     assert wait_ms >= 1.0
     assert client._send_queue.qsize() == 1
 
@@ -918,28 +903,6 @@ def test_sender_prioritises_positions_before_event_batch():
     second = P.dispatch(P.read_frame(wire))
     assert first["t"] == P.MSG_POSITION_UPDATE
     assert second["t"] == P.MSG_RADAR_EVENT_BATCH
-
-
-def test_sender_does_not_batch_config_update_with_radar_events():
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", radar_event_batch_max=8, radar_event_batch_wait_s=0.01)
-    first = ("radar_event", 100.0, 7, 0xAAAAAA, None, 1.0, "df11")
-    client._send_queue.put_nowait(("radar_event", 101.0, 7, 0xAAAAAB, None, 1.1, "df11"))
-    client._send_queue.put_nowait(("config_update", "RADAR_DIAGNOSTICS", True, 1.2))
-
-    batch_items, pending_item, batch_wait_ms = client._collect_radar_event_batch(first)
-    batch_payload = RadarCoreClient._encode_item(("radar_event_batch", batch_items, batch_wait_ms))
-    config_payload = RadarCoreClient._encode_item(pending_item)
-
-    wire = io.BytesIO()
-    P.write_frame(wire, batch_payload)
-    P.write_frame(wire, config_payload)
-    wire.seek(0)
-
-    first_msg = P.dispatch(P.read_frame(wire))
-    second_msg = P.dispatch(P.read_frame(wire))
-    assert first_msg["t"] == P.MSG_RADAR_EVENT_BATCH
-    assert second_msg["t"] == P.MSG_CONFIG_UPDATE
-    assert len(first_msg["e"]) == 2
 
 
 def test_enqueue_to_send_age_uses_enqueue_timestamp():
