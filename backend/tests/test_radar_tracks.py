@@ -2,11 +2,12 @@
 
 import asyncio
 import math
+import threading
 
 import msgpack
 import pytest
 
-from radar.tracks import Fit, RadarTracks
+from radar.tracks import Fit, Pin, RadarTracks
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -171,7 +172,7 @@ def test_the_overview_compares_radars_with_pins_and_other_codes():
     heard(tracks, 46, WEST, north_km=2.0)
     heard(tracks, 58, EAST, north_km=7.4)
     heard(tracks, 70, EAST, north_km=60.0)
-    pins = {iid: (EAST[1], EAST[2], f"pin {iid}") for iid in (14, 58, 70)}
+    pins = {iid: Pin(EAST[1], EAST[2], f"pin {iid}") for iid in (14, 58, 70)}
 
     rows = tracks.overview(pins)
 
@@ -198,3 +199,110 @@ def test_the_route_serves_the_list_with_the_operators_pins(monkeypatch):
     monkeypatch.setattr(api, "_tracks", tracks)
     (row,) = asyncio.run(api.get_tracks())["tracks"]
     assert (row["iid"], row["number"], row["pin"]["note"], row["pin"]["agrees"]) == (14, 1, "Rouen", True)
+
+
+def test_each_radar_on_a_code_can_have_its_own_pin(db):  # noqa: F811
+    tracks = RadarTracks()
+    heard(tracks, 14, WEST)
+    heard(tracks, 14, EAST)
+    tracks.save(db.save_radar_tracks)
+    code_pin = {14: Pin(WEST[1], WEST[2], "Rouen")}
+
+    assert tracks.set_pin(2, Pin(EAST[1], EAST[2], "Bruges"))
+    assert not tracks.set_pin(99, Pin(0.0, 0.0))
+    tracks.save(db.save_radar_tracks)
+
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+    assert [(r["pin"]["note"], r["pin"]["agrees"], r["pin"]["of_code"]) for r in after.overview(code_pin)] == [
+        ("Rouen", True, True), ("Bruges", True, False),
+    ]
+    heard(after, 14, EAST)
+    assert after.overview({})[1]["pin"]["note"] == "Bruges", "new fits leave the pin alone"
+
+    assert after.set_pin(2, None)
+    after.save(db.save_radar_tracks)
+    assert [row["pin_lat"] for row in db.load_radar_tracks()] == [None, None]
+
+
+def test_a_radars_own_pin_wins_over_its_codes():
+    tracks = RadarTracks()
+    heard(tracks, 14, WEST)
+    tracks.load([{**tracks.snapshot()[0], "id": 1}])
+    tracks.set_pin(1, Pin(WEST[1], WEST[2], "own"))
+    (row,) = tracks.overview({14: Pin(WEST[1], WEST[2], "code")})
+    assert (row["pin"]["note"], row["pin"]["of_code"]) == ("own", False)
+
+
+def test_a_pinned_radar_is_never_forgotten(db):  # noqa: F811
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    tracks.save(db.save_radar_tracks)
+    tracks.set_pin(1, Pin(WEST[1], WEST[2]))
+    tracks.add(9, fit(EAST, 1000.0 + 15 * DAY))
+    assert [row["iid"] for row in tracks.snapshot()] == [14, 9]
+
+
+def test_a_slow_save_cannot_undo_a_pin(db):  # noqa: F811
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    tracks.save(db.save_radar_tracks)
+    tracks.add(14, fit(WEST, 1001.0))
+    writing, proceed = threading.Event(), threading.Event()
+
+    def slow(rows, dropped):
+        writing.set()
+        assert proceed.wait(5)
+        return db.save_radar_tracks(rows, dropped)
+
+    regular = threading.Thread(target=tracks.save, args=(slow,))
+    regular.start()
+    assert writing.wait(5)
+    tracks.set_pin(1, Pin(WEST[1], WEST[2], "Rouen"))
+    pinning = threading.Thread(target=tracks.save, args=(db.save_radar_tracks,))
+    pinning.start()
+    pinning.join(0.2)
+    proceed.set()
+    regular.join(5)
+    pinning.join(5)
+    assert db.load_radar_tracks()[0]["pin_note"] == "Rouen"
+
+
+def test_a_table_made_before_pins_gains_them(db):  # noqa: F811
+    with db._connect() as conn:
+        conn.execute("DROP TABLE radar_tracks")
+        conn.execute("""CREATE TABLE radar_tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, iid INTEGER NOT NULL, number INTEGER,
+            period_s REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, spread_km REAL, fits INTEGER NOT NULL,
+            first_seen REAL NOT NULL, last_seen REAL NOT NULL, recent_fits TEXT NOT NULL)""")
+        conn.execute("INSERT INTO radar_tracks VALUES (7, 14, NULL, 4.0, 49.0, 1.0, NULL, 1, 1.0, 1.0, '[[1.0, 4.0, 49.0, 1.0, 9]]')")
+    db._init_schema()
+    tracks = RadarTracks()
+    tracks.load(db.load_radar_tracks())
+    assert tracks.set_pin(7, Pin(49.0, 1.0)) and tracks.save(db.save_radar_tracks) == 1
+    assert db.load_radar_tracks()[0]["pin_lat"] == 49.0
+
+
+def test_pin_routes_save_at_once_and_leave_the_codes_pin_alone(monkeypatch, db):  # noqa: F811
+    import db as db_module
+    from fastapi import HTTPException
+    from radar import api
+    from radar.models import RadarIID
+    from radar.sweep import RadarState
+
+    tracks, state = RadarTracks(), RadarState()
+    heard(tracks, 14, EAST)
+    tracks.save(db.save_radar_tracks)
+    state._models = {14: RadarIID(iid=14, manual_lat=WEST[1], manual_lon=WEST[2], manual_note="Rouen")}
+    monkeypatch.setattr(api, "_state", state)
+    monkeypatch.setattr(api, "_tracks", tracks)
+    monkeypatch.setattr(db_module, "stats_db", db)
+
+    payload = api.ManualPositionPayload(lat=EAST[1], lon=EAST[2], note="Bruges")
+    assert asyncio.run(api.put_track_pin(1, payload)) == {"id": 1, "persisted": True}
+    assert db.load_radar_tracks()[0]["pin_note"] == "Bruges"
+    assert (state._models[14].manual_lat, state._models[14].manual_note) == (WEST[1], "Rouen")
+
+    assert asyncio.run(api.delete_track_pin(1)) == {"id": 1, "persisted": True}
+    assert db.load_radar_tracks()[0]["pin_lat"] is None
+    with pytest.raises(HTTPException):
+        asyncio.run(api.put_track_pin(99, payload))

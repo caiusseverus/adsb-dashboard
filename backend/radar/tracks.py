@@ -38,6 +38,13 @@ class Fit(NamedTuple):
     bursts: int
 
 
+class Pin(NamedTuple):
+    """A place the operator has checked."""
+    lat: float
+    lon: float
+    note: str | None = None
+
+
 @dataclass(eq=False)
 class RadarTrack:
     iid: int
@@ -47,6 +54,7 @@ class RadarTrack:
     first_seen: float = 0.0
     last_seen: float = 0.0
     recent: list[Fit] = field(default_factory=list)
+    pin: Pin | None = None  # this radar's own; the code's pin is kept with the code
 
     @property
     def confirmed(self) -> bool:
@@ -79,10 +87,12 @@ class RadarTrack:
 
     def to_row(self) -> dict:
         lat, lon = self.site
+        pin = self.pin or Pin(None, None)
         return {
             "id": self.id, "iid": self.iid, "number": self.number, "period_s": self.period_s, "lat": lat, "lon": lon,
             "spread_km": self.spread_km, "fits": self.fits, "first_seen": self.first_seen,
             "last_seen": self.last_seen, "recent_fits": json.dumps(self.recent),
+            "pin_lat": pin.lat, "pin_lon": pin.lon, "pin_note": pin.note,
         }
 
     @classmethod
@@ -90,7 +100,13 @@ class RadarTrack:
         return cls(
             iid=row["iid"], id=row["id"], number=row["number"], fits=row["fits"], first_seen=row["first_seen"],
             last_seen=row["last_seen"], recent=[Fit(*f) for f in json.loads(row["recent_fits"])],
+            pin=None if row["pin_lat"] is None else Pin(row["pin_lat"], row["pin_lon"], row["pin_note"]),
         )
+
+
+def _compare(pin: Pin, row: dict, *, of_code: bool) -> dict:
+    distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
+    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "of_code": of_code}
 
 
 class RadarTracks:
@@ -98,6 +114,7 @@ class RadarTracks:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._save_lock = threading.Lock()  # so that an older row is never written last
         self._tracks: list[RadarTrack] = []
         self._unsaved: set[RadarTrack] = set()
         self._dropped: set[int] = set()
@@ -110,31 +127,42 @@ class RadarTracks:
         with self._lock:
             return [{**track.to_row(), "confirmed": track.confirmed} for track in self._tracks]
 
-    def overview(self, pins: dict[int, tuple[float, float, str | None]]) -> list[dict]:
+    def set_pin(self, track_id: int, pin: Pin | None) -> bool:
+        """Set or clear one radar's own pin. False if there is no such radar."""
+        with self._lock:
+            track = next((t for t in self._tracks if t.id == track_id), None)
+            if track is None:
+                return False
+            track.pin = pin
+            self._unsaved.add(track)
+            return True
+
+    def overview(self, code_pins: dict[int, Pin]) -> list[dict]:
         """Every radar for display, by code.
 
-        ``pin`` compares a code's pin with the confirmed radar nearest to it.
+        ``pin`` is the radar's own, else its code's if this is the confirmed radar nearest to it.
         ``also_on`` lists other codes with a confirmed radar of the same period and place.
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         for row in rows:
             del row["recent_fits"]
-            row["pin"] = None
+            own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
+            row["pin"] = None if own.lat is None else _compare(own, row, of_code=False)
             row["also_on"] = sorted({
                 other["iid"] for other in confirmed
                 if other["iid"] != row["iid"]
                 and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
                 and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
             })
-        for iid, (lat, lon, note) in pins.items():
+        for iid, pin in code_pins.items():
             near = [
-                (_distance_km(lat, lon, row["lat"], row["lon"]), index)
+                (_distance_km(pin.lat, pin.lon, row["lat"], row["lon"]), index)
                 for index, row in enumerate(confirmed) if row["iid"] == iid
             ]
             distance, index = min(near, default=(math.inf, -1))
-            if distance < _PIN_SHOWN_KM:
-                confirmed[index]["pin"] = {"note": note, "distance_km": distance, "agrees": distance < _PIN_AGREES_KM}
+            if distance < _PIN_SHOWN_KM and confirmed[index]["pin"] is None:
+                confirmed[index]["pin"] = _compare(pin, confirmed[index], of_code=True)
         return rows
 
     def on_site_fit(self, message: dict) -> None:
@@ -166,7 +194,7 @@ class RadarTracks:
             return track
 
     def _drop_old_tentative(self, now: float) -> None:
-        old = [t for t in self._tracks if not t.confirmed and now - t.last_seen > _TENTATIVE_MAX_AGE_S]
+        old = [t for t in self._tracks if not t.confirmed and t.pin is None and now - t.last_seen > _TENTATIVE_MAX_AGE_S]
         for track in old:
             self._tracks.remove(track)
             self._unsaved.discard(track)
@@ -176,8 +204,12 @@ class RadarTracks:
     def save(self, write: Callable[[list[dict], list[int]], list[int]]) -> int:
         """Pass changed rows and dropped ids to ``write``, which returns the rows' ids.
 
-        Call from one thread at a time. Returns how many rows were written.
+        Returns how many rows were written.
         """
+        with self._save_lock:
+            return self._save(write)
+
+    def _save(self, write: Callable[[list[dict], list[int]], list[int]]) -> int:
         with self._lock:
             tracks = [track for track in self._tracks if track in self._unsaved]
             dropped = self._dropped
