@@ -64,6 +64,7 @@ from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
 from timing import build_timing_page_events, router as timing_router
 from radar.sweep import RadarState
+from radar.tracks import RadarTracks
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
@@ -86,6 +87,7 @@ log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBU
 # ---------------------------------------------------------------------------
 state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
+radar_tracks = RadarTracks()
 radar_state = RadarState(
     aircraft_state=state,
     track_store=track_store,
@@ -130,6 +132,7 @@ if config.RADAR_CORE_ENABLED:
         on_fm_frame_result=radar_state.update_go_frame_position_result,
         on_fm_state=radar_state.update_forward_model_from_go,
         on_snapshot=radar_state.update_go_snapshot,
+        on_site_fit=radar_tracks.on_site_fit,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
@@ -1475,6 +1478,11 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         log.exception("Shutdown: final radar model write failed")
 
     try:
+        await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
+    except Exception:
+        log.exception("Shutdown: final write of the list of radars failed")
+
+    try:
         enrichment.db.flush_hexdb_cache_if_dirty()
     except Exception:
         log.exception("Shutdown: hexdb cache flush failed")
@@ -1554,6 +1562,10 @@ async def _radar_loop() -> None:
                 flush_ms = (time.perf_counter() - t_flush) * 1000
             except Exception:
                 log.exception("Radar: DB flush failed")
+            try:
+                await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
+            except Exception:
+                log.exception("Radar: saving the list of radars failed")
         _radar_loop_timings.append({
             "ts_s": time.time(),
             "update_ms": round(update_ms, 2),
@@ -1754,6 +1766,10 @@ async def lifespan(app: FastAPI):
         radar_state.load_from_db(db_models)
     except Exception:
         log.exception("Radar: failed to load persisted IID models")
+    try:
+        radar_tracks.load(await asyncio.to_thread(stats_db.load_radar_tracks))
+    except Exception:
+        log.exception("Radar: failed to load the list of radars")
 
     _bg_tasks: list[asyncio.Task] = []
     def _bg(coro):
