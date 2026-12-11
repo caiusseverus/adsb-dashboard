@@ -6,7 +6,6 @@ import (
 	"time"
 
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
@@ -49,18 +48,9 @@ func newSteppedRadar(t *testing.T, iids ...uint8) []*steppedRadar {
 	return radars
 }
 
-// run plays sweeps and returns how many gave a frame. It includes those lost to
-// a reference burst just short of a full period, which is a separate fault:
-// this radar is so regular that rounding can put a burst on either side.
+// run plays sweeps and returns how many frames they produced.
 func (r *steppedRadar) run(sweeps int) int {
-	count := func() uint64 {
-		n := r.e.framesEmitted.Load()
-		if acc := r.e.accumulators[r.iid]; acc != nil {
-			n += acc.Diagnostics().GateCounts[frame.GateEarlyReference]
-		}
-		return n
-	}
-	before := count()
+	before := r.e.framesEmitted.Load()
 	for range sweeps {
 		for a := range steppedAircraft {
 			bearing := (float64(a) + 0.5) * 2 * math.Pi / steppedAircraft
@@ -79,7 +69,7 @@ func (r *steppedRadar) run(sweeps int) int {
 		r.sweep++
 		r.e.analyseAllIIDs()
 	}
-	return int(count() - before)
+	return int(r.e.framesEmitted.Load() - before)
 }
 
 func TestFramesResumeAfterClockStepsBack(t *testing.T) {
