@@ -264,6 +264,15 @@ func newEngine() *engine {
 		exportStore = rcexport.NewStore(4096, 8192, 512, 360.0)
 	}
 	sorter := newBurstSorter(os.Getenv("RADAR_CORE_PULSE_SORTING"))
+	siteFitPath := os.Getenv("RADAR_CORE_SITE_FIT_PATH")
+	siteFamilies := newFamilyShadow(siteFitPath, os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter)
+	var siteFit *siteFitShadow
+	if siteFamilies.fits() {
+		siteFamilies.send = writer.SendSiteFit
+	} else {
+		// One fit per IID mixes the radars on it, so run it only without the others.
+		siteFit = newSiteFitShadow(siteFitPath)
+	}
 	return &engine{
 		writer:                     writer,
 		builders:                   make(map[uint8]*burst.Builder),
@@ -272,8 +281,8 @@ func newEngine() *engine {
 		fmState:                    fm.NewState(rcconfig.Get().ReceiverLat, rcconfig.Get().ReceiverLon, rcconfig.Get().HasReceiver),
 		fmQueue:                    make(chan *protocol.FrameReady, 256),
 		siteTrace:                  configuredSiteAcquisitionTrace(os.Getenv("RADAR_CORE_SITE_TRACE_PATH"), os.Getenv("RADAR_CORE_SITE_TRACE_IIDS")),
-		siteFit:                    newSiteFitShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH")),
-		siteFamilies:               newFamilyShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH"), os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter),
+		siteFit:                    siteFit,
+		siteFamilies:               siteFamilies,
 		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),

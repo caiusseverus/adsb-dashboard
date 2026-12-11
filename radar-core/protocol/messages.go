@@ -20,6 +20,7 @@ const (
 	MsgFMFrameResult   uint8 = 15
 	MsgFMState         uint8 = 16
 	MsgBurstFiredBatch uint8 = 18
+	MsgSiteFit         uint8 = 19
 )
 
 // --- Inbound messages ---
@@ -569,4 +570,16 @@ type FMState struct {
 	SolveEpoch                    uint64            `codec:"se"`
 	LastValidAt                   float64           `codec:"va"`
 	InputWindowS                  float64           `codec:"iw"`
+}
+
+// SiteFit is one usable long-window fit of a radar's site. Several radars can
+// share an IID; each is fitted on its own, told apart by its period.
+type SiteFit struct {
+	MsgType uint8   `codec:"t"`
+	IID     uint8   `codec:"i"`
+	PeriodS float64 `codec:"p"`
+	Lat     float64 `codec:"la"`
+	Lon     float64 `codec:"lo"`
+	Bursts  uint32  `codec:"n"`
+	At      float64 `codec:"ts"` // unix seconds
 }
