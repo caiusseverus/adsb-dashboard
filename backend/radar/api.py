@@ -36,6 +36,7 @@ from .radar_position import (
 
 if TYPE_CHECKING:
     from .sweep import RadarState
+    from .tracks import RadarTracks
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,7 @@ router = APIRouter(prefix="/api/radar", tags=["radar"])
 
 # Populated by main.py after instantiation
 _state: Optional["RadarState"] = None
+_tracks: Optional["RadarTracks"] = None
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
 # Shared ForwardModel instance — airports are loaded once and cached.
@@ -1281,6 +1283,19 @@ async def get_iids(window_s: float = Query(default=600.0, ge=10, le=7200)):
             "receiver_lon": getattr(_config, "RECEIVER_LON", None),
         }
     return await asyncio.to_thread(_build)
+
+
+@router.get("/tracks")
+async def get_tracks():
+    """Every radar found by the site fit; several can share an IID. For display only."""
+    if _state is None or _tracks is None:
+        return {"tracks": []}
+    pins = {
+        iid: (model.manual_lat, model.manual_lon, model.manual_note)
+        for iid, model in _state.get_all_rotation_models().items()
+        if model.manual_lat is not None and model.manual_lon is not None
+    }
+    return {"tracks": _tracks.overview(pins)}
 
 
 @router.get("/iids/{iid}/timeline")
