@@ -26,6 +26,13 @@ func (s *IIDState) UseBeamOrigin(next BeamOrigin) BeamOrigin {
 	// Keep burst and base-period evidence while acquiring phase in the new
 	// geometry. The old DF11 verifier and lock belong to the old origin.
 	s.beamOrigin = next
+	s.dropPhaseLocked()
+	return next
+}
+
+// dropPhaseLocked forgets phase and the fit behind it, but keeps the base
+// period and any verified rate.
+func (s *IIDState) dropPhaseLocked() {
 	s.sparsePhase = sparsePhaseFit{}
 	if s.Sync != nil {
 		s.retainedPeriodS = s.Sync.verifiedPeriodS
@@ -35,7 +42,16 @@ func (s *IIDState) UseBeamOrigin(next BeamOrigin) BeamOrigin {
 	s.EffectivePeriodS = s.BasePeriodS
 	s.PeriodSource = "df_alignment"
 	s.useRetainedRateWithoutPhaseLocked()
-	return next
+}
+
+// ResetTiming drops bursts and phase measured before the event clock stepped
+// back. The reference aircraft and period family remain until the next analysis.
+func (s *IIDState) ResetTiming() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = s.records[:0]
+	s.dirty = false
+	s.dropPhaseLocked()
 }
 
 // BasePeriodSnapshot returns the established DF-alignment period, if any.

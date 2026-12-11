@@ -226,6 +226,7 @@ type engine struct {
 	eventHistoryEnabled        bool
 	profileMetricsEnabled      bool
 	burstAnchors               map[uint8]burstTimeAnchor
+	latestArrivalUS            float64 // over all IIDs; guarded by burstMu
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
@@ -241,6 +242,10 @@ type engine struct {
 	snapshotStatusLastReqReceived    atomic.Uint32
 	snapshotStatusLastReqBuilt       atomic.Uint32
 }
+
+// maxLateArrivalUS is how late an event may be. One further behind the latest
+// means that the clock has stepped back.
+const maxLateArrivalUS = 30e6
 
 type burstTimeAnchor struct {
 	arrivalUS float64
@@ -403,6 +408,10 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	}()
 
 	e.eventsIn.Add(1)
+	if msg.ArrivalUS < e.latestArrivalUS-maxLateArrivalUS {
+		e.resetTimingLocked(msg.ArrivalUS)
+	}
+	e.latestArrivalUS = max(e.latestArrivalUS, msg.ArrivalUS)
 
 	tMapWait := time.Now()
 	e.mapMu.Lock()
@@ -454,6 +463,29 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	}
 	e.profiler.AddCounter("events_with_burst_close_total", 1)
 	e.processFiredBursts(s, b, acc, fired)
+}
+
+// resetTimingLocked drops everything measured on a clock that has stepped back,
+// for every IID because they share it. Base periods, verified rates and sites
+// remain. Without this, no frame opens until the clock passes its old value.
+func (e *engine) resetTimingLocked(arrivalUS float64) {
+	slog.Error("radar-core: event time stepped back; timing state reset",
+		"step_s", (e.latestArrivalUS-arrivalUS)/1e6)
+	e.profiler.AddCounter("clock_step_resets_total", 1)
+	e.latestArrivalUS = arrivalUS
+	clear(e.burstAnchors)
+
+	e.mapMu.RLock()
+	defer e.mapMu.RUnlock()
+	for _, b := range e.builders {
+		b.Reset()
+	}
+	for _, s := range e.states {
+		s.ResetTiming()
+	}
+	for _, acc := range e.accumulators {
+		acc.ResetTiming()
+	}
 }
 
 func (e *engine) processFiredBursts(

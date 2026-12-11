@@ -126,3 +126,22 @@ func TestRestoredSiteRevalidatesWithoutAnAccumulatedSolve(t *testing.T) {
 		t.Fatalf("qualifying sweeps did not refresh the restored site: %+v", got)
 	}
 }
+
+func TestSiteRevalidationContinuesAfterClockStepsBack(t *testing.T) {
+	st := iidState{
+		centroidCached: true, lastAccumulatedAt: 800,
+		centroid: centroidResult{Available: true, NInliers: 7, SigmaCombinedM: 360},
+	}
+	st.revalidateSite(siteValidationFrame(1000e6, 1000), 1000)
+	st.revalidateSite(siteValidationFrame(996e6, 1000), 1000) // late frame
+	if st.siteValidation.passingSweeps != 1 {
+		t.Fatalf("late frame counted: %d sweeps", st.siteValidation.passingSweeps)
+	}
+	for i := range 3 {
+		now := 1004 + 4*float64(i)
+		st.revalidateSite(siteValidationFrame((800+4*float64(i))*1e6, now), now)
+	}
+	if got := st.siteValidation.lastValidatedAt; got != 1012 {
+		t.Fatalf("site last validated at %v, want 1012", got)
+	}
+}

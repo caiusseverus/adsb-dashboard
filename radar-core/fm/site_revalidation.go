@@ -16,6 +16,7 @@ const (
 	siteRevalidationMinSpread        = 45.0
 	siteRevalidationFreshS           = 120
 	siteRevalidationRefreshS         = 30
+	siteRevalidationWindowUS         = 45e6
 )
 
 type siteValidation struct {
@@ -108,6 +109,10 @@ func (st *iidState) revalidateSite(frame *protocol.FrameReady, now float64) {
 		return
 	}
 	v := &st.siteValidation
+	if frame.RefArrivalUS < v.lastFrameUS-siteRevalidationWindowUS {
+		// Too old for a late frame: the event clock has stepped back.
+		*v = siteValidation{lastValidatedAt: v.lastValidatedAt}
+	}
 	if !finiteSiteValidationNumber(frame.RefArrivalUS) || frame.RefArrivalUS <= v.lastFrameUS {
 		return
 	}
@@ -116,7 +121,7 @@ func (st *iidState) revalidateSite(frame *protocol.FrameReady, now float64) {
 	if !conclusive {
 		return
 	}
-	if len(inliers) == 0 || frame.RefArrivalUS-v.firstPassingUS > 45e6 ||
+	if len(inliers) == 0 || frame.RefArrivalUS-v.firstPassingUS > siteRevalidationWindowUS ||
 		math.Abs(v.periodS-frame.PeriodS) > 0.001*frame.PeriodS {
 		v.passingSweeps = 0
 		clear(v.aircraft)

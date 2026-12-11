@@ -132,9 +132,7 @@ func (a *Accumulator) Reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	a.frame = nil
-	a.lastFrameStartUS = 0
-	a.centroidHistory = make(map[uint32][]float64)
+	a.resetTimingLocked()
 	a.centroidHistoryCapHits = 0
 	a.centroidAppends = 0
 	a.gateCounts = make(map[string]uint64)
@@ -144,6 +142,20 @@ func (a *Accumulator) Reset() {
 		a.familyTrace = a.familyTrace[:0]
 		a.familyTraceNext = 0
 	}
+}
+
+// ResetTiming drops the open frame and burst history when the event clock steps
+// back. Counters continue.
+func (a *Accumulator) ResetTiming() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.resetTimingLocked()
+}
+
+func (a *Accumulator) resetTimingLocked() {
+	a.frame = nil
+	a.lastFrameStartUS = 0
+	clear(a.centroidHistory)
 }
 
 // OnBurst processes one fired burst. state provides the current period,
