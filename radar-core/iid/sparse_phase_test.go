@@ -23,19 +23,23 @@ func TestSparsePhaseReacquiresFromOneTrackAndExpiresIndependently(t *testing.T) 
 		t.Fatal("phase used a rate without a site")
 	}
 	state.UseBeamOrigin(BeamOrigin{Lat: 50.506, Lon: -2.523, Generation: 1})
+	// The anchor heard again proves nothing: only two other aircraft confirm it.
 	observations := []struct {
 		elapsedSweeps float64
+		icao          uint32
 		bearingDeg    float64
 		wantPhase     bool
 	}{
-		{0, 359, false},
-		{0.01, 2.6, false}, // duplicate on the same sweep
-		{1, 1, false},
-		{1.5, 212, false}, // inconsistent phase
-		{2, 358, true},
+		{0, 1, 359, false},
+		{0.01, 2, 2.6, false}, // duplicate on the same sweep
+		{1, 1, 1, false},      // the anchor itself
+		{1.2, 2, 0.5, false},  // first other aircraft
+		{1.5, 3, 212, false},  // inconsistent phase
+		{1.7, 2, 0.8, false},  // the same other aircraft again
+		{2, 3, 358, true},
 	}
 	for _, obs := range observations {
-		verified := state.ObserveSparsePhase(epoch+obs.elapsedSweeps*period*1e6, 1, obs.bearingDeg)
+		verified := state.ObserveSparsePhase(epoch+obs.elapsedSweeps*period*1e6, obs.icao, obs.bearingDeg)
 		if verified != obs.wantPhase || state.EmissionSnapshot().VerifiedPopulationPhase != obs.wantPhase {
 			t.Fatalf("observation at %.2f sweeps: verified=%v want %v", obs.elapsedSweeps, verified, obs.wantPhase)
 		}
@@ -57,7 +61,7 @@ func TestSparsePhaseReacquiresFromOneTrackAndExpiresIndependently(t *testing.T) 
 		t.Fatalf("phase expiry lost the retained rate: %v", actual)
 	}
 	for sweep := 10; sweep <= 12; sweep++ {
-		if verified := state.ObserveSparsePhase(epoch+float64(sweep)*period*1e6, 1, 25); verified != (sweep == 12) {
+		if verified := state.ObserveSparsePhase(epoch+float64(sweep)*period*1e6, uint32(sweep), 25); verified != (sweep == 12) {
 			t.Fatalf("expired phase was not reacquired on the third new observation, sweep %d, verified %v", sweep, verified)
 		}
 	}

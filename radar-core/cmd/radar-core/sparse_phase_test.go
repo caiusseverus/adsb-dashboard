@@ -20,23 +20,25 @@ func TestSparsePhaseBurstPathRequiresFreshPositionAndAdmissibleFamily(t *testing
 		bearingDeg:        359,
 		familyEligibility: iid.FamilyUnknown,
 	}
-	fire := func(sweep int, context burstContext) {
+	// Each burst is a different aircraft, so any that wrongly counted would
+	// complete the anchor-plus-two-others check a sweep early.
+	fire := func(sweep int, icao uint32, context burstContext) {
 		t.Helper()
 		e.maybeObserveDF11Verification(s,
-			&burst.FiredBurst{IID: 61, ICAO: 0xAA, CentroidUS: 10e6 + float64(sweep)*rate*1e6}, &context)
+			&burst.FiredBurst{IID: 61, ICAO: icao, CentroidUS: 10e6 + float64(sweep)*rate*1e6}, &context)
 	}
-	fire(0, ctx)
+	fire(0, 0xAA, ctx)
 	stale := ctx
 	stale.position.AgeS = 9
-	fire(1, stale)
+	fire(1, 0xBB, stale)
 	residualFamily := ctx
 	residualFamily.familyEligibility = iid.FamilyIneligible
-	fire(2, residualFamily)
-	fire(3, ctx)
+	fire(2, 0xCC, residualFamily)
+	fire(3, 0xDD, ctx)
 	if snap := s.EmissionSnapshot(); snap.VerifiedPopulationPhase {
 		t.Fatal("stale or residual-family burst counted for sparse phase")
 	}
-	fire(4, ctx)
+	fire(4, 0xEE, ctx)
 	if snap := s.EmissionSnapshot(); !snap.VerifiedPopulationPhase {
 		t.Fatal("eligible bursts through the worker did not reacquire phase")
 	}

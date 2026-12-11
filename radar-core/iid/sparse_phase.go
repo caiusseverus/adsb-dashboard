@@ -30,9 +30,9 @@ func (s *IIDState) ExpireVerifiedPhase(now float64) bool {
 }
 
 type sparsePhaseFit struct {
-	periodS, epochUS, firstBearing              float64
-	lastAnchorUS, anchorResidual, otherResidual float64
-	anchorICAO, firstOtherICAO                  uint32
+	periodS, epochUS, firstBearing float64
+	otherResidual                  float64
+	anchorICAO, firstOtherICAO     uint32
 }
 
 // ObserveSparsePhase verifies a new live anchor against a previously verified
@@ -101,7 +101,7 @@ func (fit *sparsePhaseFit) observe(epochUS float64, icao uint32, bearingDeg, per
 	if fit.periodS != period || epochUS-fit.epochUS > sparsePhaseAcquisitionUS {
 		*fit = sparsePhaseFit{
 			periodS: period, epochUS: epochUS, firstBearing: bearingDeg,
-			anchorICAO: icao, lastAnchorUS: epochUS,
+			anchorICAO: icao,
 		}
 		return 0, false
 	}
@@ -116,26 +116,17 @@ func (fit *sparsePhaseFit) observe(epochUS float64, icao uint32, bearingDeg, per
 		return 0, false
 	}
 
-	var earlierResidual float64
-	if icao == fit.anchorICAO {
-		if epochUS-fit.lastAnchorUS < 0.75*sweepUS {
-			return 0, false
-		}
-		if fit.lastAnchorUS == fit.epochUS {
-			fit.lastAnchorUS, fit.anchorResidual = epochUS, residual
-			return 0, false
-		}
-		earlierResidual = fit.anchorResidual
-	} else {
-		if icao == fit.firstOtherICAO {
-			return 0, false
-		}
-		if fit.firstOtherICAO == 0 {
-			fit.firstOtherICAO, fit.otherResidual = icao, residual
-			return 0, false
-		}
-		earlierResidual = fit.otherResidual
+	// Only other aircraft confirm the anchor's phase. The anchor heard again
+	// shows the period, not that its burst came from this radar's main beam:
+	// a sidelobe reply or another radar's burst repeats just as well.
+	if icao == fit.anchorICAO || icao == fit.firstOtherICAO {
+		return 0, false
 	}
+	if fit.firstOtherICAO == 0 {
+		fit.firstOtherICAO, fit.otherResidual = icao, residual
+		return 0, false
+	}
+	earlierResidual := fit.otherResidual
 	// The initial residual is zero. Clamp to the median of the three residuals
 	// so a single marginal confirmation cannot pull phase away from the anchor.
 	correction := math.Max(math.Min(earlierResidual, residual), math.Min(0, math.Max(earlierResidual, residual)))
