@@ -4768,6 +4768,8 @@ class RadarState:
         self._go_iid_state_revision: dict[int, int] = {}
         self._go_track_observations: deque = deque(maxlen=self._GO_TRACK_OBSERVATIONS_MAX)
         self._go_evidence_events: deque = deque(maxlen=self._GO_EVIDENCE_EVENTS_MAX)
+        # Wall time of each IID's newest entry, so state updates need not search the buffer.
+        self._last_go_evidence_ts: dict[int, float] = {}
         self._go_sweep_frames_by_iid: dict[int, deque] = {}
         self._go_sweep_frames_revision: dict[int, int] = {}
         self._go_reference_aircraft_by_iid: dict[int, dict] = {}
@@ -4926,9 +4928,9 @@ class RadarState:
         # sees the full set.
         self._SIMPLE_SYNC_UPDATE_MIN_INTERVAL_S = 0.25
         # With the worker owning sync, the fit only checks the anchor and the
-        # population. Every 2 s is enough, and it must stay well inside
+        # population. Every 4 s is enough, and it must stay well inside
         # _PHASE_FRESH_MAX_AGE_S or a good anchor would look stale.
-        self._SIMPLE_SYNC_WORKER_OWNED_INTERVAL_S = 2.0
+        self._SIMPLE_SYNC_WORKER_OWNED_INTERVAL_S = 4.0
         self._last_simple_sync_update_ts: dict[int, float] = {}
         # iid -> (sync state, worker sync entry, built at, status) for chart records.
         self._burst_status_cache: dict[int, tuple[LiveSyncState, dict | None, float, dict]] = {}
@@ -5414,45 +5416,47 @@ class RadarState:
         now_ts: float,
     ) -> dict:
         windows = (10.0, 30.0, 60.0)
+        fields = ("retained_go_delta_s", "proposed_delta_s", "applied_delta_s")
         metrics: dict[str, object] = {}
-        samples: list[dict] = []
         # Rows are in time order and the history holds about an hour, so read
-        # back from the newest and stop at the longest window.
+        # back from the newest, once, and stop at the longest window. Each window
+        # needs its row count and, per field, the newest and oldest known value.
+        newest: dict[str, tuple[float, float]] = {}
+        oldest: dict[str, tuple[float, float]] = {}
+        row_count = 0
+        in_window: list[tuple[int, dict]] = []
         for row in reversed(update_history or ()):
             ts = row.get("ts")
             if not _is_finite_number(ts):
                 continue
-            if now_ts - float(ts) > windows[-1]:
+            ts = float(ts)
+            while len(in_window) < len(windows) and now_ts - ts > windows[len(in_window)]:
+                in_window.append((row_count, dict(oldest)))
+            if len(in_window) == len(windows):
                 break
-            samples.append({
-                "ts": float(ts),
-                "retained": row.get("retained_go_delta_s"),
-                "proposed": row.get("proposed_delta_s"),
-                "applied": row.get("applied_delta_s"),
-            })
-        samples.reverse()
+            row_count += 1
+            for field in fields:
+                value = row.get(field)
+                if _is_finite_number(value):
+                    oldest[field] = (ts, float(value))
+                    newest.setdefault(field, oldest[field])
+        in_window += [(row_count, oldest)] * (len(windows) - len(in_window))
 
-        def _movement_for(field: str, window_s: float) -> tuple[float | None, float | None]:
-            in_window = [r for r in samples if (now_ts - r["ts"]) <= window_s]
-            if len(in_window) < 2:
+        def _movement_for(field: str, rows: int, first: dict) -> tuple[float | None, float | None]:
+            if rows < 2 or field not in first:
                 return None, None
-            in_window.sort(key=lambda r: r["ts"])
-            first = next((r for r in in_window if _is_finite_number(r.get(field))), None)
-            last = next((r for r in reversed(in_window) if _is_finite_number(r.get(field))), None)
-            if first is None or last is None:
-                return None, None
-            dt = max(0.0, float(last["ts"]) - float(first["ts"]))
+            dt = newest[field][0] - first[field][0]
             if dt <= 0.0:
                 return None, None
-            delta = float(last[field]) - float(first[field])
+            delta = newest[field][1] - first[field][1]
             return (delta / dt), abs(delta)
 
         reasons: list[str] = []
-        for window_s in windows:
+        for window_s, (rows, first) in zip(windows, in_window):
             win = int(window_s)
-            retained_rate, retained_abs = _movement_for("retained", window_s)
-            proposed_rate, proposed_abs = _movement_for("proposed", window_s)
-            applied_rate, applied_abs = _movement_for("applied", window_s)
+            (retained_rate, retained_abs), (proposed_rate, proposed_abs), (applied_rate, applied_abs) = (
+                _movement_for(field, rows, first) for field in fields
+            )
             metrics[f"retained_go_delta_rate_s_per_s_{win}s"] = retained_rate
             metrics[f"retained_go_delta_abs_movement_s_{win}s"] = retained_abs
             metrics[f"proposed_delta_rate_s_per_s_{win}s"] = proposed_rate
@@ -7016,6 +7020,9 @@ class RadarState:
                     evidence_entries[-self._GO_EVIDENCE_EVENTS_MAX:],
                     maxlen=self._GO_EVIDENCE_EVENTS_MAX,
                 )
+                self._last_go_evidence_ts = {
+                    entry["iid"]: entry["wall_ts"] for entry in self._go_evidence_events
+                }
             sweep_frames_payload = snapshot.get("sweep_frames")
             if sweep_frames_payload is None and isinstance(snapshot.get("radar_snapshot"), dict):
                 sweep_frames_payload = snapshot["radar_snapshot"].get("sweep_frames")
@@ -9071,10 +9078,14 @@ class RadarState:
         with self._lock:
             self._go_track_observations.append(entry)
             if evidence is not None:
-                self._go_evidence_events.append(evidence)
+                self._append_go_evidence_locked(evidence)
                 chart_open = self._chart_open_locked(int(evidence.get("iid") or 0))
         if evidence is not None:
             self._record_go_burst_residual_snapshot(evidence, chart_open=chart_open)
+
+    def _append_go_evidence_locked(self, evidence: dict) -> None:
+        self._go_evidence_events.append(evidence)
+        self._last_go_evidence_ts[evidence["iid"]] = evidence["wall_ts"]
 
     def _go_track_observation_snapshot(self) -> list[dict]:
         return _go_track_observation_snapshot_helper(self)
@@ -9095,28 +9106,17 @@ class RadarState:
     ) -> dict:
         live_window_s = float(self._LIVE_SYNC_OBS_RETENTION_S)
 
-        # Only the newest event matters, so search from the end: this runs for
-        # every IID state update over a buffer holding all IIDs.
-        latest_go_evidence = next(
-            (entry for entry in reversed(self._go_evidence_events) if int(entry.get("iid", -1)) == iid),
-            None,
-        )
-        last_go_evidence_event_ts = None
-        if latest_go_evidence is not None:
-            last_go_evidence_event_ts = float(latest_go_evidence.get("wall_ts") or 0.0) or None
+        # This runs for every IID state update, so it must not walk the buffers.
+        last_go_evidence_event_ts = self._last_go_evidence_ts.get(iid)
 
-        burst_rows = list(self._live_burst_timeline_obs.get(iid, ()))
+        burst_rows = self._live_burst_timeline_obs.get(iid)
         last_burst_sync_observation_ts = None
         if burst_rows:
             last_burst_sync_observation_ts = float(getattr(burst_rows[-1], "ts", 0.0) or 0.0) or None
 
-        aligned_rows = list(self._live_aligned_burst_obs.get(iid, ()))
-        eligible_ts = [
-            float(getattr(obs, "ts", 0.0) or 0.0)
-            for obs in aligned_rows
-            if bool(getattr(obs, "sync_update_eligible", False))
-        ]
-        last_eligible_ts = max(eligible_ts) if eligible_ts else None
+        # Only fit-eligible bursts are recorded here, in order of arrival.
+        aligned_rows = self._live_aligned_burst_obs.get(iid)
+        last_eligible_ts = (float(aligned_rows[-1].ts or 0.0) or None) if aligned_rows else None
         last_eligible_burst_observation_age_s = (
             max(0.0, now_ts - last_eligible_ts) if last_eligible_ts is not None else None
         )
@@ -10346,7 +10346,7 @@ class RadarState:
             bearing_deg=bearing_deg,
             burst_centroid_us=burst_centroid_us,
             pos_age_s=pos_age_s,
-            history=list(obs_buf),
+            history=obs_buf,
         )
         bearing_rate_deg_s = motion_estimate.get("bearing_rate_deg_s")
         motion_comp_dt_us = _compute_motion_comp_dt_us(period_s, bearing_rate_deg_s) if period_s > 0 else None
@@ -12226,7 +12226,7 @@ class RadarState:
                 # Burst-evidence buffer: time-prune to the same display retention so
                 # the chart can render the configured display window even if the
                 # underlying count cap would otherwise hold only ~30s of bursts.
-                self._prune_go_evidence_events_locked(now_us / 1_000_000.0)
+                self._prune_go_evidence_events_locked(time.time())  # entries carry wall time, not receiver time
 
                 # Prune burst records beyond BURST_RECORD_MAX_AGE_S
                 burst_cutoff_us = now_us - int(BURST_RECORD_MAX_AGE_S * 1_000_000)
@@ -12780,6 +12780,7 @@ class RadarState:
                                self._burst_residual_evidence,
                                self._live_sync_states,
                                self._last_simple_sync_update_ts,
+                               self._last_go_evidence_ts,
                                self._burst_status_cache,
                                self._live_icao_sync_quality,
                                self._live_period_update_history,
@@ -13014,6 +13015,7 @@ class RadarState:
             self._go_reference_aircraft_by_iid.clear()
             self._go_track_observations.clear()
             self._go_evidence_events.clear()
+            self._last_go_evidence_ts.clear()
         if self.radar_core_reset_sink is not None:
             for iid in reset_iids:
                 self.radar_core_reset_sink(iid)
