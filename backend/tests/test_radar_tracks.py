@@ -7,7 +7,7 @@ import threading
 import msgpack
 import pytest
 
-from radar.tracks import Fit, Pin, RadarTracks
+from radar.tracks import Fit, OriginUpdates, Pin, RadarTracks
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -306,3 +306,88 @@ def test_pin_routes_save_at_once_and_leave_the_codes_pin_alone(monkeypatch, db):
     assert db.load_radar_tracks()[0]["pin_lat"] is None
     with pytest.raises(HTTPException):
         asyncio.run(api.put_track_pin(99, payload))
+
+
+# The refined beam model's origin: which radar a code's period belongs to, and where it is.
+
+FAR = (4.010, 53.000, -1.000)    # 0.2 % from EAST: the period alone cannot tell them apart
+
+
+def confirmed(tracks, iid, radar, ts=1000.0):
+    for n in range(3):
+        tracks.add(iid, fit(radar, ts + n))
+    return next(t for t in tracks._tracks if t.iid == iid and abs(t.period_s - radar[0]) < 1e-9)
+
+
+def test_the_origin_is_the_radar_nearest_in_period():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST)
+    confirmed(tracks, 14, EAST)
+    origins = tracks.origins({14: (4.020, None), 15: (4.0, None)})
+    assert list(origins) == [14]  # nothing is known on code 15
+    assert (round(origins[14]["lat"], 2), origins[14]["period_s"], origins[14]["source"]) == (49.36, 4.023, "fits")
+    assert tracks.origins({14: (4.001, None)})[14]["lat"] == pytest.approx(51.15)
+    assert tracks.origins({14: (4.2, None)}) == {}  # no radar within 1 %
+
+
+def test_unconfirmed_radars_give_no_origin():
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    assert tracks.origins({14: (4.023, None)}) == {}
+
+
+def test_radars_too_close_in_period_need_the_codes_pin():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, EAST)
+    confirmed(tracks, 14, FAR)
+    assert tracks.origins({14: (4.001, None)}) == {}
+    pin = Pin(53.01, -1.0, "checked")
+    origin = tracks.origins({14: (4.001, pin)})[14]
+    assert (origin["lat"], origin["lon"], origin["period_s"], origin["source"]) == (53.01, -1.0, 4.010, "code_pin")
+    # A pin far from both is another radar's and decides nothing.
+    assert tracks.origins({14: (4.001, Pin(40.0, 10.0))}) == {}
+
+
+def test_a_pin_is_preferred_to_the_fits():
+    tracks = RadarTracks()
+    west = confirmed(tracks, 14, WEST)
+    confirmed(tracks, 14, EAST)
+    code_pin = Pin(51.16, 3.25)   # EAST's
+    assert tracks.origins({14: (4.023, code_pin)})[14]["source"] == "fits"
+    assert tracks.origins({14: (4.001, code_pin)})[14]["lat"] == 51.16
+    west.pin = Pin(49.37, 1.18)
+    origin = tracks.origins({14: (4.023, code_pin)})[14]
+    assert (origin["lat"], origin["source"]) == (49.37, "pin")
+
+
+class Model:
+    def __init__(self, period_s, pin=None):
+        self.period_s = period_s
+        self.manual_lat, self.manual_lon, self.manual_note = pin or (None, None, None)
+
+
+def test_origin_updates_send_everything_at_connect_then_changes():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST)
+    confirmed(tracks, 14, EAST)
+    updates = OriginUpdates(tracks)
+    models = {14: Model(4.023), 15: Model(float("nan")), 0: Model(4.0)}
+    first = updates.all(models)
+    assert list(first) == ["IID_FIT_ORIGIN:14"] and set(first["IID_FIT_ORIGIN:14"]) == {"lat", "lon", "period_s"}
+    assert updates.changed(models) == {}
+    models[14] = Model(4.001)  # the code now follows the other radar
+    assert updates.changed(models)["IID_FIT_ORIGIN:14"]["lat"] == pytest.approx(51.15)
+    models[14] = Model(4.3)    # and then neither
+    assert updates.changed(models) == {"IID_FIT_ORIGIN:14": None}
+    assert updates.changed(models) == {}
+
+
+def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
+    import main
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST)
+    monkeypatch.setattr(main, "beam_origins", OriginUpdates(tracks))
+    monkeypatch.setattr(main.radar_state, "get_all_rotation_models", lambda: {14: Model(4.023)})
+    monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
+    configs = main._radar_core_client.verified_model_configs()
+    assert configs["IID_FIT_ORIGIN:14"]["period_s"] == 4.023

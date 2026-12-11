@@ -2,7 +2,8 @@
 
 The worker fits a site for each rotation it finds on a code. A fit that repeats
 the code, period and place of a known radar belongs to that radar; any other
-starts a new one. Nothing here feeds the operational solver.
+starts a new one. The live solver does not use the list; the worker's refined
+beam model takes its origin from it (see ``origins``).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ _CONFIRMED_FITS = 3
 _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
+_PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
 
 
 def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -165,6 +167,47 @@ class RadarTracks:
                 confirmed[index]["pin"] = _compare(pin, confirmed[index], of_code=True)
         return rows
 
+    def origins(self, codes: dict[int, tuple[float, Pin | None]]) -> dict[int, dict]:
+        """The position of the radar each code's base period belongs to, for the worker's beam model.
+
+        ``codes`` maps a code to its base period and its pin. The radar is the confirmed one nearest in
+        period, within 1 %; if another is too close in period to tell apart, the code's pin decides, and
+        without a pin there is none. Its position is its own pin, else the code's pin if this radar is the
+        confirmed one nearest to it, else the median of its fits.
+        """
+        rows = [row for row in self.snapshot() if row["confirmed"]]
+        result = {}
+        for iid, (period_s, code_pin) in codes.items():
+            on_code = [row for row in rows if row["iid"] == iid]
+            matches = sorted(
+                (abs(row["period_s"] / period_s - 1), row) for row in on_code
+                if period_s > 0 and abs(row["period_s"] / period_s - 1) < _SAME_PERIOD
+            )
+            if not matches:
+                continue
+            nearest_to_pin = None
+            if code_pin is not None:
+                distance, nearest_to_pin = min(
+                    ((_distance_km(code_pin.lat, code_pin.lon, row["lat"], row["lon"]), row) for row in on_code),
+                    key=lambda pair: pair[0],
+                )
+                if distance >= _PIN_SHOWN_KM:
+                    nearest_to_pin = None
+            chosen = matches[0][1]
+            rivals = [row for _, row in matches[1:] if abs(row["period_s"] / chosen["period_s"] - 1) < _PERIODS_APART]
+            if rivals:
+                if nearest_to_pin is None or all(nearest_to_pin is not row for row in [chosen, *rivals]):
+                    continue
+                chosen = nearest_to_pin
+            if chosen["pin_lat"] is not None:
+                lat, lon, source = chosen["pin_lat"], chosen["pin_lon"], "pin"
+            elif chosen is nearest_to_pin:
+                lat, lon, source = code_pin.lat, code_pin.lon, "code_pin"
+            else:
+                lat, lon, source = chosen["lat"], chosen["lon"], "fits"
+            result[iid] = {"lat": lat, "lon": lon, "period_s": chosen["period_s"], "track_id": chosen["id"], "source": source}
+        return result
+
     def on_site_fit(self, message: dict) -> None:
         """Take a SITE_FIT message from the worker."""
         fit = Fit(
@@ -228,3 +271,45 @@ class RadarTracks:
             for track, row_id in zip(tracks, ids, strict=True):
                 track.id = row_id
         return len(rows)
+
+
+ORIGIN_KEY = "IID_FIT_ORIGIN:"
+
+
+class OriginUpdates:
+    """The worker's beam origins from the radar list: all at connect, then only changes."""
+
+    def __init__(self, tracks: RadarTracks) -> None:
+        self._tracks = tracks
+        self._lock = threading.Lock()
+        self._sent: dict[str, dict] = {}
+
+    def _current(self, models: dict) -> dict[str, dict]:
+        codes = {}
+        for iid, model in models.items():
+            period = getattr(model, "period_s", None)
+            if not (0 < iid <= 255 and isinstance(period, (int, float)) and math.isfinite(period) and period > 0):
+                continue
+            pin = None
+            if model.manual_lat is not None and model.manual_lon is not None:
+                pin = Pin(model.manual_lat, model.manual_lon, model.manual_note)
+            codes[iid] = (float(period), pin)
+        return {
+            f"{ORIGIN_KEY}{iid}": {"lat": origin["lat"], "lon": origin["lon"], "period_s": origin["period_s"]}
+            for iid, origin in self._tracks.origins(codes).items()
+        }
+
+    def all(self, models: dict) -> dict[str, dict]:
+        """Every origin, for a new connection."""
+        with self._lock:
+            self._sent = self._current(models)
+            return dict(self._sent)
+
+    def changed(self, models: dict) -> dict[str, dict | None]:
+        """Origins that differ from those sent; None clears one."""
+        with self._lock:
+            current = self._current(models)
+            changes: dict[str, dict | None] = {key: None for key in self._sent if key not in current}
+            changes |= {key: value for key, value in current.items() if self._sent.get(key) != value}
+            self._sent = current
+            return changes
