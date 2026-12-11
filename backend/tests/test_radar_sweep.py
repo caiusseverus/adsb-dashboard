@@ -4716,7 +4716,7 @@ def test_go_handoff_allows_period_authority_when_gates_pass(monkeypatch):
         "foc": 10, "fir": 0.8, "fsp": 20.0, "fic": 4,
     })
     payload = sweep._live_sync_state_to_dict(state.get_live_sync_state(33))
-    # With RADAR_SYNC_GO_REFINER_OPERATIONAL=False (default), Go remains diagnostic.
+    # With RADAR_SYNC_GO_REFINER_OPERATIONAL=False, Go remains diagnostic.
     # The flag gates Go operational authority; when disabled, Go is never promoted.
     assert payload["period_authority"] == "py_base"
     assert payload["sync_authority"] == "py_bootstrap"
@@ -6150,7 +6150,7 @@ def _drive_go_handoff_cycles(state: RadarState, iid: int, cycles: int = 3) -> No
 
 
 def test_stage5_flag_disabled_go_stays_diagnostic(monkeypatch):
-    """With RADAR_SYNC_GO_REFINER_OPERATIONAL=False (default), Go refiner
+    """With RADAR_SYNC_GO_REFINER_OPERATIONAL=False, Go refiner
     remains diagnostic even when readiness gates pass."""
     import config as _cfg
     monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)

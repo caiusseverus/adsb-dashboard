@@ -261,12 +261,13 @@ RADAR_SYNC_PROP_DELAY_ENABLED: bool = _bool("RADAR_SYNC_PROP_DELAY_ENABLED", Tru
 # both paths even if one side is disabled.
 RADAR_SYNC_MOTION_COMP_PHASE_ENABLED: bool = _bool("RADAR_SYNC_MOTION_COMP_PHASE_ENABLED", True)
 RADAR_SYNC_MOTION_COMP_FIT_ENABLED: bool = _bool("RADAR_SYNC_MOTION_COMP_FIT_ENABLED", True)
-# When True, Go becomes the operational period refinement authority when handoff
-# readiness gates pass (GO_REFINED_READY). Python continues to own the DF/base
-# period and runs its own refinement as a shadow diagnostic. When False (default),
-# current operational behaviour is preserved: Python period refinement remains
-# operational and Go refiner is diagnostic/shadow only.
-RADAR_SYNC_GO_REFINER_OPERATIONAL: bool = _bool("RADAR_SYNC_GO_REFINER_OPERATIONAL", False)
+# When True (default), Go becomes the operational period refinement authority when
+# handoff readiness gates pass (GO_REFINED_READY). Python continues to own the
+# DF/base period and runs its own refinement as a shadow diagnostic. When False,
+# Python refinement is operational and the Go refiner is diagnostic/shadow only.
+# False costs the backend about three times the processor time per burst, more
+# than a Raspberry Pi has in busy traffic.
+RADAR_SYNC_GO_REFINER_OPERATIONAL: bool = _bool("RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
 # Population residual monitor: when True (default), per-sweep population
 # validation can demote a phase anchor when the non-anchor population strongly
 # disagrees.  Set to False for immediate rollback without code revert.
