@@ -691,6 +691,22 @@ class StatsDB:
                 CREATE INDEX IF NOT EXISTS radar_frame_positions_iid
                     ON radar_frame_positions(iid);
 
+                -- One row per radar; several can share an iid. AUTOINCREMENT keeps
+                -- the id of a deleted radar from being given to another.
+                CREATE TABLE IF NOT EXISTS radar_tracks (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    iid         INTEGER NOT NULL,
+                    number      INTEGER,
+                    period_s    REAL    NOT NULL,
+                    lat         REAL    NOT NULL,
+                    lon         REAL    NOT NULL,
+                    spread_km   REAL,
+                    fits        INTEGER NOT NULL,
+                    first_seen  REAL    NOT NULL,
+                    last_seen   REAL    NOT NULL,
+                    recent_fits TEXT    NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS radar_bearing_calibration (
                     iid                 INTEGER PRIMARY KEY,
                     bearing_offset_deg  REAL    NOT NULL,
@@ -4080,6 +4096,34 @@ class StatsDB:
     def upsert_radar_bearing_calibration(self, cal) -> None:
         """Write or update one RadarBearingCalibration row."""
         self.upsert_radar_bearing_calibrations([cal])
+
+    _RADAR_TRACK_COLUMNS = (
+        "iid", "number", "period_s", "lat", "lon", "spread_km", "fits", "first_seen", "last_seen", "recent_fits",
+    )
+
+    def save_radar_tracks(self, rows: list[dict], dropped_ids: list[int]) -> list[int]:
+        """Insert or update radars and delete dropped ones together. Returns each row's id."""
+        columns = self._RADAR_TRACK_COLUMNS
+        insert = f"INSERT INTO radar_tracks ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})"
+        update = f"UPDATE radar_tracks SET {', '.join(f'{c} = ?' for c in columns)} WHERE id = ?"
+
+        def _write() -> list[int]:
+            ids = []
+            with self._connect() as conn:
+                for row in rows:
+                    values = [row[c] for c in columns]
+                    if row["id"] is None:
+                        ids.append(conn.execute(insert, values).lastrowid)
+                    else:
+                        conn.execute(update, [*values, row["id"]])
+                        ids.append(row["id"])
+                conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
+            return ids
+        return self._run_with_lock_retry("save_radar_tracks", _write)
+
+    def load_radar_tracks(self) -> list[dict]:
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM radar_tracks ORDER BY id")]
 
     def upsert_radar_bearing_calibrations(self, cals) -> None:
         """Write or update multiple RadarBearingCalibration rows in one transaction."""
