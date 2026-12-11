@@ -13,6 +13,11 @@ over radar events to ensure Go's position cache stays fresh even under heavy
 event load.  This prevents stale_ref_position holdover that blocks refined
 lock eligibility.
 
+Settings and resets wait in their own map, latest value per key, and go out
+before anything else.  They are kept until written, so neither a full event
+queue nor a lost connection can drop them.  Radar events are only useful while
+fresh: those held through a disconnect are discarded and counted.
+
 Usage (from main.py or tests):
 
     from radar_core.client import RadarCoreClient
@@ -161,6 +166,9 @@ class RadarCoreClient:
 
         self._pending_positions: dict[int, tuple[float, float, float, Optional[int], float]] = {}
         self._pending_positions_lock = threading.Lock()
+        # Settings and resets waiting to be written, in sending order.
+        self._pending_control: dict[str, tuple] = {}
+        self._pending_control_lock = threading.Lock()
 
         self._sender_thread: Optional[threading.Thread] = None
         self._receiver_thread: Optional[threading.Thread] = None
@@ -327,36 +335,83 @@ class RadarCoreClient:
             self._pending_positions[icao] = (lat, lon, alt_ft, ts, time.time())
 
     def send_config_update(self, key: str, value) -> None:
-        """Queue one CONFIG_UPDATE for sending. Non-blocking; drops if full."""
-        enqueue_mono = time.monotonic()
+        """Queue one CONFIG_UPDATE. Latest value per key wins; never blocks."""
+        with self._pending_control_lock:
+            # Re-insert at the end, so a period learned after a reset follows it.
+            self._pending_control.pop(key, None)
+            self._pending_control[key] = ("config_update", key, value, time.monotonic())
         with self._stats_lock:
             self._config_updates_seen_total += 1
-        try:
-            self._send_queue.put_nowait(("config_update", key, value, enqueue_mono))
-            with self._stats_lock:
-                self._config_updates_queued_total += 1
-                self._sample_event_queue_depth_locked()
-        except queue.Full:
-            with self._stats_lock:
-                self._events_dropped += 1
-                self._config_updates_dropped_total += 1
-                self._record_drop_attribution_locked(iid=None, df_type="unknown")
-                self._sample_event_queue_depth_locked()
+            self._config_updates_queued_total += 1
 
     def send_reset_iid(self, iid: int) -> bool:
-        """Queue an operator-requested RESET_IID, waiting briefly for capacity."""
-        item = ("reset_iid", int(iid), time.monotonic())
-        try:
-            self._send_queue.put(item, timeout=1.0)
-        except queue.Full:
-            with self._stats_lock:
-                self._events_dropped += 1
-                self._record_drop_attribution_locked(iid=iid, df_type="control")
-                self._sample_event_queue_depth_locked()
-            return False
-        with self._stats_lock:
-            self._sample_event_queue_depth_locked()
+        """Queue an operator-requested RESET_IID; never blocks."""
+        iid = int(iid)
+        with self._pending_control_lock:
+            # The worker would clear these settings anyway.
+            for key in (f"IID_BASE_PERIOD_S:{iid}", f"RESET_IID:{iid}"):
+                self._pending_control.pop(key, None)
+            self._pending_control[f"RESET_IID:{iid}"] = ("reset_iid", iid, time.monotonic())
         return True
+
+    def _drain_pending_control(self, wfile, generation: int) -> bool:
+        """Send waiting settings and resets in order. False if the connection broke."""
+        with self._pending_control_lock:
+            waiting = list(self._pending_control.items())
+        for key, item in waiting:
+            try:
+                payload = self._encode_item(item)
+            except Exception:
+                # It would fail again for ever and hold up everything behind it.
+                log.exception("RadarCoreClient: discarded %s, it cannot be encoded", key)
+                self._forget_control(key, item)
+                with self._stats_lock:
+                    self._sender_loop_errors += 1
+                    self._events_dropped += 1
+                    if item[0] == "config_update":
+                        self._config_updates_dropped_total += 1
+                continue
+            try:
+                with self._send_lock:
+                    P.write_frame(wfile, payload)
+            except (OSError, ValueError) as e:
+                log.debug("RadarCoreClient: %s not sent, will retry: %s", key, e)
+                with self._stats_lock:
+                    if item[0] == "config_update":
+                        self._config_updates_write_failed_total += 1
+                self._drop_connection(generation)
+                return False
+            self._forget_control(key, item)
+            if self._replay_capture is not None:
+                self._replay_capture.record(item)
+            with self._stats_lock:
+                if item[0] == "config_update":
+                    self._events_sent += 1
+                self._record_send_metrics_locked(item)
+        return True
+
+    def _forget_control(self, key: str, item: tuple) -> None:
+        with self._pending_control_lock:
+            # A newer value may have replaced it while it was being sent.
+            if self._pending_control.get(key) is item:
+                del self._pending_control[key]
+
+    def _discard_stale_events(self) -> None:
+        """Drop radar events held through a disconnect; the worker needs fresh ones."""
+        discarded = []
+        try:
+            while True:
+                discarded.append(self._send_queue.get_nowait())
+        except queue.Empty:
+            pass
+        if not discarded:
+            return
+        log.info("RadarCoreClient: discarded %d radar events held while disconnected", len(discarded))
+        with self._stats_lock:
+            self._events_dropped += len(discarded)
+            self._radar_events_dropped_total += len(discarded)
+            for item in discarded:
+                self._record_drop_attribution_locked(iid=item[2], df_type=item[6])
 
     def _drain_pending_positions(self, wfile, generation: int) -> int:
         """Drain up to _POSITION_DRAIN_BATCH pending positions and send them.
@@ -394,7 +449,9 @@ class RadarCoreClient:
                     with self._stats_lock:
                         self._position_updates_sent += 1
                     sent += 1
-            except (OSError, ValueError):
+            except Exception as e:
+                if not isinstance(e, (OSError, ValueError)):
+                    log.exception("RadarCoreClient: could not send a position")
                 with self._stats_lock:
                     remaining = len(batch) - sent - 1
                     self._position_updates_dropped += remaining + 1
@@ -410,9 +467,11 @@ class RadarCoreClient:
         return self._connected.wait(timeout=timeout_s)
 
     def stats(self) -> dict:
+        # Never take this lock inside the stats lock: send_position_update takes
+        # them in the opposite order.
+        with self._pending_positions_lock:
+            pending_count = len(self._pending_positions)
         with self._stats_lock:
-            with self._pending_positions_lock:
-                pending_count = len(self._pending_positions)
             depth_summary = _int_percentile_summary(list(self._event_queue_depth_samples))
             age_summary = _percentile_summary(list(self._event_enqueue_to_send_age_ms_samples))
             batch_size_summary = _int_percentile_summary(list(self._radar_event_batch_size_samples))
@@ -641,21 +700,39 @@ class RadarCoreClient:
                 pass
 
     def _sender_loop(self) -> None:
-        """Drain the send queue and write framed msgpack to the socket.
+        """Keep the sender running: no error may end this thread."""
+        while not self._stop_event.is_set():
+            try:
+                self._run_sender()
+            except Exception:
+                log.exception("RadarCoreClient: sender error; reconnecting")
+                with self._stats_lock:
+                    self._sender_loop_errors += 1
+                self._drop_connection()
+                self._stop_event.wait(self._reconnect_delay_s)
 
-        Pending position updates are drained with priority before each event.
-        Each loop iteration sends up to _POSITION_DRAIN_BATCH pending positions
-        first, then processes one event from the FIFO queue.
+    def _run_sender(self) -> None:
+        """Write framed msgpack to the socket until stopped.
+
+        Each iteration sends waiting settings and resets, then up to
+        _POSITION_DRAIN_BATCH pending positions, then one batch of radar events.
         """
         next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
         snapshot_generation = 0
-        pending_item: tuple | None = None
         while not self._stop_event.is_set():
             conn = self._ensure_connection()
             if conn is None:
                 time.sleep(self._reconnect_delay_s)
                 continue
             generation, _rfile, wfile = conn
+
+            if generation != snapshot_generation and generation > 1:
+                self._discard_stale_events()
+            # On a new connection this comes before the restored settings, which
+            # a waiting reset would otherwise wipe.
+            if not self._drain_pending_control(wfile, generation):
+                next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
+                continue
 
             if generation != snapshot_generation:
                 if not self._send_connection_configs(wfile, generation):
@@ -678,19 +755,12 @@ class RadarCoreClient:
             # must reach Go promptly to keep the position cache fresh.
             self._drain_pending_positions(wfile, generation)
 
-            if pending_item is not None:
-                item = pending_item
-                pending_item = None
-            else:
-                item = self._next_send_item()
-                if item is None:
-                    continue
-
-            send_item = item
-            if item[0] == "radar_event":
-                batch_items, pending_item, batch_wait_ms = self._collect_radar_event_batch(item)
-                if len(batch_items) > 1:
-                    send_item = ("radar_event_batch", batch_items, batch_wait_ms)
+            send_item = self._next_send_item()
+            if send_item is None:
+                continue
+            batch_items, batch_wait_ms = self._collect_radar_event_batch(send_item)
+            if len(batch_items) > 1:
+                send_item = ("radar_event_batch", batch_items, batch_wait_ms)
             try:
                 t_encode_start = time.perf_counter()
                 payload = self._encode_item(send_item)
@@ -703,28 +773,25 @@ class RadarCoreClient:
                         self._replay_capture.record(send_item)
                     write_us = (time.perf_counter() - t_write_start) * 1_000_000.0
                     with self._stats_lock:
-                        if send_item[0] == "position_update":
-                            self._position_updates_sent += 1
-                        else:
-                            if send_item[0] in {"radar_event", "radar_event_batch", "config_update"}:
-                                self._events_sent += self._send_item_event_count(send_item)
-                            self._sender_loop_encode_time_us_samples.append(round(encode_us, 3))
-                            self._sender_loop_write_time_us_samples.append(round(write_us, 3))
-                            if send_item[0] == "radar_event_batch":
-                                batch_size = len(send_item[1])
-                                self._radar_event_batches_sent += 1
-                                self._radar_event_batch_write_time_us_samples.append(round(write_us, 3))
-                                self._sender_loop_write_time_per_event_us_samples.append(round(write_us / float(max(1, batch_size)), 3))
-                            self._sample_event_queue_depth_locked()
-                            self._record_send_metrics_locked(send_item)
-            except (OSError, ValueError) as e:
-                log.debug("RadarCoreClient: send error: %s", e)
-                # The item has left the queue and is not retried, so it is lost.
+                        self._events_sent += len(batch_items)
+                        self._sender_loop_encode_time_us_samples.append(round(encode_us, 3))
+                        self._sender_loop_write_time_us_samples.append(round(write_us, 3))
+                        if send_item[0] == "radar_event_batch":
+                            batch_size = len(batch_items)
+                            self._radar_event_batches_sent += 1
+                            self._radar_event_batch_write_time_us_samples.append(round(write_us, 3))
+                            self._sender_loop_write_time_per_event_us_samples.append(round(write_us / float(max(1, batch_size)), 3))
+                        self._sample_event_queue_depth_locked()
+                        self._record_send_metrics_locked(send_item)
+            except Exception as e:
+                expected = isinstance(e, (OSError, ValueError))
+                log.log(logging.DEBUG if expected else logging.ERROR,
+                        "RadarCoreClient: send error: %s", e, exc_info=not expected)
+                # The events have left the queue and are not retried, so they are lost.
                 with self._stats_lock:
-                    if send_item[0] in {"radar_event", "radar_event_batch"}:
-                        self._radar_events_write_failed_total += self._send_item_event_count(send_item)
-                    elif send_item[0] == "config_update":
-                        self._config_updates_write_failed_total += 1
+                    self._radar_events_write_failed_total += len(batch_items)
+                    if not expected:
+                        self._sender_loop_errors += 1
                 self._drop_connection(generation)
                 next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
 
@@ -1070,9 +1137,8 @@ class RadarCoreClient:
             age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
 
-    def _collect_radar_event_batch(self, first_item: tuple) -> tuple[list[tuple], tuple | None, float]:
+    def _collect_radar_event_batch(self, first_item: tuple) -> tuple[list[tuple], float]:
         batch_items = [first_item]
-        pending_item: tuple | None = None
         start_mono = time.monotonic()
         deadline = start_mono + self._radar_event_batch_wait_s
 
@@ -1082,27 +1148,15 @@ class RadarCoreClient:
             if self._has_pending_positions():
                 break
             try:
-                next_item = self._send_queue.get_nowait()
+                batch_items.append(self._send_queue.get_nowait())
             except queue.Empty:
                 break
-            if next_item[0] != "radar_event":
-                pending_item = next_item
-                break
-            batch_items.append(next_item)
         wait_ms = max(0.0, (time.monotonic() - start_mono) * 1000.0)
-        return batch_items, pending_item, round(wait_ms, 3)
+        return batch_items, round(wait_ms, 3)
 
     def _has_pending_positions(self) -> bool:
         with self._pending_positions_lock:
             return bool(self._pending_positions)
-
-    @staticmethod
-    def _send_item_event_count(item: tuple) -> int:
-        if item[0] == "radar_event_batch":
-            return len(item[1])
-        if item[0] in {"radar_event", "config_update", "reset_iid"}:
-            return 1
-        return 0
 
 
 class _ReplayCaptureWriter:
