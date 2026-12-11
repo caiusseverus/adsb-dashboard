@@ -176,6 +176,8 @@ def test_failing_batch_is_logged_with_the_number_hidden(monkeypatch, caplog):
     clock = [100.0]
     monkeypatch.setattr(sweep_module.time, "monotonic", lambda: clock[0])
 
+    state._open_chart(7)
+
     def broken(*_args):
         raise ValueError("bad residual")
 

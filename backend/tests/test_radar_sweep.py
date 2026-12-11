@@ -811,6 +811,7 @@ def test_burst_residual_recorded_events_are_immutable_across_period_change(monke
         period_base_s=4.0,
     )
 
+    state._open_chart(7)
     state._record_burst_sync_timeline_obs(
         iid=7,
         icao="AAAAAA",
@@ -1081,9 +1082,9 @@ def test_get_burst_sync_timeline_includes_go_evidence_in_diagnostic_timeline(mon
     assert obs["burst_center_weighted_us"] == pytest.approx(8_200_000.0)
     assert obs["burst_center_delta_us"] == pytest.approx(2_000.0)
     recorded = timeline["recorded_observations"]
-    assert recorded == []
+    assert [(row["icao"], row["recomputed"]) for row in recorded] == [("BBBBBB", True)]
     assert timeline["recorded_df11_residual_observations"] == []
-    assert timeline["recorded_event_diagnostics"]["recorded_burst_event_count_in_window"] == 0
+    assert timeline["recorded_event_diagnostics"]["recorded_burst_event_count_in_window"] == 1
     assert timeline["recorded_event_diagnostics"]["recorded_df11_event_count_in_window"] == 0
     retention = timeline["retention_diagnostics"]
     assert retention["timeline"]["count"] == 1
@@ -1114,6 +1115,7 @@ def test_update_go_burst_fired_records_immutable_burst_event(monkeypatch):
         usable=True,
     )
 
+    state._open_chart(7)
     state.update_go_burst_fired({
         "i": 7,
         "c": int("BBBBBB", 16),
@@ -9424,10 +9426,8 @@ def test_contamination_detection_evaluates_from_go_path_residual_events(monkeypa
     )
     assert result["total_observations"] >= 1
 
-    # Verify recorded residual events exist (the fix ensures they're populated
-    # even when usable=False)
-    recorded = list(state._live_burst_residual_events.get(99) or [])
-    assert len(recorded) >= 1
+    # A chart opened now must have points too, even when usable=False.
+    assert len(state.get_chart_history(99)["recorded_observations"]) == 3
 
 
 # ===========================================================================
