@@ -1,10 +1,10 @@
 package main
 
-// Log-only test of telling radars on one code apart by pulse spacing (see
+// Learning to tell radars on one code apart by pulse spacing (see
 // radar-core/spacing). After each period search it learns the spacing pattern of
 // every family found, remembers the radar, and checks how well the patterns
 // learned in earlier searches sort the new bursts. Results go to the site-fit
-// log as "spacing" records and nowhere else. It is on with the family shadow.
+// log as "spacing" records, and the patterns to the burst sorter if it is on.
 
 import (
 	"log/slog"
@@ -137,6 +137,7 @@ func (s *familyShadow) logSpacing(
 		radar.period, radar.latest, radar.latestAt = r.PeriodS, pattern, now
 		r.Radar, r.FirstAt = radar.id, radar.firstAt.UTC()
 	}
+	s.sorter.learn(iid, state.radars)
 	s.mu.Unlock()
 
 	for i := range patterns {
@@ -159,7 +160,7 @@ func (s *familyShadow) logSpacing(
 		}
 	}
 	record.Seconds = time.Since(started).Seconds()
-	if err := appendJSONLine(s.path, record); err != nil {
+	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: spacing log write failed", "error", err)
 	}
 }

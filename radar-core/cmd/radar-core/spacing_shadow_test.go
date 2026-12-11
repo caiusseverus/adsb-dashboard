@@ -41,7 +41,7 @@ func search(s *familyShadow, radars []famRadar, base time.Time) {
 
 func TestSpacingShadowRecognisesAndSortsRadars(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
-	s := newFamilyShadow(path, "1")
+	s := newFamilyShadow(path, "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	radars := []famRadar{
 		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
@@ -91,7 +91,7 @@ func TestSpacingShadowRecognisesAndSortsRadars(t *testing.T) {
 
 func TestSpacingShadowForgetsOnClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
-	s := newFamilyShadow(path, "1")
+	s := newFamilyShadow(path, "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	radars := []famRadar{{51.3, 11.7, 4.0, []float64{9.83}}}
 	search(s, radars, base)
