@@ -62,6 +62,8 @@ _DROP_RECENT_SAMPLE_MAX = 2048
 _DROP_TOP_N = 8
 _SNAPSHOT_PENDING_MAX = 4096
 
+_RECEIVE_BUFFER_BYTES = 256 * 1024
+
 _OUTBOUND_TYPE_LABELS = {
     P.MSG_BURST_FIRED: "BURST_FIRED",
     P.MSG_BURST_FIRED_BATCH: "BURST_FIRED_BATCH",
@@ -650,7 +652,9 @@ class RadarCoreClient:
             sock.connect(self._socket_path)
             sock.settimeout(None)  # blocking I/O after connect
             self._sock = sock
-            self._rfile = sock.makefile("rb", buffering=0)
+            # Buffered: every unbuffered read gives up the interpreter lock, and on a
+            # busy Pi waiting to get it back twice per message leaves the reader behind.
+            self._rfile = sock.makefile("rb", buffering=_RECEIVE_BUFFER_BYTES)
             self._wfile = sock.makefile("wb", buffering=0)
             self._conn_generation += 1
             self._connected.set()
@@ -683,6 +687,12 @@ class RadarCoreClient:
         self._sock = None
         self._connected.clear()
 
+        # Shut down first: closing a buffered file waits for a read in progress.
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         for f in (rfile, wfile):
             if f is not None:
                 try:
@@ -690,10 +700,6 @@ class RadarCoreClient:
                 except OSError:
                     pass
         if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
             try:
                 sock.close()
             except OSError:
@@ -885,7 +891,8 @@ class RadarCoreClient:
 
             try:
                 payload = P.read_frame(rfile)
-            except (OSError, EOFError, P.FrameTooLargeError) as e:
+            # ValueError: the sender closed the file between two reads.
+            except (OSError, EOFError, ValueError, P.FrameTooLargeError) as e:
                 log.warning("RadarCoreClient: receiver framing/disconnect error: %s", e)
                 self._drop_connection(generation)
                 continue

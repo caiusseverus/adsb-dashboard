@@ -108,13 +108,13 @@ def test_fit_confirms_the_anchor_without_restarting_it(clock):
     assert second.phase_anchor_confirmed_ts == clock[0]
 
 
-@pytest.mark.parametrize("worker_owns_sync, fits", [(True, 2), (False, 11)])
+@pytest.mark.parametrize("worker_owns_sync, fits", [(True, 2), (False, 21)])
 def test_python_fit_runs_less_often_when_the_worker_owns_sync(clock, monkeypatch, worker_owns_sync, fits):
     state = _state(clock)
     state._go_operational_contract_by_iid[IID] = {"owner_enabled": worker_owns_sync}
     calls = []
     monkeypatch.setattr(state, "_update_simple_live_sync_state", lambda **kw: calls.append(clock[0]))
-    for _ in range(11):
+    for _ in range(21):
         state._record_aligned_burst_sync_obs(IID, "ABC123", 2e6, 51.9, 0.0, 51.45, 0.72, 6, -10.0, 0.5, PERIOD_S)
         clock[0] += 0.25
     assert len(calls) == fits

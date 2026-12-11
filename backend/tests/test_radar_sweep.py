@@ -7984,7 +7984,7 @@ def test_stale_go_evidence_marks_fit_and_anchor_retained_not_live():
         population_validation_state="insufficient_data",
     )
     # Stale evidence: no recent rows inside LIVE_SYNC_OBS_RETENTION_S window.
-    state._go_evidence_events.append({"iid": iid, "wall_ts": now - (state._LIVE_SYNC_OBS_RETENTION_S + 30.0)})
+    state._append_go_evidence_locked({"iid": iid, "wall_ts": now - (state._LIVE_SYNC_OBS_RETENTION_S + 30.0)})
 
     state.update_go_iid_state({
         "i": iid, "sp": True, "su": True, "sps": 4.0, "sep": 2200.0, "sod": 25.0,
@@ -8282,7 +8282,7 @@ def test_stale_go_evidence_exposes_absent_row_reason_and_observation_ages():
     state = RadarState()
     iid = 9911
     now = time.time()
-    state._go_evidence_events.append({"iid": iid, "wall_ts": now - (state._LIVE_SYNC_OBS_RETENTION_S + 5.0)})
+    state._append_go_evidence_locked({"iid": iid, "wall_ts": now - (state._LIVE_SYNC_OBS_RETENTION_S + 5.0)})
     state.update_go_iid_state({
         "i": iid, "sp": True, "su": True, "sps": 4.0, "sep": 2100.0, "sod": 15.0,
         "sq": 1.0, "sj": 2.0, "sh": False, "lu": now, "rv": 1, "bps": 4.0, "eps": 4.0,
@@ -8300,7 +8300,7 @@ def test_fresh_go_evidence_without_burst_rows_uses_display_absence_reason():
     state = RadarState()
     iid = 9912
     now = time.time()
-    state._go_evidence_events.append({"iid": iid, "wall_ts": now - 1.0})
+    state._append_go_evidence_locked({"iid": iid, "wall_ts": now - 1.0})
     state.update_go_iid_state({
         "i": iid, "sp": True, "su": True, "sps": 4.0, "sep": 2100.0, "sod": 15.0,
         "sq": 1.0, "sj": 2.0, "sh": False, "lu": now, "rv": 1, "bps": 4.0, "eps": 4.0,
@@ -10824,12 +10824,13 @@ def test_go_refined_serialization_preserves_snapshot_period_pair(caplog):
 def test_go_evidence_freshness_uses_the_newest_event_for_that_iid():
     state = sweep.RadarState()
     now = time.time()
-    state._go_evidence_events.extend([
+    for entry in [
         {"iid": 5, "wall_ts": now - 200.0},
         {"iid": 7, "wall_ts": now - 3.0},
         {"iid": 5, "wall_ts": now - 100.0},
         {"iid": 7, "wall_ts": now - 1.0},
-    ])
+    ]:
+        state._append_go_evidence_locked(entry)
     args = {"now_ts": now, "fit_observation_count": 1, "phase_anchor_icao": None}
 
     found = state._compute_go_evidence_freshness_locked(5, **args)
@@ -10838,3 +10839,16 @@ def test_go_evidence_freshness_uses_the_newest_event_for_that_iid():
     assert found["last_go_evidence_event_ts"] == now - 100.0
     assert missing["last_go_evidence_event_ts"] is None
     assert missing["evidence_known"] is False
+
+
+def test_burst_evidence_is_pruned_by_wall_time():
+    """Receiver time is far behind wall time, so it must not set the cut-off."""
+    state = sweep.RadarState()
+    now = time.time()
+    for age_s in (sweep.DF11_RESIDUAL_EVENT_MAX_AGE_S + 60.0, 5.0):
+        state._append_go_evidence_locked({"iid": 5, "icao": "ABC123", "arrival_us": 1e6, "wall_ts": now - age_s})
+    state._iid_latest_arrival_us[5] = 100_000_000
+
+    state.update_rotation_models()
+
+    assert [round(now - entry["wall_ts"]) for entry in state._go_evidence_events] == [5]
