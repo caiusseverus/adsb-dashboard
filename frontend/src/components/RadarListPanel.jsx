@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
-import { countRadars, describePin, formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -14,6 +14,7 @@ const PIN_COLOURS = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
 
 function useRadars() {
   const [state, setState] = useState({ radars: null, failed: false })
+  const loadRef = useRef(null)
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
@@ -26,6 +27,7 @@ function useRadars() {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
       }
     }
+    loadRef.current = load
     load()
     const id = setInterval(load, POLL_MS)
     return () => {
@@ -33,7 +35,73 @@ function useRadars() {
       clearInterval(id)
     }
   }, [])
-  return state
+  const reload = useCallback(() => loadRef.current(), [])
+  return { ...state, reload }
+}
+
+function PinEditor({ radar, onSaved, onClose }) {
+  const editable = radar.pin && (radar.pin.agrees || !radar.pin.of_code) ? radar.pin : null
+  const [position, setPosition] = useState(editable ? `${editable.lat}, ${editable.lon}` : '')
+  const [note, setNote] = useState(editable?.note ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const label = radarLabel(radar)
+
+  async function send(pin) {
+    setBusy(true)
+    setError(null)
+    try {
+      const { path, options } = pinRequest(radar, pin)
+      const response = await fetch(`${API_BASE}${path}`, options)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const { updated = true, persisted } = await response.json()
+      if (!updated || !persisted) throw new Error('not saved')
+      await onSaved()
+      onClose()
+    } catch {
+      setError('The pin could not be saved. Please try again.')
+      setBusy(false)
+    }
+  }
+
+  function save(event) {
+    event.preventDefault()
+    const place = parsePosition(position)
+    if (place) send({ ...place, note: note.trim() || null })
+    else setError('Enter a latitude and longitude, such as 52.3316, 4.7178.')
+  }
+
+  function clear() {
+    const name = editable.note ? `${editable.note}\n` : ''
+    if (window.confirm(`Clear the pin of radar ${label}?\n\n${name}${editable.lat}, ${editable.lon}\n\nThis cannot be undone.`)) send(null)
+  }
+
+  return (
+    <form className={styles.editor} onSubmit={save} aria-label={`Pin for radar ${label}`}>
+      <div className={styles.editorTitle}>
+        Pin for radar {label}
+        <span>
+          {editable?.of_code
+            ? `This is code ${radar.iid}'s own pin, so the live solver uses it too.`
+            : 'Marks this radar only. The live solver does not use it.'}
+        </span>
+      </div>
+      <label>
+        Latitude, longitude
+        <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" />
+      </label>
+      <label>
+        Name
+        <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} />
+      </label>
+      <div className={styles.editorButtons}>
+        <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin</button>
+        {editable && <button type="button" className={pageStyles.actionButton} onClick={clear} disabled={busy}>Clear pin</button>}
+        <button type="button" className={pageStyles.actionButton} onClick={onClose} disabled={busy}>Cancel</button>
+      </div>
+      {error && <div className={styles.error} role="alert">{error}</div>}
+    </form>
+  )
 }
 
 function RadarMap({ radars, selectedIid, focus, onSelect }) {
@@ -83,8 +151,10 @@ function RadarMap({ radars, selectedIid, focus, onSelect }) {
 }
 
 export default function RadarListPanel({ selectedIid, activeIids, onSelectIid }) {
-  const { radars, failed } = useRadars()
+  const { radars, failed, reload } = useRadars()
   const [focus, setFocus] = useState(null)
+  const [editingId, setEditingId] = useState(null)
+  const editing = editingId == null ? null : radars?.find(radar => radar.id === editingId)
   const now = Date.now() / 1000
 
   const selectOnMap = useCallback(radar => {
@@ -115,6 +185,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
       ) : (
         <>
           <RadarMap radars={radars.filter(radar => radar.confirmed)} selectedIid={selectedIid} focus={focus} onSelect={selectOnMap} />
+          {editing && <PinEditor key={editingId} radar={editing} onSaved={reload} onClose={() => setEditingId(null)} />}
           <div className={pageStyles.tableWrap}>
             <table className={pageStyles.table}>
               <thead>
@@ -165,7 +236,23 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                       <td className={pageStyles.monoCell}>{formatKm(radar.spread_km)}</td>
                       <td className={pageStyles.monoCell}>{radar.fits}</td>
                       <td title={new Date(radar.last_seen * 1000).toLocaleString()}>{formatAgo(radar.last_seen, now)}</td>
-                      <td style={{ color: PIN_COLOURS[pin.tone] }}>{pin.text}</td>
+                      <td style={{ color: PIN_COLOURS[pin.tone] }}>
+                        {pin.text}
+                        <button
+                          type="button"
+                          className={styles.pinButton}
+                          disabled={radar.id == null}
+                          title={radar.id == null ? 'New radar: it can be pinned within a minute' : undefined}
+                          aria-label={`${radar.pin ? 'Edit' : 'Set'} the pin of radar ${radarLabel(radar)}`}
+                          onClick={event => {
+                            event.stopPropagation()
+                            setEditingId(radar.id)
+                            selectInList(radar)
+                          }}
+                        >
+                          {radar.pin ? 'Edit' : 'Set pin'}
+                        </button>
+                      </td>
                       <td className={pageStyles.monoCell}>{radar.also_on.join(', ') || '—'}</td>
                     </tr>
                   )
