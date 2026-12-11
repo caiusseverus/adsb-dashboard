@@ -53,6 +53,8 @@ type IIDState struct {
 	beamOrigin      BeamOrigin
 	retainedPeriodS float64
 	sparsePhase     sparsePhaseFit
+	// holdoverRestarts counts syncs abandoned in a hopeless holdover.
+	holdoverRestarts uint64
 	// Dynamic burst-retention diagnostics.
 	burstDynamicCap    int
 	burstCapHitsTotal  uint64
@@ -235,6 +237,7 @@ type DebugSnapshot struct {
 	SlopeSignConvention                           string
 	HoldoverReason                                string
 	HoldoverEnteredUnix                           float64
+	HoldoverRestarts                              uint64
 	HoldoverAgeS                                  float64
 	HoldoverQualityGateFailed                     uint64
 	HoldoverMissingDFBasePeriod                   uint64
@@ -892,6 +895,17 @@ func (s *IIDState) updateSyncEpochLocked(epochUS, phaseOffsetDeg float64, nAircr
 		}
 		return
 	}
+	if s.Sync != nil && s.Sync.hopelessHoldover(rcclock.UnixSeconds()) {
+		// Start acquisition afresh from this burst, forgetting the rate
+		// learned under the abandoned lock as well as its phase.
+		slog.Info("radar-core: sync restarted after hopeless holdover", "iid", s.IID,
+			"hard_rejects", s.Sync.ConsecutiveHardResidualRejects)
+		s.dropPhaseLocked()
+		s.retainedPeriodS = 0
+		s.EffectivePeriodS = s.BasePeriodS
+		s.PeriodSource = "df_alignment"
+		s.holdoverRestarts++
+	}
 	quality := syncQuality(s.Status, s.BasePeriodS != nil && *s.BasePeriodS > 0)
 	if s.Sync == nil {
 		// Bootstrap on first reference burst.
@@ -1231,7 +1245,8 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 	defer s.mu.Unlock()
 	nowS := rcclock.UnixSeconds()
 	out := DebugSnapshot{
-		Status: s.Status,
+		Status:           s.Status,
+		HoldoverRestarts: s.holdoverRestarts,
 	}
 	if s.PeriodS != nil {
 		out.HasPeriod = true

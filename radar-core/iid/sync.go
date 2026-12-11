@@ -1429,6 +1429,22 @@ func (s *SyncState) setUpdateEpochDiagnostics(candidateEpochUS, observedDeg, pre
 	s.LastUpdateEpochPreviousFitEpochPhaseOffsetDeg = wrap360(s.fitEpochPhaseOffsetDeg)
 }
 
+// A holdover is hopeless when reacquiring cannot succeed: every reference
+// for some minutes disagrees with the model, so the fit that reacquiring
+// needs never gains support. The model was wrong, not the references.
+const (
+	hopelessHoldoverMinS        = 300.0
+	hopelessHoldoverHardRejects = 20
+)
+
+func (s *SyncState) hopelessHoldover(nowUnix float64) bool {
+	return s.Holdover &&
+		s.ConsecutiveHardResidualRejects >= hopelessHoldoverHardRejects &&
+		!s.ReacquireFitSupportOK &&
+		s.HoldoverEnteredUnix > 0 && nowUnix-s.HoldoverEnteredUnix >= hopelessHoldoverMinS &&
+		s.LastAcceptedEpochAtUnix > 0 && nowUnix-s.LastAcceptedEpochAtUnix >= hopelessHoldoverMinS
+}
+
 func (s *SyncState) canReacquireInHoldover(periodS float64, nAircraft int, refPosAgeS float64, refICAO uint32) bool {
 	return s.updateReacquireDiagnosticsLocked(periodS, nAircraft, refPosAgeS, refICAO, true)
 }
