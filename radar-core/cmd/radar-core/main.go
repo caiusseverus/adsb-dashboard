@@ -210,6 +210,7 @@ type engine struct {
 	siteTrace                  *siteAcquisitionTrace
 	siteFit                    *siteFitShadow
 	siteFamilies               *familyShadow
+	sorter                     *burstSorter
 	revisions                  map[uint8]uint32 // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
@@ -262,6 +263,7 @@ func newEngine() *engine {
 	if residualReplayEnabled || eventHistoryEnabled {
 		exportStore = rcexport.NewStore(4096, 8192, 512, 360.0)
 	}
+	sorter := newBurstSorter(os.Getenv("RADAR_CORE_PULSE_SORTING"))
 	return &engine{
 		writer:                     writer,
 		builders:                   make(map[uint8]*burst.Builder),
@@ -271,7 +273,8 @@ func newEngine() *engine {
 		fmQueue:                    make(chan *protocol.FrameReady, 256),
 		siteTrace:                  configuredSiteAcquisitionTrace(os.Getenv("RADAR_CORE_SITE_TRACE_PATH"), os.Getenv("RADAR_CORE_SITE_TRACE_IIDS")),
 		siteFit:                    newSiteFitShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH")),
-		siteFamilies:               newFamilyShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH"), os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES")),
+		siteFamilies:               newFamilyShadow(os.Getenv("RADAR_CORE_SITE_FIT_PATH"), os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter),
+		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
 		positions:                  iid.NewPositionCache(),
@@ -509,23 +512,40 @@ func (e *engine) processFiredBursts(
 				Burst:  *f,
 			}
 		}
-		tAddBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
+		e.observeFamilyBurst(f)
+		verdict := burstUnknown
+		if e.sorter != nil {
+			verdict = e.sorter.judge(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
+		}
+		if verdict == burstOther {
+			// Report the burst, but keep it out of everything that follows the radar.
+			e.profiler.AddCounter("bursts_other_radar_total", 1)
+			ctx := e.buildBurstContext(s, f, activeAircraft)
+			ctx.familyEligibility = iid.FamilyIneligible
+			e.recordObservationExports(f, &ctx)
+			e.emitBurstFired(f, &ctx)
+			e.profiler.Observe("burst_processing", time.Since(tBurst))
+			continue
+		}
+		tAddBurst := time.Now()
 		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
 		e.profiler.Observe("add_burst", time.Since(tAddBurst))
 		ctx := e.buildBurstContext(s, f, activeAircraft)
 
-		tDF11 := time.Now()
-		e.maybeObserveDF11Verification(s, f, &ctx)
-		e.profiler.Observe("df11_verification", time.Since(tDF11))
+		if e.sorter.times(s.IID, verdict, f.CentroidUS) {
+			tDF11 := time.Now()
+			e.maybeObserveDF11Verification(s, f, &ctx)
+			e.profiler.Observe("df11_verification", time.Since(tDF11))
 
-		// Stage 3: advance sync epoch when reference ICAO fires.
-		tSync := time.Now()
-		e.maybeUpdateSync(s, f, &ctx, acc)
-		e.profiler.Observe("sync_update", time.Since(tSync))
-		tResidual := time.Now()
-		e.maybeObserveRefinementResidual(s, f, &ctx)
-		e.profiler.Observe("refinement_residual", time.Since(tResidual))
+			// Stage 3: advance sync epoch when reference ICAO fires.
+			tSync := time.Now()
+			e.maybeUpdateSync(s, f, &ctx, acc)
+			e.profiler.Observe("sync_update", time.Since(tSync))
+			tResidual := time.Now()
+			e.maybeObserveRefinementResidual(s, f, &ctx)
+			e.profiler.Observe("refinement_residual", time.Since(tResidual))
+		}
 
 		// Stage 4: feed the frame accumulator.
 		tFrame := time.Now()
@@ -539,11 +559,6 @@ func (e *engine) processFiredBursts(
 			trace,
 		)
 		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
-		if e.siteFamilies != nil {
-			if anchor, ok := e.burstAnchors[s.IID]; ok {
-				e.siteFamilies.observeBurst(s.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received, f.ReplyGapsUS)
-			}
-		}
 		tExport := time.Now()
 		e.recordObservationExports(f, &ctx)
 		e.profiler.Observe("observation_export", time.Since(tExport))
@@ -552,6 +567,16 @@ func (e *engine) processFiredBursts(
 		e.profiler.Observe("burst_emission", time.Since(tEmit))
 
 		e.profiler.Observe("burst_processing", time.Since(tBurst))
+	}
+}
+
+// observeFamilyBurst gives the family shadow every burst, whoever's it is.
+func (e *engine) observeFamilyBurst(f *burst.FiredBurst) {
+	if e.siteFamilies == nil {
+		return
+	}
+	if anchor, ok := e.burstAnchors[f.IID]; ok {
+		e.siteFamilies.observeBurst(f.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received, f.ReplyGapsUS)
 	}
 }
 

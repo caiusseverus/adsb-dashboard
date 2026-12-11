@@ -114,7 +114,7 @@ func readFamilyLog(t *testing.T, path string) (discovery []discoveryRecord, fami
 
 func TestFamilyShadowDisabled(t *testing.T) {
 	for _, tc := range [][2]string{{"", "1"}, {"log", ""}, {"log", "0"}} {
-		if s := newFamilyShadow(tc[0], tc[1]); s != nil {
+		if s := newFamilyShadow(tc[0], tc[1], nil); s != nil {
 			t.Fatalf("expected disabled for %v", tc)
 		}
 	}
@@ -137,7 +137,7 @@ func TestFamilyInterpolate(t *testing.T) {
 }
 
 func TestFamilyShadowBoundsMemory(t *testing.T) {
-	s := newFamilyShadow("unused", "1")
+	s := newFamilyShadow("unused", "1", nil)
 	now := time.Now()
 	for i := 0; i < famRingMax+10; i++ {
 		s.observeBurst(3, 1, float64(i), 0, now, nil)
@@ -158,7 +158,7 @@ func TestFamilyShadowBoundsMemory(t *testing.T) {
 }
 
 func TestFamilyShadowForgetsSilentAircraft(t *testing.T) {
-	s := newFamilyShadow("unused", "1")
+	s := newFamilyShadow("unused", "1", nil)
 	for icao := uint32(1); icao <= 500; icao++ {
 		s.observePosition(icao, 50, 10, 100)
 	}
@@ -175,7 +175,7 @@ func TestFamilyShadowForgetsSilentAircraft(t *testing.T) {
 
 func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
-	s := newFamilyShadow(path, "1")
+	s := newFamilyShadow(path, "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	radars := []famRadar{{51.3, 11.7, 4.0, nil}, {49.2, 8.4, 5.3, nil}}
 	feedSharedCode(s, 7, radars, 300, base)
@@ -216,7 +216,7 @@ func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 
 func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
-	s := newFamilyShadow(path, "1")
+	s := newFamilyShadow(path, "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 300, base)
 	s.due(base)
@@ -234,7 +234,7 @@ func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
 }
 
 func TestFamilyShadowReceiverChangeDropsBursts(t *testing.T) {
-	s := newFamilyShadow("unused", "1")
+	s := newFamilyShadow("unused", "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 60, base)
 	s.snapshot(7, famRx)

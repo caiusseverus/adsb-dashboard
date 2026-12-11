@@ -69,10 +69,11 @@ type familyJob struct {
 }
 
 type familyShadow struct {
-	path  string
-	mu    sync.Mutex
-	iids  map[uint8]*familyIID
-	fixes map[uint32][]famFix
+	path   string // empty when nothing is logged or fitted, only learned for sorter
+	sorter *burstSorter
+	mu     sync.Mutex
+	iids   map[uint8]*familyIID
+	fixes  map[uint32][]famFix
 	// nextSweep is the fix time at which silent aircraft are next dropped.
 	nextSweep float64
 	rx        [2]float64
@@ -106,12 +107,15 @@ type discoveryRecord struct {
 }
 
 // newFamilyShadow returns nil, which disables all collection, unless both a
-// log path and the families switch are set.
-func newFamilyShadow(path, enabled string) *familyShadow {
+// log path and the families switch are set, or a sorter needs the patterns.
+func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 	if path == "" || enabled == "" || enabled == "0" {
-		return nil
+		if sorter == nil {
+			return nil
+		}
+		path = ""
 	}
-	return &familyShadow{path: path, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{}}
+	return &familyShadow{path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{}}
 }
 
 // observePosition records an ADS-B fix. Fixes closer than famFixSpacingS, or
@@ -199,6 +203,7 @@ func (s *familyShadow) clear(iid uint8) {
 		state.bursts, state.nextDue, state.radars = nil, time.Time{}, nil
 		state.generation++
 	}
+	s.sorter.learn(iid, nil)
 }
 
 // interpolate places an aircraft at wall time t between the two fixes around
@@ -282,6 +287,9 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	families := sitefit.FindFamilies(bursts, famMaxFamilies)
 	for _, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
+		if s.path == "" {
+			continue
+		}
 		if len(family.Members) < famMinFamilyBursts {
 			record.Skipped = append(record.Skipped, "few bursts")
 			continue
@@ -303,10 +311,18 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 			bursts: len(family.Members), sweeps: sweeps,
 		})
 	}
-	if err := appendJSONLine(s.path, record); err != nil {
+	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
 	s.logSpacing(iid, generation, bursts, gaps, families, now)
+}
+
+// log appends a record, if there is a log.
+func (s *familyShadow) log(record any) error {
+	if s.path == "" {
+		return nil
+	}
+	return appendJSONLine(s.path, record)
 }
 
 func (s *familyShadow) current(job familyJob) bool {
@@ -333,7 +349,7 @@ func (s *familyShadow) fit(job familyJob) {
 		Bursts: job.bursts, Sweeps: len(job.sweeps), MedianAircraft: aircraft[len(aircraft)/2],
 		Seconds: time.Since(started).Seconds(), Result: result,
 	}
-	if err := appendJSONLine(s.path, record); err != nil {
+	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
 }
