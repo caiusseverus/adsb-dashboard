@@ -17,9 +17,10 @@ from collections import deque
 from types import SimpleNamespace
 from typing import Callable, Optional, TYPE_CHECKING
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from .secondary_family import detect_secondary_family
+from .tracks import Pin
 from .sweep import (
     PRIMARY_CONFIDENCE_TARGET,
     SECONDARY_CONFIDENCE_TARGET,
@@ -1291,11 +1292,36 @@ async def get_tracks():
     if _state is None or _tracks is None:
         return {"tracks": []}
     pins = {
-        iid: (model.manual_lat, model.manual_lon, model.manual_note)
+        iid: Pin(model.manual_lat, model.manual_lon, model.manual_note)
         for iid, model in _state.get_all_rotation_models().items()
         if model.manual_lat is not None and model.manual_lon is not None
     }
     return {"tracks": _tracks.overview(pins)}
+
+
+@router.put("/tracks/{track_id}/pin")
+async def put_track_pin(track_id: int, payload: ManualPositionPayload):
+    """Pin one radar. Its code's manual position, which the live solver uses, is not changed."""
+    return await _set_track_pin(track_id, Pin(payload.lat, payload.lon, payload.note))
+
+
+@router.delete("/tracks/{track_id}/pin")
+async def delete_track_pin(track_id: int):
+    """Clear one radar's own pin."""
+    return await _set_track_pin(track_id, None)
+
+
+async def _set_track_pin(track_id: int, pin: Pin | None) -> dict:
+    from db import stats_db
+
+    if _tracks is None or not _tracks.set_pin(track_id, pin):
+        raise HTTPException(status_code=404, detail="no such radar")
+    try:
+        await asyncio.to_thread(_tracks.save, stats_db.save_radar_tracks)
+    except Exception:
+        log.exception("radar pin: failed to save radar %d; the next regular save will retry", track_id)
+        return {"id": track_id, "persisted": False}
+    return {"id": track_id, "persisted": True}
 
 
 @router.get("/iids/{iid}/timeline")
