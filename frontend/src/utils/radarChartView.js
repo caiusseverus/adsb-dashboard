@@ -17,7 +17,8 @@ function countPhaseBasis(row, counts) {
 
 function countObservationSource(observation, counts) {
   const sourcePath = observation?.source_path || ''
-  if (sourcePath.startsWith('recorded_go_')) counts.go += 1
+  if (observation?.recomputed) counts.recomputed += 1
+  else if (sourcePath.startsWith('recorded_go_')) counts.go += 1
   else if (
     sourcePath.startsWith('recorded_python_')
     || sourcePath.startsWith('recorded_burst_alignment')
@@ -30,7 +31,8 @@ function countObservationSource(observation, counts) {
 
 function countDf11Source(dot, counts) {
   const residualSource = dot?.residual_source || ''
-  if (residualSource.startsWith('go_')) counts.go += 1
+  if (dot?.recomputed) counts.recomputed += 1
+  else if (residualSource.startsWith('go_')) counts.go += 1
   else if (residualSource) counts.python += 1
 }
 
@@ -81,7 +83,7 @@ export function buildResidualChartViewModel({
   const visibleCounts = { inlier: 0, soft: 0, rejected: 0, sync: 0, nonSync: 0 }
   const fullCounts = { inlier: 0, soft: 0, rejected: 0, sync: 0, nonSync: 0 }
   const phaseBasisCounts = {}
-  const sourceCounts = { go: 0, python: 0, holdover: 0, unknown: 0 }
+  const sourceCounts = { go: 0, python: 0, holdover: 0, unknown: 0, recomputed: 0 }
 
   for (const observation of observations ?? []) {
     const sampleUs = Number(observation?.beam_center_us ?? 0)

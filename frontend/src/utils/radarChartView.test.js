@@ -10,6 +10,23 @@ const classifyObservation = observation => ({
 })
 
 describe('buildResidualChartViewModel', () => {
+  it('counts points recalculated on opening apart from recorded ones', () => {
+    const view = buildResidualChartViewModel({
+      observations: [
+        { icao: 'A', beam_center_us: 120, recomputed: true, source_path: 'recomputed_on_open' },
+        { icao: 'A', beam_center_us: 150, recomputed: false, source_path: 'recorded_go_runtime' },
+      ],
+      df11Dots: [{ icao: 'A', arrival_beast_us: 130, recomputed: true, timing_class: 'late' }],
+      windowStartUs: 100,
+      windowEndUs: 200,
+      selectedIcao: null,
+      syncDrivingOnly: false,
+      classifyObservation,
+    })
+
+    assert.deepEqual(view.sourceCounts, { go: 1, python: 0, holdover: 0, unknown: 0, recomputed: 2 })
+  })
+
   it('filters the window and ICAO while preserving visible and full count semantics', () => {
     const observations = [
       { id: 'before', icao: 'A', beam_center_us: 99, classification: 'inlier', sync: true },
@@ -65,7 +82,7 @@ describe('buildResidualChartViewModel', () => {
       [1, 1, 1],
     )
     assert.deepEqual(view.phaseBasisCounts, { go: 2, python: 2, unspecified: 2 })
-    assert.deepEqual(view.sourceCounts, { go: 2, python: 3, holdover: 0, unknown: 0 })
+    assert.deepEqual(view.sourceCounts, { go: 2, python: 3, holdover: 0, unknown: 0, recomputed: 0 })
   })
 
   it('builds sorted projections, folded medians, and visible residual maxima', () => {

@@ -3253,6 +3253,9 @@ function RotationAlignmentPanel({
     180,
     Math.max(45, Math.max(maxAbsResidualBursts, maxAbsResidualDf11) * 1.25, Number.isFinite(jitterDeg) ? jitterDeg * 4 : 0),
   )
+  const recomputedPointsNote = sourceCounts.recomputed > 0
+    ? `${sourceCounts.recomputed} points from before this chart was opened are recalculated with the sync state of that moment. Newer points are recorded as they arrive.`
+    : null
   const df11DotsNote = burstSyncDiagnostic?.radar_position_available === false && allDf11ResidualDots.length === 0
     ? 'DF11 early/late dots need a radar position, which this IID does not have yet.'
     : null
@@ -3829,7 +3832,7 @@ function RotationAlignmentPanel({
         modeDiagnostics={syncModeDiagnostics}
         alignmentStatus={alignmentStatus}
         residualChartMode={residualChartMode}
-        recordedEventTimeNotice={burstTimeline?.recorded_event_time_notice}
+        recordedEventTimeNotice={recomputedPointsNote ?? burstTimeline?.recorded_event_time_notice}
       />
 
       <PopulationResidualMonitorPanel
@@ -4045,6 +4048,7 @@ function RotationAlignmentPanel({
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
                 {df11DotsNote && <div>{df11DotsNote}</div>}
+                {recomputedPointsNote && <div>{recomputedPointsNote}</div>}
                 {workspaceView === RADAR_WORKSPACE_OPERATOR ? (
                   <>
                     Sync-driving observations {syncDrivingCount}
@@ -4081,8 +4085,8 @@ function RotationAlignmentPanel({
               {allFilteredObs.length + allDf11ResidualDots.length > 0 && (
                 <div style={{ color: '#8b949e', fontSize: '0.66rem', marginTop: '2px', display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   <span>Phase basis counts: {Object.entries(phaseBasisCounts).map(([pb, n]) => `${pb}=${n}`).join(' · ') || 'none'}</span>
-                  {sourceCounts.go > 0 || sourceCounts.python > 0 || sourceCounts.holdover > 0 ? (
-                    <span>Source: Go={sourceCounts.go} · Python={sourceCounts.python}{sourceCounts.holdover > 0 ? ` · Holdover=${sourceCounts.holdover}` : ''}{sourceCounts.unknown > 0 ? ` · Unknown=${sourceCounts.unknown}` : ''}</span>
+                  {sourceCounts.go > 0 || sourceCounts.python > 0 || sourceCounts.holdover > 0 || sourceCounts.recomputed > 0 ? (
+                    <span>Source: Go={sourceCounts.go} · Python={sourceCounts.python}{sourceCounts.holdover > 0 ? ` · Holdover=${sourceCounts.holdover}` : ''}{sourceCounts.unknown > 0 ? ` · Unknown=${sourceCounts.unknown}` : ''}{sourceCounts.recomputed > 0 ? ` · Recalculated=${sourceCounts.recomputed}` : ''}</span>
                   ) : null}
                 </div>
               )}
