@@ -34,6 +34,7 @@ type FiredBurst struct {
 	FiredAt            time.Time
 	RawReplies         []RawReplyTrace `json:"raw_replies,omitempty"`
 	RawReplyTruncated  bool            `json:"raw_reply_truncated,omitempty"`
+	ReplyGapsUS        []float64       `json:"-"` // only when EnableReplyGaps is set
 }
 
 // pendingBurst tracks in-flight replies for one (IID, ICAO) pair.
@@ -88,7 +89,12 @@ type Builder struct {
 	gapConfigured      bool
 	captureDiagnostics bool
 	captureRawReplies  bool
+	captureReplyGaps   bool
 }
+
+// EnableReplyGaps puts the time between successive replies on fired bursts.
+// Configure it before feeding the builder.
+func (b *Builder) EnableReplyGaps() { b.captureReplyGaps = true }
 
 // EnableRawReplyTrace retains bounded reply timing evidence on fired bursts.
 // Configure it before feeding the builder.
@@ -202,6 +208,12 @@ func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
 	}
 	if b.captureRawReplies {
 		result.RawReplies, result.RawReplyTruncated = traceReplies(pb.replies)
+	}
+	if b.captureReplyGaps && len(pb.replies) > 1 {
+		result.ReplyGapsUS = make([]float64, len(pb.replies)-1)
+		for i := range result.ReplyGapsUS {
+			result.ReplyGapsUS[i] = pb.replies[i+1].ArrivalUS - pb.replies[i].ArrivalUS
+		}
 	}
 	return result
 }
