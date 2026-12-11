@@ -26,7 +26,10 @@ func famTurn(lat1, lon1, lat2, lon2 float64) float64 {
 	return turn
 }
 
-type famRadar struct{ lat, lon, period float64 }
+type famRadar struct {
+	lat, lon, period float64
+	gapsMS           []float64 // reply gaps of every burst
+}
 
 // feedSharedCode feeds one IID with bursts from radars sharing its code, and
 // fixes for the static aircraft every 2 s, on a common wall clock.
@@ -49,9 +52,14 @@ func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float
 	type burst struct {
 		icao uint32
 		t    float64
+		gaps []float64
 	}
 	var bursts []burst
 	for _, r := range radars {
+		gaps := make([]float64, len(r.gapsMS))
+		for i, ms := range r.gapsMS {
+			gaps[i] = ms * 1000
+		}
 		phase := rng.Float64() * r.period
 		for _, p := range planes {
 			delay := (sitefit.DistanceKM(r.lat, r.lon, p.lat, p.lon) + sitefit.DistanceKM(p.lat, p.lon, famRx[0], famRx[1])) / 299792.458
@@ -59,7 +67,7 @@ func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float
 				if rng.Float64() > 0.7 {
 					continue
 				}
-				bursts = append(bursts, burst{p.icao, float64(n)*r.period + phase + r.period*famTurn(r.lat, r.lon, p.lat, p.lon) + delay})
+				bursts = append(bursts, burst{p.icao, float64(n)*r.period + phase + r.period*famTurn(r.lat, r.lon, p.lat, p.lon) + delay, gaps})
 			}
 		}
 	}
@@ -68,7 +76,7 @@ func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float
 			continue
 		}
 		// The burst's own time is the anchor, so its wall time is exact.
-		s.observeBurst(iid, b.icao, (b.t+1000)*1e6, (b.t+1000)*1e6, base.Add(time.Duration(b.t*float64(time.Second))))
+		s.observeBurst(iid, b.icao, (b.t+1000)*1e6, (b.t+1000)*1e6, base.Add(time.Duration(b.t*float64(time.Second))), b.gaps)
 	}
 }
 
@@ -112,7 +120,7 @@ func TestFamilyShadowDisabled(t *testing.T) {
 	}
 	var s *familyShadow
 	s.observePosition(1, 50, 10, 1)
-	s.observeBurst(1, 1, 1, 1, time.Now())
+	s.observeBurst(1, 1, 1, 1, time.Now(), nil)
 	s.clear(1)
 }
 
@@ -132,7 +140,7 @@ func TestFamilyShadowBoundsMemory(t *testing.T) {
 	s := newFamilyShadow("unused", "1")
 	now := time.Now()
 	for i := 0; i < famRingMax+10; i++ {
-		s.observeBurst(3, 1, float64(i), 0, now)
+		s.observeBurst(3, 1, float64(i), 0, now, nil)
 	}
 	if n := len(s.iids[3].bursts); n > famRingMax {
 		t.Fatalf("ring holds %d", n)
@@ -169,7 +177,7 @@ func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
 	s := newFamilyShadow(path, "1")
 	base := time.Unix(1_800_000_000, 0)
-	radars := []famRadar{{51.3, 11.7, 4.0}, {49.2, 8.4, 5.3}}
+	radars := []famRadar{{51.3, 11.7, 4.0, nil}, {49.2, 8.4, 5.3, nil}}
 	feedSharedCode(s, 7, radars, 300, base)
 
 	if _, ok := s.due(base); !ok {
@@ -210,7 +218,7 @@ func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fit.ndjson")
 	s := newFamilyShadow(path, "1")
 	base := time.Unix(1_800_000_000, 0)
-	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0}}, 300, base)
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 300, base)
 	s.due(base)
 	s.prepare(7, famRx, base)
 	if len(s.queue) == 0 {
@@ -228,7 +236,7 @@ func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
 func TestFamilyShadowReceiverChangeDropsBursts(t *testing.T) {
 	s := newFamilyShadow("unused", "1")
 	base := time.Unix(1_800_000_000, 0)
-	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0}}, 60, base)
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 60, base)
 	s.snapshot(7, famRx)
 	if len(s.iids[7].bursts) == 0 {
 		t.Fatal("bursts must survive a snapshot at the same receiver")

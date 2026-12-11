@@ -1,0 +1,129 @@
+package spacing
+
+import (
+	"math"
+	"math/rand"
+	"testing"
+)
+
+// radar makes bursts from a repeating list of spacings in milliseconds, missing
+// some replies, with a little timing noise.
+type radar struct {
+	spacings []float64
+	rng      *rand.Rand
+}
+
+func (r radar) burst() Gaps {
+	var gaps []float64
+	at, last, step := 0.0, -1.0, r.rng.Intn(len(r.spacings))
+	for range 6 {
+		if r.rng.Float64() < 0.6 {
+			now := at + r.rng.NormFloat64()*2
+			if last >= 0 {
+				gaps = append(gaps, now-last)
+			}
+			last = now
+		}
+		at += r.spacings[step%len(r.spacings)] * 1000
+		step++
+	}
+	return NewGaps(gaps)
+}
+
+func (r radar) learn(n int) *Histogram {
+	h := &Histogram{}
+	for range n {
+		h.Add(r.burst())
+	}
+	return h
+}
+
+func newRadar(seed int64, spacings ...float64) radar {
+	return radar{spacings, rand.New(rand.NewSource(seed))}
+}
+
+func TestNewGapsKeepsOnlyUsableGaps(t *testing.T) {
+	got := NewGaps([]float64{-5, 10, 9830, 60000, 19660})
+	if want := (Gaps{197, 394}); got != want {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	long := make([]float64, MaxGaps+5)
+	for i := range long {
+		long[i] = 5000
+	}
+	if got := NewGaps(long); got[MaxGaps-1] != 101 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSortTellsSteadyFromVariedSpacing(t *testing.T) {
+	steady, varied := newRadar(1, 9.83), newRadar(2, 6.63, 6.75, 6.82, 6.89)
+	patterns := []*Pattern{steady.learn(2000).Pattern(), varied.learn(2000).Pattern()}
+	for want, r := range []radar{steady, varied} {
+		sorted, wrong, usable := 0, 0, 0
+		for range 2000 {
+			gaps := r.burst()
+			if gaps[0] != 0 {
+				usable++
+			}
+			if got := Sort(gaps, patterns); got >= 0 {
+				sorted++
+				if got != want {
+					wrong++
+				}
+			}
+		}
+		if sorted < usable*95/100 || wrong*100 > sorted {
+			t.Fatalf("radar %d: usable %d sorted %d wrong %d", want, usable, sorted, wrong)
+		}
+	}
+	if m := patterns[0].Match(patterns[1]); m > 0.3 {
+		t.Fatalf("different radars match %.2f", m)
+	}
+}
+
+func TestSortLeavesDoubtfulBursts(t *testing.T) {
+	a, b, other := newRadar(1, 2.73), newRadar(2, 2.73), newRadar(3, 9.83)
+	twins := []*Pattern{a.learn(2000).Pattern(), b.learn(2000).Pattern()}
+	if m := twins[0].Match(twins[1]); m < 0.98 {
+		t.Fatalf("the same pattern matches only %.2f", m)
+	}
+	sorted := 0
+	for range 1000 {
+		if Sort(a.burst(), twins) >= 0 {
+			sorted++
+		}
+	}
+	if sorted > 10 {
+		t.Fatalf("%d bursts sorted between two equal radars", sorted)
+	}
+	patterns := []*Pattern{twins[0], other.learn(2000).Pattern()}
+	if Sort(Gaps{}, patterns) != -1 {
+		t.Fatal("a single reply cannot be sorted")
+	}
+	if Sort(NewGaps([]float64{4100}), patterns) != -1 {
+		t.Fatal("a gap neither radar makes must not be sorted")
+	}
+	if Sort(a.burst(), patterns[:1]) != -1 {
+		t.Fatal("one known radar is no choice")
+	}
+}
+
+func TestSpacing(t *testing.T) {
+	for _, spacings := range [][]float64{{9.83}, {2.73}, {6.63, 6.75, 6.82, 6.89}} {
+		mean := 0.0
+		for _, s := range spacings {
+			mean += s / float64(len(spacings))
+		}
+		ms, excess := newRadar(4, spacings...).learn(3000).Spacing()
+		if math.Abs(ms-mean) > 0.1 || excess < 0.5 {
+			t.Errorf("spacings %v: got %.2f ms, excess %.2f", spacings, ms, excess)
+		}
+	}
+	if ms, excess := (&Histogram{}).Spacing(); ms != 0 || excess != 0 {
+		t.Error("an empty histogram has no spacing")
+	}
+	if (&Histogram{}).Pattern() != nil {
+		t.Error("an empty histogram has no pattern")
+	}
+}

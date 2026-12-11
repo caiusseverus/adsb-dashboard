@@ -14,6 +14,7 @@ package main
 // to the time it took, as the per-IID shadow does.
 
 import (
+	"cmp"
 	"log/slog"
 	"slices"
 	"sort"
@@ -22,6 +23,7 @@ import (
 
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
 const (
@@ -44,6 +46,7 @@ type famBurst struct {
 	icao       uint32
 	centroidUS float64
 	wall       float64 // unix seconds
+	gaps       spacing.Gaps
 }
 
 type famFix struct{ ts, lat, lon float64 }
@@ -52,6 +55,8 @@ type familyIID struct {
 	bursts     []famBurst
 	nextDue    time.Time
 	generation uint64
+	radars     []*spacingRadar // known by their pulse spacing, see spacing_shadow.go
+	lastRadar  int             // id of the newest of them
 }
 
 type familyJob struct {
@@ -148,7 +153,7 @@ func (s *familyShadow) observePosition(icao uint32, lat, lon, ts float64) {
 // observeBurst records a closed burst. anchor is the IID's latest event: its
 // arrival time on the receiver clock and when it was received, which places the
 // burst on the wall clock the positions use.
-func (s *familyShadow) observeBurst(iid uint8, icao uint32, centroidUS, anchorArrivalUS float64, anchorReceived time.Time) {
+func (s *familyShadow) observeBurst(iid uint8, icao uint32, centroidUS, anchorArrivalUS float64, anchorReceived time.Time, gapsUS []float64) {
 	if s == nil {
 		return
 	}
@@ -160,7 +165,7 @@ func (s *familyShadow) observeBurst(iid uint8, icao uint32, centroidUS, anchorAr
 		state = &familyIID{}
 		s.iids[iid] = state
 	}
-	state.bursts = append(state.bursts, famBurst{icao, centroidUS, wall})
+	state.bursts = append(state.bursts, famBurst{icao, centroidUS, wall, spacing.NewGaps(gapsUS)})
 	if n := len(state.bursts); n > famRingMax {
 		state.bursts = slices.Delete(state.bursts, 0, n-famRingMax*9/10)
 	} else if n%512 == 0 {
@@ -191,7 +196,7 @@ func (s *familyShadow) clear(iid uint8) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if state := s.iids[iid]; state != nil {
-		state.bursts, state.nextDue = nil, time.Time{}
+		state.bursts, state.nextDue, state.radars = nil, time.Time{}, nil
 		state.generation++
 	}
 }
@@ -234,8 +239,9 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 }
 
 // snapshot resolves the IID's recent bursts to positions, in time order. It
-// also returns the generation and the number of bursts it started from.
-func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, total int, generation uint64) {
+// also returns their reply gaps, the generation and the number of bursts it
+// started from.
+func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, gaps []spacing.Gaps, total int, generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rxSet && rx != s.rx {
@@ -247,30 +253,34 @@ func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, to
 	s.rx, s.rxSet = rx, true
 	state := s.iids[iid]
 	if state == nil {
-		return nil, 0, 0
+		return nil, nil, 0, 0
 	}
 	state.trim()
 	total = len(state.bursts)
 	obs = make([]sitefit.Obs, 0, total)
-	for _, b := range state.bursts {
+	gaps = make([]spacing.Gaps, 0, total)
+	ordered := slices.Clone(state.bursts)
+	slices.SortStableFunc(ordered, func(a, b famBurst) int { return cmp.Compare(a.centroidUS, b.centroidUS) })
+	for _, b := range ordered {
 		if lat, lon, ok := interpolate(s.fixes[b.icao], b.wall); ok {
 			obs = append(obs, sitefit.Obs{ICAO: b.icao, T: b.centroidUS / 1e6, Lat: lat, Lon: lon})
+			gaps = append(gaps, b.gaps)
 		}
 	}
-	sort.SliceStable(obs, func(i, j int) bool { return obs[i].T < obs[j].T })
-	return obs, total, state.generation
+	return obs, gaps, total, state.generation
 }
 
 // prepare searches an IID for periods and queues one fit job for each usable
 // family, plus a discovery record.
 func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
-	obs, total, generation := s.snapshot(iid, rx)
+	obs, gaps, total, generation := s.snapshot(iid, rx)
 	record := discoveryRecord{At: now.UTC(), Kind: "discovery", IID: iid, Bursts: total, Positioned: len(obs)}
 	bursts := make([]sitefit.BurstTime, len(obs))
 	for i, o := range obs {
 		bursts[i] = sitefit.BurstTime{ICAO: o.ICAO, T: o.T}
 	}
-	for _, family := range sitefit.FindFamilies(bursts, famMaxFamilies) {
+	families := sitefit.FindFamilies(bursts, famMaxFamilies)
+	for _, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
 		if len(family.Members) < famMinFamilyBursts {
 			record.Skipped = append(record.Skipped, "few bursts")
@@ -296,6 +306,7 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	if err := appendJSONLine(s.path, record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
+	s.logSpacing(iid, generation, bursts, gaps, families, now)
 }
 
 func (s *familyShadow) current(job familyJob) bool {

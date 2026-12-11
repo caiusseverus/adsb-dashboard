@@ -227,3 +227,19 @@ func FindFamilies(bursts []BurstTime, count int) []Family {
 	}
 	return out
 }
+
+// FitsPeriods reports which periods each burst fits, as bits in the order
+// given: bit i is set when the burst took part in an interval at periods[i].
+func FitsPeriods(bursts []BurstTime, periods []float64) []uint64 {
+	out := make([]uint64, len(bursts))
+	dts, first, second := pairIntervals(bursts)
+	for n, dt := range dts {
+		for i, period := range periods {
+			if foldAbs(dt, period) < familyTolS {
+				out[first[n]] |= 1 << i
+				out[second[n]] |= 1 << i
+			}
+		}
+	}
+	return out
+}

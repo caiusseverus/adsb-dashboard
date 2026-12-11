@@ -423,6 +423,9 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 		if traceIID {
 			b.EnableRawReplyTrace()
 		}
+		if e.siteFamilies != nil {
+			b.EnableReplyGaps()
+		}
 		e.builders[msg.IID] = b
 	}
 	s, ok := e.states[msg.IID]
@@ -538,7 +541,7 @@ func (e *engine) processFiredBursts(
 		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
 		if e.siteFamilies != nil {
 			if anchor, ok := e.burstAnchors[s.IID]; ok {
-				e.siteFamilies.observeBurst(s.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received)
+				e.siteFamilies.observeBurst(s.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received, f.ReplyGapsUS)
 			}
 		}
 		tExport := time.Now()

@@ -286,3 +286,32 @@ func BenchmarkBuilderActiveICAOs(b *testing.B) {
 		})
 	}
 }
+
+func TestReplyGapsOnlyWhenEnabled(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		b := burst.NewBuilder(1)
+		if enabled {
+			b.EnableReplyGaps()
+		}
+		for _, at := range []float64{0, 9830, 29490} {
+			b.OnEvent(at, 7, nil, 200_000)
+		}
+		b.OnEvent(5000, 8, nil, 200_000) // a lone reply has no gap
+		fired := b.ExpireThrough(1e6)
+		if len(fired) != 2 {
+			t.Fatalf("fired %d bursts", len(fired))
+		}
+		for _, f := range fired {
+			want := 0
+			if enabled && f.ICAO == 7 {
+				want = 2
+			}
+			if len(f.ReplyGapsUS) != want {
+				t.Fatalf("enabled %v aircraft %d: gaps %v", enabled, f.ICAO, f.ReplyGapsUS)
+			}
+			if want == 2 && (f.ReplyGapsUS[0] != 9830 || f.ReplyGapsUS[1] != 19660) {
+				t.Fatalf("gaps %v", f.ReplyGapsUS)
+			}
+		}
+	}
+}
