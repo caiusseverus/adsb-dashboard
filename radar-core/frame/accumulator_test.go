@@ -530,9 +530,8 @@ func TestAccumulator_FrameReady_RefPosAgeS(t *testing.T) {
 	}
 }
 
-// A reference burst that arrives just before the open frame times out is
-// dropped, which loses the next sweep. A repeat inside the same beam is not a
-// loss, so it must not be counted.
+// A reference returning well short of a period does not belong to the next sweep.
+// It is dropped and counted. A repeat inside the same beam is not counted.
 func TestAccumulator_CountsEarlyReferenceBurst(t *testing.T) {
 	acc, _, pos := newTestAccumulator()
 	pos.Update(0xAA, 51.5, -0.1, nil, float64(time.Now().Unix()))
@@ -541,19 +540,54 @@ func TestAccumulator_CountsEarlyReferenceBurst(t *testing.T) {
 	if _, ref := s.SyncSnapshot(); ref == nil || *ref != 0xAA {
 		t.Fatalf("reference not selected: %v", ref)
 	}
-	early := func() uint64 { return acc.Diagnostics().GateCounts[GateEarlyReference] }
+	check := func(atUS float64, wantEarly uint64, wantStartUS float64) {
+		t.Helper()
+		acc.OnBurst(0xAA, atUS, 2, nil, s)
+		diag := acc.Diagnostics()
+		if got := diag.GateCounts[GateEarlyReference]; got != wantEarly {
+			t.Errorf("burst at %.0f: early count=%d, want %d", atUS, got, wantEarly)
+		}
+		if !diag.OpenFrame || diag.LastFrameStartUS != wantStartUS {
+			t.Errorf("burst at %.0f: frame started at %.0f, want %.0f", atUS, diag.LastFrameStartUS, wantStartUS)
+		}
+	}
+	check(40_000_000, 0, 40_000_000)
+	check(40_100_000, 0, 40_000_000)
+	check(43_900_000, 1, 40_000_000) // 97.5 % of a period
+	check(43_930_000, 1, 43_930_000) // 98.25 %
+	check(47_930_000, 1, 47_930_000) // on time
+}
 
-	acc.OnBurst(0xAA, 40_000_000.0, 2, nil, s)
-	acc.OnBurst(0xAA, 40_100_000.0, 2, nil, s)
-	if got := early(); got != 0 {
-		t.Fatalf("repeat in the same beam counted as early: %d", got)
-	}
-	acc.OnBurst(0xAA, 43_990_000.0, 2, nil, s)
-	if got := early(); got != 1 {
-		t.Fatalf("early reference count=%d, want 1", got)
-	}
-	acc.OnBurst(0xAA, 48_000_000.0, 2, nil, s)
-	if got := early(); got != 1 {
-		t.Fatalf("on-time reference counted as early: %d", got)
+// The reference may return just before a full period: the period is slightly
+// long, or the aircraft moves against the rotation. No sweep may be lost.
+func TestAccumulator_FrameForEverySweep(t *testing.T) {
+	const truePeriodS, sweeps = 4.826, 100
+	for _, periodS := range []float64{4.8029, 4.8260, 4.8262, 4.8500} {
+		acc, _, pos := newTestAccumulator()
+		s := iid.NewIIDState(3)
+		injectRef(s, 0xA0, periodS, 10)
+		if _, ref := s.SyncSnapshot(); ref == nil || *ref != 0xA0 {
+			t.Fatalf("reference not selected: %v", ref)
+		}
+		frames, observations := 0, 0
+		acc.OnFrameEmitted = func(f *protocol.FrameReady) {
+			frames++
+			observations += len(f.Observations)
+		}
+		for sweep := range sweeps {
+			for a := range 6 {
+				icao := uint32(0xA0 + a)
+				pos.Update(icao, 51.5+0.1*float64(a), -0.1, nil, float64(time.Now().Unix()))
+				atUS := 100e6 + (float64(sweep)+float64(a)/6)*truePeriodS*1e6
+				acc.OnBurst(icao, atUS, 3, nil, s)
+			}
+		}
+		// The last frame is still open. Aircraft join after a few bursts.
+		if frames < sweeps-4 || frames > sweeps-1 {
+			t.Errorf("period %.4f: %d frames in %d sweeps", periodS, frames, sweeps)
+		}
+		if observations < frames*5-10 {
+			t.Errorf("period %.4f: %d observations in %d frames, want about 5 each", periodS, observations, frames)
+		}
 	}
 }

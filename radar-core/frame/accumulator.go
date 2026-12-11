@@ -28,6 +28,7 @@ const (
 	phaseFamilyHistoryMin         = 2               // minimum historical offsets for phase check
 	periodMatchTolerance          = 0.15            // max period deviation for dominant-family fallback
 	minFrameSeparationFraction    = 0.5             // minimum frame separation as fraction of period
+	earlyReferenceFraction        = 0.98            // of a period, after which the reference starts the next sweep
 	centroidHistoryMinPerICAO     = 30              // lower bound on retained centroids per ICAO
 	centroidHistoryHardMaxPerICAO = 480             // hard ceiling on retained centroids per ICAO
 	centroidHistoryIdleLimitUS    = 3_600_000_000.0 // an ICAO silent this long loses its history
@@ -50,6 +51,12 @@ type liveFrame struct {
 	seenICAOs           map[uint32]struct{}
 	timing              iid.FrameTiming
 	shadowTiming        iid.FrameTiming
+}
+
+// endsAt reports whether a burst belongs to a later sweep than this frame.
+func (f *liveFrame) endsAt(icao uint32, centroidUS float64, refICAO uint32) bool {
+	sweeps := (centroidUS - f.refArrivalUS) / (f.periodS * 1_000_000)
+	return sweeps >= 1 || (sweeps >= earlyReferenceFraction && icao == f.refICAO && icao == refICAO)
 }
 
 // DiagnosticsSnapshot is a point-in-time view of frame accumulator gates/state.
@@ -78,8 +85,8 @@ type stageObservation struct {
 
 const maxStageObservationsPerBurst = 4
 
-// GateEarlyReference counts reference bursts that could have opened the next
-// frame but arrived while the previous one was still open. Each is a lost sweep.
+// GateEarlyReference counts reference bursts dropped because the frame was still
+// open and they came too early to belong to the next sweep.
 const GateEarlyReference = "reference_early_frame_open"
 
 // Accumulator manages live frame state for one IID.
@@ -263,8 +270,10 @@ func (a *Accumulator) onBurstLocked(
 	}
 	refICAO := state.ReferenceICAO
 
-	// ---- Frame timeout: close if this burst is past the sweep window ----
-	if a.frame != nil && centroidUS >= a.frame.refArrivalUS+a.frame.periodS*1_000_000 {
+	// ---- Frame end: a full period, or the reference's return just before it ----
+	// The reference returns early if the period is slightly long or the aircraft
+	// moves against the rotation. Dropping it would lose the next sweep.
+	if a.frame != nil && a.frame.endsAt(icao, centroidUS, refICAO) {
 		*emitted = a.finalizeFrameLocked(stages, stageCount)
 		a.frame = nil
 	}
