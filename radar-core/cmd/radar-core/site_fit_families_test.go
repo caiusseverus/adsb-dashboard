@@ -7,9 +7,11 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
 )
 
@@ -190,10 +192,22 @@ func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 	if len(s.queue) != 2 {
 		t.Fatalf("expected two jobs, got %d", len(s.queue))
 	}
+	var sent []*protocol.SiteFit
+	s.send = func(msg *protocol.SiteFit) { sent = append(sent, msg) }
 	for _, job := range s.queue {
 		s.fit(job)
 	}
 	discovery, families := readFamilyLog(t, path)
+	if len(sent) != len(families) {
+		t.Fatalf("sent %d fits, logged %d", len(sent), len(families))
+	}
+	for i, f := range families {
+		m := sent[i]
+		if m.MsgType != protocol.MsgSiteFit || m.IID != 7 || m.PeriodS != f.PeriodS || m.Lat != f.Fit.Lat ||
+			m.Lon != f.Fit.Lon || int(m.Bursts) != f.Bursts || math.Abs(m.At-float64(f.At.UnixNano())/1e9) > 0.002 {
+			t.Fatalf("sent %+v, logged %+v", m, f)
+		}
+	}
 	if len(discovery) != 1 || discovery[0].Positioned < famMinBursts {
 		t.Fatalf("discovery: %+v", discovery)
 	}
@@ -230,6 +244,44 @@ func TestFamilyShadowDropsFitsAfterClear(t *testing.T) {
 	}
 	if _, families := readFamilyLog(t, path); len(families) != 0 {
 		t.Fatalf("a cleared IID must not log fits: %+v", families)
+	}
+}
+
+func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
+	s := newFamilyShadow(filepath.Join(t.TempDir(), "fit.ndjson"), "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 300, base)
+	s.due(base)
+	s.prepare(7, famRx, base)
+	if len(s.queue) != 1 {
+		t.Fatalf("expected one job, got %d", len(s.queue))
+	}
+	// The second half sees the radar elsewhere, so the halves disagree.
+	job := s.queue[0]
+	half := len(job.sweeps) / 2
+	s2 := newFamilyShadow("unused", "1", nil)
+	feedSharedCode(s2, 7, []famRadar{{49.2, 8.4, 4.0, nil}}, 300, base)
+	s2.path = s.path
+	s2.due(base)
+	s2.prepare(7, famRx, base)
+	job.sweeps = append(slices.Clone(job.sweeps[:half]), s2.queue[0].sweeps[half:]...)
+	s.send = func(msg *protocol.SiteFit) { t.Fatalf("sent an unusable fit: %+v", msg) }
+	s.fit(job)
+	if _, families := readFamilyLog(t, s.path); len(families) != 1 || families[0].Usable {
+		t.Fatalf("expected one unusable fit: %+v", families)
+	}
+}
+
+func TestEngineFitsEachCodeOnceAndReportsRadars(t *testing.T) {
+	t.Setenv("RADAR_CORE_SITE_FIT_PATH", filepath.Join(t.TempDir(), "fit.ndjson"))
+	e := newEngine()
+	if e.siteFit == nil || e.siteFamilies != nil {
+		t.Fatal("without the families switch, expected one fit per IID")
+	}
+	t.Setenv("RADAR_CORE_SITE_FIT_FAMILIES", "1")
+	e = newEngine()
+	if e.siteFit != nil || e.siteFamilies == nil || e.siteFamilies.send == nil {
+		t.Fatal("with it, expected only fits per radar, reported to the backend")
 	}
 }
 

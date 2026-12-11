@@ -715,3 +715,12 @@ func TestFramingTruncatedPayloadReturnsEOF(t *testing.T) {
 		t.Fatalf("expected EOF-style error for truncated payload, got %v", err)
 	}
 }
+
+func TestSiteFitRoundTrip(t *testing.T) {
+	orig := &protocol.SiteFit{
+		MsgType: protocol.MsgSiteFit, IID: 14, PeriodS: 4.0233, Lat: 49.36, Lon: 1.17, Bursts: 2123, At: 1_797_000_000.25,
+	}
+	if got := roundTrip(t, orig).(*protocol.SiteFit); *got != *orig {
+		t.Fatalf("got %+v, want %+v", got, orig)
+	}
+}

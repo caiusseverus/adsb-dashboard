@@ -386,6 +386,9 @@ func (w *Writer) SendFMFrameResult(msg *protocol.FMFrameResult) { w.Send(msg) }
 // SendFMState is a typed convenience wrapper.
 func (w *Writer) SendFMState(msg *protocol.FMState) { w.Send(msg) }
 
+// SendSiteFit writes a SiteFit message (no-op if not connected).
+func (w *Writer) SendSiteFit(msg *protocol.SiteFit) { w.Send(msg) }
+
 // SendSnapshotResp is a typed convenience wrapper.
 func (w *Writer) SendSnapshotResp(msg *protocol.SnapshotResp) { w.Send(msg) }
 
@@ -1253,6 +1256,8 @@ func messageTypeLabel(msg interface{}) string {
 		return "HEALTH"
 	case *protocol.FMFrameResult:
 		return "FM_FRAME_RESULT"
+	case *protocol.SiteFit:
+		return "SITE_FIT"
 	case *protocol.FMState:
 		return "FM_STATE"
 	case *protocol.RadarEvent:

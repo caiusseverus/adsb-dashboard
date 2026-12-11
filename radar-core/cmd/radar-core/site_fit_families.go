@@ -5,9 +5,9 @@ package main
 // collector keeps every closed burst of each IID with the aircraft's position at
 // that instant, finds the periods present, and fits each one on windows of one
 // period (see radar-core/sitefit). Bursts of other radars land at unrelated
-// phases and are absorbed by the fit's capped loss. Results go only to the same
-// local log as the per-IID shadow, as "family" records; nothing is sent to the
-// backend or used by the operational solver.
+// phases and are absorbed by the fit's capped loss. Results go to the same local
+// log as the per-IID shadow, as "family" records, and usable ones to the backend,
+// which keeps the list of radars. The operational solver does not use them.
 //
 // It is off unless both RADAR_CORE_SITE_FIT_PATH and RADAR_CORE_SITE_FIT_FAMILIES
 // are set. CPU is bounded by running one fit at a time and idling in proportion
@@ -22,6 +22,7 @@ import (
 	"time"
 
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
@@ -80,6 +81,7 @@ type familyShadow struct {
 	rxSet     bool
 	// queue is touched only by step.
 	queue []familyJob
+	send  func(*protocol.SiteFit) // reports usable fits; nil when nobody listens
 }
 
 type familyRecord struct {
@@ -117,6 +119,9 @@ func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 	}
 	return &familyShadow{path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{}}
 }
+
+// fits reports whether sites are fitted, not only patterns learned.
+func (s *familyShadow) fits() bool { return s != nil && s.path != "" }
 
 // observePosition records an ADS-B fix. Fixes closer than famFixSpacingS, or
 // out of order, are ignored.
@@ -351,6 +356,13 @@ func (s *familyShadow) fit(job familyJob) {
 	}
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
+	}
+	if s.send != nil && result.Usable {
+		s.send(&protocol.SiteFit{
+			MsgType: protocol.MsgSiteFit, IID: job.iid, PeriodS: job.period,
+			Lat: result.Fit.Lat, Lon: result.Fit.Lon,
+			Bursts: uint32(job.bursts), At: float64(record.At.UnixMilli()) / 1e3,
+		})
 	}
 }
 
