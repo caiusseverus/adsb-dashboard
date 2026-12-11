@@ -92,8 +92,7 @@ func (s *IIDState) ObserveSparsePhase(epochUS float64, icao uint32, bearingDeg f
 			training: make(map[uint32]float64), later: make(map[uint32]float64),
 		}
 	}
-	phase.verifiedAtS, phase.verifiedEpochUS, phase.verifiedOffsetDeg = now, epochUS, offset
-	phase.sparse = true
+	phase.verify(now, epochUS, offset, 0, 0, true)
 	return true
 }
 
