@@ -1931,6 +1931,7 @@ timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
 radar_api._state = radar_state  # type: ignore[attr-defined]
 radar_api._tracks = radar_tracks
+radar_api._beam_origins = beam_origins
 radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )

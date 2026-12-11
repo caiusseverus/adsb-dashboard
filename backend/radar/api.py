@@ -37,7 +37,7 @@ from .radar_position import (
 
 if TYPE_CHECKING:
     from .sweep import RadarState
-    from .tracks import RadarTracks
+    from .tracks import OriginUpdates, RadarTracks
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,7 @@ router = APIRouter(prefix="/api/radar", tags=["radar"])
 # Populated by main.py after instantiation
 _state: Optional["RadarState"] = None
 _tracks: Optional["RadarTracks"] = None
+_beam_origins: Optional["OriginUpdates"] = None
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
 # Shared ForwardModel instance — airports are loaded once and cached.
@@ -1288,7 +1289,7 @@ async def get_iids(window_s: float = Query(default=600.0, ge=10, le=7200)):
 
 @router.get("/tracks")
 async def get_tracks():
-    """Every radar found by the site fit; several can share an IID. For display only."""
+    """Every radar found by the site fit; several can share an IID. ``timing`` marks the radar each code's timing follows."""
     if _state is None or _tracks is None:
         return {"tracks": []}
     pins = {
@@ -1296,12 +1297,16 @@ async def get_tracks():
         for iid, model in _state.get_all_rotation_models().items()
         if model.manual_lat is not None and model.manual_lon is not None
     }
-    return {"tracks": _tracks.overview(pins)}
+    rows = _tracks.overview(pins)
+    following = _beam_origins.following() if _beam_origins is not None else {}
+    for row in rows:
+        row["timing"] = row["id"] is not None and following.get(row["iid"]) == row["id"]
+    return {"tracks": rows}
 
 
 @router.put("/tracks/{track_id}/pin")
 async def put_track_pin(track_id: int, payload: ManualPositionPayload):
-    """Pin one radar. Its code's manual position, which the live solver uses, is not changed."""
+    """Pin one radar. Its code's pin, which also helps choose the code's period, is not changed."""
     return await _set_track_pin(track_id, Pin(payload.lat, payload.lon, payload.note))
 
 

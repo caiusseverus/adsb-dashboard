@@ -82,8 +82,8 @@ function PinEditor({ radar, onSaved, onClose }) {
         Pin for radar {label}
         <span>
           {editable?.of_code
-            ? `This is code ${radar.iid}'s own pin, so the live solver uses it too.`
-            : 'Marks this radar only. The live solver does not use it.'}
+            ? `This is code ${radar.iid}'s pin, so it also helps choose the code's period. While the code's timing follows this radar, the timing measures from it.`
+            : `Marks this radar only. While code ${radar.iid}'s timing follows this radar, the timing measures from it.`}
         </span>
       </div>
       <label>
@@ -172,7 +172,9 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
         <div>
           <div className={pageStyles.cardTitle}>Radars</div>
           <div className={pageStyles.sectionLead}>
-            Every radar found, including several sharing one code. Places come from the site fit, not the live solver.
+            Every radar found, including several sharing one code. Places come from the site fit. Each code's timing
+            follows the radar whose period matches the code's, and measures from its pin, else its place.
+            Aircraft positions still use the live solver's site, unless a code is locked to its pin.
           </div>
         </div>
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
@@ -219,6 +221,15 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                         >
                           {radar.confirmed ? 'Confirmed' : 'Tentative'}
                         </span>
+                        {radar.timing && (
+                          <span
+                            className={pageStyles.statusBadge}
+                            style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
+                            title={`Code ${radar.iid}'s timing follows this radar and measures from its ${radar.pin ? 'pin' : 'place'}`}
+                          >
+                            Timing
+                          </span>
+                        )}
                       </td>
                       <td className={pageStyles.monoCell}>{radar.period_s.toFixed(3)}s</td>
                       <td className={pageStyles.monoCell}>
