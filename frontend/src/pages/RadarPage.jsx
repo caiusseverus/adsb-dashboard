@@ -12,6 +12,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
 import styles from './RadarPage.module.css'
+import RadarListPanel from '../components/RadarListPanel'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
@@ -5685,6 +5686,7 @@ function SweepFrameStrips({ iid, selectedFrame, onSelectFrame, frameData }) {
 }
 
 const MemoIIDTable = memo(IIDTable)
+const MemoRadarListPanel = memo(RadarListPanel)
 const MemoLocalisationControlPanel = memo(LocalisationControlPanel)
 const MemoSolutionComparisonPanel = memo(SolutionComparisonPanel)
 const MemoSweepFrameStrips = memo(SweepFrameStrips)
@@ -5936,6 +5938,8 @@ export default function RadarPage({ debugMode = false }) {
   const [selectedIid, setSelectedIid] = useState(null)
   const [resettingAll, setResettingAll] = useState(false)
   const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
+  const activeIidKey = rows.map(row => row.iid).join()
+  const activeIids = useMemo(() => new Set(activeIidKey.split(',').map(Number)), [activeIidKey])
 
   useEffect(() => {
     if (rows.length === 0) return
@@ -5973,6 +5977,9 @@ export default function RadarPage({ debugMode = false }) {
             selectedIid={selectedIid}
             onSelect={handleSelectIid}
           />
+        </div>
+        <div data-slot="radar-list">
+          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
         </div>
 
         {selectedIid != null && (
