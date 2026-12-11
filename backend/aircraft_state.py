@@ -29,6 +29,7 @@ except Exception:
 import acas as acas_decoder
 import config
 import enrichment
+from beast_clock import TICKS_PER_US, BeastClock
 from db import INTERESTING_TYPE_CODES
 from signal_utils import (
     average_raw_signals_to_dbfs,
@@ -154,9 +155,6 @@ _ACAS_CONFIRM_WINDOW_S = 12
 _ACAS_MIN_CONFIRM_FRAMES = 2
 _HEXDB_QUEUE_MAX = 600      # hard ceiling: startup batch + live overflow
 _SIGHTING_LRU_MAX = 10_000  # ~800 KB worst case; evicts oldest on busy long-running sites
-_BEAST_TICKS_PER_US = 12
-_BEAST_TS_MODULUS = 1 << 48
-_BEAST_REBASE_GAP_TICKS = 12_000_000 * 30  # treat >30 s backward jump as stream reset/reconnect
 
 # ---------------------------------------------------------------------------
 # Message source classification (mirrors readsb SOURCE_* in track.h)
@@ -1677,9 +1675,9 @@ class AircraftState:
         # Needs to cover timing_window_s (up to 10 s) + render holdback (0.65 s) + margin.
         self._timing_events: deque[tuple[int, int, int, int, float | None, int, str, float | None, float | None, int | None]] = deque(maxlen=60_000)
         self._timing_seq: int = 0
-        self._timing_base_ticks: int | None = None
-        self._timing_last_raw_ticks: int | None = None
-        self._timing_wrap_offset_ticks: int = 0
+        # The only place the receiver's counter is unwrapped; the radar events
+        # returned by process_message() carry its time.
+        self._beast_clock = BeastClock()
         self._timing_last_arrival_us: int = 0
         self._timing_last_wall_monotonic: float = time.monotonic()
         self._timing_epoch: int = 0
@@ -2639,47 +2637,32 @@ class AircraftState:
         self,
         timestamp: int,
         stream_name: Optional[str],
-    ) -> tuple[int, int] | None:
-        """Compute a Beast-relative timing reference for the primary stream.
+    ) -> tuple[int, int, int] | None:
+        """Return (epoch, time in us, time in ticks) for a primary-stream message.
 
-        High-frequency timing views rely on the primary Beast stream's native
-        12 MHz counter. MLAT marker frames and auxiliary MLAT-side streams are
-        excluded because their timestamps are not in the same receiver clock domain.
+        MLAT marker frames and auxiliary MLAT-side streams are excluded because
+        their timestamps are not in the same receiver clock domain. Zero means
+        the source had no timestamp, and would look like a restart.
         """
-        if stream_name is not None or timestamp == _MLAT_TS_MARKER:
+        if stream_name is not None or timestamp in (0, _MLAT_TS_MARKER):
             return None
 
-        raw_ticks = int(timestamp) & (_BEAST_TS_MODULUS - 1)
-        last_raw = self._timing_last_raw_ticks
-        if last_raw is None:
-            self._timing_base_ticks = raw_ticks
-            self._timing_last_raw_ticks = raw_ticks
-            self._timing_wrap_offset_ticks = 0
-            unwrapped_ticks = raw_ticks
-        else:
-            if raw_ticks < last_raw:
-                backward = last_raw - raw_ticks
-                if backward > (_BEAST_TS_MODULUS // 2):
-                    self._timing_wrap_offset_ticks += _BEAST_TS_MODULUS
-                elif backward > _BEAST_REBASE_GAP_TICKS:
-                    # Stream restart / reconnect: drop old window rather than mixing clocks.
-                    self._timing_events.clear()
-                    self._timing_seq = 0
-                    self._timing_epoch += 1
-                    self._timing_base_ticks = raw_ticks
-                    self._timing_wrap_offset_ticks = 0
-            self._timing_last_raw_ticks = raw_ticks
-            unwrapped_ticks = raw_ticks + self._timing_wrap_offset_ticks
-
-        base_ticks = self._timing_base_ticks if self._timing_base_ticks is not None else raw_ticks
-        arrival_us = max(0, (unwrapped_ticks - base_ticks) // _BEAST_TICKS_PER_US)
+        now_mono = time.monotonic()
+        clock = self._beast_clock
+        ticks = clock.read(int(timestamp), now_mono)
+        if clock.epoch != self._timing_epoch:
+            # Receiver restart: the page starts its window again.
+            self._timing_events.clear()
+            self._timing_seq = 0
+            self._timing_epoch = clock.epoch
+        arrival_us = ticks // TICKS_PER_US
         self._timing_last_arrival_us = arrival_us
-        self._timing_last_wall_monotonic = time.monotonic()
-        return self._timing_epoch, arrival_us
+        self._timing_last_wall_monotonic = now_mono
+        return self._timing_epoch, arrival_us, ticks
 
     def _record_timing_event(
         self,
-        timing_ref: tuple[int, int] | None,
+        timing_ref: tuple[int, int, int] | None,
         df: int,
         raw_len: int,
         signal: int,
@@ -2691,7 +2674,7 @@ class AircraftState:
         """Append a self-contained recent-message timing event for the primary stream."""
         if timing_ref is None:
             return None
-        timing_epoch, arrival_us = timing_ref
+        timing_epoch, arrival_us, _ticks = timing_ref
         self._timing_seq += 1
         self._timing_events.append((
             self._timing_seq,
@@ -2758,7 +2741,7 @@ class AircraftState:
             elif df == 11:
                 source = MsgSource.MODE_S_CHECKED
                 # Record IID for interrogator tracking (native path only)
-                timing_epoch, arrival_us = timing_ref if timing_ref is not None else (self._timing_epoch, None)
+                timing_epoch, arrival_us = timing_ref[:2] if timing_ref is not None else (self._timing_epoch, None)
                 self._iid_events.append((now, timing_epoch, arrival_us, int(_nd.get('iid', 0)), icao or ''))
             elif df in _AP_DFS:
                 if not icao or icao not in self._confirmed_icaos:
@@ -2985,8 +2968,8 @@ class AircraftState:
             timing_iid = None
         self._record_timing_event(timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid)
 
-        if df == 11 and timing_iid not in (None, 0):
-            return (timestamp, timing_iid, icao, raw_signal_to_dbfs(signal))
+        if df == 11 and timing_iid not in (None, 0) and timing_ref is not None:
+            return (timing_ref[2], timing_iid, icao, raw_signal_to_dbfs(signal))
         return None
 
     def _apply_acas(self, ac: "Aircraft", result: dict, now: float) -> None:

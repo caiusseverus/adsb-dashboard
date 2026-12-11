@@ -21,6 +21,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Optional, Any
 
+from beast_clock import TICKS_PER_US, BeastClock
+
 try:
     import decode_cffi as _decode_cffi
 except Exception:
@@ -298,10 +300,6 @@ def _new_fired_burst_phase_metrics() -> dict:
 def _add_fired_burst_phase_metrics(target: dict, source: dict) -> None:
     for key in _FIRED_BURST_PHASE_KEYS:
         target[key] = target.get(key, 0.0) + source.get(key, 0.0)
-
-# Beast 12 MHz counter — 12 ticks per microsecond
-BEAST_TICKS_PER_US = 12
-BEAST_TS_MODULUS = 1 << 48
 
 # Minimum bursts for a reliable period estimate per ICAO
 MIN_BURSTS = 4
@@ -4794,11 +4792,7 @@ class RadarState:
         # density-aware per-IID count cap in _append_burst_record().
         self._burst_records: dict[int, deque] = {}
 
-        # Wrap-around unwrapping state (mirrors IIDAccumulator in probe tool)
-        self._base_ticks: int | None = None
-        self._last_raw: int = 0
-        self._wrap_offset: int = 0
-        self._timing_epoch: int = 0
+        self._frame_clock = BeastClock()  # on_frame() only
 
         # Per-IID rotation models {iid: RadarIID}
         self._models: dict[int, RadarIID] = {}
@@ -5844,25 +5838,6 @@ class RadarState:
             "runtime_lock": self._lock.snapshot() if hasattr(self._lock, "snapshot") else {},
         }
 
-    def _unwrap(self, raw_ticks: int) -> int:
-        """Unwrap Beast 48-bit counter to a monotonic tick count."""
-        raw_ticks &= BEAST_TS_MODULUS - 1
-        if self._base_ticks is None:
-            self._base_ticks = raw_ticks
-            self._last_raw = raw_ticks
-            return 0
-
-        if raw_ticks < self._last_raw:
-            backward = self._last_raw - raw_ticks
-            if backward > BEAST_TS_MODULUS // 2:
-                self._wrap_offset += BEAST_TS_MODULUS
-                self._timing_epoch += 1
-                # Reset base to avoid huge monotonic values after wrap
-                self._base_ticks = raw_ticks + self._wrap_offset
-
-        self._last_raw = raw_ticks
-        return (raw_ticks + self._wrap_offset - self._base_ticks + BEAST_TS_MODULUS) % BEAST_TS_MODULUS
-
     def on_frame(self, frame: dict) -> None:
         """Process one raw Beast frame dict.
 
@@ -5900,8 +5875,7 @@ class RadarState:
 
             signal_dbfs = -(signal / 2.0) if signal else None
 
-            ticks = self._unwrap(timestamp)
-            arrival_us = ticks / BEAST_TICKS_PER_US
+            arrival_us = self._frame_clock.read(timestamp, time.monotonic()) / TICKS_PER_US
 
             with self._lock:
                 self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
@@ -5920,12 +5894,9 @@ class RadarState:
         except Exception:
             pass  # never let radar errors affect the main decode path
 
-    def on_df11_event(self, timestamp: int, iid: int, icao_hex: str, signal_dbfs: float | None) -> None:
-        """Process a pre-decoded DF11 event from the main decoder path.
-
-        This avoids decoding the same Beast frame twice on the decoder thread.
-        """
-        self.on_df11_batch([(timestamp, iid, icao_hex, signal_dbfs)])
+    def on_df11_event(self, ticks: int, iid: int, icao_hex: str, signal_dbfs: float | None) -> None:
+        """Process one event; see on_df11_batch()."""
+        self.on_df11_batch([(ticks, iid, icao_hex, signal_dbfs)])
 
     def _append_df11_residual_event_locked(
         self,
@@ -6640,7 +6611,11 @@ class RadarState:
         log.warning("%s (%d more since the last report)", message, hidden, exc_info=True)
 
     def on_df11_batch(self, events: list[tuple[int, int, str, float | None]]) -> None:
-        """Process a batch of pre-decoded DF11 events from the radar worker."""
+        """Process DF11 events decoded by AircraftState: (ticks, iid, icao, dBFS).
+
+        `ticks` is BeastClock time and not the receiver's own counter, so it
+        runs on through a counter wrap or a receiver restart.
+        """
         if not events:
             return
         t0 = time.perf_counter()
@@ -6659,11 +6634,10 @@ class RadarState:
         try:
             t_prepare = time.perf_counter()
             prepared: list[tuple[int, str, float | None, float]] = []
-            for timestamp, iid, icao_hex, signal_dbfs in events:
+            for ticks, iid, icao_hex, signal_dbfs in events:
                 if iid == 0:
                     continue
-                ticks = self._unwrap(timestamp)
-                arrival_us = ticks / BEAST_TICKS_PER_US
+                arrival_us = ticks / TICKS_PER_US
                 prepared.append((iid, icao_hex, signal_dbfs, arrival_us))
             prepare_s = time.perf_counter() - t_prepare
             if not prepared:
