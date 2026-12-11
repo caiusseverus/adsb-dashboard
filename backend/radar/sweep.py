@@ -219,7 +219,7 @@ class ProfilingLock:
 _consistency_warning_last_emitted: dict[tuple[int | str, str], float] = {}
 
 # Warning reasons that are expected behaviour when RADAR_SYNC_GO_REFINER_OPERATIONAL
-# is disabled (default) — Go operates as a diagnostic shadow.
+# is disabled — Go operates as a diagnostic shadow.
 _EXPECTED_SHADOW_WARNINGS = frozenset({
     "go_frame_sync_unavailable_authority_fallback_py_base_flag_disabled",
     "go_frame_sync_unavailable_authority_fallback_blocked",

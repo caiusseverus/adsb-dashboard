@@ -775,14 +775,20 @@ def test_stage7r_population_validation_fields_present(monkeypatch):
 
 
 # ===========================================================================
-# 10. RADAR_SYNC_GO_REFINER_OPERATIONAL stays default-off
+# 10. RADAR_SYNC_GO_REFINER_OPERATIONAL is on by default
 # ===========================================================================
 
-def test_go_refiner_operational_default_off(monkeypatch):
-    """RADAR_SYNC_GO_REFINER_OPERATIONAL must default to False."""
-    import config as _cfg
-    monkeypatch.setattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)
-    assert getattr(_cfg, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False) is False
+@pytest.mark.parametrize("value, expected", [(None, True), ("false", False), ("true", True)])
+def test_go_refiner_operational_default_on(monkeypatch, value, expected):
+    """Left off, the backend repeats the worker's sync work and a Pi falls behind."""
+    import runpy
+    from pathlib import Path
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)  # ignore a developer's .env
+    monkeypatch.delenv("RADAR_SYNC_GO_REFINER_OPERATIONAL", raising=False)
+    if value is not None:
+        monkeypatch.setenv("RADAR_SYNC_GO_REFINER_OPERATIONAL", value)
+    config = runpy.run_path(str(Path(__file__).parents[1] / "config.py"))
+    assert config["RADAR_SYNC_GO_REFINER_OPERATIONAL"] is expected
 
 
 # ===========================================================================
