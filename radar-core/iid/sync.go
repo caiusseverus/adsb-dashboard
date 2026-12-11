@@ -1009,6 +1009,18 @@ func (s *SyncState) candidateDF11GatePassesLocked(nowUnix float64) (bool, string
 	return true, "ok"
 }
 
+// candidateTiesLocked reports a settled tie: with enough replies checked, the
+// candidate period predicts them as well as the period it would replace. Either
+// period serves, so the candidate may lock. Refusing both left radars synced and
+// right for hours without ever giving verified timing.
+func (s *SyncState) candidateTiesLocked(nowUnix float64) bool {
+	return s.DF11VerificationState == DF11VerificationTie &&
+		!s.df11VerificationStaleLocked(nowUnix) &&
+		s.DF11VerificationSampleCount >= df11VerificationMinSamples &&
+		s.DF11VerificationReason == "ok" &&
+		(s.DF11VerificationConfidence == "medium" || s.DF11VerificationConfidence == "high")
+}
+
 func (s *SyncState) candidateShouldReturnToRefiningLocked(reason string) bool {
 	switch reason {
 	case "candidate_delta_not_stable",
@@ -1341,6 +1353,9 @@ func (s *SyncState) reconcileRefinedStateMachineLocked() {
 		}
 		if ok, reason := s.promotionGatePassesLocked(); ok {
 			s.acquireRefinedLockLocked("df11_verified_refined_better")
+			return
+		} else if reason == "df11_verification_not_refined_better" && s.candidateTiesLocked(nowUnix) {
+			s.acquireRefinedLockLocked("df11_verified_tie")
 			return
 		} else {
 			s.CandidateVerificationBlockedReason = reason
