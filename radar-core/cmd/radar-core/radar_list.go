@@ -1,0 +1,83 @@
+package main
+
+import (
+	"log/slog"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+)
+
+// The radar list is every confirmed radar on each code, as the backend's
+// radar list has them: its permanent id, period and position (pin, else the
+// median of its fits). Per-radar sync gives each one a lane, keyed by that id,
+// so that worker and backend always mean the same radar.
+
+const radarListKeyPrefix = "IID_RADARS:"
+
+type listedRadar struct {
+	id       int64
+	periodS  float64
+	lat, lon float64
+	pinned   bool
+}
+
+// setRadarList applies an IID_RADARS config. A value without usable radars
+// clears the code's list; radars that cannot be read are left out. The caller
+// holds burstMu.
+func (e *engine) setRadarList(msg *protocol.ConfigUpdate) {
+	number, err := strconv.ParseUint(strings.TrimPrefix(msg.Key, radarListKeyPrefix), 10, 8)
+	if err != nil {
+		slog.Warn("radar-core: invalid radar list key", "key", msg.Key)
+		return
+	}
+	iidNum := uint8(number)
+	radars := parseRadarList(msg.Value)
+	if len(radars) == 0 {
+		if _, had := e.radarLists[iidNum]; had {
+			delete(e.radarLists, iidNum)
+			slog.Info("radar-core: radar list cleared", "iid", iidNum)
+		}
+		return
+	}
+	e.radarLists[iidNum] = radars
+	ids := make([]int64, len(radars))
+	for i, radar := range radars {
+		ids[i] = radar.id
+	}
+	slog.Info("radar-core: radar list set", "iid", iidNum, "radars", ids)
+}
+
+func parseRadarList(value interface{}) []listedRadar {
+	entries, ok := field(value, "radars").([]interface{})
+	if !ok {
+		return nil
+	}
+	var out []listedRadar
+	for _, entry := range entries {
+		id, okID := numericConfigValue(field(entry, "id"))
+		period, okPeriod := numericConfigValue(field(entry, "period_s"))
+		lat, okLat := numericConfigValue(field(entry, "lat"))
+		lon, okLon := numericConfigValue(field(entry, "lon"))
+		source, _ := field(entry, "source").(string)
+		if !okID || !okPeriod || !okLat || !okLon || id != math.Trunc(id) || id <= 0 ||
+			math.IsNaN(period) || math.IsInf(period, 0) || period <= 0 ||
+			math.IsNaN(lat) || math.IsNaN(lon) || math.Abs(lat) > 90 || math.Abs(lon) > 180 {
+			continue
+		}
+		out = append(out, listedRadar{id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin"})
+	}
+	return out
+}
+
+// field reads one key of a decoded map, whichever map type the codec chose.
+func field(value interface{}, key string) interface{} {
+	switch fields := value.(type) {
+	case map[string]interface{}:
+		return fields[key]
+	case map[interface{}]interface{}:
+		return fields[key]
+	}
+	return nil
+}

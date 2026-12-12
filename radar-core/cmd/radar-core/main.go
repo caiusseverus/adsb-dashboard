@@ -211,9 +211,10 @@ type engine struct {
 	siteFit                    *siteFitShadow
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
-	fitOrigins                 map[uint8]fitOrigin // guarded by burstMu
-	fitOriginSeq               uint64              // guarded by burstMu
-	revisions                  map[uint8]uint32    // monotonic IID_STATE revision counter
+	fitOrigins                 map[uint8]fitOrigin     // guarded by burstMu
+	fitOriginSeq               uint64                  // guarded by burstMu
+	radarLists                 map[uint8][]listedRadar // per code, from the backend; guarded by burstMu
+	revisions                  map[uint8]uint32        // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
 	exports                    *rcexport.Store
@@ -289,6 +290,7 @@ func newEngine() *engine {
 		siteFit:                    siteFit,
 		siteFamilies:               siteFamilies,
 		fitOrigins:                 map[uint8]fitOrigin{},
+		radarLists:                 map[uint8][]listedRadar{},
 		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
@@ -971,6 +973,10 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 	defer e.burstMu.Unlock()
 	if strings.HasPrefix(msg.Key, fitOriginKeyPrefix) {
 		e.setFitOrigin(msg)
+		return
+	}
+	if strings.HasPrefix(msg.Key, radarListKeyPrefix) {
+		e.setRadarList(msg)
 		return
 	}
 	if strings.HasPrefix(msg.Key, "IID_BASE_PERIOD_S:") {
