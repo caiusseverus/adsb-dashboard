@@ -133,13 +133,6 @@ _SAME_LOBE_MIN_ARC_OVERLAP = 0.50
 _REFINE_MAX_MOVE_KM = 80.0
 _REFINE_MIN_IMPROVEMENT_RATIO = 1.05
 _MAX_FINAL_RESIDUAL_SIGMA_DEG = 35.0
-_CI_VALIDATION_MAX_FRAMES = 12
-_CI_VALIDATION_MAX_AIRCRAFT_PER_FRAME = 8
-_CI_VALIDATION_PREDICTED_BEARING_TOL_DEG = 5.0
-_CI_VALIDATION_OBSERVED_DT_TOL_MS = 60.0
-_CI_VALIDATION_UNEXPECTED_DT_TOL_MS = 30.0
-_CI_VALIDATION_MIN_PREDICTED_PAIRS = 4
-_CI_VALIDATION_MIN_SCORE = 0.55
 
 _AIRPORTS_PATH = Path(__file__).parent.parent / "data" / "airports.json"
 
@@ -1164,129 +1157,6 @@ def _summarize_residual_fit(
 
 def _angular_separation_deg(a: float, b: float) -> float:
     return abs((a - b + 180.0) % 360.0 - 180.0)
-
-
-def _coincident_validation_status(score: float | None, predicted_pairs: int) -> str:
-    if predicted_pairs < _CI_VALIDATION_MIN_PREDICTED_PAIRS:
-        return "insufficient_geometry"
-    if score is None:
-        return "unavailable"
-    if score >= 0.8:
-        return "supporting"
-    if score >= _CI_VALIDATION_MIN_SCORE:
-        return "mixed"
-    return "contradicting"
-
-
-def validate_coincident_alignment(
-    radar_lat: float,
-    radar_lon: float,
-    sweep_frames: list,
-    period_s: float,
-    sweep_direction: int = 1,
-) -> dict:
-    """Validate an FM position with bounded predicted-vs-observed coincidences."""
-    if period_s <= 0:
-        return {"available": False, "status": "unavailable", "reason": "invalid period"}
-
-    frames = [f for f in sweep_frames if getattr(f, "quality", None) in ("good", "marginal")]
-    frames = frames[-_CI_VALIDATION_MAX_FRAMES:]
-    if not frames:
-        return {"available": False, "status": "unavailable", "reason": "no sweep frames"}
-
-    predicted_pairs = 0
-    observed_supporting_pairs = 0
-    missed_predicted_pairs = 0
-    unexpected_observed_pairs = 0
-    examples: list[dict] = []
-
-    for frame in frames:
-        aircraft = [{
-            "icao": frame.ref_icao,
-            "lat": frame.ref_lat,
-            "lon": frame.ref_lon,
-            "arrival_us": frame.ref_arrival_us,
-            "role": "reference",
-        }]
-        aircraft.extend({
-            "icao": obs.icao,
-            "lat": obs.lat,
-            "lon": obs.lon,
-            "arrival_us": obs.arrival_us,
-            "role": "observation",
-        } for obs in frame.observations)
-
-        aircraft = aircraft[:_CI_VALIDATION_MAX_AIRCRAFT_PER_FRAME]
-        if len(aircraft) < 2:
-            continue
-
-        bearings = [
-            _bearing_deg(radar_lat, radar_lon, ac["lat"], ac["lon"])
-            for ac in aircraft
-        ]
-
-        for i in range(len(aircraft)):
-            for j in range(i + 1, len(aircraft)):
-                bearing_delta = _angular_separation_deg(bearings[i], bearings[j])
-                observed_dt_ms = abs(aircraft[i]["arrival_us"] - aircraft[j]["arrival_us"]) / 1000.0
-                should_coincide = bearing_delta <= _CI_VALIDATION_PREDICTED_BEARING_TOL_DEG
-                did_coincide = observed_dt_ms <= _CI_VALIDATION_OBSERVED_DT_TOL_MS
-                if should_coincide:
-                    predicted_pairs += 1
-                    if did_coincide:
-                        observed_supporting_pairs += 1
-                        kind = "support"
-                    else:
-                        missed_predicted_pairs += 1
-                        kind = "missed"
-                elif observed_dt_ms <= _CI_VALIDATION_UNEXPECTED_DT_TOL_MS:
-                    unexpected_observed_pairs += 1
-                    kind = "unexpected"
-                else:
-                    continue
-
-                if len(examples) < 12:
-                    examples.append({
-                        "frame_index": getattr(frame, "frame_index", None),
-                        "icao_a": aircraft[i]["icao"],
-                        "icao_b": aircraft[j]["icao"],
-                        "bearing_delta_deg": round(bearing_delta, 2),
-                        "observed_dt_ms": round(observed_dt_ms, 2),
-                        "classification": kind,
-                    })
-
-    if predicted_pairs > 0:
-        support_rate = observed_supporting_pairs / predicted_pairs
-        miss_rate = missed_predicted_pairs / predicted_pairs
-        unexpected_penalty = min(0.25, unexpected_observed_pairs / max(predicted_pairs, 1) * 0.1)
-        score = max(0.0, min(1.0, support_rate - unexpected_penalty))
-    else:
-        support_rate = 0.0
-        miss_rate = 0.0
-        score = None
-
-    status = _coincident_validation_status(score, predicted_pairs)
-    return {
-        "available": predicted_pairs >= _CI_VALIDATION_MIN_PREDICTED_PAIRS,
-        "status": status,
-        "score": round(score, 3) if score is not None else None,
-        "support_rate": round(support_rate, 3),
-        "miss_rate": round(miss_rate, 3),
-        "predicted_pairs": predicted_pairs,
-        "observed_supporting_pairs": observed_supporting_pairs,
-        "missed_predicted_pairs": missed_predicted_pairs,
-        "unexpected_observed_pairs": unexpected_observed_pairs,
-        "frames_used": len(frames),
-        "sweep_direction": "CW" if sweep_direction == 1 else "CCW",
-        "thresholds": {
-            "predicted_bearing_tol_deg": _CI_VALIDATION_PREDICTED_BEARING_TOL_DEG,
-            "observed_dt_tol_ms": _CI_VALIDATION_OBSERVED_DT_TOL_MS,
-            "unexpected_dt_tol_ms": _CI_VALIDATION_UNEXPECTED_DT_TOL_MS,
-            "min_predicted_pairs": _CI_VALIDATION_MIN_PREDICTED_PAIRS,
-            "min_score": _CI_VALIDATION_MIN_SCORE,
-        },
-        "examples": examples,
-    }
 
 
 def _build_selected_lookup(
@@ -4100,7 +3970,6 @@ class ForwardModel:
                     n_observations=n_obs,
                     window_s=0.0,
                     source=source,
-                    coincident_validation=None,
                 )
                 stored = True
             else:

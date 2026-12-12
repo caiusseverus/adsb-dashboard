@@ -63,7 +63,8 @@ def test_resolver_returns_typed_manual_authority_and_metadata():
     assert result.provenance["note"] == "surveyed"
 
 
-def test_resolver_ranks_canonical_automatic_candidates():
+def test_a_leftover_coincident_fix_is_ignored():
+    # Older databases still hold ci_* values; only the frame solver's site is a candidate.
     updated_at = time.time()
     model = _model(
         ci_lat=51.1,
@@ -93,54 +94,12 @@ def test_resolver_ranks_canonical_automatic_candidates():
     candidates = get_radar_position_candidates(model)
     result = resolve_radar_position(model)
 
-    assert [candidate.source for candidate in candidates] == [
-        "coincident_illumination",
-        "fm",
-    ]
-    assert result.source == "coincident_illumination"
+    assert [candidate.source for candidate in candidates] == ["fm"]
+    assert result.source == "fm"
     payload = result.to_payload()
-    assert payload["source"] == "coincident_illumination"
+    assert payload["lat"] == 51.2
     assert payload["authority_eligible"] is True
     assert payload["updated_at"] == updated_at
-    assert payload["config_epoch"] == 7
-    assert payload["provenance"]["n_pairs"] == 8
-
-
-def test_ci_authority_fails_closed_for_stale_missing_or_wrong_epoch_metadata():
-    resolver = RadarPositionResolver(
-        ci_max_age_s=120.0,
-        future_clock_skew_s=5.0,
-        now_fn=lambda: 1000.0,
-    )
-    base = {
-        "ci_lat": 51.0,
-        "ci_lon": -0.1,
-        "ci_cep_m": 500.0,
-        "ci_source": "coincident_intersection",
-        "ci_last_updated": 880.0,
-        "ci_valid": True,
-        "ci_quality": "accepted",
-        "ci_config_epoch": 7,
-        "ci_solve_epoch": 3,
-        "position_config_epoch": 7,
-    }
-
-    assert resolver.resolve(_model(**base)).source == "coincident_illumination"
-    for overrides, reason in (
-        ({"ci_last_updated": 879.999}, "stale"),
-        ({"ci_last_updated": None}, "missing_updated_at"),
-        ({"ci_config_epoch": None}, "config_epoch_mismatch"),
-        ({"ci_config_epoch": 6}, "config_epoch_mismatch"),
-        ({"ci_retired_config_epoch": 7}, "config_epoch_mismatch"),
-        ({"ci_valid": False}, "solver_invalid"),
-        ({"ci_quality": "legacy_unverified"}, "quality_ineligible"),
-        ({"ci_last_updated": 1005.001}, "future_updated_at"),
-        ({"ci_solve_epoch": 0}, "missing_solve_epoch"),
-    ):
-        candidate = resolver.candidates(_model(**(base | overrides)))[0]
-        assert candidate.valid is False
-        assert candidate.provenance["ineligible_reason"] == reason
-        assert resolver.resolve(_model(**(base | overrides))).source == "none"
 
 
 def test_resolver_fails_closed_for_unresolvable_and_invalid_coordinates():
