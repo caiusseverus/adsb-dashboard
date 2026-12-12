@@ -38,6 +38,7 @@ MSG_MULTI_SYNC_STATE = 17  # per-IID multi-aircraft sync refinement state
 MSG_BURST_FIRED_BATCH = 18
 MSG_SITE_FIT          = 19  # one usable site fit of one radar on an IID
 MSG_RADAR_FINGERPRINT = 20  # one radar's pulse spacing and burst shape on an IID
+MSG_RADAR_SYNC        = 21  # the sync of one listed radar on an IID, by radar id
 
 # ---------------------------------------------------------------------------
 # Framing
@@ -185,7 +186,7 @@ def dispatch(payload: bytes) -> dict:
     if msg_type not in (
         MSG_BURST_FIRED, MSG_BURST_FIRED_BATCH, MSG_FRAME_READY, MSG_IID_STATE,
         MSG_SNAPSHOT_RESP, MSG_HEALTH, MSG_FM_FRAME_RESULT, MSG_FM_STATE,
-        MSG_SITE_FIT, MSG_RADAR_FINGERPRINT, MSG_MULTI_SYNC_STATE,
+        MSG_SITE_FIT, MSG_RADAR_FINGERPRINT, MSG_RADAR_SYNC, MSG_MULTI_SYNC_STATE,
         MSG_RADAR_EVENT, MSG_POSITION_UPDATE, MSG_CONFIG_UPDATE,
         MSG_SNAPSHOT_REQ, MSG_RESET_IID, MSG_RADAR_EVENT_BATCH,
     ):
