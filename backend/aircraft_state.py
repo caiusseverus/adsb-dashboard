@@ -832,6 +832,8 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
     ac.lat = round(lat, 5)
     ac.lon = round(lon, 5)
     ac.last_pos_ts = now
+    ac.mlat = False
+    ac.mlat_source = None
     if pos_from_global:
         ac.pos_global = True
         ac.pos_by_ref = False
@@ -1046,39 +1048,32 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             if key[0] == s:
                 del ac._cpr_pairs[key]
 
-    # Position write — gated by MLAT_FUSION mode
-    if config.MLAT_FUSION == "none":
-        # Phase A behaviour: always write, last-write-wins
-        ac.lat = round(lat, 5)
-        ac.lon = round(lon, 5)
-        ac.last_pos_ts = now
-        ac._pos_source = "mlat"
-        _update_range_bearing(ac)
-    elif config.MLAT_FUSION == "kalman":
-        if not is_spike:
+    # Commit the position and its source together, only after fusion accepts it.
+    if config.MLAT_FUSION == "kalman":
+        if is_spike:
+            return False
+        ks = ac.kalman_state
+        if ks is None or (now - ks["ts"]) > 60.0:
+            _kalman_init(ac, lat, lon, now)
+        else:
             quality = ac.mlat_quality_scores.get(source, 1.0)
-            ks = ac.kalman_state
-            if ks is None or (now - ks["ts"]) > 60.0:
-                # First fix or aircraft was silent > 60 s — (re-)initialise
-                _kalman_init(ac, lat, lon, now)
-                ac.lat, ac.lon = round(lat, 5), round(lon, 5)
-            else:
-                estimate = _kalman_update_position(ac, lat, lon, now, quality)
-                if estimate is None:
-                    return False
-                lat_k, lon_k = estimate
-                ac.lat, ac.lon = round(lat_k, 5), round(lon_k, 5)
-            ac.last_pos_ts = now
-            ac._pos_source = "mlat"
-            _update_range_bearing(ac)
-    else:
+            estimate = _kalman_update_position(ac, lat, lon, now, quality)
+            if estimate is None:
+                return False
+            lat, lon = estimate
+    elif config.MLAT_FUSION != "none":
         pos = _select_output_position(ac, lat, lon, is_spike, now)
-        if pos is not None:
-            ac.lat = round(pos[0], 5)
-            ac.lon = round(pos[1], 5)
-            ac.last_pos_ts = now
-            ac._pos_source = "mlat"
-            _update_range_bearing(ac)
+        if pos is None:
+            return False
+        lat, lon = pos
+
+    ac.lat, ac.lon = round(lat, 5), round(lon, 5)
+    ac.last_pos_ts = now
+    ac._pos_source = "mlat"
+    ac.mlat = True
+    if source != "mlat" or ac.mlat_source is None:
+        ac.mlat_source = source
+    _update_range_bearing(ac)
     return not is_spike
 
 
@@ -1224,7 +1219,6 @@ class Aircraft:
     max_altitude: Optional[int] = None    # highest altitude seen this visit
     # MLAT
     has_adsb: bool = False               # True once a DF17 WITHOUT the MLAT timestamp is seen
-                                         # (guarantees a real ADS-B transponder; blocks MLAT tag)
     mlat: bool = False                    # True if position is MLAT-derived (timestamp-confirmed)
     mlat_source: Optional[str] = None    # name of the MLAT server that established the position
     mlat_msg_count: int = 0              # Beast frames with the MLAT timestamp marker
@@ -2767,23 +2761,18 @@ class AircraftState:
             ac.signal_recent_raws.append(raw_signal)
             ac.signal = average_raw_signals_to_dbfs(ac.signal_recent_raws)
         if mlat:
-            # MLAT-timestamp frame.  Only tag if we haven't confirmed a real ADS-B
-            # transponder: some clients stamp ALL forwarded messages (including genuine
-            # ADS-B DF17) with the MLAT marker.  has_adsb (set below by non-MLAT DF17)
-            # acts as the tiebreak.
-            if not ac.has_adsb:
+            ac.mlat_msg_count += 1
+            # Before the first position, use the stream as a provisional tag.
+            # Once positioned, only an accepted fix can change the source.
+            if ac._pos_source is None and not ac.has_adsb:
                 ac.mlat = True
-                # Prefer a named server source over the auto-detected "mlat" label.
                 if mlat_source != "mlat" or ac.mlat_source is None:
                     ac.mlat_source = mlat_source
-            ac.mlat_msg_count += 1
         elif df == 17:
-            # Non-MLAT-timestamp DF17 = genuine ADS-B transponder.  This is the only
-            # frame type we can be sure is NOT an MLAT injection (synthesized MLAT
-            # frames always carry the MLAT timestamp; real transponders never do).
             ac.has_adsb = True
-            ac.mlat = False
-            ac.mlat_source = None
+            if ac._pos_source is None:
+                ac.mlat = False
+                ac.mlat_source = None
 
         # Track unique aircraft seen today; reset sets at midnight.
         # Use ordinal day to avoid constructing an ISO date string on every message.
