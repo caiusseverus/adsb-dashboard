@@ -23,3 +23,13 @@ export function describeEventLosses(losses) {
     detail: parts.join(' · '),
   }
 }
+
+// Radar is off when the worker is not connected: say why. Older backends do
+// not report availability, and are taken to be fine.
+export function describeRadarOff(radarCore) {
+  if (!radarCore || radarCore.available !== false) return null
+  return {
+    title: 'Radar is off',
+    detail: `${radarCore.unavailable_reason || 'the radar worker is not connected'}. The rest of the dashboard carries on; radar resumes when the worker is back.`,
+  }
+}

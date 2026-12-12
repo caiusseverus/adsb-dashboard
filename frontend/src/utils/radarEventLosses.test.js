@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describeEventLosses } from './radarEventLosses.js'
+import { describeEventLosses, describeRadarOff } from './radarEventLosses.js'
 
 const none = {
   radar_events_total: 0, decoder_queue_messages: 0, radar_queue_events: 0,
@@ -35,4 +35,13 @@ test('the radar page polls status once, above the per-IID workspace', () => {
   assert.match(root, /useRadarStatus\(\)/)
   assert.match(root, /<EventLossNotice losses=\{eventLosses\} \/>/)
   assert.match(root, /receiverPosition=\{receiverPosition\}/)
+})
+
+test('says why radar is off, and nothing while it is on', () => {
+  assert.equal(describeRadarOff(null), null)
+  assert.equal(describeRadarOff({ available: true }), null)
+  assert.equal(describeRadarOff({}), null, 'an older backend reports no availability')
+  const off = describeRadarOff({ available: false, unavailable_reason: 'radar-core binary not found; next restart in 80 s' })
+  assert.equal(off.title, 'Radar is off')
+  assert.match(off.detail, /^radar-core binary not found; next restart in 80 s\. The rest of the dashboard carries on/)
 })
