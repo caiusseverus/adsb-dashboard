@@ -114,3 +114,22 @@ func TestARadarListTellsTheSearchWhatIsKnown(t *testing.T) {
 		t.Fatal("a cleared list knows nothing")
 	}
 }
+
+func TestASearchOnTooLittleDataDoesNotSettleACode(t *testing.T) {
+	s := newFamilyShadow(filepath.Join(t.TempDir(), "fit.ndjson"), "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	// A minute of one radar: enough bursts to search, too few turns to fit.
+	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 60, base)
+	s.setKnown(7, &knownRadars{periods: []float64{4.0}})
+	now := base.Add(time.Minute)
+	s.prepare(7, famRx, now)
+	if len(s.queue) != 0 {
+		t.Skipf("the minute was enough to fit (%d jobs): this test needs a search that skips", len(s.queue))
+	}
+	if s.settled[7] {
+		t.Fatal("settled on a search that fitted nothing")
+	}
+	if s.iids[7].nextDue.After(now.Add(famInterval)) {
+		t.Fatalf("next search pushed out to %v", s.iids[7].nextDue.Sub(now))
+	}
+}
