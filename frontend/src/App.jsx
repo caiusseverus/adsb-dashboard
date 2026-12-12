@@ -5,6 +5,8 @@ import MessageRateChart from './components/MessageRateChart'
 import AircraftTable from './components/AircraftTable'
 import AircraftDetailPanel from './components/AircraftDetailPanel'
 import styles from './App.module.css'
+import { useWatchlist } from './hooks/useWatchlist'
+import WatchReturns from './components/WatchReturns'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
 // Recharts) are only fetched when the user first visits that tab.
@@ -47,6 +49,21 @@ export default function App() {
   }, [])
 
   const [selectedIcao, setSelectedIcao] = useState(null)
+  const [exploreFilters, setExploreFilters] = useState(null)
+  const watch = useWatchlist(tab, !!selectedIcao)
+  const tabsRef = useRef(null)
+  useEffect(() => {
+    if (tab !== 'sightings') setExploreFilters(null)
+    const nav = tabsRef.current
+    const active = nav.querySelector('.' + styles.tabActive)
+    if (!active) return
+    const observer = new ResizeObserver(() => {
+      nav.scrollLeft = active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2
+    })
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [tab])
+
   const [selectedVisitTs, setSelectedVisitTs] = useState(null)
   const [coverageIcao, setCoverageIcao] = useState('')
   const [notableRefreshKey, setNotableRefreshKey] = useState(0)
@@ -127,13 +144,13 @@ export default function App() {
   }, [])
 
   return (
-    <div className={styles.layout}>
+    <div className={tab === 'fleet' || tab === 'sightings' ? styles.reportLayout : styles.layout}>
       <header className={styles.header}>
         <div className={styles.title}>
           <span className={styles.titleIcon}>📡</span>
           ADS-B Dashboard
         </div>
-        <nav className={styles.tabs}>
+        <nav ref={tabsRef} className={styles.tabs} aria-label="Dashboard pages">
           <button
             className={tab === 'live' ? styles.tabActive : styles.tab}
             onClick={() => setTab('live')}
@@ -209,6 +226,8 @@ export default function App() {
           {(tab === 'map' || tab === 'sky') && replay ? 'Replay' : connected ? '● Live' : '○ Reconnecting…'}
         </span>
       </header>
+      <WatchReturns entries={watch.entries} aircraft={connected ? snapshot?.aircraft : null}
+        onSelect={handleSelectIcao} />
 
       {tab === 'live' && (
         <main className={styles.main}>
@@ -234,13 +253,18 @@ export default function App() {
           onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
         {tab === 'map' && !replay && <MapPage onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos} />}
         {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
-        {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey} />}
+        {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
+          exploreFilters={exploreFilters} watch={watch} onSettings={() => setTab('settings')} />}
         {tab === 'receiver' && <ReceiverPage snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
         {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}
         {tab === 'flow' && <FlowMapPage />}
-        {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} />}
+        {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} onExplore={filters => {
+          setExploreFilters(filters)
+          setTab('sightings')
+          window.scrollTo(0, 0)
+        }} />}
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}
         {tab === 'sky' && !replay && <SkyView onReplay={() => openReplay(null, 'sky')} snapshot={snapshot} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />}
         {tab === 'positionqa' && debugMode && <PositionQualityPage />}

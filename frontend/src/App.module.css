@@ -4,7 +4,13 @@
   flex-direction: column;
 }
 
+.reportLayout {
+  min-height: 100vh;
+}
+
 .header {
+  gap: .75rem;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -34,6 +40,9 @@
 .offline { color: #f85149; font-size: 0.85rem; font-weight: 500; }
 
 .tabs {
+  position: relative;
+  min-width: 0;
+  overflow-x: auto;
   display: flex;
   gap: 2px;
   background: #0b0c10;
@@ -42,6 +51,8 @@
 }
 
 .tab, .tabActive {
+  flex: none;
+  white-space: nowrap;
   padding: 0.3rem 0.9rem;
   border-radius: 4px;
   font-size: 0.85rem;
@@ -53,11 +64,12 @@
 
 .tab {
   background: transparent;
-  color: #484f58;
+  color: #a1afbe;
 }
 
 .tab:hover {
-  color: #8b949e;
+  color: #e6edf3;
+  background: #21262d;
 }
 
 .tabActive {
@@ -81,4 +93,16 @@
   text-align: center;
   color: #484f58;
   font-size: 1rem;
+}
+
+.title, .live, .offline { white-space: nowrap; }
+.tabs button:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
+@media (min-width: 761px) and (max-width: 1600px) {
+  .tab, .tabActive { padding-inline: .45rem; }
+}
+@media (max-width: 760px) {
+  .header { padding: .45rem .6rem; flex-wrap: wrap; gap: .35rem; }
+  .title { font-size: .97rem; }
+  .tabs { order: 3; width: 100%; }
+  .tab, .tabActive { padding: .55rem .8rem; }
 }

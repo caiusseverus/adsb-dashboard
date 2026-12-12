@@ -273,7 +273,7 @@ async def fleet_types_table(
     if group_by == "manufacturer":
         # Fetch all type_codes and group in Python so we can normalise manufacturer names
         raw, user_overrides = await asyncio.gather(
-            asyncio.to_thread(stats_db.query_fleet_all_type_codes, ts, military, search),
+            asyncio.to_thread(stats_db.query_fleet_all_type_codes, ts, military),
             asyncio.to_thread(stats_db.get_all_type_manufacturer_overrides),
         )
         # Aggregate by canonical manufacturer
@@ -290,7 +290,12 @@ async def fleet_types_table(
                 g["last_seen"] = row["last_seen"]
 
         all_items = []
+        needle = (search or "").strip().casefold()
         for g in groups.values():
+            if needle and needle not in g["group_key"].casefold() and not any(
+                needle in code.casefold() for code in g["type_codes_set"]
+            ):
+                continue
             g["type_codes"] = ",".join(sorted(g["type_codes_set"]))
             del g["type_codes_set"]
             all_items.append(g)
@@ -303,17 +308,16 @@ async def fleet_types_table(
             "flights":    lambda r: r["flights"],
             "last_seen":  lambda r: r["last_seen"] or 0,
         }.get(sort_col, lambda r: r["airframes"])
+        all_items.sort(key=lambda r: r["group_key"])
         all_items.sort(key=key_fn, reverse=reverse)
 
         total = len(all_items)
         items = all_items[offset: offset + limit]
 
-        # Enrich: WTC from first type code in group
+        # A manufacturer can cover several wake categories.
         for row in items:
-            tc = row["type_codes"].split(",")[0].strip() if row["type_codes"] else None
-            ti = enrichment.db.get_type_info(tc) if tc else None
-            row["type_name"] = None  # no single type name for a manufacturer group
-            row["wtc"]       = ti.get("wtc") if ti else None
+            row["type_name"] = None
+            row["wtc"] = None
     else:
         items, total = await asyncio.to_thread(
             stats_db.query_fleet_types_table,
@@ -331,12 +335,14 @@ async def fleet_types_table(
 @router.get("/type_airframes")
 async def fleet_type_airframes(
     type_codes: str = Query(..., max_length=2000),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     since: Optional[int] = Query(None, ge=1),
     military: Optional[int] = Query(None, ge=0, le=1),
 ) -> list[dict]:
     codes = [c.strip() for c in type_codes.split(",") if c.strip()]
     rows = await asyncio.to_thread(
-        stats_db.query_fleet_type_airframes, codes, _since_ts(since), military
+        stats_db.query_fleet_type_airframes, codes, _since_ts(since), military, limit, offset
     )
     for row in rows:
         row["operator_display"] = format_operator(row["operator"])
