@@ -1,6 +1,6 @@
 .map {
   isolation: isolate; /* keeps Leaflet's layers below the page header */
-  height: 420px;
+  height: clamp(420px, 60vh, 760px);
   margin-bottom: 0.75rem;
   border: 1px solid #21262d;
   border-radius: 8px;
