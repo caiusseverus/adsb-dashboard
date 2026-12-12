@@ -866,3 +866,91 @@ def test_range_distribution_reads_today_once_across_windows(db, monkeypatch):
     ranges = db.query_distributions()["range"]
     assert [ranges[key]["n"] for key in ("1d", "7d", "30d", "365d")] == [1, 2, 3, 4]
     assert sum("FROM coverage_samples" in sql for sql in statements) == 1
+
+
+def test_traffic_profile_utc_window_and_gaps(db):
+    start = 20000 * 86400
+    with db._connect() as conn:
+        conn.executemany("""
+            INSERT INTO minute_stats (ts, msg_min, msg_max, msg_mean, ac_total, ac_civil, ac_military)
+            VALUES (?, 1, 10, 5, ?, 1, 1)
+        """, [(start + offset, n) for n, offset in enumerate(
+            [-28 * 86400 - 60, -28 * 86400, 0, 840, 1800, 86400]
+        )])
+    rows = db.query_traffic_profile(start)
+    assert [r["start"] for r in rows] == [start - 28 * 86400, start, start + 1800]
+    assert rows[1] == dict(start=start, minutes=2, aircraft=5, peak=3, military=2, rate_sum=10)
+
+
+def test_aircraft_heatmaps_average_over_observed_minutes(db):
+    from datetime import timedelta
+
+    start = (datetime.now(timezone.utc) - timedelta(days=1)).replace(
+        hour=9, minute=0, second=0, microsecond=0,
+    )
+    ts = int(start.timestamp())
+    with db._connect() as conn:
+        conn.executemany("""
+            INSERT INTO minute_stats (ts,msg_min,msg_max,msg_mean,ac_total,ac_civil,ac_military)
+            VALUES (?,0,0,0,?,?,0)
+        """, [(ts, 3, 3), (ts + 60, 1, 1), (ts + 180, 0, 0)])
+        conn.executemany("INSERT INTO minute_type_counts VALUES (?,?,?)", [
+            (ts, 'A320', 2), (ts, 'A321', 1), (ts + 60, 'A320', 1),
+            (ts + 120, 'A320', 100),  # no corresponding minute_stats observation
+        ])
+        conn.execute("INSERT INTO minute_operator_counts VALUES (?, 'Airline', 2)", (ts,))
+        conn.executemany("""
+            INSERT INTO aircraft_registry (icao,first_seen,last_seen,type_code,type_category)
+            VALUES (?,0,0,?,'L2J')
+        """, [('abc001', 'A320'), ('abc002', 'A320'), ('abc003', 'A321')])
+
+    expected = [{"day": start.date().isoformat(), "bucket": 9, "value": 1.33, "observed_minutes": 3}]
+    assert db.query_heatmap('ac_total', 2, 60) == expected
+    assert db.query_heatmap_group(['A320', 'A321'], days=2, bucket_mins=60) == expected
+    assert db.query_heatmap_group(category_prefix="L2", days=2, bucket_mins=60) == expected
+    assert db.query_heatmap_type('A320', 2, 60) == [dict(expected[0], value=1)]
+    assert db.query_heatmap_operator('Airline', 2, 60) == [dict(expected[0], value=0.67)]
+    assert db.query_heatmap_operator('Other', 2, 15) == [dict(expected[0], bucket=36, value=0)]
+    assert db.query_heatmap('ac_total', 1, 60) == []
+
+
+def test_utc_history_windows(db, monkeypatch):
+    import db as db_module
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2024, 3, 31, 15, tzinfo=tz)
+
+    monkeypatch.setattr(db_module, "datetime", FrozenDatetime)
+    assert db_module._calendar_cutoff(1) == "2024-02-26"  # Monday of leap day week
+    assert db_module._calendar_cutoff(24) == "2022-03-28"
+    with db._connect() as conn:
+        conn.executemany("INSERT INTO day_stats (date,ac_peak) VALUES (?,1)", [
+            ("2022-03-27",), ("2022-03-28",),
+        ])
+        conn.executemany("INSERT INTO daily_aircraft_seen (date,icao) VALUES (?, 'abc000')", [
+            ("2024-03-01",), ("2024-03-02",), ("2024-03-31",), ("2024-04-01",),
+        ])
+    assert db.query_calendar('ac_peak', 24) == [{"date": "2022-03-28", "value": 1}]
+    assert [r["date"] for r in db.query_trend(30)] == ["2024-03-02", "2024-03-31"]
+
+
+def test_calendar_group_includes_observed_days_with_no_matches(db):
+    from datetime import timedelta
+
+    today = datetime.now(timezone.utc).date()
+    first = (today - timedelta(days=2)).isoformat()
+    last = today.isoformat()
+    with db._connect() as conn:
+        conn.executemany("""
+            INSERT INTO aircraft_registry (icao,first_seen,last_seen,type_code,type_category,military)
+            VALUES (?,0,0,?,?,?)
+        """, [('abc001', 'A320', 'L2J', 0), ('abc002', 'C130', 'L4T', 1)])
+        conn.executemany("INSERT INTO daily_aircraft_seen (date,icao) VALUES (?,?)", [
+            (first, 'abc001'), (last, 'abc001'), (last, 'abc002'),
+        ])
+    expected = [{"date": first, "value": 0}, {"date": last, "value": 1}]
+    assert db.query_calendar_group(1, ['C130']) == expected
+    assert db.query_calendar_group(1, category_prefix="L4") == expected
+    assert db.query_military_aircraft_per_day(1) == expected

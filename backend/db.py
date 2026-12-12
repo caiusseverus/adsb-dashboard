@@ -5,6 +5,7 @@ Stores per-minute stats, per-day rollups, aircraft registry with notable flags.
 All public methods are synchronous and safe to call via asyncio.to_thread().
 """
 
+import calendar
 import json
 import logging
 import math
@@ -29,6 +30,15 @@ _LOCK_RETRY_ATTEMPTS = 5
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
+
+
+def _calendar_cutoff(months: int) -> str:
+    """Match the UTC calendar grid, including its first partial week."""
+    today = datetime.now(timezone.utc).date()
+    year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
+    day = min(today.day, calendar.monthrange(year, month + 1)[1])
+    start = date(year, month + 1, day)
+    return (start - timedelta(days=start.weekday())).isoformat()
 
 
 def _raw_signal_to_dbfs(raw: float | int | None) -> float | None:
@@ -1593,62 +1603,57 @@ class StatsDB:
     # History queries (called via asyncio.to_thread from history.py)
     # ------------------------------------------------------------------
 
-    def query_heatmap(self, col: str, days: int, bucket_mins: int = 15) -> list[dict]:
-        cutoff = int(
-            (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
-        )
-        bucket_secs = bucket_mins * 60
+    def _aircraft_heatmap(
+        self, days: int, bucket_mins: int, minute_value: str, params: tuple = (),
+    ) -> list[dict]:
+        """Average over completed observations, excluding minutes with no stats.
+
+        Filtered counts are sparse. Look up each observed minute using the
+        (ts, type_code/operator) key and count absent matches as zero.
+        """
+        now = datetime.now(timezone.utc)
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
         with self._connect() as conn:
             rows = conn.execute(f"""
-                SELECT date(ts, 'unixepoch')    AS day,
-                       (ts % 86400) / {bucket_secs} AS bucket,
-                       AVG({col})               AS value
-                FROM minute_stats
-                WHERE ts >= ?
+                SELECT date(m.ts, 'unixepoch') AS day,
+                       (m.ts % 86400) / ? AS bucket,
+                       AVG(COALESCE({minute_value}, 0)) AS value,
+                       COUNT(*) AS observed_minutes
+                FROM minute_stats m
+                WHERE m.ts >= ? AND m.ts <= ?
                 GROUP BY day, bucket
                 ORDER BY day, bucket
-            """, (cutoff,)).fetchall()
-        return [{"day": r["day"], "bucket": r["bucket"], "value": round(r["value"] or 0, 2)}
-                for r in rows]
+            """, (bucket_mins * 60, *params, int(start.timestamp()), int(now.timestamp()))).fetchall()
+        return [{**dict(row), "value": round(row["value"], 2)} for row in rows]
+
+    def query_traffic_profile(self, day_start: int) -> list[dict]:
+        """Quarter-hour totals for a UTC day and four prior weeks, excluding gaps."""
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT (ts / 900) * 900 AS start, COUNT(*) AS minutes,
+                       SUM(ac_total) AS aircraft, MAX(ac_total) AS peak,
+                       SUM(ac_military) AS military, SUM(msg_mean) AS rate_sum
+                FROM minute_stats
+                WHERE ts >= ? AND ts < ?
+                GROUP BY start ORDER BY start
+            """, (day_start - 28 * 86400, day_start + 86400)).fetchall()
+        return [dict(row) for row in rows]
+
+    def query_heatmap(self, col: str, days: int, bucket_mins: int = 15) -> list[dict]:
+        return self._aircraft_heatmap(days, bucket_mins, col)
 
     def query_heatmap_type(self, type_code: str, days: int, bucket_mins: int = 15) -> list[dict]:
-        cutoff = int(
-            (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
-        )
-        bucket_secs = bucket_mins * 60
-        with self._connect() as conn:
-            rows = conn.execute(f"""
-                SELECT date(ts, 'unixepoch')    AS day,
-                       (ts % 86400) / {bucket_secs} AS bucket,
-                       MAX(count)               AS value
-                FROM minute_type_counts
-                WHERE ts >= ? AND type_code = ?
-                GROUP BY day, bucket
-                ORDER BY day, bucket
-            """, (cutoff, type_code)).fetchall()
-        return [{"day": r["day"], "bucket": r["bucket"], "value": r["value"] or 0}
-                for r in rows]
+        return self.query_heatmap_group([type_code], days=days, bucket_mins=bucket_mins)
 
     def query_heatmap_operator(self, operator: str, days: int, bucket_mins: int = 15) -> list[dict]:
-        cutoff = int(
-            (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+        return self._aircraft_heatmap(
+            days, bucket_mins,
+            "(SELECT count FROM minute_operator_counts WHERE ts = m.ts AND operator = ?)",
+            (operator,),
         )
-        bucket_secs = bucket_mins * 60
-        with self._connect() as conn:
-            rows = conn.execute(f"""
-                SELECT date(ts, 'unixepoch')    AS day,
-                       (ts % 86400) / {bucket_secs} AS bucket,
-                       MAX(count)               AS value
-                FROM minute_operator_counts
-                WHERE ts >= ? AND operator = ?
-                GROUP BY day, bucket
-                ORDER BY day, bucket
-            """, (cutoff, operator)).fetchall()
-        return [{"day": r["day"], "bucket": r["bucket"], "value": r["value"] or 0}
-                for r in rows]
 
     def query_calendar(self, col: str, months: int) -> list[dict]:
-        cutoff = (date.today() - timedelta(days=months * 30)).isoformat()
+        cutoff = _calendar_cutoff(months)
         with self._connect() as conn:
             rows = conn.execute(f"""
                 SELECT date, {col} AS value
@@ -1659,7 +1664,8 @@ class StatsDB:
         return [{"date": r["date"], "value": r["value"] or 0} for r in rows]
 
     def query_trend(self, days: int) -> list[dict]:
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        today = datetime.now(timezone.utc).date()
+        cutoff = (today - timedelta(days=days - 1)).isoformat()
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT
@@ -1670,10 +1676,10 @@ class StatsDB:
                     COUNT(DISTINCT CASE WHEN das.mlat = 1                  THEN das.icao END)   AS mlat
                 FROM daily_aircraft_seen das
                 LEFT JOIN aircraft_registry ar ON ar.icao = das.icao
-                WHERE das.date >= ?
+                WHERE das.date BETWEEN ? AND ?
                 GROUP BY das.date
                 ORDER BY das.date
-            """, (cutoff,)).fetchall()
+            """, (cutoff, today.isoformat())).fetchall()
         return [{"date": r["date"], "total": r["total"],
                  "civil": r["civil"], "military": r["military"], "mlat": r["mlat"]}
                 for r in rows]
@@ -1781,39 +1787,20 @@ class StatsDB:
         days: int = 30,
         bucket_mins: int = 15,
     ) -> list[dict]:
-        """Hourly/15-min heatmap of aircraft count for a type group."""
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-        bucket_secs = bucket_mins * 60
-        with self._connect() as conn:
-            if category_prefix:
-                rows = conn.execute(f"""
-                    SELECT date(ts, 'unixepoch')      AS day,
-                           (ts % 86400) / {bucket_secs} AS bucket,
-                           SUM(count)                 AS value
-                    FROM minute_type_counts
-                    WHERE ts >= ?
-                      AND type_code IN (
-                          SELECT DISTINCT type_code FROM aircraft_registry
-                          WHERE type_category LIKE ?
-                      )
-                    GROUP BY day, bucket
-                    ORDER BY day, bucket
-                """, (cutoff, category_prefix + '%')).fetchall()
-            elif type_codes:
-                placeholders = ','.join('?' * len(type_codes))
-                rows = conn.execute(f"""
-                    SELECT date(ts, 'unixepoch')      AS day,
-                           (ts % 86400) / {bucket_secs} AS bucket,
-                           SUM(count)                 AS value
-                    FROM minute_type_counts
-                    WHERE ts >= ? AND type_code IN ({placeholders})
-                    GROUP BY day, bucket
-                    ORDER BY day, bucket
-                """, [cutoff] + list(type_codes)).fetchall()
-            else:
-                return []
-        return [{"day": r["day"], "bucket": r["bucket"], "value": r["value"] or 0}
-                for r in rows]
+        """Sum matching types within each minute before taking the bucket mean."""
+        if category_prefix:
+            codes = "SELECT type_code FROM aircraft_registry WHERE type_category LIKE ?"
+            params = (category_prefix + '%',)
+        elif type_codes:
+            codes = ','.join('?' for _ in type_codes)
+            params = tuple(type_codes)
+        else:
+            return []
+        return self._aircraft_heatmap(
+            days, bucket_mins,
+            f"(SELECT SUM(count) FROM minute_type_counts WHERE ts = m.ts AND type_code IN ({codes}))",
+            params,
+        )
 
     def query_heatmap_df(self, df: int | None, days: int, bucket_mins: int = 60) -> list[dict]:
         """Hourly/15-min heatmap of message count. df=None sums all DF types."""
@@ -1861,7 +1848,7 @@ class StatsDB:
 
     def query_new_aircraft_per_day(self, months: int) -> list[dict]:
         """Count of aircraft first seen on each day."""
-        cutoff = (date.today() - timedelta(days=months * 30)).isoformat()
+        cutoff = _calendar_cutoff(months)
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT date(first_seen, 'unixepoch') AS date, COUNT(*) AS value
@@ -1872,34 +1859,32 @@ class StatsDB:
             """, (cutoff,)).fetchall()
         return [{"date": r["date"], "value": r["value"]} for r in rows]
 
-    def query_military_aircraft_per_day(self, months: int) -> list[dict]:
-        """Count of unique military aircraft seen each day."""
-        cutoff = (date.today() - timedelta(days=months * 30)).isoformat()
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT das.date, COUNT(*) AS value
-                FROM daily_aircraft_seen das
-                JOIN aircraft_registry ar ON das.icao = ar.icao
-                WHERE das.date >= ? AND ar.military = 1
-                GROUP BY das.date
-                ORDER BY das.date
-            """, (cutoff,)).fetchall()
-        return [{"date": r["date"], "value": r["value"]} for r in rows]
+    def _daily_matching_aircraft(
+        self, months: int, condition: str, params: tuple = (),
+    ) -> list[dict]:
+        """Keep zero matches on observed dates, leaving unrecorded days absent.
 
-    def query_notable_sightings_per_day(self, months: int) -> list[dict]:
-        """Count of unique notable aircraft seen each day."""
-        cutoff = (date.today() - timedelta(days=months * 30)).isoformat()
+        Each (date, icao) occurs once and the registry has a single row per ICAO.
+        """
+        cutoff = _calendar_cutoff(months)
         with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT das.date, COUNT(*) AS value
+            rows = conn.execute(f"""
+                SELECT das.date, COUNT(CASE WHEN {condition} THEN 1 END) AS value
                 FROM daily_aircraft_seen das
                 JOIN aircraft_registry ar ON das.icao = ar.icao
                 WHERE das.date >= ?
-                  AND (ar.foreign_military OR ar.interesting OR ar.rare OR ar.first_seen_flag)
                 GROUP BY das.date
                 ORDER BY das.date
-            """, (cutoff,)).fetchall()
-        return [{"date": r["date"], "value": r["value"]} for r in rows]
+            """, (*params, cutoff)).fetchall()
+        return [dict(row) for row in rows]
+
+    def query_military_aircraft_per_day(self, months: int) -> list[dict]:
+        return self._daily_matching_aircraft(months, "ar.military = 1")
+
+    def query_notable_sightings_per_day(self, months: int) -> list[dict]:
+        return self._daily_matching_aircraft(
+            months, "ar.foreign_military OR ar.interesting OR ar.rare OR ar.first_seen_flag",
+        )
 
     def query_receiver_baseline(self) -> list[dict]:
         """30-day rolling baseline: average ac_total and msg_mean by hour-of-day (0–23)."""
@@ -2536,30 +2521,16 @@ class StatsDB:
         category_prefix: str | None = None,
     ) -> list[dict]:
         """Daily count of unique aircraft from a type group (by type codes or category prefix)."""
-        cutoff = (date.today() - timedelta(days=months * 30)).isoformat()
-        with self._connect() as conn:
-            if category_prefix:
-                rows = conn.execute("""
-                    SELECT das.date, COUNT(DISTINCT das.icao) AS value
-                    FROM daily_aircraft_seen das
-                    JOIN aircraft_registry ar ON das.icao = ar.icao
-                    WHERE das.date >= ? AND ar.type_category LIKE ?
-                    GROUP BY das.date
-                    ORDER BY das.date
-                """, (cutoff, category_prefix + '%')).fetchall()
-            elif type_codes:
-                placeholders = ','.join('?' * len(type_codes))
-                rows = conn.execute(f"""
-                    SELECT das.date, COUNT(DISTINCT das.icao) AS value
-                    FROM daily_aircraft_seen das
-                    JOIN aircraft_registry ar ON das.icao = ar.icao
-                    WHERE das.date >= ? AND ar.type_code IN ({placeholders})
-                    GROUP BY das.date
-                    ORDER BY das.date
-                """, [cutoff] + list(type_codes)).fetchall()
-            else:
-                return []
-        return [{"date": r["date"], "value": r["value"]} for r in rows]
+        if category_prefix:
+            return self._daily_matching_aircraft(
+                months, "ar.type_category LIKE ?", (category_prefix + '%',),
+            )
+        if type_codes:
+            placeholders = ','.join('?' for _ in type_codes)
+            return self._daily_matching_aircraft(
+                months, f"ar.type_code IN ({placeholders})", tuple(type_codes),
+            )
+        return []
 
     def query_polar_bins(self, days: int, bearing_sectors: int = 32) -> dict:
         """Bin coverage samples into a polar grid for heatmap rendering.

@@ -1,4 +1,5 @@
-import { useState, useEffect, useId } from 'react'
+import { useHistoryData } from './useHistoryData'
+import { useState, useId } from 'react'
 import {
   ComposedChart,
   Area,
@@ -11,7 +12,6 @@ import {
 } from 'recharts'
 import styles from './TrendChart.module.css'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const DAY_OPTIONS = [30, 90, 180, 365]
 
 function formatDate(dateStr) {
@@ -40,19 +40,13 @@ export default function TrendChart() {
   const uid = useId()
   const gradId = `totalGrad-${uid}`
   const [days, setDays] = useState(90)
-  const [data, setData] = useState([])
-  const [loading, setLoading] = useState(true)
-
-  useEffect(() => {
-    setLoading(true)
-    fetch(`${API_BASE}/api/history/trend?days=${days}`)
-      .then(r => r.json())
-      .then(d => {
-        setData(d.map(row => ({ ...row, time: formatDate(row.date) })))
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [days])
+  const { data: rows = [], today, loading, error, retry } = useHistoryData(`/api/history/trend?days=${days}`)
+  // Leave gaps where the receiver supplied no daily record.
+  const byDate = new Map(rows.map(row => [row.date, row]))
+  const data = rows.length ? Array.from({ length: days }, (_, i) => {
+    const date = new Date(today - (days - 1 - i) * 86400000).toISOString().slice(0, 10)
+    return { ...byDate.get(date), time: formatDate(date) }
+  }) : []
 
   return (
     <div className={styles.container}>
@@ -69,7 +63,9 @@ export default function TrendChart() {
         </div>
       </div>
 
-      {loading ? (
+      {error ? (
+        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
+      ) : loading ? (
         <div className={styles.empty}>Loading…</div>
       ) : data.length === 0 ? (
         <div className={styles.empty}>No data yet.</div>

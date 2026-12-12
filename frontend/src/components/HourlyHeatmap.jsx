@@ -1,10 +1,11 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { navigateHeatmap } from './heatmapNavigation'
+import { useHistoryData } from './useHistoryData'
+import { useState, useRef, useMemo } from 'react'
 import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
 import { cellColor } from '../utils/format'
 import { loadHeatmapOptions } from '../utils/heatmapOptions'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const DAYS = 30
 const GRID_HEIGHT = 480  // px — fixed regardless of bucket size
 
@@ -25,21 +26,12 @@ function formatBucket(bucket, bucketMins) {
   return `${String(Math.floor(totalMins / 60)).padStart(2, '0')}:${String(totalMins % 60).padStart(2, '0')}`
 }
 
-function buildDayList() {
-  const days = []
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  for (let i = DAYS - 1; i >= 0; i--) {
-    const d = new Date(today)
-    d.setDate(d.getDate() - i)
-    days.push(d.toISOString().slice(0, 10))
-  }
-  return days
+function buildDayList(today) {
+  return Array.from({ length: DAYS }, (_, i) =>
+    new Date(today - (DAYS - 1 - i) * 86400000).toISOString().slice(0, 10))
 }
 
-
-
-export default function HourlyHeatmap() {
+export default function HourlyHeatmap({ onSelectTime }) {
   const [metric, setMetric]         = useState('ac_total')
   const [bucketMins, setBucketMins] = useState(15)
   const [group, setGroup]           = useState(null)
@@ -48,36 +40,9 @@ export default function HourlyHeatmap() {
   const [typeInput, setTypeInput]   = useState('')
   const [opInput, setOpInput]       = useState('')
   const [options, setOptions]       = useState({ types: [], operators: [] })
-  const [data, setData]             = useState([])
-  const [loading, setLoading]       = useState(true)
   const [tooltip, setTooltip]       = useState(null)
   const containerRef = useRef(null)
-
-  // Recompute day list at midnight so overnight sessions show correct labels.
-  // dateKey changes at midnight, invalidating the memos below.
-  const [dateKey, setDateKey] = useState(() => new Date().toDateString())
-  useEffect(() => {
-    const now = new Date()
-    const msUntilMidnight =
-      (24 - now.getHours()) * 3_600_000
-      - now.getMinutes() * 60_000
-      - now.getSeconds() * 1_000
-      - now.getMilliseconds()
-    const id = setTimeout(() => setDateKey(new Date().toDateString()), msUntilMidnight)
-    return () => clearTimeout(id)
-  }, [dateKey])
-
-  const allDays = useMemo(() => buildDayList(), [dateKey])
-  const dayLabels = useMemo(() => allDays.map((d, i) => {
-    const parsed = new Date(d + 'T00:00:00Z')
-    if (i === 0 || parsed.getDate() === 1) {
-      return parsed.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
-    }
-    if (i % 7 === 0) {
-      return parsed.toLocaleDateString(undefined, { day: 'numeric', timeZone: 'UTC' })
-    }
-    return ''
-  }), [allDays])
+  const [focused, setFocused] = useState(null)
 
   function handleFilterFocus() {
     loadHeatmapOptions().then(setOptions).catch(() => {})
@@ -87,51 +52,52 @@ export default function HourlyHeatmap() {
   const filterMode = typeCode ? 'type' : operator ? 'operator' : group ? 'group' : 'metric'
 
   // Fetch heatmap data whenever any param changes
-  useEffect(() => {
-    setLoading(true)
-    let url
-    if (filterMode === 'type') {
-      url = `${API_BASE}/api/history/heatmap/type?type_code=${encodeURIComponent(typeCode)}&days=${DAYS}&bucket=${bucketMins}`
-    } else if (filterMode === 'operator') {
-      url = `${API_BASE}/api/history/heatmap/operator?operator=${encodeURIComponent(operator)}&days=${DAYS}&bucket=${bucketMins}`
-    } else if (filterMode === 'group') {
-      const q = group.category
-        ? `category=${encodeURIComponent(group.category)}`
-        : `types=${encodeURIComponent(group.types.join(','))}`
-      url = `${API_BASE}/api/history/heatmap/group?${q}&days=${DAYS}&bucket=${bucketMins}`
-    } else {
-      url = `${API_BASE}/api/history/heatmap?metric=${metric}&days=${DAYS}&bucket=${bucketMins}`
+  let url
+  if (filterMode === 'type') {
+    url = `/api/history/heatmap/type?type_code=${encodeURIComponent(typeCode)}&days=${DAYS}&bucket=${bucketMins}`
+  } else if (filterMode === 'operator') {
+    url = `/api/history/heatmap/operator?operator=${encodeURIComponent(operator)}&days=${DAYS}&bucket=${bucketMins}`
+  } else if (filterMode === 'group') {
+    const q = group.category
+      ? `category=${encodeURIComponent(group.category)}`
+      : `types=${encodeURIComponent(group.types.join(','))}`
+    url = `/api/history/heatmap/group?${q}&days=${DAYS}&bucket=${bucketMins}`
+  } else {
+    url = `/api/history/heatmap?metric=${metric}&days=${DAYS}&bucket=${bucketMins}`
+  }
+  const { data = [], today, loading, error, retry } = useHistoryData(url)
+
+  const allDays = useMemo(() => buildDayList(today), [today])
+  const dayLabels = useMemo(() => allDays.map((d, i) => {
+    const parsed = new Date(d + 'T00:00:00Z')
+    if (i === 0 || parsed.getUTCDate() === 1) {
+      return parsed.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
     }
-    fetch(url)
-      .then(r => r.json())
-      .then(d => { setData(d); setLoading(false) })
-      .catch(() => setLoading(false))
-  }, [metric, bucketMins, group, typeCode, operator, filterMode])
+    if (i % 7 === 0) {
+      return parsed.toLocaleDateString(undefined, { day: 'numeric', timeZone: 'UTC' })
+    }
+    return ''
+  }), [allDays])
 
   const numBuckets = Math.round((24 * 60) / bucketMins)
 
   const byKey = {}
-  data.forEach(({ day, bucket, value }) => { byKey[`${day}-${bucket}`] = value })
+  data.forEach(row => { byKey[`${row.day}-${row.bucket}`] = row })
+  const first = data.find(row => row.value != null)
+  const tabKey = byKey[focused] ? focused : `${first?.day}-${first?.bucket}`
   const maxVal = Math.max(...data.map(d => d.value), 1)
 
-  // Y-axis: one label per hour, positioned as % of grid height.
+  // Align each hour with its first bucket, including at 15-minute resolution.
   // Midnight (00:00) is at the bottom; 23:00 at the top.
   const hourLabels = Array.from({ length: 24 }, (_, h) => ({
     label: `${String(h).padStart(2, '0')}:00`,
-    pct: ((23 - h) / 24) * 100,
+    pct: ((24 - h - bucketMins / 120) / 24) * 100,
   }))
 
   function handleMouseEnter(e, day, bucket, value) {
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
     setTooltip({ x: e.clientX - rect.left, y: e.clientY - rect.top, day, bucket, value })
-  }
-
-  function handleMouseMove(e) {
-    if (!tooltip) return
-    const rect = containerRef.current?.getBoundingClientRect()
-    if (!rect) return
-    setTooltip(t => t ? { ...t, x: e.clientX - rect.left, y: e.clientY - rect.top } : null)
   }
 
   function applyType(val) {
@@ -157,9 +123,9 @@ export default function HourlyHeatmap() {
   }
 
   return (
-    <div className={styles.container} ref={containerRef} onMouseMove={handleMouseMove}>
+    <div className={styles.container} ref={containerRef}>
       <div className={styles.header}>
-        <span className={styles.heading}>Traffic by Hour of Day — {DAYS} days</span>
+        <span className={styles.heading}>Mean aircraft · {DAYS} days · UTC{onSelectTime && ' · Select a time interval'}</span>
         <div className={styles.controls}>
           {/* Metric buttons — hidden when a filter is active */}
           {filterMode === 'metric' && METRICS.map(m => (
@@ -248,10 +214,12 @@ export default function HourlyHeatmap() {
         </div>
       </div>
 
-      {!data.length && loading ? (
+      {error ? (
+        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
+      ) : loading ? (
         <div className={styles.empty}>Loading…</div>
       ) : data.length === 0 ? (
-        <div className={styles.empty}>No data yet — check back after the app has been running for a while.</div>
+        <div className={styles.empty}>No data for this selection.</div>
       ) : (
         /* Fixed-height heatmap: cells resize to fill the space */
         <div className={styles.heatmapWrap} style={{ height: GRID_HEIGHT }}>
@@ -277,18 +245,32 @@ export default function HourlyHeatmap() {
           {/* Data cells — CSS grid fills remaining space */}
           <div
             className={styles.cells}
+            onKeyDown={e => navigateHeatmap(e, DAYS)}
             style={{ '--rows': numBuckets, '--cols': DAYS }}
           >
             {Array.from({ length: numBuckets }, (_, i) => {
               const bucket = numBuckets - 1 - i  // reversed: row 0 = last bucket (end of day)
               return allDays.map(day => {
-                const val = byKey[`${day}-${bucket}`] ?? 0
+                const key = `${day}-${bucket}`
+                const row = byKey[key]
+                const seconds = bucketMins * 60
+                const start = Date.parse(day) / 1000 + bucket * seconds
+                const available = row?.value != null
+                const detail = available
+                  ? `${row.value.toFixed(2)} avg` + (row.observed_minutes != null ? ` · ${row.observed_minutes}/${bucketMins} min observed` : '')
+                  : start > Date.now() / 1000 ? 'Future' : 'No observations'
                 return (
-                  <div
+                  <button
                     key={`${bucket}-${day}`}
+                    type="button"
+                    tabIndex={key === tabKey ? 0 : -1}
+                    onFocus={() => setFocused(key)}
+                    disabled={!available || !onSelectTime}
+                    aria-label={`${day} ${formatBucket(bucket, bucketMins)} UTC · ${detail}`}
+                    onClick={() => onSelectTime(start, seconds)}
                     className={styles.cell}
-                    style={{ background: cellColor(val, maxVal) }}
-                    onMouseEnter={e => handleMouseEnter(e, day, bucket, val)}
+                    style={{ background: available ? cellColor(row.value, maxVal) : 'transparent' }}
+                    onMouseEnter={e => handleMouseEnter(e, day, bucket, detail)}
                     onMouseLeave={() => setTooltip(null)}
                   />
                 )
@@ -298,15 +280,15 @@ export default function HourlyHeatmap() {
         </div>
       )}
 
-      {tooltip && (
+      {tooltip && data.length > 0 && (
         <div
           className={styles.tooltip}
           style={{ left: tooltip.x + 14, top: tooltip.y - 44 }}
         >
           <div className={styles.tooltipTime}>
-            {tooltip.day} · {formatBucket(tooltip.bucket, bucketMins)}
+            {tooltip.day} · {formatBucket(tooltip.bucket, bucketMins)} UTC
           </div>
-          <div className={styles.tooltipVal}>{tooltip.value.toFixed(1)}</div>
+          <div className={styles.tooltipVal}>{tooltip.value}</div>
         </div>
       )}
     </div>

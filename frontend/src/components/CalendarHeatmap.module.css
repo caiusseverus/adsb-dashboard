@@ -122,6 +122,8 @@
   height: 25px;
   border-radius: 2px;
   cursor: default;
+  padding: 0;
+  border: 0;
 }
 
 .futureCell { background: transparent; }
@@ -171,4 +173,10 @@
   color: #e6edf3;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.cell:enabled { cursor: pointer; }
+.cell:enabled:hover, .cell:focus-visible {
+  outline: 1px solid #fff;
+  z-index: 1;
 }

@@ -118,3 +118,12 @@ def test_receiver_distribution_endpoint_keeps_window_percentiles(tmp_path, monke
     assert result["aircraft"]["365d"]["n"] == 4
     assert result["signal"]["1d"]["n"] == 2
     assert result["signal"]["1d"]["p50"] == db_module._raw_signal_to_dbfs(100)
+
+
+def test_traffic_profile_endpoint_uses_utc_midnight(monkeypatch):
+    import asyncio
+    import history
+
+    day = datetime(2026, 3, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(history.stats_db, "query_traffic_profile", lambda start: [{"start": start}])
+    assert asyncio.run(history.traffic_profile(day.date())) == [{"start": int(day.timestamp())}]
