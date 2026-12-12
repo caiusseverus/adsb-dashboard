@@ -3,7 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
-import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -205,6 +205,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                   <th title="Code, then the radar's own number on that code">Radar</th>
                   <th>State</th>
                   <th>Period</th>
+                  <th title="This radar's own sync: the code's own timing follows one radar on the code, each other confirmed radar is followed separately">Sync</th>
                   <th>Place</th>
                   <th title="Half of the recent fits lie within this distance of the place shown">Spread</th>
                   <th>Fits</th>
@@ -216,6 +217,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
               <tbody>
                 {radars.map(radar => {
                   const pin = describePin(radar)
+                  const sync = describeSync(radar)
                   const stateColour = radar.confirmed ? '#3fb950' : '#8b949e'
                   return (
                     <tr
@@ -242,6 +244,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                         )}
                       </td>
                       <td className={pageStyles.monoCell}>{radar.period_s.toFixed(3)}s</td>
+                      <td style={{ color: PIN_COLOURS[sync.tone] }} title={sync.title}>{sync.text}</td>
                       <td className={pageStyles.monoCell}>
                         <a
                           className={styles.place}
