@@ -755,3 +755,19 @@ func TestRadarSyncRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, main)
 	}
 }
+
+func TestSearchStatusRoundTrip(t *testing.T) {
+	orig := &protocol.SearchStatus{
+		MsgType: protocol.MsgSearchStatus, At: 1_797_000_000.5, MinBursts: 1000, FreeCPU: 0.62, IdleFactor: 2.2,
+		Codes: []protocol.CodeSearch{
+			{IID: 74, Bursts: 2210, SpanS: 1800, State: "fitting", DueS: 1700, Pending: 2, LastAt: 1_796_999_900,
+				LastBursts: 2190, Periods: []float64{3.931, 5.008}, Outcomes: []string{"usable", "queued"}},
+			{IID: 14, Bursts: 410, SpanS: 7100, State: "gathering"},
+			{IID: 7, Bursts: 3000, SpanS: 1790, State: "due", Place: 1, Settled: true},
+		},
+	}
+	got := roundTrip(t, orig).(*protocol.SearchStatus)
+	if !reflect.DeepEqual(got, orig) {
+		t.Fatalf("got %+v, want %+v", got, orig)
+	}
+}

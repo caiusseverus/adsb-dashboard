@@ -100,6 +100,9 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 	case MsgRadarSync:
 		var m RadarSync
 		return &m, newDec().Decode(&m)
+	case MsgSearchStatus:
+		var m SearchStatus
+		return &m, newDec().Decode(&m)
 	default:
 		return nil, fmt.Errorf("protocol: unknown message type %d", msgType)
 	}

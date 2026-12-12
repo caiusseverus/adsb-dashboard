@@ -23,6 +23,7 @@ const (
 	MsgSiteFit          uint8 = 19
 	MsgRadarFingerprint uint8 = 20
 	MsgRadarSync        uint8 = 21
+	MsgSearchStatus     uint8 = 22
 )
 
 // --- Inbound messages ---
@@ -635,4 +636,34 @@ type RadarSync struct {
 	Gated          uint64   `codec:"g"` // a lane's: bursts its phase gate gave it since it opened
 	Seeded         uint64   `codec:"sd"`
 	At             float64  `codec:"ts"` // unix seconds
+}
+
+// SearchStatus is where the radar search stands on every code it holds bursts
+// for, sent every 30 s. Older backends do not know the type and drop it.
+type SearchStatus struct {
+	MsgType    uint8        `codec:"t"`
+	At         float64      `codec:"ts"` // unix seconds
+	MinBursts  uint32       `codec:"mb"` // bursts a code needs before it is searched
+	FreeCPU    float64      `codec:"fc"` // the machine's idle CPU share; -1 if unknown
+	IdleFactor float64      `codec:"if"` // the search idles this multiple of each piece of work
+	Codes      []CodeSearch `codec:"c"`
+}
+
+// CodeSearch is one code's search.
+type CodeSearch struct {
+	IID     uint8   `codec:"i"`
+	Bursts  uint32  `codec:"n"`  // in its buffer
+	SpanS   float64 `codec:"sp"` // how far back they reach
+	State   string  `codec:"st"` // gathering, waiting, due, searching or fitting
+	DueS    float64 `codec:"du"` // seconds until its next search; 0 or less: due
+	Place   uint16  `codec:"pl"` // its place among due codes, from 1; 0 if not due
+	Settled bool    `codec:"se"` // its last search found only its confirmed radars
+	Pending uint16  `codec:"pe"` // fits queued
+	// Its last search: when, from how many bursts, the periods it found and
+	// what became of each: queued, fitting, usable, not usable, same radar, no
+	// fit, or why it was skipped (few bursts, few sweeps).
+	LastAt     float64   `codec:"la,omitempty"`
+	LastBursts uint32    `codec:"lb,omitempty"`
+	Periods    []float64 `codec:"lp,omitempty"`
+	Outcomes   []string  `codec:"lo,omitempty"`
 }

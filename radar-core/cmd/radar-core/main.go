@@ -274,6 +274,7 @@ func newEngine() *engine {
 	siteFamilies := newFamilyShadow(siteFitPath, os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter)
 	if siteFamilies != nil {
 		siteFamilies.sendPrint = writer.SendRadarFingerprint
+		siteFamilies.sendStatus = writer.SendSearchStatus
 	}
 	var siteFit *siteFitShadow
 	if siteFamilies.fits() {
@@ -3154,6 +3155,7 @@ func (e *engine) runFMWorker(stop <-chan struct{}) {
 	}
 	if e.siteFamilies != nil {
 		go e.siteFamilies.run(stop)
+		go e.siteFamilies.runStatus(stop)
 	}
 	for {
 		select {
