@@ -2005,16 +2005,15 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 		}
 		if fmState, estimates := e.fmState.SnapshotDetails(iidNum); fmState != nil {
 			iidPayload["forward_model"] = map[string]interface{}{
-				"has_position":          fmState.CentroidAvailable,
-				"lat":                   fmState.CentroidLat,
-				"lon":                   fmState.CentroidLon,
-				"cep_m":                 fmState.CentroidCEPM,
-				"source":                "go_frame_accumulation",
-				"n_observations":        fmState.CentroidInliers,
-				"window_s":              0.0,
-				"updated_ts":            fmState.UpdatedAt,
-				"last_run":              map[string]interface{}{"ts": fmState.UpdatedAt, "success": fmState.LastFrameSuccess, "stage": fmState.LastSolveStatus, "reason": fmState.LastFrameReason, "source": "go_frame_accumulation", "lat": fmState.CentroidLat, "lon": fmState.CentroidLon, "cep_m": fmState.CentroidCEPM},
-				"coincident_validation": nil,
+				"has_position":   fmState.CentroidAvailable,
+				"lat":            fmState.CentroidLat,
+				"lon":            fmState.CentroidLon,
+				"cep_m":          fmState.CentroidCEPM,
+				"source":         "go_frame_accumulation",
+				"n_observations": fmState.CentroidInliers,
+				"window_s":       0.0,
+				"updated_ts":     fmState.UpdatedAt,
+				"last_run":       map[string]interface{}{"ts": fmState.UpdatedAt, "success": fmState.LastFrameSuccess, "stage": fmState.LastSolveStatus, "reason": fmState.LastFrameReason, "source": "go_frame_accumulation", "lat": fmState.CentroidLat, "lon": fmState.CentroidLon, "cep_m": fmState.CentroidCEPM},
 			}
 			iidPayload["frame_position_pipeline"] = map[string]interface{}{
 				"frames_reaching_solver":           fmState.FramesReachingSolver,
