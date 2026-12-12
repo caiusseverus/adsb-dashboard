@@ -39,11 +39,11 @@ export default function App() {
   const [historyWindow, setHistoryWindow] = useState(null)
   const [replay, setReplay] = useState(null)
 
-  const openReplay = useCallback((period) => {
+  const openReplay = useCallback((period, view = 'map') => {
     setSelectedIcao(null)
     setSelectedVisitTs(null)
     setReplay(period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 })
-    setTab('map')
+    setTab(view)
   }, [])
 
   const [selectedIcao, setSelectedIcao] = useState(null)
@@ -140,7 +140,7 @@ export default function App() {
           >Live</button>
           <button
             className={tab === 'sky' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('sky')}
+            onClick={() => { setReplay(null); setTab('sky') }}
           >Sky</button>
           <button
             className={tab === 'map' ? styles.tabActive : styles.tab}
@@ -206,7 +206,7 @@ export default function App() {
           >Settings</button>
         </nav>
         <span className={connected ? styles.live : styles.offline}>
-          {tab === 'map' && replay ? 'Replay' : connected ? '● Live' : '○ Reconnecting…'}
+          {(tab === 'map' || tab === 'sky') && replay ? 'Replay' : connected ? '● Live' : '○ Reconnecting…'}
         </span>
       </header>
 
@@ -230,7 +230,7 @@ export default function App() {
       )}
 
       <Suspense fallback={null}>
-        {tab === 'map' && replay && <ReplayMap window={replay} receiver={receiverPos}
+        {(tab === 'map' || tab === 'sky') && replay && <ReplayMap sky={tab === 'sky'} onView={setTab} window={replay} receiver={receiverPos}
           onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
         {tab === 'map' && !replay && <MapPage onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos} />}
         {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
@@ -242,7 +242,7 @@ export default function App() {
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} />}
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}
-        {tab === 'sky' && <SkyView snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
+        {tab === 'sky' && !replay && <SkyView onReplay={() => openReplay(null, 'sky')} snapshot={snapshot} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />}
         {tab === 'positionqa' && debugMode && <PositionQualityPage />}
         {tab === 'radar' && <RadarPage debugMode={debugMode} />}
         {tab === 'stage3' && <Stage3Page snapshot={snapshot} />}

@@ -954,3 +954,41 @@ def test_calendar_group_includes_observed_days_with_no_matches(db):
     assert db.query_calendar_group(1, ['C130']) == expected
     assert db.query_calendar_group(1, category_prefix="L4") == expected
     assert db.query_military_aircraft_per_day(1) == expected
+
+
+def test_skyview_samples_whole_window_and_preserves_sparse_hours(db, monkeypatch):
+    import db as db_module
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 12, 12, 12, tzinfo=tz)
+
+    monkeypatch.setattr(db_module, "datetime", Clock)
+    monkeypatch.setattr(config, "RECEIVER_ALT_FT", 535)
+    end = int(Clock.now(timezone.utc).timestamp())
+    start = end - 72 * 3600
+    empty = db.query_skyview_points(72)
+    assert empty["first_ts"] is empty["last_ts"] is None
+    assert empty["total"] == 0 and not empty["sampled"]
+
+    # The most recent hour alone exceeds the cap. Use tied timestamps, as in
+    # live bulk position writes, and ensure early isolated samples still appear.
+    with db._connect() as conn:
+        conn.executemany(
+            "INSERT INTO coverage_samples (ts, icao, bearing_deg, range_nm, altitude) VALUES (?, ?, 90, 1, ?)",
+            [(start - 1, "old", 1), (start, "early", 2), (start + 3600, "next", 3),
+             (end + 1, "future", 4), (start + 2, "ground", 0), (end, "last", 50000)]
+            + [(end - 3000 + i // 10, str(i), i + 100) for i in range(25000)],
+        )
+    result = db.query_skyview_points(72)
+    assert result["start_ts"] == result["first_ts"] == start
+    assert result["end_ts"] == result["last_ts"] == end
+    assert result["receiver_alt_ft"] == 535
+    assert result["sampled"] and result["total"] == 25003
+    assert result["observed_hours"] == 3
+    altitudes = {point[2] for point in result["points"]}
+    assert len(result["points"]) == len(altitudes) == 20000
+    assert {2, 3, 100, 50000} <= altitudes
+    assert not altitudes.intersection({0, 1, 4})
+    assert db.query_skyview_points(6)["total"] == 25001

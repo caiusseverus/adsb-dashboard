@@ -37,7 +37,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse, Response
 
 import config
-from utils_geo import destination_point
+from utils_geo import _R_NM, destination_point
 
 log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)  # terrain build progress always visible regardless of DEBUG_LOG
@@ -498,9 +498,9 @@ def _compute_horizon(
 _RANGES_NM = [25, 50, 75, 100]
 
 
-def _ranges_cache_path(lat: float, lon: float) -> Path:
+def _ranges_cache_path(lat: float, lon: float, alt_ft: float | None) -> Path:
     tag = "_".join(str(r) for r in _RANGES_NM)
-    return _TERRAIN_DIR / f"horizon_ranges_{tag}_{lat:.6f}_{lon:.6f}.json"
+    return _TERRAIN_DIR / f"horizon_ranges_v2_{tag}_{lat:.6f}_{lon:.6f}_{alt_ft}.json"
 
 
 def _compute_ranges_horizon(receiver_lat: float, receiver_lon: float) -> dict:
@@ -515,7 +515,10 @@ def _compute_ranges_horizon(receiver_lat: float, receiver_lon: float) -> dict:
     Cached to disk; first run takes a few seconds.
     """
     import json
-    cache = _ranges_cache_path(receiver_lat, receiver_lon)
+    alt_ft = config.RECEIVER_ALT_FT
+    if alt_ft == 0 and "RECEIVER_ALT_FT" not in os.environ:
+        alt_ft = None  # No configured altitude. Use the SRTM site elevation.
+    cache = _ranges_cache_path(receiver_lat, receiver_lon, alt_ft)
     if cache.exists():
         try:
             return json.loads(cache.read_text())
@@ -524,24 +527,33 @@ def _compute_ranges_horizon(receiver_lat: float, receiver_lon: float) -> dict:
 
     receiver_elev = _get_elevation_m(receiver_lat, receiver_lon)
 
+    if alt_ft is None:
+        alt_ft = receiver_elev / 0.3048
+    antenna_m = alt_ft * 0.3048
+
     # Walk from 0 to max range in 0.5 nm steps; record cumulative max at each
     # range checkpoint.
     max_range = _RANGES_NM[-1]
     step_nm   = 0.5
     steps     = int(max_range / step_nm)
-    distances = [(i + 1) * step_nm for i in range(steps)]
+    # Match skyGeometry.js. Reuse the projection factors across bearings.
+    distances = []
+    for i in range(steps):
+        dist_nm = (i + 1) * step_nm
+        arc = dist_nm / _R_NM
+        distances.append((dist_nm, math.sin(arc), 2 * math.sin(arc / 2) ** 2))
 
     profiles: list[list[float]] = [[] for _ in _RANGES_NM]
 
     for az in range(360):
         running_max = 0.0
         ring_idx    = 0
-        for dist_nm in distances:
+        for dist_nm, horizontal, drop in distances:
             lat2, lon2 = destination_point(receiver_lat, receiver_lon, az, dist_nm)
             terrain_m  = _get_elevation_m(lat2, lon2)
-            delta_m    = terrain_m - receiver_elev
-            dist_m     = dist_nm * 1852.0
-            angle      = math.degrees(math.atan2(delta_m, dist_m))
+            radius_m = _R_NM * 1852 + terrain_m
+            up_m = terrain_m - antenna_m - radius_m * drop
+            angle = math.degrees(math.atan2(up_m, radius_m * horizontal))
             if angle > running_max:
                 running_max = angle
             # Record at each range checkpoint (may record multiple if step crosses)
@@ -557,6 +569,7 @@ def _compute_ranges_horizon(receiver_lat: float, receiver_lon: float) -> dict:
         "ranges":        _RANGES_NM,
         "profiles":      profiles,
         "receiver_elev_m": receiver_elev,
+        "receiver_alt_ft": alt_ft,
     }
     try:
         cache.write_text(json.dumps(result))
@@ -575,12 +588,15 @@ async def terrain_ranges():
     elevation angles, so drawing them back-to-front on a canvas produces a
     realistic pseudo-3D layered silhouette with hidden-surface removal.
 
-    Response: {ranges: [int×4], profiles: [[float×360]×4], receiver_elev_m: float}
+    receiver_elev_m is local ground height. receiver_alt_ft is the antenna
+    altitude used to calculate angles, falling back to ground height if unset.
     """
     if not config.TERRAIN_ENABLED:
-        raise HTTPException(status_code=503, detail="Terrain disabled")
+        return JSONResponse({"detail": "Terrain disabled", "receiver_alt_ft": config.RECEIVER_ALT_FT},
+                            status_code=503)
     if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
-        raise HTTPException(status_code=400, detail="RECEIVER_LAT/LON not configured")
+        return JSONResponse({"detail": "RECEIVER_LAT/LON not configured", "receiver_alt_ft": config.RECEIVER_ALT_FT},
+                            status_code=400)
 
     data = await asyncio.to_thread(
         _compute_ranges_horizon,
