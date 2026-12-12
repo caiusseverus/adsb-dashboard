@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite } from './radarList.js'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -58,4 +58,23 @@ test('a code times from the pin of the radar it follows, else from its fitted pl
   assert.deepEqual([pinned.site.lat, pinned.site.source, pinned.site.label, pinned.reference.lat], [51.16, 'pin', '14-2', 51.15])
   const unpinned = timedRadarSite(radars, 20)
   assert.deepEqual([unpinned.site.lat, unpinned.site.source, unpinned.reference], [50.0, 'place', null])
+})
+
+test('says how each radar is synced', () => {
+  assert.deepEqual(describeSync({ confirmed: true, sync: null }).text, 'Not followed')
+  assert.deepEqual(describeSync({ confirmed: false, sync: null }).text, '—')
+  const lane = {
+    main: false, present: true, usable: true, holdover: false, period_s: 3.93092, jitter_deg: 1.5, residual_deg: 1.04,
+    sync_frames: 57, ref_icao: '4070E9', gated: 1820, seeded: 280,
+  }
+  assert.deepEqual(describeSync({ confirmed: true, sync: lane }), {
+    text: 'Locked ±1.5°', tone: 'good',
+    title: 'followed separately · period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts by timing, 280 while starting',
+  })
+  const own = { ...lane, main: true, usable: false, jitter_deg: null, ref_icao: null }
+  assert.deepEqual(describeSync({ confirmed: true, sync: own }), {
+    text: 'Acquiring', tone: 'warn', title: "the code's own timing · period 3.9309 s · residual 1.0° · 57 sync frames",
+  })
+  assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
+  assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })

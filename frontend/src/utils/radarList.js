@@ -55,3 +55,27 @@ export function timedRadarSite(radars, iid) {
   if (!radar.pin) return { site: place, reference: null }
   return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }
+
+// A radar's own sync, as the worker last reported it. The code's own state follows one radar on the
+// code; each other confirmed radar is followed separately.
+export function describeSync(radar) {
+  const sync = radar.sync
+  if (!sync) {
+    return { text: radar.confirmed ? 'Not followed' : '—', tone: 'none', title: 'The worker has not reported sync for this radar lately' }
+  }
+  const how = sync.main ? `the code's own timing` : 'followed separately'
+  const details = [
+    how,
+    sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
+    sync.residual_deg != null && `residual ${sync.residual_deg.toFixed(1)}°`,
+    `${sync.sync_frames} sync frames`,
+    sync.ref_icao && `reference ${sync.ref_icao}`,
+    !sync.main && sync.gated + sync.seeded > 0 && `${sync.gated} bursts by timing, ${sync.seeded} while starting`,
+  ].filter(Boolean).join(' · ')
+  if (sync.usable) {
+    const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''
+    return { text: `Locked${jitter}`, tone: 'good', title: details }
+  }
+  if (sync.present) return { text: sync.holdover ? 'Holding' : 'Acquiring', tone: 'warn', title: details }
+  return { text: 'Searching', tone: 'none', title: details }
+}

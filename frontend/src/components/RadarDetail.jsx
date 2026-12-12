@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
-import { formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import { describeSync, formatAgo, formatKm, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -181,6 +181,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
   const bursts = median(recent.map(fit => fit.bursts))
   const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
   const pinCheck = detail.pin && describePinCheck(detail.pin)
+  const sync = describeSync(detail)
   return (
     <section className={styles.detail} aria-label={`Radar ${radarLabel(detail)}`}>
       <div className={styles.detailHeader}>
@@ -205,6 +206,11 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
           >
             {detail.lat.toFixed(4)}, {detail.lon.toFixed(4)} ↗
           </a>
+        </dd>
+        <dt title="This radar's own sync, from the worker">Sync</dt>
+        <dd>
+          <span style={{ color: { good: '#3fb950', warn: '#d29922', none: '#8b949e' }[sync.tone] }}>{sync.text}</span>
+          {detail.sync && <span className={styles.detailMuted}> · {sync.title}</span>}
         </dd>
         <dt>Against the pin</dt>
         <dd>
