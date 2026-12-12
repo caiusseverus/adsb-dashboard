@@ -12,15 +12,16 @@ const (
 
 // Message type constants — outbound (radar-core → Python).
 const (
-	MsgBurstFired      uint8 = 10
-	MsgFrameReady      uint8 = 11
-	MsgIIDState        uint8 = 12
-	MsgSnapshotResp    uint8 = 13
-	MsgHealth          uint8 = 14
-	MsgFMFrameResult   uint8 = 15
-	MsgFMState         uint8 = 16
-	MsgBurstFiredBatch uint8 = 18
-	MsgSiteFit         uint8 = 19
+	MsgBurstFired       uint8 = 10
+	MsgFrameReady       uint8 = 11
+	MsgIIDState         uint8 = 12
+	MsgSnapshotResp     uint8 = 13
+	MsgHealth           uint8 = 14
+	MsgFMFrameResult    uint8 = 15
+	MsgFMState          uint8 = 16
+	MsgBurstFiredBatch  uint8 = 18
+	MsgSiteFit          uint8 = 19
+	MsgRadarFingerprint uint8 = 20
 )
 
 // --- Inbound messages ---
@@ -582,4 +583,24 @@ type SiteFit struct {
 	Lon     float64 `codec:"lo"`
 	Bursts  uint32  `codec:"n"`
 	At      float64 `codec:"ts"` // unix seconds
+}
+
+// RadarFingerprint describes one radar on an IID from the replies it draws, as
+// learned in a period search: its pulse spacing and pattern, replies per burst
+// and burst length. Sent after every search for each radar with enough gaps,
+// whether or not its site fit is usable.
+type RadarFingerprint struct {
+	MsgType   uint8     `codec:"t"`
+	IID       uint8     `codec:"i"`
+	PeriodS   float64   `codec:"p"`
+	SpacingMS float64   `codec:"sp"`
+	Excess    float64   `codec:"ex"` // share of gaps explained by multiples of the spacing beyond chance
+	PeakMS    []float64 `codec:"pk"` // the most common gaps, most common first
+	PeakShare []float64 `codec:"ps"`
+	Bursts    uint32    `codec:"n"` // bursts that fit this period and no other
+	Gaps      uint32    `codec:"g"`
+	Replies   float64   `codec:"rm"` // median replies per burst
+	SpanP90MS float64   `codec:"du"` // 90th percentile of burst length, bursts of 3 or more replies
+	Long      uint32    `codec:"nl"` // how many such bursts
+	At        float64   `codec:"ts"` // unix seconds
 }

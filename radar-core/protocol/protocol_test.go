@@ -724,3 +724,15 @@ func TestSiteFitRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, orig)
 	}
 }
+
+func TestRadarFingerprintRoundTrip(t *testing.T) {
+	orig := &protocol.RadarFingerprint{
+		MsgType: protocol.MsgRadarFingerprint, IID: 1, PeriodS: 4.8259, SpacingMS: 6.45, Excess: 0.87,
+		PeakMS: []float64{6.45, 12.9}, PeakShare: []float64{0.6, 0.2}, Bursts: 2719, Gaps: 9000,
+		Replies: 5, SpanP90MS: 31.2, Long: 812, At: 1_797_000_000.5,
+	}
+	got := roundTrip(t, orig).(*protocol.RadarFingerprint)
+	if !reflect.DeepEqual(got, orig) {
+		t.Fatalf("got %+v, want %+v", got, orig)
+	}
+}

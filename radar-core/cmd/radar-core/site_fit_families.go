@@ -16,6 +16,7 @@ package main
 import (
 	"cmp"
 	"log/slog"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -45,9 +46,24 @@ const (
 
 type famBurst struct {
 	icao       uint32
+	replies    uint8  // capped at 255; with span10US, fills the padding after icao
+	span10US   uint16 // first to last reply, in 10 µs, capped
 	centroidUS float64
 	wall       float64 // unix seconds
 	gaps       spacing.Gaps
+}
+
+// newFamBurst keeps what a search needs of one burst.
+func newFamBurst(icao uint32, centroidUS, wall float64, gapsUS []float64) famBurst {
+	span := 0.0
+	for _, gap := range gapsUS {
+		span += gap
+	}
+	return famBurst{
+		icao: icao, centroidUS: centroidUS, wall: wall, gaps: spacing.NewGaps(gapsUS),
+		replies:  uint8(min(len(gapsUS)+1, math.MaxUint8)),
+		span10US: uint16(min(max(span, 0)/10, math.MaxUint16)),
+	}
 }
 
 type famFix struct{ ts, lat, lon float64 }
@@ -82,6 +98,8 @@ type familyShadow struct {
 	// queue is touched only by step.
 	queue []familyJob
 	send  func(*protocol.SiteFit) // reports usable fits; nil when nobody listens
+	// sendPrint reports each radar's fingerprint after a search; nil when nobody listens.
+	sendPrint func(*protocol.RadarFingerprint)
 }
 
 type familyRecord struct {
@@ -174,7 +192,7 @@ func (s *familyShadow) observeBurst(iid uint8, icao uint32, centroidUS, anchorAr
 		state = &familyIID{}
 		s.iids[iid] = state
 	}
-	state.bursts = append(state.bursts, famBurst{icao, centroidUS, wall, spacing.NewGaps(gapsUS)})
+	state.bursts = append(state.bursts, newFamBurst(icao, centroidUS, wall, gapsUS))
 	if n := len(state.bursts); n > famRingMax {
 		state.bursts = slices.Delete(state.bursts, 0, n-famRingMax*9/10)
 	} else if n%512 == 0 {
@@ -249,9 +267,9 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 }
 
 // snapshot resolves the IID's recent bursts to positions, in time order. It
-// also returns their reply gaps, the generation and the number of bursts it
+// also returns those bursts, the generation and the number of bursts it
 // started from.
-func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, gaps []spacing.Gaps, total int, generation uint64) {
+func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, kept []famBurst, total int, generation uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.rxSet && rx != s.rx {
@@ -268,22 +286,22 @@ func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, ga
 	state.trim()
 	total = len(state.bursts)
 	obs = make([]sitefit.Obs, 0, total)
-	gaps = make([]spacing.Gaps, 0, total)
+	kept = make([]famBurst, 0, total)
 	ordered := slices.Clone(state.bursts)
 	slices.SortStableFunc(ordered, func(a, b famBurst) int { return cmp.Compare(a.centroidUS, b.centroidUS) })
 	for _, b := range ordered {
 		if lat, lon, ok := interpolate(s.fixes[b.icao], b.wall); ok {
 			obs = append(obs, sitefit.Obs{ICAO: b.icao, T: b.centroidUS / 1e6, Lat: lat, Lon: lon})
-			gaps = append(gaps, b.gaps)
+			kept = append(kept, b)
 		}
 	}
-	return obs, gaps, total, state.generation
+	return obs, kept, total, state.generation
 }
 
 // prepare searches an IID for periods and queues one fit job for each usable
 // family, plus a discovery record.
 func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
-	obs, gaps, total, generation := s.snapshot(iid, rx)
+	obs, kept, total, generation := s.snapshot(iid, rx)
 	record := discoveryRecord{At: now.UTC(), Kind: "discovery", IID: iid, Bursts: total, Positioned: len(obs)}
 	bursts := make([]sitefit.BurstTime, len(obs))
 	for i, o := range obs {
@@ -319,7 +337,7 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
-	s.logSpacing(iid, generation, bursts, gaps, families, now)
+	s.logSpacing(iid, generation, bursts, kept, families, now)
 }
 
 // log appends a record, if there is a log.

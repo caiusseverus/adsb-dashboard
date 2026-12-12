@@ -9,7 +9,11 @@
 // supports the rotation period and does not replace it.
 package spacing
 
-import "math"
+import (
+	"cmp"
+	"math"
+	"slices"
+)
 
 const (
 	// MaxGaps is how many gaps of a burst are kept.
@@ -173,4 +177,62 @@ func (h *Histogram) eachMultiple(t float64, visit func(n, gapMS, count float64))
 			visit(n, (float64(i)+0.5)*binUS/1000, h.counts[i])
 		}
 	}
+}
+
+// Peak is a common gap: its length and the share of all gaps near it.
+type Peak struct {
+	MS    float64
+	Share float64
+}
+
+const (
+	peakHalfWidth = 2    // bins either side counted as the same gap
+	peakMinShare  = 0.03 // smaller peaks are noise
+)
+
+// Peaks lists up to n of the most common gaps, most common first. A staggered
+// radar shows several; a regular one shows its spacing and its multiples.
+func (h *Histogram) Peaks(n int) []Peak {
+	if h.total == 0 || n <= 0 {
+		return nil
+	}
+	var near [bins]float64
+	for i := range near {
+		for j := max(i-peakHalfWidth, 0); j <= min(i+peakHalfWidth, bins-1); j++ {
+			near[i] += h.counts[j]
+		}
+	}
+	var candidates []int
+	for i := range near {
+		left := i == 0 || near[i] > near[i-1]
+		right := i == bins-1 || near[i] >= near[i+1]
+		if left && right && near[i]/h.total >= peakMinShare {
+			candidates = append(candidates, i)
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b int) int { return cmp.Compare(near[b], near[a]) })
+	var peaks []Peak
+	var taken []int
+	for _, i := range candidates {
+		if len(peaks) == n {
+			break
+		}
+		if slices.ContainsFunc(taken, func(j int) bool { return abs(i-j) <= 2*peakHalfWidth }) {
+			continue
+		}
+		weighted := 0.0
+		for j := max(i-peakHalfWidth, 0); j <= min(i+peakHalfWidth, bins-1); j++ {
+			weighted += h.counts[j] * (float64(j) + 0.5) * binUS / 1000
+		}
+		taken = append(taken, i)
+		peaks = append(peaks, Peak{MS: weighted / near[i], Share: near[i] / h.total})
+	}
+	return peaks
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
 }

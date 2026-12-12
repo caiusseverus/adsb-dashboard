@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"unsafe"
+
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
 func readSpacingLog(t *testing.T, path string) (out []spacingRecord) {
@@ -116,5 +119,71 @@ func TestSpacingShadowBoundsRememberedRadars(t *testing.T) {
 		if r.id <= 5 {
 			t.Fatalf("radar %d was unseen for longest but kept", r.id)
 		}
+	}
+}
+
+func TestASearchSendsEachRadarsFingerprint(t *testing.T) {
+	// Patterns are learned for the sorter alone: no site-fit log, yet fingerprints are sent.
+	s := newFamilyShadow("", "", newBurstSorter("1"))
+	var got []*protocol.RadarFingerprint
+	s.sendPrint = func(fp *protocol.RadarFingerprint) { got = append(got, fp) }
+	radars := []famRadar{
+		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
+		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
+	}
+	search(s, radars, time.Unix(1_800_000_000, 0))
+
+	if len(got) != 2 {
+		t.Fatalf("expected a fingerprint for each radar, got %d", len(got))
+	}
+	for _, fp := range got {
+		want := struct{ spacing, span float64 }{9.83, 29.49}
+		if math.Abs(fp.PeriodS-5.3) < 0.01 {
+			want.spacing, want.span = 6.725, 13.45
+		}
+		if fp.MsgType != protocol.MsgRadarFingerprint || fp.IID != 7 || fp.At != 1_800_000_000 {
+			t.Errorf("header: %+v", fp)
+		}
+		if math.Abs(fp.SpacingMS-want.spacing) > 0.1 || fp.Replies != 3 || math.Abs(fp.SpanP90MS-want.span) > 0.02 {
+			t.Errorf("period %.2f: %+v, want spacing %.2f ms, 3 replies, span %.2f ms", fp.PeriodS, fp, want.spacing, want.span)
+		}
+		if len(fp.PeakMS) == 0 || len(fp.PeakMS) != len(fp.PeakShare) || fp.Bursts == 0 || fp.Gaps < 2*fp.Bursts || fp.Long != fp.Bursts {
+			t.Errorf("period %.2f: peaks or counts: %+v", fp.PeriodS, fp)
+		}
+	}
+}
+
+func TestFamBurstKeepsRepliesAndSpanWithinItsSize(t *testing.T) {
+	b := newFamBurst(1, 0, 0, []float64{6450, 6450, 12900})
+	if b.replies != 4 || b.span10US != 2580 {
+		t.Fatalf("got %d replies, span %d", b.replies, b.span10US)
+	}
+	long := newFamBurst(1, 0, 0, make([]float64, 400))
+	huge := newFamBurst(1, 0, 0, []float64{1e9})
+	if long.replies != 255 || huge.span10US != math.MaxUint16 {
+		t.Fatalf("caps: %d replies, span %d", long.replies, huge.span10US)
+	}
+	if size := unsafe.Sizeof(famBurst{}); size != 40 {
+		t.Fatalf("famBurst is %d bytes; the ring holds 50,000 per IID", size)
+	}
+}
+
+func TestQuantileIsByNearestRank(t *testing.T) {
+	ten := []float64{150, 30, 30, 30, 30, 30, 30, 30, 30, 30} // one merged burst among ten
+	if got := quantile(ten, 0.9); got != 30 {
+		t.Fatalf("p90 of ten: got %v, want 30", got)
+	}
+	twenty := make([]float64, 20)
+	for i := range twenty {
+		twenty[i] = float64(i + 1)
+	}
+	if got := quantile(twenty, 0.9); got != 18 {
+		t.Fatalf("p90 of 1..20: got %v, want 18", got)
+	}
+	if got := quantile([]float64{2, 3, 4, 5}, 0.5); got != 3 {
+		t.Fatalf("median of four: got %v, want the lower middle 3", got)
+	}
+	if quantile(nil, 0.5) != 0 || quantile([]float64{7}, 0.9) != 7 {
+		t.Fatal("empty or single")
 	}
 }

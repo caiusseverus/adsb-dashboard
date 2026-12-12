@@ -268,6 +268,9 @@ func newEngine() *engine {
 	sorter := newBurstSorter(os.Getenv("RADAR_CORE_PULSE_SORTING"))
 	siteFitPath := os.Getenv("RADAR_CORE_SITE_FIT_PATH")
 	siteFamilies := newFamilyShadow(siteFitPath, os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter)
+	if siteFamilies != nil {
+		siteFamilies.sendPrint = writer.SendRadarFingerprint
+	}
 	var siteFit *siteFitShadow
 	if siteFamilies.fits() {
 		siteFamilies.send = writer.SendSiteFit

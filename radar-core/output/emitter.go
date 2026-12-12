@@ -389,6 +389,9 @@ func (w *Writer) SendFMState(msg *protocol.FMState) { w.Send(msg) }
 // SendSiteFit writes a SiteFit message (no-op if not connected).
 func (w *Writer) SendSiteFit(msg *protocol.SiteFit) { w.Send(msg) }
 
+// SendRadarFingerprint writes a RadarFingerprint message (no-op if not connected).
+func (w *Writer) SendRadarFingerprint(msg *protocol.RadarFingerprint) { w.Send(msg) }
+
 // SendSnapshotResp is a typed convenience wrapper.
 func (w *Writer) SendSnapshotResp(msg *protocol.SnapshotResp) { w.Send(msg) }
 
@@ -1258,6 +1261,8 @@ func messageTypeLabel(msg interface{}) string {
 		return "FM_FRAME_RESULT"
 	case *protocol.SiteFit:
 		return "SITE_FIT"
+	case *protocol.RadarFingerprint:
+		return "RADAR_FINGERPRINT"
 	case *protocol.FMState:
 		return "FM_STATE"
 	case *protocol.RadarEvent:

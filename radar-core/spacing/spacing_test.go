@@ -127,3 +127,30 @@ func TestSpacing(t *testing.T) {
 		t.Error("an empty histogram has no pattern")
 	}
 }
+
+func TestPeaksShowARegularSpacingAndAStagger(t *testing.T) {
+	regular := newRadar(5, 6.45).learn(2000).Peaks(3)
+	if len(regular) == 0 || math.Abs(regular[0].MS-6.45) > 0.05 || regular[0].Share < 0.3 {
+		t.Fatalf("regular radar: got %+v, want 6.45 ms first", regular)
+	}
+	for _, peak := range regular[1:] {
+		if r := peak.MS / 6.45; math.Abs(r-math.Round(r)) > 0.02 {
+			t.Fatalf("regular radar: %+v is not a multiple of the spacing", peak)
+		}
+	}
+	stagger := newRadar(6, 2.5, 3.5).learn(4000).Peaks(4)
+	found := map[float64]bool{}
+	for _, peak := range stagger {
+		for _, want := range []float64{2.5, 3.5} {
+			if math.Abs(peak.MS-want) < 0.05 {
+				found[want] = true
+			}
+		}
+	}
+	if len(found) != 2 {
+		t.Fatalf("staggered radar: got %+v, want 2.5 and 3.5 ms among them", stagger)
+	}
+	if (&Histogram{}).Peaks(3) != nil {
+		t.Fatal("an empty histogram has no peaks")
+	}
+}

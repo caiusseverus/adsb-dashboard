@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
@@ -82,17 +83,20 @@ func soleMembers(bursts []sitefit.BurstTime, families []sitefit.Family) [][]int 
 
 // logSpacing learns and checks the patterns of one search's families.
 func (s *familyShadow) logSpacing(
-	iid uint8, generation uint64, bursts []sitefit.BurstTime, gaps []spacing.Gaps, families []sitefit.Family, now time.Time,
+	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, now time.Time,
 ) {
 	started := time.Now()
 	record := spacingRecord{At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
-	for _, g := range gaps {
-		if g[0] != 0 {
+	gaps := make([]spacing.Gaps, len(kept))
+	for i, b := range kept {
+		gaps[i] = b.gaps
+		if b.gaps[0] != 0 {
 			record.Gaps++
 		}
 	}
 	var members [][]int
 	var patterns []*spacing.Pattern
+	var prints []*protocol.RadarFingerprint
 	for i, sole := range soleMembers(bursts, families) {
 		var h spacing.Histogram
 		for _, member := range sole {
@@ -102,6 +106,7 @@ func (s *familyShadow) logSpacing(
 			continue
 		}
 		ms, excess := h.Spacing()
+		prints = append(prints, fingerprint(iid, families[i].PeriodS, ms, excess, &h, kept, sole, now))
 		members = append(members, sole)
 		patterns = append(patterns, h.Pattern())
 		record.Radars = append(record.Radars, spacingRadarRecord{
@@ -139,6 +144,11 @@ func (s *familyShadow) logSpacing(
 	}
 	s.sorter.learn(iid, state.radars)
 	s.mu.Unlock()
+	if s.sendPrint != nil {
+		for _, fp := range prints {
+			s.sendPrint(fp)
+		}
+	}
 
 	for i := range patterns {
 		r := &record.Radars[i]
@@ -197,4 +207,47 @@ func (st *familyIID) remember(pattern *spacing.Pattern, now time.Time) *spacingR
 	}
 	st.radars[oldest] = radar
 	return radar
+}
+
+const (
+	fingerprintPeaks      = 4
+	fingerprintMinReplies = 3 // bursts this long or longer measure the beam
+)
+
+// fingerprint describes one family's radar from its own bursts.
+func fingerprint(
+	iid uint8, period, spacingMS, excess float64, h *spacing.Histogram, kept []famBurst, sole []int, now time.Time,
+) *protocol.RadarFingerprint {
+	fp := &protocol.RadarFingerprint{
+		MsgType: protocol.MsgRadarFingerprint, IID: iid, PeriodS: period, SpacingMS: spacingMS, Excess: excess,
+		Bursts: uint32(len(sole)), Gaps: uint32(h.Total()), At: float64(now.UnixMilli()) / 1e3,
+	}
+	for _, peak := range h.Peaks(fingerprintPeaks) {
+		fp.PeakMS = append(fp.PeakMS, peak.MS)
+		fp.PeakShare = append(fp.PeakShare, peak.Share)
+	}
+	replies := make([]float64, 0, len(sole))
+	var spans []float64
+	for _, member := range sole {
+		b := kept[member]
+		replies = append(replies, float64(b.replies))
+		if b.replies >= fingerprintMinReplies {
+			spans = append(spans, float64(b.span10US)/100)
+		}
+	}
+	fp.Replies = quantile(replies, 0.5)
+	fp.SpanP90MS = quantile(spans, 0.9)
+	fp.Long = uint32(len(spans))
+	return fp
+}
+
+// quantile of values by nearest rank, the smallest value with at least q of
+// them at or below it; 0 when there are none. Sorts values.
+func quantile(values []float64, q float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	slices.Sort(values)
+	rank := int(math.Ceil(q*float64(len(values)))) - 1
+	return values[min(max(rank, 0), len(values)-1)]
 }
