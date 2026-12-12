@@ -35,3 +35,42 @@ func TestSmallBaseChangesKeepVerifiedPeriod(t *testing.T) {
 		t.Fatalf("a base 1.25 %% away kept the old period: %v", got.PeriodS)
 	}
 }
+
+func TestACodeAdoptsItsRadarsPeriodOnlyWithoutARateOfItsOwn(t *testing.T) {
+	const base, radar = 5.999, 6.0003
+	s := NewIIDState(18)
+	if s.AdoptRadarRate(radar) {
+		t.Fatal("adopted a rate before the code had a base period")
+	}
+	s.SetBasePeriod(base)
+	if s.AdoptRadarRate(base * 1.02) {
+		t.Fatal("adopted a period 2 % from the base")
+	}
+	if !s.AdoptRadarRate(radar) {
+		t.Fatal("did not adopt the radar's period")
+	}
+	if got := s.FrameStateSnapshot(42); got.PeriodS != radar {
+		t.Fatalf("frame period %v, want the radar's %v", got.PeriodS, radar)
+	}
+	if s.AdoptRadarRate(6.001) {
+		t.Fatal("a second adoption replaced the first")
+	}
+
+	// A sync without a verified rate takes the radar's; one with its own keeps it.
+	s = NewIIDState(18)
+	s.SetBasePeriod(base)
+	s.UpdateSyncEpoch(40e6, 90, 5, 1)
+	if s.Sync == nil {
+		t.Fatal("no sync")
+	}
+	if !s.AdoptRadarRate(radar) || s.Sync.verifiedPeriodS != radar {
+		t.Fatalf("sync verified period %v, want %v", s.Sync.verifiedPeriodS, radar)
+	}
+	if snap := s.EmissionSnapshot(); snap.OperationalPeriodSource != "go_refined_retained" {
+		t.Fatalf("period source %q", snap.OperationalPeriodSource)
+	}
+	s.Sync.verifiedPeriodS = 5.9995 // as if its own refinement had locked
+	if s.AdoptRadarRate(radar) || s.Sync.verifiedPeriodS != 5.9995 {
+		t.Fatalf("a locked rate was replaced: %v", s.Sync.verifiedPeriodS)
+	}
+}

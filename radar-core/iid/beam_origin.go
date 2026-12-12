@@ -83,6 +83,34 @@ func (s *IIDState) RestoreVerifiedRate(base, period float64) {
 	s.useRetainedRateWithoutPhaseLocked()
 }
 
+// AdoptRadarRate takes period, the rotation period fitted for the radar this
+// code follows, as its verified rate when it has none of its own: neither a
+// retained one nor a lock. A code whose radar is far away may never see enough
+// aircraft at once to lock its own refinement, and without a verified rate it
+// cannot verify a sparse phase either. The radar's fitted period agrees with
+// locked rates to a median of about 60 ppm. Reports whether it was adopted.
+func (s *IIDState) AdoptRadarRate(period float64) bool {
+	if math.IsNaN(period) || math.IsInf(period, 0) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.BasePeriodS == nil || !periodsAgree(*s.BasePeriodS, period) || s.retainedPeriodS > 0 {
+		return false
+	}
+	if s.Sync == nil {
+		s.retainedPeriodS = period
+		s.useRetainedRateWithoutPhaseLocked()
+		return true
+	}
+	if s.Sync.verifiedPeriodS > 0 {
+		return false
+	}
+	s.Sync.verifiedPeriodS = period
+	s.Sync.refreshOperationalPeriodLocked()
+	return true
+}
+
 // Apply the retained rate to frame timing when the phase model is absent.
 func (s *IIDState) useRetainedRateWithoutPhaseLocked() {
 	if s.Sync == nil && s.retainedPeriodS > 0 {
