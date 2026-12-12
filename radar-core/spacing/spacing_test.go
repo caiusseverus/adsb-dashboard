@@ -154,3 +154,19 @@ func TestPeaksShowARegularSpacingAndAStagger(t *testing.T) {
 		t.Fatal("an empty histogram has no peaks")
 	}
 }
+
+func TestSpacingIgnoresAFewStrayGapsThatASubMultipleWouldExplain(t *testing.T) {
+	// One radar's 6.475 ms gaps with 8 % from another radar at 9.825 ms: 3.24 ms
+	// explains both, but the radar's own spacing is 6.475.
+	h := &Histogram{}
+	for i := range 1000 {
+		gap := 6475.0
+		if i%12 == 0 {
+			gap = 9825
+		}
+		h.Add(NewGaps([]float64{gap}))
+	}
+	if ms, _ := h.Spacing(); math.Abs(ms-6.475) > 0.05 {
+		t.Fatalf("spacing %.3f ms, want 6.475", ms)
+	}
+}
