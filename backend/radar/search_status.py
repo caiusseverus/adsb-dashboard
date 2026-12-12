@@ -58,6 +58,7 @@ class SearchStatus:
         latest = {
             "ts": _number(message["ts"]),
             "min_bursts": int(_number(message.get("mb", 0))),
+            "min_span_s": _number(message.get("ms", 0)),
             "free_cpu": None if not math.isfinite(free) or free < 0 else min(free, 1.0),
             "idle_factor": _number(message.get("if", 0)),
             "codes": {int(code["i"]): _code(code) for code in message.get("c") or []},
