@@ -593,33 +593,46 @@ func (a *Accumulator) matchesPhaseFamily(refICAO uint32, refArrivalUS float64, i
 			priorObs = append(priorObs, c)
 		}
 	}
-	if len(priorRefs) == 0 || len(priorObs) == 0 {
+	if len(priorRefs) == 0 || len(priorObs) < phaseFamilyHistoryMin {
 		return true
 	}
 
-	var offsets []float64
+	// Offsets are signed, within half a sweep either side of the reference, so
+	// an aircraft on the reference's bearing that replies sometimes just before
+	// it and sometimes just after has a median offset near zero, not half a sweep.
+	offsets := make([]float64, 0, len(priorObs))
 	for _, obs := range priorObs {
-		nearest := nearestInSlice(priorRefs, obs)
-		offset := math.Mod(obs-nearest, periodUS)
-		if offset < 0 {
-			offset += periodUS
-		}
-		offsets = append(offsets, offset)
+		offsets = append(offsets, signedSweepOffset(obs-nearestInSlice(priorRefs, obs), periodUS))
 	}
-	if len(offsets) < phaseFamilyHistoryMin {
-		return true
-	}
+	expectedOffset := circularMedianOffset(offsets, periodUS)
+	delta := signedSweepOffset(burstUS-refArrivalUS-expectedOffset, periodUS)
+	return math.Abs(delta) <= toleranceUS
+}
 
-	expectedOffset := median(offsets)
-	observedOffset := math.Mod(burstUS-refArrivalUS, periodUS)
-	if observedOffset < 0 {
-		observedOffset += periodUS
+// signedSweepOffset wraps offsetUS into [-periodUS/2, periodUS/2).
+func signedSweepOffset(offsetUS, periodUS float64) float64 {
+	wrapped := math.Mod(offsetUS+periodUS/2, periodUS)
+	if wrapped < 0 {
+		wrapped += periodUS
 	}
-	circularDelta := math.Min(
-		math.Abs(observedOffset-expectedOffset),
-		periodUS-math.Abs(observedOffset-expectedOffset),
-	)
-	return circularDelta <= toleranceUS
+	return wrapped - periodUS/2
+}
+
+// circularMedianOffset is the median of offsets around the sweep: each is
+// unwrapped against their circular mean before the ordinary median is taken.
+func circularMedianOffset(offsets []float64, periodUS float64) float64 {
+	var sinSum, cosSum float64
+	for _, offset := range offsets {
+		angle := 2 * math.Pi * offset / periodUS
+		sinSum += math.Sin(angle)
+		cosSum += math.Cos(angle)
+	}
+	center := math.Atan2(sinSum, cosSum) * periodUS / (2 * math.Pi)
+	unwrapped := make([]float64, len(offsets))
+	for i, offset := range offsets {
+		unwrapped[i] = center + signedSweepOffset(offset-center, periodUS)
+	}
+	return signedSweepOffset(median(unwrapped), periodUS)
 }
 
 // shouldSuppressStart returns true if a new frame would start too soon
