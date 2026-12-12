@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
+import RadarDetail from './RadarDetail'
 import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -40,7 +41,7 @@ function useRadars() {
 }
 
 function PinEditor({ radar, onSaved, onClose }) {
-  const editable = radar.pin && (radar.pin.agrees || !radar.pin.of_code) ? radar.pin : null
+  const editable = radar.pin ?? null
   const [position, setPosition] = useState(editable ? `${editable.lat}, ${editable.lon}` : '')
   const [note, setNote] = useState(editable?.note ?? '')
   const [busy, setBusy] = useState(false)
@@ -81,9 +82,7 @@ function PinEditor({ radar, onSaved, onClose }) {
       <div className={styles.editorTitle}>
         Pin for radar {label}
         <span>
-          {editable?.of_code
-            ? `This is code ${radar.iid}'s pin, so it also helps choose the code's period. While the code's timing follows this radar, the timing measures from it.`
-            : `Marks this radar only. While code ${radar.iid}'s timing follows this radar, the timing measures from it.`}
+          {`While code ${radar.iid}'s timing follows this radar, the timing measures from this pin and the code's period is held to this radar.`}
         </span>
       </div>
       <label>
@@ -154,6 +153,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const { radars, failed, reload } = useRadars()
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
+  const [detailId, setDetailId] = useState(null)
   const editing = editingId == null ? null : radars?.find(radar => radar.id === editingId)
   const now = Date.now() / 1000
 
@@ -161,8 +161,14 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
     if (activeIids.has(radar.iid)) onSelectIid(radar.iid)
   }, [activeIids, onSelectIid])
 
+  const openOnMap = useCallback(radar => {
+    if (radar.id != null) setDetailId(radar.id)
+    selectOnMap(radar)
+  }, [selectOnMap])
+
   const selectInList = radar => {
     setFocus({ lat: radar.lat, lon: radar.lon })
+    if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
   }
 
@@ -175,6 +181,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             Every radar found, including several sharing one code. Places come from the site fit. Each code's timing
             follows the radar whose period matches the code's, and measures from its pin, else its place.
             Aircraft positions still use the live solver's site, unless a code is locked to its pin.
+            Click a radar for its fits against its pin.
           </div>
         </div>
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
@@ -186,7 +193,10 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
         <div className={pageStyles.empty}>No radars yet. The first usually appear within an hour or two, if the site fit is switched on.</div>
       ) : (
         <>
-          <RadarMap radars={radars.filter(radar => radar.confirmed)} selectedIid={selectedIid} focus={focus} onSelect={selectOnMap} />
+          <RadarMap radars={radars.filter(radar => radar.confirmed)} selectedIid={selectedIid} focus={focus} onSelect={openOnMap} />
+          {detailId != null && radars.some(radar => radar.id === detailId) && (
+            <RadarDetail key={detailId} radarId={detailId} refreshKey={radars} onClose={() => setDetailId(null)} />
+          )}
           {editing && <PinEditor key={editingId} radar={editing} onSaved={reload} onClose={() => setEditingId(null)} />}
           <div className={pageStyles.tableWrap}>
             <table className={pageStyles.table}>
@@ -210,7 +220,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                   return (
                     <tr
                       key={`${radar.iid}:${radar.first_seen}`}
-                      className={radar.iid === selectedIid ? pageStyles.rowSelected : pageStyles.row}
+                      className={radar.id != null && radar.id === detailId ? pageStyles.rowSelected : pageStyles.row}
                       onClick={() => selectInList(radar)}
                     >
                       <td className={pageStyles.monoCell}>{radarLabel(radar)}</td>

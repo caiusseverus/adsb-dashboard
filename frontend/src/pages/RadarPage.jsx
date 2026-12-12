@@ -8,11 +8,10 @@
  */
 
 import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
-import { darkTiles, streetTiles } from '../utils/mapTiles'
 import styles from './RadarPage.module.css'
+import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
+import { timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
@@ -248,12 +247,6 @@ function readinessColor(readiness) {
   }
 }
 
-function qualityColor(pct) {
-  if (pct >= 80) return '#3fb950'
-  if (pct >= 50) return '#d29922'
-  return '#ff7b72'
-}
-
 function useRadarLiveStream() {
   const [iidMap, setIidMap] = useState({})
 
@@ -460,124 +453,24 @@ function useSweepFrames(iid) {
   return data
 }
 
-function useFrameFmGeometry(iid, frameIndex, direction = 'cw') {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(false)
-
+function useTimedRadarSite(iid) {
+  const [radars, setRadars] = useState(null)
   useEffect(() => {
-    if (iid == null || frameIndex == null) { setData(null); return }
     const controller = new AbortController()
-    setLoading(true)
-    async function fetchGeometry() {
-      const dir = direction === 'ccw' ? -1 : 1
-      const d = await trackedRadarFetchJson(
-        `${API_BASE}/api/radar/iids/${iid}/sweep-frames/${frameIndex}/fm-geometry?direction=${dir}`,
-        {
-          endpoint: 'iid_sweep_frame_fm_geometry',
-          trigger: 'frame_geometry_explicit_load_or_change',
-          signal: controller.signal,
-        },
-      )
-      if (!controller.signal.aborted && d) setData(d)
-      if (!controller.signal.aborted) setLoading(false)
+    async function load() {
+      try {
+        const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
+        if (response.ok) setRadars((await response.json()).tracks)
+      } catch {}
     }
-    fetchGeometry()
-    return () => { controller.abort() }
-  }, [iid, frameIndex, direction])
-
-  return { data, loading }
-}
-
-/** Shared hook: fetch current FM location for an IID, polling every 60s. */
-function useFmLocation(iid) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    setLoading(true)
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/fm-location`, {
-        endpoint: 'iid_fm_location',
-        trigger: 'iid_change_or_poll',
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted && d) setData(d)
-      if (!controller.signal.aborted) setLoading(false)
+    load()
+    const id = setInterval(load, 60_000)
+    return () => {
+      controller.abort()
+      clearInterval(id)
     }
-    poll()
-    const id = setInterval(poll, 60_000)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid])
-
-  return { data, loading }
-}
-
-function useIidControl(iid, refreshKey = 0) {
-  const [data, setData] = useState(null)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/control`, {
-        endpoint: 'iid_control',
-        trigger: refreshKey ? 'control_change_or_poll' : 'iid_change_or_poll',
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted && d) setData(d)
-    }
-    poll()
-    const id = setInterval(poll, 10_000)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, refreshKey])
-
-  return data
-}
-
-function useIidSolutionComparison(iid, refreshKey = 0) {
-  const [data, setData] = useState(null)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/solution-comparison`, {
-        endpoint: 'iid_solution_comparison',
-        trigger: refreshKey ? 'control_change_or_poll' : 'iid_change_or_poll',
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted && d) setData(d)
-    }
-    poll()
-    const id = setInterval(poll, 10_000)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, refreshKey])
-
-  return data
-}
-
-function useIidPositionAccumulation(iid, refreshKey = 0) {
-  const [data, setData] = useState(null)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/position-accumulation`, {
-        endpoint: 'iid_position_accumulation',
-        trigger: refreshKey ? 'control_change_or_poll' : 'iid_change_or_poll',
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted && d) setData(d)
-    }
-    poll()
-    const id = setInterval(poll, 5_000)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, refreshKey])
-
-  return data
+  }, [])
+  return useMemo(() => timedRadarSite(radars, iid), [radars, iid])
 }
 
 function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
@@ -990,775 +883,6 @@ async function resetAllRadarLearning() {
   return response.json()
 }
 
-function sourceColor(source) {
-  switch (source) {
-    case 'manual': return '#58a6ff'
-    case 'combined': return '#3fb950'
-    case 'fm': return '#d29922'
-    case 'frame_accumulation': return '#3fb950'
-    case 'coincident_illumination': return '#bc8cff'
-    default: return '#8b949e'
-  }
-}
-
-function googleMapsUrl(lat, lon) {
-  return `https://www.google.com/maps?q=${lat},${lon}&t=k`
-}
-
-function formatMethodName(source) {
-  switch (source) {
-    case 'forward_model': return 'Forward Model'
-    case 'fm': return 'Estimated'
-    case 'frame_accumulation': return 'Frame Buffer'
-    case 'coincident_illumination': return 'Coincident Rays'
-    case 'combined': return 'Combined'
-    case 'manual': return 'Manual'
-    default: return source
-  }
-}
-
-function IIDTable({ rows, selectedIid, onSelect }) {
-  return (
-    <section className={styles.card} data-panel="iid-selector">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>IID Selector</div>
-          <div className={styles.sectionLead}>
-            Click a row to inspect.
-          </div>
-        </div>
-        <span className={styles.cardSub}>{rows.length} IID{rows.length !== 1 ? 's' : ''}</span>
-      </div>
-      {rows.length === 0 ? (
-        <div className={styles.empty}>Accumulating DF11 data…</div>
-      ) : (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>IID</th>
-                <th>Location</th>
-                <th title="Inliers as a percentage of classified burst observations in the current fit population. Hover over a score for counts.">Fit coherence</th>
-                <th>Period</th>
-                <th title="Availability of the current beam phase">Beam phase</th>
-                <th title="Period standard deviation">Period σ</th>
-                <th>RPM</th>
-                <th title="FM position uncertainty (CEP)">Uncertainty</th>
-                <th title="Distance from FM estimate to manual reference">Error</th>
-                <th>Name</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map(row => {
-                const isSelected = selectedIid === row.iid
-                const displayPeriod = row.effective_period_s ?? row.base_period_s
-                const retainedRate = row.period_source === 'go_refined_retained' && row.effective_period_s != null
-                const periodLabel = retainedRate ? 'verified, retained'
-                  : row.period_authority === 'go_refined' ? 'refined'
-                    : row.effective_period_s == null || row.effective_period_s === row.base_period_s ? 'base'
-                      : 'effective'
-                const phaseLabel = row.phase_authority === 'go_runtime' ? 'Synced'
-                  : row.phase_authority === 'holdover' ? 'Holdover'
-                    : row.phase_authority === 'py_bootstrap' ? 'Bootstrap'
-                      : retainedRate && row.site_verified ? 'Awaiting sync' : 'Unavailable'
-                const cepKm = row.fm_cep_m != null ? row.fm_cep_m / 1000 : null
-                const errorKm = row.manual_reference_error_m != null ? row.manual_reference_error_m / 1000 : null
-                const name = row.manual_note || (row.unresolvable_reason ? `Unresolvable: ${row.unresolvable_reason}` : null)
-                const hasManual = row.manual_lat != null
-                const hasEstimate = row.fm_lat != null || row.display_lat != null
-                const locLabel = hasManual ? 'Confirmed' : row.site_verified ? 'Verified' : hasEstimate ? 'Estimated' : 'Not located'
-                const locColor = hasManual || row.site_verified ? '#3fb950' : hasEstimate ? '#58a6ff' : '#484f58'
-                return (
-                  <tr
-                    key={row.iid}
-                    className={isSelected ? styles.rowSelected : styles.row}
-                    onClick={() => onSelect(row.iid)}
-                  >
-                    <td className={styles.monoCell}>{row.iid}</td>
-                    <td>
-                      <span
-                        className={styles.statusBadge}
-                        style={{ background: `${locColor}22`, color: locColor, borderColor: `${locColor}55` }}
-                      >
-                        {locLabel}
-                      </span>
-                    </td>
-                    <td>
-                      {row.quality_pct != null ? (
-                        <span
-                          className={styles.statusBadge}
-                          title={`coherent ${row.quality_coherent ?? 0} / residual ${row.quality_residual ?? 0}`}
-                          style={{
-                            background: row.quality_low_sample ? '#48485822' : `${qualityColor(row.quality_pct)}22`,
-                            color: row.quality_low_sample ? '#8b949e' : qualityColor(row.quality_pct),
-                            borderColor: row.quality_low_sample ? '#48485855' : `${qualityColor(row.quality_pct)}55`,
-                          }}
-                        >
-                          {row.quality_pct}%{row.quality_low_sample ? '?' : ''}
-                        </span>
-                      ) : (
-                        <span className={styles.statusBadge} style={{ background: '#48485822', color: '#484f58', borderColor: '#48485855' }}>
-                          —
-                        </span>
-                      )}
-                    </td>
-                    <td className={styles.monoCell}>
-                      {displayPeriod != null
-                        ? <span title={retainedRate ? 'Last verified rotation period' : `${periodLabel} rotation period`}>{displayPeriod.toFixed(3)}s <small>{periodLabel}</small></span>
-                        : <span title="No rotation period has been acquired">unavailable</span>}
-                    </td>
-                    <td>{phaseLabel}</td>
-                    <td className={styles.monoCell}>
-                      {row.period_std_s != null ? `±${(row.period_std_s * 1000).toFixed(1)}ms` : '—'}
-                    </td>
-                    <td className={styles.monoCell}>
-                      {row.rpm != null ? row.rpm.toFixed(2) : '—'}
-                    </td>
-                    <td className={styles.monoCell}>
-                      {cepKm != null ? (
-                        <span style={{ color: cepKm < 5 ? '#3fb950' : cepKm < 20 ? '#d29922' : '#ff7b72' }}>
-                          {cepKm < 1 ? `${Math.round(row.fm_cep_m)} m` : `${cepKm.toFixed(1)} km`}
-                        </span>
-                      ) : '—'}
-                    </td>
-                    <td className={styles.monoCell}>
-                      {errorKm != null ? (
-                        <span style={{ color: errorKm < 2 ? '#3fb950' : errorKm < 10 ? '#d29922' : '#ff7b72' }}>
-                          {errorKm.toFixed(1)} km
-                        </span>
-                      ) : '—'}
-                    </td>
-                    <td className={styles.monoCell} style={{ color: row.unresolvable_reason ? '#ff7b72' : '#c9d1d9' }}>
-                      {name ?? '—'}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function LocalisationControlPanel({ iid, controlData = null, feedStatus = null, debugMode = false }) {
-  const data = controlData
-  const loading = iid != null && data == null
-
-  if (iid == null) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div>
-            <div className={styles.cardTitle}>Localisation Control</div>
-          </div>
-        </div>
-        <div className={styles.empty}>Select an IID to manage localisation state.</div>
-      </section>
-    )
-  }
-
-  return (
-    <section className={styles.card} data-panel="localisation-control">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Localisation Control</div>
-          <div className={styles.sectionLead}>
-            Current position authority and localisation mode. Use Actions to edit expert state.
-          </div>
-        </div>
-        <div className={styles.metricRow}>
-          <span className={styles.metricPill}>
-            Mode <span className={styles.metricValue}>{data?.resolution_mode ?? (loading ? 'loading' : 'auto')}</span>
-          </span>
-          {debugMode && (
-            <span className={styles.metricPill}>
-              Feed <span className={styles.metricValue}>{feedStatus?.mode ?? 'idle'}</span>
-            </span>
-          )}
-          {debugMode && (
-            <span className={styles.metricPill} title="Sections changed in the latest selected-IID pushed snapshot">
-              Changed <span className={styles.metricValue}>
-                {feedStatus?.changedSections?.length ? feedStatus.changedSections.join(',') : '—'}
-              </span>
-            </span>
-          )}
-          <span className={styles.metricPill}>
-            Display <span className={styles.metricValue}>{data?.display_source ?? '—'}</span>
-          </span>
-          {data?.manual_reference_error_m != null && (
-            <span className={styles.metricPill}>
-              Model Error vs Manual <span className={styles.metricValue}>{formatDistance(data.manual_reference_error_m)}</span>
-            </span>
-          )}
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function LocalisationActions({ iid, controlData, onChanged }) {
-  const [manualLat, setManualLat] = useState('')
-  const [manualLon, setManualLon] = useState('')
-  const [manualNote, setManualNote] = useState('')
-  const [unresolvableReason, setUnresolvableReason] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    setManualLat(controlData?.manual_lat != null ? String(controlData.manual_lat) : '')
-    setManualLon(controlData?.manual_lon != null ? String(controlData.manual_lon) : '')
-    setManualNote(controlData?.manual_note ?? '')
-    setUnresolvableReason(controlData?.unresolvable_reason ?? '')
-  }, [controlData?.manual_lat, controlData?.manual_lon, controlData?.manual_note, controlData?.unresolvable_reason])
-
-  async function call(path, options = {}) {
-    if (iid == null) return
-    setBusy(true)
-    try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
-      onChanged?.()
-    } catch {}
-    setBusy(false)
-  }
-
-  async function saveManual() {
-    const lat = Number(manualLat)
-    const lon = Number(manualLon)
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
-    await call('/manual-position', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lat, lon, note: manualNote || null }),
-    })
-  }
-
-  async function clearManual() {
-    const { manual_lat: lat, manual_lon: lon, manual_note: name } = controlData
-    const confirmed = window.confirm(
-      `Clear the manual position of IID ${iid}?\n\n${name ? `${name}\n` : ''}${lat}, ${lon}\n\nThis cannot be undone.`,
-    )
-    if (confirmed) await call('/clear-manual-position', { method: 'POST' })
-  }
-
-  return (
-    <section className={styles.actionSection}>
-      <div className={styles.actionSectionHeader}>
-        <div>
-          <h3>Localisation state</h3>
-          <p>Set a known position, control automatic solving, or stop work for an unresolvable IID.</p>
-        </div>
-        <span className={styles.metricPill}>
-          Mode <span className={styles.metricValue}>{controlData?.resolution_mode ?? 'auto'}</span>
-        </span>
-      </div>
-      <div className={styles.actionFormGrid}>
-        <label>
-          <span>Manual latitude</span>
-          <input value={manualLat} onChange={e => setManualLat(e.target.value)} className={styles.controlInput} />
-        </label>
-        <label>
-          <span>Manual longitude</span>
-          <input value={manualLon} onChange={e => setManualLon(e.target.value)} className={styles.controlInput} />
-        </label>
-        <label className={styles.actionFormWide}>
-          <span>Name</span>
-          <input value={manualNote} onChange={e => setManualNote(e.target.value)} className={styles.controlInput} />
-        </label>
-      </div>
-      <div className={styles.metricRow}>
-        <button type="button" className={styles.actionButton} onClick={saveManual} disabled={busy}>Save manual position</button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/lock-position', { method: 'POST' })} disabled={busy}>Lock position</button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/unlock-position', { method: 'POST' })} disabled={busy}>Return to auto</button>
-        <button type="button" className={styles.actionButton} onClick={clearManual} disabled={busy || controlData?.manual_lat == null}>Clear manual position</button>
-      </div>
-      <div className={styles.actionInlineForm}>
-        <label>
-          <span>Unresolvable reason</span>
-          <input value={unresolvableReason} onChange={e => setUnresolvableReason(e.target.value)} className={styles.controlInput} />
-        </label>
-        <button
-          type="button"
-          className={styles.actionButton}
-          disabled={busy}
-          onClick={() => call('/mark-unresolvable', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reason: unresolvableReason || null }),
-          })}
-        >
-          Mark unresolvable
-        </button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' })} disabled={busy}>Clear</button>
-      </div>
-    </section>
-  )
-}
-
-function SolutionComparisonPanel({ iid, comparisonData = null }) {
-  const comparison = comparisonData
-
-  if (iid == null) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div><div className={styles.cardTitle}>Position Sources</div></div>
-        </div>
-        <div className={styles.empty}>Select an IID to view position sources.</div>
-      </section>
-    )
-  }
-
-  const allMethods = comparison?.methods ?? []
-  const methods = allMethods.filter(m =>
-    m.source === 'manual' || m.source === 'fm' || m.source === 'frame_accumulation'
-  )
-  const selected = comparison?.selected ?? null
-
-  return (
-    <section className={styles.card}>
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Position Sources</div>
-          <div className={styles.sectionLead}>
-            Manual reference and forward-model derived positions. The active display position is highlighted.
-          </div>
-        </div>
-        {selected && selected.source !== 'none' && (
-          <span className={styles.metricPill}>
-            Active <span className={styles.metricValue} style={{ color: sourceColor(selected.source) }}>{formatMethodName(selected.source)}</span>
-          </span>
-        )}
-      </div>
-      {methods.length === 0 ? (
-        <div className={styles.empty}>No position sources available yet.</div>
-      ) : (
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Source</th>
-                <th>Status</th>
-                <th>Latitude</th>
-                <th>Longitude</th>
-                <th title="Circular Error Probable — radius containing 50% of estimates">Uncertainty</th>
-                <th>Updated</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {methods.map(method => (
-                <tr key={method.source} style={{ background: selected?.source === method.source ? '#388bfd12' : 'transparent' }}>
-                  <td className={styles.monoCell} style={{ color: sourceColor(method.source) }}>{formatMethodName(method.source)}</td>
-                  <td className={styles.monoCell}>{method.status ?? '—'}</td>
-                  <td className={styles.monoCell}>{method.lat != null ? method.lat.toFixed(4) : '—'}</td>
-                  <td className={styles.monoCell}>{method.lon != null ? method.lon.toFixed(4) : '—'}</td>
-                  <td className={styles.monoCell}>{formatUncertainty(method.cep_m)}</td>
-                  <td className={styles.monoCell}>{method.updated_ts ? new Date(method.updated_ts * 1000).toLocaleTimeString() : '—'}</td>
-                  <td className={styles.monoCell}>
-                    {method.lat != null && method.lon != null ? (
-                      <a
-                        href={googleMapsUrl(method.lat, method.lon)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ color: sourceColor(method.source), textDecoration: 'none' }}
-                        title="Open in Google Maps satellite view"
-                      >
-                        ↗ Map
-                      </a>
-                    ) : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function collectFrameGeometryPoints(data) {
-  const points = []
-  ;(data?.layers ?? []).forEach(layer => {
-    ;(layer.features ?? []).forEach(feature => {
-      const geometry = feature.geometry
-      if (!geometry) return
-      if (geometry.type === 'Point') {
-        const [lon, lat] = geometry.coordinates
-        points.push({ lat, lon })
-      } else if (geometry.type === 'LineString') {
-        geometry.coordinates.forEach(([lon, lat]) => points.push({ lat, lon }))
-      }
-    })
-  })
-  return points
-}
-
-function kmPerLonDegree(lat) {
-  return Math.max(111.32 * Math.cos(lat * Math.PI / 180), 1e-6)
-}
-
-function flatDistKm(lat1, lon1, lat2, lon2) {
-  const dlat = (lat2 - lat1) * 111.32
-  const dlon = (lon2 - lon1) * kmPerLonDegree((lat1 + lat2) / 2)
-  return Math.hypot(dlat, dlon)
-}
-
-function niceRingDistances(maxKm) {
-  if (maxKm <= 0) return []
-  const tiers = [
-    [0.5, 1, 2], [1, 2, 5], [2, 5, 10], [5, 10, 20],
-    [10, 25, 50], [25, 50, 100], [50, 100, 200], [100, 200, 500],
-  ]
-  for (const tier of tiers) {
-    if (tier[2] >= maxKm) return tier
-  }
-  return [100, 200, 500]
-}
-
-function collectSolutionPoints(controlData, fmEstimate) {
-  const points = []
-  if (controlData?.display_lat != null && controlData?.display_lon != null) {
-    points.push({ lat: controlData.display_lat, lon: controlData.display_lon })
-    if (controlData.display_cep_m != null) {
-      const cepKm = controlData.display_cep_m / 1000
-      points.push({ lat: controlData.display_lat + cepKm / 111.32, lon: controlData.display_lon })
-      points.push({ lat: controlData.display_lat - cepKm / 111.32, lon: controlData.display_lon })
-      points.push({ lat: controlData.display_lat, lon: controlData.display_lon + cepKm / kmPerLonDegree(controlData.display_lat) })
-      points.push({ lat: controlData.display_lat, lon: controlData.display_lon - cepKm / kmPerLonDegree(controlData.display_lat) })
-    }
-  }
-  if (fmEstimate?.lat != null && fmEstimate?.lon != null) {
-    points.push({ lat: fmEstimate.lat, lon: fmEstimate.lon })
-    if (fmEstimate.cep_m != null) {
-      const cepKm = fmEstimate.cep_m / 1000
-      points.push({ lat: fmEstimate.lat + cepKm / 111.32, lon: fmEstimate.lon })
-      points.push({ lat: fmEstimate.lat - cepKm / 111.32, lon: fmEstimate.lon })
-    }
-  }
-  return points
-}
-
-function formatUncertainty(cepM) {
-  if (cepM == null) return '—'
-  if (cepM < 1000) return `${Math.round(cepM)} m`
-  return `${(cepM / 1000).toFixed(1)} km`
-}
-
-function formatDistance(distanceM) {
-  if (distanceM == null) return '—'
-  if (distanceM < 1000) return `${Math.round(distanceM)} m`
-  return `${(distanceM / 1000).toFixed(1)} km`
-}
-
-function EvidenceMapPanel({
-  iid,
-  controlData = null,
-  evidenceData = null,
-  debugMode = false,
-}) {
-  const [inliersOnly, setInliersOnly] = useState(false)
-
-  useEffect(() => {
-    setInliersOnly(false)
-  }, [iid])
-
-  const framePositions = evidenceData?.frame_positions
-  const inlierCount = framePositions?.filter(point => point.centroid_membership === 'inlier').length ?? 0
-  const outlierCount = framePositions?.filter(point => point.centroid_membership === 'outlier').length ?? 0
-  const filtering = inliersOnly && inlierCount >= 2
-
-  const loading = iid != null && evidenceData == null
-  const {
-    scatterPoints,
-    fmEstimate,
-    manualEstimate,
-    ringAnchor,
-    ringDistances,
-    points,
-  } = useMemo(() => {
-    const nextScatterPoints = Array.isArray(evidenceData?.frame_positions)
-      ? evidenceData.frame_positions
-          .filter(point => point?.lat != null && point?.lon != null
-            && (!filtering || point.centroid_membership === 'inlier'))
-          .map(point => ({
-            lat: point.lat,
-            lon: point.lon,
-            frameIndex: point.frame_index,
-            sweepStartUs: point.sweep_start_us,
-            centroidMembership: point.centroid_membership,
-          }))
-      : []
-    const nextFmEstimate = evidenceData?.fm_estimate ?? null
-    const nextManualEstimate = evidenceData?.manual_position ?? (
-      controlData?.manual_lat != null && controlData?.manual_lon != null
-        ? { lat: controlData.manual_lat, lon: controlData.manual_lon }
-        : null
-    )
-    const nextRingAnchor = controlData?.display_lat != null
-      ? { lat: controlData.display_lat, lon: controlData.display_lon }
-      : (nextFmEstimate?.lat != null ? { lat: nextFmEstimate.lat, lon: nextFmEstimate.lon } : null)
-    const maxDistKm = nextRingAnchor && nextScatterPoints.length > 0
-      ? Math.max(...nextScatterPoints.map(
-          point => flatDistKm(nextRingAnchor.lat, nextRingAnchor.lon, point.lat, point.lon),
-        ))
-      : 0
-    const nextRingDistances = niceRingDistances(maxDistKm)
-    const solutionPoints = collectSolutionPoints(controlData, nextFmEstimate)
-    const innerRing = nextRingAnchor && nextRingDistances.length > 0 ? nextRingDistances[0] : 0
-    const ringContextPoints = nextRingAnchor && innerRing > 0 ? [
-      { lat: nextRingAnchor.lat + innerRing / 111.32, lon: nextRingAnchor.lon },
-      { lat: nextRingAnchor.lat - innerRing / 111.32, lon: nextRingAnchor.lon },
-      { lat: nextRingAnchor.lat, lon: nextRingAnchor.lon + innerRing / kmPerLonDegree(nextRingAnchor.lat) },
-      { lat: nextRingAnchor.lat, lon: nextRingAnchor.lon - innerRing / kmPerLonDegree(nextRingAnchor.lat) },
-    ] : []
-    const manualPoints = nextManualEstimate
-      ? [{ lat: nextManualEstimate.lat, lon: nextManualEstimate.lon }]
-      : []
-    return {
-      scatterPoints: nextScatterPoints,
-      fmEstimate: nextFmEstimate,
-      manualEstimate: nextManualEstimate,
-      ringAnchor: nextRingAnchor,
-      ringDistances: nextRingDistances,
-      points: [...nextScatterPoints, ...solutionPoints, ...ringContextPoints, ...manualPoints],
-    }
-  }, [controlData, evidenceData, filtering])
-
-  const width = 600
-  const height = 600
-  const selectedEstimate = controlData?.display_lat != null && controlData?.display_lon != null
-    ? { source: controlData.display_source, lat: controlData.display_lat, lon: controlData.display_lon, cep_m: controlData.display_cep_m }
-    : null
-  const frameCount = Number(evidenceData?.frame_position_count ?? scatterPoints.length)
-  const endpointUrl = `${API_BASE}/api/radar/iids/${iid}/position-accumulation`
-  const positionFetchBucket = debugMode
-    ? (getRadarPageMetricsStore()?.requests?.iid_position_accumulation ?? null)
-    : null
-  const positionFetchMeta = positionFetchBucket?.lastMeta ?? {}
-  const positionFetchStatus = positionFetchMeta.httpStatus ?? null
-  const positionFetchPayloadCount = Number.isFinite(Number(positionFetchMeta.payloadCount))
-    ? Number(positionFetchMeta.payloadCount)
-    : frameCount
-  const positionSchemaMismatchReason = positionFetchMeta.schemaMismatch
-    ? (positionFetchMeta.schemaMismatchReason ?? 'payload schema mismatch')
-    : null
-  const positionPollingActive = Object.keys(positionFetchBucket?.triggers ?? {}).some(key => key.includes('poll'))
-
-  const bounds = useMemo(() => {
-    if (points.length === 0) return null
-    const lats = points.map(p => p.lat)
-    const lons = points.map(p => p.lon)
-    const minLat = Math.min(...lats)
-    const maxLat = Math.max(...lats)
-    const minLon = Math.min(...lons)
-    const maxLon = Math.max(...lons)
-    const latPad = Math.max(0.02, (maxLat - minLat) * 0.15)
-    const lonPad = Math.max(0.02, (maxLon - minLon) * 0.15)
-    return {
-      minLat: minLat - latPad,
-      maxLat: maxLat + latPad,
-      minLon: minLon - lonPad,
-      maxLon: maxLon + lonPad,
-    }
-  }, [points])
-
-  function project(lat, lon, w, h) {
-    if (!bounds) return { x: w / 2, y: h / 2 }
-    const x = ((lon - bounds.minLon) / Math.max(1e-6, bounds.maxLon - bounds.minLon)) * w
-    const y = h - ((lat - bounds.minLat) / Math.max(1e-6, bounds.maxLat - bounds.minLat)) * h
-    return { x, y }
-  }
-
-  return (
-    <section className={styles.card} data-panel="evidence-map">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Position Accumulation Map</div>
-          <div className={styles.sectionLead}>
-            Each dot is an independent position estimate from one sweep frame. The scatter cloud converges on the radar position as more frames accumulate.
-          </div>
-        </div>
-      </div>
-      <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-        <span className={styles.metricPill}>
-          Frames <span className={styles.metricValue}>{frameCount > 0 ? frameCount : (loading ? '…' : '0')}</span>
-        </span>
-        <span className={styles.metricPill}>
-          Uncertainty <span className={styles.metricValue}>{formatUncertainty(selectedEstimate?.cep_m)}</span>
-        </span>
-        {fmEstimate && (
-          <a
-            href={googleMapsUrl(fmEstimate.lat, fmEstimate.lon)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={styles.metricPill}
-            style={{ textDecoration: 'none' }}
-            title="Open in Google Maps satellite view"
-          >
-            Estimate <span className={styles.metricValue}>{fmEstimate.lat.toFixed(4)}, {fmEstimate.lon.toFixed(4)} ↗</span>
-          </a>
-        )}
-        {manualEstimate && (
-          <a
-            href={googleMapsUrl(manualEstimate.lat, manualEstimate.lon)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={styles.metricPill}
-            style={{ textDecoration: 'none' }}
-            title="Open manual position in Google Maps"
-          >
-            Manual <span className={styles.metricValue}>{manualEstimate.lat.toFixed(4)}, {manualEstimate.lon.toFixed(4)} ↗</span>
-          </a>
-        )}
-        {manualEstimate && fmEstimate && (() => {
-          const errKm = flatDistKm(fmEstimate.lat, fmEstimate.lon, manualEstimate.lat, manualEstimate.lon)
-          const errColor = errKm < 2 ? '#3fb950' : errKm < 10 ? '#d29922' : '#ff7b72'
-          return (
-            <span className={styles.metricPill}>
-              Error <span className={styles.metricValue} style={{ color: errColor }}>{errKm.toFixed(1)} km</span>
-            </span>
-          )
-        })()}
-      </div>
-      <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-        <button
-          type="button"
-          className={styles.actionButton}
-          onClick={() => setInliersOnly(previous => !previous)}
-          disabled={inlierCount < 2 || outlierCount === 0}
-          aria-pressed={filtering}
-        >
-          {filtering ? 'Show all estimates' : 'Show centroid inliers'}
-        </button>
-        {inlierCount >= 2 ? (
-          <span className={styles.metricPill}>{inlierCount} inliers · {outlierCount} excluded by Go</span>
-        ) : !loading && (
-          <span className={styles.metricPill}>Centroid membership unavailable</span>
-        )}
-      </div>
-      {loading || !bounds ? (
-        <div className={styles.empty}>
-          <div>{loading ? 'Loading…' : (frameCount > 0 ? 'Frame positions present but map points are not renderable.' : 'No frame estimates yet.')}</div>
-          {!loading && debugMode && (
-            <div style={{ marginTop: '0.45rem', fontSize: '0.74rem', color: '#8b949e', fontFamily: 'SFMono-Regular, Consolas, monospace' }}>
-              <div>endpoint: {positionFetchMeta.url ?? endpointUrl}</div>
-              <div>http: {positionFetchStatus ?? '—'}</div>
-              <div>payload count: {positionFetchPayloadCount}</div>
-              <div>polling: {positionPollingActive ? 'active' : 'idle'}</div>
-              {positionSchemaMismatchReason && <div>schema mismatch: {positionSchemaMismatchReason}</div>}
-              {!positionSchemaMismatchReason && frameCount > 0 && scatterPoints.length <= 0 && (
-                <div>schema mismatch: frame_positions missing usable lat/lon rows</div>
-              )}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className={styles.alignmentWrap} style={{ position: 'relative', overflow: 'hidden', maxWidth: '850px', margin: '0 auto' }}>
-          <svg width="100%" viewBox={`0 0 ${width} ${height}`} style={{ display: 'block', aspectRatio: '1 / 1' }}>
-            <rect x="0" y="0" width={width} height={height} fill="#0d131a" />
-
-            {ringAnchor && ringDistances.map(ringKm => {
-              const c = project(ringAnchor.lat, ringAnchor.lon, width, height)
-              const edgeY = project(ringAnchor.lat + ringKm / 111.32, ringAnchor.lon, width, height)
-              const r = Math.abs(edgeY.y - c.y)
-              if (r < 2) return null
-              return (
-                <g key={`ring-${ringKm}`}>
-                  <circle cx={c.x} cy={c.y} r={r} fill="none" stroke="#2d3340" strokeWidth="1" strokeDasharray="3 4" />
-                  <text x={c.x + 3} y={c.y - r - 3} fill="#404858" fontSize="10" fontFamily="SFMono-Regular, Consolas, monospace">{ringKm} km</text>
-                </g>
-              )
-            })}
-
-            {scatterPoints.map(point => {
-              const p = project(point.lat, point.lon, width, height)
-              const isOutlier = point.centroidMembership === 'outlier'
-              return (
-                <circle
-                  key={`${point.frameIndex}-${point.sweepStartUs}`}
-                  cx={p.x}
-                  cy={p.y}
-                  r={isOutlier ? 3 : 2}
-                  fill={isOutlier ? '#ff7b72' : '#58a6ff'}
-                  opacity={isOutlier ? 0.65 : 0.45}
-                />
-              )
-            })}
-
-            {fmEstimate && (() => {
-              const p = project(fmEstimate.lat, fmEstimate.lon, width, height)
-              return (
-                <g>
-                  <circle cx={p.x} cy={p.y} r="5" fill="#58a6ff" />
-                  <text x={p.x + 7} y={p.y - 7} fill="#58a6ff" fontSize="11" fontWeight="600">Estimate</text>
-                </g>
-              )
-            })()}
-
-            {fmEstimate && manualEstimate && (() => {
-              const pFm = project(fmEstimate.lat, fmEstimate.lon, width, height)
-              const pMan = project(manualEstimate.lat, manualEstimate.lon, width, height)
-              const mx = (pFm.x + pMan.x) / 2
-              const my = (pFm.y + pMan.y) / 2
-              const errKm = flatDistKm(fmEstimate.lat, fmEstimate.lon, manualEstimate.lat, manualEstimate.lon)
-              const errLabel = errKm < 1 ? `${Math.round(errKm * 1000)} m` : `${errKm.toFixed(1)} km`
-              const dx = pMan.x - pFm.x
-              const dy = pMan.y - pFm.y
-              const len = Math.hypot(dx, dy) || 1
-              const ox = -dy / len * 12
-              const oy = dx / len * 12
-              return (
-                <g>
-                  <line x1={pFm.x} y1={pFm.y} x2={pMan.x} y2={pMan.y} stroke="#8b949e" strokeWidth="1" strokeDasharray="5 4" opacity="0.7" />
-                  <text
-                    x={mx + ox}
-                    y={my + oy}
-                    fill="#8b949e"
-                    fontSize="10"
-                    fontFamily="SFMono-Regular, Consolas, monospace"
-                    textAnchor="middle"
-                    dominantBaseline="middle"
-                  >
-                    {errLabel}
-                  </text>
-                </g>
-              )
-            })()}
-
-            {manualEstimate && (() => {
-              const p = project(manualEstimate.lat, manualEstimate.lon, width, height)
-              return (
-                <g>
-                  <circle cx={p.x} cy={p.y} r="5" fill="#d29922" />
-                  <text x={p.x + 7} y={p.y - 7} fill="#d29922" fontSize="11" fontWeight="600">Manual</text>
-                </g>
-              )
-            })()}
-          </svg>
-          <div className={styles.evidenceLegend}>
-            <div className={styles.evidenceLegendItem}>
-              <span style={{ width: '0.55rem', height: '0.55rem', borderRadius: '999px', background: '#58a6ff', display: 'inline-block', flexShrink: 0 }} />
-              FM estimate
-            </div>
-            {manualEstimate && (
-              <div className={styles.evidenceLegendItem}>
-                <span style={{ width: '0.55rem', height: '0.55rem', borderRadius: '999px', background: '#d29922', display: 'inline-block', flexShrink: 0 }} />
-                Manual position
-              </div>
-            )}
-            <div className={styles.evidenceLegendItem}>
-              <span style={{ width: '0.55rem', height: '0.55rem', borderRadius: '999px', background: '#58a6ff', opacity: 0.35, display: 'inline-block', flexShrink: 0 }} />
-              Per-frame solution
-            </div>
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
 function burstSyncClassColor(classification) {
   switch (classification) {
     case 'inlier': return '#3fb950'
@@ -2153,174 +1277,52 @@ function SyncModeStatusPanel({
   )
 }
 
-function GeographicCalibrationActions({ iid, syncState }) {
-  const [form, setForm] = useState({
-    offsetDeg: '',
-    maxAgeS: '1800',
-    confidence: '',
-    notes: '',
-    locationLat: '',
-    locationLon: '',
-  })
+// A code with no usable data can be marked so that no work is spent on it.
+function UnresolvableActions({ iid, reason }) {
+  const [draft, setDraft] = useState(reason ?? '')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
-  const [apiStatus, setApiStatus] = useState(null)
-
-  const refresh = useCallback(async () => {
-    if (iid == null) return
-    setBusy(true)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`)
-      if (!response.ok) {
-        setError(`Refresh failed: HTTP ${response.status}`)
-        return
-      }
-      const payload = await response.json()
-      setApiStatus(payload)
-      const calibration = payload?.calibration
-      if (calibration) {
-        setForm({
-          offsetDeg: calibration.offset_deg != null ? String(calibration.offset_deg) : '',
-          maxAgeS: calibration.max_age_s != null ? String(calibration.max_age_s) : '1800',
-          confidence: calibration.confidence_operator != null ? String(calibration.confidence_operator) : '',
-          notes: calibration.notes ?? '',
-          locationLat: calibration.location_lat != null ? String(calibration.location_lat) : '',
-          locationLon: calibration.location_lon != null ? String(calibration.location_lon) : '',
-        })
-      }
-    } catch {
-      setError('Refresh failed')
-    } finally {
-      setBusy(false)
-    }
-  }, [iid])
 
   useEffect(() => {
-    refresh()
-  }, [refresh])
+    setDraft(reason ?? '')
+  }, [reason])
 
-  useEffect(() => {
-    setForm(prev => ({
-      ...prev,
-      confidence: syncState?.geographic_phase_confidence_operator != null ? String(syncState.geographic_phase_confidence_operator) : prev.confidence,
-      notes: syncState?.geographic_phase_notes ?? prev.notes,
-      locationLat: syncState?.geographic_phase_location_lat != null ? String(syncState.geographic_phase_location_lat) : prev.locationLat,
-      locationLon: syncState?.geographic_phase_location_lon != null ? String(syncState.geographic_phase_location_lon) : prev.locationLon,
-    }))
-  }, [syncState?.geographic_phase_confidence_operator, syncState?.geographic_phase_notes, syncState?.geographic_phase_location_lat, syncState?.geographic_phase_location_lon])
-
-  const save = useCallback(async () => {
-    if (iid == null) return
-    const offset = Number(form.offsetDeg)
-    const maxAge = Number(form.maxAgeS)
-    const confidence = form.confidence.trim() === '' ? null : Number(form.confidence)
-    const locationLat = form.locationLat.trim() === '' ? null : Number(form.locationLat)
-    const locationLon = form.locationLon.trim() === '' ? null : Number(form.locationLon)
-    if (!Number.isFinite(offset)) {
-      setError('offset_deg must be a finite number')
-      return
-    }
-    if (!Number.isFinite(maxAge) || maxAge <= 0) {
-      setError('max_age_s must be a positive number')
-      return
-    }
-    if (confidence != null && !Number.isFinite(confidence)) {
-      setError('confidence must be numeric when provided')
-      return
-    }
-    if (locationLat != null && !Number.isFinite(locationLat)) {
-      setError('location_lat must be numeric when provided')
-      return
-    }
-    if (locationLon != null && !Number.isFinite(locationLon)) {
-      setError('location_lon must be numeric when provided')
-      return
-    }
-    setBusy(true)
-    setError(null)
-    try {
-      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          offset_deg: offset,
-          max_age_s: maxAge,
-          confidence_operator: confidence,
-          notes: form.notes.trim() || null,
-          location_lat: locationLat,
-          location_lon: locationLon,
-        }),
-      })
-      const payload = await response.json().catch(() => null)
-      setApiStatus(payload)
-      if (!response.ok || payload?.updated === false) {
-        setError(payload?.reason ? `Save failed: ${payload.reason}` : `Save failed: HTTP ${response.status}`)
-      }
-    } catch {
-      setError('Save failed')
-    } finally {
-      setBusy(false)
-    }
-  }, [form, iid])
-
-  const clear = useCallback(async () => {
+  async function call(path, options = {}) {
     if (iid == null) return
     setBusy(true)
-    setError(null)
     try {
-      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/geographic_phase_calibration`, { method: 'DELETE' })
-      const payload = await response.json().catch(() => null)
-      setApiStatus(payload)
-      if (!response.ok) {
-        setError(`Clear failed: HTTP ${response.status}`)
-      } else {
-        setForm({
-          offsetDeg: '',
-          maxAgeS: '1800',
-          confidence: '',
-          notes: '',
-          locationLat: '',
-          locationLon: '',
-        })
-      }
-    } catch {
-      setError('Clear failed')
-    } finally {
-      setBusy(false)
-    }
-  }, [iid])
+      await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
+    } catch {}
+    setBusy(false)
+  }
 
   return (
     <section className={styles.actionSection}>
       <div className={styles.actionSectionHeader}>
         <div>
-          <h3>Geographic phase calibration</h3>
-          <p>Incorrect offsets produce incorrect bearings. Calibration is usable only while current sync remains operational.</p>
+          <h3>Unresolvable</h3>
+          <p>Stop work on a code that has no usable data. Pins are set per radar, in the Radars list.</p>
         </div>
-        <span className={styles.metricPill}>
-          Status <span className={styles.metricValue}>{syncState?.geographic_phase_status ?? '—'}</span>
-        </span>
+        {reason && <span className={styles.metricPill}>Marked <span className={styles.metricValue}>{reason}</span></span>}
       </div>
-      <div className={styles.actionFormGrid}>
-        <label><span>Offset (deg)</span><input className={styles.controlInput} value={form.offsetDeg} onChange={e => setForm(prev => ({ ...prev, offsetDeg: e.target.value }))} /></label>
-        <label><span>Maximum age (s)</span><input className={styles.controlInput} value={form.maxAgeS} onChange={e => setForm(prev => ({ ...prev, maxAgeS: e.target.value }))} /></label>
-        <label><span>Confidence</span><input className={styles.controlInput} value={form.confidence} onChange={e => setForm(prev => ({ ...prev, confidence: e.target.value }))} /></label>
-        <label><span>Location latitude (optional)</span><input className={styles.controlInput} value={form.locationLat} onChange={e => setForm(prev => ({ ...prev, locationLat: e.target.value }))} /></label>
-        <label><span>Location longitude (optional)</span><input className={styles.controlInput} value={form.locationLon} onChange={e => setForm(prev => ({ ...prev, locationLon: e.target.value }))} /></label>
-        <label className={styles.actionFormWide}><span>Notes</span><input className={styles.controlInput} value={form.notes} onChange={e => setForm(prev => ({ ...prev, notes: e.target.value }))} /></label>
+      <div className={styles.actionInlineForm}>
+        <label>
+          <span>Reason</span>
+          <input value={draft} onChange={e => setDraft(e.target.value)} className={styles.controlInput} />
+        </label>
+        <button
+          type="button"
+          className={styles.actionButton}
+          disabled={busy}
+          onClick={() => call('/mark-unresolvable', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: draft || null }),
+          })}
+        >
+          Mark unresolvable
+        </button>
+        <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' })} disabled={busy || !reason}>Clear</button>
       </div>
-      <div className={styles.metricRow}>
-        <button type="button" className={styles.actionButton} onClick={save} disabled={busy || iid == null}>Save calibration</button>
-        <button type="button" className={styles.actionButton} onClick={clear} disabled={busy || iid == null}>Clear calibration</button>
-        <button type="button" className={styles.actionButton} onClick={refresh} disabled={busy || iid == null}>Refresh status</button>
-      </div>
-      {error && <div className={styles.actionError}>{error}</div>}
-      {apiStatus && (
-        <div className={styles.actionStatus}>
-          API status: {apiStatus.status ?? '—'} {apiStatus.reason ? `(${apiStatus.reason})` : ''}
-        </div>
-      )}
     </section>
   )
 }
@@ -2329,9 +1331,7 @@ function RadarActionsModal({
   open,
   onClose,
   iid,
-  controlData,
-  syncState,
-  onControlChanged,
+  unresolvableReason,
   onResetIid,
   resettingIid,
   debugMode,
@@ -2381,8 +1381,7 @@ function RadarActionsModal({
           </button>
         </div>
         <div className={styles.actionModalBody}>
-          <LocalisationActions iid={iid} controlData={controlData} onChanged={onControlChanged} />
-          <GeographicCalibrationActions iid={iid} syncState={syncState} />
+          <UnresolvableActions iid={iid} reason={unresolvableReason} />
 
           {debugMode && (
             <section className={`${styles.actionSection} ${styles.actionDanger}`}>
@@ -2748,6 +1747,7 @@ function PhaseAnchorPanel({ syncState, observations, candidates, identity }) {
 
 function OperatorRadarSummary({
   selectedRow,
+  timedSite = null,
   syncSnapshot,
   syncFeedStatus,
   onOpenActions,
@@ -2819,13 +1819,16 @@ function OperatorRadarSummary({
           </div>
         </div>
         <div className={styles.operatorSummaryCard}>
-          <div className={styles.operatorSummaryLabel}>Radar location</div>
+          <div className={styles.operatorSummaryLabel}>Timing measures from</div>
           <div className={styles.operatorSummaryValue}>
-            {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'Not located'}
+            {timedSite ? `Radar ${timedSite.label}, ${timedSite.source === 'pin' ? 'its pin' : 'its fitted place'}` : 'No radar timed yet'}
           </div>
           <div className={styles.operatorSummaryDetail}>
-            {sourceLabel}
-            {hasUncertainty ? ` · uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
+            {'Aircraft positions use '}
+            {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'no site yet'}
+            {hasLocation ? ` (${sourceLabel.toLowerCase()}` : ''}
+            {hasLocation && hasUncertainty ? `, uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
+            {hasLocation ? ')' : ''}
           </div>
         </div>
         <div className={`${styles.operatorSummaryCard} ${styles.operatorBlockerCard}`}>
@@ -4384,7 +3387,7 @@ function predictBearingFromSyncModel(syncState, arrivalUs, { rangeNm = null } = 
 function ReceiverCentredRadarField({
   iid,
   syncSnapshot,
-  fmLocationData,
+  radarSite,
   receiverPos,
   timingView,
 }) {
@@ -4412,9 +3415,9 @@ function ReceiverCentredRadarField({
 
   const receiverLat = receiverPos?.lat
   const receiverLon = receiverPos?.lon
-  const fmPos = fmLocationData?.status === 'LOCALISED' ? fmLocationData : null
-  const radarLat = fmPos?.lat
-  const radarLon = fmPos?.lon
+  const sitePos = radarSite?.status === 'LOCALISED' ? radarSite : null
+  const radarLat = sitePos?.lat
+  const radarLon = sitePos?.lon
   const hasRadarOrigin = [receiverLat, receiverLon, radarLat, radarLon].every(Number.isFinite)
   const radarFieldEvents = useMemo(() => {
     const events = selectMessageFieldEvents({
@@ -4678,7 +3681,7 @@ function ReceiverCentredRadarField({
         )}
       </div>
       <div style={{ fontSize: '0.72rem', color: '#8b949e', textAlign: 'center', marginTop: '0.25rem' }}>
-        Receiver shown in blue. {fmPos ? 'Solved radar shown in amber.' : 'Run FM to project the radar beam origin.'}
+        Receiver shown in blue. {sitePos ? `Radar ${sitePos.label} shown in amber, at its ${sitePos.source === 'pin' ? 'pin' : 'fitted place'}: the code's timing measures from there.` : 'No radar is timed on this code yet, so bearings are not projected.'}
         {hasAuthoritativeSync
           ? ' Use live DF11 point motion against the beam sweep as the primary sync check.'
           : ' Canonical period/phase unavailable; no beam or early/on-time/late classification is shown.'}
@@ -4687,815 +3690,8 @@ function ReceiverCentredRadarField({
   )
 }
 
-/** SweepFrame table — per-frame breakdown. Always visible to show live accumulation status. */
-// Stable ICAO→colour mapping so the same aircraft keeps the same colour across frames
-const STRIP_COLOURS = [
-  '#58a6ff', '#3fb950', '#d29922', '#bc8cff', '#ff7b72',
-  '#79c0ff', '#56d364', '#e3b341', '#d2a8ff', '#ffa198',
-]
-function icaoColour(icao, refIcao) {
-  if (icao === refIcao) return '#58a6ff'
-  let h = 0
-  for (let i = 0; i < icao.length; i++) h = (h * 31 + icao.charCodeAt(i)) & 0xffff
-  return STRIP_COLOURS[1 + (h % (STRIP_COLOURS.length - 1))]
-}
-
-/**
- * Convert a flat-projection circle (as computed by the Python backend) to a
- * polygon latlng array so it renders correctly on Leaflet.
- *
- * The backend uses the equirectangular projection:
- *   x = lon * kmPerDegLon,  y = lat * kmPerDegLat
- * All circle geometry (center, radius) lives in that space. Leaflet's L.circle
- * draws a geodesic circle, which diverges noticeably for large radii.  By
- * regenerating the vertices in the same flat space and converting back to
- * lat/lon we get a polygon that correctly passes through the chord endpoints.
- */
-function flatProjectionCircleLatLngs(centerLat, centerLon, radiusKm, kmPerDegLat, kmPerDegLon, n = 72) {
-  const cx = centerLon * kmPerDegLon
-  const cy = centerLat * kmPerDegLat
-  const pts = []
-  for (let i = 0; i < n; i++) {
-    const angle = (i / n) * 2 * Math.PI
-    pts.push([
-      (cy + radiusKm * Math.sin(angle)) / kmPerDegLat,
-      (cx + radiusKm * Math.cos(angle)) / kmPerDegLon,
-    ])
-  }
-  pts.push(pts[0]) // close polygon
-  return pts
-}
-
-function pairKey(pair) {
-  return `${pair?.icao_a ?? ''}:${pair?.icao_b ?? ''}:${pair?.circle_index ?? ''}`
-}
-
-function pairLabel(pair) {
-  return `${pair?.icao_a ?? '-'} <-> ${pair?.icao_b ?? '-'}`
-}
-
-const FRAME_GEOMETRY_BASEMAPS = { dark: darkTiles, street: streetTiles }
-
-function FrameGeometryDiagnostics({ iid, frameIndex }) {
-  const [direction, setDirection] = useState('cw')
-  const [basemapKey, setBasemapKey] = useState('dark')
-  const [activePairs, setActivePairs] = useState(() => new Set())
-  const { data, loading } = useFrameFmGeometry(iid, frameIndex, direction)
-  // When the automatic solver rejects a frame, admitted_pair_circles may be empty.
-  // Fall back to scored_pair_circles (includes rejected pairs with exclusion_reason)
-  // so the user can still inspect the pair geometry for rejected frames.
-  const admittedPairs = (data?.admitted_pair_circles ?? data?.observations ?? [])
-  const scoredPairs = data?.scored_pair_circles ?? []
-  const displayPairs = admittedPairs.length > 0 ? admittedPairs : scoredPairs
-  const pairSummary = data?.pair_circle_summary ?? {}
-  const candidateClusters = data?.candidate_clusters ?? []
-
-  // Manual preview state
-  const [previewLoading, setPreviewLoading] = useState(false)
-  const [previewResult, setPreviewResult] = useState(null)
-
-  // Leaflet map refs
-  const leafletMapRef = useRef(null)
-  const tileLayerRef = useRef(null)
-  const geomLayerRef = useRef(null)
-  const [mapReady, setMapReady] = useState(false)
-
-  // ── Default pair selection helper (reused on data change and reset-to-auto) ──
-  const defaultActivePairSet = useCallback((pairs) => {
-    const selected = pairs.filter(pair => pair.inlier).map(pairKey)
-    return new Set(selected.length > 0 ? selected : pairs.slice(0, 3).map(pairKey))
-  }, [])
-
-  // Reset active pair filters when frame/direction/data changes
-  useEffect(() => {
-    setActivePairs(defaultActivePairSet(displayPairs))
-  }, [iid, frameIndex, direction, displayPairs, defaultActivePairSet])
-
-  // ── Effective geometry: preview overrides automatic when active ──
-  const hasPreview = previewResult != null && previewResult.available
-  const effectiveGeometry = hasPreview ? previewResult : data
-  const effectiveAdmittedPairs = hasPreview
-    ? (previewResult.admitted_pair_circles ?? previewResult.observations ?? [])
-    : admittedPairs
-  const effectiveScoredPairs = hasPreview
-    ? (previewResult.scored_pair_circles ?? [])
-    : scoredPairs
-  const effectiveDisplayPairs = effectiveAdmittedPairs.length > 0 ? effectiveAdmittedPairs : effectiveScoredPairs
-  const effectivePairSummary = hasPreview
-    ? (previewResult.pair_circle_summary ?? {})
-    : pairSummary
-  const effectiveCandidateClusters = hasPreview
-    ? (previewResult.candidate_clusters ?? [])
-    : candidateClusters
-
-  // Callback ref: initialise Leaflet when the container div mounts
-  const mapDivRef = useCallback(node => {
-    if (node && !leafletMapRef.current) {
-      const map = L.map(node, { center: [51.5, 0], zoom: 9, zoomControl: true })
-      geomLayerRef.current = L.layerGroup().addTo(map)
-      leafletMapRef.current = map
-      setMapReady(true)
-    } else if (!node && leafletMapRef.current) {
-      leafletMapRef.current.remove()
-      leafletMapRef.current = null
-      tileLayerRef.current = null
-      geomLayerRef.current = null
-      setMapReady(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    const map = leafletMapRef.current
-    if (!map || !mapReady) return
-    const basemap = FRAME_GEOMETRY_BASEMAPS[basemapKey] ?? FRAME_GEOMETRY_BASEMAPS.dark
-    if (tileLayerRef.current) {
-      tileLayerRef.current.remove()
-    }
-    tileLayerRef.current = L.tileLayer(basemap.url, basemap.options).addTo(map)
-  }, [basemapKey, mapReady])
-
-  // Fit bounds when effective geometry or map readiness changes
-  useEffect(() => {
-    const map = leafletMapRef.current
-    if (!map || !effectiveGeometry?.available) return
-    const pts = collectFrameGeometryPoints(effectiveGeometry)
-    // Include circle polygon extents using the same flat projection the backend uses
-    const pointLayer = effectiveGeometry.layers?.find(l => l.geometry_type === 'point')
-    const pointLats = (pointLayer?.features ?? []).map(f => f.geometry.coordinates[1])
-    if (pointLats.length > 0) {
-      const meanLat = pointLats.reduce((a, b) => a + b, 0) / pointLats.length
-      const kmPerDegLat = 111.32
-      const kmPerDegLon = Math.max(111.32 * Math.cos(meanLat * Math.PI / 180), 1e-6)
-      ;(effectiveGeometry.layers ?? []).forEach(layer => {
-        if (layer.geometry_type !== 'circle') return
-        ;(layer.features ?? []).forEach(feature => {
-          const [lon, lat] = feature.geometry.center
-          const rKm = feature.geometry.radius_km ?? 0
-          // Sample 8 points around the flat-projection circle for bounds
-          for (let i = 0; i < 8; i++) {
-            const angle = (i / 8) * 2 * Math.PI
-            pts.push({
-              lat: (lat * kmPerDegLat + rKm * Math.sin(angle)) / kmPerDegLat,
-              lon: (lon * kmPerDegLon + rKm * Math.cos(angle)) / kmPerDegLon,
-            })
-          }
-        })
-      })
-    }
-    if (!pts.length) return
-    try {
-      map.invalidateSize()
-      map.fitBounds(L.latLngBounds(pts.map(p => [p.lat, p.lon])), { padding: [30, 30], maxZoom: 12 })
-    } catch (_) {}
-  }, [effectiveGeometry, mapReady])
-
-  // Redraw geometry layers when effective geometry, active pairs, or map readiness changes
-  useEffect(() => {
-    const map = leafletMapRef.current
-    const lg = geomLayerRef.current
-    if (!map || !lg) return
-    lg.clearLayers()
-    if (!effectiveGeometry?.available) return
-
-    const pointLayer = effectiveGeometry.layers?.find(l => l.geometry_type === 'point')
-    const lineLayer = effectiveGeometry.layers?.find(l => l.geometry_type === 'line')
-    const circleLayer = effectiveGeometry.layers?.find(l => l.geometry_type === 'circle')
-
-    // Flat projection parameters — must match the backend's to_xy/from_xy exactly
-    const pointLats = (pointLayer?.features ?? []).map(f => f.geometry.coordinates[1])
-    const meanLat = pointLats.length > 0
-      ? pointLats.reduce((a, b) => a + b, 0) / pointLats.length
-      : 51.5
-    const KM_PER_DEG_LAT = 111.32
-    const kmPerDegLon = Math.max(111.32 * Math.cos(meanLat * Math.PI / 180), 1e-6)
-
-    // FM ranging circles — drawn as flat-projection polygons so they correctly
-    // pass through the chord endpoints (matching the backend's geometry)
-    ;(circleLayer?.features ?? []).forEach(feature => {
-      const props = feature.properties ?? {}
-      const isFrameCep = props.circle_type === 'frame_cep'
-      const key = `${props.icao_a ?? ''}:${props.icao_b ?? ''}:${props.circle_index ?? ''}`
-      if (!isFrameCep && !activePairs.has(key)) return
-      const [lon, lat] = feature.geometry.center
-      const radiusKm = feature.geometry.radius_km ?? 0
-      const latlngs = flatProjectionCircleLatLngs(lat, lon, radiusKm, KM_PER_DEG_LAT, kmPerDegLon)
-      L.polygon(latlngs, {
-        color: isFrameCep ? '#ff7b72' : props.inlier ? '#3fb950' : '#d29922',
-        weight: isFrameCep ? 2.6 : props.inlier ? 2.4 : 1.7,
-        fill: false,
-        opacity: isFrameCep ? 0.95 : props.inlier ? 0.95 : 0.65,
-        dashArray: isFrameCep ? '8 6' : props.inlier ? null : '6 5',
-      }).addTo(lg)
-    })
-
-    // Chord lines (baselines) for admitted aircraft pairs — kept dim and dotted
-    // so they are visually distinct from the inscribed circles
-    ;(lineLayer?.features ?? []).forEach(feature => {
-      const props = feature.properties ?? {}
-      const key = `${props.icao_a ?? ''}:${props.icao_b ?? ''}:${props.circle_index ?? ''}`
-      if (!activePairs.has(key)) return
-      const latlngs = feature.geometry.coordinates.map(([lon, lat]) => [lat, lon])
-      L.polyline(latlngs, {
-        color: '#8b949e',
-        weight: 1.0,
-        opacity: props.inlier ? 0.5 : 0.3,
-        dashArray: '2 5',
-      }).addTo(lg)
-    })
-
-    // Aircraft position points
-    ;(pointLayer?.features ?? []).forEach(feature => {
-      const props = feature.properties ?? {}
-      const [lon, lat] = feature.geometry.coordinates
-      const isRef = props.source_role === 'sweep_reference'
-      const isFrameEstimate = props.role === 'frame_estimate'
-      const isActive = effectiveAdmittedPairs.some(pair => (
-        activePairs.has(pairKey(pair)) && (pair.icao_a === props.icao || pair.icao_b === props.icao)
-      ))
-      const fillColor = isFrameEstimate ? '#ff7b72' : isRef ? '#58a6ff' : isActive ? '#ffffff' : props.selected ? '#3fb950' : '#d29922'
-      const marker = L.circleMarker([lat, lon], {
-        radius: isFrameEstimate ? 8 : isRef ? 7 : isActive ? 6 : 4,
-        color: (isFrameEstimate || isRef || isActive) ? '#ffffff' : 'transparent',
-        weight: (isFrameEstimate || isRef || isActive) ? 1.2 : 0,
-        fillColor,
-        fillOpacity: props.drop_reason ? 0.65 : 1.0,
-      }).addTo(lg)
-      const label = isFrameEstimate
-        ? `Frame estimate${props.cep_km != null ? ` / CEP ${props.cep_km.toFixed(1)} km` : ''}`
-        : props.icao
-      if (label) {
-        marker.bindTooltip(label, {
-          permanent: true,
-          direction: 'right',
-          offset: [4, 0],
-          className: 'frame-geom-icao-label',
-        })
-      }
-    })
-  }, [effectiveGeometry, effectiveAdmittedPairs, activePairs, mapReady])
-
-  function togglePair(pair) {
-    const key = pairKey(pair)
-    setActivePairs(current => {
-      const next = new Set(current)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
-  async function handlePreviewSolve() {
-    const selectedIndices = [...activePairs]
-      .map(key => {
-        // pairKey returns `${icao_a}:${icao_b}:${circle_index}`
-        const parts = key.split(':')
-        const idx = parts[parts.length - 1]
-        return idx !== '' ? parseInt(idx, 10) : null
-      })
-      .filter(n => n !== null && !isNaN(n))
-    if (selectedIndices.length === 0) return
-
-    setPreviewLoading(true)
-    setPreviewResult(null)
-    try {
-      const dir = direction === 'ccw' ? -1 : 1
-      const r = await fetch(`${API_BASE}/api/radar/iids/${iid}/sweep-frames/${frameIndex}/fm-geometry/manual-preview`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ direction: dir, selected_circle_indices: selectedIndices }),
-      })
-      if (r.ok) {
-        const d = await r.json()
-        setPreviewResult(d)
-      }
-    } catch {
-      // ignore cancelled requests
-    } finally {
-      setPreviewLoading(false)
-    }
-  }
-
-  function handleResetToAuto() {
-    // Clear preview result AND restore automatic default pair selection
-    setPreviewResult(null)
-    setActivePairs(defaultActivePairSet(admittedPairs.length > 0 ? admittedPairs : scoredPairs))
-  }
-
-  if (frameIndex == null) {
-    return <div className={styles.empty}>Click a sweep frame to inspect its FM geometry.</div>
-  }
-  if (loading && !data) {
-    return <div className={styles.empty}>Loading frame geometry...</div>
-  }
-  if (!data?.available) {
-    return <div className={styles.empty}>{data?.reason ?? 'No frame geometry available.'}</div>
-  }
-
-  const enabledPairs = activePairs
-  const selection = data.selection_diagnostics ?? {}
-
-  return (
-    <div style={{ borderTop: '1px solid #21262d', marginTop: '1rem', paddingTop: '0.85rem' }}>
-      <div className={styles.cardHeader} style={{ marginBottom: '0.75rem' }}>
-        <div>
-          <div className={styles.cardTitle}>
-            Frame FM Geometry{hasPreview ? ' — Manual Preview' : ''}
-          </div>
-          <div className={styles.sectionLead}>
-            Frame #{data.frame_index + 1} · aircraft-pair circle diagnostics
-            {effectiveGeometry.frame_cep_km != null && (
-              <> · CEP{' '}
-              <span style={{
-                color: effectiveGeometry.frame_cep_km > 10 ? '#f85149' : effectiveGeometry.frame_cep_km > 5 ? '#d29922' : '#3fb950',
-                fontWeight: 600,
-              }}>
-                {effectiveGeometry.frame_cep_km.toFixed(1)} km
-              </span>
-              </>
-            )}
-            {effectiveGeometry.frame_n_inlier_pair_circles != null && <> · {effectiveGeometry.frame_n_inlier_pair_circles} inlier pair circles</>}
-            {' '}· click a pair row to highlight its admitted circle.
-          </div>
-          {/* Automatic solver status — always shown from automatic data */}
-          {data.frame_solve_reason && (
-            <div style={{ marginTop: '0.35rem' }}>
-              <span className={styles.metricPill} style={{
-                borderColor: data.frame_cep_km != null ? '#3fb950' : '#d29922',
-                borderWidth: '1px',
-                borderStyle: 'solid',
-              }}>
-                Automatic solver:{' '}
-                <span style={{ color: data.frame_cep_km != null ? '#3fb950' : '#d29922', fontWeight: 600 }}>
-                  {data.frame_cep_km != null ? 'accepted' : `rejected — ${data.frame_solve_reason}`}
-                </span>
-              </span>
-            </div>
-          )}
-        </div>
-        <div className={styles.metricRow}>
-          <label className={styles.legendChip}>
-            Map
-            <select
-              value={basemapKey}
-              onChange={event => setBasemapKey(event.target.value)}
-              style={{ marginLeft: '0.35rem' }}
-            >
-              {Object.entries(FRAME_GEOMETRY_BASEMAPS).map(([key, basemap]) => (
-                <option key={key} value={key}>{basemap.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className={styles.legendChip}>
-            <input type="radio" checked={direction === 'cw'} onChange={() => setDirection('cw')} />
-            CW
-          </label>
-          <label className={styles.legendChip}>
-            <input type="radio" checked={direction === 'ccw'} onChange={() => setDirection('ccw')} />
-            CCW
-          </label>
-          {/* Manual preview controls */}
-          <button
-            type="button"
-            className={styles.actionButton}
-            onClick={handlePreviewSolve}
-            disabled={previewLoading || activePairs.size < 2}
-            title="Preview solve from selected pairs only"
-          >
-            {previewLoading ? 'Previewing…' : 'Preview Solve'}
-          </button>
-          {previewResult && (
-            <button
-              type="button"
-              className={styles.actionButton}
-              onClick={handleResetToAuto}
-            >
-              Reset To Auto
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-        <span className={styles.metricPill}>Enabled Pairs <span className={styles.metricValue}>{enabledPairs.size}</span></span>
-        <span className={styles.metricPill}>Raw Pairs <span className={styles.metricValue}>{effectivePairSummary.total_raw_pair_circles ?? selection.total_raw_pair_circles ?? 0}</span></span>
-        <span className={styles.metricPill}>Scored Pairs <span className={styles.metricValue}>{effectivePairSummary.total_scored_pair_circles ?? selection.total_scored_pair_circles ?? effectiveScoredPairs.length}</span></span>
-        <span className={styles.metricPill}>Admitted Pairs <span className={styles.metricValue}>{effectivePairSummary.total_admitted_pair_circles ?? selection.total_admitted_pair_circles ?? effectiveAdmittedPairs.length}</span></span>
-        <span className={styles.metricPill}>Inlier Pairs <span className={styles.metricValue}>{effectivePairSummary.total_inlier_pair_circles ?? selection.total_inlier_pair_circles ?? 0}</span></span>
-        <span className={styles.metricPill}>With Frame Ref <span className={styles.metricValue}>{effectivePairSummary.admitted_pairs_containing_reference ?? selection.admitted_pairs_containing_reference ?? 0}</span></span>
-        <span className={styles.metricPill}>Without Frame Ref <span className={styles.metricValue}>{effectivePairSummary.admitted_pairs_not_containing_reference ?? selection.admitted_pairs_not_containing_reference ?? 0}</span></span>
-      </div>
-
-      {/* Frame CEP from intersection solve — use effective geometry */}
-      {effectiveGeometry.frame_cep_km != null && (
-        <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-          <span className={styles.metricPill}>
-            Frame CEP{' '}
-            <span
-              className={styles.metricValue}
-              style={{
-                color: effectiveGeometry.frame_cep_km > 10 ? '#f85149' : effectiveGeometry.frame_cep_km > 5 ? '#d29922' : '#3fb950',
-              }}
-            >
-              {effectiveGeometry.frame_cep_km.toFixed(1)} km
-            </span>
-          </span>
-          {effectiveGeometry.frame_n_arcs != null && (
-            <span className={styles.metricPill}>Inlier Pair Circles <span className={styles.metricValue}>{effectiveGeometry.frame_n_inlier_pair_circles ?? effectiveGeometry.frame_n_arcs}</span></span>
-          )}
-        </div>
-      )}
-      {effectiveGeometry.frame_cep_km == null && (
-        <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-          <span className={styles.metricPill}>Frame CEP <span className={styles.metricValue} style={{ color: '#d29922' }}>{effectiveGeometry.frame_solve_reason ?? 'no solve'}</span></span>
-        </div>
-      )}
-
-      <div
-        ref={mapDivRef}
-        style={{ width: '100%', height: '600px', borderRadius: '4px', overflow: 'hidden', border: '1px solid #21262d' }}
-      />
-
-      <div className={styles.tableWrap} style={{ marginTop: '0.75rem' }}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Aircraft Pair</th><th>Show</th><th>Inlier</th><th>Circle Score</th>
-              <th>Intrinsic</th><th>Prior</th><th>Baseline</th><th>Delta Phi</th>
-              <th>Sigma</th><th>Residual</th><th>Replies</th><th>Position</th>
-              <th>Exclusion</th>
-            </tr>
-          </thead>
-          <tbody>
-            {effectiveDisplayPairs.map(pair => (
-              <tr
-                key={pairKey(pair)}
-                onClick={() => togglePair(pair)}
-                style={{
-                  cursor: 'pointer',
-                  background: enabledPairs.has(pairKey(pair)) ? '#388bfd12' : 'transparent',
-                }}
-              >
-                <td className={styles.monoCell}>{pairLabel(pair)}</td>
-                <td>
-                  <input
-                    type="checkbox"
-                    checked={enabledPairs.has(pairKey(pair))}
-                    onChange={() => togglePair(pair)}
-                    onClick={event => event.stopPropagation()}
-                  />
-                </td>
-                <td className={styles.monoCell} style={{ color: pair.inlier ? '#3fb950' : '#d29922' }}>{pair.inlier ? 'yes' : 'no'}</td>
-                <td className={styles.monoCell}>{pair.circle_score != null ? pair.circle_score.toFixed(3) : '-'}</td>
-                <td className={styles.monoCell}>{pair.intrinsic_weight != null ? pair.intrinsic_weight.toFixed(3) : '-'}</td>
-                <td className={styles.monoCell}>{pair.prior_weight != null ? pair.prior_weight.toFixed(3) : '-'}</td>
-                <td className={styles.monoCell}>{pair.pair_baseline_m != null ? `${(pair.pair_baseline_m / 1000).toFixed(1)} km` : '-'}</td>
-                <td className={styles.monoCell}>{pair.delta_phi_deg != null ? `${pair.delta_phi_deg.toFixed(1)} deg` : '-'}</td>
-                <td className={styles.monoCell}>{pair.sigma_band_metres != null ? `${pair.sigma_band_metres.toFixed(0)} m` : '-'}</td>
-                <td className={styles.monoCell}>{pair.normalized_residual != null ? pair.normalized_residual.toFixed(2) : '-'}</td>
-                <td className={styles.monoCell}>{pair.n_replies_a ?? '-'} / {pair.n_replies_b ?? '-'}</td>
-                <td>{pair.interpolated_a || pair.interpolated_b ? 'interpolated' : 'direct'}</td>
-                <td className={styles.monoCell} style={{ color: pair.exclusion_reason ? '#f85149' : '#8b949e' }}>
-                  {pair.exclusion_reason ?? '-'}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Candidate clusters — shown even when the automatic solver rejected the frame */}
-      {effectiveCandidateClusters.length > 0 && (
-        <div style={{ marginTop: '1rem' }}>
-          <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.9rem', color: '#8b949e' }}>
-            Candidate Clusters ({effectiveCandidateClusters.length})
-          </h4>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th>Rank</th><th>Lat</th><th>Lon</th><th>Support</th>
-                  <th>RMS (deg)</th><th>Members</th><th>RMS (km)</th>
-                  <th>Quality Score</th><th>Condition #</th>
-                  <th>Dominance</th><th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {effectiveCandidateClusters.map(cluster => (
-                  <tr key={cluster.cluster_rank}>
-                    <td className={styles.monoCell}>{cluster.cluster_rank}</td>
-                    <td className={styles.monoCell}>{cluster.lat != null ? cluster.lat.toFixed(4) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.lon != null ? cluster.lon.toFixed(4) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.support_score != null ? cluster.support_score.toFixed(3) : cluster.cluster_support_score != null ? cluster.cluster_support_score.toFixed(3) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.pairwise_weighted_rms_deg != null ? cluster.pairwise_weighted_rms_deg.toFixed(1) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.member_count}</td>
-                    <td className={styles.monoCell}>{cluster.rms_km != null ? cluster.rms_km.toFixed(1) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.cluster_quality_score != null ? cluster.cluster_quality_score.toFixed(3) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.cluster_condition_number != null ? cluster.cluster_condition_number.toFixed(1) : '-'}</td>
-                    <td className={styles.monoCell}>{cluster.quality_dominance_ratio != null ? cluster.quality_dominance_ratio.toFixed(2) : cluster.support_dominance_ratio != null ? cluster.support_dominance_ratio.toFixed(2) : '-'}</td>
-                    <td>
-                      {cluster.is_selected_best && !hasPreview ? (
-                        <span style={{ color: '#3fb950', fontWeight: 600 }}>best (auto)</span>
-                      ) : hasPreview ? (
-                        <span style={{ color: '#d29922' }}>preview</span>
-                      ) : data.frame_solve_reason ? (
-                        <span style={{ color: '#d29922' }}>auto-rejected</span>
-                      ) : (
-                        <span style={{ color: '#8b949e' }}>alternative</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Manual preview result summary — still shown for metadata, but map/table already use preview */}
-      {previewResult && (
-        <div style={{ marginTop: '1rem', padding: '0.75rem', border: '1px solid #d29922', borderRadius: '6px', background: '#d2992210' }}>
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <h4 style={{ margin: 0, fontSize: '0.9rem', color: '#d29922' }}>
-              Manual Preview Metadata
-            </h4>
-            {previewResult.automatic_acceptance_status === 'would_be_rejected_ambiguous' && (
-              <span className={styles.metricPill} style={{ marginLeft: '0.5rem', borderColor: '#d29922', borderWidth: '1px', borderStyle: 'solid', fontSize: '0.75rem' }}>
-                Would be rejected — ambiguous
-              </span>
-            )}
-            {previewResult.automatic_acceptance_status === 'would_be_rejected_other' && (
-              <span className={styles.metricPill} style={{ marginLeft: '0.5rem', borderColor: '#f85149', borderWidth: '1px', borderStyle: 'solid', fontSize: '0.75rem' }}>
-                Would be rejected — quality gates
-              </span>
-            )}
-            {previewResult.automatic_acceptance_status === 'accepted' && (
-              <span className={styles.metricPill} style={{ marginLeft: '0.5rem', borderColor: '#3fb950', borderWidth: '1px', borderStyle: 'solid', fontSize: '0.75rem' }}>
-                Would be accepted automatically
-              </span>
-            )}
-          </div>
-          <div className={styles.metricRow}>
-            {previewResult.frame_lat != null && (
-              <span className={styles.metricPill}>Preview Lat <span className={styles.metricValue}>{previewResult.frame_lat.toFixed(4)}</span></span>
-            )}
-            {previewResult.frame_lon != null && (
-              <span className={styles.metricPill}>Preview Lon <span className={styles.metricValue}>{previewResult.frame_lon.toFixed(4)}</span></span>
-            )}
-            {previewResult.frame_cep_km != null && (
-              <span className={styles.metricPill}>Preview CEP <span className={styles.metricValue}>{previewResult.frame_cep_km.toFixed(1)} km</span></span>
-            )}
-            {previewResult.frame_n_arcs != null && (
-              <span className={styles.metricPill}>Inlier Pairs <span className={styles.metricValue}>{previewResult.frame_n_arcs}</span></span>
-            )}
-            {previewResult.frame_solve_reason && (
-              <span className={styles.metricPill}>Reason <span className={styles.metricValue} style={{ color: '#d29922' }}>{previewResult.frame_solve_reason}</span></span>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function SweepFrameStrips({ iid, selectedFrame, onSelectFrame, frameData }) {
-  const DISPLAY_COUNT = 15
-  const [geometryEnabled, setGeometryEnabled] = useState(false)
-
-  const allFrames = frameData?.frames ?? []
-  const qualFrames = allFrames.filter(f => f.quality === 'good' || f.quality === 'marginal')
-  // Show last DISPLAY_COUNT quality frames, most recent at top
-  const displayFrames = qualFrames.slice(-DISPLAY_COUNT).reverse()
-  const effectiveFrameIndex = selectedFrame ?? null
-  const nGood = allFrames.filter(f => f.quality === 'good').length
-  const nMarginal = allFrames.filter(f => f.quality === 'marginal').length
-
-  const detailFrame = effectiveFrameIndex != null
-    ? allFrames.find(f => f.frame_index === effectiveFrameIndex)
-    : null
-  const geometryFrameIndex = geometryEnabled && detailFrame ? detailFrame.frame_index : null
-
-  useEffect(() => {
-    setGeometryEnabled(false)
-  }, [iid])
-
-  if (iid == null || allFrames.length === 0) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div>
-            <div className={styles.cardTitle}>Sweep Frames</div>
-            <div className={styles.sectionLead}>
-              {iid == null ? 'Select an IID.' : 'Accumulating sweep data…'}
-            </div>
-          </div>
-        </div>
-        <div className={styles.empty}>
-          {iid != null ? 'Waiting for sweep data…' : 'No IID selected.'}
-        </div>
-      </section>
-    )
-  }
-
-  return (
-    <section className={styles.card} data-panel="sweep-frames">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Sweep Frames</div>
-          <div className={styles.sectionLead}>
-            {allFrames.length} frames · {nGood} good · {nMarginal} marginal
-            {' · '}Last {displayFrames.length} shown · ref at 0°
-          </div>
-        </div>
-      </div>
-
-      {/* Phase strip diagram — each row is one sweep */}
-      <div style={{ overflowX: 'auto' }}>
-        {/* Scale header */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '3.5rem 1fr',
-          gap: '0 0.5rem',
-          marginBottom: '0.25rem',
-          paddingRight: '0.5rem',
-        }}>
-          <div />
-          <div style={{ position: 'relative', height: '1rem' }}>
-            {[0, 90, 180, 270, 360].map(deg => (
-              <span key={deg} style={{
-                position: 'absolute',
-                left: `${(deg / 360) * 100}%`,
-                transform: deg === 360 ? 'translateX(-100%)' : deg > 0 ? 'translateX(-50%)' : 'none',
-                fontSize: '0.65rem',
-                color: '#484f58',
-              }}>{deg}°</span>
-            ))}
-          </div>
-        </div>
-
-        {displayFrames.map(frame => {
-          const isSelected = effectiveFrameIndex === frame.frame_index
-          const qualColor = frame.quality === 'good' ? '#3fb950' : '#d29922'
-          return (
-            <div
-              key={frame.frame_index}
-              onClick={() => onSelectFrame?.(isSelected ? null : frame.frame_index)}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '3.5rem 1fr',
-                gap: '0 0.5rem',
-                marginBottom: '3px',
-                cursor: 'pointer',
-                paddingRight: '0.5rem',
-              }}
-            >
-              {/* Frame label */}
-              <div style={{
-                fontSize: '0.65rem',
-                color: isSelected ? '#c9d1d9' : '#8b949e',
-                textAlign: 'right',
-                lineHeight: '14px',
-                paddingTop: '1px',
-                borderRight: `2px solid ${isSelected ? qualColor : qualColor + '44'}`,
-                paddingRight: '4px',
-                whiteSpace: 'nowrap',
-              }}>
-                #{frame.frame_index + 1}
-              </div>
-
-              {/* Phase strip */}
-              <div style={{
-                position: 'relative',
-                height: '14px',
-                background: isSelected ? '#1a2332' : '#0d1117',
-                border: `1px solid ${isSelected ? qualColor + '88' : '#21262d'}`,
-                borderRadius: '2px',
-              }}>
-                {/* Subtle 90° grid lines */}
-                {[90, 180, 270].map(g => (
-                  <div key={g} style={{
-                    position: 'absolute',
-                    left: `${(g / 360) * 100}%`,
-                    top: 0, bottom: 0,
-                    width: '1px',
-                    background: '#21262d',
-                  }} />
-                ))}
-
-                {/* Reference aircraft at 0° */}
-                <div
-                  title={`${frame.ref_icao} (ref) 0°`}
-                  style={{
-                    position: 'absolute',
-                    left: '0%',
-                    top: '1px', bottom: '1px',
-                    width: '3px',
-                    background: '#58a6ff',
-                    borderRadius: '1px',
-                    transform: 'translateX(0)',
-                  }}
-                />
-
-                {/* Observations */}
-                {frame.observations.map(obs => {
-                  if (obs.observed_phase_deg == null) return null
-                  const pct = (obs.observed_phase_deg / 360) * 100
-                  return (
-                    <div
-                      key={obs.icao}
-                      title={`${obs.icao} ${obs.observed_phase_deg.toFixed(1)}°${obs.interpolated ? ' (interp)' : ''}`}
-                      style={{
-                        position: 'absolute',
-                        left: `${pct}%`,
-                        top: '1px', bottom: '1px',
-                        width: obs.interpolated ? '2px' : '3px',
-                        background: icaoColour(obs.icao, frame.ref_icao),
-                        opacity: obs.interpolated ? 0.55 : 1,
-                        borderRadius: '1px',
-                        transform: 'translateX(-50%)',
-                      }}
-                    />
-                  )
-                })}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Detail table for selected frame */}
-      {detailFrame && (
-        <div style={{ marginTop: '1rem', borderTop: '1px solid #21262d', paddingTop: '0.75rem' }}>
-          <div style={{ fontSize: '0.78rem', color: '#8b949e', marginBottom: '0.5rem' }}>
-            Frame #{detailFrame.frame_index + 1} · ref {detailFrame.ref_icao}
-            {' · '}{detailFrame.n_aircraft} aircraft
-            {' · '}<span style={{ color: detailFrame.quality === 'good' ? '#3fb950' : '#d29922' }}>
-              {detailFrame.quality}
-            </span>
-          </div>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr><th>ICAO</th><th>Phase</th><th>Lat</th><th>Lon</th><th>Quality</th></tr>
-              </thead>
-              <tbody>
-                <tr style={{ background: '#388bfd12' }}>
-                  <td className={styles.monoCell} style={{ color: '#58a6ff' }}>{detailFrame.ref_icao}</td>
-                  <td className={styles.monoCell}>0.0° (ref)</td>
-                  <td className={styles.monoCell}>{detailFrame.ref_lat.toFixed(4)}</td>
-                  <td className={styles.monoCell}>{detailFrame.ref_lon.toFixed(4)}</td>
-                  <td><span style={{ color: '#58a6ff' }}>reference</span></td>
-                </tr>
-                {detailFrame.observations.map(obs => (
-                  <tr key={obs.icao}>
-                    <td className={styles.monoCell} style={{ color: icaoColour(obs.icao, detailFrame.ref_icao) }}>
-                      {obs.icao}
-                    </td>
-                    <td className={styles.monoCell}>
-                      {obs.observed_phase_deg != null ? `${obs.observed_phase_deg.toFixed(1)}°` : '—'}
-                    </td>
-                    <td className={styles.monoCell}>{obs.lat?.toFixed(4) ?? '—'}</td>
-                    <td className={styles.monoCell}>{obs.lon?.toFixed(4) ?? '—'}</td>
-                    <td>
-                      {obs.interpolated
-                        ? <span style={{ color: '#d29922' }}>interpolated</span>
-                        : <span style={{ color: '#3fb950' }}>direct</span>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div style={{ marginTop: '0.75rem', display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className={styles.actionButton}
-              onClick={() => setGeometryEnabled(enabled => !enabled)}
-            >
-              {geometryEnabled ? 'Hide FM geometry diagnostics' : 'Load FM geometry diagnostics'}
-            </button>
-            <span style={{ fontSize: '0.74rem', color: '#8b949e' }}>
-              Heavy pair-circle diagnostics are on-demand so normal live browsing does not recompute geometry.
-            </span>
-          </div>
-        </div>
-      )}
-      {geometryEnabled ? (
-        <FrameGeometryDiagnostics iid={iid} frameIndex={geometryFrameIndex} />
-      ) : (
-        <div className={styles.empty} style={{ marginTop: '1rem' }}>
-          Select a frame, then load FM geometry diagnostics explicitly.
-        </div>
-      )}
-    </section>
-  )
-}
-
-const MemoIIDTable = memo(IIDTable)
+const MemoCodesPanel = memo(CodesPanel)
 const MemoRadarListPanel = memo(RadarListPanel)
-const MemoLocalisationControlPanel = memo(LocalisationControlPanel)
-const MemoSolutionComparisonPanel = memo(SolutionComparisonPanel)
-const MemoSweepFrameStrips = memo(SweepFrameStrips)
-const MemoEvidenceMapPanel = memo(EvidenceMapPanel)
 const MemoRotationAlignmentPanel = memo(RotationAlignmentPanel)
 const MemoReceiverCentredRadarField = memo(ReceiverCentredRadarField)
 const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
@@ -5507,7 +3703,7 @@ function RadarTimingPanels({
   syncSnapshot,
   chartHistory,
   syncFeedStatus,
-  fmLocationData,
+  radarSite,
   receiverPosition,
   debugMode = false,
 }) {
@@ -5550,7 +3746,7 @@ function RadarTimingPanels({
         <MemoReceiverCentredRadarField
           iid={iid}
           syncSnapshot={syncSnapshot}
-          fmLocationData={fmLocationData}
+          radarSite={radarSite}
           receiverPos={receiverPosition}
           timingView={radarFieldTimingView}
         />
@@ -5569,16 +3765,11 @@ function SelectedIidWorkspace({
   onResetAll,
   resettingAll,
 }) {
-  const [selectedFrame, setSelectedFrame] = useState(null)
   const [selectedIcao, setSelectedIcao] = useState(null)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [resettingIid, setResettingIid] = useState(false)
-  const [panelRefreshKey, setPanelRefreshKey] = useState(0)
   const sharedSweepFrames = useSweepFrames(iid)
-  const { data: sharedFmLocation } = useFmLocation(iid)
-  const sharedControl = useIidControl(iid, panelRefreshKey)
-  const sharedSolution = useIidSolutionComparison(iid, panelRefreshKey)
-  const sharedEvidence = useIidPositionAccumulation(iid, panelRefreshKey)
+  const timedSite = useTimedRadarSite(iid)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
     iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
@@ -5591,10 +3782,6 @@ function SelectedIidWorkspace({
     chartPointBudgets.df11,
     'recorded',
   )
-
-  const handlePanelChanged = useCallback(() => {
-    setPanelRefreshKey(key => key + 1)
-  }, [])
 
   const handleCloseActions = useCallback(() => {
     setActionsOpen(false)
@@ -5611,7 +3798,6 @@ function SelectedIidWorkspace({
     try {
       await resetIid(iid)
       setSelectedIcao(null)
-      setPanelRefreshKey(key => key + 1)
       setActionsOpen(false)
     } catch {
     } finally {
@@ -5624,50 +3810,20 @@ function SelectedIidWorkspace({
       <div data-slot="operator-summary">
         <OperatorRadarSummary
           selectedRow={selectedRow}
+          timedSite={timedSite?.site ?? null}
           syncSnapshot={syncSnapshot}
           syncFeedStatus={syncFeedStatus}
           onOpenActions={() => setActionsOpen(true)}
         />
       </div>
 
-      <div data-slot="localisation-control">
-        <MemoLocalisationControlPanel
-          iid={iid}
-          controlData={sharedControl}
-          feedStatus={syncFeedStatus}
-          debugMode={debugMode}
-        />
-      </div>
-
-      <div data-slot="position-sources">
-        <MemoSolutionComparisonPanel
-          iid={iid}
-          comparisonData={sharedSolution}
-        />
-      </div>
-
       <div data-slot="sweep-frames">
-        <MemoSweepFrameStrips
-          iid={iid}
-          selectedFrame={selectedFrame}
-          onSelectFrame={setSelectedFrame}
-          frameData={sharedSweepFrames}
-        />
         <SweepResidualPanel
           key={iid}
           frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}
-          site={sharedFmLocation?.iid === iid ? sharedFmLocation : null}
-          referenceSite={sharedEvidence?.iid === iid ? sharedEvidence.manual_position : null}
+          site={timedSite?.site ?? null}
+          referenceSite={timedSite?.reference ?? null}
           sync={syncSnapshot?.iid === iid ? selectCurrentSyncState(syncSnapshot) : null}
-        />
-      </div>
-
-      <div data-slot="evidence-map">
-        <MemoEvidenceMapPanel
-          iid={iid}
-          controlData={sharedControl}
-          evidenceData={sharedEvidence}
-          debugMode={debugMode}
         />
       </div>
 
@@ -5678,7 +3834,7 @@ function SelectedIidWorkspace({
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
         syncFeedStatus={syncFeedStatus}
-        fmLocationData={sharedFmLocation}
+        radarSite={timedSite?.site ?? null}
         receiverPosition={receiverPosition}
         debugMode={debugMode}
       />
@@ -5693,9 +3849,7 @@ function SelectedIidWorkspace({
         open={actionsOpen}
         onClose={handleCloseActions}
         iid={iid}
-        controlData={sharedControl}
-        syncState={selectCurrentSyncState(syncSnapshot)}
-        onControlChanged={handlePanelChanged}
+        unresolvableReason={selectedRow?.unresolvable_reason ?? null}
         onResetIid={handleResetIid}
         resettingIid={resettingIid}
         debugMode={debugMode}
@@ -5747,12 +3901,8 @@ export default function RadarPage({ debugMode = false }) {
     <main className={styles.main}>
       <div className={styles.stack}>
         <EventLossNotice losses={eventLosses} />
-        <div data-slot="iid-selector">
-          <MemoIIDTable
-            rows={rows}
-            selectedIid={selectedIid}
-            onSelect={handleSelectIid}
-          />
+        <div data-slot="codes">
+          <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
         </div>
         <div data-slot="radar-list">
           <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />

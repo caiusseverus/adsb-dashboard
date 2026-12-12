@@ -38,10 +38,8 @@
   grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
   grid-template-areas:
     "summary summary"
-    "verification control"
-    "verification sources"
+    "verification verification"
     "alignment alignment"
-    "evidence evidence"
     "sweeps sweeps"
     "diagnostics diagnostics";
   gap: 1.25rem;
@@ -54,15 +52,11 @@
 
 .workspaceGrid > [data-slot='operator-summary'] { grid-area: summary; }
 .workspaceGrid > [data-slot='position-verification'] { grid-area: verification; }
-.workspaceGrid > [data-slot='localisation-control'] { grid-area: control; }
-.workspaceGrid > [data-slot='position-sources'] { grid-area: sources; }
 .workspaceGrid > [data-slot='rotation-alignment'] { grid-area: alignment; }
-.workspaceGrid > [data-slot='evidence-map'] { grid-area: evidence; }
 .workspaceGrid > [data-slot='sweep-frames'] { grid-area: sweeps; }
 .workspaceGrid > [data-slot='diagnostics'] { grid-area: diagnostics; }
 
-.workspaceGrid > [data-slot='position-verification'] > .card,
-.workspaceGrid > [data-slot='evidence-map'] > .cardMap {
+.workspaceGrid > [data-slot='position-verification'] > .card {
   height: 100%;
 }
 
@@ -356,6 +350,7 @@
 
 .actionModalHeader p,
 .actionSectionHeader p,
+.actionNote,
 .actionDangerRow p {
   margin: 0.35rem 0 0;
   color: var(--radar-text-secondary);
@@ -746,10 +741,7 @@
     grid-template-areas:
       "summary"
       "verification"
-      "control"
-      "sources"
       "alignment"
-      "evidence"
       "sweeps"
       "diagnostics";
   }

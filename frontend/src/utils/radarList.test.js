@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from './radarList.js'
+import { countRadars, describePin, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -33,13 +33,25 @@ test('reads a position as copied from a map', () => {
   }
 })
 
-test("changes a code's pin only through the radar that holds it", () => {
+test("sends every pin change to the radar itself", () => {
   const pin = { lat: 1, lon: 2, note: null }
   const paths = radar => [pinRequest(radar, pin), pinRequest(radar, null)].map(r => `${r.options.method} ${r.path}`)
   const own = ['PUT /api/radar/tracks/7/pin', 'DELETE /api/radar/tracks/7/pin']
   assert.deepEqual(paths({ id: 7, iid: 44, pin: null }), own)
-  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: false, agrees: true } }), own)
-  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: true, agrees: false } }), own)
-  assert.deepEqual(paths({ id: 7, iid: 44, pin: { of_code: true, agrees: true } }),
-    ['POST /api/radar/iids/44/manual-position', 'POST /api/radar/iids/44/clear-manual-position'])
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: { agrees: true } }), own)
+  assert.deepEqual(paths({ id: 7, iid: 44, pin: { agrees: false } }), own)
+})
+
+test('a code times from the pin of the radar it follows, else from its fitted place', () => {
+  const radars = [
+    { iid: 14, number: 1, lat: 49.36, lon: 1.17, timing: false, pin: null },
+    { iid: 14, number: 2, lat: 51.15, lon: 3.24, timing: true, pin: { lat: 51.16, lon: 3.25 } },
+    { iid: 20, number: 1, lat: 50.0, lon: 2.0, timing: true, pin: null },
+  ]
+  assert.equal(timedRadarSite(radars, 9), null)
+  assert.equal(timedRadarSite(null, 14), null)
+  const pinned = timedRadarSite(radars, 14)
+  assert.deepEqual([pinned.site.lat, pinned.site.source, pinned.site.label, pinned.reference.lat], [51.16, 'pin', '14-2', 51.15])
+  const unpinned = timedRadarSite(radars, 20)
+  assert.deepEqual([unpinned.site.lat, unpinned.site.source, unpinned.reference], [50.0, 'place', null])
 })
