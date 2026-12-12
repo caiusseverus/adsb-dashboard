@@ -161,8 +161,12 @@ func (e *engine) analyseLanes(now time.Time) {
 		}
 	}
 	var lanes []*radarLane
-	for _, list := range e.lanes {
+	mains := map[uint8]*iid.IIDState{}
+	for iidNum, list := range e.lanes {
 		lanes = append(lanes, list...)
+		e.mapMu.RLock()
+		mains[iidNum] = e.states[iidNum]
+		e.mapMu.RUnlock()
 	}
 	logNow := now.Sub(e.lanesLogged) >= laneLogInterval
 	if logNow {
@@ -179,27 +183,61 @@ func (e *engine) analyseLanes(now time.Time) {
 			s.RefreshReference(records, records[len(records)-1].CentroidUS, e.positions)
 		}
 		if logNow {
-			e.logLane(lane)
+			e.logLane(now, laneSync(lane.state, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames))
+		}
+	}
+	if logNow {
+		// The code's own sync beside its lanes, for comparison.
+		for iidNum, s := range mains {
+			if s != nil {
+				e.logLane(now, laneSync(s, iidNum, 0, 0, 0, 0))
+			}
 		}
 	}
 }
 
-func (e *engine) logLane(lane *radarLane) {
-	present, usable, periodS, _, _, jitter, residual, _, nFrames, _, holdover := lane.state.SyncProtocolSnapshot()
-	quality, ref := lane.state.SyncSnapshot()
-	attrs := []any{
-		"iid", lane.iid, "radar", lane.radar.id, "listed_period_s", lane.radar.periodS,
-		"bursts", lane.bursts, "frames", lane.frames, "sync", present, "usable", usable, "holdover", holdover,
-		"quality", quality, "sync_frames", nFrames,
+// laneRecord is one lane's sync, logged once a minute. Radar 0 is the code's
+// own sync, the main lane.
+type laneRecord struct {
+	Kind           string   `json:"kind"`
+	TS             float64  `json:"ts"`
+	IID            uint8    `json:"iid"`
+	Radar          int64    `json:"radar"`
+	ListedPeriodS  float64  `json:"listed_period_s,omitempty"`
+	Bursts         uint64   `json:"bursts,omitempty"` // fed to a lane since it opened
+	Records        int      `json:"records"`          // bursts the state holds now
+	Frames         uint64   `json:"frames"`
+	Sync           bool     `json:"sync"`
+	Usable         bool     `json:"usable"`
+	Holdover       bool     `json:"holdover"`
+	Quality        float32  `json:"quality"`
+	SyncFrames     uint16   `json:"sync_frames"`
+	RejectedFrames uint16   `json:"rejected_frames"`
+	RefICAO        *uint32  `json:"ref_icao,omitempty"`
+	SyncPeriodS    *float64 `json:"sync_period_s,omitempty"`
+	JitterDeg      *float32 `json:"jitter_deg,omitempty"`
+	ResidualEMA    *float32 `json:"residual_ema,omitempty"`
+}
+
+func laneSync(s *iid.IIDState, iidNum uint8, radar int64, listedPeriodS float64, bursts, frames uint64) laneRecord {
+	present, usable, periodS, _, _, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
+	quality, ref := s.SyncSnapshot()
+	return laneRecord{
+		Kind: "lane", IID: iidNum, Radar: radar, ListedPeriodS: listedPeriodS, Bursts: bursts, Records: s.BurstRecordCount(), Frames: frames,
+		Sync: present, Usable: usable, Holdover: holdover, Quality: quality, SyncFrames: nFrames, RejectedFrames: nRejected,
+		RefICAO: ref, SyncPeriodS: periodS, JitterDeg: jitter, ResidualEMA: residual,
 	}
-	if ref != nil {
-		attrs = append(attrs, "ref_icao", *ref)
+}
+
+// logLane writes a lane's sync to the site-fit log if there is one, else to
+// the worker's own log.
+func (e *engine) logLane(now time.Time, record laneRecord) {
+	record.TS = float64(now.UnixNano()) / 1e9
+	if e.siteFamilies != nil && e.siteFamilies.path != "" {
+		if err := e.siteFamilies.log(record); err == nil {
+			return
+		}
 	}
-	if periodS != nil {
-		attrs = append(attrs, "sync_period_s", *periodS)
-	}
-	if jitter != nil && residual != nil {
-		attrs = append(attrs, "jitter_deg", *jitter, "residual_ema", *residual)
-	}
-	slog.Info("radar-core: lane sync", attrs...)
+	slog.Info("radar-core: lane sync", "iid", record.IID, "radar", record.Radar, "sync", record.Sync,
+		"usable", record.Usable, "bursts", record.Bursts, "sync_frames", record.SyncFrames)
 }
