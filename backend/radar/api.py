@@ -2326,23 +2326,30 @@ async def delete_frame_position(iid: int, frame_index: int):
 
 @router.get("/iids/{iid}/sweep-frames")
 async def get_iid_sweep_frames(iid: int):
-    """Return SweepFrames for an IID with per-aircraft phase information."""
+    """Return SweepFrames for an IID with per-aircraft phase information.
+
+    ``frames_enabled`` says whether the worker sends frames here at all: it does
+    only with radar diagnostics on, and otherwise the list is always empty.
+    """
+    import config as _config
+    enabled = bool(_config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED)
     t0 = time.perf_counter()
     cache_hit = False
     try:
         if _state is None:
-            return {"iid": iid, "frames": []}
+            return {"iid": iid, "frames": [], "frames_enabled": enabled}
 
         model = _state.get_rotation_model(iid)
         if model is None:
-            return {"iid": iid, "frames": []}
+            return {"iid": iid, "frames": [], "frames_enabled": enabled}
 
         payload = _state.get_sweep_frame_summary_payload(iid)
         cache_hit = _state.get_sweep_frame_summary_last_cache_hit(iid)
         if payload.get("n_frames", 0) <= 0:
-            return {"iid": iid, "frames": []}
+            return {"iid": iid, "frames": [], "frames_enabled": enabled}
         return {
             **payload,
+            "frames_enabled": enabled,
             "transport": {
                 **(payload.get("transport") or {}),
                 "cached": cache_hit,

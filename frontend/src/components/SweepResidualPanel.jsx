@@ -123,6 +123,8 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync }) {
       </div>
       {clockReset ? (
         <p>The receiver timestamp moved backwards. Return to the current model before starting another check.</p>
+      ) : pointCount === 0 && frameData?.frames_enabled === false ? (
+        <p>Sweep frames are turned off. They reach this page only with radar diagnostics on (RADAR_DIAGNOSTICS=1), which adds load; radar location and sync do not need them.</p>
       ) : pointCount === 0 ? (
         <p>{frozen ? 'Waiting for later sweeps with positioned aircraft.'
           : model ? 'Waiting for sweeps with positioned aircraft.'
