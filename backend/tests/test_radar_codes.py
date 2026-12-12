@@ -72,7 +72,7 @@ def test_each_code_summarises_its_radars_and_timing():
     assert rows[14] == {
         "iid": 14, "replies_per_min": 120.0, "aircraft": 9, "last_heard": 5.0,
         "radars": 2, "tentative": 1, "pinned": 2, "pin_checked": 1, "last_fit": 1300.0,
-        "timing_follows": {"id": 2, "number": 2}, "timing": "synced", "unresolvable_reason": None,
+        "timing_follows": {"id": 2, "number": 2}, "timing": "synced", "unresolvable_reason": None, "search": None,
         "spacings": [{"id": 1, "number": 1, "spacing_ms": 6.45}],
     }
     assert (rows[20]["timing"], rows[20]["timing_follows"], rows[20]["replies_per_min"]) == ("holdover", None, None)

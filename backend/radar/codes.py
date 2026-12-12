@@ -17,14 +17,18 @@ def _timing_state(sync: dict | None) -> str:
     return "not_synced"
 
 
-def summarise_codes(activity: dict[int, dict], radars: list[dict], live_rows: list[dict]) -> list[dict]:
-    """Join the reply counts, the radar list (with ``timing`` marked) and the live timing rows by code."""
+def summarise_codes(
+    activity: dict[int, dict], radars: list[dict], live_rows: list[dict], search: dict[int, dict] | None = None,
+) -> list[dict]:
+    """Join the reply counts, the radar list (with ``timing`` marked), the live timing rows and the
+    radar search's state by code."""
+    search = search or {}
     live = {row["iid"]: row for row in live_rows}
     by_code: dict[int, list[dict]] = {}
     for radar in radars:
         by_code.setdefault(radar["iid"], []).append(radar)
     rows = []
-    for iid in sorted(set(activity) | set(by_code) | set(live)):
+    for iid in sorted(set(activity) | set(by_code) | set(live) | set(search)):
         heard = activity.get(iid, {})
         mine = by_code.get(iid, [])
         confirmed = [radar for radar in mine if radar["confirmed"]]
@@ -43,6 +47,7 @@ def summarise_codes(activity: dict[int, dict], radars: list[dict], live_rows: li
             "timing_follows": None if timed is None else {"id": timed["id"], "number": timed["number"]},
             "timing": _timing_state(row.get("sync")),
             "unresolvable_reason": row.get("unresolvable_reason"),
+            "search": search.get(iid),
             # Each confirmed radar's pulse spacing, which tells radars on one code apart.
             "spacings": [
                 {"id": radar["id"], "number": radar["number"], "spacing_ms": radar["fingerprint"]["spacing_ms"]}
