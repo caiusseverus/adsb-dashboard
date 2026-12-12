@@ -281,6 +281,24 @@ class RadarTracks:
             })
         return rows
 
+    def radar_lists(self) -> dict[int, list[dict]]:
+        """Every confirmed radar on each code, by id, for the worker's per-radar sync.
+
+        Each is placed at its pin, else the median of its fits. Rounded, so that small
+        changes in the fits are not sent on every fit.
+        """
+        lists: dict[int, list[dict]] = {}
+        for row in sorted(self.snapshot(), key=lambda row: (row["iid"], row["id"] or 0)):
+            if not row["confirmed"] or row["id"] is None:
+                continue
+            pinned = row["pin_lat"] is not None
+            lat, lon = (row["pin_lat"], row["pin_lon"]) if pinned else (row["lat"], row["lon"])
+            lists.setdefault(row["iid"], []).append({
+                "id": row["id"], "period_s": round(row["period_s"], 5),
+                "lat": round(lat, 4), "lon": round(lon, 4), "source": "pin" if pinned else "fits",
+            })
+        return lists
+
     def origins(self, codes: dict[int, float]) -> dict[int, dict]:
         """The position of the radar each code's base period belongs to, for the worker's beam model.
 
@@ -475,6 +493,36 @@ class RadarTracks:
 
 
 ORIGIN_KEY = "IID_FIT_ORIGIN:"
+
+
+RADARS_KEY = "IID_RADARS:"
+
+
+class RadarListUpdates:
+    """Each code's confirmed radars for the worker: all at connect, then only changes."""
+
+    def __init__(self, tracks: RadarTracks) -> None:
+        self._tracks = tracks
+        self._lock = threading.Lock()
+        self._sent: dict[str, dict] = {}
+
+    def _current(self) -> dict[str, dict]:
+        return {f"{RADARS_KEY}{iid}": {"radars": radars} for iid, radars in self._tracks.radar_lists().items()}
+
+    def all(self) -> dict[str, dict]:
+        """Every code's list, for a new connection."""
+        with self._lock:
+            self._sent = self._current()
+            return dict(self._sent)
+
+    def changed(self) -> dict[str, dict | None]:
+        """Lists that differ from those sent; None clears one."""
+        with self._lock:
+            current = self._current()
+            changes: dict[str, dict | None] = {key: None for key in self._sent if key not in current}
+            changes |= {key: value for key, value in current.items() if self._sent.get(key) != value}
+            self._sent = current
+            return changes
 
 
 class OriginUpdates:

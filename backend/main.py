@@ -65,7 +65,7 @@ from interrogators import router as interrogators_router
 from timing import build_timing_page_events, message_field_batch, router as timing_router
 from radar.sweep import RadarState
 from radar.activity import CodeActivity
-from radar.tracks import OriginUpdates, Pin, RadarTracks, code_pin_changes
+from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
@@ -92,6 +92,7 @@ radar_tracks = RadarTracks()
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 # The refined beam model measures from the radar list's positions where it has them.
 beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
+radar_lists = RadarListUpdates(radar_tracks)
 # Pins belong to radars. Each code's pin is that of the radar its timing follows, refreshed from the
 # list; only once the old code pins have been given to their radars (see _adopt_code_pins).
 _code_pins_ready = False
@@ -193,6 +194,7 @@ if config.RADAR_CORE_ENABLED:
         configs = receiver | radar_state.go_verified_model_configs()
         if beam_origins is not None:
             configs |= beam_origins.all(radar_state.get_all_rotation_models())
+        configs |= radar_lists.all()
         return configs
 
     _radar_core_client.verified_model_configs = _go_startup_configs
@@ -1626,6 +1628,13 @@ async def _radar_loop() -> None:
                         log.info("Radar: beam origin %s -> %s", key, origin)
                 except Exception:
                     log.exception("Radar: sending beam origins failed")
+            if sink is not None:
+                try:
+                    for key, radars in radar_lists.changed().items():
+                        sink(key, radars)
+                        log.info("Radar: radar list %s -> %d radars", key, len((radars or {}).get("radars", [])))
+                except Exception:
+                    log.exception("Radar: sending radar lists failed")
             try:
                 _refresh_code_pins()
             except Exception:

@@ -7,7 +7,7 @@ import threading
 import msgpack
 import pytest
 
-from radar.tracks import Fit, OriginUpdates, Pin, RadarTracks, code_pin_changes
+from radar.tracks import Fit, OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -483,6 +483,40 @@ def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
     monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
     configs = main._radar_core_client.verified_model_configs()
     assert configs["IID_FIT_ORIGIN:14"]["period_s"] == 4.023
+
+
+def test_radar_lists_send_each_codes_confirmed_radars_then_changes():
+    tracks = RadarTracks()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    west.id, east.id = 1, 2
+    tentative = tracks.add(14, fit((9.0, 40.0, 0.0), 1000.0))
+    tentative.id = 3
+    updates = RadarListUpdates(tracks)
+
+    first = updates.all()
+    assert list(first) == ["IID_RADARS:14"]
+    assert [(r["id"], r["period_s"], r["source"]) for r in first["IID_RADARS:14"]["radars"]] == [
+        (1, 4.023, "fits"), (2, 4.001, "fits"),
+    ], "tentative radars get no lane"
+    assert updates.changed() == {}
+
+    east.pin = Pin(51.2, 3.3, "Bruges")
+    (radar,) = [r for r in updates.changed()["IID_RADARS:14"]["radars"] if r["id"] == 2]
+    assert (radar["lat"], radar["lon"], radar["source"]) == (51.2, 3.3, "pin")
+    tracks._tracks = [t for t in tracks._tracks if t.iid != 14]
+    assert updates.changed() == {"IID_RADARS:14": None}
+    assert updates.changed() == {}
+
+
+def test_radar_lists_reach_the_worker_at_connect(monkeypatch):
+    import main
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST).id = 7
+    monkeypatch.setattr(main, "radar_lists", RadarListUpdates(tracks))
+    monkeypatch.setattr(main, "beam_origins", None)
+    monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
+    configs = main._radar_core_client.verified_model_configs()
+    assert [r["id"] for r in configs["IID_RADARS:14"]["radars"]] == [7]
 
 
 def test_the_route_marks_the_radar_each_codes_timing_follows(monkeypatch):
