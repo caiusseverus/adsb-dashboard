@@ -10258,7 +10258,7 @@ def test_go_verified_fm_remains_authoritative_during_silence():
     assert position["authority_eligible"] is True
 
 
-def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
+def test_fm_reset_invalidates_the_site_and_rejects_retired_go_epoch():
     state = RadarState()
     reset_iids = []
     state.radar_core_reset_sink = lambda iid: reset_iids.append(iid) or True
@@ -10273,19 +10273,12 @@ def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
         fm_config_epoch=301,
         fm_solve_epoch=4,
         position_config_epoch=301,
-        ci_lat=51.6,
-        ci_lon=-0.2,
-        ci_cep_m=900.0,
-        ci_source="coincident_intersection",
-        ci_n_pairs=8,
-        ci_last_updated=time.time(),
     )
 
     assert state.reset_forward_model(25) is True
     model = state.get_rotation_model(25)
     assert model is not None
     assert model.fm_valid is False
-    assert model.ci_lat is None
     assert reset_iids == [25]
 
     state.update_forward_model_from_go({

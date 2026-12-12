@@ -63,7 +63,6 @@ def _radar_iid(*, period_s: float = 10.0, lat: float, lon: float):
         resolution_mode="locked_position",
         manual_lat=lat,
         manual_lon=lon,
-        ci_lat=None, ci_lon=None, ci_cep_m=None,
         fm_lat=None, fm_lon=None, fm_cep_m=None,
         lat=None, lon=None, cep_m=None,
         multi_radar_flag=False,

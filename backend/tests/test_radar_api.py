@@ -1498,7 +1498,7 @@ def test_get_iid_location_prefers_manual_when_locked():
     assert payload["display_source"] == "manual"
 
 
-def test_get_iid_location_keeps_combined_solution_diagnostic_only():
+def test_get_iid_location_reports_the_frame_solver_site():
     state = RadarState()
     state._models = {
         32: RadarIID(
@@ -1507,9 +1507,6 @@ def test_get_iid_location_keeps_combined_solution_diagnostic_only():
             fm_lat=51.010,
             fm_lon=-1.010,
             fm_cep_m=1200.0,
-            ci_lat=51.015,
-            ci_lon=-1.005,
-            ci_cep_m=1600.0,
             **_fm_authority_metadata(),
         )
     }

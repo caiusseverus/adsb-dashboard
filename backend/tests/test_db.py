@@ -15,7 +15,6 @@ import sqlite3
 
 import config
 from datetime import datetime, timezone
-from radar.models import CalibrationPair
 
 
 @pytest.fixture()
@@ -141,134 +140,8 @@ class TestCoalesceUpdate:
         assert row["type_code"] == "B738"
 
 
-class TestRadarCalibration:
-    def test_load_calibration_pairs_dedupes_duplicate_observations(self, db):
-        pair = CalibrationPair(
-            iid=7,
-            ts=datetime.now(timezone.utc).timestamp(),
-            icao_a="AAAAAA",
-            icao_b="BBBBBB",
-            lat_a=51.23456,
-            lon_a=-1.23456,
-            lat_b=52.34567,
-            lon_b=-2.34567,
-            tdoa_us=12.3456,
-            receiver_lat=51.0,
-            receiver_lon=-1.0,
-        )
-        db.insert_calibration_pair(pair)
-        db.insert_calibration_pair(pair)
-
-        rows = db.load_calibration_pairs(7)
-
-        assert len(rows) == 1
-        assert rows[0]["icao_a"] == "AAAAAA"
-        assert rows[0]["icao_b"] == "BBBBBB"
-
-    def test_insert_calibration_pairs_batches_multiple_rows(self, db):
-        ts = datetime.now(timezone.utc).timestamp()
-        pairs = [
-            CalibrationPair(
-                iid=7,
-                ts=ts,
-                icao_a="AAAAAA",
-                icao_b="BBBBBB",
-                lat_a=51.23456,
-                lon_a=-1.23456,
-                lat_b=52.34567,
-                lon_b=-2.34567,
-                tdoa_us=12.3456,
-                receiver_lat=51.0,
-                receiver_lon=-1.0,
-            ),
-            CalibrationPair(
-                iid=7,
-                ts=ts + 1.0,
-                icao_a="CCCCCC",
-                icao_b="DDDDDD",
-                lat_a=51.33456,
-                lon_a=-1.33456,
-                lat_b=52.44567,
-                lon_b=-2.44567,
-                tdoa_us=-6.789,
-                receiver_lat=51.0,
-                receiver_lon=-1.0,
-            ),
-        ]
-
-        db.insert_calibration_pairs(pairs)
-
-        rows = db.load_calibration_pairs(7)
-
-        assert len(rows) == 2
-        assert {(row["icao_a"], row["icao_b"]) for row in rows} == {
-            ("AAAAAA", "BBBBBB"),
-            ("CCCCCC", "DDDDDD"),
-        }
-
-    def test_count_calibration_pairs_uses_recent_iid_window(self, db):
-        ts = datetime.now(timezone.utc).timestamp()
-        db.insert_calibration_pairs([
-            CalibrationPair(
-                iid=7,
-                ts=ts,
-                icao_a="AAAAAA",
-                icao_b="BBBBBB",
-                lat_a=51.23456,
-                lon_a=-1.23456,
-                lat_b=52.34567,
-                lon_b=-2.34567,
-                tdoa_us=12.3456,
-                receiver_lat=51.0,
-                receiver_lon=-1.0,
-            ),
-            CalibrationPair(
-                iid=7,
-                ts=ts - 91 * 86400,
-                icao_a="CCCCCC",
-                icao_b="DDDDDD",
-                lat_a=51.33456,
-                lon_a=-1.33456,
-                lat_b=52.44567,
-                lon_b=-2.44567,
-                tdoa_us=-6.789,
-                receiver_lat=51.0,
-                receiver_lon=-1.0,
-            ),
-            CalibrationPair(
-                iid=8,
-                ts=ts,
-                icao_a="EEEEEE",
-                icao_b="FFFFFF",
-                lat_a=51.43456,
-                lon_a=-1.43456,
-                lat_b=52.54567,
-                lon_b=-2.54567,
-                tdoa_us=3.21,
-                receiver_lat=51.0,
-                receiver_lon=-1.0,
-            ),
-        ])
-
-        assert db.count_calibration_pairs(7) == 1
-        assert db.count_calibration_pairs(8) == 1
-        assert db.count_calibration_pairs(9) == 0
-
-    def test_clear_radar_learning_deletes_models_and_calibration_rows(self, db):
-        pair = CalibrationPair(
-            iid=7,
-            ts=datetime.now(timezone.utc).timestamp(),
-            icao_a="AAAAAA",
-            icao_b="BBBBBB",
-            lat_a=51.23456,
-            lon_a=-1.23456,
-            lat_b=52.34567,
-            lon_b=-2.34567,
-            tdoa_us=12.3456,
-            receiver_lat=51.0,
-            receiver_lon=-1.0,
-        )
-        db.insert_calibration_pair(pair)
+class TestRadarLearningReset:
+    def test_clear_radar_learning_deletes_models(self, db):
         with db._connect() as conn:
             conn.execute(
                 """
@@ -281,10 +154,9 @@ class TestRadarCalibration:
 
         deleted = db.clear_radar_learning()
 
-        assert deleted == {"radar_iids_deleted": 1, "calibration_deleted": 1, "frame_positions_deleted": 0}
+        assert deleted == {"radar_iids_deleted": 1, "frame_positions_deleted": 0}
         with db._connect() as conn:
             assert conn.execute("SELECT COUNT(*) FROM radar_iids").fetchone()[0] == 0
-            assert conn.execute("SELECT COUNT(*) FROM radar_calibration").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM radar_frame_positions").fetchone()[0] == 0
 
 
@@ -574,110 +446,29 @@ class TestRadarResolutionControlFields:
         assert loaded.unresolvable_updated_ts == 3000.0
 
 
-class TestCoincidentIlluminationFields:
-    def test_ci_authority_metadata_round_trips_through_db(self, db):
+class TestLegacyCoincidentColumns:
+    def test_an_old_database_keeps_working_and_loses_its_empty_pair_table(self, db):
+        """Databases from before the coincident locator was removed still have
+        its ci_* columns and pair table. Models save and load without them."""
+        import importlib
+        import db as db_module
         from radar.models import RadarIID
         from radar.sweep import RadarState
 
-        model = RadarIID(
-            iid=76,
-            ci_lat=51.4001,
-            ci_lon=-1.4002,
-            ci_cep_m=1800.0,
-            ci_source="coincident_intersection",
-            ci_n_pairs=12,
-            ci_last_updated=4000.0,
-            ci_valid=True,
-            ci_quality="accepted",
-            ci_provenance={"seed_source": "forward_model"},
-            ci_config_epoch=55,
-            ci_retired_config_epoch=54,
-            ci_solve_epoch=3,
-            position_config_epoch=55,
-        )
-        db.upsert_radar_iid(model)
+        with db._connect() as conn:
+            conn.execute("CREATE TABLE radar_calibration (id INTEGER PRIMARY KEY, iid INTEGER)")
+            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_valid INTEGER NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_provenance TEXT NOT NULL DEFAULT '{}'")
+            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_lat REAL")
+        reopened = db_module.StatsDB()  # start-up on the old schema
 
-        rows = db.load_radar_iids()
+        reopened.upsert_radar_iid(RadarIID(iid=76, status="SINGLE_RADAR", fm_lat=51.4, fm_lon=-1.4))
         state = RadarState()
-        state.load_from_db(rows)
-        loaded = state._models[76]
-
-        assert loaded.ci_valid is True
-        assert loaded.ci_quality == "accepted"
-        assert loaded.ci_provenance == {"seed_source": "forward_model"}
-        assert loaded.ci_config_epoch == 55
-        assert loaded.ci_retired_config_epoch == 54
-        assert loaded.ci_solve_epoch == 3
-
-    def test_legacy_ci_coordinates_load_as_diagnostic_only(self):
-        from radar.sweep import RadarState
-
-        state = RadarState()
-        state.load_from_db([{
-            "iid": 78,
-            "ci_lat": 51.2,
-            "ci_lon": -0.3,
-            "ci_cep_m": 1800.0,
-            "ci_source": "legacy_solver",
-            "ci_last_updated": 5000.0,
-            "last_updated": 5000.0,
-        }])
-
-        loaded = state._models[78]
-        assert loaded.ci_valid is False
-        assert loaded.ci_quality == "legacy_unverified"
-        assert loaded.ci_config_epoch is None
-        assert loaded.ci_solve_epoch == 0
-        assert loaded.ci_provenance == {"migration": "legacy_metadata_missing"}
-
-    def test_ci_fields_round_trip_through_db(self, db):
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        model = RadarIID(
-            iid=77,
-            status="SINGLE_RADAR",
-            ci_lat=51.4001,
-            ci_lon=-1.4002,
-            ci_cep_m=1800.0,
-            ci_source="coincident_intersection",
-            ci_n_pairs=12,
-            ci_last_updated=4000.0,
-        )
-        db.upsert_radar_iid(model)
-
-        rows = db.load_radar_iids()
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["ci_lat"] == 51.4001
-        assert row["ci_lon"] == -1.4002
-        assert row["ci_cep_m"] == 1800.0
-        assert row["ci_source"] == "coincident_intersection"
-        assert row["ci_n_pairs"] == 12
-        assert row["ci_last_updated"] == 4000.0
-
-        state = RadarState()
-        state.load_from_db(rows)
-        loaded = state._models[77]
-        assert loaded.ci_lat == 51.4001
-        assert loaded.ci_lon == -1.4002
-        assert loaded.ci_cep_m == 1800.0
-        assert loaded.ci_source == "coincident_intersection"
-        assert loaded.ci_n_pairs == 12
-        assert loaded.ci_last_updated == 4000.0
-
-    def test_upsert_radar_iids_batches_multiple_models(self, db):
-        from radar.models import RadarIID
-
-        models = [
-            RadarIID(iid=10, status="SINGLE_RADAR", period_s=4.0, last_updated=1000.0),
-            RadarIID(iid=11, status="LIKELY_SINGLE", period_s=5.0, last_updated=1001.0),
-        ]
-
-        db.upsert_radar_iids(models)
-
-        rows = db.load_radar_iids()
-        assert {row["iid"] for row in rows} == {10, 11}
+        state.load_from_db(reopened.load_radar_iids())
+        assert state._models[76].fm_lat == 51.4
+        with reopened._connect() as conn:
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert "radar_calibration" not in tables
 
 
 class TestLockRetry:

@@ -156,19 +156,6 @@ class RadarIID:
     fm_retired_config_epoch: Optional[int] = None
     fm_solve_epoch: int = 0
     position_config_epoch: int = field(default_factory=lambda: POSITION_CONFIG_EPOCH)
-    # Coincident-illumination localisation results
-    ci_lat: Optional[float] = None
-    ci_lon: Optional[float] = None
-    ci_cep_m: Optional[float] = None
-    ci_source: Optional[str] = None
-    ci_n_pairs: int = 0
-    ci_last_updated: Optional[float] = None
-    ci_valid: bool = False
-    ci_quality: Optional[str] = None
-    ci_provenance: dict = field(default_factory=dict)
-    ci_config_epoch: Optional[int] = None
-    ci_retired_config_epoch: Optional[int] = None
-    ci_solve_epoch: int = 0
     # Runtime-only (not persisted to DB):
     fm_n_observations: int = 0
     fm_window_s: float = 0.0
@@ -233,17 +220,3 @@ class BurstRecord:
     sync_eligible: bool = False      # True if this Python burst qualified for the live sync fit
 
 
-@dataclass
-class CalibrationPair:
-    """One co-sweep TDOA observation between two ADS-B aircraft."""
-    iid: int
-    ts: float           # epoch (wall time of burst centroids)
-    icao_a: str
-    icao_b: str
-    lat_a: float
-    lon_a: float
-    lat_b: float
-    lon_b: float
-    tdoa_us: float      # signed TDOA in microseconds (positive if A arrived first)
-    receiver_lat: float
-    receiver_lon: float
