@@ -1,3 +1,8 @@
+import { createBeamStore } from '../utils/beamProfile'
+import BeamProfile from '../components/BeamProfile'
+import BurstPlot from '../components/BurstPlot'
+import { foldArrivals, pointOpacity, radarChoices, repeatReference, rotationPeriods } from '../utils/timingRotation'
+import { scatterHeight } from '../utils/timingScatter'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { InterrogatorCodes, InterrogatorTimeline, MessageTimingPlot } from './ReceiverPage'
 import {
@@ -381,7 +386,9 @@ function mergeTimingEvents(previousView, packet, windowUs) {
     : []
   const incoming = (packet.events ?? [])
     .filter(event => event[1] >= cutoffUs)
-    .map(([seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg]) => ({
+    .map(([seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid]) => ({
+      range_nm,
+      iid,
       seq,
       arrival_us,
       df,
@@ -632,7 +639,90 @@ function RawBearingRaster({ timingView, timingWindowUs, colourMode, onColourMode
   )
 }
 
-function SignalFloorShimmer({ timingView, timingWindowUs }) {
+function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
+  const canvasRef = useRef(null)
+  const nowUsRef = useRef(0)
+  const wallRef = useRef(performance.now())
+  const viewRef = useRef(timingView)
+  viewRef.current = timingView
+  const { paused, nowUs } = timingView
+
+  useEffect(() => {
+    advanceMonotonicNowUs(nowUsRef, wallRef, nowUs)
+  }, [nowUs])
+
+  useEffect(() => {
+    let frame
+    const draw = () => {
+      if (!paused) frame = requestAnimationFrame(draw)
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const view = viewRef.current
+      const end = paused ? view.nowUs : getMonotonicRenderNowUs(nowUsRef, wallRef, RENDER_HOLDBACK_US)
+      const start = end - timingWindowUs
+      const width = canvas.clientWidth
+      if (canvas.width !== width) canvas.width = width
+      const ctx = canvas.getContext('2d')
+      const left = 58
+      const plotW = width - left - 8
+      const plotH = canvas.height - 40
+      const bottom = plotH + 12
+      ctx.fillStyle = '#0b0c10'
+      ctx.fillRect(0, 0, width, canvas.height)
+      ctx.font = '10px monospace'
+      ctx.textAlign = 'right'
+      const labels = gaps
+        ? ['≤1 µs', '10 µs', '100 µs', '1 ms', '10 ms', '100 ms', '≥1 s']
+        : ['≤−48', '−36', '−24', '−12', '0']
+      labels.forEach((label, i) => {
+        const y = bottom - i * plotH / (labels.length - 1)
+        ctx.fillStyle = '#243041'
+        ctx.fillRect(left, y, plotW, 1)
+        ctx.fillStyle = '#9daaba'
+        ctx.fillText(label, left - 6, y + 3)
+      })
+      const seconds = timingWindowUs / 1e6
+      for (let i = 0; i <= seconds; i += seconds > 5 ? 2 : 1) {
+        const x = left + plotW * (1 - i / seconds)
+        ctx.fillStyle = '#21262d'
+        ctx.fillRect(x, 12, 1, plotH)
+        ctx.fillStyle = '#9daaba'
+        ctx.fillText(i ? `−${i}s` : '0s', x, bottom + 18)
+      }
+      for (let i = 0; i < view.events.length; i++) {
+        const event = view.events[i]
+        if (event.arrival_us < start || event.arrival_us > end) continue
+        const height = scatterHeight(view.events, i, gaps)
+        if (height == null) continue
+        ctx.fillStyle = SOURCE_COLOURS[event.source_class] ?? SOURCE_COLOURS[0]
+        ctx.fillRect(left + (event.arrival_us - start) * plotW / timingWindowUs - 1, bottom - height * plotH - 1, 2, 2)
+      }
+    }
+    const resize = new ResizeObserver(() => { if (paused) draw() })
+    resize.observe(canvasRef.current)
+    frame = requestAnimationFrame(draw)
+    return () => {
+      cancelAnimationFrame(frame)
+      resize.disconnect()
+    }
+  }, [paused, timingWindowUs, gaps])
+
+  return (
+    <Panel title={gaps ? 'Message Intervals' : 'Received Signal Strength'} controls={controls}>
+      <p className={styles.iidNote}>
+        {gaps ? 'Time since the previous matching message, on a logarithmic scale. Higher points follow longer gaps.'
+          : 'One point per message with a signal reading, in dBFS. Stronger signals appear higher.'}
+      </p>
+      <div className={styles.sourceKey}>
+        {SOURCE_ORDER.map(id => <span key={id} style={{ color: SOURCE_COLOURS[id] }}>{SOURCE_LABELS[id]}</span>)}
+      </div>
+      <canvas ref={canvasRef} height={210} style={{ width: '100%', display: 'block', borderRadius: 4 }} />
+      {timingView.events.length < (gaps ? 2 : 1) && <p className={styles.iidNote}>Waiting for matching messages…</p>}
+    </Panel>
+  )
+}
+
+function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
   const canvasRef = useRef(null)
   const rafRef = useRef(null)
   const nowUsRef = useRef(0)
@@ -646,7 +736,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs }) {
 
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -663,7 +753,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs }) {
       const top = 10
       const plotW = w - left - 8
       const plotH = h - top - 22
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
+      const renderNowUs = tv.paused ? tv.nowUs : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
       const cutoffUs = renderNowUs - timingWindowUs
       const firstBin = Math.floor(cutoffUs / SIGNAL_BIN_US)
       const lastBin = Math.floor(renderNowUs / SIGNAL_BIN_US)
@@ -671,6 +761,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs }) {
 
       for (const ev of tv.events) {
         if (ev.arrival_us <= cutoffUs || ev.arrival_us > renderNowUs) continue
+        if (!Number.isFinite(ev.signal_dbfs)) continue
         const bin = Math.floor(ev.arrival_us / SIGNAL_BIN_US)
         const bucket = signalBucketIndex(ev.signal_dbfs, SIGNAL_BUCKET_COUNT)
         const row = bucketRows[bucket]
@@ -725,15 +816,15 @@ function SignalFloorShimmer({ timingView, timingWindowUs }) {
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [timingWindowUs])
+  }, [timingWindowUs, timingView.paused])
 
   return (
-    <Panel title="Signal-Floor Shimmer">
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Recent per-message dBFS distribution. Short-term shifts reveal desense, overload, attenuation, and traffic-mix changes that static minute summaries hide.
+    <Panel title="Received Signal Strength" controls={controls}>
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+        Brighter cells show more decoded messages at that signal level in 100 ms. This does not measure the noise floor.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for signal samples…</p>
+        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for signal samples…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 190, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -754,7 +845,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -771,7 +862,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
       const top = 10
       const plotW = w - left - 8
       const plotH = h - top - 34
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
+      const renderNowUs = tv.paused ? tv.nowUs : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
       const cutoffUs = renderNowUs - timingWindowUs
       const firstBin = Math.floor(cutoffUs / SOURCE_BIN_US)
       const lastBin = Math.floor(renderNowUs / SOURCE_BIN_US)
@@ -842,12 +933,12 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [timingWindowUs])
+  }, [timingWindowUs, timingView.paused])
 
   return (
-    <Panel title="Source-Mix Pulse Monitor">
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.35rem' }}>
-        Short-timescale source composition from the shared timing stream. This first pass tracks accepted primary-stream traffic classes only; rejected-frame accounting remains deferred.
+    <Panel title="Messages by Source">
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.35rem' }}>
+        Each stack counts accepted messages in 100 ms, coloured by source.
       </p>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: '#6e7681' }}>
         {SOURCE_ORDER.map(sourceClass => (
@@ -858,14 +949,15 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
         ))}
       </div>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for source activity…</p>
+        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for source activity…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 190, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
   )
 }
 
-function AirspaceMicroTimeline({ timingView, timingWindowUs }) {
+function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinnedIcao, onPin }) {
+  const rowIds = useRef([])
   const canvasRef = useRef(null)
   const rafRef = useRef(null)
   const nowUsRef = useRef(0)
@@ -882,27 +974,29 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs }) {
 
   useEffect(() => {
     rankingStateRef.current = { rows: [], graceByIcao: {}, lastRefreshUs: 0 }
-  }, [timingWindowUs])
+  }, [timingWindowUs, timingView.paused])
 
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas) return
 
       const w = canvas.offsetWidth || 600
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
+      const renderNowUs = tv.paused ? tv.nowUs : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
       const { rows, state, meta } = buildAirspaceMicroTimelineRows({
         events: tv?.events ?? [],
         renderNowUs,
         visibleWindowUs: timingWindowUs,
         previousState: rankingStateRef.current,
+        pinnedIcao,
         rankingWindowUs: getMicroTimelineRankingWindowUs(timingWindowUs),
         rowLimit: MICRO_TIMELINE_ROW_LIMIT,
         refreshUs: MICRO_TIMELINE_REFRESH_US,
       })
       rankingStateRef.current = state
+      rowIds.current = rows.map(row => row.icao)
 
       const rowCount = Math.max(1, rows.length)
       const h = rowCount * MICRO_TIMELINE_LANE_H + 22
@@ -926,7 +1020,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs }) {
         const y0 = index * MICRO_TIMELINE_LANE_H
         const laneMidY = y0 + MICRO_TIMELINE_LANE_H / 2
         const rowColour = SOURCE_COLOURS[row.dominantSourceClass] ?? SOURCE_COLOURS[0]
-        ctx.fillStyle = index % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = row.icao === pinnedIcao ? '#183650' : index % 2 === 0 ? '#0f1117' : '#0b0c10'
         ctx.fillRect(0, y0, w, MICRO_TIMELINE_LANE_H)
         ctx.fillStyle = '#11151b'
         ctx.fillRect(plotX, y0 + 2, plotW, MICRO_TIMELINE_LANE_H - 4)
@@ -970,14 +1064,17 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs }) {
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [timingWindowUs])
+  }, [timingWindowUs, timingView.paused, pinnedIcao])
 
   const hasIdentityEvents = (timingView?.events ?? []).some(ev => ev.icao)
 
   return (
-    <Panel title="Micro-timeline of Airspace Activity">
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Recent per-aircraft activity from the shared timing stream. Rows follow a slower ranking window with sticky membership so dominant talkers surface without thrashing on every burst.
+    <Panel title="Messages by Aircraft" controls={pinnedIcao && <>
+      <button className={styles.btn} onClick={() => onSelectIcao(pinnedIcao)}>Open {pinnedIcao}</button>
+      <button className={styles.btn} onClick={() => onPin(null)}>Unpin</button>
+    </>}>
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+        Select a row to pin it at the top. Each tick marks a message. Counts cover the visible window.
       </p>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: '#6e7681' }}>
         {SOURCE_ORDER.map(sourceClass => (
@@ -987,16 +1084,23 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs }) {
           </span>
         ))}
       </div>
-      {!hasIdentityEvents
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for aircraft-identified timing events…</p>
-        : <canvas ref={canvasRef} style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4 }} />
+      {!hasIdentityEvents && !pinnedIcao
+        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for aircraft-identified timing events…</p>
+        : <canvas ref={canvasRef} aria-label="Aircraft message lanes"
+            style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4, cursor: 'pointer' }}
+            onClick={e => {
+              const rect = e.currentTarget.getBoundingClientRect()
+              const y = (e.clientY - rect.top) * e.currentTarget.height / rect.height
+              const id = rowIds.current[Math.floor(y / MICRO_TIMELINE_LANE_H)]
+              if (id) onPin(id === pinnedIcao ? null : id)
+            }} />
       }
     </Panel>
   )
 }
 
 
-function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timingWindowUs, onTimingWindowUsChange }) {
+function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timingWindowUs }) {
   const canvasRef = useRef(null)
   const rafRef = useRef(null)
   const nowUsRef = useRef(0)
@@ -1010,7 +1114,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
 
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -1028,7 +1132,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
       const plotW = w - left - 8
       const plotH = h - top - 22
       const binUs = burstBinMs * 1000
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
+      const renderNowUs = tv.paused ? tv.nowUs : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
       const cutoffUs = renderNowUs - timingWindowUs
 
       // Bin events on absolute time grid — bin boundaries never move, events never jump
@@ -1080,38 +1184,31 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [burstBinMs, timingWindowUs])
+  }, [burstBinMs, timingWindowUs, timingView.paused])
 
   return (
     <Panel
-      title="Burst-Rate Strip Chart"
+      title="Message Bursts"
       controls={
-        <>
-          <select className={styles.select} value={timingWindowUs / 1_000_000} onChange={e => onTimingWindowUsChange(Number(e.target.value) * 1_000_000)}>
-            <option value={2}>2 s</option>
-            <option value={5}>5 s</option>
-            <option value={10}>10 s</option>
-          </select>
           <select className={styles.select} value={burstBinMs} onChange={e => onBurstBinMsChange(Number(e.target.value))}>
             <option value={10}>10 ms</option>
             <option value={20}>20 ms</option>
             <option value={50}>50 ms</option>
           </select>
-        </>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Instantaneous message rate. Spikes reveal radar sweeps, bursty periods, and stalls sooner than per-second averages.
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+        Messages per bin. Short bins expose brief bursts and gaps.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for messages…</p>
+        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for messages…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 180, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
   )
 }
 
-function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timingWindowUs }) {
+function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timingWindowUs, controls }) {
   const canvasRef = useRef(null)
   const rafRef = useRef(null)
   const nowUsRef = useRef(0)
@@ -1128,21 +1225,21 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
 
   useEffect(() => {
     peakMaxRef.current = {}
-  }, [cadenceBinMs, timingWindowUs])
+  }, [cadenceBinMs, timingWindowUs, timingView.paused])
 
   useEffect(() => {
     const laneH = 22
     const labelW = 92
 
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
 
       const w = canvas.offsetWidth || 600
       const binUs = cadenceBinMs * 1000
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
+      const renderNowUs = tv.paused ? tv.nowUs : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, RENDER_HOLDBACK_US)
       const cutoffUs = renderNowUs - timingWindowUs
 
       // Bin events on absolute time grid — boundaries fixed, no shimmer
@@ -1218,23 +1315,24 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [cadenceBinMs, timingWindowUs])
+  }, [cadenceBinMs, timingWindowUs, timingView.paused])
 
   return (
     <Panel
-      title="DF Cadence Lanes"
-      controls={
-        <select className={styles.select} value={cadenceBinMs} onChange={e => onCadenceBinMsChange(Number(e.target.value))}>
+      title="Message Timing"
+      controls={<>
+        {controls}
+        <select aria-label="Density bin" className={styles.select} value={cadenceBinMs} onChange={e => onCadenceBinMsChange(Number(e.target.value))}>
           <option value={20}>20 ms</option>
           <option value={50}>50 ms</option>
         </select>
-      }
+      </>}
     >
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Compressed DF-family activity density. This is cheaper to read than the full message plot but still exposes regime changes and SSR-heavy periods.
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+        Brightness tracks activity against each family’s own recent peak. Compare timing across rows, not volume.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for DF activity…</p>
+        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for DF activity…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -1242,69 +1340,334 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
 }
 
 
-export default function TimingPage({ onSelectIcao }) {
+function useRadarPeriods(epoch) {
+  const [model, setModel] = useState(null)
+  useEffect(() => {
+    if (epoch == null) return
+    let stopped = false
+    let timer
+    let controller
+    const refresh = async () => {
+      controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+      try {
+        const response = await fetch(`${API_BASE}/api/radar/iids?window_s=60`, { signal: controller.signal })
+        if (!response.ok) throw new Error('Radar periods unavailable')
+        const data = await response.json()
+        if (!stopped) setModel({ epoch, periods: rotationPeriods(data.iids) })
+      } catch {
+        if (!stopped) setModel(null)
+      } finally {
+        clearTimeout(timeout)
+        if (!stopped) timer = setTimeout(refresh, 10000)
+      }
+    }
+    refresh()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [epoch])
+  return model?.epoch === epoch ? model?.periods : null
+}
+
+function useFoldTracks(enabled, paused) {
+  const [tracks, setTracks] = useState([])
+  useEffect(() => {
+    if (!enabled || (paused && tracks.length)) return
+    let stopped = false
+    let timer
+    let controller
+    const load = async () => {
+      controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 5000)
+      try {
+        const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
+        if (!response.ok) throw new Error('Radar tracks unavailable')
+        const data = await response.json()
+        if (!stopped) setTracks(data.tracks ?? [])
+      } catch {
+        if (!stopped) setTracks([])
+      } finally {
+        clearTimeout(timeout)
+        if (!stopped && !paused) timer = setTimeout(load, 30000)
+      }
+    }
+    load()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [enabled, paused])
+  return tracks
+}
+
+function RotationPoints({ packet, iid, periodUs, paused }) {
+  const canvasRef = useRef(null)
+  const history = useRef(null)
+  const clock = useRef(0)
+  const wall = useRef(performance.now())
+  useEffect(() => {
+    const arrivals = packet.lanes.find(lane => lane.iid === iid)?.arrivals_us ?? []
+    // Keep the tail until the delayed display clock has finished fading it.
+    const retainedS = packet.window_s + RENDER_HOLDBACK_US / 1e6
+    history.current = foldArrivals(history.current, arrivals, packet.now_us, retainedS, periodUs)
+    advanceMonotonicNowUs(clock, wall, packet.now_us)
+  }, [packet, iid, periodUs])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const ctx = canvas.getContext('2d')
+    let frame
+    let last = -Infinity
+    const draw = timestamp => {
+      if (!paused) frame = requestAnimationFrame(draw)
+      if (timestamp - last < 30) return
+      last = timestamp
+      const w = canvas.clientWidth
+      const h = canvas.clientHeight
+      const scale = window.devicePixelRatio || 1
+      if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
+        canvas.width = Math.round(w * scale)
+        canvas.height = Math.round(h * scale)
+      }
+      ctx.setTransform(scale, 0, 0, scale, 0, 0)
+      ctx.globalAlpha = 1
+      ctx.fillStyle = '#090e14'
+      ctx.fillRect(0, 0, w, h)
+      const width = w - 32
+      ctx.font = '11px monospace'
+      ctx.textAlign = 'center'
+      for (let quarter = 0; quarter <= 4; quarter++) {
+        const x = 16 + width * quarter / 4
+        ctx.fillStyle = '#263444'
+        ctx.fillRect(x, 6, 1, h - 30)
+        ctx.fillStyle = '#9daaba'
+        ctx.fillText(`${quarter * 25}%`, x, h - 7)
+      }
+      const now = paused ? history.current.nowUs : getMonotonicRenderNowUs(clock, wall, RENDER_HOLDBACK_US)
+      for (const [time, point] of history.current.points) {
+        const age = now - time
+        const opacity = pointOpacity(age, packet.window_s * 1e6)
+        if (!opacity) continue
+        ctx.globalAlpha = opacity
+        const flash = Math.max(0, 1 - age / 300000)
+        ctx.fillStyle = flash ? `rgb(${86 + 89 * flash}, ${186 + 69 * flash}, 255)` : '#56baff'
+        ctx.beginPath()
+        ctx.arc(16 + point.x * width, 10 + point.y * (h - 38), 1.8, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+    const resize = new ResizeObserver(() => { if (paused) draw(performance.now() + 32) })
+    resize.observe(canvas)
+    frame = requestAnimationFrame(draw)
+    return () => {
+      cancelAnimationFrame(frame)
+      resize.disconnect()
+    }
+  }, [packet.window_s, paused])
+  return <canvas ref={canvasRef} aria-label="DF11 arrivals by rotation phase"
+    style={{ width: '100%', height: 110, display: 'block', borderRadius: 4 }} />
+}
+
+function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId, onTrack, hasCodePeriod }) {
+  const { periodUs, reference } = rotation
+  const next = reference && reference.time + (Math.floor((packet.now_us - reference.time) / periodUs) + 1) * periodUs
+  const panel = useRef(null)
+  useEffect(() => {
+    panel.current.scrollIntoView({ block: 'nearest' })
+  }, [iid])
+  return (
+    <div ref={panel}>
+      <Panel title={`IID ${iid} · Rotation fold`} controls={<button className={styles.btn} onClick={onClose}>Close</button>}>
+        {tracks.length > 0 && <label className={styles.iidNote}>Fold period{' '}
+          <select className={styles.select} value={trackId} onChange={event => onTrack(event.target.value)}>
+            {hasCodePeriod && <option value="">Code timing</option>}
+            {tracks.map(track => (
+              <option key={track.id} value={track.id}>
+                Radar {iid}{track.number != null ? `-${track.number}` : ''} · {track.period_s.toFixed(4)} s
+                {track.fingerprint?.spacing_ms != null ? ` · ${track.fingerprint.spacing_ms.toFixed(2)} ms spacing` : ''}
+                {track.timing ? ' · followed' : ''}
+              </option>
+            ))}
+          </select>
+        </label>}
+        {!periodUs ? <p className={styles.iidNote}>
+          {iid === 0 ? 'IID 0 mixes spontaneous transmissions and replies.' : 'No radar period available for this code.'}
+        </p> : <>
+          <p className={styles.iidNote}>
+            {(periodUs / 1e6).toFixed(4)} s per turn · {(60e6 / periodUs).toFixed(2)} rpm · {packet.window_s} s fade.
+            {' '}All IID {iid} replies appear here. Selecting a period aligns matching sweeps. Vertical spread separates dots.
+          </p>
+          <RotationPoints key={trackId} iid={iid} packet={packet} periodUs={periodUs} paused={paused} />
+          <p className={styles.iidNote} style={{ margin: '0.5rem 0 0' }}>
+            {reference
+              ? `Amber lane markers estimate repeats for ${reference.icao}. Next +${((next - packet.now_us) / 1e6).toFixed(2)} s from the ${paused ? 'paused' : 'latest'} sample.`
+              : 'Waiting for a repeat from the same aircraft to estimate the next pass.'}
+          </p>
+        </>}
+      </Panel>
+    </div>
+  )
+}
+
+export default function TimingPage({ onSelectIcao, receiver }) {
+  const [persistence, setPersistence] = useState(30)
   const [burstBinMs, setBurstBinMs] = useState(20)
   const [cadenceBinMs, setCadenceBinMs] = useState(50)
   const [interrogatorWindowS, setInterrogatorWindowS] = useState(10)
   const [timingWindowS, setTimingWindowS] = useState(5)
   const timingWindowUs = timingWindowS * 1_000_000
-  const pageStream = useTimingPageStream({ interrogatorWindowS, timingWindowS })
-  const timingView = pageStream?.timing ?? EMPTY_TIMING_VIEW
+  const live = useTimingPageStream({ interrogatorWindowS, timingWindowS })
+  const livePeriods = useRadarPeriods(live?.timing.epoch)
+  const [snapshot, setSnapshot] = useState(null)
+  const [excludeZero, setExcludeZero] = useState(false)
+  const [highlight, setHighlight] = useState(null)
+  const [pinnedIcao, setPinnedIcao] = useState(null)
+  const [dfMode, setDfMode] = useState('events')
+  const [signalMode, setSignalMode] = useState('points')
+  const dfControls = (
+    <select aria-label="Message timing view" className={styles.select} value={dfMode} onChange={e => setDfMode(e.target.value)}>
+      <option value="events">Events</option>
+      <option value="density">Family density</option>
+    </select>
+  )
+  const signalControls = (
+    <select aria-label="Signal view" className={styles.select} value={signalMode} onChange={e => setSignalMode(e.target.value)}>
+      <option value="points">Points</option>
+      <option value="density">Density</option>
+    </select>
+  )
+  const [source, setSource] = useState('')
+  const paused = snapshot !== null
+  const pageStream = snapshot ?? live
+  const timing = pageStream?.timing ?? EMPTY_TIMING_VIEW
+  const beamStore = useMemo(() => createBeamStore(), [timing.epoch])
+  const timingView = useMemo(() => ({
+    ...timing,
+    paused,
+    events: source === '' ? timing.events : timing.events.filter(event =>
+      (SOURCE_LABELS[event.source_class] ? event.source_class : 0) === Number(source)),
+  }), [timing, paused, source])
+  const interrogators = pageStream?.interrogators ?? null
+  const periods = paused ? snapshot.periods : livePeriods
+  const [trackChoice, setTrackChoice] = useState('')
+  const toggleIid = iid => {
+    setTrackChoice('')
+    setHighlight(current => current === iid ? null : iid)
+  }
+  const tracks = useFoldTracks(highlight != null && highlight > 0, paused)
+  const choices = useMemo(() => radarChoices(tracks, highlight), [tracks, highlight])
+  const chosen = choices.find(track => String(track.id) === trackChoice)
+  const codePeriod = periods?.get(highlight)
+  const selected = chosen ?? (!codePeriod ? choices[0] : null)
+  const periodUs = Math.round((selected?.period_s ?? codePeriod ?? 0) * 1e6)
+  const previousReference = useRef(null)
+  const rotation = useMemo(() => {
+    const prior = previousReference.current
+    const preferred = prior && prior.epoch === timing.epoch && prior.iid === highlight ? prior.reference?.icao : null
+    const reference = periodUs && interrogators
+      ? repeatReference(timing.events, highlight, periodUs, interrogators.now_us, preferred)
+      : null
+    return { periodUs, reference, iid: highlight, epoch: timing.epoch }
+  }, [timing, periodUs, highlight, interrogators])
+  useEffect(() => { previousReference.current = rotation }, [rotation])
 
   return (
     <main className={styles.main}>
-      <div className={styles.card}>
-        <p style={{ fontSize: '0.9rem', color: '#8b949e', margin: 0, lineHeight: 1.5 }}>
-          Timing stays focused on cadence, interrogator rhythm, burst behaviour, and pipeline observability.
-          Exact-point message-field experimentation now lives on the dedicated <strong style={{ color: '#c9d1d9' }}>Message Field</strong> page.
-        </p>
+      <div className={styles.timingControls}>
+        <button className={styles.btn} disabled={!live} onClick={() => setSnapshot(paused ? null : { ...live, periods: livePeriods })}>
+          {paused ? 'Resume live' : 'Pause'}
+        </button>
+        <label>DF11 window{' '}
+          <select className={styles.select} disabled={paused} value={interrogatorWindowS} onChange={e => setInterrogatorWindowS(Number(e.target.value))}>
+            {[5, 10, 20, 30, 60].map(s => <option key={s} value={s}>{s} s</option>)}
+          </select>
+        </label>
+        <label><input type="checkbox" checked={excludeZero} onChange={e => {
+          setExcludeZero(e.target.checked)
+          if (highlight === 0) setHighlight(null)
+        }} /> Exclude IID 0</label>
+        <label>Message window{' '}
+          <select className={styles.select} disabled={paused} value={timingWindowS} onChange={e => setTimingWindowS(Number(e.target.value))}>
+            {[2, 5, 10].map(s => <option key={s} value={s}>{s} s</option>)}
+          </select>
+        </label>
+        <label>Message source{' '}
+          <select className={styles.select} value={source} onChange={e => setSource(e.target.value)}>
+            <option value="">All sources</option>
+            {SOURCE_ORDER.map(id => <option key={id} value={id}>{SOURCE_LABELS[id]}</option>)}
+          </select>
+        </label>
       </div>
-      <Fragment key={pageStream?.timing?.epoch}>
-        <div className={styles.row}>
-          <InterrogatorCodes
-            streamData={pageStream?.interrogators ?? null}
-            managedStream
-            windowS={interrogatorWindowS}
-            onWindowSChange={setInterrogatorWindowS}
-          />
-          <InterrogatorTimeline
-            onSelectIcao={onSelectIcao}
-            streamData={pageStream?.interrogators ?? null}
-            managedStream
-            windowS={interrogatorWindowS}
-            onWindowSChange={setInterrogatorWindowS}
-          />
-        </div>
-        <MessageTimingPlot timingView={timingView} />
-        <AirspaceMicroTimeline
-          timingView={timingView}
-          timingWindowUs={timingWindowUs}
+      <Fragment key={timing.epoch}>
+        {highlight != null && interrogators && <RotationFold key={highlight} iid={highlight}
+          packet={interrogators} rotation={rotation} tracks={choices}
+          trackId={String(selected?.id ?? '')} onTrack={setTrackChoice} hasCodePeriod={!!codePeriod}
+          paused={paused} onClose={() => setHighlight(null)} />}
+        {highlight > 0 && highlight !== 16 && <BurstPlot key={`bursts-${highlight}`} iid={highlight} timing={timing}
+          beamStore={beamStore} liveTiming={live.timing} persistence={persistence} onPersistence={setPersistence}
+          tracks={choices} selected={selected} paused={paused} />}
+        {highlight > 0 && highlight !== 16 && <BeamProfile key={`beam-${highlight}`} store={beamStore}
+          iid={highlight} timing={timing} receiver={receiver} tracks={choices}
+          selected={selected} codePeriod={codePeriod} paused={paused} />}
+        <InterrogatorTimeline
+          onHighlight={toggleIid}
+          streamData={interrogators}
+          managedStream
+          windowS={interrogatorWindowS}
+          paused={paused}
+          excludeZero={excludeZero}
+          highlight={highlight}
+          rotation={rotation}
         />
-        <div className={styles.row}>
-          <BurstRateStripChart
+        <InterrogatorCodes
+          periods={periods}
+          streamData={interrogators}
+          managedStream
+          windowS={interrogatorWindowS}
+          excludeZero={excludeZero}
+          highlight={highlight}
+          onHighlight={toggleIid}
+        />
+        <Fragment key={source}>
+          {dfMode === 'events'
+            ? <MessageTimingPlot timingView={timingView} windowUs={timingWindowUs} controls={dfControls} />
+            : <DFCadenceLanes
+                timingView={timingView}
+                cadenceBinMs={cadenceBinMs}
+                onCadenceBinMsChange={setCadenceBinMs}
+                timingWindowUs={timingWindowUs}
+                controls={dfControls}
+              />}
+          <AirspaceMicroTimeline
             timingView={timingView}
-            burstBinMs={burstBinMs}
-            onBurstBinMsChange={setBurstBinMs}
             timingWindowUs={timingWindowUs}
-            onTimingWindowUsChange={us => setTimingWindowS(Math.round(us / 1_000_000))}
+            onSelectIcao={onSelectIcao}
+            pinnedIcao={pinnedIcao}
+            onPin={setPinnedIcao}
           />
-          <DFCadenceLanes
-            timingView={timingView}
-            cadenceBinMs={cadenceBinMs}
-            onCadenceBinMsChange={setCadenceBinMs}
-            timingWindowUs={timingWindowUs}
-          />
-        </div>
-        <div className={styles.row}>
-          <SignalFloorShimmer
-            timingView={timingView}
-            timingWindowUs={timingWindowUs}
-          />
-          <SourceMixPulseMonitor
-            timingView={timingView}
-            timingWindowUs={timingWindowUs}
-          />
-        </div>
+          <div className={styles.row}>
+            {signalMode === 'points'
+              ? <EventScatter timingView={timingView} timingWindowUs={timingWindowUs} controls={signalControls} />
+              : <SignalFloorShimmer timingView={timingView} timingWindowUs={timingWindowUs} controls={signalControls} />}
+            <EventScatter timingView={timingView} timingWindowUs={timingWindowUs} gaps />
+          </div>
+          <div className={styles.row}>
+            <BurstRateStripChart
+              timingView={timingView}
+              burstBinMs={burstBinMs}
+              onBurstBinMsChange={setBurstBinMs}
+              timingWindowUs={timingWindowUs}
+            />
+            <SourceMixPulseMonitor
+              timingView={timingView}
+              timingWindowUs={timingWindowUs}
+            />
+          </div>
+        </Fragment>
       </Fragment>
     </main>
   )

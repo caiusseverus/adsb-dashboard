@@ -1,3 +1,4 @@
+import { activityPath } from '../utils/timingActivity'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import {
   ScatterChart, ComposedChart, Scatter, Line, XAxis, YAxis, ZAxis,
@@ -831,7 +832,9 @@ function PositionDecodeRate({ days, onDaysChange }) {
 // ---------------------------------------------------------------------------
 // Interrogator codes panel
 // ---------------------------------------------------------------------------
-export function InterrogatorCodes({ streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false }) {
+const MAX_IID = 79
+
+export function InterrogatorCodes({ streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false, excludeZero = false, highlight, onHighlight, periods }) {
   const [windowSLocal, setWindowSLocal] = useState(600)
   const windowS = windowSProp ?? windowSLocal
   const handleWindowChange = (v) => { setWindowSLocal(v); onWindowSChange?.(v) }
@@ -857,37 +860,26 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
     return () => clearInterval(id)
   }, [fetchData, managedStream, streamData])
 
-  useEffect(() => {
-    if (!streamData) return
-    const lanes = streamData.lanes ?? []
-    const nowUs = Number(streamData.now_us ?? 0)
-    const wallNow = Date.now() / 1000
-    const codes = lanes
+  const sortedCodes = useMemo(() => {
+    const codes = streamData ? streamData.lanes
       .filter(lane => lane.arrivals_us.length > 0)
-      .map(lane => {
-        const lastArrivalUs = lane.arrivals_us[lane.arrivals_us.length - 1]
-        const ageS = nowUs > 0 && lastArrivalUs ? (nowUs - lastArrivalUs) / 1e6 : 0
-        return { iid: lane.iid, count: lane.arrivals_us.length, last_seen: wallNow - ageS, latest_icao: lane.latest_icao }
-      })
-      .sort((a, b) => b.count - a.count)
-    const total = codes.reduce((s, c) => s + c.count, 0)
-    setData({ window_s: streamData.window_s, total, codes })
-    setLoading(false)
-  }, [streamData])
-
-  const codes = data?.codes ?? []
-  const sortedCodes = useMemo(
-    () => [...codes].sort((a, b) => a.iid - b.iid),
-    [codes]
-  )
-  const total = data?.total ?? 0
-  const maxCount = Math.max(1, ...codes.map(c => c.count))
+      .map(({ iid, arrivals_us, latest_icao }) => ({
+        iid, latest_icao,
+        count: arrivals_us.length,
+        age: (streamData.now_us - arrivals_us.at(-1)) / 1e6,
+        path: activityPath(arrivals_us, streamData.now_us, streamData.window_s),
+      })) : data?.codes ?? []
+    return codes.filter(c => c.iid >= (excludeZero ? 1 : 0) && c.iid <= MAX_IID)
+      .sort((a, b) => a.iid - b.iid)
+  }, [streamData, data, excludeZero])
+  const waiting = !streamData && loading
+  const total = sortedCodes.reduce((sum, code) => sum + code.count, 0)
   const now = Date.now() / 1000
 
   return (
     <Card
       title="DF11 Interrogator Codes (IID)"
-      controls={
+      controls={!managedStream && (
         <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
           {managedStream || streamData !== null ? (
             <>
@@ -907,73 +899,70 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
             </>
           )}
         </select>
-      }
-    >
-      {loading && <Empty loading />}
-      {!loading && codes.length === 0 && (
-        <Empty />
       )}
-      {!loading && codes.length > 0 && (
+    >
+      {!managedStream && waiting && <Empty loading />}
+      {!managedStream && !waiting && sortedCodes.length === 0 && <Empty />}
+      {(managedStream || (!waiting && sortedCodes.length > 0)) && (
         <>
-          <p style={{ fontSize: '0.75rem', color: '#484f58', margin: '0 0 0.6rem' }}>
-            {total.toLocaleString()} DF11 replies · {codes.length} IID{codes.length !== 1 ? 's' : ''} active
+          <p className={styles.iidNote}>
+            {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · IID 0 excluded'}
           </p>
-          <ResponsiveContainer width="100%" height={Math.min(sortedCodes.length * 28 + 24, 300)}>
-            <BarChart
-              data={sortedCodes.map(c => ({ name: `IID ${c.iid}`, count: c.count }))}
-              layout="vertical"
-              margin={{ top: 4, right: 40, bottom: 4, left: 52 }}
-            >
-              <CartesianGrid stroke="#21262d" horizontal={false} />
-              <XAxis type="number" tick={{ fill: '#484f58', fontSize: 10 }}
-                domain={[0, maxCount]}
-                tickFormatter={v => v >= 1000 ? `${(v/1000).toFixed(1)}k` : v}
-              />
-              <YAxis type="category" dataKey="name" width={52}
-                tick={{ fill: '#8b949e', fontSize: 11 }} />
-              <Tooltip
-                contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
-                formatter={v => [v.toLocaleString(), 'replies']}
-              />
-              <Bar dataKey="count" fill="#388bfd" radius={2} isAnimationActive={false}>
-                {sortedCodes.map(c => (
-                  <Cell key={c.iid} fill={c.iid === 0 ? '#3fb950' : '#388bfd'} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-          <div className={styles.iidTableWrap}>
+          <p className={styles.iidNote}>
+            IID 0 includes spontaneous aircraft broadcasts and can include all-call replies.
+            A code alone cannot identify a radar.
+          </p>
+          {(managedStream || streamData) && <p className={styles.iidNote}>
+            Select a code to highlight its lane and fold arrivals by rotation. Periods come from the radar model and may be retained estimates. Activity uses 250 ms bins scaled to each row’s peak.
+          </p>}
+          <div className={managedStream ? styles.liveTableWrap : styles.iidTableWrap}>
             <table className={styles.iidTable}>
               <thead>
                 <tr>
                   <th>IID</th>
-                  <th>Replies</th>
+                  <th>Code</th>
+                  <th>Messages</th>
+                  <th>Msg/s</th>
+                  {managedStream && <th>Period</th>}
+                  <th>Share</th>
+                  {(managedStream || streamData) && <th>Activity · {streamData?.window_s ?? windowS} s</th>}
                   <th>Last seen</th>
-                  <th>Aircraft</th>
+                  <th>Latest ICAO</th>
                 </tr>
               </thead>
               <tbody>
+                {managedStream && !sortedCodes.length && (
+                  <tr><td colSpan={9}>{waiting ? 'Loading…' : 'No matching DF11 messages in this window'}</td></tr>
+                )}
                 {sortedCodes.map(code => (
-                  <tr key={code.iid}>
+                  <tr key={code.iid} className={highlight === code.iid ? styles.highlight : undefined}>
                     <td>
-                      <span
+                      <button type="button" disabled={!onHighlight} aria-pressed={highlight === code.iid} onClick={() => onHighlight?.(code.iid)}
                         className={styles.iidCode}
                         style={{ color: code.iid === 0 ? '#3fb950' : '#58a6ff' }}
                       >
                         IID {code.iid}
-                      </span>
+                      </button>
                     </td>
+                    <td>{code.iid === 0 ? 'Mixed' : code.iid <= 15 ? `II ${code.iid}` : code.iid === 16 ? 'Unused' : `SI ${code.iid - 16}`}</td>
                     <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
-                    <td>{formatAgeShort(now - Number(code.last_seen ?? 0))}</td>
+                    <td className={styles.iidNum}>{(code.count / (streamData?.window_s ?? data?.window_s ?? windowS)).toFixed(1)}</td>
+                    {managedStream && <td className={styles.iidNum}>
+                      {periods?.has(code.iid) ? `${periods.get(code.iid).toFixed(4)} s` : '—'}
+                    </td>}
+                    <td className={styles.iidNum}>{(100 * code.count / total).toFixed(1)}%</td>
+                    {streamData && <td>
+                      <svg className={styles.activity} viewBox={`-0.5 0 ${streamData.window_s * 4 + 1} 22`} preserveAspectRatio="none" aria-hidden="true">
+                        <path d={code.path} stroke={code.iid === 0 ? '#3fb950' : '#58a6ff'} strokeWidth="0.85" />
+                      </svg>
+                    </td>}
+                    <td>{formatAgeShort(code.age ?? now - Number(code.last_seen ?? 0))}</td>
                     <td className={styles.iidCode}>{code.latest_icao || '—'}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          <p style={{ fontSize: '0.7rem', color: '#484f58', margin: '0.4rem 0 0' }}>
-            IID 0 (green) = no interrogator code / civil ATC · IID 1–127 = specific SSR interrogator
-          </p>
         </>
       )}
     </Card>
@@ -991,11 +980,10 @@ const TICK_W    = 2    // px tick width
 const TICK_H    = LANE_H - LANE_PAD * 2  // tick height
 const LIVE_RENDER_HOLDBACK_US = 650_000
 
-export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false }) {
+export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false, excludeZero = false, paused = false, highlight, rotation }) {
   const canvasRef  = useRef(null)
-  const lanesRef   = useRef(Array.from({ length: 128 }, (_, iid) => ({
+  const lanesRef   = useRef(Array.from({ length: MAX_IID + 1 }, (_, iid) => ({
     iid,
-    latest_icao: '',
     arrivals_us: [],
     last_active_us: 0,
   })))
@@ -1021,7 +1009,6 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
         return {
           ...prev,
           arrivals_us: arrivals,
-          latest_icao: arrivals.length ? prev.latest_icao : '',
         }
       }
       const mergedArrivals = [...prev.arrivals_us, ...(incoming.arrivals_us ?? [])]
@@ -1030,7 +1017,6 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
         .sort((a, b) => a - b)
       return {
         iid: prev.iid,
-        latest_icao: incoming.latest_icao || prev.latest_icao || '',
         arrivals_us: dedupedArrivals,
         last_active_us: dedupedArrivals.length ? dedupedArrivals[dedupedArrivals.length - 1] : prev.last_active_us,
       }
@@ -1080,15 +1066,20 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
     ingestInterrogatorPacket(streamData)
   }, [ingestInterrogatorPacket, streamData])
 
+  const [showAll, setShowAll] = useState(false)
+  const visibleLanes = useMemo(() => lanesRef.current.filter(lane =>
+    (!excludeZero || lane.iid !== 0) && (showAll || lane.arrivals_us.length)
+  ), [data, excludeZero, showAll])
+
   // Draw canvas
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (!paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       if (!canvas || !data?.lanes) return
 
-      const lanes  = lanesRef.current
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, LIVE_RENDER_HOLDBACK_US)
+      const lanes = visibleLanes
+      const renderNowUs = paused ? data.now_us : getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, LIVE_RENDER_HOLDBACK_US)
       const winUs  = data.window_s * 1_000_000
       const h      = Math.max(LANE_H * lanes.length, LANE_H)
       const w      = canvas.offsetWidth || 600
@@ -1107,9 +1098,13 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
         const y0 = row * LANE_H
         const yC = y0 + LANE_H / 2
 
-        ctx.fillStyle = row % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = lane.iid === highlight ? '#183650' : row % 2 === 0 ? '#0f1117' : '#0b0c10'
         ctx.fillRect(0, y0, w, LANE_H)
 
+        ctx.fillStyle = '#293442'
+        for (let sec = Math.ceil((renderNowUs - winUs) / 1e6); sec <= renderNowUs / 1e6; sec++) {
+          ctx.fillRect(tToX(sec * 1e6), y0, 1, LANE_H)
+        }
         const active = lane.arrivals_us.length > 0
         ctx.fillStyle = !active ? '#484f58' : lane.iid === 0 ? '#3fb950' : '#388bfd'
         ctx.font = '10px monospace'
@@ -1124,6 +1119,17 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
           if (x < LABEL_W || x > w) continue
           ctx.fillRect(x - TICK_W / 2, yC - TICK_H / 2, TICK_W, TICK_H)
         }
+        if (lane.iid === highlight && rotation?.reference) {
+          const { periodUs, reference } = rotation
+          const start = renderNowUs - winUs
+          const first = reference.time + Math.ceil((start - reference.time) / periodUs) * periodUs
+          ctx.fillStyle = '#f2b84b'
+          for (let time = first; time <= renderNowUs; time += periodUs) {
+            const x = tToX(time)
+            ctx.fillRect(x - 2, y0, 4, 4)
+            ctx.fillRect(x - 2, y0 + LANE_H - 4, 4, 4)
+          }
+        }
       })
 
       ctx.strokeStyle = '#21262d'
@@ -1136,25 +1142,14 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
 
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [data])
+  }, [data, visibleLanes, paused, highlight, rotation])
 
-  if (!data) return null
-
-  const activeCount = lanesRef.current.filter(lane => lane.arrivals_us.length > 0).length
-  if (activeCount === 0) return (
-    <Card title="Interrogator Timing Lanes">
-      <p style={{ fontSize: '0.8rem', color: '#484f58', padding: '0.5rem 0' }}>
-        No DF11 messages received yet
-      </p>
-    </Card>
-  )
-
-  const canvasH = Math.max(LANE_H * lanesRef.current.length, LANE_H)
+  const canvasH = Math.max(LANE_H * visibleLanes.length, LANE_H)
 
   return (
     <Card
       title="Interrogator Timing Lanes"
-      controls={
+      controls={!managedStream && (
         <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
           <option value={5}>5 s</option>
           <option value={10}>10 s</option>
@@ -1162,24 +1157,29 @@ export function InterrogatorTimeline({ onSelectIcao, streamData = null, windowS:
           <option value={30}>30 s</option>
           <option value={60}>60 s</option>
         </select>
-      }
+      )}
     >
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Each tick = one DF11 reply. Regular spacing reveals the SSR rotation period (~4 s for most sites).
+      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+        One tick per DF11 message · 1 s grid. Click a lane to select its IID. Click again to clear it.
       </p>
-      <canvas
-        ref={canvasRef}
-        style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4, cursor: onSelectIcao ? 'pointer' : 'default' }}
-        onClick={onSelectIcao ? (e) => {
-          const canvas = canvasRef.current
-          if (!canvas) return
-          const rect = canvas.getBoundingClientRect()
-          const y = e.clientY - rect.top
-          const row = Math.floor(y / LANE_H)
-          const lane = lanesRef.current[row]
-          if (lane?.latest_icao) onSelectIcao(lane.latest_icao)
-        } : undefined}
-      />
+      <label className={styles.iidNote}>
+        <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show all codes ({excludeZero ? 1 : 0}–79)
+      </label>
+      <div className={managedStream ? styles.liveLaneWrap : undefined}>
+        {!data || !visibleLanes.length ? (
+          <p className={styles.iidNote}>{data ? 'No matching DF11 messages in this window' : 'Loading…'}</p>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4, cursor: onHighlight ? 'pointer' : 'default' }}
+            onClick={onHighlight ? e => {
+              const y = e.clientY - e.currentTarget.getBoundingClientRect().top
+              const lane = visibleLanes[Math.floor(y / LANE_H)]
+              if (lane) onHighlight(lane.iid)
+            } : undefined}
+          />
+        )}
+      </div>
     </Card>
   )
 }
@@ -1215,7 +1215,8 @@ const MAX_BUF      = 60_000 // client-side event cap — matches TimingPage buff
 const TIMING_POLL_FALLBACK_MS = 250
 const STACK_LEVELS = 12
 
-export function MessageTimingPlot({ streamPacket = null, timingView }) {
+export function MessageTimingPlot({ streamPacket = null, timingView, windowUs = PLOT_WIN_US, controls }) {
+  const pausedNow = timingView?.paused ? timingView.nowUs : null
   const canvasRef  = useRef(null)
   const bufRef     = useRef([])     // [{seq, arrival_us, df, msg_len}] rolling buffer
   const rafRef     = useRef(null)
@@ -1325,24 +1326,24 @@ export function MessageTimingPlot({ streamPacket = null, timingView }) {
   useEffect(() => {
     if (timingView == null) return
     advanceMonotonicNowUs(nowUsRef, nowUsWallRef, timingView.nowUs)
-    const cutoff = timingView.nowUs - PLOT_WIN_US - LIVE_RENDER_HOLDBACK_US - 500_000
+    const cutoff = timingView.nowUs - windowUs - LIVE_RENDER_HOLDBACK_US - 500_000
     bufRef.current = timingView.events.filter(event => event.arrival_us >= cutoff)
     const observed = new Set(DEFAULT_DF_LANES)
     for (const event of bufRef.current) observed.add(event.df)
     const lanes = [...observed].sort((a, b) => a - b)
     setLaneOrder(previous => previous.length === lanes.length && previous.every((df, index) => df === lanes[index])
       ? previous : lanes)
-  }, [timingView])
+  }, [timingView, windowUs])
 
   // rAF-driven canvas draw
   useEffect(() => {
     const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
+      if (pausedNow == null) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       if (!canvas || !activeRef.current || laneOrder.length === 0) return
 
-      const renderNowUs = getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, LIVE_RENDER_HOLDBACK_US)
-      const cutoff = renderNowUs - PLOT_WIN_US
+      const renderNowUs = pausedNow ?? getMonotonicRenderNowUs(nowUsRef, nowUsWallRef, LIVE_RENDER_HOLDBACK_US)
+      const cutoff = renderNowUs - windowUs
       const buf    = bufRef.current
       const w = canvas.offsetWidth
       const h = TLANE_H * laneOrder.length
@@ -1355,7 +1356,7 @@ export function MessageTimingPlot({ streamPacket = null, timingView }) {
       ctx.fillRect(0, 0, w, h)
 
       const plotW  = w - TLABEL_W
-      const tToX   = arrivalUs => TLABEL_W + ((arrivalUs - cutoff) / PLOT_WIN_US) * plotW
+      const tToX   = arrivalUs => TLABEL_W + ((arrivalUs - cutoff) / windowUs) * plotW
 
       const laneEvents = {}
       for (const ev of buf) {
@@ -1423,14 +1424,14 @@ export function MessageTimingPlot({ streamPacket = null, timingView }) {
     }
     rafRef.current = requestAnimationFrame(draw)
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
-  }, [laneOrder])
+  }, [laneOrder, windowUs, pausedNow])
 
   const canvasH = Math.max(TLANE_H * laneOrder.length, TLANE_H)
 
   return (
-    <Card title="Message Timing Scroll Plot">
+    <Card title="Message Timing" controls={controls}>
       <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Live scroll — last 5 s in Beast-relative time · one lane per DF type · ticks = individual messages
+        Last {windowUs / 1e6} s in Beast-relative time · one lane per DF type · ticks = individual messages
       </p>
       {laneOrder.length === 0
         ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for messages…</p>

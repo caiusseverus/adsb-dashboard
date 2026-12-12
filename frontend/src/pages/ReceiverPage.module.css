@@ -288,3 +288,82 @@
   font-size: 0.85rem;
   font-weight: 600;
 }
+
+.iidNote {
+  display: block;
+  margin: 0 0 0.45rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: #a6b2bf;
+}
+
+.timingControls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  font-size: 0.82rem;
+  color: #c9d1d9;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.timingControls button {
+  min-width: 7rem;
+  color: #79c0ff;
+  border-color: #388bfd;
+}
+
+.iidTable button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  padding: 0.25rem 0;
+}
+
+.iidTable .highlight td {
+  background: #183650;
+}
+
+.activity {
+  display: block;
+  width: 100%;
+  min-width: 160px;
+  height: 22px;
+  background: #0d1117;
+}
+
+.sourceKey {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.85rem;
+  margin-bottom: 0.6rem;
+  font-size: 0.75rem;
+}
+
+/* Keep changes in the number of active IIDs inside each panel. */
+.liveLaneWrap,
+.liveTableWrap {
+  height: clamp(264px, 44svh, 528px);
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.liveTableWrap {
+  margin-top: 0.85rem;
+  height: clamp(320px, 54svh, 620px);
+}
+
+.liveTableWrap .iidTable {
+  white-space: nowrap;
+}
+
+.liveTableWrap th {
+  position: sticky;
+  top: 0;
+  background: #161b22;
+  z-index: 1;
+}

@@ -32,6 +32,7 @@ export function buildAirspaceMicroTimelineRows({
   renderNowUs,
   visibleWindowUs,
   previousState = null,
+  pinnedIcao = null,
   rowLimit = MICRO_TIMELINE_ROW_LIMIT,
   refreshUs = MICRO_TIMELINE_REFRESH_US,
   rankingWindowUs = getMicroTimelineRankingWindowUs(visibleWindowUs),
@@ -113,7 +114,10 @@ export function buildAirspaceMicroTimelineRows({
     lastRefreshUs = renderNowUs
   }
 
-  const rowData = rows
+  const displayRows = pinnedIcao
+    ? [pinnedIcao, ...rows.filter(id => id !== pinnedIcao)].slice(0, rowLimit)
+    : rows
+  const rowData = displayRows
     .map(icao => {
       const visible = visibleByIcao.get(icao)
       const sourceCounts = sourceCountsByIcao.get(icao) ?? new Map()
@@ -126,7 +130,7 @@ export function buildAirspaceMicroTimelineRows({
         dominantSourceClass: dominantSourceClass(sourceCounts),
       }
     })
-    .filter(row => row.visibleCount > 0 || row.rankingCount > 0)
+    .filter(row => row.icao === pinnedIcao || row.visibleCount > 0 || row.rankingCount > 0)
 
   return {
     rows: rowData,
