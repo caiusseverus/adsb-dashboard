@@ -1,0 +1,19 @@
+.leaflet-container.aviation-map {
+  background: #0d1722;
+}
+
+.airport-reference {
+  color: #8ca1b3;
+  font: 10px/16px monospace;
+  text-shadow: 0 1px 2px #0d1722;
+}
+
+.airport-reference::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  margin-right: 4px;
+}
