@@ -179,6 +179,7 @@ if config.RADAR_CORE_ENABLED:
         on_snapshot=radar_state.update_go_snapshot,
         on_site_fit=radar_tracks.on_site_fit,
         on_radar_fingerprint=radar_tracks.on_fingerprint,
+        on_radar_sync=radar_tracks.on_radar_sync,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
@@ -944,6 +945,12 @@ async def _process_emergency_squawks(snapshot: dict, now_ts: int) -> None:
                 )
 
 
+def _coverage_is_mlat(ac: dict) -> bool:
+    """Use the fix provenance, falling back for older snapshots without it."""
+    source = ac.get("pos_source")
+    return source == "mlat" if source else bool(ac.get("mlat"))
+
+
 async def _db_writer() -> None:
     """Write completed minute stats to SQLite every minute; roll up at day boundary."""
     import time
@@ -989,7 +996,7 @@ async def _db_writer() -> None:
                       and (ac.get("last_alt_age") is not None and ac.get("last_alt_age") <= config.ALT_FRESH_S))
                   else None),
                  ac.get("signal_raw"),
-                 1 if ac.get("mlat") else 0)
+                 int(_coverage_is_mlat(ac)))
                 for ac in snapshot.get("aircraft", [])
                 if (ac.get("bearing_deg") is not None and ac.get("range_nm") is not None
                         and ac.get("last_pos_age") is not None
@@ -1391,7 +1398,7 @@ async def _hires_writer() -> None:
               else None),
              ac.get("military", False), ac.get("interesting", False),
              ac.get("type_code"), ac.get("type_category"), ac.get("operator"),
-             bool(ac.get("mlat")))
+             _coverage_is_mlat(ac))
             for ac in snapshot.get("aircraft", [])
             if (ac.get("bearing_deg") is not None
                 and ac.get("range_nm") is not None

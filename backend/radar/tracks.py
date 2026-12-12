@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from statistics import median
@@ -42,6 +43,7 @@ _SAME_SPACING_MS = 0.05  # a radar's pulse spacing barely moves between searches
 _HOLD_PRINT_S = 3600.0   # a fingerprint waits this long for its radar's first fit
 _HELD_PRINTS = 8         # per code
 _MAX_PEAKS = 4
+_SYNC_FRESH_S = 30.0   # the worker sends each followed radar's sync every 5 s
 
 
 def _fingerprint(message: dict) -> dict:
@@ -65,6 +67,32 @@ def _fingerprint(message: dict) -> dict:
         "long_bursts": None if message.get("nl") is None else int(message["nl"]),  # older workers do not send it
         # The beam passes in the time a long burst lasts: that share of a turn.
         "beam_deg": burst_ms / 1000 / period * 360 if burst_ms > 0 else None,
+    }
+
+
+def _radar_sync(message: dict) -> dict:
+    """A worker RADAR_SYNC as kept on a radar. Raises ValueError if impossible."""
+    def optional(key: str) -> float | None:
+        value = message.get(key)
+        if value is None:
+            return None
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"impossible radar sync {message}")
+        return value
+
+    period = optional("p")
+    ts = float(message["ts"])
+    if not math.isfinite(ts) or (period is not None and period <= 0):
+        raise ValueError(f"impossible radar sync {message}")
+    ref = message.get("rc")
+    return {
+        "ts": ts, "main": bool(message.get("m")), "present": bool(message.get("sp")),
+        "usable": bool(message.get("su")), "holdover": bool(message.get("ho")), "period_s": period,
+        "quality": optional("q"), "jitter_deg": optional("j"), "residual_deg": optional("re"),
+        "sync_frames": int(message.get("nf") or 0), "rejected_frames": int(message.get("nr") or 0),
+        "ref_icao": None if ref is None else f"{int(ref):06X}",
+        "bursts": int(message.get("b") or 0), "gated": int(message.get("g") or 0), "seeded": int(message.get("sd") or 0),
     }
 
 
@@ -135,6 +163,14 @@ class RadarTrack:
     # What its replies look like, from the worker's latest period search. Kept in
     # memory only: every search sends it again, about every 30 minutes.
     fingerprint: dict | None = None
+    # Its sync, as the worker last sent it; in memory only, every 5 s.
+    sync: dict | None = None
+
+    def current_sync(self, now: float) -> dict | None:
+        """Its sync if the worker sent it lately, with its age."""
+        if self.sync is None or not 0 <= now - self.sync["ts"] < _SYNC_FRESH_S:
+            return None
+        return {**self.sync, "age_s": now - self.sync["ts"]}
 
     @property
     def confirmed(self) -> bool:
@@ -220,10 +256,14 @@ class RadarTracks:
         with self._lock:
             self._tracks = [RadarTrack.from_row(row) for row in rows]
 
-    def snapshot(self) -> list[dict]:
+    def snapshot(self, now: float | None = None) -> list[dict]:
+        now = time.time() if now is None else now
         with self._lock:
             return [
-                {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint, "median_loss_s": track.median_loss_s}
+                {
+                    **track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                    "median_loss_s": track.median_loss_s, "sync": track.current_sync(now),
+                }
                 for track in self._tracks
             ]
 
@@ -233,7 +273,10 @@ class RadarTracks:
             track = next((t for t in self._tracks if t.id == track_id), None)
             if track is None:
                 return None
-            row = {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint, "median_loss_s": track.median_loss_s}
+            row = {
+                **track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                "median_loss_s": track.median_loss_s, "sync": track.current_sync(time.time()),
+            }
             recent = list(track.recent)
         del row["recent_fits"]
         own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
@@ -393,6 +436,20 @@ class RadarTracks:
                 or abs(fit.lat) > 90 or abs(fit.lon) > 180 or any(v is not None and v < 0 for v in fit[5:])):
             raise ValueError(f"impossible site fit {fit}")
         self.add(int(message["i"]), fit)
+
+    def on_radar_sync(self, message: dict) -> bool:
+        """Take a RADAR_SYNC message from the worker. False if it names no radar on its code.
+
+        They come in order over one connection, so the latest received is kept.
+        """
+        sync = _radar_sync(message)
+        radar_id, iid = int(message["ri"]), int(message["i"])
+        with self._lock:
+            track = next((t for t in self._tracks if t.id == radar_id and t.iid == iid), None)
+            if track is None:
+                return False
+            track.sync = sync
+            return True
 
     def on_fingerprint(self, message: dict) -> bool:
         """Take a RADAR_FINGERPRINT message from the worker.

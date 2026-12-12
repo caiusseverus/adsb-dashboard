@@ -643,3 +643,49 @@ def pinned_away(*, north_km, spread_km=0.1, loss_s=0.008, times=5):
 def test_good_fits_away_from_a_pin_are_flagged(changes, elsewhere):
     pin = pinned_away(**changes)
     assert pin["agrees"] and pin["fits_elsewhere"] == elsewhere
+
+
+def radar_sync(radar_id, ts, **fields):
+    return {
+        "t": P.MSG_RADAR_SYNC, "i": 14, "ri": radar_id, "m": False, "sp": True, "su": True, "ho": False,
+        "p": 4.0011, "pe": 1.2e12, "po": 211.5, "q": 0.9, "j": 1.5, "re": 0.8, "nf": 29, "nr": 0,
+        "rc": 0x4869C1, "b": 138, "g": 500, "sd": 12, "ts": ts, **fields,
+    }
+
+
+def test_each_radars_sync_is_kept_and_served_while_fresh():
+    tracks = RadarTracks()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    west.id, east.id = 1, 2
+    client = RadarCoreClient("unused", on_radar_sync=tracks.on_radar_sync)
+    client._handle_outbound(P.dispatch(msgpack.packb(radar_sync(2, 1000.0))))
+    client._handle_outbound(P.dispatch(msgpack.packb(radar_sync(1, 1000.0, m=True, p=4.023, su=False, j=None, rc=None))))
+
+    rows = {row["id"]: row["sync"] for row in tracks.snapshot(now=1010.0)}
+    assert rows[2] == {
+        "ts": 1000.0, "age_s": 10.0, "main": False, "present": True, "usable": True, "holdover": False,
+        "period_s": 4.0011, "quality": pytest.approx(0.9), "jitter_deg": 1.5, "residual_deg": pytest.approx(0.8),
+        "sync_frames": 29, "rejected_frames": 0, "ref_icao": "4869C1", "bursts": 138, "gated": 500, "seeded": 12,
+    }
+    assert rows[1]["main"] and not rows[1]["usable"] and rows[1]["jitter_deg"] is None and rows[1]["ref_icao"] is None
+    assert all(row["sync"] is None for row in tracks.snapshot(now=1031.0)), "stale once the worker stops sending"
+
+    assert tracks.on_radar_sync(radar_sync(2, 1005.0, p=4.0012))
+    assert tracks.snapshot(now=1010.0)[1]["sync"]["period_s"] == 4.0012, "the latest replaces the one before"
+    assert not tracks.on_radar_sync(radar_sync(9, 1001.0)), "no such radar"
+    assert not tracks.on_radar_sync({**radar_sync(1, 1001.0), "i": 15}), "a radar on another code"
+    for bad in ({"p": -1.0}, {"j": float("nan")}, {"ts": float("inf")}):
+        with pytest.raises(ValueError):
+            tracks.on_radar_sync({**radar_sync(2, 1002.0), **bad})
+
+
+def test_a_radars_sync_is_in_its_detail_and_not_saved(db):  # noqa: F811
+    tracks = RadarTracks()
+    track = confirmed(tracks, 14, EAST)
+    track.id = 2
+    import time
+    tracks.on_radar_sync(radar_sync(2, time.time() + 3600))
+    assert tracks.detail(2)["sync"] is None, "a sync from the future is not current"
+    tracks.on_radar_sync(radar_sync(2, time.time()))
+    assert tracks.detail(2)["sync"]["period_s"] == 4.0011
+    assert "sync" not in track.to_row()
