@@ -45,6 +45,8 @@ _PIN_OVERRIDE_SPREADS = 3.0
 _GOOD_LOSS_S = 0.015  # a fit's mean per-aircraft timing disagreement; good fits are under it
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 _PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
+_SYNC_PERIOD_MATCH = 0.001  # a code's period within this of a radar's sync period is that radar's
+_CLEARLY_CLOSER = 2.0  # and the next radar must be at least this many times further off
 _SAME_SPACING_MS = 0.05  # a radar's pulse spacing barely moves between searches
 _HOLD_PRINT_S = 3600.0   # a fingerprint waits this long for its radar's first fit
 _HELD_PRINTS = 8         # per code
@@ -441,9 +443,10 @@ class RadarTracks:
         """The position of the radar each code's base period belongs to, for the worker's beam model.
 
         ``codes`` maps a code to its base period. The radar is the confirmed one nearest in period,
-        within 1 %; if another is too close in period to tell apart, the one of them with a pin is
-        chosen, and if none or several have one, there is none. Its position is given by ``_place``:
-        its pin, else the median of its fits.
+        within 1 %. If others are too close in period to tell apart by their fits, the one of them
+        with a pin is chosen; if none or several have one, the one whose sync period (else fit period)
+        is clearly closest to the code's (see ``_closest_by_sync``), and if none is, there is none.
+        Its position is given by ``_place``: its pin, else the median of its fits.
         """
         rows = [row for row in self.snapshot() if row["confirmed"]]
         result = {}
@@ -458,9 +461,9 @@ class RadarTracks:
             rivals = [row for _, row in matches[1:] if abs(row["period_s"] / chosen["period_s"] - 1) < _PERIODS_APART]
             if rivals:
                 pinned = [row for row in [chosen, *rivals] if row["pin_lat"] is not None]
-                if len(pinned) != 1:
+                chosen = pinned[0] if len(pinned) == 1 else _closest_by_sync(period_s, pinned or [chosen, *rivals])
+                if chosen is None:
                     continue
-                chosen = pinned[0]
             lat, lon, source = _place(chosen)
             result[iid] = {"lat": lat, "lon": lon, "period_s": chosen["period_s"], "track_id": chosen["id"], "source": source}
         return result
@@ -695,6 +698,25 @@ class RadarListUpdates:
             changes |= {key: value for key, value in current.items() if self._sent.get(key) != value}
             self._sent = current
             return changes
+
+
+def _closest_by_sync(period_s: float, rows: list[dict]) -> dict | None:
+    """The radar whose period clearly matches the code's, among radars too close to tell apart by their fits.
+
+    A radar's usable sync period is known to about 10 µs, far better than its fits' period, so the
+    code's own period can still pick it: it must be within 0.1 % and at least twice as close as any other.
+    """
+    def error(row: dict) -> float:
+        sync = row.get("sync") or {}
+        period = sync.get("period_s") if sync.get("usable") else None
+        period = period if isinstance(period, (int, float)) and period > 0 else row["period_s"]
+        return abs(period / period_s - 1)
+
+    ranked = sorted(rows, key=error)
+    best = error(ranked[0])
+    if best > _SYNC_PERIOD_MATCH or (len(ranked) > 1 and error(ranked[1]) < _CLEARLY_CLOSER * best):
+        return None
+    return ranked[0]
 
 
 class OriginUpdates:
