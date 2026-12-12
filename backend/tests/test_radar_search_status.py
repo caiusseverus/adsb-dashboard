@@ -10,7 +10,7 @@ NOW = 1_800_000_000.0
 
 def _message(**over):
     message = {
-        "t": 22, "ts": NOW, "mb": 1000, "fc": 0.62, "if": 2.2,
+        "t": 22, "ts": NOW, "mb": 1000, "ms": 600.0, "fc": 0.62, "if": 2.2,
         "c": [
             {"i": 74, "n": 2210, "sp": 1800.0, "st": "fitting", "du": 1700.0, "pe": 1,
              "la": NOW - 100, "lb": 2190, "lp": [3.931, 5.008], "lo": ["usable", "queued"]},
@@ -27,7 +27,7 @@ def test_the_latest_search_status_is_kept_per_code_while_fresh():
     assert status.current(NOW) is None
     status.on_search_status(_message())
     latest = status.current(NOW + 30)
-    assert (latest["min_bursts"], latest["free_cpu"], latest["idle_factor"]) == (1000, 0.62, 2.2)
+    assert (latest["min_bursts"], latest["min_span_s"], latest["free_cpu"], latest["idle_factor"]) == (1000, 600.0, 0.62, 2.2)
     assert latest["codes"][74] == {
         "state": "fitting", "bursts": 2210, "span_s": 1800.0, "due_in_s": 1700.0, "place": 0,
         "settled": False, "pending_fits": 1,
