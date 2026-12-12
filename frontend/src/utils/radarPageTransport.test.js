@@ -84,7 +84,7 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(controller, /useSweepFrames\(iid\)/)
   assert.match(controller, /useIidSyncSnapshot\(/)
   assert.match(controller, /useChartHistory\(/)
-  assert.match(controller, /useTimedRadarSite\(iid\)/)
+  assert.match(controller, /useCodeRadars\(iid\)/)
   assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics|useFmLocation|useIidControl|MemoEvidenceMapPanel|MemoSweepFrameStrips/)
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)

@@ -70,12 +70,11 @@ describe('RadarPage canonical period field enforcement', () => {
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
     const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 
-    assert.match(receiverSource, /live timing classification unavailable/)
-    assert.match(receiverSource, /Canonical period\/phase unavailable/)
-    assert.match(receiverSource, /hasAuthoritativeSync[\s\S]*\? \(\(\) => \{[\s\S]*: null/)
-    assert.match(receiverSource, /isFiniteValue\(syncState\?\.phase_epoch_us\)/)
-    assert.match(receiverSource, /isFiniteValue\(syncState\?\.phase_offset_deg\)/)
-    assert.match(receiverSource, /predictBearingFromSyncModel\(syncState/)
+    // Each radar's own beam; a reply goes to a radar only through attributeReply, which takes
+    // usable beams only (radarList.test.js), and is grey otherwise.
+    assert.match(receiverSource, /attributeReply\(codeRadarList, aircraft, event\.arrival_us/)
+    assert.match(receiverSource, /ev\.radarIndex == null \? '#8b949e'/)
+    assert.match(receiverSource, /beamBearingDeg\(radar\.beam, renderNowUs\)/)
     assert.doesNotMatch(receiverSource, /beamAnchor/)
     assert.doesNotMatch(receiverSource, /latestFrame/)
     assert.doesNotMatch(receiverSource, /frame anchor/)
@@ -103,7 +102,7 @@ describe('RadarPage canonical period field enforcement', () => {
     const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
     assert.match(receiverSource, /destinationPoint\(receiverLat, receiverLon, event\.bearing_deg, event\.range_nm\)/)
     assert.match(receiverSource, /const theta = \(ev\.bearing_deg - 90\)/)
-    assert.match(receiverSource, /rangeNm: ev\.radarRangeNm/)
-    assert.match(receiverSource, /wrapSignedResidualDeg\(ev\.radarBearingDeg, prediction\.predictedDeg\)/)
+    // the residual is measured from each radar's place, inside attributeReply
+    assert.match(receiverSource, /attributeReply\(codeRadarList, aircraft,/)
   })
 })
