@@ -273,9 +273,7 @@ _http_request_timings: _deque[dict] = _deque(maxlen=800)
 _http_inflight_requests: int = 0
 _stall_watchdog_thread: threading.Thread | None = None
 _stall_watchdog_stop = threading.Event()
-_perf_probe_thread: threading.Thread | None = None
 _BACKGROUND_QUEUE_BACKLOG_SKIP = 100
-_CI_MAX_IIDS_PER_CYCLE = 1
 _RADAR_BATCH_SIZE = 16
 _RADAR_BATCH_SIZE_MAX = 128
 _RADAR_BATCH_BACKLOG_THRESHOLD = 32
@@ -332,34 +330,6 @@ def _start_stall_watchdog() -> None:
 
     _stall_watchdog_thread = threading.Thread(target=_run, daemon=True, name="stall-watchdog")
     _stall_watchdog_thread.start()
-
-
-def _start_perf_probe() -> None:
-    """Background probe: persist lock/read latency samples for stall triage."""
-    global _perf_probe_thread
-    if _perf_probe_thread is not None and _perf_probe_thread.is_alive():
-        return
-
-    def _run() -> None:
-        while not _stall_watchdog_stop.wait(2.0):
-            t0 = time.perf_counter()
-            err = None
-            try:
-                radar_state.get_memory_stats()
-            except Exception as exc:
-                err = exc.__class__.__name__
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-            try:
-                with open("/tmp/backend_perf_probe.log", "a", encoding="utf-8") as fh:
-                    fh.write(
-                        f"{time.time():.3f} probe=get_memory_stats elapsed_ms={elapsed_ms:.3f} "
-                        f"inflight={_http_inflight_requests} error={err or 'none'}\n"
-                    )
-            except Exception:
-                pass
-
-    _perf_probe_thread = threading.Thread(target=_run, daemon=True, name="perf-probe")
-    _perf_probe_thread.start()
 
 
 def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
@@ -1736,7 +1706,6 @@ async def lifespan(app: FastAPI):
     _bg(run_position_quality_checker(position_quality_module._checker))
     _bg(health_module.loop_lag_sampler())
     _start_stall_watchdog()
-    _start_perf_probe()
     _bg(_radar_loop())
     if _radar_core_client is not None:
         _bg(_radar_core_position_loop())
