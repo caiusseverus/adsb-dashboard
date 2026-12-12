@@ -556,15 +556,28 @@ RADARS_KEY = "IID_RADARS:"
 
 
 class RadarListUpdates:
-    """Each code's confirmed radars for the worker: all at connect, then only changes."""
+    """Each code's confirmed radars for the worker: all at connect, then only changes.
 
-    def __init__(self, tracks: RadarTracks) -> None:
+    ``following`` gives, for each code, the id of the radar its timing follows (as
+    ``OriginUpdates.following``); that radar is marked ``timing`` in the list, and the
+    worker's own state for the code is that radar's. A code with none marked has
+    every listed radar followed separately.
+    """
+
+    def __init__(self, tracks: RadarTracks, following: Callable[[], dict[int, int | None]] | None = None) -> None:
         self._tracks = tracks
+        self._following = following or dict
         self._lock = threading.Lock()
         self._sent: dict[str, dict] = {}
 
     def _current(self) -> dict[str, dict]:
-        return {f"{RADARS_KEY}{iid}": {"radars": radars} for iid, radars in self._tracks.radar_lists().items()}
+        following = self._following()
+        return {
+            f"{RADARS_KEY}{iid}": {"radars": [
+                {**radar, "timing": True} if following.get(iid) == radar["id"] else radar for radar in radars
+            ]}
+            for iid, radars in self._tracks.radar_lists().items()
+        }
 
     def all(self) -> dict[str, dict]:
         """Every code's list, for a new connection."""

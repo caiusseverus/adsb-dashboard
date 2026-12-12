@@ -92,7 +92,7 @@ radar_tracks = RadarTracks()
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 # The refined beam model measures from the radar list's positions where it has them.
 beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
-radar_lists = RadarListUpdates(radar_tracks)
+radar_lists = RadarListUpdates(radar_tracks, beam_origins.following if beam_origins is not None else None)
 # Pins belong to radars. Each code's pin is that of the radar its timing follows, refreshed from the
 # list; only once the old code pins have been given to their radars (see _adopt_code_pins).
 _code_pins_ready = False

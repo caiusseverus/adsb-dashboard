@@ -21,6 +21,7 @@ type listedRadar struct {
 	periodS  float64
 	lat, lon float64
 	pinned   bool
+	timing   bool // the radar the code's timing follows, by the backend
 }
 
 // setRadarList applies an IID_RADARS config. A value without usable radars
@@ -68,7 +69,8 @@ func parseRadarList(value interface{}) []listedRadar {
 			math.IsNaN(lat) || math.IsNaN(lon) || math.Abs(lat) > 90 || math.Abs(lon) > 180 {
 			continue
 		}
-		out = append(out, listedRadar{id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin"})
+		timing, _ := field(entry, "timing").(bool)
+		out = append(out, listedRadar{id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin", timing: timing})
 	}
 	return out
 }
