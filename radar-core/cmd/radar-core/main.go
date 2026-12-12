@@ -570,6 +570,10 @@ func (e *engine) processFiredBursts(
 			e.profiler.Observe("refinement_residual", time.Since(tResidual))
 		}
 
+		if verdict != burstOurs {
+			e.gateBurst(s, f, &ctx, activeAircraft)
+		}
+
 		// Stage 4: feed the frame accumulator.
 		tFrame := time.Now()
 		acc.OnBurstContext(

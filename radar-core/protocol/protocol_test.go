@@ -736,3 +736,22 @@ func TestRadarFingerprintRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, orig)
 	}
 }
+
+func TestRadarSyncRoundTrip(t *testing.T) {
+	period, epoch, offset := 3.9309, 1.2e12, 211.5
+	jitter, residual, ref := float32(1.5), float32(0.8), uint32(0x4869C1)
+	orig := &protocol.RadarSync{
+		MsgType: protocol.MsgRadarSync, IID: 74, RadarID: 33, Present: true, Usable: true,
+		PeriodS: &period, PhaseEpochUS: &epoch, PhaseOffsetDeg: &offset, Quality: 0.9,
+		JitterDeg: &jitter, ResidualEMA: &residual, SyncFrames: 29, RefICAO: &ref,
+		Bursts: 138, Gated: 500, Seeded: 12, At: 1_797_000_000.5,
+	}
+	got := roundTrip(t, orig).(*protocol.RadarSync)
+	if !reflect.DeepEqual(got, orig) {
+		t.Fatalf("got %+v, want %+v", got, orig)
+	}
+	main := &protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: 26, Main: true}
+	if got := roundTrip(t, main).(*protocol.RadarSync); !reflect.DeepEqual(got, main) {
+		t.Fatalf("got %+v, want %+v", got, main)
+	}
+}
