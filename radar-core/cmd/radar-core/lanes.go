@@ -11,12 +11,14 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
-// Per-radar sync, stage 2: lanes in shadow. A code's state follows the radar
+// Per-radar sync: lanes. A code's state follows the radar
 // its base period belongs to (the main lane). Every other confirmed radar on
 // the code from the backend's radar list gets a lane: its own sync state and
 // frame accumulator, started from that radar's period and place, and fed the
-// bursts pulse sorting gives to that radar. Lanes send nothing yet; each is
-// logged once a minute so that its sync can be compared with the main lane's.
+// bursts pulse sorting or its phase gate gives to that radar. Each followed
+// radar's sync, the main one's included, goes to the backend as RADAR_SYNC on
+// every analysis; nothing else a lane does is sent. Lanes are also logged once
+// a minute so that their sync can be compared with the main lane's.
 
 // laneLogInterval is how often each lane's sync is logged.
 const laneLogInterval = time.Minute
@@ -29,7 +31,13 @@ type radarLane struct {
 	origin iid.BeamOrigin
 	bursts uint64 // fed to the lane
 	frames uint64 // frames its accumulator closed
+	gated  uint64 // of bursts, claimed by the lane's phase gate
+	seeded uint64 // of bursts, given to it unsynced because the code's own radar ruled them out
 }
+
+// laneGateDeg is how far from a synced radar's predicted beam a burst may be
+// and still be that radar's.
+const laneGateDeg = 10.0
 
 // mainRadar is the index of the listed radar whose period the code's base
 // period matches, nearest within 1 %, or -1.
@@ -124,10 +132,12 @@ func (e *engine) laneFor(iidNum uint8, periodS float64) *radarLane {
 // processFiredBursts runs the code's own bursts, without sending anything.
 // The caller holds burstMu.
 func (e *engine) feedLane(iidNum uint8, periodS float64, f *burst.FiredBurst, activeAircraft int) {
-	lane := e.laneFor(iidNum, periodS)
-	if lane == nil {
-		return
+	if lane := e.laneFor(iidNum, periodS); lane != nil {
+		e.feedLaneBurst(lane, f, activeAircraft)
 	}
+}
+
+func (e *engine) feedLaneBurst(lane *radarLane, f *burst.FiredBurst, activeAircraft int) {
 	lane.bursts++
 	s := lane.state
 	s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
@@ -136,6 +146,61 @@ func (e *engine) feedLane(iidNum uint8, periodS float64, f *burst.FiredBurst, ac
 	e.maybeUpdateSync(s, f, &ctx, lane.acc)
 	e.maybeObserveRefinementResidual(s, f, &ctx)
 	lane.acc.OnBurstContext(f.ICAO, f.CentroidUS, f.NReplies, f.SignalDBFS, s.FrameStateSnapshot(f.ICAO), ctx.position, nil)
+}
+
+// beamOffDeg is how far an aircraft at bearingDeg from a state's radar is from
+// where that radar's beam pointed at arrivalUS; infinite without usable sync.
+func beamOffDeg(s *iid.IIDState, bearingDeg, arrivalUS float64) float64 {
+	_, usable, periodS, epochUS, offsetDeg, _, _, _, _, _, _ := s.SyncProtocolSnapshot()
+	if !usable || periodS == nil || epochUS == nil || offsetDeg == nil || *periodS <= 0 {
+		return math.Inf(1)
+	}
+	predicted := *offsetDeg + 360*(arrivalUS-*epochUS)/(*periodS*1e6)
+	return math.Abs(math.Remainder(bearingDeg-predicted, 360))
+}
+
+// gateBurst is the phase gate, for a burst pulse sorting could not place,
+// which the code's own state has taken as today. If exactly one synced lane
+// predicts its beam on the aircraft, and the code's own radar does not, that
+// lane gets the burst too. If none
+// does and the code's own synced radar rules it out, every lane not yet
+// synced gets it, so that a lane pulse sorting cannot feed can still start.
+// Sends nothing. The caller holds burstMu.
+func (e *engine) gateBurst(s *iid.IIDState, f *burst.FiredBurst, ctx *burstContext, activeAircraft int) {
+	lanes := e.lanes[s.IID]
+	if len(lanes) == 0 || !ctx.position.Present || !ctx.position.Fresh {
+		return
+	}
+	var claimed, unsynced []*radarLane
+	for _, lane := range lanes {
+		bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, ctx.position.Lat, ctx.position.Lon)
+		off := beamOffDeg(lane.state, bearing, f.CentroidUS)
+		switch {
+		case off <= laneGateDeg:
+			claimed = append(claimed, lane)
+		case math.IsInf(off, 1):
+			unsynced = append(unsynced, lane)
+		}
+	}
+	mainOff := math.Inf(1)
+	if ctx.bearingPresent {
+		mainOff = beamOffDeg(s, ctx.bearingDeg, f.CentroidUS)
+	}
+	if mainOff <= laneGateDeg {
+		return // the code's own radar could have lit it too
+	}
+	if len(claimed) == 1 {
+		claimed[0].gated++
+		e.feedLaneBurst(claimed[0], f, activeAircraft)
+		return
+	}
+	if len(claimed) > 0 || math.IsInf(mainOff, 1) {
+		return
+	}
+	for _, lane := range unsynced {
+		lane.seeded++
+		e.feedLaneBurst(lane, f, activeAircraft)
+	}
 }
 
 // emitIfMain sends a state only if it is a code's own, not a lane's. The
@@ -168,6 +233,21 @@ func (e *engine) analyseLanes(now time.Time) {
 		mains[iidNum] = e.states[iidNum]
 		e.mapMu.RUnlock()
 	}
+	// Each listed code's own state, by the id of the radar it follows.
+	type mainRadarState struct {
+		state *iid.IIDState
+		id    int64
+	}
+	var followed []mainRadarState
+	e.mapMu.RLock()
+	for iidNum, radars := range e.radarLists {
+		if s := e.states[iidNum]; s != nil {
+			if i := mainRadar(radars, s.BasePeriodSnapshot()); i >= 0 {
+				followed = append(followed, mainRadarState{s, radars[i].id})
+			}
+		}
+	}
+	e.mapMu.RUnlock()
 	logNow := now.Sub(e.lanesLogged) >= laneLogInterval
 	if logNow {
 		e.lanesLogged = now
@@ -182,9 +262,17 @@ func (e *engine) analyseLanes(now time.Time) {
 			s.ApplyRotation(iid.AnalyseBurstRecords(records))
 			s.RefreshReference(records, records[len(records)-1].CentroidUS, e.positions)
 		}
+		msg := radarSync(s, lane.radar.id, false, now)
+		msg.Gated, msg.Seeded = lane.gated, lane.seeded
+		e.writer.SendRadarSync(msg)
 		if logNow {
-			e.logLane(now, laneSync(lane.state, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames))
+			record := laneSync(lane.state, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames)
+			record.Gated, record.Seeded = lane.gated, lane.seeded
+			e.logLane(now, record)
 		}
+	}
+	for _, m := range followed {
+		e.writer.SendRadarSync(radarSync(m.state, m.id, true, now))
 	}
 	if logNow {
 		// The code's own sync beside its lanes, for comparison.
@@ -193,6 +281,19 @@ func (e *engine) analyseLanes(now time.Time) {
 				e.logLane(now, laneSync(s, iidNum, 0, 0, 0, 0))
 			}
 		}
+	}
+}
+
+// radarSync is the message giving one radar's sync from the state following it.
+func radarSync(s *iid.IIDState, radarID int64, main bool, now time.Time) *protocol.RadarSync {
+	present, usable, periodS, epochUS, offsetDeg, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
+	quality, ref := s.SyncSnapshot()
+	return &protocol.RadarSync{
+		MsgType: protocol.MsgRadarSync, IID: s.IID, RadarID: radarID, Main: main,
+		Present: present, Usable: usable, Holdover: holdover, PeriodS: periodS, PhaseEpochUS: epochUS,
+		PhaseOffsetDeg: offsetDeg, Quality: quality, JitterDeg: jitter, ResidualEMA: residual,
+		SyncFrames: nFrames, RejectedFrames: nRejected, RefICAO: ref, Bursts: uint64(s.BurstRecordCount()),
+		At: float64(now.UnixNano()) / 1e9,
 	}
 }
 
@@ -205,6 +306,8 @@ type laneRecord struct {
 	Radar          int64    `json:"radar"`
 	ListedPeriodS  float64  `json:"listed_period_s,omitempty"`
 	Bursts         uint64   `json:"bursts,omitempty"` // fed to a lane since it opened
+	Gated          uint64   `json:"gated,omitempty"`  // of bursts, by its phase gate
+	Seeded         uint64   `json:"seeded,omitempty"` // of bursts, ruled out by the code's own radar
 	Records        int      `json:"records"`          // bursts the state holds now
 	Frames         uint64   `json:"frames"`
 	Sync           bool     `json:"sync"`

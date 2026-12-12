@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"os"
@@ -29,6 +30,13 @@ var (
 // the given seconds. With listed set, the backend's radar list names both.
 func playTwoRadars(t *testing.T, seconds float64, listed bool) *engine {
 	t.Helper()
+	return playRadars(t, seconds, listed, true)
+}
+
+// playRadars is playTwoRadars; without patterns, pulse sorting knows neither
+// radar, as when two radars are spaced too alike to tell apart.
+func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
+	t.Helper()
 	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
 	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
 	t.Cleanup(rcclock.Set(clock))
@@ -41,10 +49,12 @@ func playTwoRadars(t *testing.T, seconds float64, listed bool) *engine {
 			"lat": laneMain.lat, "lon": laneMain.lon, "cep_m": 100.0, "site_inliers": 18, "site_verified_at": 100.0,
 		},
 	})
-	e.sorter.learn(7, []*spacingRadar{
-		{period: laneMain.periodS, latest: steadyPattern(laneMain.gapUS / 1000)},
-		{period: laneOther.periodS, latest: steadyPattern(laneOther.gapUS / 1000)},
-	})
+	if patterns {
+		e.sorter.learn(7, []*spacingRadar{
+			{period: laneMain.periodS, latest: steadyPattern(laneMain.gapUS / 1000)},
+			{period: laneOther.periodS, latest: steadyPattern(laneOther.gapUS / 1000)},
+		})
+	}
 	if listed {
 		radar := func(id int, r laneRadar) map[string]interface{} {
 			return map[string]interface{}{"id": id, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}
@@ -189,5 +199,90 @@ func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
 	}
 	if math.Abs(*lane.SyncPeriodS-laneOther.periodS) > 0.002 || math.Abs(*own.SyncPeriodS-laneMain.periodS) > 0.002 {
 		t.Fatalf("periods: lane %.4f, own %.4f", *lane.SyncPeriodS, *own.SyncPeriodS)
+	}
+}
+
+func TestThePhaseGateSyncsALaneSortingCannotFeed(t *testing.T) {
+	e := playRadars(t, 900, true, false)
+	lanes := e.lanes[7]
+	if len(lanes) != 1 {
+		t.Fatalf("want one lane: %+v", lanes)
+	}
+	lane := lanes[0]
+	_, usable, periodS, _, _, _, _, _, _, _, _ := lane.state.SyncProtocolSnapshot()
+	t.Logf("lane: %d bursts, %d seeded, %d gated, usable %v", lane.bursts, lane.seeded, lane.gated, usable)
+	if lane.seeded == 0 || lane.gated == 0 || !usable || periodS == nil || math.Abs(*periodS-laneOther.periodS) > 0.002 {
+		t.Fatalf("lane not started by the code's own radar and then held by its gate: period %v", periodS)
+	}
+	// The gate must give the lane its own radar's bursts: nearly all it was
+	// given once synced should be from the 5 s radar, which sweeps 2/3 as often.
+	if share := float64(lane.gated) / float64(lane.bursts); share < 0.5 {
+		t.Fatalf("only %.0f %% of the lane's bursts came through its gate", share*100)
+	}
+	// Nearly every burst the lane holds is its own radar's. Bursts where both
+	// radars lit an aircraft at once merge into one of 8 replies, either's.
+	own, records := 0, 0
+	for _, r := range lane.state.BurstRecordsWindow(0, math.Inf(1)) {
+		if r.NReplies > 4 {
+			continue
+		}
+		records++
+		a := float64(r.ICAO - 0xA00001)
+		bearing := (a + 0.5) * 2 * math.Pi / 10
+		toAircraft := bearingDeg(laneOther.lat, laneOther.lon, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing))
+		firstUS := r.CentroidUS - 1.5*laneOther.gapUS
+		if math.Abs(math.Remainder((firstUS-1000e6)/(laneOther.periodS*1e6)*360-toAircraft, 360)) < 1 {
+			own++
+
+		}
+	}
+	t.Logf("lane holds %d single-radar bursts, %d its own radar's", records, own)
+	if records == 0 || float64(own) < 0.98*float64(records) {
+		t.Fatalf("lane holds %d single-radar bursts, only %d its own radar's", records, own)
+	}
+}
+
+func TestThePhaseGateLeavesTheCodesOwnSyncAsItWas(t *testing.T) {
+	without := playRadars(t, 600, false, false)
+	with := playRadars(t, 600, true, false)
+	a, b := without.states[7], with.states[7]
+	_, ua, pa, ea, oa, _, _, _, na, _, _ := a.SyncProtocolSnapshot()
+	_, ub, pb, eb, ob, _, _, _, nb, _, _ := b.SyncProtocolSnapshot()
+	if ua != ub || na != nb || (pa == nil) != (pb == nil) || (pa != nil && (*pa != *pb || *ea != *eb || *oa != *ob)) ||
+		without.framesEmitted.Load() != with.framesEmitted.Load() || a.BurstRecordCount() != b.BurstRecordCount() {
+		t.Fatal("the code's own sync or frames changed with the phase gate")
+	}
+}
+
+func TestEveryFollowedRadarsSyncIsSent(t *testing.T) {
+	e := playTwoRadars(t, 300, true)
+	conn := &captureConn{}
+	e.writer.SetConn(conn)
+	e.analyseLanes(rcclock.Now())
+	got := map[int64]*protocol.RadarSync{}
+	for deadline := time.Now().Add(3 * time.Second); len(got) < 2 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		reader := bytes.NewReader(conn.Bytes())
+		for reader.Len() > 0 {
+			payload, err := protocol.ReadFrame(reader)
+			if err != nil {
+				break
+			}
+			if msg, err := protocol.Decode(payload); err == nil {
+				if sync, ok := msg.(*protocol.RadarSync); ok {
+					got[sync.RadarID] = sync
+				}
+			}
+		}
+	}
+	own, lane := got[1], got[2]
+	if own == nil || lane == nil {
+		t.Fatalf("want a RADAR_SYNC for radar 1 (the code's own) and 2 (its lane): %+v", got)
+	}
+	if !own.Main || lane.Main || own.IID != 7 || lane.IID != 7 {
+		t.Fatalf("main flags or codes wrong: %+v %+v", own, lane)
+	}
+	if !own.Usable || !lane.Usable || math.Abs(*own.PeriodS-laneMain.periodS) > 0.002 ||
+		math.Abs(*lane.PeriodS-laneOther.periodS) > 0.002 || lane.Bursts == 0 {
+		t.Fatalf("each radar's own sync: own %+v, lane %+v", own, lane)
 	}
 }

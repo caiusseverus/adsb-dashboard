@@ -22,6 +22,7 @@ const (
 	MsgBurstFiredBatch  uint8 = 18
 	MsgSiteFit          uint8 = 19
 	MsgRadarFingerprint uint8 = 20
+	MsgRadarSync        uint8 = 21
 )
 
 // --- Inbound messages ---
@@ -607,4 +608,31 @@ type RadarFingerprint struct {
 	SpanP90MS float64   `codec:"du"` // 90th percentile of burst length, bursts of 3 or more replies
 	Long      uint32    `codec:"nl"` // how many such bursts
 	At        float64   `codec:"ts"` // unix seconds
+}
+
+// RadarSync is the sync of one radar on an IID, by the backend's radar id: the
+// radar the IID's own state follows (Main), or another listed radar followed in
+// a lane of its own. Sent every few seconds for each listed radar the worker
+// follows. Older backends do not know the type and drop it.
+type RadarSync struct {
+	MsgType        uint8    `codec:"t"`
+	IID            uint8    `codec:"i"`
+	RadarID        int64    `codec:"ri"`
+	Main           bool     `codec:"m"`
+	Present        bool     `codec:"sp"`
+	Usable         bool     `codec:"su"`
+	Holdover       bool     `codec:"ho"`
+	PeriodS        *float64 `codec:"p,omitempty"`
+	PhaseEpochUS   *float64 `codec:"pe,omitempty"`
+	PhaseOffsetDeg *float64 `codec:"po,omitempty"`
+	Quality        float32  `codec:"q"`
+	JitterDeg      *float32 `codec:"j,omitempty"`
+	ResidualEMA    *float32 `codec:"re,omitempty"`
+	SyncFrames     uint16   `codec:"nf"`
+	RejectedFrames uint16   `codec:"nr"`
+	RefICAO        *uint32  `codec:"rc,omitempty"`
+	Bursts         uint64   `codec:"b"` // bursts the radar's state holds now
+	Gated          uint64   `codec:"g"` // a lane's: bursts its phase gate gave it since it opened
+	Seeded         uint64   `codec:"sd"`
+	At             float64  `codec:"ts"` // unix seconds
 }
