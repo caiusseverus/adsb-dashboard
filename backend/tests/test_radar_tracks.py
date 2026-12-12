@@ -383,8 +383,9 @@ def test_fits_converging_well_away_from_a_pin_are_used_instead():
     origin = tracks.origins({58: 4.023})[58]
     assert (round(origin["lat"], 3), origin["source"]) == (WEST[1], "fits")
     assert tracks.radar_lists()[58][0]["source"] == "fits"
-    pin = tracks.overview()[0]["pin"]
-    assert pin["overridden"] and pin["fits_elsewhere"]
+    row = tracks.overview()[0]
+    assert row["pin"]["overridden"] and row["pin"]["fits_elsewhere"]
+    assert row["place"]["source"] == "fits" and round(row["place"]["lat"], 3) == WEST[1]
 
 
 @pytest.mark.parametrize("fits, pin_km, scatter_km", [
@@ -399,7 +400,9 @@ def test_a_pin_holds_unless_the_fits_are_sure(fits, pin_km, scatter_km):
     origin = tracks.origins({58: 4.023})[58]
     assert (origin["lat"], origin["source"]) == (radar.pin.lat, "pin")
     assert tracks.radar_lists()[58][0]["source"] == "pin"
-    assert not tracks.overview()[0]["pin"]["overridden"]
+    row = tracks.overview()[0]
+    assert not row["pin"]["overridden"]
+    assert row["place"] == {"lat": radar.pin.lat, "lon": radar.pin.lon, "source": "pin"}
 
 
 def test_origin_updates_keep_each_codes_place():
@@ -712,7 +715,7 @@ def test_each_radars_sync_is_kept_and_served_while_fresh():
     rows = {row["id"]: row["sync"] for row in tracks.snapshot(now=1010.0)}
     assert rows[2] == {
         "ts": 1000.0, "age_s": 10.0, "main": False, "present": True, "usable": True, "holdover": False,
-        "period_s": 4.0011, "quality": pytest.approx(0.9), "jitter_deg": 1.5, "residual_deg": pytest.approx(0.8),
+        "period_s": 4.0011, "phase_epoch_us": 1.2e12, "phase_offset_deg": 211.5, "quality": pytest.approx(0.9), "jitter_deg": 1.5, "residual_deg": pytest.approx(0.8),
         "sync_frames": 29, "rejected_frames": 0, "ref_icao": "4869C1", "bursts": 138, "gated": 500, "seeded": 12,
     }
     assert rows[1]["main"] and not rows[1]["usable"] and rows[1]["jitter_deg"] is None and rows[1]["ref_icao"] is None
@@ -722,7 +725,7 @@ def test_each_radars_sync_is_kept_and_served_while_fresh():
     assert tracks.snapshot(now=1010.0)[1]["sync"]["period_s"] == 4.0012, "the latest replaces the one before"
     assert not tracks.on_radar_sync(radar_sync(9, 1001.0)), "no such radar"
     assert not tracks.on_radar_sync({**radar_sync(1, 1001.0), "i": 15}), "a radar on another code"
-    for bad in ({"p": -1.0}, {"j": float("nan")}, {"ts": float("inf")}):
+    for bad in ({"p": -1.0}, {"j": float("nan")}, {"ts": float("inf")}, {"po": float("nan")}):
         with pytest.raises(ValueError):
             tracks.on_radar_sync({**radar_sync(2, 1002.0), **bad})
 

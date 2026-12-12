@@ -118,6 +118,8 @@ def _radar_sync(message: dict) -> dict:
     return {
         "ts": ts, "main": bool(message.get("m")), "present": bool(message.get("sp")),
         "usable": bool(message.get("su")), "holdover": bool(message.get("ho")), "period_s": period,
+        # beam bearing = 360 * (t - phase_epoch_us) / period + phase_offset_deg, clockwise, on the arrival clock
+        "phase_epoch_us": optional("pe"), "phase_offset_deg": optional("po"),
         "quality": optional("q"), "jitter_deg": optional("j"), "residual_deg": optional("re"),
         "sync_frames": int(message.get("nf") or 0), "rejected_frames": int(message.get("nr") or 0),
         "ref_icao": None if ref is None else f"{int(ref):06X}",
@@ -387,12 +389,15 @@ class RadarTracks:
     def overview(self) -> list[dict]:
         """Every radar for display, by code.
 
-        ``also_on`` lists other codes with a confirmed radar of the same period and place.
+        ``also_on`` lists other codes with a confirmed radar of the same period and place;
+        ``place`` is where the radar is taken to be (``_place``: its pin, else its fits).
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         for row in rows:
             del row["recent_fits"]
+            lat, lon, source = _place(row)
+            row["place"] = {"lat": lat, "lon": lon, "source": source}
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
             row["pin"] = None if own.lat is None else _compare(own, row)
             row["also_on"] = sorted({
