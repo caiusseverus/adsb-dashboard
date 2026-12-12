@@ -83,7 +83,8 @@ func soleMembers(bursts []sitefit.BurstTime, families []sitefit.Family) [][]int 
 
 // logSpacing learns and checks the patterns of one search's families.
 func (s *familyShadow) logSpacing(
-	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, now time.Time,
+	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []bool,
+	now time.Time,
 ) {
 	started := time.Now()
 	record := spacingRecord{At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
@@ -106,7 +107,9 @@ func (s *familyShadow) logSpacing(
 			continue
 		}
 		ms, excess := h.Spacing()
-		prints = append(prints, fingerprint(iid, families[i].PeriodS, ms, excess, &h, kept, sole, now))
+		if !queued[i] { // a fitted family's fingerprint follows its fit, from its own bursts
+			prints = append(prints, fingerprint(iid, families[i].PeriodS, ms, excess, &h, kept, sole, now))
+		}
 		members = append(members, sole)
 		patterns = append(patterns, h.Pattern())
 		record.Radars = append(record.Radars, spacingRadarRecord{
@@ -250,4 +253,18 @@ func quantile(values []float64, q float64) float64 {
 	slices.Sort(values)
 	rank := int(math.Ceil(q*float64(len(values)))) - 1
 	return values[min(max(rank, 0), len(values)-1)]
+}
+
+// jobFingerprint describes a fitted radar from the bursts its fit kept, or
+// nil when they hold too few gaps.
+func jobFingerprint(job familyJob, period float64, own []int, at time.Time) *protocol.RadarFingerprint {
+	var h spacing.Histogram
+	for _, i := range own {
+		h.Add(job.kept[i].gaps)
+	}
+	if h.Total() < spacingMinGaps {
+		return nil
+	}
+	ms, excess := h.Spacing()
+	return fingerprint(job.iid, period, ms, excess, &h, job.kept, own, at)
 }
