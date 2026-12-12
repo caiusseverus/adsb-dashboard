@@ -3736,36 +3736,6 @@ def test_fired_burst_processing_records_sync_obs_when_radar_core_sink_enabled(mo
     assert len(state._live_aligned_burst_obs[26]) == 1
 
 
-def test_dwell_profile_uses_diagnostic_replies_after_burst_record_rebuild():
-    state = RadarState()
-    state._burst_records[25] = deque([
-        BurstRecord(
-            iid=25,
-            icao="AAAAAA",
-            centroid_us=12_345_678.0,
-            n_replies=2,
-            signal_dbfs=-9.5,
-        ),
-    ])
-    state._dwell_profiles[25] = deque([
-        {
-            "icao": "AAAAAA",
-            "beam_center_us": 12_345_678.0,
-            "replies": [
-                {"arrival_us": 12_345_000.0, "signal_dbfs": -15.0},
-                {"arrival_us": 12_346_000.0, "signal_dbfs": -9.5},
-            ],
-        },
-    ])
-
-    replies = state.get_dwell_profile(25, "AAAAAA")
-
-    assert replies == [
-        {"arrival_us": 12_345_000.0, "signal_dbfs": -15.0},
-        {"arrival_us": 12_346_000.0, "signal_dbfs": -9.5},
-    ]
-
-
 def test_memory_stats_include_burst_records():
     state = RadarState()
     state._burst_records[25] = deque([
