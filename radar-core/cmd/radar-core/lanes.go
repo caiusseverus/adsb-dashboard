@@ -161,6 +161,15 @@ func beamOffDeg(s *iid.IIDState, bearingDeg, arrivalUS float64) float64 {
 	return math.Abs(math.Remainder(bearingDeg-predicted, 360))
 }
 
+// laneUsable says whether a lane's sync is good enough to use: usable, and with
+// residuals averaging within laneGateDeg. A lane looser than the gate cannot
+// tell its bursts by phase, so it is treated as not yet synced and goes on
+// being seeded. The code's own state is judged by its usable flag alone.
+func laneUsable(s *iid.IIDState) bool {
+	_, usable, _, _, _, _, residual, _, _, _, _ := s.SyncProtocolSnapshot()
+	return usable && residual != nil && float64(*residual) <= laneGateDeg
+}
+
 // gateBurst is the phase gate, for a burst pulse sorting could not place,
 // which the code's own state has taken as today. If exactly one synced lane
 // predicts its beam on the aircraft, and the code's own radar does not, that
@@ -175,8 +184,11 @@ func (e *engine) gateBurst(s *iid.IIDState, f *burst.FiredBurst, ctx *burstConte
 	}
 	var claimed, unsynced []*radarLane
 	for _, lane := range lanes {
-		bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, ctx.position.Lat, ctx.position.Lon)
-		off := beamOffDeg(lane.state, bearing, f.CentroidUS)
+		off := math.Inf(1)
+		if laneUsable(lane.state) {
+			bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, ctx.position.Lat, ctx.position.Lon)
+			off = beamOffDeg(lane.state, bearing, f.CentroidUS)
+		}
 		switch {
 		case off <= laneGateDeg:
 			claimed = append(claimed, lane)
@@ -289,6 +301,9 @@ func (e *engine) analyseLanes(now time.Time) {
 // radarSync is the message giving one radar's sync from the state following it.
 func radarSync(s *iid.IIDState, radarID int64, main bool, now time.Time) *protocol.RadarSync {
 	present, usable, periodS, epochUS, offsetDeg, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
+	if !main {
+		usable = laneUsable(s)
+	}
 	quality, ref := s.SyncSnapshot()
 	return &protocol.RadarSync{
 		MsgType: protocol.MsgRadarSync, IID: s.IID, RadarID: radarID, Main: main,
@@ -329,7 +344,7 @@ func laneSync(s *iid.IIDState, iidNum uint8, radar int64, listedPeriodS float64,
 	quality, ref := s.SyncSnapshot()
 	return laneRecord{
 		Kind: "lane", IID: iidNum, Radar: radar, ListedPeriodS: listedPeriodS, Bursts: bursts, Records: s.BurstRecordCount(), Frames: frames,
-		Sync: present, Usable: usable, Holdover: holdover, Quality: quality, SyncFrames: nFrames, RejectedFrames: nRejected,
+		Sync: present, Usable: usable && laneUsable(s), Holdover: holdover, Quality: quality, SyncFrames: nFrames, RejectedFrames: nRejected,
 		RefICAO: ref, SyncPeriodS: periodS, JitterDeg: jitter, ResidualEMA: residual,
 	}
 }
