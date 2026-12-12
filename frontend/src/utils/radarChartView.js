@@ -251,3 +251,14 @@ export function downsampleScatterByPixel(points, {
   }
   return sampled
 }
+
+// Ticks for a time axis that ends at the latest point: whole steps back from it, at most about six.
+export function residualTimeTicks(spanS) {
+  const span = Number.isFinite(spanS) && spanS > 0 ? spanS : 0
+  const stepS = [5, 10, 15, 30, 60, 120, 300, 600].find(step => span / step <= 6) ?? 1200
+  const ticks = []
+  for (let agoS = 0; agoS <= span + 1e-6; agoS += stepS) {
+    ticks.push({ agoS, label: agoS === 0 ? 'latest' : agoS < 120 ? `−${agoS} s` : `−${agoS / 60} min` })
+  }
+  return ticks
+}

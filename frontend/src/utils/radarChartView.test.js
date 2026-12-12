@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import {
   buildResidualChartViewModel,
   downsampleScatterByPixel,
+  residualTimeTicks,
 } from './radarChartView.js'
 
 const classifyObservation = observation => ({
@@ -209,5 +210,13 @@ describe('downsampleScatterByPixel', () => {
 
     assert.deepEqual(sampled, [repeated])
     assert.ok(sampled.length <= points.length)
+  })
+})
+
+describe('residualTimeTicks', () => {
+  it('steps back from the latest point in whole, readable steps', () => {
+    assert.deepEqual(residualTimeTicks(280).map(tick => tick.label), ['latest', '−60 s', '−2 min', '−3 min', '−4 min'])
+    assert.deepEqual(residualTimeTicks(40).map(tick => tick.agoS), [0, 10, 20, 30, 40])
+    assert.deepEqual(residualTimeTicks(0).map(tick => tick.label), ['latest'])
   })
 })
