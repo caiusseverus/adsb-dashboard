@@ -115,9 +115,14 @@ func readFamilyLog(t *testing.T, path string) (discovery []discoveryRecord, fami
 }
 
 func TestFamilyShadowDisabled(t *testing.T) {
-	for _, tc := range [][2]string{{"", "1"}, {"log", ""}, {"log", "0"}} {
-		if s := newFamilyShadow(tc[0], tc[1], nil); s != nil {
-			t.Fatalf("expected disabled for %v", tc)
+	for _, path := range []string{"", "log"} {
+		if s := newFamilyShadow(path, "0", nil); s != nil {
+			t.Fatalf("expected disabled by 0 with log %q", path)
+		}
+	}
+	for _, tc := range [][2]string{{"", ""}, {"", "1"}, {"log", ""}} {
+		if s := newFamilyShadow(tc[0], tc[1], nil); !s.fits() {
+			t.Fatalf("expected the search on for %v: it is how radars are found", tc)
 		}
 	}
 	var s *familyShadow
@@ -289,15 +294,15 @@ func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
 }
 
 func TestEngineFitsEachCodeOnceAndReportsRadars(t *testing.T) {
-	t.Setenv("RADAR_CORE_SITE_FIT_PATH", filepath.Join(t.TempDir(), "fit.ndjson"))
 	e := newEngine()
-	if e.siteFit == nil || e.siteFamilies != nil {
-		t.Fatal("without the families switch, expected one fit per IID")
+	if e.siteFit != nil || !e.siteFamilies.fits() || e.siteFamilies.send == nil {
+		t.Fatal("by default, with no log, expected only fits per radar, reported to the backend")
 	}
-	t.Setenv("RADAR_CORE_SITE_FIT_FAMILIES", "1")
+	t.Setenv("RADAR_CORE_SITE_FIT_PATH", filepath.Join(t.TempDir(), "fit.ndjson"))
+	t.Setenv("RADAR_CORE_SITE_FIT_FAMILIES", "0")
 	e = newEngine()
-	if e.siteFit != nil || e.siteFamilies == nil || e.siteFamilies.send == nil {
-		t.Fatal("with it, expected only fits per radar, reported to the backend")
+	if e.siteFit == nil || e.siteFamilies.fits() {
+		t.Fatal("with the search off and a log, expected one fit per IID")
 	}
 }
 

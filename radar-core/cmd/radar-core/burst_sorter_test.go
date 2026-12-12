@@ -29,10 +29,11 @@ func twoRadars() *burstSorter {
 }
 
 func TestBurstSorterDisabled(t *testing.T) {
-	for _, value := range []string{"", "0"} {
-		if newBurstSorter(value) != nil {
-			t.Fatalf("expected disabled for %q", value)
-		}
+	if newBurstSorter("0") != nil {
+		t.Fatal("expected disabled by 0")
+	}
+	if newBurstSorter("") == nil {
+		t.Fatal("expected on when not set")
 	}
 	var b *burstSorter
 	b.learn(7, nil)
@@ -137,7 +138,7 @@ func TestFamilyShadowLearnsForSorterWithoutALog(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	sorter := newBurstSorter("1")
-	s := newFamilyShadow("", "", sorter)
+	s := newFamilyShadow("", "0", sorter)
 	search(s, []famRadar{
 		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
 		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
@@ -146,7 +147,7 @@ func TestFamilyShadowLearnsForSorterWithoutALog(t *testing.T) {
 		t.Fatalf("verdict %d after learning", got)
 	}
 	if len(s.queue) != 0 {
-		t.Fatal("no site fits are wanted without a log")
+		t.Fatal("no site fits are wanted with the search off")
 	}
 	if files, _ := os.ReadDir(filepath.Clean(dir)); len(files) != 0 {
 		t.Fatalf("files written: %v", files)
@@ -162,5 +163,21 @@ func BenchmarkBurstSorterJudge(b *testing.B) {
 	gaps := []float64{9830, 9830, 19660}
 	for b.Loop() {
 		sorter.judge(7, 4, gaps)
+	}
+}
+
+func TestTheSearchFitsRadarsWithoutALog(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	s := newFamilyShadow("", "", newBurstSorter(""))
+	search(s, []famRadar{
+		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
+		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
+	}, time.Unix(1_800_000_000, 0))
+	if len(s.queue) == 0 {
+		t.Fatal("the radars found are to be fitted without a log")
+	}
+	if files, _ := os.ReadDir(filepath.Clean(dir)); len(files) != 0 {
+		t.Fatalf("files written: %v", files)
 	}
 }

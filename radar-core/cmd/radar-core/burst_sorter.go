@@ -56,9 +56,10 @@ type burstSorter struct {
 	supply map[uint8]*sorterSupply
 }
 
-// newBurstSorter returns nil, which leaves every burst unknown, unless enabled.
+// newBurstSorter returns nil, which leaves every burst unknown, if enabled is "0".
+// It is on otherwise: its patterns name each radar's fingerprint.
 func newBurstSorter(enabled string) *burstSorter {
-	if enabled == "" || enabled == "0" {
+	if enabled == "0" {
 		return nil
 	}
 	return &burstSorter{radars: map[uint8][]sorterRadar{}, supply: map[uint8]*sorterSupply{}}
