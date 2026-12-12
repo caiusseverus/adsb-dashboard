@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"math"
 	"os"
 	"path/filepath"
@@ -289,5 +290,30 @@ func TestEveryFollowedRadarsSyncIsSent(t *testing.T) {
 	if !own.Usable || !lane.Usable || math.Abs(*own.PeriodS-laneMain.periodS) > 0.002 ||
 		math.Abs(*lane.PeriodS-laneOther.periodS) > 0.002 || lane.Bursts == 0 {
 		t.Fatalf("each radar's own sync: own %+v, lane %+v", own, lane)
+	}
+}
+
+func TestALaneLooserThanTheGateIsNotUsable(t *testing.T) {
+	synced := func(residual float64) *iid.IIDState {
+		s := iid.NewIIDState(40)
+		s.Sync = &iid.SyncState{
+			SyncQuality: 1, PeriodAgreesWithDF: true, LastUpdateEpochStrictGatePass: true,
+			BasePeriodS: 4.0, EffectivePeriodS: 4.0, ResidualEMA: residual,
+		}
+		return s
+	}
+	tight, loose := synced(2), synced(26)
+	if _, usable, _, _, _, _, _, _, _, _, _ := loose.SyncProtocolSnapshot(); !usable {
+		t.Fatal("the state itself calls the loose sync usable; the test needs that")
+	}
+	if !laneUsable(tight) || laneUsable(loose) {
+		t.Fatalf("tight %v, loose %v", laneUsable(tight), laneUsable(loose))
+	}
+	now := time.Unix(1_800_000_000, 0)
+	if radarSync(loose, 7, false, now).Usable {
+		t.Fatal("a loose lane is reported usable")
+	}
+	if !radarSync(loose, 7, true, now).Usable {
+		t.Fatal("the code's own sync is judged as before")
 	}
 }
