@@ -583,6 +583,10 @@ type SiteFit struct {
 	Lon     float64 `codec:"lo"`
 	Bursts  uint32  `codec:"n"`
 	At      float64 `codec:"ts"` // unix seconds
+	// The fit's evidence: its mean per-aircraft timing disagreement, and how
+	// far apart the fits of its two halves landed.
+	LossS    float64 `codec:"ls"`
+	HalvesKM float64 `codec:"hk"`
 }
 
 // RadarFingerprint describes one radar on an IID from the replies it draws, as

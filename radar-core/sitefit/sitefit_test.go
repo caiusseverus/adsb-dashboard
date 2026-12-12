@@ -111,3 +111,23 @@ func TestNewSweepLimits(t *testing.T) {
 		t.Fatalf("expected %d aircraft, got %d", maxAircraft, s.Aircraft())
 	}
 }
+
+func TestHalvesMayDisagreeMoreForADistantRadar(t *testing.T) {
+	for _, tc := range []struct {
+		halves, lossMS, rangeKM float64
+		agree                   bool
+	}{
+		{2.0, 8, 30, true},   // 2 km is always enough
+		{2.0, 40, 30, true},  // whatever the residual
+		{3.0, 8, 100, false}, // a near radar: 2 km
+		{3.0, 8, 300, true},  // 300 km away: up to 6 km
+		{5.9, 8, 300, true},
+		{7.0, 8, 300, false},
+		{9.0, 8, 500, true},
+		{3.0, 39, 350, false}, // a poor fit is not given the wider limit
+	} {
+		if got := halvesAgree(tc.halves, tc.lossMS/1000, tc.rangeKM); got != tc.agree {
+			t.Errorf("halves %.1f km at %.0f km: got %v", tc.halves, tc.rangeKM, got)
+		}
+	}
+}
