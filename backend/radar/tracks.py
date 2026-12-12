@@ -4,6 +4,11 @@ The worker fits a site for each rotation it finds on a code. A fit that repeats
 the code, period and place of a known radar belongs to that radar; any other
 starts a new one. The live solver does not use the list; the worker's refined
 beam model takes its origin from it (see ``origins``).
+
+Pins belong to radars, not codes: a code has no place of its own. Where the
+backend still needs one pin per code (to steer the code's period, and for the
+code's displays), it is the pin of the radar the code's timing follows
+(see ``code_pins``).
 """
 
 from __future__ import annotations
@@ -32,6 +37,14 @@ def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 1.852 * _haversine_nm_simple(lat1, lon1, lat2, lon2)
 
 
+def _offset_km(lat0: float, lon0: float, lat: float, lon: float) -> dict:
+    """East and north of (lat0, lon0) in km; flat, which is fine over the tens of km that matter here."""
+    return {
+        "east_km": (lon - lon0) * 111.32 * math.cos(math.radians(lat0)),
+        "north_km": (lat - lat0) * 111.2,
+    }
+
+
 class Fit(NamedTuple):
     ts: float
     period_s: float
@@ -56,7 +69,7 @@ class RadarTrack:
     first_seen: float = 0.0
     last_seen: float = 0.0
     recent: list[Fit] = field(default_factory=list)
-    pin: Pin | None = None  # this radar's own; the code's pin is kept with the code
+    pin: Pin | None = None  # the operator's check of this radar's place
 
     @property
     def confirmed(self) -> bool:
@@ -106,9 +119,9 @@ class RadarTrack:
         )
 
 
-def _compare(pin: Pin, row: dict, *, of_code: bool) -> dict:
+def _compare(pin: Pin, row: dict) -> dict:
     distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
-    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "of_code": of_code}
+    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM}
 
 
 class RadarTracks:
@@ -129,6 +142,30 @@ class RadarTracks:
         with self._lock:
             return [{**track.to_row(), "confirmed": track.confirmed} for track in self._tracks]
 
+    def detail(self, track_id: int) -> dict | None:
+        """One radar with its recent fits, each placed in km east and north of its pin, else of its place."""
+        with self._lock:
+            track = next((t for t in self._tracks if t.id == track_id), None)
+            if track is None:
+                return None
+            row = {**track.to_row(), "confirmed": track.confirmed}
+            recent = list(track.recent)
+        del row["recent_fits"]
+        own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
+        row["pin"] = None if own.lat is None else _compare(own, row)
+        ref_lat, ref_lon = (own.lat, own.lon) if own.lat is not None else (row["lat"], row["lon"])
+        row["relative_to"] = "pin" if own.lat is not None else "place"
+        row["place_offset"] = _offset_km(ref_lat, ref_lon, row["lat"], row["lon"])
+        row["recent"] = [
+            {
+                "ts": fit.ts, "period_s": fit.period_s, "lat": fit.lat, "lon": fit.lon, "bursts": fit.bursts,
+                "distance_km": _distance_km(ref_lat, ref_lon, fit.lat, fit.lon),
+                **_offset_km(ref_lat, ref_lon, fit.lat, fit.lon),
+            }
+            for fit in recent
+        ]
+        return row
+
     def set_pin(self, track_id: int, pin: Pin | None) -> bool:
         """Set or clear one radar's own pin. False if there is no such radar."""
         with self._lock:
@@ -139,10 +176,9 @@ class RadarTracks:
             self._unsaved.add(track)
             return True
 
-    def overview(self, code_pins: dict[int, Pin]) -> list[dict]:
+    def overview(self) -> list[dict]:
         """Every radar for display, by code.
 
-        ``pin`` is the radar's own, else its code's if this is the confirmed radar nearest to it.
         ``also_on`` lists other codes with a confirmed radar of the same period and place.
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
@@ -150,63 +186,95 @@ class RadarTracks:
         for row in rows:
             del row["recent_fits"]
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
-            row["pin"] = None if own.lat is None else _compare(own, row, of_code=False)
+            row["pin"] = None if own.lat is None else _compare(own, row)
             row["also_on"] = sorted({
                 other["iid"] for other in confirmed
                 if other["iid"] != row["iid"]
                 and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
                 and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
             })
-        for iid, pin in code_pins.items():
-            near = [
-                (_distance_km(pin.lat, pin.lon, row["lat"], row["lon"]), index)
-                for index, row in enumerate(confirmed) if row["iid"] == iid
-            ]
-            distance, index = min(near, default=(math.inf, -1))
-            if distance < _PIN_SHOWN_KM and confirmed[index]["pin"] is None:
-                confirmed[index]["pin"] = _compare(pin, confirmed[index], of_code=True)
         return rows
 
-    def origins(self, codes: dict[int, tuple[float, Pin | None]]) -> dict[int, dict]:
+    def origins(self, codes: dict[int, float]) -> dict[int, dict]:
         """The position of the radar each code's base period belongs to, for the worker's beam model.
 
-        ``codes`` maps a code to its base period and its pin. The radar is the confirmed one nearest in
-        period, within 1 %; if another is too close in period to tell apart, the code's pin decides, and
-        without a pin there is none. Its position is its own pin, else the code's pin if this radar is the
-        confirmed one nearest to it, else the median of its fits.
+        ``codes`` maps a code to its base period. The radar is the confirmed one nearest in period,
+        within 1 %; if another is too close in period to tell apart, the one of them with a pin is
+        chosen, and if none or several have one, there is none. Its position is its pin, else the
+        median of its fits.
         """
         rows = [row for row in self.snapshot() if row["confirmed"]]
         result = {}
-        for iid, (period_s, code_pin) in codes.items():
-            on_code = [row for row in rows if row["iid"] == iid]
+        for iid, period_s in codes.items():
             matches = sorted(
-                (abs(row["period_s"] / period_s - 1), row) for row in on_code
-                if period_s > 0 and abs(row["period_s"] / period_s - 1) < _SAME_PERIOD
+                (abs(row["period_s"] / period_s - 1), row) for row in rows
+                if row["iid"] == iid and period_s > 0 and abs(row["period_s"] / period_s - 1) < _SAME_PERIOD
             )
             if not matches:
                 continue
-            nearest_to_pin = None
-            if code_pin is not None:
-                distance, nearest_to_pin = min(
-                    ((_distance_km(code_pin.lat, code_pin.lon, row["lat"], row["lon"]), row) for row in on_code),
-                    key=lambda pair: pair[0],
-                )
-                if distance >= _PIN_SHOWN_KM:
-                    nearest_to_pin = None
             chosen = matches[0][1]
             rivals = [row for _, row in matches[1:] if abs(row["period_s"] / chosen["period_s"] - 1) < _PERIODS_APART]
             if rivals:
-                if nearest_to_pin is None or all(nearest_to_pin is not row for row in [chosen, *rivals]):
+                pinned = [row for row in [chosen, *rivals] if row["pin_lat"] is not None]
+                if len(pinned) != 1:
                     continue
-                chosen = nearest_to_pin
+                chosen = pinned[0]
             if chosen["pin_lat"] is not None:
                 lat, lon, source = chosen["pin_lat"], chosen["pin_lon"], "pin"
-            elif chosen is nearest_to_pin:
-                lat, lon, source = code_pin.lat, code_pin.lon, "code_pin"
             else:
                 lat, lon, source = chosen["lat"], chosen["lon"], "fits"
             result[iid] = {"lat": lat, "lon": lon, "period_s": chosen["period_s"], "track_id": chosen["id"], "source": source}
         return result
+
+    def code_pins(self, following: dict[int, int | None]) -> dict[int, Pin]:
+        """One pin per code: that of the radar the code's timing follows, if it has one.
+
+        ``following`` maps a code to the id of the radar its timing follows. A code whose followed
+        radar has no pin takes the pin of its confirmed, then most-fitted, pinned radar.
+        """
+        pinned: dict[int, list[RadarTrack]] = {}
+        with self._lock:
+            for track in self._tracks:
+                if track.pin is not None:
+                    pinned.setdefault(track.iid, []).append(track)
+            result = {}
+            for iid, tracks in pinned.items():
+                followed = next((t for t in tracks if t.id is not None and t.id == following.get(iid)), None)
+                best = followed or max(tracks, key=lambda t: (t.confirmed, t.fits))
+                result[iid] = best.pin
+            return result
+
+    def adopt_code_pins(self, code_pins: dict[int, Pin]) -> tuple[dict[int, int | None], dict[int, str]]:
+        """Give each code's old pin to the radar it marks, once: the confirmed radar on that code
+        within 25 km of it, if there is exactly one.
+
+        Returns the codes placed (with the radar's id; None if it was not yet saved) and, for the
+        others, why not. A radar that already has a pin keeps it; the code's pin counts as placed
+        only if the two agree.
+        """
+        placed: dict[int, int | None] = {}
+        refused: dict[int, str] = {}
+        with self._lock:
+            for iid, pin in sorted(code_pins.items()):
+                near = sorted(
+                    (_distance_km(pin.lat, pin.lon, *t.site), n, t)
+                    for n, t in enumerate(self._tracks) if t.iid == iid and t.confirmed
+                )
+                near = [(distance, track) for distance, _, track in near if distance < _PIN_SHOWN_KM]
+                if not near:
+                    refused[iid] = "no confirmed radar within 25 km"
+                elif len(near) > 1:
+                    refused[iid] = "more than one confirmed radar within 25 km"
+                else:
+                    track = near[0][1]
+                    if track.pin is None:
+                        track.pin = pin
+                        self._unsaved.add(track)
+                    elif _distance_km(pin.lat, pin.lon, track.pin.lat, track.pin.lon) >= _PIN_AGREES_KM:
+                        refused[iid] = "the radar already has a different pin"
+                        continue
+                    placed[iid] = track.id
+        return placed, refused
 
     def on_site_fit(self, message: dict) -> None:
         """Take a SITE_FIT message from the worker."""
@@ -291,10 +359,7 @@ class OriginUpdates:
             period = getattr(model, "period_s", None)
             if not (0 < iid <= 255 and isinstance(period, (int, float)) and math.isfinite(period) and period > 0):
                 continue
-            pin = None
-            if model.manual_lat is not None and model.manual_lon is not None:
-                pin = Pin(model.manual_lat, model.manual_lon, model.manual_note)
-            codes[iid] = (float(period), pin)
+            codes[iid] = float(period)
         origins = self._tracks.origins(codes)
         self._following = {iid: origin["track_id"] for iid, origin in origins.items()}
         return {
@@ -321,3 +386,21 @@ class OriginUpdates:
             changes |= {key: value for key, value in current.items() if self._sent.get(key) != value}
             self._sent = current
             return changes
+
+
+def code_pin_changes(models: dict, pins: dict[int, Pin], keep: set[int]) -> dict[int, Pin | None]:
+    """Codes whose pin differs from ``pins``, with the pin each should now have (None: none).
+
+    Codes in ``keep`` are left alone: their old pin could not be given to a radar.
+    """
+    changes: dict[int, Pin | None] = {}
+    for iid, model in models.items():
+        if iid in keep:
+            continue
+        current = None
+        if model.manual_lat is not None and model.manual_lon is not None:
+            current = Pin(model.manual_lat, model.manual_lon, model.manual_note)
+        wanted = pins.get(iid)
+        if current != wanted:
+            changes[iid] = wanted
+    return changes

@@ -152,24 +152,15 @@ def test_radar_page_uses_dedicated_endpoints_not_state_bulk_sections():
     text = radar_page.read_text(encoding="utf-8")
     assert "/api/radar/iids/${iid}/sync-snapshot" in text
     assert "/api/radar/iids/${iid}/sweep-frames" in text
-    assert "/api/radar/iids/${iid}/control" in text
-    assert "/api/radar/iids/${iid}/solution-comparison" in text
-    assert "/api/radar/iids/${iid}/position-accumulation" in text
+    for retired in ("/control`", "/solution-comparison", "/position-accumulation", "/fm-location", "/fm-geometry"):
+        assert retired not in text  # the frame-solver panels are gone; radars are located by the site fit
     assert "function SelectedIidWorkspace(" in text
     assert "const sharedSweepFrames = useSweepFrames(iid)" in text
-    assert "frameData={sharedSweepFrames}" in text
+    assert "frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}" in text
     assert "selectedIidState?.frames" not in text
     assert "selectedIidState?.sync" not in text
     assert "selectedIidState?.fm" not in text
     assert "selectedIidState?.evidence" not in text
-
-
-def test_radar_page_position_accumulation_blank_state_shows_endpoint_diagnostics():
-    radar_page = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "RadarPage.jsx"
-    text = radar_page.read_text(encoding="utf-8")
-    assert "endpoint: {positionFetchMeta.url ?? endpointUrl}" in text
-    assert "payload count: {positionFetchPayloadCount}" in text
-    assert "schema mismatch: frame_positions missing usable lat/lon rows" in text
 
 
 def test_radar_page_all_icaos_chip_uses_distinct_recorded_burst_icaos():

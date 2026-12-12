@@ -20,6 +20,7 @@ from typing import Callable, Optional, TYPE_CHECKING
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from .secondary_family import detect_secondary_family
+from .codes import summarise_codes
 from .tracks import Pin
 from .sweep import (
     PRIMARY_CONFIDENCE_TARGET,
@@ -36,6 +37,7 @@ from .radar_position import (
 )
 
 if TYPE_CHECKING:
+    from .activity import CodeActivity
     from .sweep import RadarState
     from .tracks import OriginUpdates, RadarTracks
 
@@ -47,6 +49,8 @@ router = APIRouter(prefix="/api/radar", tags=["radar"])
 _state: Optional["RadarState"] = None
 _tracks: Optional["RadarTracks"] = None
 _beam_origins: Optional["OriginUpdates"] = None
+_code_activity: Optional["CodeActivity"] = None
+_on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's pin from the radar list
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
 # Shared ForwardModel instance — airports are loaded once and cached.
@@ -79,27 +83,6 @@ _DIAG_CACHE_TTL_S = 30.0
 _frame_geometry_cache: dict[tuple, dict] = {}
 
 
-def _frame_geometry_signature(frame, period_s: float | None, sweep_direction: int) -> tuple:
-    return (
-        frame.frame_index,
-        frame.ref_icao,
-        round(float(frame.ref_arrival_us), 3),
-        round(float(period_s or 0.0), 9),
-        sweep_direction,
-        frame.quality,
-        tuple(
-            (
-                obs.icao,
-                round(float(obs.arrival_us), 3),
-                round(float(obs.lat), 6),
-                round(float(obs.lon), 6),
-                bool(obs.interpolated),
-            )
-            for obs in frame.observations
-        ),
-    )
-
-
 def _get_diag_cache(key: str) -> dict | None:
     entry = _diag_cache.get(key)
     if entry is None:
@@ -123,19 +106,6 @@ class ManualPositionPayload(BaseModel):
 
 class UnresolvablePayload(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
-
-
-class GeographicPhaseCalibrationPayload(BaseModel):
-    offset_deg: float
-    max_age_s: Optional[float] = Field(default=None, gt=0.0, le=60.0 * 60.0 * 24.0 * 365.0)
-    valid_until_ts: Optional[float] = None
-    confidence_operator: Optional[float] = Field(default=None, ge=0.0, le=1.0)
-    notes: Optional[str] = Field(default=None, max_length=500)
-    location_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
-    location_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
-    receiver_id: Optional[str] = Field(default=None, max_length=120)
-    receiver_source: Optional[str] = Field(default=None, max_length=120)
-    epoch_us: Optional[float] = None
 
 
 def _get_fm():
@@ -236,155 +206,6 @@ def _best_effort_automatic_position(model) -> dict:
 def _load_calibration_pair_rows(iid: int) -> list[dict]:
     from db import stats_db
     return stats_db.load_calibration_pairs(iid)
-
-
-def _count_calibration_pair_rows(iid: int) -> int:
-    from db import stats_db
-    return stats_db.count_calibration_pairs(iid)
-
-
-def _build_method_statuses(iid: int, model) -> list[dict]:
-    comparison = _build_solution_comparison(model)
-    solved = {entry["source"]: entry for entry in comparison["methods"]}
-    pair_count = _count_calibration_pair_rows(iid) if model is not None else 0
-    frame_count = 0
-    good_frame_count = 0
-    if _state is not None:
-        counts = _state.get_live_frame_counts(iid)
-        frame_count = counts["n_frames"]
-        good_frame_count = counts.get("n_usable", counts.get("n_good", 0))
-
-    methods: list[dict] = []
-
-    if model is not None and model.manual_lat is not None and model.manual_lon is not None:
-        methods.append({
-            "source": "manual",
-            "status": "locked" if model.resolution_mode == "locked_position" else "available",
-            "lat": model.manual_lat,
-            "lon": model.manual_lon,
-            "cep_m": None,
-            "updated_ts": model.manual_updated_ts,
-            "notes": model.manual_note or ("Authoritative manual position" if model.resolution_mode == "locked_position" else "Manual position saved"),
-        })
-    else:
-        methods.append({
-            "source": "manual",
-            "status": "unset",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "notes": "No manual position saved",
-        })
-
-    if "fm" in solved and solved["fm"].get("valid"):
-        fm = solved["fm"]
-        methods.append({
-            **fm,
-            "status": "solved",
-            "notes": f"{fm.get('n_observations', 0)} obs",
-        })
-    elif model is None:
-        methods.append({"source": "fm", "status": "unavailable", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": "IID not available"})
-    elif model.resolution_mode != "auto":
-        methods.append({"source": "fm", "status": "paused", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"Suppressed by resolution mode {model.resolution_mode}"})
-    elif model.period_s is None:
-        methods.append({"source": "fm", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": "Waiting for a stable rotation period before building frames"})
-    elif good_frame_count == 0:
-        methods.append({"source": "fm", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"Rotation learned; {frame_count} sweep frames seen, 0 usable so far"})
-    else:
-        methods.append({"source": "fm", "status": "collecting", "lat": None, "lon": None, "cep_m": None, "updated_ts": None, "notes": f"{good_frame_count} usable sweep frames available; no accepted FM solution yet"})
-
-    if (
-        "coincident_illumination" in solved
-        and solved["coincident_illumination"].get("valid")
-    ):
-        ci = solved["coincident_illumination"]
-        methods.append({
-            **ci,
-            "status": "solved",
-            "notes": f"{ci.get('n_pairs', 0)} pairs",
-        })
-    elif model is None:
-        methods.append({
-            "source": "coincident_illumination",
-            "status": "unavailable",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "n_pairs": 0,
-            "notes": "IID not available",
-        })
-    elif model.resolution_mode != "auto":
-        methods.append({
-            "source": "coincident_illumination",
-            "status": "paused",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "n_pairs": 0,
-            "notes": f"Suppressed by resolution mode {model.resolution_mode}",
-        })
-    elif pair_count == 0:
-        methods.append({
-            "source": "coincident_illumination",
-            "status": "collecting",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "n_pairs": 0,
-            "notes": "No calibration pairs captured yet",
-        })
-    else:
-        methods.append({
-            "source": "coincident_illumination",
-            "status": "collecting",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "n_pairs": pair_count,
-            "notes": f"{pair_count} calibration pairs stored; see coincident diagnostics for detailed family filtering status",
-        })
-
-    methods.append({
-        "source": "inscribed_angle",
-        "status": "evidence_only" if good_frame_count > 0 else "collecting",
-        "lat": None,
-        "lon": None,
-        "cep_m": None,
-        "updated_ts": None,
-        "notes": (
-            f"{good_frame_count} usable sweep frames available for geometry display; not a standalone stored solver"
-            if good_frame_count > 0
-            else "Waiting for usable sweep frames; explanatory geometry only"
-        ),
-    })
-
-    if "combined" in solved:
-        combined = solved["combined"]
-        methods.append({
-            **combined,
-            "status": "solved",
-            "notes": ", ".join(combined.get("contributors", [])),
-        })
-    else:
-        methods.append({
-            "source": "combined",
-            "status": "waiting",
-            "lat": None,
-            "lon": None,
-            "cep_m": None,
-            "updated_ts": None,
-            "notes": "Requires at least two automatic solved methods that agree closely enough",
-        })
-
-    order = {"manual": 0, "fm": 1, "coincident_illumination": 2, "inscribed_angle": 3, "combined": 4}
-    methods.sort(key=lambda method: order.get(method["source"], 99))
-    return methods
 
 
 def _control_payload(model) -> dict:
@@ -1292,21 +1113,38 @@ async def get_tracks():
     """Every radar found by the site fit; several can share an IID. ``timing`` marks the radar each code's timing follows."""
     if _state is None or _tracks is None:
         return {"tracks": []}
-    pins = {
-        iid: Pin(model.manual_lat, model.manual_lon, model.manual_note)
-        for iid, model in _state.get_all_rotation_models().items()
-        if model.manual_lat is not None and model.manual_lon is not None
-    }
-    rows = _tracks.overview(pins)
+    rows = _tracks.overview()
     following = _beam_origins.following() if _beam_origins is not None else {}
     for row in rows:
         row["timing"] = row["id"] is not None and following.get(row["iid"]) == row["id"]
     return {"tracks": rows}
 
 
+@router.get("/tracks/{track_id}")
+async def get_track(track_id: int):
+    """One radar and its recent fits, placed relative to its pin (or its place, if it has no pin)."""
+    detail = _tracks.detail(track_id) if _tracks is not None else None
+    if detail is None:
+        raise HTTPException(404, "no such radar")
+    following = _beam_origins.following() if _beam_origins is not None else {}
+    detail["timing"] = following.get(detail["iid"]) == track_id
+    return detail
+
+
+@router.get("/codes")
+async def get_codes():
+    """One row per code: what it hears, its radars, and its timing. Polled slowly."""
+    if _state is None:
+        return {"codes": []}
+    radars = (await get_tracks())["tracks"]
+    activity = _code_activity.summary() if _code_activity is not None else {}
+    live = build_radar_live_state_payload(_state)["iids"]
+    return {"codes": summarise_codes(activity, radars, live)}
+
+
 @router.put("/tracks/{track_id}/pin")
 async def put_track_pin(track_id: int, payload: ManualPositionPayload):
-    """Pin one radar. Its code's pin, which also helps choose the code's period, is not changed."""
+    """Pin one radar. If its code's timing follows it, the code's pin follows too."""
     return await _set_track_pin(track_id, Pin(payload.lat, payload.lon, payload.note))
 
 
@@ -1321,6 +1159,11 @@ async def _set_track_pin(track_id: int, pin: Pin | None) -> dict:
 
     if _tracks is None or not _tracks.set_pin(track_id, pin):
         raise HTTPException(status_code=404, detail="no such radar")
+    if _on_pins_changed is not None:
+        try:
+            _on_pins_changed()
+        except Exception:
+            log.exception("radar pin: failed to refresh the codes' pins after radar %d", track_id)
     try:
         await asyncio.to_thread(_tracks.save, stats_db.save_radar_tracks)
     except Exception:
@@ -1559,127 +1402,6 @@ async def get_iid_rotation(iid: int):
         _record_api_timing("iid_rotation", t0)
 
 
-@router.get("/iids/{iid}/control")
-async def get_iid_control(iid: int):
-    """Current operator control state for one IID."""
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_localisation_control(iid)
-        return {
-            "iid": iid,
-            "available": model is not None,
-            **_control_payload(model),
-        }
-    finally:
-        _record_api_timing("iid_control", t0)
-
-
-def _build_selected_iid_evidence_light(iid: int, model, control_payload: dict) -> dict:
-    frame_positions = _state.get_go_frame_positions(iid) if _state is not None else []
-    display_position = None
-    if control_payload.get("display_lat") is not None and control_payload.get("display_lon") is not None:
-        display_position = {
-            "source": control_payload.get("display_source"),
-            "lat": control_payload.get("display_lat"),
-            "lon": control_payload.get("display_lon"),
-            "cep_m": control_payload.get("display_cep_m"),
-        }
-    fm_estimate = None
-    if model is not None and model.fm_lat is not None and model.fm_lon is not None:
-        fm_estimate = {
-            "source": "fm",
-            "lat": model.fm_lat,
-            "lon": model.fm_lon,
-            "cep_m": model.fm_cep_m,
-        }
-    manual_position = None
-    if model is not None and model.manual_lat is not None and model.manual_lon is not None:
-        manual_position = {
-            "lat": model.manual_lat,
-            "lon": model.manual_lon,
-            "note": model.manual_note,
-        }
-    return {
-        "iid": iid,
-        "available": True,
-        "frame_positions": [
-            {
-                "frame_index": fp.get("frame_index"),
-                "sweep_start_us": fp.get("sweep_start_us"),
-                "lat": fp.get("lat"),
-                "lon": fp.get("lon"),
-                "cep_km": fp.get("cep_km"),
-                "n_contributing_arcs": fp.get("n_contributing_arcs"),
-                "azimuth_spread_deg": fp.get("azimuth_spread_deg"),
-                "weight": fp.get("weight"),
-                "centroid_membership": fp.get("centroid_membership"),
-            }
-            for fp in frame_positions
-        ],
-        "frame_position_count": len(frame_positions),
-        "fm_estimate": fm_estimate,
-        "display_position": display_position,
-        "manual_position": manual_position,
-    }
-
-
-@router.get("/iids/{iid}/position-accumulation")
-async def get_iid_position_accumulation(iid: int):
-    """Dedicated position-accumulation payload for frame-position map/history."""
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised", "frame_positions": []}
-        model = _state.get_rotation_model(iid)
-        if model is None:
-            return {"iid": iid, "available": False, "reason": "IID not seen", "frame_positions": []}
-        control_payload = _control_payload(model)
-        payload = _build_selected_iid_evidence_light(iid, model, control_payload)
-        payload["available"] = True
-        payload["transport"] = {
-            "cached": False,
-            "source": "iid_position_accumulation",
-        }
-        return payload
-    finally:
-        _record_api_timing("iid_position_accumulation", t0)
-
-
-@router.get("/iids/{iid}/solution-comparison")
-async def get_iid_solution_comparison(iid: int):
-    """Compare available localisation methods and expose the selected final result.
-
-    Diagnostics-only: the active position is available from /api/radar/live/latest.
-    """
-    import config as _config
-    if not _config.RADAR_DIAGNOSTICS:
-        return {"iid": iid, "available": False, "reason": "RADAR_DIAGNOSTICS not enabled",
-                "methods": [], "diagnostics_disabled": True}
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised", "methods": []}
-
-        model = _state.get_rotation_model(iid)
-        if model is None:
-            return {"iid": iid, "available": False, "reason": "IID not seen", "methods": []}
-
-        comparison = _build_solution_comparison(model)
-        methods = _build_method_statuses(iid, model)
-        return {
-            "iid": iid,
-            "available": True,
-            "resolution_mode": model.resolution_mode,
-            "selected": comparison["selected"],
-            "methods": methods,
-        }
-    finally:
-        _record_api_timing("iid_solution_comparison", t0)
-
-
 @router.get("/iids/{iid}/coincident-diagnostics")
 async def get_iid_coincident_diagnostics(iid: int):
     """Expose coincident-solver intermediate evidence and current blocker state."""
@@ -1693,124 +1415,6 @@ async def get_iid_coincident_diagnostics(iid: int):
         return payload
     finally:
         _record_api_timing("iid_coincident_diagnostics", t0)
-
-
-@router.post("/iids/{iid}/manual-position")
-async def set_iid_manual_position(iid: int, payload: ManualPositionPayload):
-    """Set or update the operator-supplied manual position for one IID."""
-    if _state is None:
-        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
-
-    _state.set_manual_position(iid, payload.lat, payload.lon, payload.note)
-    try:
-        await _persist_model(iid)
-    except Exception:
-        log.exception("manual-position: failed to persist IID %d", iid)
-        return {"iid": iid, "updated": True, "persisted": False, **_control_payload(_state.get_rotation_model(iid))}
-
-    return {"iid": iid, "updated": True, "persisted": True, **_control_payload(_state.get_rotation_model(iid))}
-
-
-@router.post("/iids/{iid}/clear-manual-position")
-async def clear_iid_manual_position(iid: int):
-    """Remove the operator-supplied manual position from one IID."""
-    if _state is None:
-        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
-
-    ok, model = _state.clear_manual_position(iid)
-    if not ok:
-        return {"iid": iid, "updated": False, "reason": "manual position not set"}
-
-    try:
-        await _persist_model(iid)
-    except Exception:
-        log.exception("clear-manual-position: failed to persist IID %d", iid)
-        return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
-
-    return {"iid": iid, "updated": True, "persisted": True, **_control_payload(model)}
-
-
-@router.get("/iids/{iid}/geographic_phase_calibration")
-async def get_geographic_phase_calibration(iid: int):
-    if _state is None:
-        return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-    return _state.get_geographic_phase_calibration_status(iid)
-
-
-@router.put("/iids/{iid}/geographic_phase_calibration")
-async def put_geographic_phase_calibration(iid: int, payload: GeographicPhaseCalibrationPayload):
-    if _state is None:
-        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
-    try:
-        _state.set_geographic_phase_calibration(
-            iid,
-            {
-                "offset_deg": payload.offset_deg,
-                "max_age_s": payload.max_age_s,
-                "valid_until_ts": payload.valid_until_ts,
-                "confidence_operator": payload.confidence_operator,
-                "notes": payload.notes,
-                "location_lat": payload.location_lat,
-                "location_lon": payload.location_lon,
-                "receiver_id": payload.receiver_id,
-                "receiver_source": payload.receiver_source,
-                "epoch_us": payload.epoch_us,
-            },
-        )
-    except ValueError as exc:
-        return {"iid": iid, "updated": False, "reason": str(exc)}
-    return {"iid": iid, "updated": True, **_state.get_geographic_phase_calibration_status(iid)}
-
-
-@router.delete("/iids/{iid}/geographic_phase_calibration")
-async def delete_geographic_phase_calibration(iid: int):
-    if _state is None:
-        return {"iid": iid, "cleared": False, "reason": "radar module not initialised"}
-    cleared = _state.clear_geographic_phase_calibration(iid)
-    return {
-        "iid": iid,
-        "cleared": bool(cleared),
-        "reason": None if cleared else "calibration_absent",
-        **_state.get_geographic_phase_calibration_status(iid),
-    }
-
-
-@router.post("/iids/{iid}/lock-position")
-async def lock_iid_position(iid: int):
-    """Lock the operator-supplied manual position as authoritative."""
-    if _state is None:
-        return {"iid": iid, "locked": False, "reason": "radar module not initialised"}
-
-    ok, model, reason = _state.lock_manual_position(iid)
-    if not ok:
-        return {"iid": iid, "locked": False, "reason": reason, **_control_payload(model)}
-
-    try:
-        await _persist_model(iid)
-    except Exception:
-        log.exception("lock-position: failed to persist IID %d", iid)
-        return {"iid": iid, "locked": True, "persisted": False, **_control_payload(model)}
-
-    return {"iid": iid, "locked": True, "persisted": True, **_control_payload(model)}
-
-
-@router.post("/iids/{iid}/unlock-position")
-async def unlock_iid_position(iid: int):
-    """Return an IID from manual lock back to auto mode."""
-    if _state is None:
-        return {"iid": iid, "unlocked": False, "reason": "radar module not initialised"}
-
-    ok, model = _state.unlock_position(iid)
-    if not ok:
-        return {"iid": iid, "unlocked": False, "reason": "IID not seen"}
-
-    try:
-        await _persist_model(iid)
-    except Exception:
-        log.exception("unlock-position: failed to persist IID %d", iid)
-        return {"iid": iid, "unlocked": True, "persisted": False, **_control_payload(model)}
-
-    return {"iid": iid, "unlocked": True, "persisted": True, **_control_payload(model)}
 
 
 @router.post("/iids/{iid}/mark-unresolvable")
@@ -2593,38 +2197,6 @@ async def get_iid_airport_hypothesis(iid: int):
     }
 
 
-@router.get("/iids/{iid}/fm-location")
-async def get_iid_fm_location(iid: int):
-    """Current forward-model position estimate for a single IID."""
-    if _state is None:
-        return {"iid": iid, "status": "NOT_LOCALISED", "reason": "radar module not initialised"}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "status": "NOT_LOCALISED", "reason": "IID not seen"}
-
-    if model.fm_lat is None:
-        return {
-            "iid": iid,
-            "status": "NOT_LOCALISED",
-            "reason": "forward model has not produced a position estimate",
-        }
-
-    return {
-        "iid": iid,
-        "lat": model.fm_lat,
-        "lon": model.fm_lon,
-        "cep_m": model.fm_cep_m,
-        "source": model.fm_source,
-        "n_observations": model.fm_n_observations,
-        "window_s": model.fm_window_s,
-        "status": "LOCALISED",
-        "last_updated": model.last_updated,
-        # Truncated to last 20 — use GET /iids/{iid}/fm-convergence for full history.
-        "convergence_history": model.fm_convergence_history[-20:],
-    }
-
-
 @router.get("/iids/{iid}/fm-convergence")
 async def get_iid_fm_convergence(iid: int):
     """Position convergence history for the forward model.
@@ -2776,568 +2348,6 @@ async def get_iid_sweep_frames(iid: int):
             t0,
             cache_status="hit" if cache_hit else "miss",
         )
-
-
-@router.get("/iids/{iid}/sweep-frames/{frame_index}/fm-geometry")
-async def get_iid_sweep_frame_fm_geometry(iid: int, frame_index: int, direction: int = 1):
-    """Return per-frame FM intersection geometry for visual debugging."""
-    t0 = time.perf_counter()
-    cache_status = "miss"
-    try:
-        if _state is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_rotation_model(iid)
-        if model is None or model.period_s is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "rotation model with period required"}
-
-        frame = next((f for f in _state.get_sweep_frames(iid) if f.frame_index == frame_index), None)
-        if frame is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "frame not found"}
-        if not frame.observations:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "frame has no observations"}
-
-        sweep_direction = 1 if direction >= 0 else -1
-        cache_key = (iid, frame_index, _frame_geometry_signature(frame, model.period_s, sweep_direction))
-        cached_payload = _frame_geometry_cache.get(cache_key)
-        if cached_payload is not None:
-            cache_status = "hit"
-            return {
-                **cached_payload,
-                "transport": {
-                    **(cached_payload.get("transport") or {}),
-                    "cached": True,
-                    "source": "frame_geometry_cache",
-                },
-            }
-        import config as _config
-        from .forward_model import _PER_FRAME_MIN_CONTRIBUTING_ARCS, _PER_FRAME_MAX_CEP_KM
-        recv_lat = getattr(_config, "RECEIVER_LAT", None)
-        recv_lon = getattr(_config, "RECEIVER_LON", None)
-
-        points = [
-            _point_feature(
-                frame.ref_lat,
-                frame.ref_lon,
-                icao=frame.ref_icao,
-                role="frame_aircraft",
-                source_role="sweep_reference",
-                arrival_us=frame.ref_arrival_us,
-            )
-        ]
-        aircraft_by_icao = {
-            frame.ref_icao: {
-                "lat": frame.ref_lat,
-                "lon": frame.ref_lon,
-                "arrival_us": frame.ref_arrival_us,
-                "interpolated": False,
-            }
-        }
-        for obs in frame.observations:
-            aircraft_by_icao[obs.icao] = {
-                "lat": obs.lat,
-                "lon": obs.lon,
-                "arrival_us": obs.arrival_us,
-                "interpolated": obs.interpolated,
-            }
-            points.append(_point_feature(
-                obs.lat,
-                obs.lon,
-                icao=obs.icao,
-                role="frame_aircraft",
-                arrival_us=obs.arrival_us,
-                interpolated=obs.interpolated,
-            ))
-
-        baselines: list[dict] = []
-        circles: list[dict] = []
-        admitted_pair_circles: list[dict] = []
-        inlier_pair_circles: list[dict] = []
-        pair_circle_summary: dict = {}
-        candidate_clusters: list[dict] = []
-        diagnostics: dict = {}
-        frame_lat = None
-        frame_lon = None
-        frame_cep_km = None
-        frame_n_arcs = None
-        frame_solve_reason = None
-        solve_result = None
-        would_accumulate = None
-        accumulation_rejection_reason = None
-        accumulation_gate_metrics: Optional[dict] = None
-
-        def from_receiver_xy(x_km: float, y_km: float) -> tuple[float, float]:
-            if recv_lat is None or recv_lon is None:
-                return frame.ref_lat, frame.ref_lon
-            r_km = 6371.0
-            cos_orig = max(math.cos(math.radians(recv_lat)), 1e-12)
-            lat = recv_lat + math.degrees(y_km / r_km)
-            lon = recv_lon + math.degrees(x_km / (r_km * cos_orig))
-            return lat, lon
-
-        MIN_CEP_KM = 0.05  # solver artifact threshold, matches frame_filter.MIN_CEP_KM
-        if recv_lat is not None and recv_lon is not None:
-            from .forward_model import ForwardModel
-            solve_result = ForwardModel._solve_by_intersection_attempt(
-                [frame],
-                model.period_s,
-                recv_lat,
-                recv_lon,
-                direction=sweep_direction,
-                max_per_frame=50,
-                max_per_icao=50,
-            )
-            if not solve_result.get("success"):
-                frame_solve_reason = solve_result.get("reason", "unknown")
-                diagnostics = solve_result.get("detail", {}).get("selection_diagnostics", {})
-                # Extract pair/cluster diagnostics from the rejected payload so the UI
-                # can render admitted pairs, scored pairs, and candidate clusters even
-                # when the automatic solver rejects the frame.
-                admitted_pair_circles = solve_result.get("admitted_pair_circles", [])
-                pair_circle_summary = solve_result.get("pair_circle_summary", {})
-                candidate_clusters = solve_result.get("candidate_clusters", [])
-                # Even on solver rejection, check accumulation admission against the
-                # best candidate cluster if available.
-                from .forward_model import ForwardModel
-                _clusters = solve_result.get("candidate_clusters", [])
-                if _clusters:
-                    best_cluster = _clusters[0]
-                    second_cluster = _clusters[1] if len(_clusters) > 1 else {}
-                    _synthetic_result = {
-                        "centroid_uncertainty_km": best_cluster.get("cluster_compactness_km"),
-                        "n_inlier_pair_circles": best_cluster.get("cluster_raw_inlier_count"),
-                        "n_contributing_arcs": best_cluster.get("member_count"),
-                        "best_cluster_support_score": best_cluster.get("cluster_support_score"),
-                        "support_dominance_ratio": best_cluster.get("support_dominance_ratio"),
-                        "pairwise_weighted_rms_deg": best_cluster.get("pairwise_weighted_rms_deg"),
-                        "cluster_member_count": best_cluster.get("member_count", 0),
-                        "second_cluster_member_count": second_cluster.get("member_count", 0),
-                        "member_dominance_ratio": best_cluster.get("member_dominance_ratio"),
-                        "weight_dominance_ratio": (
-                            best_cluster.get("cluster_total_weight", 0.0) / second_cluster.get("cluster_total_weight", 1.0)
-                            if second_cluster.get("cluster_total_weight", 0.0) > 0.0 else None
-                        ),
-                    }
-                    _rej, _tier = ForwardModel._classify_frame_for_accumulation(_synthetic_result)
-                    accumulation_rejection = _rej
-                    would_accumulate = _rej is None
-                    accumulation_rejection_reason = _rej
-                    accumulation_gate_metrics = {**_synthetic_result, "admission_tier": _tier}
-            else:
-                result = solve_result["result"]
-                admitted_pair_circles = result.get("admitted_pair_circles", [])
-                inlier_pair_circles = result.get("inlier_pair_circles", [])
-                pair_circle_summary = result.get("pair_circle_summary", {})
-                candidate_clusters = result.get("candidate_clusters", [])
-                diagnostics = result.get("selection_diagnostics", {})
-                raw_cep = solve_result["result"].get("centroid_uncertainty_km")
-                raw_arcs = solve_result["result"].get("n_contributing_arcs", 0)
-                # Check accumulation admission regardless of per-frame display gates.
-                # This tells us whether the frame would enter the centroid buffer.
-                # The centroid accumulator uses _classify_frame_for_accumulation(), which
-                # enforces a tiered admission policy: high-confidence frames must pass all
-                # quality gates; geometry-dominant frames bypass support dominance when
-                # member/weight dominance is strong.
-                from .forward_model import ForwardModel
-                _rej, _tier = ForwardModel._classify_frame_for_accumulation(result)
-                accumulation_rejection = _rej
-                would_accumulate = _rej is None
-                accumulation_rejection_reason = _rej
-                accumulation_gate_metrics = {
-                    "centroid_uncertainty_km": result.get("centroid_uncertainty_km"),
-                    "n_inlier_pair_circles": result.get("n_inlier_pair_circles", result.get("n_contributing_arcs", 0)),
-                    "best_cluster_support_score": result.get("best_cluster_support_score"),
-                    "support_dominance_ratio": result.get("support_dominance_ratio"),
-                    "pairwise_weighted_rms_deg": result.get("pairwise_weighted_rms_deg"),
-                    "cluster_member_count": result.get("cluster_member_count", 0),
-                    "second_cluster_member_count": result.get("second_cluster_member_count", 0),
-                    "member_dominance_ratio": result.get("member_dominance_ratio"),
-                    "weight_dominance_ratio": result.get("weight_dominance_ratio"),
-                    "admission_tier": _tier,
-                }
-
-                # Per-frame display gate: only the diagnostic thresholds required to
-                # show a location and CEP on the UI.  This is intentionally more
-                # permissive than the accumulation gate so operators can still inspect
-                # the geometry of marginal frames.  cep_km < 0.05 km is a solver
-                # artifact (perfectly coincident intersection points from degenerate
-                # geometry).
-                if raw_cep is not None and raw_cep >= MIN_CEP_KM and raw_arcs >= _PER_FRAME_MIN_CONTRIBUTING_ARCS and raw_cep < _PER_FRAME_MAX_CEP_KM:
-                    frame_lat = solve_result["result"].get("lat")
-                    frame_lon = solve_result["result"].get("lon")
-                    frame_cep_km = raw_cep
-                    frame_n_arcs = raw_arcs
-                    if frame_lat is not None and frame_lon is not None:
-                        points.append(_point_feature(
-                            frame_lat,
-                            frame_lon,
-                            role="frame_estimate",
-                            source="frame_fm",
-                            cep_km=round(frame_cep_km, 2),
-                            n_arcs=frame_n_arcs,
-                        ))
-                        circles.append(_circle_feature(
-                            frame_lat,
-                            frame_lon,
-                            frame_cep_km,
-                            circle_type="frame_cep",
-                            source="frame_fm",
-                            selected=True,
-                            cep_km=round(frame_cep_km, 2),
-                            n_arcs=frame_n_arcs,
-                        ))
-                else:
-                    frame_solve_reason = (
-                        "solver_artifact" if (raw_cep is not None and raw_cep < MIN_CEP_KM)
-                        else f"cep={raw_cep}km arcs={raw_arcs}" if raw_cep is not None
-                        else "no_result"
-                    )
-        else:
-            frame_solve_reason = "receiver coordinates not configured"
-
-        for pair in admitted_pair_circles:
-            a = aircraft_by_icao.get(pair.get("icao_a"))
-            b = aircraft_by_icao.get(pair.get("icao_b"))
-            if a is not None and b is not None:
-                baselines.append(_line_feature(
-                    [(a["lat"], a["lon"]), (b["lat"], b["lon"])],
-                    icao_a=pair.get("icao_a"),
-                    icao_b=pair.get("icao_b"),
-                    pair_label=f"{pair.get('icao_a')} <-> {pair.get('icao_b')}",
-                    circle_index=pair.get("circle_index"),
-                    inlier=pair.get("inlier", False),
-                    selected=True,
-                    line_type="admitted_pair_baseline",
-                    normalized_residual=pair.get("normalized_residual"),
-                ))
-            if pair.get("cx_km") is not None and pair.get("cy_km") is not None and pair.get("R_km") is not None:
-                center_lat, center_lon = from_receiver_xy(pair["cx_km"], pair["cy_km"])
-                circles.append(_circle_feature(
-                    center_lat,
-                    center_lon,
-                    pair["R_km"],
-                    circle_type="admitted_pair_circle",
-                    circle_index=pair.get("circle_index"),
-                    icao_a=pair.get("icao_a"),
-                    icao_b=pair.get("icao_b"),
-                    pair_label=f"{pair.get('icao_a')} <-> {pair.get('icao_b')}",
-                    selected=True,
-                    inlier=pair.get("inlier", False),
-                    circle_score=pair.get("circle_score"),
-                    normalized_residual=pair.get("normalized_residual"),
-                ))
-
-        layers = [
-            _layer("frame_fm_geometry", "Frame Aircraft", "point", points, source_count=len(points)),
-            _layer("frame_fm_geometry", "Admitted Pair Baselines", "line", baselines, source_count=len(baselines)),
-            _layer("frame_fm_geometry", "Admitted Pair Circles", "circle", circles, source_count=len(circles)),
-        ]
-
-        payload = _sanitize_floats({
-            "iid": iid,
-            "frame_index": frame.frame_index,
-            "available": True,
-            "direction": "CW" if sweep_direction == 1 else "CCW",
-            "period_s": model.period_s,
-            "quality": frame.quality,
-            "ref_icao": frame.ref_icao,
-            "n_aircraft": 1 + len(frame.observations),
-            "selection_diagnostics": diagnostics,
-            "observations": admitted_pair_circles,
-            "admitted_pair_circles": admitted_pair_circles,
-            "inlier_pair_circles": inlier_pair_circles,
-            "pair_circle_summary": pair_circle_summary,
-            "layers": layers,
-            "frame_lat": round(frame_lat, 6) if frame_lat is not None else None,
-            "frame_lon": round(frame_lon, 6) if frame_lon is not None else None,
-            "frame_cep_km": round(frame_cep_km, 2) if frame_cep_km is not None else None,
-            "frame_n_arcs": frame_n_arcs,
-            "frame_n_inlier_pair_circles": frame_n_arcs,
-            "frame_solve_reason": frame_solve_reason,
-            "would_accumulate": would_accumulate,
-            "accumulation_rejection_reason": accumulation_rejection_reason,
-            "accumulation_gate_metrics": accumulation_gate_metrics,
-            "candidate_clusters": candidate_clusters,
-            "scored_pair_circles": solve_result.get("scored_pair_circles", []) if not solve_result.get("success") else result.get("scored_pair_circles", []),
-            "transport": {
-                "cached": False,
-                "source": "computed",
-                "cache_key": f"{iid}:{frame_index}:{sweep_direction}",
-            },
-        })
-        _frame_geometry_cache[cache_key] = payload
-        return payload
-    finally:
-        _record_api_timing("iid_sweep_frame_fm_geometry", t0, cache_status=cache_status)
-
-
-@router.post("/iids/{iid}/sweep-frames/{frame_index}/fm-geometry/manual-preview")
-async def post_iid_sweep_frame_fm_geometry_manual_preview(
-    iid: int,
-    frame_index: int,
-    body: dict,
-):
-    """Run a manual preview solve using only a user-selected subset of admitted pairs.
-
-    This endpoint never writes to the accumulation buffer or the stored FM position.
-    It returns the same diagnostic shape as the normal fm-geometry endpoint so the
-    UI can overlay the preview result on the map.
-    """
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_rotation_model(iid)
-        if model is None or model.period_s is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "rotation model with period required"}
-
-        frame = next((f for f in _state.get_sweep_frames(iid) if f.frame_index == frame_index), None)
-        if frame is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "frame not found"}
-        if not frame.observations:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "frame has no observations"}
-
-        direction = int(body.get("direction", 1))
-        selected_circle_indices = body.get("selected_circle_indices", [])
-        if not selected_circle_indices:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "no selected_circle_indices provided"}
-
-        sweep_direction = 1 if direction >= 0 else -1
-        import config as _config
-        from .forward_model import ForwardModel
-        recv_lat = getattr(_config, "RECEIVER_LAT", None)
-        recv_lon = getattr(_config, "RECEIVER_LON", None)
-        if recv_lat is None or recv_lon is None:
-            return {"iid": iid, "frame_index": frame_index, "available": False, "reason": "receiver coordinates not configured"}
-
-        solve_result = ForwardModel._solve_by_intersection_attempt(
-            [frame],
-            model.period_s,
-            recv_lat,
-            recv_lon,
-            direction=sweep_direction,
-            max_per_frame=50,
-            max_per_icao=50,
-            manual_selected_circle_indices=set(int(idx) for idx in selected_circle_indices),
-            manually_forced_preview=True,
-        )
-
-        # Reuse the same extraction logic as the GET endpoint
-        admitted_pair_circles = []
-        inlier_pair_circles = []
-        pair_circle_summary = {}
-        candidate_clusters = []
-        diagnostics = {}
-        frame_lat = None
-        frame_lon = None
-        frame_cep_km = None
-        frame_n_arcs = None
-        frame_solve_reason = None
-        would_accumulate = None
-        accumulation_rejection_reason = None
-        accumulation_gate_metrics: Optional[dict] = None
-
-        if not solve_result.get("success"):
-            frame_solve_reason = solve_result.get("reason", "unknown")
-            diagnostics = solve_result.get("detail", {}).get("selection_diagnostics", {})
-            admitted_pair_circles = solve_result.get("admitted_pair_circles", [])
-            pair_circle_summary = solve_result.get("pair_circle_summary", {})
-            candidate_clusters = solve_result.get("candidate_clusters", [])
-            # Even on solver rejection, check accumulation admission against the
-            # best candidate cluster if available.  This is only a prediction — the
-            # manual preview never writes to the accumulation buffer.
-            from .forward_model import ForwardModel
-            _clusters = solve_result.get("candidate_clusters", [])
-            if _clusters:
-                best_cluster = _clusters[0]
-                second_cluster = _clusters[1] if len(_clusters) > 1 else {}
-                _synthetic_result = {
-                    "centroid_uncertainty_km": best_cluster.get("cluster_compactness_km"),
-                    "n_inlier_pair_circles": best_cluster.get("cluster_raw_inlier_count"),
-                    "n_contributing_arcs": best_cluster.get("member_count"),
-                    "best_cluster_support_score": best_cluster.get("cluster_support_score"),
-                    "support_dominance_ratio": best_cluster.get("support_dominance_ratio"),
-                    "pairwise_weighted_rms_deg": best_cluster.get("pairwise_weighted_rms_deg"),
-                    "cluster_member_count": best_cluster.get("member_count", 0),
-                    "second_cluster_member_count": second_cluster.get("member_count", 0),
-                    "member_dominance_ratio": best_cluster.get("member_dominance_ratio"),
-                    "weight_dominance_ratio": (
-                        best_cluster.get("cluster_total_weight", 0.0) / second_cluster.get("cluster_total_weight", 1.0)
-                        if second_cluster.get("cluster_total_weight", 0.0) > 0.0 else None
-                    ),
-                }
-                _rej, _tier = ForwardModel._classify_frame_for_accumulation(_synthetic_result)
-                would_accumulate = _rej is None
-                accumulation_rejection_reason = _rej
-                accumulation_gate_metrics = {**_synthetic_result, "admission_tier": _tier}
-        else:
-            result = solve_result["result"]
-            admitted_pair_circles = result.get("admitted_pair_circles", [])
-            inlier_pair_circles = result.get("inlier_pair_circles", [])
-            pair_circle_summary = result.get("pair_circle_summary", {})
-            diagnostics = result.get("selection_diagnostics", {})
-            candidate_clusters = result.get("candidate_clusters", [])
-            raw_cep = result.get("centroid_uncertainty_km")
-            raw_arcs = result.get("n_contributing_arcs", 0)
-            frame_lat = result.get("lat")
-            frame_lon = result.get("lon")
-            if raw_cep is not None:
-                frame_cep_km = raw_cep
-                frame_n_arcs = raw_arcs
-            # Accumulation admission check (same as GET endpoint).
-            _rej, _tier = ForwardModel._classify_frame_for_accumulation(result)
-            would_accumulate = _rej is None
-            accumulation_rejection_reason = _rej
-            accumulation_gate_metrics = {
-                "centroid_uncertainty_km": result.get("centroid_uncertainty_km"),
-                "n_inlier_pair_circles": result.get("n_inlier_pair_circles", result.get("n_contributing_arcs", 0)),
-                "best_cluster_support_score": result.get("best_cluster_support_score"),
-                "support_dominance_ratio": result.get("support_dominance_ratio"),
-                "pairwise_weighted_rms_deg": result.get("pairwise_weighted_rms_deg"),
-                "cluster_member_count": result.get("cluster_member_count", 0),
-                "second_cluster_member_count": result.get("second_cluster_member_count", 0),
-                "member_dominance_ratio": result.get("member_dominance_ratio"),
-                "weight_dominance_ratio": result.get("weight_dominance_ratio"),
-                "admission_tier": _tier,
-            }
-
-        # Build the same layers structure as the GET endpoint so the UI can
-        # render preview geometry on the map.
-        points = [
-            _point_feature(
-                frame.ref_lat,
-                frame.ref_lon,
-                icao=frame.ref_icao,
-                role="frame_aircraft",
-                source_role="sweep_reference",
-                arrival_us=frame.ref_arrival_us,
-            )
-        ]
-        aircraft_by_icao = {
-            frame.ref_icao: {
-                "lat": frame.ref_lat,
-                "lon": frame.ref_lon,
-                "arrival_us": frame.ref_arrival_us,
-                "interpolated": False,
-            }
-        }
-        for obs in frame.observations:
-            aircraft_by_icao[obs.icao] = {
-                "lat": obs.lat,
-                "lon": obs.lon,
-                "arrival_us": obs.arrival_us,
-                "interpolated": obs.interpolated,
-            }
-            points.append(_point_feature(
-                obs.lat,
-                obs.lon,
-                icao=obs.icao,
-                role="frame_aircraft",
-                arrival_us=obs.arrival_us,
-                interpolated=obs.interpolated,
-            ))
-
-        baselines: list[dict] = []
-        circles: list[dict] = []
-
-        def from_receiver_xy(x_km: float, y_km: float) -> tuple[float, float]:
-            r_km = 6371.0
-            cos_orig = max(math.cos(math.radians(recv_lat)), 1e-12)
-            lat = recv_lat + math.degrees(y_km / r_km)
-            lon = recv_lon + math.degrees(x_km / (r_km * cos_orig))
-            return lat, lon
-
-        MIN_CEP_KM = 0.05
-        if frame_lat is not None and frame_lon is not None and frame_cep_km is not None:
-            if frame_cep_km >= MIN_CEP_KM:
-                points.append(_point_feature(
-                    frame_lat,
-                    frame_lon,
-                    role="frame_estimate",
-                    source="frame_fm",
-                    cep_km=round(frame_cep_km, 2),
-                    n_arcs=frame_n_arcs,
-                ))
-                circles.append(_circle_feature(
-                    frame_lat,
-                    frame_lon,
-                    frame_cep_km,
-                    circle_type="frame_cep",
-                    source="frame_fm",
-                    selected=True,
-                    cep_km=round(frame_cep_km, 2),
-                    n_arcs=frame_n_arcs,
-                ))
-
-        for pair in admitted_pair_circles:
-            a = aircraft_by_icao.get(pair.get("icao_a"))
-            b = aircraft_by_icao.get(pair.get("icao_b"))
-            if a is not None and b is not None:
-                baselines.append(_line_feature(
-                    [(a["lat"], a["lon"]), (b["lat"], b["lon"])],
-                    icao_a=pair.get("icao_a"),
-                    icao_b=pair.get("icao_b"),
-                    pair_label=f"{pair.get('icao_a')} <-> {pair.get('icao_b')}",
-                    circle_index=pair.get("circle_index"),
-                    inlier=pair.get("inlier", False),
-                    selected=True,
-                    line_type="admitted_pair_baseline",
-                    normalized_residual=pair.get("normalized_residual"),
-                ))
-            if pair.get("cx_km") is not None and pair.get("cy_km") is not None and pair.get("R_km") is not None:
-                center_lat, center_lon = from_receiver_xy(pair["cx_km"], pair["cy_km"])
-                circles.append(_circle_feature(
-                    center_lat,
-                    center_lon,
-                    pair["R_km"],
-                    circle_type="admitted_pair_circle",
-                    circle_index=pair.get("circle_index"),
-                    icao_a=pair.get("icao_a"),
-                    icao_b=pair.get("icao_b"),
-                    pair_label=f"{pair.get('icao_a')} <-> {pair.get('icao_b')}",
-                    selected=True,
-                    inlier=pair.get("inlier", False),
-                    circle_score=pair.get("circle_score"),
-                    normalized_residual=pair.get("normalized_residual"),
-                ))
-
-        layers = [
-            _layer("frame_fm_geometry", "Frame Aircraft", "point", points, source_count=len(points)),
-            _layer("frame_fm_geometry", "Admitted Pair Baselines", "line", baselines, source_count=len(baselines)),
-            _layer("frame_fm_geometry", "Admitted Pair Circles", "circle", circles, source_count=len(circles)),
-        ]
-
-        return _sanitize_floats({
-            "iid": iid,
-            "frame_index": frame.frame_index,
-            "available": True,
-            "direction": "CW" if sweep_direction == 1 else "CCW",
-            "period_s": model.period_s,
-            "quality": frame.quality,
-            "ref_icao": frame.ref_icao,
-            "n_aircraft": 1 + len(frame.observations),
-            "selection_diagnostics": diagnostics,
-            "observations": admitted_pair_circles,
-            "admitted_pair_circles": admitted_pair_circles,
-            "inlier_pair_circles": inlier_pair_circles,
-            "pair_circle_summary": pair_circle_summary,
-            "candidate_clusters": candidate_clusters,
-            "layers": layers,
-            "frame_lat": round(frame_lat, 6) if frame_lat is not None else None,
-            "frame_lon": round(frame_lon, 6) if frame_lon is not None else None,
-            "frame_cep_km": round(frame_cep_km, 2) if frame_cep_km is not None else None,
-            "frame_n_arcs": frame_n_arcs,
-            "frame_n_inlier_pair_circles": frame_n_arcs,
-            "frame_solve_reason": frame_solve_reason,
-            "would_accumulate": would_accumulate,
-            "accumulation_rejection_reason": accumulation_rejection_reason,
-            "scored_pair_circles": solve_result.get("scored_pair_circles", []),
-            "manually_forced_preview": True,
-            "automatic_acceptance_status": solve_result.get("automatic_acceptance_status", "accepted"),
-        })
-    finally:
-        _record_api_timing("iid_sweep_frame_fm_geometry_manual_preview", t0)
 
 
 @router.get("/iids/{iid}/reference-aircraft")

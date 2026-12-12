@@ -92,25 +92,31 @@ def test_old_solver_epoch_stays_retired_after_a_reset(radar):
 
 
 @pytest.mark.parametrize("iid", [1, 2])
-def test_clearing_a_pin_leaves_learning_alone(radar, iid):
-    state, stats_db = radar
-    payload = asyncio.run(radar_api.clear_iid_manual_position(iid))
-    assert payload["updated"] is True and payload["persisted"] is True
-    for model in (state._models[iid], _reloaded(stats_db)[iid]):
-        assert (model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts) == (None,) * 4
-        assert model.resolution_mode == "auto"
-        assert model.period_s == 4.0 and model.fm_lat == 50.0
+def test_clearing_a_codes_pin_leaves_learning_alone(radar, iid):
+    """A code's pin is cleared when its radar's pin is; nothing learned goes with it."""
+    state, _ = radar
+    ok, model = state.clear_manual_position(iid)
+    assert ok is True
+    assert (model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts) == (None,) * 4
+    assert model.resolution_mode == "auto"
+    assert model.period_s == 4.0 and model.fm_lat == 50.0
 
 
-def test_clearing_a_pin_keeps_an_unresolvable_mark(radar):
+def test_clearing_a_codes_pin_keeps_an_unresolvable_mark(radar):
     state, _ = radar
     state._models[3].manual_lat, state._models[3].manual_lon = 51.0, 1.0
-    asyncio.run(radar_api.clear_iid_manual_position(3))
+    state.clear_manual_position(3)
     assert state._models[3].manual_lat is None
     assert state._models[3].resolution_mode == "locked_unresolvable"
 
 
 @pytest.mark.parametrize("iid", [4, 99])
 def test_clearing_a_missing_pin_changes_nothing(radar, iid):
-    payload = asyncio.run(radar_api.clear_iid_manual_position(iid))
-    assert payload["updated"] is False and payload["reason"] == "manual position not set"
+    state, _ = radar
+    ok, _ = state.clear_manual_position(iid)
+    assert ok is False
+
+
+@pytest.mark.parametrize("endpoint", ["set_iid_manual_position", "clear_iid_manual_position", "lock_iid_position"])
+def test_a_code_can_no_longer_be_pinned_or_locked_directly(endpoint):
+    assert not hasattr(radar_api, endpoint)  # pins belong to radars: PUT /api/radar/tracks/{id}/pin

@@ -7,7 +7,7 @@ import threading
 import msgpack
 import pytest
 
-from radar.tracks import Fit, OriginUpdates, Pin, RadarTracks
+from radar.tracks import Fit, OriginUpdates, Pin, RadarTracks, code_pin_changes
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -172,9 +172,11 @@ def test_the_overview_compares_radars_with_pins_and_other_codes():
     heard(tracks, 46, WEST, north_km=2.0)
     heard(tracks, 58, EAST, north_km=7.4)
     heard(tracks, 70, EAST, north_km=60.0)
-    pins = {iid: Pin(EAST[1], EAST[2], f"pin {iid}") for iid in (14, 58, 70)}
+    for track in tracks._tracks:
+        if (track.iid, round(track.period_s, 3)) in {(14, EAST[0]), (58, EAST[0])}:
+            track.pin = Pin(EAST[1], EAST[2], f"pin {track.iid}")
 
-    rows = tracks.overview(pins)
+    rows = tracks.overview()
 
     assert [(r["iid"], r["number"], r["also_on"]) for r in rows] == [
         (14, 1, [46]), (14, 2, [58]), (14, None, []), (46, 1, [14]), (58, 1, [14]), (70, 1, []),
@@ -192,7 +194,8 @@ def test_the_route_serves_the_list_with_the_operators_pins(monkeypatch):
 
     tracks, state = RadarTracks(), RadarState()
     heard(tracks, 14, WEST)
-    state._models = {14: RadarIID(iid=14, manual_lat=WEST[1], manual_lon=WEST[2], manual_note="Rouen"), 9: RadarIID(iid=9)}
+    tracks._tracks[0].pin = Pin(WEST[1], WEST[2], "Rouen")
+    state._models = {14: RadarIID(iid=14), 9: RadarIID(iid=9)}
     monkeypatch.setattr(api, "_state", state)
     assert asyncio.run(api.get_tracks()) == {"tracks": []}, "before main.py has set the list"
 
@@ -206,32 +209,21 @@ def test_each_radar_on_a_code_can_have_its_own_pin(db):  # noqa: F811
     heard(tracks, 14, WEST)
     heard(tracks, 14, EAST)
     tracks.save(db.save_radar_tracks)
-    code_pin = {14: Pin(WEST[1], WEST[2], "Rouen")}
 
+    assert tracks.set_pin(1, Pin(WEST[1], WEST[2], "Rouen"))
     assert tracks.set_pin(2, Pin(EAST[1], EAST[2], "Bruges"))
     assert not tracks.set_pin(99, Pin(0.0, 0.0))
     tracks.save(db.save_radar_tracks)
 
     after = RadarTracks()
     after.load(db.load_radar_tracks())
-    assert [(r["pin"]["note"], r["pin"]["agrees"], r["pin"]["of_code"]) for r in after.overview(code_pin)] == [
-        ("Rouen", True, True), ("Bruges", True, False),
-    ]
+    assert [(r["pin"]["note"], r["pin"]["agrees"]) for r in after.overview()] == [("Rouen", True), ("Bruges", True)]
     heard(after, 14, EAST)
-    assert after.overview({})[1]["pin"]["note"] == "Bruges", "new fits leave the pin alone"
+    assert after.overview()[1]["pin"]["note"] == "Bruges", "new fits leave the pin alone"
 
-    assert after.set_pin(2, None)
+    assert after.set_pin(1, None) and after.set_pin(2, None)
     after.save(db.save_radar_tracks)
     assert [row["pin_lat"] for row in db.load_radar_tracks()] == [None, None]
-
-
-def test_a_radars_own_pin_wins_over_its_codes():
-    tracks = RadarTracks()
-    heard(tracks, 14, WEST)
-    tracks.load([{**tracks.snapshot()[0], "id": 1}])
-    tracks.set_pin(1, Pin(WEST[1], WEST[2], "own"))
-    (row,) = tracks.overview({14: Pin(WEST[1], WEST[2], "code")})
-    assert (row["pin"]["note"], row["pin"]["of_code"]) == ("own", False)
 
 
 def test_a_pinned_radar_is_never_forgotten(db):  # noqa: F811
@@ -282,7 +274,7 @@ def test_a_table_made_before_pins_gains_them(db):  # noqa: F811
     assert db.load_radar_tracks()[0]["pin_lat"] == 49.0
 
 
-def test_pin_routes_save_at_once_and_leave_the_codes_pin_alone(monkeypatch, db):  # noqa: F811
+def test_pin_routes_save_at_once(monkeypatch, db):  # noqa: F811
     import db as db_module
     from fastapi import HTTPException
     from radar import api
@@ -323,41 +315,128 @@ def test_the_origin_is_the_radar_nearest_in_period():
     tracks = RadarTracks()
     confirmed(tracks, 14, WEST)
     confirmed(tracks, 14, EAST)
-    origins = tracks.origins({14: (4.020, None), 15: (4.0, None)})
+    origins = tracks.origins({14: 4.020, 15: 4.0})
     assert list(origins) == [14]  # nothing is known on code 15
     assert (round(origins[14]["lat"], 2), origins[14]["period_s"], origins[14]["source"]) == (49.36, 4.023, "fits")
-    assert tracks.origins({14: (4.001, None)})[14]["lat"] == pytest.approx(51.15)
-    assert tracks.origins({14: (4.2, None)}) == {}  # no radar within 1 %
+    assert tracks.origins({14: 4.001})[14]["lat"] == pytest.approx(51.15)
+    assert tracks.origins({14: 4.2}) == {}  # no radar within 1 %
 
 
 def test_unconfirmed_radars_give_no_origin():
     tracks = RadarTracks()
     tracks.add(14, fit(WEST, 1000.0))
-    assert tracks.origins({14: (4.023, None)}) == {}
+    assert tracks.origins({14: 4.023}) == {}
 
 
-def test_radars_too_close_in_period_need_the_codes_pin():
+def test_radars_too_close_in_period_need_exactly_one_pin():
     tracks = RadarTracks()
-    confirmed(tracks, 14, EAST)
-    confirmed(tracks, 14, FAR)
-    assert tracks.origins({14: (4.001, None)}) == {}
-    pin = Pin(53.01, -1.0, "checked")
-    origin = tracks.origins({14: (4.001, pin)})[14]
-    assert (origin["lat"], origin["lon"], origin["period_s"], origin["source"]) == (53.01, -1.0, 4.010, "code_pin")
-    # A pin far from both is another radar's and decides nothing.
-    assert tracks.origins({14: (4.001, Pin(40.0, 10.0))}) == {}
+    east = confirmed(tracks, 14, EAST)
+    far = confirmed(tracks, 14, FAR)
+    assert tracks.origins({14: 4.001}) == {}
+    far.pin = Pin(53.01, -1.0, "checked")
+    origin = tracks.origins({14: 4.001})[14]
+    assert (origin["lat"], origin["lon"], origin["period_s"], origin["source"]) == (53.01, -1.0, 4.010, "pin")
+    east.pin = Pin(51.15, 3.24, "also checked")
+    assert tracks.origins({14: 4.001}) == {}, "two pins cannot choose between them"
 
 
 def test_a_pin_is_preferred_to_the_fits():
     tracks = RadarTracks()
     west = confirmed(tracks, 14, WEST)
-    confirmed(tracks, 14, EAST)
-    code_pin = Pin(51.16, 3.25)   # EAST's
-    assert tracks.origins({14: (4.023, code_pin)})[14]["source"] == "fits"
-    assert tracks.origins({14: (4.001, code_pin)})[14]["lat"] == 51.16
+    east = confirmed(tracks, 14, EAST)
+    east.pin = Pin(51.16, 3.25)
+    assert tracks.origins({14: 4.023})[14]["source"] == "fits"
+    assert tracks.origins({14: 4.001})[14]["lat"] == 51.16
     west.pin = Pin(49.37, 1.18)
-    origin = tracks.origins({14: (4.023, code_pin)})[14]
+    origin = tracks.origins({14: 4.023})[14]
     assert (origin["lat"], origin["source"]) == (49.37, "pin")
+
+
+# Pins belong to radars; each code takes the pin of the radar its timing follows.
+
+def test_a_code_takes_the_pin_of_the_radar_it_follows():
+    tracks = RadarTracks()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    west.id, east.id = 1, 2
+    assert tracks.code_pins({}) == {}
+    east.pin = Pin(51.15, 3.24, "Bruges")
+    assert tracks.code_pins({}) == {14: east.pin}
+    assert tracks.code_pins({14: 1}) == {14: east.pin}, "the followed radar has none: the pinned one"
+    west.pin = Pin(49.36, 1.17, "Rouen")
+    assert tracks.code_pins({14: 1}) == {14: west.pin}
+    assert tracks.code_pins({14: 2}) == {14: east.pin}
+    west.fits += 10
+    assert tracks.code_pins({}) == {14: west.pin}, "without a followed radar, the most fitted"
+
+
+def test_a_codes_old_pin_goes_to_the_one_radar_it_marks():
+    tracks = RadarTracks()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    confirmed(tracks, 20, EAST)
+    confirmed(tracks, 30, EAST)
+    confirmed(tracks, 30, EAST[:1] + (EAST[1] + 0.15, EAST[2]))  # another radar 17 km away
+    tracks.add(40, fit(WEST, 1000.0))  # not confirmed
+    tracks._tracks[2].pin = Pin(EAST[1] + 0.2, EAST[2], "elsewhere")  # code 20's radar, 22 km off
+    old = {
+        14: Pin(EAST[1] + 0.005, EAST[2], "Bruges"),
+        20: Pin(EAST[1], EAST[2], "Bruges too"),
+        30: Pin(EAST[1], EAST[2]),
+        40: Pin(WEST[1], WEST[2]),
+        50: Pin(0.0, 0.0),
+    }
+    placed, refused = tracks.adopt_code_pins(old)
+    assert list(placed) == [14]
+    assert (west.pin, east.pin) == (None, old[14])
+    assert refused == {
+        20: "the radar already has a different pin",
+        30: "more than one confirmed radar within 25 km",
+        40: "no confirmed radar within 25 km",
+        50: "no confirmed radar within 25 km",
+    }
+    assert tracks.adopt_code_pins({14: old[14]}) == ({14: None}, {}), "a second run changes nothing"
+
+
+def test_only_codes_whose_pin_differs_change():
+    a, b = Pin(1.0, 2.0, "a"), Pin(3.0, 4.0, "b")
+    models = {1: Model(4.0, (1.0, 2.0, "a")), 2: Model(4.0, (1.0, 2.0, "a")), 3: Model(4.0), 4: Model(4.0, (9.0, 9.0, None))}
+    assert code_pin_changes(models, {1: a, 2: b, 3: b}, keep={4}) == {2: b, 3: b}
+    assert code_pin_changes(models, {}, keep=set()) == {1: None, 2: None, 4: None}
+
+
+def test_main_moves_code_pins_to_radars_then_follows_the_list(monkeypatch):
+    import main
+    from radar.models import RadarIID
+    from radar.sweep import RadarState
+
+    tracks, state = RadarTracks(), RadarState()
+    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
+    west.id, east.id = 1, 2
+    state._models = {
+        14: RadarIID(iid=14, period_s=4.001, manual_lat=EAST[1], manual_lon=EAST[2], manual_note="Bruges"),
+        50: RadarIID(iid=50, period_s=4.0, manual_lat=0.0, manual_lon=0.0, manual_note="nowhere"),
+        60: RadarIID(iid=60, period_s=4.0),
+    }
+    saved = []
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "radar_state", state)
+    monkeypatch.setattr(main, "beam_origins", OriginUpdates(tracks))
+    monkeypatch.setattr(main.stats_db, "save_radar_tracks", lambda rows, dropped: saved.append(rows) or [row["id"] for row in rows])
+    monkeypatch.setattr(main, "_code_pins_ready", False)
+    monkeypatch.setattr(main, "_code_pins_kept", set())
+
+    assert main._refresh_code_pins() == 0, "nothing is derived before the old pins have moved"
+    asyncio.run(main._adopt_code_pins())
+
+    assert east.pin == Pin(EAST[1], EAST[2], "Bruges") and west.pin is None and saved
+    assert (state._models[14].manual_lat, state._models[14].manual_note) == (EAST[1], "Bruges")
+    assert state._models[50].manual_note == "nowhere", "a pin no radar could take is kept"
+    west.pin = Pin(WEST[1], WEST[2], "Rouen")
+    main.beam_origins.all({14: Model(4.023)})  # the code's timing now follows WEST
+    assert main._refresh_code_pins() == 1
+    assert state._models[14].manual_note == "Rouen"
+    west.pin = east.pin = None
+    assert main._refresh_code_pins() == 1
+    assert state._models[14].manual_lat is None
 
 
 class Model:

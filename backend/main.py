@@ -64,7 +64,8 @@ from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
 from timing import build_timing_page_events, router as timing_router
 from radar.sweep import RadarState
-from radar.tracks import OriginUpdates, RadarTracks
+from radar.activity import CodeActivity
+from radar.tracks import OriginUpdates, Pin, RadarTracks, code_pin_changes
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
@@ -88,8 +89,49 @@ log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBU
 state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
 radar_tracks = RadarTracks()
+code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 # The refined beam model measures from the radar list's positions where it has them.
 beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
+# Pins belong to radars. Each code's pin is that of the radar its timing follows, refreshed from the
+# list; only once the old code pins have been given to their radars (see _adopt_code_pins).
+_code_pins_ready = False
+_code_pins_kept: set[int] = set()  # codes whose old pin no radar could take; left as they were
+
+
+def _refresh_code_pins() -> int:
+    """Bring each code's pin into line with the radar list. Returns how many changed."""
+    if not _code_pins_ready:
+        return 0
+    following = beam_origins.following() if beam_origins is not None else {}
+    changes = code_pin_changes(
+        radar_state.get_all_rotation_models(), radar_tracks.code_pins(following), _code_pins_kept
+    )
+    for iid, pin in changes.items():
+        if pin is None:
+            radar_state.clear_manual_position(iid)
+        else:
+            radar_state.set_manual_position(iid, pin.lat, pin.lon, pin.note)
+        log.info("Radar: code %d pin -> %s", iid, "none" if pin is None else f"{pin.note or ''} {pin.lat:.4f},{pin.lon:.4f}")
+    return len(changes)
+
+
+async def _adopt_code_pins() -> None:
+    """Once, at start: give each code's old pin to the radar it marks, then derive code pins from radars."""
+    global _code_pins_ready, _code_pins_kept
+    old = {
+        iid: Pin(model.manual_lat, model.manual_lon, model.manual_note)
+        for iid, model in radar_state.get_all_rotation_models().items()
+        if model.manual_lat is not None and model.manual_lon is not None
+    }
+    placed, refused = radar_tracks.adopt_code_pins(old)
+    for iid, reason in refused.items():
+        log.warning("Radar: code %d keeps its own pin (%s)", iid, reason)
+    if placed:
+        log.info("Radar: %d code pins are now their radars' pins", len(placed))
+    await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
+    _code_pins_kept = set(refused)
+    _code_pins_ready = True
+    _refresh_code_pins()
 radar_state = RadarState(
     aircraft_state=state,
     track_store=track_store,
@@ -542,6 +584,10 @@ def _start_radar_processor() -> threading.Thread:
                 radar_state.on_df11_batch(batch)
                 process_cpu_s = time.thread_time() - t_process_cpu_start
                 process_wall_s = time.perf_counter() - t_process_start
+                try:
+                    code_activity.add(batch)
+                except Exception:
+                    log.warning("radar-worker: could not count replies per code", exc_info=True)
                 _radar_worker_timings.append({
                     "ts_s": time.time(),
                     "queue_wait_ms": round(queue_wait_s * 1000, 2),
@@ -1579,6 +1625,10 @@ async def _radar_loop() -> None:
                         log.info("Radar: beam origin %s -> %s", key, origin)
                 except Exception:
                     log.exception("Radar: sending beam origins failed")
+            try:
+                _refresh_code_pins()
+            except Exception:
+                log.exception("Radar: refreshing code pins failed")
         _radar_loop_timings.append({
             "ts_s": time.time(),
             "update_ms": round(update_ms, 2),
@@ -1782,7 +1832,12 @@ async def lifespan(app: FastAPI):
     try:
         radar_tracks.load(await asyncio.to_thread(stats_db.load_radar_tracks))
     except Exception:
-        log.exception("Radar: failed to load the list of radars")
+        log.exception("Radar: failed to load the list of radars; code pins stay as they are")
+    else:
+        try:
+            await _adopt_code_pins()
+        except Exception:
+            log.exception("Radar: failed to move code pins to radars; code pins stay as they are")
 
     _bg_tasks: list[asyncio.Task] = []
     def _bg(coro):
@@ -1932,6 +1987,8 @@ app.include_router(timing_router)
 radar_api._state = radar_state  # type: ignore[attr-defined]
 radar_api._tracks = radar_tracks
 radar_api._beam_origins = beam_origins
+radar_api._on_pins_changed = _refresh_code_pins
+radar_api._code_activity = code_activity
 radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
