@@ -67,13 +67,14 @@ export function buildActiveIids(events) {
 }
 
 function clampMessageFieldSignal(value) {
+  if (value == null) return null
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return null
   return Math.max(MESSAGE_FIELD_SIGNAL_MIN_DBFS, Math.min(0, numeric))
 }
 
 const IID_COLOURS = ['#58a6ff', '#3fb950', '#d29922', '#f78166', '#bc8cff', '#39c5bb', '#ff7b72', '#a5d6ff']
-const DF_COLOURS = {
+export const DF_COLOURS = {
   17: '#388bfd',
   18: '#57a6ff',
   11: '#3fb950',
@@ -102,7 +103,7 @@ export function messageFieldPointColour(ev, colourMode) {
   }
   if (colourMode === 'iid') {
     if (!Number.isInteger(ev.iid)) return '#6e7681'
-    return IID_COLOURS[Math.abs(ev.iid) % IID_COLOURS.length]
+    return IID_COLOURS[ev.iid] ?? `hsl(${(ev.iid * 137.508) % 360}, 76%, 66%)`
   }
   const signalDbfs = clampMessageFieldSignal(ev.signal_dbfs)
   if (signalDbfs == null) return '#6e7681'
@@ -110,4 +111,85 @@ export function messageFieldPointColour(ev, colourMode) {
   const hue = 8 + normalized * 120
   const lightness = 48 + normalized * 16
   return `hsl(${hue}, 85%, ${lightness}%)`
+}
+
+export function fieldFrame(view, renderNowUs, {
+  mode, persistenceUs, trafficFilter, iidFilter = 'all', icao = '', minBearing = 0,
+  maxBearing = 360, maxRange = 0, minSignal = null, maxAge = 0, observedOnly = false,
+}) {
+  const window = selectMessageFieldEvents({ events: view.events, renderNowUs, persistenceUs, trafficFilter })
+  const events = []
+  const iids = new Set()
+  const needBearing = mode.includes('bearing') || minBearing > 0 || maxBearing < 360
+  const needRange = mode.includes('range') || maxRange > 0
+  const needSignal = mode.includes('signal') || minSignal != null
+  const floor = minSignal ?? MESSAGE_FIELD_SIGNAL_MIN_DBFS
+  let strongest = null
+  let rangeMax = 0
+  let missing = 0
+  let outside = 0
+  let inferred = 0
+  let recent = 0
+  for (const ev of window) {
+    if (iidFilter === 'exclude-zero' ? ev.iid === 0 : iidFilter !== 'all' && ev.iid !== iidFilter) continue
+    if (icao && !ev.icao.startsWith(icao)) continue
+    if (observedOnly && (ev.df !== 11 || ev.iid == null)) continue
+    if ((needBearing && !Number.isFinite(ev.bearing_deg)) ||
+        (needRange && !Number.isFinite(ev.range_nm)) ||
+        (needSignal && !Number.isFinite(ev.signal_dbfs)) ||
+        (mode === 'iid-time' && ev.iid == null) ||
+        (maxAge > 0 && ev.position_age_s == null)) {
+      missing++
+      continue
+    }
+    if ((needSignal && (ev.signal_dbfs < floor || ev.signal_dbfs > 0)) ||
+        (maxRange > 0 && ev.range_nm > maxRange) ||
+        (maxAge > 0 && ev.position_age_s > maxAge) ||
+        (needBearing && (ev.bearing_deg < minBearing || ev.bearing_deg > maxBearing))) {
+      outside++
+      continue
+    }
+    events.push(ev)
+    if (ev.arrival_us > renderNowUs - 1_000_000) recent++
+    if (ev.iid != null) {
+      iids.add(ev.iid)
+      if (ev.df === 4 || ev.df === 5) inferred++
+    }
+    if (Number.isFinite(ev.range_nm)) rangeMax = Math.max(rangeMax, ev.range_nm)
+    if (Number.isFinite(ev.signal_dbfs) && (strongest == null || ev.signal_dbfs > strongest)) strongest = ev.signal_dbfs
+  }
+  return { events, renderNowUs, strongest, rangeMax, missing, outside, recent, inferred,
+    iids: [...iids].sort((a, b) => a - b) }
+}
+
+export const MESSAGE_RATE_BINS = 72
+
+export function rateBins(events, axis, min, max, seconds, count = MESSAGE_RATE_BINS) {
+  const bins = new Float64Array(count)
+  for (const ev of events) {
+    const value = axis === 'bearing' ? ev.bearing_deg : ev.range_nm
+    const index = Math.floor((value - min) / (max - min) * count)
+    bins[Math.min(count - 1, index)]++
+  }
+  return bins.map(total => total / seconds)
+}
+
+// Receiver estimates can jump between batches. Advance on the browser's
+// animation timeline, steering gradually toward the requested holdback.
+export function advanceFieldClock(previous, view, now) {
+  const { epoch, nowUs, receivedAtMs } = view
+  if (receivedAtMs == null) return null
+  const target = nowUs + (now - receivedAtMs) * 1000 - MESSAGE_FIELD_RENDER_HOLDBACK_US
+  const elapsed = previous ? (now - previous.now) * 1000 : 0
+  const reset = !previous || previous.epoch !== epoch ||
+    (epoch == null && nowUs < previous.nowUs) || elapsed > 1_000_000
+  let renderNowUs = target
+  if (!reset) {
+    const predicted = previous.renderNowUs + elapsed
+    const error = target - predicted
+    // Limit speed changes to 3%, even when a late packet arrives.
+    const adjustment = Math.max(-0.03, Math.min(0.03, error / 2_000_000))
+    renderNowUs = predicted + elapsed * adjustment
+  }
+  return { epoch, nowUs, now, renderNowUs }
 }

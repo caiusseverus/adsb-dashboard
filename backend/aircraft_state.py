@@ -1674,6 +1674,9 @@ class AircraftState:
         # At 4000 msg/s (dense European airspace) × 15s = 60,000 entries.
         # Needs to cover timing_window_s (up to 10 s) + render holdback (0.65 s) + margin.
         self._timing_events: deque[tuple[int, int, int, int, float | None, int, str, float | None, float | None, int | None]] = deque(maxlen=60_000)
+        # Aligned with _timing_events so other timing consumers retain the
+        # existing ten-field tuples without copying them on every read.
+        self._timing_position_ages: deque[float | None] = deque(maxlen=self._timing_events.maxlen)
         self._timing_seq: int = 0
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
@@ -1930,6 +1933,21 @@ class AircraftState:
 
         events.reverse()
         return events
+
+    def get_message_field_batch(self, since_seq: int, epoch: int | None, limit: int) -> tuple[int, int, int, int, list]:
+        """Read clock, epoch, cursor, gap and event-time position ages atomically."""
+        with self._lock:
+            if (epoch is not None and epoch != self._timing_epoch) or since_seq > self._timing_seq:
+                since_seq = 0
+            events = []
+            for event, age in zip(reversed(self._timing_events), reversed(self._timing_position_ages)):
+                if event[0] <= since_seq or len(events) >= limit:
+                    break
+                events.append((*event, age))
+            now_us, epoch, seq = self.get_timing_now_us(), self._timing_epoch, self._timing_seq
+        events.reverse()
+        skipped = events[0][0] - since_seq - 1 if since_seq and events else 0
+        return now_us, epoch, seq, skipped, events
 
     def get_timing_now_us(self) -> int:
         """Estimate current Beast-relative time from the last primary-stream frame."""
@@ -2653,6 +2671,7 @@ class AircraftState:
         if clock.epoch != self._timing_epoch:
             # Receiver restart: the page starts its window again.
             self._timing_events.clear()
+            self._timing_position_ages.clear()
             self._timing_seq = 0
             self._timing_epoch = clock.epoch
         arrival_us = ticks // TICKS_PER_US
@@ -2670,6 +2689,7 @@ class AircraftState:
         bearing_deg: float | None,
         range_nm: float | None,
         iid: int | None,
+        position_age_s: float | None = None,
     ) -> tuple[int, int] | None:
         """Append a self-contained recent-message timing event for the primary stream."""
         if timing_ref is None:
@@ -2688,6 +2708,7 @@ class AircraftState:
             range_nm,
             iid,
         ))
+        self._timing_position_ages.append(position_age_s)
         return timing_epoch, arrival_us
 
     def _decode(self, raw: bytes, signal: int, now: float, timestamp: int,
@@ -2966,7 +2987,8 @@ class AircraftState:
                 timing_iid = None
         else:
             timing_iid = None
-        self._record_timing_event(timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid)
+        position_age_s = max(0.0, now - ac.last_pos_ts) if _pub_lat is not None and ac.last_pos_ts > 0 else None
+        self._record_timing_event(timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s)
 
         if df == 11 and timing_iid not in (None, 0) and timing_ref is not None:
             return (timing_ref[2], timing_iid, icao, raw_signal_to_dbfs(signal))

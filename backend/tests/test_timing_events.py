@@ -179,3 +179,94 @@ def test_timing_page_http_fallback_supplies_events_and_requested_interrogator_wi
     assert packet["interrogators"]["lanes"] == [
         {"iid": 7, "arrivals_us": [0], "latest_icao": "ABC123"}
     ]
+
+
+def test_message_field_http_metadata_tracks_gaps_positions_and_restarts(monkeypatch):
+    import timing
+
+    state = AircraftState()
+    monkeypatch.setattr(router, "_state", state, raising=False)
+    monkeypatch.setattr(timing, "_MAX_EVENTS", 2)
+
+    def append(timestamp, age):
+        ref = state._timing_arrival_ref(timestamp, None)
+        state._record_timing_event(ref, 11, 7, 18, "ABC123", 0, 0, 0, age)
+
+    append(480_000_000, None)
+    first = asyncio.run(timing_events(0, message_field=True))
+    assert first["events"][0][10] is None
+    assert first["skipped"] == first["sampled_out"] == 0
+    for index, age in enumerate((1.5, 0.0, 2.25), 1):
+        append(480_000_000 + index * 12, age)
+    packet = asyncio.run(timing_events(first["seq"], message_field=True, epoch=first["epoch"]))
+    assert packet["skipped"] == 1
+    assert packet["seq"] == 4
+    assert [event[9:] for event in packet["events"]] == [[0, 0.0], [0, 2.25]]
+    assert all(len(event) == 10 for event in asyncio.run(timing_events(0))["events"])
+
+    append(12_000_000, 3.5)
+    restarted = asyncio.run(timing_events(1, message_field=True, epoch=first["epoch"]))
+    assert restarted["epoch"] != first["epoch"]
+    assert restarted["seq"] == 1
+    assert [event[10] for event in restarted["events"]] == [3.5]
+    monkeypatch.setattr(timing, "_TIMING_STREAM_ID", "another-process")
+    new_process = asyncio.run(timing_events(1, message_field=True, epoch=restarted["epoch"]))
+    assert new_process["epoch"] != restarted["epoch"]
+    assert new_process["events"] == restarted["events"]
+
+
+def test_timing_websocket_opt_in_reports_sampling_and_preserves_default(monkeypatch):
+    import json
+    import main
+
+    state = AircraftState()
+    monkeypatch.setattr(main, "state", state)
+    monkeypatch.setattr(main, "_TIMING_WS_MAX_SENT_EVENTS", 2)
+    for index in range(6):
+        ref = state._timing_arrival_ref(12_000_000 + index * 12, None)
+        state._record_timing_event(ref, 11, 7, 18, "ABC123", 0, 0, 0, index)
+
+    class Socket:
+        def __init__(self, params):
+            self.query_params = params
+
+        async def accept(self):
+            pass
+
+        async def send_text(self, data):
+            self.sent = json.loads(data)
+            raise main.WebSocketDisconnect()
+
+    default = Socket({})
+    asyncio.run(main.timing_websocket_endpoint(default))
+    assert set(default.sent) == {"now_us", "events"}
+    assert [len(event) for event in default.sent["events"]] == [10, 10]
+
+    field = Socket({"message_field": "1"})
+    asyncio.run(main.timing_websocket_endpoint(field))
+    assert field.sent["seq"] == 6
+    assert field.sent["skipped"] == 0
+    assert field.sent["sampled_out"] == 4
+    assert [event[10] for event in field.sent["events"]] == [0, 3]
+    assert [event[:10] for event in field.sent["events"]] == default.sent["events"]
+
+    monkeypatch.setattr(main, "_TIMING_WS_BATCH_LIMIT", 2)
+    resumed = Socket({"message_field": "1", "epoch": field.sent["epoch"], "since_seq": "2"})
+    asyncio.run(main.timing_websocket_endpoint(resumed))
+    assert resumed.sent["skipped"] == 2
+    assert resumed.sent["sampled_out"] == 0
+    assert [event[0] for event in resumed.sent["events"]] == [5, 6]
+
+
+def test_message_field_age_is_captured_at_decode_not_read_time(monkeypatch):
+    import aircraft_state
+
+    monkeypatch.setattr(aircraft_state, "_NATIVE_DECODE", True)
+    state = AircraftState()
+    ac = Aircraft(icao="ABC123", lat=51.5, lon=-0.1, range_nm=12.3, bearing_deg=182.0,
+                  last_pos_ts=90.25, pos_reliable_odd=2.0, pos_reliable_even=2.0, pos_global=True)
+    state._aircraft[ac.icao] = ac
+    state._decode(bytes(7), 42, 100, 12_000_000, native_decoded={"df": 11, "addr": 0xABC123, "iid": 0})
+    ac.last_pos_ts = 123.0
+    _, _, _, _, events = state.get_message_field_batch(0, None, 10)
+    assert events[0][7:] == (182.0, 12.3, 0, 9.75)
