@@ -151,7 +151,20 @@ def test_a_worker_message_reaches_the_list():
     assert (row["fits"], row["first_seen"], row["last_seen"], row["confirmed"]) == (1, 1000.25, 1000.25, False)
 
 
-@pytest.mark.parametrize("changes", [{"la": math.nan}, {"la": 91.0}, {"lo": -181.0}, {"p": 0.0}, {"ts": math.inf}])
+def test_a_fit_keeps_its_evidence_when_the_worker_sends_it(db):  # noqa: F811
+    tracks = RadarTracks()
+    tracks.on_site_fit(message(ls=0.0083, hk=1.4))
+    tracks.on_site_fit(message(ts=2000.0))  # an older worker sends none
+    tracks.save(db.save_radar_tracks)
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+
+    recent = after.detail(1)["recent"]
+    assert [(f["loss_s"], f["halves_km"]) for f in recent] == [(0.0083, 1.4), (None, None)]
+    assert after.snapshot()[0]["median_loss_s"] == 0.0083
+
+
+@pytest.mark.parametrize("changes", [{"la": math.nan}, {"la": 91.0}, {"lo": -181.0}, {"p": 0.0}, {"ts": math.inf}, {"ls": math.nan}, {"hk": -1.0}])
 def test_an_impossible_fit_is_refused(changes):
     tracks = RadarTracks()
     with pytest.raises(ValueError):
@@ -573,3 +586,26 @@ def test_a_fingerprint_without_a_radar_is_dropped_and_a_bad_one_refused():
     ):
         with pytest.raises(ValueError):
             tracks.on_fingerprint(fingerprint(**bad))
+
+
+def pinned_away(*, north_km, spread_km=0.1, loss_s=0.008, times=5):
+    """A radar fitted ``north_km`` north of its pin, its fits ``spread_km`` either side."""
+    tracks = RadarTracks()
+    for n in range(times):
+        lat = WEST[1] + (north_km + (spread_km if n % 2 else -spread_km)) / 111.2
+        tracks.add(14, Fit(1000.0 + n, WEST[0], lat, WEST[2], 2000, loss_s))
+    tracks._tracks[0].pin = Pin(WEST[1], WEST[2], "the head next door")
+    return tracks.overview()[0]["pin"]
+
+
+@pytest.mark.parametrize("changes, elsewhere", [
+    ({"north_km": 1.9}, True),                    # good, tight fits clearly off the pin
+    ({"north_km": 1.0}, False),                   # as close as correctly pinned radars sit
+    ({"north_km": 1.9, "spread_km": 1.2}, False), # the fits scatter as far as the pin is off
+    ({"north_km": 1.9, "loss_s": 0.030}, False),  # poor fits are no evidence against a pin
+    ({"north_km": 1.9, "loss_s": None}, True),    # saved fits without their evidence still count
+    ({"north_km": 1.9, "times": 2}, False),       # not confirmed yet
+])
+def test_good_fits_away_from_a_pin_are_flagged(changes, elsewhere):
+    pin = pinned_away(**changes)
+    assert pin["agrees"] and pin["fits_elsewhere"] == elsewhere
