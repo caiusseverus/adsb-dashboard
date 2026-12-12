@@ -112,6 +112,7 @@ type SyncState struct {
 	SyncQuality                                   float64 // 0.0–1.0 from rotation model status
 	SyncJitterDeg                                 float64 // 1-sigma jitter estimate from residual EMA
 	ResidualEMA                                   float64 // EMA of |circular residual| degrees
+	AcceptedResidualEMA                           float64 // as ResidualEMA, over accepted frames only
 	NSyncFrames                                   int     // accepted frame count
 	NRejectedFrames                               int     // rejected frame count
 	LastResidualDeg                               float64
@@ -456,6 +457,7 @@ func NewSyncState(iid uint8, periodS, epochUS, phaseOffsetDeg, quality float64) 
 		SyncQuality:                      quality,
 		SyncJitterDeg:                    5.0,
 		ResidualEMA:                      5.0,
+		AcceptedResidualEMA:              5.0,
 		NSyncFrames:                      1,
 		Holdover:                         false,
 		LastUpdated:                      rcclock.Now(),
@@ -2072,6 +2074,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.SyncQuality = quality
 	s.SyncJitterDeg = clamp(newResidualEMA, 1.5, 15.0)
 	s.ResidualEMA = newResidualEMA
+	s.AcceptedResidualEMA = (1.0-residualEMAAlpha)*s.AcceptedResidualEMA + residualEMAAlpha*absResidual
 	s.NSyncFrames++
 	s.LastResidualDeg = residual
 	s.Holdover = false

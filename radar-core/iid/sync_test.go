@@ -2300,3 +2300,20 @@ func TestDF11VerificationWrongSignCandidateDoesNotPass(t *testing.T) {
 		t.Fatal("candidate should not verify better with wrong-sign delta")
 	}
 }
+
+func TestARejectedFrameLeavesTheAcceptedResidualAlone(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0, 0, 1.0)
+	if !s.UpdateEpoch(4e6, 1, 4.0, 1.0, 5, 1.0, 0xABCDEF) {
+		t.Fatalf("on-time frame rejected: %s", s.LastUpdateEpochRejectReason)
+	}
+	accepted, overall := s.AcceptedResidualEMA, s.ResidualEMA
+	if s.UpdateEpoch(8e6, 120, 4.0, 1.0, 5, 1.0, 0xABCDEF) {
+		t.Fatal("a frame 120 degrees off was accepted")
+	}
+	if s.ResidualEMA <= overall {
+		t.Fatalf("the overall average did not count the outlier: %.1f -> %.1f", overall, s.ResidualEMA)
+	}
+	if s.AcceptedResidualEMA != accepted {
+		t.Fatalf("the accepted average moved on a rejected frame: %.1f -> %.1f", accepted, s.AcceptedResidualEMA)
+	}
+}
