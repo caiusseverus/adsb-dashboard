@@ -2317,3 +2317,17 @@ func TestARejectedFrameLeavesTheAcceptedResidualAlone(t *testing.T) {
 		t.Fatalf("the accepted average moved on a rejected frame: %.1f -> %.1f", accepted, s.AcceptedResidualEMA)
 	}
 }
+
+func TestTheRejectHistoryForgetsAircraftThatLeft(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0, 0, 1.0)
+	for i := range 500 {
+		s.markICAORejectLocked(uint32(0x400000+i), 1000, "test")
+	}
+	s.markICAORejectLocked(0xABCDEF, 1000+suspiciousRejectWindowS+1, "test")
+	if len(s.icaoRejectHistory) != 1 {
+		t.Fatalf("%d aircraft kept, want only the one rejected inside the window", len(s.icaoRejectHistory))
+	}
+	if len(s.icaoRejectHistory[0xABCDEF]) != 1 {
+		t.Fatal("the current aircraft's reject was lost")
+	}
+}
