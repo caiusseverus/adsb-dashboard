@@ -30,7 +30,6 @@ import (
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	rcexport "github.com/caiusseverus/adsb-dashboard/radar-core/export"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/fm"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/ingest"
@@ -164,7 +163,7 @@ func main() {
 	go engine.runBurstExpiryTicker(stop)
 	go engine.runHealthTicker(stop)
 	go engine.runPositionPruneTicker(stop)
-	go engine.runFMWorker(stop)
+	engine.runSiteSearch(stop)
 	go engine.runSnapshotWorker(stop)
 	engine.startPprofServer(stop)
 
@@ -205,10 +204,6 @@ type engine struct {
 	builders                   map[uint8]*burst.Builder     // per IID; mutation guarded by burstMu
 	states                     map[uint8]*iid.IIDState      // per IID; thread-safe via IIDState.mu
 	accumulators               map[uint8]*frame.Accumulator // per IID; mutation guarded by burstMu
-	fmState                    *fm.State
-	fmQueue                    chan *protocol.FrameReady
-	siteTrace                  *siteAcquisitionTrace
-	siteFit                    *siteFitShadow
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
 	fitOrigins                 map[uint8]fitOrigin          // guarded by burstMu
@@ -238,8 +233,6 @@ type engine struct {
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
 	framesEmitted atomic.Uint64
-	fmDrops       atomic.Uint32
-	fmBusyNS      atomic.Int64
 
 	snapshotStatusRequestsReceived   atomic.Uint64
 	snapshotStatusRequestsCoalesced  atomic.Uint64
@@ -276,22 +269,14 @@ func newEngine() *engine {
 		siteFamilies.sendPrint = writer.SendRadarFingerprint
 		siteFamilies.sendStatus = writer.SendSearchStatus
 	}
-	var siteFit *siteFitShadow
 	if siteFamilies.fits() {
 		siteFamilies.send = writer.SendSiteFit
-	} else {
-		// One fit per IID mixes the radars on it, so run it only without the others.
-		siteFit = newSiteFitShadow(siteFitPath)
 	}
 	return &engine{
 		writer:                     writer,
 		builders:                   make(map[uint8]*burst.Builder),
 		states:                     make(map[uint8]*iid.IIDState),
 		accumulators:               make(map[uint8]*frame.Accumulator),
-		fmState:                    fm.NewState(rcconfig.Get().ReceiverLat, rcconfig.Get().ReceiverLon, rcconfig.Get().HasReceiver),
-		fmQueue:                    make(chan *protocol.FrameReady, 256),
-		siteTrace:                  configuredSiteAcquisitionTrace(os.Getenv("RADAR_CORE_SITE_TRACE_PATH"), os.Getenv("RADAR_CORE_SITE_TRACE_IIDS")),
-		siteFit:                    siteFit,
 		siteFamilies:               siteFamilies,
 		fitOrigins:                 map[uint8]fitOrigin{},
 		radarLists:                 map[uint8][]listedRadar{},
@@ -444,11 +429,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	b, ok := e.builders[msg.IID]
 	if !ok {
-		traceIID := e.siteTrace.enabledFor(msg.IID)
 		b = burst.NewBuilderWithDiagnostics(msg.IID, e.syncDeepDiagnosticsEnabled || e.exports != nil)
-		if traceIID {
-			b.EnableRawReplyTrace()
-		}
 		if e.siteFamilies != nil {
 			b.EnableReplyGaps()
 		}
@@ -462,15 +443,11 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	acc, ok := e.accumulators[msg.IID]
 	if !ok {
 		acc = frame.New(msg.IID, e.writer, e.positions)
-		if e.siteTrace.enabledFor(msg.IID) {
-			acc.EnableFamilyTrace()
-		}
 		acc.SetFrameReadyOutputEnabled(rcconfig.Get().FrameReadyOutputEnabled)
 		acc.ObserveStage = e.profiler.Observe
 		acc.OnFrameEmitted = func(frameMsg *protocol.FrameReady) {
 			e.framesEmitted.Add(1)
 			e.recordSweepFrame(frameMsg)
-			e.enqueueFMFrame(frameMsg)
 		}
 		e.accumulators[msg.IID] = acc
 	}
@@ -528,13 +505,6 @@ func (e *engine) processFiredBursts(
 	for i := range fired {
 		f := &fired[i]
 		tBurst := time.Now()
-		var trace *frame.BurstTraceContext
-		if e.siteTrace.enabledFor(s.IID) {
-			trace = &frame.BurstTraceContext{
-				Before: s.VerifiedFrameTimingForTrace(),
-				Burst:  *f,
-			}
-		}
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
 		verdict, matchedPeriodS := burstUnknown, 0.0
@@ -584,7 +554,7 @@ func (e *engine) processFiredBursts(
 			f.SignalDBFS,
 			s.FrameStateSnapshot(f.ICAO),
 			ctx.position,
-			trace,
+			nil,
 		)
 		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
 		tExport := time.Now()
@@ -1010,24 +980,7 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 			e.states[iidNum] = s
 		}
 		e.mapMu.Unlock()
-		previousBase := s.BasePeriodSnapshot()
-		if s.SetBasePeriod(period) {
-			_, _, siteGeneration := e.fmState.BeamOrigin(iidNum, 0)
-			familyChanged := previousBase > 0 &&
-				math.Abs(period-previousBase) > 0.01*math.Max(period, previousBase)
-			if siteGeneration == 0 || familyChanged {
-				e.fmState.Reset(iidNum)
-			}
-			if familyChanged {
-				e.siteFit.clear(iidNum)
-			}
-			if familyChanged && siteGeneration != 0 {
-				e.writer.SendFMState(&protocol.FMState{
-					MsgType: protocol.MsgFMState, IID: iidNum,
-					Quality: "family_changed", ConfigEpoch: siteGeneration,
-				})
-			}
-		}
+		s.SetBasePeriod(period)
 		e.emitIIDState(iidNum, s, 0)
 		slog.Info("radar-core: IID DF base period updated", "iid", iidNum, "base_period_s", period)
 		return
@@ -1047,9 +1000,6 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 			accumulator.SetFrameReadyOutputEnabled(cfg.FrameReadyOutputEnabled)
 		}
 		e.mapMu.RUnlock()
-	}
-	if cfg.HasReceiver {
-		e.fmState.SetReceiver(cfg.ReceiverLat, cfg.ReceiverLon)
 	}
 	slog.Info("radar-core: config updated", "key", msg.Key)
 }
@@ -1090,15 +1040,6 @@ func (e *engine) restoreVerifiedModel(msg *protocol.ConfigUpdate) {
 	}
 	if period, ok := value("verified_period_s"); ok {
 		state.RestoreVerifiedRate(base, period)
-	}
-	lat, hasLat := value("lat")
-	lon, hasLon := value("lon")
-	cep, hasCEP := value("cep_m")
-	at, hasTimestamp := value("site_verified_at")
-	inliers, _ := value("site_inliers")
-	if hasLat && hasLon && hasCEP && hasTimestamp &&
-		e.fmState.RestoreSite(iidNum, lat, lon, cep, at, int(inliers)) {
-		e.writer.SendFMState(e.fmState.Snapshot(iidNum))
 	}
 	e.emitIIDState(iidNum, state, 0)
 }
@@ -2003,60 +1944,6 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 				"centroid_history_cap_hits_total": accDiag.CentroidHistoryCapHitsTotal,
 			}
 		}
-		if fmState, estimates := e.fmState.SnapshotDetails(iidNum); fmState != nil {
-			iidPayload["forward_model"] = map[string]interface{}{
-				"has_position":   fmState.CentroidAvailable,
-				"lat":            fmState.CentroidLat,
-				"lon":            fmState.CentroidLon,
-				"cep_m":          fmState.CentroidCEPM,
-				"source":         "go_frame_accumulation",
-				"n_observations": fmState.CentroidInliers,
-				"window_s":       0.0,
-				"updated_ts":     fmState.UpdatedAt,
-				"last_run":       map[string]interface{}{"ts": fmState.UpdatedAt, "success": fmState.LastFrameSuccess, "stage": fmState.LastSolveStatus, "reason": fmState.LastFrameReason, "source": "go_frame_accumulation", "lat": fmState.CentroidLat, "lon": fmState.CentroidLon, "cep_m": fmState.CentroidCEPM},
-			}
-			iidPayload["frame_position_pipeline"] = map[string]interface{}{
-				"frames_reaching_solver":           fmState.FramesReachingSolver,
-				"solver_success":                   fmState.SolverSuccess,
-				"candidate_positions":              fmState.CandidatePositions,
-				"solver_no_candidate":              fmState.SolverNoCandidate,
-				"accumulation_rejected":            fmState.AccumulationRejected,
-				"accumulation_rejection_reasons":   fmState.AccumulationRejectionReasons,
-				"accumulation_accepted":            fmState.AccumulationAccepted,
-				"accumulation_acceptance_tiers":    fmState.AccumulationAcceptanceTiers,
-				"accumulation_written":             fmState.AccumulationWritten,
-				"storage_errors":                   0,
-				"last_rejection_reason":            fmState.LastRejectionReason,
-				"last_admission_tier":              fmState.LastAdmissionTier,
-				"accumulated_frame_positions":      fmState.AccumulatedFramePositions,
-				"centroid_available":               fmState.CentroidAvailable,
-				"centroid_rejection_counts":        fmState.CentroidRejectionCounts,
-				"centroid_inliers":                 fmState.CentroidInliers,
-				"centroid_stage0_survivors":        fmState.CentroidStage0Survivors,
-				"last_ambiguity_same_lobe_bypass":  fmState.LastAmbiguitySameLobeBypass,
-				"last_cluster_member_count":        fmState.LastClusterMemberCount,
-				"last_second_cluster_member_count": fmState.LastSecondClusterMemberCount,
-				"last_support_dominance_ratio":     fmState.LastSupportDominanceRatio,
-				"last_pairwise_rms_deg":            fmState.LastPairwiseRMSDeg,
-			}
-			if len(estimates) > 0 {
-				framePositions := make([]map[string]interface{}, 0, len(estimates))
-				for _, est := range estimates {
-					framePositions = append(framePositions, map[string]interface{}{
-						"frame_index":         est.FrameIndex,
-						"sweep_start_us":      est.SweepStartUS,
-						"lat":                 est.Lat,
-						"lon":                 est.Lon,
-						"cep_km":              est.CEPKM,
-						"n_contributing_arcs": est.NContributingArcs,
-						"azimuth_spread_deg":  est.AzimuthSpreadDeg,
-						"weight":              est.Weight,
-						"centroid_membership": est.CentroidMembership,
-					})
-				}
-				iidPayload["frame_positions"] = framePositions
-			}
-		}
 		iidsPayload[key] = iidPayload
 	}
 	payload["iids"] = iidsPayload
@@ -2115,8 +2002,6 @@ func (e *engine) onResetIID(msg *protocol.ResetIID) {
 	if aOK {
 		a.Reset()
 	}
-	e.fmState.Reset(msg.IID)
-	e.siteFit.clear(msg.IID)
 	e.siteFamilies.clear(msg.IID)
 	if e.exports != nil {
 		e.exports.ResetIID(msg.IID)
@@ -3135,53 +3020,11 @@ func snapQualityEffectiveValue(snap *iid.DebugSnapshot) *float64 {
 	return &snap.GoDiagnosticQualityEffectiveValue
 }
 
-// enqueueFMFrame hands a frame to the solver without blocking ingest.
-func (e *engine) enqueueFMFrame(frameMsg *protocol.FrameReady) {
-	select {
-	case e.fmQueue <- frameMsg:
-	default:
-		e.fmDrops.Add(1)
-		slog.Warn("radar-core: FM queue full; dropping frame", "iid", frameMsg.IID, "frame", frameMsg.FrameIndex)
-	}
-}
-
-func (e *engine) runFMWorker(stop <-chan struct{}) {
-	if e.siteTrace != nil {
-		go e.runSiteTraceExport(stop)
-	}
-	if e.siteFit != nil {
-		go e.siteFit.run(stop)
-	}
+// runSiteSearch runs the radar search and its status reports until stop.
+func (e *engine) runSiteSearch(stop <-chan struct{}) {
 	if e.siteFamilies != nil {
 		go e.siteFamilies.run(stop)
 		go e.siteFamilies.runStatus(stop)
-	}
-	for {
-		select {
-		case <-stop:
-			return
-		case frameMsg := <-e.fmQueue:
-			tBusy := time.Now()
-			var receiver *fm.ReceiverGeometry
-			traced := e.siteTrace.enabledFor(frameMsg.IID)
-			if traced || e.siteFit != nil {
-				receiver = new(fm.ReceiverGeometry)
-			}
-			frameResult, state := e.fmState.ProcessFrameWithReceiver(frameMsg, receiver)
-			if receiver != nil && frameResult != nil {
-				if traced {
-					e.siteTrace.record(frameMsg, frameResult, *receiver)
-				}
-				e.siteFit.add(frameMsg, *receiver, time.Now())
-			}
-			if frameResult != nil {
-				e.writer.SendFMFrameResult(frameResult)
-			}
-			if state != nil {
-				e.writer.SendFMState(state)
-			}
-			e.fmBusyNS.Add(int64(time.Since(tBusy)))
-		}
 	}
 }
 
@@ -3304,9 +3147,6 @@ func (e *engine) buildHealth() *protocol.Health {
 		EventsIn:                         e.eventsIn.Load(),
 		BurstsFired:                      e.burstsFired.Load(),
 		FramesEmitted:                    e.framesEmitted.Load(),
-		QueueDepth:                       uint16(len(e.fmQueue)),
-		DropCount:                        e.fmDrops.Load(),
-		SolverBusyS:                      time.Duration(e.fmBusyNS.Load()).Seconds(),
 		ActiveIIDs:                       uint8(activeIIDs),
 		SnapshotStatusRequestsReceived:   e.snapshotStatusRequestsReceived.Load(),
 		SnapshotStatusRequestsCoalesced:  e.snapshotStatusRequestsCoalesced.Load(),

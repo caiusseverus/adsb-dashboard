@@ -295,14 +295,14 @@ func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
 
 func TestEngineFitsEachCodeOnceAndReportsRadars(t *testing.T) {
 	e := newEngine()
-	if e.siteFit != nil || !e.siteFamilies.fits() || e.siteFamilies.send == nil {
-		t.Fatal("by default, with no log, expected only fits per radar, reported to the backend")
+	if !e.siteFamilies.fits() || e.siteFamilies.send == nil {
+		t.Fatal("by default, with no log, expected fits per radar, reported to the backend")
 	}
 	t.Setenv("RADAR_CORE_SITE_FIT_PATH", filepath.Join(t.TempDir(), "fit.ndjson"))
 	t.Setenv("RADAR_CORE_SITE_FIT_FAMILIES", "0")
 	e = newEngine()
-	if e.siteFit == nil || e.siteFamilies.fits() {
-		t.Fatal("with the search off and a log, expected one fit per IID")
+	if e.siteFamilies.fits() {
+		t.Fatal("with the search off, expected no fits at all")
 	}
 }
 

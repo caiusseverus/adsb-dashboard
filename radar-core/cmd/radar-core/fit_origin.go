@@ -82,7 +82,7 @@ func (e *engine) setFitOrigin(msg *protocol.ConfigUpdate) {
 }
 
 // beamOrigin is the radar position the refined model measures bearings from:
-// the fit origin while the IID follows its radar, else the solved site.
+// the fit origin while the IID follows its radar, else none (generation 0).
 func (e *engine) beamOrigin(s *iid.IIDState, wallTS float64) iid.BeamOrigin {
 	if lane, ok := e.laneStates[s]; ok {
 		return lane.origin
@@ -93,6 +93,5 @@ func (e *engine) beamOrigin(s *iid.IIDState, wallTS float64) iid.BeamOrigin {
 		}
 		return iid.BeamOrigin{Lat: origin.lat, Lon: origin.lon, Generation: origin.generation}
 	}
-	lat, lon, generation := e.fmState.BeamOrigin(s.IID, wallTS)
-	return iid.BeamOrigin{Lat: lat, Lon: lon, Generation: generation}
+	return iid.BeamOrigin{}
 }

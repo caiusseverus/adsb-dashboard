@@ -772,49 +772,6 @@ func TestMaybeObserveDF11VerificationExcludesStalePosition(t *testing.T) {
 	}
 }
 
-func TestBasePeriodConfigUpdateInvalidatesAccumulatedFMState(t *testing.T) {
-	e := newEngine()
-	e.fmState.ProcessFrame(&protocol.FrameReady{
-		MsgType: protocol.MsgFrameReady,
-		IID:     7,
-	})
-	if e.fmState.Snapshot(7) == nil {
-		t.Fatal("expected precondition FM state")
-	}
-
-	e.onConfigUpdate(&protocol.ConfigUpdate{
-		MsgType: protocol.MsgConfigUpdate,
-		Key:     "IID_BASE_PERIOD_S:7",
-		Value:   4.0,
-	})
-
-	if e.fmState.Snapshot(7) != nil {
-		t.Fatal("base-period change retained accumulated FM state")
-	}
-
-	e.fmState.ProcessFrame(&protocol.FrameReady{
-		MsgType: protocol.MsgFrameReady,
-		IID:     7,
-	})
-	e.onConfigUpdate(&protocol.ConfigUpdate{
-		MsgType: protocol.MsgConfigUpdate,
-		Key:     "IID_BASE_PERIOD_S:7",
-		Value:   4.0,
-	})
-	if e.fmState.Snapshot(7) == nil {
-		t.Fatal("unchanged base-period update reset FM state")
-	}
-
-	e.onConfigUpdate(&protocol.ConfigUpdate{
-		MsgType: protocol.MsgConfigUpdate,
-		Key:     "IID_BASE_PERIOD_S:7",
-		Value:   4.1,
-	})
-	if e.fmState.Snapshot(7) != nil {
-		t.Fatal("material base-period change retained FM state")
-	}
-}
-
 func BenchmarkBuildSnapshotPayloadStatus(b *testing.B) {
 	e := newEngine()
 	s := iid.NewIIDState(7)
