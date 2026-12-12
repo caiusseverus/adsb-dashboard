@@ -145,6 +145,11 @@ type familyShadow struct {
 	send  func(*protocol.SiteFit) // reports usable fits; nil when nobody listens
 	// sendPrint reports each radar's fingerprint after a search; nil when nobody listens.
 	sendPrint func(*protocol.RadarFingerprint)
+	// The backend's radars on each code, and the codes settled on them; see
+	// search_pace.go.
+	known   map[uint8]knownRadars
+	settled map[uint8]bool
+	cpu     hostCPU // touched only by run
 }
 
 type familyRecord struct {
@@ -184,7 +189,10 @@ func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 		}
 		path = ""
 	}
-	return &familyShadow{path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{}}
+	return &familyShadow{
+		path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
+		known: map[uint8]knownRadars{}, settled: map[uint8]bool{}, cpu: hostCPU{path: "/proc/stat"},
+	}
 }
 
 // fits reports whether sites are fitted, not only patterns learned.
@@ -334,7 +342,8 @@ func interpolate(fixes []famFix, t float64) (lat, lon float64, ok bool) {
 	return a.lat + f*(b.lat-a.lat), a.lon + f*(b.lon-a.lon), true
 }
 
-// due returns the IID with enough bursts that has waited longest.
+// due returns the IID with enough bursts that has waited longest, one not
+// settled on its known radars first.
 func (s *familyShadow) due(now time.Time) (uint8, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -344,8 +353,7 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 		if len(state.bursts) < famMinBursts || now.Before(state.nextDue) {
 			continue
 		}
-		if found == nil || state.nextDue.Before(found.nextDue) ||
-			(state.nextDue.Equal(found.nextDue) && iid < chosen) {
+		if found == nil || s.dueBefore(iid, state, chosen, found) {
 			chosen, found = iid, state
 		}
 	}
@@ -354,6 +362,18 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 	}
 	found.nextDue = now.Add(famInterval)
 	return chosen, true
+}
+
+// dueBefore says whether code a goes before code b: unsettled first, then the
+// one that has waited longest, then the lower code. The caller holds s.mu.
+func (s *familyShadow) dueBefore(a uint8, sa *familyIID, b uint8, sb *familyIID) bool {
+	if s.settled[a] != s.settled[b] {
+		return !s.settled[a]
+	}
+	if !sa.nextDue.Equal(sb.nextDue) {
+		return sa.nextDue.Before(sb.nextDue)
+	}
+	return a < b
 }
 
 // snapshot resolves the IID's recent bursts to positions, in time order. It
@@ -398,6 +418,13 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 		bursts[i] = sitefit.BurstTime{ICAO: o.ICAO, T: o.T}
 	}
 	families := sitefit.FindFamilies(bursts, famMaxFamilies)
+	periods := make([]float64, len(families))
+	for i, family := range families {
+		periods[i] = family.PeriodS
+	}
+	s.mu.Lock()
+	s.settleLocked(iid, periods, now)
+	s.mu.Unlock()
 	queued := make([]bool, len(families))
 	for i, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
@@ -602,7 +629,7 @@ func (s *familyShadow) run(stop <-chan struct{}) {
 		}
 		wait = siteFitPoll
 		if took := s.step(time.Now()); took > 0 {
-			wait = max(wait, siteFitIdleFactor*took)
+			wait = max(wait, time.Duration(searchIdleFactor(s.cpu.freeShare())*float64(took)))
 		}
 	}
 }

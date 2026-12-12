@@ -705,3 +705,13 @@ def test_radar_lists_mark_the_radar_each_codes_timing_follows():
     assert RadarListUpdates(tracks).all()["IID_RADARS:14"]["radars"] == [
         {k: v for k, v in radar.items() if k != "timing"} for radar in radars
     ], "without origins from the list, nothing is marked"
+
+
+def test_radar_lists_count_each_codes_tentative_radars():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST).id = 1
+    tracks.add(14, fit(EAST, 1000.0)).id = 2
+    tracks.add(9, fit(WEST, 1000.0)).id = 3
+    lists = RadarListUpdates(tracks).all()
+    assert lists["IID_RADARS:14"]["tentative"] == 1 and [r["id"] for r in lists["IID_RADARS:14"]["radars"]] == [1]
+    assert lists["IID_RADARS:9"] == {"radars": [], "tentative": 1}, "a code with only tentative radars is listed too"

@@ -35,6 +35,9 @@ func (e *engine) setRadarList(msg *protocol.ConfigUpdate) {
 	}
 	iidNum := uint8(number)
 	radars := parseRadarList(msg.Value)
+	if e.siteFamilies != nil {
+		e.siteFamilies.setKnown(iidNum, knownFromList(msg.Value, radars))
+	}
 	if len(radars) == 0 {
 		if _, had := e.radarLists[iidNum]; had {
 			delete(e.radarLists, iidNum)
@@ -84,4 +87,18 @@ func field(value interface{}, key string) interface{} {
 		return fields[key]
 	}
 	return nil
+}
+
+// knownFromList is what a radar list tells the search about a code; nil if
+// the list was cleared.
+func knownFromList(value interface{}, radars []listedRadar) *knownRadars {
+	if value == nil {
+		return nil
+	}
+	tentative, _ := numericConfigValue(field(value, "tentative"))
+	known := &knownRadars{tentative: int(max(0, tentative))}
+	for _, radar := range radars {
+		known.periods = append(known.periods, radar.periodS)
+	}
+	return known
 }
