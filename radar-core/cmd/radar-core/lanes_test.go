@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +160,34 @@ func TestLanesFollowTheRadarList(t *testing.T) {
 	list(main)
 	if _, ok := e.lanes[7]; ok || len(e.laneStates) != 0 {
 		t.Fatal("a radar no longer listed loses its lane")
+	}
+}
+
+func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
+	e := playTwoRadars(t, 300, true)
+	path := filepath.Join(t.TempDir(), "site-fit.ndjson")
+	e.siteFamilies = newFamilyShadow(path, "1", nil)
+	e.lanesLogged = time.Time{}
+	e.analyseLanes(rcclock.Now())
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]laneRecord{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var r laneRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Kind == "lane" && r.IID == 7 {
+			got[r.Radar] = r
+		}
+	}
+	lane, own := got[2], got[0]
+	if len(got) != 2 || !lane.Sync || lane.Bursts == 0 || lane.SyncPeriodS == nil || !own.Sync || own.SyncPeriodS == nil {
+		t.Fatalf("want radar 2's lane and the code's own sync, both synced: %+v", got)
+	}
+	if math.Abs(*lane.SyncPeriodS-laneOther.periodS) > 0.002 || math.Abs(*own.SyncPeriodS-laneMain.periodS) > 0.002 {
+		t.Fatalf("periods: lane %.4f, own %.4f", *lane.SyncPeriodS, *own.SyncPeriodS)
 	}
 }
