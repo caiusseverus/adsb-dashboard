@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { createAviationMap } from '../utils/aviationMap'
+import { maplibreGL } from '@maplibre/maplibre-gl-leaflet'
+import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap } from '../utils/typeGroups'
@@ -244,8 +245,15 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       subdomains: 'abc',
       maxZoom: 17,
     })
-    const aviationLayer = createAviationMap(map).addTo(map)
-    L.control.layers({ Aviation: aviationLayer, Dark: darkLayer, Street: streetLayer, Terrain: topoLayer }, {}, { position: 'topleft' }).addTo(map)
+    const layers = {}
+    if (document.createElement('canvas').getContext('webgl2')) {
+      for (const name of ['Dark', 'Fiord', 'Positron', 'Bright', 'Liberty']) {
+        layers[name] = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${name.toLowerCase()}` })
+      }
+    }
+    Object.assign(layers, { 'OSM Dark': darkLayer, Street: streetLayer, Terrain: topoLayer })
+    ;(layers.Dark ?? darkLayer).addTo(map)
+    L.control.layers(layers, {}, { position: 'topleft' }).addTo(map)
     mapRef.current = map
     const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
     observer.observe(mountRef.current)
