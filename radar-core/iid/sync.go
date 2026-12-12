@@ -255,6 +255,7 @@ type SyncState struct {
 	df11VerificationLastCapacityHitEpochUS        float64
 	df11VerificationSummaryDirty                  bool
 	icaoRejectHistory                             map[uint32][]float64
+	icaoRejectSweptS                              float64 // when icaoRejectHistory was last swept of departed aircraft
 	icaoSuspiciousUntil                           map[uint32]float64
 	slopeHistory                                  []float64
 	FitEpochResetCountByReason                    map[string]uint64
@@ -2370,6 +2371,16 @@ func (s *SyncState) markICAORejectLocked(icao uint32, nowS float64, reason strin
 		h = h[idx:]
 	}
 	s.icaoRejectHistory[icao] = h
+	if nowS-s.icaoRejectSweptS >= suspiciousRejectWindowS {
+		// Entries are trimmed only when their own aircraft is rejected again,
+		// so drop aircraft with no reject inside the window.
+		for other, times := range s.icaoRejectHistory {
+			if len(times) == 0 || times[len(times)-1] < cutoff {
+				delete(s.icaoRejectHistory, other)
+			}
+		}
+		s.icaoRejectSweptS = nowS
+	}
 	if len(h) > suspiciousRejectThreshold {
 		s.icaoSuspiciousUntil[icao] = nowS + suspiciousExcludeWindowS
 		s.SuspiciousICAOLastReason = reason
