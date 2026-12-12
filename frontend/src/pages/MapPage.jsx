@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { createAviationMap } from '../utils/aviationMap'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap } from '../utils/typeGroups'
@@ -233,7 +234,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     const initCenter = receiverPos ?? [51.5, -0.1]
     const initZoom   = receiverPos ? 9 : 8
     if (receiverPos) initCenteredRef.current = true
-    const map = L.map(mountRef.current, { center: initCenter, zoom: initZoom, zoomControl: true, preferCanvas: true })
+    const map = L.map(mountRef.current, { center: initCenter, zoom: initZoom, minZoom: 2, maxZoom: 19, zoomControl: true, preferCanvas: true })
     const darkLayer = L.tileLayer(darkTiles.url, darkTiles.options)
     const streetLayer = L.tileLayer(streetTiles.url, streetTiles.options)
     const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
@@ -243,8 +244,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       subdomains: 'abc',
       maxZoom: 17,
     })
-    darkLayer.addTo(map)
-    L.control.layers({ Dark: darkLayer, Street: streetLayer, Terrain: topoLayer }, {}, { position: 'topleft' }).addTo(map)
+    const aviationLayer = createAviationMap(map).addTo(map)
+    L.control.layers({ Aviation: aviationLayer, Dark: darkLayer, Street: streetLayer, Terrain: topoLayer }, {}, { position: 'topleft' }).addTo(map)
     mapRef.current = map
     const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
     observer.observe(mountRef.current)
