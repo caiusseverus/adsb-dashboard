@@ -10258,39 +10258,6 @@ def test_go_verified_fm_remains_authoritative_during_silence():
     assert position["authority_eligible"] is True
 
 
-def test_coincident_update_stamps_authority_metadata_and_reset_retires_it():
-    state = RadarState()
-    state._models[23] = RadarIID(
-        iid=23,
-        fm_config_epoch=701,
-        fm_solve_epoch=4,
-        position_config_epoch=701,
-    )
-
-    state.update_coincident_location(
-        iid=23,
-        lat=51.5,
-        lon=-0.1,
-        cep_m=900.0,
-        n_pairs=8,
-    )
-
-    model = state._models[23]
-    assert model.ci_valid is True
-    assert model.ci_quality == "accepted"
-    assert model.ci_config_epoch == 701
-    assert model.ci_solve_epoch == 1
-    assert model.ci_provenance["seed_config_epoch"] == 701
-    assert model.ci_provenance["seed_solve_epoch"] == 4
-
-    assert state.reset_forward_model(23) is True
-    assert model.ci_valid is False
-    assert model.ci_quality == "reset"
-    assert model.ci_config_epoch is None
-    assert model.ci_retired_config_epoch == 701
-    assert model.ci_solve_epoch == 0
-
-
 def test_fm_reset_invalidates_derived_ci_and_rejects_retired_go_epoch():
     state = RadarState()
     reset_iids = []

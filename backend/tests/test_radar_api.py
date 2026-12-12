@@ -1498,37 +1498,6 @@ def test_get_iid_location_prefers_manual_when_locked():
     assert payload["display_source"] == "manual"
 
 
-def test_get_iid_location_can_return_coincident_solution():
-    state = RadarState()
-    state._models = {
-        31: RadarIID(
-            iid=31,
-            resolution_mode="auto",
-            ci_lat=51.25,
-            ci_lon=-1.25,
-            ci_cep_m=1500.0,
-            ci_n_pairs=9,
-            ci_last_updated=time.time(),
-            ci_valid=True,
-            ci_quality="accepted",
-            ci_config_epoch=1,
-            ci_solve_epoch=1,
-            position_config_epoch=1,
-        )
-    }
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_location(31))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["source"] == "coincident_illumination"
-    assert payload["lat"] == 51.25
-    assert payload["lon"] == -1.25
-
-
 def test_get_iid_location_keeps_combined_solution_diagnostic_only():
     state = RadarState()
     state._models = {
@@ -1554,137 +1523,6 @@ def test_get_iid_location_keeps_combined_solution_diagnostic_only():
 
     assert payload["source"] == "fm"
     assert payload["cep_m"] == 1200.0
-
-
-def test_get_iid_coincident_illumination_evidence_returns_predicted_fm_rays():
-    state = RadarState()
-    state._models = {
-        8: RadarIID(
-            iid=8,
-            resolution_mode="auto",
-            period_s=10.0,
-            fm_lat=51.0,
-            fm_lon=-1.0,
-            fm_cep_m=900.0,
-        )
-    }
-    state._live_completed_frames[8] = deque([
-        SweepFrame(
-            frame_index=0,
-            sweep_start_us=1_000_000.0,
-            ref_icao="AAAAAA",
-            ref_lat=51.10,
-            ref_lon=-1.0,
-            ref_arrival_us=1_000_000.0,
-            observations=[
-                SweepFrameObservation("BBBBBB", 51.20, -1.0, 1_010_000.0),
-                SweepFrameObservation("CCCCCC", 51.30, -1.0, 1_020_000.0),
-                SweepFrameObservation("DDDDDD", 51.40, -1.0, 1_030_000.0),
-            ],
-            quality="good",
-            period_s=10.0,
-        ),
-    ])
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_evidence_method(8, "coincident_illumination"))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is True
-    assert payload["validation"]["available"] is True
-    ray_layer = next(layer for layer in payload["layers"] if layer["label"] == "Predicted Coincident Rays")
-    assert ray_layer["features"]
-    assert ray_layer["features"][0]["properties"]["line_type"] == "predicted_coincident_ray"
-    assert ray_layer["features"][0]["properties"]["validation"] == "support"
-
-
-def test_get_iid_coincident_illumination_evidence_requires_fm_solution():
-    state = RadarState()
-    state._models = {8: RadarIID(iid=8, resolution_mode="auto")}
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_evidence_method(8, "coincident_illumination"))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is False
-    assert payload["reason"] == "forward-model solution required"
-    assert payload["layers"] == []
-
-
-def test_get_iid_coincident_diagnostics_reports_solver_progress():
-    pair_rows = []
-    families = [
-        ("AAAAAA", "AAA001", (51.05, -1.20), (51.45, -0.60)),
-        ("BBBBBB", "BBB001", (51.00, -0.80), (51.50, -0.90)),
-        ("CCCCCC", "CCC001", (51.15, -1.25), (51.35, -0.45)),
-        ("DDDDDD", "DDD001", (50.95, -1.05), (51.55, -0.65)),
-    ]
-    for family_idx, (icao_a, icao_b, a, b) in enumerate(families):
-        for repeat_idx, offset in enumerate((0.0, 40.0, -35.0)):
-            pair_rows.append({
-                "iid": 8,
-                "ts": 1_000.0 + family_idx * 30.0 + repeat_idx * 5.0,
-                "icao_a": icao_a,
-                "icao_b": icao_b,
-                "lat_a": a[0],
-                "lon_a": a[1],
-                "lat_b": b[0],
-                "lon_b": b[1],
-                "tdoa_us": 120.0 + offset,
-                "receiver_lat": 51.0,
-                "receiver_lon": -1.0,
-            })
-
-    class FakeStatsDB:
-        def load_calibration_pairs(self, iid, limit=2000):
-            assert iid == 8
-            return pair_rows
-
-    state = RadarState()
-    state._models = {
-        8: RadarIID(
-            iid=8,
-                resolution_mode="auto",
-                fm_lat=51.24,
-                fm_lon=-0.86,
-                fm_cep_m=900.0,
-                ci_lat=51.25,
-                ci_lon=-0.85,
-                ci_cep_m=1400.0,
-            ci_n_pairs=12,
-            ci_last_updated=1_234.0,
-        )
-    }
-
-    prior_state = radar_api._state
-    prior_db_module = sys.modules.get("db")
-    radar_api._state = state
-    sys.modules["db"] = SimpleNamespace(stats_db=FakeStatsDB())
-    # Clear any stale cache entry that could mask a real computation failure.
-    radar_api._diag_cache.pop("8:coincident", None)
-    try:
-        payload = asyncio.run(radar_api.get_iid_coincident_diagnostics(8))
-    finally:
-        radar_api._state = prior_state
-        if prior_db_module is not None:
-            sys.modules["db"] = prior_db_module
-        else:
-            del sys.modules["db"]
-
-    assert payload["available"] is True
-    assert payload["status"] == "ready"
-    assert payload["stable_families"] == 4
-    assert payload["coincident_pairs"] == 12
-    assert payload["usable_lines"] >= 4
-    assert payload["intersections"] >= 3
-    assert payload["stored_solution"]["source"] == "coincident_illumination"
-    assert payload["top_families"][0]["stable"] is True
 
 
 def test_get_iid_fm_diagnostics_includes_last_run_status():
@@ -1766,7 +1604,6 @@ def test_get_iid_inscribed_angle_and_forward_model_evidence_returns_geometry_lay
     assert bearing_layer["features"]
     assert combined["available"] is True
     assert {method["method"] for method in combined["methods"]} == {
-        "coincident_illumination",
         "forward_model",
         "inscribed_angle",
     }

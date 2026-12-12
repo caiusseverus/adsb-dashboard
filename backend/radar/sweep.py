@@ -6740,8 +6740,8 @@ class RadarState:
         """Project radar-core FM_STATE into Python's compatibility model fields.
 
         Go is authoritative for operational FM when this callback is wired.
-        Python keeps the existing RadarIID.fm_* fields populated so APIs and
-        coincident-illumination seeding do not need a parallel lookup path.
+        Python keeps the existing RadarIID.fm_* fields populated so APIs do
+        not need a parallel lookup path.
         """
         try:
             iid = int(state_dict["i"])
@@ -16276,7 +16276,6 @@ class RadarState:
         n_observations: int,
         window_s: float,
         source: str = "airport_prior",
-        coincident_validation: dict | None = None,
     ) -> None:
         """Update the stored forward-model radar position for an IID."""
         with self._lock:
@@ -16289,7 +16288,6 @@ class RadarState:
             model.fm_source = source
             model.fm_n_observations = n_observations
             model.fm_window_s = window_s
-            model.fm_coincident_validation = coincident_validation
             updated_ts = time.time()
             model.last_updated = updated_ts
             model.fm_updated_ts = updated_ts
@@ -16310,7 +16308,6 @@ class RadarState:
                 "cep_m": cep_m,
                 "n_observations": n_observations,
                 "source": source,
-                "coincident_validation": coincident_validation,
             })
             # Keep last 50 convergence entries
             if len(model.fm_convergence_history) > 50:
@@ -16631,39 +16628,6 @@ class RadarState:
         )
         with self._lock:
             self._live_detection_buffer.append(det)
-
-    def update_coincident_location(
-        self,
-        iid: int,
-        lat: float,
-        lon: float,
-        cep_m: float,
-        n_pairs: int,
-        source: str = "coincident_intersection",
-    ) -> None:
-        """Update the stored coincident-illumination position for an IID."""
-        with self._lock:
-            if iid not in self._models:
-                self._models[iid] = RadarIID(iid=iid)
-            model = self._models[iid]
-            model.ci_lat = lat
-            model.ci_lon = lon
-            model.ci_cep_m = cep_m
-            model.ci_source = source
-            model.ci_n_pairs = n_pairs
-            model.ci_last_updated = time.time()
-            model.ci_valid = True
-            model.ci_quality = "accepted"
-            model.ci_provenance = {
-                "solver_source": source,
-                "n_pairs": n_pairs,
-                "seed_source": "forward_model",
-                "seed_config_epoch": model.fm_config_epoch,
-                "seed_solve_epoch": model.fm_solve_epoch,
-            }
-            model.ci_config_epoch = model.position_config_epoch
-            model.ci_solve_epoch += 1
-        self._bootstrap_live_sync_from_recent_frame_if_possible(iid)
 
     # ------------------------------------------------------------------
     # SweepFrame building and reference aircraft selection
@@ -17195,7 +17159,6 @@ class RadarState:
             model.airport_hypothesis = []
             model.fm_convergence_history = []
             model.fm_last_run = None
-            model.fm_coincident_validation = None
             self._go_fm_states.pop(iid, None)
             self._go_fm_pipeline_stats.pop(iid, None)
             if iid in self._go_frame_positions:

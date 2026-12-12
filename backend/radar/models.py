@@ -177,7 +177,6 @@ class RadarIID:
     airport_hypothesis: list = field(default_factory=list)
     # [{ts, lat, lon, cep_m, n_observations, source}] — runtime only
     fm_convergence_history: list = field(default_factory=list)
-    fm_coincident_validation: Optional[dict] = None
     fm_last_run: Optional[dict] = None
 
     # Reference aircraft selection state (runtime only, not persisted to DB)

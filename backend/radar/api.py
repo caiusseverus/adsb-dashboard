@@ -205,11 +205,6 @@ def _best_effort_automatic_position(model) -> dict:
     return candidates[0] if candidates else get_authoritative_radar_position(None)
 
 
-def _load_calibration_pair_rows(iid: int) -> list[dict]:
-    from db import stats_db
-    return stats_db.load_calibration_pairs(iid)
-
-
 def _control_payload(model) -> dict:
     auth = _authoritative_position(model)
     comparison = _build_solution_comparison(model)
@@ -394,218 +389,6 @@ def _evidence_meta(iid: int, method: str, model) -> dict:
             "cep_m": auth["cep_m"],
         },
     }
-
-
-def _build_coincident_illumination_evidence(iid: int, model) -> dict:
-    if _state is None or model is None or model.fm_lat is None or model.fm_lon is None or model.period_s is None:
-        return {
-            **_evidence_meta(iid, "coincident_illumination", model),
-            "available": False,
-            "reason": "forward-model solution required",
-            "layers": [],
-        }
-
-    from .forward_model import (
-        _CI_VALIDATION_MAX_AIRCRAFT_PER_FRAME,
-        _CI_VALIDATION_MAX_FRAMES,
-        _CI_VALIDATION_OBSERVED_DT_TOL_MS,
-        _CI_VALIDATION_PREDICTED_BEARING_TOL_DEG,
-        _angular_separation_deg,
-        validate_coincident_alignment,
-    )
-
-    frames = [
-        f for f in _state.get_sweep_frames(iid)
-        if getattr(f, "quality", None) in ("good", "marginal")
-    ][-_CI_VALIDATION_MAX_FRAMES:]
-    if not frames:
-        return {
-            **_evidence_meta(iid, "coincident_illumination", model),
-            "available": False,
-            "reason": "no recent sweep frames",
-            "layers": [],
-        }
-
-    estimate = {
-        "source": "fm",
-        "lat": model.fm_lat,
-        "lon": model.fm_lon,
-        "cep_m": model.fm_cep_m,
-    }
-    validation = validate_coincident_alignment(
-        model.fm_lat,
-        model.fm_lon,
-        frames,
-        model.period_s,
-    )
-
-    aircraft_features: list[dict] = []
-    ray_features: list[dict] = []
-    aircraft_seen: set[tuple[str, float, float]] = set()
-    pair_count = 0
-    for frame in frames:
-        aircraft = [{
-            "icao": frame.ref_icao,
-            "lat": frame.ref_lat,
-            "lon": frame.ref_lon,
-            "arrival_us": frame.ref_arrival_us,
-            "role": "reference",
-        }]
-        aircraft.extend({
-            "icao": obs.icao,
-            "lat": obs.lat,
-            "lon": obs.lon,
-            "arrival_us": obs.arrival_us,
-            "role": "observation",
-        } for obs in frame.observations)
-        aircraft = aircraft[:_CI_VALIDATION_MAX_AIRCRAFT_PER_FRAME]
-        bearings = [
-            _bearing_deg(model.fm_lat, model.fm_lon, ac["lat"], ac["lon"])
-            for ac in aircraft
-        ]
-
-        for i in range(len(aircraft)):
-            for j in range(i + 1, len(aircraft)):
-                bearing_delta = _angular_separation_deg(bearings[i], bearings[j])
-                if bearing_delta > _CI_VALIDATION_PREDICTED_BEARING_TOL_DEG:
-                    continue
-                pair_count += 1
-                a = aircraft[i]
-                b = aircraft[j]
-                for ac in (a, b):
-                    key = (ac["icao"], ac["lat"], ac["lon"])
-                    if key not in aircraft_seen:
-                        aircraft_seen.add(key)
-                        aircraft_features.append(_point_feature(
-                            ac["lat"],
-                            ac["lon"],
-                            icao=ac["icao"],
-                            role=ac["role"],
-                        ))
-                dist_a = _haversine_m(model.fm_lat, model.fm_lon, a["lat"], a["lon"])
-                dist_b = _haversine_m(model.fm_lat, model.fm_lon, b["lat"], b["lon"])
-                target = a if dist_a >= dist_b else b
-                ray_length_km = max(40.0, min(220.0, max(dist_a, dist_b) / 1000.0 + 20.0))
-                observed_dt_ms = abs(a["arrival_us"] - b["arrival_us"]) / 1000.0
-                ray_features.append(_line_feature(
-                    _ray_from_origin(
-                        model.fm_lat,
-                        model.fm_lon,
-                        target["lat"],
-                        target["lon"],
-                        length_km=ray_length_km,
-                    ),
-                    frame_index=getattr(frame, "frame_index", None),
-                    icao_a=a["icao"],
-                    icao_b=b["icao"],
-                    bearing_delta_deg=round(bearing_delta, 2),
-                    observed_dt_ms=round(observed_dt_ms, 2),
-                    validation=(
-                        "support"
-                        if observed_dt_ms <= _CI_VALIDATION_OBSERVED_DT_TOL_MS
-                        else "missed"
-                    ),
-                    line_type="predicted_coincident_ray",
-                ))
-
-    layers = [
-        _layer(
-            "coincident_illumination",
-            "Coincident Aircraft",
-            "point",
-            aircraft_features,
-            source_count=len(aircraft_features),
-            active_estimate=estimate,
-        ),
-        _layer(
-            "coincident_illumination",
-            "Predicted Coincident Rays",
-            "line",
-            ray_features,
-            source_count=len(ray_features),
-            active_estimate=estimate,
-        ),
-    ]
-    layers.append(
-        _layer(
-            "coincident_illumination",
-            "FM Estimate",
-            "point",
-            [_point_feature(estimate["lat"], estimate["lon"], source="fm", cep_m=estimate["cep_m"])],
-            source_count=1,
-            active_estimate=estimate,
-        )
-    )
-    return {
-        **_evidence_meta(iid, "coincident_illumination", model),
-        "available": pair_count > 0,
-        "reason": None if pair_count > 0 else "no predicted coincident pairs",
-        "source_count": pair_count,
-        "validation": validation,
-        "layers": layers,
-    }
-
-
-def _build_coincident_diagnostics(iid: int, model) -> dict:
-    cache_key = f"{iid}:coincident"
-    cached = _get_diag_cache(cache_key)
-    if cached is not None:
-        return cached
-
-    from db import stats_db
-    from .localiser import RadarLocaliser
-    from .models import CalibrationPair
-
-    # 500 recent pairs give sufficient family-stability coverage while keeping
-    # the O(L²) geometry step bounded (localiser caps geometry pairs at 60).
-    rows = stats_db.load_calibration_pairs(iid, limit=500)
-    pairs = [
-        CalibrationPair(
-            iid=row["iid"],
-            ts=row["ts"],
-            icao_a=row["icao_a"],
-            icao_b=row["icao_b"],
-            lat_a=row["lat_a"],
-            lon_a=row["lon_a"],
-            lat_b=row["lat_b"],
-            lon_b=row["lon_b"],
-            tdoa_us=row["tdoa_us"],
-            receiver_lat=row["receiver_lat"],
-            receiver_lon=row["receiver_lon"],
-        )
-        for row in rows
-    ]
-
-    diagnostics = RadarLocaliser().coincident_diagnostics(pairs)
-
-    # FM is the primary solver.  CI must be seeded from an FM position to avoid
-    # converging on coherent but incorrect intersection clusters.
-    has_fm = model is not None and model.fm_lat is not None and model.fm_lon is not None
-    if not has_fm and diagnostics.get("blocker") is None:
-        # All other gates passed, but we still block because there is no FM seed.
-        diagnostics["blocker"] = "Waiting for FM solution — run FM first to seed this solver."
-        diagnostics["status"] = "waiting_for_fm"
-
-    diagnostics.update({
-        "available": True,
-        "iid": iid,
-        "resolution_mode": model.resolution_mode if model is not None else "auto",
-        "stored_solution": (
-            {
-                "source": "coincident_illumination",
-                "lat": model.ci_lat,
-                "lon": model.ci_lon,
-                "cep_m": model.ci_cep_m,
-                "n_pairs": model.ci_n_pairs,
-                "updated_ts": model.ci_last_updated,
-            }
-            if model is not None and model.ci_lat is not None and model.ci_lon is not None
-            else None
-        ),
-        "display_position": _authoritative_position(model),
-    })
-    _set_diag_cache(cache_key, diagnostics)
-    return diagnostics
 
 
 def _build_forward_model_evidence(iid: int, model) -> dict:
@@ -1411,21 +1194,6 @@ async def get_iid_rotation(iid: int):
         _record_api_timing("iid_rotation", t0)
 
 
-@router.get("/iids/{iid}/coincident-diagnostics")
-async def get_iid_coincident_diagnostics(iid: int):
-    """Expose coincident-solver intermediate evidence and current blocker state."""
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_rotation_model(iid)
-        payload = await asyncio.to_thread(_build_coincident_diagnostics, iid, model)
-        return payload
-    finally:
-        _record_api_timing("iid_coincident_diagnostics", t0)
-
-
 @router.post("/iids/{iid}/mark-unresolvable")
 async def mark_iid_unresolvable(iid: int, payload: UnresolvablePayload):
     """Mark an IID as operator-locked unresolvable."""
@@ -1615,20 +1383,6 @@ async def get_iid_location(iid: int):
             **_control_payload(model),
         }
 
-    if auth["source"] == "coincident_illumination":
-        return {
-            "iid": iid,
-            "lat": auth["lat"],
-            "lon": auth["lon"],
-            "cep_m": auth["cep_m"],
-            "n_pairs": model.ci_n_pairs,
-            "status": model.status,
-            "source": "coincident_illumination",
-            "last_updated": model.ci_last_updated,
-            "convergence_history": [],
-            **_control_payload(model),
-        }
-
     if auth["source"] == "combined":
         return {
             "iid": iid,
@@ -1653,8 +1407,6 @@ async def get_iid_location(iid: int):
 
 def _build_evidence_for_method(iid: int, method: str):
     model = _state.get_rotation_model(iid) if _state is not None else None
-    if method == "coincident_illumination":
-        return _build_coincident_illumination_evidence(iid, model)
     if method == "forward_model":
         return _build_forward_model_evidence(iid, model)
     if method == "inscribed_angle":
@@ -1678,7 +1430,6 @@ async def get_iid_evidence(iid: int):
         model = _state.get_rotation_model(iid)
         methods = await asyncio.to_thread(
             lambda: [
-                _build_coincident_illumination_evidence(iid, model),
                 _build_forward_model_evidence(iid, model),
                 _build_inscribed_angle_evidence(iid, model),
             ]
@@ -1697,7 +1448,7 @@ async def get_iid_evidence(iid: int):
 async def get_iid_evidence_method(iid: int, method: str):
     """Return one method-specific localisation evidence payload."""
     t0 = time.perf_counter()
-    safe_method = method if method in {"coincident_illumination", "forward_model", "inscribed_angle"} else "unknown"
+    safe_method = method if method in {"forward_model", "inscribed_angle"} else "unknown"
     try:
         if _state is None:
             return {"iid": iid, "method": method, "available": False, "reason": "radar module not initialised", "layers": []}
@@ -1784,7 +1535,6 @@ async def get_iid_fm_status(iid: int):
             "window_s": model.fm_window_s,
             "n_convergence_entries": len(model.fm_convergence_history),
             "n_airport_candidates": len(model.airport_hypothesis),
-            "coincident_validation": getattr(model, "fm_coincident_validation", None),
             "last_run": getattr(model, "fm_last_run", None),
         },
     }
@@ -1932,7 +1682,6 @@ async def get_iid_fm_diagnostics(iid: int):
                 "n_observations": model.fm_n_observations,
                 "n_convergence_entries": len(model.fm_convergence_history),
                 "n_airport_candidates": len(model.airport_hypothesis),
-                "coincident_validation": getattr(model, "fm_coincident_validation", None),
                 "last_run": getattr(model, "fm_last_run", None),
                 "top_candidate": (
                     {
@@ -2009,74 +1758,6 @@ async def run_iid_fm(iid: int):
             pass
         log.exception("FM manual run failed for IID %d", iid)
         return {"iid": iid, "success": False, "error": str(e)}
-
-
-@router.post("/iids/{iid}/coincident-run")
-async def run_iid_coincident(iid: int):
-    """Manually trigger a coincident-illumination solve for one IID.
-
-    Requires an FM solution to be present as a seed.  Without it the beam-line
-    intersections can cluster around a coherent but incorrect position.
-    """
-    if _state is None:
-        return {"iid": iid, "success": False, "reason": "radar module not initialised"}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "success": False, "reason": "IID not seen"}
-
-    if model.fm_lat is None or model.fm_lon is None:
-        return {
-            "iid": iid,
-            "success": False,
-            "reason": "No FM solution — run FM first to seed the coincident solver.",
-        }
-
-    from .localiser import RadarLocaliser
-    from .models import CalibrationPair
-
-    def _load_and_solve():
-        from db import stats_db
-        rows = stats_db.load_calibration_pairs(iid)
-        pairs = [
-            CalibrationPair(
-                iid=row["iid"],
-                ts=row["ts"],
-                icao_a=row["icao_a"],
-                icao_b=row["icao_b"],
-                lat_a=row["lat_a"],
-                lon_a=row["lon_a"],
-                lat_b=row["lat_b"],
-                lon_b=row["lon_b"],
-                tdoa_us=row["tdoa_us"],
-                receiver_lat=row["receiver_lat"],
-                receiver_lon=row["receiver_lon"],
-            )
-            for row in rows
-        ]
-        return RadarLocaliser().solve_coincident(pairs, model.fm_lat, model.fm_lon)
-
-    try:
-        import asyncio
-        lat, lon, cep_m, n_pairs = await asyncio.to_thread(_load_and_solve)
-        _state.update_coincident_location(iid=iid, lat=lat, lon=lon, cep_m=cep_m, n_pairs=n_pairs)
-        try:
-            updated = _state.get_rotation_model(iid)
-            if updated is not None:
-                from db import stats_db
-                await asyncio.to_thread(stats_db.upsert_radar_iid, updated)
-        except Exception:
-            log.exception("CI manual run: failed to persist IID %d", iid)
-        return {
-            "iid": iid,
-            "success": True,
-            "result": {"lat": lat, "lon": lon, "cep_m": cep_m, "n_pairs": n_pairs},
-        }
-    except ValueError as exc:
-        return {"iid": iid, "success": False, "reason": str(exc)}
-    except Exception:
-        log.exception("CI manual run failed for IID %d", iid)
-        return {"iid": iid, "success": False, "reason": "unexpected solver error"}
 
 
 @router.get("/iids/{iid}/airport-hypothesis")
@@ -2648,7 +2329,7 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                 "rpm": state.get_authoritative_display_rpm(iid),
                 "last_updated": model.last_updated,
                 "ref_icao": model.reference_aircraft.ref_icao if model.reference_aircraft else None,
-                # Localiser best-estimate (manual > coincident illumination > FM)
+                # Localiser best-estimate (manual > FM)
                 "localiser": _authoritative_position(model),
                 # Operator-set labels (slow-changing, needed for IID table)
                 "manual_note": model.manual_note,

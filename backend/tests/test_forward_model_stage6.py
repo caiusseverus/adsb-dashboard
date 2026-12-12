@@ -126,7 +126,7 @@ def _run_pipeline(monkeypatch, frames, *, receiver_lat=51.0, receiver_lon=-1.0, 
     state.update_forward_model_location(
         iid=_STAGE6_IID, lat=centroid["lat"], lon=centroid["lon"],
         cep_m=centroid["cep_km"] * 1000.0, n_observations=n_estimates,
-        window_s=0.0, source="frame_accumulation", coincident_validation=None,
+        window_s=0.0, source="frame_accumulation",
     )
     return {
         "lat": centroid["lat"],

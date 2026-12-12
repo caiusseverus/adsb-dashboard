@@ -28,7 +28,6 @@ from radar.forward_model import (
     _select_intersection_observations,
     _select_intersection_observations_with_diagnostics,
     _detect_directional_signal,
-    validate_coincident_alignment,
     score_candidate_position,
 )
 from radar.models import SweepFrame, SweepFrameObservation, ReferenceAircraftInfo
