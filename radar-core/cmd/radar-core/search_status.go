@@ -98,11 +98,11 @@ func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 	defer s.mu.Unlock()
 	msg := &protocol.SearchStatus{
 		MsgType: protocol.MsgSearchStatus, At: float64(now.UnixMilli()) / 1e3,
-		MinBursts: famMinBursts, FreeCPU: s.freeCPU, IdleFactor: s.idleFactor,
+		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor,
 	}
 	var due []uint8
 	for iid, state := range s.iids {
-		if len(state.bursts) >= famMinBursts && !now.Before(state.nextDue) {
+		if state.ready(now) && !now.Before(state.nextDue) {
 			due = append(due, iid)
 		}
 	}
@@ -116,7 +116,6 @@ func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 	for i, iid := range due {
 		place[iid] = i + 1
 	}
-	nowS := float64(now.UnixNano()) / 1e9
 	for iid, state := range s.iids {
 		code := protocol.CodeSearch{
 			IID: iid, Bursts: uint32(len(state.bursts)), Settled: s.settled[iid],
@@ -125,19 +124,13 @@ func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 		if state.nextDue.IsZero() {
 			code.DueS = 0
 		}
-		if len(state.bursts) > 0 {
-			oldest := state.bursts[0].wall
-			for _, b := range state.bursts {
-				oldest = min(oldest, b.wall)
-			}
-			code.SpanS = max(0, nowS-oldest)
-		}
+		code.SpanS = state.spanS(now)
 		switch {
 		case s.work.busy && s.work.iid == iid && !s.work.fit:
 			code.State = "searching"
 		case code.Pending > 0 || (s.work.busy && s.work.iid == iid):
 			code.State = "fitting"
-		case len(state.bursts) < famMinBursts:
+		case !state.ready(now):
 			code.State = "gathering"
 		case place[iid] > 0:
 			code.State, code.Place = "due", uint16(place[iid])

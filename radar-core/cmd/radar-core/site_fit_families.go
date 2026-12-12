@@ -45,6 +45,10 @@ const (
 	famFixSpacingS = 1.0 // closer fixes are skipped
 	famFixMax      = 600
 	famMinBursts   = 1000 // per IID, before a search is attempted
+	// and the bursts must reach this far back: a fit needs famMinSweeps turns,
+	// over 6 min for a 12 s radar, and a busy code reaches famMinBursts in a
+	// minute after a restart.
+	famMinSpan = 10 * time.Minute
 	// An IID with fewer bursts than this in famRingAge is quiet; see famQuietRingAge.
 	famBusyBursts      = 2000
 	famMinFamilyBursts = 200
@@ -358,7 +362,7 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 	var chosen uint8
 	var found *familyIID
 	for iid, state := range s.iids {
-		if len(state.bursts) < famMinBursts || now.Before(state.nextDue) {
+		if !state.ready(now) || now.Before(state.nextDue) {
 			continue
 		}
 		if found == nil || s.dueBefore(iid, state, chosen, found) {
@@ -370,6 +374,20 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 	}
 	found.nextDue = now.Add(famInterval)
 	return chosen, true
+}
+
+// ready says whether a code holds enough bursts, over a long enough time, to
+// search.
+func (st *familyIID) ready(now time.Time) bool {
+	return len(st.bursts) >= famMinBursts && st.spanS(now) >= famMinSpan.Seconds()
+}
+
+// spanS is how far back the code's bursts reach, in seconds.
+func (st *familyIID) spanS(now time.Time) float64 {
+	if len(st.bursts) == 0 {
+		return 0
+	}
+	return max(0, float64(now.UnixNano())/1e9-st.bursts[0].wall)
 }
 
 // dueBefore says whether code a goes before code b: unsettled first, then the

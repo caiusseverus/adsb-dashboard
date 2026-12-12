@@ -644,6 +644,7 @@ type SearchStatus struct {
 	MsgType    uint8        `codec:"t"`
 	At         float64      `codec:"ts"` // unix seconds
 	MinBursts  uint32       `codec:"mb"` // bursts a code needs before it is searched
+	MinSpanS   float64      `codec:"ms"` // and how far back they must reach
 	FreeCPU    float64      `codec:"fc"` // the machine's idle CPU share; -1 if unknown
 	IdleFactor float64      `codec:"if"` // the search idles this multiple of each piece of work
 	Codes      []CodeSearch `codec:"c"`
