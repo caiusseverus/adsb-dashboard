@@ -38,10 +38,12 @@ func (e *engine) setRadarList(msg *protocol.ConfigUpdate) {
 		if _, had := e.radarLists[iidNum]; had {
 			delete(e.radarLists, iidNum)
 			slog.Info("radar-core: radar list cleared", "iid", iidNum)
+			e.reconcileLanes(iidNum)
 		}
 		return
 	}
 	e.radarLists[iidNum] = radars
+	defer e.reconcileLanes(iidNum)
 	ids := make([]int64, len(radars))
 	for i, radar := range radars {
 		ids[i] = radar.id
