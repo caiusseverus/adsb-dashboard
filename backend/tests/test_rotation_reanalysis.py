@@ -28,14 +28,7 @@ def _replies(iid, period_s, now_s, span_s=120.0, aircraft=8):
     return deque(sorted(replies))
 
 
-def _site_report(iid, now_s):
-    return {
-        "i": iid, "ca": True, "v": True, "la": 52.4, "lo": 0.57, "cep": 60.0, "ci": 40, "iw": 900.0,
-        "va": now_s, "ce": 1, "se": 1, "q": "good", "ts": now_s,
-    }
-
-
-def test_period_follows_the_radar_while_site_reports_arrive(monkeypatch):
+def test_period_follows_the_radar(monkeypatch):
     clock = _Clock(monkeypatch)
     state = RadarState()
 
@@ -45,12 +38,11 @@ def test_period_follows_the_radar_while_site_reports_arrive(monkeypatch):
             state._iid_events = _replies(1, period_s, clock.now)
             state._iid_latest_arrival_us[1] = state._iid_events[-1][0]
             state._dirty_iids.add(1)
-            state.update_forward_model_from_go(_site_report(1, clock.now))
             state.update_rotation_models()
 
     run(OLD_PERIOD_S, 30)
     model = state._models[1]
-    assert model.fm_valid and model.status in ("SINGLE_RADAR", "LIKELY_SINGLE")
+    assert model.status in ("SINGLE_RADAR", "LIKELY_SINGLE")
     assert model.period_s == pytest.approx(OLD_PERIOD_S, abs=1e-6)
     run(NEW_PERIOD_S, 120)
     assert clock.now - model.rotation_model.last_updated <= STABLE_REANALYZE_INTERVAL_S

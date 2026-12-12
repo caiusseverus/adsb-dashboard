@@ -78,7 +78,7 @@ from .go_diagnostics import (
     set_go_frame_positions_locked as _set_go_frame_positions_locked_helper,
 )
 from .motion_comp import _estimate_aircraft_bearing_rate
-from .radar_position import get_authoritative_radar_position, has_verified_go_site
+from .radar_position import get_authoritative_radar_position
 from .pinned_period import pinned_period
 from .rotation_analysis import _analyse_burst_records, _analyse_iid_events
 from .simple_sync import (
@@ -6736,151 +6736,6 @@ class RadarState:
                 sample[key] = round(value, 2) if key.endswith("_ms") else value
             record_df11_batch_phase_timing(sample)
 
-    def update_forward_model_from_go(self, state_dict: dict) -> None:
-        """Project radar-core FM_STATE into Python's compatibility model fields.
-
-        Go is authoritative for operational FM when this callback is wired.
-        Python keeps the existing RadarIID.fm_* fields populated so APIs do
-        not need a parallel lookup path.
-        """
-        try:
-            iid = int(state_dict["i"])
-            centroid_available = bool(state_dict.get("ca"))
-            lat = state_dict.get("la")
-            lon = state_dict.get("lo")
-            cep_m = state_dict.get("cep")
-            updated_ts = float(state_dict.get("ts") or time.time())
-
-            pipeline = {
-                "frames_reaching_solver": int(state_dict.get("fr", 0)),
-                "solver_success": int(state_dict.get("sc", 0)),
-                "candidate_positions": int(state_dict.get("cp", 0)),
-                "solver_no_candidate": int(state_dict.get("nc", 0)),
-                "accumulation_rejected": int(state_dict.get("ar", 0)),
-                "accumulation_rejection_reasons": dict(state_dict.get("rr") or {}),
-                "accumulation_accepted": int(state_dict.get("aa", 0)),
-                "accumulation_acceptance_tiers": dict(state_dict.get("at") or {}),
-                "accumulation_written": int(state_dict.get("aw", 0)),
-                "storage_errors": 0,
-                "last_rejection_reason": state_dict.get("lr") or None,
-                "last_admission_tier": state_dict.get("lt") or None,
-                "accumulated_frame_positions": int(state_dict.get("af", 0)),
-                "centroid_available": centroid_available,
-                "centroid_rejection_counts": dict(state_dict.get("cr") or {}),
-                "centroid_inliers": int(state_dict.get("ci", 0)),
-                "centroid_stage0_survivors": int(state_dict.get("cs", 0)),
-                "source": "go_radar_core",
-            }
-
-            with self._lock:
-                if iid not in self._models:
-                    self._models[iid] = RadarIID(iid=iid)
-                model = self._models[iid]
-                config_epoch = int(state_dict.get("ce") or 0)
-                solve_epoch = int(state_dict.get("se") or 0)
-                raw_last_valid_ts = state_dict.get("va")
-                last_valid_ts = (
-                    float(raw_last_valid_ts)
-                    if _is_finite_number(raw_last_valid_ts)
-                    else None
-                )
-                reported_valid = bool(state_dict.get("v"))
-                quality = str(state_dict.get("q") or "unavailable")
-                retired_epochs = set(self._retired_go_fm_epochs_by_iid.get(iid, set()))
-                if model.fm_retired_config_epoch is not None:
-                    retired_epochs.add(int(model.fm_retired_config_epoch))
-                epoch_current = config_epoch > 0 and config_epoch not in retired_epochs
-                authority_valid = bool(
-                    centroid_available
-                    and reported_valid
-                    and lat is not None
-                    and lon is not None
-                    and last_valid_ts is not None
-                    and solve_epoch > 0
-                    and epoch_current
-                )
-                if authority_valid:
-                    model.fm_lat = float(lat)
-                    model.fm_lon = float(lon)
-                    model.fm_cep_m = float(cep_m) if cep_m is not None else None
-                    model.fm_source = "go_frame_accumulation"
-                    model.fm_n_observations = int(state_dict.get("ci", 0))
-                    model.fm_window_s = float(state_dict.get("iw") or 0.0)
-                    model.fm_updated_ts = last_valid_ts
-                    model.fm_valid = True
-                    model.fm_quality = quality
-                    model.fm_config_epoch = config_epoch
-                    model.fm_solve_epoch = solve_epoch
-                    model.position_config_epoch = config_epoch
-                    model.fm_provenance = {
-                        "engine": "go_radar_core",
-                        "solver_source": model.fm_source,
-                        "n_observations": model.fm_n_observations,
-                        "input_window_s": model.fm_window_s,
-                    }
-                    model.last_updated = updated_ts
-                    entry = {
-                        "ts": last_valid_ts,
-                        "lat": model.fm_lat,
-                        "lon": model.fm_lon,
-                        "cep_m": model.fm_cep_m,
-                        "n_observations": model.fm_n_observations,
-                        "source": model.fm_source,
-                        "authoritative_engine": "go_radar_core",
-                    }
-                    model.fm_convergence_history.append(entry)
-                    if len(model.fm_convergence_history) > 50:
-                        model.fm_convergence_history = model.fm_convergence_history[-50:]
-                elif not has_verified_go_site(model) or (quality == "family_changed" and epoch_current):
-                    if quality == "family_changed" and epoch_current:
-                        model.verified_period_s = None
-                        if model.fm_config_epoch is not None and model.fm_config_epoch != config_epoch:
-                            self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(model.fm_config_epoch)
-                            model.fm_retired_config_epoch = model.fm_config_epoch
-                    # Keep a verified site through failed solves and worker bootstrap.
-                    # Explicit resets clear the accepted record and retire its epoch.
-                    model.fm_lat = None
-                    model.fm_lon = None
-                    model.fm_cep_m = None
-                    model.fm_source = None
-                    model.fm_n_observations = 0
-                    model.fm_valid = False
-                    model.fm_quality = quality
-                    model.fm_updated_ts = last_valid_ts
-                    if config_epoch > 0 and epoch_current:
-                        model.fm_config_epoch = config_epoch
-                        model.fm_solve_epoch = solve_epoch
-                        model.position_config_epoch = config_epoch
-                    model.fm_provenance = {
-                        "engine": "go_radar_core",
-                        "reported_valid": reported_valid,
-                        "epoch_current": epoch_current,
-                    }
-                model.fm_last_run = {
-                    "ts": updated_ts,
-                    "success": bool(state_dict.get("fs")),
-                    "stage": state_dict.get("lss") or "go_frame_solve",
-                    "reason": state_dict.get("frr") or state_dict.get("lsr"),
-                    "source": "go_radar_core",
-                    "authoritative_engine": "go_radar_core",
-                    "lat": model.fm_lat,
-                    "lon": model.fm_lon,
-                    "cep_m": model.fm_cep_m,
-                    "detail": {
-                        "last_frame_index": state_dict.get("fi"),
-                        "last_candidate_position": bool(state_dict.get("fh")),
-                        "last_ambiguity_same_lobe_bypass": bool(state_dict.get("lsl")),
-                        "last_cluster_member_count": state_dict.get("lcm"),
-                        "last_second_cluster_member_count": state_dict.get("lsm"),
-                        "last_support_dominance_ratio": state_dict.get("lsd"),
-                        "last_pairwise_rms_deg": state_dict.get("lpr"),
-                    },
-                }
-                self._go_fm_states[iid] = dict(state_dict)
-                self._go_fm_pipeline_stats[iid] = pipeline
-        except Exception:
-            log.debug("RadarState: malformed radar-core FM_STATE ignored", exc_info=True)
-
     def get_go_fm_pipeline_stats(self, iid: int) -> dict | None:
         with self._lock:
             stats = self._go_fm_pipeline_stats.get(iid)
@@ -6896,48 +6751,6 @@ class RadarState:
 
     def _set_go_frame_positions_locked(self, iid: int, entries: list[dict]) -> bool:
         return _set_go_frame_positions_locked_helper(self, iid, entries)
-
-    def update_go_frame_position_result(self, result_dict: dict) -> None:
-        try:
-            iid = int(result_dict["i"])
-        except Exception:
-            log.debug("RadarState: malformed radar-core FM_FRAME_RESULT ignored", exc_info=True)
-            return
-
-        if not bool(result_dict.get("aa")):
-            return
-
-        entry = self._normalise_go_frame_position({
-            "frame_index": result_dict.get("fi"),
-            "sweep_start_us": result_dict.get("su"),
-            "lat": result_dict.get("la"),
-            "lon": result_dict.get("lo"),
-            "cep_km": (
-                (float(result_dict["cep"]) / 1000.0)
-                if result_dict.get("cep") is not None else None
-            ),
-            "n_contributing_arcs": result_dict.get("na"),
-            "azimuth_spread_deg": result_dict.get("az"),
-            "weight": result_dict.get("w"),
-        })
-        if entry is None:
-            return
-
-        with self._lock:
-            buf = self._go_frame_positions.setdefault(
-                iid,
-                deque(maxlen=self._GO_FRAME_POSITIONS_MAX),
-            )
-            for idx, existing in enumerate(buf):
-                if existing.get("frame_index") != entry["frame_index"]:
-                    continue
-                if self._go_frame_position_signature(existing) == self._go_frame_position_signature(entry):
-                    return
-                buf[idx] = entry
-                self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
-                return
-            buf.append(entry)
-            self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
 
     def update_go_snapshot(self, snapshot: dict) -> None:
         iids_payload = snapshot.get("iids")
@@ -12521,15 +12334,6 @@ class RadarState:
                             radar_iid.period_s = candidate
                             radar_iid.rpm = round(60.0 / candidate, 3)
                             log.info("IID %d verified base reseed %.6fs -> %.6fs", iid, old_base, candidate)
-                    if (
-                        has_verified_go_site(radar_iid)
-                        and previous_base is not None
-                        and radar_iid.period_s is not None
-                        and _compatible_verified_period(previous_base, radar_iid.period_s) is None
-                    ):
-                        # Stop reconnects from pairing the old site with a different family.
-                        radar_iid.fm_valid = False
-                        radar_iid.fm_quality = "family_changed"
                     radar_iid.verified_period_s = _compatible_verified_period(
                         radar_iid.period_s, radar_iid.verified_period_s
                     )
@@ -16194,8 +15998,6 @@ class RadarState:
                     unresolvable_reason=row.get("unresolvable_reason"),
                     unresolvable_updated_ts=row.get("unresolvable_updated_ts"),
                 )
-                if has_verified_go_site(model):
-                    model.position_config_epoch = model.fm_config_epoch
                 self._models[iid] = model
         log.info("RadarState: loaded %d IID models from DB", len(db_models))
 
@@ -16214,13 +16016,6 @@ class RadarState:
                     period = _compatible_verified_period(model.period_s, model.verified_period_s)
                     if period is not None:
                         payload["verified_period_s"] = period
-                if has_verified_go_site(model):
-                    payload.update(lat=model.fm_lat, lon=model.fm_lon, cep_m=model.fm_cep_m)
-                    if _is_finite_number(model.fm_updated_ts) and model.fm_updated_ts > 0:
-                        payload["site_verified_at"] = model.fm_updated_ts
-                    count = model.fm_provenance.get("n_observations")
-                    if isinstance(count, int) and count > 0:
-                        payload["site_inliers"] = count
                 if payload:
                     configs[f"IID_VERIFIED_MODEL:{iid}"] = payload
             return configs

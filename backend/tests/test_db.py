@@ -226,7 +226,7 @@ class TestPositionDecodeRate:
 class TestForwardModelFields:
     """Verify FM fields persist through DB upsert and reload cycle."""
 
-    def test_retired_fm_epoch_survives_reload_and_rejects_late_go_state(self, db):
+    def test_retired_fm_epoch_survives_reload(self, db):
         from radar.models import RadarIID
         from radar.sweep import RadarState
 
@@ -249,25 +249,6 @@ class TestForwardModelFields:
         restored = RadarState()
         restored.load_from_db(db.load_radar_iids())
         assert restored._models[26].fm_retired_config_epoch == 501
-
-        restored.update_forward_model_from_go({
-            "iid": 26,
-            "v": True,
-            "q": "accepted",
-            "ce": 501,
-            "se": 4,
-            "va": 1001.0,
-            "cl": [51.5, -0.5],
-            "cc": 1500.0,
-            "ci": 25,
-        })
-
-        model = restored._models[26]
-        assert model.fm_valid is False
-        assert model.fm_lat is None
-        assert model.fm_lon is None
-        assert model.fm_config_epoch == 501
-        assert model.fm_retired_config_epoch == 501
 
     def test_fm_fields_round_trip_through_db(self, db):
         from radar.models import RadarIID
@@ -579,7 +560,7 @@ class TestSignalSemantics:
         assert payload["points"] == [[123.4, 45.6, 12000, -9.6]]
 
 
-def test_verified_site_and_rate_restore_from_sqlite(db):
+def test_verified_rate_restores_from_sqlite(db):
     from radar.models import RadarIID
     from radar.sweep import RadarState
 
@@ -592,12 +573,9 @@ def test_verified_site_and_rate_restore_from_sqlite(db):
     ))
     restored = RadarState()
     restored.load_from_db(db.load_radar_iids())
+    # The saved frame-solver site is no longer sent: radars are placed by the radar list.
     assert restored.go_verified_model_configs() == {
-        "IID_VERIFIED_MODEL:61": {
-            "base_period_s": 3.97653, "verified_period_s": 3.99914,
-            "lat": 50.506, "lon": -2.523, "cep_m": 136.0,
-            "site_verified_at": 1234.0, "site_inliers": 5,
-        }
+        "IID_VERIFIED_MODEL:61": {"base_period_s": 3.97653, "verified_period_s": 3.99914}
     }
     assert restored.get_authoritative_display_period_s(61) == 3.99914
     assert restored.reset_forward_model(61)
