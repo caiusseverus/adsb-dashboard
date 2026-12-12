@@ -3,6 +3,7 @@
 import asyncio
 import math
 import threading
+import time
 
 import msgpack
 import pytest
@@ -341,16 +342,54 @@ def test_unconfirmed_radars_give_no_origin():
     assert tracks.origins({14: 4.023}) == {}
 
 
-def test_radars_too_close_in_period_need_exactly_one_pin():
+def test_one_pin_chooses_between_radars_too_close_in_period():
     tracks = RadarTracks()
     east = confirmed(tracks, 14, EAST)
     far = confirmed(tracks, 14, FAR)
-    assert tracks.origins({14: 4.001}) == {}
+    assert tracks.origins({14: 4.0055}) == {}, "halfway between, without a pin neither is chosen"
     far.pin = Pin(53.01, -1.0, "checked")
     origin = tracks.origins({14: 4.001})[14]
     assert (origin["lat"], origin["lon"], origin["period_s"], origin["source"]) == (53.01, -1.0, 4.010, "pin")
     east.pin = Pin(51.15, 3.24, "also checked")
-    assert tracks.origins({14: 4.001}) == {}, "two pins cannot choose between them"
+    assert tracks.origins({14: 4.0055}) == {}, "two pins and no clear period: neither is chosen"
+    assert tracks.origins({14: 4.001})[14]["lat"] == 51.15, "two pins: the period clearly closest chooses"
+
+
+def synced(track, period_s, usable=True):
+    track.sync = {"ts": time.time(), "period_s": period_s, "usable": usable}
+
+
+def test_radars_too_close_in_period_are_told_apart_by_their_sync():
+    tracks = RadarTracks()
+    east = confirmed(tracks, 14, EAST)
+    far = confirmed(tracks, 14, FAR)
+    synced(east, 4.00002)
+    synced(far, 4.01003)
+    assert round(tracks.origins({14: 4.0001})[14]["lat"], 2) == round(EAST[1], 2)
+    assert round(tracks.origins({14: 4.0099})[14]["lat"], 2) == round(FAR[1], 2)
+    assert tracks.origins({14: 4.005}) == {}, "halfway between, neither is clearly closer"
+    assert tracks.origins({14: 3.990}) == {}, "0.25 % from the nearest sync is too far to call it that radar's"
+
+
+def test_only_a_usable_sync_tells_close_radars_apart():
+    tracks = RadarTracks()
+    east = confirmed(tracks, 14, EAST)
+    far = confirmed(tracks, 14, FAR)
+    synced(east, 4.00499, usable=False)  # an unusable sync's period is ignored; its fits' 4.001 s is used
+    assert tracks.origins({14: 4.0049}) == {}
+    synced(east, 4.00499)
+    assert round(tracks.origins({14: 4.0049})[14]["lat"], 2) == round(EAST[1], 2)
+
+
+def test_two_pins_are_told_apart_by_their_sync():
+    tracks = RadarTracks()
+    east = confirmed(tracks, 14, EAST)
+    far = confirmed(tracks, 14, FAR)
+    east.pin = Pin(51.15, 3.24, "checked")
+    far.pin = Pin(53.01, -1.0, "checked")
+    synced(far, 4.01003)
+    origin = tracks.origins({14: 4.0100})[14]
+    assert (origin["lat"], origin["source"]) == (53.01, "pin")
 
 
 def test_a_pin_is_preferred_to_the_fits():
