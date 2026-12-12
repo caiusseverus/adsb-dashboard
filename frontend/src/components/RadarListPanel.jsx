@@ -209,7 +209,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                   <th>Place</th>
                   <th title="Half of the recent fits lie within this distance of the place shown">Spread</th>
                   <th>Fits</th>
-                  <th>Last heard</th>
+                  <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>
                   <th title="Other codes with a radar of the same period and place">Also on code</th>
                 </tr>
