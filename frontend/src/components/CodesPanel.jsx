@@ -87,7 +87,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 const pins = describePins(code)
                 const timing = TIMING[code.timing] ?? TIMING.none
                 const follows = timingFollows(code)
-                const searchState = describeSearch(code, search?.min_bursts, now)
+                const searchState = describeSearch(code, search, now)
                 const selectable = activeIids.has(code.iid)
                 return (
                   <tr
