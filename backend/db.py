@@ -726,7 +726,9 @@ class StatsDB:
                     recent_fits TEXT    NOT NULL,
                     pin_lat     REAL,
                     pin_lon     REAL,
-                    pin_note    TEXT
+                    pin_note    TEXT,
+                    fingerprint TEXT,
+                    pattern     TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS radar_bearing_calibration (
@@ -770,6 +772,8 @@ class StatsDB:
                 "ALTER TABLE radar_tracks ADD COLUMN pin_lat REAL",
                 "ALTER TABLE radar_tracks ADD COLUMN pin_lon REAL",
                 "ALTER TABLE radar_tracks ADD COLUMN pin_note TEXT",
+                "ALTER TABLE radar_tracks ADD COLUMN fingerprint TEXT",
+                "ALTER TABLE radar_tracks ADD COLUMN pattern TEXT",
             ):
                 try:
                     conn.execute(stmt)
@@ -4215,7 +4219,7 @@ class StatsDB:
 
     _RADAR_TRACK_COLUMNS = (
         "iid", "number", "period_s", "lat", "lon", "spread_km", "fits", "first_seen", "last_seen", "recent_fits",
-        "pin_lat", "pin_lon", "pin_note",
+        "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern",
     )
 
     def save_radar_tracks(self, rows: list[dict], dropped_ids: list[int]) -> list[int]:

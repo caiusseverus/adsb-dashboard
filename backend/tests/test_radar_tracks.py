@@ -715,3 +715,73 @@ def test_radar_lists_count_each_codes_tentative_radars():
     lists = RadarListUpdates(tracks).all()
     assert lists["IID_RADARS:14"]["tentative"] == 1 and [r["id"] for r in lists["IID_RADARS:14"]["radars"]] == [1]
     assert lists["IID_RADARS:9"] == {"radars": [], "tentative": 1}, "a code with only tentative radars is listed too"
+
+
+HISTOGRAM = {"hb": [129, 130, 258], "hc": [700, 300, 200]}  # gaps of 6.45 and 12.9 ms, in 50 us bins from 1
+
+
+def test_a_radars_pulse_pattern_is_saved_and_sent_back_to_the_worker(db):  # noqa: F811
+    before = RadarTracks()
+    for n in range(3):
+        before.add(14, fit(WEST, 1000.0 + n))
+    before.save(db.save_radar_tracks)
+    client = RadarCoreClient("unused", on_radar_fingerprint=before.on_fingerprint)
+    client._handle_outbound(P.dispatch(msgpack.packb(fingerprint(**HISTOGRAM))))
+    assert before.save(db.save_radar_tracks) == 1, "a new fingerprint is saved"
+
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+    row = after.snapshot()[0]
+    assert "pattern" not in row, "the page does not need the histogram"
+    assert row["fingerprint"] == before.snapshot()[0]["fingerprint"] and row["fingerprint"]["spacing_ms"] == 6.45
+    assert "pattern" not in row["fingerprint"]
+    radar = after.radar_lists()[14][0]
+    assert radar["pattern"] == {"bins": [129, 130, 258], "counts": [700, 300, 200]}
+
+    # A later fingerprint without a histogram (an older worker) keeps the saved one.
+    after.on_fingerprint(fingerprint(ts=3000.0))
+    assert after.radar_lists()[14][0]["pattern"] == radar["pattern"]
+
+
+def test_a_radar_without_a_pattern_is_listed_without_one():
+    tracks = RadarTracks()
+    for n in range(3):
+        tracks.add(14, fit(WEST, 1000.0 + n))
+    tracks._tracks[0].id = 1
+    assert "pattern" not in tracks.radar_lists()[14][0]
+
+
+@pytest.mark.parametrize("bad", [
+    {"hb": [130, 129], "hc": [1, 1]},          # out of order
+    {"hb": [129, 129], "hc": [1, 1]},          # repeated
+    {"hb": [0], "hc": [1]},                    # bins count from 1
+    {"hb": [1201], "hc": [1]},                 # past 60 ms
+    {"hb": [129], "hc": [0]},                  # an empty bin listed
+    {"hb": [129, 130], "hc": [1]},             # unequal lengths
+    {"hb": [129.5], "hc": [1]},                # not a bin number
+    {"hb": [], "hc": []},                      # nothing
+    {"hb": [129]},                             # counts missing
+])
+def test_an_impossible_histogram_is_refused(bad):
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    with pytest.raises(ValueError):
+        tracks.on_fingerprint(fingerprint(**bad))
+
+
+def test_a_table_made_before_patterns_gains_them(db):  # noqa: F811
+    with db._connect() as conn:
+        conn.execute("DROP TABLE radar_tracks")
+        conn.execute("""CREATE TABLE radar_tracks (id INTEGER PRIMARY KEY AUTOINCREMENT, iid INTEGER NOT NULL, number INTEGER,
+            period_s REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, spread_km REAL, fits INTEGER NOT NULL,
+            first_seen REAL NOT NULL, last_seen REAL NOT NULL, recent_fits TEXT NOT NULL,
+            pin_lat REAL, pin_lon REAL, pin_note TEXT)""")
+        conn.execute("INSERT INTO radar_tracks VALUES (7, 14, 1, 4.0235, 49.0, 1.0, NULL, 3, 1.0, 1.0, "
+                     "'[[1.0, 4.0235, 49.0, 1.0, 9]]', NULL, NULL, NULL)")
+    db._init_schema()
+    tracks = RadarTracks()
+    tracks.load(db.load_radar_tracks())
+    assert tracks.snapshot()[0]["fingerprint"] is None
+    assert tracks.on_fingerprint(fingerprint(**HISTOGRAM)) is True
+    assert tracks.save(db.save_radar_tracks) == 1
+    assert db.load_radar_tracks()[0]["pattern"] == '{"bins": [129, 130, 258], "counts": [700, 300, 200]}'

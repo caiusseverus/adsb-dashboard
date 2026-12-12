@@ -43,7 +43,29 @@ _SAME_SPACING_MS = 0.05  # a radar's pulse spacing barely moves between searches
 _HOLD_PRINT_S = 3600.0   # a fingerprint waits this long for its radar's first fit
 _HELD_PRINTS = 8         # per code
 _MAX_PEAKS = 4
+_PATTERN_BINS = 1200     # the worker's gap histogram: 50 us bins up to 60 ms (radar-core/spacing)
 _SYNC_FRESH_S = 30.0   # the worker sends each followed radar's sync every 5 s
+
+
+def _pattern(message: dict) -> dict | None:
+    """The gap histogram of a worker RADAR_FINGERPRINT, as the radar list sends it back.
+
+    Bins are numbered from 1, in increasing order, each with its count of gaps. None
+    from older workers, which do not send it. Raises ValueError if impossible.
+    """
+    bins, counts = message.get("hb"), message.get("hc")
+    if bins is None and counts is None:
+        return None
+    bins, counts = list(bins or []), list(counts or [])
+    ok = (
+        bins and len(bins) == len(counts)
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in (*bins, *counts))
+        and all(1 <= b <= _PATTERN_BINS for b in bins) and all(c >= 1 for c in counts)
+        and all(a < b for a, b in zip(bins, bins[1:]))
+    )
+    if not ok:
+        raise ValueError(f"impossible radar fingerprint histogram {message}")
+    return {"bins": bins, "counts": counts}
 
 
 def _fingerprint(message: dict) -> dict:
@@ -67,6 +89,7 @@ def _fingerprint(message: dict) -> dict:
         "long_bursts": None if message.get("nl") is None else int(message["nl"]),  # older workers do not send it
         # The beam passes in the time a long burst lasts: that share of a turn.
         "beam_deg": burst_ms / 1000 / period * 360 if burst_ms > 0 else None,
+        "pattern": _pattern(message),  # taken off by _attach and kept on the radar
     }
 
 
@@ -100,7 +123,10 @@ def _attach(track: RadarTrack, fp: dict) -> bool:
     """Give a radar a newer fingerprint, compared with the one from the search before.
 
     One search can send two reports near one radar's period; the nearer one is kept.
+    Its gap histogram, if it has one, becomes the radar's saved pattern.
     """
+    pattern = fp.get("pattern")
+    fp = {key: value for key, value in fp.items() if key != "pattern"}
     current = track.fingerprint
     if current is not None:
         if fp["ts"] < current["ts"]:
@@ -117,6 +143,8 @@ def _attach(track: RadarTrack, fp: dict) -> bool:
         **fp, "previous_spacing_ms": before,
         "steady": None if before is None else abs(before - fp["spacing_ms"]) < _SAME_SPACING_MS,
     }
+    if pattern is not None:
+        track.pattern = pattern
     return True
 
 
@@ -160,9 +188,13 @@ class RadarTrack:
     last_seen: float = 0.0
     recent: list[Fit] = field(default_factory=list)
     pin: Pin | None = None  # the operator's check of this radar's place
-    # What its replies look like, from the worker's latest period search. Kept in
-    # memory only: every search sends it again, about every 30 minutes.
+    # What its replies look like, from the worker's latest period search, about
+    # every 30 minutes; saved, so the page has it straight after a restart.
     fingerprint: dict | None = None
+    # Its gap histogram from that search ({"bins": [...], "counts": [...]}). Saved and
+    # sent back in the worker's radar list, so the worker knows the radar again after
+    # a restart. Not in the page's rows: it can hold up to 1,200 bins.
+    pattern: dict | None = None
     # Its sync, as the worker last sent it; in memory only, every 5 s.
     sync: dict | None = None
 
@@ -214,7 +246,15 @@ class RadarTrack:
             "spread_km": self.spread_km, "fits": self.fits, "first_seen": self.first_seen,
             "last_seen": self.last_seen, "recent_fits": json.dumps(self.recent),
             "pin_lat": pin.lat, "pin_lon": pin.lon, "pin_note": pin.note,
+            "fingerprint": None if self.fingerprint is None else json.dumps(self.fingerprint),
+            "pattern": None if self.pattern is None else json.dumps(self.pattern),
         }
+
+    def page_row(self) -> dict:
+        """``to_row`` without the saved pattern, which only the worker needs."""
+        row = self.to_row()
+        del row["pattern"]
+        return row
 
     @classmethod
     def from_row(cls, row: dict) -> RadarTrack:
@@ -222,7 +262,20 @@ class RadarTrack:
             iid=row["iid"], id=row["id"], number=row["number"], fits=row["fits"], first_seen=row["first_seen"],
             last_seen=row["last_seen"], recent=[Fit(*f) for f in json.loads(row["recent_fits"])],
             pin=None if row["pin_lat"] is None else Pin(row["pin_lat"], row["pin_lon"], row["pin_note"]),
+            fingerprint=_json_or_none(row.get("fingerprint")),
+            pattern=_json_or_none(row.get("pattern")),
         )
+
+
+def _json_or_none(text: str | None) -> dict | None:
+    """A saved JSON object; None if absent (rows from before the column) or unreadable."""
+    if not text:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _compare(pin: Pin, row: dict) -> dict:
@@ -261,7 +314,7 @@ class RadarTracks:
         with self._lock:
             return [
                 {
-                    **track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                    **track.page_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
                     "median_loss_s": track.median_loss_s, "sync": track.current_sync(now),
                 }
                 for track in self._tracks
@@ -274,7 +327,7 @@ class RadarTracks:
             if track is None:
                 return None
             row = {
-                **track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                **track.page_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
                 "median_loss_s": track.median_loss_s, "sync": track.current_sync(time.time()),
             }
             recent = list(track.recent)
@@ -331,6 +384,8 @@ class RadarTracks:
         changes in the fits are not sent on every fit.
         """
         lists: dict[int, list[dict]] = {}
+        with self._lock:
+            patterns = {track.id: track.pattern for track in self._tracks if track.pattern is not None}
         for row in sorted(self.snapshot(), key=lambda row: (row["iid"], row["id"] or 0)):
             if not row["confirmed"] or row["id"] is None:
                 continue
@@ -339,6 +394,7 @@ class RadarTracks:
             lists.setdefault(row["iid"], []).append({
                 "id": row["id"], "period_s": round(row["period_s"], 5),
                 "lat": round(lat, 4), "lon": round(lon, 4), "source": "pin" if pinned else "fits",
+                **({"pattern": patterns[row["id"]]} if row["id"] in patterns else {}),
             })
         return lists
 
@@ -475,7 +531,10 @@ class RadarTracks:
                 held = self._held_prints.setdefault(iid, [])
                 held[:] = [h for h in held if fp["ts"] - h["ts"] < _HOLD_PRINT_S][-_HELD_PRINTS + 1:] + [fp]
                 return False
-            return _attach(track, fp)
+            if not _attach(track, fp):
+                return False
+            self._unsaved.add(track)
+            return True
 
     def _nearest(self, iid: int, period: float) -> RadarTrack | None:
         """The radar on the code whose period is nearest, confirmed first only on a tie."""
@@ -517,8 +576,8 @@ class RadarTracks:
             track = self._nearest(iid, fp["period_s"])
             if track is None:
                 waiting.append(fp)
-            else:
-                _attach(track, fp)
+            elif _attach(track, fp):
+                self._unsaved.add(track)
         self._held_prints[iid] = waiting
 
     def _drop_old_tentative(self, now: float) -> None:
