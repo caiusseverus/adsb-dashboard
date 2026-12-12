@@ -18,6 +18,10 @@ test('says whether a pin agrees, disagrees or is missing', () => {
   assert.deepEqual(describePin({ pin: null }), { text: 'No pin', tone: 'none' })
   assert.deepEqual(describePin({ pin: { note: 'Rouen', distance_km: 0.2, agrees: true } }), { text: 'Rouen, 200 m from pin', tone: 'good' })
   assert.deepEqual(describePin({ pin: { note: null, distance_km: 7.4, agrees: false } }), { text: '7.4 km from pin', tone: 'warn' })
+  assert.deepEqual(
+    describePin({ pin: { note: null, distance_km: 1.9, agrees: true, fits_elsewhere: true } }),
+    { text: '1.9 km from pin, fits sit elsewhere', tone: 'warn' },
+  )
 })
 
 test('counts radars and the codes they share', () => {

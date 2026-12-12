@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  beamIsUncertain, describeBeam, describeOffset, describePeaks, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
 import { formatAgo, formatKm, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
@@ -69,7 +69,7 @@ function FitScatter({ detail }) {
           <g key={fit.ts}>
             <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={4} fill={FIT} fillOpacity={0.75} stroke={INK.surface} strokeWidth={2} />
             <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={9} fill="transparent">
-              <title>{`${new Date(fit.ts * 1000).toLocaleString()}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts`}</title>
+              <title>{`${new Date(fit.ts * 1000).toLocaleString()}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts${describeEvidence(fit) ? `\n${describeEvidence(fit)}` : ''}`}</title>
             </circle>
           </g>
         ))}
@@ -180,6 +180,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
   const ppmSpread = median(ppm.map(point => Math.abs(point.value)))
   const bursts = median(recent.map(fit => fit.bursts))
   const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
+  const pinCheck = detail.pin && describePinCheck(detail.pin)
   return (
     <section className={styles.detail} aria-label={`Radar ${radarLabel(detail)}`}>
       <div className={styles.detailHeader}>
@@ -208,7 +209,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
         <dt>Against the pin</dt>
         <dd>
           {detail.pin
-            ? <span style={{ color: detail.pin.agrees ? '#3fb950' : '#d29922' }}>{describeOffset(detail.place_offset, 'pin')}{detail.pin.agrees ? ', agrees' : ', more than 5 km off'}</span>
+            ? <span style={{ color: pinCheck.tone === 'good' ? '#3fb950' : '#d29922' }}>{describeOffset(detail.place_offset, 'pin')}{pinCheck.text}</span>
             : 'No pin. Set one from satellite imagery to check the fit.'}
         </dd>
         <dt title="Half of the recent fits lie within this distance of the fitted place">Spread</dt>

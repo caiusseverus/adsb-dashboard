@@ -84,3 +84,26 @@ export function describeBeam(fp) {
 export function beamIsUncertain(fp) {
   return fp?.long_bursts != null && fp.long_bursts < FEW_LONG_BURSTS
 }
+
+// How the fitted place compares with the operator's pin, which is ground truth.
+export function describePinCheck(pin) {
+  if (pin.fits_elsewhere) {
+    return {
+      text: ', but good fits agree with each other away from it: the pin may be on a neighbouring head, or this may be another radar',
+      tone: 'warn',
+    }
+  }
+  return pin.agrees ? { text: ', agrees', tone: 'good' } : { text: ', more than 5 km off', tone: 'warn' }
+}
+
+// One fit's evidence, for its tooltip; older fits have none.
+export function describeEvidence(fit) {
+  const parts = []
+  if (fit.loss_s != null) parts.push(`residual ${(fit.loss_s * 1000).toFixed(1)} ms`)
+  if (fit.halves_km != null) parts.push(`halves ${formatKmShort(fit.halves_km)} apart`)
+  return parts.join(' · ')
+}
+
+function formatKmShort(km) {
+  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`
+}

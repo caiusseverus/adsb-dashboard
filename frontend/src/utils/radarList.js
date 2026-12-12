@@ -18,7 +18,9 @@ export function formatAgo(ts, now) {
 export function describePin(radar) {
   if (!radar.pin) return { text: 'No pin', tone: 'none' }
   const name = radar.pin.note ? `${radar.pin.note}, ` : ''
-  return { text: `${name}${formatKm(radar.pin.distance_km)} from pin`, tone: radar.pin.agrees ? 'good' : 'warn' }
+  const tone = radar.pin.agrees && !radar.pin.fits_elsewhere ? 'good' : 'warn'
+  const elsewhere = radar.pin.fits_elsewhere ? ', fits sit elsewhere' : ''
+  return { text: `${name}${formatKm(radar.pin.distance_km)} from pin${elsewhere}`, tone }
 }
 
 export function countRadars(radars) {

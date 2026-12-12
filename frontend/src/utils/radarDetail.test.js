@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  beamIsUncertain, describeBeam, describeOffset, describePeaks, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from './radarDetail.js'
 
 test('says where the fitted place lies from the pin', () => {
@@ -49,4 +49,18 @@ test('describes a radar from its fingerprint and spots a stagger', () => {
   assert.equal(describeSpacing(null), null)
   assert.equal(describeBeam({ ...regular, beam_deg: null }), null)
   assert.equal(describePeaks({ ...regular, peaks: [] }), null)
+})
+
+test('says when good fits sit away from the pin', () => {
+  assert.deepEqual(describePinCheck({ agrees: true, fits_elsewhere: false }), { text: ', agrees', tone: 'good' })
+  assert.deepEqual(describePinCheck({ agrees: false, fits_elsewhere: false }), { text: ', more than 5 km off', tone: 'warn' })
+  const elsewhere = describePinCheck({ agrees: true, fits_elsewhere: true })
+  assert.equal(elsewhere.tone, 'warn')
+  assert.match(elsewhere.text, /neighbouring head/)
+})
+
+test("describes a fit's evidence when it has any", () => {
+  assert.equal(describeEvidence({ loss_s: 0.0083, halves_km: 0.4 }), 'residual 8.3 ms · halves 400 m apart')
+  assert.equal(describeEvidence({ loss_s: null, halves_km: 4.7 }), 'halves 4.7 km apart')
+  assert.equal(describeEvidence({}), '')
 })
