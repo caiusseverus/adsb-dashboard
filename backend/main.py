@@ -67,6 +67,7 @@ from timing import build_timing_page_events, message_field_batch, router as timi
 from radar.sweep import RadarState
 from radar.activity import CodeActivity
 from radar.search_status import SearchStatus
+from radar.radar_position import set_radar_place_source
 from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
@@ -1783,6 +1784,7 @@ app.include_router(timing_router)
 radar_api._state = radar_state  # type: ignore[attr-defined]
 radar_api._tracks = radar_tracks
 radar_api._beam_origins = beam_origins
+set_radar_place_source(beam_origins.place if beam_origins is not None else None)
 radar_api._on_pins_changed = _refresh_code_pins
 radar_api._code_activity = code_activity
 radar_api._search_status = search_status
