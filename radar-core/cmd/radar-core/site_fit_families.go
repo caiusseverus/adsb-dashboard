@@ -29,12 +29,24 @@ import (
 )
 
 const (
-	famRingMax         = 50000 // bursts kept per IID
-	famRingAge         = 30 * time.Minute
-	famFixAge          = 35 * time.Minute
-	famFixSpacingS     = 1.0 // closer fixes are skipped
-	famFixMax          = 2000
-	famMinBursts       = 2000 // per IID, before a search is attempted
+	famRingMax = 50000 // bursts kept per IID
+	famRingAge = 30 * time.Minute
+	// A quiet IID, with fewer than famBusyBursts bursts in famRingAge, keeps
+	// them this long instead, so that its radars can be searched for at all.
+	// Family finding pairs bursts under 30 s apart and fits use the newest
+	// famMaxSweeps sweeps, which on a quiet code span several turns each (see
+	// sitefit.BestSweeps), so a rate that wanders over the longer time is harmless.
+	famQuietRingAge = 2 * time.Hour
+	// A burst this old is placed once from its aircraft's fixes, or dropped if
+	// they do not cover it. Fixes then need keeping only a few minutes, not as
+	// long as the bursts.
+	famSettleS     = 30.0
+	famFixAge      = 5 * time.Minute
+	famFixSpacingS = 1.0 // closer fixes are skipped
+	famFixMax      = 600
+	famMinBursts   = 1000 // per IID, before a search is attempted
+	// An IID with fewer bursts than this in famRingAge is quiet; see famQuietRingAge.
+	famBusyBursts      = 2000
 	famMinFamilyBursts = 200
 	famMaxFamilies     = 3
 	famInterval        = 30 * time.Minute // per IID
@@ -51,11 +63,13 @@ const (
 
 type famBurst struct {
 	icao       uint32
-	replies    uint8  // capped at 255; with span10US, fills the padding after icao
+	replies    uint8  // capped at 255; with placed and span10US, fills the padding after icao
+	placed     bool   // lat and lon are set; see settle
 	span10US   uint16 // first to last reply, in 10 µs, capped
 	centroidUS float64
 	wall       float64 // unix seconds
 	gaps       spacing.Gaps
+	lat, lon   float32 // the aircraft's position at wall, once placed; float32 is within a metre
 }
 
 // newFamBurst keeps what a search needs of one burst.
@@ -88,6 +102,7 @@ type familyJob struct {
 	explained  float64
 	bursts     int
 	sweeps     []sitefit.Sweep
+	turns      int           // per sweep; more than one on a quiet code
 	obs        []sitefit.Obs // the family's bursts, in time order
 	kept       []famBurst    // the same bursts, for their reply gaps
 	rx         [2]float64
@@ -140,6 +155,7 @@ type familyRecord struct {
 	Explained      float64      `json:"explained"`
 	Bursts         int          `json:"bursts"`
 	Sweeps         int          `json:"sweeps"`
+	SweepTurns     int          `json:"sweep_turns"`
 	MedianAircraft int          `json:"median_aircraft"`
 	Seconds        float64      `json:"fit_seconds"`
 	FromSplit      bool         `json:"from_split,omitempty"`
@@ -199,6 +215,10 @@ func (s *familyShadow) observePosition(icao uint32, lat, lon, ts float64) {
 	}
 	s.fixes[icao] = list
 	if ts >= s.nextSweep {
+		// Place the bursts old enough, before their fixes go.
+		for _, state := range s.iids {
+			state.settle(s.fixes, ts-famSettleS)
+		}
 		// An aircraft that stops reporting is never trimmed by its own fixes, so
 		// forget those whose newest fix is past the age limit.
 		for id, l := range s.fixes {
@@ -233,19 +253,56 @@ func (s *familyShadow) observeBurst(iid uint8, icao uint32, centroidUS, anchorAr
 	}
 }
 
-// trim drops bursts older than famRingAge before the newest.
+// trim drops bursts older than famRingAge before the newest, or older than
+// famQuietRingAge if that would leave too few to search.
 func (st *familyIID) trim() {
 	if len(st.bursts) == 0 {
 		return
 	}
-	cutoff := st.bursts[len(st.bursts)-1].wall - famRingAge.Seconds()
-	cut := 0
-	for cut < len(st.bursts) && st.bursts[cut].wall < cutoff {
-		cut++
+	newest := st.bursts[len(st.bursts)-1].wall
+	cut := st.olderThan(newest - famRingAge.Seconds())
+	if len(st.bursts)-cut < famBusyBursts {
+		cut = st.olderThan(newest - famQuietRingAge.Seconds())
 	}
 	if cut > 0 {
 		st.bursts = slices.Delete(st.bursts, 0, cut)
 	}
+}
+
+// olderThan counts the leading bursts before wall time t. Bursts arrive in
+// close to time order.
+func (st *familyIID) olderThan(t float64) int {
+	cut := 0
+	for cut < len(st.bursts) && st.bursts[cut].wall < t {
+		cut++
+	}
+	return cut
+}
+
+// settle places each burst from before wall time t that is not yet placed, or
+// drops it if its aircraft's fixes do not cover it.
+func (st *familyIID) settle(fixes map[uint32][]famFix, t float64) {
+	out := st.bursts[:0]
+	for _, b := range st.bursts {
+		if !b.placed && b.wall < t {
+			lat, lon, ok := interpolate(fixes[b.icao], b.wall)
+			if !ok {
+				continue
+			}
+			b.lat, b.lon, b.placed = float32(lat), float32(lon), true
+		}
+		out = append(out, b)
+	}
+	clear(st.bursts[len(out):])
+	st.bursts = out
+}
+
+// position is where the burst's aircraft was, placed or from the fixes now.
+func (b famBurst) position(fixes map[uint32][]famFix) (lat, lon float64, ok bool) {
+	if b.placed {
+		return float64(b.lat), float64(b.lon), true
+	}
+	return interpolate(fixes[b.icao], b.wall)
 }
 
 // clear forgets an IID after a reset, which restarts its clock.
@@ -323,7 +380,7 @@ func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, ke
 	ordered := slices.Clone(state.bursts)
 	slices.SortStableFunc(ordered, func(a, b famBurst) int { return cmp.Compare(a.centroidUS, b.centroidUS) })
 	for _, b := range ordered {
-		if lat, lon, ok := interpolate(s.fixes[b.icao], b.wall); ok {
+		if lat, lon, ok := b.position(s.fixes); ok {
 			obs = append(obs, sitefit.Obs{ICAO: b.icao, T: b.centroidUS / 1e6, Lat: lat, Lon: lon})
 			kept = append(kept, b)
 		}
@@ -374,7 +431,7 @@ func newFamilyJob(
 	for i, idx := range family.Members {
 		members[i], memberBursts[i] = obs[idx], kept[idx]
 	}
-	sweeps := sitefit.WindowSweeps(members, family.PeriodS, rx[0], rx[1])
+	sweeps, turns := sitefit.BestSweeps(members, family.PeriodS, rx[0], rx[1])
 	if len(sweeps) < famMinSweeps {
 		return familyJob{}, "few sweeps"
 	}
@@ -383,7 +440,7 @@ func newFamilyJob(
 	}
 	return familyJob{
 		iid: iid, generation: generation, period: family.PeriodS, explained: family.Explained,
-		bursts: len(family.Members), sweeps: sweeps, obs: members, kept: memberBursts, rx: rx, split: split,
+		bursts: len(family.Members), sweeps: sweeps, turns: turns, obs: members, kept: memberBursts, rx: rx, split: split,
 	}, ""
 }
 
@@ -416,7 +473,7 @@ func (s *familyShadow) fit(job familyJob) {
 	slices.Sort(aircraft)
 	record := familyRecord{
 		At: time.Now().UTC(), Kind: "family", IID: job.iid, PeriodS: job.period, Explained: job.explained,
-		Bursts: job.bursts, Sweeps: len(job.sweeps), MedianAircraft: aircraft[len(aircraft)/2],
+		Bursts: job.bursts, Sweeps: len(job.sweeps), SweepTurns: job.turns, MedianAircraft: aircraft[len(aircraft)/2],
 		FromSplit: job.split, Result: result,
 	}
 	// Another radar's bursts in the family pull the fit about. Once the fit has
@@ -467,7 +524,7 @@ func (s *familyShadow) refit(job familyJob, split sitefit.Split) (sitefit.Result
 	for i, idx := range split.On {
 		own[i] = job.obs[idx]
 	}
-	sweeps := sitefit.WindowSweeps(own, split.PeriodS, job.rx[0], job.rx[1])
+	sweeps, _ := sitefit.BestSweeps(own, split.PeriodS, job.rx[0], job.rx[1])
 	if len(sweeps) < famMinSweeps {
 		return sitefit.Result{}, false
 	}

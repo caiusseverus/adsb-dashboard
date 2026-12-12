@@ -368,3 +368,48 @@ func TestAFitSplitOffARadarThatLandsOnItIsThatRadar(t *testing.T) {
 		t.Fatal("only fits of split-off bursts are compared with a parent")
 	}
 }
+
+func TestBurstsArePlacedOnceAndOutliveTheirFixes(t *testing.T) {
+	s := newFamilyShadow(t.TempDir()+"/fits.ndjson", "1", nil)
+	anchor := time.Unix(1000, 0)
+	for i := 0; i <= 20; i++ { // aircraft 7 reports every second from 1000 s to 1020 s
+		s.observePosition(7, 50+float64(i)*0.001, 1, 1000+float64(i))
+	}
+	s.observeBurst(3, 7, 5e6, 0, anchor, nil)            // at 1005 s: covered by fixes
+	s.observeBurst(3, 8, 6e6, 0, anchor, nil)            // aircraft 8 has no fixes
+	s.observeBurst(3, 7, 40e6, 0, anchor, nil)           // at 1040 s: too recent to settle
+	s.observePosition(7, 50.02, 1, 1000+famFixSweepS+10) // the sweep settles before 1040 s
+
+	bursts := s.iids[3].bursts
+	if len(bursts) != 2 || !bursts[0].placed || bursts[1].placed {
+		t.Fatalf("want the covered burst placed, the bare one dropped and the recent one waiting: %+v", bursts)
+	}
+	if math.Abs(float64(bursts[0].lat)-50.005) > 1e-5 {
+		t.Fatalf("placed at %v, want 50.005", bursts[0].lat)
+	}
+	delete(s.fixes, 7) // its fixes have aged out
+	if lat, _, ok := bursts[0].position(s.fixes); !ok || math.Abs(lat-50.005) > 1e-5 {
+		t.Fatal("a placed burst keeps its position without fixes")
+	}
+}
+
+func TestAQuietCodeKeepsItsBurstsLonger(t *testing.T) {
+	state := &familyIID{}
+	add := func(n int, from, to float64) {
+		for i := range n {
+			state.bursts = append(state.bursts, famBurst{wall: from + (to-from)*float64(i)/float64(n)})
+		}
+	}
+	hour := 3600.0
+	add(1500, 0, 1.5*hour) // quiet: 1,000 bursts an hour
+	add(500, 1.5*hour, 2*hour)
+	state.trim()
+	if len(state.bursts) != 2000 {
+		t.Fatalf("a quiet code keeps up to %v: %d bursts", famQuietRingAge, len(state.bursts))
+	}
+	add(famBusyBursts, 2*hour, 2.4*hour) // now busy
+	state.trim()
+	if oldest := state.bursts[0].wall; oldest < 2.4*hour-famRingAge.Seconds()-1 {
+		t.Fatalf("a busy code keeps only %v; oldest burst is from %.0f s", famRingAge, oldest)
+	}
+}

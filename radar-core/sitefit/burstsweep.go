@@ -13,23 +13,48 @@ type Obs struct {
 // dropped.
 const minWindowAircraft = minObservations + 1
 
+// sweepTurns are the window lengths, in turns, that BestSweeps tries.
+var sweepTurns = [...]int{1, 2, 4, 8}
+
 // WindowSweeps groups bursts, in time order, into windows of one period and
 // keeps each aircraft's first burst per window. Bursts of other radars that
 // share the code land at unrelated phases; the fit's capped loss absorbs them,
 // so callers need not remove them.
 func WindowSweeps(obs []Obs, period, rxLat, rxLon float64) []Sweep {
-	if !finite(period, rxLat, rxLon) || period <= 0 {
+	return TurnSweeps(obs, period, 1, rxLat, rxLon)
+}
+
+// BestSweeps builds sweeps of 1, 2, 4 or 8 turns, whichever gives the most,
+// the fewest turns on a tie. A quiet code seldom hears enough aircraft in one
+// turn; over a few turns it does. It returns the sweeps and their turns.
+func BestSweeps(obs []Obs, period, rxLat, rxLon float64) ([]Sweep, int) {
+	var best []Sweep
+	bestTurns := 1
+	for _, turns := range sweepTurns {
+		if sweeps := TurnSweeps(obs, period, turns, rxLat, rxLon); len(sweeps) > len(best) {
+			best, bestTurns = sweeps, turns
+		}
+	}
+	return best, bestTurns
+}
+
+// TurnSweeps is WindowSweeps with windows of several turns. Phases are compared
+// modulo the period, so bursts from different turns of a window line up as if
+// heard in one; the period is known far better than the timing tolerance.
+func TurnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64) []Sweep {
+	if !finite(period, rxLat, rxLon) || period <= 0 || turns < 1 {
 		return nil
 	}
 	receiver := unit(rxLat, rxLon)
+	span := period * float64(turns)
 	var out []Sweep
 	for i := 0; i < len(obs); {
-		window := math.Floor(obs[i].T / period)
-		start := window * period
+		window := math.Floor(obs[i].T / span)
+		start := window * span
 		var all []aircraft
 		var seen []uint32
 		j := i
-		for ; j < len(obs) && math.Floor(obs[j].T/period) == window; j++ {
+		for ; j < len(obs) && math.Floor(obs[j].T/span) == window; j++ {
 			o := obs[j]
 			if !finite(o.T, o.Lat, o.Lon) {
 				continue
