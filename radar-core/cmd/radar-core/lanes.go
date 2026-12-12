@@ -161,17 +161,19 @@ func beamOffDeg(s *iid.IIDState, bearingDeg, arrivalUS float64) float64 {
 	return math.Abs(math.Remainder(bearingDeg-predicted, 360))
 }
 
-// laneUsable says whether a lane's sync is good enough to use: usable, and with
-// the frames it accepted missing by less than laneGateDeg on average. A lane
-// looser than the gate cannot tell its bursts by phase, so it is treated as not
-// yet synced and goes on being seeded. Frames sync rejected as outliers are
-// left out: counting them let one stray frame cut off a lane that was holding,
-// which then lost its lock on mixed seeded bursts. The code's own state is
-// judged by its usable flag alone.
+// laneMaxRejectShare is the largest recent share of frames a lane's sync may
+// reject as outliers and still be used.
+const laneMaxRejectShare = 0.7
+
+// laneUsable says whether a lane's sync is good enough to use: usable, tight
+// (the frames it accepted miss by no more than the limit on average), and not
+// rejecting most of its frames. A lane that rejects most of them has lost its
+// radar: the frames it accepts are ones that fell inside the outlier limit by
+// chance. A lane not usable goes on being seeded.
 func laneUsable(s *iid.IIDState) bool {
 	_, usable, _, _, _, _, _, _, _, _, _ := s.SyncProtocolSnapshot()
-	residual, ok := s.AcceptedResidualDeg()
-	return usable && ok && residual <= laneGateDeg
+	share, ok := s.RejectShare()
+	return usable && s.SyncTight() && ok && share <= laneMaxRejectShare
 }
 
 // gateBurst is the phase gate, for a burst pulse sorting could not place,
@@ -200,6 +202,9 @@ func (e *engine) gateBurst(s *iid.IIDState, f *burst.FiredBurst, ctx *burstConte
 			unsynced = append(unsynced, lane)
 		}
 	}
+	// The code's own radar is asked even when too loose to be reported
+	// synced: where a second radar's bursts reach its sync they loosen it, and
+	// its phase is still the best guess at which bursts are not its own.
 	mainOff := math.Inf(1)
 	if ctx.bearingPresent {
 		mainOff = beamOffDeg(s, ctx.bearingDeg, f.CentroidUS)
@@ -305,7 +310,9 @@ func (e *engine) analyseLanes(now time.Time) {
 // radarSync is the message giving one radar's sync from the state following it.
 func radarSync(s *iid.IIDState, radarID int64, main bool, now time.Time) *protocol.RadarSync {
 	present, usable, periodS, epochUS, offsetDeg, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
-	if !main {
+	if main {
+		usable = usable && s.SyncTight()
+	} else {
 		usable = laneUsable(s)
 	}
 	quality, ref := s.SyncSnapshot()

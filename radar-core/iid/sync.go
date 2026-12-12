@@ -113,6 +113,7 @@ type SyncState struct {
 	SyncJitterDeg                                 float64 // 1-sigma jitter estimate from residual EMA
 	ResidualEMA                                   float64 // EMA of |circular residual| degrees
 	AcceptedResidualEMA                           float64 // as ResidualEMA, over accepted frames only
+	RejectShareEMA                                float64 // recent share of frames rejected as outliers, 0 to 1
 	NSyncFrames                                   int     // accepted frame count
 	NRejectedFrames                               int     // rejected frame count
 	LastResidualDeg                               float64
@@ -1766,6 +1767,20 @@ func (s *SyncState) hasSupportedFitEpochForDiscontinuity() bool {
 		s.FitICAOCount >= reacquireMinFitICAOs
 }
 
+// syncUsableMaxResidualDeg is the most the frames sync accepted may miss by,
+// on average, for the sync to be reported usable. It is not part of
+// refreshSyncUsableDiagnosticsLocked, which also decides how frames are timed:
+// a loose sync goes on timing them, which is how it tightens again.
+const syncUsableMaxResidualDeg = 10.0
+
+// syncUnusableResidual is the reported reason for a sync missing by more.
+const syncUnusableResidual = "residual_above_limit"
+
+// tightLocked says the frames sync accepted miss by no more than the limit.
+func (s *SyncState) tightLocked() bool {
+	return s.AcceptedResidualEMA <= syncUsableMaxResidualDeg
+}
+
 func (s *SyncState) refreshSyncUsableDiagnosticsLocked() bool {
 	s.SyncUsableQualityValue = s.SyncQuality
 	s.SyncUsableQualityOK = s.SyncQuality >= 0.3
@@ -1988,6 +2003,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	if absResidual > residualRejectDeg {
 		beforeReject := s.ConsecutiveHardResidualRejects
 		s.NRejectedFrames++
+		s.RejectShareEMA = (1.0-residualEMAAlpha)*s.RejectShareEMA + residualEMAAlpha
 		s.LastResidualDeg = residual
 		s.ResidualEMA = newResidualEMA
 		s.SyncJitterDeg = clamp(newResidualEMA, 2.0, 20.0)
@@ -2076,6 +2092,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.SyncJitterDeg = clamp(newResidualEMA, 1.5, 15.0)
 	s.ResidualEMA = newResidualEMA
 	s.AcceptedResidualEMA = (1.0-residualEMAAlpha)*s.AcceptedResidualEMA + residualEMAAlpha*absResidual
+	s.RejectShareEMA = (1.0 - residualEMAAlpha) * s.RejectShareEMA
 	s.NSyncFrames++
 	s.LastResidualDeg = residual
 	s.Holdover = false

@@ -2331,3 +2331,41 @@ func TestTheRejectHistoryForgetsAircraftThatLeft(t *testing.T) {
 		t.Fatal("the current aircraft's reject was lost")
 	}
 }
+
+func TestASyncMissingByMoreThanTheLimitIsReportedUnusable(t *testing.T) {
+	st := NewIIDState(3)
+	st.Sync = NewSyncState(3, 4.0, 0, 0, 1.0)
+	st.Sync.PeriodAgreesWithDF, st.Sync.LastUpdateEpochStrictGatePass = true, true
+	if snap := st.DebugStateSnapshot(); !snap.SyncUsable || !st.SyncTight() {
+		t.Fatalf("fresh sync not usable: %q", snap.GoSyncUnusableReason)
+	}
+	st.Sync.AcceptedResidualEMA = syncUsableMaxResidualDeg + 1
+	if snap := st.DebugStateSnapshot(); snap.SyncUsable || st.SyncTight() || snap.GoSyncUnusableReason != syncUnusableResidual {
+		t.Fatalf("a loose sync is reported usable, or for the wrong reason: %q", snap.GoSyncUnusableReason)
+	}
+	if !st.Sync.refreshSyncUsableDiagnosticsLocked() {
+		t.Fatal("the internal test, which times frames, now refuses a loose sync")
+	}
+	st.Sync.AcceptedResidualEMA, st.Sync.ResidualEMA = 2, 40 // outliers alone do not count
+	if snap := st.DebugStateSnapshot(); !snap.SyncUsable {
+		t.Fatalf("rejected outliers made the sync unusable: %q", snap.GoSyncUnusableReason)
+	}
+}
+
+func TestTheRejectShareFollowsRecentFrames(t *testing.T) {
+	s := NewSyncState(3, 4.0, 0, 0, 1.0)
+	for i := 1; i <= 10; i++ {
+		s.UpdateEpoch(float64(i)*4e6, 120, 4.0, 1.0, 5, 1.0, 0xABCDEF)
+	}
+	if s.RejectShareEMA < 0.8 {
+		t.Fatalf("share %.2f after ten rejects", s.RejectShareEMA)
+	}
+	s = NewSyncState(3, 4.0, 0, 0, 1.0)
+	s.UpdateEpoch(4e6, 120, 4.0, 1.0, 5, 1.0, 0xABCDEF)
+	for i := 2; i <= 10; i++ {
+		s.UpdateEpoch(float64(i)*4e6, 1, 4.0, 1.0, 5, 1.0, 0xABCDEF)
+	}
+	if s.RejectShareEMA > 0.1 {
+		t.Fatalf("share %.2f after one reject and nine accepts", s.RejectShareEMA)
+	}
+}
