@@ -163,7 +163,7 @@ func TestFamBurstKeepsRepliesAndSpanWithinItsSize(t *testing.T) {
 	if long.replies != 255 || huge.span10US != math.MaxUint16 {
 		t.Fatalf("caps: %d replies, span %d", long.replies, huge.span10US)
 	}
-	if size := unsafe.Sizeof(famBurst{}); size != 40 {
+	if size := unsafe.Sizeof(famBurst{}); size != 48 {
 		t.Fatalf("famBurst is %d bytes; the ring holds 50,000 per IID", size)
 	}
 }

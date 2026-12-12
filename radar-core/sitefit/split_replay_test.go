@@ -13,7 +13,8 @@ import (
 
 // TestReplaySplit runs the worker's search, fit and phase split on exported
 // positioned bursts (offline/export_obs.py), for the codes in SITEFIT_SPLIT_IIDS
-// (comma separated) over the last 30 minutes, as the worker keeps. Skipped
+// (comma separated) over the last 30 minutes, as the worker keeps, or
+// SITEFIT_SPLIT_WINDOW_S, keeping SITEFIT_SPLIT_KEEP of the bursts. Skipped
 // unless SITEFIT_SPLIT_REPLAY names an obs.ndjson.
 func TestReplaySplit(t *testing.T) {
 	path := os.Getenv("SITEFIT_SPLIT_REPLAY")
@@ -25,6 +26,13 @@ func TestReplaySplit(t *testing.T) {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
 			want[n] = true
 		}
+	}
+	window, keep := 1800.0, 1.0 // SITEFIT_SPLIT_WINDOW_S, SITEFIT_SPLIT_KEEP
+	if v, err := strconv.ParseFloat(os.Getenv("SITEFIT_SPLIT_WINDOW_S"), 64); err == nil && v > 0 {
+		window = v
+	}
+	if v, err := strconv.ParseFloat(os.Getenv("SITEFIT_SPLIT_KEEP"), 64); err == nil && v > 0 {
+		keep = v
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -72,8 +80,18 @@ func TestReplaySplit(t *testing.T) {
 		obs := byIID[iid]
 		slices.SortFunc(obs, func(a, b Obs) int { return cmpFloat(a.T, b.T) })
 		end := obs[len(obs)-1].T
-		start, _ := slices.BinarySearchFunc(obs, end-1800, func(o Obs, t float64) int { return cmpFloat(o.T, t) })
+		start, _ := slices.BinarySearchFunc(obs, end-window, func(o Obs, t float64) int { return cmpFloat(o.T, t) })
 		obs = obs[start:]
+		if keep < 1 { // thin a busy code to look like a quiet one
+			thin := obs[:0:0]
+			for i, o := range obs {
+				if float64(int(float64(i)*keep)) != float64(int(float64(i+1)*keep)) {
+					thin = append(thin, o)
+				}
+			}
+			obs = thin
+		}
+		t.Logf("code %d: %d bursts over %.0f s", iid, len(obs), window)
 		var queue []job
 		for _, f := range FindFamilies(times(obs), 3) {
 			m := make([]Obs, len(f.Members))
@@ -88,7 +106,7 @@ func TestReplaySplit(t *testing.T) {
 			if len(j.fam.Members) < 200 {
 				continue
 			}
-			sweeps := WindowSweeps(j.obs, j.fam.PeriodS, header.RX[0], header.RX[1])
+			sweeps, turns := BestSweeps(j.obs, j.fam.PeriodS, header.RX[0], header.RX[1])
 			if len(sweeps) < 32 {
 				t.Logf("code %d %.5f s (%d bursts, from split %v): few sweeps", iid, j.fam.PeriodS, len(j.obs), j.split)
 				continue
@@ -101,8 +119,8 @@ func TestReplaySplit(t *testing.T) {
 				continue
 			}
 			line := "code " + strconv.Itoa(iid)
-			t.Logf("%s search %.5f s explained %.2f bursts %d from-split %v | fit %.3f %.3f loss %.1f ms halves %.1f km usable %v",
-				line, j.fam.PeriodS, j.fam.Explained, len(j.obs), j.split, r.Fit.Lat, r.Fit.Lon, r.Fit.LossS*1000, r.HalvesKM, r.Usable)
+			t.Logf("%s search %.5f s explained %.2f bursts %d from-split %v turns %d | fit %.3f %.3f loss %.1f ms halves %.1f km usable %v",
+				line, j.fam.PeriodS, j.fam.Explained, len(j.obs), j.split, turns, r.Fit.Lat, r.Fit.Lon, r.Fit.LossS*1000, r.HalvesKM, r.Usable)
 			if r.Fit.AtBound {
 				continue
 			}
@@ -115,7 +133,7 @@ func TestReplaySplit(t *testing.T) {
 			for i, idx := range s.On {
 				own[i] = j.obs[idx]
 			}
-			sw := WindowSweeps(own, s.PeriodS, header.RX[0], header.RX[1])
+			sw, _ := BestSweeps(own, s.PeriodS, header.RX[0], header.RX[1])
 			if len(sw) < 32 {
 				t.Logf("%s   split share %.3f but few own sweeps", line, s.Share)
 				continue

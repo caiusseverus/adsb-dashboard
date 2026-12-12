@@ -152,3 +152,27 @@ func TestWindowSweepsLimits(t *testing.T) {
 		t.Fatal("an invalid period must give no sweeps")
 	}
 }
+
+func TestSweepsOfSeveralTurnsPlaceAQuietRadar(t *testing.T) {
+	rng := rand.New(rand.NewSource(11))
+	_, all := sharedCode(rng, []radarSpec{{51.3, 11.7, 4.0}}, 3600)
+	var obs []Obs // about one aircraft a turn: seldom enough for a sweep of one turn
+	for _, o := range all {
+		if rng.Float64() < 0.04 {
+			obs = append(obs, o)
+		}
+	}
+	sort.Slice(obs, func(i, j int) bool { return obs[i].T < obs[j].T })
+	one := WindowSweeps(obs, 4.0, rxLat, rxLon)
+	sweeps, turns := BestSweeps(obs, 4.0, rxLat, rxLon)
+	if turns < 2 || len(sweeps) < 32 || len(sweeps) < 3*len(one) {
+		t.Fatalf("one turn: %d sweeps; best: %d sweeps of %d turns", len(one), len(sweeps), turns)
+	}
+	if len(sweeps) > 256 {
+		sweeps = sweeps[len(sweeps)-256:]
+	}
+	r, ok := Evaluate(sweeps)
+	if !ok || !r.Usable || DistanceKM(r.Fit.Lat, r.Fit.Lon, 51.3, 11.7) > 1 {
+		t.Fatalf("site %.3f %.3f usable %v: %+v", r.Fit.Lat, r.Fit.Lon, r.Usable, r)
+	}
+}
