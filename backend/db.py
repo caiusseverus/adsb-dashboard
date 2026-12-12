@@ -31,6 +31,44 @@ _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
 
+# The two event tables predate lifecycle tracking. Keep old IDs (and URLs)
+# intact and mark old rows as legacy rather than guessing their outcome.
+_EVENT_COMMON = {
+    "event_key": "TEXT",
+    "status": "TEXT NOT NULL DEFAULT 'legacy'",
+    "source": "TEXT",
+    "observations": "INTEGER",
+    "range_nm": "REAL",
+    "operator": "TEXT",
+}
+_EVENT_ADDITIONS = {
+    "squawk": {
+        **_EVENT_COMMON, "previous_squawk": "TEXT", "next_squawk": "TEXT", "emergency": "TEXT",
+    },
+    "acas": {
+        **_EVENT_COMMON, "ts_last": "INTEGER", "callsign": "TEXT", "raw_threat_icao": "TEXT",
+        "stages": "TEXT NOT NULL DEFAULT '[]'",
+    },
+}
+_EVENT_COLUMNS = {
+    "squawk": ("ts", "ts_last", "icao", "squawk", "callsign", "altitude",
+               *_EVENT_ADDITIONS["squawk"]),
+    "acas": ("ts", "icao", "ra_description", "ra_corrective", "ra_sense", "ara_bits",
+             "rac_bits", "rat", "mte", "tti", "threat_icao", "threat_alt", "threat_range_nm",
+             "threat_bearing_deg", "sensitivity_level", "altitude", *_EVENT_ADDITIONS["acas"]),
+}
+_CONFIRMED_EVENT = "status NOT IN ('pending','unconfirmed')"
+
+
+def _event_record(kind: str, row: sqlite3.Row) -> dict:
+    event = dict(row)
+    event["kind"] = kind
+    registry_operator = event.pop("registry_operator", None)
+    event["operator"] = event["operator"] or registry_operator
+    if kind == "acas":
+        event["stages"] = json.loads(event["stages"])
+    return event
+
 
 def _calendar_cutoff(months: int) -> str:
     """Match the UTC calendar grid, including its first partial week."""
@@ -780,6 +818,25 @@ class StatsDB:
                 except Exception:
                     pass
 
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for kind, additions in _EVENT_ADDITIONS.items():
+                table = f"{kind}_events"
+                existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+                for column, definition in additions.items():
+                    if column not in existing:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+                # SQLite permits multiple NULLs for the original, unkeyed events.
+                conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_key ON {table}(event_key)")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS event_track_points (
+                    event_key TEXT NOT NULL, icao TEXT NOT NULL, ts REAL NOT NULL,
+                    lat REAL, lon REAL, altitude INTEGER,
+                    PRIMARY KEY (event_key, icao, ts)
+                ) WITHOUT ROWID
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS event_track_ts ON event_track_points(ts)")
+
     # ------------------------------------------------------------------
     # Write path (called every minute via asyncio.to_thread)
     # ------------------------------------------------------------------
@@ -1311,8 +1368,10 @@ class StatsDB:
             conn.execute("DELETE FROM coverage_heatmap_revisions WHERE hour_ts < ?", (
                 coverage_cutoff_ts // _HEATMAP_HOUR_S * _HEATMAP_HOUR_S,
             ))
-            conn.execute("DELETE FROM acas_events WHERE ts < ?", (coverage_cutoff_ts,))
-            conn.execute("DELETE FROM squawk_events WHERE ts < ?", (coverage_cutoff_ts,))
+            if config.EVENT_RETENTION_DAYS > 0:
+                event_cutoff = int(time.time()) - config.EVENT_RETENTION_DAYS * 86400
+                for table in ("acas_events", "squawk_events", "event_track_points"):
+                    conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             conn.execute("DELETE FROM radar_calibration WHERE ts < ?", (float(coverage_cutoff_ts),))
         log.info("DB: pruned data older than %s", cutoff_date)
 
@@ -1413,77 +1472,94 @@ class StatsDB:
     # ACAS events (called via asyncio.to_thread from main.py / acas.py)
     # ------------------------------------------------------------------
 
-    def write_acas_events(self, events: list[dict]) -> None:
-        """Persist a batch of ACAS RA events."""
-        if not events:
-            return
+    def upsert_events(self, rows: list[dict]) -> None:
+        """Save the latest state of each encounter without changing its public ID."""
+        with self._connect() as conn:
+            for row in rows:
+                kind = row["kind"]
+                columns = _EVENT_COLUMNS[kind]
+                values = {key: row.get(key) for key in columns}
+                if not row["event_key"]:
+                    raise ValueError("Missing event key")
+                if kind == "acas":
+                    values["stages"] = json.dumps(row["stages"])
+                updates = ", ".join(f"{key}=excluded.{key}" for key in columns if key != "event_key")
+                conn.execute(f"""
+                    INSERT INTO {kind}_events ({', '.join(columns)})
+                    VALUES ({', '.join(':' + key for key in columns)})
+                    ON CONFLICT(event_key) DO UPDATE SET {updates}
+                """, values)
+
+    def open_events(self) -> list[dict]:
+        with self._connect() as conn:
+            return [_event_record(kind, row) for kind in _EVENT_COLUMNS
+                    for row in conn.execute(f"SELECT * FROM {kind}_events WHERE status IN ('pending','active')")]
+
+    def write_event_tracks(self, points: list[tuple]) -> None:
         with self._connect() as conn:
             conn.executemany("""
-                INSERT INTO acas_events
-                    (ts, icao, ra_description, ra_corrective, ra_sense,
-                     ara_bits, rac_bits, rat, mte, tti,
-                     threat_icao, threat_alt, threat_range_nm, threat_bearing_deg,
-                     sensitivity_level, altitude)
-                VALUES
-                    (:ts, :icao, :ra_description, :ra_corrective, :ra_sense,
-                     :ara_bits, :rac_bits, :rat, :mte, :tti,
-                     :threat_icao, :threat_alt, :threat_range_nm, :threat_bearing_deg,
-                     :sensitivity_level, :altitude)
-            """, events)
+                INSERT OR IGNORE INTO event_track_points (event_key, icao, ts, lat, lon, altitude)
+                VALUES (?,?,?,?,?,?)
+            """, points)
 
-    def write_squawk_event(self, icao: str, squawk: str, callsign: str | None,
-                            altitude: int | None, ts: int, ts_last: int | None = None) -> int:
-        """Insert a new squawk event; returns the new row id."""
+    def _event_list(self, kind: str, days: int, limit: int, offset: int, search: str, selection: str) -> list[dict]:
+        where = ["e.ts >= ?"]
+        params = [int(time.time()) - days * 86400]
+        extra = join = ""
+        if kind == "acas":
+            extra = """, t.registration AS threat_reg, t.type_code AS threat_type_code,
+                        t.operator AS threat_operator, t.country AS threat_country"""
+            join = "LEFT JOIN aircraft_registry t ON e.threat_icao = t.icao"
+        if selection == "unconfirmed":
+            where.append("e.status IN ('pending','unconfirmed')")
+        elif selection and selection != "all":
+            where.append("e." + _CONFIRMED_EVENT)
+            if selection == "active":
+                where.append("e.status='active'")
+            elif selection != "confirmed":
+                if kind == "acas":
+                    where.append("e.ra_corrective=?")
+                    params.append(int(selection == "corrective"))
+                else:
+                    where.append("e.squawk=?")
+                    params.append(selection)
+        if search.strip():
+            fields = ["e.icao", "e.callsign", "r.registration", "r.type_code", "r.operator", "e.operator"]
+            fields += ["e.threat_icao", "t.registration", "e.ra_description"] if kind == "acas" else ["e.squawk"]
+            where.append("(" + " OR ".join(f"instr(lower({col}),?)" for col in fields) + ")")
+            params.extend([search.strip().lower()] * len(fields))
         with self._connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO squawk_events (ts, ts_last, icao, squawk, callsign, altitude) "
-                "VALUES (?,?,?,?,?,?)",
-                (ts, ts_last if ts_last is not None else ts, icao, squawk, callsign, altitude),
-            )
-            return cur.lastrowid
-
-    def update_squawk_event_last(self, row_id: int, ts_last: int,
-                                  altitude: int | None = None) -> None:
-        """Update ts_last (and latest altitude) for an ongoing squawk event."""
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE squawk_events SET ts_last=?, altitude=COALESCE(?,altitude) WHERE id=?",
-                (ts_last, altitude, row_id),
-            )
-
-    def query_squawk_events(self, days: int, limit: int = 500) -> list[dict]:
-        """Recent emergency squawk events joined with aircraft_registry."""
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT e.*,
-                       r.registration, r.type_code, r.operator, r.country
-                FROM squawk_events e
+            rows = conn.execute(f"""
+                SELECT e.*, r.registration, r.type_code, r.operator AS registry_operator, r.country {extra}
+                FROM {kind}_events e
                 LEFT JOIN aircraft_registry r ON e.icao = r.icao
-                WHERE e.ts >= ?
-                ORDER BY e.ts DESC
-                LIMIT ?
-            """, (cutoff, limit)).fetchall()
-        return [dict(r) for r in rows]
+                {join}
+                WHERE {' AND '.join(where)}
+                ORDER BY e.ts DESC, e.id DESC LIMIT ? OFFSET ?
+            """, (*params, limit, offset))
+            return [_event_record(kind, row) for row in rows]
 
-    def query_acas_events(self, days: int, limit: int) -> list[sqlite3.Row]:
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
+    def query_squawk_events(self, days: int, limit: int = 500, offset: int = 0,
+                            search: str = "", filter: str = "") -> list[dict]:
+        return self._event_list("squawk", days, limit, offset, search, filter)
+
+    def query_acas_events(self, days: int, limit: int, offset: int = 0,
+                          search: str = "", filter: str = "") -> list[dict]:
+        return self._event_list("acas", days, limit, offset, search, filter)
+
+    def query_event_summary(self, days: int) -> dict:
+        cutoff = int(time.time()) - days * 86400
         with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT e.*,
-                       r.registration,  r.type_code,   r.operator,  r.country,
-                       t.registration AS threat_reg,
-                       t.type_code    AS threat_type_code,
-                       t.operator     AS threat_operator,
-                       t.country      AS threat_country
-                FROM acas_events e
-                LEFT JOIN aircraft_registry r ON e.icao       = r.icao
-                LEFT JOIN aircraft_registry t ON e.threat_icao = t.icao
-                WHERE e.ts >= ?
-                ORDER BY e.ts DESC
-                LIMIT ?
-            """, (cutoff, limit)).fetchall()
-        return [dict(r) for r in rows]
+            counts = dict.fromkeys(("7500", "7600", "7700"), 0)
+            counts.update(conn.execute(f"""
+                SELECT squawk, count(*) FROM squawk_events WHERE ts >= ? AND {_CONFIRMED_EVENT}
+                GROUP BY squawk
+            """, (cutoff,)))
+            total, corrective = conn.execute(f"""
+                SELECT count(*), coalesce(sum(ra_corrective),0)
+                FROM acas_events WHERE ts >= ? AND {_CONFIRMED_EVENT}
+            """, (cutoff,)).fetchone()
+        return {"squawks": counts, "acas": {"total": total, "corrective": corrective, "preventive": total - corrective}}
 
     def query_acas_stats(self, days: int) -> dict:
         cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
@@ -1491,12 +1567,12 @@ class StatsDB:
             totals = conn.execute("""
                 SELECT COUNT(*) AS total,
                        SUM(ra_corrective) AS corrective
-                FROM acas_events WHERE ts >= ?
+                FROM acas_events WHERE ts >= ? AND status NOT IN ('pending','unconfirmed')
             """, (cutoff,)).fetchone()
 
             by_sense = conn.execute("""
                 SELECT ra_sense, COUNT(*) AS cnt
-                FROM acas_events WHERE ts >= ?
+                FROM acas_events WHERE ts >= ? AND status NOT IN ('pending','unconfirmed')
                 GROUP BY ra_sense ORDER BY cnt DESC
             """, (cutoff,)).fetchall()
 
@@ -1504,7 +1580,7 @@ class StatsDB:
                 SELECT r.country, COUNT(*) AS cnt
                 FROM acas_events e
                 LEFT JOIN aircraft_registry r ON e.icao = r.icao
-                WHERE e.ts >= ? AND r.country IS NOT NULL
+                WHERE e.ts >= ? AND e.status NOT IN ('pending','unconfirmed') AND r.country IS NOT NULL
                 GROUP BY r.country ORDER BY cnt DESC LIMIT 10
             """, (cutoff,)).fetchall()
 
@@ -1512,7 +1588,7 @@ class StatsDB:
                 SELECT r.type_code, COUNT(*) AS cnt
                 FROM acas_events e
                 LEFT JOIN aircraft_registry r ON e.icao = r.icao
-                WHERE e.ts >= ? AND r.type_code IS NOT NULL
+                WHERE e.ts >= ? AND e.status NOT IN ('pending','unconfirmed') AND r.type_code IS NOT NULL
                 GROUP BY r.type_code ORDER BY cnt DESC LIMIT 10
             """, (cutoff,)).fetchall()
 
@@ -1520,7 +1596,7 @@ class StatsDB:
                 SELECT r.operator, COUNT(*) AS cnt
                 FROM acas_events e
                 LEFT JOIN aircraft_registry r ON e.icao = r.icao
-                WHERE e.ts >= ? AND r.operator IS NOT NULL
+                WHERE e.ts >= ? AND e.status NOT IN ('pending','unconfirmed') AND r.operator IS NOT NULL
                 GROUP BY r.operator ORDER BY cnt DESC LIMIT 10
             """, (cutoff,)).fetchall()
 
@@ -1544,7 +1620,7 @@ class StatsDB:
                        COUNT(*) AS total,
                        SUM(ra_corrective) AS corrective
                 FROM acas_events
-                WHERE ts >= ?
+                WHERE ts >= ? AND status NOT IN ('pending','unconfirmed')
                 GROUP BY day
                 ORDER BY day
             """, (cutoff,)).fetchall()
@@ -1559,18 +1635,30 @@ class StatsDB:
         ]
 
     def query_acas_context(self, event_id: int) -> dict:
+        return self._event_context("acas", event_id)
+
+    def query_squawk_context(self, event_id: int) -> dict:
+        return self._event_context("squawk", event_id)
+
+    def _event_context(self, kind: str, event_id: int) -> dict:
         with self._connect() as conn:
             ev = conn.execute(
-                "SELECT * FROM acas_events WHERE id = ?", (event_id,)
+                f"SELECT * FROM {kind}_events WHERE id = ?", (event_id,)
             ).fetchone()
             if not ev:
                 return {}
-            ev = dict(ev)
+            ev = _event_record(kind, ev)
+            points = conn.execute("""
+                SELECT ts, icao, altitude, lat, lon FROM event_track_points
+                WHERE event_key = ? ORDER BY ts
+            """, (ev["event_key"],)).fetchall()
+            if points:
+                return {"event": ev, "tracks": [dict(row) for row in points]}
             icaos = [ev["icao"]]
             if ev.get("threat_icao"):
                 icaos.append(ev["threat_icao"])
             window_lo = ev["ts"] - 120
-            window_hi = ev["ts"] + 120
+            window_hi = (ev["ts_last"] or ev["ts"]) + 120
             placeholders = ",".join("?" * len(icaos))
             track_rows = conn.execute(f"""
                 SELECT ts, icao, altitude
@@ -1594,7 +1682,7 @@ class StatsDB:
                        t.operator     AS threat_operator
                 FROM acas_events e
                 LEFT JOIN aircraft_registry t ON e.threat_icao = t.icao
-                WHERE e.icao = ? OR e.threat_icao = ?
+                WHERE (e.icao = ? OR e.threat_icao = ?) AND e.status NOT IN ('pending','unconfirmed')
                 ORDER BY e.ts DESC
                 LIMIT ?
             """, (icao, icao, limit)).fetchall()
@@ -3717,8 +3805,9 @@ class StatsDB:
             ("day_stats",             "date",      False, None),
             ("aircraft_registry",     None,        False, None),
             ("coverage_samples",      "ts",        True,  90),
-            ("acas_events",           "ts",        True,  90),
-            ("squawk_events",         "ts",        True,  90),
+            ("acas_events",           "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
+            ("squawk_events",         "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
+            ("event_track_points",    "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
         ]
 
         table_names = tuple(table[0] for table in tables)

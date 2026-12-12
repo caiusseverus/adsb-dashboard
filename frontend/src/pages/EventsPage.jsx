@@ -1,421 +1,357 @@
-import { useState, useEffect, useMemo, Fragment } from 'react'
-import {
-  LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid,
-  ReferenceLine, ResponsiveContainer, Legend,
-} from 'recharts'
-import styles from './EventsPage.module.css'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { EMERGENCY_SQUAWKS } from '../utils/squawks'
+import { DAY, utcDay } from '../utils/trafficProfile'
 import { formatOperator } from '../utils/formatOperator'
-import { fmtTs, fmtAlt } from '../utils/format'
+import { fmtAlt } from '../utils/format'
+import {
+  duration, eventCsv, eventStatus, eventTimeline, fetchEvents, fmtDuration,
+  isCandidate, selectEvents, timestamp, utcClock,
+} from '../utils/events'
+import EventTracks from './EventTracks'
+import styles from './EventsPage.module.css'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
+const PERIODS = { 1: '24h', 7: '7d', 30: '30d', 90: '90d', 365: '1y', custom: 'Custom' }
+const PAGE_SIZE = 20
+const SQUAWKS = { '7700': 'Emergency', '7600': 'Radio failure', '7500': 'Hijack' }
+const ADVISORIES = { confirmed: 'ACAS total', corrective: 'Corrective', preventive: 'Preventive' }
+const COLORS = { '7700': '#ff918c', '7600': '#ecc46b', '7500': '#cda9ff',
+  confirmed: '#79c0ff', corrective: '#ff918c', preventive: '#cda9ff' }
 
-function fmtTime(ts) {
-  const d = new Date(ts * 1000)
-  return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+async function fetchJson(url, signal) {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error('HTTP ' + response.status)
+  return response.json()
 }
 
-const RA_FILTERS = [
-  { value: 'all',        label: 'All' },
-  { value: 'corrective', label: 'Corrective' },
-  { value: 'preventive', label: 'Preventive' },
-]
-
-const TIMEFRAMES = [
-  { value: 7,  label: '7d' },
-  { value: 30, label: '30d' },
-  { value: 90, label: '90d' },
-]
-
-const COLUMNS = [
-  { key: 'ts',              label: 'Time' },
-  { key: 'icao',            label: 'ICAO' },
-  { key: 'registration',    label: 'Reg' },
-  { key: 'type_code',       label: 'Type' },
-  { key: 'operator',        label: 'Operator' },
-  { key: 'country',         label: 'Country' },
-  { key: 'ra_description',  label: 'RA' },
-  { key: 'threat_icao',     label: 'Threat' },
-  { key: 'threat_reg',      label: 'Thr Reg' },
-  { key: 'threat_type_code', label: 'Thr Type' },
-  { key: 'altitude',        label: 'Alt' },
-  { key: 'sensitivity_level', label: 'SL' },
-  { key: 'mte',             label: 'MTE' },
-]
-
-function sortRows(rows, col, asc) {
-  return [...rows].sort((a, b) => {
-    let av = a[col], bv = b[col]
-    if (av == null && bv == null) return 0
-    if (av == null) return 1
-    if (bv == null) return -1
-    const cmp = typeof av === 'string' ? av.localeCompare(bv) : av - bv
-    return asc ? cmp : -cmp
-  })
-}
-
-function RaBadge({ ev }) {
-  const cls = ev.ra_corrective ? styles.correctiveBadge : styles.preventiveBadge
-  return <span className={cls}>{ev.ra_description}</span>
-}
-
-function ContextRow({ event, onClose }) {
-  const [ctx, setCtx] = useState(null)
-  const [loading, setLoading] = useState(true)
-
+// Each panel retries independently. Never render an old period under a new date label.
+function useResource(url, refresh, load = fetchJson) {
+  const [result, setResult] = useState({})
+  const [retry, setRetry] = useState(0)
   useEffect(() => {
-    fetch(`${API_BASE}/api/acas/context/${event.id}`)
-      .then(r => r.ok ? r.json() : {})
-      .then(d => { setCtx(d); setLoading(false) })
-      .catch(() => setLoading(false))
-  }, [event.id])
-
-  const tracks = ctx?.tracks ?? []
-  const ownTracks    = tracks.filter(t => t.icao === event.icao)
-  const threatTracks = tracks.filter(t => t.icao === event.threat_icao)
-
-  // Build timeline by merging timestamps
-  const allTs = [...new Set(tracks.map(t => t.ts))].sort((a, b) => a - b)
-  const chartData = allTs.map(ts => {
-    const own    = ownTracks.find(t => t.ts === ts)
-    const threat = threatTracks.find(t => t.ts === ts)
-    return {
-      ts,
-      label: fmtTime(ts),
-      own:    own?.altitude    ?? null,
-      threat: threat?.altitude ?? null,
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort('timeout'), 12000)
+    load(url, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ url, data, at: Date.now() / 1000 })
+    }).catch(error => {
+      if (!controller.signal.aborted || controller.signal.reason === 'timeout') {
+        setResult({ url, error: controller.signal.aborted ? 'Timed out' : error.message })
+      }
+    }).finally(() => clearTimeout(timeout))
+    return () => {
+      clearTimeout(timeout)
+      controller.abort()
     }
+  }, [url, refresh, retry, load])
+  return { ...(result.url === url ? result : {}), retry: () => setRetry(n => n + 1) }
+}
+
+function RequestState({ resource, name }) {
+  if (!resource.error) return <div className={styles.empty} role="status">Loading {name}…</div>
+  return <div className={styles.error} role="alert">
+    Couldn’t load {name} ({resource.error}).
+    <button onClick={resource.retry}>Retry</button>
+  </div>
+}
+
+function Health({ resource }) {
+  const { data } = resource
+  if (!data) return <RequestState resource={resource} name="recorder diagnostics" />
+  const ok = data.running && !data.last_error
+  const silent = !data.last_message_ts || Date.now() / 1000 - data.last_message_ts > 60
+  return <details className={styles.health}>
+    <summary>
+      <span className={ok ? styles.good : styles.warning}>
+        ● Recorder {ok ? 'running' : data.running ? 'write error' : 'stopped'}
+      </span>
+      {silent && <span className={styles.warning}>No recent input</span>}
+      <span>Last message <strong>{timestamp(data.last_message_ts)}</strong></span>
+      <span>Queued <strong>{data.pending_writes}</strong></span>
+      <span>Write failures <strong className={data.write_failures ? styles.warning : ''}>{data.write_failures}</strong></span>
+      <span className={styles.link}>Diagnostics</span>
+    </summary>
+    {data.last_error && <p role="alert" className={styles.warning}>{data.last_error}</p>}
+    <dl className={styles.facts}>
+      <dt>Input</dt><dd>{data.ingest_mode || '—'}</dd>
+      <dt>Last squawk</dt><dd>{timestamp(data.last_squawk_ts)}</dd>
+      <dt>Last ACAS</dt><dd>{timestamp(data.last_acas_ts)}</dd>
+      <dt>Last event write</dt><dd>{timestamp(data.last_write_ts)}</dd>
+      <dt>Event retention</dt><dd>{data.retention_days ? data.retention_days + ' days' : 'Unlimited'}</dd>
+    </dl>
+    <strong>Reception since recorder startup</strong>
+    <dl className={styles.facts}>
+      {Object.entries(data.counters || {}).map(([name, count]) =>
+        <Fragment key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{count.toLocaleString()}</dd></Fragment>)}
+    </dl>
+    <p>Reception depends on coverage and the input feed. Candidate reports are kept separately until corroborated.
+      Squawks require two reports at least two seconds apart, or matching emergency status in readsb JSON.
+      Advisories require two matching reports within 12 seconds. After 60 seconds without fresh evidence,
+      an active record is marked lost. A lost signal does not establish clearance. Legacy rows predate the new decoder and may lack confirmation evidence.</p>
+  </details>
+}
+
+function Summary({ rows, options, filter, onFilter }) {
+  const keys = Object.keys(options)
+  return (options === SQUAWKS ? keys.reverse() : keys).map(key => {
+    const count = rows ? selectEvents(rows, key, '', 'ts', false).length : '—'
+    const label = options[key]
+    return <button key={key} style={{ '--accent': COLORS[key] }}
+      aria-pressed={filter === key} disabled={!rows}
+      onClick={() => onFilter(filter === key ? 'confirmed' : key)}>
+      <span>{SQUAWKS[key] && key + ' '}{label}</span>
+      <strong>{count}</strong>
+    </button>
   })
-
-  return (
-    <tr>
-      <td colSpan={COLUMNS.length} className={styles.contextRow}>
-        <div className={styles.contextInner}>
-          <button className={styles.contextClose} onClick={onClose}>✕ Close</button>
-          <div className={styles.contextMeta}>
-            <span>{fmtTs(event.ts)}</span>
-            <RaBadge ev={event} />
-            {event.threat_icao && <span>vs {event.threat_reg || event.threat_icao}</span>}
-            {event.altitude != null && <span>{fmtAlt(event.altitude)}</span>}
-          </div>
-
-          {loading ? (
-            <div className={styles.contextEmpty}>Loading track data…</div>
-          ) : chartData.length === 0 ? (
-            <div className={styles.contextEmpty}>No altitude track data for this window.</div>
-          ) : (
-            <div className={styles.contextChart}>
-              <ResponsiveContainer width="100%" height={180}>
-                <LineChart data={chartData} margin={{ top: 8, right: 16, bottom: 8, left: 0 }}>
-                  <CartesianGrid stroke="#21262d" strokeDasharray="3 3" />
-                  <XAxis dataKey="label" tick={{ fill: '#484f58', fontSize: 10 }} />
-                  <YAxis tick={{ fill: '#484f58', fontSize: 10 }}
-                         tickFormatter={v => v != null ? `${(v / 1000).toFixed(0)}k` : ''} />
-                  <Tooltip
-                    contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
-                    formatter={(v, name) => [v != null ? fmtAlt(v) : '—', name]}
-                  />
-                  <Legend wrapperStyle={{ fontSize: 11 }} />
-                  <ReferenceLine x={fmtTime(event.ts)} stroke="#d29922" strokeDasharray="4 2" label={{ value: 'RA', fill: '#d29922', fontSize: 10 }} />
-                  <Line type="monotone" dataKey="own" name={event.icao}
-                    stroke="#388bfd" dot={false} connectNulls strokeWidth={2} />
-                  {event.threat_icao && (
-                    <Line type="monotone" dataKey="threat" name={event.threat_icao}
-                      stroke="#f85149" dot={false} connectNulls strokeWidth={2} />
-                  )}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-      </td>
-    </tr>
-  )
 }
 
-function StatPill({ label, value, color }) {
-  return (
-    <div className={styles.statPill}>
-      <span className={styles.statPillValue} style={color ? { color } : undefined}>{value ?? '—'}</span>
-      <span className={styles.statPillLabel}>{label}</span>
+function Timeline({ bins, selected, setSelected }) {
+  const max = Math.max(1, ...bins.map(bin => bin.squawks + bin.acas))
+  const [highlight, setHighlight] = useState(null)
+  const current = bins[highlight] || selected
+  const title = bin => timestamp(bin.start) + ' → ' + timestamp(bin.end) +
+    ' UTC · ' + bin.squawks + ' squawks · ' + bin.acas + ' ACAS'
+  return <div className={styles.timeline}>
+    <div className={styles.toolbar}>
+      <strong>Activity</strong>
+      <span className={styles.legend}>Squawks</span>
+      <span className={styles.legend}>ACAS</span>
+      <span>{current ? title(current) : 'Select a bar to narrow both histories'}</span>
+      {selected && <button onClick={() => setSelected(null)}>Clear interval</button>}
     </div>
-  )
-}
-
-function StatsPanel({ days }) {
-  const [acas,    setAcas]    = useState(null)
-  const [squawks, setSquawks] = useState([])
-
-  useEffect(() => {
-    fetch(`${API_BASE}/api/acas/stats?days=${days}`)
-      .then(r => r.ok ? r.json() : null).then(setAcas).catch(() => {})
-    fetch(`${API_BASE}/api/squawks/events?days=${days}`)
-      .then(r => r.ok ? r.json() : []).then(setSquawks).catch(() => {})
-  }, [days])
-
-  const sq7700 = squawks.filter(e => e.squawk === '7700').length
-  const sq7600 = squawks.filter(e => e.squawk === '7600').length
-  const sq7500 = squawks.filter(e => e.squawk === '7500').length
-
-  return (
-    <div className={styles.pillRow}>
-      <StatPill label="ACAS total"   value={acas?.total}      />
-      <StatPill label="Corrective"   value={acas?.corrective} color="#f85149" />
-      <StatPill label="Preventive"   value={acas?.preventive} color="#bc8cff" />
-      <div className={styles.pillSep} />
-      <StatPill label="7700 Emergency" value={sq7700} color="#f85149" />
-      <StatPill label="7600 Radio fail" value={sq7600} color="#d29922" />
-      <StatPill label="7500 Hijack"    value={sq7500} color="#bc8cff" />
+    <div className={styles.bars} onMouseLeave={() => setHighlight(null)}>
+      {bins.map((bin, i) => <button key={bin.start} aria-label={title(bin)}
+        aria-pressed={bin.start === selected?.start} disabled={!bin.squawks && !bin.acas}
+        onFocus={() => setHighlight(i)} onBlur={() => setHighlight(null)}
+        onMouseEnter={() => setHighlight(i)}
+        onClick={() => setSelected(bin.start === selected?.start ? null : bin)}>
+        <span style={{ height: (100 * bin.acas / max) + '%' }} />
+        <span style={{ height: (100 * bin.squawks / max) + '%' }} />
+      </button>)}
     </div>
-  )
+    <div className={styles.ends}><span>{timestamp(bins[0].start)}</span><span>{timestamp(bins.at(-1).end)}</span></div>
+  </div>
 }
 
-const SQUAWK_LABELS = {
-  '7700': { label: 'General emergency', color: '#f85149' },
-  '7600': { label: 'Radio failure',     color: '#d29922' },
-  '7500': { label: 'Hijack',            color: '#bc8cff' },
+function Aircraft({ event, threat, onSelectIcao }) {
+  const icao = threat ? event.threat_icao : event.icao
+  const reg = threat ? event.threat_reg : event.registration
+  return icao ? <button className={styles.aircraft} title="Open aircraft visit"
+    onClick={e => { e.stopPropagation(); onSelectIcao?.({ icao, visitTs: event.ts }) }}>
+    {icao}{reg && <small>{reg}</small>}
+  </button> : '—'
 }
 
-const SQ_TIMEFRAMES = [
-  { value: 7,  label: '7d' },
-  { value: 30, label: '30d' },
-  { value: 90, label: '90d' },
-]
-
-function SquawkBadge({ code }) {
-  const info = SQUAWK_LABELS[code] ?? { label: code, color: '#8b949e' }
-  return (
-    <span style={{
-      background: info.color + '22', color: info.color,
-      border: `1px solid ${info.color}55`,
-      borderRadius: 4, padding: '0 6px', fontSize: '0.75rem', fontWeight: 600,
-    }}>{code} — {info.label}</span>
-  )
+function Badge({ event }) {
+  const key = event.squawk || (event.ra_corrective ? 'corrective' : 'preventive')
+  return <span className={styles.badge} style={{ '--accent': COLORS[key] }}>
+    {event.squawk || event.ra_description || ADVISORIES[key]}
+  </span>
 }
 
-function fmtDuration(ts, ts_last) {
-  const secs = ts_last - ts
-  if (secs < 60)  return `${secs}s`
-  if (secs < 3600) return `${Math.round(secs / 60)}m`
-  return `${(secs / 3600).toFixed(1)}h`
+function ActiveEvents({ rows, onSelectIcao }) {
+  return rows.filter(event => event.status === 'active').map(event =>
+    <div key={(event.squawk || 'ra') + event.id} className={styles.active}>
+      <strong>● Active</strong>
+      <Badge event={event} />
+      <Aircraft event={event} onSelectIcao={onSelectIcao} />
+      <span>{event.callsign} · {fmtAlt(event.altitude)}</span>
+      <span>Started {timestamp(event.ts)}</span>
+      <span>Last received {timestamp(event.ts_last)}</span>
+      <span>{event.observations} observations</span>
+    </div>)
 }
 
-function EmergencySquawksSection({ onSelectIcao }) {
-  const [days, setDays]       = useState(30)
-  const [events, setEvents]   = useState([])
-  const [loading, setLoading] = useState(true)
+function EventDetail({ event, refresh }) {
+  const kind = event.squawk ? 'squawks' : 'acas'
+  const recent = event.status === 'active' || Date.now() / 1000 - (event.ts_last || event.ts) < 150
+  const context = useResource('/api/' + kind + '/context/' + event.id, recent ? refresh : 0)
+  const facts = {
+    'First received': timestamp(event.ts), 'Last received': timestamp(event.ts_last),
+    Source: event.source, Observations: event.observations, 'Aircraft type': event.type_code,
+    Operator: formatOperator(event.operator), Country: event.country,
+    ...(event.squawk ? {
+      'Previous code': event.previous_squawk, 'Next code': event.next_squawk, 'Emergency status': event.emergency,
+    } : {
+      'Sensitivity level': event.sensitivity_level, 'Multiple threats': event.mte == null ? null : event.mte ? 'Yes' : 'No',
+      'Threat type': event.threat_type_code, 'Reported threat': event.raw_threat_icao,
+      'Threat altitude': fmtAlt(event.threat_alt), 'Threat range': event.threat_range_nm == null ? null : event.threat_range_nm + ' nm',
+      'Advisory bits': event.ara_bits, 'Complement bits': event.rac_bits,
+    }),
+  }
+  return <div className={styles.detail}>
+    <dl className={styles.facts}>
+      {Object.entries(facts).map(([key, value]) =>
+        <Fragment key={key}><dt>{key}</dt><dd>{value ?? '—'}</dd></Fragment>)}
+    </dl>
+    {!!event.stages?.length && <ol className={styles.stages}>
+      {event.stages.map((stage, i) => <li key={i}><time>{utcClock(stage.ts)}</time> {stage.ra_description}</li>)}
+    </ol>}
+    {context.data ? <EventTracks event={event} tracks={context.data.tracks || []} />
+      : <RequestState resource={context} name="track data" />}
+  </div>
+}
 
-  useEffect(() => {
-    setLoading(true)
-    fetch(`${API_BASE}/api/squawks/events?days=${days}`)
-      .then(r => r.ok ? r.json() : [])
-      .then(d => { setEvents(d); setLoading(false) })
-      .catch(() => setLoading(false))
-  }, [days])
+function exportEvents(rows, kind) {
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([eventCsv(rows)], { type: 'text/csv;charset=utf-8' }))
+  link.download = kind + '-' + utcDay(Date.now() / 1000) + '.csv'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
 
-  return (
-    <div className={styles.tableCard}>
-      <div className={styles.tableHeader}>
-        <span className={styles.tableTitle}>Emergency Squawks</span>
-        <span className={styles.count}>{events.length}</span>
-        <div className={styles.controls}>
-          {SQ_TIMEFRAMES.map(t => (
-            <button key={t.value}
-              className={days === t.value ? styles.btnActive : styles.btn}
-              onClick={() => setDays(t.value)}>{t.label}</button>
-          ))}
-        </div>
-      </div>
-
-      {loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : events.length === 0 ? (
-        <div className={styles.empty}>
-          No emergency squawks recorded. 7700 (emergency), 7600 (radio failure) and 7500 (hijack)
-          are captured as soon as the squawk field is decoded from a Mode-S message.
-        </div>
-      ) : (
-        <div className={styles.scrollWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>First seen</th>
-                <th>Duration</th>
-                <th>ICAO</th>
-                <th>Callsign</th>
-                <th>Reg</th>
-                <th>Type</th>
-                <th>Operator</th>
-                <th>Country</th>
-                <th>Squawk</th>
-                <th>Altitude</th>
+function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh }) {
+  const squawks = kind === 'squawks'
+  const title = squawks ? 'Emergency squawks' : 'ACAS encounters'
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
+  const [expanded, setExpanded] = useState(null)
+  const [sort, setSort] = useState('ts')
+  const [ascending, setAscending] = useState(false)
+  const columns = { ts: 'First seen', ...(squawks ? { squawk: 'Code' } : { ra_description: 'Advisory' }),
+    icao: 'Aircraft', callsign: 'Callsign', ...(!squawks && { threat_icao: 'Threat' }),
+    altitude: 'Altitude', duration: 'Duration', status: 'Status' }
+  const matches = useMemo(() => selectEvents(rows || [], filter, query, sort, ascending), [rows, filter, query, sort, ascending])
+  const start = Math.max(0, Math.min(page, Math.ceil(matches.length / PAGE_SIZE) - 1)) * PAGE_SIZE
+  const candidates = rows?.filter(isCandidate).length
+  const changeSort = key => {
+    setAscending(sort === key ? !ascending : key !== 'ts')
+    setSort(key)
+    setPage(0)
+  }
+  useEffect(() => { setPage(0); setExpanded(null) }, [query, filter])
+  return <section id={kind} className={styles.history}>
+    <div className={styles.toolbar}>
+      <h2>{title} <span>{rows ? matches.length : '—'}</span></h2>
+      <select aria-label={title + ' filter'} value={filter} onChange={e => onFilter(e.target.value)}>
+        <option value="confirmed">Confirmed + legacy</option>
+        <option value="active">Active</option>
+        {squawks ? Object.entries(EMERGENCY_SQUAWKS).reverse().map(([code, label]) =>
+          <option key={code} value={code}>{code} · {label}</option>)
+          : <><option value="corrective">Corrective</option><option value="preventive">Preventive</option></>}
+        <option value="unconfirmed">Candidates ({candidates ?? '—'})</option>
+      </select>
+      <input type="search" value={query} placeholder="Search aircraft…"
+        aria-label={'Search ' + title} onChange={e => setQuery(e.target.value)} />
+      <select className={styles.mobileSort} aria-label={'Sort ' + title} value={sort} onChange={e => changeSort(e.target.value)}>
+        {Object.entries(columns).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>
+      <button className={styles.mobileSort} onClick={() => changeSort(sort)}>{ascending ? 'Ascending' : 'Descending'}</button>
+      <button disabled={!matches.length} onClick={() => exportEvents(matches, kind)}>Export CSV</button>
+    </div>
+    {candidates > 0 && filter !== 'unconfirmed' && <button className={styles.candidates}
+      onClick={() => onFilter('unconfirmed')}>View {candidates} pending or unconfirmed</button>}
+    {!rows ? <RequestState resource={resource} name={title} /> : !matches.length ?
+      <div className={styles.empty}>
+        {!rows.length ? 'No records in this interval.' : <>No matches.
+          <button onClick={() => { setQuery(''); onFilter('confirmed') }}>Reset filters</button></>}
+      </div> : <>
+      <table aria-label={title}>
+        <thead><tr>
+          {Object.entries(columns).map(([key, label]) =>
+            <th key={key} aria-sort={key === sort ? ascending ? 'ascending' : 'descending' : 'none'}>
+              <button onClick={() => changeSort(key)}>{label}{key === sort && (ascending ? ' ↑' : ' ↓')}</button>
+            </th>)}
+          <th>Details</th>
+        </tr></thead>
+        <tbody>
+          {matches.slice(start, start + PAGE_SIZE).map(event => {
+            const open = expanded === event.id
+            const toggle = () => setExpanded(open ? null : event.id)
+            return <Fragment key={event.id}>
+              <tr className={styles.entry} onClick={toggle} data-open={open}>
+                <td><time>{utcDay(event.ts)} <small>{utcClock(event.ts)}</small></time></td>
+                <td><Badge event={event} /><small>{SQUAWKS[event.squawk] || (event.ra_corrective ? 'Corrective' : 'Preventive')}</small></td>
+                <td data-label="Aircraft"><Aircraft event={event} onSelectIcao={onSelectIcao} /></td>
+                <td data-label="Callsign">{event.callsign || '—'}<small>{event.type_code}</small></td>
+                {!squawks && <td data-label="Threat"><Aircraft event={event} threat onSelectIcao={onSelectIcao} /></td>}
+                <td data-label="Altitude">{fmtAlt(event.altitude)}</td>
+                <td data-label="Duration">{fmtDuration(duration(event))}</td>
+                <td data-label="Status" className={event.status === 'active' ? styles.good : ''}>{eventStatus(event)}</td>
+                <td><button aria-expanded={open} aria-label={'Details for ' + event.icao + ' ' + timestamp(event.ts)}
+                  onClick={e => { e.stopPropagation(); toggle() }}>{open ? 'Close −' : 'Details +'}</button></td>
               </tr>
-            </thead>
-            <tbody>
-              {events.map(ev => (
-                <tr key={ev.id}
-                  className={styles.eventRow}
-                  style={{ borderLeft: `3px solid ${(SQUAWK_LABELS[ev.squawk] ?? {}).color ?? '#8b949e'}` }}
-                  onClick={() => onSelectIcao?.({ icao: ev.icao, visitTs: ev.ts })}>
-                  <td className={styles.muted}>{fmtTs(ev.ts)}</td>
-                  <td className={styles.muted}>{fmtDuration(ev.ts, ev.ts_last)}</td>
-                  <td className={styles.icao}>{ev.icao}</td>
-                  <td>{ev.callsign ?? '—'}</td>
-                  <td>{ev.registration ?? '—'}</td>
-                  <td>{ev.type_code ?? '—'}</td>
-                  <td className={styles.operator} title={formatOperator(ev.operator) ?? undefined}>
-                    {formatOperator(ev.operator) ?? '—'}
-                  </td>
-                  <td>{ev.country ?? '—'}</td>
-                  <td><SquawkBadge code={ev.squawk} /></td>
-                  <td>{fmtAlt(ev.altitude)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  )
+              {open && <tr><td colSpan={Object.keys(columns).length + 1}>
+                <EventDetail event={event} refresh={refresh} />
+              </td></tr>}
+            </Fragment>
+          })}
+        </tbody>
+      </table>
+      {matches.length > PAGE_SIZE && <div className={styles.pager}>
+        <span>{start + 1}–{Math.min(start + PAGE_SIZE, matches.length)} of {matches.length}</span>
+        <button disabled={!start} onClick={() => setPage(start / PAGE_SIZE - 1)}>Previous</button>
+        <button disabled={start + PAGE_SIZE >= matches.length} onClick={() => setPage(start / PAGE_SIZE + 1)}>Next</button>
+      </div>}
+    </>}
+  </section>
 }
 
 export default function EventsPage({ onSelectIcao }) {
-  const [days, setDays]         = useState(30)
-  const [raFilter, setRaFilter] = useState('all')
-  const [events, setEvents]     = useState([])
-  const [loading, setLoading]   = useState(true)
-  const [sortCol, setSortCol]   = useState('ts')
-  const [sortAsc, setSortAsc]   = useState(false)
-  const [expanded, setExpanded] = useState(null)  // event id
-
+  const [period, setPeriod] = useState('30')
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  const [from, setFrom] = useState(utcDay(now - 7 * DAY))
+  const [to, setTo] = useState(utcDay(now))
+  const [selected, setSelected] = useState(null)
+  const [code, setCode] = useState('confirmed')
+  const [ra, setRa] = useState('confirmed')
+  const [refresh, setRefresh] = useState(0)
+  const reload = () => {
+    setNow(Math.floor(Date.now() / 1000))
+    setRefresh(n => n + 1)
+  }
   useEffect(() => {
-    setLoading(true)
-    fetch(`${API_BASE}/api/acas/events?days=${days}&limit=200`)
-      .then(r => r.ok ? r.json() : [])
-      .then(d => { setEvents(d); setLoading(false) })
-      .catch(() => setLoading(false))
-  }, [days])
-
-  function handleSort(key) {
-    if (key === sortCol) setSortAsc(v => !v)
-    else { setSortCol(key); setSortAsc(key === 'ts' ? false : true) }
-  }
-
-  const filtered = useMemo(() => {
-    if (raFilter === 'corrective') return events.filter(e => e.ra_corrective)
-    if (raFilter === 'preventive') return events.filter(e => !e.ra_corrective)
-    return events
-  }, [events, raFilter])
-
-  const sorted = useMemo(() => sortRows(filtered, sortCol, sortAsc), [filtered, sortCol, sortAsc])
-
-  function toggleExpand(ev) {
-    setExpanded(prev => prev === ev.id ? null : ev.id)
-  }
-
-  return (
-    <main className={styles.page}>
-      {/* Limitations notice */}
-      <details className={styles.notice}>
-        <summary>About ACAS/TCAS event data</summary>
-        <p>
-          Reception of DF16 (air-to-air surveillance) by a ground receiver is opportunistic —
-          it depends on antenna geometry between the two aircraft. Captured events are a lower
-          bound on actual TCAS activations in the coverage area. Track data requires both
-          aircraft to have been visible within <code>coverage_samples</code> in the event
-          window (1-minute resolution).
-        </p>
-      </details>
-
-      <StatsPanel days={days} />
-
-      {/* Emergency squawks */}
-      <EmergencySquawksSection onSelectIcao={onSelectIcao} />
-
-      {/* ACAS events table */}
-      <div className={styles.tableCard}>
-        <div className={styles.tableHeader}>
-          <span className={styles.tableTitle}>ACAS Events</span>
-          <span className={styles.count}>{filtered.length}</span>
-          <div className={styles.controls}>
-            {RA_FILTERS.map(f => (
-              <button key={f.value}
-                className={raFilter === f.value ? styles.btnActive : styles.btn}
-                onClick={() => setRaFilter(f.value)}>{f.label}</button>
-            ))}
-            <div className={styles.sep} />
-            {TIMEFRAMES.map(t => (
-              <button key={t.value}
-                className={days === t.value ? styles.btnActive : styles.btn}
-                onClick={() => setDays(t.value)}>{t.label}</button>
-            ))}
-          </div>
-        </div>
-
-        {loading ? (
-          <div className={styles.empty}>Loading…</div>
-        ) : sorted.length === 0 ? (
-          <div className={styles.empty}>
-            No ACAS events recorded yet. Events are captured from DF16 messages — reception
-            depends on geometry and may take time or never occur depending on your location.
-          </div>
-        ) : (
-          <div className={styles.scrollWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  {COLUMNS.map(({ key, label }) => (
-                    <th key={key} className={styles.sortable} onClick={() => handleSort(key)}>
-                      {label}
-                      <span className={styles.sortIcon}>
-                        {sortCol === key ? (sortAsc ? ' ▲' : ' ▼') : ' ⇅'}
-                      </span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sorted.map(ev => (
-                  <Fragment key={ev.id}>
-                    <tr
-                      className={`${styles.eventRow} ${ev.ra_corrective ? styles.corrRow : styles.prevRow} ${expanded === ev.id ? styles.expandedRow : ''}`}
-                      onClick={() => toggleExpand(ev)}
-                    >
-                      <td className={styles.muted}>{fmtTs(ev.ts)}</td>
-                      <td className={styles.icao} onClick={e => { e.stopPropagation(); onSelectIcao?.({ icao: ev.icao, visitTs: ev.ts }) }}>
-                        {ev.icao}
-                      </td>
-                      <td>{ev.registration ?? '—'}</td>
-                      <td>{ev.type_code ?? '—'}</td>
-                      <td className={styles.operator} title={formatOperator(ev.operator) ?? undefined}>
-                        {formatOperator(ev.operator) ?? '—'}
-                      </td>
-                      <td>{ev.country ?? '—'}</td>
-                      <td><RaBadge ev={ev} /></td>
-                      <td>
-                        {ev.threat_icao
-                          ? <span className={styles.threatIcao}
-                              onClick={e => { e.stopPropagation(); onSelectIcao?.({ icao: ev.threat_icao, visitTs: ev.ts }) }}>
-                              {ev.threat_icao}
-                            </span>
-                          : '—'
-                        }
-                      </td>
-                      <td>{ev.threat_reg ?? '—'}</td>
-                      <td>{ev.threat_type_code ?? '—'}</td>
-                      <td>{fmtAlt(ev.altitude)}</td>
-                      <td>{ev.sensitivity_level ?? '—'}</td>
-                      <td>{ev.mte ? <span className={styles.mteBadge}>MTE</span> : '—'}</td>
-                    </tr>
-                    {expanded === ev.id && (
-                      <ContextRow event={ev} onClose={() => setExpanded(null)} />
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+    const update = () => { if (!document.hidden) reload() }
+    const timer = setInterval(update, 15000)
+    document.addEventListener('visibilitychange', update)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [])
+  const custom = period === 'custom'
+  const start = custom ? Date.parse(from) / 1000 : now + 1 - Number(period) * DAY
+  const end = custom ? Math.min(now + 1, Date.parse(to) / 1000 + DAY) : now + 1
+  const valid = end > start && start >= now - 365 * DAY && (!custom || to <= utcDay(now))
+  const days = custom ? 365 : period
+  const health = useResource('/api/events/health', refresh)
+  const sq = useResource('/api/squawks/events?days=' + days, refresh, fetchEvents)
+  const ac = useResource('/api/acas/events?days=' + days, refresh, fetchEvents)
+  const bins = useMemo(() => valid && sq.data && ac.data
+    ? eventTimeline(sq.data, ac.data, start, end) : null, [sq.data, ac.data, start, end, valid])
+  const interval = selected && bins?.find(bin => bin.start === selected.start)
+  const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
+  const squawks = windowRows(sq.data)
+  const acas = windowRows(ac.data)
+  const updated = Math.min(sq.at, ac.at)
+  return <main className={styles.page}>
+    <div className={styles.toolbar}>
+      <h1>Events <small>UTC</small></h1>
+      <span>{Number.isFinite(updated) ? 'Updated ' + utcClock(updated) : 'Auto-refresh every 15s'}</span>
+      <button onClick={reload}>Refresh</button>
+      <div className={styles.periods}>
+        {Object.entries(PERIODS).map(([value, label]) =>
+          <button key={value} aria-pressed={value === period}
+            onClick={() => { setPeriod(value); setSelected(null) }}>{label}</button>)}
       </div>
-    </main>
-  )
+    </div>
+    {custom && <div className={styles.toolbar}>
+      <label>From <input type="date" value={from} min={utcDay(now - 364 * DAY)} max={to}
+        onChange={e => { setFrom(e.target.value); setSelected(null) }} /></label>
+      <label>Through <input type="date" value={to} min={from} max={utcDay(now)}
+        onChange={e => { setTo(e.target.value); setSelected(null) }} /></label>
+    </div>}
+    <Health resource={health} />
+    <ActiveEvents rows={[...(sq.data || []), ...(ac.data || [])]} onSelectIcao={onSelectIcao} />
+    {!valid ? <p role="alert">Choose a valid interval within the last year.</p> : <>
+      <div className={styles.summary}>
+        <Summary rows={squawks} options={SQUAWKS} filter={code} onFilter={setCode} />
+        <Summary rows={acas} options={ADVISORIES} filter={ra} onFilter={setRa} />
+      </div>
+      {bins && <Timeline bins={bins} selected={interval} setSelected={setSelected} />}
+      {selected && !bins && <button onClick={() => setSelected(null)}>Clear interval</button>}
+      <History key={period + (interval?.start || "") + from + to + "sq"} kind="squawks" resource={sq} rows={squawks} filter={code} onFilter={setCode}
+        onSelectIcao={onSelectIcao} refresh={refresh} />
+      <History key={period + (interval?.start || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
+        onSelectIcao={onSelectIcao} refresh={refresh} />
+    </>}
+  </main>
 }

@@ -27,6 +27,7 @@ except Exception:
     _NATIVE_DECODE = False
 
 import acas as acas_decoder
+from event_state import EventState, EMERGENCY_STATES
 import config
 import enrichment
 from beast_clock import TICKS_PER_US, BeastClock
@@ -151,8 +152,6 @@ def get_latency_waveforms(window_s: float = 30.0, bin_ms: int = 250) -> dict:
 # regardless of which TCP stream delivered it.
 _MLAT_TS_MARKER: int = int.from_bytes(b'\xff\x00MLAT', 'big')  # 0xFF004D4C4154
 _ICAO_HEX_RE = re.compile(r"^[0-9A-F]{6}$")
-_ACAS_CONFIRM_WINDOW_S = 12
-_ACAS_MIN_CONFIRM_FRAMES = 2
 _HEXDB_QUEUE_MAX = 600      # hard ceiling: startup batch + live overflow
 _SIGHTING_LRU_MAX = 10_000  # ~800 KB worst case; evicts oldest on busy long-running sites
 
@@ -1163,6 +1162,8 @@ class Aircraft:
     callsign: Optional[str] = None
     altitude: Optional[int] = None
     squawk: Optional[str] = None
+    readsb_ra_ts: float = 0
+    readsb_emergency: Optional[str] = None
     signal: Optional[float] = None   # canonical readsb-style aircraft dBFS
     signal_raw: Optional[int] = None
     signal_recent_raws: deque[int] = field(default_factory=lambda: deque(maxlen=8), repr=False)
@@ -1647,12 +1648,7 @@ class AircraftState:
         self._adsbx_queue: set[str] = set()  # ICAOs awaiting ADSBx enrichment (off decode thread)
         self._hexdb_queue: set[str] = set()  # ICAOs awaiting hexdb.io operator lookup
 
-        # ACAS event queue: drained by main._db_writer() every minute
-        self._pending_acas_events: deque[dict] = deque(maxlen=500)
-        self._last_acas_ts: dict[str, tuple[float, str]] = {}  # icao → (ts, ra_desc)
-        # Require repeated matching DF16 RA frames before persisting an event;
-        # suppresses single-frame parity/noise artefacts.
-        self._acas_candidates: dict[str, tuple[str, float, int]] = {}  # icao -> (signature, ts, count)
+        self._events = EventState()
 
         # Unique aircraft seen today (resets at midnight; seeded from DB on startup)
         self._today_date: str = date.today().isoformat()
@@ -2126,8 +2122,6 @@ class AircraftState:
                 # Remove auxiliary ICAO-keyed state so it does not accumulate
                 # indefinitely as aircraft churn through the tracked set.
                 self._last_iid_by_icao.pop(icao, None)
-                self._acas_candidates.pop(icao, None)
-                self._last_acas_ts.pop(icao, None)
                 self._readsb_msg_counts.pop(icao, None)
 
             # Prune ICAO filter: evict entries not refreshed within expiry window.
@@ -2137,17 +2131,6 @@ class AircraftState:
                            if ts < icao_cutoff]
             for k in stale_icaos:
                 del self._confirmed_icaos[k]
-
-            # TTL sweep of ACAS dicts catches entries for ICAOs that were never
-            # tracked (ACAS message before aircraft object was created, or aircraft
-            # that slipped through between expiry cycles).
-            acas_cutoff = now - 120.0  # 4× ACAS_CONFIRM_WINDOW_S; safe beyond any dedup window
-            stale_cands = [k for k, v in self._acas_candidates.items() if v[1] < acas_cutoff]
-            for k in stale_cands:
-                del self._acas_candidates[k]
-            stale_last = [k for k, v in self._last_acas_ts.items() if v[0] < acas_cutoff]
-            for k in stale_last:
-                del self._last_acas_ts[k]
 
             # 60-minute pos_reliable timeout: aircraft silent for an hour gets
             # reliability reset so the next position must re-establish trust.
@@ -2164,8 +2147,8 @@ class AircraftState:
             return {
                 "aircraft":            len(self._aircraft),
                 "last_iid_by_icao":    len(self._last_iid_by_icao),
-                "acas_candidates":     len(self._acas_candidates),
-                "last_acas_ts":        len(self._last_acas_ts),
+                "acas_candidates":     sum(r["kind"] == "acas" and r["status"] == "pending" for r in self._events.open.values()),
+                "last_acas_ts":        sum(r["kind"] == "acas" for r in self._events.open.values()),
                 "readsb_msg_counts":   len(self._readsb_msg_counts),
                 "confirmed_icaos":     len(self._confirmed_icaos),
                 "adsbx_queue":         len(self._adsbx_queue),
@@ -2228,12 +2211,17 @@ class AircraftState:
             self._hexdb_queue -= batch
             return batch
 
-    def pop_acas_events(self) -> list[dict]:
-        """Return and clear all pending ACAS events (called every minute by db writer)."""
+    def drain_event_updates(self, now: float) -> list[dict]:
         with self._lock:
-            evts = list(self._pending_acas_events)
-            self._pending_acas_events.clear()
-            return evts
+            return self._events.drain(now)
+
+    def restore_events(self, rows: list[dict], now: float) -> None:
+        with self._lock:
+            self._events.restore(rows, now)
+
+    def event_diagnostics(self) -> dict:
+        with self._lock:
+            return self._events.diagnostics()
 
     def get_aircraft_live(self, icao: str) -> dict | None:
         """Return a point-in-time snapshot of a single aircraft, or None if not tracked."""
@@ -2956,37 +2944,30 @@ class AircraftState:
 
             _decode_ehs(ac, raw, _nd, mlat, now)
 
-        # --- DF16: Long Air-Air Surveillance (ACAS RA in MV field) ---
-        # Altitude from DF16 is intentionally not used — DF16 is an ACAS air-to-air
-        # message and its parity is unreliable for altitude extraction.
-        elif df == 16 and raw_len == 14:
-            try:
-                result = acas_decoder.decode_df16_mv(_raw_hex())
-                if result and result.get("ara_active"):
-                    self._apply_acas(ac, result, now)
-            except Exception:
-                pass
-
-        # --- DF0: Short Air-Air Surveillance (sensitivity level only) ---
-        elif df == 0 and raw_len == 7:
-            try:
-                sl = acas_decoder.decode_df0_sensitivity(_raw_hex())
-                if sl is not None:
-                    ac.acas_sensitivity = sl
-            except Exception:
-                pass
-
-        # --- Squawk from identity reply (DF 5 / DF 21) ---
-        if df in (5, 21):
-            try:
-                if _nd is not None:
-                    sq = _nd.get('squawk')
-                else:
-                    sq = pms.idcode(_raw_hex())
-                if sq:
-                    ac.squawk = sq
-            except Exception:
-                pass
+        if not mlat and stream_name is None:
+            self._events.last_message_ts = now
+            if df == 0 and raw_len == 7:
+                ac.acas_sensitivity = acas_decoder.decode_df0_sensitivity(_raw_hex())
+            elif df == 16 and raw_len == 14:
+                self._events.counters["df16"] += 1
+                self._apply_acas(ac, acas_decoder.decode_df16_mv(_raw_hex()), now, "DF16")
+            elif df in (20, 21) and raw_len == 14 and raw[4] == 0x30:
+                self._events.counters["bds30"] += 1
+                self._apply_acas(ac, acas_decoder.decode_bds30(_raw_hex()), now, "BDS 3,0")
+            elif df in (17, 18) and raw_len == 14 and crc_clean:
+                if raw[4] == 0xE2:
+                    self._events.counters["tc28_ra"] += 1
+                    self._apply_acas(ac, acas_decoder.decode_ra_payload(raw[4:11].hex()), now, "TC28/2")
+                elif raw[4] == 0xE1:
+                    identity = int.from_bytes(raw[5:7], "big") & 0x1FFF
+                    if identity:
+                        code = _nd.get("squawk") if _nd is not None else pms.squawk(f"{identity:013b}")
+                        if code:
+                            self._events.squawk(ac, code, now, "TC28/1", EMERGENCY_STATES[raw[5] >> 5])
+            if df in (5, 21):
+                code = _nd.get("squawk") if _nd is not None else pms.idcode(_raw_hex())
+                if code:
+                    self._events.squawk(ac, code, now, f"DF{df}")
 
         _pub_lat, _pub_lon, range_nm, bearing_deg = _published_position(ac)
         _timing_arrival = timing_ref[1] if timing_ref is not None else None
@@ -3014,83 +2995,12 @@ class AircraftState:
             return (timing_ref[2], timing_iid, icao, raw_signal_to_dbfs(signal))
         return None
 
-    def _apply_acas(self, ac: "Aircraft", result: dict, now: float) -> None:
-        """Apply a decoded ACAS RA to the aircraft and enqueue a DB event.
-        Deduplicates: events within 30s with the same description are skipped.
-
-        DF16 air-air messages are AP/DP parity protected, so occasional one-off bit
-        errors can appear as false RA activations. Persist only after repeated matching
-        frames in a short window.
-        """
-        ra_desc = result["ra_description"]
-        threat_icao = self._sanitize_threat_icao(result.get("threat_icao"), ac.icao, now)
-
-        sig = self._acas_signature(result, threat_icao)
-        prev = self._acas_candidates.get(ac.icao)
-        if prev and prev[0] == sig and (now - prev[1]) <= _ACAS_CONFIRM_WINDOW_S:
-            confirm_count = prev[2] + 1
-        else:
-            confirm_count = 1
-        self._acas_candidates[ac.icao] = (sig, now, confirm_count)
-
-        if confirm_count < _ACAS_MIN_CONFIRM_FRAMES:
+    def _apply_acas(self, ac: "Aircraft", result: dict | None, now: float, source: str) -> None:
+        if result is None:
+            self._events.counters["rejected_ra"] += 1
             return
-
-        # Only update live badge fields once confirmation threshold is met
-        ac.acas_ra_desc       = ra_desc
-        ac.acas_ra_corrective = result.get("ra_corrective", False)
-        ac.acas_threat_icao   = threat_icao
-        if result.get("sensitivity_level") is not None:
-            ac.acas_sensitivity = result["sensitivity_level"]
-        ac.acas_ra_ts = now
-
-        last = self._last_acas_ts.get(ac.icao)
-        if last and (now - last[0]) < 30 and last[1] == ra_desc:
-            return  # duplicate
-
-        self._last_acas_ts[ac.icao] = (now, ra_desc)
-
-        if config.DEBUG_ENRICHMENT >= 1:
-            log.info(
-                "[acas]   %-8s  %-35s  tti=%d  threat=%-8s  alt=%-8s  sl=%s%s",
-                ac.icao,
-                ra_desc,
-                result.get("tti", 0),
-                threat_icao or "—",
-                f"{ac.altitude}ft" if ac.altitude is not None else "?",
-                result.get("sensitivity_level") if result.get("sensitivity_level") is not None else "?",
-                "  MTE" if result.get("mte") else "",
-            )
-
-        self._pending_acas_events.append({
-            "ts":              int(now),
-            "icao":            ac.icao,
-            "ra_description":  ra_desc,
-            "ra_corrective":   int(result.get("ra_corrective", False)),
-            "ra_sense":        result.get("ra_sense"),
-            "ara_bits":        result.get("ara_bits"),
-            "rac_bits":        result.get("rac_bits"),
-            "rat":             int(result.get("rat", False)),
-            "mte":             int(result.get("mte", False)),
-            "tti":             result.get("tti", 0),
-            "threat_icao":     threat_icao,
-            "threat_alt":      result.get("threat_alt"),
-            "threat_range_nm": result.get("threat_range_nm"),
-            "threat_bearing_deg": result.get("threat_bearing_deg"),
-            "sensitivity_level":  result.get("sensitivity_level"),
-            "altitude":        ac.altitude,
-        })
-
-    def _acas_signature(self, result: dict, threat_icao: Optional[str]) -> str:
-        """Return a compact signature used to corroborate repeated RA frames."""
-        return "|".join((
-            str(result.get("ara_bits") or ""),
-            str(result.get("rac_bits") or ""),
-            str(int(result.get("rat", False))),
-            str(int(result.get("mte", False))),
-            str(result.get("tti", 0)),
-            threat_icao or "",
-        ))
+        threat = self._sanitize_threat_icao(result.get("threat_icao"), ac.icao, now)
+        self._events.advisory(ac, result, now, source, threat)
 
     def _sanitize_threat_icao(self, threat_icao: Optional[str], own_icao: str, now: float) -> Optional[str]:
         """Filter implausible DF16 threat ICAOs caused by uncorrectable bit errors.
@@ -3119,7 +3029,7 @@ class AircraftState:
             seen_live = True
 
         known_cached = any((
-            enrichment.db.get_adsbx(code),
+            enrichment.db.get_adsbx_cached(code),
             enrichment.db.get_tar1090_cached(code),
             enrichment.db.get_hexdb_cached(code),
         ))
@@ -3187,6 +3097,10 @@ class AircraftState:
             self._today_date = today
             self._today_icaos.clear()
             self._today_mil_icaos.clear()
+
+        fresh_json = config.INGEST_MODE == "readsb" and abs(time.time() - now) < 10
+        if fresh_json and delta > 0:
+            self._events.last_message_ts = now
 
         # ── Per-aircraft update ────────────────────────────────────────────
         for ac_data in aircraft_list:
@@ -3299,9 +3213,24 @@ class AircraftState:
                 ac.pos_by_ref = False
                 ac.last_pos_ts = 0
 
-            # Squawk
+            # A JSON snapshot repeats cached values. Only count transitions or
+            # independently timestamped advisories. Hybrid uses Beast for events.
             squawk = ac_data.get("squawk")
-            if squawk is not None:
+            if fresh_json and ac_data.get("seen", 0) <= 5:
+                emergency = ac_data.get("emergency")
+                if squawk and (squawk != ac.squawk or emergency != ac.readsb_emergency):
+                    self._events.squawk(ac, squawk, now, "readsb", emergency)
+                    ac.readsb_emergency = emergency
+                ra = ac_data.get("acas_ra")
+                if isinstance(ra, dict):
+                    try:
+                        stamp = float(ra.get("unix_timestamp", 0))
+                    except (ValueError, TypeError):
+                        stamp = 0
+                    if stamp > ac.readsb_ra_ts and abs(now - stamp) < 10:
+                        ac.readsb_ra_ts = stamp
+                        self._apply_acas(ac, acas_decoder.decode_ra_payload(ra.get("bytes")), stamp, "readsb")
+            elif squawk is not None and config.INGEST_MODE != "readsb":
                 ac.squawk = squawk
 
             # Emitter category (A0–D7)
