@@ -40,6 +40,11 @@ const (
 	famInterval        = 30 * time.Minute // per IID
 	famMaxSweeps       = 256
 	famMinSweeps       = 32
+	// A family found again among bursts split off a fitted radar is the same
+	// radar if its period is this close (relative), or if it is placed this
+	// close to it: a radar whose rate wanders splits by time into two periods.
+	famSplitSamePeriod = 0.001
+	famSplitSameSiteKM = 12.0
 	famFixSweepS       = 60.0 // how often silent aircraft are dropped
 	famMaxFixGapS      = 10.0 // fixes further apart than this are not interpolated
 )
@@ -83,6 +88,31 @@ type familyJob struct {
 	explained  float64
 	bursts     int
 	sweeps     []sitefit.Sweep
+	obs        []sitefit.Obs // the family's bursts, in time order
+	kept       []famBurst    // the same bursts, for their reply gaps
+	rx         [2]float64
+	// split marks a family found among bursts split off a fitted radar; it is
+	// not split again, which bounds the work of one search. parent is where
+	// that radar was placed.
+	split  bool
+	parent [2]float64
+}
+
+// splitRecord says how a fitted family divided by phase at its site.
+type splitRecord struct {
+	PeriodS float64 `json:"period_s"` // the placed radar's own period
+	Share   float64 `json:"share"`
+	On      int     `json:"on"`
+	Off     int     `json:"off"`
+	// FirstFit is the fit of the whole family, which placed the radar well
+	// enough to split it; the record's fit is the refit on its own bursts.
+	FirstFit sitefit.Result `json:"first_fit"`
+	Found    []float64      `json:"found_periods_s,omitempty"` // families queued from the bursts split off
+}
+
+// sameAsParent reports a fit of bursts split off a radar that lands on that radar.
+func sameAsParent(job familyJob, fit sitefit.Fit) bool {
+	return job.split && sitefit.DistanceKM(job.parent[0], job.parent[1], fit.Lat, fit.Lon) < famSplitSameSiteKM
 }
 
 type familyShadow struct {
@@ -103,15 +133,18 @@ type familyShadow struct {
 }
 
 type familyRecord struct {
-	At             time.Time `json:"at"`
-	Kind           string    `json:"kind"`
-	IID            uint8     `json:"iid"`
-	PeriodS        float64   `json:"period_s"`
-	Explained      float64   `json:"explained"`
-	Bursts         int       `json:"bursts"`
-	Sweeps         int       `json:"sweeps"`
-	MedianAircraft int       `json:"median_aircraft"`
-	Seconds        float64   `json:"fit_seconds"`
+	At             time.Time    `json:"at"`
+	Kind           string       `json:"kind"`
+	IID            uint8        `json:"iid"`
+	PeriodS        float64      `json:"period_s"`
+	Explained      float64      `json:"explained"`
+	Bursts         int          `json:"bursts"`
+	Sweeps         int          `json:"sweeps"`
+	MedianAircraft int          `json:"median_aircraft"`
+	Seconds        float64      `json:"fit_seconds"`
+	FromSplit      bool         `json:"from_split,omitempty"`
+	SameAsParent   bool         `json:"same_as_parent,omitempty"`
+	Split          *splitRecord `json:"split,omitempty"`
 	sitefit.Result
 }
 
@@ -308,36 +341,50 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 		bursts[i] = sitefit.BurstTime{ICAO: o.ICAO, T: o.T}
 	}
 	families := sitefit.FindFamilies(bursts, famMaxFamilies)
-	for _, family := range families {
+	queued := make([]bool, len(families))
+	for i, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
 		if s.path == "" {
 			continue
 		}
-		if len(family.Members) < famMinFamilyBursts {
-			record.Skipped = append(record.Skipped, "few bursts")
+		job, skipped := newFamilyJob(iid, generation, family, obs, kept, rx, false)
+		if skipped != "" {
+			record.Skipped = append(record.Skipped, skipped)
 			continue
 		}
-		members := make([]sitefit.Obs, len(family.Members))
-		for i, idx := range family.Members {
-			members[i] = obs[idx]
-		}
-		sweeps := sitefit.WindowSweeps(members, family.PeriodS, rx[0], rx[1])
-		if len(sweeps) < famMinSweeps {
-			record.Skipped = append(record.Skipped, "few sweeps")
-			continue
-		}
-		if len(sweeps) > famMaxSweeps {
-			sweeps = sweeps[len(sweeps)-famMaxSweeps:]
-		}
-		s.queue = append(s.queue, familyJob{
-			iid: iid, generation: generation, period: family.PeriodS, explained: family.Explained,
-			bursts: len(family.Members), sweeps: sweeps,
-		})
+		s.queue = append(s.queue, job)
+		queued[i] = true
 	}
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
-	s.logSpacing(iid, generation, bursts, kept, families, now)
+	s.logSpacing(iid, generation, bursts, kept, families, queued, now)
+}
+
+// newFamilyJob gathers a family's bursts into a fit job, or says why not.
+// obs and kept are aligned and in time order.
+func newFamilyJob(
+	iid uint8, generation uint64, family sitefit.Family, obs []sitefit.Obs, kept []famBurst, rx [2]float64, split bool,
+) (familyJob, string) {
+	if len(family.Members) < famMinFamilyBursts {
+		return familyJob{}, "few bursts"
+	}
+	members := make([]sitefit.Obs, len(family.Members))
+	memberBursts := make([]famBurst, len(family.Members))
+	for i, idx := range family.Members {
+		members[i], memberBursts[i] = obs[idx], kept[idx]
+	}
+	sweeps := sitefit.WindowSweeps(members, family.PeriodS, rx[0], rx[1])
+	if len(sweeps) < famMinSweeps {
+		return familyJob{}, "few sweeps"
+	}
+	if len(sweeps) > famMaxSweeps {
+		sweeps = sweeps[len(sweeps)-famMaxSweeps:]
+	}
+	return familyJob{
+		iid: iid, generation: generation, period: family.PeriodS, explained: family.Explained,
+		bursts: len(family.Members), sweeps: sweeps, obs: members, kept: memberBursts, rx: rx, split: split,
+	}, ""
 }
 
 // log appends a record, if there is a log.
@@ -370,18 +417,99 @@ func (s *familyShadow) fit(job familyJob) {
 	record := familyRecord{
 		At: time.Now().UTC(), Kind: "family", IID: job.iid, PeriodS: job.period, Explained: job.explained,
 		Bursts: job.bursts, Sweeps: len(job.sweeps), MedianAircraft: aircraft[len(aircraft)/2],
-		Seconds: time.Since(started).Seconds(), Result: result,
+		FromSplit: job.split, Result: result,
 	}
+	// Another radar's bursts in the family pull the fit about. Once the fit has
+	// placed this radar roughly, its own bursts line up at one phase of its turn:
+	// refit on those, at its own period, and search the rest for other radars.
+	period, own := job.period, allIndexes(len(job.obs))
+	if !result.Fit.AtBound {
+		split, ok := sitefit.SplitByPhase(job.obs, result.Fit, job.period)
+		if ok && split.Share >= sitefit.SplitMinShare {
+			if refit, ok := s.refit(job, split); ok {
+				period, own = split.PeriodS, split.On
+				record.Split = &splitRecord{
+					PeriodS: split.PeriodS, Share: split.Share, On: len(split.On), Off: len(split.Off), FirstFit: result,
+				}
+				result, record.Result = refit, refit
+				if !job.split && refit.Usable {
+					record.Split.Found = s.searchSplitOff(job, split, refit.Fit)
+				}
+			}
+		}
+	}
+	record.Seconds = time.Since(started).Seconds()
+	record.SameAsParent = sameAsParent(job, result.Fit)
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
+	if record.SameAsParent {
+		return // the radar it was split from, already reported
+	}
 	if s.send != nil && result.Usable {
 		s.send(&protocol.SiteFit{
-			MsgType: protocol.MsgSiteFit, IID: job.iid, PeriodS: job.period,
+			MsgType: protocol.MsgSiteFit, IID: job.iid, PeriodS: period,
 			Lat: result.Fit.Lat, Lon: result.Fit.Lon,
-			Bursts: uint32(job.bursts), At: float64(record.At.UnixMilli()) / 1e3,
+			Bursts: uint32(len(own)), At: float64(record.At.UnixMilli()) / 1e3,
+			LossS: result.Fit.LossS, HalvesKM: result.HalvesKM,
 		})
 	}
+	if s.sendPrint != nil {
+		if fp := jobFingerprint(job, period, own, record.At); fp != nil {
+			s.sendPrint(fp)
+		}
+	}
+}
+
+// refit fits the radar's own bursts at its own period.
+func (s *familyShadow) refit(job familyJob, split sitefit.Split) (sitefit.Result, bool) {
+	own := make([]sitefit.Obs, len(split.On))
+	for i, idx := range split.On {
+		own[i] = job.obs[idx]
+	}
+	sweeps := sitefit.WindowSweeps(own, split.PeriodS, job.rx[0], job.rx[1])
+	if len(sweeps) < famMinSweeps {
+		return sitefit.Result{}, false
+	}
+	if len(sweeps) > famMaxSweeps {
+		sweeps = sweeps[len(sweeps)-famMaxSweeps:]
+	}
+	return sitefit.Evaluate(sweeps)
+}
+
+func allIndexes(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
+	}
+	return out
+}
+
+// searchSplitOff searches the bursts that are not the placed radar's for other
+// periods, and queues a fit for each new one. It returns their periods.
+func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed sitefit.Fit) []float64 {
+	if len(split.Off) < famMinFamilyBursts {
+		return nil
+	}
+	obs := make([]sitefit.Obs, len(split.Off))
+	kept := make([]famBurst, len(split.Off))
+	bursts := make([]sitefit.BurstTime, len(split.Off))
+	for i, idx := range split.Off {
+		obs[i], kept[i] = job.obs[idx], job.kept[idx]
+		bursts[i] = sitefit.BurstTime{ICAO: obs[i].ICAO, T: obs[i].T}
+	}
+	var found []float64
+	for _, family := range sitefit.FindFamilies(bursts, famMaxFamilies) {
+		if math.Abs(family.PeriodS/split.PeriodS-1) < famSplitSamePeriod {
+			continue // the placed radar again, from bursts near the edge of its phase
+		}
+		if next, skipped := newFamilyJob(job.iid, job.generation, family, obs, kept, job.rx, true); skipped == "" {
+			next.parent = [2]float64{placed.Lat, placed.Lon}
+			s.queue = append(s.queue, next)
+			found = append(found, family.PeriodS)
+		}
+	}
+	return found
 }
 
 // step does one unit of work: a queued fit, otherwise a search of the IID that

@@ -203,9 +203,16 @@ func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 	}
 	for i, f := range families {
 		m := sent[i]
-		if m.MsgType != protocol.MsgSiteFit || m.IID != 7 || m.PeriodS != f.PeriodS || m.Lat != f.Fit.Lat ||
-			m.Lon != f.Fit.Lon || int(m.Bursts) != f.Bursts || math.Abs(m.At-float64(f.At.UnixNano())/1e9) > 0.002 {
+		if f.Split == nil {
+			t.Fatalf("a usable fit of one radar should split cleanly: %+v", f)
+		}
+		// The fit reports the radar's own period and bursts, from the split.
+		if m.MsgType != protocol.MsgSiteFit || m.IID != 7 || m.PeriodS != f.Split.PeriodS || m.Lat != f.Fit.Lat ||
+			m.Lon != f.Fit.Lon || int(m.Bursts) != f.Split.On || math.Abs(m.At-float64(f.At.UnixNano())/1e9) > 0.002 {
 			t.Fatalf("sent %+v, logged %+v", m, f)
+		}
+		if f.Split.Share < 0.9 || f.Split.Off > f.Bursts/20 || len(f.Split.Found) != 0 {
+			t.Fatalf("one radar per family, yet: %+v", *f.Split)
 		}
 	}
 	if len(discovery) != 1 || discovery[0].Positioned < famMinBursts {
@@ -265,10 +272,16 @@ func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
 	s2.due(base)
 	s2.prepare(7, famRx, base)
 	job.sweeps = append(slices.Clone(job.sweeps[:half]), s2.queue[0].sweeps[half:]...)
+	// Bursts at random times line up with no site, so nothing is split off and refitted.
+	rng := rand.New(rand.NewSource(9))
+	job.obs = slices.Clone(job.obs)
+	for i := range job.obs {
+		job.obs[i].T = rng.Float64() * 300
+	}
 	s.send = func(msg *protocol.SiteFit) { t.Fatalf("sent an unusable fit: %+v", msg) }
 	s.fit(job)
-	if _, families := readFamilyLog(t, s.path); len(families) != 1 || families[0].Usable {
-		t.Fatalf("expected one unusable fit: %+v", families)
+	if _, families := readFamilyLog(t, s.path); len(families) != 1 || families[0].Usable || families[0].Split != nil {
+		t.Fatalf("expected one unusable fit, not split: %+v", families)
 	}
 }
 
@@ -296,5 +309,62 @@ func TestFamilyShadowReceiverChangeDropsBursts(t *testing.T) {
 	s.snapshot(7, [2]float64{51, 10})
 	if len(s.iids[7].bursts) != 0 {
 		t.Fatal("a moved receiver must drop earlier bursts")
+	}
+}
+
+func TestFamilyShadowSeparatesRadarsTurningAtNearlyOneRate(t *testing.T) {
+	if testing.Short() {
+		t.Skip("about 40 s of fits")
+	}
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	// 0.15 % apart, as on code 7: the period search alone merges them.
+	radars := []famRadar{{51.3, 11.7, 4.004, []float64{9.83}}, {49.2, 8.4, 4.010, []float64{6.45}}}
+	feedSharedCode(s, 7, radars, 600, base)
+	var sent []*protocol.SiteFit
+	var prints []*protocol.RadarFingerprint
+	s.send = func(msg *protocol.SiteFit) { sent = append(sent, msg) }
+	s.sendPrint = func(fp *protocol.RadarFingerprint) { prints = append(prints, fp) }
+	s.prepare(7, famRx, base)
+	for len(s.queue) > 0 {
+		s.step(base)
+	}
+
+	for _, want := range radars {
+		var got *protocol.SiteFit
+		for _, m := range sent {
+			if sitefit.DistanceKM(m.Lat, m.Lon, want.lat, want.lon) < 2 {
+				got = m
+			}
+		}
+		if got == nil {
+			t.Fatalf("radar at %.1f, %.1f not placed; sent %d fits: %+v", want.lat, want.lon, len(sent), sent)
+		}
+		if math.Abs(got.PeriodS-want.period) > 0.0003 {
+			t.Errorf("radar at %.1f, %.1f: period %.5f, want %.3f", want.lat, want.lon, got.PeriodS, want.period)
+		}
+		var fp *protocol.RadarFingerprint
+		for _, p := range prints {
+			if math.Abs(p.PeriodS-got.PeriodS) < 1e-9 {
+				fp = p
+			}
+		}
+		if fp == nil || math.Abs(fp.SpacingMS-want.gapsMS[0]) > 0.1 {
+			t.Errorf("radar at %.1f, %.1f: fingerprint %+v, want spacing %.2f ms", want.lat, want.lon, fp, want.gapsMS[0])
+		}
+	}
+}
+
+func TestAFitSplitOffARadarThatLandsOnItIsThatRadar(t *testing.T) {
+	split := familyJob{split: true, parent: [2]float64{51.40, -3.365}}
+	if !sameAsParent(split, sitefit.Fit{Lat: 51.419, Lon: -3.366}) {
+		t.Fatal("a split-off fit 2 km from its parent is the parent, its rate having wandered")
+	}
+	if sameAsParent(split, sitefit.Fit{Lat: 53.76, Lon: -3.007}) {
+		t.Fatal("a split-off fit far from its parent is another radar")
+	}
+	if sameAsParent(familyJob{parent: split.parent}, sitefit.Fit{Lat: 51.40, Lon: -3.365}) {
+		t.Fatal("only fits of split-off bursts are compared with a parent")
 	}
 }
