@@ -87,6 +87,7 @@ RARE_THRESHOLD: int = int(os.getenv("RARE_THRESHOLD", "5"))
 # mainly guards against very brief sightings (e.g. a single reflected DF17).
 # Set to 0 to disable filtering. ADSBex/hexdb hit bypasses this check.
 GHOST_FILTER_MSGS: int = int(os.getenv("GHOST_FILTER_MSGS", "2"))
+EVENT_RETENTION_DAYS: int = max(1, int(os.getenv("EVENT_RETENTION_DAYS", "365")))
 MINUTE_STATS_RETENTION_DAYS: int = int(os.getenv("MINUTE_STATS_RETENTION_DAYS", "30"))
 # How many days to keep the per-day list of aircraft seen. It feeds the calendar
 # categories (new, military, notable) and the receiver history position totals.

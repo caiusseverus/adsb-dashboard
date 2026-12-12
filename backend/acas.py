@@ -1,7 +1,7 @@
 """
 ACAS/TCAS Resolution Advisory decoder and API router.
 
-Decodes BDS 3.0 (ACAS RA) data from DF16 (Long Air-Air Surveillance) messages.
+Decodes RA reports from DF16, Comm-B BDS 3,0 and ADS-B TC28 subtype 2.
 Ground receivers capture these opportunistically; events are a lower bound on
 actual TCAS activations in the coverage area.
 
@@ -9,8 +9,9 @@ Bit layout matches readsb (wiedehopf/readsb json_out.c ~line 246).
 All bit positions are 1-indexed from the start of the 7-byte (56-bit) MV field;
 in 0-indexed Python terms subtract 1 (e.g. bit 9 → mv_bin[8]).
 
-Both DF16 MV and Comm-B BDS 3.0 MB fields share the same layout:
-  byte 0 (bits 1-8):  capability/register prefix — not used for ACAS data
+Common payload (DF16 reserves bits 29–56). See also
+https://mode-s.org/1090mhz/content/mode-s/6-els.html
+  byte 0 (bits 1-8):  0x30 (DF16/Comm-B) or 0xE2 (ADS-B)
   byte 1+ (bit 9 onwards): ACAS payload
 
   Bit 9  (mv_bin[8])  — ARA active: 1 = RA has been generated
@@ -29,6 +30,8 @@ Both DF16 MV and Comm-B BDS 3.0 MB fields share the same layout:
 
 import asyncio
 import logging
+
+import pyModeS as pms
 from fastapi import APIRouter, Query
 
 from db import stats_db
@@ -60,27 +63,24 @@ def _decode_acas_mv(mv_bin: str, sensitivity_level: int | None = None) -> dict |
     Expects the full 56-bit binary string including the leading capability/
     register byte (bits 1-8). ACAS data starts at bit 9 (mv_bin[8]).
 
-    Returns None if:
-      - No active RA (ARA bit = 0)
-      - RAT = 1 (Clear of Conflict — RA terminated, not worth logging)
-      - SL = 0 (ACAS in standby, cannot generate real RAs)
-      - TTI = 3 (reserved, invalid)
+    A terminated report closes an existing encounter, even without ARA.
+    Reject invalid complements and reserved fields as in native/comm_b.c.
     """
-    if len(mv_bin) != 56:
+    if len(mv_bin) != 56 or mv_bin[:8] not in ("00110000", "11100010"):
         return None
 
-    # SL=0 → ACAS standby, no valid RA possible
-    if sensitivity_level is not None and sensitivity_level == 0:
-        return None
-
-    ara = mv_bin[8] == '1'   # bit 9: ARA active
-    rat = mv_bin[26] == '1'  # bit 27: RA terminated / Clear of Conflict
-
-    if rat or not ara:
-        return None
-
+    ara = mv_bin[8] == '1'
+    rat = mv_bin[26] == '1'
+    mte = mv_bin[27] == '1'
+    rac_bits = mv_bin[22:26]
     tti = int(mv_bin[28:30], 2)
-    if tti == 3:              # reserved — invalid
+    if not rat and (not (ara or mte) or sensitivity_level == 0):
+        return None
+    if rac_bits[:2] == '11' or rac_bits[2:] == '11' or tti == 3:
+        return None
+    if tti == 0 and '1' in mv_bin[30:]:
+        return None
+    if tti == 1 and mv_bin[54:] != '00':
         return None
 
     # --- Decode ARA sense bits (bits 10-15, mv_bin[9:15]) ---
@@ -91,11 +91,13 @@ def _decode_acas_mv(mv_bin: str, sensitivity_level: int | None = None) -> dict |
     crossing = mv_bin[13] == '1'  # bit 14: altitude crossing
     positive = mv_bin[14] == '1'  # bit 15: positive RA (action required)
 
-    mte      = mv_bin[27] == '1'  # bit 28: multiple threat encounter
-    rac_bits = mv_bin[22:26]      # bits 23-26
-
-    # --- Build RA sense and description (mirrors readsb logic) ---
-    if corr and positive:
+    # In a split-sense multiple-threat encounter bits 10–15 have a
+    # different interpretation (BDS 3,0 table 1.7).
+    if not ara and mte:
+        ra_corrective = corr or increase
+        ra_sense = "Corrective" if ra_corrective else "Preventive"
+        reversal = positive
+    elif corr and positive:
         direction = "Descend" if down else "Climb"
         parts = [direction]
         if crossing:
@@ -114,7 +116,7 @@ def _decode_acas_mv(mv_bin: str, sensitivity_level: int | None = None) -> dict |
         ra_corrective = False
 
     ra_description = ra_sense
-    if corr and reversal:
+    if ra_corrective and reversal:
         ra_description += " — reversal"
     if mte:
         ra_description += " (MTE)"
@@ -134,13 +136,21 @@ def _decode_acas_mv(mv_bin: str, sensitivity_level: int | None = None) -> dict |
         if 0 < val < 0xFFFFFF:      # filter all-zeros / all-ones
             threat_icao = f"{val:06X}"
     elif tti == 2:
-        # 24-bit non-Mode-S field: 12 bits altitude, 6 bits range, 6 bits bearing
-        threat_alt         = int(threat_bits[0:12], 2)
-        threat_range_nm    = round(int(threat_bits[12:18], 2) * 0.1, 1)
-        threat_bearing_deg = round(int(threat_bits[18:24], 2) * 360 / 64, 1)
+        # 13-bit pressure altitude, 7-bit range, 6-bit relative bearing.
+        # Do not present unavailable or saturated values as exact estimates.
+        altitude = mv_bin[30:43]
+        if '1' in altitude:
+            threat_alt = pms.altitude(altitude)
+        distance = int(mv_bin[43:50], 2)
+        bearing = int(mv_bin[50:56], 2)
+        if 1 <= distance <= 126:
+            threat_range_nm = (distance - 1) / 10
+        if 1 <= bearing <= 60:
+            threat_bearing_deg = 6 * bearing - 3
 
     return {
-        "ara_active":          True,
+        "ara_active":          not rat,
+        "rat":                 rat,
         "ra_corrective":       ra_corrective,
         "ra_sense":            ra_sense,
         "ra_description":      ra_description,
@@ -170,41 +180,44 @@ def decode_df16_mv(msg: str) -> dict | None:
         return None
     try:
         bits = _hex2bin(msg)
-        sensitivity_level = int(bits[5:8], 2)   # DF16 SL: bits 6-8
-        mv_bin = _hex2bin(msg[8:22])             # 56-bit MV field
-    except Exception:
+    except ValueError:
         return None
-
-    return _decode_acas_mv(mv_bin, sensitivity_level)
+    if bits[:5] != "10000" or bits[32:40] != "00110000" or '1' in bits[60:88]:
+        return None
+    return _decode_acas_mv(bits[32:88], int(bits[8:11], 2))
 
 
 def decode_df0_sensitivity(msg: str) -> int | None:
-    """DF0 (14-char hex). Extract Sensitivity Level (SL) = bits 6-8, values 0-7."""
+    """DF0 sensitivity level, header bits 9–11 (native/mode_s.c)."""
     if len(msg) != 14:
         return None
     try:
-        return int(_hex2bin(msg)[5:8], 2)
-    except Exception:
+        bits = _hex2bin(msg)
+    except ValueError:
         return None
+    return int(bits[8:11], 2) if bits[:5] == "00000" else None
 
 
 def decode_bds30(msg: str) -> dict | None:
-    """Decode BDS 3.0 from a Comm-B message (DF20/21, 28-char hex).
-
-    MB field = hex chars 8-21. First byte is BDS register code 0x30,
-    followed by ACAS data at bit 9 — same layout as DF16 MV field.
-    """
-    if len(msg) != 28:
+    """Comm-B DF20/21 BDS 3,0 with register code 0x30."""
+    if len(msg) != 28 or msg[8:10] != "30":
         return None
     try:
-        mb_bin = _hex2bin(msg[8:22])
-    except Exception:
+        bits = _hex2bin(msg)
+    except ValueError:
         return None
+    return _decode_acas_mv(bits[32:88]) if bits[:4] == "1010" else None
 
-    if mb_bin[0:8] != '00110000':   # verify BDS register = 0x30
+
+def decode_ra_payload(payload: str) -> dict | None:
+    """Seven-byte TC28/2 ME or readsb acas_ra.bytes field."""
+    if not isinstance(payload, str) or len(payload) != 14:
         return None
-
-    return _decode_acas_mv(mb_bin, sensitivity_level=None)
+    try:
+        bits = _hex2bin(payload)
+    except ValueError:
+        return None
+    return _decode_acas_mv(bits)
 
 
 # ---------------------------------------------------------------------------
@@ -222,8 +235,11 @@ def _fmt_row(row: dict) -> dict:
 async def get_acas_events(
     days:  int = Query(30, ge=1, le=365),
     limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    search: str = Query("", max_length=100),
+    filter: str = Query("", pattern=r"^(all|confirmed|unconfirmed|active|corrective|preventive)?$"),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_acas_events, days, limit)
+    rows = await asyncio.to_thread(stats_db.query_acas_events, days, limit, offset, search, filter)
     return [_fmt_row(r) for r in rows]
 
 

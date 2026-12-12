@@ -36,6 +36,7 @@ import readsb_stats
 from collections import deque as _deque
 from db import stats_db
 from track_store import TrackStore
+from event_recorder import EventRecorder
 from history import router as history_router
 from aircraft import router as aircraft_router
 from fleet import router as fleet_router
@@ -89,6 +90,7 @@ log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBU
 # ---------------------------------------------------------------------------
 state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
+event_recorder = EventRecorder(state, stats_db, track_store)
 radar_tracks = RadarTracks()
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 search_status = SearchStatus()  # where the worker's radar search stands on each code
@@ -213,10 +215,6 @@ if config.RADAR_CORE_ENABLED:
 # a second full cycle, the new frame is dropped (QueueFull) — the client
 # will receive the next cycle's snapshot instead.
 _clients: dict[WebSocket, asyncio.Queue] = {}
-
-# Emergency squawk tracking: {icao: {squawk, db_id}} for ongoing events
-EMERGENCY_SQUAWKS = frozenset({"7700", "7600", "7500"})
-_active_squawks: dict[str, dict] = {}
 
 # Watchlist cache — refreshed from DB every 30s to avoid per-aircraft DB reads
 _watchlist_cache: dict[str, float | None] = {}   # icao → max_range_nm
@@ -897,71 +895,6 @@ def _ghost_credible(ac: dict) -> bool:
     return _is_credible(ac["icao"], ac.get("msg_count", 0), bool(ac.get("mlat")))
 
 
-async def _process_emergency_squawks(snapshot: dict, now_ts: int) -> None:
-    """Update the in-memory emergency-squawk state machine and write confirmed events to DB.
-
-    A squawk must be observed ≥5 times across snapshots AND sustained for ≥120 s before
-    it is written to DB and a notification is fired — this dual gate filters both
-    transient code scrolling (clears in seconds) and noisy-receiver bursts (many obs,
-    short-lived).  Cleared squawks are finalized in place.
-    """
-    squawking_icaos: set[str] = set()
-    for ac in snapshot["aircraft"]:
-        sq = ac.get("squawk") or ""
-        if sq not in EMERGENCY_SQUAWKS:
-            continue
-        icao = ac["icao"]
-        squawking_icaos.add(icao)
-        if icao in _active_squawks and _active_squawks[icao]["squawk"] == sq:
-            entry = _active_squawks[icao]
-            entry["obs_count"] += 1
-            if entry["db_id"] is None:
-                if entry["obs_count"] >= 5 and now_ts - entry["first_seen"] >= 120:
-                    db_id = await asyncio.to_thread(
-                        stats_db.write_squawk_event,
-                        icao, sq, ac.get("callsign"), ac.get("altitude"),
-                        entry["first_seen"], now_ts,
-                    )
-                    entry["db_id"] = db_id
-                    entry["last_update"] = now_ts
-                    log.info("Emergency squawk %s from %s confirmed", sq, icao)
-                    await asyncio.to_thread(
-                        notifications.notify_emergency_squawk,
-                        icao, sq, ac.get("callsign"), ac.get("altitude"), ac.get("operator"),
-                    )
-            else:
-                # Ongoing confirmed event — update ts_last every 30s
-                if now_ts - entry["last_update"] >= 30:
-                    await asyncio.to_thread(
-                        stats_db.update_squawk_event_last,
-                        entry["db_id"], now_ts, ac.get("altitude"),
-                    )
-                    entry["last_update"] = now_ts
-        else:
-            # New event or squawk code changed — finalize any existing confirmed
-            # event before opening a fresh one so the DB record isn't left open.
-            existing = _active_squawks.get(icao)
-            if existing is not None and existing["db_id"] is not None:
-                await asyncio.to_thread(
-                    stats_db.update_squawk_event_last,
-                    existing["db_id"], now_ts, None,
-                )
-            _active_squawks[icao] = {
-                "squawk": sq, "db_id": None,
-                "first_seen": now_ts, "last_update": now_ts,
-                "obs_count": 1,
-            }
-    # Close out events for aircraft no longer squawking emergency
-    for icao in list(_active_squawks.keys()):
-        if icao not in squawking_icaos:
-            entry = _active_squawks.pop(icao)
-            if entry["db_id"] is not None:
-                await asyncio.to_thread(
-                    stats_db.update_squawk_event_last,
-                    entry["db_id"], now_ts, None,
-                )
-
-
 def _coverage_is_mlat(ac: dict) -> bool:
     """Use the fix provenance, falling back for older snapshots without it."""
     source = ac.get("pos_source")
@@ -1020,20 +953,6 @@ async def _db_writer() -> None:
                         and ac.get("last_pos_age") <= config.POS_FRESH_S)
             )
             await asyncio.to_thread(stats_db.write_coverage_tuples, samples)
-
-        # Drain pending ACAS events to DB and fire notifications
-        acas_evts = state.pop_acas_events()
-        if acas_evts:
-            await asyncio.to_thread(stats_db.write_acas_events, acas_evts)
-            for evt in acas_evts:
-                await asyncio.to_thread(
-                    notifications.notify_acas,
-                    evt["icao"], evt["ra_description"], bool(evt.get("ra_corrective")),
-                    None, None, evt.get("altitude"),   # reg/operator resolved later by DB join
-                )
-
-        # Detect emergency squawk start/continuation/end
-        await _process_emergency_squawks(snapshot, int(time.time()))
 
 
 async def _route_enricher() -> None:
@@ -1533,6 +1452,8 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     if _radar_thread is not None:
         _radar_thread.join(timeout=2.0)
 
+    await event_recorder.shutdown()
+
     log.info("Shutdown: closing in-progress visits…")
     try:
         await _close_expired_visits(state.drain_all())
@@ -1722,6 +1643,7 @@ async def _backfill_receiver_history() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await _seed_startup_state()
+    await event_recorder.restore()
 
     # Load persisted models on startup
     try:
@@ -1796,6 +1718,7 @@ async def lifespan(app: FastAPI):
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
     _bg(_db_writer())
+    event_recorder.start()
     _bg(_backfill_receiver_history())
     _bg(_db_update_checker())
     _bg(_hexdb_cache_flusher())
@@ -1874,6 +1797,8 @@ app.include_router(coverage_router)
 app.include_router(terrain_router)
 app.include_router(acas_router)
 app.include_router(squawks_router)
+app.add_api_route("/api/events/health", event_recorder.health, methods=["GET"])
+app.add_api_route("/api/events/summary", event_recorder.summary, methods=["GET"])
 app.include_router(status_router)
 app.include_router(notify_settings_router)
 app.include_router(cast_router)

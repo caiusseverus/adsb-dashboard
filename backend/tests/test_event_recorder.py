@@ -1,0 +1,210 @@
+"""Frame, lifecycle, migration and failure tests, always using disposable SQLite files."""
+import asyncio
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import config
+
+
+@pytest.fixture
+def recorder(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.sqlite")
+    monkeypatch.setattr(config, "INGEST_MODE", "beast")
+    import notifications
+    from aircraft_state import AircraftState
+    from db import StatsDB
+    from event_recorder import EventRecorder
+    from track_store import TrackStore
+    monkeypatch.setattr(notifications, "_any_channel", lambda: False)
+    return EventRecorder(AircraftState(), StatsDB(), TrackStore())
+
+
+def frame(state, payload, ts, df=17):
+    import pyModeS as pms
+    header = {17: "8DABCDEF", 18: "90ABCDEF", 16: "80A00000", 20: "A0000000", 21: "A8000000"}[df]
+    msg = header + payload
+    parity = pms.crc(msg + "000000") ^ (0 if df in (17, 18) else 0xABCDEF)
+    state._decode(bytes.fromhex(msg + f"{parity:06X}"), 100, ts, int(ts * 12000000))
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_emergency_frames(recorder, native, monkeypatch):
+    import aircraft_state
+    if native and not aircraft_state._NATIVE_DECODE:
+        pytest.skip("Native decoder not installed")
+    monkeypatch.setattr(aircraft_state, "_NATIVE_DECODE", native)
+    s = recorder.state
+    frame(s, "E12AAA00000000", 100)
+    candidate, = s.drain_event_updates(100)
+    assert (candidate["squawk"], candidate["status"]) == ("7700", "pending")
+    assert not s.drain_event_updates(104)
+    frame(s, "E12AAA00000000", 105)
+    active, = s.drain_event_updates(105)
+    assert active["notify"] and active["observations"] == 2
+    assert active["event_key"] == candidate["event_key"]
+    frame(s, "E1008000000000", 111)
+    closed, = s.drain_event_updates(111)
+    assert closed["status"] == "cleared" and closed["ts_last"] == 105
+    assert closed["next_squawk"] and not closed.get("notify")
+
+
+def test_stale_observation_never_confirms(recorder):
+    s = recorder.state
+    frame(s, "E12AAA00000000", 100)
+    row, = s.drain_event_updates(165)
+    assert row["status"] == "unconfirmed" and row["observations"] == 1
+    assert not row.get("notify")
+
+
+def test_decoders(recorder):
+    import acas
+    assert acas.decode_df0_sensitivity("00a00000000000") == 5
+    assert acas.decode_df16_mv("80a0000030c20000000000000000")["sensitivity_level"] == 5
+    for invalid in ("8100000030c20000000000000000", "80a0000031c20000000000000000",
+                    "80a0000030c20000000001000000", "bad"):
+        assert acas.decode_df16_mv(invalid) is None
+    assert acas.decode_bds30("a000000030c20000000000000000")["ra_description"] == "Climb"
+    assert acas.decode_ra_payload("e2000020000000")["rat"]
+
+
+@pytest.mark.parametrize("df", [16, 17, 18, 20, 21])
+def test_advisory_channels(recorder, df):
+    s = recorder.state
+    frame(s, "E1008000000000", 99)
+    prefix = "E2" if df in (17, 18) else "30"
+    for t in (100, 103, 135):
+        frame(s, prefix + "C20000000000", t, df)
+    row, = [e for e in s.drain_event_updates(135) if e["kind"] == "acas"]
+    assert row["status"] == "active" and row["observations"] == 3
+    frame(s, "E2E20000000000", 139)
+    frame(s, "E2000020000000", 142)
+    closed, = s.drain_event_updates(142)
+    assert closed["event_key"] == row["event_key"]
+    assert closed["status"] == "cleared" and closed["rat"]
+    assert [x["ra_description"] for x in closed["stages"]] == ["Climb", "Descend", "Clear of conflict"]
+
+
+@pytest.mark.asyncio
+async def test_retry_restart_and_tracks(recorder, monkeypatch):
+    from aircraft_state import AircraftState
+    from event_recorder import EventRecorder
+    now = time.time()
+    frame(recorder.state, "E12AAA00000000", now - 4)
+    recorder.tracks.record("ABCDEF", 90, 5, 10000, 51, -1, False, False, False, False, now=now - 6)
+    db = recorder.db
+    original = db.upsert_events
+    def uncertain_write(rows):
+        original(rows)
+        raise sqlite3.OperationalError("busy")
+    monkeypatch.setattr(db, "upsert_events", uncertain_write)
+    assert not await recorder.flush()
+    assert (await recorder.health())["pending_writes"] == 1
+    assert db.query_event_summary(1)["squawks"]["7700"] == 0
+    frame(recorder.state, "E12AAA00000000", now - 1)
+    monkeypatch.setattr(db, "upsert_events", original)
+    await recorder.shutdown()
+    row, = db.query_squawk_events(1)
+    assert row["status"] == "active"
+    assert db.query_squawk_context(row["id"])["tracks"][0]["altitude"] == 10000
+    restarted = EventRecorder(AircraftState(), db, recorder.tracks)
+    await restarted.restore()
+    frame(restarted.state, "E1008000000000", now)
+    await restarted.shutdown()
+    final, = db.query_squawk_events(1, filter="7700", search="abc")
+    assert final["id"] == row["id"] and final["status"] == "cleared"
+    assert not db.open_events()
+
+
+@pytest.mark.asyncio
+async def test_acas_persistence(recorder):
+    now = time.time()
+    for ts in (now - 3, now - 2):
+        frame(recorder.state, "E2C20000000000", ts)
+        assert await recorder.flush()
+    db = recorder.db
+    assert db.query_acas_stats(1)["corrective"] == 1
+    row, = db.query_acas_events(1, 10, filter="corrective")
+    assert row["stages"][0]["ra_description"] == "Climb"
+    assert db.query_acas_context(row["id"])["event"]["status"] == "active"
+    assert db.query_acas_events(1, 10, offset=1) == []
+
+
+def test_readsb_cache(recorder, monkeypatch):
+    monkeypatch.setattr(config, "INGEST_MODE", "readsb")
+    now = time.time()
+    data = {"hex": "abcdef", "squawk": "7600", "seen": 1, "messages": 8}
+    for i in range(5):
+        recorder.state.update_from_json([data], now - 5 + i, 20 + i)
+    row, = recorder.state.drain_event_updates(now)
+    assert row["status"] == "pending" and row["observations"] == 1
+    recorder.state.update_from_json([{**data, "emergency": "nordo"}], now, 30)
+    row, = recorder.state.drain_event_updates(now)
+    assert row["status"] == "active"
+
+
+def test_distinct_threats_and_expiry(recorder):
+    s = recorder.state
+    for start, threat in [(100, 0x4076E0), (106, 0x3C648C)]:
+        payload = "E2C200" + f"{(1 << 26) | (threat << 2):08X}"
+        frame(s, payload, start)
+        frame(s, payload, start + 2)
+    first, second = s.drain_event_updates(110)
+    assert first["status"] == "lost" and second["status"] == "active"
+    assert first["event_key"] != second["event_key"]
+    expired, = s.drain_event_updates(170)
+    assert expired["status"] == "lost" and expired["ts_last"] == 108
+
+
+def test_code_change_and_lost_signal(recorder):
+    from aircraft_state import Aircraft
+    ac = Aircraft(icao="ABCDEF", squawk="7000")
+    events = recorder.state._events
+    for ts, code in [(100, "7500"), (104, "7500"), (112, "7600"), (116, "7600")]:
+        events.squawk(ac, code, ts, "DF5")
+    old, current = events.drain(120)
+    assert old["previous_squawk"] == "7000" and old["next_squawk"] == "7600"
+    assert old["ts_last"] == 104 and old["status"] == "cleared"
+    assert current["previous_squawk"] == "7500" and current["status"] == "active"
+    lost, = events.drain(180)
+    assert lost["status"] == "lost" and lost["ts_last"] == 116
+
+
+def test_migrate_legacy_and_independent_retention(recorder, monkeypatch, tmp_path):
+    from db import StatsDB
+    path = tmp_path / "legacy.sqlite"
+    monkeypatch.setattr(config, "DB_PATH", path)
+    monkeypatch.setattr(config, "EVENT_RETENTION_DAYS", 365)
+    then = int(time.time()) - 100 * 86400
+    with sqlite3.connect(path) as conn:
+        conn.execute("""CREATE TABLE squawk_events (id INTEGER PRIMARY KEY, ts INTEGER,
+                     ts_last INTEGER, icao TEXT, squawk TEXT, callsign TEXT, altitude INTEGER)""")
+        conn.execute("INSERT INTO squawk_events VALUES (12, ?, ?, 'ABCDEF', '7700', NULL, 1000)", (then, then))
+    StatsDB()
+    db = StatsDB()
+    db.prune()
+    row, = db.query_squawk_events(365)
+    assert row["id"] == 12 and row["status"] == "legacy"
+    assert db.query_squawk_events(90) == []
+    monkeypatch.setattr(config, "EVENT_RETENTION_DAYS", 90)
+    db.prune()
+    assert not db.query_squawk_events(365)
+
+
+@pytest.mark.asyncio
+async def test_notifications_sent_once_after_commit(recorder, monkeypatch):
+    import notifications
+    sent = []
+    monkeypatch.setattr(notifications, "notify_emergency_squawk",
+                        lambda *args, **kwargs: sent.append(kwargs["event_key"]))
+    now = time.time()
+    for ts in (now - 5, now - 2, now):
+        frame(recorder.state, "E12AAA00000000", ts)
+        assert await recorder.flush()
+    await recorder.shutdown()
+    row, = recorder.db.query_squawk_events(1)
+    assert sent == [row["event_key"]]

@@ -188,13 +188,14 @@ def _send(title: str, body: str, priority: str = "default",
 # ---------------------------------------------------------------------------
 
 def notify_emergency_squawk(icao: str, squawk: str, callsign: str | None,
-                             altitude: int | None, operator: str | None) -> None:
+                             altitude: int | None, operator: str | None,
+                             *, event_key: str | None = None) -> None:
     if not _any_channel():
         return
     prefs = _get_prefs()
     if not _pref_bool(prefs, "notify_emergency", config.NOTIFY_EMERGENCY):
         return
-    key = f"emergency:{icao}:{squawk}"
+    key = event_key or f"emergency:{icao}:{squawk}"
     if key in _notified:
         return
     _mark_notified(key)
@@ -216,10 +217,11 @@ def notify_emergency_squawk(icao: str, squawk: str, callsign: str | None,
 
 def notify_acas(icao: str, description: str, corrective: bool,
                 registration: str | None, operator: str | None,
-                altitude: int | None, range_nm: float | None = None) -> None:
+                altitude: int | None, range_nm: float | None = None,
+                *, event_key: str | None = None) -> None:
     if not _any_channel():
         return
-    key = f"acas:{icao}"
+    key = event_key or f"acas:{icao}"
     if key in _notified:
         return
     prefs = _get_prefs()
