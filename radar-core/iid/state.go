@@ -1183,7 +1183,7 @@ func (s *IIDState) SyncProtocolSnapshot() (
 	phaseEpochValue := s.Sync.PhaseEpochUS
 	phaseOffsetValue := s.Sync.PhaseOffsetDeg
 	jitterValue := float32(s.Sync.SyncJitterDeg)
-	residualEMAValue := float32(s.Sync.ResidualEMA)
+	residualEMAValue := float32(s.Sync.AcceptedResidualEMA) // rejected outliers are not the sync's error
 	lastResidualValue := float32(s.Sync.LastResidualDeg)
 	periodS = &periodValue
 	phaseEpochUS = &phaseEpochValue
@@ -1501,13 +1501,13 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 		out.SyncPhaseEpochUS = s.Sync.PhaseEpochUS
 		out.SyncPhaseOffsetDeg = s.Sync.PhaseOffsetDeg
 		out.SyncJitterDeg = s.Sync.SyncJitterDeg
-		out.SyncResidualEMA = s.Sync.ResidualEMA
+		out.SyncResidualEMA = s.Sync.AcceptedResidualEMA // rejected outliers are not the sync's error
 		out.SyncLastResidualDeg = s.Sync.LastResidualDeg
 		out.SyncHoldover = s.Sync.Holdover
 		out.SyncNSyncFrames = s.Sync.NSyncFrames
 		out.SyncNRejectedFrames = s.Sync.NRejectedFrames
 		out.SyncLastUpdatedUnix = float64(s.Sync.LastUpdated.UnixNano()) / 1e9
-		out.SyncUsable = s.Sync.refreshSyncUsableDiagnosticsLocked()
+		out.SyncUsable = s.Sync.refreshSyncUsableDiagnosticsLocked() && s.Sync.tightLocked()
 		if phase := &s.Sync.populationPhase; phase.active(s.Sync.verifiedPeriodS, nowS) && s.BasePeriodS != nil {
 			out.VerifiedPopulationPhase = true
 			out.VerifiedSparsePhase = phase.sparse
@@ -1577,6 +1577,9 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 		out.LastWeakFitDiscontinuityFitObs = s.Sync.LastWeakFitDiscontinuityFitObs
 		out.LastWeakFitDiscontinuityFitICAOs = s.Sync.LastWeakFitDiscontinuityFitICAOs
 		out.GoSyncUnusableReason = s.Sync.SyncUnusableReason
+		if out.GoSyncUnusableReason == "" && !s.Sync.tightLocked() {
+			out.GoSyncUnusableReason = syncUnusableResidual
+		}
 		out.GoSyncUsableQualityOK = s.Sync.SyncUsableQualityOK
 		out.GoSyncUsableQualityValue = s.Sync.SyncUsableQualityValue
 		out.GoSyncUsableHoldoverOK = s.Sync.SyncUsableHoldoverOK
@@ -1834,14 +1837,21 @@ func reinforce(s *IIDState, model *RotationModel) {
 	}
 }
 
-// AcceptedResidualDeg is the average miss of the frames sync accepted, in
-// degrees; a frame rejected as an outlier does not move it. ok is false with
-// no sync.
-func (s *IIDState) AcceptedResidualDeg() (deg float64, ok bool) {
+// SyncTight says the frames sync accepted miss the beam by no more than the
+// usable limit on average. A sync that is not tight is reported unusable.
+func (s *IIDState) SyncTight() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Sync != nil && s.Sync.tightLocked()
+}
+
+// RejectShare is the recent share of sync frames rejected as outliers, 0 to
+// 1. ok is false with no sync.
+func (s *IIDState) RejectShare() (share float64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.Sync == nil {
 		return 0, false
 	}
-	return s.Sync.AcceptedResidualEMA, true
+	return s.Sync.RejectShareEMA, true
 }

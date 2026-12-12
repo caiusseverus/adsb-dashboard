@@ -209,6 +209,9 @@ func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
 }
 
 func TestThePhaseGateSyncsALaneSortingCannotFeed(t *testing.T) {
+	// Nothing is sorted, so half the code's own sync frames come from the
+	// second radar and it misses by more than it may to be reported synced.
+	// The gate still uses its phase to seed the lane.
 	e := playRadars(t, 900, true, false)
 	lanes := e.lanes[7]
 	if len(lanes) != 1 {
@@ -293,7 +296,7 @@ func TestEveryFollowedRadarsSyncIsSent(t *testing.T) {
 	}
 }
 
-func TestALaneLooserThanTheGateIsNotUsable(t *testing.T) {
+func TestALooseOrLostSyncIsNotUsable(t *testing.T) {
 	synced := func(residual float64) *iid.IIDState {
 		s := iid.NewIIDState(40)
 		s.Sync = &iid.SyncState{
@@ -305,17 +308,19 @@ func TestALaneLooserThanTheGateIsNotUsable(t *testing.T) {
 	tight, loose := synced(2), synced(26)
 	strayed := synced(2) // one outlier rejected: the overall average is up, the accepted one is not
 	strayed.Sync.ResidualEMA = 17
-	if _, usable, _, _, _, _, _, _, _, _, _ := loose.SyncProtocolSnapshot(); !usable {
-		t.Fatal("the state itself calls the loose sync usable; the test needs that")
-	}
-	if !laneUsable(tight) || laneUsable(loose) || !laneUsable(strayed) {
-		t.Fatalf("tight %v, loose %v, strayed %v", laneUsable(tight), laneUsable(loose), laneUsable(strayed))
-	}
+	lost := synced(2) // most frames rejected: the few accepted ones passed the outlier test by chance
+	lost.Sync.RejectShareEMA = 0.8
 	now := time.Unix(1_800_000_000, 0)
-	if radarSync(loose, 7, false, now).Usable {
-		t.Fatal("a loose lane is reported usable")
+	for _, main := range []bool{true, false} {
+		if !radarSync(tight, 7, main, now).Usable || radarSync(loose, 7, main, now).Usable || !radarSync(strayed, 7, main, now).Usable {
+			t.Fatalf("main %v: tight %v, loose %v, strayed %v", main,
+				radarSync(tight, 7, main, now).Usable, radarSync(loose, 7, main, now).Usable, radarSync(strayed, 7, main, now).Usable)
+		}
 	}
-	if !radarSync(loose, 7, true, now).Usable {
-		t.Fatal("the code's own sync is judged as before")
+	if laneUsable(lost) || !radarSync(lost, 7, true, now).Usable {
+		t.Fatal("a lane rejecting most frames is used, or the code's own sync is judged on its reject share")
+	}
+	if r := radarSync(strayed, 7, false, now).ResidualEMA; r == nil || *r != 2 {
+		t.Fatalf("reported residual %v, want the accepted frames' 2", r)
 	}
 }
