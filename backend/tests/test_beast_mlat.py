@@ -44,3 +44,39 @@ def test_mlat_position_survives_adsb_velocity(monkeypatch, native, fusion):
     assert ac["pos_source"] == "global_cpr"
     assert not ac["mlat"] and ac["mlat_source"] is None
     assert not receiver.get_mlat_fixes_all()
+
+
+@pytest.mark.parametrize("fusion", ["none", "kalman", "spike_filter", "weighted"])
+@pytest.mark.parametrize("global_fix", [True, False])
+def test_fresh_adsb_takes_priority_until_stale(monkeypatch, fusion, global_fix):
+    monkeypatch.setattr(state.config, "MLAT_FUSION", fusion)
+    monkeypatch.setattr(state.config, "POS_FRESH_S", 15)
+    monkeypatch.setattr(state.config, "MAX_RANGE_NM", 180)
+    receiver = state.AircraftState()
+    ac = state.Aircraft(icao="4D228B")
+    receiver._aircraft[ac.icao] = ac
+    for t in range(100, 104):
+        assert state._accept_adsb_position(ac, 52, 1, global_fix, bool(t % 2), t)
+    assert state._pos_reliable(ac)
+    for t in (104, 110, 118):
+        state._record_mlat_fix(ac, "test", 52.001, 1, t)
+        assert (ac.lat, ac.lon, ac.last_pos_ts) == (52, 1, 103)
+        assert receiver.get_snapshot()["mlat_aircraft_count"] == 0
+        assert not receiver.get_mlat_fixes_all()
+    assert len(ac.mlat_fixes["test"]) == 3
+
+    state._record_mlat_fix(ac, "test", 52.001, 1, 119)
+    assert receiver.get_snapshot()["mlat_aircraft_count"] == 1
+    assert ac.last_pos_ts == 119 and ac.mlat_source == "test"
+    assert state._accept_adsb_position(ac, 52, 1, global_fix, True, 120)
+    state._record_mlat_fix(ac, "test", 52.001, 1, 121)
+    assert not ac.mlat and ac.last_pos_ts == 120
+
+
+def test_unconfirmed_cpr_does_not_block_mlat(monkeypatch):
+    monkeypatch.setattr(state.config, "MLAT_FUSION", "kalman")
+    ac = state.Aircraft(icao="4D228B", has_adsb=True)
+    assert state._accept_adsb_position(ac, 52, 1, True, True, 100)
+    assert not state._pos_reliable(ac)
+    assert state._record_mlat_fix(ac, "test", 52.001, 1, 101)
+    assert ac.mlat and state._pos_reliable(ac)
