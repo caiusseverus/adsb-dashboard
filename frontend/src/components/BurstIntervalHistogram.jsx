@@ -3,6 +3,7 @@ import {
   CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { buildBurstIntervalHistogram } from '../utils/burstIntervalHistogram'
+import { radarTurnUs } from '../utils/radarList'
 import styles from './BurstIntervalHistogram.module.css'
 
 function IntervalTooltip({ active, payload, binWidthMs, maxSeconds }) {
@@ -17,17 +18,22 @@ function IntervalTooltip({ active, payload, binWidthMs, maxSeconds }) {
   )
 }
 
-export default function BurstIntervalHistogram({ timeline, loading }) {
+export default function BurstIntervalHistogram({ timeline, loading, radars = [] }) {
   const [binWidthMs, setBinWidthMs] = useState(50)
   const [maxSeconds, setMaxSeconds] = useState(20)
   const { bins, samples, outside, maxCount } = useMemo(
     () => buildBurstIntervalHistogram(timeline?.icaos ?? [], binWidthMs, maxSeconds),
     [timeline, binWidthMs, maxSeconds],
   )
-  const markers = [
-    { label: 'Estimated dominant period', period: timeline?.dominant_period_s, color: '#f2cc60' },
-    { label: 'Secondary candidate', period: timeline?.secondary_period_s, color: '#d2a8ff' },
-  ].filter(({ period }) => Number.isFinite(period) && period > 0 && period < maxSeconds)
+  // Every radar found on the code marks its turn, so each peak can be checked against a radar;
+  // without any, the timeline's own dominant and secondary estimates are shown instead.
+  const markers = (radars.length > 0
+    ? radars.map(radar => ({ label: radar.label, period: radarTurnUs(radar) / 1e6, color: radar.colour }))
+    : [
+        { label: 'Estimated dominant period', period: timeline?.dominant_period_s, color: '#f2cc60' },
+        { label: 'Secondary candidate', period: timeline?.secondary_period_s, color: '#d2a8ff' },
+      ]
+  ).filter(({ period }) => Number.isFinite(period) && period > 0 && period < maxSeconds)
   const ticks = Array.from({ length: 6 }, (_, index) => index * maxSeconds / 5)
 
   return (

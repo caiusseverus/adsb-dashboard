@@ -11,7 +11,7 @@ import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useStat
 import styles from './RadarPage.module.css'
 import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
-import { attributeReply, beamBearingDeg, codeRadars, timedRadarSite } from '../utils/radarList'
+import { attributeReply, beamBearingDeg, burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
@@ -40,6 +40,7 @@ import {
 import {
   buildResidualChartViewModel,
   downsampleScatterByPixel,
+  residualTimeTicks,
 } from '../utils/radarChartView'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -47,6 +48,9 @@ const RADAR_SYNC_WS_BASE = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`
   : 'ws://localhost:8000'
 const BURST_SYNC_POLL_MS = 1500
+const RADAR_ATTRIBUTION_POLL_MS = 10_000
+const NO_RADARS = []
+const NO_RADAR_COLOUR = '#8b949e'
 const RADAR_LIVE_STALE_MS = 7500
 const RADAR_LIVE_FALLBACK_CHECK_MS = 1000
 const RADAR_LIVE_FALLBACK_POLL_MS = 5000
@@ -770,7 +774,7 @@ function useChartPointBudgets() {
   return budgets
 }
 
-function useIidTimeline(iid, enabled, windowS = BURST_SYNC_ALIGNMENT_WINDOW_S) {
+function useIidTimeline(iid, enabled, windowS = BURST_SYNC_ALIGNMENT_WINDOW_S, pollMs = BURST_SYNC_POLL_MS) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(false)
 
@@ -806,12 +810,12 @@ function useIidTimeline(iid, enabled, windowS = BURST_SYNC_ALIGNMENT_WINDOW_S) {
     }
 
     poll()
-    const intervalId = setInterval(poll, BURST_SYNC_POLL_MS)
+    const intervalId = setInterval(poll, pollMs)
     return () => {
       controller.abort()
       clearInterval(intervalId)
     }
-  }, [enabled, iid, windowS])
+  }, [enabled, iid, pollMs, windowS])
 
   return { data, loading }
 }
@@ -1923,6 +1927,36 @@ const CanvasScatterLayer = memo(function CanvasScatterLayer({ width, height, poi
   )
 })
 
+// One chip per radar on the code (its colour, label, turn and how many bursts are its), then the bursts no radar explains.
+function RadarBurstChips({ radars, counts }) {
+  if (radars.length === 0) return null
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.4rem', margin: '0.5rem 0' }}>
+      {radars.map((radar, index) => (
+        <span key={radar.id} className={styles.metricPill}>
+          <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: radar.colour, marginRight: 6 }} />
+          {radar.label} · {(radarTurnUs(radar) / 1e6).toFixed(3)} s{radar.timing ? ' · timing' : ''}
+          <span className={styles.metricValue}>{counts.byRadar[index] ?? 0}</span>
+        </span>
+      ))}
+      <span className={styles.metricPill}>
+        <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: NO_RADAR_COLOUR, marginRight: 6 }} />
+        No radar
+        <span className={styles.metricValue}>{counts.none}</span>
+      </span>
+    </div>
+  )
+}
+
+function countByRadar(radars, indexes) {
+  const counts = { byRadar: radars.map(() => 0), none: 0 }
+  for (const index of indexes) {
+    if (index == null) counts.none += 1
+    else counts.byRadar[index] += 1
+  }
+  return counts
+}
+
 function RotationAlignmentPanel({
   iid,
   selectedIcao,
@@ -1931,6 +1965,7 @@ function RotationAlignmentPanel({
   chartHistory,
   syncFeedStatus,
   timingNowUs,
+  codeRadars = NO_RADARS,
   debugMode = false,
 }) {
   const [workspaceView, setWorkspaceView] = useState(RADAR_WORKSPACE_OPERATOR)
@@ -1941,10 +1976,13 @@ function RotationAlignmentPanel({
   const [residualBasisMode, setResidualBasisMode] = useState(RESIDUAL_BASIS_RUNTIME_EFFECTIVE)
   const [chartHostRef, chartW] = useObservedWidth()
   const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS
+  const timelineShown = alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY || alignmentMode === BURST_SYNC_VIEW_MODE_HISTOGRAM
+  // The residuals view needs the timeline only to tell which radar each burst came from, so it polls slowly.
   const { data: legacyTimeline, loading: legacyLoading } = useIidTimeline(
     iid,
-    alignmentMode === BURST_SYNC_VIEW_MODE_LEGACY || alignmentMode === BURST_SYNC_VIEW_MODE_HISTOGRAM,
+    timelineShown || codeRadars.length > 0,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
+    timelineShown ? BURST_SYNC_POLL_MS : RADAR_ATTRIBUTION_POLL_MS,
   )
   const streamStatus = syncFeedStatus ?? {
     connected: false,
@@ -2127,6 +2165,33 @@ function RotationAlignmentPanel({
     }
     return a.icao.localeCompare(b.icao)
   }), [legacyIcaosRaw])
+  // Which of the code's radars each burst came from, judged per aircraft from all its bursts (see burstRadarIndexes).
+  const legacyIcaosForCode = legacyTimeline?.iid === iid ? legacyIcaosRaw : NO_RADARS
+  const legacyRadarIndexes = useMemo(() => new Map(legacyIcaosForCode.map(entry => [
+    entry.icao,
+    codeRadars.length > 0 ? burstRadarIndexes(codeRadars, entry.arrivals_us ?? []) : [],
+  ])), [codeRadars, legacyIcaosForCode])
+  const burstRadarOf = useMemo(() => {
+    const result = new Map()
+    if (codeRadars.length === 0) return result
+    const byIcao = new Map()
+    const add = (icao, t, observation) => {
+      if (!icao || !Number.isFinite(t)) return
+      if (!byIcao.has(icao)) byIcao.set(icao, [])
+      byIcao.get(icao).push([t, observation])
+    }
+    for (const entry of legacyIcaosForCode) for (const t of entry.arrivals_us ?? []) add(entry.icao, Number(t), null)
+    for (const observation of observations) add(observation?.icao, Number(observation?.beam_center_us), observation)
+    for (const rows of byIcao.values()) {
+      const indexes = burstRadarIndexes(codeRadars, rows.map(([t]) => t))
+      rows.forEach(([, observation], index) => { if (observation) result.set(observation, indexes[index]) })
+    }
+    return result
+  }, [codeRadars, legacyIcaosForCode, observations])
+  const legacyRadarCounts = useMemo(
+    () => countByRadar(codeRadars, [...legacyRadarIndexes.values()].flat()),
+    [codeRadars, legacyRadarIndexes],
+  )
   const sortedIcaos = useMemo(() => {
     const counts = new Map()
     for (const obs of observations) {
@@ -2180,7 +2245,18 @@ function RotationAlignmentPanel({
   const chartH = residualChartH
   const plotW = chartW - padL - padR
   const plotH = chartH - padT - padB
-  const spanUs = Math.max(1, windowEndUs - windowStartUs)
+  // The time axis runs from the oldest point shown to the latest, so the points fill the chart.
+  const plotStartUs = useMemo(() => {
+    let oldestUs = Infinity
+    for (const observation of filteredObservations) oldestUs = Math.min(oldestUs, Number(observation?.beam_center_us))
+    for (const dot of visibleDf11ResidualDots) oldestUs = Math.min(oldestUs, Number(dot?.arrival_beast_us))
+    return Number.isFinite(oldestUs) && oldestUs < windowEndUs ? Math.max(windowStartUs, oldestUs) : windowStartUs
+  }, [filteredObservations, visibleDf11ResidualDots, windowEndUs, windowStartUs])
+  const spanUs = Math.max(1, windowEndUs - plotStartUs)
+  const residualRadarCounts = useMemo(
+    () => countByRadar(codeRadars, filteredObservations.map(observation => burstRadarOf.get(observation))),
+    [burstRadarOf, codeRadars, filteredObservations],
+  )
   const jitterDeg = Number(syncState?.sync_jitter_deg)
   const yAbs = Math.min(
     180,
@@ -2243,11 +2319,11 @@ function RotationAlignmentPanel({
     : 10
 
   function sampleUsToX(sampleUs) {
-    return padL + ((sampleUs - windowStartUs) / spanUs) * plotW
+    return padL + ((sampleUs - plotStartUs) / spanUs) * plotW
   }
 
   function obsToX(obs) {
-    return sampleUsToX(Number(obs.beam_center_us ?? windowStartUs))
+    return sampleUsToX(Number(obs.beam_center_us ?? plotStartUs))
   }
 
   function residualToY(residualDeg) {
@@ -2270,19 +2346,19 @@ function RotationAlignmentPanel({
   const mainCanvasPoints = useMemo(() => {
     const burstRows = downsampleScatterByPixel(filteredObservations, {
       x: observation => (
-        (Number(observation?.beam_center_us ?? windowStartUs) - windowStartUs)
+        (Number(observation?.beam_center_us ?? plotStartUs) - plotStartUs)
         / spanUs
       ) * plotW,
       y: observation => Number(observation?.residual_deg),
       series: observation => {
         const meta = classifyResidualDiagnosticRow(observation)
-        return `burst:${observation?.classification ?? 'unknown'}:${meta.familyRole}:${meta.classifierInput}`
+        return `burst:${observation?.classification ?? 'unknown'}:${meta.familyRole}:${meta.classifierInput}:${burstRadarOf.get(observation) ?? 'none'}`
       },
       width: plotW,
     })
     const df11Rows = downsampleScatterByPixel(visibleDf11ResidualDots, {
       x: dot => (
-        (Number(dot?.arrival_beast_us ?? windowStartUs) - windowStartUs)
+        (Number(dot?.arrival_beast_us ?? plotStartUs) - plotStartUs)
         / spanUs
       ) * plotW,
       y: dot => Number(dot?.residual_deg),
@@ -2292,7 +2368,7 @@ function RotationAlignmentPanel({
     return [
       ...df11Rows.map(dot => ({
         x: padL + (
-          (Number(dot?.arrival_beast_us ?? windowStartUs) - windowStartUs)
+          (Number(dot?.arrival_beast_us ?? plotStartUs) - plotStartUs)
           / spanUs
         ) * plotW,
         y: padT + ((yAbs - Number(dot?.residual_deg ?? 0)) / (2 * yAbs)) * plotH,
@@ -2303,7 +2379,14 @@ function RotationAlignmentPanel({
       ...burstRows.map(observation => {
         const meta = classifyResidualDiagnosticRow(observation)
         const syncEligible = meta.classifierInput
-        const familyAccent = meta.familyRole === 'dominant'
+        // With the code's radars known, each burst takes its radar's colour; otherwise the old family accent.
+        const radarIndex = burstRadarOf.get(observation)
+        const radarFill = codeRadars.length > 0
+          ? (radarIndex == null ? NO_RADAR_COLOUR : codeRadars[radarIndex].colour)
+          : null
+        const familyAccent = radarFill
+          ? null
+          : meta.familyRole === 'dominant'
           ? '#3fb950'
           : (meta.familyRole === 'secondary' || meta.familyRole === 'outlier')
             ? '#d29922'
@@ -2312,12 +2395,12 @@ function RotationAlignmentPanel({
         const weight = Number(observation?.weight ?? 0)
         return {
           x: padL + (
-            (Number(observation?.beam_center_us ?? windowStartUs) - windowStartUs)
+            (Number(observation?.beam_center_us ?? plotStartUs) - plotStartUs)
             / spanUs
           ) * plotW,
           y: padT + ((yAbs - Number(observation?.residual_deg ?? 0)) / (2 * yAbs)) * plotH,
           radius: Math.max(radiusBase, Math.min(5.4, radiusBase + weight * 2.2)),
-          fill: burstSyncClassColor(observation?.classification),
+          fill: radarFill ?? burstSyncClassColor(observation?.classification),
           opacity: syncEligible ? 0.92 : 0.45,
           stroke: selectedIcao === observation?.icao
             ? '#ffd166'
@@ -2327,15 +2410,17 @@ function RotationAlignmentPanel({
       }),
     ]
   }, [
+    burstRadarOf,
+    codeRadars,
     filteredObservations,
     padL,
     padT,
     plotH,
     plotW,
+    plotStartUs,
     selectedIcao,
     spanUs,
     visibleDf11ResidualDots,
-    windowStartUs,
     yAbs,
   ])
   const phaseCanvasPoints = useMemo(() => {
@@ -2379,6 +2464,9 @@ function RotationAlignmentPanel({
       default: return selected ? '#ffd166' : '#8b949e'
     }
   }
+  // The shared-code rows need room on the left for each aircraft's address and burst count.
+  const legacyPadL = 104
+  const legacyPlotW = chartW - legacyPadL - padR
   const legacyDisplayIcaos = selectedIcao
     ? sortedLegacyIcaos.filter(entry => entry.icao === selectedIcao)
     : [...sortedLegacyIcaos].sort((a, b) => a.icao.localeCompare(b.icao))
@@ -2932,11 +3020,10 @@ function RotationAlignmentPanel({
                       fill="rgba(63, 185, 80, 0.08)"
                     />
                   )}
-                  {Array.from({ length: 7 }, (_, idx) => {
-                    const x = padL + (idx / 6) * plotW
-                    const relS = (spanUs * idx / 6) / 1_000_000
+                  {residualTimeTicks(spanUs / 1_000_000).map(({ agoS, label }) => {
+                    const x = sampleUsToX(windowEndUs - agoS * 1_000_000)
                     return (
-                      <g key={idx}>
+                      <g key={agoS}>
                         <line
                           x1={x}
                           y1={padT}
@@ -2945,8 +3032,8 @@ function RotationAlignmentPanel({
                           stroke="#21262d"
                           strokeDasharray="3 5"
                         />
-                        <text x={x} y={chartH - 10} textAnchor="middle" className={styles.axisLabel}>
-                          +{relS.toFixed(1)}s
+                        <text x={x} y={chartH - 18} textAnchor="middle" className={styles.axisLabel}>
+                          {label}
                         </text>
                       </g>
                     )
@@ -2959,7 +3046,7 @@ function RotationAlignmentPanel({
                       : `Burst-centre and DF11 residuals — ${displayedResidualBasis}`}
                   </text>
                   <text x={padL + plotW / 2} y={chartH - 4} textAnchor="middle" className={styles.axisLabel}>
-                    Elapsed seconds across rolling window
+                    Time before the latest burst
                   </text>
                   {latestBurstAnnotation && (
                     <circle
@@ -2979,7 +3066,11 @@ function RotationAlignmentPanel({
                 </svg>
                 </div>
               </div>
+              <RadarBurstChips radars={codeRadars} counts={residualRadarCounts} />
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
+                {codeRadars.length > 0 && (
+                  <div>Each burst takes the colour of the radar whose turn separates it from the aircraft's other bursts; residuals are against the timing radar's sweep.</div>
+                )}
                 {df11DotsNote && <div>{df11DotsNote}</div>}
                 {recomputedPointsNote && <div>{recomputedPointsNote}</div>}
                 {workspaceView === RADAR_WORKSPACE_OPERATOR ? (
@@ -3177,6 +3268,7 @@ function RotationAlignmentPanel({
         <BurstIntervalHistogram
           timeline={legacyTimeline?.iid === iid ? legacyTimeline : null}
           loading={legacyLoading}
+          radars={codeRadars}
         />
       ) : (
         <>
@@ -3214,12 +3306,13 @@ function RotationAlignmentPanel({
                   </button>
                 ))}
               </div>
+              <RadarBurstChips radars={codeRadars} counts={legacyRadarCounts} />
               <div className={styles.metricRow}>
-                <span className={styles.metricPill}>
+                {codeRadars.length === 0 && <span className={styles.metricPill}>
                   {secondaryCandidate
                     ? `Secondary candidate ${secondaryCandidate.period_s.toFixed(3)} s · ${secondaryCandidate.supporting_aircraft} aircraft · ${secondaryCandidate.held_out_bursts} later bursts`
                     : 'No supported secondary period in this window'}
-                </span>
+                </span>}
                 <button type="button" className={styles.metricPill}
                   onClick={() => setAlignmentMode(BURST_SYNC_VIEW_MODE_RESIDUALS)}>
                   View phase residuals
@@ -3233,7 +3326,7 @@ function RotationAlignmentPanel({
                   className={styles.alignmentSvg}
                 >
                   {[0, 5, 10, 15, burstIntervalMaxS].map(seconds => {
-                    const x = padL + (seconds / burstIntervalMaxS) * plotW
+                    const x = legacyPadL + (seconds / burstIntervalMaxS) * legacyPlotW
                     return (
                       <g key={seconds}>
                         <line
@@ -3250,8 +3343,18 @@ function RotationAlignmentPanel({
                       </g>
                     )
                   })}
+                  {codeRadars.map(radar => {
+                    const turnS = radarTurnUs(radar) / 1e6
+                    if (!(turnS < burstIntervalMaxS)) return null
+                    const x = legacyPadL + (turnS / burstIntervalMaxS) * legacyPlotW
+                    return (
+                      <line key={radar.id} x1={x} y1={padT - 4} x2={x}
+                        y2={padT + Math.max(legacyDisplayIcaos.length, 1) * 18}
+                        stroke={radar.colour} strokeOpacity={0.55} strokeDasharray="2 3" />
+                    )
+                  })}
                   <text
-                    x={padL + plotW / 2}
+                    x={legacyPadL + legacyPlotW / 2}
                     y={padT + Math.max(legacyDisplayIcaos.length, 1) * 18 + 18}
                     textAnchor="middle"
                     className={styles.axisLabel}
@@ -3262,7 +3365,17 @@ function RotationAlignmentPanel({
                     const rowH = 18
                     const y = padT + rowIdx * rowH + rowH / 2
                     const arrivals = Array.isArray(entry.arrivals_us) ? entry.arrivals_us : []
-                    const familySeries = Array.isArray(entry.family_series) && entry.family_series.length > 0
+                    const radarIndexes = legacyRadarIndexes.get(entry.icao) ?? []
+                    const familySeries = codeRadars.length > 0
+                      ? [
+                          ...codeRadars.map((radar, index) => ({
+                            family: radar.label,
+                            colour: radar.colour,
+                            arrivals_us: arrivals.filter((_, i) => radarIndexes[i] === index),
+                          })),
+                          { family: 'No radar', colour: NO_RADAR_COLOUR, arrivals_us: arrivals.filter((_, i) => radarIndexes[i] == null) },
+                        ]
+                      : Array.isArray(entry.family_series) && entry.family_series.length > 0
                       ? entry.family_series
                       : [{
                           family: entry.classification ?? 'unclassified',
@@ -3273,15 +3386,15 @@ function RotationAlignmentPanel({
                     return (
                       <g key={entry.icao}>
                         <rect
-                          x={padL}
+                          x={legacyPadL}
                           y={padT + rowIdx * rowH + 1}
-                          width={plotW}
+                          width={legacyPlotW}
                           height={rowH - 2}
                           fill={isSelected ? '#388bfd12' : rowIdx % 2 === 0 ? '#0f1720' : '#111820'}
                           rx={3}
                         />
                         <text
-                          x={padL - 10}
+                          x={legacyPadL - 10}
                           y={y + 4}
                           textAnchor="end"
                           className={styles.alignmentLabel}
@@ -3299,16 +3412,18 @@ function RotationAlignmentPanel({
                             const bin = Math.round(seconds * 20)
                             intervalCounts.set(bin, (intervalCounts.get(bin) ?? 0) + 1)
                           }
-                          const pointColor = legacyClassColor(series.family, isSelected)
-                          const yOffset = series.family.startsWith('primary') ? -4 : 4
+                          const pointColor = series.colour ?? legacyClassColor(series.family, isSelected)
+                          const yOffset = series.colour
+                            ? (seriesIdx - (familySeries.length - 1) / 2) * Math.min(4, 12 / familySeries.length)
+                            : series.family.startsWith('primary') ? -4 : 4
                           return [...intervalCounts].map(([bin, count]) => (
                             <circle
                               key={`${entry.icao}-${series.family}-${seriesIdx}-${bin}`}
-                              cx={padL + (bin / 20 / burstIntervalMaxS) * plotW}
+                              cx={legacyPadL + (bin / 20 / burstIntervalMaxS) * legacyPlotW}
                               cy={y + yOffset}
-                              r={Math.min(4, 1.5 + Math.sqrt(count))}
+                              r={series.colour === NO_RADAR_COLOUR ? 1.4 : Math.min(4, 1.5 + Math.sqrt(count))}
                               fill={pointColor}
-                              opacity={0.9}
+                              opacity={series.colour === NO_RADAR_COLOUR ? 0.4 : 0.9}
                               stroke={isSelected ? '#ffd166' : 'none'}
                               strokeWidth={isSelected ? 1 : 0}
                             >
@@ -3323,6 +3438,9 @@ function RotationAlignmentPanel({
               </div>
               <div style={{ fontSize: '0.74rem', color: '#8b949e', marginTop: '0.5rem', textAlign: 'center' }}>
                 <span>Dot size shows how often a gap occurred.</span>
+                {codeRadars.length > 0 ? (
+                  <span> Gaps are between one radar's bursts on the same aircraft; dashed lines mark each radar's turn.</span>
+                ) : (<>
                 {' · '}<span style={{ color: '#58a6ff' }}>Primary</span>
                 {' · '}<span style={{ color: '#3fb950' }}>Primary harmonic</span>
                 {' · '}<span style={{ color: '#ff7b72' }}>Unmatched</span>
@@ -3331,6 +3449,7 @@ function RotationAlignmentPanel({
                     {' · '}<span style={{ color: '#d2a8ff' }}>Secondary candidate</span>
                   </>
                 )}
+                </>)}
               </div>
             </>
           )}
@@ -3679,6 +3798,7 @@ function RadarTimingPanels({
           chartHistory={chartHistory}
           syncFeedStatus={syncFeedStatus}
           timingNowUs={timingView.nowUs}
+          codeRadars={codeRadars}
           debugMode={debugMode}
         />
       </div>
