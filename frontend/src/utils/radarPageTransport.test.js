@@ -60,7 +60,7 @@ test('timing HTTP transport stays idle on empty websocket heartbeats', () => {
 test('root page no longer owns selected-IID or timing subscriptions', () => {
   const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
   assert.match(root, /const \{ rows \} = useRadarLiveStream\(\)/)
-  assert.match(root, /<MemoIIDTable/)
+  assert.match(root, /<MemoCodesPanel/)
   assert.match(root, /<MemoSelectedIidWorkspace/)
   assert.doesNotMatch(root, /useTimingEventStream/)
   assert.doesNotMatch(root, /useIidSyncSnapshot/)
@@ -84,16 +84,13 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(controller, /useSweepFrames\(iid\)/)
   assert.match(controller, /useIidSyncSnapshot\(/)
   assert.match(controller, /useChartHistory\(/)
-  assert.match(controller, /<MemoLocalisationControlPanel/)
-  assert.match(controller, /<MemoSolutionComparisonPanel/)
-  assert.match(controller, /<MemoSweepFrameStrips/)
-  assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics/)
-  assert.match(controller, /<MemoEvidenceMapPanel/)
+  assert.match(controller, /useTimedRadarSite\(iid\)/)
+  assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics|useFmLocation|useIidControl|MemoEvidenceMapPanel|MemoSweepFrameStrips/)
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
 
   const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
-  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', '/** SweepFrame table')
+  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'const MemoCodesPanel')
   assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
@@ -116,6 +113,9 @@ test('dead radar panels and their private polling paths stay removed', () => {
     'useFmConvergence',
     'healthIcon',
     'stageIcon',
+    'sourceColor',
+    'useFmLocation',
+    'useIidControl',
   ]) {
     assert.doesNotMatch(radarPage, new RegExp(`\\b${symbol}\\b`))
   }
@@ -129,7 +129,6 @@ test('dead radar panels and their private polling paths stay removed', () => {
     assert.doesNotMatch(radarPage, new RegExp(path))
   }
 
-  assert.match(radarPage, /function sourceColor\(/)
   assert.doesNotMatch(radarPage, /\/fm-diagnostics/)
 })
 

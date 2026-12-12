@@ -1,0 +1,116 @@
+import { useEffect, useState } from 'react'
+import { describePins, describeRadars, formatRate, TIMING, timingFollows } from '../utils/codesTable'
+import { formatAgo } from '../utils/radarList'
+import pageStyles from '../pages/RadarPage.module.css'
+
+const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
+const POLL_MS = 30_000
+const TONES = { good: '#3fb950', warn: '#d29922', bad: '#ff7b72', none: '#8b949e' }
+
+function useCodes() {
+  const [state, setState] = useState({ codes: null, failed: false })
+  useEffect(() => {
+    const controller = new AbortController()
+    async function load() {
+      try {
+        const response = await fetch(`${API_BASE}/api/radar/codes`, { signal: controller.signal })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const { codes } = await response.json()
+        setState({ codes, failed: false })
+      } catch {
+        if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
+      }
+    }
+    load()
+    const id = setInterval(load, POLL_MS)
+    return () => {
+      controller.abort()
+      clearInterval(id)
+    }
+  }, [])
+  return state
+}
+
+function Badge({ tone, title, children }) {
+  const colour = TONES[tone]
+  return (
+    <span className={pageStyles.statusBadge} title={title} style={{ background: `${colour}22`, color: colour, borderColor: `${colour}55` }}>
+      {children}
+    </span>
+  )
+}
+
+export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
+  const { codes, failed } = useCodes()
+  const now = Date.now() / 1000
+  return (
+    <section className={pageStyles.card} data-panel="codes">
+      <div className={pageStyles.cardHeader}>
+        <div>
+          <div className={pageStyles.cardTitle}>Codes</div>
+          <div className={pageStyles.sectionLead}>
+            What each interrogator code is hearing and how much of it is understood. A code has no place of its own:
+            its radars, listed below, do. Click a code to inspect its timing.
+          </div>
+        </div>
+        {codes && <span className={pageStyles.cardSub}>{codes.length} code{codes.length === 1 ? '' : 's'}</span>}
+      </div>
+      {failed && <div className={pageStyles.empty} role="status">The codes could not be loaded. Trying again every 30 seconds.</div>}
+      {codes == null ? (
+        !failed && <div className={pageStyles.empty}>Loading…</div>
+      ) : codes.length === 0 ? (
+        <div className={pageStyles.empty}>Accumulating DF11 data…</div>
+      ) : (
+        <div className={pageStyles.tableWrap}>
+          <table className={pageStyles.table}>
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th title="DF11 replies per minute, over the last 5 minutes">Replies/min</th>
+                <th title="Aircraft that replied to this code in the last 5 minutes">Aircraft</th>
+                <th title="Radars on this code: found means confirmed by three or more site fits">Radars</th>
+                <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
+                <th title="The worker times one radar per code">Timing</th>
+                <th title="The latest usable site fit of any radar on this code">Last fit</th>
+                <th>Mark</th>
+              </tr>
+            </thead>
+            <tbody>
+              {codes.map(code => {
+                const pins = describePins(code)
+                const timing = TIMING[code.timing] ?? TIMING.none
+                const follows = timingFollows(code)
+                const selectable = activeIids.has(code.iid)
+                return (
+                  <tr
+                    key={code.iid}
+                    className={code.iid === selectedIid ? pageStyles.rowSelected : pageStyles.row}
+                    onClick={selectable ? () => onSelectIid(code.iid) : undefined}
+                    style={selectable ? undefined : { cursor: 'default', opacity: 0.6 }}
+                    title={selectable ? undefined : 'No timing state for this code yet'}
+                  >
+                    <td className={pageStyles.monoCell}>{code.iid}</td>
+                    <td className={pageStyles.monoCell}>{formatRate(code.replies_per_min)}</td>
+                    <td className={pageStyles.monoCell}>{code.aircraft}</td>
+                    <td>{describeRadars(code)}</td>
+                    <td style={{ color: TONES[pins.tone] }}>{pins.text}</td>
+                    <td>
+                      <Badge tone={timing.tone} title={timing.title}>{timing.label}</Badge>
+                      {follows && <span className={pageStyles.monoCell} style={{ marginLeft: 6 }} title="The radar this code's timing follows">→ {follows}</span>}
+                    </td>
+                    <td title={code.last_fit ? new Date(code.last_fit * 1000).toLocaleString() : undefined}>
+                      {code.last_fit ? formatAgo(code.last_fit, now) : '—'}
+                    </td>
+                    <td style={{ color: code.unresolvable_reason ? TONES.bad : TONES.none }}>
+                      {code.unresolvable_reason ? `Unresolvable: ${code.unresolvable_reason}` : '—'}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}

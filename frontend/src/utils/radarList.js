@@ -35,17 +35,21 @@ export function parsePosition(text) {
   return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null
 }
 
-// A code's own pin is kept with the code, because it also helps choose the code's period.
+// Pins belong to radars; a code takes the pin of the radar its timing follows.
 export function pinRequest(radar, pin) {
   const headers = { 'Content-Type': 'application/json' }
-  if (radar.pin?.of_code && radar.pin.agrees) {
-    const path = `/api/radar/iids/${radar.iid}`
-    return pin
-      ? { path: `${path}/manual-position`, options: { method: 'POST', headers, body: JSON.stringify(pin) } }
-      : { path: `${path}/clear-manual-position`, options: { method: 'POST' } }
-  }
   const path = `/api/radar/tracks/${radar.id}/pin`
   return pin
     ? { path, options: { method: 'PUT', headers, body: JSON.stringify(pin) } }
     : { path, options: { method: 'DELETE' } }
+}
+
+// Where a code's timing measures from: the pin of the radar it follows, else that radar's fitted place.
+// The other of the two, if there is one, is given as the reference to compare against.
+export function timedRadarSite(radars, iid) {
+  const radar = radars?.find(row => row.iid === iid && row.timing)
+  if (!radar) return null
+  const place = { status: 'LOCALISED', lat: radar.lat, lon: radar.lon, source: 'place', label: radarLabel(radar) }
+  if (!radar.pin) return { site: place, reference: null }
+  return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }

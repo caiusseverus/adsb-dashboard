@@ -9,20 +9,9 @@ const operatorSummary = radarPage.slice(
   radarPage.indexOf('function OperatorRadarSummary('),
   radarPage.indexOf('function RotationAlignmentPanel('),
 )
-const iidTable = radarPage.slice(
-  radarPage.indexOf('function IIDTable('),
-  radarPage.indexOf('function LocalisationControlPanel('),
-)
-const localisationControl = radarPage.slice(
-  radarPage.indexOf('function LocalisationControlPanel('),
-  radarPage.indexOf('function LocalisationActions('),
-)
-const localisationActions = radarPage.slice(
-  radarPage.indexOf('function LocalisationActions('),
-  radarPage.indexOf('function SolutionComparisonPanel('),
-)
-const geographicActions = radarPage.slice(
-  radarPage.indexOf('function GeographicCalibrationActions('),
+const codesPanel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
+const unresolvableActions = radarPage.slice(
+  radarPage.indexOf('function UnresolvableActions('),
   radarPage.indexOf('function RadarActionsModal('),
 )
 const actionsModal = radarPage.slice(
@@ -38,7 +27,8 @@ test('radar overview provides prioritized operator answers', () => {
   assert.match(radarPage, /useState\(RADAR_WORKSPACE_OPERATOR\)/)
   assert.match(operatorSummary, /data-view="operator-workspace"/)
   assert.match(operatorSummary, />Usability</)
-  assert.match(operatorSummary, />Radar location</)
+  assert.match(operatorSummary, />Timing measures from</)
+  assert.match(operatorSummary, /Aircraft positions use /)
   assert.match(operatorSummary, />Primary reason</)
   assert.match(operatorSummary, />Timing &amp; phase</)
   assert.match(operatorSummary, /go_operational_active === true/)
@@ -76,20 +66,13 @@ test('expert controls live in one accessible actions modal', () => {
   assert.match(actionsModal, /aria-modal="true"/)
   assert.match(actionsModal, /event\.key === 'Escape'/)
   assert.match(actionsModal, /event\.target === event\.currentTarget/)
-  assert.match(actionsModal, /<LocalisationActions/)
-  assert.match(actionsModal, /<GeographicCalibrationActions/)
-  assert.match(localisationActions, /\/manual-position/)
-  assert.match(localisationActions, /\/lock-position/)
-  assert.match(localisationActions, /\/unlock-position/)
-  assert.match(localisationActions, /window\.confirm\([\s\S]*if \(confirmed\) await call\('\/clear-manual-position'/)
-  assert.match(localisationActions, /\/mark-unresolvable/)
-  assert.match(localisationActions, /\/clear-unresolvable/)
-  assert.match(geographicActions, /\/geographic_phase_calibration/)
-  assert.match(geographicActions, /method: 'PUT'/)
-  assert.match(geographicActions, /method: 'DELETE'/)
+  assert.match(actionsModal, /<UnresolvableActions iid=\{iid\} reason=\{unresolvableReason\} \/>/)
+  // Pins are set per radar in the Radars list; the code-level lock and geographic calibration are gone.
+  assert.doesNotMatch(radarPage, /manual-position|lock-position|geographic_phase_calibration|GeographicCalibrationActions/)
+  assert.match(unresolvableActions, /\/mark-unresolvable/)
+  assert.match(unresolvableActions, /\/clear-unresolvable/)
   assert.doesNotMatch(radarPage, /set-reference-aircraft/)
-  assert.doesNotMatch(iidTable, /Purge Radar Learning/)
-  assert.doesNotMatch(localisationControl, /Save manual position|Mark unresolvable|controlInput/)
+  assert.doesNotMatch(codesPanel, /Purge Radar Learning/)
   assert.doesNotMatch(phaseAnchor, /geographic_phase_calibration|Save calibration/)
   assert.doesNotMatch(alignment, /set-reference-aircraft|Reset IID/)
   assert.match(
@@ -120,17 +103,15 @@ test('workspace uses a responsive semantic layout without duplicate IID controls
 
   for (const area of [
     '"summary summary"',
-    '"verification control"',
-    '"verification sources"',
+    '"verification verification"',
     '"alignment alignment"',
-    '"evidence evidence"',
     '"sweeps sweeps"',
     '"diagnostics diagnostics"',
   ]) {
     assert.match(radarCss, new RegExp(area))
   }
   assert.match(radarCss, /@media \(max-width: 900px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/)
-  assert.match(radarCss, /"summary"[\s\S]*"verification"[\s\S]*"control"[\s\S]*"sources"[\s\S]*"alignment"[\s\S]*"evidence"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
+  assert.match(radarCss, /"summary"[\s\S]*"verification"[\s\S]*"alignment"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
 })
 
 test('charts and controls adapt without nested card scroll regions', () => {
@@ -164,19 +145,9 @@ test('returning to operator mode restores safe chart defaults and preserves rang
   assert.match(radarPage, /Residual vs range — \$\{displayedResidualBasis\}/)
 })
 
-test('production avoids diagnostic timers and keeps evidence geometry memoized', () => {
-  const evidenceMap = radarPage.slice(
-    radarPage.indexOf('function EvidenceMapPanel('),
-    radarPage.indexOf('function burstSyncClassColor('),
-  )
-
-  assert.doesNotMatch(evidenceMap, /setInterval/)
-  assert.doesNotMatch(evidenceMap, /diagTick/)
-  assert.match(evidenceMap, /\} = useMemo\(\(\) => \{/)
-  assert.match(evidenceMap, /\}, \[controlData, evidenceData, filtering\]\)/)
-  assert.match(evidenceMap, /!filtering \|\| point\.centroid_membership === 'inlier'/)
-  assert.doesNotMatch(evidenceMap, /frame-positions\/(?:filter-analysis|bulk-delete)/)
-  assert.match(evidenceMap, /!loading && debugMode &&/)
-  assert.match(localisationControl, /\{debugMode && \(\s*<span className=\{styles\.metricPill\}>\s*Feed/)
-  assert.match(localisationControl, /\{debugMode && \(\s*<span className=\{styles\.metricPill\} title="Sections changed/)
+test('the frame-solver panels and their position polling are gone', () => {
+  for (const name of ['EvidenceMapPanel', 'LocalisationControlPanel', 'SolutionComparisonPanel', 'SweepFrameStrips', 'FrameGeometryDiagnostics']) {
+    assert.doesNotMatch(radarPage, new RegExp(`function ${name}\\(`))
+  }
+  assert.doesNotMatch(radarPage, /\/(?:control|solution-comparison|position-accumulation|fm-location|fm-geometry)\b/)
 })

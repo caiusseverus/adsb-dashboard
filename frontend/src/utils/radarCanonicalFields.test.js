@@ -20,15 +20,13 @@ function sourceBetween(startMarker, endMarker) {
 describe('RadarPage canonical period field enforcement', () => {
   it('does not read unprefixed legacy period fields in operational UI sections', () => {
     const liveStreamSource = sourceBetween('function useRadarLiveStream()', 'function smoothAxisMax')
-    const iidTableSource = sourceBetween('function IIDTable(', 'function LocalisationControlPanel')
     const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'function bearing(')
     const alignmentCompatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
     assert.notStrictEqual(alignmentCompatibilityStart, -1)
     const operationalAlignmentSource = alignmentSource.slice(0, alignmentCompatibilityStart)
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
     const operationalSources = [
       liveStreamSource,
-      iidTableSource,
       operationalAlignmentSource,
       receiverSource,
     ]
@@ -67,14 +65,8 @@ describe('RadarPage canonical period field enforcement', () => {
     }
   })
 
-  it('shows the canonical base in the IID selector before effective timing is available', () => {
-    const iidTableSource = sourceBetween('function IIDTable(', 'function LocalisationControlPanel')
-    assert.match(iidTableSource, /row\.effective_period_s \?\? row\.base_period_s/)
-    assert.match(iidTableSource, /<small>\{periodLabel\}<\/small>/)
-  })
-
   it('fails closed when canonical live timing authority is unavailable', () => {
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
     const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 
@@ -108,7 +100,7 @@ describe('RadarPage canonical period field enforcement', () => {
     assert.ok(Math.abs(rxBearing - radarBearing) > 6)
     assert.ok(Math.abs(rxRange - radarRange) > 10)
 
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
     assert.match(receiverSource, /destinationPoint\(receiverLat, receiverLon, event\.bearing_deg, event\.range_nm\)/)
     assert.match(receiverSource, /const theta = \(ev\.bearing_deg - 90\)/)
     assert.match(receiverSource, /rangeNm: ev\.radarRangeNm/)

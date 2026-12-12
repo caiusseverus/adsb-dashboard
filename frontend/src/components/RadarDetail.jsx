@@ -1,0 +1,211 @@
+import { useEffect, useState } from 'react'
+import { describeOffset, median, niceTicks, periodPpm, scatterExtentKm } from '../utils/radarDetail'
+import { formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import pageStyles from '../pages/RadarPage.module.css'
+import styles from './RadarListPanel.module.css'
+
+const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
+const AGREE_KM = 5
+const INK = { text: '#c9d1d9', muted: '#8b949e', grid: '#21262d', axis: '#30363d', surface: '#0d131a' }
+const FIT = '#bc8cff'
+const PLACE = '#f0883e'
+
+function useRadarDetail(radarId, refreshKey) {
+  const [state, setState] = useState({ detail: null, failed: false })
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return response.json()
+      })
+      .then(detail => setState({ detail, failed: false }))
+      .catch(() => {
+        if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
+      })
+    return () => controller.abort()
+  }, [radarId, refreshKey])
+  return state
+}
+
+function timeLabel(ts, spanS) {
+  const date = new Date(ts * 1000)
+  return spanS < 86400
+    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : date.toLocaleDateString([], { day: 'numeric', month: 'short' })
+}
+
+// Fits around the pin (or the fitted place), in km. North is up.
+function FitScatter({ detail }) {
+  const size = 260
+  const pad = 28
+  const half = scatterExtentKm(detail, AGREE_KM)
+  const scale = (size - 2 * pad) / (2 * half)
+  const x = east => size / 2 + east * scale
+  const y = north => size / 2 - north * scale
+  const ticks = niceTicks(-half, half, 4).filter(value => Math.abs(value) <= half)
+  const reference = detail.relative_to === 'pin' ? 'Pin' : 'Fitted place'
+  return (
+    <figure className={styles.figure}>
+      <figcaption>Recent fits, km from the {detail.relative_to === 'pin' ? 'pin' : 'fitted place'}</figcaption>
+      <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={`${detail.recent.length} recent fits around the ${reference.toLowerCase()}`}>
+        {ticks.map(value => (
+          <g key={value}>
+            <line x1={x(value)} x2={x(value)} y1={pad} y2={size - pad} stroke={value === 0 ? INK.axis : INK.grid} />
+            <line x1={pad} x2={size - pad} y1={y(value)} y2={y(value)} stroke={value === 0 ? INK.axis : INK.grid} />
+            <text x={x(value)} y={size - pad + 14} fill={INK.muted} fontSize="10" textAnchor="middle">{value}</text>
+            <text x={pad - 4} y={y(value) + 3} fill={INK.muted} fontSize="10" textAnchor="end">{value}</text>
+          </g>
+        ))}
+        <text x={size - pad} y={pad - 8} fill={INK.muted} fontSize="10" textAnchor="end">km · N up</text>
+        {detail.pin && (
+          <circle cx={x(0)} cy={y(0)} r={AGREE_KM * scale} fill="none" stroke={INK.muted} strokeDasharray="3 4">
+            <title>Within {AGREE_KM} km of the pin, a radar's place agrees with it</title>
+          </circle>
+        )}
+        {detail.recent.map(fit => (
+          <g key={fit.ts}>
+            <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={4} fill={FIT} fillOpacity={0.75} stroke={INK.surface} strokeWidth={2} />
+            <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={9} fill="transparent">
+              <title>{`${new Date(fit.ts * 1000).toLocaleString()}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts`}</title>
+            </circle>
+          </g>
+        ))}
+        <circle cx={x(detail.place_offset.east_km)} cy={y(detail.place_offset.north_km)} r={7} fill="none" stroke={PLACE} strokeWidth={2}>
+          <title>Fitted place: the median of the recent fits</title>
+        </circle>
+        {detail.pin && (
+          <g stroke={INK.text} strokeWidth={2}>
+            <line x1={x(0) - 6} x2={x(0) + 6} y1={y(0)} y2={y(0)} />
+            <line x1={x(0)} x2={x(0)} y1={y(0) - 6} y2={y(0) + 6} />
+            <title>Pin{detail.pin.note ? `: ${detail.pin.note}` : ''}</title>
+          </g>
+        )}
+      </svg>
+      <div className={styles.legend}>
+        <span><i style={{ background: FIT }} /> fit</span>
+        <span><i style={{ border: `2px solid ${PLACE}` }} /> fitted place</span>
+        {detail.pin && <span><b style={{ color: INK.text }}>+</b> pin{half >= AGREE_KM ? `, dashed circle ${AGREE_KM} km` : ''}</span>}
+      </div>
+    </figure>
+  )
+}
+
+// One measure per fit over time. Hover a dot for its value.
+function FitHistory({ title, points, format, zero = false }) {
+  const width = 360
+  const height = 150
+  const pad = { left: 44, right: 10, top: 10, bottom: 22 }
+  if (points.length < 2) return null
+  const t0 = points[0].ts
+  const t1 = points[points.length - 1].ts
+  const values = points.map(point => point.value)
+  const low = zero ? Math.min(0, ...values) : Math.min(...values)
+  const high = Math.max(...values, low + 1e-9)
+  const ticks = niceTicks(low, high, 3)
+  const yMin = ticks[0]
+  const yMax = ticks[ticks.length - 1]
+  const x = ts => pad.left + (ts - t0) / Math.max(t1 - t0, 1) * (width - pad.left - pad.right)
+  const y = value => height - pad.bottom - (value - yMin) / (yMax - yMin) * (height - pad.top - pad.bottom)
+  const path = points.map((point, index) => `${index ? 'L' : 'M'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
+  return (
+    <figure className={styles.figure}>
+      <figcaption>{title}</figcaption>
+      <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ maxWidth: width }} role="img" aria-label={title}>
+        {ticks.map(value => (
+          <g key={value}>
+            <line x1={pad.left} x2={width - pad.right} y1={y(value)} y2={y(value)} stroke={value === 0 ? INK.axis : INK.grid} />
+            <text x={pad.left - 4} y={y(value) + 3} fill={INK.muted} fontSize="10" textAnchor="end">{format(value)}</text>
+          </g>
+        ))}
+        <text x={pad.left} y={height - 6} fill={INK.muted} fontSize="10">{timeLabel(t0, t1 - t0)}</text>
+        <text x={width - pad.right} y={height - 6} fill={INK.muted} fontSize="10" textAnchor="end">{timeLabel(t1, t1 - t0)}</text>
+        <path d={path} fill="none" stroke={FIT} strokeWidth={2} strokeOpacity={0.5} />
+        {points.map(point => (
+          <g key={point.ts}>
+            <circle cx={x(point.ts)} cy={y(point.value)} r={4} fill={FIT} stroke={INK.surface} strokeWidth={2} />
+            <circle cx={x(point.ts)} cy={y(point.value)} r={9} fill="transparent">
+              <title>{`${new Date(point.ts * 1000).toLocaleString()}\n${format(point.value)}`}</title>
+            </circle>
+          </g>
+        ))}
+      </svg>
+    </figure>
+  )
+}
+
+export default function RadarDetail({ radarId, refreshKey, onClose }) {
+  const { detail, failed } = useRadarDetail(radarId, refreshKey)
+  if (failed && !detail) return <div className={styles.error} role="status">This radar's detail could not be loaded.</div>
+  if (!detail) return <div className={pageStyles.empty}>Loading radar…</div>
+  const now = Date.now() / 1000
+  const recent = detail.recent
+  const ppm = periodPpm(recent)
+  const ppmSpread = median(ppm.map(point => Math.abs(point.value)))
+  const bursts = median(recent.map(fit => fit.bursts))
+  const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
+  return (
+    <section className={styles.detail} aria-label={`Radar ${radarLabel(detail)}`}>
+      <div className={styles.detailHeader}>
+        <div>
+          <strong>Radar {radarLabel(detail)}</strong>
+          {detail.pin?.note && <span> · {detail.pin.note}</span>}
+          <span className={styles.detailMuted}>
+            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? `, code ${detail.iid}'s timing follows it` : ''}
+          </span>
+        </div>
+        <button type="button" className={pageStyles.actionButton} onClick={onClose}>Close</button>
+      </div>
+      <dl className={styles.facts}>
+        <dt>Fitted place</dt>
+        <dd>
+          <a
+            className={styles.place}
+            href={`https://www.google.com/maps?q=${detail.lat},${detail.lon}&t=k`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open in Google Maps satellite view"
+          >
+            {detail.lat.toFixed(4)}, {detail.lon.toFixed(4)} ↗
+          </a>
+        </dd>
+        <dt>Against the pin</dt>
+        <dd>
+          {detail.pin
+            ? <span style={{ color: detail.pin.agrees ? '#3fb950' : '#d29922' }}>{describeOffset(detail.place_offset, 'pin')}{detail.pin.agrees ? ', agrees' : ', more than 5 km off'}</span>
+            : 'No pin. Set one from satellite imagery to check the fit.'}
+        </dd>
+        <dt title="Half of the recent fits lie within this distance of the fitted place">Spread</dt>
+        <dd>{formatKm(detail.spread_km)}</dd>
+        <dt>Period</dt>
+        <dd>
+          {detail.period_s.toFixed(4)} s ({(60 / detail.period_s).toFixed(2)} rpm)
+          {ppmSpread != null && recent.length > 2 && <span className={styles.detailMuted}> · fits vary by a median {Math.round(ppmSpread)} ppm</span>}
+        </dd>
+        <dt>Fits</dt>
+        <dd>{detail.fits} in all, the last {recent.length} shown · median {Math.round(bursts)} bursts each · last {formatAgo(detail.last_seen, now)}</dd>
+      </dl>
+      <div className={styles.detailCharts}>
+        <FitScatter detail={detail} />
+        <div>
+          <FitHistory
+            title={`Each fit's distance from the ${reference}`}
+            points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
+            format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
+            zero
+          />
+          <FitHistory
+            title="Each fit's period, ppm from the median"
+            points={ppm}
+            format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
+            zero
+          />
+        </div>
+      </div>
+      <p className={styles.detailMuted}>
+        Only searches that gave a usable fit reach this page, so gaps are searches that did not. Pulse, jitter and
+        coverage views need the worker to report more per radar; they come later.
+      </p>
+    </section>
+  )
+}

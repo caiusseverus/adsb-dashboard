@@ -142,7 +142,7 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync }) {
               <span>Median absolute geometry residual {diagnostics.medianAbsGeometryMs.toFixed(1)} ms</span>
             )}
             {Number.isFinite(comparisonGeometryMs) && (
-              <span>Manual site, same bursts {comparisonGeometryMs.toFixed(1)} ms</span>
+              <span title="The same bursts measured from the radar's fitted place instead of its pin">Fitted place, same bursts {comparisonGeometryMs.toFixed(1)} ms</span>
             )}
           </div>
           <div className={styles.plots}>
