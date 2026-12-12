@@ -25,14 +25,12 @@ describe('RadarPage canonical period field enforcement', () => {
     const alignmentCompatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
     assert.notStrictEqual(alignmentCompatibilityStart, -1)
     const operationalAlignmentSource = alignmentSource.slice(0, alignmentCompatibilityStart)
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
-    const fmSource = sourceBetween('function FMStatusPanel(', 'const STRIP_COLOURS')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
     const operationalSources = [
       liveStreamSource,
       iidTableSource,
       operationalAlignmentSource,
       receiverSource,
-      fmSource,
     ]
     const forbiddenReads = [
       /\bentry\.period_s\b/,
@@ -76,7 +74,7 @@ describe('RadarPage canonical period field enforcement', () => {
   })
 
   it('fails closed when canonical live timing authority is unavailable', () => {
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
     const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 
@@ -110,7 +108,7 @@ describe('RadarPage canonical period field enforcement', () => {
     assert.ok(Math.abs(rxBearing - radarBearing) > 6)
     assert.ok(Math.abs(rxRange - radarRange) > 10)
 
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'function FMStatusPanel')
+    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', '/** SweepFrame table')
     assert.match(receiverSource, /destinationPoint\(receiverLat, receiverLon, event\.bearing_deg, event\.range_nm\)/)
     assert.match(receiverSource, /const theta = \(ev\.bearing_deg - 90\)/)
     assert.match(receiverSource, /rangeNm: ev\.radarRangeNm/)

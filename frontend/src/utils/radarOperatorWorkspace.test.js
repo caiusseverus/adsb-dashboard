@@ -87,18 +87,18 @@ test('expert controls live in one accessible actions modal', () => {
   assert.match(geographicActions, /\/geographic_phase_calibration/)
   assert.match(geographicActions, /method: 'PUT'/)
   assert.match(geographicActions, /method: 'DELETE'/)
-  assert.match(actionsModal, /\/set-reference-aircraft/)
+  assert.doesNotMatch(radarPage, /set-reference-aircraft/)
   assert.doesNotMatch(iidTable, /Purge Radar Learning/)
   assert.doesNotMatch(localisationControl, /Save manual position|Mark unresolvable|controlInput/)
   assert.doesNotMatch(phaseAnchor, /geographic_phase_calibration|Save calibration/)
   assert.doesNotMatch(alignment, /set-reference-aircraft|Reset IID/)
   assert.match(
     radarPage,
-    /Reset IID \$\{iid\}\?\\n\\nThis deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions\.\\n\\nIts manual position and unresolvable mark are kept/,
+    /Reset IID \$\{iid\}\?\\n\\nThis clears the backend's learned rotation model and stored frame positions for this code; they are relearned\. The Go worker's timing and the radar list are not reset\.\\n\\nPins and the unresolvable mark are kept/,
   )
   assert.match(
     radarPage,
-    /Purge all radar learning\?\\n\\nThis deletes:\\n• IID rotation models\\n• Co-sweep calibration pairs\\n• Accumulated frame positions \(FM solver input\)\\n\\nManual positions and unresolvable marks are kept/,
+    /Purge all radar learning\?\\n\\nThis clears the backend\\'s learned rotation models and stored frame positions for every code; they are relearned\. The Go worker\\'s timing and the radar list are not reset\.\\n\\nPins and unresolvable marks are kept/,
   )
 })
 
@@ -123,14 +123,14 @@ test('workspace uses a responsive semantic layout without duplicate IID controls
     '"verification control"',
     '"verification sources"',
     '"alignment alignment"',
-    '"evidence fm"',
+    '"evidence evidence"',
     '"sweeps sweeps"',
     '"diagnostics diagnostics"',
   ]) {
     assert.match(radarCss, new RegExp(area))
   }
   assert.match(radarCss, /@media \(max-width: 900px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/)
-  assert.match(radarCss, /"summary"[\s\S]*"verification"[\s\S]*"control"[\s\S]*"sources"[\s\S]*"alignment"[\s\S]*"evidence"[\s\S]*"fm"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
+  assert.match(radarCss, /"summary"[\s\S]*"verification"[\s\S]*"control"[\s\S]*"sources"[\s\S]*"alignment"[\s\S]*"evidence"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
 })
 
 test('charts and controls adapt without nested card scroll regions', () => {

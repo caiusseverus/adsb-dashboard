@@ -87,13 +87,13 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(controller, /<MemoLocalisationControlPanel/)
   assert.match(controller, /<MemoSolutionComparisonPanel/)
   assert.match(controller, /<MemoSweepFrameStrips/)
-  assert.match(controller, /<MemoFMStatusPanel/)
+  assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics/)
   assert.match(controller, /<MemoEvidenceMapPanel/)
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
 
   const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
-  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'function FMStatusPanel(')
+  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', '/** SweepFrame table')
   assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
@@ -130,7 +130,7 @@ test('dead radar panels and their private polling paths stay removed', () => {
   }
 
   assert.match(radarPage, /function sourceColor\(/)
-  assert.match(radarPage, /\/fm-diagnostics/)
+  assert.doesNotMatch(radarPage, /\/fm-diagnostics/)
 })
 
 test('residual histories use one bounded view model and canvas point layers', () => {
