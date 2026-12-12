@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite } from './radarList.js'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -77,4 +77,49 @@ test('says how each radar is synced', () => {
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
+})
+
+test('a pin overridden by the fits is not used as the timed site', () => {
+  const radars = [{ iid: 58, number: 1, timing: true, lat: 52.33, lon: 4.72, pin: { lat: 52.40, lon: 4.72, overridden: true } }]
+  assert.deepEqual([timedRadarSite(radars, 58).site.lat, timedRadarSite(radars, 58).reference], [52.33, null])
+})
+
+const SYNC = { period_s: 4.0, phase_epoch_us: 1_000_000, phase_offset_deg: 90, usable: true }
+
+test('lists a code\'s confirmed radars in order, each at its place with its beam', () => {
+  const rows = [
+    { id: 7, iid: 14, number: 2, confirmed: true, period_s: 4.0, place: { lat: 51, lon: 3, source: 'fits' }, sync: { ...SYNC, usable: false } },
+    { id: 5, iid: 14, number: 1, confirmed: true, timing: true, period_s: 4.02, place: { lat: 49, lon: 1, source: 'pin' }, sync: SYNC },
+    { id: 9, iid: 14, number: null, confirmed: false, place: { lat: 0, lon: 0, source: 'fits' } },
+    { id: 3, iid: 15, number: 1, confirmed: true, place: { lat: 0, lon: 0, source: 'fits' } },
+    { id: 8, iid: 14, number: 3, confirmed: true, period_s: 5.0, place: { lat: 50, lon: 2, source: 'fits' }, sync: { ...SYNC, phase_epoch_us: null } },
+  ]
+  const radars = codeRadars(rows, 14)
+  assert.deepEqual(radars.map(r => [r.label, r.colour, r.timing, r.lat, r.placeSource]), [
+    ['14-1', RADAR_COLOURS[0], true, 49, 'pin'], ['14-2', RADAR_COLOURS[1], false, 51, 'fits'], ['14-3', RADAR_COLOURS[2], false, 50, 'fits'],
+  ])
+  assert.deepEqual(radars[0].beam, { periodUs: 4e6, epochUs: 1e6, offsetDeg: 90, usable: true })
+  assert.equal(radars[1].beam.usable, false)
+  assert.equal(radars[2].beam, null, 'no phase: no beam')
+  assert.deepEqual(codeRadars(null, 14), [])
+})
+
+test('turns a radar\'s beam clockwise from its phase', () => {
+  const beam = { periodUs: 4e6, epochUs: 1e6, offsetDeg: 90, usable: true }
+  assert.deepEqual([0, 1e6, 3e6, 4e6, 5e6].map(t => beamBearingDeg(beam, 1e6 + t)), [90, 180, 0, 90, 180])
+  assert.equal(beamBearingDeg(beam, 0), 0, 'before the epoch too')
+  assert.equal(beamBearingDeg(null, 1e6), null)
+})
+
+test('gives a reply to the radar whose beam points at the aircraft', () => {
+  // Two radars on the code; the aircraft is due east of the first and due north of the second.
+  const east = { lat: 50, lon: 1, beam: { periodUs: 4e6, epochUs: 0, offsetDeg: 0, usable: true } }
+  const south = { lat: 49, lon: 2, beam: { periodUs: 5e6, epochUs: 0, offsetDeg: 0, usable: true } }
+  const aircraft = { lat: 50, lon: 2 }
+  const radars = [east, south]
+  assert.equal(attributeReply(radars, aircraft, 1e6, 6).index, 0, 'the first beam points east at 1 s')
+  assert.equal(attributeReply(radars, aircraft, 5e6, 6).index, 1, 'the second beam points north at 5 s')
+  assert.equal(attributeReply(radars, aircraft, 2.5e6, 6), null, 'neither points at it')
+  assert.ok(Math.abs(attributeReply(radars, aircraft, 1.05e6, 6).residualDeg + 4.5) < 0.5, 'late by about 4.5 degrees')
+  assert.equal(attributeReply([{ ...east, beam: { ...east.beam, usable: false } }], aircraft, 1e6, 6), null, 'only usable beams')
 })

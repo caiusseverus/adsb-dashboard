@@ -179,8 +179,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
           <div className={pageStyles.cardTitle}>Radars</div>
           <div className={pageStyles.sectionLead}>
             Every radar found, including several sharing one code. Places come from the site fit. Each code's timing
-            follows the radar whose period matches the code's, and measures from its pin, else its place.
-            Aircraft positions still use the live solver's site, unless a code is locked to its pin.
+            follows the radar whose period matches the code's, and measures from its pin, else its place; the
+            fitted place wins over a pin only when the fits sit clearly elsewhere. That radar's place is the code's.
             Click a radar for its fits against its pin.
           </div>
         </div>

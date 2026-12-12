@@ -52,7 +52,7 @@ export function timedRadarSite(radars, iid) {
   const radar = radars?.find(row => row.iid === iid && row.timing)
   if (!radar) return null
   const place = { status: 'LOCALISED', lat: radar.lat, lon: radar.lon, source: 'place', label: radarLabel(radar) }
-  if (!radar.pin) return { site: place, reference: null }
+  if (!radar.pin || radar.pin.overridden) return { site: place, reference: null }
   return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }
 
@@ -78,4 +78,58 @@ export function describeSync(radar) {
   }
   if (sync.present) return { text: sync.holdover ? 'Holding' : 'Acquiring', tone: 'warn', title: details }
   return { text: 'Searching', tone: 'none', title: details }
+}
+
+// Fixed colours for a code's radars, in their order on the code; never cycled past the last.
+export const RADAR_COLOURS = ['#d29922', '#bc8cff', '#39c5cf', '#f778ba', '#7ee787', '#ffa657']
+
+// The confirmed radars on a code, for the position verification view: each at its place (its pin,
+// or its fits when they override the pin or it has none) with its own beam model if the worker
+// sent one lately. Radars beyond the colours are left out.
+export function codeRadars(radars, iid) {
+  return (radars ?? [])
+    .filter(row => row.iid === iid && row.confirmed && row.place)
+    .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity))
+    .slice(0, RADAR_COLOURS.length)
+    .map((row, index) => {
+      const sync = row.sync
+      const beam = sync && [sync.period_s, sync.phase_epoch_us, sync.phase_offset_deg].every(Number.isFinite) && sync.period_s > 0
+        ? { periodUs: sync.period_s * 1e6, epochUs: sync.phase_epoch_us, offsetDeg: sync.phase_offset_deg, usable: Boolean(sync.usable) }
+        : null
+      return {
+        id: row.id, label: radarLabel(row), colour: RADAR_COLOURS[index], timing: Boolean(row.timing),
+        lat: row.place.lat, lon: row.place.lon, placeSource: row.place.source, periodS: row.period_s, beam,
+      }
+    })
+}
+
+// Where a radar's beam points at an arrival time, in degrees clockwise from north.
+export function beamBearingDeg(beam, arrivalUs) {
+  if (!beam || !Number.isFinite(arrivalUs)) return null
+  const turns = (arrivalUs - beam.epochUs) / beam.periodUs
+  return (((turns - Math.floor(turns)) * 360 + beam.offsetDeg) % 360 + 360) % 360
+}
+
+export function bearingDeg(lat1, lon1, lat2, lon2) {
+  const p1 = lat1 * Math.PI / 180
+  const p2 = lat2 * Math.PI / 180
+  const dl = (lon2 - lon1) * Math.PI / 180
+  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)
+  const y = Math.sin(dl) * Math.cos(p2)
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360
+}
+
+// Which radar's beam pointed at an aircraft when its reply arrived: the radar with a usable beam
+// whose bearing to the aircraft is nearest the beam's, within thresholdDeg. Null when none fits.
+export function attributeReply(radars, aircraft, arrivalUs, thresholdDeg) {
+  let best = null
+  radars.forEach((radar, index) => {
+    if (!radar.beam?.usable) return
+    const beam = beamBearingDeg(radar.beam, arrivalUs)
+    const residualDeg = ((bearingDeg(radar.lat, radar.lon, aircraft.lat, aircraft.lon) - beam + 540) % 360) - 180
+    if (Math.abs(residualDeg) <= thresholdDeg && (best == null || Math.abs(residualDeg) < Math.abs(best.residualDeg))) {
+      best = { index, residualDeg }
+    }
+  })
+  return best
 }
