@@ -47,6 +47,13 @@ def _pid_is_defunct(pid: int | None) -> bool:
     return fields[2] == "Z"
 
 
+# A managed worker that dies is restarted after these delays, doubling from the
+# first to the last; one that then stays up this long starts again from the first.
+_RESTART_FIRST_S = 5.0
+_RESTART_MAX_S = 300.0
+_RESTART_STABLE_S = 600.0
+
+
 class RadarCoreWorker:
     """Manage the radar-core subprocess lifecycle for backend-owned mode."""
 
@@ -59,6 +66,7 @@ class RadarCoreWorker:
         startup_timeout_s: float = 15.0,
         debug_logging: bool = False,
         env_debug_flag: bool = False,
+        clock=time.monotonic,
     ) -> None:
         self._binary_path = binary_path
         self._socket_path = socket_path
@@ -82,6 +90,14 @@ class RadarCoreWorker:
         self._socket_ready_cache: bool = False
         self._socket_ready_thread: threading.Thread | None = None
         self._socket_ready_stop = threading.Event()
+        # Restarts of a managed worker that died or would not start; see supervise_once.
+        self._restarts = 0
+        self._failures = 0  # in a row, since the worker last stayed up
+        self._retry_at: float | None = None  # monotonic
+        self._up_since: float | None = None  # monotonic
+        self._supervisor: threading.Thread | None = None
+        self._supervisor_stop = threading.Event()
+        self._clock = clock  # for restart timing; tests pass their own
 
     @staticmethod
     def _stderr_summary(lines: list[str], max_lines: int = 6) -> str | None:
@@ -114,6 +130,8 @@ class RadarCoreWorker:
 
     def _start_socket_ready_prober(self) -> None:
         """Start a daemon thread that probes socket_ready every 2s into a cache."""
+        if self._socket_ready_thread is not None and self._socket_ready_thread.is_alive():
+            return
         def _probe_loop() -> None:
             while not self._socket_ready_stop.is_set():
                 self._socket_ready_cache = _socket_is_listening(self._socket_path)
@@ -151,8 +169,64 @@ class RadarCoreWorker:
         self._start_socket_ready_prober()
         return ok
 
+    def supervise_once(self) -> bool:
+        """Restart a managed worker that is not running, when its delay is up.
+
+        The first try comes _RESTART_FIRST_S after the worker is found dead, and
+        each failed try doubles the wait up to _RESTART_MAX_S. Returns whether it
+        tried. A worker that has stayed up _RESTART_STABLE_S clears the count.
+        """
+        if not self._managed:
+            return False
+        now = self._clock()
+        with self._lock:
+            self._update_process_state_locked()
+            alive = self._process is not None and self._process.poll() is None
+            if alive:
+                if self._up_since is None:
+                    self._up_since = now
+                elif self._failures and now - self._up_since >= _RESTART_STABLE_S:
+                    self._failures = 0
+                self._retry_at = None
+                return False
+            self._up_since = None
+            if self._retry_at is None:
+                self._retry_at = now + min(_RESTART_MAX_S, _RESTART_FIRST_S * 2 ** self._failures)
+                return False
+            if now < self._retry_at:
+                return False
+            self._retry_at = None
+            self._restarts += 1
+        ok = self.start()
+        with self._lock:
+            if ok:
+                self._up_since = now
+            else:
+                self._failures += 1
+                self._retry_at = now + min(_RESTART_MAX_S, _RESTART_FIRST_S * 2 ** self._failures)
+        log.warning("radar-core worker restart %s: %s", "succeeded" if ok else "failed",
+                    "running" if ok else (self._last_error or "unknown error"))
+        return True
+
+    def start_supervisor(self, interval_s: float = 1.0) -> None:
+        """Watch a managed worker in a daemon thread and restart it when it dies."""
+        if not self._managed or (self._supervisor is not None and self._supervisor.is_alive()):
+            return
+        self._supervisor_stop.clear()
+
+        def _loop() -> None:
+            while not self._supervisor_stop.wait(interval_s):
+                try:
+                    self.supervise_once()
+                except Exception:
+                    log.exception("radar-core worker supervisor error")
+
+        self._supervisor = threading.Thread(target=_loop, daemon=True, name="rc-worker-supervisor")
+        self._supervisor.start()
+
     def stop(self) -> None:
         """Stop only if backend started the subprocess."""
+        self._supervisor_stop.set()
         self._socket_ready_stop.set()
 
         with self._lock:
@@ -180,6 +254,8 @@ class RadarCoreWorker:
             last_error = self._last_error
             stdout_tail = list(self._stdout_tail)
             stderr_tail = list(self._stderr_tail)
+            restarts = self._restarts
+            retry_at = self._retry_at
 
         pid = process.pid if process is not None else None
         exit_code = process.poll() if process is not None else None
@@ -204,6 +280,8 @@ class RadarCoreWorker:
             "last_error": last_error,
             "last_stdout": stdout_tail[-1] if stdout_tail else None,
             "last_stderr": stderr_tail[-1] if stderr_tail else None,
+            "restarts": restarts,
+            "next_restart_in_s": None if retry_at is None else max(0.0, retry_at - self._clock()),
         }
 
     def _wait_for_external_socket(self) -> bool:

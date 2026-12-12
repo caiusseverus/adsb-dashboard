@@ -534,7 +534,21 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         },
         "client": client_stats if deep_transport_metrics else {},
         "worker": worker_stats,
+        **_radar_availability(enabled, _radar_core_client, worker_stats),
     }
+
+
+def _radar_availability(enabled: bool, client, worker_stats: dict) -> dict:
+    """Whether radar is working, and if not, why, for the radar page."""
+    if not enabled:
+        return {"available": False, "unavailable_reason": "radar is turned off in the configuration"}
+    if client is not None and client.is_connected():
+        return {"available": True, "unavailable_reason": None}
+    reason = worker_stats.get("last_error") or "the radar worker is not connected"
+    retry = worker_stats.get("next_restart_in_s")
+    if retry is not None:
+        reason = f"{reason}; next restart in {round(retry)} s"
+    return {"available": False, "unavailable_reason": reason}
 
 
 def _start_msg_processor() -> threading.Thread:
@@ -1865,20 +1879,24 @@ async def lifespan(app: FastAPI):
         _bg_tasks.append(t)
         return t
 
+    # The dashboard runs without radar if the worker will not start: the
+    # supervisor keeps trying, the client keeps reconnecting and resends its
+    # settings on connecting, and the radar page says why radar is off.
+    worker_ready = True
     if _radar_core_worker is not None:
         worker_ready = _radar_core_worker.start()
         if not worker_ready:
-            worker_error = (_radar_core_worker.stats().get("last_error") or "unknown startup failure")
-            raise RuntimeError(f"radar-core startup failed: {worker_error}")
+            log.error(
+                "radar-core did not start; running without radar and retrying: %s",
+                _radar_core_worker.stats().get("last_error") or "unknown startup failure",
+            )
+        _radar_core_worker.start_supervisor()
     if _radar_core_client is not None:
         _radar_core_client.start()
-        if not _radar_core_client.wait_until_connected(config.RADAR_CORE_STARTUP_TIMEOUT_S):
-            if _radar_core_worker is not None:
-                _radar_core_worker.stop()
-            _radar_core_client.stop()
-            raise RuntimeError(
-                f"radar-core client failed to connect to {config.RADAR_CORE_SOCKET!r} "
-                f"within {config.RADAR_CORE_STARTUP_TIMEOUT_S:.1f}s"
+        if worker_ready and not _radar_core_client.wait_until_connected(config.RADAR_CORE_STARTUP_TIMEOUT_S):
+            log.error(
+                "radar-core client did not connect to %r within %.1fs; running without radar until it does",
+                config.RADAR_CORE_SOCKET, config.RADAR_CORE_STARTUP_TIMEOUT_S,
             )
 
     global _decoder_thread, _radar_thread

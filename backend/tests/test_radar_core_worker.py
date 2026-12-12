@@ -182,3 +182,80 @@ def test_radar_core_worker_marks_exited_process_not_running(tmp_path):
     assert stats["state"] == "exited"
     assert "exit=0" in (stats["last_error"] or "")
     assert worker.stats()["started_by_backend"] is False
+
+
+class _Clock:
+    def __init__(self, now: float = 0.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_worker_that_dies_is_restarted(tmp_path):
+    fake_bin = tmp_path / "fake-radar-core"
+    sock_path = tmp_path / "run" / "radar-core.sock"
+    _write_fake_radar_core(str(fake_bin))
+    clock = _Clock(100.0)
+    worker = RadarCoreWorker(
+        binary_path=str(fake_bin), socket_path=str(sock_path), managed=True, startup_timeout_s=3.0, clock=clock,
+    )
+    assert worker.start() is True
+    first = worker.stats()["pid"]
+    worker._process.kill()
+    worker._process.wait(timeout=2.0)
+
+    assert worker.supervise_once() is False, "found dead: waits before the first restart"
+    assert worker.stats()["next_restart_in_s"] == 5.0
+    clock.now = 104.0
+    assert worker.supervise_once() is False
+    clock.now = 105.0
+    assert worker.supervise_once() is True
+    stats = worker.stats()
+    assert stats["running"] is True and stats["pid"] != first
+    assert (stats["restarts"], stats["next_restart_in_s"]) == (1, None)
+    worker.stop()
+
+
+def test_a_worker_that_will_not_start_is_retried_ever_more_slowly(tmp_path):
+    clock = _Clock()
+    worker = RadarCoreWorker(
+        binary_path=str(tmp_path / "no-such-radar-core"), socket_path=str(tmp_path / "s.sock"), managed=True, clock=clock,
+    )
+    assert worker.start() is False
+    worker.supervise_once()  # found not running
+    waits = []
+    for _ in range(9):
+        wait = worker.stats()["next_restart_in_s"]
+        waits.append(wait)
+        clock.now += wait - 0.5
+        assert worker.supervise_once() is False
+        clock.now += 0.5
+        assert worker.supervise_once() is True
+    assert waits == [5, 10, 20, 40, 80, 160, 300, 300, 300]
+    stats = worker.stats()
+    assert stats["restarts"] == 9 and stats["running"] is False
+    assert "not found" in stats["last_error"]
+
+
+def test_an_external_worker_is_not_restarted(tmp_path):
+    worker = RadarCoreWorker(binary_path="unused", socket_path=str(tmp_path / "s.sock"), managed=False, startup_timeout_s=0.2)
+    assert worker.supervise_once() is False
+    assert worker.stats()["restarts"] == 0
+
+
+def test_the_page_is_told_why_radar_is_off():
+    import main
+
+    class _Client:
+        def __init__(self, connected):
+            self.connected = connected
+
+        def is_connected(self):
+            return self.connected
+
+    assert main._radar_availability(True, _Client(True), {}) == {"available": True, "unavailable_reason": None}
+    off = main._radar_availability(True, _Client(False), {"last_error": "radar-core binary not found", "next_restart_in_s": 79.6})
+    assert off == {"available": False, "unavailable_reason": "radar-core binary not found; next restart in 80 s"}
+    assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar worker is not connected"
+    assert main._radar_availability(False, None, {})["unavailable_reason"] == "radar is turned off in the configuration"
