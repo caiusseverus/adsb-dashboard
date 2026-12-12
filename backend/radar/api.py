@@ -1357,6 +1357,20 @@ async def get_iid_location(iid: int):
             **_control_payload(model),
         }
 
+    if auth["source"] == "radar":
+        return {
+            "iid": iid,
+            "lat": auth["lat"],
+            "lon": auth["lon"],
+            "cep_m": None,
+            "status": model.status,
+            "source": "radar",
+            "place": auth.get("place"),
+            "track_id": auth.get("track_id"),
+            "last_updated": None,
+            **_control_payload(model),
+        }
+
     if auth["source"] == "manual":
         return {
             "iid": iid,

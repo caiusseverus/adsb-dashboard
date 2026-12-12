@@ -365,6 +365,54 @@ def test_a_pin_is_preferred_to_the_fits():
     assert (origin["lat"], origin["source"]) == (49.37, "pin")
 
 
+
+# A pin is the radar's place unless many tightly grouped fits converge clearly elsewhere.
+
+def fitted(tracks, iid, radar, n, *, north_km=lambda i: 0.0):
+    for i in range(n):
+        tracks.add(iid, fit(radar, 1000.0 + i, north_km=north_km(i)))
+    track = next(t for t in tracks._tracks if t.iid == iid)
+    track.id = 1  # as if saved: the worker's list holds saved radars only
+    return track
+
+
+def test_fits_converging_well_away_from_a_pin_are_used_instead():
+    tracks = RadarTracks()
+    radar = fitted(tracks, 58, WEST, 10)
+    radar.pin = Pin(WEST[1] + 7.4 / 111.2, WEST[2], "across the airport")
+    origin = tracks.origins({58: 4.023})[58]
+    assert (round(origin["lat"], 3), origin["source"]) == (WEST[1], "fits")
+    assert tracks.radar_lists()[58][0]["source"] == "fits"
+    pin = tracks.overview()[0]["pin"]
+    assert pin["overridden"] and pin["fits_elsewhere"]
+
+
+@pytest.mark.parametrize("fits, pin_km, scatter_km", [
+    (9, 7.4, 0.0),    # too few fits
+    (10, 4.9, 0.0),   # too close to the pin
+    (12, 6.0, 2.5),   # the fits' own spread is too wide to be sure
+])
+def test_a_pin_holds_unless_the_fits_are_sure(fits, pin_km, scatter_km):
+    tracks = RadarTracks()
+    radar = fitted(tracks, 58, WEST, fits, north_km=lambda i: scatter_km * (1 if i % 2 else -1))
+    radar.pin = Pin(WEST[1] + pin_km / 111.2, WEST[2])
+    origin = tracks.origins({58: 4.023})[58]
+    assert (origin["lat"], origin["source"]) == (radar.pin.lat, "pin")
+    assert tracks.radar_lists()[58][0]["source"] == "pin"
+    assert not tracks.overview()[0]["pin"]["overridden"]
+
+
+def test_origin_updates_keep_each_codes_place():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST)
+    updates = OriginUpdates(tracks)
+    assert updates.place(14) is None  # nothing worked out yet
+    updates.all({14: Model(4.023)})
+    place = updates.place(14)
+    assert (round(place["lat"], 2), place["period_s"], place["source"]) == (49.36, 4.023, "fits")
+    updates.changed({14: Model(4.3)})
+    assert updates.place(14) is None
+
 # Pins belong to radars; each code takes the pin of the radar its timing follows.
 
 def test_a_code_takes_the_pin_of_the_radar_it_follows():

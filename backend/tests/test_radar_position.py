@@ -172,3 +172,38 @@ def test_fm_authority_fails_closed_for_stale_missing_or_wrong_epoch_metadata():
         assert candidate.valid is False
         assert candidate.provenance["ineligible_reason"] == reason
         assert resolver.resolve(_model(**(base | overrides))).source == "none"
+
+
+def test_the_radar_list_place_comes_before_the_code_pin_and_the_frame_solver():
+    places = {14: {"lat": 49.36, "lon": 1.17, "period_s": 4.023, "track_id": 55, "source": "fits"}}
+    resolver = RadarPositionResolver()
+    resolver.radar_place = places.get
+    pinned = dict(resolution_mode="locked_position", manual_lat=51.0, manual_lon=0.5, fm_lat=52.0, fm_lon=1.0)
+
+    result = resolver.resolve(_model(iid=14, **pinned))
+    assert (result.source, result.lat, result.lon, result.quality, result.valid) == ("radar", 49.36, 1.17, "fits", True)
+    assert result.to_payload()["track_id"] == 55 and result.to_payload()["place"] == "fits"
+
+    assert resolver.resolve(_model(iid=15, **pinned)).source == "manual", "no listed radar: the code's pin"
+    unresolvable = resolver.resolve(_model(iid=14, resolution_mode="locked_unresolvable"))
+    assert unresolvable.source == "none"
+
+
+def test_without_a_radar_list_the_resolver_is_unchanged():
+    resolver = RadarPositionResolver()
+    model = _model(iid=14, resolution_mode="locked_position", manual_lat=51.0, manual_lon=0.5)
+    assert resolver.resolve(model).source == "manual"
+    resolver.radar_place = lambda iid: {"lat": None, "lon": None}
+    assert resolver.resolve(model).source == "manual", "a place without coordinates is ignored"
+
+
+def test_a_code_pin_beats_the_frame_solver_even_unlocked():
+    updated_at = time.time()
+    solved = dict(
+        fm_lat=51.2, fm_lon=-0.2, fm_cep_m=900.0, fm_source="go_frame_accumulation", fm_updated_ts=updated_at,
+        fm_valid=True, fm_quality="accepted", fm_config_epoch=7, fm_solve_epoch=3, position_config_epoch=7,
+    )
+    resolver = RadarPositionResolver()
+    assert resolver.resolve(_model(**solved)).source == "fm", "no pin: the frame solver"
+    result = resolver.resolve(_model(resolution_mode="auto", manual_lat=51.0, manual_lon=0.5, **solved))
+    assert (result.source, result.lat, result.quality) == ("manual", 51.0, "pin")

@@ -8,8 +8,9 @@ from typing import Any, Callable, Literal, Mapping
 
 RadarPositionSource = Literal[
     "none",
-    "manual",
-    "fm",
+    "radar",   # the place of the radar the code's timing follows, from the radar list
+    "manual",  # the code's own pin, where no listed radar gives a place
+    "fm",      # the frame solver: only where neither of the above exists
 ]
 
 
@@ -130,7 +131,11 @@ def _none_position(reason: str = "unavailable") -> RadarPosition:
 
 
 class RadarPositionResolver:
-    """Canonical radar-position candidate builder and authority selector."""
+    """Canonical radar-position candidate builder and authority selector.
+
+    A code's position is that of the radar its timing follows, from the radar list (its pin, or its
+    fits where they override the pin or it has none); else the code's own pin; else the frame solver.
+    """
 
     def __init__(
         self,
@@ -142,6 +147,32 @@ class RadarPositionResolver:
         self._fm_max_age_s = fm_max_age_s
         self._future_clock_skew_s = future_clock_skew_s
         self._now_fn = now_fn
+        self.radar_place: Callable[[int], Mapping[str, Any] | None] | None = None
+
+    def _listed(self, model: Any) -> RadarPosition | None:
+        iid = getattr(model, "iid", None)
+        if self.radar_place is None or not isinstance(iid, int):
+            return None
+        place = self.radar_place(iid)
+        coordinates = _valid_coordinates(place.get("lat"), place.get("lon")) if place else None
+        if coordinates is None:
+            return None
+        return RadarPosition(
+            source="radar",
+            lat=coordinates[0],
+            lon=coordinates[1],
+            cep_m=None,
+            updated_at=None,
+            config_epoch=None,
+            valid=True,
+            quality="pin" if place.get("source") == "pin" else "fits",
+            provenance={
+                "method": "radar_list",
+                "track_id": place.get("track_id"),
+                "place": place.get("source"),
+                "radar_period_s": place.get("period_s"),
+            },
+        )
 
     def _fm_eligibility(self, model: Any) -> tuple[bool, str | None]:
         if not bool(getattr(model, "fm_valid", False)):
@@ -212,32 +243,41 @@ class RadarPositionResolver:
         if resolution_mode == "locked_unresolvable":
             return _none_position("locked_unresolvable")
 
-        if resolution_mode == "locked_position":
-            coordinates = _valid_coordinates(
-                getattr(model, "manual_lat", None),
-                getattr(model, "manual_lon", None),
+        listed = self._listed(model)
+        if listed is not None:
+            return listed
+
+        # A code's own pin is ground truth whether or not it was locked (owner, 2026-12-12).
+        coordinates = _valid_coordinates(
+            getattr(model, "manual_lat", None),
+            getattr(model, "manual_lon", None),
+        )
+        if coordinates is not None:
+            return RadarPosition(
+                source="manual",
+                lat=coordinates[0],
+                lon=coordinates[1],
+                cep_m=None,
+                updated_at=_optional_timestamp(getattr(model, "manual_updated_ts", None)),
+                config_epoch=_config_epoch(model, "manual"),
+                valid=True,
+                quality="operator_locked" if resolution_mode == "locked_position" else "pin",
+                provenance={
+                    "method": "manual",
+                    "note": getattr(model, "manual_note", None),
+                },
             )
-            if coordinates is not None:
-                return RadarPosition(
-                    source="manual",
-                    lat=coordinates[0],
-                    lon=coordinates[1],
-                    cep_m=None,
-                    updated_at=_optional_timestamp(getattr(model, "manual_updated_ts", None)),
-                    config_epoch=_config_epoch(model, "manual"),
-                    valid=True,
-                    quality="operator_locked",
-                    provenance={
-                        "method": "manual",
-                        "note": getattr(model, "manual_note", None),
-                    },
-                )
 
         candidates = tuple(candidate for candidate in self.candidates(model) if candidate.valid)
         return candidates[0] if candidates else _none_position()
 
 
 _resolver = RadarPositionResolver()
+
+
+def set_radar_place_source(radar_place: Callable[[int], Mapping[str, Any] | None] | None) -> None:
+    """main.py: where each code's radar is, from the radar list (``OriginUpdates.place``)."""
+    _resolver.radar_place = radar_place
 
 
 def get_radar_position_candidates(model: Any) -> tuple[RadarPosition, ...]:

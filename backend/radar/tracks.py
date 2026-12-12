@@ -36,6 +36,12 @@ _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 # sits within 1.15 km of its pin.
 _PIN_ELSEWHERE_KM = 1.5
 _PIN_ELSEWHERE_SPREADS = 2.0
+# A pin is its radar's place unless the fits, many and tightly grouped, converge clearly
+# elsewhere: then the pin marks another radar (IID 58's first pin was across the airport,
+# 7.4 km from 49 fits spread over about 1 km) and the fits are used until it is checked.
+_PIN_OVERRIDE_KM = 5.0
+_PIN_OVERRIDE_FITS = 10
+_PIN_OVERRIDE_SPREADS = 3.0
 _GOOD_LOSS_S = 0.015  # a fit's mean per-aircraft timing disagreement; good fits are under it
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 _PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
@@ -278,11 +284,30 @@ def _json_or_none(text: str | None) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def _pin_overridden(row: dict, distance_km: float) -> bool:
+    """Whether a radar's fits converge so clearly away from its pin that they are used instead."""
+    spread = row["spread_km"]
+    return (
+        row["confirmed"] and row["fits"] >= _PIN_OVERRIDE_FITS and spread is not None
+        and distance_km >= _PIN_OVERRIDE_KM and distance_km > _PIN_OVERRIDE_SPREADS * spread
+    )
+
+
+def _place(row: dict) -> tuple[float, float, str]:
+    """Where a radar is: its pin ("pin"), else the median of its fits ("fits"), also when they override the pin."""
+    if row["pin_lat"] is None:
+        return row["lat"], row["lon"], "fits"
+    if row["lat"] is not None and _pin_overridden(row, _distance_km(row["pin_lat"], row["pin_lon"], row["lat"], row["lon"])):
+        return row["lat"], row["lon"], "fits"
+    return row["pin_lat"], row["pin_lon"], "pin"
+
+
 def _compare(pin: Pin, row: dict) -> dict:
     """The pin and how the radar's fitted place compares with it.
 
     ``fits_elsewhere`` marks a confirmed radar whose fits are good and agree with
-    each other, yet sit clearly away from the pin.
+    each other, yet sit clearly away from the pin; ``overridden``, one whose fits are
+    so clearly elsewhere that they are used as its place instead of the pin.
     """
     distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
     loss = row.get("median_loss_s")
@@ -291,7 +316,8 @@ def _compare(pin: Pin, row: dict) -> dict:
         and distance > _PIN_ELSEWHERE_SPREADS * (row["spread_km"] or 0)
         and (loss is None or loss < _GOOD_LOSS_S)
     )
-    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "fits_elsewhere": elsewhere}
+    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "fits_elsewhere": elsewhere,
+            "overridden": _pin_overridden(row, distance)}
 
 
 class RadarTracks:
@@ -380,7 +406,7 @@ class RadarTracks:
     def radar_lists(self) -> dict[int, list[dict]]:
         """Every confirmed radar on each code, by id, for the worker's per-radar sync.
 
-        Each is placed at its pin, else the median of its fits. Rounded, so that small
+        Each is placed by ``_place``: its pin, else the median of its fits. Rounded, so that small
         changes in the fits are not sent on every fit.
         """
         lists: dict[int, list[dict]] = {}
@@ -389,11 +415,10 @@ class RadarTracks:
         for row in sorted(self.snapshot(), key=lambda row: (row["iid"], row["id"] or 0)):
             if not row["confirmed"] or row["id"] is None:
                 continue
-            pinned = row["pin_lat"] is not None
-            lat, lon = (row["pin_lat"], row["pin_lon"]) if pinned else (row["lat"], row["lon"])
+            lat, lon, source = _place(row)
             lists.setdefault(row["iid"], []).append({
                 "id": row["id"], "period_s": round(row["period_s"], 5),
-                "lat": round(lat, 4), "lon": round(lon, 4), "source": "pin" if pinned else "fits",
+                "lat": round(lat, 4), "lon": round(lon, 4), "source": source,
                 **({"pattern": patterns[row["id"]]} if row["id"] in patterns else {}),
             })
         return lists
@@ -412,8 +437,8 @@ class RadarTracks:
 
         ``codes`` maps a code to its base period. The radar is the confirmed one nearest in period,
         within 1 %; if another is too close in period to tell apart, the one of them with a pin is
-        chosen, and if none or several have one, there is none. Its position is its pin, else the
-        median of its fits.
+        chosen, and if none or several have one, there is none. Its position is given by ``_place``:
+        its pin, else the median of its fits.
         """
         rows = [row for row in self.snapshot() if row["confirmed"]]
         result = {}
@@ -431,10 +456,7 @@ class RadarTracks:
                 if len(pinned) != 1:
                     continue
                 chosen = pinned[0]
-            if chosen["pin_lat"] is not None:
-                lat, lon, source = chosen["pin_lat"], chosen["pin_lon"], "pin"
-            else:
-                lat, lon, source = chosen["lat"], chosen["lon"], "fits"
+            lat, lon, source = _place(chosen)
             result[iid] = {"lat": lat, "lon": lon, "period_s": chosen["period_s"], "track_id": chosen["id"], "source": source}
         return result
 
@@ -678,6 +700,7 @@ class OriginUpdates:
         self._lock = threading.Lock()
         self._sent: dict[str, dict] = {}
         self._following: dict[int, int | None] = {}  # code -> id of the radar its timing follows
+        self._places: dict[int, dict] = {}  # code -> its radar's place, as last worked out; replaced whole
 
     def _current(self, models: dict) -> dict[str, dict]:
         codes = {}
@@ -688,10 +711,15 @@ class OriginUpdates:
             codes[iid] = float(period)
         origins = self._tracks.origins(codes)
         self._following = {iid: origin["track_id"] for iid, origin in origins.items()}
+        self._places = origins
         return {
             f"{ORIGIN_KEY}{iid}": {"lat": origin["lat"], "lon": origin["lon"], "period_s": origin["period_s"]}
             for iid, origin in origins.items()
         }
+
+    def place(self, iid: int) -> dict | None:
+        """The place of the radar a code's timing follows (lat, lon, period_s, track_id, source), if any."""
+        return self._places.get(iid)
 
     def following(self) -> dict[int, int | None]:
         """For each code with an origin, the id of the radar it belongs to, as last sent."""
