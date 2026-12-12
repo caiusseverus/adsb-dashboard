@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePins, describeRadars, formatRate, timingFollows } from './codesTable.js'
+import { describePins, describeRadars, describeSpacings, formatRate, timingFollows } from './codesTable.js'
 
 const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, timing_follows: null, ...fields })
 
@@ -31,4 +31,13 @@ test('the codes table shows no place or period: those belong to radars', () => {
   const panel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
   assert.match(panel, /\/api\/radar\/codes/)
   assert.doesNotMatch(panel, /period_s|\.lat\b|\.lon\b|manual_/)
+})
+
+test('lists the pulse spacing of each found radar', () => {
+  assert.equal(describeSpacings({ spacings: [] }), '—')
+  assert.equal(describeSpacings({}), '—')
+  assert.equal(
+    describeSpacings({ spacings: [{ number: 1, spacing_ms: 6.13 }, { number: 2, spacing_ms: 6.45 }] }),
+    '1: 6.13 · 2: 6.45 ms',
+  )
 })

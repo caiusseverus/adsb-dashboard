@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { describePins, describeRadars, formatRate, TIMING, timingFollows } from '../utils/codesTable'
+import { describePins, describeRadars, describeSpacings, formatRate, TIMING, timingFollows } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -69,6 +69,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 <th title="DF11 replies per minute, over the last 5 minutes">Replies/min</th>
                 <th title="Aircraft that replied to this code in the last 5 minutes">Aircraft</th>
                 <th title="Radars on this code: found means confirmed by three or more site fits">Radars</th>
+                <th title="Each found radar's time between interrogations, from the latest period search">Pulse spacing</th>
                 <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
                 <th title="The worker times one radar per code">Timing</th>
                 <th title="The latest usable site fit of any radar on this code">Last fit</th>
@@ -93,6 +94,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                     <td className={pageStyles.monoCell}>{formatRate(code.replies_per_min)}</td>
                     <td className={pageStyles.monoCell}>{code.aircraft}</td>
                     <td>{describeRadars(code)}</td>
+                    <td className={pageStyles.monoCell}>{describeSpacings(code)}</td>
                     <td style={{ color: TONES[pins.tone] }}>{pins.text}</td>
                     <td>
                       <Badge tone={timing.tone} title={timing.title}>{timing.label}</Badge>
