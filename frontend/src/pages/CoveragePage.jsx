@@ -4,7 +4,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import styles from './CoveragePage.module.css'
 import { NAMED_PALETTE, TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup } from '../utils/typeGroups'
 import { buildTerrainMesh } from '../utils/terrain'
+import { MAX_TRAIL_IMPLIED_SPEED_KT, plausibleMotion, replayPosition } from '../utils/coverageReplay'
 import { haversineNm } from '../utils/geo'
+import CoverageFilters from '../components/CoverageFilters'
+import CoverageAnalysis from '../components/CoverageAnalysis'
+import useCoverageScene from '../hooks/useCoverageScene'
+import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
 // component and passed explicitly to all builder functions below.
@@ -15,25 +20,16 @@ const ALT_SCALE_FT  = 45000   // fixed colour scale ceiling — not data-driven
 
 // Break a trail segment on time gap (seconds) or position jump thresholds
 const MAX_TRAIL_GAP_S   = 20
-const MAX_BEARING_JUMP  = 45   // degrees — impossible in 1 s for any real aircraft
-const MAX_RANGE_JUMP_NM = 50   // nm — likewise
 const MAX_ALT_RATE_FPM  = 6000
 const MAX_ALT_JUMP_FT_WHEN_STATIC_XY = 2000
 const MIN_XY_MOVE_FOR_ALT_JUMP_NM = 0.05
-const MAX_TRAIL_IMPLIED_SPEED_KT = 900
 const MAX_SOURCE_SWITCH_JUMP_NM = 3
-
-function bearingDeltaDeg(a, b) {
-  const d = Math.abs((a ?? 0) - (b ?? 0)) % 360
-  return d > 180 ? 360 - d : d
-}
 
 function isTrailSegmentValid(a, b) {
   const dt = b.ts - a.ts
   if (dt <= 0 || dt > MAX_TRAIL_GAP_S) return false
-  if (bearingDeltaDeg(a.bearing, b.bearing) > MAX_BEARING_JUMP) return false
+  if (!plausibleMotion(a.bearing, a.range, b.bearing, b.range, dt)) return false
   const dRange = Math.abs((b.range ?? 0) - (a.range ?? 0))
-  if (dRange > MAX_RANGE_JUMP_NM) return false
 
   const distNm = haversineNm(a.lat, a.lon, b.lat, b.lon)
   if (distNm != null) {
@@ -150,14 +146,16 @@ function buildPoints(points, colorMode, altScale, curveMode) {
   const colors    = new Float32Array(n * 3)
 
   for (let i = 0; i < n; i++) {
-    const [bearing, range, alt, military, interesting, op_idx, tg_idx, tc_idx] = points[i]
+    const [bearing, range, alt, military, interesting, op_idx, tg_idx, tc_idx, mlat] = points[i]
     const [x, y, z] = toWorld(bearing, range, alt, altScale, curveMode)
     positions[i * 3]     = x
     positions[i * 3 + 1] = y
     positions[i * 3 + 2] = z
 
     let col
-    if (colorMode === 'altitude') {
+    if (colorMode === 'source') {
+      col = mlat ? C_TRAIL.mlat : C_STANDARD
+    } else if (colorMode === 'altitude') {
       col = altColor(alt)
     } else if (colorMode === 'operator') {
       col = (op_idx != null && op_idx < 10) ? C_OP_PALETTE[op_idx] : C_OP_OTHER
@@ -167,6 +165,7 @@ function buildPoints(points, colorMode, altScale, curveMode) {
       col = (tg_idx != null && tg_idx < 8) ? C_TG_PALETTE[tg_idx] : C_TG_OTHER
     } else {
       col = military    ? C_MILITARY
+          : mlat        ? C_TRAIL.mlat
           : interesting ? C_INTERESTING
           : C_STANDARD
     }
@@ -218,6 +217,14 @@ function pointColor(obj, colorMode, operators = [], typeCodes = []) {
 }
 
 // Build merged LineSegments for all live aircraft trails
+function sampleColor(record, mode, mlat, operators, types) {
+  if (mode === 'source') return mlat ? C_TRAIL.mlat : C_STANDARD
+  if (mode === 'tag' && !record.acas && !record.military) {
+    return mlat ? C_TRAIL.mlat : record.interesting ? C_INTERESTING : C_STANDARD
+  }
+  return pointColor(record, mode, operators, types)
+}
+
 function buildTrails(trails, colorMode, operators, typeCodes, altScale, curveMode) {
   let totalSegs = 0
   for (const pts of Object.values(trails)) {
@@ -234,8 +241,8 @@ function buildTrails(trails, colorMode, operators, typeCodes, altScale, curveMod
   let idx = 0
   for (const pts of Object.values(trails)) {
     if (pts.length < 2) continue
-    // For non-altitude modes, one colour per aircraft (from last point)
-    const acCol = colorMode !== 'altitude' ? pointColor(pts[pts.length - 1], colorMode, operators, typeCodes) : null
+    const variable = ['altitude', 'source', 'tag'].includes(colorMode)
+    const acCol = variable ? null : pointColor(pts.at(-1), colorMode, operators, typeCodes)
 
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i], b = pts[i + 1]
@@ -245,9 +252,9 @@ function buildTrails(trails, colorMode, operators, typeCodes, altScale, curveMod
       const [x1, y1, z1] = toWorld(b.bearing, b.range, b.alt ?? 0, altScale, curveMode)
       // Altitude mode: colour each vertex by its own altitude (gradient along trail).
       // _altColorBuf is shared — capture A's rgb before calling altColor again for B.
-      const colA = colorMode === 'altitude' ? altColor(a.alt ?? 0) : acCol
+      const colA = colorMode === 'altitude' ? altColor(a.alt ?? 0) : acCol ?? sampleColor(a, colorMode, a.mlat, operators, typeCodes)
       const rA = colA.r, gA = colA.g, bA = colA.b
-      const colB = colorMode === 'altitude' ? altColor(b.alt ?? 0) : acCol
+      const colB = colorMode === 'altitude' ? altColor(b.alt ?? 0) : acCol ?? sampleColor(b, colorMode, b.mlat, operators, typeCodes)
       positions[idx * 6]     = x0; positions[idx * 6 + 1] = y0; positions[idx * 6 + 2] = z0
       positions[idx * 6 + 3] = x1; positions[idx * 6 + 4] = y1; positions[idx * 6 + 5] = z1
       colors[idx * 6]     = rA;    colors[idx * 6 + 1] = gA;    colors[idx * 6 + 2] = bA
@@ -279,7 +286,7 @@ function buildLiveDots(trails, colorMode, operators, typeCodes, altScale, curveM
     positions[i * 3 + 1] = y
     positions[i * 3 + 2] = z
     const col = colorMode === 'altitude' ? altColor(last.alt ?? 0)
-              : pointColor(last, colorMode, operators, typeCodes)
+              : sampleColor(last, colorMode, last.mlat, operators, typeCodes)
     colors[i * 3]     = col.r
     colors[i * 3 + 1] = col.g
     colors[i * 3 + 2] = col.b
@@ -293,6 +300,33 @@ function buildLiveDots(trails, colorMode, operators, typeCodes, altScale, curveM
 }
 
 // Opaque earth sphere for curved mode — occludes aircraft/coastline behind the horizon.
+// Reuse GPU buffers while the layer fits. Grow on demand and limit drawing to valid vertices.
+function updateLiveLayer(ref, key, next) {
+  const current = ref[key]
+  const count = next?.geometry.attributes.position.count ?? 0
+  if (current && next && current.geometry.attributes.position.count >= count) {
+    for (const attr of ['position', 'color']) {
+      const target = current.geometry.attributes[attr]
+      target.array.set(next.geometry.attributes[attr].array)
+      target.needsUpdate = true
+    }
+    current.geometry.setDrawRange(0, count)
+    current.material.copy(next.material)
+    next.geometry.dispose()
+    next.material.dispose()
+    return
+  }
+  if (current) {
+    ref.scene.remove(current)
+    current.geometry.dispose()
+    current.material.dispose()
+  }
+  if (next) {
+    next.frustumCulled = false
+    ref.scene.add(next)
+  }
+  ref[key] = next
+}
 // R_eff matches the coordinate system: receiver at y=0, earth centre at y=-R_eff.
 // polygonOffset pushes it fractionally behind terrain/grid at the same depth.
 function buildEarthSphere(altScale) {
@@ -448,33 +482,15 @@ const TRAIL_INTERVAL_S   = 5              // one interpolated dot every 5 real s
 const TRAIL_DOTS_PER_AC  = TRAIL_DURATION_S / TRAIL_INTERVAL_S   // = 96
 const TL_MAX_TRAIL_DOTS  = TL_MAX_AC * TRAIL_DOTS_PER_AC
 const TL_SPEEDS          = [60, 120, 300, 600]
-const TL_GAP_S           = 180             // gap > 3 min → stop trail, hide aircraft
 // Background colour to fade trail dots toward (matches scene background #0b0c10)
 const TL_BG_R = 11 / 255, TL_BG_G = 12 / 255, TL_BG_B = 16 / 255
 
-function tlTrackMatchesFilter(track, filterOp, filterTc, filterTg, filterMlat) {
-  if (filterMlat && !track.mlat) return false
-  if (filterOp  && track.operator  !== filterOp)  return false
-  if (filterTc  && track.type_code !== filterTc)  return false
-  if (filterTg) {
-    const tgIdx = TYPE_GROUPS.findIndex(g => g.value === filterTg)
-    if (tgIdx >= 0 && track.tg_idx !== tgIdx) return false
-  }
-  return true
-}
-
-function lerpBearing(b0, b1, alpha) {
-  let d = b1 - b0
-  if (d >  180) d -= 360
-  if (d < -180) d += 360
-  return (b0 + alpha * d + 360) % 360
-}
 
 // Binary search: index i where points[i][0] <= dt < points[i+1][0]
-// Returns -1 if before first point, points.length-2 if at/after last
+// Returns -1 if before first point, points.length-1 if at/after last
 function findSegIdx(points, dt) {
   if (dt < points[0][0])                      return -1
-  if (dt >= points[points.length - 1][0])     return points.length - 2
+  if (dt >= points.at(-1)[0]) return points.length - 1
   let lo = 0, hi = points.length - 2
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1
@@ -488,7 +504,7 @@ function tlFormatTime(startTs, dt) {
   const d = new Date((startTs + dt) * 1000)
   const hh = String(d.getUTCHours()).padStart(2, '0')
   const mm = String(d.getUTCMinutes()).padStart(2, '0')
-  return `${hh}:${mm} UTC`
+  return `${hh}:${mm}:${String(d.getUTCSeconds()).padStart(2, '0')} UTC`
 }
 
 function tlDefaultDate() {
@@ -497,135 +513,81 @@ function tlDefaultDate() {
   return d.toISOString().slice(0, 10)
 }
 
-// Filter live trails dict to the active filter set.
-// ICAO is the most specific filter and takes precedence over all others.
-// Returns a new object (does not mutate trails).
-function _filterTrails(trails, { selectedIcao, mlatOnly, militaryOnly, selectedOperator, selectedTypeCode, selectedTypeGroup }) {
-  if (selectedIcao) {
-    return Object.fromEntries(Object.entries(trails).filter(([icao]) => icao === selectedIcao))
-  }
-  let filtered = trails
-  if (mlatOnly) {
-    filtered = Object.fromEntries(Object.entries(filtered).filter(([, pts]) =>
-      pts.length > 0 && pts[pts.length - 1].mlat))
-  }
-  if (militaryOnly) {
-    filtered = Object.fromEntries(Object.entries(filtered).filter(([, pts]) =>
-      pts.length > 0 && pts[pts.length - 1].military))
-  }
-  if (selectedOperator) {
-    filtered = Object.fromEntries(Object.entries(trails).filter(([, pts]) =>
-      pts.length > 0 && pts[pts.length - 1].operator === selectedOperator))
-  } else if (selectedTypeCode) {
-    filtered = Object.fromEntries(Object.entries(trails).filter(([, pts]) =>
-      pts.length > 0 && pts[pts.length - 1].type_code === selectedTypeCode))
-  } else if (selectedTypeGroup) {
-    const grp = TYPE_GROUPS.find(g => g.value === selectedTypeGroup)
-    if (grp) {
-      filtered = Object.fromEntries(Object.entries(trails).filter(([, pts]) => {
-        if (!pts.length) return false
-        const last = pts[pts.length - 1]
-        return grp.category
-          ? last.type_category?.startsWith(grp.category)
-          : grp.types.includes(last.type_code)
-      }))
+function _filterTrails(trails, filters, limit) {
+  const filtered = {}
+  for (const [icao, pts] of Object.entries(trails)) {
+    if (!pts.length || !matchesAircraft({ ...pts.at(-1), icao }, filters)) continue
+    // Only show the contiguous matching suffix. Never bridge a filtered segment.
+    let start = pts.length
+    while (start > 0 && pts.length - start < limit) {
+      const p = pts[start - 1]
+      if (!matchesPosition(filters, p.alt, p.range, p.mlat, p.bearing)) break
+      start--
     }
+    if (start < pts.length) filtered[icao] = start ? pts.slice(start) : pts
   }
   return filtered
 }
 
-function CoverageLegend({ colorMode, isTgMode, isTagMode, isOpMode, operators, typeCodes,
-                          selectedOperator, selectedTypeGroup, selectedTypeCode,
-                          militaryOnly, mlatOnly, altScale, curveMode }) {
-  return (
-    <div className={styles.legend}>
-      {isTgMode && !(selectedTypeGroup || selectedTypeCode) && !(militaryOnly || mlatOnly) ? (
-        <>
-          {TYPE_GROUPS.map((g) => (
-            <span key={g.value} className={styles.legendItem}>
-              <span className={styles.dot} style={{ background: g.color }} />{g.label}
-            </span>
-          ))}
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: TYPE_GROUP_OTHER_COLOR }} />Other</span>
-        </>
-      ) : isTgMode && (militaryOnly || mlatOnly) && !(selectedTypeGroup || selectedTypeCode) ? (
-        <>
-          {typeCodes.map((tc, i) => (
-            <span key={tc} className={styles.legendItem}>
-              <span className={styles.dot} style={{ background: NAMED_PALETTE[i] }} />{tc}
-            </span>
-          ))}
-          {typeCodes.length > 0 && (
-            <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#484f58' }} />Other</span>
-          )}
-        </>
-      ) : isTgMode && (selectedTypeGroup || selectedTypeCode) ? (
-        <>
-          {operators.map((op, i) => (
-            <span key={op} className={styles.legendItem}>
-              <span className={styles.dot} style={{ background: NAMED_PALETTE[i] }} />{op}
-            </span>
-          ))}
-          {operators.length > 0 && (
-            <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#484f58' }} />Other</span>
-          )}
-        </>
-      ) : isTagMode ? (
-        <>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#bc8cff' }} />Military</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#d29922' }} />Interesting</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#3fb950' }} />Standard</span>
-        </>
-      ) : isOpMode ? (
-        <>
-          {selectedOperator ? (
-            <>
-              {typeCodes.map((tc, i) => (
-                <span key={tc} className={styles.legendItem}>
-                  <span className={styles.dot} style={{ background: NAMED_PALETTE[i] }} />{tc}
-                </span>
-              ))}
-              {typeCodes.length > 0 && (
-                <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#484f58' }} />Other</span>
-              )}
-            </>
-          ) : (
-            <>
-              {operators.map((op, i) => (
-                <span key={op} className={styles.legendItem}>
-                  <span className={styles.dot} style={{ background: NAMED_PALETTE[i] }} />{op}
-                </span>
-              ))}
-              {operators.length > 0 && (
-                <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#484f58' }} />Other</span>
-              )}
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#3fb950' }} />Low ({`<${ALT_SCALE_FT / 3000 | 0}k ft`})</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#d29922' }} />Mid</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#388bfd' }} />High</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{ background: '#bc8cff' }} />{`>${Math.round(ALT_SCALE_FT * 0.67 / 1000)}k ft`}</span>
-        </>
-      )}
-      <span className={styles.legendItem} style={{ marginLeft: 'auto', color: '#484f58' }}>
-        rings = 50 nm · vertical ×{altScale}{curveMode ? ' · curved' : ''} · trails = live aircraft
-      </span>
-    </div>
-  )
+function CoverageLegend({ mode, operators, typeCodes, altScale, curveMode, onSelect }) {
+  const named = mode === 'operator' || mode === 'type_code'
+  const entries = named
+    ? (mode === 'operator' ? operators : typeCodes).map((label,i) => [label, NAMED_PALETTE[i]])
+    : mode === 'type_group' ? TYPE_GROUPS.map(g => [g.label, g.color])
+    : mode === 'source' ? [['Direct ADS-B','#3fb950'],['MLAT','#388bfd']]
+    : mode === 'tag' ? [['ACAS (live)','#f85149'],['Military','#bc8cff'],['MLAT','#388bfd'],['Interesting','#d29922'],['Standard','#3fb950']] : []
+  return <div className={styles.legend}>
+    {mode === 'altitude' && <span className={styles.gradient}>0 · 15k · 30k · 45k+ ft</span>}
+    {entries.map(([label,color],i) => {
+      const content = <><span className={styles.dot} style={{ background: color }}/>{label}</>
+      return mode === 'tag' || mode === 'source' ? <span key={label} className={styles.legendItem}>{content}</span>
+        : <button key={label} className={styles.legendItem} title={'Isolate ' + label}
+          onClick={() => onSelect(mode === 'type_group' ? {group:TYPE_GROUPS[i].value,type:''}
+            : mode === 'operator' ? {operator:label} : {type:label,group:''})}>{content}</button>
+    })}
+    {(named || mode === 'type_group') && <span className={styles.legendItem}>
+      <span className={styles.dot} style={{background:named ? '#484f58' : TYPE_GROUP_OTHER_COLOR}}/>Other</span>}
+    <span>50 nm rings · vertical ×{altScale}{curveMode && ' · curved'}</span>
+  </div>
 }
 
 const DAY_OPTIONS      = [{ label: '24h', value: 1 }, { label: '7d', value: 7 }, { label: '30d', value: 30 }, { label: '90d', value: 90 }]
 const MAX_POINT_OPTIONS = [50000, 100000, 200000, 500000]
 const DEFAULT_MAX_POINTS = 50000
 
-export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
+export default function CoveragePage({ aircraft = [], initialIcao = '', connected = true }) {
   const mountRef    = useRef(null)
   const sceneRef    = useRef(null)   // { scene, camera, renderer, controls, pointsObj, trailsObj, liveDotsObj }
-  const dataRef     = useRef([])     // raw fetched points (unfiltered)
-  const pendingRef  = useRef(null)   // points waiting to render after 'rendering' phase
+  const [history, setHistory] = useState(null)
+  const [previous, setPrevious] = useState(null)
+  const [analysis, setAnalysis] = useState('')
+  const [drawer, setDrawer] = useState('')
+  const [terrain, setTerrain] = useState(null)
+  const [layerWarnings, setLayerWarnings] = useState({})
+  const [terrainError, setTerrainError] = useState('')
+  const [envelope, setEnvelope] = useState([])
+  const [filters, setFilters] = useState({...emptyFilters, icao:initialIcao})
+  const [options, setOptions] = useState({})
+  const [stale, setStale] = useState(false)
+  useEffect(() => {
+    setStale(false)
+    const timer = setTimeout(() => setStale(true), MAX_TRAIL_GAP_S * 1000)
+    return () => clearTimeout(timer)
+  }, [aircraft])
+  const [liveStats, setLiveStats] = useState('')
+  const [replayLabel, setReplayLabel] = useState('')
+  const [dotSize, setDotSize] = useState(5)
+  const [opacity, setOpacity] = useState(0.8)
+  const [pointSize, setPointSize] = useState(0)
+  const [periodEnd, setPeriodEnd] = useState('')
+  const [refresh, setRefresh] = useState(0)
+  const [backfill, setBackfill] = useState(0)
+  const selectIcao = useCallback(icao => setFilters(f => ({...f,icao})), [])
+  const replayCount = useRef(null)
+  const restartRef = useRef(null)
+  const requestRef = useRef(null)
+  const loopRef = useRef(null)
+  const filterRef = useRef(filters)
   const trailsRef   = useRef({})     // live trail buffer: { icao: [{bearing,range,alt,...}] }
 
   const [terrainEnabled, setTerrainEnabled] = useState(true)
@@ -641,21 +603,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
   const [maxPoints,    setMaxPoints]    = useState(DEFAULT_MAX_POINTS)
   const [colorMode,    setColorMode]    = useState('type_group')
   const [showMode,     setShowMode]     = useState('both')  // 'both' | 'live' | 'history'
-  const [loadingPhase, setLoadingPhase] = useState(null)  // null | 'fetching' | 'rendering'
+  const [loadingPhase, setLoadingPhase] = useState(null)
   const [error,        setError]        = useState(null)
-  const [fetchedN,     setFetchedN]     = useState(0)
-  const [shownN,       setShownN]       = useState(0)
+
   const [operators,    setOperators]    = useState([])
   const [typeCodes,    setTypeCodes]    = useState([])
-  const allOperatorsRef = useRef([])   // full operator list from options endpoint; drives datalist
-  const [selectedOperator,  setSelectedOperator]  = useState('')
-  const [opInput,           setOpInput]           = useState('')
-  const [selectedTypeGroup, setSelectedTypeGroup] = useState('')  // TYPE_GROUPS value
-  const [selectedTypeCode,  setSelectedTypeCode]  = useState('')  // exact ICAO type code
-  const [tcInput,           setTcInput]           = useState('')
-  const allTypeCodesRef = useRef([])   // full type code list from options endpoint
-  const [selectedIcao,  setSelectedIcao]  = useState(initialIcao)
-  const [icaoInput,     setIcaoInput]     = useState('')
+
 
   const [showCoastline, setShowCoastline] = useState(true)
   const showCoastlineRef = useRef(true)  // avoids stale closure in fetch callback
@@ -685,32 +638,15 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
   const tlGeosRef      = useRef(null)   // { dotGeo, trailGeo, dotsObj, trailsObj }
   const tlScrubberRef  = useRef(null)   // range <input> DOM node
   const tlTimeLabelRef = useRef(null)   // time display <span> DOM node
-  const tlStartDtRef   = useRef(0)      // dt of first data point (scrubber start position)
+  const coastlineDataRef = useRef(null)
   const tlIsLiveRef    = useRef(true)   // mirrors tlIsLive for use in RAF/timeout closures
   const colorModeRef   = useRef('type_group')
   const tlActiveRef    = useRef(false)  // mirrors tlActive for use in non-reactive closures
   const tlOperatorsRef  = useRef([])   // top-10 operators from loaded timelapse window
   const tlTypeCodesRef  = useRef([])   // top-10 type codes from loaded timelapse window
-  // Filter refs — kept in sync with state so renderTlFrame ([] deps) can read them
-  const tlFilterOpRef   = useRef('')     // mirrors selectedOperator
-  const tlFilterTcRef   = useRef('')     // mirrors selectedTypeCode
-  const tlFilterTgRef   = useRef('')     // mirrors selectedTypeGroup
-  const tlFilterMlatRef = useRef(false)  // mirrors mlatOnly
-  const coastlineDataRef = useRef(null) // raw segments for coastline rebuild on mode change
-
-  // ── Filter state (military / mlat — fetch unsampled subset) ─────────
-  const [militaryOnly, setMilitaryOnly] = useState(false)
-  const [mlatOnly,     setMlatOnly]     = useState(false)
-
-  // Colour mode overrides when a filter narrows to one operator or one type:
-  //  operator selected → colour by type_code (fleet composition)
-  //  type filter active → colour by operator (which operators fly this type)
-  //  military/mlat filter active → colour by type_code (fewer aircraft, broad groups aren't useful)
-  const effectiveColorMode =
-    (colorMode === 'operator' && selectedOperator) ? 'type_code' :
-    (colorMode === 'type_group' && (selectedTypeGroup || selectedTypeCode)) ? 'operator' :
-    (colorMode === 'type_group' && (militaryOnly || mlatOnly)) ? 'type_code' :
-    colorMode
+  const needsHistory = !tlActive && showMode !== 'live'
+  const compare = analysis === 'Compare'
+  const needsLive = !tlActive && showMode !== 'history'
 
   // ── Receiver view state ──────────────────────────────────────────────
   const [receiverView,   setReceiverView]   = useState(false)
@@ -796,9 +732,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     controls.addEventListener('change', updateCompass)
     updateCompass()  // set correct initial rotation
 
-    let rafId
+    let rafId = 0
+    const invalidate = () => {
+      if (!rafId) rafId = requestAnimationFrame(animate)
+    }
     const animate = () => {
-      rafId = requestAnimationFrame(animate)
+      rafId = 0
       const rc = receiverCamRef.current
       if (rc) {
         // Receiver view: same altScale× coordinate space as aircraft and terrain.
@@ -818,36 +757,44 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       } else {
         controls.update()
       }
-      renderer.render(scene, camera)
+      renderer.render(scene, sceneRef.current?.viewCamera?.() ?? camera)
     }
-    animate()
+    controls.addEventListener('change', invalidate)
+    scene.addEventListener('childadded', invalidate)
+    scene.addEventListener('childremoved', invalidate)
+    invalidate()
 
-    const onResize = () => {
-      const w = container.clientWidth, h = container.clientHeight
-      camera.aspect = w / h
-      camera.updateProjectionMatrix()
-      renderer.setSize(w, h)
-    }
-    window.addEventListener('resize', onResize)
-
-    sceneRef.current = { scene, camera, renderer, controls, pointsObj: null, trailsObj: null, liveDotsObj: null, coastlineObj: null, airportsLargeObj: null, airportsMediumObj: null, terrainObjs: [], earthObj: null, altAxisObj: altAxis, gridObjs: initialGridObjs }
+    sceneRef.current = { invalidate, toWorld: (b,r,a) => toWorld(b,r,a,altScaleRef.current,curveModeRef.current), scene, camera, renderer, controls, pointsObj: null, trailsObj: null, liveDotsObj: null, coastlineObj: null, airportsLargeObj: null, airportsMediumObj: null, terrainObjs: [], earthObj: null, altAxisObj: altAxis, gridObjs: initialGridObjs }
 
     return () => {
       cancelAnimationFrame(rafId)
-      window.removeEventListener('resize', onResize)
+      rafId = -1
+      controls.removeEventListener('change', invalidate)
       controls.removeEventListener('change', updateCompass)
+      controls.dispose()
+      scene.removeEventListener('childadded', invalidate)
+      scene.removeEventListener('childremoved', invalidate)
+      scene.traverse(obj => {
+        obj.geometry?.dispose()
+        obj.material?.map?.dispose()
+        obj.material?.dispose()
+      })
       renderer.dispose()
       if (container.contains(renderer.domElement)) container.removeChild(renderer.domElement)
       sceneRef.current = null
     }
   }, [])
 
-  // ── Fetch coastline once, rebuild geometry when coordinate mode changes ─
+  const { preset, hover } = useCoverageScene(sceneRef, mountRef, aircraft, envelope, sceneVersion, selectIcao)
+  useEffect(() => {
+    sceneRef.current?.invalidate()
+  }, [showCoastline, showAirportsLarge, showAirportsMedium, terrainWire, receiverView, tlActive, sceneVersion])
+
   useEffect(() => {
     fetch('/api/coverage/coastline')
       .then(r => r.ok ? r.json() : null)
       .then(data => {
-        if (!data?.segments?.length) return
+        if (!data?.segments?.length) throw new Error()
         coastlineDataRef.current = data.segments   // store for rebuilds
         const ref = sceneRef.current
         if (!ref) return
@@ -857,7 +804,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         ref.scene.add(obj)
         ref.coastlineObj = obj
       })
-      .catch(() => {})  // coastline is optional — degrade silently
+      .catch(() => setLayerWarnings(w => ({...w, coast:true})))
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Fetch and render airports (large + medium fetched separately) ────
@@ -866,7 +813,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       fetch(`/api/coverage/airports?types=${types}`)
         .then(r => r.ok ? r.json() : null)
         .then(data => {
-          if (!data?.airports?.length) return
+          if (!data?.airports?.length) throw new Error()
           dataRef.current = data.airports   // store for rebuild on mode change
           const ref = sceneRef.current
           if (!ref) return
@@ -876,18 +823,15 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
           ref.scene.add(obj)
           ref[refKey] = obj
         })
-        .catch(() => {})
+        .catch(() => setLayerWarnings(w => ({...w, [types]:true})))
     }
     fetchLayer('large_airport',  'airportsLargeObj',  airportsLargeDataRef,  showAirportsLargeRef)
     fetchLayer('medium_airport', 'airportsMediumObj', airportsMediumDataRef, showAirportsMediumRef)
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Keep colorModeRef + filter refs in sync for the timelapse RAF loop ─
-  useEffect(() => { colorModeRef.current    = effectiveColorMode }, [effectiveColorMode])
-  useEffect(() => { tlFilterOpRef.current   = selectedOperator   }, [selectedOperator])
-  useEffect(() => { tlFilterTcRef.current   = selectedTypeCode   }, [selectedTypeCode])
-  useEffect(() => { tlFilterTgRef.current   = selectedTypeGroup  }, [selectedTypeGroup])
-  useEffect(() => { tlFilterMlatRef.current = mlatOnly           }, [mlatOnly])
+  useEffect(() => { colorModeRef.current    = colorMode }, [colorMode])
+  useEffect(() => { filterRef.current = filters }, [filters])
 
   // ── Sync coordinate params into refs, bump scene version ──
   // Must update refs BEFORE setSceneVersion so the redrawn scene sees new values.
@@ -984,20 +928,25 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       obj.traverse(child => { if (child.material) child.material.dispose() })
     }
     ref.terrainObjs = []
+    setTerrainError('')
     if (!showTerrain) {
+      setTerrainLoading(false)
+      setTerrain(null)
       terrainCenterElevMRef.current = 0
       return
     }
 
     // Single uniform grid — consistent resolution across full 400nm radius
     let cancelled = false
+    const controller = new AbortController()
     const localMeshes = []   // meshes added by this effect run, for cleanup on cancel
     ;(async () => {
       setTerrainLoading(true)
       try {
         const gridN = terrainHiRes ? 2048 : 512
-        const resp = await fetch(`/api/terrain/grid?radius_nm=400&grid_n=${gridN}&min_radius_nm=0`)
-        if (!resp.ok || cancelled) return
+        const resp = await fetch(`/api/terrain/grid?radius_nm=400&grid_n=${gridN}&min_radius_nm=0`, {signal:controller.signal})
+        if (cancelled) return
+        if (!resp.ok) throw new Error('Terrain unavailable')
         const buf = await resp.arrayBuffer()
         if (cancelled) return
         const r2 = sceneRef.current
@@ -1007,7 +956,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
           step_nm:   parseFloat(resp.headers.get('X-Step-Nm')),
           elevations: new Int16Array(buf),
         }
-        // Store center-cell elevation for receiver-view camera floor
+        setTerrain(data)
         const ci = Math.floor(data.grid_n / 2) * data.grid_n + Math.floor(data.grid_n / 2)
         terrainCenterElevMRef.current = Math.max(0, data.elevations[ci] ?? 0)
         const mesh = buildTerrainMesh(data, altScaleRef.current, curveModeRef.current, altScaleRef.current)
@@ -1016,13 +965,17 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         r2.terrainObjs.push(mesh)
         localMeshes.push(mesh)
       } catch {
-        // terrain is optional — degrade silently on download failure
+        if (!cancelled) {
+          setTerrain(null)
+          setTerrainError('Terrain unavailable')
+        }
       } finally {
         if (!cancelled) setTerrainLoading(false)
       }
     })()
     return () => {
       cancelled = true
+      controller.abort()
       // Remove any meshes added before cancellation
       const r2 = sceneRef.current
       for (const obj of localMeshes) {
@@ -1078,6 +1031,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         az: recvAzRef.current,
         el: recvElRef.current,
       }
+      ref.invalidate()
     }
     function onUp() { dragging = false }
 
@@ -1108,32 +1062,22 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     let di = 0   // dot vertex index
     let ti = 0   // trail segment index
 
-    const filterOp   = tlFilterOpRef.current
-    const filterTc   = tlFilterTcRef.current
-    const filterTg   = tlFilterTgRef.current
-    const filterMlat = tlFilterMlatRef.current
-
+    const filters = filterRef.current
     for (const track of data.tracks) {
-      if (!tlTrackMatchesFilter(track, filterOp, filterTc, filterTg, filterMlat)) continue
+      if (!matchesAircraft(track, filters)) continue
 
       const pts    = track.points
-      const lastPt = pts[pts.length - 1]
-      const si     = findSegIdx(pts, dt)
-      if (si < 0) continue                               // before this track starts
-      if (dt > lastPt[0] + TL_GAP_S) continue           // past end of track — aircraft gone
-
-      const p0 = pts[si], p1 = pts[Math.min(si + 1, pts.length - 1)]
-      if (p1[0] - p0[0] > TL_GAP_S) continue            // gap in data — don't show aircraft
-      // Clamp alpha to [0,1]: prevents extrapolation past the final sample
-      const alpha   = p0 === p1 ? 0 : Math.min(1, (dt - p0[0]) / (p1[0] - p0[0]))
-      const bearing = lerpBearing(p0[1], p1[1], alpha)
-      const range   = p0[2] + alpha * (p1[2] - p0[2])
-      const alt     = p0[3] + alpha * (p1[3] - p0[3])
-
+      if (dt < pts[0][0] || dt > pts.at(-1)[0]) continue
+      const si = findSegIdx(pts, dt)
+      const p0 = pts[si], p1 = pts[si + 1] ?? p0
+      const [, bearing, range, alt] = replayPosition(p0, p1, dt)
+      if (!matchesPosition(filters, alt, range, p0[4] ?? track.mlat, bearing)) continue
       if (di >= TL_MAX_AC) break
       const [x, y, z] = toWorld(bearing, range, alt, altScaleRef.current, curveModeRef.current)
       dp[di * 3] = x; dp[di * 3 + 1] = y; dp[di * 3 + 2] = z
-      const col = mode === 'altitude' ? altColor(alt) : pointColor(track, mode, tlOperatorsRef.current, tlTypeCodesRef.current)
+      const source = p0[4] ?? track.mlat
+      const col = mode === 'altitude' ? altColor(alt)
+        : sampleColor(track, mode, source, tlOperatorsRef.current, tlTypeCodesRef.current)
       dc[di * 3] = col.r; dc[di * 3 + 1] = col.g; dc[di * 3 + 2] = col.b
       di++
 
@@ -1142,7 +1086,6 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       // seamlessly. Each step emits one segment [prev, current]; interior points
       // are not duplicated in memory — they're computed and forwarded as "prev".
       const anchor = Math.floor(dt / TRAIL_INTERVAL_S) * TRAIL_INTERVAL_S
-      const acCol  = mode === 'altitude' ? null : pointColor(track, mode, tlOperatorsRef.current, tlTypeCodesRef.current)
       let sd = si
       let prevX = x, prevY = y, prevZ = z
       let prevFR = col.r, prevFG = col.g, prevFB = col.b   // lead is full brightness
@@ -1151,13 +1094,13 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         if (tDot < pts[0][0]) break                      // before track started
         while (sd > 0 && pts[sd][0] > tDot) sd--        // walk backward
         const q0 = pts[sd], q1 = pts[Math.min(sd + 1, pts.length - 1)]
-        if (q1[0] - q0[0] > TL_GAP_S) break             // gap — stop trail
-        const aD   = q0 === q1 ? 0 : Math.min(1, (tDot - q0[0]) / (q1[0] - q0[0]))
-        const bD   = lerpBearing(q0[1], q1[1], aD)
-        const rD   = q0[2] + aD * (q1[2] - q0[2])
-        const altD = q0[3] + aD * (q1[3] - q0[3])
+        const [, bD, rD, altD] = replayPosition(q0, q1, tDot)
+        if (!matchesPosition(filters, altD, rD, q0[4] ?? track.mlat, bD)) break
         const fade = 1 - (step * TRAIL_INTERVAL_S) / (TRAIL_DURATION_S + TRAIL_INTERVAL_S)
-        const cD   = mode === 'altitude' ? altColor(altD) : acCol
+        const cD = mode === 'altitude' ? altColor(altD)
+          : mode === 'tag' || mode === 'source'
+            ? sampleColor(track, mode, q0[4] ?? track.mlat, tlOperatorsRef.current, tlTypeCodesRef.current)
+            : col
         const [wx, wy, wz] = toWorld(bD, rD, altD, altScaleRef.current, curveModeRef.current)
         const fr = cD.r * fade + TL_BG_R * (1 - fade)
         const fg = cD.g * fade + TL_BG_G * (1 - fade)
@@ -1174,6 +1117,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       }
     }
 
+    if (replayCount.current) replayCount.current.textContent = di + (di === TL_MAX_AC ? '+' : '') + ' aircraft'
+    sceneRef.current?.invalidate()
     dotGeo.setDrawRange(0, di)
     dotGeo.attributes.position.needsUpdate = true
     dotGeo.attributes.color.needsUpdate    = true
@@ -1181,6 +1126,19 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     trailGeo.attributes.position.needsUpdate = true
     trailGeo.attributes.color.needsUpdate    = true
   }, [])  // all inputs via refs — no deps needed
+
+  const installReplay = useCallback(data => {
+    tlOperatorsRef.current = extendPalette([], data.tracks, 'operator')
+    tlTypeCodesRef.current = extendPalette([], data.tracks, 'type_code')
+    setOperators(tlOperatorsRef.current)
+    setTypeCodes(tlTypeCodesRef.current)
+    tlDataRef.current = data
+    tlCurrentDtRef.current = data.first
+    setReplayLabel(data.label)
+    Object.assign(tlScrubberRef.current, { min: data.first, max: data.last, value: data.first })
+    tlTimeLabelRef.current.textContent = tlFormatTime(data.start_ts, data.first)
+    renderTlFrame(data.first)
+  }, [renderTlFrame])
 
   // ── Timelapse: RAF animation loop ────────────────────────────────────
   const tlAnimate = useCallback((rafTs) => {
@@ -1191,7 +1149,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     if (tlLastRafRef.current !== null) {
       const realDt = (rafTs - tlLastRafRef.current) / 1000
       const newDt  = tlCurrentDtRef.current + realDt * tlSpeedRef.current
-      const maxDt  = data.end_ts - data.start_ts
+      const maxDt = data.last
       tlCurrentDtRef.current = Math.min(newDt, maxDt)
 
       // Update scrubber and time label via direct DOM (avoids React re-renders at 60fps)
@@ -1207,48 +1165,37 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         // the hires buffer first so each loop plays the latest accumulated data.
         tlLastRafRef.current = null
         if (tlRafRef.current) { cancelAnimationFrame(tlRafRef.current); tlRafRef.current = null }
-
-        const doRestart = (startDt, d) => {
-          if (!tlActiveRef.current || !tlPlayingRef.current) return
-          tlCurrentDtRef.current = startDt
-          tlStartDtRef.current   = startDt
-          if (tlScrubberRef.current) {
-            tlScrubberRef.current.min   = String(startDt)
-            tlScrubberRef.current.max   = String(d.end_ts - d.start_ts)
-            tlScrubberRef.current.value = String(startDt)
+        restartRef.current = setTimeout(async () => {
+          if (!tlPlayingRef.current || !tlActiveRef.current) return
+          if (tlIsLiveRef.current) {
+            const controller = new AbortController()
+            loopRef.current = controller
+            const end = Math.floor(Date.now() / 1000)
+            try {
+              const response = await fetch(`/api/coverage/timelapse_hires?start_ts=${end-86400}&end_ts=${end}`,
+                {signal:controller.signal})
+              if (!response.ok) throw new Error('Refresh failed')
+              const updated = replayWindow(await response.json())
+              if (controller.signal.aborted) return
+              if (!updated) throw new Error('Empty replay')
+              installReplay(updated)
+              setTlError(null)
+            } catch {
+              if (controller.signal.aborted) return
+              setTlError('Refresh failed · repeating previous buffer')
+            }
           }
-          if (tlTimeLabelRef.current)
-            tlTimeLabelRef.current.textContent = tlFormatTime(d.start_ts, startDt)
-          renderTlFrame(startDt)
+          if (!tlPlayingRef.current || !tlActiveRef.current) return
+          tlCurrentDtRef.current = tlDataRef.current.first
           tlLastRafRef.current = null
           tlRafRef.current = requestAnimationFrame(tlAnimate)
-        }
-
-        setTimeout(() => {
-          if (!tlActiveRef.current || !tlPlayingRef.current) return
-          if (tlIsLiveRef.current) {
-            const end   = Math.floor(Date.now() / 1000)
-            const start = end - 86400
-            fetch(`/api/coverage/timelapse_hires?start_ts=${start}&end_ts=${end}`)
-              .then(r => r.json())
-              .then(freshData => {
-                const minDt = freshData.tracks.length > 0
-                  ? freshData.tracks.reduce((m, t) => Math.min(m, t.points[0]?.[0] ?? 0), Infinity)
-                  : tlStartDtRef.current
-                tlDataRef.current = freshData
-                doRestart(minDt, freshData)
-              })
-              .catch(() => doRestart(tlStartDtRef.current, tlDataRef.current))
-          } else {
-            doRestart(tlStartDtRef.current, tlDataRef.current)
-          }
         }, 1500)
         return
       }
     }
     tlLastRafRef.current = rafTs
     tlRafRef.current = requestAnimationFrame(tlAnimate)
-  }, [renderTlFrame])
+  }, [renderTlFrame, installReplay])
 
   // ── Timelapse: activate / deactivate ────────────────────────────────
   useEffect(() => {
@@ -1286,11 +1233,14 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       const trailsObj = new THREE.LineSegments(trailGeo, new THREE.LineBasicMaterial({
         vertexColors: true,
       }))
+      ref.replayDotsObj = dotsObj
+      dotsObj.frustumCulled = trailsObj.frustumCulled = false
       ref.scene.add(dotsObj)
       ref.scene.add(trailsObj)
       tlGeosRef.current = { dotGeo, trailGeo, dotsObj, trailsObj }
     } else {
       // Stop playback and dispose scene objects
+      ref.replayDotsObj = null
       tlPlayingRef.current = false
       setTlPlaying(false)
       if (tlRafRef.current) { cancelAnimationFrame(tlRafRef.current); tlRafRef.current = null }
@@ -1319,6 +1269,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     } else {
       if (tlRafRef.current) { cancelAnimationFrame(tlRafRef.current); tlRafRef.current = null }
     }
+    return () => {
+      tlPlayingRef.current = false
+      loopRef.current?.abort()
+      clearTimeout(restartRef.current)
+      cancelAnimationFrame(tlRafRef.current)
+    }
   }, [tlPlaying, tlAnimate])
 
   // ── Timelapse: shared fetch helper ───────────────────────────────────
@@ -1328,40 +1284,28 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     setTlPlaying(false)
     tlPlayingRef.current = false
     tlCurrentDtRef.current = 0
-    fetch(url)
-      .then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.detail)))
-      .then(data => {
-        // Find the earliest dt across all tracks so the scrubber starts at first data.
-        // Avoid Math.min(...spread) — V8 has a ~65k argument limit that large timelapse
-        // datasets can exceed, throwing a RangeError.
-        const minDt = data.tracks.reduce((min, t) => {
-          const ts = t.points[0]?.[0] ?? 0
-          return ts < min ? ts : min
-        }, data.tracks.length > 0 ? (data.tracks[0].points[0]?.[0] ?? 0) : 0)
-        // Compute top-10 operators and type codes from this timelapse window
-        const tlOpCounts = {}, tlTcCounts = {}
-        for (const t of data.tracks) {
-          if (t.operator)  tlOpCounts[t.operator]  = (tlOpCounts[t.operator]  || 0) + 1
-          if (t.type_code) tlTcCounts[t.type_code] = (tlTcCounts[t.type_code] || 0) + 1
-        }
-        tlOperatorsRef.current = Object.entries(tlOpCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([op]) => op)
-        tlTypeCodesRef.current = Object.entries(tlTcCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([tc]) => tc)
-
-        tlDataRef.current        = data
-        tlStartDtRef.current     = minDt
-        tlCurrentDtRef.current   = minDt
-        if (tlScrubberRef.current) {
-          tlScrubberRef.current.min   = String(minDt)
-          tlScrubberRef.current.max   = String(data.end_ts - data.start_ts)
-          tlScrubberRef.current.value = String(minDt)
-        }
-        if (tlTimeLabelRef.current)
-          tlTimeLabelRef.current.textContent = tlFormatTime(data.start_ts, minDt)
-        renderTlFrame(minDt)
-        setTlLoading(false)
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    tlDataRef.current = null
+    setReplayLabel('')
+    if (replayCount.current) replayCount.current.textContent = ''
+    if (tlTimeLabelRef.current) tlTimeLabelRef.current.textContent = '--:-- UTC'
+    const geometry = tlGeosRef.current
+    geometry?.dotGeo.setDrawRange(0, 0)
+    geometry?.trailGeo.setDrawRange(0, 0)
+    sceneRef.current?.invalidate()
+    fetch(url, {signal:controller.signal})
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+      .then(raw => {
+        if (controller.signal.aborted) return
+        const data = replayWindow(raw)
+        if (!data) throw new Error('No replay positions in this window')
+        installReplay(data)
       })
-      .catch(e => { setTlError(String(e)); setTlLoading(false) })
-  }, [renderTlFrame])
+      .catch(e => { if (!controller.signal.aborted) setTlError(e.message) })
+      .finally(() => { if (!controller.signal.aborted) setTlLoading(false) })
+  }, [installReplay])
 
   // Load high-resolution data for the last 24 hours (in-memory buffer)
   const loadHires = useCallback(() => {
@@ -1384,7 +1328,13 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
   // Auto-load hires when timelapse is activated
   useEffect(() => {
     if (tlActive) loadHires()
-  }, [tlActive])  // eslint-disable-line react-hooks/exhaustive-deps
+    else setReplayLabel('')
+    return () => requestRef.current?.abort()
+  }, [tlActive, loadHires])
+
+  useEffect(() => {
+    if (tlActive) renderTlFrame(tlCurrentDtRef.current)
+  }, [filters, colorMode, sceneVersion, tlActive, renderTlFrame])
 
   // ── Timelapse: scrubber seek ─────────────────────────────────────────
   const handleScrub = useCallback((e) => {
@@ -1395,103 +1345,83 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     if (!tlPlayingRef.current) renderTlFrame(tlCurrentDtRef.current)
   }, [renderTlFrame])
 
-  // ── Replace the point cloud in the scene ────────────────────────────
-  const redraw = useCallback((points, mode, show) => {
+  // Use one timestamp for adjacent periods. Fetch sequentially to limit database load.
+  useEffect(() => {
+    setHistory(null)
+    setPrevious(null)
+    setError(null)
+    setLoadingPhase(null)
+    if (!needsHistory) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const params = coverageParams(filters, days, maxPoints)
+    if (compare && periodEnd) params.set('anchor_ts', Math.floor(Date.parse(periodEnd + 'T00:00:00Z') / 1000))
+    async function readWindow(offset) {
+      params.set('offset_days', offset)
+      const response = await fetch('/api/coverage/points?' + params, {signal})
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => ({}))).detail
+        throw new Error(typeof detail === 'string' ? detail : 'Coverage request failed (' + response.status + ')')
+      }
+      return response.json()
+    }
+    setLoadingPhase('fetching')
+    const timer = setTimeout(async () => {
+      try {
+        const current = await readWindow(0)
+        if (signal.aborted) return
+        if (current.anchor_ts) params.set('anchor_ts', current.anchor_ts)
+        const prior = compare ? await readWindow(days) : null
+        if (signal.aborted) return
+        setOperators(current.operators ?? [])
+        setTypeCodes(current.type_codes ?? [])
+        setHistory(current)
+        setPrevious(prior?.points ?? null)
+      } catch (err) {
+        if (!signal.aborted) setError(err.message)
+      } finally {
+        if (!signal.aborted) setLoadingPhase(null)
+      }
+    }, 250)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [needsHistory, compare, filters, days, maxPoints, refresh, periodEnd])
+
+  useEffect(() => {
     const ref = sceneRef.current
     if (!ref) return
-
-    // Live-only: remove historical points and bail out
-    if (show === 'live') {
-      if (ref.pointsObj) {
-        ref.scene.remove(ref.pointsObj)
-        ref.pointsObj.geometry.dispose()
-        ref.pointsObj.material.dispose()
-        ref.pointsObj = null
-      }
-      setShownN(0)
-      return
-    }
-
-    setShownN(points.length)
-
-    if (ref.pointsObj) {
-      ref.scene.remove(ref.pointsObj)
-      ref.pointsObj.geometry.dispose()
-      ref.pointsObj.material.dispose()
-    }
-    if (points.length === 0) { ref.pointsObj = null; return }
-    const obj = buildPoints(points, mode, altScaleRef.current, curveModeRef.current)
-    ref.scene.add(obj)
+    ref.historyPoints = history?.points
+    if (!history?.points.length || !needsHistory) return
+    const obj = buildPoints(history.points, colorMode, altScaleRef.current, curveModeRef.current)
     ref.pointsObj = obj
-    if (tlActiveRef.current) obj.visible = false   // keep hidden if timelapse is active
-  }, [])
-
-  // ── Fetch when days / maxPoints / militaryOnly / selectedOperator changes ──
-  useEffect(() => {
-    let cancelled = false
-    setLoadingPhase('fetching')
-    setError(null)
-
-    const milParam  = militaryOnly ? '&military=true' : ''
-    const mlatParam = mlatOnly     ? '&mlat=true'     : ''
-    const opParam   = selectedOperator ? `&operator=${encodeURIComponent(selectedOperator)}` : ''
-    const icaoParam = selectedIcao     ? `&icao=${encodeURIComponent(selectedIcao)}`         : ''
-    let typeParam = ''
-    if (selectedTypeCode) {
-      typeParam = `&type_codes=${encodeURIComponent(selectedTypeCode)}`
-    } else if (selectedTypeGroup) {
-      const grp = TYPE_GROUPS.find(g => g.value === selectedTypeGroup)
-      if (grp) {
-        typeParam = grp.category
-          ? `&type_category_prefix=${encodeURIComponent(grp.category)}`
-          : `&type_codes=${encodeURIComponent(grp.types.join(','))}`
-      }
+    ref.scene.add(obj)
+    return () => {
+      ref.scene.remove(obj)
+      obj.geometry.dispose()
+      obj.material.dispose()
+      ref.pointsObj = null
     }
-    fetch(`/api/coverage/points?days=${days}&max_points=${maxPoints}${milParam}${mlatParam}${opParam}${typeParam}${icaoParam}`)
-      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(({ points, operators: ops, type_codes: tcs, type_groups: tgs }) => {
-        if (cancelled) return
-        pendingRef.current = { points, ops, tgs }
-        setFetchedN(points.length)
-        setOperators(ops ?? [])
-        setTypeCodes(tcs ?? [])
-        // Transition to 'rendering' so React can paint the "Building scene…" message
-        // before the synchronous buffer-build blocks the main thread.
-        setLoadingPhase('rendering')
-      })
-      .catch(e => { if (!cancelled) { setLoadingPhase(null); setError(e.message) } })
+  }, [history, colorMode, needsHistory, sceneVersion])
 
-    return () => { cancelled = true }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days, maxPoints, militaryOnly, mlatOnly, selectedOperator, selectedTypeGroup, selectedTypeCode, selectedIcao])
-
-  // ── After 'rendering' phase is painted, do the expensive buffer build ──
   useEffect(() => {
-    if (loadingPhase !== 'rendering') return
-    const pending = pendingRef.current
-    if (!pending) return
+    const ref = sceneRef.current
+    if (!ref?.pointsObj) return
+    const n = history.points.length
+    ref.pointsObj.material.opacity = opacity
+    ref.pointsObj.material.size = pointSize || (n < 500 ? 4 : n < 3000 ? 2.5 : 1.5)
+    ref.invalidate()
+  }, [history, colorMode, needsHistory, sceneVersion, opacity, pointSize])
 
-    const id = setTimeout(() => {
-      dataRef.current = pending.points
-      redraw(pending.points, effectiveColorMode, showMode)
-      setLoadingPhase(null)
-    }, 30)   // 30 ms gives React time to paint the "Building scene…" message
-
-    return () => clearTimeout(id)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingPhase])
-
-  // ── Re-colour / re-filter from stored data (no fetch) ───────────────
   useEffect(() => {
-    if (dataRef.current.length) redraw(dataRef.current, effectiveColorMode, showMode)
-  }, [colorMode, effectiveColorMode, showMode, sceneVersion, redraw])
+    if (!analysis || !history) setEnvelope([])
+  }, [analysis, history])
 
   // ── Backfill trailsRef from hires buffer on first load ──────────────
   // Pre-populates trails so the live view shows history from server start,
   // not just from when this browser tab was opened.
   // Retries once after 5 s in case the buffer is still warming up at startup.
   useEffect(() => {
-    if (showMode === 'history') return
+    if (!needsLive) return
+    const controller = new AbortController()
     let retryId = null
 
     function applyHires(data, start) {
@@ -1501,13 +1431,13 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       for (const track of data.tracks) {
         if (!track.points?.length) continue
         count++
-        const pts = track.points.map(([dt, bearing, range, alt]) => ({
+        const pts = track.points.map(([dt, bearing, range, alt, source]) => ({
           bearing,
           range,
           alt,
           ts:          start + dt,
           military:    track.military,
-          mlat:        track.mlat,
+          mlat:        Boolean(source ?? track.mlat),
           interesting: track.interesting,
           acas:        false,
           type_code:   track.type_code,
@@ -1528,45 +1458,48 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
           }
         }
       }
+      if (count) setBackfill(v => v + 1)
       return count
     }
 
     function doFetch() {
       const end   = Math.floor(Date.now() / 1000)
       const start = end - 3600
-      return fetch(`/api/coverage/timelapse_hires?start_ts=${start}&end_ts=${end}`)
+      return fetch(`/api/coverage/timelapse_hires?start_ts=${start}&end_ts=${end}`, {signal:controller.signal})
         .then(r => r.ok ? r.json() : null)
         .then(data => applyHires(data, start))
         .catch(() => 0)
     }
 
     doFetch().then(count => {
-      if (count === 0) {
+      if (!controller.signal.aborted && count === 0) {
         retryId = setTimeout(() => doFetch(), 5000)
       }
     })
 
-    return () => { if (retryId) clearTimeout(retryId) }
-  }, [])  // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { controller.abort(); clearTimeout(retryId) }
+  }, [needsLive])
 
   // ── Accumulate live aircraft trails ─────────────────────────────────
   useEffect(() => {
     const ref = sceneRef.current
     if (!ref) return
 
-    // History-only: remove live layers and bail out
-    if (showMode === 'history') {
+    // Hide any old positions as soon as the feed becomes unavailable.
+    if (!needsLive || !connected || stale) {
+      ref.liveDotIcaos = []
       if (ref.trailsObj)   { ref.scene.remove(ref.trailsObj);   ref.trailsObj.geometry.dispose();   ref.trailsObj.material.dispose();   ref.trailsObj = null }
       if (ref.liveDotsObj) { ref.scene.remove(ref.liveDotsObj); ref.liveDotsObj.geometry.dispose(); ref.liveDotsObj.material.dispose(); ref.liveDotsObj = null }
       return
     }
 
-    if (!aircraft.length) return
 
     const trails = trailsRef.current
 
     // Remove departed aircraft
-    const activeSet = new Set(aircraft.map(ac => ac.icao))
+    const activeSet = new Set(aircraft.filter(ac => ac.bearing_deg != null && ac.range_nm != null &&
+      ac.altitude != null && (ac.pos_global || isMlatPosition(ac) || ac.pos_confident) &&
+      (ac.last_pos_age == null || ac.last_pos_age <= MAX_TRAIL_GAP_S)).map(ac => ac.icao))
     for (const icao of Object.keys(trails)) {
       if (!activeSet.has(icao)) delete trails[icao]
     }
@@ -1574,17 +1507,16 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
     // Append new positions
     const nowS = Date.now() / 1000
     for (const ac of aircraft) {
-      if (ac.bearing_deg == null || ac.range_nm == null || ac.altitude == null) continue
-      if (!(ac.pos_global || ac.mlat || ac.pos_confident)) continue
+      if (!activeSet.has(ac.icao)) continue
       if (!trails[ac.icao]) trails[ac.icao] = []
       const trail = trails[ac.icao]
+      const mlatPosition = isMlatPosition(ac)
 
-      // If this aircraft has been without position for a while, start a new trail segment.
-      if (ac.last_pos_age != null && ac.last_pos_age > MAX_TRAIL_GAP_S) trail.length = 0
-
-      let last = trail[trail.length - 1]
-      // Skip if position hasn't moved meaningfully (avoids duplicate points for stationary aircraft)
-      if (last &&
+      const last = trail.at(-1)
+      if (last && last.alt === ac.altitude && !!last.mlat === mlatPosition &&
+          last.military === ac.military && last.operator === ac.operator && last.type_code === ac.type_code &&
+          last.type_category === ac.type_category && last.interesting === ac.interesting &&
+          last.acas === ac.acas_ra_active &&
           Math.abs(last.bearing - ac.bearing_deg) < 0.05 &&
           Math.abs(last.range   - ac.range_nm)    < 0.05) continue
 
@@ -1592,8 +1524,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       if (last) {
         const dt = nowS - last.ts
         const distNm = haversineNm(last.lat, last.lon, ac.lat, ac.lon)
-        const impliedSpeedKt = dt > 0 && distNm != null ? (distNm / dt) * 3600 : Infinity
-        const sourceSwitched = !!last.mlat !== !!ac.mlat
+        const impliedSpeedKt = dt > 0 && distNm != null ? (distNm / dt) * 3600 : 0
+        const sourceSwitched = !!last.mlat !== mlatPosition
         if (dt <= 0
             || dt > MAX_TRAIL_GAP_S
             || impliedSpeedKt > MAX_TRAIL_IMPLIED_SPEED_KT
@@ -1610,7 +1542,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         lon:           ac.lon,
         ts:            nowS,
         military:      ac.military,
-        mlat:          ac.mlat,
+        mlat:          mlatPosition,
         interesting:   ac.interesting,
         acas:          ac.acas_ra_active,
         type_code:     ac.type_code,
@@ -1620,40 +1552,22 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
       if (trail.length > maxTrailPtsRef.current) trail.splice(0, trail.length - maxTrailPtsRef.current)
     }
 
-    const filteredTrails = _filterTrails(trails, {
-      selectedIcao, mlatOnly, militaryOnly, selectedOperator, selectedTypeCode, selectedTypeGroup,
-    })
-
-    // Compute top-10 operators and type codes from visible live aircraft for colouring.
-    const opCounts = {}, tcCounts = {}
-    for (const pts of Object.values(filteredTrails)) {
-      if (!pts.length) continue
-      const last = pts[pts.length - 1]
-      if (last.operator)  opCounts[last.operator]  = (opCounts[last.operator]  || 0) + 1
-      if (last.type_code) tcCounts[last.type_code]  = (tcCounts[last.type_code] || 0) + 1
-    }
-    const liveOps = Object.entries(opCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([op]) => op)
-    const liveTcs = Object.entries(tcCounts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([tc]) => tc)
-
-    // Rebuild trail lines and current-position dots
-    const { scene } = ref
-    if (ref.trailsObj) {
-      scene.remove(ref.trailsObj)
-      ref.trailsObj.geometry.dispose()
-      ref.trailsObj.material.dispose()
-      ref.trailsObj = null
-    }
-    if (ref.liveDotsObj) {
-      scene.remove(ref.liveDotsObj)
-      ref.liveDotsObj.geometry.dispose()
-      ref.liveDotsObj.material.dispose()
-      ref.liveDotsObj = null
-    }
-    const mesh = buildTrails(filteredTrails, effectiveColorMode, liveOps, liveTcs, altScaleRef.current, curveModeRef.current)
-    if (mesh) { scene.add(mesh); ref.trailsObj = mesh; if (tlActiveRef.current) mesh.visible = false }
-    const dots = buildLiveDots(filteredTrails, effectiveColorMode, liveOps, liveTcs, altScaleRef.current, curveModeRef.current)
-    if (dots) { scene.add(dots); ref.liveDotsObj = dots; if (tlActiveRef.current) dots.visible = false }
-  }, [aircraft, showMode, colorMode, effectiveColorMode, militaryOnly, selectedIcao, selectedOperator, selectedTypeGroup, selectedTypeCode, sceneVersion])
+    const filteredTrails = _filterTrails(trails, filters, maxTrailPts)
+    ref.liveDotIcaos = Object.keys(filteredTrails)
+    const visible = Object.values(filteredTrails).map(pts => pts.at(-1))
+    const mlat = visible.filter(p => p.mlat).length
+    setLiveStats(visible.length ? `${visible.length} live · ${visible.length - mlat} direct · ${mlat} MLAT` : 'No matching live positions')
+    const ops = extendPalette(operators, visible, 'operator')
+    const codes = extendPalette(typeCodes, visible, 'type_code')
+    if (ops !== operators) setOperators(ops)
+    if (codes !== typeCodes) setTypeCodes(codes)
+    const args = [filteredTrails, colorMode, ops, codes, altScaleRef.current, curveModeRef.current]
+    updateLiveLayer(ref, 'trailsObj', buildTrails(...args))
+    const dots = buildLiveDots(...args)
+    if (dots) dots.material.size = dotSize
+    updateLiveLayer(ref, 'liveDotsObj', dots)
+    ref.invalidate()
+  }, [aircraft, needsLive, connected, stale, colorMode, filters, sceneVersion, operators, typeCodes, maxTrailPts, backfill, dotSize])
 
   const toggleCoastline = useCallback(() => {
     const v = !showCoastlineRef.current
@@ -1696,156 +1610,64 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
   useEffect(() => {
     fetch('/api/history/heatmap/options')
       .then(r => r.json())
-      .then(d => {
-        allOperatorsRef.current = [...d.operators].sort()
-        allTypeCodesRef.current = [...d.types].sort()
-      })
+      .then(d => setOptions({operator:d.operators?.sort(), type:d.types?.sort()}))
       .catch(() => {})
   }, [])
 
-  const isTagMode = colorMode === 'tag'
-  const isOpMode  = colorMode === 'operator'
-  const isTgMode  = colorMode === 'type_group'
+  const toggleDrawer = name => setDrawer(current => current === name ? '' : name)
+  const openAnalysis = name => {
+    setAnalysis(analysis === name ? '' : name)
+    setTlActive(false)
+    if (showMode === 'live') setShowMode('both')
+  }
 
-  const loadingMsg = loadingPhase === 'fetching'   ? 'Fetching points from database…'
-                   : loadingPhase === 'rendering'  ? 'Building 3D scene…'
-                   : null
+  const loadingMsg = loadingPhase ? 'Fetching positions…' : null
 
   return (
-    <div className={styles.page}>
+    <section className={styles.page}>
       <div className={styles.toolbar}>
         <h2 className={styles.title}>3D Coverage</h2>
-
-        {/* Days */}
-        <div className={styles.controls}>
-          {DAY_OPTIONS.map(({ label, value }) => (
-            <button key={value} className={days === value ? styles.btnActive : styles.btn} onClick={() => setDays(value)}>{label}</button>
-          ))}
-        </div>
-
-        <div className={styles.sep} />
-
-        {/* Max points */}
-        <div className={styles.controls}>
-          {MAX_POINT_OPTIONS.map(n => (
-            <button key={n} className={maxPoints === n ? styles.btnActive : styles.btn} onClick={() => setMaxPoints(n)}>
-              {n >= 1000 ? `${n / 1000}k` : n}
-            </button>
-          ))}
-        </div>
-
-        <div className={styles.sep} />
-
-        {/* Colour mode */}
-        <div className={styles.controls}>
-          <button className={colorMode === 'type_group' ? styles.btnActive : styles.btn} onClick={() => setColorMode('type_group')}>By type</button>
-          <button className={colorMode === 'altitude'   ? styles.btnActive : styles.btn} onClick={() => setColorMode('altitude')}>By altitude</button>
-          <button className={colorMode === 'operator'   ? styles.btnActive : styles.btn} onClick={() => setColorMode('operator')}>By operator</button>
-          <button className={colorMode === 'tag'        ? styles.btnActive : styles.btn} onClick={() => setColorMode('tag')}>By tag</button>
-        </div>
-
-        {/* Type filters — visible when "By type" colour mode is active */}
-        {colorMode === 'type_group' && (<>
-          {(selectedTypeGroup || selectedTypeCode) ? (
-            <span className={styles.filterLabel}>
-              {selectedTypeGroup
-                ? TYPE_GROUPS.find(g => g.value === selectedTypeGroup)?.label
-                : selectedTypeCode}
-            </span>
-          ) : (<>
-            <select
-              className={styles.searchInput}
-              value={selectedTypeGroup}
-              onChange={e => { setSelectedTypeGroup(e.target.value); setSelectedTypeCode(''); setTcInput('') }}
-            >
-              <option value="">— Type group —</option>
-              {TYPE_GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
-            </select>
-            <div className={styles.searchGroup}>
-              <input
-                className={styles.searchInput}
-                list="cov-tc-list"
-                placeholder="Filter type…"
-                value={tcInput}
-                onChange={e => setTcInput(e.target.value)}
-                onBlur={e  => { const v = e.target.value.trim().toUpperCase(); if (v) { setSelectedTypeCode(v); setSelectedTypeGroup(''); setTcInput('') } }}
-                onKeyDown={e => { if (e.key === 'Enter') { const v = tcInput.trim().toUpperCase(); if (v) { setSelectedTypeCode(v); setSelectedTypeGroup(''); setTcInput('') } } }}
-              />
-              <datalist id="cov-tc-list">
-                {allTypeCodesRef.current.map(t => <option key={t} value={t} />)}
-              </datalist>
-            </div>
-          </>)}
-          {(selectedTypeGroup || selectedTypeCode) && (
-            <button className={styles.clearBtn} onClick={() => { setSelectedTypeGroup(''); setSelectedTypeCode(''); setTcInput('') }}>Clear</button>
-          )}
-        </>)}
-
-        {/* Operator filter — visible when "By operator" colour mode is active */}
-        {colorMode === 'operator' && (<>
-          {selectedOperator
-            ? <span className={styles.filterLabel}>Operator: {selectedOperator}</span>
-            : (
-              <div className={styles.searchGroup}>
-                <input
-                  className={styles.searchInput}
-                  list="cov-op-list"
-                  placeholder="Filter operator…"
-                  value={opInput}
-                  onChange={e => setOpInput(e.target.value)}
-                  onBlur={e  => { const v = e.target.value.trim(); if (v) { setSelectedOperator(v); setOpInput('') } }}
-                  onKeyDown={e => { if (e.key === 'Enter') { const v = opInput.trim(); if (v) { setSelectedOperator(v); setOpInput('') } } }}
-                />
-                <datalist id="cov-op-list">
-                  {allOperatorsRef.current.map(o => <option key={o} value={o} />)}
-                </datalist>
-              </div>
-            )
-          }
-          {selectedOperator && (
-            <button className={styles.clearBtn} onClick={() => { setSelectedOperator(''); setOpInput('') }}>Clear</button>
-          )}
-        </>)}
-
-        <div className={styles.sep} />
-
-        {/* Show mode */}
-        <div className={styles.controls}>
-          <button className={showMode === 'both'    ? styles.btnActive : styles.btn} onClick={() => setShowMode('both')}>Both</button>
-          <button className={showMode === 'history' ? styles.btnActive : styles.btn} onClick={() => setShowMode('history')}>History</button>
-          <button className={showMode === 'live'    ? styles.btnActive : styles.btn} onClick={() => setShowMode('live')}>Live</button>
-        </div>
-
-        {/* Filter: military / mlat requery */}
-        <button className={militaryOnly ? styles.btnActive : styles.btn}
-          onClick={() => setMilitaryOnly(v => !v)}>Military</button>
-        <button className={mlatOnly ? styles.btnActive : styles.btn}
-          onClick={() => setMlatOnly(v => !v)}>MLAT</button>
-
-        {/* Filter: single ICAO */}
-        {selectedIcao
-          ? <span className={styles.filterLabel}>{selectedIcao}</span>
-          : (
-            <input
-              className={styles.searchInput}
-              placeholder="ICAO…"
-              maxLength={6}
-              value={icaoInput}
-              onChange={e => setIcaoInput(e.target.value.toUpperCase())}
-              onBlur={e  => { const v = e.target.value.trim().toUpperCase(); if (v) { setSelectedIcao(v); setIcaoInput('') } }}
-              onKeyDown={e => { if (e.key === 'Enter') { const v = icaoInput.trim().toUpperCase(); if (v) { setSelectedIcao(v); setIcaoInput('') } } }}
-            />
-          )
-        }
-        {selectedIcao && (
-          <button className={styles.clearBtn} onClick={() => { setSelectedIcao(''); setIcaoInput('') }}>Clear</button>
-        )}
-        <div className={styles.sep} />
-
-        <button className={styles.resetBtn} onClick={resetCamera}>Reset view</button>
+        {['Analyse','Compare'].map(name => <button key={name} className={analysis === name ? styles.btnActive : styles.btn}
+          onClick={() => openAnalysis(name)}>{name}</button>)}
+        <button className={tlActive ? styles.btnActive : styles.btn}
+          onClick={() => { setAnalysis(''); setTlActive(v => !v) }}>Timelapse</button>
+        {!tlActive && <select aria-label="Visible layers" value={showMode}
+          onChange={e => { setShowMode(e.target.value); if (e.target.value === 'live') setAnalysis('') }}>
+          <option value="both">Both</option><option value="history">History</option><option value="live">Live</option>
+        </select>}
+        {needsHistory && <>
+          <select aria-label="History period" value={days} onChange={e => setDays(+e.target.value)}>
+            {DAY_OPTIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+          </select>
+          <select aria-label="Point budget" value={maxPoints} onChange={e => setMaxPoints(+e.target.value)}>
+            {MAX_POINT_OPTIONS.map(n => <option key={n} value={n}>{n/1000}k points</option>)}
+          </select>
+          {compare && <label>End UTC <input type="date" className={styles.tlDate}
+            max={new Date().toISOString().slice(0,10)} value={periodEnd}
+            onChange={e => setPeriodEnd(e.target.value)}/></label>}
+          <button className={styles.btn} onClick={() => setRefresh(v => v+1)}>Refresh</button>
+        </>}
+        <select aria-label="Colour" value={colorMode} onChange={e => setColorMode(e.target.value)}>
+          <option value="type_group">By type</option><option value="type_code">By type code</option>
+          <option value="altitude">By altitude</option><option value="operator">By operator</option><option value="tag">By tag</option><option value="source">By source</option>
+        </select>
+        {['Filters','Layers','View'].map(name => <button key={name} aria-expanded={drawer === name}
+          className={drawer === name ? styles.btnActive : styles.btn} onClick={() => toggleDrawer(name)}>{name}</button>)}
+      </div>
+      <CoverageFilters open={drawer === 'Filters'} filters={filters} setFilters={setFilters} options={options}/>
+      {drawer === 'View' && <div className={styles.drawer}>
+        {['Top','North','Side','Fit'].map(name => <button key={name} className={styles.btn} disabled={receiverView}
+          onClick={() => preset(name)}>{name}</button>)}
+        <button className={receiverView ? styles.btnActive : styles.btn} onClick={() => setReceiverView(v => !v)}>Receiver</button>
+        <button className={styles.btn} onClick={() => { setReceiverView(false); resetCamera() }}>Reset view</button>
+        <button className={styles.btn} onClick={e => document.fullscreenElement ? document.exitFullscreen()
+          : e.currentTarget.closest('section').requestFullscreen?.()}>Fullscreen</button>
+        <span>Drag to rotate · scroll to zoom · right-drag to pan</span>
+      </div>}
+      {drawer === 'Layers' && <div className={styles.drawer}>
         <button className={showCoastline ? styles.btnActive : styles.btn} onClick={toggleCoastline}>Coastline</button>
         <button className={showAirportsLarge  ? styles.btnActive : styles.btn} onClick={toggleAirportsLarge}>Airports</button>
-        <button className={showAirportsMedium ? styles.btnActive : styles.btn} onClick={toggleAirportsMedium}>Med</button>
+        <button className={showAirportsMedium ? styles.btnActive : styles.btn} onClick={toggleAirportsMedium}>Medium airports</button>
         <div className={styles.sep} />
 
         {/* Terrain — hidden when TERRAIN_ENABLED=false on the server */}
@@ -1882,7 +1704,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
 
         <div className={styles.sep} />
 
-        {/* Trail length */}
+        {needsLive && <>
         <span className={styles.sliderLabel}>Trail</span>
         <select className={styles.select} value={maxTrailPts} onChange={e => {
           const v = parseInt(e.target.value, 10)
@@ -1893,16 +1715,19 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
           {TRAIL_OPTS.map(o => <option key={o.pts} value={o.pts}>{o.label}</option>)}
         </select>
 
-        <div className={styles.sep} />
-
-        <button className={tlActive ? styles.btnActive : styles.btn} onClick={() => setTlActive(v => !v)}>Timelapse</button>
-      </div>
+        </>}
+        {needsHistory && <>
+          <label>Points {pointSize || 'auto'} <input type="range" min="0" max="8" value={pointSize} onChange={e => setPointSize(+e.target.value)}/></label>
+          <label>Opacity <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={e => setOpacity(+e.target.value)}/></label>
+        </>}
+        {needsLive && <label>Live dots <input type="range" min="2" max="12" value={dotSize} onChange={e => setDotSize(+e.target.value)}/></label>}
+      </div>}
 
       {tlActive && (
         <div className={styles.tlBar}>
           <button className={tlIsLive ? styles.btnActive : styles.tlBtn}
             onClick={loadHires} disabled={tlLoading}>
-            {tlLoading && tlIsLive ? '…' : 'Latest 24h'}
+            {tlLoading && tlIsLive ? '…' : 'Recent buffer'}
           </button>
           <div className={styles.sep} />
           <input
@@ -1913,14 +1738,14 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
             min={(() => { const d = new Date(); d.setDate(d.getDate() - 89); return d.toISOString().slice(0, 10) })()}
             onChange={e => setTlDate(e.target.value)}
           />
-          <button className={styles.tlBtn} onClick={loadHistorical} disabled={tlLoading}>
+          <button className={styles.tlBtn} onClick={loadHistorical} disabled={tlLoading || !tlDate}>
             {tlLoading && !tlIsLive ? '…' : 'Load date'}
           </button>
           <div className={styles.sep} />
           <button
             className={styles.tlBtn}
             onClick={() => setTlPlaying(v => !v)}
-            disabled={!tlDataRef.current}
+            disabled={!tlDataRef.current || tlLoading} aria-label={tlPlaying ? 'Pause' : 'Play'}
           >{tlPlaying ? '⏸' : '▶'}</button>
           <input
             type="range" className={styles.tlScrubber}
@@ -1938,15 +1763,23 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
         </div>
       )}
 
-      {!loadingPhase && !error && (
-        <div className={styles.meta}>
-          {shownN.toLocaleString()} points shown
-          {shownN !== fetchedN && ` (${fetchedN.toLocaleString()} fetched)`}
-          {' · drag to rotate · scroll to zoom · right-drag to pan'}
-        </div>
-      )}
-
+      <div className={styles.meta} role="status">
+        {tlActive ? <>{replayLabel} <span ref={replayCount}/></> : <>
+          {needsHistory && history && <span>{history.points.length.toLocaleString()} of {(history.total ?? history.points.length).toLocaleString()} positions
+            {history.total > history.points.length && ' · sampled'}
+            {!history.points.length && ' · no matching history'}</span>}
+          {needsLive && <span>{!connected ? 'Live feed disconnected' : stale ? 'Live feed stale · positions hidden' : liveStats}</span>}
+        </>}
+        {drawer === 'Layers' && <>
+          {layerWarnings.coast && showCoastline && <span>Coastline unavailable</span>}
+          {layerWarnings.large_airport && showAirportsLarge && <span>No large airports available</span>}
+          {layerWarnings.medium_airport && showAirportsMedium && <span>No medium airports available</span>}
+        </>}
+        {terrainError && <span>{terrainError}</span>}
+      </div>
+      <div className={styles.workspace}>
       <div className={styles.canvasWrap} ref={mountRef}>
+        {hover && !tlActive && <div className={styles.hover}>{hover}</div>}
         {(loadingMsg || error) && (
           <div className={styles.overlay}>
             {error ? `Error: ${error}` : (
@@ -1980,14 +1813,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '' }) {
           </div>
         </div>
       </div>
-
-      <CoverageLegend
-        colorMode={colorMode} isTgMode={isTgMode} isTagMode={isTagMode} isOpMode={isOpMode}
-        operators={operators} typeCodes={typeCodes}
-        selectedOperator={selectedOperator} selectedTypeGroup={selectedTypeGroup} selectedTypeCode={selectedTypeCode}
-        militaryOnly={militaryOnly} mlatOnly={mlatOnly}
-        altScale={altScale} curveMode={curveMode}
-      />
-    </div>
+      {analysis && history && <aside className={styles.analysis}>
+        <CoverageAnalysis points={history.points} previous={previous} endDate={compare && periodEnd} terrain={terrain} days={days} onEnvelope={setEnvelope}/>
+      </aside>}
+      </div>
+      <CoverageLegend mode={colorMode} operators={operators} typeCodes={typeCodes}
+        altScale={altScale} curveMode={curveMode} onSelect={changes => setFilters(f => ({...f,...changes}))}/>
+    </section>
   )
 }

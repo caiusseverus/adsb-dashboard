@@ -31,8 +31,8 @@ HIRES_MAX_AGE_S  = config.HIRES_MAX_AGE_S   # retention window
 HIRES_MAX_POINTS = config.HIRES_MAX_POINTS  # global point cap
 
 _lock         = threading.Lock()
-_tracks:      dict[str, deque] = {}   # icao → deque of (ts, bearing, range, alt)
-_meta:        dict[str, dict]  = {}   # icao → {military, interesting, type_code, type_category, operator, mlat}
+_tracks:      dict[str, deque] = {}   # icao → deque of (ts, bearing, range, alt, mlat)
+_meta:        dict[str, dict]  = {}   # icao → {military, interesting, type_code, type_category, operator}
 _last_ts:     dict[str, int]   = {}   # icao → last recorded ts (rate-limiter)
 _total_points: int = 0                # running total across all deques
 _cap_logged:   bool = False           # warn only once per cap episode
@@ -47,29 +47,18 @@ def record(samples: list[tuple]) -> None:
 
     Silently ignores samples where the same ICAO was recorded fewer than
     HIRES_INTERVAL_S seconds ago.  Prunes entries older than HIRES_MAX_AGE_S
-    from each affected deque.  When the global point cap is reached the
+    from all deques, even on empty batches.  When the global point cap is reached the
     globally oldest point is evicted to make room — the buffer behaves like
     a ring buffer, always retaining the most recent data.
     """
     global _total_points, _cap_logged
 
-    if not samples:
-        return
-    cutoff = int(time.time()) - HIRES_MAX_AGE_S
     with _lock:
-        # When at the point cap, sweep ALL tracks for aged-out entries before
-        # processing new samples.  Without this, data from inactive aircraft
-        # (landed / out of range) is never pruned — they never appear in a new
-        # samples batch so their per-deque pruning never runs — causing the cap
-        # to stay permanently hit and new data to be silently dropped.
-        if HIRES_MAX_POINTS is not None and _total_points >= HIRES_MAX_POINTS:
-            for dq in _tracks.values():
-                while dq and dq[0][0] < cutoff:
-                    dq.popleft()
-                    _total_points -= 1
+        cutoff = int(time.time()) - HIRES_MAX_AGE_S
+        _prune_locked(cutoff)
 
         for ts, icao, bearing, range_nm, alt, military, interesting, tc, tcat, operator, mlat in samples:
-            if ts - _last_ts.get(icao, 0) < HIRES_INTERVAL_S:
+            if ts < cutoff or ts - _last_ts.get(icao, 0) < HIRES_INTERVAL_S:
                 continue
             _last_ts[icao] = ts
 
@@ -77,12 +66,6 @@ def record(samples: list[tuple]) -> None:
             if dq is None:
                 dq = deque()
                 _tracks[icao] = dq
-
-            # Prune aged-out entries for this aircraft so the cap check sees
-            # the true count after any recent window shrinkage.
-            while dq and dq[0][0] < cutoff:
-                dq.popleft()
-                _total_points -= 1
 
             # Hard cap: evict the globally oldest point to make room rather than
             # dropping the incoming sample.  This keeps the buffer acting like a
@@ -106,7 +89,7 @@ def record(samples: list[tuple]) -> None:
                 _total_points -= 1
 
             _cap_logged = False  # reset warning once we're below the cap again
-            dq.append((ts, bearing, range_nm, alt))
+            dq.append((ts, bearing, range_nm, alt, int(bool(mlat))))
             _total_points += 1
             _meta[icao] = {
                 "military":      bool(military),
@@ -114,15 +97,31 @@ def record(samples: list[tuple]) -> None:
                 "type_code":     tc,
                 "type_category": tcat,
                 "operator":      operator,
-                "mlat":          bool(mlat),
             }
 
-        # Remove ICAOs whose deques have been fully pruned
-        empty = [icao for icao, dq in _tracks.items() if not dq]
-        for icao in empty:
-            del _tracks[icao]
-            _meta.pop(icao, None)
-            _last_ts.pop(icao, None)
+        # The cap may have evicted the last point of an inactive aircraft.
+        if HIRES_MAX_POINTS is not None:
+            _remove_empty_locked()
+
+
+def _remove_empty_locked() -> None:
+    for icao in [key for key, dq in _tracks.items() if not dq]:
+        del _tracks[icao]
+        _meta.pop(icao, None)
+        _last_ts.pop(icao, None)
+
+
+def _prune_locked(cutoff: int) -> int:
+    global _total_points, _cap_logged
+    before = _total_points
+    for dq in _tracks.values():
+        while dq and dq[0][0] < cutoff:
+            dq.popleft()
+            _total_points -= 1
+    if before != _total_points:
+        _remove_empty_locked()
+        _cap_logged = False
+    return before - _total_points
 
 
 def set_policy(max_age_s: int, interval_s: int) -> None:
@@ -143,24 +142,8 @@ def prune_now() -> int:
     Returns the number of points removed.  Called by memory_guard on
     escalation so memory is freed without waiting for the next record() cycle.
     """
-    global _total_points, _cap_logged
-    removed = 0
-    cutoff = int(time.time()) - HIRES_MAX_AGE_S
     with _lock:
-        for dq in _tracks.values():
-            while dq and dq[0][0] < cutoff:
-                dq.popleft()
-                _total_points -= 1
-                removed += 1
-        # Clean up fully-emptied deques
-        empty = [icao for icao, dq in _tracks.items() if not dq]
-        for icao in empty:
-            del _tracks[icao]
-            _meta.pop(icao, None)
-            _last_ts.pop(icao, None)
-        if removed:
-            _cap_logged = False  # allow cap warning to fire again if needed
-    return removed
+        return _prune_locked(int(time.time()) - HIRES_MAX_AGE_S)
 
 
 def stats() -> dict:
@@ -181,19 +164,20 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
     Response format is identical to db.StatsDB.query_timelapse_tracks so the
     frontend needs no changes:
         {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx, operator,
-                                      points: [[dt_s, bearing, range, alt], ...]}, ...]}
+                                      points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
     Only tracks with >= 2 points in the window are included.
     """
     with _lock:
         # Snapshot under lock; deques are copied as lists so we release quickly
         snapshot = {icao: list(dq) for icao, dq in _tracks.items()}
         meta_snap = dict(_meta)
+        interval_s = HIRES_INTERVAL_S
 
     tracks = []
     for icao, pts in snapshot.items():
         window = [
-            [ts - start_ts, round(b, 1), round(r, 1), int(a)]
-            for ts, b, r, a in pts
+            [ts - start_ts, round(b, 1), round(r, 1), int(a), mlat]
+            for ts, b, r, a, mlat in pts
             if start_ts <= ts <= end_ts and a is not None and r and a > 0
         ]
         if len(window) < 2:
@@ -207,8 +191,8 @@ def query_tracks(start_ts: int, end_ts: int) -> dict:
             "tg_idx":      tg_idx,
             "type_code":   m.get("type_code"),
             "operator":    m.get("operator"),
-            "mlat":        m.get("mlat",        False),
+            "mlat":        bool(window[0][4]),
             "points":      window,
         })
 
-    return {"start_ts": start_ts, "end_ts": end_ts, "tracks": tracks}
+    return {"start_ts": start_ts, "end_ts": end_ts, "interval_s": interval_s, "tracks": tracks}

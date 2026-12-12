@@ -1,0 +1,137 @@
+"""Coverage budgets, comparison boundaries and replay source attribution."""
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import config
+
+
+@pytest.fixture
+def database(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "coverage.sqlite")
+    from db import StatsDB
+    return StatsDB()
+
+
+def test_budget_applies_after_filtering(database):
+    with database._connect() as conn:
+        conn.execute("""
+            INSERT INTO aircraft_registry (icao, first_seen, last_seen, military, type_code, operator)
+            VALUES ('AB0001', 100, 500, 1, 'A320', 'Fleet')
+        """)
+    database.write_coverage_tuples([
+        (ts, icao, ts, ts / 10, ts * 10, None, ts % 2)
+        for ts in range(100, 200)
+        for icao in ('AB0001', 'AB0002')
+    ])
+    result = database.query_coverage_points(
+        max_points=7, military=True, operator='Fleet', type_codes=['A320'],
+        icao='ab0001', direct=True, min_alt=1200, max_alt=1600,
+        min_range=13, max_range=15, anchor_ts=200,
+    )
+    assert result['total'] == 11
+    assert result['count'] == len(result['points']) == 7
+    assert all(13 <= p[1] <= 15 and p[8] == 0 for p in result['points'])
+    assert result['operators'] == ['Fleet']
+    assert result['type_codes'] == ['A320']
+    unfiltered = database.query_coverage_points(max_points=20, anchor_ts=200)
+    assert (unfiltered['total'], unfiltered['count']) == (200, 20)
+
+
+def test_adjacent_windows_and_replay_source(database):
+    end = 300000
+    database.write_coverage_tuples([
+        (end - age, 'AB0001', 120, 10, 3000, None, mlat)
+        for age, mlat in [(172800, 0), (86400, 1), (1, 0), (0, 1)]
+    ])
+    current = database.query_coverage_points(days=1, anchor_ts=end)
+    previous = database.query_coverage_points(days=1, offset_days=1, anchor_ts=current['anchor_ts'])
+    assert current['total'] == 2
+    assert previous['total'] == 1
+    assert previous['points'][0][8] == 1
+    assert database.query_coverage_points(days=1, anchor_ts=end, mlat=True)['total'] == 1
+    track, = database.query_timelapse_tracks(end - 60, end)['tracks']
+    assert [p[4] for p in track['points']] == [0, 1]
+
+
+@pytest.fixture
+def buffer(monkeypatch):
+    import hires_buffer as buf
+    for attr in ('_tracks', '_meta', '_last_ts'):
+        monkeypatch.setattr(buf, attr, {})
+    monkeypatch.setattr(buf, '_total_points', 0)
+    monkeypatch.setattr(buf, 'HIRES_MAX_AGE_S', 120)
+    monkeypatch.setattr(buf, 'HIRES_MAX_POINTS', None)
+    monkeypatch.setattr(buf, 'HIRES_INTERVAL_S', 10)
+    monkeypatch.setattr(buf, 'time', SimpleNamespace(time=lambda: 1000))
+    return buf
+
+
+def sample(ts, icao='ABC001', mlat=False):
+    return (ts, icao, 90, 10, 12000, False, False, None, None, None, mlat)
+
+
+def test_replay_source_is_stable_when_track_changes(buffer):
+    buffer.record([sample(960), sample(970)])
+    before = buffer.query_tracks(950, 975)
+    buffer.record([sample(980, mlat=True)])
+    assert buffer.query_tracks(950, 975) == before
+    result = buffer.query_tracks(950, 1000)
+    assert result['interval_s'] == 10
+    assert [p[4] for p in result['tracks'][0]['points']] == [0, 0, 1]
+
+
+def test_inactive_aircraft_expire_even_without_cap_or_traffic(buffer):
+    buffer.record([sample(950), sample(960)])
+    buffer.time.time = lambda: 1100
+    buffer.record([sample(1100, 'OTHER')])
+    assert buffer.stats()['total_points'] == buffer.stats()['icao_count'] == 1
+    buffer.time.time = lambda: 1230
+    buffer.record([])
+    assert buffer.stats()['total_points'] == buffer.stats()['icao_count'] == 0
+    assert not buffer._meta and not buffer._last_ts
+
+
+def test_sampling_does_not_always_pick_same_aircraft_in_repeated_batches(database):
+    database.write_coverage_tuples([
+        (ts, icao, bearing, 10, 3000, None, 0)
+        for ts in range(1000, 1100)
+        for icao, bearing in [('A', 90), ('B', 180)]
+    ])
+    for budget in (10, 33, 100, 199):
+        result = database.query_coverage_points(max_points=budget, anchor_ts=1100)
+        assert result['count'] == budget
+        assert {p[0] for p in result['points']} == {90, 180}
+
+
+@pytest.mark.parametrize(("lower", "upper", "expected"), [
+    (350, 10, {350, 0, 10}),
+    (10, 90, {10, 90}),
+    (None, 0, {0}),
+    (350, None, {350}),
+    (0, 360, {0, 10, 90, 350}),
+])
+def test_bearing_filters(database, lower, upper, expected):
+    database.write_coverage_tuples([
+        (1000 + bearing, 'A', bearing, 10, 3000, None, 0)
+        for bearing in (0, 10, 90, 350)
+    ])
+    params = dict(bearing_from=lower, bearing_to=upper, anchor_ts=1500)
+    assert {p[0] for p in database.query_coverage_points(**params)['points']} == expected
+    bounded = database.query_coverage_points(max_points=1, **params)
+    assert bounded['total'] == len(expected)
+    assert bounded['count'] == 1
+    assert bounded['points'][0][0] in expected
+
+
+def test_coverage_writers_use_fix_source():
+    from main import _coverage_is_mlat
+
+    assert _coverage_is_mlat({"pos_source": "mlat", "mlat": False})
+    assert not _coverage_is_mlat({"pos_source": "global_cpr", "mlat": True})
+    assert not _coverage_is_mlat({"pos_source": "local_cpr", "mlat": True})
+    assert _coverage_is_mlat({"mlat": True})

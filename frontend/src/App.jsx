@@ -153,7 +153,7 @@ export default function App() {
           >Message Field</button>
           <button
             className={tab === 'coverage' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('coverage')}
+            onClick={() => { setCoverageIcao(''); setTab('coverage') }}
           >Coverage</button>
           <button
             className={tab === 'flow' ? styles.tabActive : styles.tab}
@@ -225,7 +225,7 @@ export default function App() {
         {tab === 'receiver' && <ReceiverPage snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
         {tab === 'messagefield' && <MessageFieldPage />}
-        {tab === 'coverage' && <CoveragePage aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}
+        {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} />}
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}

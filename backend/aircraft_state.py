@@ -363,12 +363,12 @@ def _kalman_init(ac: "Aircraft", lat: float, lon: float, now: float) -> None:
 
 
 def _kalman_update_position(ac: "Aircraft", lat: float, lon: float,
-                             now: float, quality: float) -> tuple[float, float]:
+                             now: float, quality: float) -> tuple[float, float] | None:
     """Sequential predict+update cycle for one incoming MLAT fix.
 
     Each source fix is treated as an independent measurement; quality score
     controls measurement noise so weaker sources contribute proportionally less.
-    Always returns the current Kalman position estimate.
+    Rejected fixes leave both the state and last accepted timestamp unchanged.
     """
     ks = ac.kalman_state
     dt = now - ks["ts"]
@@ -376,7 +376,11 @@ def _kalman_update_position(ac: "Aircraft", lat: float, lon: float,
     x_p, P_p = _kf_predict(ks["x"], ks["P"], dt)
 
     e_meas, n_meas = _enu(lat, lon, ks["ref_lat"], ks["ref_lon"])
-    x_new, P_new, _ = _kf_update(x_p, P_p, e_meas, n_meas, quality)
+    x_new, P_new, accepted = _kf_update(x_p, P_p, e_meas, n_meas, quality)
+    if not accepted:
+        # A prediction is not a fix. Repeated rejects must eventually trigger
+        # the stale-state reset instead of coasting indefinitely.
+        return None
 
     ks["x"] = x_new
     ks["P"] = P_new
@@ -559,6 +563,18 @@ def _is_cpr_duplicate(ac: "Aircraft", raw: bytes, oe: int, now: float) -> bool:
     return False
 
 
+def _cpr_reference(ac: "Aircraft", now: float) -> tuple[float | None, float | None]:
+    """An airborne relative decode needs a reference within half a CPR cell."""
+    if (ac.lat is not None and ac.lon is not None and 0 <= now - ac.last_pos_ts <= 180
+            and (ac.pos_global or ac._pos_source == "mlat")):
+        return ac.lat, ac.lon
+    # At wider receiver ranges a single frame can denote multiple positions
+    # in coverage. Wait for a paired solution rather than guessing the zone.
+    if config.MAX_RANGE_NM <= 180:
+        return config.RECEIVER_LAT, config.RECEIVER_LON
+    return None, None
+
+
 def _pos_reliable(ac: "Aircraft") -> bool:
     """Mirror of readsb posReliable() in track.h.
 
@@ -567,11 +583,11 @@ def _pos_reliable(ac: "Aircraft") -> bool:
     """
     if ac.lat is None:
         return False
-    if ac.mlat:
+    if ac._pos_source == "mlat" or (ac.mlat and ac._pos_source is None):
         return True
     return (ac.pos_reliable_odd  >= _POS_RELIABLE_PUBLISH and
             ac.pos_reliable_even >= _POS_RELIABLE_PUBLISH and
-            (ac.pos_global or ac.pos_by_ref))
+            (ac.pos_global or (ac.pos_by_ref and config.MAX_RANGE_NM <= 180)))
 
 
 def _published_position(ac: "Aircraft") -> tuple[float | None, float | None, float | None, float | None]:
@@ -785,12 +801,16 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
     stored (needed as reference for local CPR decode) but suppressed in snapshot
     output until pos_reliable reaches _POS_RELIABLE_PUBLISH.
     """
+    if pos_from_global and ac.pos_by_ref and not ac.pos_global:
+        # Relative-only confidence cannot veto or promote a first paired fix.
+        ac.pos_reliable_odd = ac.pos_reliable_even = 0.0
+        ac.pos_by_ref = False
     if not _apply_position_gate(ac, lat, lon, now):
         return
 
     # Fast-track: if within ~27 nm (50 km) of last known position, promote
     # directly to publish threshold (mirrors readsb incrementReliable fast-path)
-    if ac.lat is not None and ac.lon is not None and (ac.pos_global or ac.pos_by_ref):
+    if ac.lat is not None and ac.lon is not None and ac.pos_global:
         dist_nm = _haversine_nm(ac.lat, ac.lon, lat, lon)
         if dist_nm < 27.0:
             if cpr_odd:
@@ -811,13 +831,12 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
         ac.pos_by_ref = False
         ac._pos_source = "global_cpr"
     else:
-        # Local-CPR decode (position_with_ref): still require even/odd reliability
-        # before publish, but allow it to become publishable when global pairing is
-        # temporarily unavailable (e.g. corrected frames in native decode path).
+        # A local update retains any established global anchor.
         ac.pos_by_ref = True
         ac._pos_source = "local_cpr"
     _update_range_bearing(ac)
-    _record_adsb_position_sample(ac, now, beast_ts_us)
+    if ac.pos_global or config.MAX_RANGE_NM <= 180:
+        _record_adsb_position_sample(ac, now, beast_ts_us)
 
 
 def _record_adsb_position_sample(ac: "Aircraft", now: float, beast_ts_us: int = 0) -> None:
@@ -1033,7 +1052,10 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
                 _kalman_init(ac, lat, lon, now)
                 ac.lat, ac.lon = round(lat, 5), round(lon, 5)
             else:
-                lat_k, lon_k = _kalman_update_position(ac, lat, lon, now, quality)
+                estimate = _kalman_update_position(ac, lat, lon, now, quality)
+                if estimate is None:
+                    return
+                lat_k, lon_k = estimate
                 ac.lat, ac.lon = round(lat_k, 5), round(lon_k, 5)
             ac.last_pos_ts = now
             ac._pos_source = "mlat"
@@ -1357,8 +1379,7 @@ def _decode_df17_18(
                         global_bad = True
 
                 if not pos_from_global and not global_bad:
-                    ref_lat = ac.lat if ac.lat is not None else config.RECEIVER_LAT
-                    ref_lon = ac.lon if ac.lon is not None else config.RECEIVER_LON
+                    ref_lat, ref_lon = _cpr_reference(ac, now)
                     if ref_lat is not None and ref_lon is not None:
                         pos = _decode_cffi.solve_cpr_relative(
                             ref_lat, ref_lon, _cpr_lat_int, _cpr_lon_int, _cpr_oe,
@@ -1424,14 +1445,14 @@ def _decode_df17_18(
                     if mlat:
                         _msrc = mlat_source or "mlat"
                         if oe == 0:
-                            ac.mlat_cpr_even[_msrc] = (raw, now)
+                            ac.mlat_cpr_even[_msrc] = (raw_hex, now)
                         else:
-                            ac.mlat_cpr_odd[_msrc] = (raw, now)
+                            ac.mlat_cpr_odd[_msrc] = (raw_hex, now)
                     else:
                         if oe == 0:
-                            ac.cpr_even = (raw, now)
+                            ac.cpr_even = (raw_hex, now)
                         else:
-                            ac.cpr_odd = (raw, now)
+                            ac.cpr_odd = (raw_hex, now)
 
                     pos = None
                     pos_from_global = False
@@ -1460,8 +1481,7 @@ def _decode_df17_18(
                             global_bad = True
 
                     if not pos_from_global and not global_bad:
-                        ref_lat = ac.lat if ac.lat is not None else config.RECEIVER_LAT
-                        ref_lon = ac.lon if ac.lon is not None else config.RECEIVER_LON
+                        ref_lat, ref_lon = _cpr_reference(ac, now)
                         if ref_lat is not None and ref_lon is not None:
                             pos = pms.adsb.position_with_ref(raw_hex, ref_lat, ref_lon)
 
