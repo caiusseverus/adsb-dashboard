@@ -1581,22 +1581,14 @@ async def _radar_loop() -> None:
         await asyncio.sleep(30)
         update_ms = 0.0
         flush_ms = 0.0
-        pair_generate_ms = 0.0
-        pair_flush_ms = 0.0
         models_flushed = 0
-        pairs_generated = 0
-        pairs_flushed = 0
         queue_backlog = _msg_queue.qsize()
         if queue_backlog >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
             _radar_loop_timings.append({
                 "ts_s": time.time(),
                 "update_ms": 0.0,
                 "flush_ms": 0.0,
-                "pair_generate_ms": 0.0,
-                "pair_flush_ms": 0.0,
                 "models_flushed": 0,
-                "pairs_generated": 0,
-                "pairs_flushed": 0,
                 "msg_queue_depth": queue_backlog,
                 "skipped_for_backlog": True,
             })
@@ -1611,24 +1603,6 @@ async def _radar_loop() -> None:
             update_ms = (time.perf_counter() - t_update) * 1000
         except Exception:
             log.exception("Radar: update_rotation_models failed")
-
-        try:
-            t_pairs = time.perf_counter()
-            pairs_generated_now = await asyncio.to_thread(radar_state.update_calibration_pairs)
-            pair_generate_ms = (time.perf_counter() - t_pairs) * 1000
-            pairs_generated = len(pairs_generated_now)
-            if pairs_generated_now:
-                pending_pairs = await asyncio.to_thread(radar_state.pop_pending_pairs)
-                try:
-                    t_pair_flush = time.perf_counter()
-                    await asyncio.to_thread(stats_db.insert_calibration_pairs, pending_pairs)
-                    pair_flush_ms = (time.perf_counter() - t_pair_flush) * 1000
-                    pairs_flushed = len(pending_pairs)
-                except Exception:
-                    await asyncio.to_thread(radar_state.requeue_pending_pairs, pending_pairs)
-                    raise
-        except Exception:
-            log.exception("Radar: calibration pair update failed")
 
         iteration += 1
         if iteration % 2 == 0 and _msg_queue.qsize() < _BACKGROUND_QUEUE_BACKLOG_SKIP:  # every 60s: flush to DB
@@ -1667,118 +1641,10 @@ async def _radar_loop() -> None:
             "ts_s": time.time(),
             "update_ms": round(update_ms, 2),
             "flush_ms": round(flush_ms, 2),
-            "pair_generate_ms": round(pair_generate_ms, 2),
-            "pair_flush_ms": round(pair_flush_ms, 2),
             "models_flushed": models_flushed,
-            "pairs_generated": pairs_generated,
-            "pairs_flushed": pairs_flushed,
             "msg_queue_depth": _msg_queue.qsize(),
             "skipped_for_backlog": False,
         })
-
-
-async def _coincident_loop() -> None:
-    """Background task: run coincident-illumination localisation on eligible IIDs."""
-    from radar.localiser import RadarLocaliser
-    from radar.models import CalibrationPair
-
-    _iid_locks: dict[int, asyncio.Lock] = {}
-
-    def _load_pairs(iid: int) -> list[CalibrationPair]:
-        rows = stats_db.load_calibration_pairs(iid)
-        return [
-            CalibrationPair(
-                iid=row["iid"],
-                ts=row["ts"],
-                icao_a=row["icao_a"],
-                icao_b=row["icao_b"],
-                lat_a=row["lat_a"],
-                lon_a=row["lon_a"],
-                lat_b=row["lat_b"],
-                lon_b=row["lon_b"],
-                tdoa_us=row["tdoa_us"],
-                receiver_lat=row["receiver_lat"],
-                receiver_lon=row["receiver_lon"],
-            )
-            for row in rows
-        ]
-
-    _last_attempted: dict[int, float] = {}  # iid → last attempt time (success or fail)
-
-    while True:
-        await asyncio.sleep(90)
-        if radar_state.is_update_active() or _msg_queue.qsize() >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-            continue
-        try:
-            models = radar_state.get_all_rotation_models()
-        except Exception:
-            log.exception("CI loop: get_all_rotation_models failed")
-            continue
-
-        candidates: list[tuple[int, float]] = []
-        for iid, model in models.items():
-            if model.resolution_mode != "auto":
-                continue
-            # Schedule by last attempt, not last success — prevents a perpetually
-            # failing IID from starving all others by keeping ci_last_updated = 0.
-            candidates.append((iid, _last_attempted.get(iid, 0.0)))
-
-        candidates.sort(key=lambda item: item[1])
-        for iid, _last_ts in candidates[:_CI_MAX_IIDS_PER_CYCLE]:
-            lock = _iid_locks.setdefault(iid, asyncio.Lock())
-            if lock.locked():
-                continue
-
-            async def _run_ci(iid=iid, lock=lock) -> None:
-                async with lock:
-                    try:
-                        pairs = await asyncio.to_thread(_load_pairs, iid)
-                        if not pairs:
-                            log.debug("CI loop IID %d: no pairs loaded", iid)
-                            return
-                        log.debug("CI loop IID %d: solving with %d pairs", iid, len(pairs))
-                        # CI requires an FM seed — without it the beam-line
-                        # intersections can cluster around a coherent but wrong
-                        # position.  FM is the primary solver; CI only refines.
-                        fm_model = radar_state.get_rotation_model(iid)
-                        seed_lat = fm_model.fm_lat if fm_model is not None else None
-                        seed_lon = fm_model.fm_lon if fm_model is not None else None
-                        if seed_lat is None or seed_lon is None:
-                            log.debug("CI loop IID %d: skipping — no FM solution to seed from", iid)
-                            return
-                        lat, lon, cep_m, n_pairs = await asyncio.to_thread(
-                            RadarLocaliser().solve_coincident,
-                            pairs,
-                            seed_lat,
-                            seed_lon,
-                        )
-                    except ValueError as exc:
-                        log.info("CI loop IID %d: solver rejected — %s", iid, exc)
-                        return
-                    except Exception:
-                        log.exception("CI loop IID %d: unexpected solver error", iid)
-                        return
-
-                    radar_state.update_coincident_location(
-                        iid=iid,
-                        lat=lat,
-                        lon=lon,
-                        cep_m=cep_m,
-                        n_pairs=n_pairs,
-                    )
-                    try:
-                        model = radar_state.get_rotation_model(iid)
-                        if model is not None:
-                            await asyncio.to_thread(stats_db.upsert_radar_iid, model)
-                    except Exception:
-                        log.exception("CI loop: failed to persist IID %d", iid)
-
-            qsize = _msg_queue.qsize()
-            if qsize >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-                log.info("CI loop: skipping IID %d — queue backlog %d", iid, qsize)
-                break
-            _last_attempted[iid] = time.time()
-            await _run_ci()
 
 
 async def _aircraft_bearing_calibration_loop() -> None:
@@ -1951,8 +1817,6 @@ async def lifespan(app: FastAPI):
     _bg(_radar_loop())
     if _radar_core_client is not None:
         _bg(_radar_core_position_loop())
-    if config.RADAR_COINCIDENT_BACKGROUND_ENABLED:
-        _bg(_coincident_loop())
     if config.STAGE3_ENABLED:
         _bg(_aircraft_bearing_calibration_loop())
         _bg(_aircraft_localisation_loop())
