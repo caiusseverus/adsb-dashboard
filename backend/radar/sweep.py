@@ -60,6 +60,7 @@ from .base_period import (
     needs_base_reseed,
     verified_base_reseed,
 )
+from .activity import ReplyBuckets
 from .geo import _bearing_deg_simple, _haversine_nm_simple
 from .go_diagnostics import (
     GoSweepFrame as _DiagGoSweepFrame,
@@ -4829,6 +4830,7 @@ class RadarState:
         # Pruned by age in update_rotation_models(); maxlen caps worst-case growth
         # between pruning cycles at high DF11 rates (oldest events evicted first).
         self._iid_events: deque[tuple[float, int, str, float | None]] = deque(maxlen=_IID_EVENTS_MAX)
+        self._reply_buckets = ReplyBuckets()  # every reply per code, for get_iid_activity
         self._df11_residual_events: deque[tuple[float, int, str, float | None]] = deque(maxlen=_IID_EVENTS_MAX)
         self._df11_residual_events_by_iid: dict[
             int, deque[tuple[float, int, str, float | None]]
@@ -5930,6 +5932,7 @@ class RadarState:
 
             with self._lock:
                 self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
+                self._reply_buckets.add(arrival_us, iid, icao_hex)
                 self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                 self._iid_latest_arrival_us[iid] = arrival_us
                 self._dirty_iids.add(iid)
@@ -6709,6 +6712,7 @@ class RadarState:
                 open_iids = {iid for iid in self._chart_viewed_until if self._chart_open_locked(iid)}
                 for iid, icao_hex, signal_dbfs, arrival_us in prepared:
                     self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
+                    self._reply_buckets.add(arrival_us, iid, icao_hex)
                     self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
                     self._iid_latest_arrival_us[iid] = arrival_us
                     self._dirty_iids.add(iid)
@@ -12974,6 +12978,7 @@ class RadarState:
             if iid in self._iid_latest_arrival_us:
                 del self._iid_latest_arrival_us[iid]
                 had_any = True
+            self._reply_buckets.forget(iid)
             if self._pending_pairs:
                 filtered_pairs = [pair for pair in self._pending_pairs if pair.iid != iid]
                 had_any = had_any or len(filtered_pairs) != len(self._pending_pairs)
@@ -13305,73 +13310,22 @@ class RadarState:
     # ------------------------------------------------------------------
 
     def get_iid_activity(self, window_s: float = 600.0) -> dict[int, dict]:
-        """Return per-IID activity within the last window_s seconds of Beast time.
+        """Per code: DF11 replies over the last window_s seconds of receiver time, when it was
+        last heard and by which aircraft, and how many seconds the count covers.
 
-        Primary source: _burst_records (preferred; populated once a model exists).
-        Bootstrap fallback: _iid_events (used for IIDs not yet in _burst_records,
-        e.g. after purge/reset, so the IID selector shows activity during bootstrap).
+        Counted as replies arrive, so a busy code's count covers the whole window; counting
+        the stored bursts covered only as long as the store held.
         """
         t_wait_start = time.perf_counter()
         self._lock.acquire()
         wait_s = time.perf_counter() - t_wait_start
         t_hold_start = time.perf_counter()
         try:
-            latest_burst_us = max(
-                (br_deque[-1].centroid_us for br_deque in self._burst_records.values() if br_deque),
-                default=None,
-            )
-            latest_event_us = self._iid_events[-1][0] if self._iid_events else None
-            if latest_burst_us is None and latest_event_us is None:
-                return {}
-            now_us = max(x for x in [latest_burst_us, latest_event_us] if x is not None)
-            cutoff_us = now_us - int(window_s * 1_000_000)
-            burst_snapshot = {iid: list(deq) for iid, deq in self._burst_records.items()}
-            iids_with_bursts = set(burst_snapshot.keys())
-            # Only snapshot raw events for IIDs not already covered by burst records.
-            raw_events_snapshot = (
-                [ev for ev in self._iid_events if ev[1] not in iids_with_bursts]
-                if self._iid_events else []
-            )
+            return self._reply_buckets.activity(window_s)
         finally:
             hold_s = time.perf_counter() - t_hold_start
             self._lock.release()
             self._record_lock_timing("get_iid_activity", wait_s, hold_s)
-
-        activity: dict[int, dict] = {}
-        for iid, records in burst_snapshot.items():
-            for rec in records:
-                if rec.centroid_us < cutoff_us:
-                    continue
-                entry = activity.get(iid)
-                if entry is None:
-                    activity[iid] = {
-                        "count": rec.n_replies,
-                        "last_us": rec.centroid_us,
-                        "latest_icao": rec.icao,
-                    }
-                else:
-                    entry["count"] += rec.n_replies
-                    if rec.centroid_us >= entry["last_us"]:
-                        entry["last_us"] = rec.centroid_us
-                        if rec.icao:
-                            entry["latest_icao"] = rec.icao
-
-        # Bootstrap fallback: derive activity from raw events for IIDs that do not
-        # yet have burst records (e.g. immediately after purge/reset).
-        for arrival_us, iid, icao, _sig in raw_events_snapshot:
-            if arrival_us < cutoff_us:
-                continue
-            entry = activity.get(iid)
-            if entry is None:
-                activity[iid] = {"count": 1, "last_us": arrival_us, "latest_icao": icao}
-            else:
-                entry["count"] += 1
-                if arrival_us >= entry["last_us"]:
-                    entry["last_us"] = arrival_us
-                    if icao:
-                        entry["latest_icao"] = icao
-
-        return activity
 
     def get_latest_arrival_us(self) -> float | None:
         """Return the latest Beast-relative arrival timestamp seen by the radar state."""

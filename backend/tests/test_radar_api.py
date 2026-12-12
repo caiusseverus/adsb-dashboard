@@ -34,6 +34,9 @@ def test_get_iids_reports_per_iid_last_seen_from_event_times():
     state._burst_records[11] = deque([
         BurstRecord(iid=11, icao="BBBBBB", centroid_us=1_500_000, n_replies=1),
     ])
+    for deq in state._burst_records.values():
+        for rec in deq:
+            state._reply_buckets.add(rec.centroid_us, rec.iid, rec.icao)
     state._models = {
         10: RadarIID(iid=10, status="SINGLE_RADAR", period_s=4.0),
         11: RadarIID(iid=11, status="CHECK_MULTI", period_s=5.0),
