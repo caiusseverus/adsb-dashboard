@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useMemo, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import { replaySegments } from '../utils/coverageReplay'
-import { replayFix } from '../utils/mapReplay'
+import SkyView from './SkyView'
+import { replayFix, skyReplayFrame } from '../utils/mapReplay'
 import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
 
-export default function ReplayMap({ window: period, receiver, onLive, onHistory }) {
+export default function ReplayMap({ window: period, receiver, onLive, onHistory, sky, onView }) {
   const [hour, setHour] = useState(0)
   const [retry, setRetry] = useState(0)
   const [speed, setSpeed] = useState(30)
@@ -20,10 +21,13 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory 
   const markers = useRef(new Map())
   const start = period.start + hour * 3600
   const duration = Math.min(period.duration, 3600)
-  const active = !!runs?.length && !!receiver
+  const [selected, setSelected] = useState(null)
+  const active = !!runs?.length && (sky || !!receiver)
+  const frame = useMemo(() => sky ? skyReplayFrame(runs || [], second + 180, 180) : null,
+    [sky, runs, second])
 
   useEffect(() => {
-    if (!receiver) return
+    if (!receiver || sky) return
     const view = L.map(mount.current, { preferCanvas: true }).setView(receiver, 7)
     L.tileLayer(darkTiles.url, darkTiles.options).addTo(view)
     L.circleMarker(receiver, { radius: 5, color: '#fff' }).bindTooltip('Receiver').addTo(view)
@@ -36,7 +40,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory 
       markers.current.clear()
       map.current = null
     }
-  }, [receiver])
+  }, [receiver, sky])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -91,7 +95,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory 
       }
     }
     setCount(visible.size)
-  }, [runs, second, receiver])
+  }, [runs, second, receiver, sky])
 
   return <div className={styles.page}>
     <div className={styles.toolbar}>
@@ -110,14 +114,20 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory 
       <input type="range" style={{flex: 1, minWidth: 100}} aria-label="Replay time" min="0" max={duration}
         step="0.1" value={second} disabled={!active} onChange={e => { setPlaying(false); setSecond(+e.target.value) }} />
       <time>{new Date((start + second) * 1000).toISOString().slice(11, 19)} UTC</time>
+      <button className={styles.btn} onClick={() => onView(sky ? 'map' : 'sky')}>
+        {sky ? 'Map replay' : 'Sky replay'}
+      </button>
       <button className={styles.btn} onClick={onHistory}>History</button>
-      <button className={styles.btnActive} onClick={onLive}>Live map</button>
+      <button className={styles.btnActive} onClick={onLive}>{sky ? 'Live sky' : 'Live map'}</button>
     </div>
-    <div className={styles.mapWrap} ref={mount} />
+    {sky ? <SkyView snapshot={frame} replay selectedIcao={selected}
+      onSelectIcao={icao => setSelected(icao === selected ? null : icao)} />
+      : <div className={styles.mapWrap} ref={mount} />}
     <div className={styles.toolbar}>
-      {!receiver ? 'Replay requires configured receiver coordinates.' : runs === null ? 'Loading tracks…'
+      {!sky && !receiver ? 'Replay requires configured receiver coordinates.' : runs === null ? 'Loading tracks…'
         : runs === false ? <button className={styles.btn} onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
         : !runs.length ? 'No usable recorded tracks in this window.'
+        : sky ? 'Recorded positions · Interpolated between fixes · Click an aircraft to highlight its pass'
         : count + ' aircraft · Blue for direct positions, gold for MLAT · Interpolated between recorded fixes'}
     </div>
   </div>

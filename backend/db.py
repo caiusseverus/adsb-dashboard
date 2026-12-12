@@ -3505,32 +3505,75 @@ class StatsDB:
         return {"hours": hours, "cells": cells}
 
     def query_skyview_points(self, hours: int = 24) -> dict:
-        """Return individual coverage_samples as [bearing_deg, range_nm, altitude_ft, signal_dbfs].
-
-        Downsampled to at most 20,000 rows using SQL LIMIT with a time-based ORDER
-        so the most recent points are preferred.
+        """Sample across the requested hours, including sparse traffic periods."""
+        end = int(datetime.now(timezone.utc).timestamp())
+        start = end - hours * 3600
+        limit = 20_000
+        eligible = """
+            FROM coverage_samples WHERE ts BETWEEN ? AND ?
+              AND altitude > 0 AND range_nm > 0 AND bearing_deg IS NOT NULL
         """
-        cutoff = int((datetime.now(timezone.utc) - timedelta(hours=hours)).timestamp())
+        fields = "bearing_deg, range_nm, altitude, signal"
+        rows = []
         with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT bearing_deg, range_nm, altitude, signal
-                FROM coverage_samples
-                WHERE ts >= ?
-                  AND bearing_deg IS NOT NULL
-                  AND range_nm IS NOT NULL
-                  AND altitude IS NOT NULL
-                  AND altitude > 0
-                  AND range_nm > 0
-                ORDER BY ts DESC
-                LIMIT 20000
-            """, (cutoff,)).fetchall()
+            # Keep counts and samples consistent while the writer appends new fixes.
+            conn.execute("BEGIN")
+            buckets = []
+            for hour in range(hours):
+                lo = start + hour * 3600
+                hi = lo + 3599 if hour < hours - 1 else end
+                count, first, last = conn.execute(
+                    f"SELECT COUNT(*), MIN(ts), MAX(ts) {eligible}", (lo, hi)
+                ).fetchone()
+                if count:
+                    buckets.append((count, first, last))
+
+            total = sum(bucket[0] for bucket in buckets)
+            remaining = limit
+            quotas = {}
+            # Allocate sparse hours first, sharing unused places among busier hours.
+            for index, (count, first, _) in enumerate(sorted(buckets)):
+                quota = min(count, remaining // (len(buckets) - index))
+                quotas[first] = quota
+                remaining -= quota
+
+            for count, first, last in reversed(buckets):
+                quota = quotas[first]
+                if count <= quota:
+                    rows.extend(conn.execute(
+                        f"SELECT {fields} {eligible} ORDER BY ts DESC", (first, last)
+                    ))
+                    continue
+                # Keep both time boundaries. Hash the remaining row IDs for a
+                # repeatable sample that avoids favouring the same aircraft in
+                # repeated bulk writes. LIMIT bounds the sort heap to one quota.
+                newest = conn.execute(
+                    f"SELECT rowid, {fields} {eligible} ORDER BY ts DESC, rowid DESC LIMIT 1", (first, last)
+                ).fetchone()
+                oldest = conn.execute(
+                    f"SELECT rowid, {fields} {eligible} ORDER BY ts, rowid LIMIT 1", (first, last)
+                ).fetchone()
+                rows.append(newest)
+                rows.extend(conn.execute(f"""
+                    SELECT {fields} {eligible} AND rowid NOT IN (?, ?)
+                    ORDER BY (rowid * 1103515245) & 2147483647
+                    LIMIT ?
+                """, (first, last, newest[0], oldest[0], quota - 2)))
+                rows.append(oldest)
         points = [[
             round(float(r["bearing_deg"]), 1),
             round(float(r["range_nm"]), 2),
             int(r["altitude"]),
             _raw_signal_to_dbfs(r["signal"]) if r["signal"] is not None else None,
         ] for r in rows]
-        return {"hours": hours, "points": points}
+        return {
+            "hours": hours, "points": points, "total": total, "sampled": total > limit,
+            "observed_hours": len(buckets),
+            "start_ts": start, "end_ts": end,
+            "first_ts": buckets[0][1] if buckets else None,
+            "last_ts": buckets[-1][2] if buckets else None,
+            "receiver_alt_ft": config.RECEIVER_ALT_FT,
+        }
 
     def backup(self, dest_dir: "Path") -> "Path":
         """Hot-backup the database to dest_dir/adsb_backup_YYYY-MM-DD.db.
