@@ -1,0 +1,16 @@
+.main {
+  padding: clamp(.5rem, 2vw, 1.5rem);
+  max-width: 1600px;
+  width: 100%;
+  margin: 0 auto;
+}
+.note { margin: .75rem 0; font-size: .84rem; color: #aab8c7; }
+.note button, .main > [role="alert"] button {
+  color: #79c0ff;
+  font: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.main > [role="alert"] { color: #ffb4ab; margin-bottom: .75rem; }

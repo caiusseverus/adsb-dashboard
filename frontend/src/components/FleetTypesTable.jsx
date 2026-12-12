@@ -1,7 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { Fragment, useState, useEffect } from 'react'
+import { useReloadableFetch } from '../utils/useFetch'
+import { useFleetFilters } from '../hooks/useFleetFilters'
 import s from './FleetTypesTable.module.css'
 
-const PAGE_SIZE = 50
+const PAGE_SIZE = 15
 
 function fmtAge(ts) {
   if (!ts) return '—'
@@ -20,309 +22,227 @@ function fmtNum(n) {
 function WtcBadge({ wtc }) {
   if (!wtc) return null
   const cls = { L: s.wtcL, M: s.wtcM, H: s.wtcH, J: s.wtcJ }[wtc] || ''
-  return <span className={`${s.wtcBadge} ${cls}`}>{wtc}</span>
+  const category = { L: 'Light', M: 'Medium', H: 'Heavy', J: 'Super' }[wtc]
+  return <span title={'Wake turbulence category · ' + (category || wtc)} className={s.wtcBadge + ' ' + cls}>{wtc}</span>
 }
 
-function AirframeRows({ typeCodes, since, milFilter, onSelectIcao, showTypeCol }) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
-
-  useEffect(() => {
-    const ctrl = new AbortController()
-    setLoading(true)
-    setError(null)
-    const params = new URLSearchParams({ type_codes: typeCodes })
-    if (since) params.set('since', since)
-    if (milFilter === 'civil') params.set('military', 0)
-    else if (milFilter === 'military') params.set('military', 1)
-
-    fetch(`/api/fleet/type_airframes?${params}`, { signal: ctrl.signal })
-      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(d => { setData(d); setLoading(false) })
-      .catch(e => { if (e.name !== 'AbortError') { setError(e.message); setLoading(false) } })
-    return () => ctrl.abort()
-  }, [typeCodes, since, milFilter])
-
-  const colSpan = 12 + (showTypeCol ? 1 : 0)
-  if (loading) {
-    return (
-      <tr className={s.loadingRow}>
-        <td colSpan={colSpan}>Loading…</td>
-      </tr>
-    )
-  }
-  if (error) {
-    return (
-      <tr className={s.emptyRow}>
-        <td colSpan={colSpan}>Failed to load airframes ({error})</td>
-      </tr>
-    )
-  }
-  if (!data || data.length === 0) {
-    return (
-      <tr className={s.emptyRow}>
-        <td colSpan={colSpan}>No airframes found.</td>
-      </tr>
-    )
-  }
-  return data.map(af => (
-    <tr key={af.icao} style={{ cursor: onSelectIcao ? 'pointer' : undefined }} onClick={() => onSelectIcao?.(af.icao)}>
-      <td className={s.icao}>{af.icao}</td>
-      {showTypeCol && <td className={s.typeCode}>{af.type_code || '—'}</td>}
-      <td>{af.registration || '—'}</td>
-      <td className={s.operator}>{af.operator_display || af.operator || '—'}</td>
-      <td>{af.country || '—'}</td>
-      <td>{af.year || '—'}</td>
-      <td>{af.military ? <span className={s.milBadge}>MIL</span> : null}</td>
-      <td className={s.num}>{af.sighting_count}</td>
-      <td className={s.num}>{af.visit_count}</td>
-      <td>{fmtAge(af.last_seen)}</td>
-      <td className={s.num}>{af.max_altitude != null ? `${fmtNum(af.max_altitude)} ft` : '—'}</td>
-      <td className={s.num}>{fmtNum(af.total_messages)}</td>
-      <td>
-        {af.top_routes && af.top_routes.map((r, i) => (
-          <span key={i} className={s.routeBadge}>{r}</span>
-        ))}
-      </td>
-    </tr>
-  ))
+function Pagination({ page, total, onPage, label }) {
+  const last = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
+  if (last === 0) return null
+  return (
+    <nav className={s.pagination} aria-label={label}>
+      <button aria-label="First page" disabled={page === 0} onClick={() => onPage(0)}>«</button>
+      <button aria-label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)}>‹</button>
+      <span aria-live="polite">
+        {fmtNum(page * PAGE_SIZE + 1)}–{fmtNum(Math.min((page + 1) * PAGE_SIZE, total))} of {fmtNum(total)}
+      </span>
+      <button aria-label="Next page" disabled={page >= last} onClick={() => onPage(page + 1)}>›</button>
+      <button aria-label="Last page" disabled={page >= last} onClick={() => onPage(last)}>»</button>
+    </nav>
+  )
 }
 
-export default function FleetTypesTable({ since, onSelectIcao }) {
+function useTableData(endpoint, page, since, milFilter, fields) {
+  const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, ...fields })
+  if (since) params.set('since', since)
+  if (milFilter !== 'all') params.set('military', milFilter === 'civil' ? 0 : 1)
+  return useReloadableFetch('/api/fleet/' + endpoint + '?' + params)
+}
+
+function TableStatus({ loading, data, reload, label }) {
+  return (
+    <div role="status" className={s.empty}>
+      {loading ? 'Loading…' : data ? 'No matching ' + label + '.' : (
+        <>Couldn’t load {label}. <button className={s.btn} onClick={reload}>Retry</button></>
+      )}
+    </div>
+  )
+}
+
+function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore }) {
   const [page, setPage] = useState(0)
-  const [sortCol, setSortCol] = useState('airframes')
-  const [sortDir, setSortDir] = useState('desc')
-  const [milFilter, setMilFilter] = useState('all')
-  const [searchInput, setSearchInput] = useState('')
-  const [search, setSearch] = useState('')
-  const [groupByMfr, setGroupByMfr] = useState(false)
+  const [expandedIcao, setExpandedIcao] = useState(null)
+  const result = useTableData('type_airframes', page, since, milFilter, { type_codes: row.type_codes })
+  const { data, loading } = result
+  const filters = { type_code: row.type_codes }
+  if (milFilter !== 'all') filters.military = milFilter === 'military' ? 1 : 0
+  return (
+    <div className={s.subTableWrap}>
+      <div className={s.header}>
+        <span>{fmtNum(row.airframes)} airframes · {row.type_name || row.group_key} {!groupByMfr && <WtcBadge wtc={row.wtc} />}</span>
+        {!groupByMfr && <button className={s.btn} onClick={() => explore(filters)}>View in Sightings</button>}
+      </div>
+      {loading || !data?.length ? <TableStatus {...result} label="airframes" /> : (
+        <table className={s.subTable}>
+          <thead><tr>
+            <th>Aircraft</th>
+            <th className={s.secondary}>Operator / owner</th>
+            <th className={s.secondary}>Country</th>
+            <th>Visits</th>
+            <th>Last seen</th>
+            <th>Details</th>
+          </tr></thead>
+          <tbody>
+            {data.map(af => (
+              <Fragment key={af.icao}>
+                <tr>
+                  <td>
+                    <button className={s.icao} onClick={() => onSelectIcao(af.icao)}>
+                      {af.registration || af.icao}
+                    </button>
+                    {!!af.military && <span className={s.milBadge}>MIL</span>}
+                    <small>{[groupByMfr && af.type_code, af.registration && af.icao].filter(Boolean).join(' · ')}</small>
+                  </td>
+                  <td className={s.secondary}>{af.operator_display || af.operator || '—'}</td>
+                  <td className={s.secondary}>{af.country || '—'}</td>
+                  <td className={s.num}>{fmtNum(af.visit_count)}</td>
+                  <td title={new Date(af.last_seen * 1000).toLocaleString()}>{fmtAge(af.last_seen)}</td>
+                  <td>
+                    <button className={s.more} aria-expanded={expandedIcao === af.icao}
+                      aria-label={'More about ' + af.icao}
+                      onClick={() => setExpandedIcao(expandedIcao === af.icao ? null : af.icao)}>
+                      {expandedIcao === af.icao ? 'Less' : 'More'}
+                    </button>
+                  </td>
+                </tr>
+                {expandedIcao === af.icao && (
+                  <tr>
+                    <td colSpan={6}>
+                      <div className={s.facts}>
+                        <div>{[af.operator_display || af.operator, af.country, af.year].filter(Boolean).join(' · ')}</div>
+                        <div>{fmtNum(af.sighting_count)} lifetime sessions</div>
+                        <div>{fmtNum(af.total_messages)} messages</div>
+                        <div>Peak altitude {af.max_altitude == null ? '—' : fmtNum(af.max_altitude) + ' ft'}</div>
+                        {af.top_routes?.length > 0 && <div>Top routes {af.top_routes.join(', ')}</div>}
+                      </div>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <Pagination page={page} total={row.airframes} onPage={setPage} label="Airframes" />
+    </div>
+  )
+}
+
+export default function FleetTypesTable({ since, onSelectIcao, explore }) {
+  const [filters, setFilters] = useFleetFilters('explorer', {
+    sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false,
+  })
+  const { sortCol, sortDir, milFilter, search, groupByMfr } = filters
+  const [page, setPage] = useState(0)
   const [expandedRow, setExpandedRow] = useState(null)
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const searchTimer = useRef(null)
+  const [searchInput, setSearchInput] = useState(search)
 
-  // Debounce search input
-  const handleSearchChange = useCallback(e => {
-    const val = e.target.value
-    setSearchInput(val)
-    clearTimeout(searchTimer.current)
-    searchTimer.current = setTimeout(() => {
-      setSearch(val)
+  useEffect(() => {
+    if (search === searchInput) return
+    const timer = setTimeout(() => {
+      setFilters(prev => ({ ...prev, search: searchInput }))
       setPage(0)
+      setExpandedRow(null)
     }, 300)
-  }, [])
+    return () => clearTimeout(timer)
+  }, [searchInput, search, setFilters])
 
-  // Reset page when filters change
-  const prevFilters = useRef({ sortCol, sortDir, milFilter, search, groupByMfr, since })
-  useEffect(() => {
-    const prev = prevFilters.current
-    if (
-      prev.sortCol !== sortCol || prev.sortDir !== sortDir ||
-      prev.milFilter !== milFilter || prev.search !== search ||
-      prev.groupByMfr !== groupByMfr || prev.since !== since
-    ) {
-      setPage(0)
-      prevFilters.current = { sortCol, sortDir, milFilter, search, groupByMfr, since }
-    }
-  }, [sortCol, sortDir, milFilter, search, groupByMfr, since])
+  const fields = { sort_col: sortCol, sort_dir: sortDir }
+  if (search) fields.search = search
+  if (groupByMfr) fields.group_by = 'manufacturer'
+  const result = useTableData('types_table', page, since, milFilter, fields)
+  const { data, loading } = result
+  const total = data?.total ?? 0
 
-  // Main fetch
-  useEffect(() => {
-    const ctrl = new AbortController()
-    setLoading(true)
-    const params = new URLSearchParams({
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
-      sort_col: sortCol,
-      sort_dir: sortDir,
-    })
-    if (since) params.set('since', since)
-    if (milFilter === 'civil') params.set('military', 0)
-    else if (milFilter === 'military') params.set('military', 1)
-    if (search) params.set('search', search)
-    if (groupByMfr) params.set('group_by', 'manufacturer')
-
-    fetch(`/api/fleet/types_table?${params}`, { signal: ctrl.signal })
-      .then(r => r.json())
-      .then(d => { setData(d); setLoading(false) })
-      .catch(() => {})
-    return () => ctrl.abort()
-  }, [page, sortCol, sortDir, milFilter, search, groupByMfr, since])
+  function changeFilters(changes) {
+    setFilters({ ...filters, ...changes })
+    setPage(0)
+    setExpandedRow(null)
+  }
 
   function toggleSort(col) {
-    if (sortCol === col) {
-      setSortDir(d => d === 'desc' ? 'asc' : 'desc')
-    } else {
-      setSortCol(col)
-      setSortDir('desc')
-    }
+    changeFilters({ sortCol: col, sortDir: sortCol === col && sortDir === 'desc' ? 'asc' : 'desc' })
   }
 
-  function toggleExpand(key) {
-    setExpandedRow(prev => prev === key ? null : key)
+  function sortHeader(col, name, className) {
+    const active = sortCol === col
+    const direction = sortDir === 'asc' ? 'ascending' : 'descending'
+    return (
+      <th className={className} aria-sort={active ? direction : undefined}>
+        <button className={s.sortable} onClick={() => toggleSort(col)}>
+          {name}<span aria-hidden="true">{!active ? ' ⇅' : sortDir === 'desc' ? ' ↓' : ' ↑'}</span>
+        </button>
+      </th>
+    )
   }
-
-  function sortIcon(col) {
-    if (sortCol !== col) return <span className={s.sortIcon}> ⇅</span>
-    return <span className={s.sortIcon}>{sortDir === 'desc' ? ' ↓' : ' ↑'}</span>
-  }
-
-  const total = data?.total ?? 0
-  const items = data?.items ?? []
-  const totalPages = Math.ceil(total / PAGE_SIZE)
-  const showFrom = total === 0 ? 0 : page * PAGE_SIZE + 1
-  const showTo = Math.min((page + 1) * PAGE_SIZE, total)
 
   return (
-    <div className={s.container}>
+    <section className={s.container}>
       <div className={s.header}>
-        <div className={s.titleRow}>
-          <span className={s.heading}>Aircraft Types</span>
-          {!loading && <span className={s.count}>{total}</span>}
-        </div>
+        <h3 className={s.heading}>
+          {groupByMfr ? 'Manufacturers' : 'Aircraft types'}
+          {!loading && data && <span className={s.count}>{fmtNum(total)}</span>}
+        </h3>
         <div className={s.controls}>
-          <input
-            className={s.searchInput}
-            placeholder="Search type / mfr…"
-            value={searchInput}
-            onChange={handleSearchChange}
-          />
-          <span className={s.sep} />
+          <input className={s.searchInput} type="search" maxLength={50} aria-label="Search type or manufacturer"
+            placeholder="Type or manufacturer…" value={searchInput} onChange={e => setSearchInput(e.target.value)} />
           {['all', 'civil', 'military'].map(f => (
-            <button
-              key={f}
-              className={milFilter === f ? s.btnActive : s.btn}
-              onClick={() => setMilFilter(f)}
-            >
+            <button key={f} className={s.btn} aria-pressed={milFilter === f} onClick={() => changeFilters({ milFilter: f })}>
               {f.charAt(0).toUpperCase() + f.slice(1)}
             </button>
           ))}
-          <span className={s.sep} />
-          <button
-            className={groupByMfr ? s.btnActive : s.btn}
-            onClick={() => { setGroupByMfr(g => !g); setExpandedRow(null) }}
-          >
+          <button className={s.btn} aria-pressed={groupByMfr} onClick={() => changeFilters({ groupByMfr: !groupByMfr })}>
             Group by manufacturer
           </button>
         </div>
       </div>
-
-      <div className={s.scrollWrap}>
-        <table className={s.table}>
-          <thead>
-            <tr>
-              <th style={{ width: 20 }} />
-              <th className={s.sortable} onClick={() => toggleSort('type_code')}>
-                {groupByMfr ? 'Manufacturer / Group' : 'Type Code'}{sortIcon('type_code')}
-              </th>
-              {!groupByMfr && <th>Type Name</th>}
-              {!groupByMfr && <th>WTC</th>}
-              {groupByMfr && <th>Types</th>}
-              <th className={s.sortable} onClick={() => toggleSort('airframes')}>
-                Airframes{sortIcon('airframes')}
-              </th>
-              <th className={s.sortable} onClick={() => toggleSort('flights')}>
-                Flights{sortIcon('flights')}
-              </th>
-              <th className={s.sortable} onClick={() => toggleSort('last_seen')}>
-                Last Seen{sortIcon('last_seen')}
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && (
-              <tr className={s.loadingRow}>
-                <td colSpan={7}>Loading…</td>
-              </tr>
-            )}
-            {!loading && items.length === 0 && (
-              <tr className={s.emptyRow}>
-                <td colSpan={7}>No types found.</td>
-              </tr>
-            )}
-            {!loading && items.map(row => {
-              const key = row.group_key
-              const isExpanded = expandedRow === key
-              return [
-                <tr key={key} onClick={() => toggleExpand(key)} style={{ cursor: 'pointer' }}>
+      <table className={s.table}>
+        <thead>
+          <tr>
+            {sortHeader('type_code', groupByMfr ? 'Maker' : 'Type')}
+            <th className={s.secondary}>{groupByMfr ? 'Types' : 'Type name'}</th>
+            {!groupByMfr && <th className={s.secondary}><abbr title="Wake turbulence category">WTC</abbr></th>}
+            {sortHeader('airframes', 'Airframes')}
+            {sortHeader('flights', 'Visits')}
+            {sortHeader('last_seen', 'Last seen')}
+          </tr>
+        </thead>
+        <tbody>
+          {loading || !data?.items.length ? (
+            <tr><td colSpan={groupByMfr ? 5 : 6}><TableStatus {...result} label="types" /></td></tr>
+          ) : data.items.map(row => {
+            const key = row.group_key
+            const isExpanded = expandedRow === key
+            return (
+              <Fragment key={key}>
+                <tr className={s.typeRow} onClick={() => setExpandedRow(isExpanded ? null : key)}>
                   <td>
-                    <span className={`${s.expandToggle}${isExpanded ? ' ' + s.expandToggleOpen : ''}`}>▶</span>
+                    <button className={s.typeCode} aria-expanded={isExpanded}>
+                      <span aria-hidden="true">{isExpanded ? '▾ ' : '▸ '}</span>{key}
+                    </button>
                   </td>
-                  <td className={s.typeCode}>
-                    {key}
+                  <td className={s.secondary}>
+                    {groupByMfr ? row.type_codes.split(',').join(', ') : row.type_name || '—'}
                   </td>
-                  {!groupByMfr && (
-                    <td className={s.typeName}>{row.type_name || <span className={s.muted}>—</span>}</td>
-                  )}
-                  {!groupByMfr && (
-                    <td><WtcBadge wtc={row.wtc} /></td>
-                  )}
-                  {groupByMfr && (
-                    <td>
-                      {row.type_codes.split(',').slice(0, 8).map(tc => (
-                        <span key={tc} className={s.typeBadge}>{tc.trim()}</span>
-                      ))}
-                      {row.type_codes.split(',').length > 8 && (
-                        <span className={s.muted}>+{row.type_codes.split(',').length - 8}</span>
-                      )}
-                    </td>
-                  )}
-                  <td className={s.num}>{row.airframes}</td>
-                  <td className={s.num}>{row.flights}</td>
-                  <td>{fmtAge(row.last_seen)}</td>
-                </tr>,
-                isExpanded && (
-                  <tr key={`${key}-exp`} className={s.expandedRow}>
-                    <td colSpan={groupByMfr ? 6 : 7}>
-                      <div className={s.subTableWrap}>
-                        <table className={s.subTable}>
-                          <thead>
-                            <tr>
-                              <th>ICAO</th>
-                              {groupByMfr && <th>Type</th>}
-                              <th>Registration</th>
-                              <th>Operator</th>
-                              <th>Country</th>
-                              <th>Year</th>
-                              <th>Mil</th>
-                              <th>Sightings</th>
-                              <th>Flights</th>
-                              <th>Last Seen</th>
-                              <th>Max Alt</th>
-                              <th>Messages</th>
-                              <th>Top Routes</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <AirframeRows
-                              typeCodes={row.type_codes}
-                              since={since}
-                              milFilter={milFilter}
-                              onSelectIcao={onSelectIcao}
-                              showTypeCol={groupByMfr}
-                            />
-                          </tbody>
-                        </table>
-                      </div>
+                  {!groupByMfr && <td className={s.secondary}><WtcBadge wtc={row.wtc} /></td>}
+                  <td className={s.num}>{fmtNum(row.airframes)}</td>
+                  <td className={s.num}>{fmtNum(row.flights)}</td>
+                  <td title={new Date(row.last_seen * 1000).toLocaleString()}>{fmtAge(row.last_seen)}</td>
+                </tr>
+                {isExpanded && (
+                  <tr className={s.expandedRow}>
+                    <td colSpan={groupByMfr ? 5 : 6}>
+                      <AirframeRows row={row} since={since} milFilter={milFilter}
+                        onSelectIcao={onSelectIcao} groupByMfr={groupByMfr} explore={explore} />
                     </td>
                   </tr>
-                )
-              ]
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {totalPages > 1 && (
-        <div className={s.pagination}>
-          <button className={s.pageBtn} disabled={page === 0} onClick={() => setPage(0)}>«</button>
-          <button className={s.pageBtn} disabled={page === 0} onClick={() => setPage(p => p - 1)}>‹</button>
-          <span className={s.pageInfo}>{showFrom}–{showTo} of {total}</span>
-          <button className={s.pageBtn} disabled={page >= totalPages - 1} onClick={() => setPage(p => p + 1)}>›</button>
-          <button className={s.pageBtn} disabled={page >= totalPages - 1} onClick={() => setPage(totalPages - 1)}>»</button>
-        </div>
-      )}
-    </div>
+                )}
+              </Fragment>
+            )
+          })}
+        </tbody>
+      </table>
+      <Pagination page={page} total={total} onPage={setPage} label="Aircraft types" />
+    </section>
   )
 }

@@ -438,7 +438,7 @@ class StatsDB:
                     origin_icao  TEXT,
                     dest_icao    TEXT
                 );
-                CREATE INDEX IF NOT EXISTS visits_icao  ON visits(icao);
+                CREATE INDEX IF NOT EXISTS visits_by_aircraft_time ON visits(icao, start_ts, id, end_ts);
                 CREATE INDEX IF NOT EXISTS visits_start ON visits(start_ts);
 
                 CREATE TABLE IF NOT EXISTS aircraft_registry (
@@ -461,6 +461,7 @@ class StatsDB:
                     manufacturer     TEXT,
                     year             TEXT
                 );
+                CREATE INDEX IF NOT EXISTS aircraft_by_type ON aircraft_registry(type_code, icao);
             """)
         self._run_migrations()
         log.info("DB: schema ready at %s", config.DB_PATH)
@@ -1909,10 +1910,15 @@ class StatsDB:
                 for r in rows]
 
     def get_aircraft(self, icao: str) -> dict | None:
+        # Use the same current flags as Fleet and Sightings while preserving
+        # the extra registry fields consumed by the detail and debug routes.
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM aircraft_registry WHERE icao = ?", (icao,)
-            ).fetchone()
+            row = conn.execute(self._CLASSIFIED_AIRCRAFT + """
+                SELECT c.*, COALESCE(c.military_origin = 'foreign', 0) AS foreign_military,
+                       r.lat, r.lon
+                FROM aircraft_registry r JOIN classified c ON c.icao = r.icao
+                WHERE r.icao = :icao
+            """, {**self._classification_params(), "icao": icao}).fetchone()
         return dict(row) if row else None
 
     def recalculate_type_rarity(self) -> None:
@@ -1942,23 +1948,63 @@ class StatsDB:
     # Fleet queries
     # ------------------------------------------------------------------
 
+    # Compute classification from the same registry snapshot as the results. The
+    # persisted rare/first_seen_flag columns are refreshed only every few hours.
+    _CLASSIFIED_AIRCRAFT = """
+        WITH type_counts AS (
+            SELECT type_code, COUNT(*) AS tc FROM aircraft_registry
+            WHERE type_code IS NOT NULL AND type_code != '' GROUP BY type_code
+        ), classified AS (
+            SELECT r.icao, r.registration, r.type_code, r.type_category, r.military,
+                   TRIM(r.country) AS country, TRIM(r.operator) AS operator,
+                   r.manufacturer, r.year, r.interesting,
+                   r.first_seen, r.last_seen, r.sighting_count,
+                   r.sighting_count = 1 AS first_seen_flag,
+                   tc.tc AS type_count, 1.0 / tc.tc AS type_rarity,
+                   COALESCE(tc.tc < :threshold, 0) AS rare,
+                   CASE
+                     WHEN NOT r.military THEN NULL
+                     WHEN :home = '' OR COALESCE(TRIM(r.country), '') = '' THEN 'unknown'
+                     WHEN LOWER(TRIM(r.country)) = :home THEN 'home'
+                     ELSE 'foreign'
+                   END AS military_origin
+            FROM aircraft_registry r LEFT JOIN type_counts tc ON r.type_code = tc.type_code
+        )
+    """
+
+    @staticmethod
+    def _classification_params() -> dict:
+        return {"threshold": config.RARE_THRESHOLD, "home": (config.HOME_COUNTRY or "").strip().lower()}
+
     def query_fleet_summary(self, since_ts: int | None = None) -> dict:
-        where = "WHERE last_seen >= ?" if since_ts is not None else ""
-        params = (since_ts,) if since_ts is not None else ()
+        # Older distinct-aircraft totals cannot be recovered from last_seen.
+        # Compare completed visit records for both windows instead.
+        params = {**self._classification_params(), "since": since_ts or 0}
         with self._connect() as conn:
-            row = conn.execute(f"""
-                SELECT
-                    COUNT(*)                                              AS total,
-                    SUM(CASE WHEN registration IS NOT NULL THEN 1 ELSE 0 END) AS with_registration,
-                    SUM(military)                                         AS military,
-                    SUM(foreign_military)                                 AS foreign_military,
-                    SUM(interesting)                                      AS interesting,
-                    SUM(rare)                                             AS rare,
-                    SUM(first_seen_flag)                                  AS first_seen
-                FROM aircraft_registry
-                {where}
-            """, params).fetchone()
-        return dict(row) if row else {}
+            summary = dict(conn.execute(self._CLASSIFIED_AIRCRAFT + """
+                SELECT COUNT(*) AS total,
+                       COUNT(NULLIF(TRIM(registration), '')) AS with_registration,
+                       COUNT(*) FILTER (WHERE military) AS military,
+                       COUNT(*) FILTER (WHERE military_origin = 'foreign') AS foreign_military,
+                       COUNT(*) FILTER (WHERE interesting) AS interesting,
+                       COUNT(*) FILTER (WHERE rare) AS rare,
+                       COUNT(*) FILTER (WHERE first_seen_flag) AS first_seen,
+                       COUNT(*) FILTER (WHERE first_seen >= :since) AS new_aircraft
+                FROM classified WHERE last_seen >= :since
+            """, params).fetchone())
+            visits = """
+                SELECT COUNT(*) AS visits, COUNT(DISTINCT v.icao) AS visited_aircraft
+                FROM visits v JOIN aircraft_registry r ON r.icao = v.icao
+                WHERE v.start_ts >= ?
+            """
+            summary.update(conn.execute(visits, (since_ts or 0,)).fetchone())
+            summary["previous"] = None
+            if since_ts is not None:
+                previous_start = since_ts - (int(time.time()) - since_ts)
+                summary["previous"] = dict(conn.execute(
+                    visits + " AND v.start_ts < ?", (previous_start, since_ts)
+                ).fetchone())
+        return summary
 
     def get_all_type_manufacturer_overrides(self) -> dict[str, str]:
         with self._connect() as conn:
@@ -2018,55 +2064,28 @@ class StatsDB:
             """, params).fetchall()
         return [{"type_code": r["type_code"], "count": r["count"]} for r in rows]
 
+    _MILITARY_OPERATOR = """
+        COALESCE(NULLIF(TRIM(operator), ''),
+                 CASE WHEN TRIM(country) != '' THEN TRIM(country) || ' (unidentified)'
+                      ELSE 'Unknown military' END)
+    """
+
     def query_fleet_operators(self, limit: int = 20, since_ts: int | None = None,
                               military: int | None = None) -> list[dict]:
-        params: list = []
-        since_clause = ""
-        if since_ts is not None:
-            since_clause = "AND last_seen >= ?"
-            params.append(since_ts)
-        params.append(limit)
-
-        if military == 1:
-            # Include all military aircraft; derive a display label for those without operator
-            sql = f"""
-                SELECT
-                  COALESCE(operator,
-                    CASE WHEN country IS NOT NULL AND country != ''
-                         THEN country || ' (unidentified)'
-                         ELSE 'Unknown military'
-                    END
-                  ) AS operator,
-                  COUNT(*) AS count,
-                  SUM(military) AS military_count
-                FROM aircraft_registry
-                WHERE military = 1 {since_clause}
-                GROUP BY 1
-                ORDER BY count DESC
-                LIMIT ?
-            """
-        elif military == 0:
-            sql = f"""
-                SELECT operator, COUNT(*) AS count, SUM(military) AS military_count
-                FROM aircraft_registry
-                WHERE operator IS NOT NULL AND operator != '' AND military = 0 {since_clause}
-                GROUP BY operator
-                ORDER BY count DESC
-                LIMIT ?
-            """
-        else:
-            sql = f"""
-                SELECT operator, COUNT(*) AS count, SUM(military) AS military_count
-                FROM aircraft_registry
-                WHERE operator IS NOT NULL AND operator != '' {since_clause}
-                GROUP BY operator
-                ORDER BY count DESC
-                LIMIT ?
-            """
+        # Military-only charts include unidentified operators grouped by country.
+        label = self._MILITARY_OPERATOR if military == 1 else "NULLIF(TRIM(operator), '')"
         with self._connect() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [{"operator": r["operator"], "count": r["count"],
-                 "military_count": r["military_count"] or 0} for r in rows]
+            rows = conn.execute(f"""
+                SELECT {label} AS operator, COUNT(*) AS count, SUM(military) AS military_count
+                FROM aircraft_registry
+                WHERE (:military IS NULL OR military = :military)
+                  AND (:since IS NULL OR last_seen >= :since)
+                  AND {label} IS NOT NULL
+                GROUP BY 1
+                ORDER BY count DESC, 1
+                LIMIT :limit
+            """, {"military": military, "since": since_ts, "limit": limit}).fetchall()
+        return [dict(row) for row in rows]
 
     def query_fleet_countries(self, limit: int = 25, military: int | None = None,
                               since_ts: int | None = None) -> list[dict]:
@@ -2079,11 +2098,11 @@ class StatsDB:
         params.append(limit)
         with self._connect() as conn:
             rows = conn.execute(f"""
-                SELECT country, COUNT(*) AS count, SUM(military) AS military_count
+                SELECT TRIM(country) AS country, COUNT(*) AS count, SUM(military) AS military_count
                 FROM aircraft_registry
-                WHERE country IS NOT NULL AND country != '' {mil_clause} {since_clause}
-                GROUP BY country
-                ORDER BY count DESC
+                WHERE TRIM(country) != '' {mil_clause} {since_clause}
+                GROUP BY 1
+                ORDER BY count DESC, 1
                 LIMIT ?
             """, params).fetchall()
         return [{"country": r["country"], "count": r["count"],
@@ -2189,7 +2208,8 @@ class StatsDB:
             visit_params.append(since_ts)
         search_clause = ""
         if search:
-            search_clause = "AND (ar.type_code LIKE ? OR ar.manufacturer LIKE ?)"
+            # Match whole types so expansion and the parent count always agree.
+            search_clause = "HAVING ar.type_code LIKE ? OR MAX(ar.manufacturer LIKE ?) = 1"
             like = f"%{search}%"
             params.extend([like, like])
 
@@ -2206,8 +2226,8 @@ class StatsDB:
                     SELECT icao, COUNT(*) AS flights FROM visits {visit_since_clause} GROUP BY icao
                 ) vc ON vc.icao = ar.icao
                 WHERE ar.type_code IS NOT NULL AND ar.type_code != ''
-                  {mil_clause} {since_clause} {search_clause}
-                GROUP BY ar.type_code
+                  {mil_clause} {since_clause}
+                GROUP BY ar.type_code {search_clause}
             """, visit_params + params).fetchall()
 
         return [
@@ -2257,7 +2277,8 @@ class StatsDB:
             visit_params.append(since_ts)
         search_clause = ""
         if search:
-            search_clause = "AND (ar.type_code LIKE ? OR ar.manufacturer LIKE ?)"
+            # Match whole types so expansion and the parent count always agree.
+            search_clause = "HAVING ar.type_code LIKE ? OR MAX(ar.manufacturer LIKE ?) = 1"
             like = f"%{search}%"
             params.extend([like, like])
 
@@ -2274,8 +2295,8 @@ class StatsDB:
                 SELECT icao, COUNT(*) AS flights FROM visits {visit_since_clause} GROUP BY icao
             ) vc ON vc.icao = ar.icao
             WHERE ar.type_code IS NOT NULL AND ar.type_code != ''
-              {mil_clause} {since_clause} {search_clause}
-            GROUP BY {group_expr}
+              {mil_clause} {since_clause}
+            GROUP BY {group_expr} {search_clause}
         """
 
         count_params = visit_params + params
@@ -2292,7 +2313,7 @@ class StatsDB:
                     MAX(ar.last_seen)               AS last_seen,
                     ar.manufacturer                 AS sample_manufacturer
                 {base_sql}
-                ORDER BY {sort_expr} {direction}
+                ORDER BY {sort_expr} {direction}, group_key ASC
                 LIMIT ? OFFSET ?
             """, visit_params + params + [limit, offset]).fetchall()
 
@@ -2314,21 +2335,17 @@ class StatsDB:
         since_ts: int | None = None,
         military: int | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[dict]:
         if not type_codes:
             return []
         placeholders = ",".join("?" * len(type_codes))
         mil_clause = "" if military is None else f"AND ar.military = {int(military)}"
-        visit_since_clause = ""
-        # SQLite binds positionally: each subquery ? needs its own value in params.
-        # 3 subqueries × 1 bind each, then 1 bind for the outer since_clause = 4 total if set.
-        if since_ts is not None:
-            visit_since_clause = "AND start_ts >= ?"
-            params = list(type_codes) + [since_ts, since_ts, since_ts, since_ts, limit]
-            since_clause = "AND ar.last_seen >= ?"
-        else:
-            params = list(type_codes) + [limit]
-            since_clause = ""
+        cutoff = [] if since_ts is None else [since_ts]
+        visit_since_clause = "AND start_ts >= ?" if cutoff else ""
+        since_clause = "AND ar.last_seen >= ?" if cutoff else ""
+        # The three SELECT subqueries precede the type list and registry cutoff.
+        params = cutoff * 3 + list(type_codes) + cutoff + [limit, offset]
 
         with self._connect() as conn:
             rows = conn.execute(f"""
@@ -2341,8 +2358,8 @@ class StatsDB:
                 FROM aircraft_registry ar
                 WHERE ar.type_code IN ({placeholders})
                   {mil_clause} {since_clause}
-                ORDER BY ar.sighting_count DESC
-                LIMIT ?
+                ORDER BY visit_count DESC, ar.icao
+                LIMIT ? OFFSET ?
             """, params).fetchall()
 
         icaos = [r["icao"] for r in rows]
@@ -2363,7 +2380,7 @@ class StatsDB:
                       AND dest_icao IS NOT NULL AND dest_icao != ''
                       {route_since_clause}
                     GROUP BY icao, origin_icao, dest_icao
-                    ORDER BY icao, cnt DESC
+                    ORDER BY icao, cnt DESC, origin_icao, dest_icao
                 """, route_params).fetchall()
             for rr in route_rows:
                 lst = routes_by_icao.setdefault(rr["icao"], [])
@@ -2389,131 +2406,157 @@ class StatsDB:
             for r in rows
         ]
 
-    # Maps frontend sort key → SQL expression (no user data, all literals)
     _NOTABLE_SORT_MAP = {
-        "icao":           "ar.icao",
-        "registration":   "ar.registration",
-        "type_code":      "ar.type_code",
-        "operator":       "ar.operator",
-        "year":           "ar.year",
-        "country":        "ar.country",
-        "flags":          "(ar.foreign_military * 8 + ar.interesting * 4 + ar.rare * 2 + ar.first_seen_flag)",
-        "first_seen":     "ar.first_seen",
-        "last_seen":      "ar.last_seen",
+        "icao": "ar.icao",
+        "registration": "ar.registration COLLATE NOCASE",
+        "type_code": "ar.type_code",
+        "operator": "ar.operator COLLATE NOCASE",
+        "year": "CAST(ar.year AS INTEGER)",
+        "country": "ar.country COLLATE NOCASE",
+        "flags": "(ar.military * 8 + ar.interesting * 4 + ar.rare * 2 + ar.first_seen_flag)",
+        "first_seen": "ar.first_seen",
+        "last_seen": "ar.last_seen",
         "sighting_count": "ar.sighting_count",
+        "absence_seconds": "absence_seconds",
+    }
+    _NOTABLE_FLAGS = {
+        "all": "(ar.military OR ar.interesting OR ar.rare OR ar.first_seen_flag)",
+        "all_aircraft": "1",
+        "foreign_military": "ar.military_origin = 'foreign'",
+        "home_military": "ar.military_origin = 'home'",
+        "unknown_military": "ar.military_origin = 'unknown'",
+        "military": "ar.military",
+        "interesting": "ar.interesting",
+        "rare": "ar.rare",
+        "unique_sighting": "ar.first_seen_flag",
+        "first_seen_flag": "ar.first_seen_flag",
+        "registered": "NULLIF(TRIM(ar.registration), '') IS NOT NULL",
+        "unregistered": "NULLIF(TRIM(ar.registration), '') IS NULL",
+        "watchlist": "ar.icao IN (SELECT icao FROM notify_watchlist)",
+        "new": "ar.first_seen >= :since",
+        "visited": "1",  # restricted to matching visits below
+        "returning": "absence_seconds > 3600",
     }
 
     def _notable_order(self, flag: str, sort_col: str | None, sort_dir: str) -> str:
-        """Build ORDER BY clause for notable queries."""
-        if sort_col and sort_col in self._NOTABLE_SORT_MAP:
+        expr = self._NOTABLE_SORT_MAP.get(sort_col)
+        if expr:
             direction = "DESC" if sort_dir == "desc" else "ASC"
-            expr = self._NOTABLE_SORT_MAP[sort_col]
-            return f"{expr} {direction} NULLS LAST, ar.last_seen DESC"
-        # Default ordering
+            return f"{expr} {direction} NULLS LAST, ar.last_seen DESC, ar.icao"
         if flag in ("all_aircraft", "unique_sighting"):
-            return "ar.last_seen DESC"
-        return "type_rarity DESC, ar.last_seen DESC"
+            return "ar.last_seen DESC, ar.icao"
+        return "ar.type_rarity DESC, ar.last_seen DESC, ar.icao"
 
-    def _query_aircraft_registry_paged(
-        self,
-        where: str,
-        params: list,
-        order: str,
-        limit: int,
-        offset: int,
+    def query_notable(
+        self, flag: str, limit: int = 100, offset: int = 0,
+        days: int | None = None, type_code: str | None = None,
+        sort_col: str | None = None, sort_dir: str = "desc", *,
+        search: str | None = None, military: int | None = None,
+        operator: str | None = None, country: str | None = None,
+        type_category: str | None = None, year: str | None = None,
+        origin: str | None = None, dest: str | None = None,
     ) -> tuple[list[dict], int]:
-        """Execute the shared aircraft_registry paged query with type-rarity CTE.
-        Returns (items, total_count)."""
-        with self._connect() as conn:
-            total = conn.execute(
-                f"SELECT COUNT(*) FROM aircraft_registry ar WHERE {where}", params
-            ).fetchone()[0]
-            rows = conn.execute(f"""
-                WITH type_counts AS (
-                    SELECT type_code, COUNT(*) AS tc
-                    FROM aircraft_registry
-                    WHERE type_code IS NOT NULL AND type_code != ''
-                    GROUP BY type_code
-                ),
-                type_flights AS (
-                    SELECT ar.type_code, COUNT(*) AS fc
-                    FROM visits v
-                    JOIN aircraft_registry ar ON v.icao = ar.icao
-                    WHERE ar.type_code IS NOT NULL AND ar.type_code != ''
-                    GROUP BY ar.type_code
-                )
-                SELECT ar.icao, ar.registration, ar.type_code, ar.type_category,
-                       ar.military, ar.country, ar.operator, ar.manufacturer, ar.year,
-                       ar.foreign_military, ar.interesting, ar.rare, ar.first_seen_flag,
-                       ar.first_seen, ar.last_seen, ar.sighting_count,
-                       COALESCE(tc.tc, 1)         AS type_count,
-                       1.0 / COALESCE(tc.tc, 1)  AS type_rarity,
-                       COALESCE(tf.fc, 0)         AS type_flights_count
-                FROM aircraft_registry ar
-                LEFT JOIN type_counts tc ON ar.type_code = tc.type_code
-                LEFT JOIN type_flights tf ON ar.type_code = tf.type_code
-                WHERE {where}
-                ORDER BY {order}
-                LIMIT ? OFFSET ?
-            """, params + [limit, offset]).fetchall()
-        return [dict(r) for r in rows], total
+        """One row per registry aircraft. Session and type totals cover all time."""
+        params = self._classification_params()
+        params["since"] = int(time.time()) - days * 86400 if days else 0
+        filters = [self._NOTABLE_FLAGS[flag]]
+        if flag == "all":
+            # Suppress unidentified singleton decodes in the default view.
+            filters.append("""(ar.registration IS NOT NULL OR ar.type_code IS NOT NULL
+                              OR ar.operator IS NOT NULL OR ar.military)""")
+        if flag == "visited" or origin or dest:
+            visit_filters = ["start_ts >= :since"]
+            if origin:
+                visit_filters.append("origin_icao = :origin")
+                params["origin"] = origin
+            if dest:
+                visit_filters.append("dest_icao = :dest")
+                params["dest"] = dest
+            filters.append("ar.icao IN (SELECT icao FROM visits WHERE " + " AND ".join(visit_filters) + ")")
+        elif days:
+            filters.append("ar.last_seen >= :since")
+        if flag == "returning":
+            filters.append("latest.start_ts >= :since")
+        for column, value in (("type_code", type_code), ("type_category", type_category),
+                              ("year", year), ("country", country), ("military", military)):
+            if value is not None:
+                filters.append(f"ar.{column} = :{column}")
+                params[column] = value
+        if operator:
+            expr = self._MILITARY_OPERATOR if military == 1 else "ar.operator"
+            filters.append(f"{expr} = :operator")
+            params["operator"] = operator
+        if search:
+            filters.append("""(instr(lower(ar.icao), :search) OR instr(lower(ar.registration), :search)
+                               OR instr(lower(ar.operator), :search))""")
+            params["search"] = search.strip().lower()
 
-    def _apply_date_type_filters(
-        self,
-        where: str,
-        params: list,
-        days: int | None,
-        type_code: str | None,
-    ) -> tuple[str, list]:
-        """Append optional date and type_code WHERE clauses; returns updated (where, params)."""
-        if days is not None:
-            cutoff_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-            where += " AND ar.last_seen >= ?"
-            params.append(cutoff_ts)
-        if type_code:
-            where += " AND ar.type_code = ?"
-            params.append(type_code)
-        return where, params
-
-    def query_notable(self, flag: str, limit: int = 100, offset: int = 0,
-                      days: int | None = None, type_code: str | None = None,
-                      sort_col: str | None = None, sort_dir: str = "desc",
-                      ) -> tuple[list[dict], int]:
-        """Returns (items, total_count). flag is validated by caller.
-        Bogus decodes (no registration, type, operator, or military flag) are
-        excluded from all flag modes except 'all_aircraft'."""
-        params: list = []
-
-        if flag == "all_aircraft":
-            where = "1=1"
-        elif flag == "all":
-            where = "(ar.foreign_military OR ar.interesting OR ar.rare OR ar.first_seen_flag)"
-        elif flag == "home_military":
-            where = "ar.military AND NOT ar.foreign_military"
-        else:
-            where = f"ar.{flag}"
-
-        # Exclude unenriched aircraft from all flag modes except 'all_aircraft'
-        if flag != "all_aircraft":
-            where += (" AND (ar.registration IS NOT NULL OR ar.type_code IS NOT NULL"
-                      " OR ar.operator IS NOT NULL OR ar.military = 1)")
-
-        where, params = self._apply_date_type_filters(where, params, days, type_code)
+        # Indexed lookups of the latest two records avoid scanning the full
+        # visit history for each page. Start ties are resolved by visit ID.
+        source = """
+            FROM classified ar
+            LEFT JOIN visits latest ON latest.id = (
+                SELECT id FROM visits WHERE icao = ar.icao ORDER BY start_ts DESC, id DESC LIMIT 1
+            )
+            LEFT JOIN visits prior ON prior.id = (
+                SELECT id FROM visits WHERE icao = ar.icao ORDER BY start_ts DESC, id DESC LIMIT 1 OFFSET 1
+            )
+        """
+        where = " AND ".join(filters)
         order = self._notable_order(flag, sort_col, sort_dir)
-        return self._query_aircraft_registry_paged(where, params, order, limit, offset)
+        sql = self._CLASSIFIED_AIRCRAFT + f"""
+            SELECT ar.*, COALESCE(ar.military_origin = 'foreign', 0) AS foreign_military,
+                   MAX(0, latest.start_ts - prior.end_ts) AS absence_seconds,
+                   COUNT(*) OVER () AS result_total
+            {source}
+            WHERE {where}
+            ORDER BY {order}
+            LIMIT :limit OFFSET :offset
+        """
+        params.update(limit=limit, offset=offset)
+        with self._connect() as conn:
+            rows = [dict(row) for row in conn.execute(sql, params)]
+            if not rows:
+                if offset:
+                    params.update(limit=1, offset=0)
+                    first = conn.execute(sql, params).fetchone()
+                    if first:
+                        return [], first["result_total"]
+                return [], 0
+            total = rows[0]["result_total"]
+            # Restrict lifetime visit counts to the type codes on this page.
+            codes = sorted({row["type_code"] for row in rows if row["type_code"]})
+            counts = {}
+            if codes:
+                placeholders = ",".join("?" * len(codes))
+                counts = dict(conn.execute(f"""
+                    SELECT ar.type_code, COUNT(*) FROM aircraft_registry ar
+                    JOIN visits v ON v.icao = ar.icao
+                    WHERE ar.type_code IN ({placeholders}) GROUP BY ar.type_code
+                """, codes))
+        for row in rows:
+            del row["result_total"]
+            row["type_flights_count"] = counts.get(row["type_code"], 0)
+        return rows, total
 
     def query_unique_sightings(self, limit: int = 100, offset: int = 0,
                                days: int | None = None, type_code: str | None = None,
                                sort_col: str | None = None, sort_dir: str = "desc",
                                ) -> tuple[list[dict], int]:
-        """Aircraft seen in only one session ever. Returns (items, total_count)."""
-        params: list = []
-        where = ("ar.sighting_count = 1"
-                 " AND (ar.registration IS NOT NULL OR ar.type_code IS NOT NULL"
-                 " OR ar.operator IS NOT NULL OR ar.military = 1)")
-        where, params = self._apply_date_type_filters(where, params, days, type_code)
-        order = self._notable_order("unique_sighting", sort_col, sort_dir)
-        return self._query_aircraft_registry_paged(where, params, order, limit, offset)
+        return self.query_notable("unique_sighting", limit, offset, days, type_code, sort_col, sort_dir)
+
+    def query_notable_options(self) -> dict:
+        with self._connect() as conn:
+            types = [row[0] for row in conn.execute("""
+                SELECT DISTINCT type_code FROM aircraft_registry
+                WHERE type_code IS NOT NULL AND type_code != '' ORDER BY type_code
+            """)]
+        return {"types": types, "rare_threshold": config.RARE_THRESHOLD, "home_country": config.HOME_COUNTRY}
+
+    def query_notable_visits(self, icao: str, limit: int, offset: int) -> dict:
+        with self._connect() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM visits WHERE icao = ?", (icao.upper(),)).fetchone()[0]
+        return {"total": total, "items": self.query_visits(icao, limit, offset)}
 
     def query_calendar_group(
         self, months: int,
@@ -2965,26 +3008,26 @@ class StatsDB:
         return deleted
 
     def query_top_aircraft(self, limit: int = 20, since_ts: int | None = None, military: int | None = None) -> list[dict]:
-        """Top aircraft by sighting count, optionally within a time window or filtered by military flag."""
-        params: list = []
+        """Rank by recorded visit starts in the period, retaining lifetime sessions."""
         clauses = []
+        params = []
         if since_ts is not None:
-            clauses.append("last_seen >= ?")
+            clauses.append("v.start_ts >= ?")
             params.append(since_ts)
         if military is not None:
-            clauses.append("military = ?")
+            clauses.append("ar.military = ?")
             params.append(military)
-        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-        params.append(limit)
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as conn:
             rows = conn.execute(f"""
-                SELECT icao, registration, type_code, operator, country, military,
-                       sighting_count, first_seen, last_seen
-                FROM aircraft_registry
+                SELECT ar.icao, ar.registration, ar.type_code, ar.operator, ar.country, ar.military,
+                       ar.sighting_count, ar.first_seen, ar.last_seen, COUNT(*) AS visit_count
+                FROM visits v JOIN aircraft_registry ar ON ar.icao = v.icao
                 {where}
-                ORDER BY sighting_count DESC
+                GROUP BY ar.icao
+                ORDER BY visit_count DESC, ar.icao
                 LIMIT ?
-            """, params).fetchall()
+            """, params + [limit]).fetchall()
         return [dict(r) for r in rows]
 
     def query_azimuth_elevation(self, days: int, max_points: int = 4000) -> list[dict]:
@@ -3953,7 +3996,7 @@ class StatsDB:
 
         return len(deletes)
 
-    def query_visits(self, icao: str, limit: int = 20) -> list[dict]:
+    def query_visits(self, icao: str, limit: int = 20, offset: int = 0) -> list[dict]:
         """Return visit records for an aircraft, newest first."""
         with self._connect() as conn:
             rows = conn.execute("""
@@ -3961,9 +4004,9 @@ class StatsDB:
                        max_altitude, msg_count, origin_icao, dest_icao
                 FROM visits
                 WHERE icao = ?
-                ORDER BY start_ts DESC
-                LIMIT ?
-            """, (icao.upper(), limit)).fetchall()
+                ORDER BY start_ts DESC, id DESC
+                LIMIT ? OFFSET ?
+            """, (icao.upper(), limit, offset)).fetchall()
         return [dict(r) for r in rows]
 
     def query_visit_track(self, icao: str, start_ts: int, end_ts: int,

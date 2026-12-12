@@ -314,7 +314,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                   <div className={styles.flagsRow}>
                     {data.military             && <span className={`${styles.flag} ${styles.flagMil}`}>Military</span>}
                     {data.history.rare         && <span className={`${styles.flag} ${styles.flagRare}`}>Rare type</span>}
-                    {data.history.first_seen_flag && <span className={`${styles.flag} ${styles.flagNew}`}>First sighting</span>}
+                    {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>Seen once</span>}
                     {data.history.interesting  && <span className={`${styles.flag} ${styles.flagInt}`}>Interesting</span>}
                     {data.history.foreign_military && <span className={`${styles.flag} ${styles.flagMil}`}>Foreign mil</span>}
                   </div>

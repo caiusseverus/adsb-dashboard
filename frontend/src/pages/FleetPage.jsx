@@ -1,14 +1,9 @@
-import { useMemo, useState } from 'react'
-import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  ResponsiveContainer, Cell,
-} from 'recharts'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { formatOperator } from '../utils/formatOperator'
-import { useFetch } from '../utils/useFetch'
+import { useReloadableFetch } from '../utils/useFetch'
+import { useFleetFilters } from '../hooks/useFleetFilters'
 import styles from './FleetPage.module.css'
 import FleetTypesTable from '../components/FleetTypesTable'
-
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
 const SINCE_OPTIONS = [
   { value: null, label: 'All time' },
@@ -18,270 +13,129 @@ const SINCE_OPTIONS = [
   { value: 1,    label: '24h' },
 ]
 
-
 function Card({ title, children, controls }) {
   return (
-    <div className={styles.card}>
+    <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>{title}</span>
+        <h3 className={styles.cardTitle}>{title}</h3>
         {controls && <div className={styles.cardControls}>{controls}</div>}
       </div>
       {children}
+    </section>
+  )
+}
+
+function Empty({ loading, data, reload }) {
+  if (loading) return <p className={styles.empty} role="status">Loading…</p>
+  return (
+    <div className={styles.empty} role="status">
+      {data ? 'No matching records for this selection.' : (
+        <>Couldn’t load data. <button className={styles.btn} onClick={reload}>Retry</button></>
+      )}
     </div>
   )
 }
 
-function Empty({ loading }) {
+function useFleetData(endpoint, since, options = {}) {
+  const params = new URLSearchParams(options)
+  if (since) params.set('since', since)
+  return useReloadableFetch('/api/fleet/' + endpoint + '?' + params)
+}
+
+function Comparison({ value, previous }) {
+  if (previous == null) return null
+  const difference = value - previous
   return (
-    <div className={styles.empty}>
-      {loading ? 'Loading…' : 'No data yet — check back after the app has been running for a while.'}
-    </div>
+    <span className={styles.statSub}>
+      {difference > 0 ? '+' : ''}{difference.toLocaleString()} vs previous {previous.toLocaleString()}
+    </span>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Shared since-param helper
-// ---------------------------------------------------------------------------
-function appendSince(url, since) {
-  if (since == null) return url
-  return url + (url.includes('?') ? '&' : '?') + `since=${since}`
-}
+function SummaryRow({ since, explore }) {
+  const result = useFleetData('summary', since)
+  const { data, loading } = result
+  if (loading || !data) return <Card title="Fleet summary"><Empty {...result} /></Card>
 
-// ---------------------------------------------------------------------------
-// Summary stat cards
-// ---------------------------------------------------------------------------
-function SummaryRow({ since }) {
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/summary`, since))
-
-  if (loading || !data) return <Card title="Fleet summary"><Empty loading={loading} /></Card>
-
-  const regPct = data.total > 0 ? Math.round(data.with_registration / data.total * 100) : 0
+  const missing = data.total - data.with_registration
+  const percentage = data.total ? data.with_registration / data.total * 100 : 0
+  const coverage = !data.total ? '—' : !missing ? '100%' :
+    percentage >= 99.95 ? '>99.9%' : percentage.toFixed(1) + '%'
+  const stats = [
+    ['Total aircraft', data.total, 'all_aircraft'],
+    ['Reg resolved', coverage, 'registered', missing.toLocaleString() + ' missing'],
+    ['Military', data.military, 'military'],
+    ['Foreign military', data.foreign_military, 'foreign_military'],
+    ['Interesting', data.interesting, 'interesting'],
+    ['Rare', data.rare, 'rare'],
+    ['Seen once', data.first_seen, 'unique_sighting', 'One lifetime session'],
+  ]
+  if (since) stats.push(['New aircraft', data.new_aircraft, 'new', 'First seen in period'])
 
   return (
-    <Card title="Fleet summary">
+    <Card title="Fleet summary" controls={<span className={styles.hint}>Select a metric to see matching aircraft</span>}>
       <div className={styles.summaryGrid}>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Total aircraft</div>
-          <div className={styles.statValue}>{data.total?.toLocaleString()}</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Reg resolved</div>
-          <div className={styles.statValue}>{regPct}%</div>
-          <div className={styles.statSub}>{data.with_registration?.toLocaleString()} aircraft</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Military</div>
-          <div className={styles.statValue}>{data.military?.toLocaleString()}</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Foreign mil</div>
-          <div className={styles.statValue}>{data.foreign_military?.toLocaleString()}</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Interesting</div>
-          <div className={styles.statValue}>{data.interesting?.toLocaleString()}</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>Rare</div>
-          <div className={styles.statValue}>{data.rare?.toLocaleString()}</div>
-        </div>
-        <div className={styles.statBlock}>
-          <div className={styles.statLabel}>First sightings</div>
-          <div className={styles.statValue}>{data.first_seen?.toLocaleString()}</div>
-        </div>
+        {stats.map(([label, value, flag, note]) => (
+          <button key={flag} className={styles.statBlock} onClick={() => explore({ flag })}>
+            <span className={styles.statLabel}>{label}</span>
+            <span className={styles.statValue}>{(value ?? 0).toLocaleString()}</span>
+            {note && <span className={styles.statSub}>{note}</span>}
+          </button>
+        ))}
+      </div>
+      <div className={styles.activity}>
+        {['visits', 'visited_aircraft'].map(key => (
+          <button key={key} className={styles.statBlock} onClick={() => explore({ flag: 'visited' })}>
+            <span className={styles.statLabel}>{key === 'visits' ? 'Visits' : 'Distinct visitors'}</span>
+            <span className={styles.statValue}>{data[key]?.toLocaleString() ?? '—'}</span>
+            <Comparison value={data[key]} previous={data.previous?.[key]} />
+          </button>
+        ))}
+        <p className={styles.hint}>
+          The registry and visit history update separately. Fleet counts use the registry’s last seen time.
+          {' '}Visits and distinct visitors use visit start times, so aircraft totals can differ.
+          {since && ' Changes compare the preceding ' + (since === 1 ? '24 hours.' : since + ' days.')}
+        </p>
       </div>
     </Card>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Horizontal bar chart (shared)
-// ---------------------------------------------------------------------------
-function HBarChart({ data, labelKey, valueKey, colorFn, height, tooltipContent, onBarClick }) {
-  if (!data?.length) return <Empty loading={false} />
+// Ranked bars use real buttons so labels, counts and drill-downs work on touch and keyboard.
+function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft', onSelect, color }) {
+  const { data, loading } = result
+  if (loading || !data?.length) return <Empty {...result} />
+  const maximum = Math.max(1, ...data.map(row => row[valueKey]))
   return (
-    <ResponsiveContainer width="100%" height={height}>
-      <BarChart layout="vertical" data={data}
-        margin={{ top: 4, right: 40, bottom: 4, left: 0 }}>
-        <CartesianGrid stroke="#21262d" horizontal={false} />
-        <XAxis type="number" tick={{ fill: '#484f58', fontSize: 10 }} allowDecimals={false} />
-        <YAxis type="category" dataKey={labelKey} width={160}
-          tick={{ fill: '#8b949e', fontSize: 11 }} tickLine={false} interval={0} />
-        <Tooltip
-          contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
-          content={tooltipContent}
-        />
-        <Bar dataKey={valueKey} radius={[0, 3, 3, 0]} isAnimationActive={false}
-          onClick={onBarClick ? (barData) => onBarClick(barData) : undefined}
-          style={onBarClick ? { cursor: 'pointer' } : undefined}>
-          {data.map((d, i) => (
-            <Cell key={i} fill={colorFn ? colorFn(d) : '#388bfd'} fillOpacity={0.85} />
-          ))}
-        </Bar>
-      </BarChart>
-    </ResponsiveContainer>
+    <ol className={styles.bars}>
+      {data.map((row, i) => {
+        const value = row[valueKey]
+        const description = [label(row), detail(row), value.toLocaleString() + ' ' + unit].filter(Boolean).join(' · ')
+        return (
+          <li key={i}>
+            <button className={styles.bar} title={description} aria-label={description} onClick={() => onSelect(row)}>
+              <span className={styles.barLabel}>{label(row)}</span>
+              <span className={styles.track}>
+                <span style={{ width: (value / maximum * 100) + '%', backgroundColor: color?.(row) }} />
+              </span>
+              <span className={styles.barValue}>{value.toLocaleString()}</span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Shared civil/military filter controls
-// ---------------------------------------------------------------------------
 function MilFilter({ value, onChange }) {
   return ['all', 'civil', 'military'].map(f => (
-    <button key={f} className={value === f ? styles.btnActive : styles.btn}
+    <button key={f} aria-pressed={value === f} className={value === f ? styles.btnActive : styles.btn}
       onClick={() => onChange(f)}>
       {f.charAt(0).toUpperCase() + f.slice(1)}
     </button>
   ))
 }
 
-function milParam(filter) {
-  if (filter === 'military') return '&military=1'
-  if (filter === 'civil')    return '&military=0'
-  return ''
-}
-
-// ---------------------------------------------------------------------------
-// Top aircraft types
-// ---------------------------------------------------------------------------
-function TopTypes({ since }) {
-  const [filter, setFilter] = useState('all')
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/types?limit=20${milParam(filter)}`, since))
-
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: d.type_code,
-      count: d.count,
-      type_name: d.type_name,
-      type_category: d.type_category,
-      wtc: d.wtc,
-    })),
-  [data])
-
-  return (
-    <Card title="Top aircraft types" controls={<MilFilter value={filter} onChange={setFilter} />}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.label}</strong>{d.wtc ? ` · WTC ${d.wtc}` : ''}</div>
-                {d.type_name && <div>{d.type_name}</div>}
-                {d.type_category && <div>{d.type_category}</div>}
-                <div>{d.count.toLocaleString()} aircraft</div>
-              </div>
-            )
-          }}
-        />
-      )}
-    </Card>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Top operators
-// ---------------------------------------------------------------------------
-function TopOperators({ since }) {
-  const [filter, setFilter] = useState('all')
-  const milFilter = filter === 'military' ? '&military=1' : filter === 'civil' ? '&military=0' : ''
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/operators?limit=20${milFilter}`, since))
-
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: formatOperator(d.operator_display || d.operator) || d.operator,
-      count: d.count,
-      military: d.military_count > 0,
-    })),
-  [data])
-
-  const controls = (
-    <>
-      {['all', 'civil', 'military'].map(f => (
-        <button key={f} className={filter === f ? styles.btnActive : styles.btn}
-          onClick={() => setFilter(f)}>
-          {f.charAt(0).toUpperCase() + f.slice(1)}
-        </button>
-      ))}
-    </>
-  )
-
-  return (
-    <Card title="Top operators" controls={controls}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          colorFn={d => d.military ? '#bc8cff' : '#388bfd'}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.label}</strong>{d.military ? ' · Military' : ''}</div>
-                <div>{d.count.toLocaleString()} aircraft</div>
-              </div>
-            )
-          }}
-        />
-      )}
-    </Card>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Country of registration
-// ---------------------------------------------------------------------------
-function TopCountries({ since }) {
-  const [filter, setFilter] = useState('all')
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/countries${milParam(filter) ? `?${milParam(filter).slice(1)}` : ''}`, since))
-
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: d.country,
-      count: d.count,
-      military_count: d.military_count,
-    })),
-  [data])
-
-  return (
-    <Card title="Registration country" controls={<MilFilter value={filter} onChange={setFilter} />}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.label}</strong></div>
-                <div>{d.count.toLocaleString()} aircraft</div>
-                {d.military_count > 0 && <div>{d.military_count} military</div>}
-              </div>
-            )
-          }}
-        />
-      )}
-    </Card>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Type category breakdown
-// ---------------------------------------------------------------------------
-
-// Decode type_category codes: first char = airframe, second = engine count,
-// third = engine type. E.g. "L2J" = landplane, 2 engines, jet.
 const AIRFRAME = { L: 'Landplane', H: 'Helicopter', A: 'Amphibian', G: 'Gyrocopter', T: 'Tiltrotor', S: 'Seaplane' }
 const ENGINE_TYPE = { P: 'Piston', T: 'Turboprop', J: 'Jet', E: 'Electric' }
 
@@ -296,265 +150,138 @@ function describeCategory(cat) {
   return parts.join(' ')
 }
 
-function TypeCategories({ since }) {
-  const [filter, setFilter] = useState('all')
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/categories${milParam(filter) ? `?${milParam(filter).slice(1)}` : ''}`, since))
+const COMPOSITION = [
+  {
+    title: 'Top aircraft types', endpoint: 'types', field: 'type_code',
+    detail: d => [d.type_name, d.type_category, d.wtc && 'WTC ' + d.wtc].filter(Boolean).join(' · '),
+  },
+  {
+    title: 'Operators / owners', endpoint: 'operators', field: 'operator',
+    label: d => formatOperator(d.operator_display || d.operator),
+  },
+  { title: 'Registration country', endpoint: 'countries', field: 'country' },
+  {
+    title: 'Type categories', endpoint: 'categories', field: 'type_category',
+    detail: d => describeCategory(d.type_category),
+  },
+]
 
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: d.type_category,
-      count: d.count,
-      desc: describeCategory(d.type_category),
-    })),
-  [data])
-
+function CompositionChart({ since, explore, title, endpoint, field, label, detail }) {
+  const [filter, setFilter] = useFleetFilters(endpoint, 'all')
+  const options = filter === 'all' ? {} : { military: filter === 'military' ? 1 : 0 }
+  const result = useFleetData(endpoint, since, options)
   return (
-    <Card title="Type categories" controls={<MilFilter value={filter} onChange={setFilter} />}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.label}</strong></div>
-                <div>{d.desc}</div>
-                <div>{d.count.toLocaleString()} aircraft</div>
-              </div>
-            )
-          }}
-        />
-      )}
+    <Card title={title} controls={<MilFilter value={filter} onChange={setFilter} />}>
+      <HBarChart result={result} label={label || (d => d[field])}
+        detail={detail || (d => d.military_count ? d.military_count.toLocaleString() + ' military' : '')}
+        onSelect={d => explore({ ...options, [field]: d[field] })} />
     </Card>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Year of manufacture histogram
-// ---------------------------------------------------------------------------
-function ManufactureYears({ since }) {
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/ages`, since))
-
-  if (loading) return <Card title="Year of manufacture"><Empty loading /></Card>
-  if (!data?.length) return null  // hide entirely if no year data
-
+function ManufactureYears({ since, explore }) {
+  const result = useFleetData('ages', since)
+  const { data, loading } = result
+  if (loading || !data?.length) return <Card title="Year of manufacture"><Empty {...result} /></Card>
+  const picker = (
+    <select aria-label="View aircraft by year" className={styles.btn} value=""
+      onChange={e => explore({ year: e.target.value })}>
+      <option value="" disabled>View year…</option>
+      {data.map(d => <option key={d.year} value={d.year}>{d.year} ({d.count.toLocaleString()})</option>)}
+    </select>
+  )
   return (
-    <Card title="Year of manufacture">
+    <Card title="Year of manufacture" controls={picker}>
       <ResponsiveContainer width="100%" height={200}>
         <BarChart data={data} margin={{ top: 8, right: 16, bottom: 24, left: 0 }}>
-          <CartesianGrid stroke="#21262d" vertical={false} />
-          <XAxis dataKey="year" tick={{ fill: '#484f58', fontSize: 10 }} angle={-45}
-            textAnchor="end" interval={4} />
-          <YAxis tick={{ fill: '#484f58', fontSize: 11 }} width={40} allowDecimals={false} />
-          <Tooltip
-            contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
-            formatter={v => [v, 'Aircraft']}
-          />
-          <Bar dataKey="count" fill="#388bfd" isAnimationActive={false} radius={[2, 2, 0, 0]}>
-            {data.map((d, i) => {
-              const yr = parseInt(d.year, 10)
-              const opacity = yr < 1970 ? 0.5 : yr < 1990 ? 0.7 : 1
-              return <Cell key={i} fill="#388bfd" fillOpacity={opacity} />
-            })}
-          </Bar>
+          <CartesianGrid stroke="#30363d" vertical={false} />
+          <XAxis dataKey="year" tick={{ fill: '#a4aeb8', fontSize: 11 }} angle={-45} textAnchor="end" />
+          <YAxis tick={{ fill: '#a4aeb8', fontSize: 11 }} width={46} allowDecimals={false} />
+          <Tooltip contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
+            formatter={v => [v.toLocaleString(), 'Aircraft']} />
+          <Bar dataKey="count" fill="#388bfd" isAnimationActive={false} radius={[2, 2, 0, 0]}
+            cursor="pointer" onClick={d => explore({ year: d.payload.year })} />
         </BarChart>
       </ResponsiveContainer>
     </Card>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Most seen individual aircraft (shared component)
-// ---------------------------------------------------------------------------
-function TopAircraftChart({ title, onSelectIcao, loading, data }) {
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: d.registration || d.icao,
-      count: d.sighting_count,
-      icao: d.icao,
-      registration: d.registration,
-      type_code: d.type_code,
-      operator: d.operator_display || d.operator,
-      country: d.country,
-      military: !!d.military,
-    })),
-  [data])
-
+function TopAircraftChart({ since, military, onSelectIcao }) {
+  const result = useFleetData('top_aircraft', since, military ? { military: 1 } : {})
   return (
-    <Card title={title}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          colorFn={d => d.military ? '#bc8cff' : '#388bfd'}
-          onBarClick={d => onSelectIcao?.(d.icao)}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.icao}</strong>{d.registration ? ` · ${d.registration}` : ''}</div>
-                {d.type_code && <div>{d.type_code}</div>}
-                {d.operator && <div>{d.operator}</div>}
-                {d.country && <div>{d.country}</div>}
-                <div>{d.count.toLocaleString()} sightings</div>
-              </div>
-            )
-          }}
-        />
-      )}
+    <Card title={military ? 'Military aircraft by visits' : 'Aircraft by visits'}>
+      <HBarChart result={result} label={d => d.registration || d.icao}
+        detail={d => [d.icao, d.type_code, d.operator_display || d.operator, d.country].filter(Boolean).join(' · ')}
+        color={d => d.military ? '#bc8cff' : '#388bfd'} valueKey="visit_count" unit="visits"
+        onSelect={d => onSelectIcao(d.icao)} />
     </Card>
   )
 }
 
-function TopAircraft({ since, onSelectIcao }) {
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/top_aircraft?limit=20`, since))
-  return <TopAircraftChart title="Most seen aircraft" data={data} loading={loading} onSelectIcao={onSelectIcao} />
-}
-
-function TopMilitaryAircraft({ since, onSelectIcao }) {
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/top_aircraft?limit=20&military=1`, since))
-  return <TopAircraftChart title="Most seen military aircraft" data={data} loading={loading} onSelectIcao={onSelectIcao} />
-}
-
-// ---------------------------------------------------------------------------
-// Top routes
-// ---------------------------------------------------------------------------
-function TopRoutes({ since }) {
-  const { data, loading } = useFetch(appendSince(`${API_BASE}/api/fleet/top_routes?limit=20`, since))
-
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: `${d.origin} → ${d.dest}`,
-      count: d.count,
-      origin: d.origin,
-      dest: d.dest,
-      origin_name: d.origin_name,
-      dest_name: d.dest_name,
-    })),
-  [data])
-
+function TopRoutes({ since, explore }) {
+  const result = useFleetData('top_routes', since)
   return (
-    <Card title="Top routes">
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          colorFn={() => '#3fb950'}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.origin}</strong>{d.origin_name ? ` · ${d.origin_name}` : ''}</div>
-                <div><strong>{d.dest}</strong>{d.dest_name ? ` · ${d.dest_name}` : ''}</div>
-                <div>{d.count.toLocaleString()} visits</div>
-              </div>
-            )
-          }}
-        />
-      )}
+    <Card title="Top routes by visits">
+      <HBarChart result={result} label={d => d.origin + ' → ' + d.dest}
+        detail={d => [d.origin_name, d.dest_name].filter(Boolean).join(' → ')}
+        color={() => '#3fb950'} unit="visits"
+        onSelect={d => explore({ flag: 'visited', origin: d.origin, dest: d.dest })} />
     </Card>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Top airports
-// ---------------------------------------------------------------------------
-function TopAirports({ since }) {
-  const [direction, setDirection] = useState('origin')
-  const { data, loading } = useFetch(
-    appendSince(`${API_BASE}/api/fleet/top_airports?limit=20&direction=${direction}`, since)
-  )
-
-  const chartData = useMemo(() =>
-    (data || []).map(d => ({
-      label: d.airport,
-      count: d.count,
-      name: d.name,
-    })),
-  [data])
-
-  const controls = (
-    <>
-      {['origin', 'dest'].map(d => (
-        <button key={d} className={direction === d ? styles.btnActive : styles.btn}
-          onClick={() => setDirection(d)}>
-          {d === 'origin' ? 'Origins' : 'Destinations'}
-        </button>
-      ))}
-    </>
-  )
-
+function TopAirports({ since, explore }) {
+  const [direction, setDirection] = useFleetFilters('direction', 'origin')
+  const result = useFleetData('top_airports', since, { direction })
+  const controls = ['origin', 'dest'].map(d => (
+    <button key={d} aria-pressed={direction === d} className={direction === d ? styles.btnActive : styles.btn}
+      onClick={() => setDirection(d)}>
+      {d === 'origin' ? 'Origins' : 'Destinations'}
+    </button>
+  ))
   return (
-    <Card title="Top airports" controls={controls}>
-      {!chartData.length ? <Empty loading={loading} /> : (
-        <HBarChart
-          data={chartData}
-          labelKey="label"
-          valueKey="count"
-          height={Math.max(200, chartData.length * 22 + 30)}
-          colorFn={() => '#bc8cff'}
-          tooltipContent={({ payload }) => {
-            if (!payload?.length) return null
-            const d = payload[0].payload
-            return (
-              <div className={styles.tooltip}>
-                <div><strong>{d.label}</strong>{d.name ? ` · ${d.name}` : ''}</div>
-                <div>{d.count.toLocaleString()} visits</div>
-              </div>
-            )
-          }}
-        />
-      )}
+    <Card title="Top airports by visits" controls={controls}>
+      <HBarChart result={result} label={d => d.airport} detail={d => d.name}
+        color={() => '#bc8cff'} unit="visits"
+        onSelect={d => explore({ flag: 'visited', [direction]: d.airport })} />
     </Card>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Page layout
-// ---------------------------------------------------------------------------
-export default function FleetPage({ onSelectIcao }) {
-  const [since, setSince] = useState(null)
-
+export default function FleetPage({ onSelectIcao, onExplore }) {
+  const [since, setSince] = useFleetFilters('since', null)
+  const explore = filters => onExplore({ days: since, flag: 'all_aircraft', ...filters })
   return (
     <main className={styles.main}>
       <div className={styles.sinceBar}>
         <span className={styles.sinceLabel}>Timeframe</span>
         {SINCE_OPTIONS.map(opt => (
-          <button
-            key={String(opt.value)}
+          <button key={String(opt.value)} aria-pressed={since === opt.value}
             className={since === opt.value ? styles.btnActive : styles.btn}
-            onClick={() => setSince(opt.value)}
-          >{opt.label}</button>
+            onClick={() => setSince(opt.value)}>{opt.label}</button>
         ))}
+        <nav aria-label="Fleet sections" className={styles.links}>
+          {['Composition', 'Aircraft explorer', 'Activity'].map(name => (
+            <button key={name} className={styles.btn}
+              onClick={() => document.getElementById('fleet-' + name.split(' ')[0]).focus()}>{name}</button>
+          ))}
+        </nav>
       </div>
-      <SummaryRow since={since} />
-      <FleetTypesTable since={since} onSelectIcao={onSelectIcao} />
+      <SummaryRow since={since} explore={explore} />
+      <h2 id="fleet-Composition" tabIndex={-1}>Composition <span>Aircraft by group · select a bar to view Sightings</span></h2>
       <div className={styles.row}>
-        <TopTypes since={since} />
-        <TopOperators since={since} />
+        {COMPOSITION.map(chart => <CompositionChart key={chart.endpoint} {...chart} since={since} explore={explore} />)}
       </div>
+      <ManufactureYears since={since} explore={explore} />
+      <h2 id="fleet-Aircraft" tabIndex={-1}>Aircraft explorer <span>Expand a row to see individual airframes</span></h2>
+      <FleetTypesTable key={since} since={since} onSelectIcao={onSelectIcao} explore={explore} />
+      <h2 id="fleet-Activity" tabIndex={-1}>Activity <span>Recorded visits · select an aircraft for its history</span></h2>
       <div className={styles.row}>
-        <TopCountries since={since} />
-        <TypeCategories since={since} />
-      </div>
-      <ManufactureYears since={since} />
-      <div className={styles.row}>
-        <TopRoutes since={since} />
-        <TopAirports since={since} />
-      </div>
-      <div className={styles.row}>
-        <TopAircraft since={since} onSelectIcao={onSelectIcao} />
-        <TopMilitaryAircraft since={since} onSelectIcao={onSelectIcao} />
+        <TopRoutes since={since} explore={explore} />
+        <TopAirports since={since} explore={explore} />
+        <TopAircraftChart since={since} onSelectIcao={onSelectIcao} />
+        <TopAircraftChart since={since} military onSelectIcao={onSelectIcao} />
       </div>
     </main>
   )

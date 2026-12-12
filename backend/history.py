@@ -7,8 +7,9 @@ import asyncio
 from datetime import date, datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 
-from db import stats_db
+from db import StatsDB, stats_db
 import enrichment
 
 router = APIRouter(prefix="/api/history")
@@ -27,12 +28,8 @@ _CALENDAR_METRICS = {
     "msg_max":           "msg_max",
     "unique_aircraft":   "unique_aircraft",
 }
-_VALID_FLAGS = {"all", "all_aircraft", "foreign_military", "home_military", "interesting", "rare", "first_seen_flag", "unique_sighting"}
-
-_NOTABLE_SORT_COLS = {
-    "icao", "registration", "type_code", "operator",
-    "year", "country", "flags", "first_seen", "last_seen", "sighting_count",
-}
+_VALID_FLAGS = frozenset(StatsDB._NOTABLE_FLAGS)
+_NOTABLE_SORT_COLS = frozenset(StatsDB._NOTABLE_SORT_MAP)
 
 _VALID_BUCKETS = {15, 60}
 
@@ -242,6 +239,20 @@ async def skyview_history_points(hours: int = Query(24, ge=1, le=168)) -> dict:
     return await asyncio.to_thread(stats_db.query_skyview_points, hours)
 
 
+@router.get("/notable/options")
+async def notable_options() -> dict:
+    return await asyncio.to_thread(stats_db.query_notable_options)
+
+
+@router.get("/notable/visits")
+async def notable_visits(
+    icao: str = Query(..., min_length=1, max_length=16),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    return await asyncio.to_thread(stats_db.query_notable_visits, icao, limit, offset)
+
+
 @router.get("/notable")
 async def notable(
     limit: int = Query(100, ge=1, le=500),
@@ -251,38 +262,43 @@ async def notable(
     type_code: Optional[str] = Query(None),
     sort_col: Optional[str] = Query(None),
     sort_dir: str = Query("desc"),
-) -> dict:
+    search: Optional[str] = Query(None, max_length=150),
+    military: Optional[int] = Query(None, ge=0, le=1),
+    operator: Optional[str] = Query(None, max_length=500),
+    country: Optional[str] = Query(None, max_length=100),
+    type_category: Optional[str] = Query(None, max_length=50),
+    year: Optional[str] = Query(None, max_length=10),
+    origin: Optional[str] = Query(None, max_length=10),
+    dest: Optional[str] = Query(None, max_length=10),
+    export: bool = Query(False),
+) -> Response:
     if flag not in _VALID_FLAGS:
         raise HTTPException(400, f"Unknown flag. Valid: {sorted(_VALID_FLAGS)}")
     if sort_col and sort_col not in _NOTABLE_SORT_COLS:
         raise HTTPException(400, "Invalid sort column")
     if sort_dir not in ("asc", "desc"):
         sort_dir = "desc"
-    if flag == "unique_sighting":
-        rows, total = await asyncio.to_thread(
-            stats_db.query_unique_sightings, limit, offset, days, type_code, sort_col, sort_dir
-        )
-    else:
-        rows, total = await asyncio.to_thread(
-            stats_db.query_notable, flag, limit, offset, days, type_code, sort_col, sort_dir
-        )
-    # Overlay ADSBExchange + hexdb in-memory data; fall back to registry-stored fields
+    rows, total = await asyncio.to_thread(
+        stats_db.query_notable, flag, -1 if export else limit, 0 if export else offset,
+        days, type_code, sort_col, sort_dir, search=search, military=military,
+        operator=operator, country=country, type_category=type_category,
+        year=year, origin=origin, dest=dest,
+    )
+    result = {"total": total, "items": rows}
+    if export:
+        # Read all matching rows in one query so live updates cannot shift
+        # page boundaries. Avoid blocking the event loop on large exports.
+        return await asyncio.to_thread(JSONResponse, result)
+    # Keep registry operator and year aligned with filters and ordering.
     for row in rows:
         icao = row["icao"]
         adsbx = enrichment.db.get_adsbx(icao)
         hexdb = enrichment.db.get_hexdb_cached(icao)
-        row["operator"] = (
-            (adsbx and adsbx.get("ownop"))
-            or (hexdb and hexdb.get("RegisteredOwners"))
-            or row.get("operator")
-            or None
-        )
-        row["year"] = (adsbx and adsbx.get("year")) or row.get("year") or None
         mfr   = (adsbx and adsbx.get("manufacturer")) or (hexdb and hexdb.get("Manufacturer")) or ""
         model = (adsbx and adsbx.get("model")) or (hexdb and hexdb.get("Type")) or ""
         type_desc = (f"{mfr} {model}".strip()) or None
         row["type_desc"] = type_desc or row.get("manufacturer") or None
-    return {"total": total, "items": rows}
+    return JSONResponse(result)
 
 
 @router.post("/visits/cleanup")
