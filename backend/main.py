@@ -62,7 +62,7 @@ from position_quality import router as position_quality_router, PositionQualityC
 
 from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
-from timing import build_timing_page_events, router as timing_router
+from timing import build_timing_page_events, message_field_batch, router as timing_router
 from radar.sweep import RadarState
 from radar.activity import CodeActivity
 from radar.tracks import OriginUpdates, Pin, RadarTracks, code_pin_changes
@@ -2198,40 +2198,44 @@ async def timing_websocket_endpoint(ws: WebSocket) -> None:
     except (TypeError, ValueError):
         timing_iid_filter = None
     timing_df11_only = str(ws.query_params.get("df11_only", "")).lower() in {"1", "true", "yes"}
+    message_field = ws.query_params.get("message_field") == "1"
+    epoch = ws.query_params.get("epoch") if message_field else None
     since_seq = 0
+    if epoch:
+        try:
+            since_seq = max(0, int(ws.query_params.get("since_seq", "0")))
+        except ValueError:
+            pass
     last_heartbeat = 0.0
     try:
         while True:
             now = time.time()
             loop_t0 = time.perf_counter()
-            events_raw = state.get_timing_events(since_seq, limit=_TIMING_WS_BATCH_LIMIT)
+            if message_field:
+                packet = message_field_batch(state, since_seq, epoch, _TIMING_WS_BATCH_LIMIT)
+                events_raw = packet["events"]
+                epoch, since_seq = packet["epoch"], packet["seq"]
+            else:
+                events_raw = state.get_timing_events(since_seq, limit=_TIMING_WS_BATCH_LIMIT)
+                if events_raw:
+                    since_seq = events_raw[-1][0]
+                packet = {"now_us": state.get_timing_now_us()}
             raw_event_count = len(events_raw)
-            if events_raw:
-                since_seq = events_raw[-1][0]
-                if timing_df11_only or timing_iid_filter is not None:
-                    events_raw = [
-                        event for event in events_raw
-                        if (
-                            (not timing_df11_only or event[2] == 11)
-                            and (timing_iid_filter is None or event[9] == timing_iid_filter)
-                        )
-                    ]
-            if events_raw:
-                sent_event_count = len(events_raw)
-                if sent_event_count > _TIMING_WS_MAX_SENT_EVENTS:
-                    stride = max(1, (sent_event_count + _TIMING_WS_MAX_SENT_EVENTS - 1) // _TIMING_WS_MAX_SENT_EVENTS)
+            if timing_df11_only or timing_iid_filter is not None:
+                events_raw = [
+                    event for event in events_raw
+                    if (not timing_df11_only or event[2] == 11)
+                    and (timing_iid_filter is None or event[9] == timing_iid_filter)
+                ]
+            if events_raw or now - last_heartbeat >= 1.0:
+                eligible = len(events_raw)
+                if eligible > _TIMING_WS_MAX_SENT_EVENTS:
+                    stride = (eligible + _TIMING_WS_MAX_SENT_EVENTS - 1) // _TIMING_WS_MAX_SENT_EVENTS
                     events_raw = events_raw[::stride]
-                now_us = state.get_timing_now_us()
-                await ws.send_text(_json_dumps({
-                    "now_us": now_us,
-                    "events": [
-                        [seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid]
-                        for seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid in events_raw
-                    ],
-                }))
-                last_heartbeat = now
-            elif now - last_heartbeat >= 1.0:
-                await ws.send_text(_json_dumps({"now_us": state.get_timing_now_us(), "events": []}))
+                    if message_field:
+                        packet["sampled_out"] = eligible - len(events_raw)
+                packet["events"] = events_raw
+                await ws.send_text(_json_dumps(packet))
                 last_heartbeat = now
             _timing_ws_timings.append({
                 "ts_s": now,

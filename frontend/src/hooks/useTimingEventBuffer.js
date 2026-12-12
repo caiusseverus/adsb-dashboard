@@ -15,11 +15,12 @@ export function normalizeTimingEvent(ev) {
     bearing_deg,
     range_nm,
     iid,
+    position_age_s,
   ] = ev
 
-  const numericBearing = Number(bearing_deg)
-  const numericRange = Number(range_nm)
-  const numericIid = Number(iid)
+  const numericBearing = bearing_deg == null ? null : Number(bearing_deg)
+  const numericRange = range_nm == null ? null : Number(range_nm)
+  const numericIid = iid == null ? null : Number(iid)
 
   return {
     seq,
@@ -28,6 +29,7 @@ export function normalizeTimingEvent(ev) {
     msg_len,
     signal_dbfs,
     source_class,
+    position_age_s: Number.isFinite(position_age_s) ? position_age_s : null,
     icao: `${icao ?? ''}`.toUpperCase(),
     bearing_deg: Number.isFinite(numericBearing) ? numericBearing : null,
     range_nm: Number.isFinite(numericRange) ? numericRange : null,
@@ -43,6 +45,7 @@ export class TimingEventRing {
     this.length = 0
     this.sequences = new Set()
     this.nowUs = 0
+    this.epoch = null
     this.snapshotEvents = []
   }
 
@@ -102,12 +105,12 @@ export class TimingEventRing {
   ingest(timingPacket, windowUs) {
     if (!timingPacket) return { nowUs: this.nowUs, events: this.toArray() }
     const packetNowUs = Number(timingPacket.now_us ?? 0)
-    if (packetNowUs < this.nowUs) {
+    const epoch = timingPacket.epoch ?? null
+    if (epoch !== this.epoch || (epoch == null && packetNowUs < this.nowUs)) {
       this.clear()
-      this.nowUs = packetNowUs
-    } else {
-      this.nowUs = packetNowUs
     }
+    this.epoch = epoch
+    this.nowUs = packetNowUs
     const cutoffUs = Math.max(0, this.nowUs - Number(windowUs) - TIMING_BUFFER_HEADROOM_US)
     this.prune(cutoffUs)
 
@@ -129,7 +132,7 @@ export class TimingEventRing {
       }
     }
 
-    return { nowUs: this.nowUs, events: this.toArray() }
+    return { nowUs: this.nowUs, events: this.toArray(), ...timingPacket.cursor }
   }
 }
 
