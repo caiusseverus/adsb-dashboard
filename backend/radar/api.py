@@ -2862,7 +2862,11 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
                 model.verified_period_s,
                 model.last_updated,
                 model.fm_lat, model.fm_lon, has_verified_go_site(model),
+                # Operator-set fields and status, which the payload carries too
+                model.status, model.manual_lat, model.manual_lon, model.manual_note, model.unresolvable_reason,
                 contract.get("period_source"), contract.get("period_authority"), contract.get("phase_authority"),
+                contract.get("operational_period_s"), contract.get("base_period_s"),
+                go_sync.get("usable") if go_sync is not None else getattr(sync, "usable", None),
                 (
                     go_sync.get("last_updated")
                     if go_sync is not None
