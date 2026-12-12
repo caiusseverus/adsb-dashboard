@@ -80,7 +80,18 @@ static void icaoFilterResize(uint32_t bits) {
     memset(icao_filter_a, 0xFF, filterSize);
     memset(icao_filter_b, 0xFF, filterSize);
 
-    // reset occupied count
+    // Growth can happen mid-interval. Preserve the previous generation
+    // separately so its addresses neither disappear nor gain another interval.
+    // Shrink runs only at expiry, when that generation is due to be cleared.
+    if (filterBuckets > oldBuckets) {
+        uint32_t *previous = oldActive == oldA ? oldB : oldA;
+        for (uint32_t i = 0; i < oldBuckets; i++) {
+            if (previous[i] == EMPTY) continue;
+            uint32_t h = filterHash(previous[i]);
+            while (icao_filter_b[h] != EMPTY) h = (h + 1) & (filterBuckets - 1);
+            icao_filter_b[h] = previous[i];
+        }
+    }
     occupied = 0;
     icao_filter_active = icao_filter_a;
     for (uint32_t i = 0; i < oldBuckets; i++) {

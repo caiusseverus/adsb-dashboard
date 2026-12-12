@@ -33,6 +33,8 @@ _MSG_LEN = {0x31: 2, 0x32: 7, 0x33: 14}
 # stream (readsb: stats_current.remote_malformed_beast).  Exposed via /api/debug/perf.
 # All BeastClient instances (main + MLAT) aggregate into this single counter.
 malformed_bytes: int = 0
+mode_ac_skipped: int = 0
+reconnect_discarded_bytes: int = 0
 chunk_timings: deque[dict[str, float | int | str]] = deque(maxlen=400)
 
 
@@ -75,8 +77,12 @@ class BeastClient:
         log.info("Connecting to Beast stream: %s at %s:%s", self._name, self._host, self._port)
         reader, writer = await asyncio.open_connection(self._host, self._port)
         log.info("Beast stream connected: %s", self._name)
+        global reconnect_discarded_bytes
+        reconnect_discarded_bytes += len(self._buf)
         self._buf.clear()
         try:
+            if self._native_parser is not None:
+                reconnect_discarded_bytes += self._native_parser.reset()
             while self._running:
                 # wait_for raises TimeoutError, which is caught in run()
                 chunk = await asyncio.wait_for(reader.read(4096), timeout=30)
@@ -114,19 +120,16 @@ class BeastClient:
                 pass
 
     def _parse_frames_native(self, chunk: bytes) -> int:
-        global malformed_bytes
-        frames, malformed = self._native_parser.parse_chunk(chunk)
+        global malformed_bytes, mode_ac_skipped
+        frames, malformed, skipped = self._native_parser.parse_mode_s_chunk(chunk)
         malformed_bytes += malformed
-        dispatched = 0
+        mode_ac_skipped += skipped
         for frame in frames:
-            if frame["type"] == 0x31:
-                continue
             self._dispatch_frame(frame)
-            dispatched += 1
-        return dispatched
+        return len(frames)
 
     def _parse_frames(self) -> int:
-        global malformed_bytes
+        global malformed_bytes, mode_ac_skipped
         buf = self._buf
         dispatched = 0
         while len(buf) >= 2:
@@ -167,6 +170,7 @@ class BeastClient:
             # process_message anyway — skip dispatch to avoid the dict allocation
             # and queue overhead (~10-20% of frames at a typical receiver).
             if msg_type == 0x31:
+                mode_ac_skipped += 1
                 continue
             self._dispatch(msg_type, data)
             dispatched += 1

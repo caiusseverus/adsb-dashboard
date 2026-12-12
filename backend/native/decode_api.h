@@ -78,6 +78,17 @@ typedef struct {
     int      iid;             /* 0–127; only meaningful when df == 11 */
 } decode_result_t;
 
+/* Optional TC19 output kept separate to preserve decode_result_t array stride
+ * for applications linked against the original single and batch entry points. */
+typedef struct {
+    bool     tc19;
+    bool     gs_valid;
+    bool     geom_rate_valid;
+    unsigned nac_v;
+    float    gs;
+    int      geom_rate;
+} velocity_result_t;
+
 typedef struct {
     uint8_t  msg_type;        /* Beast frame type: 0x31/0x32/0x33 */
     uint64_t timestamp;       /* 48-bit Beast timestamp */
@@ -152,6 +163,20 @@ int decode_message(const uint8_t *msg_bytes, int msg_len,
                    decode_result_t *result);
 int decode_messages_batch(const beast_frame_t *frames, int frame_count,
                           decode_result_t *results, int *statuses);
+/* With a velocity buffer the extended API reports specific rejection codes.
+ * The original entry points retain their -1 failure contract. */
+enum {
+    DECODE_UNCONFIRMED_ADDRESS = -2,
+    DECODE_INVALID_PARITY = -3,
+    DECODE_UNSUPPORTED_DF = -4,
+    DECODE_EMPTY_PAYLOAD = -5
+};
+int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity);
+int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities);
 
 /* Stateful Beast stream parser.
  *
@@ -171,6 +196,12 @@ int  beast_parse_chunk(beast_parser_t *parser,
                        const uint8_t *chunk, uint32_t chunk_len,
                        beast_frame_t *out_frames, int max_frames,
                        uint32_t *malformed_bytes);
+
+/* A non-NULL mode_ac_skipped counts and omits complete Mode A/C frames. */
+int beast_parse_chunk_filtered(beast_parser_t *parser,
+                               const uint8_t *chunk, uint32_t chunk_len,
+                               beast_frame_t *out_frames, int max_frames,
+                               uint32_t *malformed_bytes, uint32_t *mode_ac_skipped);
 
 radar_burst_processor_t *radar_burst_processor_create(void);
 void radar_burst_processor_destroy(radar_burst_processor_t *processor);

@@ -49,13 +49,13 @@ def test_cpr_reference_requires_recent_anchor_for_wide_coverage(monkeypatch):
     monkeypatch.setattr(state.config, "RECEIVER_LAT", 52.0)
     monkeypatch.setattr(state.config, "RECEIVER_LON", 0.0)
     monkeypatch.setattr(state.config, "MAX_RANGE_NM", 300)
-    ac = state.Aircraft(icao="ABC123", lat=51.9, lon=1.0, last_pos_ts=10)
-    assert state._cpr_reference(ac, 12) == (None, None)
-    ac.pos_global = True
-    assert state._cpr_reference(ac, 12) == (51.9, 1.0)
-    assert state._cpr_reference(ac, 500) == (None, None)
+    pair = state._CprPair(surface=False)
+    assert state._cpr_reference(pair, 12) == (None, None)
+    pair.anchor = (51.9, 1.0, 10)
+    assert state._cpr_reference(pair, 12) == (51.9, 1.0)
+    assert state._cpr_reference(pair, 500) == (None, None)
     monkeypatch.setattr(state.config, "MAX_RANGE_NM", 100)
-    assert state._cpr_reference(ac, 500) == (52.0, 0.0)
+    assert state._cpr_reference(pair, 500) == (52.0, 0.0)
 
 
 def test_both_decoders_wait_for_pair_then_allow_relative_updates(monkeypatch):
@@ -77,7 +77,7 @@ def test_both_decoders_wait_for_pair_then_allow_relative_updates(monkeypatch):
     ), raising=False)
     monkeypatch.setattr(state, "pms", SimpleNamespace(adsb=SimpleNamespace(
         typecode=lambda raw: 11, altitude=lambda raw: None, oe_flag=lambda raw: int(raw, 16) % 2,
-        position=lambda *args: (51.9, 1.0), position_with_ref=relative,
+        airborne_position=lambda *args: (51.9, 1.0), position_with_ref=relative,
     )))
     for native in (True, False):
         for mlat in (True, False):

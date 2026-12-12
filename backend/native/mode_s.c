@@ -905,7 +905,7 @@ static void decodeESAirborneVelocity(struct modesMessage *mm, int check_imf) {
                 int ns_vel = (ns_raw - 1) * (getbit(me, 25) ? -1 : 1) * ((mm->mesub == 2) ? 4 : 1);
 
                 // Compute velocity and angle from the two speed components
-                mm->gs.v0 = mm->gs.v2 = mm->gs.selected = sqrtf((ns_vel * ns_vel) + (ew_vel * ew_vel) + 0.5);
+                mm->gs.v0 = mm->gs.v2 = mm->gs.selected = sqrtf(ns_vel * ns_vel + ew_vel * ew_vel);
                 mm->gs_valid = 1;
 
                 if (mm->gs.selected > 0) {
