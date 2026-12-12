@@ -45,18 +45,18 @@ def test_quiet_minutes_lower_the_rate_and_old_ones_drop_out():
     assert activity.summary() == {}
 
 
-def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000.0, id=None):
+def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000.0, id=None, spacing=None):
     return {
         "id": id, "iid": iid, "number": number, "confirmed": confirmed, "timing": timing,
-        "pin": pin, "last_seen": last_seen,
+        "pin": pin, "last_seen": last_seen, "fingerprint": None if spacing is None else {"spacing_ms": spacing},
     }
 
 
 def test_each_code_summarises_its_radars_and_timing():
     radars = [
-        radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0),
+        radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45),
         radar(14, 2, id=2, timing=True, pin={"agrees": False}, last_seen=1200.0),
-        radar(14, None, confirmed=False, last_seen=1300.0),
+        radar(14, None, confirmed=False, last_seen=1300.0, spacing=2.66),
         radar(20, 1, id=3),
     ]
     live = [
@@ -73,6 +73,7 @@ def test_each_code_summarises_its_radars_and_timing():
         "iid": 14, "replies_per_min": 120.0, "aircraft": 9, "last_heard": 5.0,
         "radars": 2, "tentative": 1, "pinned": 2, "pin_checked": 1, "last_fit": 1300.0,
         "timing_follows": {"id": 2, "number": 2}, "timing": "synced", "unresolvable_reason": None,
+        "spacings": [{"id": 1, "number": 1, "spacing_ms": 6.45}],
     }
     assert (rows[20]["timing"], rows[20]["timing_follows"], rows[20]["replies_per_min"]) == ("holdover", None, None)
     assert (rows[33]["timing"], rows[33]["unresolvable_reason"], rows[33]["last_fit"]) == ("none", "too few replies", None)
@@ -88,6 +89,12 @@ def test_a_radars_detail_places_its_fits_around_its_pin():
     assert row["relative_to"] == "place" and row["pin"] is None
     assert [round(fit["north_km"], 3) for fit in row["recent"]] == [-1.0, 0.0, 1.0]
     assert row["recent"][0]["bursts"] == 1500 and "recent_fits" not in row
+
+    assert row["fingerprint"] is None
+    tracks.on_fingerprint({
+        "i": 14, "p": 4.0, "sp": 7.09, "ex": 0.9, "pk": [], "ps": [], "n": 900, "g": 2000, "rm": 4.0, "du": 20.0, "ts": 1003.0,
+    })
+    assert tracks.detail(7)["fingerprint"]["spacing_ms"] == 7.09
 
     tracks.set_pin(7, Pin(51.0, 1.0 - 2 / 70.0, "mast"))  # about 2 km west
     row = tracks.detail(7)

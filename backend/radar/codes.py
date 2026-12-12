@@ -43,5 +43,10 @@ def summarise_codes(activity: dict[int, dict], radars: list[dict], live_rows: li
             "timing_follows": None if timed is None else {"id": timed["id"], "number": timed["number"]},
             "timing": _timing_state(row.get("sync")),
             "unresolvable_reason": row.get("unresolvable_reason"),
+            # Each confirmed radar's pulse spacing, which tells radars on one code apart.
+            "spacings": [
+                {"id": radar["id"], "number": radar["number"], "spacing_ms": radar["fingerprint"]["spacing_ms"]}
+                for radar in confirmed if radar.get("fingerprint")
+            ],
         })
     return rows

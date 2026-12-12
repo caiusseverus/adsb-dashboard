@@ -74,6 +74,7 @@ _OUTBOUND_TYPE_LABELS = {
     P.MSG_FM_FRAME_RESULT: "FM_FRAME_RESULT",
     P.MSG_FM_STATE: "FM_STATE",
     P.MSG_SITE_FIT: "SITE_FIT",
+    P.MSG_RADAR_FINGERPRINT: "RADAR_FINGERPRINT",
 }
 
 
@@ -121,6 +122,7 @@ class RadarCoreClient:
     on_snapshot: optional callback(dict) called for each received SNAPSHOT_RESP
       payload so Python can hydrate/reconcile mirrored Go state after reconnect.
     on_site_fit: optional callback(dict) called for each received SITE_FIT.
+    on_radar_fingerprint: optional callback(dict) called for each received RADAR_FINGERPRINT.
     """
 
     verified_model_configs: Optional[Callable[[], dict[str, object]]] = None
@@ -135,6 +137,7 @@ class RadarCoreClient:
         on_fm_state: Optional[Callable[[dict], None]] = None,
         on_snapshot: Optional[Callable[[dict], None]] = None,
         on_site_fit: Optional[Callable[[dict], None]] = None,
+        on_radar_fingerprint: Optional[Callable[[dict], None]] = None,
         connect_timeout_s: float = 5.0,
         reconnect_delay_s: float = 2.0,
         replay_capture_path: Optional[str] = None,
@@ -151,6 +154,7 @@ class RadarCoreClient:
         self._on_fm_state = on_fm_state
         self._on_snapshot = on_snapshot
         self._on_site_fit = on_site_fit
+        self._on_radar_fingerprint = on_radar_fingerprint
         self._connect_timeout_s = connect_timeout_s
         self._reconnect_delay_s = reconnect_delay_s
         self._replay_capture = _ReplayCaptureWriter(replay_capture_path) if replay_capture_path else None
@@ -1077,6 +1081,14 @@ class RadarCoreClient:
                     with self._stats_lock:
                         self._callback_errors += 1
                     log.warning("RadarCoreClient: SITE_FIT callback failed", exc_info=True)
+        elif msg_type == P.MSG_RADAR_FINGERPRINT:
+            if self._on_radar_fingerprint:
+                try:
+                    self._on_radar_fingerprint(d)
+                except Exception:
+                    with self._stats_lock:
+                        self._callback_errors += 1
+                    log.warning("RadarCoreClient: RADAR_FINGERPRINT callback failed", exc_info=True)
         # Other types silently ignored in shadow mode.
 
     def _handle_burst_fired_event(self, d: dict, *, from_batch: bool) -> None:

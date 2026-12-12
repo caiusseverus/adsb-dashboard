@@ -488,3 +488,88 @@ def test_the_route_marks_the_radar_each_codes_timing_follows(monkeypatch):
     rows = asyncio.run(api.get_tracks())["tracks"]
     assert {row["id"]: row["timing"] for row in rows} == {1: False, 2: True}
     assert updates.following() == {14: 2}
+
+
+def fingerprint(**changes):
+    return {
+        "t": P.MSG_RADAR_FINGERPRINT, "i": 14, "p": 4.0235, "sp": 6.45, "ex": 0.87,
+        "pk": [6.45, 12.9], "ps": [0.6, 0.2], "n": 2719, "g": 9000, "rm": 5.0, "du": 31.2, "nl": 812, "ts": 2000.0,
+    } | changes
+
+
+def test_a_fingerprint_goes_to_the_radar_with_its_period():
+    tracks = RadarTracks()
+    for n in range(3):
+        tracks.add(14, fit(WEST, 1000.0 + n))
+        tracks.add(14, fit(EAST, 1000.5 + n))
+    client = RadarCoreClient("unused", on_radar_fingerprint=tracks.on_fingerprint)
+    client._handle_outbound(P.dispatch(msgpack.packb(fingerprint())))
+
+    by_period = {round(row["period_s"], 3): row["fingerprint"] for row in tracks.snapshot()}
+    assert by_period[4.001] is None
+    west = by_period[4.023]
+    assert (west["spacing_ms"], west["replies_per_burst"], west["burst_ms"], west["long_bursts"]) == (6.45, 5.0, 31.2, 812)
+    assert west["above_chance"] == 0.87
+    assert west["peaks"] == [{"ms": 6.45, "share": 0.6}, {"ms": 12.9, "share": 0.2}]
+    assert west["beam_deg"] == pytest.approx(31.2 / 1000 / 4.0235 * 360)
+    assert west["steady"] is None
+
+    tracks.on_fingerprint(fingerprint(sp=6.47, ts=3800.0))
+    (west,) = [row["fingerprint"] for row in tracks.snapshot() if row["fingerprint"]]
+    assert (west["previous_spacing_ms"], west["steady"]) == (6.45, True)
+    tracks.on_fingerprint(fingerprint(sp=2.66, ts=5600.0))
+    (west,) = [row["fingerprint"] for row in tracks.snapshot() if row["fingerprint"]]
+    assert west["steady"] is False
+
+
+
+def spacing_by_period(tracks):
+    return {round(row["period_s"], 3): row["fingerprint"] and row["fingerprint"]["spacing_ms"] for row in tracks.snapshot()}
+
+
+def test_a_fingerprint_goes_to_the_nearest_period_even_if_that_radar_is_tentative():
+    tracks = RadarTracks()
+    for n in range(3):
+        tracks.add(14, fit(EAST, 1000.0 + n))  # confirmed, 4.001 s
+    tracks.add(14, fit(WEST, 1010.0))  # tentative, 4.023 s: 0.55 % away, within the same-period tolerance
+    tracks.on_fingerprint(fingerprint(p=4.023, sp=6.45))
+    assert spacing_by_period(tracks) == {4.001: None, 4.023: 6.45}
+
+
+def test_one_search_keeps_the_nearer_report_and_an_older_one_is_ignored():
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    tracks.on_fingerprint(fingerprint(sp=6.40, ts=1000.0))
+    assert tracks.on_fingerprint(fingerprint(p=4.05, sp=9.0, ts=2000.0)) is True
+    assert tracks.on_fingerprint(fingerprint(p=4.023, sp=6.45, ts=2000.0)) is True  # nearer, same search
+    assert tracks.on_fingerprint(fingerprint(p=4.04, sp=8.0, ts=2000.0)) is False  # further, same search
+    (fp,) = [row["fingerprint"] for row in tracks.snapshot()]
+    assert (fp["spacing_ms"], fp["previous_spacing_ms"], fp["steady"]) == (6.45, 6.40, True)
+    assert tracks.on_fingerprint(fingerprint(sp=2.66, ts=1500.0)) is False
+    assert spacing_by_period(tracks) == {4.023: 6.45}
+
+
+def test_a_report_before_its_radars_first_fit_is_held_for_it():
+    tracks = RadarTracks()
+    assert tracks.on_fingerprint(fingerprint(i=14, p=4.023, sp=6.45, ts=1000.0)) is False
+    assert tracks.on_fingerprint(fingerprint(i=14, p=4.5, sp=9.0, ts=1000.0)) is False
+    tracks.add(14, fit(WEST, 1100.0))
+    assert spacing_by_period(tracks) == {4.023: 6.45}
+    tracks.add(14, fit(WEST, 1000.0 + 2 * 3600.0, period=4.5 / 4.023))  # too late for the held report
+    assert spacing_by_period(tracks) == {4.023: 6.45, 4.5: None}
+
+
+def test_a_fingerprint_without_a_radar_is_dropped_and_a_bad_one_refused():
+    tracks = RadarTracks()
+    tracks.add(14, fit(WEST, 1000.0))
+    assert tracks.on_fingerprint(fingerprint(i=15)) is False
+    assert tracks.on_fingerprint(fingerprint(p=4.5)) is False
+    assert tracks.on_fingerprint(fingerprint(du=0.0)) is True
+    assert tracks.snapshot()[0]["fingerprint"]["beam_deg"] is None
+    for bad in (
+        {"sp": 0.0}, {"p": math.nan}, {"du": -1.0}, {"pk": [1.0], "ps": []}, {"pk": [math.nan], "ps": [0.5]},
+        {"pk": [6.0], "ps": [math.inf]}, {"pk": [6.0], "ps": [1.5]}, {"pk": [-6.0], "ps": [0.5]},
+        {"pk": [1.0] * 5, "ps": [0.1] * 5},
+    ):
+        with pytest.raises(ValueError):
+            tracks.on_fingerprint(fingerprint(**bad))

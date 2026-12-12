@@ -177,6 +177,7 @@ if config.RADAR_CORE_ENABLED:
         on_fm_state=radar_state.update_forward_model_from_go,
         on_snapshot=radar_state.update_go_snapshot,
         on_site_fit=radar_tracks.on_site_fit,
+        on_radar_fingerprint=radar_tracks.on_fingerprint,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,

@@ -31,6 +31,58 @@ _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 _PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
+_SAME_SPACING_MS = 0.05  # a radar's pulse spacing barely moves between searches
+_HOLD_PRINT_S = 3600.0   # a fingerprint waits this long for its radar's first fit
+_HELD_PRINTS = 8         # per code
+_MAX_PEAKS = 4
+
+
+def _fingerprint(message: dict) -> dict:
+    """A worker RADAR_FINGERPRINT as stored on a radar. Raises ValueError if impossible."""
+    period, spacing, burst_ms = float(message["p"]), float(message["sp"]), float(message["du"])
+    numbers = (period, spacing, float(message["ex"]), float(message["rm"]), burst_ms, float(message["ts"]))
+    if not all(map(math.isfinite, numbers)) or period <= 0 or spacing <= 0 or burst_ms < 0:
+        raise ValueError(f"impossible radar fingerprint {message}")
+    lengths, shares = message.get("pk") or [], message.get("ps") or []
+    if len(lengths) != len(shares) or len(lengths) > _MAX_PEAKS:
+        raise ValueError(f"radar fingerprint peaks do not pair up: {message}")
+    peaks = [{"ms": float(ms), "share": float(share)} for ms, share in zip(lengths, shares)]
+    if not all(math.isfinite(p["ms"]) and p["ms"] > 0 and 0 <= p["share"] <= 1 for p in peaks):
+        raise ValueError(f"impossible radar fingerprint peaks {message}")
+    return {
+        "ts": float(message["ts"]), "period_s": period, "spacing_ms": spacing,
+        # The share of gaps at multiples of the spacing, less what chance would put there.
+        "above_chance": float(message["ex"]), "peaks": peaks,
+        "bursts": int(message["n"]), "gaps": int(message["g"]),
+        "replies_per_burst": float(message["rm"]), "burst_ms": burst_ms,
+        "long_bursts": None if message.get("nl") is None else int(message["nl"]),  # older workers do not send it
+        # The beam passes in the time a long burst lasts: that share of a turn.
+        "beam_deg": burst_ms / 1000 / period * 360 if burst_ms > 0 else None,
+    }
+
+
+def _attach(track: RadarTrack, fp: dict) -> bool:
+    """Give a radar a newer fingerprint, compared with the one from the search before.
+
+    One search can send two reports near one radar's period; the nearer one is kept.
+    """
+    current = track.fingerprint
+    if current is not None:
+        if fp["ts"] < current["ts"]:
+            return False
+        if fp["ts"] == current["ts"]:
+            if abs(fp["period_s"] / track.period_s - 1) >= abs(current["period_s"] / track.period_s - 1):
+                return False
+            before = current["previous_spacing_ms"]
+        else:
+            before = current["spacing_ms"]
+    else:
+        before = None
+    track.fingerprint = {
+        **fp, "previous_spacing_ms": before,
+        "steady": None if before is None else abs(before - fp["spacing_ms"]) < _SAME_SPACING_MS,
+    }
+    return True
 
 
 def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -70,6 +122,9 @@ class RadarTrack:
     last_seen: float = 0.0
     recent: list[Fit] = field(default_factory=list)
     pin: Pin | None = None  # the operator's check of this radar's place
+    # What its replies look like, from the worker's latest period search. Kept in
+    # memory only: every search sends it again, about every 30 minutes.
+    fingerprint: dict | None = None
 
     @property
     def confirmed(self) -> bool:
@@ -133,6 +188,7 @@ class RadarTracks:
         self._tracks: list[RadarTrack] = []
         self._unsaved: set[RadarTrack] = set()
         self._dropped: set[int] = set()
+        self._held_prints: dict[int, list[dict]] = {}  # by code, for radars not listed yet
 
     def load(self, rows: list[dict]) -> None:
         with self._lock:
@@ -140,7 +196,10 @@ class RadarTracks:
 
     def snapshot(self) -> list[dict]:
         with self._lock:
-            return [{**track.to_row(), "confirmed": track.confirmed} for track in self._tracks]
+            return [
+                {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint}
+                for track in self._tracks
+            ]
 
     def detail(self, track_id: int) -> dict | None:
         """One radar with its recent fits, each placed in km east and north of its pin, else of its place."""
@@ -148,7 +207,7 @@ class RadarTracks:
             track = next((t for t in self._tracks if t.id == track_id), None)
             if track is None:
                 return None
-            row = {**track.to_row(), "confirmed": track.confirmed}
+            row = {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint}
             recent = list(track.recent)
         del row["recent_fits"]
         own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
@@ -285,6 +344,32 @@ class RadarTracks:
             raise ValueError(f"impossible site fit {fit}")
         self.add(int(message["i"]), fit)
 
+    def on_fingerprint(self, message: dict) -> bool:
+        """Take a RADAR_FINGERPRINT message from the worker.
+
+        It goes to the radar on its code with the nearest period, within the
+        same-period tolerance. A report for a radar not listed yet is held until
+        that radar's first fit arrives. False if it is not used now.
+        """
+        fp = _fingerprint(message)
+        iid = int(message["i"])
+        with self._lock:
+            track = self._nearest(iid, fp["period_s"])
+            if track is None:
+                held = self._held_prints.setdefault(iid, [])
+                held[:] = [h for h in held if fp["ts"] - h["ts"] < _HOLD_PRINT_S][-_HELD_PRINTS + 1:] + [fp]
+                return False
+            return _attach(track, fp)
+
+    def _nearest(self, iid: int, period: float) -> RadarTrack | None:
+        """The radar on the code whose period is nearest, confirmed first only on a tie."""
+        near = [
+            (abs(period / track.period_s - 1), not track.confirmed, index)
+            for index, track in enumerate(self._tracks)
+            if track.iid == iid and abs(period / track.period_s - 1) < _SAME_PERIOD
+        ]
+        return self._tracks[min(near)[2]] if near else None
+
     def add(self, iid: int, fit: Fit) -> RadarTrack:
         with self._lock:
             self._drop_old_tentative(fit.ts)
@@ -299,10 +384,26 @@ class RadarTracks:
                 track = RadarTrack(iid)
                 self._tracks.append(track)
             track.add(fit)
+            self._take_held_prints(iid, fit.ts)
             if track.confirmed and track.number is None:
                 track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == iid), default=0)
             self._unsaved.add(track)
             return track
+
+    def _take_held_prints(self, iid: int, now: float) -> None:
+        held = self._held_prints.get(iid)
+        if not held:
+            return
+        waiting = []
+        for fp in sorted(held, key=lambda h: h["ts"]):
+            if now - fp["ts"] >= _HOLD_PRINT_S:
+                continue
+            track = self._nearest(iid, fp["period_s"])
+            if track is None:
+                waiting.append(fp)
+            else:
+                _attach(track, fp)
+        self._held_prints[iid] = waiting
 
     def _drop_old_tentative(self, now: float) -> None:
         old = [t for t in self._tracks if not t.confirmed and t.pin is None and now - t.last_seen > _TENTATIVE_MAX_AGE_S]
