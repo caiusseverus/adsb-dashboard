@@ -77,6 +77,15 @@ typedef struct {
 } decode_result_t;
 
 typedef struct {
+    bool     tc19;
+    bool     gs_valid;
+    bool     geom_rate_valid;
+    unsigned nac_v;
+    float    gs;
+    int      geom_rate;
+} velocity_result_t;
+
+typedef struct {
     uint8_t  msg_type;
     uint64_t timestamp;
     uint8_t  signal;
@@ -114,11 +123,21 @@ int  decode_message(const uint8_t *msg_bytes, int msg_len,
                     decode_result_t *result);
 int decode_messages_batch(const beast_frame_t *frames, int frame_count,
                           decode_result_t *results, int *statuses);
+int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity);
+int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities);
 void beast_parser_init(beast_parser_t *parser);
 int  beast_parse_chunk(beast_parser_t *parser,
                        const uint8_t *chunk, uint32_t chunk_len,
                        beast_frame_t *out_frames, int max_frames,
                        uint32_t *malformed_bytes);
+int beast_parse_chunk_filtered(beast_parser_t *parser,
+                               const uint8_t *chunk, uint32_t chunk_len,
+                               beast_frame_t *out_frames, int max_frames,
+                               uint32_t *malformed_bytes, uint32_t *mode_ac_skipped);
 radar_burst_processor_t *radar_burst_processor_create(void);
 void radar_burst_processor_destroy(radar_burst_processor_t *processor);
 int radar_burst_processor_process(radar_burst_processor_t *processor,
@@ -152,6 +171,11 @@ int solve_cpr_airborne(int even_cprlat, int even_cprlon,
                        int odd_cprlat,  int odd_cprlon,
                        int fflag,
                        double *out_lat, double *out_lon);
+
+int decodeCPRsurface(double reflat, double reflon,
+                     int even_cprlat, int even_cprlon,
+                     int odd_cprlat, int odd_cprlon,
+                     int fflag, double *out_lat, double *out_lon);
 
 int solve_cpr_relative(double reflat,  double reflon,
                        int cprlat,     int cprlon,
@@ -208,7 +232,7 @@ def has_beast_parser() -> bool:
 
 # ── Public API ─────────────────────────────────────────────────────────────
 
-def _decode_result_to_dict(r) -> dict:
+def _decode_result_to_dict(r, velocity=None) -> dict:
     out: dict = {
         "df":           r.df,
         "addr":         r.addr,
@@ -232,6 +256,16 @@ def _decode_result_to_dict(r) -> dict:
         out["cpr_type"] = r.cpr_type
         out["cpr_lat"]  = r.cpr_lat
         out["cpr_lon"]  = r.cpr_lon
+
+    # An absent marker identifies older libraries without the velocity API.
+    if velocity is not None and r.df in (17, 18):
+        out["tc19"] = bool(velocity.tc19)
+        if velocity.tc19:
+            out["nac_v"] = velocity.nac_v
+            if velocity.gs_valid:
+                out["gs"] = float(velocity.gs)
+            if velocity.geom_rate_valid:
+                out["geom_rate"] = velocity.geom_rate
 
     if r.heading_valid:
         out["heading"]      = float(r.heading)
@@ -276,8 +310,17 @@ def _decode_result_to_dict(r) -> dict:
     return out
 
 
+# Extended status codes from decode_api.h. Older libraries return only -1.
+_REJECTION_REASONS = {
+    -2: "unconfirmed_address",
+    -3: "invalid_parity",
+    -4: "unsupported_df",
+    -5: "empty_payload",
+}
+
+
 def decode_message(msg_bytes: bytes, signal: int = 0,
-                   timestamp: int = 0) -> dict | None:
+                   timestamp: int = 0, *, explain_rejections: bool = False) -> dict | str | None:
     """
     Decode one raw Mode-S payload (7 or 14 bytes).
 
@@ -289,7 +332,8 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
 
     Returns
     -------
-    dict with decoded fields, or None if the message was rejected.
+    Decoded fields, or None on rejection. With explain_rejections, return
+    a reason string for rejections reported by the native decoder.
     """
     msg_len = len(msg_bytes)
     if msg_len not in (7, 14):
@@ -299,11 +343,17 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     result = _ffi.new("decode_result_t *")
     buf    = _ffi.from_buffer(msg_bytes)
 
-    rc = lib.decode_message(buf, msg_len, signal & 0xFF, timestamp & 0xFFFFFFFFFFFF, result)
+    args = (buf, msg_len, signal & 0xFF, timestamp & 0xFFFFFFFFFFFF, result)
+    velocity = None
+    if hasattr(lib, "decode_message_with_velocity"):
+        velocity = _ffi.new("velocity_result_t *")
+        rc = lib.decode_message_with_velocity(*args, velocity)
+    else:
+        rc = lib.decode_message(*args)
     if rc != 0:
-        return None
+        return _REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None
 
-    return _decode_result_to_dict(result)
+    return _decode_result_to_dict(result, velocity)
 
 
 class DecodeBatcher:
@@ -312,11 +362,11 @@ class DecodeBatcher:
     def __init__(self, max_messages: int = 128):
         if max_messages <= 0:
             raise ValueError("max_messages must be > 0")
-        self._max_messages = max_messages
-        self._frames = _ffi.new("beast_frame_t[]", max_messages)
-        self._results = _ffi.new("decode_result_t[]", max_messages)
-        self._statuses = _ffi.new("int[]", max_messages)
-        self._has_native_batch = hasattr(_get_lib(), "decode_messages_batch")
+        lib = _get_lib()
+        self._has_native_batch = hasattr(lib, "decode_messages_batch")
+        self._has_velocity = hasattr(lib, "decode_messages_batch_with_velocity")
+        self._max_messages = 0
+        self._ensure_capacity(max_messages)
 
     def _ensure_capacity(self, message_count: int) -> None:
         required = max(1, message_count)
@@ -326,15 +376,17 @@ class DecodeBatcher:
         self._frames = _ffi.new("beast_frame_t[]", new_max)
         self._results = _ffi.new("decode_result_t[]", new_max)
         self._statuses = _ffi.new("int[]", new_max)
+        self._velocities = _ffi.new("velocity_result_t[]", new_max) if self._has_velocity else None
         self._max_messages = new_max
 
-    def decode_batch(self, messages: list[tuple[bytes, int, int]]) -> list[dict | None]:
+    def decode_batch(self, messages: list[tuple[bytes, int, int]], *,
+                     explain_rejections: bool = False) -> list[dict | str | None]:
         if not messages:
             return []
 
         if not self._has_native_batch:
             return [
-                decode_message(raw, signal=signal, timestamp=timestamp)
+                decode_message(raw, signal=signal, timestamp=timestamp, explain_rejections=explain_rejections)
                 for raw, signal, timestamp in messages
             ]
 
@@ -356,19 +408,21 @@ class DecodeBatcher:
             frame.msg_len = msg_len
             _ffi.memmove(frame.payload, raw, msg_len)
 
-        _get_lib().decode_messages_batch(
-            self._frames,
-            len(messages),
-            self._results,
-            self._statuses,
-        )
+        lib = _get_lib()
+        args = (self._frames, len(messages), self._results, self._statuses)
+        if self._has_velocity:
+            lib.decode_messages_batch_with_velocity(*args, self._velocities)
+        else:
+            lib.decode_messages_batch(*args)
 
-        out: list[dict | None] = []
+        out: list[dict | str | None] = []
         for i in range(len(messages)):
-            if self._statuses[i] != 0:
-                out.append(None)
+            rc = self._statuses[i]
+            if rc != 0:
+                out.append(_REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None)
             else:
-                out.append(_decode_result_to_dict(self._results[i]))
+                velocity = self._velocities[i] if self._has_velocity else None
+                out.append(_decode_result_to_dict(self._results[i], velocity))
         return out
 
 
@@ -383,6 +437,15 @@ def solve_cpr_airborne(even_cprlat: int, even_cprlon: int,
     rc = _get_lib().solve_cpr_airborne(even_cprlat, even_cprlon,
                                        odd_cprlat,  odd_cprlon,
                                        fflag, _cpr_out_lat, _cpr_out_lon)
+    return (_cpr_out_lat[0], _cpr_out_lon[0]) if rc == 0 else None
+
+
+def solve_cpr_surface(ref_lat: float, ref_lon: float,
+                      even_lat: int, even_lon: int, odd_lat: int, odd_lon: int,
+                      fflag: int) -> tuple | None:
+    """Resolve the surface pair's quadrant using a nearby reference position."""
+    rc = _get_lib().decodeCPRsurface(ref_lat, ref_lon, even_lat, even_lon,
+                                    odd_lat, odd_lon, fflag, _cpr_out_lat, _cpr_out_lon)
     return (_cpr_out_lat[0], _cpr_out_lon[0]) if rc == 0 else None
 
 
@@ -418,31 +481,64 @@ class BeastParser:
         self._frames = _ffi.new("beast_frame_t[]", max_frames)
         self._malformed = _ffi.new("uint32_t *")
         self._max_frames = max_frames
+        self._skipped = _ffi.new("uint32_t *")
+        lib = _get_lib()
+        self._filtered = getattr(lib, "beast_parse_chunk_filtered", None)
+        lib.beast_parser_init(self._parser)
+
+    def reset(self) -> int:
+        """Discard a partial frame when the TCP stream changes."""
+        discarded = int(self._parser.len)
         _get_lib().beast_parser_init(self._parser)
+        return discarded
 
     def parse_chunk(self, chunk: bytes) -> tuple[list[dict], int]:
-        if not chunk:
-            return [], 0
-        buf = _ffi.from_buffer(chunk)
-        count = _get_lib().beast_parse_chunk(
-            self._parser,
-            buf,
-            len(chunk),
-            self._frames,
-            self._max_frames,
-            self._malformed,
-        )
+        """Return all complete frames, including Mode A/C."""
+        frames, malformed, _ = self._parse(chunk, mode_s_only=False)
+        return frames, malformed
+
+    def parse_mode_s_chunk(self, chunk: bytes) -> tuple[list[dict], int, int]:
+        """Return Mode S frames, discarded bytes and skipped Mode A/C frames."""
+        return self._parse(chunk, mode_s_only=True)
+
+    def _parse(self, chunk: bytes, mode_s_only: bool) -> tuple[list[dict], int, int]:
+        # Bound each append well below the native buffer capacity. A TCP read
+        # fits in one call, and large offline captures cannot overflow the buffer.
+        buf = _ffi.from_buffer(chunk) if chunk else _ffi.NULL
+        lib = _get_lib()
+        filtered = mode_s_only and self._filtered is not None
         out: list[dict] = []
-        for i in range(count):
-            frame = self._frames[i]
-            payload = bytes(_ffi.buffer(frame.payload, frame.msg_len))
-            out.append({
-                "raw": payload,
-                "timestamp": int(frame.timestamp),
-                "signal": int(frame.signal),
-                "type": int(frame.msg_type),
-            })
-        return out, int(self._malformed[0])
+        offset = malformed = skipped = 0
+        size = min(len(chunk), 4096)
+        while True:
+            args = (self._parser, buf + offset if offset else buf, size,
+                    self._frames, self._max_frames, self._malformed)
+            if filtered:
+                count = self._filtered(*args, self._skipped)
+                skipped += self._skipped[0]
+            else:
+                count = lib.beast_parse_chunk(*args)
+            offset += size
+            malformed += self._malformed[0]
+            for i in range(count):
+                frame = self._frames[i]
+                if mode_s_only and frame.msg_type == 0x31:  # older native libraries
+                    skipped += 1
+                    continue
+                out.append({
+                    "raw": bytes(_ffi.buffer(frame.payload, frame.msg_len)),
+                    "timestamp": frame.timestamp,
+                    "signal": frame.signal,
+                    "type": frame.msg_type,
+                })
+            # A full output array can leave complete frames behind. Drain them
+            # before appending more bytes, even when this was the last read.
+            if count == self._max_frames and self._parser.len:
+                size = 0
+            elif offset == len(chunk):
+                return out, malformed, skipped
+            else:
+                size = min(len(chunk) - offset, 4096)
 
 
 class RadarBurstProcessor:

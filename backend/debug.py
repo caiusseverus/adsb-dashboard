@@ -46,6 +46,7 @@ async def get_perf() -> dict:
     """Return performance timing statistics for message decode and push-updates."""
     import main as _main_module
     _msg_drops = getattr(_main_module, "_msg_drops", 0)
+    aircraft = getattr(_main_module, "state", None)
     _msg_queue = getattr(_main_module, "_msg_queue")
     _queue_depth_samples = getattr(_main_module, "_queue_depth_samples", [])
     _radar_drops = getattr(_main_module, "_radar_drops", 0)
@@ -301,6 +302,12 @@ async def get_perf() -> dict:
         "http_requests_ms": http_summary(list(_http_request_timings)),
         "http_inflight_requests": _http_inflight_requests,
         "radar_lock_timing_ms": radar_lock_t,
+        "beast_ingest": {
+            "malformed_bytes": _beast_client_module.malformed_bytes,
+            "mode_ac_skipped": _beast_client_module.mode_ac_skipped,
+            "reconnect_discarded_bytes": _beast_client_module.reconnect_discarded_bytes,
+            "decode": aircraft.get_beast_decode_stats() if aircraft is not None else {},
+        },
         "beast_ingest_ms": {
             "samples": len(beast_chunk_t),
             "chunk_bytes_avg": sample_avg(beast_chunk_t, "chunk_bytes"),

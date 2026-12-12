@@ -5922,7 +5922,7 @@ class RadarState:
                 self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
                 self._reply_buckets.add(arrival_us, iid, icao_hex)
                 self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
-                self._iid_latest_arrival_us[iid] = arrival_us
+                self._iid_latest_arrival_us[iid] = max(arrival_us, self._iid_latest_arrival_us.get(iid, arrival_us))
                 self._dirty_iids.add(iid)
                 chart_open = self._chart_open_locked(iid)
 
@@ -6688,7 +6688,7 @@ class RadarState:
                     self._iid_events.append((arrival_us, iid, icao_hex, signal_dbfs))
                     self._reply_buckets.add(arrival_us, iid, icao_hex)
                     self._append_df11_residual_event_locked(arrival_us, iid, icao_hex, signal_dbfs)
-                    self._iid_latest_arrival_us[iid] = arrival_us
+                    self._iid_latest_arrival_us[iid] = max(arrival_us, self._iid_latest_arrival_us.get(iid, arrival_us))
                     self._dirty_iids.add(iid)
                     if iid in open_iids:
                         chart_events.append((iid, icao_hex, signal_dbfs, arrival_us))
@@ -13154,50 +13154,33 @@ class RadarState:
         if not samples:
             return None
 
-        beast_samples = [(s[0], s) for s in samples if s[0] > 0]
-        if beast_samples:
-            _beast_ts_us, s = min(beast_samples, key=lambda x: abs(x[0] - burst_beast_us))
-            dt_s = (burst_beast_us - s[0]) / 1_000_000.0
-            lat, lon, gs, trk = s[2], s[3], s[4], s[5]
-            if gs is not None and trk is not None and gs > 0 and abs(dt_s) < 10.0:
-                import math
-                v_ms = gs * 0.514444
-                dlat = (v_ms * dt_s * math.cos(math.radians(trk))) / 111_320
-                dlon = (v_ms * dt_s * math.sin(math.radians(trk))) / (
-                    111_320 * max(math.cos(math.radians(lat)), 1e-6)
-                )
-                return {
-                    "lat": lat + dlat,
-                    "lon": lon + dlon,
-                    "interpolated": abs(dt_s) > 0.1,
-                    "groundspeed_kts": gs,
-                    "track_deg": trk,
-                    "source": "beast_ts_match",
-                }
-            return {
-                "lat": lat,
-                "lon": lon,
-                "interpolated": False,
-                "groundspeed_kts": gs,
-                "track_deg": trk,
-                "source": "beast_ts_match",
-            }
+        # Zero is a valid time relative to the first primary-stream message.
+        timed = (s for s in samples if s[0] is not None)
+        sample = min(timed, key=lambda s: abs(s[0] - burst_beast_us), default=None)
+        if sample is not None:
+            dt_s = (burst_beast_us - sample[0]) / 1_000_000.0
+            source = "beast_ts_match"
+        else:
+            wall_ts = self._estimate_wall_time_from_arrival_us(burst_beast_us, latest_arrival_us)
+            if wall_ts is None:
+                return None
+            sample = min(samples, key=lambda s: abs(s[1] - wall_ts))
+            dt_s = wall_ts - sample[1]
+            source = "wall_ts_match"
 
-        wall_ts = self._estimate_wall_time_from_arrival_us(burst_beast_us, latest_arrival_us)
-        if wall_ts is None:
-            return None
-        ts_samples = sorted(samples, key=lambda s: abs(s[1] - wall_ts))
-        if not ts_samples:
-            return None
-        s = ts_samples[0]
-        return {
-            "lat": s[2],
-            "lon": s[3],
-            "interpolated": False,
-            "groundspeed_kts": s[4],
-            "track_deg": s[5],
-            "source": "wall_ts_match",
+        _, _, lat, lon, gs, track = sample
+        position = {
+            "lat": lat, "lon": lon, "interpolated": False,
+            "groundspeed_kts": gs, "track_deg": track, "source": source,
         }
+        if source == "beast_ts_match" and gs is not None and gs > 0 and track is not None:
+            projected = self._project_position_from_sample(position, dt_s)
+            if projected is None:
+                return None
+            position.update(lat=projected["lat"], lon=projected["lon"], interpolated=abs(dt_s) > 0.1)
+        elif abs(dt_s) > 2.0:
+            return None
+        return position
 
     def _compute_sweep_history_for_iid(self, iid: int) -> list[dict]:
         with self._lock:
@@ -13205,16 +13188,19 @@ class RadarState:
             if not br_deque:
                 return []
             records_snapshot = list(br_deque)
-            latest_arrival_us = br_deque[-1].centroid_us
 
         if not records_snapshot:
             return []
 
+        # An idle IID's last burst can be minutes old. Anchor wall-only
+        # samples to the current primary receiver clock instead.
+        latest_arrival_us = None
         active_icaos = {r.icao for r in records_snapshot if r.icao}
         pos_histories: dict[str, list[tuple]] = {}
         if self._aircraft_state is not None and active_icaos:
             try:
                 pos_histories = self._aircraft_state.get_position_histories_bulk(active_icaos, window_s=300.0)
+                latest_arrival_us = self._aircraft_state.get_timing_now_us()
             except Exception:
                 pos_histories = {}
 
@@ -13283,8 +13269,8 @@ class RadarState:
             )
             if latest is not None:
                 return latest
-            # Fallback to raw events while _burst_records is warming up
-            return self._iid_events[-1][0] if self._iid_events else None
+            # A late raw event must not rewind the radar while bursts warm up.
+            return max(self._iid_latest_arrival_us.values(), default=None)
 
     def get_iid_latest_arrival_us(self, iid: int) -> float | None:
         """Return the latest Beast-relative arrival timestamp seen for one IID."""

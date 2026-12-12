@@ -14,6 +14,7 @@
 #include "cpr.h"            /* decodeCPRairborne(), decodeCPRrelative() */
 
 #include <string.h>
+#include <time.h>
 
 static int beast_msg_len(uint8_t msg_type) {
     switch (msg_type) {
@@ -79,7 +80,23 @@ struct _decode_modes_t Modes = {
 
 /* ── API implementation ─────────────────────────────────────────────────── */
 
+// Rotate on the decoder thread, including after a quiet or disconnected feed.
+// Python enforces the exact 60 s per-address cutoff for address-parity replies.
+static time_t next_rotation;
+
+static void rotate_icao_filter(time_t now) {
+    const int interval = 60;
+    if (now < next_rotation) return;
+    if (next_rotation) {
+        icaoFilterExpire();
+        // Two rotations clear both generations, however long the gap.
+        if (now - next_rotation >= interval) icaoFilterExpire();
+    }
+    next_rotation = now + interval;
+}
+
 void decode_init(void) {
+    next_rotation = 0;
     modesChecksumInit(1);   /* build CRC tables; 1 = include 1-bit-fix table */
     icaoFilterInit();
 }
@@ -92,6 +109,13 @@ void decode_cleanup(void) {
 int decode_message(const uint8_t *msg_bytes, int msg_len,
                    uint8_t signal, uint64_t timestamp,
                    decode_result_t *result)
+{
+    return decode_message_with_velocity(msg_bytes, msg_len, signal, timestamp, result, NULL);
+}
+
+int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
+                                 uint8_t signal, uint64_t timestamp,
+                                 decode_result_t *result, velocity_result_t *velocity)
 {
     if (!msg_bytes || !result) return -1;
     if (msg_len != MODES_SHORT_MSG_BYTES && msg_len != MODES_LONG_MSG_BYTES)
@@ -115,15 +139,22 @@ int decode_message(const uint8_t *msg_bytes, int msg_len,
     mm.timestamp   = (int64_t)timestamp;
     mm.remote      = 1;   /* treat as remote (network) frame — skips SDR bits */
 
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0)
+        rotate_icao_filter(now.tv_sec);
+
     /* Decode */
     int rc = decodeModesMessage(&mm);
-    if (rc < 0)
-        return -1;   /* bad CRC / unknown DF / rejected */
-
-    /*
-     * decodeModesMessage() returns 0 on success, -1 on hard failure, and
-     * positive values for Mode-A/C.  Accept anything >= 0.
-     */
+    if (rc < 0) {
+        if (!velocity) return -1;
+        // mode_s.c returns -1 for an ICAO filter miss, including a
+        // corrected address that could not be independently confirmed.
+        if (rc == -1) return DECODE_UNCONFIRMED_ADDRESS;
+        if (mm.msgtype == 11 || mm.msgtype == 17 || mm.msgtype == 18)
+            return DECODE_INVALID_PARITY;
+        if (mm.msgtype == 0) return DECODE_EMPTY_PAYLOAD;
+        return DECODE_UNSUPPORTED_DF;
+    }
 
     /* ── Frame metadata ── */
     result->df            = mm.msgtype;
@@ -159,7 +190,19 @@ int decode_message(const uint8_t *msg_bytes, int msg_len,
         result->cpr_lon   = mm.cpr_lon;
     }
 
-    /* ── EHS: BDS 5,0 / 6,0 ── */
+    /* TC19 uses the corrected message, including the subtype validity checks. */
+    if (velocity) {
+        velocity->tc19 = mm.metype == 19 && mm.accuracy.nac_v_valid;
+        if (velocity->tc19) {
+            velocity->gs_valid = mm.gs_valid;
+            velocity->gs = mm.gs.selected;
+            velocity->geom_rate_valid = mm.geom_rate_valid;
+            velocity->geom_rate = mm.geom_rate;
+            velocity->nac_v = mm.accuracy.nac_v;
+        }
+    }
+
+    /* ── EHS: BDS 5,0 / 6,0 and TC19 ── */
     if (mm.heading_valid) {
         result->heading_valid = true;
         result->heading       = mm.heading;
@@ -229,17 +272,25 @@ int decode_message(const uint8_t *msg_bytes, int msg_len,
 int decode_messages_batch(const beast_frame_t *frames, int frame_count,
                           decode_result_t *results, int *statuses)
 {
+    return decode_messages_batch_with_velocity(frames, frame_count, results, statuses, NULL);
+}
+
+int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_count,
+                                        decode_result_t *results, int *statuses,
+                                        velocity_result_t *velocities)
+{
     if (!frames || !results || !statuses || frame_count < 0) return -1;
 
     int decoded_count = 0;
     for (int i = 0; i < frame_count; i++) {
         const beast_frame_t *frame = &frames[i];
-        int rc = decode_message(
+        int rc = decode_message_with_velocity(
             frame->payload,
             (int)frame->msg_len,
             frame->signal,
             frame->timestamp,
-            &results[i]
+            &results[i],
+            velocities ? &velocities[i] : NULL
         );
         statuses[i] = rc;
         if (rc == 0) decoded_count++;
@@ -258,7 +309,17 @@ int beast_parse_chunk(beast_parser_t *parser,
                       beast_frame_t *out_frames, int max_frames,
                       uint32_t *malformed_bytes)
 {
+    return beast_parse_chunk_filtered(parser, chunk, chunk_len, out_frames, max_frames,
+                                      malformed_bytes, NULL);
+}
+
+int beast_parse_chunk_filtered(beast_parser_t *parser,
+                               const uint8_t *chunk, uint32_t chunk_len,
+                               beast_frame_t *out_frames, int max_frames,
+                               uint32_t *malformed_bytes, uint32_t *mode_ac_skipped)
+{
     uint32_t malformed = 0;
+    if (mode_ac_skipped) *mode_ac_skipped = 0;
     uint32_t pos = 0;
     int out_count = 0;
 
@@ -308,7 +369,10 @@ int beast_parse_chunk(beast_parser_t *parser,
                 pos += 1;
                 continue;
             default:
-                out_frames[out_count++] = frame;
+                if (mode_ac_skipped && msg_type == 0x31)
+                    ++*mode_ac_skipped;
+                else
+                    out_frames[out_count++] = frame;
                 pos = end_pos;
                 continue;
         }

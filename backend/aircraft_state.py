@@ -8,6 +8,7 @@ import threading
 import logging
 import re
 from collections import deque, OrderedDict
+from itertools import repeat
 from dataclasses import dataclass, field
 from datetime import date
 from enum import IntEnum
@@ -30,7 +31,7 @@ import acas as acas_decoder
 from event_state import EventState, EMERGENCY_STATES
 import config
 import enrichment
-from beast_clock import TICKS_PER_US, BeastClock
+from beast_clock import MAX_LATE_US, TICKS_PER_US, BeastClock
 from db import INTERESTING_TYPE_CODES
 from signal_utils import (
     average_raw_signals_to_dbfs,
@@ -169,7 +170,7 @@ class MsgSource(IntEnum):
     ADSR           = 5   # DF18
     ADSB           = 6   # DF17 (clean or corrected — good_crc differentiates)
 
-# ICAO filter — confirmed addresses from DF17/18 clean CRC.
+# ICAO filter — clean DF17 or DF11 acquisition squitters.
 # Address/Parity DFs (0/4/5/16/20/21) are only decoded if the ICAO
 # appears here — prevents ghost aircraft from CRC-syndrome collisions.
 _CONFIRMED_ICAO_MAX    = 20_000   # LRU cap (readsb: icaoFilterAdd)
@@ -404,7 +405,7 @@ class AdsbPositionSample(NamedTuple):
     track_deg: float | None
     heading_deg: float | None
     airspeed_kts: int | None
-    beast_ts_us: int = 0  # Beast clock in µs when this position was decoded (0 if unknown)
+    beast_ts_us: int | None = None  # Primary receiver time in µs. Zero is the first frame.
 
 
 def _alt_baro_reliable(ac: "Aircraft") -> bool:
@@ -541,7 +542,15 @@ def _update_range_bearing(ac: "Aircraft") -> None:
         ac.bearing_deg = round(_bearing_deg(config.RECEIVER_LAT, config.RECEIVER_LON, ac.lat, ac.lon), 1)
 
 
-def _is_cpr_duplicate(ac: "Aircraft", raw: bytes, oe: int, now: float) -> bool:
+@dataclass(slots=True)
+class _CprPair:
+    surface: bool
+    frames: list = field(default_factory=lambda: [None, None])
+    anchor: tuple[float, float, float] | None = None
+    recent: list = field(default_factory=list)
+
+
+def _is_cpr_duplicate(pair: _CprPair, raw: bytes, oe: int, now: float) -> bool:
     """Return True if an identical CPR frame has been seen within _CPR_DUP_WINDOW_S.
 
     Same raw bytes means the same transponder encoding was received more than once
@@ -550,26 +559,25 @@ def _is_cpr_duplicate(ac: "Aircraft", raw: bytes, oe: int, now: float) -> bool:
     cpr_duplicate_check in track.c).
     """
     cutoff = now - _CPR_DUP_WINDOW_S
-    fresh = [(r, o, ts) for r, o, ts in ac._cpr_recent if ts >= cutoff]
+    fresh = [(r, o, ts) for r, o, ts in pair.recent if ts >= cutoff]
     for r, o, _ in fresh:
         if r == raw and o == oe:
-            ac._cpr_recent = fresh
+            pair.recent = fresh
             return True
     fresh.append((raw, oe, now))
     if len(fresh) > _CPR_DUP_CACHE_LEN:
         fresh.pop(0)
-    ac._cpr_recent = fresh
+    pair.recent = fresh
     return False
 
 
-def _cpr_reference(ac: "Aircraft", now: float) -> tuple[float | None, float | None]:
-    """An airborne relative decode needs a reference within half a CPR cell."""
-    if (ac.lat is not None and ac.lon is not None and 0 <= now - ac.last_pos_ts <= 180
-            and (ac.pos_global or ac._pos_source == "mlat")):
-        return ac.lat, ac.lon
-    # At wider receiver ranges a single frame can denote multiple positions
-    # in coverage. Wait for a paired solution rather than guessing the zone.
-    if config.MAX_RANGE_NM <= 180:
+def _cpr_reference(pair: _CprPair, now: float) -> tuple[float | None, float | None]:
+    """Single-frame CPR needs a same-source anchor or coverage within half a cell."""
+    if pair.anchor is not None:
+        if 0 <= now - pair.anchor[2] <= 180:
+            return pair.anchor[:2]
+        pair.anchor = None
+    if config.MAX_RANGE_NM <= (45 if pair.surface else 180):
         return config.RECEIVER_LAT, config.RECEIVER_LON
     return None, None
 
@@ -741,8 +749,7 @@ def _reset_cpr_state(ac: "Aircraft") -> None:
     """Clear CPR pairing state so the aircraft must re-establish from a fresh pair."""
     ac.pos_reliable_odd  = 0.0
     ac.pos_reliable_even = 0.0
-    ac.cpr_even   = None
-    ac.cpr_odd    = None
+    ac._cpr_pairs = {key: pair for key, pair in ac._cpr_pairs.items() if key[0] is not None}
     ac.pos_global = False
     ac.pos_by_ref = False
 
@@ -790,7 +797,7 @@ def _apply_position_gate(ac: "Aircraft", lat: float, lon: float, now: float) -> 
 
 def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
                           pos_from_global: bool, cpr_odd: bool, now: float,
-                          beast_ts_us: int = 0) -> None:
+                          beast_ts_us: int | None = None) -> bool:
     """Write a validated ADS-B CPR position to the aircraft record.
 
     Applies a speed-check gate (readsb track.c speed_check) and maintains a
@@ -805,7 +812,7 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
         ac.pos_reliable_odd = ac.pos_reliable_even = 0.0
         ac.pos_by_ref = False
     if not _apply_position_gate(ac, lat, lon, now):
-        return
+        return False
 
     # Fast-track: if within ~27 nm (50 km) of last known position, promote
     # directly to publish threshold (mirrors readsb incrementReliable fast-path)
@@ -836,9 +843,10 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
     _update_range_bearing(ac)
     if ac.pos_global or config.MAX_RANGE_NM <= 180:
         _record_adsb_position_sample(ac, now, beast_ts_us)
+    return True
 
 
-def _record_adsb_position_sample(ac: "Aircraft", now: float, beast_ts_us: int = 0) -> None:
+def _record_adsb_position_sample(ac: "Aircraft", now: float, beast_ts_us: int | None = None) -> None:
     """Append a compact ADS-B position sample for later sweep-time lookup."""
     if ac.lat is None or ac.lon is None:
         return
@@ -846,7 +854,8 @@ def _record_adsb_position_sample(ac: "Aircraft", now: float, beast_ts_us: int = 
     if history:
         last = history[-1]
         if (
-            now - last.ts < _ADSB_POSITION_MIN_SAMPLE_INTERVAL_S
+            (last.beast_ts_us is not None or beast_ts_us is None)
+            and now - last.ts < _ADSB_POSITION_MIN_SAMPLE_INTERVAL_S
             and abs(last.lat - ac.lat) < 1e-5
             and abs(last.lon - ac.lon) < 1e-5
         ):
@@ -966,7 +975,7 @@ def _select_output_position(
     return None
 
 
-def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: float) -> None:
+def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: float) -> bool:
     """Buffer an MLAT fix, run spike detection, and write position.
 
     Phase A (MLAT_FUSION=none): last-write-wins, no behaviour change.
@@ -1033,6 +1042,9 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
         ac.mlat_quality_scores.pop(s, None)
         ac.mlat_last_fix_ts.pop(s, None)
         ac.mlat_residuals.pop(s, None)
+        for key in list(ac._cpr_pairs):
+            if key[0] == s:
+                del ac._cpr_pairs[key]
 
     # Position write — gated by MLAT_FUSION mode
     if config.MLAT_FUSION == "none":
@@ -1053,7 +1065,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             else:
                 estimate = _kalman_update_position(ac, lat, lon, now, quality)
                 if estimate is None:
-                    return
+                    return False
                 lat_k, lon_k = estimate
                 ac.lat, ac.lon = round(lat_k, 5), round(lon_k, 5)
             ac.last_pos_ts = now
@@ -1067,6 +1079,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             ac.last_pos_ts = now
             ac._pos_source = "mlat"
             _update_range_bearing(ac)
+    return not is_spike
 
 
 def _log_enrichment(icao: str, ac, adsbx: dict | None, op_source: str) -> None:
@@ -1190,10 +1203,7 @@ class Aircraft:
     lon: Optional[float] = None           # last known longitude (WGS-84)
     range_nm: Optional[float] = None      # distance from receiver (nautical miles)
     bearing_deg: Optional[float] = None   # bearing from receiver (degrees true)
-    cpr_even: Optional[tuple] = field(default=None, repr=False)   # (raw_msg, timestamp)
-    cpr_odd:  Optional[tuple] = field(default=None, repr=False)
-    mlat_cpr_even: dict = field(default_factory=dict, repr=False)  # source → (cpr_lat, cpr_lon, ts) or (raw, ts)
-    mlat_cpr_odd:  dict = field(default_factory=dict, repr=False)
+    _cpr_pairs: dict[tuple[str | None, int, int], _CprPair] = field(default_factory=dict, repr=False)
     pos_global: bool = False  # True once a global CPR decode (even+odd pair) has succeeded
     pos_by_ref: bool = False  # True once a local position_with_ref decode has succeeded
     # Soft position reliability score (readsb: pos_reliable_odd/even in track.c).
@@ -1204,9 +1214,6 @@ class Aircraft:
     pos_reliable_even:   float = 0.0
     # Discard cache: prevents double-penalising the same bad position on retransmit
     _discard_cache:      list  = field(default_factory=list, repr=False)
-    # Rolling cache of recent CPR raw frames for duplicate detection.
-    # Entries: (raw_hex, oe_flag, timestamp).  Bounded by _CPR_DUP_CACHE_LEN.
-    _cpr_recent:         list  = field(default_factory=list, repr=False)
     # mlatForce: timestamp of last forced MLAT position accept (ADS-B→MLAT transition)
     _last_mlat_force_ts: float = field(default=0.0, repr=False)
     # Position source: "global_cpr", "local_cpr", or "mlat" — set on each accepted position
@@ -1260,7 +1267,7 @@ class Aircraft:
         repr=False,
     )
 
-    # ── Fields available only from readsb JSON (None in Beast-only mode) ──────
+    # ── ADS-B motion and additional readsb JSON fields ──────
     alt_geom:         Optional[int]   = None  # geometric (GNSS) altitude ft
     gs:               Optional[float] = None  # ground speed kt
     track:            Optional[float] = None  # true track over ground °
@@ -1287,228 +1294,186 @@ class Aircraft:
     tat:              Optional[int]   = None  # total air temperature °C
 
 
-def _decode_df17_18(
-    ac: "Aircraft",
-    df: int,
-    raw: bytes,
-    raw_len: int,
-    _nd: "dict | None",
-    crc_clean: bool,
-    source: "MsgSource",
-    mlat: bool,
-    mlat_source: "Optional[str]",
-    now: float,
-    beast_ts_us: int = 0,
-) -> None:
-    """Decode callsign, altitude, and CPR position from a DF17/18 ADS-B frame.
+def _tc19_fields(raw: bytes) -> dict:
+    """Decode each velocity component independently for fallback and legacy libraries.
 
-    Supports both the native C decode path (_nd is not None) and the pyModeS
-    fallback (_nd is None).  Mutates *ac* in place; no return value.
+    pyModeS can lose a valid vertical rate when either horizontal component
+    is unavailable. Bit offsets below are relative to the 56-bit ME payload.
     """
-    if _nd is not None:
-        # ── Native C path ───────────────────────────────────────────────────
-        nd_callsign    = _nd.get('callsign')
-        nd_baro_alt    = _nd.get('baro_alt')
-        nd_cpr_odd     = _nd.get('cpr_odd')
-        nd_heading_type = _nd.get('heading_type')
-        nd_heading     = _nd.get('heading')
-        nd_ias         = _nd.get('ias')
-        nd_tas         = _nd.get('tas')
-        nd_mach        = _nd.get('mach')
-        nd_baro_rate   = _nd.get('baro_rate')
-
-        # Callsign (type codes 1-4)
-        if nd_callsign:
-            ac.callsign = nd_callsign.strip().rstrip('_')
-            if ac.callsign and not ac.operator:
-                op = enrichment.db.get_operator(ac.callsign[:3])
-                if op:
-                    ac.operator = op.get("n")
-                    if not ac.country:
-                        ac.country = op.get("c")
-
-        # Altitude (type codes 9-18, 20-22)
-        if nd_baro_alt is not None:
-            _accept_altitude(ac, nd_baro_alt, source, crc_clean, now)
-
-        # CPR position (type codes 9-22)
-        if nd_cpr_odd is not None:
-            _cpr_oe = 1 if nd_cpr_odd else 0
-            if not _is_cpr_duplicate(ac, raw, _cpr_oe, now):
-                _cpr_lat_int = _nd['cpr_lat']
-                _cpr_lon_int = _nd['cpr_lon']
-                # ADS-B and MLAT frames maintain independent CPR pairs to avoid
-                # cross-source contamination that produces garbage positions.
-                if mlat:
-                    _msrc = mlat_source or "mlat"
-                    if _cpr_oe == 0:
-                        ac.mlat_cpr_even[_msrc] = (_cpr_lat_int, _cpr_lon_int, now)
-                    else:
-                        ac.mlat_cpr_odd[_msrc]  = (_cpr_lat_int, _cpr_lon_int, now)
-                else:
-                    if _cpr_oe == 0:
-                        ac.cpr_even = (_cpr_lat_int, _cpr_lon_int, now)
-                    else:
-                        ac.cpr_odd  = (_cpr_lat_int, _cpr_lon_int, now)
-
-                pos = None
-                pos_from_global = False
-                global_bad = False
-                if (not mlat
-                        and ac.cpr_even and ac.cpr_odd
-                        and abs(ac.cpr_even[2] - ac.cpr_odd[2]) < 10):
-                    pos = _decode_cffi.solve_cpr_airborne(
-                        ac.cpr_even[0], ac.cpr_even[1],
-                        ac.cpr_odd[0],  ac.cpr_odd[1],
-                        _cpr_oe,
-                    )
-                    if pos is not None:
-                        pos_from_global = True
-                    elif ac.pos_global:
-                        global_bad = True
-                elif (mlat
-                        and _msrc in ac.mlat_cpr_even and _msrc in ac.mlat_cpr_odd
-                        and abs(ac.mlat_cpr_even[_msrc][2] - ac.mlat_cpr_odd[_msrc][2]) < 10):
-                    pos = _decode_cffi.solve_cpr_airborne(
-                        ac.mlat_cpr_even[_msrc][0], ac.mlat_cpr_even[_msrc][1],
-                        ac.mlat_cpr_odd[_msrc][0],  ac.mlat_cpr_odd[_msrc][1],
-                        _cpr_oe,
-                    )
-                    if pos is not None:
-                        pos_from_global = True
-                    elif ac.pos_global:
-                        global_bad = True
-
-                if not pos_from_global and not global_bad:
-                    ref_lat, ref_lon = _cpr_reference(ac, now)
-                    if ref_lat is not None and ref_lon is not None:
-                        pos = _decode_cffi.solve_cpr_relative(
-                            ref_lat, ref_lon, _cpr_lat_int, _cpr_lon_int, _cpr_oe,
-                        )
-
-                if pos:
-                    lat, lon = pos
-                    if -90 <= lat <= 90 and -180 <= lon <= 180:
-                        if (config.RECEIVER_LAT is not None
-                                and config.RECEIVER_LON is not None
-                                and _haversine_nm(
-                                    config.RECEIVER_LAT, config.RECEIVER_LON,
-                                    lat, lon) > config.MAX_RANGE_NM):
-                            pass
-                        elif mlat:
-                            if (ac.has_adsb
-                                    and ac.lat is not None
-                                    and now - ac._last_mlat_force_ts > _MLAT_FORCE_INTERVAL_S
-                                    and _haversine_nm(ac.lat, ac.lon, lat, lon) > _MLAT_FORCE_DISTANCE_NM):
-                                ac._last_mlat_force_ts = now
-                                ac.pos_reliable_odd  = _POS_RELIABLE_PUBLISH
-                                ac.pos_reliable_even = _POS_RELIABLE_PUBLISH
-                            _record_mlat_fix(ac, mlat_source or "mlat", lat, lon, now)
-                        elif not mlat and config.INGEST_MODE != "hybrid":
-                            _accept_adsb_position(ac, lat, lon, pos_from_global, _cpr_oe == 1, now,
-                                                  beast_ts_us=beast_ts_us)
+    subtype = raw[4] & 7
+    if subtype not in (1, 2, 3, 4):
+        return {}
+    me = int.from_bytes(raw[4:11], "big")
+    fields = {"nac_v": (me >> 43) & 7}
+    scale = 4 if subtype in (2, 4) else 1
+    first = (me >> 32) & 1023
+    second = (me >> 21) & 1023
+    if subtype <= 2:
+        if first and second:
+            east = (first - 1) * (-1 if me & (1 << 42) else 1)
+            north = (second - 1) * (-1 if me & (1 << 31) else 1)
+            fields["gs"] = math.hypot(east, north) * scale
+            if east or north:
+                fields["heading"] = math.degrees(math.atan2(east, north)) % 360
     else:
-        # ── pyModeS fallback ─────────────────────────────────────────────────
-        raw_hex = raw.hex().upper()
+        if me & (1 << 42):
+            fields["heading"] = first * 360 / 1024
+        if second:
+            fields["tas" if me & (1 << 31) else "ias"] = (second - 1) * scale
+    rate = (me >> 10) & 511
+    if rate:
+        key = "baro_rate" if me & (1 << 20) else "geom_rate"
+        fields[key] = (rate - 1) * (-64 if me & (1 << 19) else 64)
+    return fields
+
+
+def _apply_tc19(ac: Aircraft, fields: dict, now: float) -> None:
+    if "gs" in fields:
+        ac.gs = fields["gs"]
+        ac.track = fields.get("heading") if ac.gs else None
+    elif "heading" in fields:
+        ac.heading_deg = fields["heading"]
+    for kind in ("ias", "tas"):
+        if kind in fields:
+            ac.airspeed_kts = fields[kind]
+            ac.airspeed_type = kind.upper()
+    if "baro_rate" in fields:
+        ac.vertical_rate_fpm = ac._vrate_baro_fpm = fields["baro_rate"]
+        ac._vrate_baro_ts = now
+    if "geom_rate" in fields:
+        ac.geom_rate = ac._vrate_geom_fpm = fields["geom_rate"]
+        ac._vrate_geom_ts = now
+    if "nac_v" in fields:
+        ac.nac_v = fields["nac_v"]
+
+
+def _solve_cpr(pair: _CprPair, odd: int, now: float, native: bool):
+    """Return (position, paired). Only a paired surface fix can use a distant receiver."""
+    current = pair.frames[odd]
+    other = pair.frames[1 - odd]
+    surface = pair.surface
+    ref = _cpr_reference(pair, now)
+
+    if other is not None and 0 <= now - other[-1] < (25 if surface else 10):
+        even_frame, odd_frame = pair.frames
+        if surface and None in ref:
+            # A pair only needs quadrant disambiguation, not a half-cell reference.
+            ref = (config.RECEIVER_LAT, config.RECEIVER_LON)
+            if None in ref:
+                return None, False
+        if native:
+            args = (*even_frame[:2], *odd_frame[:2], odd)
+            if surface:
+                pos = _decode_cffi.solve_cpr_surface(*ref, *args)
+            else:
+                pos = _decode_cffi.solve_cpr_airborne(*args)
+        else:
+            # A whole batch shares one timestamp. Use arrival order for the
+            # parity choice, including when the even frame arrived last.
+            args = (even_frame[0], odd_frame[0], 1 - odd, odd)
+            pos = pms.adsb.surface_position(*args, *ref) if surface else pms.adsb.airborne_position(*args)
+        return pos, True
+
+    if None in ref:
+        return None, False
+    if native:
+        args = (*ref, *current[:2], odd)
+        pos = _decode_cffi.solve_cpr_relative(*args, int(surface))
+    else:
+        pos = pms.adsb.position_with_ref(current[0], *ref)
+    return pos, False
+
+
+def _apply_cpr(ac: Aircraft, df: int, raw: bytes, nd: dict | None, surface: bool,
+               mlat_source: str | None, now: float, beast_ts_us: int | None) -> None:
+    # DF18 control fields distinguish rebroadcast and non-transponder sources.
+    key = (mlat_source, df, raw[0] & 7 if df == 18 else 0)
+    pair = ac._cpr_pairs.get(key)
+    if pair is None or pair.surface != surface:
+        pair = ac._cpr_pairs[key] = _CprPair(surface)
+    if nd is not None:
+        odd = int(nd["cpr_odd"])
+        frame = (nd["cpr_lat"], nd["cpr_lon"], now)
+    else:
+        msg = raw.hex().upper()
+        odd = pms.adsb.oe_flag(msg)
+        frame = (msg, now)
+    if _is_cpr_duplicate(pair, raw, odd, now):
+        return
+    pair.frames[odd] = frame
+    pos, paired = _solve_cpr(pair, odd, now, nd is not None)
+    if pos is None:
+        return
+    lat, lon = pos
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return
+    if (config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
+            and _haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, lat, lon) > config.MAX_RANGE_NM):
+        return
+    if mlat_source is not None:
+        if (ac.has_adsb and ac.lat is not None
+                and now - ac._last_mlat_force_ts > _MLAT_FORCE_INTERVAL_S
+                and _haversine_nm(ac.lat, ac.lon, lat, lon) > _MLAT_FORCE_DISTANCE_NM):
+            ac._last_mlat_force_ts = now
+            ac.pos_reliable_odd = ac.pos_reliable_even = _POS_RELIABLE_PUBLISH
+        accepted = _record_mlat_fix(ac, mlat_source, lat, lon, now)
+    else:
+        accepted = _accept_adsb_position(ac, lat, lon, paired, bool(odd), now, beast_ts_us=beast_ts_us)
+    if accepted and (paired or pair.anchor is not None):
+        pair.anchor = (lat, lon, now)
+
+
+def _decode_df17_18(
+    ac: Aircraft, df: int, raw: bytes, raw_len: int, _nd: dict | None,
+    crc_clean: bool, source: MsgSource, mlat: bool, mlat_source: Optional[str],
+    now: float, beast_ts_us: int | None = None,
+) -> None:
+    """Apply ADS-B identity, altitude, velocity and source-specific CPR."""
+    callsign = altitude = surface = None
+    if _nd is not None:
+        callsign = _nd.get("callsign")
+        altitude = _nd.get("baro_alt")
+        if _nd.get("cpr_odd") is not None and _nd.get("cpr_type", 2) in (1, 2):
+            surface = _nd.get("cpr_type") == 1
+        velocity = _nd.get("tc19")
+        if velocity is None and len(raw) == 14 and crc_clean:
+            velocity = raw[4] >> 3 == 19
+    else:
+        msg = raw.hex().upper()
         try:
-            tc = pms.adsb.typecode(raw_hex)
-        except Exception:
+            tc = pms.adsb.typecode(msg)
+            if tc is None:
+                return
+            velocity = tc == 19
+            if 1 <= tc <= 4:
+                callsign = pms.adsb.callsign(msg)
+            elif 5 <= tc <= 8:
+                surface = True
+            elif 9 <= tc <= 18 or 20 <= tc <= 22:
+                surface = False
+                if tc <= 18:
+                    altitude = pms.adsb.altitude(msg)
+        except (ValueError, TypeError, IndexError):
             return
-        if tc is None:
-            return
 
-        # Identification (callsign)
-        if 1 <= tc <= 4:
-            try:
-                cs = pms.adsb.callsign(raw_hex)
-                if cs:
-                    ac.callsign = cs.strip().rstrip('_')
-                    if ac.callsign and not ac.operator:
-                        op = enrichment.db.get_operator(ac.callsign[:3])
-                        if op:
-                            ac.operator = op.get("n")
-                            if not ac.country:
-                                ac.country = op.get("c")
-            except Exception:
-                pass
-
-        # Airborne position — altitude + CPR lat/lon
-        elif 9 <= tc <= 18 or 20 <= tc <= 22:
-            try:
-                alt = pms.adsb.altitude(raw_hex)
-                if alt is not None:
-                    _accept_altitude(ac, int(alt), source, crc_clean, now)
-            except Exception:
-                pass
-            try:
-                oe = pms.adsb.oe_flag(raw_hex)
-                if not _is_cpr_duplicate(ac, raw, oe, now):
-                    if mlat:
-                        _msrc = mlat_source or "mlat"
-                        if oe == 0:
-                            ac.mlat_cpr_even[_msrc] = (raw_hex, now)
-                        else:
-                            ac.mlat_cpr_odd[_msrc] = (raw_hex, now)
-                    else:
-                        if oe == 0:
-                            ac.cpr_even = (raw_hex, now)
-                        else:
-                            ac.cpr_odd = (raw_hex, now)
-
-                    pos = None
-                    pos_from_global = False
-                    global_bad = False
-                    if (not mlat
-                            and ac.cpr_even and ac.cpr_odd
-                            and abs(ac.cpr_even[1] - ac.cpr_odd[1]) < 10):
-                        pos = pms.adsb.position(
-                            ac.cpr_even[0], ac.cpr_odd[0],
-                            ac.cpr_even[1], ac.cpr_odd[1],
-                        )
-                        if pos is not None:
-                            pos_from_global = True
-                        elif ac.pos_global:
-                            global_bad = True
-                    elif (mlat
-                            and _msrc in ac.mlat_cpr_even and _msrc in ac.mlat_cpr_odd
-                            and abs(ac.mlat_cpr_even[_msrc][1] - ac.mlat_cpr_odd[_msrc][1]) < 10):
-                        pos = pms.adsb.position(
-                            ac.mlat_cpr_even[_msrc][0], ac.mlat_cpr_odd[_msrc][0],
-                            ac.mlat_cpr_even[_msrc][1], ac.mlat_cpr_odd[_msrc][1],
-                        )
-                        if pos is not None:
-                            pos_from_global = True
-                        elif ac.pos_global:
-                            global_bad = True
-
-                    if not pos_from_global and not global_bad:
-                        ref_lat, ref_lon = _cpr_reference(ac, now)
-                        if ref_lat is not None and ref_lon is not None:
-                            pos = pms.adsb.position_with_ref(raw_hex, ref_lat, ref_lon)
-
-                    if pos:
-                        lat, lon = pos
-                        if -90 <= lat <= 90 and -180 <= lon <= 180:
-                            if (config.RECEIVER_LAT is not None
-                                    and config.RECEIVER_LON is not None
-                                    and _haversine_nm(
-                                        config.RECEIVER_LAT, config.RECEIVER_LON,
-                                        lat, lon) > config.MAX_RANGE_NM):
-                                pass
-                            elif mlat:
-                                if (ac.has_adsb
-                                        and ac.lat is not None
-                                        and now - ac._last_mlat_force_ts > _MLAT_FORCE_INTERVAL_S
-                                        and _haversine_nm(ac.lat, ac.lon, lat, lon) > _MLAT_FORCE_DISTANCE_NM):
-                                    ac._last_mlat_force_ts = now
-                                    ac.pos_reliable_odd  = _POS_RELIABLE_PUBLISH
-                                    ac.pos_reliable_even = _POS_RELIABLE_PUBLISH
-                                _record_mlat_fix(ac, mlat_source or "mlat", lat, lon, now)
-                            elif not mlat and config.INGEST_MODE != "hybrid":
-                                _accept_adsb_position(ac, lat, lon, pos_from_global, oe == 1, now,
-                                                      beast_ts_us=beast_ts_us)
-            except Exception:
-                pass
+    if callsign:
+        ac.callsign = callsign.strip().rstrip('_')
+        if ac.callsign and not ac.operator:
+            op = enrichment.db.get_operator(ac.callsign[:3])
+            if op:
+                ac.operator = op.get("n")
+                if not ac.country:
+                    ac.country = op.get("c")
+    if altitude is not None:
+        _accept_altitude(ac, int(altitude), source, crc_clean, now)
+    if not mlat and config.INGEST_MODE == "hybrid":
+        return
+    if velocity and not mlat:
+        fields = _nd if _nd and _nd.get("tc19") else _tc19_fields(raw)
+        _apply_tc19(ac, fields, now)
+    if surface is not None:
+        network = (mlat_source or "mlat") if mlat else None
+        _apply_cpr(ac, df, raw, _nd, surface, network, now, beast_ts_us)
 
 
 def _decode_ehs(
@@ -1541,8 +1506,8 @@ def _decode_ehs(
             ac.airspeed_kts  = nd_tas
             ac.airspeed_type = "TAS"
         # heading_type 1 = HEADING_GROUND_TRACK (BDS 5.0)
-        if nd_heading_type == 1 and nd_heading is not None:
-            ac.heading_deg = round(float(nd_heading), 1)
+        if nd_heading_type == 1 and nd_heading is not None and not mlat and config.INGEST_MODE == "beast":
+            ac.track = round(float(nd_heading), 1)
 
         # BDS 6.0: IAS + Mach + magnetic heading + baro vertical rate
         if nd_ias is not None:
@@ -1560,7 +1525,7 @@ def _decode_ehs(
     else:
         # pyModeS EHS fallback — BDS register detection + field extraction
         raw_hex = raw.hex().upper()
-        if _bds40.is40(raw):
+        if _bds40.is40(raw_hex):
             if not mlat:
                 try:
                     sel = pms.commb.selalt40mcp(raw_hex)
@@ -1569,7 +1534,7 @@ def _decode_ehs(
                 except Exception:
                     pass
 
-        elif _bds50.is50(raw):
+        elif _bds50.is50(raw_hex):
             try:
                 tas = pms.commb.tas50(raw_hex)
                 if tas is not None:
@@ -1579,12 +1544,12 @@ def _decode_ehs(
                 pass
             try:
                 trk = pms.commb.trk50(raw_hex)
-                if trk is not None:
-                    ac.heading_deg = round(float(trk), 1)
+                if trk is not None and not mlat and config.INGEST_MODE == "beast":
+                    ac.track = round(float(trk), 1)
             except Exception:
                 pass
 
-        elif _bds60.is60(raw):
+        elif _bds60.is60(raw_hex):
             try:
                 ias = pms.commb.ias60(raw_hex)
                 if ias is not None:
@@ -1661,10 +1626,10 @@ class AircraftState:
         self._sighting_counts: OrderedDict[str, int] = OrderedDict()
 
         # Confirmed-ICAO filter (equivalent to readsb icao_filter.c).
-        # Populated from DF17/18 (clean CRC, authoritative ICAO).
+        # Only clean DF17 and clean DF11 acquisition squitters establish trust.
         # Address/Parity DFs (0/4/5/16/20/21) are only decoded if the ICAO
         # appears here — prevents ghost aircraft from CRC-syndrome collisions.
-        # Value is the last-seen timestamp for expiry pruning.
+        # Value is the last independent confirmation time.
         self._confirmed_icaos: OrderedDict[str, float] = OrderedDict()
 
         # History deque cache for get_snapshot() — the completed-minute deques only
@@ -1681,7 +1646,7 @@ class AircraftState:
 
         # IID recency cache for DF4/5 attribution: icao → (iid, arrival_us).
         # Updated on every DF11; used to attribute DF4/5 in the same or previous dwell.
-        self._last_iid_by_icao: dict[str, tuple[int, float]] = {}
+        self._last_iid_by_icao: dict[str, tuple[int, int]] = {}
 
         # High-frequency message timing buffer for the timing page/stream.
         # Stores
@@ -1697,8 +1662,8 @@ class AircraftState:
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
         self._beast_clock = BeastClock()
-        self._timing_last_arrival_us: int = 0
-        self._timing_last_wall_monotonic: float = time.monotonic()
+        # Atomic pair for timing readers that do not hold the state lock.
+        self._timing_anchor: tuple[int, float] | None = None
         self._timing_epoch: int = 0
 
         # readsb ingest tracking — not used in Beast mode
@@ -1709,6 +1674,10 @@ class AircraftState:
         self._readsb_last_total: int = -1
         # Per-aircraft readsb cumulative message counts (for per-session delta tracking)
         self._readsb_msg_counts: dict[str, int] = {}
+        self._beast_accepted = [0] * 32
+        self._beast_rejected: dict[str, dict[int | None, int]] = {}
+        self._native_batch_errors = 0
+        self._native_single_errors = 0
         self._native_batch_decoder = None
         if _NATIVE_DECODE:
             try:
@@ -1720,28 +1689,70 @@ class AircraftState:
     # Public API
     # ------------------------------------------------------------------
 
-    def _predecode_native_message(self, raw: bytes, signal: int) -> dict | None:
-        """Run the native parser outside the state lock when available."""
-        if not _NATIVE_DECODE:
-            return None
-        try:
-            return _decode_cffi.decode_message(raw, signal)
-        except Exception:
-            return None
+    def get_beast_decode_stats(self) -> dict:
+        """Lifetime Mode S outcomes. Rejected DFs are read from the original payload."""
+        with self._lock:
+            accepted = {str(df): n for df, n in enumerate(self._beast_accepted) if n}
+            rejected = {
+                reason: {str(df) if df is not None else "unknown": n for df, n in counts.items()}
+                for reason, counts in self._beast_rejected.items()
+            }
+        return {
+            "accepted": sum(accepted.values()),
+            "accepted_by_df": accepted,
+            "rejected": sum(sum(counts.values()) for counts in rejected.values()),
+            "rejected_by_reason": rejected,
+            "native_batch_errors": self._native_batch_errors,
+            "native_single_errors": self._native_single_errors,
+        }
 
-    def _predecode_native_batch(self, messages: list[tuple[bytes, int, int]]) -> list[dict | None]:
-        """Run native parser for a decoder batch when the batch API is available."""
+    def _reject_beast(self, raw: bytes, reason: str) -> None:
+        df = raw[0] >> 3 if raw else None
+        counts = self._beast_rejected.get(reason)
+        if counts is None:
+            counts = self._beast_rejected[reason] = {}
+        counts[df] = counts.get(df, 0) + 1
+
+    def _predecode_native_message(self, raw: bytes, signal: int, timestamp: int) -> dict | str | None:
         if not _NATIVE_DECODE:
-            return [None] * len(messages)
+            return None
         try:
-            if self._native_batch_decoder is not None:
-                return self._native_batch_decoder.decode_batch(messages)
+            return _decode_cffi.decode_message(raw, signal, timestamp, explain_rejections=True)
         except Exception:
-            pass
-        return [
-            self._predecode_native_message(raw, signal)
-            for raw, signal, _timestamp in messages
-        ]
+            self._native_single_errors += 1
+            return "native_error"
+
+    def _predecode_native_batch(self, messages: list[tuple[bytes, int, int]]) -> list[dict | str | None]:
+        """Only a batch API failure warrants falling back to individual calls."""
+        if self._native_batch_decoder is not None:
+            try:
+                results = self._native_batch_decoder.decode_batch(messages, explain_rejections=True)
+                if len(results) == len(messages):
+                    return results
+            except Exception:
+                pass
+            self._native_batch_errors += 1
+        return [self._predecode_native_message(*item) for item in messages]
+
+    def _apply_beast_message(self, raw: bytes, signal: int, timestamp: int,
+                             stream_name: str | None, now: float, decoded: dict | str | None):
+        # An MLAT feed can also forward genuine ADS-B. Only the marker
+        # identifies a synthetic position, irrespective of the stream name.
+        mlat = timestamp == _MLAT_TS_MARKER
+        if config.INGEST_MODE != "readsb" or mlat:
+            self._total += 1
+            if mlat:
+                self._mlat_total += 1
+            self._tick(now, mlat=mlat)
+
+        if len(raw) not in (7, 14):
+            return self._reject_beast(raw, "invalid_length")
+        if _NATIVE_DECODE and not isinstance(decoded, dict):
+            # Replaying here could use addresses learned later in the batch.
+            return self._reject_beast(raw, decoded or "native_rejected")
+        return self._decode(raw, signal, now, timestamp, mlat=mlat,
+                            mlat_source=(stream_name or "mlat") if mlat else None,
+                            stream_name=stream_name, native_decoded=decoded)
 
     def process_message(self, msg: dict, mlat_source: Optional[str] = None) -> tuple[int, int, str, float | None] | None:
         """Process a decoded Beast message.
@@ -1759,48 +1770,12 @@ class AircraftState:
         timestamp: int = msg.get("timestamp", 0)
         now = time.time()
 
-        stream_name = mlat_source
-
-        # Timestamp-based MLAT detection: definitive regardless of stream.
-        if timestamp == _MLAT_TS_MARKER:
-            # Synthesized MLAT frame — keep the supplied source name, or fall back
-            # to "mlat" for frames detected on the regular stream via timestamp only.
-            if mlat_source is None:
-                mlat_source = "mlat"
-        else:
-            # Real timestamp → genuine ADS-B (or Mode-S without position).
-            # Clear any stream-level MLAT hint: the mlat-client forwards real ADS-B
-            # frames with their original timestamps, so stream origin is not reliable.
-            mlat_source = None
-
-        mlat = mlat_source is not None
         t0 = time.perf_counter()
-        native_decoded = self._predecode_native_message(raw, signal)
+        native_decoded = self._predecode_native_message(raw, signal, timestamp)
         t_predecoded = time.perf_counter()
         with self._lock:
             t_locked = time.perf_counter()
-            # Beast/MLAT ingest owns the live total/rate counters in both beast
-            # and hybrid modes. In hybrid, readsb JSON still supplies aircraft
-            # state, but its aggregate messages field can lag or differ from the
-            # raw Beast stream and should not drive the live page counters.
-            if config.INGEST_MODE != "readsb":
-                self._total += 1
-                if mlat:
-                    self._mlat_total += 1
-                self._tick(now, mlat=mlat)
-            elif mlat:
-                self._mlat_total += 1
-                self._tick(now, mlat=True)
-            radar_event = self._decode(
-                raw,
-                signal,
-                now,
-                timestamp,
-                mlat=mlat,
-                mlat_source=mlat_source,
-                stream_name=stream_name,
-                native_decoded=native_decoded,
-            )
+            radar_event = self._apply_beast_message(raw, signal, timestamp, mlat_source, now, native_decoded)
         t_done = time.perf_counter()
         msg_timings.append(t_done - t0)
         predecode_timings.append(t_predecoded - t0)
@@ -1828,60 +1803,17 @@ class AircraftState:
         now = time.time()
         radar_events: list[tuple[int, int, str, float | None]] = []
 
-        # MLAT detection is pure computation — run outside the lock.
-        processed: list[tuple[bytes, int, int, bool, "Optional[str]", "Optional[str]", dict | None]] = []
-        predecode_inputs: list[tuple[bytes, int, int]] = []
-        metadata: list[tuple[bytes, int, int, bool, "Optional[str]", "Optional[str]"]] = []
         t0 = time.perf_counter()
         t_cpu0 = time.thread_time()
-        t_predecode_cpu0 = time.thread_time()
-        for msg, mlat_source in batch:
-            raw: bytes = msg["raw"]
-            signal: int = msg.get("signal", 0)
-            timestamp: int = msg.get("timestamp", 0)
-            stream_name = mlat_source
-            if timestamp == _MLAT_TS_MARKER:
-                if mlat_source is None:
-                    mlat_source = "mlat"
-            else:
-                mlat_source = None
-            predecode_inputs.append((raw, signal, timestamp))
-            metadata.append((raw, signal, timestamp, mlat_source is not None, mlat_source, stream_name))
-        native_decoded_batch = self._predecode_native_batch(predecode_inputs)
-        processed = [
-            (*meta, native_decoded)
-            for meta, native_decoded in zip(metadata, native_decoded_batch)
-        ]
-        if not processed:
-            return []
-
+        inputs = [(msg["raw"], msg.get("signal", 0), msg.get("timestamp", 0)) for msg, _ in batch]
+        decoded = self._predecode_native_batch(inputs) if _NATIVE_DECODE else repeat(None)
         t_predecoded = time.perf_counter()
-        predecode_cpu_s = time.thread_time() - t_predecode_cpu0
+        predecode_cpu_s = time.thread_time() - t_cpu0
         with self._lock:
             t_locked = time.perf_counter()
             t_apply_cpu0 = time.thread_time()
-            for raw, signal, timestamp, mlat, mlat_source, stream_name, native_decoded in processed:
-                # Beast/MLAT ingest owns the live total/rate counters in both
-                # beast and hybrid modes; readsb-only mode still derives totals
-                # from aircraft.json deltas.
-                if config.INGEST_MODE != "readsb":
-                    self._total += 1
-                    if mlat:
-                        self._mlat_total += 1
-                    self._tick(now, mlat=mlat)
-                elif mlat:
-                    self._mlat_total += 1
-                    self._tick(now, mlat=True)
-                radar_event = self._decode(
-                    raw,
-                    signal,
-                    now,
-                    timestamp,
-                    mlat=mlat,
-                    mlat_source=mlat_source,
-                    stream_name=stream_name,
-                    native_decoded=native_decoded,
-                )
+            for (raw, signal, timestamp), (_, stream), result in zip(inputs, batch, decoded):
+                radar_event = self._apply_beast_message(raw, signal, timestamp, stream, now, result)
                 if radar_event is not None:
                     radar_events.append(radar_event)
             t_applied = time.perf_counter()
@@ -1891,16 +1823,15 @@ class AircraftState:
 
         # Record per-message averages so timing deques remain comparable with
         # single-message path (lock_wait is shared across the batch).
-        n = len(processed)
+        n = len(batch)
         per_total = (t_done - t0) / n
         per_predecode = (t_predecoded - t0) / n
         per_wait = (t_locked - t_predecoded) / n
         per_decode = (t_done - t_locked) / n
-        for _ in range(n):
-            msg_timings.append(per_total)
-            predecode_timings.append(per_predecode)
-            lock_wait_timings.append(per_wait)
-            decode_timings.append(per_decode)
+        msg_timings.extend(repeat(per_total, n))
+        predecode_timings.extend(repeat(per_predecode, n))
+        lock_wait_timings.extend(repeat(per_wait, n))
+        decode_timings.extend(repeat(per_decode, n))
         record_msg_perf_sample(
             now,
             per_total * 1000,
@@ -1966,10 +1897,12 @@ class AircraftState:
         return now_us, epoch, seq, skipped, events
 
     def get_timing_now_us(self) -> int:
-        """Estimate current Beast-relative time from the last primary-stream frame."""
-        now_mono = time.monotonic()
-        delta_us = max(0, int((now_mono - self._timing_last_wall_monotonic) * 1_000_000))
-        return self._timing_last_arrival_us + delta_us
+        """Advance from the most recent receiver time, ignoring late arrivals."""
+        anchor = self._timing_anchor
+        if anchor is None:
+            return 0
+        arrival_us, mono = anchor
+        return arrival_us + max(0, int((time.monotonic() - mono) * 1_000_000))
 
     def get_timing_window_events(self, window_us: int, since_seq: int = 0, epoch: int | None = None) -> tuple[int, int, int, list]:
         """Read the event window, Beast clock, epoch, and sequence atomically."""
@@ -1990,44 +1923,43 @@ class AircraftState:
     def get_recent_timing_window(self, window_us: int) -> tuple[int, list[tuple[int, int, int, float | None, int, str, float | None, float | None, int | None]]]:
         """Return recent widened timing events without the sequence id."""
         with self._lock:
-            now_mono = time.monotonic()
-            delta_us = max(0, int((now_mono - self._timing_last_wall_monotonic) * 1_000_000))
-            now_us = self._timing_last_arrival_us + delta_us
+            now_us = self.get_timing_now_us()
             cutoff_us = max(0, now_us - window_us)
-            recent: list[tuple[int, int, int, float | None, int, str, float | None, float | None, int | None]] = []
-            for _seq, arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid in reversed(self._timing_events):
-                if arrival_us < cutoff_us:
+            recent = []
+            scan_limit = cutoff_us - MAX_LATE_US
+            for event in reversed(self._timing_events):
+                # A late event can precede the cutoff while earlier entries
+                # are still in range. Stop only beyond the clock's tolerance.
+                if event[1] < scan_limit:
                     break
-                recent.append((arrival_us, df, msg_len, signal_dbfs, source_class, icao, bearing_deg, range_nm, iid))
+                if event[1] >= cutoff_us:
+                    recent.append(event[1:])
         recent.reverse()
+        recent.sort(key=lambda event: event[0])
         return now_us, recent
 
     def get_iid_timeline(self, window_s: float = 10.0) -> tuple[int, dict[int, dict]]:
-        """Return per-IID DF11 data within the current Beast-time window.
-
-        Returns (now_us, {iid: {arrivals_us: [int], latest_icao: str}}).
-        Only events from the current Beast timing epoch are included so stream
-        resets do not mix incompatible relative clocks in one lane view.
-        """
+        """Return current-epoch DF11 lanes in receiver-time order."""
         with self._lock:
-            current_epoch = self._timing_epoch
-            now_mono = time.monotonic()
-            delta_us = max(0, int((now_mono - self._timing_last_wall_monotonic) * 1_000_000))
-            now_us = self._timing_last_arrival_us + delta_us
+            now_us = self.get_timing_now_us()
             cutoff_us = max(0, now_us - int(window_s * 1_000_000))
             timeline: dict[int, dict] = {}
-            for _wall_ts, epoch, arrival_us, iid, icao in reversed(self._iid_events):
-                if epoch != current_epoch or arrival_us is None:
-                    continue
-                if arrival_us < cutoff_us:
+            scan_limit = cutoff_us - MAX_LATE_US
+            for _, epoch, arrival_us, iid, icao in reversed(self._iid_events):
+                if epoch != self._timing_epoch or (arrival_us is not None and arrival_us < scan_limit):
                     break
-                if iid not in timeline:
-                    timeline[iid] = {"arrivals_us": [], "latest_icao": icao}
-                timeline[iid]["arrivals_us"].append(arrival_us)
-                if icao and not timeline[iid]["latest_icao"]:
-                    timeline[iid]["latest_icao"] = icao
-        for entry in timeline.values():
-            entry["arrivals_us"].reverse()
+                if arrival_us is None or arrival_us < cutoff_us:
+                    continue
+                lane = timeline.get(iid)
+                if lane is None:
+                    lane = timeline[iid] = {"arrivals_us": [], "latest_icao": icao, "latest_us": arrival_us}
+                elif arrival_us > lane["latest_us"]:
+                    lane["latest_icao"] = icao
+                    lane["latest_us"] = arrival_us
+                lane["arrivals_us"].append(arrival_us)
+        for lane in timeline.values():
+            del lane["latest_us"]
+            lane["arrivals_us"].sort()
         return now_us, timeline
 
     def get_iid_activity(self, window_s: float = 600.0) -> dict[int, dict]:
@@ -2682,9 +2614,11 @@ class AircraftState:
             self._timing_position_ages.clear()
             self._timing_seq = 0
             self._timing_epoch = clock.epoch
+            self._last_iid_by_icao.clear()
+            self._timing_anchor = None
         arrival_us = ticks // TICKS_PER_US
-        self._timing_last_arrival_us = arrival_us
-        self._timing_last_wall_monotonic = now_mono
+        if self._timing_anchor is None or arrival_us > self._timing_anchor[0]:
+            self._timing_anchor = (arrival_us, now_mono)
         return self._timing_epoch, arrival_us, ticks
 
     def _record_timing_event(
@@ -2740,102 +2674,69 @@ class AircraftState:
         # correction (Modes.fixDF=1) and CRC bit correction (Modes.nfix_crc=1)
         # exactly as readsb does, so _try_fix_df17 is no longer needed.
         if _NATIVE_DECODE:
-            msg_bytes = raw
-            _nd = native_decoded if native_decoded is not None else _decode_cffi.decode_message(msg_bytes, signal)
+            _nd = native_decoded if native_decoded is not None else _decode_cffi.decode_message(raw, signal, timestamp)
             if _nd is None:
-                return None   # bad CRC or unknown DF — discard
+                return self._reject_beast(raw, "native_rejected")
 
             df = _nd['df']
-            timing_ref = self._timing_arrival_ref(timestamp, stream_name)
-            # correctedbits>0 covers both DF-field and CRC-bit corrections.
-            # Treat corrected DF17 frames as lower-confidence (crc_clean=False).
-            df17_corrected = (df == 17 and _nd['correctedbits'] > 0)
-
-            icao: Optional[str] = None
-            crc_clean = False
-            source = MsgSource.INVALID
-
-            addr = _nd.get('addr')
-            if addr:
-                icao = f"{addr:06X}"
-
-            if df in (17, 18):
-                crc_clean = (_nd['correctedbits'] == 0) and not df17_corrected
-                if icao:
-                    self._confirmed_icaos[icao] = now
-                    self._confirmed_icaos.move_to_end(icao)
-                    if len(self._confirmed_icaos) > _CONFIRMED_ICAO_MAX:
-                        self._confirmed_icaos.popitem(last=False)
-                source = MsgSource.ADSR if df == 18 else MsgSource.ADSB
-            elif df == 11:
-                source = MsgSource.MODE_S_CHECKED
-                # Record IID for interrogator tracking (native path only)
-                timing_epoch, arrival_us = timing_ref[:2] if timing_ref is not None else (self._timing_epoch, None)
-                self._iid_events.append((now, timing_epoch, arrival_us, int(_nd.get('iid', 0)), icao or ''))
-            elif df in _AP_DFS:
-                if not icao or icao not in self._confirmed_icaos:
-                    return None
-                self._confirmed_icaos[icao] = now
-                self._confirmed_icaos.move_to_end(icao)
-                source = MsgSource.MODE_S
+            addr = _nd.get("addr")
+            if not addr:
+                return self._reject_beast(raw, "missing_address")
+            icao = f"{addr:06X}"
+            clean = _nd.get("correctedbits") == 0
+            iid = _nd.get("iid")
         else:
-            # ── pyModeS fallback (used when libdecode.so is not available) ───
+            # pyModeS extracts addresses even when parity is invalid.
             _nd = None
             try:
                 df = pms.df(_raw_hex())
-            except Exception:
-                return None
-
-            timing_ref = self._timing_arrival_ref(timestamp, stream_name)
-
-            # DF17 type fixup
-            df17_corrected = False
-            if raw_len == 14 and df != 17:
-                fixed = _try_fix_df17(raw)
-                if fixed is not None:
-                    raw = fixed
-                    raw_len = len(raw)
-                    raw_hex = None
-                    df = 17
-                    df17_corrected = True
-
-            icao: Optional[str] = None
-            crc_clean = False
-            source = MsgSource.INVALID
-            try:
+                clean = True
+                iid = None
+                if raw_len == 14 and df != 17:
+                    fixed = _try_fix_df17(raw)
+                    if fixed is not None:
+                        raw = fixed
+                        raw_hex = None
+                        df = 17
+                        clean = False
                 if df in (17, 18):
-                    raw_hex_value = _raw_hex()
-                    crc_residual = pms.crc(raw_hex_value)
-                    crc_clean = (crc_residual == 0) and not df17_corrected
-                    icao = pms.icao(raw_hex_value)
-                    if icao:
-                        icao_up = icao.upper()
-                        self._confirmed_icaos[icao_up] = now
-                        self._confirmed_icaos.move_to_end(icao_up)
-                        if len(self._confirmed_icaos) > _CONFIRMED_ICAO_MAX:
-                            self._confirmed_icaos.popitem(last=False)
-                        icao = icao_up
-                        source = MsgSource.ADSR if df == 18 else MsgSource.ADSB
+                    if raw_len != 14 or pms.crc(_raw_hex()) != 0:
+                        return self._reject_beast(raw, "invalid_parity")
                 elif df == 11:
-                    icao = pms.icao(_raw_hex())
-                    if icao:
-                        icao = icao.upper()
-                    source = MsgSource.MODE_S_CHECKED
-                elif df in _AP_DFS:
-                    icao = pms.icao(_raw_hex())
-                    if not icao or icao.upper() not in self._confirmed_icaos:
-                        return None
-                    icao_up = icao.upper()
-                    self._confirmed_icaos[icao_up] = now
-                    self._confirmed_icaos.move_to_end(icao_up)
-                    icao = icao_up
-                    source = MsgSource.MODE_S
-            except Exception:
-                pass
+                    # Interrogator parity occupies only the low seven bits.
+                    iid = pms.crc(_raw_hex())
+                    if raw_len != 7 or iid & ~0x7F:
+                        return self._reject_beast(raw, "invalid_parity")
+                elif df not in _AP_DFS:
+                    return self._reject_beast(raw, "unsupported_df")
+                icao = pms.icao(_raw_hex())
+                if not icao or icao == "000000":
+                    return self._reject_beast(raw, "missing_address")
+                icao = icao.upper()
+            except (ValueError, TypeError, IndexError):
+                return self._reject_beast(raw, "fallback_error")
 
-        if not icao:
-            return None
-        icao = icao.upper()
+        # Mirror native address acquisition in input order, even when the
+        # native batch has already seen a later frame for this aircraft.
+        if clean and (df == 17 or (df == 11 and iid == 0)):
+            self._confirmed_icaos[icao] = now
+            self._confirmed_icaos.move_to_end(icao)
+            if len(self._confirmed_icaos) > _CONFIRMED_ICAO_MAX:
+                self._confirmed_icaos.popitem(last=False)
+        elif df in _AP_DFS:
+            confirmed = self._confirmed_icaos.get(icao)
+            if confirmed is None or not 0 <= now - confirmed < _ICAO_FILTER_EXPIRY_S:
+                return self._reject_beast(raw, "unconfirmed_address")
+
+        timing_ref = self._timing_arrival_ref(timestamp, stream_name)
+        crc_clean = df in (17, 18) and clean
+        source = MsgSource.INVALID
+        if df in (17, 18):
+            source = MsgSource.ADSR if df == 18 else MsgSource.ADSB
+        elif df == 11:
+            source = MsgSource.MODE_S_CHECKED
+        elif df in _AP_DFS:
+            source = MsgSource.MODE_S
         # MLAT-timestamp frame overrides source classification
         if mlat:
             source = MsgSource.MLAT
@@ -2903,13 +2804,14 @@ class AircraftState:
         if signal is not None:
             self._cur_min_signals.append(clamp_raw_signal(signal))
         self._cur_min_df_counts[df] = self._cur_min_df_counts.get(df, 0) + 1
+        self._beast_accepted[df] += 1
 
         # --- Decode ADS-B (DF 17 and DF 18) ---
         # DF17: Extended Squitter with true 24-bit CRC — highest integrity source.
         # DF18: TIS-B / ADS-R rebroadcast — same message structure, same altitude quality.
         if df in (17, 18) and raw_len == 14:
             _decode_df17_18(ac, df, raw, raw_len, _nd, crc_clean, source, mlat, mlat_source, now,
-                            beast_ts_us=timestamp // 12)
+                            beast_ts_us=timing_ref[1] if timing_ref is not None else None)
 
         # --- Altitude from surveillance altitude reply (DF 4) ---
         # Lower integrity than ADS-B: parity is XOR-masked with aircraft address.
@@ -2971,17 +2873,20 @@ class AircraftState:
 
         _pub_lat, _pub_lon, range_nm, bearing_deg = _published_position(ac)
         _timing_arrival = timing_ref[1] if timing_ref is not None else None
-        if _nd is not None and df == 11 and _nd.get('iid') is not None:
-            timing_iid: int | None = int(_nd.get('iid', 0))
-            # Cache IID so DF4/5 in the same or next dwell can be attributed
-            if timing_iid and icao and _timing_arrival is not None:
-                self._last_iid_by_icao[icao] = (timing_iid, _timing_arrival)
+        if df == 11 and iid is not None:
+            timing_iid: int | None = int(iid)
+            self._iid_events.append((now, self._timing_epoch, _timing_arrival, timing_iid, icao))
+            # An older DF11 must not replace the newest attribution candidate.
+            if timing_iid and _timing_arrival is not None:
+                previous = self._last_iid_by_icao.get(icao)
+                if previous is None or _timing_arrival >= previous[1]:
+                    self._last_iid_by_icao[icao] = (timing_iid, _timing_arrival)
         elif df in (4, 5) and icao:
             _cached = self._last_iid_by_icao.get(icao)
             if (
                 _cached is not None
                 and _timing_arrival is not None
-                and _timing_arrival - _cached[1] < _DWELL_ATTRIBUTION_WINDOW_US
+                and 0 <= _timing_arrival - _cached[1] < _DWELL_ATTRIBUTION_WINDOW_US
             ):
                 timing_iid = _cached[0]
             else:

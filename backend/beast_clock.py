@@ -11,7 +11,8 @@ TICKS_PER_S = TICKS_PER_US * 1_000_000
 _MODULUS = 1 << 48
 _HALF = _MODULUS // 2
 # Messages can arrive a little out of order. A larger step back is a restart.
-_MAX_LATE_TICKS = 30 * TICKS_PER_S
+MAX_LATE_US = 30_000_000
+_MAX_LATE_TICKS = MAX_LATE_US * TICKS_PER_US
 # A held-up feed catches up at once, but never overtakes local time. Allow for
 # a backlog at the first message and for the two clocks drifting apart.
 _MAX_LEAD_TICKS = 120 * TICKS_PER_S
@@ -55,6 +56,10 @@ class BeastClock:
                     "receiver clock restarted (counter moved %+.1f s); continuing after %.1f s",
                     step / TICKS_PER_S, (ticks - self._ticks) / TICKS_PER_S,
                 )
+            elif step < 0:
+                # Keep the message's time, but measure future lateness and
+                # restart gaps from the newest receiver tick, not this one.
+                return max(0, ticks)
             elif lead > self._lead:
                 self._lead = lead
             self._ticks = ticks
