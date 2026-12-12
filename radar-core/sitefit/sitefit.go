@@ -27,7 +27,16 @@ const (
 	starts  = 24
 
 	agreeKM = 2.0
-	goodS   = 0.06
+	// agreeShare widens agreeKM for distant radars whose fit is good (mean
+	// timing disagreement under widenLossS): seen from one side, their distance
+	// is less certain than their bearing, so halves of a good fit differ more.
+	// Scored on 2,206 logged fits of 23 pinned radars, this kept 92.9 % of the
+	// fits within 5 km of their pin (85 % before) and passed 4 that were
+	// 5-6.5 km off. The residual limit keeps out fits that land on the wrong
+	// radar, seen live at 22-39 ms; right ones were 4-7 ms.
+	agreeShare = 0.02
+	widenLossS = 0.020
+	goodS      = 0.06
 )
 
 type vec struct{ x, y, z float64 }
@@ -315,7 +324,8 @@ type Result struct {
 	HalvesKM    float64 `json:"halves_km"`
 	TimingShare float64 `json:"timing_share"`
 	// Usable means repeatable, not proven accurate: the estimate is inside the
-	// search area and the two chronological halves agree.
+	// search area and the two chronological halves agree, within more for a
+	// distant radar than a near one.
 	Usable bool `json:"usable"`
 }
 
@@ -329,6 +339,16 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 	r := Result{Fit: Solve(sweeps), FirstHalf: Solve(sweeps[:half]), SecondHalf: Solve(sweeps[half:])}
 	r.HalvesKM = DistanceKM(r.FirstHalf.Lat, r.FirstHalf.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon)
 	r.TimingShare = timingShare(sweeps, r.Fit)
-	r.Usable = !r.Fit.AtBound && r.HalvesKM <= agreeKM
+	rxLat, rxLon := sweeps[0].Receiver()
+	r.Usable = !r.Fit.AtBound && halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
 	return r, true
+}
+
+// halvesAgree says whether the fits of two halves are close enough for a radar
+// rangeKM from the receiver, given the whole fit's residual lossS.
+func halvesAgree(halvesKM, lossS, rangeKM float64) bool {
+	if lossS >= widenLossS {
+		return halvesKM <= agreeKM
+	}
+	return halvesKM <= max(agreeKM, agreeShare*rangeKM)
 }
