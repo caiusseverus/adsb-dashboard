@@ -123,8 +123,8 @@ func TestSpacingShadowBoundsRememberedRadars(t *testing.T) {
 }
 
 func TestASearchSendsEachRadarsFingerprint(t *testing.T) {
-	// Patterns are learned for the sorter alone: no site-fit log, yet fingerprints are sent.
-	s := newFamilyShadow("", "", newBurstSorter("1"))
+	// Patterns are learned for the sorter alone: the search is off, yet fingerprints are sent.
+	s := newFamilyShadow("", "0", newBurstSorter("1"))
 	var got []*protocol.RadarFingerprint
 	s.sendPrint = func(fp *protocol.RadarFingerprint) { got = append(got, fp) }
 	radars := []famRadar{
@@ -212,7 +212,7 @@ func TestARestartedWorkerKnowsItsRadarsFromTheirSavedPatterns(t *testing.T) {
 		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
 	}
 	base := time.Unix(1_800_000_000, 0)
-	before := newFamilyShadow("", "", newBurstSorter("1"))
+	before := newFamilyShadow("", "0", newBurstSorter("1"))
 	var prints []*protocol.RadarFingerprint
 	before.sendPrint = func(fp *protocol.RadarFingerprint) { prints = append(prints, fp) }
 	search(before, radars, base)

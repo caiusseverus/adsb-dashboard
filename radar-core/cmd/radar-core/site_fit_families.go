@@ -9,8 +9,9 @@ package main
 // log as the per-IID shadow, as "family" records, and usable ones to the backend,
 // which keeps the list of radars. The operational solver does not use them.
 //
-// It is off unless both RADAR_CORE_SITE_FIT_PATH and RADAR_CORE_SITE_FIT_FAMILIES
-// are set. CPU is bounded by running one fit at a time and idling in proportion
+// It is how radars are found and placed, so it runs unless
+// RADAR_CORE_SITE_FIT_FAMILIES is "0"; RADAR_CORE_SITE_FIT_PATH, if set, names a
+// local log of every search and fit. CPU is bounded by running one fit at a time and idling in proportion
 // to the time it took, as the per-IID shadow does.
 
 import (
@@ -135,7 +136,8 @@ func sameAsParent(job familyJob, fit sitefit.Fit) bool {
 }
 
 type familyShadow struct {
-	path   string // empty when nothing is logged or fitted, only learned for sorter
+	path   string // the local log; empty when nothing is logged
+	search bool   // radars are fitted and sent; false when only patterns are learned for the sorter
 	sorter *burstSorter
 	mu     sync.Mutex
 	iids   map[uint8]*familyIID
@@ -191,24 +193,26 @@ type discoveryRecord struct {
 	Skipped []string `json:"skipped,omitempty"`
 }
 
-// newFamilyShadow returns nil, which disables all collection, unless both a
-// log path and the families switch are set, or a sorter needs the patterns.
+// newFamilyShadow searches for radars unless enabled is "0". Then it returns nil,
+// which disables all collection, unless a sorter needs the patterns. path is an
+// optional log.
 func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
-	if path == "" || enabled == "" || enabled == "0" {
+	search := enabled != "0"
+	if !search {
 		if sorter == nil {
 			return nil
 		}
 		path = ""
 	}
 	return &familyShadow{
-		path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
+		path: path, search: search, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
 		known: map[uint8]knownRadars{}, settled: map[uint8]bool{}, cpu: hostCPU{path: "/proc/stat"},
 		pending: map[uint8]int{}, last: map[uint8]*lastSearch{}, idleFactor: siteFitIdleFactor, freeCPU: -1,
 	}
 }
 
 // fits reports whether sites are fitted, not only patterns learned.
-func (s *familyShadow) fits() bool { return s != nil && s.path != "" }
+func (s *familyShadow) fits() bool { return s != nil && s.search }
 
 // observePosition records an ADS-B fix. Fixes closer than famFixSpacingS, or
 // out of order, are ignored.
@@ -454,7 +458,7 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	for i, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
 		outcomes[i] = "found"
-		if s.path == "" {
+		if !s.search {
 			continue
 		}
 		job, skipped := newFamilyJob(iid, generation, family, obs, kept, rx, false)
