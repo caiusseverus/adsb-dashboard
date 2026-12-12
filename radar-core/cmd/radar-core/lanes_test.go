@@ -298,16 +298,18 @@ func TestALaneLooserThanTheGateIsNotUsable(t *testing.T) {
 		s := iid.NewIIDState(40)
 		s.Sync = &iid.SyncState{
 			SyncQuality: 1, PeriodAgreesWithDF: true, LastUpdateEpochStrictGatePass: true,
-			BasePeriodS: 4.0, EffectivePeriodS: 4.0, ResidualEMA: residual,
+			BasePeriodS: 4.0, EffectivePeriodS: 4.0, ResidualEMA: residual, AcceptedResidualEMA: residual,
 		}
 		return s
 	}
 	tight, loose := synced(2), synced(26)
+	strayed := synced(2) // one outlier rejected: the overall average is up, the accepted one is not
+	strayed.Sync.ResidualEMA = 17
 	if _, usable, _, _, _, _, _, _, _, _, _ := loose.SyncProtocolSnapshot(); !usable {
 		t.Fatal("the state itself calls the loose sync usable; the test needs that")
 	}
-	if !laneUsable(tight) || laneUsable(loose) {
-		t.Fatalf("tight %v, loose %v", laneUsable(tight), laneUsable(loose))
+	if !laneUsable(tight) || laneUsable(loose) || !laneUsable(strayed) {
+		t.Fatalf("tight %v, loose %v, strayed %v", laneUsable(tight), laneUsable(loose), laneUsable(strayed))
 	}
 	now := time.Unix(1_800_000_000, 0)
 	if radarSync(loose, 7, false, now).Usable {

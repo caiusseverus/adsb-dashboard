@@ -162,12 +162,16 @@ func beamOffDeg(s *iid.IIDState, bearingDeg, arrivalUS float64) float64 {
 }
 
 // laneUsable says whether a lane's sync is good enough to use: usable, and with
-// residuals averaging within laneGateDeg. A lane looser than the gate cannot
-// tell its bursts by phase, so it is treated as not yet synced and goes on
-// being seeded. The code's own state is judged by its usable flag alone.
+// the frames it accepted missing by less than laneGateDeg on average. A lane
+// looser than the gate cannot tell its bursts by phase, so it is treated as not
+// yet synced and goes on being seeded. Frames sync rejected as outliers are
+// left out: counting them let one stray frame cut off a lane that was holding,
+// which then lost its lock on mixed seeded bursts. The code's own state is
+// judged by its usable flag alone.
 func laneUsable(s *iid.IIDState) bool {
-	_, usable, _, _, _, _, residual, _, _, _, _ := s.SyncProtocolSnapshot()
-	return usable && residual != nil && float64(*residual) <= laneGateDeg
+	_, usable, _, _, _, _, _, _, _, _, _ := s.SyncProtocolSnapshot()
+	residual, ok := s.AcceptedResidualDeg()
+	return usable && ok && residual <= laneGateDeg
 }
 
 // gateBurst is the phase gate, for a burst pulse sorting could not place,

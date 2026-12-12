@@ -1833,3 +1833,15 @@ func reinforce(s *IIDState, model *RotationModel) {
 		s.MultiRadarFlag = model.Status == "CHECK_MULTI"
 	}
 }
+
+// AcceptedResidualDeg is the average miss of the frames sync accepted, in
+// degrees; a frame rejected as an outlier does not move it. ok is false with
+// no sync.
+func (s *IIDState) AcceptedResidualDeg() (deg float64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sync == nil {
+		return 0, false
+	}
+	return s.Sync.AcceptedResidualEMA, true
+}
