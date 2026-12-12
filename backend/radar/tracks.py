@@ -342,6 +342,15 @@ class RadarTracks:
             })
         return lists
 
+    def tentative_counts(self) -> dict[int, int]:
+        """How many tentative radars each code has, for codes with any."""
+        counts: dict[int, int] = {}
+        with self._lock:
+            for track in self._tracks:
+                if not track.confirmed:
+                    counts[track.iid] = counts.get(track.iid, 0) + 1
+        return counts
+
     def origins(self, codes: dict[int, float]) -> dict[int, dict]:
         """The position of the radar each code's base period belongs to, for the worker's beam model.
 
@@ -561,7 +570,8 @@ class RadarListUpdates:
     ``following`` gives, for each code, the id of the radar its timing follows (as
     ``OriginUpdates.following``); that radar is marked ``timing`` in the list, and the
     worker's own state for the code is that radar's. A code with none marked has
-    every listed radar followed separately.
+    every listed radar followed separately. ``tentative`` counts the code's radars
+    not yet confirmed; the worker searches a code with any more often.
     """
 
     def __init__(self, tracks: RadarTracks, following: Callable[[], dict[int, int | None]] | None = None) -> None:
@@ -572,11 +582,17 @@ class RadarListUpdates:
 
     def _current(self) -> dict[str, dict]:
         following = self._following()
+        lists = self._tracks.radar_lists()
+        tentative = self._tracks.tentative_counts()
         return {
-            f"{RADARS_KEY}{iid}": {"radars": [
-                {**radar, "timing": True} if following.get(iid) == radar["id"] else radar for radar in radars
-            ]}
-            for iid, radars in self._tracks.radar_lists().items()
+            f"{RADARS_KEY}{iid}": {
+                "radars": [
+                    {**radar, "timing": True} if following.get(iid) == radar["id"] else radar
+                    for radar in lists.get(iid, [])
+                ],
+                "tentative": tentative.get(iid, 0),
+            }
+            for iid in sorted(lists.keys() | tentative.keys())
         }
 
     def all(self) -> dict[str, dict]:
