@@ -29,6 +29,13 @@ _KEPT_FITS = 20       # the site is the median of these
 _CONFIRMED_FITS = 3
 _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
+# A confirmed radar whose fits, with good evidence, sit this far from its pin
+# and well outside their own spread is flagged: the pin may be on a neighbouring
+# head (Aberporth has three within 1.5 km). Every correctly pinned radar so far
+# sits within 1.15 km of its pin.
+_PIN_ELSEWHERE_KM = 1.5
+_PIN_ELSEWHERE_SPREADS = 2.0
+_GOOD_LOSS_S = 0.015  # a fit's mean per-aircraft timing disagreement; good fits are under it
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 _PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
 _SAME_SPACING_MS = 0.05  # a radar's pulse spacing barely moves between searches
@@ -103,6 +110,9 @@ class Fit(NamedTuple):
     lat: float
     lon: float
     bursts: int
+    # The fit's evidence; None from older workers and saved fits.
+    loss_s: float | None = None    # mean per-aircraft timing disagreement
+    halves_km: float | None = None  # how far apart its two halves were placed
 
 
 class Pin(NamedTuple):
@@ -146,6 +156,11 @@ class RadarTrack:
         site = self.site
         return median(_distance_km(*site, f.lat, f.lon) for f in self.recent)
 
+    @property
+    def median_loss_s(self) -> float | None:
+        losses = [f.loss_s for f in self.recent if f.loss_s is not None]
+        return median(losses) if losses else None
+
     def distance_km(self, fit: Fit) -> float:
         return _distance_km(*self.site, fit.lat, fit.lon)
 
@@ -175,8 +190,19 @@ class RadarTrack:
 
 
 def _compare(pin: Pin, row: dict) -> dict:
+    """The pin and how the radar's fitted place compares with it.
+
+    ``fits_elsewhere`` marks a confirmed radar whose fits are good and agree with
+    each other, yet sit clearly away from the pin.
+    """
     distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
-    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM}
+    loss = row.get("median_loss_s")
+    elsewhere = (
+        row["confirmed"] and distance >= _PIN_ELSEWHERE_KM
+        and distance > _PIN_ELSEWHERE_SPREADS * (row["spread_km"] or 0)
+        and (loss is None or loss < _GOOD_LOSS_S)
+    )
+    return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "fits_elsewhere": elsewhere}
 
 
 class RadarTracks:
@@ -197,7 +223,7 @@ class RadarTracks:
     def snapshot(self) -> list[dict]:
         with self._lock:
             return [
-                {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint}
+                {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint, "median_loss_s": track.median_loss_s}
                 for track in self._tracks
             ]
 
@@ -207,7 +233,7 @@ class RadarTracks:
             track = next((t for t in self._tracks if t.id == track_id), None)
             if track is None:
                 return None
-            row = {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint}
+            row = {**track.to_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint, "median_loss_s": track.median_loss_s}
             recent = list(track.recent)
         del row["recent_fits"]
         own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
@@ -218,6 +244,7 @@ class RadarTracks:
         row["recent"] = [
             {
                 "ts": fit.ts, "period_s": fit.period_s, "lat": fit.lat, "lon": fit.lon, "bursts": fit.bursts,
+                "loss_s": fit.loss_s, "halves_km": fit.halves_km,
                 "distance_km": _distance_km(ref_lat, ref_lon, fit.lat, fit.lon),
                 **_offset_km(ref_lat, ref_lon, fit.lat, fit.lon),
             }
@@ -337,10 +364,15 @@ class RadarTracks:
 
     def on_site_fit(self, message: dict) -> None:
         """Take a SITE_FIT message from the worker."""
+        def optional(key: str) -> float | None:
+            return None if message.get(key) is None else float(message[key])
+
         fit = Fit(
             float(message["ts"]), float(message["p"]), float(message["la"]), float(message["lo"]), int(message["n"]),
+            optional("ls"), optional("hk"),  # older workers do not send them
         )
-        if not all(map(math.isfinite, fit)) or fit.period_s <= 0 or abs(fit.lat) > 90 or abs(fit.lon) > 180:
+        if (not all(math.isfinite(v) for v in fit if v is not None) or fit.period_s <= 0
+                or abs(fit.lat) > 90 or abs(fit.lon) > 180 or any(v is not None and v < 0 for v in fit[5:])):
             raise ValueError(f"impossible site fit {fit}")
         self.add(int(message["i"]), fit)
 
