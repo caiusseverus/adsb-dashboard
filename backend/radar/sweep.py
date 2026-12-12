@@ -15930,7 +15930,7 @@ class RadarState:
             return None
 
         import config as _config
-        from .localiser import _haversine_m, _bearing_deg
+        from .geo import _haversine_m, _bearing_deg
 
         receiver_lat = getattr(_config, "RECEIVER_LAT", None)
         receiver_lon = getattr(_config, "RECEIVER_LON", None)

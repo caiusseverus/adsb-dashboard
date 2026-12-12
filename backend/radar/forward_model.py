@@ -39,7 +39,7 @@ _R_EARTH = 6_371_000.0
 _C_MUS = 299.792458
 _NM_TO_M = 1852.0
 
-from .localiser import _haversine_m, _bearing_deg  # noqa: E402,F401
+from .geo import _haversine_m, _bearing_deg  # noqa: E402,F401
 
 _AIRPORT_TIER1_NM = 200.0
 _AIRPORT_TIER2_NM = 400.0
