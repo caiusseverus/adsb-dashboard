@@ -347,11 +347,10 @@ function useRadarLiveStream() {
         rpm: entry.rpm,
         last_updated: entry.last_updated,
         ref_icao: entry.ref_icao,
-        fm_cep_m: loc.source !== 'manual' ? loc.cep_m : null,
-        fm_lat: loc.source !== 'manual' ? loc.lat : null,
         display_lat: loc.lat,
         display_lon: loc.lon,
         display_source: loc.source,
+        display_place: loc.place ?? null,
         site_verified: loc.verified === true,
         manual_lat: loc.source === 'manual' ? loc.lat : null,
         manual_lon: loc.source === 'manual' ? loc.lon : null,
@@ -1784,15 +1783,12 @@ function OperatorRadarSummary({
   const displayLon = Number(selectedRow?.display_lon)
   const hasLocation = hasLatitude && hasLongitude && Number.isFinite(displayLat) && Number.isFinite(displayLon)
   const locationSource = selectedRow?.display_source
-  const sourceLabel = locationSource === 'manual'
-    ? 'Confirmed manually'
-    : selectedRow?.site_verified ? 'Verified from radar evidence'
-      : locationSource === 'fm' || locationSource === 'frame_accumulation'
-        ? 'Estimated from radar evidence'
-        : hasLocation ? formatAuthorityLabel(locationSource) : 'No location available'
-  const uncertaintyM = Number(selectedRow?.fm_cep_m)
+  const sourceLabel = !hasLocation ? 'No location available'
+    : locationSource === 'manual' ? "The code's own pin"
+      : locationSource === 'radar'
+        ? (selectedRow?.display_place === 'pin' ? "The radar's pin" : 'Found by the radar search')
+        : formatAuthorityLabel(locationSource)
   const qualityPct = Number(selectedRow?.quality_pct)
-  const hasUncertainty = selectedRow?.fm_cep_m != null && Number.isFinite(uncertaintyM)
   const hasQuality = selectedRow?.quality_pct != null && Number.isFinite(qualityPct)
   const phaseSafe = syncState?.localisation_safe_phase === true
   const phaseAuthority = syncState?.phase_authority ?? selectedRow?.phase_authority
@@ -1835,7 +1831,6 @@ function OperatorRadarSummary({
             {'Aircraft positions use '}
             {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'no site yet'}
             {hasLocation ? ` (${sourceLabel.toLowerCase()}` : ''}
-            {hasLocation && hasUncertainty ? `, uncertainty ${uncertaintyM < 1000 ? `${Math.round(uncertaintyM)}m` : `${(uncertaintyM / 1000).toFixed(1)}km`}` : ''}
             {hasLocation ? ')' : ''}
           </div>
         </div>
