@@ -170,3 +170,35 @@ func TestSpacingIgnoresAFewStrayGapsThatASubMultipleWouldExplain(t *testing.T) {
 		t.Fatalf("spacing %.3f ms, want 6.475", ms)
 	}
 }
+
+func TestAHistogramSurvivesItsSparseForm(t *testing.T) {
+	var h Histogram
+	for range 50 {
+		h.Add(NewGaps([]float64{9830, 19660}))
+		h.Add(NewGaps([]float64{6630}))
+	}
+	binNumbers, counts := h.Sparse()
+	if len(binNumbers) != 3 {
+		t.Fatalf("expected 3 bins, got %v %v", binNumbers, counts)
+	}
+	back, ok := HistogramFrom(binNumbers, counts)
+	if !ok || back.Total() != h.Total() || h.Pattern().Match(back.Pattern()) < 0.999999 {
+		t.Fatalf("round trip lost the pattern: ok %v, total %d of %d", ok, back.Total(), h.Total())
+	}
+	for _, bad := range []struct {
+		bins   []uint16
+		counts []uint32
+	}{
+		{nil, nil},
+		{[]uint16{3, 2}, []uint32{1, 1}},  // out of order
+		{[]uint16{2, 2}, []uint32{1, 1}},  // repeated
+		{[]uint16{0}, []uint32{1}},        // bins count from 1
+		{[]uint16{bins + 1}, []uint32{1}}, // past the end
+		{[]uint16{5}, []uint32{0}},        // empty bin listed
+		{[]uint16{5, 6}, []uint32{1}},     // unequal lengths
+	} {
+		if _, ok := HistogramFrom(bad.bins, bad.counts); ok {
+			t.Errorf("accepted %v %v", bad.bins, bad.counts)
+		}
+	}
+}

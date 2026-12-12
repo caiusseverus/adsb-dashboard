@@ -609,6 +609,12 @@ type RadarFingerprint struct {
 	SpanP90MS float64   `codec:"du"` // 90th percentile of burst length, bursts of 3 or more replies
 	Long      uint32    `codec:"nl"` // how many such bursts
 	At        float64   `codec:"ts"` // unix seconds
+	// The whole gap histogram, as spacing.Histogram.Sparse gives it: the bins
+	// holding gaps, numbered from 1, and their counts. The backend keeps it with
+	// the radar and sends it back in the radar list, so that the radar is
+	// recognised after a restart. Older workers do not send it.
+	HistBins   []uint16 `codec:"hb,omitempty"`
+	HistCounts []uint32 `codec:"hc,omitempty"`
 }
 
 // RadarSync is the sync of one radar on an IID, by the backend's radar id: the

@@ -70,8 +70,13 @@ func (b *burstSorter) learn(iid uint8, known []*spacingRadar) {
 		return
 	}
 	radars := make([]sorterRadar, len(known))
+	patterns := make([]*spacing.Pattern, len(known))
 	for i, radar := range known {
 		radars[i] = sorterRadar{radar.period, radar.latest}
+		patterns[i] = radar.latest
+	}
+	if lookAlike(patterns) {
+		radars = nil // every burst unknown: the patterns cannot say whose it is
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

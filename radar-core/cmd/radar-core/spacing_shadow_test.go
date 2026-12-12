@@ -187,3 +187,93 @@ func TestQuantileIsByNearestRank(t *testing.T) {
 		t.Fatal("empty or single")
 	}
 }
+
+// listWithPatterns is an IID_RADARS value naming each fingerprinted radar
+// 100+i, carrying its histogram as the backend saves and sends it.
+func listWithPatterns(prints []*protocol.RadarFingerprint) map[string]interface{} {
+	var radars []interface{}
+	for i, fp := range prints {
+		binList := make([]interface{}, len(fp.HistBins))
+		countList := make([]interface{}, len(fp.HistCounts))
+		for j := range fp.HistBins {
+			binList[j], countList[j] = uint64(fp.HistBins[j]), uint64(fp.HistCounts[j])
+		}
+		radars = append(radars, map[string]interface{}{
+			"id": int64(100 + i), "period_s": fp.PeriodS, "lat": 50.0, "lon": 2.0, "source": "fits",
+			"pattern": map[string]interface{}{"bins": binList, "counts": countList},
+		})
+	}
+	return map[string]interface{}{"radars": radars, "tentative": 0}
+}
+
+func TestARestartedWorkerKnowsItsRadarsFromTheirSavedPatterns(t *testing.T) {
+	radars := []famRadar{
+		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
+		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
+	}
+	base := time.Unix(1_800_000_000, 0)
+	before := newFamilyShadow("", "", newBurstSorter("1"))
+	var prints []*protocol.RadarFingerprint
+	before.sendPrint = func(fp *protocol.RadarFingerprint) { prints = append(prints, fp) }
+	search(before, radars, base)
+	if len(prints) != 2 || len(prints[0].HistBins) == 0 || len(prints[0].HistBins) != len(prints[0].HistCounts) {
+		t.Fatalf("fingerprints must carry the histogram: %+v", prints)
+	}
+
+	// The worker restarts; the backend sends the saved patterns in the radar list.
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	after := newFamilyShadow(path, "1", nil)
+	value := listWithPatterns(prints)
+	after.setKnown(7, knownFromList(value, parseRadarList(value)))
+	search(after, radars, base.Add(time.Hour))
+
+	log := readSpacingLog(t, path)
+	if len(log) != 1 || len(log[0].Radars) != 2 {
+		t.Fatalf("expected one record of two radars: %+v", log)
+	}
+	for _, r := range log[0].Radars {
+		want := int64(100)
+		if math.Abs(r.PeriodS-prints[1].PeriodS) < 0.01 {
+			want = 101
+		}
+		if r.New || r.Track != want || r.MatchSaved < 0.95 {
+			t.Errorf("period %.2f: not known again as radar %d: %+v", r.PeriodS, want, r)
+		}
+		if r.Sorted < r.Bursts*9/10 || r.Right != r.Sorted {
+			t.Errorf("period %.2f: the saved patterns must sort the first search: %+v", r.PeriodS, r)
+		}
+	}
+}
+
+func TestLookAlikeRadarsAreNotSortedByPattern(t *testing.T) {
+	// Two radars of one make (IIDs 3 and 72): their patterns match about 0.82,
+	// alike enough to be the same radar, yet different enough for the bursts
+	// with the third gap to be sorted, which is what went wrong on IID 3.
+	radars := []famRadar{
+		{51.3, 11.7, 4.0, []float64{2.66, 5.32}},
+		{49.2, 8.4, 3.962, []float64{2.66, 5.32, 7.98}},
+	}
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	sorter := newBurstSorter("1")
+	s := newFamilyShadow(path, "1", sorter)
+	base := time.Unix(1_800_000_000, 0)
+	search(s, radars, base)
+	search(s, radars, base.Add(30*time.Minute))
+
+	log := readSpacingLog(t, path)
+	last := log[len(log)-1]
+	if len(last.Radars) != 2 {
+		t.Fatalf("expected both radars found by period: %+v", last)
+	}
+	if !last.LookAlike {
+		t.Errorf("look-alike patterns not marked: %+v", last)
+	}
+	for _, r := range last.Radars {
+		if r.Sorted != 0 {
+			t.Errorf("period %.3f: %d bursts sorted by a pattern its look-alike shares", r.PeriodS, r.Sorted)
+		}
+	}
+	if got := sorter.judge(7, 4.0, []float64{2660, 5320, 7980}); got != burstUnknown {
+		t.Errorf("the sorter judged a look-alike's burst: verdict %d", got)
+	}
+}

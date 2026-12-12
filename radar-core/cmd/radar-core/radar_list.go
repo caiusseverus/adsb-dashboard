@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
 // The radar list is every confirmed radar on each code, as the backend's
@@ -21,7 +22,8 @@ type listedRadar struct {
 	periodS  float64
 	lat, lon float64
 	pinned   bool
-	timing   bool // the radar the code's timing follows, by the backend
+	timing   bool             // the radar the code's timing follows, by the backend
+	pattern  *spacing.Pattern // its saved pulse pattern; nil if none or unreadable
 }
 
 // setRadarList applies an IID_RADARS config. A value without usable radars
@@ -73,9 +75,38 @@ func parseRadarList(value interface{}) []listedRadar {
 			continue
 		}
 		timing, _ := field(entry, "timing").(bool)
-		out = append(out, listedRadar{id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin", timing: timing})
+		out = append(out, listedRadar{
+			id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin", timing: timing,
+			pattern: parsePattern(field(entry, "pattern")),
+		})
 	}
 	return out
+}
+
+// parsePattern reads a radar's saved gap histogram ({"bins": [...], "counts":
+// [...]}, as Histogram.Sparse lists them); nil when absent or not a histogram.
+func parsePattern(value interface{}) *spacing.Pattern {
+	binList, okBins := field(value, "bins").([]interface{})
+	countList, okCounts := field(value, "counts").([]interface{})
+	if !okBins || !okCounts || len(binList) != len(countList) {
+		return nil
+	}
+	binNumbers := make([]uint16, len(binList))
+	counts := make([]uint32, len(countList))
+	for i := range binList {
+		bin, okBin := numericConfigValue(binList[i])
+		count, okCount := numericConfigValue(countList[i])
+		if !okBin || !okCount || bin != math.Trunc(bin) || count != math.Trunc(count) ||
+			bin < 1 || bin > math.MaxUint16 || count < 1 || count > math.MaxUint32 {
+			return nil
+		}
+		binNumbers[i], counts[i] = uint16(bin), uint32(count)
+	}
+	h, ok := spacing.HistogramFrom(binNumbers, counts)
+	if !ok {
+		return nil
+	}
+	return h.Pattern()
 }
 
 // field reads one key of a decoded map, whichever map type the codec chose.
@@ -99,6 +130,9 @@ func knownFromList(value interface{}, radars []listedRadar) *knownRadars {
 	known := &knownRadars{tentative: int(max(0, tentative))}
 	for _, radar := range radars {
 		known.periods = append(known.periods, radar.periodS)
+		if radar.pattern != nil {
+			known.saved = append(known.saved, savedPattern{track: radar.id, period: radar.periodS, pattern: radar.pattern})
+		}
 	}
 	return known
 }
