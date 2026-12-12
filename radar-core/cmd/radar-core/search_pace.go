@@ -34,6 +34,7 @@ const (
 type knownRadars struct {
 	periods   []float64
 	tentative int
+	saved     []savedPattern // the listed radars' saved pulse patterns, for the spacing learner
 }
 
 // setKnown records the backend's radars on a code; nil forgets them.

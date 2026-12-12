@@ -75,6 +75,38 @@ func (h *Histogram) Add(gaps Gaps) {
 // Total is the number of gaps counted.
 func (h *Histogram) Total() int { return int(h.total) }
 
+// Sparse lists the bins holding gaps, numbered from 1 as in Gaps and in
+// increasing order, with how many gaps each holds. HistogramFrom reverses it.
+func (h *Histogram) Sparse() (binNumbers []uint16, counts []uint32) {
+	for i, count := range h.counts {
+		if count > 0 {
+			binNumbers = append(binNumbers, uint16(i+1))
+			counts = append(counts, uint32(count))
+		}
+	}
+	return binNumbers, counts
+}
+
+// HistogramFrom rebuilds a histogram from Sparse's lists. False when they are
+// not a histogram: unequal lengths, a bin out of range or out of order, a
+// zero count, or no gaps at all.
+func HistogramFrom(binNumbers []uint16, counts []uint32) (*Histogram, bool) {
+	if len(binNumbers) != len(counts) || len(counts) == 0 {
+		return nil, false
+	}
+	h := &Histogram{}
+	last := uint16(0)
+	for i, bin := range binNumbers {
+		if bin <= last || bin > bins || counts[i] == 0 {
+			return nil, false
+		}
+		h.counts[bin-1] = float64(counts[i])
+		h.total += float64(counts[i])
+		last = bin
+	}
+	return h, true
+}
+
 // Pattern is the distribution of a radar's gaps.
 type Pattern struct {
 	share [bins]float64

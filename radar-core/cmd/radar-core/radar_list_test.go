@@ -12,7 +12,7 @@ func TestTheBackendsRadarListIsKeptPerCode(t *testing.T) {
 		map[string]interface{}{"id": 4.5, "period_s": 4.0, "lat": 51.2, "lon": 3.3},                 // not an id
 	}})
 	got := e.radarLists[14]
-	want := []listedRadar{{1, 4.023, 49.36, 1.17, false, false}, {2, 4.001, 51.2, 3.3, true, true}}
+	want := []listedRadar{{1, 4.023, 49.36, 1.17, false, false, nil}, {2, 4.001, 51.2, 3.3, true, true, nil}}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
