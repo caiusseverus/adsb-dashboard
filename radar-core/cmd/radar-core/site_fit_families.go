@@ -430,9 +430,6 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	for i, family := range families {
 		periods[i] = family.PeriodS
 	}
-	s.mu.Lock()
-	s.settleLocked(iid, periods, now)
-	s.mu.Unlock()
 	queued := make([]bool, len(families))
 	outcomes := make([]string, len(families))
 	var jobs []familyJob
@@ -452,6 +449,15 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 		queued[i] = true
 		outcomes[i] = "queued"
 	}
+	// A search that could not fit a period it found, on too little data say,
+	// says nothing about whether the code holds only its confirmed radars.
+	s.mu.Lock()
+	if len(jobs) == len(families) {
+		s.settleLocked(iid, periods, now)
+	} else {
+		delete(s.settled, iid)
+	}
+	s.mu.Unlock()
 	s.searched(iid, now, total, periods, outcomes)
 	for _, job := range jobs {
 		s.enqueue(job)
