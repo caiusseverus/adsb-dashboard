@@ -656,7 +656,7 @@ class StatsDB:
             except Exception:
                 pass
 
-        # radar_iids and radar_calibration tables (passive radar positioning)
+        # radar_iids table (passive radar positioning)
         with self._connect() as conn:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS radar_iids (
@@ -684,18 +684,6 @@ class StatsDB:
                     fm_retired_config_epoch INTEGER,
                     fm_solve_epoch  INTEGER NOT NULL DEFAULT 0,
                     position_config_epoch INTEGER,
-                    ci_lat          REAL,
-                    ci_lon          REAL,
-                    ci_cep_m        REAL,
-                    ci_source       TEXT,
-                    ci_n_pairs      INTEGER NOT NULL DEFAULT 0,
-                    ci_last_updated REAL,
-                    ci_valid        INTEGER NOT NULL DEFAULT 0,
-                    ci_quality      TEXT,
-                    ci_provenance   TEXT NOT NULL DEFAULT '{}',
-                    ci_config_epoch INTEGER,
-                    ci_retired_config_epoch INTEGER,
-                    ci_solve_epoch  INTEGER NOT NULL DEFAULT 0,
                     manual_lat      REAL,
                     manual_lon      REAL,
                     manual_note     TEXT,
@@ -704,26 +692,8 @@ class StatsDB:
                     unresolvable_updated_ts REAL
                 );
 
-                CREATE TABLE IF NOT EXISTS radar_calibration (
-                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                    iid          INTEGER NOT NULL,
-                    ts           REAL    NOT NULL,
-                    icao_a       TEXT    NOT NULL,
-                    icao_b       TEXT    NOT NULL,
-                    lat_a        REAL    NOT NULL,
-                    lon_a        REAL    NOT NULL,
-                    lat_b        REAL    NOT NULL,
-                    lon_b        REAL    NOT NULL,
-                    tdoa_us      REAL    NOT NULL,
-                    receiver_lat REAL    NOT NULL,
-                    receiver_lon REAL    NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS radar_calibration_iid
-                    ON radar_calibration(iid);
-                CREATE INDEX IF NOT EXISTS radar_calibration_ts
-                    ON radar_calibration(ts);
-                CREATE INDEX IF NOT EXISTS radar_calibration_iid_ts
-                    ON radar_calibration(iid, ts);
+                -- Coincident-illumination pairs, no longer collected (empty everywhere).
+                DROP TABLE IF EXISTS radar_calibration;
 
                 CREATE TABLE IF NOT EXISTS radar_frame_positions (
                     iid                 INTEGER NOT NULL,
@@ -788,18 +758,6 @@ class StatsDB:
                 "ALTER TABLE radar_iids ADD COLUMN fm_retired_config_epoch INTEGER",
                 "ALTER TABLE radar_iids ADD COLUMN fm_solve_epoch INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE radar_iids ADD COLUMN position_config_epoch INTEGER",
-                "ALTER TABLE radar_iids ADD COLUMN ci_lat REAL",
-                "ALTER TABLE radar_iids ADD COLUMN ci_lon REAL",
-                "ALTER TABLE radar_iids ADD COLUMN ci_cep_m REAL",
-                "ALTER TABLE radar_iids ADD COLUMN ci_source TEXT",
-                "ALTER TABLE radar_iids ADD COLUMN ci_n_pairs INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE radar_iids ADD COLUMN ci_last_updated REAL",
-                "ALTER TABLE radar_iids ADD COLUMN ci_valid INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE radar_iids ADD COLUMN ci_quality TEXT",
-                "ALTER TABLE radar_iids ADD COLUMN ci_provenance TEXT NOT NULL DEFAULT '{}'",
-                "ALTER TABLE radar_iids ADD COLUMN ci_config_epoch INTEGER",
-                "ALTER TABLE radar_iids ADD COLUMN ci_retired_config_epoch INTEGER",
-                "ALTER TABLE radar_iids ADD COLUMN ci_solve_epoch INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE radar_iids ADD COLUMN manual_lat REAL",
                 "ALTER TABLE radar_iids ADD COLUMN manual_lon REAL",
                 "ALTER TABLE radar_iids ADD COLUMN manual_note TEXT",
@@ -1372,7 +1330,6 @@ class StatsDB:
                 event_cutoff = int(time.time()) - config.EVENT_RETENTION_DAYS * 86400
                 for table in ("acas_events", "squawk_events", "event_track_points"):
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
-            conn.execute("DELETE FROM radar_calibration WHERE ts < ?", (float(coverage_cutoff_ts),))
         log.info("DB: pruned data older than %s", cutoff_date)
 
     # ------------------------------------------------------------------
@@ -4149,10 +4106,6 @@ class StatsDB:
             json.dumps(model.fm_provenance or {}, separators=(",", ":"), sort_keys=True),
             model.fm_config_epoch, model.fm_retired_config_epoch,
             model.fm_solve_epoch, model.position_config_epoch,
-            model.ci_lat, model.ci_lon, model.ci_cep_m, model.ci_source, model.ci_n_pairs, model.ci_last_updated,
-            int(model.ci_valid), model.ci_quality,
-            json.dumps(model.ci_provenance or {}, separators=(",", ":"), sort_keys=True),
-            model.ci_config_epoch, model.ci_retired_config_epoch, model.ci_solve_epoch,
             model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts,
             model.unresolvable_reason, model.unresolvable_updated_ts, model.verified_period_s,
         )
@@ -4176,12 +4129,9 @@ class StatsDB:
                      fm_updated_ts, fm_valid, fm_quality, fm_provenance,
                      fm_config_epoch, fm_retired_config_epoch,
                      fm_solve_epoch, position_config_epoch,
-                     ci_lat, ci_lon, ci_cep_m, ci_source, ci_n_pairs, ci_last_updated,
-                     ci_valid, ci_quality, ci_provenance,
-                     ci_config_epoch, ci_retired_config_epoch, ci_solve_epoch,
                      manual_lat, manual_lon, manual_note, manual_updated_ts,
                      unresolvable_reason, unresolvable_updated_ts, verified_period_s)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(iid) DO UPDATE SET
                     resolution_mode  = excluded.resolution_mode,
                     status           = excluded.status,
@@ -4205,18 +4155,6 @@ class StatsDB:
                     fm_retired_config_epoch = excluded.fm_retired_config_epoch,
                     fm_solve_epoch   = excluded.fm_solve_epoch,
                     position_config_epoch = excluded.position_config_epoch,
-                    ci_lat           = excluded.ci_lat,
-                    ci_lon           = excluded.ci_lon,
-                    ci_cep_m         = excluded.ci_cep_m,
-                    ci_source        = excluded.ci_source,
-                    ci_n_pairs       = excluded.ci_n_pairs,
-                    ci_last_updated  = excluded.ci_last_updated,
-                    ci_valid         = excluded.ci_valid,
-                    ci_quality       = excluded.ci_quality,
-                    ci_provenance    = excluded.ci_provenance,
-                    ci_config_epoch  = excluded.ci_config_epoch,
-                    ci_retired_config_epoch = excluded.ci_retired_config_epoch,
-                    ci_solve_epoch   = excluded.ci_solve_epoch,
                     manual_lat       = excluded.manual_lat,
                     manual_lon       = excluded.manual_lon,
                     manual_note      = excluded.manual_note,
@@ -4259,15 +4197,11 @@ class StatsDB:
         """Delete everything learned about one IID. Manual positions and marks stay."""
         with self._connect() as conn:
             model_deleted = self._delete_radar_models(conn, iid)
-            calibration_deleted = conn.execute(
-                "DELETE FROM radar_calibration WHERE iid = ?", (iid,)
-            ).rowcount
             frame_positions_deleted = conn.execute(
                 "DELETE FROM radar_frame_positions WHERE iid = ?", (iid,)
             ).rowcount
         return {
             "radar_iids_deleted": int(model_deleted),
-            "calibration_deleted": int(calibration_deleted),
             "frame_positions_deleted": int(frame_positions_deleted),
         }
 
@@ -4353,91 +4287,13 @@ class StatsDB:
     def clear_radar_learning(self) -> dict:
         """Delete all learned passive-radar state. Manual positions and marks stay."""
         with self._connect() as conn:
-            calibration_deleted = conn.execute("SELECT COUNT(*) FROM radar_calibration").fetchone()[0]
             frame_positions_deleted = conn.execute("SELECT COUNT(*) FROM radar_frame_positions").fetchone()[0]
             radar_iids_deleted = self._delete_radar_models(conn)
-            conn.execute("DELETE FROM radar_calibration")
             conn.execute("DELETE FROM radar_frame_positions")
         return {
             "radar_iids_deleted": int(radar_iids_deleted),
-            "calibration_deleted": int(calibration_deleted),
             "frame_positions_deleted": int(frame_positions_deleted),
         }
-
-    def insert_calibration_pair(self, pair) -> None:
-        """Insert one co-sweep calibration observation."""
-        self.insert_calibration_pairs([pair])
-
-    def insert_calibration_pairs(self, pairs) -> None:
-        """Insert multiple co-sweep calibration observations in one transaction."""
-        if not pairs:
-            return
-        with self._connect() as conn:
-            conn.executemany("""
-                INSERT INTO radar_calibration
-                    (iid, ts, icao_a, icao_b, lat_a, lon_a, lat_b, lon_b,
-                     tdoa_us, receiver_lat, receiver_lon)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, [
-                (
-                    pair.iid, pair.ts, pair.icao_a, pair.icao_b,
-                    pair.lat_a, pair.lon_a, pair.lat_b, pair.lon_b,
-                    pair.tdoa_us, pair.receiver_lat, pair.receiver_lon,
-                )
-                for pair in pairs
-            ])
-
-    def load_calibration_pairs(self, iid: int, limit: int = 2000) -> list[dict]:
-        """Load calibration pairs for one IID (90-day window).
-
-        limit caps unique rows returned after deduplication.  Callers that only
-        need a recent representative sample should pass a smaller value to bound
-        both DB I/O and downstream computation cost.
-        """
-        cutoff = time.time() - 90 * 86400
-        fetch_limit = min(limit * 3, 5000)  # over-fetch to absorb duplicates
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT iid, ts, icao_a, icao_b, lat_a, lon_a, lat_b, lon_b,
-                       tdoa_us, receiver_lat, receiver_lon
-                FROM radar_calibration
-                WHERE iid = ? AND ts > ?
-                ORDER BY ts DESC
-                LIMIT ?
-            """, (iid, cutoff, fetch_limit)).fetchall()
-        unique_rows: list[dict] = []
-        seen_keys: set[tuple] = set()
-        for row in rows:
-            record = dict(row)
-            key = (
-                record["iid"],
-                round(record["ts"], 1),
-                record["icao_a"],
-                record["icao_b"],
-                round(record["lat_a"], 5),
-                round(record["lon_a"], 5),
-                round(record["lat_b"], 5),
-                round(record["lon_b"], 5),
-                round(record["tdoa_us"], 3),
-            )
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            unique_rows.append(record)
-            if len(unique_rows) >= limit:
-                break
-        return unique_rows
-
-    def count_calibration_pairs(self, iid: int) -> int:
-        """Count recent calibration rows for one IID without loading pair payloads."""
-        cutoff = time.time() - 90 * 86400
-        with self._connect() as conn:
-            row = conn.execute("""
-                SELECT COUNT(*)
-                FROM radar_calibration
-                WHERE iid = ? AND ts > ?
-            """, (iid, cutoff)).fetchone()
-        return int(row[0] if row is not None else 0)
 
     # ------------------------------------------------------------------
     # Per-frame position estimates

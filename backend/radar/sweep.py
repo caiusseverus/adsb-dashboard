@@ -12618,7 +12618,7 @@ class RadarState:
         Equivalent to _build_sweep_data but consumes already-computed burst
         centroids rather than raw events. Skips position lookup — callers that
         need positions must resolve them separately.
-        Returns sweep dicts compatible with update_calibration_pairs / get_sweep_history.
+        Returns sweep dicts compatible with get_sweep_history.
         """
         if not burst_records:
             return []
@@ -16176,22 +16176,6 @@ class RadarState:
                 if row.get("fm_lat") is not None and not fm_valid and not fm_quality:
                     fm_quality = "legacy_unverified"
                     fm_provenance = {"migration": "legacy_metadata_missing"}
-                ci_provenance = {}
-                raw_ci_provenance = row.get("ci_provenance")
-                if isinstance(raw_ci_provenance, str):
-                    try:
-                        decoded = json.loads(raw_ci_provenance)
-                        if isinstance(decoded, dict):
-                            ci_provenance = decoded
-                    except (TypeError, ValueError):
-                        pass
-                elif isinstance(raw_ci_provenance, dict):
-                    ci_provenance = dict(raw_ci_provenance)
-                ci_valid = bool(row.get("ci_valid", 0))
-                ci_quality = row.get("ci_quality")
-                if row.get("ci_lat") is not None and not ci_valid and not ci_quality:
-                    ci_quality = "legacy_unverified"
-                    ci_provenance = {"migration": "legacy_metadata_missing"}
                 model = RadarIID(
                     iid=iid,
                     resolution_mode=row.get("resolution_mode", "auto"),
@@ -16217,18 +16201,6 @@ class RadarState:
                     fm_retired_config_epoch=row.get("fm_retired_config_epoch"),
                     fm_solve_epoch=int(row.get("fm_solve_epoch", 0) or 0),
                     position_config_epoch=POSITION_CONFIG_EPOCH,
-                    ci_lat=row.get("ci_lat"),
-                    ci_lon=row.get("ci_lon"),
-                    ci_cep_m=row.get("ci_cep_m"),
-                    ci_source=row.get("ci_source"),
-                    ci_n_pairs=row.get("ci_n_pairs", 0),
-                    ci_last_updated=row.get("ci_last_updated"),
-                    ci_valid=ci_valid,
-                    ci_quality=ci_quality,
-                    ci_provenance=ci_provenance,
-                    ci_config_epoch=row.get("ci_config_epoch"),
-                    ci_retired_config_epoch=row.get("ci_retired_config_epoch"),
-                    ci_solve_epoch=int(row.get("ci_solve_epoch", 0) or 0),
                     manual_lat=row.get("manual_lat"),
                     manual_lon=row.get("manual_lon"),
                     manual_note=row.get("manual_note"),
@@ -17143,19 +17115,6 @@ class RadarState:
                 int(model.position_config_epoch) + 1,
                 time.time_ns(),
             )
-            model.ci_lat = None
-            model.ci_lon = None
-            model.ci_cep_m = None
-            model.ci_source = None
-            model.ci_n_pairs = 0
-            model.ci_last_updated = None
-            model.ci_valid = False
-            model.ci_quality = "reset"
-            model.ci_provenance = {"reason": "operator_reset"}
-            if model.ci_config_epoch is not None:
-                model.ci_retired_config_epoch = int(model.ci_config_epoch)
-            model.ci_config_epoch = None
-            model.ci_solve_epoch = 0
             model.airport_hypothesis = []
             model.fm_convergence_history = []
             model.fm_last_run = None
