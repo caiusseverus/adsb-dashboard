@@ -38,6 +38,7 @@ from .radar_position import (
 
 if TYPE_CHECKING:
     from .activity import CodeActivity
+    from .search_status import SearchStatus
     from .sweep import RadarState
     from .tracks import OriginUpdates, RadarTracks
 
@@ -50,6 +51,7 @@ _state: Optional["RadarState"] = None
 _tracks: Optional["RadarTracks"] = None
 _beam_origins: Optional["OriginUpdates"] = None
 _code_activity: Optional["CodeActivity"] = None
+_search_status: Optional["SearchStatus"] = None
 _on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's pin from the radar list
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
@@ -1133,13 +1135,20 @@ async def get_track(track_id: int):
 
 @router.get("/codes")
 async def get_codes():
-    """One row per code: what it hears, its radars, and its timing. Polled slowly."""
+    """One row per code: what it hears, its radars, its timing and its radar search. Polled slowly.
+
+    ``search`` is the worker's search as a whole (its pace and the bursts a code needs), or None if
+    the worker has not reported it lately.
+    """
     if _state is None:
-        return {"codes": []}
+        return {"codes": [], "search": None}
     radars = (await get_tracks())["tracks"]
     activity = _code_activity.summary() if _code_activity is not None else {}
     live = build_radar_live_state_payload(_state)["iids"]
-    return {"codes": summarise_codes(activity, radars, live)}
+    search = _search_status.current() if _search_status is not None else None
+    codes = (search or {}).get("codes", {})
+    overall = None if search is None else {k: v for k, v in search.items() if k != "codes"}
+    return {"codes": summarise_codes(activity, radars, live, codes), "search": overall}
 
 
 @router.put("/tracks/{track_id}/pin")

@@ -65,6 +65,7 @@ from interrogators import router as interrogators_router
 from timing import build_timing_page_events, message_field_batch, router as timing_router
 from radar.sweep import RadarState
 from radar.activity import CodeActivity
+from radar.search_status import SearchStatus
 from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
@@ -90,6 +91,7 @@ state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
 radar_tracks = RadarTracks()
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
+search_status = SearchStatus()  # where the worker's radar search stands on each code
 # The refined beam model measures from the radar list's positions where it has them.
 beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
 radar_lists = RadarListUpdates(radar_tracks, beam_origins.following if beam_origins is not None else None)
@@ -180,6 +182,7 @@ if config.RADAR_CORE_ENABLED:
         on_site_fit=radar_tracks.on_site_fit,
         on_radar_fingerprint=radar_tracks.on_fingerprint,
         on_radar_sync=radar_tracks.on_radar_sync,
+        on_search_status=search_status.on_search_status,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
@@ -2006,6 +2009,7 @@ radar_api._tracks = radar_tracks
 radar_api._beam_origins = beam_origins
 radar_api._on_pins_changed = _refresh_code_pins
 radar_api._code_activity = code_activity
+radar_api._search_status = search_status
 radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
