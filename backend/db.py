@@ -3089,68 +3089,95 @@ class StatsDB:
         type_category_prefix: str | None = None,
         mlat: bool = False,
         icao: str | None = None,
+        *,
+        direct: bool = False,
+        min_alt: int | None = None, max_alt: int | None = None,
+        min_range: float | None = None, max_range: float | None = None,
+        bearing_from: float | None = None, bearing_to: float | None = None,
+        offset_days: int = 0, anchor_ts: int | None = None,
     ) -> dict:
-        """Return downsampled coverage_samples joined with aircraft_registry flags.
+        """Sample matching positions across time, keeping the full matching count.
 
-        Each point: [bearing_deg, range_nm, altitude_ft, military, interesting, op_idx, tg_idx, tc_idx]
-        op_idx 0–9 = top-10 operators by point count; 10 = other/unknown.
-        tg_idx 0–7 = TYPE_GROUPS index; 8 = other/unknown.
-        tc_idx 0–9 = top-10 type codes by point count; 10 = other/unknown.
-        When military, operator, type_codes, type_category_prefix, mlat, or icao is set, stride is skipped.
+        Points contain bearing, range, feet, military, interesting, operator index,
+        type group, type code index and MLAT. Index 10 is outside either top ten.
         """
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-        flag_clause = " AND COALESCE(ar.military, 0) = 1" if military else ""
-        op_clause   = " AND ar.operator = ?"           if operator  else ""
-        mlat_clause = " AND cs.mlat = 1"               if mlat      else ""
-        icao_clause = " AND cs.icao = ?"               if icao      else ""
-
-        # Type filter: exact code list (IN) or category prefix (LIKE)
-        type_extra_params: list = []
-        if type_codes:
-            placeholders = ",".join("?" * len(type_codes))
-            tc_clause = f" AND ar.type_code IN ({placeholders})"
-            type_extra_params = list(type_codes)
-        elif type_category_prefix:
-            tc_clause = " AND ar.type_category LIKE ?"
-            type_extra_params = [type_category_prefix + "%"]
-        else:
-            tc_clause = ""
-
-        with self._connect() as conn:
-            if military or operator or type_codes or type_category_prefix or mlat or icao:
-                stride = 1
+        if anchor_ts is None:
+            anchor_ts = int(time.time())
+        end = anchor_ts - offset_days * 86400
+        start = end - days * 86400
+        filters = ["cs.ts > ?", "cs.ts <= ?", "cs.altitude > 0", "cs.range_nm > 0"]
+        params: list = [start, end]
+        if military:
+            filters.append("ar.military = 1")
+        if mlat:
+            filters.append("cs.mlat = 1")
+        if direct:
+            filters.append("cs.mlat = 0")
+        if bearing_from is not None or bearing_to is not None:
+            lower = 0 if bearing_from is None else bearing_from
+            upper = 360 if bearing_to is None else bearing_to
+            if lower > upper:
+                filters.append("(cs.bearing_deg >= ? OR cs.bearing_deg <= ?)")
             else:
-                total = conn.execute(f"""
-                    SELECT COUNT(*) FROM coverage_samples cs
-                    LEFT JOIN aircraft_registry ar ON cs.icao = ar.icao
-                    WHERE cs.ts >= ? AND cs.altitude IS NOT NULL
-                      AND cs.range_nm > 0 AND cs.altitude > 0{flag_clause}
-                """, (cutoff,)).fetchone()[0]
-                stride = max(1, -(-total // max_points))
-            params: list = [cutoff]
-            if operator:
-                params.append(operator)
-            params.extend(type_extra_params)
-            if icao:
-                params.append(icao.upper())
-            params.append(stride)
+                filters.append("cs.bearing_deg BETWEEN ? AND ?")
+            params.extend([lower, upper])
+        if type_codes:
+            filters.append(f"ar.type_code IN ({','.join('?' * len(type_codes))})")
+            params.extend(type_codes)
+        elif type_category_prefix:
+            filters.append("ar.type_category LIKE ?")
+            params.append(type_category_prefix + "%")
+        for clause, value in (
+            ("ar.operator = ?", operator or None),
+            ("cs.icao = ?", icao.upper() if icao else None),
+            ("cs.altitude >= ?", min_alt), ("cs.altitude <= ?", max_alt),
+            ("cs.range_nm >= ?", min_range), ("cs.range_nm <= ?", max_range),
+        ):
+            if value is not None:
+                filters.append(clause)
+                params.append(value)
+
+        # Avoid a registry lookup for every position unless filtering by metadata.
+        registry = "LEFT JOIN aircraft_registry ar ON cs.icao = ar.icao"
+        join = registry if military or operator or type_codes or type_category_prefix else ""
+        matches = f"FROM coverage_samples cs {join} WHERE {' AND '.join(filters)}"
+        with self._connect() as conn:
+            # Both queries must see the same snapshot even during ingestion.
+            conn.execute("BEGIN")
+            total = conn.execute(f"SELECT COUNT(*) {matches}", params).fetchone()[0]
+            if total > max_points:
+                # One deterministic pick per time-ordered bucket. Vary its
+                # offset so repeated aircraft order cannot alias a fixed stride.
+                # Only IDs pass through the window. No full-sized Python list.
+                source = f"""
+                    FROM (
+                        WITH ranked AS (
+                            SELECT cs.rowid AS id, ROW_NUMBER() OVER (ORDER BY cs.ts) - 1 AS n
+                            {matches}
+                        ), buckets AS (
+                            SELECT id, n, n * ? / ? AS bucket FROM ranked
+                        )
+                        SELECT id, n, bucket,
+                               (bucket * ? + ? - 1) / ? AS lo,
+                               ((bucket + 1) * ? + ? - 1) / ? AS hi
+                        FROM buckets
+                    ) sample
+                    JOIN coverage_samples cs ON cs.rowid = sample.id
+                    {registry}
+                    WHERE n = lo + ((bucket * 2654435761) >> 16) % (hi - lo)
+                """
+                params.extend([max_points, total, total, max_points, max_points,
+                               total, max_points, max_points])
+            else:
+                source = f"FROM coverage_samples cs {registry} WHERE {' AND '.join(filters)}"
             rows = conn.execute(f"""
-                SELECT cs.bearing_deg,
-                       cs.range_nm,
-                       cs.altitude,
-                       COALESCE(ar.military,     0) AS military,
-                       COALESCE(ar.interesting,  0) AS interesting,
-                       ar.operator,
-                       ar.type_code,
-                       ar.type_category
-                FROM coverage_samples cs
-                LEFT JOIN aircraft_registry ar ON cs.icao = ar.icao
-                WHERE cs.ts >= ?
-                  AND cs.altitude  IS NOT NULL
-                  AND cs.range_nm  > 0
-                  AND cs.altitude  > 0{flag_clause}{op_clause}{tc_clause}{mlat_clause}{icao_clause}
-                  AND (cs.rowid % ?) = 0
-            """, params).fetchall()
+                SELECT cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
+                       COALESCE(ar.military, 0) AS military,
+                       COALESCE(ar.interesting, 0) AS interesting,
+                       ar.operator, ar.type_code, ar.type_category
+                {source}
+                LIMIT ?
+            """, [*params, max_points]).fetchall()
 
         top_ops, top_tcs, op_idx_map, tc_idx_map = _build_coverage_top10_indices(rows)
 
@@ -3161,6 +3188,8 @@ class StatsDB:
 
         return {
             "count":       len(rows),
+            "total":       total,
+            "anchor_ts":   anchor_ts,
             "operators":   top_ops,
             "type_codes":  top_tcs,
             "type_groups": TYPE_GROUP_LABELS,
@@ -3169,7 +3198,7 @@ class StatsDB:
                  int(r["altitude"]), int(r["military"]), int(r["interesting"]),
                  op_idx_map.get(r["operator"], 10),
                  self._get_type_group_idx(r["type_code"], r["type_category"]),
-                 tc_idx_map.get(r["type_code"], 10)]
+                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"])]
                 for r in rows
             ],
         }
@@ -3178,7 +3207,7 @@ class StatsDB:
         """Per-aircraft position tracks for the timelapse player.
 
         Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx,
-                 points: [[dt_s, bearing, range, alt], ...]}, ...]}
+                 points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
         dt_s is seconds since start_ts.  Only tracks with >= 2 points are included.
         """
         with self._connect() as conn:
@@ -3213,6 +3242,7 @@ class StatsDB:
                 round(r["bearing_deg"], 1),
                 round(r["range_nm"],   1),
                 int(r["altitude"]),
+                int(r["mlat"]),
             ])
             if icao not in meta:
                 meta[icao] = {

@@ -157,10 +157,27 @@ async def coverage_points(
     type_codes:           str | None = Query(default=None),   # comma-separated
     type_category_prefix: str | None = Query(default=None),   # e.g. "H" for rotary
     icao:                 str | None = Query(default=None),
+    direct:               bool       = Query(default=False),
+    min_alt:              int | None = Query(default=None),
+    max_alt:              int | None = Query(default=None),
+    min_range:          float | None = Query(default=None, ge=0, allow_inf_nan=False),
+    max_range:          float | None = Query(default=None, ge=0, allow_inf_nan=False),
+    bearing_from:       float | None = Query(default=None, ge=0, le=360),
+    bearing_to:         float | None = Query(default=None, ge=0, le=360),
+    offset_days:          int        = Query(default=0, ge=0, le=365),
+    anchor_ts:            int | None = Query(default=None, ge=0, le=253402300799),
 ) -> dict:
-    """Downsampled coverage points for the 3-D coverage view.
-    military, mlat, operator, type_codes, type_category_prefix, or icao filters return all
-    matching points unsampled (stride=1)."""
+    """Bounded positions and total matches in (anchor - offset - days, anchor - offset].
+
+    Altitude bounds are in feet and range bounds are in nautical miles.
+    Bearing bounds are inclusive degrees clockwise from north and may wrap.
+    """
+    if direct and mlat:
+        raise HTTPException(status_code=422, detail="Choose either direct or MLAT positions")
+    if min_alt is not None and max_alt is not None and min_alt > max_alt:
+        raise HTTPException(status_code=422, detail="Minimum altitude exceeds maximum")
+    if min_range is not None and max_range is not None and min_range > max_range:
+        raise HTTPException(status_code=422, detail="Minimum range exceeds maximum")
     tc_list = [c.strip() for c in type_codes.split(",") if c.strip()] if type_codes else None
     result = await asyncio.to_thread(
         stats_db.query_coverage_points, days, max_points,
@@ -170,6 +187,10 @@ async def coverage_points(
         type_category_prefix or None,
         mlat,
         icao.strip().upper() if icao else None,
+        direct=direct, min_alt=min_alt, max_alt=max_alt,
+        min_range=min_range, max_range=max_range,
+        bearing_from=bearing_from, bearing_to=bearing_to,
+        offset_days=offset_days, anchor_ts=anchor_ts,
     )
     result["receiver_alt_ft"] = config.RECEIVER_ALT_FT
     return result
@@ -200,7 +221,7 @@ async def coverage_timelapse_hires(
     start_ts: int = Query(..., description="Unix timestamp — window start"),
     end_ts:   int = Query(..., description="Unix timestamp — window end"),
 ) -> dict:
-    """High-resolution timelapse from in-memory buffer (10-second samples, up to 24 hours).
+    """High-resolution replay from the in-memory buffer with policy-dependent retention.
     Falls back gracefully to sparse data if the server recently restarted.
     Same response format as /timelapse."""
     import hires_buffer
@@ -208,7 +229,9 @@ async def coverage_timelapse_hires(
         raise HTTPException(status_code=400, detail="Window exceeds 25 hours")
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
-    return await asyncio.to_thread(hires_buffer.query_tracks, start_ts, end_ts)
+    result = await asyncio.to_thread(hires_buffer.query_tracks, start_ts, end_ts)
+    result["max_range_nm"] = config.MAX_RANGE_NM
+    return result
 
 
 @router.get("/timelapse")
@@ -222,4 +245,6 @@ async def coverage_timelapse(
         raise HTTPException(status_code=400, detail="Window exceeds 25 hours")
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
-    return await asyncio.to_thread(stats_db.query_timelapse_tracks, start_ts, end_ts)
+    result = await asyncio.to_thread(stats_db.query_timelapse_tracks, start_ts, end_ts)
+    result["max_range_nm"] = config.MAX_RANGE_NM
+    return result

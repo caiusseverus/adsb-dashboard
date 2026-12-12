@@ -1,0 +1,66 @@
+// Sectors are centred on cardinal bearings. North spans [355°, 5°).
+export function sectorIndex(bearing) {
+  return ((Math.floor((bearing + 5) / 10) % 36) + 36) % 36
+}
+
+export function coverageSectors(points) {
+  const buckets = Array.from({ length: 36 }, () => [])
+  for (const point of points) {
+    if (!Number.isFinite(point[0]) || !Number.isFinite(point[1]) || point[1] <= 0) continue
+    buckets[sectorIndex(point[0])].push(point)
+  }
+  return buckets.map((samples, i) => {
+    samples.sort((a, b) => a[1] - b[1])
+    const count = samples.length
+    const percentile = p => {
+      if (!count) return null
+      const rank = (count - 1) * p
+      const lo = Math.floor(rank)
+      return samples[lo][1] + (samples[Math.ceil(rank)][1] - samples[lo][1]) * (rank - lo)
+    }
+    return {
+      bearing: i * 10, samples, count,
+      median: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99),
+      max: samples.at(-1)?.[1] ?? null,
+      mlat: samples.filter(p => p[8]).length,
+      direct: samples.filter(p => p[8] === 0 || p[8] === false).length,
+    }
+  })
+}
+
+// Bilinear interpolation also handles the receiver lying between four cells
+// on the even-sized grids served by /api/terrain/grid.
+function groundMetres({ grid_n: n, elevations }, x, y) {
+  const left = Math.min(n - 2, Math.max(0, Math.floor(x)))
+  const top = Math.min(n - 2, Math.max(0, Math.floor(y)))
+  const row = r => {
+    const index = r * n + left
+    return Math.max(0, elevations[index]) * (1 - x + left) +
+      Math.max(0, elevations[index + 1]) * (x - left)
+  }
+  return row(top) * (1 - y + top) + row(top + 1) * (y - top)
+}
+
+export function terrainProfile(grid, bearing, antennaM, refract) {
+  if (!grid || !(grid.step_nm > 0) || !(grid.grid_n >= 2) ||
+      grid.elevations?.length !== grid.grid_n ** 2) return []
+  const half = (grid.grid_n - 1) / 2
+  const angle = bearing * Math.PI / 180
+  const receiverM = groundMetres(grid, half, half) + antennaM
+  const radiusM = 6371000 * (refract ? 4 / 3 : 1)
+  const profile = []
+  let slope = -Infinity
+  // Project terrain into the receiver's tangent plane. The highest intervening
+  // elevation angle defines the minimum visible aircraft altitude at each range.
+  for (let i = 0; i <= 2 * half; i++) {
+    const cells = i / 2
+    const range = cells * grid.step_nm
+    const ground = groundMetres(grid, half + cells * Math.sin(angle), half - cells * Math.cos(angle))
+    const distance = range * 1852
+    const drop = distance ** 2 / (2 * radiusM)
+    if (distance) slope = Math.max(slope, (ground - receiverM - drop) / distance)
+    const required = distance ? receiverM + slope * distance + drop : receiverM
+    profile.push({ range, groundFt: ground / 0.3048, requiredFt: required / 0.3048 })
+  }
+  return profile
+}

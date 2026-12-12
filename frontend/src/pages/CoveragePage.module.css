@@ -2,42 +2,23 @@
   display: flex;
   flex-direction: column;
   height: calc(100vh - 52px);
-  padding: 1rem 1.5rem;
-  gap: 0.75rem;
+  gap: 9px;
+  padding: 12px 18px;
+  overflow: auto;
+  color: #c9d1d9;
+  background: #0d1117;
   box-sizing: border-box;
 }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
+.toolbar { flex-shrink: 0; font-size: 12px; }
 
 .title {
   margin: 0;
+  margin-right: 8px;
   font-size: 0.95rem;
   font-weight: 600;
   color: #c9d1d9;
 }
-
-.controls {
-  display: flex;
-  gap: 3px;
-}
-
-.btn, .btnActive {
-  padding: 0.15rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  border: 1px solid #30363d;
-  cursor: pointer;
-  background: transparent;
-  color: #484f58;
-}
-.btn:hover   { color: #8b949e; }
-.btnActive   { background: #21262d; color: #e6edf3; border-color: #388bfd; }
 
 .sep {
   width: 1px;
@@ -46,21 +27,9 @@
   margin: 0 4px;
 }
 
-.resetBtn {
-  padding: 0.15rem 0.6rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  border: 1px solid #30363d;
-  cursor: pointer;
-  background: transparent;
-  color: #484f58;
-  margin-left: auto;
-}
-.resetBtn:hover { color: #8b949e; }
-
 .meta {
   font-size: 0.72rem;
-  color: #484f58;
+  color: #a4b4c6;
   flex-shrink: 0;
 }
 
@@ -257,39 +226,6 @@
   color: #f85149;
 }
 
-/* Operator / type filter (input + datalist autocomplete) */
-.searchGroup { display: flex; align-items: center; }
-
-.searchInput {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  border-radius: 4px;
-  color: #c9d1d9;
-  font-size: 0.72rem;
-  padding: 0.15rem 0.5rem;
-  width: 130px;
-}
-.searchInput:focus { outline: none; border-color: #388bfd; }
-.searchInput::placeholder { color: #484f58; }
-
-.filterLabel {
-  font-size: 0.72rem;
-  color: #388bfd;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.clearBtn {
-  padding: 0.15rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  border: 1px solid #f85149;
-  background: transparent;
-  color: #f85149;
-  cursor: pointer;
-}
-.clearBtn:hover { background: rgba(248, 81, 73, 0.1); }
-
 /* Inline select controls in toolbar */
 .select {
   background: #0b0c10;
@@ -305,7 +241,7 @@
 /* Scene parameter sliders (altitude scale, curvature) */
 .sliderLabel {
   font-size: 0.72rem;
-  color: #484f58;
+  color: #a4b4c6;
   white-space: nowrap;
   min-width: 4ch;
 }
@@ -315,4 +251,62 @@
   accent-color: #388bfd;
   cursor: pointer;
   vertical-align: middle;
+}
+
+.page:fullscreen { height: 100vh; }
+.toolbar, .drawer, .chips, .meta, .legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.page button, .page select, .drawer input:not([type=checkbox],[type=range]) {
+  color: #c9d1d9;
+  background: #161b22;
+  border: 1px solid #374150;
+  border-radius: 5px;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.page button, .page select { cursor: pointer; }
+.page button:disabled { opacity: .5; }
+.page button:hover, .page button.btnActive {
+  color: #e6f4ff;
+  border-color: #4299e1;
+  background: #163252;
+}
+.meta, .drawer, .legend { color: #a4b4c6; font-size: 12px; gap: 8px 14px; }
+.drawer { background: #121923; padding: 8px; border-radius: 6px; }
+.drawer label { display: inline-flex; align-items: center; gap: 4px; }
+.drawer input { width: 100px; }
+.drawer input[type=number] { width: 66px; }
+.drawer input[type=checkbox] { width: auto; }
+.page .legendItem { background: none; padding: 2px; border-color: transparent; }
+.gradient { border-image: linear-gradient(90deg,#3fb950,#d29922,#388bfd,#bc8cff) 1; border-bottom: 4px solid; }
+.workspace { flex: 1; min-height: 300px; display: flex; gap: 10px; }
+.canvasWrap { min-width: 0; min-height: 0; }
+.canvasWrap canvas { display: block; position: absolute; inset: 0; }
+.compass { z-index: 2; }
+.analysis { width: clamp(325px, 30vw, 460px); min-height: 0; }
+.hover {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  max-width: calc(100% - 105px);
+  padding: 6px 10px;
+  background: #101927ed;
+  border-radius: 6px;
+  color: #e6edf3;
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 3;
+}
+@media (max-width: 780px) {
+  .page { padding: 8px; gap: 6px; }
+  .workspace { flex-direction: column; overflow: auto; }
+  .canvasWrap { min-height: 245px; }
+  .analysis { width: 100%; height: 340px; flex: none; }
+  .drawer { max-height: 150px; overflow: auto; flex: none; }
+  .legend { flex-wrap: nowrap; overflow: auto; white-space: nowrap; }
 }
