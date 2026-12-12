@@ -119,8 +119,6 @@ class RadarCoreClient:
     on_burst_fired: optional callback(dict) called for each received BURST_FIRED.
     on_frame_ready: optional callback(dict) called for each received FRAME_READY.
       This is a diagnostic projection; Go retains production frame/FM ownership.
-    on_fm_frame_result: optional callback(dict) called for each received
-      FM_FRAME_RESULT so Python can mirror the authoritative Go accumulation set.
     on_snapshot: optional callback(dict) called for each received SNAPSHOT_RESP
       payload so Python can hydrate/reconcile mirrored Go state after reconnect.
     on_site_fit: optional callback(dict) called for each received SITE_FIT.
@@ -137,8 +135,6 @@ class RadarCoreClient:
         on_burst_fired: Optional[Callable[[dict], None]] = None,
         on_frame_ready: Optional[Callable[[dict], None]] = None,
         on_iid_state: Optional[Callable[[dict], None]] = None,
-        on_fm_frame_result: Optional[Callable[[dict], None]] = None,
-        on_fm_state: Optional[Callable[[dict], None]] = None,
         on_snapshot: Optional[Callable[[dict], None]] = None,
         on_site_fit: Optional[Callable[[dict], None]] = None,
         on_radar_fingerprint: Optional[Callable[[dict], None]] = None,
@@ -156,8 +152,6 @@ class RadarCoreClient:
         self._on_burst_fired = on_burst_fired
         self._on_frame_ready = on_frame_ready
         self._on_iid_state = on_iid_state
-        self._on_fm_frame_result = on_fm_frame_result
-        self._on_fm_state = on_fm_state
         self._on_snapshot = on_snapshot
         self._on_site_fit = on_site_fit
         self._on_radar_fingerprint = on_radar_fingerprint
@@ -239,8 +233,6 @@ class RadarCoreClient:
         self._burst_fired_event_effective_handler_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._frames_received = 0
         self._iid_states_received = 0
-        self._fm_frame_results_received = 0
-        self._fm_states_received = 0
         self._callback_errors = 0
         self._connect_attempts = 0
         self._latest_health: Optional[dict] = None
@@ -548,8 +540,6 @@ class RadarCoreClient:
                 "burst_fired_event_effective_handler_ms": burst_event_effective_handler_summary,
                 "frames_received": self._frames_received,
                 "iid_states_received": self._iid_states_received,
-                "fm_frame_results_received": self._fm_frame_results_received,
-                "fm_states_received": self._fm_states_received,
                 "callback_errors": self._callback_errors,
                 "connect_attempts": self._connect_attempts,
                 "connected": self._connected.is_set(),
@@ -1061,26 +1051,6 @@ class RadarCoreClient:
                     with self._stats_lock:
                         self._callback_errors += 1
                     log.debug("RadarCoreClient: SNAPSHOT_RESP callback failed", exc_info=True)
-        elif msg_type == P.MSG_FM_FRAME_RESULT:
-            with self._stats_lock:
-                self._fm_frame_results_received += 1
-            if self._on_fm_frame_result:
-                try:
-                    self._on_fm_frame_result(d)
-                except Exception:
-                    with self._stats_lock:
-                        self._callback_errors += 1
-                    log.debug("RadarCoreClient: FM_FRAME_RESULT callback failed", exc_info=True)
-        elif msg_type == P.MSG_FM_STATE:
-            with self._stats_lock:
-                self._fm_states_received += 1
-            if self._on_fm_state:
-                try:
-                    self._on_fm_state(d)
-                except Exception:
-                    with self._stats_lock:
-                        self._callback_errors += 1
-                    log.debug("RadarCoreClient: FM_STATE callback failed", exc_info=True)
         elif msg_type == P.MSG_SITE_FIT:
             if self._on_site_fit:
                 try:

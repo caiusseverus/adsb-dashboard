@@ -179,8 +179,6 @@ if config.RADAR_CORE_ENABLED:
             else None
         ),
         on_iid_state=radar_state.update_go_iid_state,
-        on_fm_frame_result=radar_state.update_go_frame_position_result,
-        on_fm_state=radar_state.update_forward_model_from_go,
         on_snapshot=radar_state.update_go_snapshot,
         on_site_fit=radar_tracks.on_site_fit,
         on_radar_fingerprint=radar_tracks.on_fingerprint,

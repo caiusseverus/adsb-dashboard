@@ -32,8 +32,6 @@ from .sweep import (
 from .geo import _bearing_deg, _haversine_m
 from .radar_position import (
     get_authoritative_radar_position,
-    get_radar_position_candidates,
-    has_verified_go_site,
 )
 
 if TYPE_CHECKING:
@@ -135,7 +133,8 @@ def _authoritative_position(model) -> dict:
 
 
 def _automatic_solutions(model) -> list[dict]:
-    return [candidate.to_payload() for candidate in get_radar_position_candidates(model)]
+    """Automatic position candidates besides the radar list: none since the frame solver was retired."""
+    return []
 
 
 def _build_combined_solution(candidates: list[dict]) -> dict | None:
@@ -1383,34 +1382,6 @@ async def get_iid_location(iid: int):
             **_control_payload(model),
         }
 
-    if auth["source"] == "fm":
-        return {
-            "iid": iid,
-            "lat": auth["lat"],
-            "lon": auth["lon"],
-            "cep_m": auth["cep_m"],
-            "n_observations": model.fm_n_observations,
-            "status": model.status,
-            "source": "fm",
-            "last_updated": model.fm_updated_ts,
-            "convergence_history": model.fm_convergence_history[-20:],
-            **_control_payload(model),
-        }
-
-    if auth["source"] == "combined":
-        return {
-            "iid": iid,
-            "lat": auth["lat"],
-            "lon": auth["lon"],
-            "cep_m": auth["cep_m"],
-            "status": model.status,
-            "source": "combined",
-            "last_updated": auth.get("updated_ts"),
-            "contributors": auth.get("contributors", []),
-            "convergence_history": [],
-            **_control_payload(model),
-        }
-
     return {
         "iid": iid,
         "status": "NOT_LOCALISED",
@@ -2072,7 +2043,7 @@ async def get_iid_pipeline_debug(iid: int):
         model = _state.get_rotation_model(iid)
         control = _control_payload(model)
         site_source = control["display_source"]
-        verified_site = model is not None and has_verified_go_site(model)
+        verified_site = site_source in ("radar", "manual")
         evidence = (go_iid or {}).get("sync_evidence") or {}
         retained = (go_iid or {}).get("retained_state") or {}
         display_period = _state.get_authoritative_display_period_s(iid)
@@ -2351,7 +2322,7 @@ def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
                 # Sync health — None when no sync state yet
                 "sync": None,
             }
-            entry["localiser"]["verified"] = has_verified_go_site(model)
+            entry["localiser"]["verified"] = entry["localiser"]["source"] in ("radar", "manual")
             if sync is not None or go_sync is not None or contract is not None or retained is not None:
                 population_fresh = sync is not None
                 if sync is not None and sync.population_fit_last_observation_ts is not None:
@@ -2443,7 +2414,7 @@ def _radar_live_signature(state: "RadarState" | None) -> tuple:
                 model.period_s,
                 model.verified_period_s,
                 model.last_updated,
-                model.fm_lat, model.fm_lon, has_verified_go_site(model),
+                model.fm_lat, model.fm_lon,
                 # Operator-set fields and status, which the payload carries too
                 model.status, model.manual_lat, model.manual_lon, model.manual_note, model.unresolvable_reason,
                 contract.get("period_source"), contract.get("period_authority"), contract.get("phase_authority"),

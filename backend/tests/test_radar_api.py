@@ -1462,12 +1462,10 @@ def test_get_radar_map_uses_authoritative_display_position():
         radar_api._state = prior_state
 
     features = {feature["properties"]["iid"]: feature for feature in payload["features"]}
-    assert set(features) == {7, 8}
+    assert set(features) == {7}, "8 has only a saved frame-solver site, no longer a position"
     assert features[7]["geometry"]["coordinates"] == [-0.141, 51.501]
     assert features[7]["properties"]["source"] == "manual"
     assert features[7]["properties"]["manual_note"] == "Visual confirmation"
-    assert features[8]["geometry"]["coordinates"] == [-3.0, 53.0]
-    assert features[8]["properties"]["source"] == "fm"
 
 
 def test_get_iid_location_prefers_manual_when_locked():
@@ -1498,7 +1496,7 @@ def test_get_iid_location_prefers_manual_when_locked():
     assert payload["display_source"] == "manual"
 
 
-def test_get_iid_location_reports_the_frame_solver_site():
+def test_get_iid_location_ignores_a_saved_frame_solver_site():
     state = RadarState()
     state._models = {
         32: RadarIID(
@@ -1518,8 +1516,8 @@ def test_get_iid_location_reports_the_frame_solver_site():
     finally:
         radar_api._state = prior_state
 
-    assert payload["source"] == "fm"
-    assert payload["cep_m"] == 1200.0
+    assert payload["status"] == "NOT_LOCALISED"
+    assert "lat" not in payload
 
 
 def test_get_iid_fm_diagnostics_includes_last_run_status():
@@ -1606,7 +1604,7 @@ def test_get_iid_inscribed_angle_and_forward_model_evidence_returns_geometry_lay
     }
 
 
-def test_radar_live_state_shows_verified_site_and_rate_without_phase():
+def test_radar_live_state_shows_verified_rate_without_phase():
     state = RadarState()
     state.load_from_db([{
         "iid": 61, "period_s": 4.0, "verified_period_s": 4.001,
@@ -1617,8 +1615,8 @@ def test_radar_live_state_shows_verified_site_and_rate_without_phase():
     }])
 
     row = radar_api.build_radar_live_state_payload(state)["iids"][0]
-    assert row["localiser"]["valid"] is True
-    assert row["localiser"]["verified"] is True
+    assert row["localiser"]["valid"] is False, "a saved frame-solver site is no longer a position"
+    assert row["localiser"]["verified"] is False
     assert row["period_s"] == 4.001
     assert row["sync"]["effective_period_s"] == 4.001
     assert row["sync"]["period_source"] == "go_refined_retained"

@@ -619,26 +619,6 @@ def test_reset_all_clears_sync_refinement_state():
     assert state._df11_residual_events_by_iid == {}
     assert reset_iids == [7]
 
-    state.update_forward_model_from_go({
-        "i": 7,
-        "ca": True,
-        "la": 51.5,
-        "lo": -0.2,
-        "cep": 700.0,
-        "ci": 8,
-        "ts": time.time(),
-        "v": True,
-        "q": "accepted",
-        "ce": 401,
-        "se": 2,
-        "va": time.time(),
-        "fs": True,
-    })
-    restored = state.get_rotation_model(7)
-    assert restored is not None
-    assert restored.fm_valid is False
-    assert restored.fm_lat is None
-
 
 def test_detect_bursts_with_signals_refines_beam_center_toward_stronger_replies():
     bursts = detect_bursts_with_signals([
@@ -10165,145 +10145,6 @@ def test_live_sync_state_to_dict_includes_exclusion_counters_from_dataclass():
     assert payload["last_update_epoch_excluded_outside_window"] == 0
 
 
-def test_go_fm_unavailable_state_preserves_verified_centroid():
-    state = RadarState()
-    state.update_forward_model_from_go({
-        "i": 23,
-        "ca": True,
-        "la": 51.501,
-        "lo": -0.141,
-        "cep": 850.0,
-        "ci": 7,
-        "ts": 1_700_000_000.0,
-        "v": True,
-        "q": "accepted",
-        "ce": 101,
-        "se": 1,
-        "va": time.time() - 600.0,
-        "iw": 45.0,
-        "fs": True,
-    })
-
-    model = state.get_rotation_model(23)
-    assert model is not None
-    assert model.fm_lat == pytest.approx(51.501)
-    assert model.fm_lon == pytest.approx(-0.141)
-    assert model.fm_cep_m == pytest.approx(850.0)
-    assert model.fm_source == "go_frame_accumulation"
-    assert model.fm_n_observations == 7
-    assert len(model.fm_convergence_history) == 1
-
-    state.update_forward_model_from_go({
-        "i": 23,
-        "ca": False,
-        "ci": 0,
-        "ts": 1_700_000_005.0,
-        "v": False,
-        "q": "unavailable",
-        "ce": 101,
-        "se": 1,
-        "fs": False,
-        "frr": "no valid centroid",
-    })
-
-    model = state.get_rotation_model(23)
-    assert model is not None
-    assert model.fm_lat == pytest.approx(51.501)
-    assert model.fm_lon == pytest.approx(-0.141)
-    assert model.fm_cep_m == pytest.approx(850.0)
-    assert model.fm_source == "go_frame_accumulation"
-    assert model.fm_n_observations == 7
-    assert len(model.fm_convergence_history) == 1
-    assert model.fm_last_run["success"] is False
-    assert model.fm_last_run["reason"] == "no valid centroid"
-
-
-def test_go_verified_fm_remains_authoritative_during_silence():
-    state = RadarState()
-    state.update_forward_model_from_go({
-        "i": 24,
-        "ca": True,
-        "la": 51.501,
-        "lo": -0.141,
-        "cep": 850.0,
-        "ci": 7,
-        "ts": 1_700_000_000.0,
-        "v": True,
-        "q": "accepted",
-        "ce": 102,
-        "se": 1,
-        "va": time.time() - 600.0,
-        "fs": True,
-    })
-    state.update_forward_model_from_go({
-        "i": 24,
-        "ca": False,
-        "ci": 0,
-        "ts": 1_700_000_005.0,
-        "v": False,
-        "q": "unavailable",
-        "ce": 102,
-        "se": 1,
-        "fs": False,
-    })
-
-    position = sweep._get_authoritative_radar_position(
-        state.get_rotation_model(24)
-    )
-    assert position["source"] == "fm"
-    assert position["lat"] == pytest.approx(51.501)
-    assert position["lon"] == pytest.approx(-0.141)
-    assert position["cep_m"] == pytest.approx(850.0)
-    assert position["valid"] is True
-    assert position["authority_eligible"] is True
-
-
-def test_fm_reset_invalidates_the_site_and_rejects_retired_go_epoch():
-    state = RadarState()
-    reset_iids = []
-    state.radar_core_reset_sink = lambda iid: reset_iids.append(iid) or True
-    state._models[25] = RadarIID(
-        iid=25,
-        fm_lat=51.5,
-        fm_lon=-0.1,
-        fm_cep_m=700.0,
-        fm_updated_ts=time.time(),
-        fm_valid=True,
-        fm_quality="accepted",
-        fm_config_epoch=301,
-        fm_solve_epoch=4,
-        position_config_epoch=301,
-    )
-
-    assert state.reset_forward_model(25) is True
-    model = state.get_rotation_model(25)
-    assert model is not None
-    assert model.fm_valid is False
-    assert reset_iids == [25]
-
-    state.update_forward_model_from_go({
-        "i": 25,
-        "ca": True,
-        "la": 52.0,
-        "lo": -1.0,
-        "cep": 500.0,
-        "ci": 9,
-        "ts": time.time(),
-        "v": True,
-        "q": "accepted",
-        "ce": 301,
-        "se": 5,
-        "va": time.time(),
-        "fs": True,
-    })
-
-    model = state.get_rotation_model(25)
-    assert model is not None
-    assert model.fm_valid is False
-    assert model.fm_lat is None
-    assert model.fm_provenance["epoch_current"] is False
-
-
 def test_verified_rate_survives_unavailable_phase_and_reset_discards_it():
     state = RadarState()
     contract = _operational_iid_contract(iid=61, revision=1)
@@ -10321,25 +10162,6 @@ def test_verified_rate_survives_unavailable_phase_and_reset_discards_it():
     }
     assert state.reset_iid(61)
     assert state.go_verified_model_configs() == {}
-
-
-def test_go_family_change_discards_durable_model_and_retires_old_epoch():
-    state = RadarState()
-    state.load_from_db([{
-        "iid": 61, "period_s": 4.0, "verified_period_s": 4.001,
-        "fm_lat": 50.506, "fm_lon": -2.523, "fm_cep_m": 136.0,
-        "fm_updated_ts": 1234.0, "fm_valid": True, "fm_quality": "accepted",
-        "fm_source": "go_frame_accumulation", "fm_config_epoch": 21,
-        "fm_solve_epoch": 2, "fm_provenance": {"engine": "go_radar_core"},
-    }])
-    state.update_forward_model_from_go({"i": 61, "ce": 22, "v": False, "q": "family_changed"})
-    state.update_forward_model_from_go({
-        "i": 61, "ce": 21, "se": 3, "v": True, "ca": True, "q": "accepted",
-        "la": 50.506, "lo": -2.523, "cep": 136.0, "va": 1235.0,
-    })
-
-    assert state.go_verified_model_configs() == {"IID_VERIFIED_MODEL:61": {"base_period_s": 4.0}}
-    assert state.get_rotation_model(61).fm_retired_config_epoch == 21
 
 
 def test_go_refined_serialization_preserves_snapshot_period_pair(caplog):

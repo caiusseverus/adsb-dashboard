@@ -10,7 +10,6 @@ RadarPositionSource = Literal[
     "none",
     "radar",   # the place of the radar the code's timing follows, from the radar list
     "manual",  # the code's own pin, where no listed radar gives a place
-    "fm",      # the frame solver: only where neither of the above exists
 ]
 
 
@@ -99,23 +98,6 @@ def _explicit_config_epoch(model: Any, field: str) -> int | None:
         return None
 
 
-def has_verified_go_site(model: Any) -> bool:
-    """Recognize an accepted Go solve which remains usable through quiet periods."""
-    epoch = _explicit_config_epoch(model, "fm_config_epoch")
-    return bool(
-        getattr(model, "fm_valid", False)
-        and getattr(model, "fm_quality", None) == "accepted"
-        and getattr(model, "fm_source", None) == "go_frame_accumulation"
-        and (getattr(model, "fm_provenance", None) or {}).get("engine") == "go_radar_core"
-        and _valid_coordinates(getattr(model, "fm_lat", None), getattr(model, "fm_lon", None)) is not None
-        and _optional_cep(getattr(model, "fm_cep_m", None)) is not None
-        and int(getattr(model, "fm_solve_epoch", 0) or 0) > 0
-        and epoch is not None
-        and epoch > 0
-        and epoch != _explicit_config_epoch(model, "fm_retired_config_epoch")
-    )
-
-
 def _none_position(reason: str = "unavailable") -> RadarPosition:
     return RadarPosition(
         source="none",
@@ -134,19 +116,10 @@ class RadarPositionResolver:
     """Canonical radar-position candidate builder and authority selector.
 
     A code's position is that of the radar its timing follows, from the radar list (its pin, or its
-    fits where they override the pin or it has none); else the code's own pin; else the frame solver.
+    fits where they override the pin or it has none); else the code's own pin; else none.
     """
 
-    def __init__(
-        self,
-        *,
-        fm_max_age_s: float = 120.0,
-        future_clock_skew_s: float = 5.0,
-        now_fn: Callable[[], float] = time.time,
-    ) -> None:
-        self._fm_max_age_s = fm_max_age_s
-        self._future_clock_skew_s = future_clock_skew_s
-        self._now_fn = now_fn
+    def __init__(self) -> None:
         self.radar_place: Callable[[int], Mapping[str, Any] | None] | None = None
 
     def _listed(self, model: Any) -> RadarPosition | None:
@@ -173,67 +146,6 @@ class RadarPositionResolver:
                 "radar_period_s": place.get("period_s"),
             },
         )
-
-    def _fm_eligibility(self, model: Any) -> tuple[bool, str | None]:
-        if not bool(getattr(model, "fm_valid", False)):
-            return False, "solver_invalid"
-        quality = str(getattr(model, "fm_quality", "") or "")
-        if quality not in {"accepted", "operational"}:
-            return False, "quality_ineligible"
-        updated_at = _optional_timestamp(getattr(model, "fm_updated_ts", None))
-        if updated_at is None:
-            return False, "missing_updated_at"
-        age_s = self._now_fn() - updated_at
-        if age_s < -self._future_clock_skew_s:
-            return False, "future_updated_at"
-        if age_s > self._fm_max_age_s and not has_verified_go_site(model):
-            return False, "stale"
-        config_epoch = _explicit_config_epoch(model, "fm_config_epoch")
-        current_epoch = _config_epoch(model, "position")
-        if config_epoch is None or current_epoch is None or config_epoch != current_epoch:
-            return False, "config_epoch_mismatch"
-        if int(getattr(model, "fm_solve_epoch", 0) or 0) <= 0:
-            return False, "missing_solve_epoch"
-        return True, None
-
-    def candidates(self, model: Any) -> tuple[RadarPosition, ...]:
-        if model is None:
-            return ()
-
-        candidates: list[RadarPosition] = []
-
-        fm_coordinates = _valid_coordinates(
-            getattr(model, "fm_lat", None),
-            getattr(model, "fm_lon", None),
-        )
-        if fm_coordinates is not None:
-            fm_valid, invalid_reason = self._fm_eligibility(model)
-            provenance = dict(getattr(model, "fm_provenance", None) or {})
-            provenance.update({
-                "method": "forward_model",
-                "solver_source": getattr(model, "fm_source", None),
-                "n_observations": int(getattr(model, "fm_n_observations", 0) or 0),
-                "solve_epoch": int(getattr(model, "fm_solve_epoch", 0) or 0),
-            })
-            if invalid_reason is not None:
-                provenance["ineligible_reason"] = invalid_reason
-            candidates.append(RadarPosition(
-                source="fm",
-                lat=fm_coordinates[0],
-                lon=fm_coordinates[1],
-                cep_m=_optional_cep(getattr(model, "fm_cep_m", None)),
-                updated_at=_optional_timestamp(getattr(model, "fm_updated_ts", None)),
-                config_epoch=_explicit_config_epoch(model, "fm_config_epoch"),
-                valid=fm_valid,
-                quality=str(getattr(model, "fm_quality", None) or "unavailable"),
-                provenance=provenance,
-            ))
-
-        candidates.sort(key=lambda candidate: (
-            candidate.cep_m is None,
-            candidate.cep_m if candidate.cep_m is not None else math.inf,
-        ))
-        return tuple(candidates)
 
     def resolve(self, model: Any) -> RadarPosition:
         if model is None:
@@ -268,8 +180,7 @@ class RadarPositionResolver:
                 },
             )
 
-        candidates = tuple(candidate for candidate in self.candidates(model) if candidate.valid)
-        return candidates[0] if candidates else _none_position()
+        return _none_position()
 
 
 _resolver = RadarPositionResolver()
@@ -278,10 +189,6 @@ _resolver = RadarPositionResolver()
 def set_radar_place_source(radar_place: Callable[[int], Mapping[str, Any] | None] | None) -> None:
     """main.py: where each code's radar is, from the radar list (``OriginUpdates.place``)."""
     _resolver.radar_place = radar_place
-
-
-def get_radar_position_candidates(model: Any) -> tuple[RadarPosition, ...]:
-    return _resolver.candidates(model)
 
 
 def resolve_radar_position(model: Any) -> RadarPosition:
