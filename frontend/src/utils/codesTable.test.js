@@ -44,18 +44,21 @@ test('lists the pulse spacing of each found radar', () => {
 
 test('says where the radar search stands on a code', () => {
   const now = 1_800_000_000
+  const overall = { min_bursts: 1000, min_span_s: 600 }
   const search = (fields = {}) => code({ search: { state: 'waiting', bursts: 2200, span_s: 1800, due_in_s: 1500, place: 0, settled: false, pending_fits: 0, last: null, ...fields } })
-  assert.equal(describeSearch(code(), 1000, now).text, '—')
-  assert.equal(describeSearch(search({ state: 'gathering', bursts: 410 }), 1000, now).text, 'Gathering 410 / 1000')
-  assert.equal(describeSearch(search({ state: 'due', place: 3 }), 1000, now).text, 'Queued #3')
-  assert.equal(describeSearch(search({ state: 'searching' }), 1000, now).text, 'Searching')
-  assert.equal(describeSearch(search({ state: 'fitting', pending_fits: 2 }), 1000, now).text, 'Fitting · 2 left')
-  assert.equal(describeSearch(search(), 1000, now).text, 'Waiting · next in 25 min')
-  const settled = describeSearch(search({ settled: true, due_in_s: 9000 }), 1000, now)
+  assert.equal(describeSearch(code(), overall, now).text, '—')
+  assert.equal(describeSearch(search({ state: 'gathering', bursts: 410 }), overall, now).text, 'Gathering 410 / 1000')
+  assert.equal(describeSearch(search({ state: 'gathering', bursts: 2400, span_s: 250 }), overall, now).text, 'Gathering · 4 of 10 min')
+  assert.equal(describeSearch(search({ state: 'gathering', bursts: 410 }), null, now).text, 'Gathering 410')
+  assert.equal(describeSearch(search({ state: 'due', place: 3 }), overall, now).text, 'Queued #3')
+  assert.equal(describeSearch(search({ state: 'searching' }), overall, now).text, 'Searching')
+  assert.equal(describeSearch(search({ state: 'fitting', pending_fits: 2 }), overall, now).text, 'Fitting · 2 left')
+  assert.equal(describeSearch(search(), overall, now).text, 'Waiting · next in 25 min')
+  const settled = describeSearch(search({ settled: true, due_in_s: 9000 }), overall, now)
   assert.equal(settled.text, 'Settled · next in 2 h 30 min')
   assert.match(settled.title, /every 3 h/)
   const last = { ts: now - 300, bursts: 2190, found: [{ period_s: 3.9312, outcome: 'usable' }, { period_s: 5.008, outcome: 'not usable' }] }
-  const title = describeSearch(search({ last }), 1000, now).title
+  const title = describeSearch(search({ last }), overall, now).title
   assert.match(title, /2200 bursts held, over the last 30 min/)
   assert.match(title, /Last search 5 min ago on 2190 bursts: 3.931 s \(usable\), 5.008 s \(not usable\)/)
 })

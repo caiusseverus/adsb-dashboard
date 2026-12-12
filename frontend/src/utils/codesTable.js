@@ -51,8 +51,11 @@ function duration(seconds) {
 }
 
 // Where the radar search stands on a code: gathering bursts, queued, searching,
-// fitting, or waiting for its next search. The title has the detail.
-export function describeSearch(code, minBursts, now) {
+// fitting, or waiting for its next search. The title has the detail. overall
+// is the search as a whole: the bursts, and how far back, a code needs.
+export function describeSearch(code, overall, now) {
+  const minBursts = overall?.min_bursts
+  const minSpan = overall?.min_span_s
   const search = code.search
   if (!search) return { text: '—', tone: 'none', title: 'The radar search has not reported this code' }
   const lines = [`${search.bursts} bursts held, over the last ${duration(search.span_s)}`]
@@ -67,6 +70,10 @@ export function describeSearch(code, minBursts, now) {
   const title = lines.join('\n')
   switch (search.state) {
     case 'gathering':
+      // Enough bursts, but not yet over enough time to fit.
+      if (minBursts && minSpan && search.bursts >= minBursts) {
+        return { text: `Gathering · ${Math.floor(search.span_s / 60)} of ${Math.round(minSpan / 60)} min`, tone: 'none', title }
+      }
       return { text: `Gathering ${search.bursts}${minBursts ? ` / ${minBursts}` : ''}`, tone: 'none', title }
     case 'due':
       return { text: search.place ? `Queued #${search.place}` : 'Queued', tone: 'warn', title }
