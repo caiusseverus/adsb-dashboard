@@ -223,7 +223,7 @@ export default function App() {
         {tab === 'history' && <HistoryPage snapshot={snapshot} />}
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey} />}
         {tab === 'receiver' && <ReceiverPage snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
-        {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} />}
+        {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
         {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}
         {tab === 'flow' && <FlowMapPage />}
