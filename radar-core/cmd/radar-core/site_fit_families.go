@@ -150,6 +150,13 @@ type familyShadow struct {
 	known   map[uint8]knownRadars
 	settled map[uint8]bool
 	cpu     hostCPU // touched only by run
+	// Where the search stands, for the Codes panel; see search_status.go.
+	pending    map[uint8]int // fits queued, by code
+	last       map[uint8]*lastSearch
+	work       searchWork
+	idleFactor float64
+	freeCPU    float64
+	sendStatus func(*protocol.SearchStatus)
 }
 
 type familyRecord struct {
@@ -192,6 +199,7 @@ func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 	return &familyShadow{
 		path: path, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
 		known: map[uint8]knownRadars{}, settled: map[uint8]bool{}, cpu: hostCPU{path: "/proc/stat"},
+		pending: map[uint8]int{}, last: map[uint8]*lastSearch{}, idleFactor: siteFitIdleFactor, freeCPU: -1,
 	}
 }
 
@@ -426,18 +434,27 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	s.settleLocked(iid, periods, now)
 	s.mu.Unlock()
 	queued := make([]bool, len(families))
+	outcomes := make([]string, len(families))
+	var jobs []familyJob
 	for i, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
+		outcomes[i] = "found"
 		if s.path == "" {
 			continue
 		}
 		job, skipped := newFamilyJob(iid, generation, family, obs, kept, rx, false)
 		if skipped != "" {
 			record.Skipped = append(record.Skipped, skipped)
+			outcomes[i] = skipped
 			continue
 		}
-		s.queue = append(s.queue, job)
+		jobs = append(jobs, job)
 		queued[i] = true
+		outcomes[i] = "queued"
+	}
+	s.searched(iid, now, total, periods, outcomes)
+	for _, job := range jobs {
+		s.enqueue(job)
 	}
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
@@ -489,6 +506,8 @@ func (s *familyShadow) current(job familyJob) bool {
 // fit evaluates one job and logs it, unless the IID was cleared meanwhile.
 func (s *familyShadow) fit(job familyJob) {
 	started := time.Now()
+	outcome := "no fit"
+	defer func() { s.fitted(job, outcome) }()
 	result, ok := sitefit.Evaluate(job.sweeps)
 	if !ok || !s.current(job) {
 		return
@@ -527,7 +546,9 @@ func (s *familyShadow) fit(job familyJob) {
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
+	outcome = map[bool]string{true: "usable", false: "not usable"}[result.Usable]
 	if record.SameAsParent {
+		outcome = "same radar"
 		return // the radar it was split from, already reported
 	}
 	if s.send != nil && result.Usable {
@@ -589,7 +610,12 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 		}
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, obs, kept, job.rx, true); skipped == "" {
 			next.parent = [2]float64{placed.Lat, placed.Lon}
-			s.queue = append(s.queue, next)
+			s.enqueue(next)
+			s.mu.Lock()
+			if last := s.last[job.iid]; last != nil {
+				last.set(next.period, "queued")
+			}
+			s.mu.Unlock()
 			found = append(found, family.PeriodS)
 		}
 	}
@@ -603,6 +629,8 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 	if len(s.queue) > 0 {
 		job := s.queue[0]
 		s.queue = s.queue[1:]
+		s.working(job.iid, true)
+		defer s.done()
 		s.fit(job)
 		return time.Since(started)
 	}
@@ -614,6 +642,8 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 	if !ok {
 		return 0
 	}
+	s.working(iid, false)
+	defer s.done()
 	s.prepare(iid, [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}, now)
 	return time.Since(started)
 }
@@ -629,7 +659,10 @@ func (s *familyShadow) run(stop <-chan struct{}) {
 		}
 		wait = siteFitPoll
 		if took := s.step(time.Now()); took > 0 {
-			wait = max(wait, time.Duration(searchIdleFactor(s.cpu.freeShare())*float64(took)))
+			free, known := s.cpu.freeShare()
+			factor := searchIdleFactor(free, known)
+			s.pace(factor, free, known)
+			wait = max(wait, time.Duration(factor*float64(took)))
 		}
 	}
 }

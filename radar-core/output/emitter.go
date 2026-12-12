@@ -395,6 +395,9 @@ func (w *Writer) SendRadarFingerprint(msg *protocol.RadarFingerprint) { w.Send(m
 // SendRadarSync writes a RadarSync message (no-op if not connected).
 func (w *Writer) SendRadarSync(msg *protocol.RadarSync) { w.Send(msg) }
 
+// SendSearchStatus writes a SearchStatus message (no-op if not connected).
+func (w *Writer) SendSearchStatus(msg *protocol.SearchStatus) { w.Send(msg) }
+
 // SendSnapshotResp is a typed convenience wrapper.
 func (w *Writer) SendSnapshotResp(msg *protocol.SnapshotResp) { w.Send(msg) }
 
@@ -1268,6 +1271,8 @@ func messageTypeLabel(msg interface{}) string {
 		return "RADAR_FINGERPRINT"
 	case *protocol.RadarSync:
 		return "RADAR_SYNC"
+	case *protocol.SearchStatus:
+		return "SEARCH_STATUS"
 	case *protocol.FMState:
 		return "FM_STATE"
 	case *protocol.RadarEvent:
