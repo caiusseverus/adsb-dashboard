@@ -4,6 +4,7 @@ All DB calls are dispatched via asyncio.to_thread() to avoid blocking the event 
 """
 
 import asyncio
+from datetime import date, datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Response
 
@@ -34,6 +35,12 @@ _NOTABLE_SORT_COLS = {
 }
 
 _VALID_BUCKETS = {15, 60}
+
+
+@router.get("/profile")
+async def traffic_profile(day: date) -> list[dict]:
+    start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp())
+    return await asyncio.to_thread(stats_db.query_traffic_profile, start)
 
 
 @router.get("/heatmap")

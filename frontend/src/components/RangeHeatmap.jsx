@@ -1,3 +1,4 @@
+import { useHistoryData } from './useHistoryData'
 import { useEffect, useRef, useState } from 'react'
 import styles from './RangeHeatmap.module.css'
 import { useOnceVisible } from '../hooks/useOnceVisible'
@@ -109,7 +110,7 @@ function drawHeatmap(canvas, data, ceilNm) {
   for (let ts = firstHourTs; ts <= min_ts + W * 60; ts += 3600) {
     const m = (ts - min_ts) / 60
     if (m < 0 || m >= W) continue
-    const label = new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const label = new Date(ts * 1000).toISOString().slice(11, 16)
     ctx.fillStyle = '#30363d'
     ctx.fillRect(m, H, 1, 4)
     ctx.fillStyle = '#484f58'
@@ -121,46 +122,20 @@ export default function RangeHeatmap() {
   const [sectionRef, visible] = useOnceVisible()
   const yAxisRef   = useRef(null)
   const heatmapRef = useRef(null)
-  const dataRef    = useRef(null)
 
-  const [hours,    setHours]    = useState(24)
+  const [hours, setHours] = useState(24)
   const [extended, setExtended] = useState(false)
-  const [loading,  setLoading]  = useState(true)
-  const [error,    setError]    = useState(null)
-
-  const extendedCeil = dataRef.current?.max_range_observed
-    ? Math.max(300, Math.ceil(dataRef.current.max_range_observed / 25) * 25)
-    : 350
+  const { data, loading, error, retry } = useHistoryData(
+    visible ? `/api/history/range_heatmap?hours=${hours}` : null, true)
+  const max = data?.max_range_observed ?? 0
+  const extendedCeil = Math.max(300, Math.ceil((max + 1) / 25) * 25)
   const ceilNm = extended ? extendedCeil : NORMAL_CEIL_NM
 
-  // Re-render when ceiling changes (no fetch needed)
   useEffect(() => {
-    if (!dataRef.current) return
-    if (yAxisRef.current)   drawYAxis(yAxisRef.current, ceilNm)
-    if (heatmapRef.current) drawHeatmap(heatmapRef.current, dataRef.current, ceilNm)
-  }, [ceilNm])
-
-  // Start on first visibility and reload when hours changes.
-  useEffect(() => {
-    if (!visible) return
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-
-    fetch(`/api/history/range_heatmap?hours=${hours}`)
-      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(data => {
-        if (cancelled) return
-        dataRef.current = data
-        setLoading(false)
-        if (yAxisRef.current)   drawYAxis(yAxisRef.current, ceilNm)
-        if (heatmapRef.current) drawHeatmap(heatmapRef.current, data, ceilNm)
-      })
-      .catch(e => { if (!cancelled) { setLoading(false); setError(e.message) } })
-
-    return () => { cancelled = true }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hours, visible])
+    if (!data?.cells.length) return
+    drawYAxis(yAxisRef.current, ceilNm)
+    drawHeatmap(heatmapRef.current, data, ceilNm)
+  }, [data, ceilNm])
 
   return (
     <section className={styles.section} ref={sectionRef}>
@@ -185,15 +160,16 @@ export default function RangeHeatmap() {
         </div>
       </div>
       <p className={styles.subtitle}>
-        Aircraft count per 1 nm range band per minute — 1 px = 1 min × 1 nm, newest on right
-        {extended && dataRef.current?.max_range_observed > 0 &&
+        Aircraft count per 1 nm range band per minute · UTC · newest on right
+        {extended && max > 0 &&
           ` · ceiling ${extendedCeil} nm`}
       </p>
 
-      {error   && <div className={styles.status}>Error: {error}</div>}
+      {error   && <div className={styles.status}>Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>}
       {visible && loading && !error && <div className={styles.status}>Loading…</div>}
 
-      <div className={styles.chartWrap}>
+      {data?.cells.length === 0 && <div className={styles.status}>No observations in this interval.</div>}
+      <div className={styles.chartWrap} style={{ display: data?.cells.length ? undefined : 'none' }}>
         <canvas
           ref={yAxisRef}
           width={YAXIS_W}

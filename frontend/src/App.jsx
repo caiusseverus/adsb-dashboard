@@ -8,6 +8,7 @@ import styles from './App.module.css'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
 // Recharts) are only fetched when the user first visits that tab.
+const ReplayMap = lazy(() => import('./pages/ReplayMap'))
 const HistoryPage        = lazy(() => import('./pages/HistoryPage'))
 const ReceiverPage       = lazy(() => import('./pages/ReceiverPage'))
 const TimingPage         = lazy(() => import('./pages/TimingPage'))
@@ -35,6 +36,16 @@ export default function App() {
   const [snapshot, setSnapshot] = useState(null)
   const [connected, setConnected] = useState(false)
   const [tab, setTab] = useState('live')
+  const [historyWindow, setHistoryWindow] = useState(null)
+  const [replay, setReplay] = useState(null)
+
+  const openReplay = useCallback((period) => {
+    setSelectedIcao(null)
+    setSelectedVisitTs(null)
+    setReplay(period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 })
+    setTab('map')
+  }, [])
+
   const [selectedIcao, setSelectedIcao] = useState(null)
   const [selectedVisitTs, setSelectedVisitTs] = useState(null)
   const [coverageIcao, setCoverageIcao] = useState('')
@@ -133,7 +144,7 @@ export default function App() {
           >Sky</button>
           <button
             className={tab === 'map' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('map')}
+            onClick={() => { setReplay(null); setTab('map') }}
           >Map</button>
           <button
             className={tab === 'history' ? styles.tabActive : styles.tab}
@@ -195,7 +206,7 @@ export default function App() {
           >Settings</button>
         </nav>
         <span className={connected ? styles.live : styles.offline}>
-          {connected ? '● Live' : '○ Reconnecting…'}
+          {tab === 'map' && replay ? 'Replay' : connected ? '● Live' : '○ Reconnecting…'}
         </span>
       </header>
 
@@ -219,8 +230,10 @@ export default function App() {
       )}
 
       <Suspense fallback={null}>
-        {tab === 'map' && <MapPage snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos} />}
-        {tab === 'history' && <HistoryPage snapshot={snapshot} />}
+        {tab === 'map' && replay && <ReplayMap window={replay} receiver={receiverPos}
+          onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
+        {tab === 'map' && !replay && <MapPage onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos} />}
+        {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey} />}
         {tab === 'receiver' && <ReceiverPage snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
