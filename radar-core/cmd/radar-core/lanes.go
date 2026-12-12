@@ -153,11 +153,11 @@ func (e *engine) feedLaneBurst(lane *radarLane, f *burst.FiredBurst, activeAircr
 // beamOffDeg is how far an aircraft at bearingDeg from a state's radar is from
 // where that radar's beam pointed at arrivalUS; infinite without usable sync.
 func beamOffDeg(s *iid.IIDState, bearingDeg, arrivalUS float64) float64 {
-	_, usable, periodS, epochUS, offsetDeg, _, _, _, _, _, _ := s.SyncProtocolSnapshot()
-	if !usable || periodS == nil || epochUS == nil || offsetDeg == nil || *periodS <= 0 {
+	periodS, epochUS, offsetDeg, _, ok := s.BeamPhase()
+	if !ok {
 		return math.Inf(1)
 	}
-	predicted := *offsetDeg + 360*(arrivalUS-*epochUS)/(*periodS*1e6)
+	predicted := offsetDeg + 360*(arrivalUS-epochUS)/(periodS*1e6)
 	return math.Abs(math.Remainder(bearingDeg-predicted, 360))
 }
 
@@ -311,7 +311,12 @@ func (e *engine) analyseLanes(now time.Time) {
 func radarSync(s *iid.IIDState, radarID int64, main bool, now time.Time) *protocol.RadarSync {
 	present, usable, periodS, epochUS, offsetDeg, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
 	if main {
-		usable = usable && s.SyncTight()
+		// The code's own radar reports the beam its frames are timed with.
+		if p, e, o, population, ok := s.BeamPhase(); ok && (population || s.SyncTight()) {
+			usable, periodS, epochUS, offsetDeg = true, &p, &e, &o
+		} else {
+			usable = false
+		}
 	} else {
 		usable = laneUsable(s)
 	}

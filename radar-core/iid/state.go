@@ -1508,7 +1508,8 @@ func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {
 		out.SyncNRejectedFrames = s.Sync.NRejectedFrames
 		out.SyncLastUpdatedUnix = float64(s.Sync.LastUpdated.UnixNano()) / 1e9
 		out.SyncUsable = s.Sync.refreshSyncUsableDiagnosticsLocked() && s.Sync.tightLocked()
-		if phase := &s.Sync.populationPhase; phase.active(s.Sync.verifiedPeriodS, nowS) && s.BasePeriodS != nil {
+		if phase := &s.Sync.populationPhase; phase.active(s.Sync.verifiedPeriodS, nowS) && s.BasePeriodS != nil &&
+			!s.Sync.populationPhaseOverriddenLocked(s.Sync.verifiedPeriodS, nowS, true) {
 			out.VerifiedPopulationPhase = true
 			out.VerifiedSparsePhase = phase.sparse
 			out.SyncPhaseEpochUS = phase.verifiedEpochUS
