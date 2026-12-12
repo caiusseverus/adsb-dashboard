@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { describeOffset, median, niceTicks, periodPpm, scatterExtentKm } from '../utils/radarDetail'
+import {
+  beamIsUncertain, describeBeam, describeOffset, describePeaks, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+} from '../utils/radarDetail'
 import { formatAgo, formatKm, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -134,6 +136,40 @@ function FitHistory({ title, points, format, zero = false }) {
   )
 }
 
+function Fingerprint({ fp, now }) {
+  if (!fp) {
+    return (
+      <>
+        <dt>Pulses</dt>
+        <dd className={styles.detailMuted}>Not reported yet: the worker sends them after each period search.</dd>
+      </>
+    )
+  }
+  const stagger = staggerPeaks(fp)
+  return (
+    <>
+      <dt title="The commonest time between one aircraft's replies. 'Above chance' is the share of gaps at its multiples, less what chance would put there; short spacings score lower even when every gap fits">Pulse spacing</dt>
+      <dd>
+        {describeSpacing(fp)}
+        {fp.above_chance != null && <span className={styles.detailMuted}> · fits {Math.round(fp.above_chance * 100)} % of gaps above chance</span>}
+        {fp.steady === false && <span style={{ color: '#d29922' }}> · was {fp.previous_spacing_ms.toFixed(2)} ms last search</span>}
+        {fp.steady === true && <span className={styles.detailMuted}> · same as last search</span>}
+      </dd>
+      <dt title="The most common gaps between replies and their share; whole multiples of the spacing are missed replies">Common gaps</dt>
+      <dd>
+        {describePeaks(fp) ?? '—'}
+        {stagger.length > 0 && <span style={{ color: '#d29922' }}> · not all multiples of the spacing: it may stagger, or another radar is mixed in</span>}
+      </dd>
+      <dt title="Median replies per burst. The beam span is the turn covered by a long burst (90th percentile of bursts with three or more replies): replies from beyond the antenna's half-power width widen it, and a second radar mixed in can inflate it">Bursts</dt>
+      <dd>
+        median {fp.replies_per_burst} replies · {describeBeam(fp) ?? 'too few long bursts to measure the beam'}
+        {beamIsUncertain(fp) && <span style={{ color: '#d29922' }}> · few bursts, uncertain</span>}
+        <span className={styles.detailMuted}> · {fp.bursts} bursts, {fp.gaps} gaps · {formatAgo(fp.ts, now)}</span>
+      </dd>
+    </>
+  )
+}
+
 export default function RadarDetail({ radarId, refreshKey, onClose }) {
   const { detail, failed } = useRadarDetail(radarId, refreshKey)
   if (failed && !detail) return <div className={styles.error} role="status">This radar's detail could not be loaded.</div>
@@ -184,6 +220,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
         </dd>
         <dt>Fits</dt>
         <dd>{detail.fits} in all, the last {recent.length} shown · median {Math.round(bursts)} bursts each · last {formatAgo(detail.last_seen, now)}</dd>
+        <Fingerprint fp={detail.fingerprint} now={now} />
       </dl>
       <div className={styles.detailCharts}>
         <FitScatter detail={detail} />
@@ -203,8 +240,8 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
         </div>
       </div>
       <p className={styles.detailMuted}>
-        Only searches that gave a usable fit reach this page, so gaps are searches that did not. Pulse, jitter and
-        coverage views need the worker to report more per radar; they come later.
+        Only searches that gave a usable fit reach this page, so gaps are searches that did not. The pulse figures
+        come from the bursts that fit this radar's period and no other, in the latest search.
       </p>
     </section>
   )

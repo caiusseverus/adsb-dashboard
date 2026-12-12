@@ -46,3 +46,41 @@ export function niceTicks(min, max, count = 4) {
   for (let value = first; value < max + step * 0.999; value += step) ticks.push(Number(value.toPrecision(12)))
   return ticks
 }
+
+// --- Fingerprint: what a radar's replies look like, from the worker's latest period search.
+
+const MULTIPLE_TOLERANCE = 0.02 // a gap within 2 % of a whole number of spacings is a missed reply, not a stagger
+const STAGGER_MIN_SHARE = 0.05
+
+export function describeSpacing(fp) {
+  if (!fp) return null
+  return `${fp.spacing_ms.toFixed(2)} ms between interrogations, about ${Math.round(1000 / fp.spacing_ms)} a second`
+}
+
+// Peaks that are not whole multiples of the spacing mean the radar staggers its pulses.
+export function staggerPeaks(fp) {
+  if (!fp) return []
+  return fp.peaks.filter(peak => {
+    const ratio = peak.ms / fp.spacing_ms
+    return peak.share >= STAGGER_MIN_SHARE && Math.abs(ratio - Math.round(ratio)) > MULTIPLE_TOLERANCE * Math.max(1, Math.round(ratio))
+  })
+}
+
+export function describePeaks(fp) {
+  if (!fp || fp.peaks.length === 0) return null
+  return fp.peaks.map(peak => `${peak.ms.toFixed(2)} ms ${Math.round(peak.share * 100)} %`).join(' · ')
+}
+
+// The span over which aircraft answer, not the antenna's half-power width: replies
+// from outside that width widen it, missed first or last replies narrow it.
+export const FEW_LONG_BURSTS = 30
+
+export function describeBeam(fp) {
+  if (!fp || fp.beam_deg == null) return null
+  const count = fp.long_bursts == null ? '' : ` from ${fp.long_bursts} bursts`
+  return `observed beam span ${fp.beam_deg.toFixed(1)}° (p90 burst ${fp.burst_ms.toFixed(1)} ms${count})`
+}
+
+export function beamIsUncertain(fp) {
+  return fp?.long_bursts != null && fp.long_bursts < FEW_LONG_BURSTS
+}

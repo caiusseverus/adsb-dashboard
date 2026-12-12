@@ -33,3 +33,10 @@ export function timingFollows(code) {
   if (!radar) return null
   return radar.number == null ? `${code.iid}` : `${code.iid}-${radar.number}`
 }
+
+// Each found radar's pulse spacing: radars on one code differ here.
+export function describeSpacings(code) {
+  const spacings = code.spacings || []
+  if (spacings.length === 0) return '—'
+  return spacings.map(s => `${s.number == null ? '' : `${s.number}: `}${s.spacing_ms.toFixed(2)}`).join(' · ') + ' ms'
+}

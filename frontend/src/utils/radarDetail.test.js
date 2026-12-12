@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describeOffset, median, niceTicks, periodPpm, scatterExtentKm } from './radarDetail.js'
+import {
+  beamIsUncertain, describeBeam, describeOffset, describePeaks, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+} from './radarDetail.js'
 
 test('says where the fitted place lies from the pin', () => {
   assert.equal(describeOffset({ east_km: 0.01, north_km: 0.02 }, 'pin'), 'on the pin')
@@ -27,4 +29,24 @@ test('axis ticks are round and cover the range', () => {
   assert.deepEqual(niceTicks(0, 7.3, 3), [0, 5, 10])
   assert.deepEqual(niceTicks(-250, 500, 3), [-500, 0, 500])
   assert.deepEqual(niceTicks(0, 0.8, 4), [0, 0.2, 0.4, 0.6, 0.8])
+})
+
+test('describes a radar from its fingerprint and spots a stagger', () => {
+  const regular = {
+    spacing_ms: 6.45, burst_ms: 31.2, beam_deg: 2.79,
+    peaks: [{ ms: 6.45, share: 0.6 }, { ms: 12.91, share: 0.2 }, { ms: 19.3, share: 0.04 }],
+  }
+  assert.equal(describeSpacing(regular), '6.45 ms between interrogations, about 155 a second')
+  assert.equal(describePeaks(regular), '6.45 ms 60 % · 12.91 ms 20 % · 19.30 ms 4 %')
+  assert.equal(describeBeam(regular), 'observed beam span 2.8° (p90 burst 31.2 ms)')
+  assert.equal(describeBeam({ ...regular, long_bursts: 812 }), 'observed beam span 2.8° (p90 burst 31.2 ms from 812 bursts)')
+  assert.equal(beamIsUncertain({ ...regular, long_bursts: 12 }), true)
+  assert.equal(beamIsUncertain({ ...regular, long_bursts: 812 }), false)
+  assert.equal(beamIsUncertain(regular), false)
+  assert.deepEqual(staggerPeaks(regular), [])
+  const staggered = { ...regular, spacing_ms: 3.0, peaks: [{ ms: 2.5, share: 0.4 }, { ms: 3.5, share: 0.4 }] }
+  assert.equal(staggerPeaks(staggered).length, 2)
+  assert.equal(describeSpacing(null), null)
+  assert.equal(describeBeam({ ...regular, beam_deg: null }), null)
+  assert.equal(describePeaks({ ...regular, peaks: [] }), null)
 })
