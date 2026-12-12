@@ -80,8 +80,15 @@ func (b *burstSorter) learn(iid uint8, known []*spacingRadar) {
 
 // judge says whose burst this is, given the base period of the radar followed.
 func (b *burstSorter) judge(iid uint8, basePeriodS float64, gapsUS []float64) burstVerdict {
+	verdict, _ := b.judgeRadar(iid, basePeriodS, gapsUS)
+	return verdict
+}
+
+// judgeRadar is judge, also giving the period of the radar whose pattern the
+// burst matched; zero unless the verdict is burstOurs or burstOther.
+func (b *burstSorter) judgeRadar(iid uint8, basePeriodS float64, gapsUS []float64) (burstVerdict, float64) {
 	if b == nil || len(gapsUS) == 0 || basePeriodS <= 0 {
-		return burstUnknown
+		return burstUnknown, 0
 	}
 	b.mu.RLock()
 	radars := b.radars[iid]
@@ -93,20 +100,21 @@ func (b *burstSorter) judge(iid uint8, basePeriodS float64, gapsUS []float64) bu
 		}
 	}
 	if own < 0 {
-		return burstUnknown
+		return burstUnknown, 0
 	}
 	var buffer [spacingMaxRadars]*spacing.Pattern
 	patterns := buffer[:0]
 	for _, radar := range radars {
 		patterns = append(patterns, radar.pattern)
 	}
-	switch spacing.Sort(spacing.NewGaps(gapsUS), patterns) {
+	switch match := spacing.Sort(spacing.NewGaps(gapsUS), patterns); match {
 	case -1:
-		return burstUnknown
+		return burstUnknown, 0
 	case own:
-		return burstOurs
+		return burstOurs, radars[own].period
+	default:
+		return burstOther, radars[match].period
 	}
-	return burstOther
 }
 
 // times reports whether a burst may be used for sync and period refinement.

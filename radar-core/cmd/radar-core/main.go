@@ -211,10 +211,13 @@ type engine struct {
 	siteFit                    *siteFitShadow
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
-	fitOrigins                 map[uint8]fitOrigin     // guarded by burstMu
-	fitOriginSeq               uint64                  // guarded by burstMu
-	radarLists                 map[uint8][]listedRadar // per code, from the backend; guarded by burstMu
-	revisions                  map[uint8]uint32        // monotonic IID_STATE revision counter
+	fitOrigins                 map[uint8]fitOrigin          // guarded by burstMu
+	fitOriginSeq               uint64                       // guarded by burstMu
+	radarLists                 map[uint8][]listedRadar      // per code, from the backend; guarded by burstMu
+	lanes                      map[uint8][]*radarLane       // per code, see lanes.go; guarded by burstMu
+	laneStates                 map[*iid.IIDState]*radarLane // every lane by its state; guarded by burstMu
+	lanesLogged                time.Time                    // guarded by burstMu
+	revisions                  map[uint8]uint32             // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
 	exports                    *rcexport.Store
@@ -291,6 +294,8 @@ func newEngine() *engine {
 		siteFamilies:               siteFamilies,
 		fitOrigins:                 map[uint8]fitOrigin{},
 		radarLists:                 map[uint8][]listedRadar{},
+		lanes:                      map[uint8][]*radarLane{},
+		laneStates:                 map[*iid.IIDState]*radarLane{},
 		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
@@ -531,11 +536,12 @@ func (e *engine) processFiredBursts(
 		}
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
-		verdict := burstUnknown
+		verdict, matchedPeriodS := burstUnknown, 0.0
 		if e.sorter != nil {
-			verdict = e.sorter.judge(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
+			verdict, matchedPeriodS = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
 		}
 		if verdict == burstOther {
+			e.feedLane(s.IID, matchedPeriodS, f, activeAircraft)
 			// Report the burst, but keep it out of everything that follows the radar.
 			e.profiler.AddCounter("bursts_other_radar_total", 1)
 			ctx := e.buildBurstContext(s, f, activeAircraft)
@@ -639,7 +645,7 @@ func (e *engine) maybeObserveDF11Verification(
 		return
 	}
 	if ctx.familyEligibility != iid.FamilyIneligible && s.ObserveSparsePhase(f.CentroidUS, f.ICAO, ctx.bearingDeg) {
-		e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
+		e.emitIfMain(s)
 	}
 	if ctx.familyEligibility != iid.FamilyEligible {
 		return
@@ -704,7 +710,7 @@ func (e *engine) maybeUpdateSync(
 			ReferencePosMissingReason: refPosMissingReason,
 		},
 	)
-	e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
+	e.emitIfMain(s)
 }
 
 func (e *engine) computeSyncPopulationDiagnostics(
@@ -3184,6 +3190,7 @@ func (e *engine) runRotationTicker(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			e.analyseAllIIDs()
+			e.analyseLanes(time.Now())
 		}
 	}
 }
