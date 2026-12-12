@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { describePins, describeRadars, describeSpacings, formatRate, TIMING, timingFollows } from '../utils/codesTable'
+import { describePace, describePins, describeRadars, describeSearch, describeSpacings, formatRate, TIMING, timingFollows } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -8,15 +8,15 @@ const POLL_MS = 30_000
 const TONES = { good: '#3fb950', warn: '#d29922', bad: '#ff7b72', none: '#8b949e' }
 
 function useCodes() {
-  const [state, setState] = useState({ codes: null, failed: false })
+  const [state, setState] = useState({ codes: null, search: null, failed: false })
   useEffect(() => {
     const controller = new AbortController()
     async function load() {
       try {
         const response = await fetch(`${API_BASE}/api/radar/codes`, { signal: controller.signal })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const { codes } = await response.json()
-        setState({ codes, failed: false })
+        const { codes, search = null } = await response.json()
+        setState({ codes, search, failed: false })
       } catch {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
       }
@@ -41,7 +41,8 @@ function Badge({ tone, title, children }) {
 }
 
 export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
-  const { codes, failed } = useCodes()
+  const { codes, search, failed } = useCodes()
+  const pace = describePace(search)
   const now = Date.now() / 1000
   return (
     <section className={pageStyles.card} data-panel="codes">
@@ -53,7 +54,11 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
             its radars, listed below, do. Click a code to inspect its timing.
           </div>
         </div>
-        {codes && <span className={pageStyles.cardSub}>{codes.length} code{codes.length === 1 ? '' : 's'}</span>}
+        {codes && (
+          <span className={pageStyles.cardSub} title="The radar search idles between pieces of work in step with how busy the machine is">
+            {codes.length} code{codes.length === 1 ? '' : 's'}{pace ? ` · ${pace}` : ''}
+          </span>
+        )}
       </div>
       {failed && <div className={pageStyles.empty} role="status">The codes could not be loaded. Trying again every 30 seconds.</div>}
       {codes == null ? (
@@ -72,6 +77,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 <th title="Each found radar's time between interrogations, from the latest period search">Pulse spacing</th>
                 <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
                 <th title="The worker times one radar per code">Timing</th>
+                <th title="Where the radar search stands on this code. Hover a cell for its bursts and last search">Search</th>
                 <th title="The latest usable site fit of any radar on this code">Last fit</th>
                 <th>Mark</th>
               </tr>
@@ -81,6 +87,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 const pins = describePins(code)
                 const timing = TIMING[code.timing] ?? TIMING.none
                 const follows = timingFollows(code)
+                const searchState = describeSearch(code, search?.min_bursts, now)
                 const selectable = activeIids.has(code.iid)
                 return (
                   <tr
@@ -100,6 +107,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                       <Badge tone={timing.tone} title={timing.title}>{timing.label}</Badge>
                       {follows && <span className={pageStyles.monoCell} style={{ marginLeft: 6 }} title="The radar this code's timing follows">→ {follows}</span>}
                     </td>
+                    <td title={searchState.title} style={{ color: TONES[searchState.tone], whiteSpace: 'nowrap' }}>{searchState.text}</td>
                     <td title={code.last_fit ? new Date(code.last_fit * 1000).toLocaleString() : undefined}>
                       {code.last_fit ? formatAgo(code.last_fit, now) : '—'}
                     </td>
