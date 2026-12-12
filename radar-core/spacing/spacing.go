@@ -144,12 +144,25 @@ func (h *Histogram) Spacing() (ms, excess float64) {
 	if h.total == 0 {
 		return 0, 0
 	}
+	var trial, scores []float64
+	best := 0.0
 	for t := minSpacingMS; t < maxSpacingMS; t += spacingStepMS {
 		near := 0.0
 		h.eachMultiple(t, func(_, _, count float64) { near += count })
-		if score := near/h.total - 2*spacingTol(t)/t; score > excess {
-			ms, excess = t, score
+		score := near/h.total - 2*spacingTol(t)/t
+		trial, scores = append(trial, t), append(scores, score)
+		best = max(best, score)
+	}
+	// A sub-multiple can explain a few stray gaps the true spacing misses, such
+	// as another radar's, and so score a little higher: among near-equal
+	// scores the longest spacing wins, as the period search does.
+	for i, t := range trial {
+		if scores[i] >= spacingNearBest*best && t > ms {
+			ms, excess = t, scores[i]
 		}
+	}
+	if ms == 0 {
+		return 0, 0
 	}
 	// Every value close to the true one explains the same gaps, so fit it to them.
 	for range 3 {
@@ -164,6 +177,9 @@ func (h *Histogram) Spacing() (ms, excess float64) {
 	}
 	return ms, excess
 }
+
+// spacingNearBest is how close to the best score a longer spacing must come to win.
+const spacingNearBest = 0.9
 
 func spacingTol(t float64) float64 { return min(spacingTolMS, 0.12*t) }
 
