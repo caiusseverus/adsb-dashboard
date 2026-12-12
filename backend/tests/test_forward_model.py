@@ -63,7 +63,7 @@ def _make_frame(ref_icao, ref_lat, ref_lon, ref_arrival_us, observations,
 
 def _bearing_deg(lat1, lon1, lat2, lon2):
     """Forward azimuth from point 1 to point 2."""
-    from radar.localiser import _bearing_deg as bd
+    from radar.geo import _bearing_deg as bd
     return bd(lat1, lon1, lat2, lon2)
 
 

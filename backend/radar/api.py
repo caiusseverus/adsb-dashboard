@@ -29,7 +29,7 @@ from .sweep import (
     _confidence_from_support,
     detect_bursts,
 )
-from .localiser import _bearing_deg, _haversine_m
+from .geo import _bearing_deg, _haversine_m
 from .radar_position import (
     get_authoritative_radar_position,
     get_radar_position_candidates,

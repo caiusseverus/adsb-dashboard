@@ -15,7 +15,7 @@ from radar.models import SweepFrame, SweepFrameObservation
 
 def _bearing_deg(lat1, lon1, lat2, lon2):
     """Forward azimuth from point 1 to point 2, degrees [0, 360)."""
-    from radar.localiser import _bearing_deg as bd
+    from radar.geo import _bearing_deg as bd
     return bd(lat1, lon1, lat2, lon2)
 
 
