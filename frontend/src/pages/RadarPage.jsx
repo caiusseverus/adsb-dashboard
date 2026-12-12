@@ -514,31 +514,6 @@ function useFmLocation(iid) {
   return { data, loading }
 }
 
-function useFmDiagnostics(iid, refreshKey = 0) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    if (iid == null) { setData(null); return }
-    const controller = new AbortController()
-    setLoading(true)
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/fm-diagnostics`, {
-        endpoint: 'iid_fm_diagnostics',
-        trigger: refreshKey ? 'control_change_or_poll' : 'iid_change_or_poll',
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted && d) setData(d)
-      if (!controller.signal.aborted) setLoading(false)
-    }
-    poll()
-    const id = setInterval(poll, 10_000)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, refreshKey])
-
-  return { data, loading }
-}
-
 function useIidControl(iid, refreshKey = 0) {
   const [data, setData] = useState(null)
 
@@ -2356,7 +2331,6 @@ function RadarActionsModal({
   iid,
   controlData,
   syncState,
-  referenceIcaos,
   onControlChanged,
   onResetIid,
   resettingIid,
@@ -2365,9 +2339,6 @@ function RadarActionsModal({
   resettingAll,
 }) {
   const closeButtonRef = useRef(null)
-  const [referenceOverride, setReferenceOverride] = useState('')
-  const [referenceBusy, setReferenceBusy] = useState(false)
-  const [referenceError, setReferenceError] = useState(null)
 
   useEffect(() => {
     if (!open) return undefined
@@ -2378,29 +2349,6 @@ function RadarActionsModal({
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [onClose, open])
-
-  useEffect(() => {
-    setReferenceOverride('')
-    setReferenceError(null)
-  }, [iid])
-
-  async function handleSetReference() {
-    if (iid == null || referenceBusy) return
-    setReferenceBusy(true)
-    setReferenceError(null)
-    try {
-      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/set-reference-aircraft`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ icao: referenceOverride || null }),
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    } catch (error) {
-      setReferenceError(`Reference update failed: ${error.message}`)
-    } finally {
-      setReferenceBusy(false)
-    }
-  }
 
   if (!open) return null
 
@@ -2445,33 +2393,10 @@ function RadarActionsModal({
                 </div>
               </div>
 
-              <div className={styles.actionInlineForm}>
-                <label>
-                  <span>Reference aircraft for next FM run</span>
-                  <select
-                    className={styles.controlInput}
-                    value={referenceOverride}
-                    onChange={event => setReferenceOverride(event.target.value)}
-                  >
-                    <option value="">Automatic selection</option>
-                    {referenceIcaos.map(icao => <option key={icao} value={icao}>{icao}</option>)}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className={styles.actionButton}
-                  onClick={handleSetReference}
-                  disabled={referenceBusy}
-                >
-                  {referenceBusy ? 'Applying…' : 'Apply reference'}
-                </button>
-              </div>
-              {referenceError && <div className={styles.actionError}>{referenceError}</div>}
-
               <div className={styles.actionDangerRow}>
                 <div>
                   <strong>Reset this IID</strong>
-                  <p>Deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions. Keeps its manual position and unresolvable mark.</p>
+                  <p>Clears the backend's learned rotation model and stored frame positions for this code. The Go worker's timing and the radar list are not reset. Keeps pins and the unresolvable mark.</p>
                 </div>
                 <button
                   type="button"
@@ -2486,7 +2411,7 @@ function RadarActionsModal({
               <div className={styles.actionDangerRow}>
                 <div>
                   <strong>Purge all radar learning</strong>
-                  <p>Deletes learned rotation models, calibration pairs, and accumulated frame positions for every IID. Keeps manual positions and unresolvable marks.</p>
+                  <p>Clears the backend's learned rotation models and stored frame positions for every code. The Go worker's timing and the radar list are not reset. Keeps pins and unresolvable marks.</p>
                 </div>
                 <button
                   type="button"
@@ -4762,126 +4687,6 @@ function ReceiverCentredRadarField({
   )
 }
 
-function FMStatusPanel({ iid, panelData = null, loading = false, syncState = null }) {
-
-  if (iid == null) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div><div className={styles.cardTitle}>Frame Accumulation</div></div>
-        </div>
-        <div className={styles.empty}>Select an IID to inspect frame accumulation status.</div>
-      </section>
-    )
-  }
-
-  if (!panelData && loading) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div><div className={styles.cardTitle}>Frame Accumulation</div></div>
-        </div>
-        <div className={styles.empty}>Loading…</div>
-      </section>
-    )
-  }
-
-  if (!panelData?.available) {
-    return (
-      <section className={styles.card}>
-        <div className={styles.cardHeader}>
-          <div><div className={styles.cardTitle}>Frame Accumulation</div></div>
-        </div>
-        <div className={styles.empty}>{panelData?.reason ?? 'No data available.'}</div>
-      </section>
-    )
-  }
-
-  const rotation = panelData.rotation_model ?? {}
-  const funnel = panelData.data_funnel ?? {}
-  const fm = panelData.forward_model ?? {}
-  const acc = panelData.frame_accumulation ?? {}
-  const lastRun = fm.last_run ?? null
-  const operationalPeriod = getOperationalPeriodTriple(syncState)
-  const blocker = funnel.bottleneck
-    || (rotation.multi_radar_flag ? 'Multi-radar IID is excluded from FM.' : null)
-    || (!operationalPeriod ? 'Canonical radar sync period unavailable.' : null)
-
-  const centroid = acc.centroid ?? null
-  const nEstimates = acc.n_estimates ?? 0
-  const errorM = acc.error_vs_manual_m ?? null
-
-  return (
-    <section className={styles.card} data-panel="fm-status">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Frame Accumulation</div>
-          <div className={styles.sectionLead}>
-            Each sweep frame is solved independently. Estimates accumulate in a rolling buffer; a weighted centroid is used as the FM position once 20+ estimates are available. The FM pipeline runs automatically every 30 seconds.
-          </div>
-        </div>
-      </div>
-
-      <div className={styles.metricRow} style={{ marginBottom: '0.75rem' }}>
-        <span className={styles.metricPill}>
-          Estimates in buffer <span className={styles.metricValue} style={{ color: nEstimates >= 20 ? '#3fb950' : nEstimates > 0 ? '#d29922' : '#8b949e' }}>{nEstimates}</span>
-        </span>
-        <span className={styles.metricPill}>
-          Sweep frames <span className={styles.metricValue}>{(funnel.good_frames ?? 0) + (funnel.marginal_frames ?? 0)}</span>
-        </span>
-        <span className={styles.metricPill}>
-          Unique A/C <span className={styles.metricValue}>{funnel.unique_aircraft ?? 0}</span>
-        </span>
-        {errorM != null && (
-          <span className={styles.metricPill}>
-            Error vs manual <span className={styles.metricValue} style={{ color: errorM < 2000 ? '#3fb950' : errorM < 10000 ? '#d29922' : '#ff7b72' }}>{(errorM / 1000).toFixed(1)} km</span>
-          </span>
-        )}
-      </div>
-
-      {blocker && (
-        <div style={{ fontSize: '0.82rem', color: '#ff7b72', marginBottom: '0.6rem' }}>
-          Blocker: {blocker}
-        </div>
-      )}
-
-      {centroid ? (
-        <div style={{ fontSize: '0.82rem', color: '#3fb950', marginBottom: '0.6rem' }}>
-          Centroid ({nEstimates} estimates): {centroid.lat.toFixed(4)}, {centroid.lon.toFixed(4)}
-          {' / scatter '}{centroid.cep_km != null ? `${centroid.cep_km.toFixed(1)} km` : '—'}
-          {fm.fm_source === 'frame_accumulation' ? ' — active position' : ''}
-        </div>
-      ) : (
-        <div style={{ fontSize: '0.82rem', color: '#8b949e', marginBottom: '0.6rem' }}>
-          {nEstimates > 0 ? `${nEstimates} estimate${nEstimates !== 1 ? 's' : ''} in buffer — need 20 for centroid` : 'No frame estimates yet.'}
-        </div>
-      )}
-
-      {lastRun && (
-        <div style={{ borderTop: '1px solid #21262d', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
-          <div className={styles.metricRow}>
-            <span className={styles.metricPill}>
-              Last pipeline run <span className={styles.metricValue}>{lastRun.ts ? new Date(lastRun.ts * 1000).toLocaleTimeString() : '—'}</span>
-            </span>
-            <span className={styles.metricPill}>
-              Elapsed <span className={styles.metricValue}>{lastRun.elapsed_ms != null ? `${Math.round(lastRun.elapsed_ms)} ms` : '—'}</span>
-            </span>
-            <span className={styles.metricPill}>
-              Stored <span className={styles.metricValue}>{lastRun.stored == null ? '—' : lastRun.stored ? 'yes' : 'no'}</span>
-            </span>
-          </div>
-          {lastRun.reason && (
-            <div style={{ fontSize: '0.82rem', color: '#ff7b72', marginTop: '0.4rem' }}>
-              {lastRun.reason}
-            </div>
-          )}
-        </div>
-      )}
-
-    </section>
-  )
-}
-
 /** SweepFrame table — per-frame breakdown. Always visible to show live accumulation status. */
 // Stable ICAO→colour mapping so the same aircraft keeps the same colour across frames
 const STRIP_COLOURS = [
@@ -5690,7 +5495,6 @@ const MemoRadarListPanel = memo(RadarListPanel)
 const MemoLocalisationControlPanel = memo(LocalisationControlPanel)
 const MemoSolutionComparisonPanel = memo(SolutionComparisonPanel)
 const MemoSweepFrameStrips = memo(SweepFrameStrips)
-const MemoFMStatusPanel = memo(FMStatusPanel)
 const MemoEvidenceMapPanel = memo(EvidenceMapPanel)
 const MemoRotationAlignmentPanel = memo(RotationAlignmentPanel)
 const MemoReceiverCentredRadarField = memo(ReceiverCentredRadarField)
@@ -5774,7 +5578,6 @@ function SelectedIidWorkspace({
   const { data: sharedFmLocation } = useFmLocation(iid)
   const sharedControl = useIidControl(iid, panelRefreshKey)
   const sharedSolution = useIidSolutionComparison(iid, panelRefreshKey)
-  const { data: sharedFmSummary } = useFmDiagnostics(iid, panelRefreshKey)
   const sharedEvidence = useIidPositionAccumulation(iid, panelRefreshKey)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
     iid,
@@ -5800,7 +5603,7 @@ function SelectedIidWorkspace({
   const handleResetIid = useCallback(async () => {
     if (iid == null || resettingIid) return
     const confirmed = window.confirm(
-      `Reset IID ${iid}?\n\nThis deletes its rotation model, co-sweep calibration pairs, and accumulated frame positions.\n\nIts manual position and unresolvable mark are kept. Everything else is relearned from scratch.`,
+      `Reset IID ${iid}?\n\nThis clears the backend's learned rotation model and stored frame positions for this code; they are relearned. The Go worker's timing and the radar list are not reset.\n\nPins and the unresolvable mark are kept.`,
     )
     if (!confirmed) return
 
@@ -5815,23 +5618,6 @@ function SelectedIidWorkspace({
       setResettingIid(false)
     }
   }, [iid, resettingIid])
-
-  const referenceIcaos = useMemo(() => {
-    const counts = new Map()
-    const observations = [
-      ...(Array.isArray(chartHistory?.recorded_observations) ? chartHistory.recorded_observations : []),
-      ...(Array.isArray(chartHistory?.recorded_df11_residual_observations)
-        ? chartHistory.recorded_df11_residual_observations
-        : []),
-    ]
-    for (const observation of observations) {
-      if (!observation?.icao) continue
-      counts.set(observation.icao, (counts.get(observation.icao) ?? 0) + 1)
-    }
-    return [...counts.entries()]
-      .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
-      .map(([icao]) => icao)
-  }, [chartHistory])
 
   return (
     <div className={styles.workspaceGrid}>
@@ -5876,15 +5662,6 @@ function SelectedIidWorkspace({
         />
       </div>
 
-      <div data-slot="fm-status">
-        <MemoFMStatusPanel
-          iid={iid}
-          panelData={sharedFmSummary}
-          loading={sharedFmSummary == null}
-          syncState={selectCurrentSyncState(syncSnapshot)}
-        />
-      </div>
-
       <div data-slot="evidence-map">
         <MemoEvidenceMapPanel
           iid={iid}
@@ -5918,7 +5695,6 @@ function SelectedIidWorkspace({
         iid={iid}
         controlData={sharedControl}
         syncState={selectCurrentSyncState(syncSnapshot)}
-        referenceIcaos={referenceIcaos}
         onControlChanged={handlePanelChanged}
         onResetIid={handleResetIid}
         resettingIid={resettingIid}
@@ -5955,7 +5731,7 @@ export default function RadarPage({ debugMode = false }) {
   const handleResetAll = useCallback(async () => {
     if (resettingAll) return
     const confirmed = window.confirm(
-      'Purge all radar learning?\n\nThis deletes:\n• IID rotation models\n• Co-sweep calibration pairs\n• Accumulated frame positions (FM solver input)\n\nManual positions and unresolvable marks are kept. Everything else is relearned from scratch.',
+      'Purge all radar learning?\n\nThis clears the backend\'s learned rotation models and stored frame positions for every code; they are relearned. The Go worker\'s timing and the radar list are not reset.\n\nPins and unresolvable marks are kept.',
     )
     if (!confirmed) return
 

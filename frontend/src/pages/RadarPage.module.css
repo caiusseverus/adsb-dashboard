@@ -41,7 +41,7 @@
     "verification control"
     "verification sources"
     "alignment alignment"
-    "evidence fm"
+    "evidence evidence"
     "sweeps sweeps"
     "diagnostics diagnostics";
   gap: 1.25rem;
@@ -58,7 +58,6 @@
 .workspaceGrid > [data-slot='position-sources'] { grid-area: sources; }
 .workspaceGrid > [data-slot='rotation-alignment'] { grid-area: alignment; }
 .workspaceGrid > [data-slot='evidence-map'] { grid-area: evidence; }
-.workspaceGrid > [data-slot='fm-status'] { grid-area: fm; }
 .workspaceGrid > [data-slot='sweep-frames'] { grid-area: sweeps; }
 .workspaceGrid > [data-slot='diagnostics'] { grid-area: diagnostics; }
 
@@ -751,7 +750,6 @@
       "sources"
       "alignment"
       "evidence"
-      "fm"
       "sweeps"
       "diagnostics";
   }
