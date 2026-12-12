@@ -6,12 +6,12 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
-func TestVerifiedModelRestoreSeparatesRateSiteAndPhase(t *testing.T) {
+func TestVerifiedModelRestoreSeparatesRateAndPhase(t *testing.T) {
 	const iidNum uint8 = 61
-	const base, rate, lat, lon = 3.976532217, 3.999143781, 50.50611587, -2.52331028
+	const base, rate = 3.976532217, 3.999143781
 	payload := map[string]interface{}{
 		"base_period_s": base, "verified_period_s": rate,
-		"lat": lat, "lon": lon, "cep_m": 133.7, "site_inliers": 18, "site_verified_at": 100.0,
+		"lat": 50.50611587, "lon": -2.52331028, "cep_m": 133.7, "site_inliers": 18, "site_verified_at": 100.0,
 	}
 	restart := func() *engine {
 		e := newEngine()
@@ -41,42 +41,30 @@ func TestVerifiedModelRestoreSeparatesRateSiteAndPhase(t *testing.T) {
 		if op.PeriodAuthority != "go_refined" || op.PhaseAuthority != "unavailable" || op.PhaseTimingUsable {
 			t.Fatalf("restart published incorrect authority: %+v", op)
 		}
-		gotLat, gotLon, generation := e.fmState.BeamOrigin(iidNum, 10000)
-		if generation == 0 || gotLat != lat || gotLon != lon {
-			t.Fatalf("verified site did not survive the quiet interval: %v %v %v", gotLat, gotLon, generation)
-		}
-		site := e.fmState.Snapshot(iidNum)
-		if !site.Valid || site.LastValidAt != 100 || site.CentroidInliers != 18 {
-			t.Fatalf("verified site provenance missing after restart: %+v", site)
+		if origin := e.beamOrigin(state, 10000); origin.Generation != 0 {
+			t.Fatalf("a saved solver site became a beam origin: %+v", origin)
 		}
 
 		e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_VERIFIED_MODEL:61", Value: map[string]interface{}{
-			"base_period_s": base, "verified_period_s": base, "lat": 52.0, "lon": 0.0,
-			"cep_m": 100.0, "site_verified_at": 110.0,
+			"base_period_s": base, "verified_period_s": base,
 		}})
 		if got := state.FrameStateSnapshot(1); got.PeriodS != rate {
 			t.Fatal("reconnect replaced a running worker's verified rate")
 		}
-		if gotLat, _, _ := e.fmState.BeamOrigin(iidNum, 10000); gotLat != lat {
-			t.Fatal("reconnect replaced a running worker's verified site")
-		}
 		e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_BASE_PERIOD_S:61", Value: rate})
-		if gotLat, _, _ := e.fmState.BeamOrigin(iidNum, 10000); gotLat != lat {
-			t.Fatal("same-family reseed discarded the verified site")
-		}
 		if e.states[iidNum].DebugStateSnapshot().OperationalPeriodSource != "go_refined_retained" {
 			t.Fatal("same-family reseed discarded the verified rate")
 		}
 		e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_BASE_PERIOD_S:61", Value: 4.2})
-		if e.fmState.Snapshot(iidNum) != nil || state.FrameStateSnapshot(1).PeriodS != 4.2 {
+		if state.FrameStateSnapshot(1).PeriodS != 4.2 {
 			t.Fatal("incompatible family inherited the verified model")
 		}
 		e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_VERIFIED_MODEL:61", Value: payload})
-		if e.fmState.Snapshot(iidNum) != nil || state.FrameStateSnapshot(1).PeriodS != 4.2 {
+		if state.FrameStateSnapshot(1).PeriodS != 4.2 {
 			t.Fatal("reconnect restored an incompatible model")
 		}
 		e.onResetIID(&protocol.ResetIID{IID: iidNum})
-		if e.fmState.Snapshot(iidNum) != nil || state.FrameStateSnapshot(1).HasPeriod {
+		if state.FrameStateSnapshot(1).HasPeriod {
 			t.Fatal("explicit reset retained learned data")
 		}
 	}

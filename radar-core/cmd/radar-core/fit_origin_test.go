@@ -25,12 +25,10 @@ func TestFitOriginIsUsedWhileTheBasePeriodAgrees(t *testing.T) {
 	e := newEngine()
 	t.Cleanup(e.writer.Close)
 	const site = 14
-	e.fmState.RestoreSite(site, 51.0, 1.0, 300, 100, 10) // the solver's own, wrong, site
 	sendConfig(t, e, "IID_BASE_PERIOD_S:14", 4.001)
 	s := e.states[site]
-	solved := e.beamOrigin(s, 0)
-	if solved.Lat != 51.0 || solved.Generation == 0 || solved.Generation&fitOriginGenerationBit != 0 {
-		t.Fatalf("without a fit origin the solved site is used: %+v", solved)
+	if none := e.beamOrigin(s, 0); none.Generation != 0 {
+		t.Fatalf("without a fit origin there is no beam origin: %+v", none)
 	}
 
 	sendConfig(t, e, "IID_FIT_ORIGIN:14", map[string]interface{}{"lat": 51.15, "lon": 3.24, "period_s": 4.003})

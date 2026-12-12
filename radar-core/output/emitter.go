@@ -380,12 +380,6 @@ func (w *Writer) SendHealth(msg *protocol.Health) { w.Send(msg) }
 // SendFrameReady is a typed convenience wrapper.
 func (w *Writer) SendFrameReady(msg *protocol.FrameReady) { w.Send(msg) }
 
-// SendFMFrameResult is a typed convenience wrapper.
-func (w *Writer) SendFMFrameResult(msg *protocol.FMFrameResult) { w.Send(msg) }
-
-// SendFMState is a typed convenience wrapper.
-func (w *Writer) SendFMState(msg *protocol.FMState) { w.Send(msg) }
-
 // SendSiteFit writes a SiteFit message (no-op if not connected).
 func (w *Writer) SendSiteFit(msg *protocol.SiteFit) { w.Send(msg) }
 

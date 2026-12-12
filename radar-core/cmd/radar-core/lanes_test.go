@@ -47,8 +47,10 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 		Key: "IID_VERIFIED_MODEL:7",
 		Value: map[string]interface{}{
 			"base_period_s": laneMain.periodS, "verified_period_s": laneMain.periodS,
-			"lat": laneMain.lat, "lon": laneMain.lon, "cep_m": 100.0, "site_inliers": 18, "site_verified_at": 100.0,
 		},
+	})
+	sendConfig(t, e, "IID_FIT_ORIGIN:7", map[string]interface{}{
+		"lat": laneMain.lat, "lon": laneMain.lon, "period_s": laneMain.periodS,
 	})
 	if patterns {
 		e.sorter.learn(7, []*spacingRadar{

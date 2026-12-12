@@ -1,18 +1,18 @@
 package main
 
-// Shadow site fit per (code, period). Several radars can share one interrogator
-// code, each with its own rotation period, so one fit per IID mixes them. This
-// collector keeps every closed burst of each IID with the aircraft's position at
-// that instant, finds the periods present, and fits each one on windows of one
-// period (see radar-core/sitefit). Bursts of other radars land at unrelated
-// phases and are absorbed by the fit's capped loss. Results go to the same local
-// log as the per-IID shadow, as "family" records, and usable ones to the backend,
-// which keeps the list of radars. The operational solver does not use them.
+// Radar search: site fit per (code, period). Several radars can share one
+// interrogator code, each with its own rotation period, so one fit per IID would
+// mix them. This collector keeps every closed burst of each IID with the
+// aircraft's position at that instant, finds the periods present, and fits each
+// one on windows of one period (see radar-core/sitefit). Bursts of other radars
+// land at unrelated phases and are absorbed by the fit's capped loss. Usable fits
+// go to the backend, which keeps the list of radars and sends each code's radar
+// back as its beam origin.
 //
 // It is how radars are found and placed, so it runs unless
 // RADAR_CORE_SITE_FIT_FAMILIES is "0"; RADAR_CORE_SITE_FIT_PATH, if set, names a
-// local log of every search and fit. CPU is bounded by running one fit at a time and idling in proportion
-// to the time it took, as the per-IID shadow does.
+// local log of every search and fit, as "family" records. CPU is bounded by
+// running one fit at a time and idling in proportion to the time it took.
 
 import (
 	"cmp"

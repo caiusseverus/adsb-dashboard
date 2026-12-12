@@ -43,6 +43,9 @@ func newSteppedRadar(t *testing.T, iids ...uint8) []*steppedRadar {
 		if e.states[iidNum] == nil {
 			t.Fatal("model not restored")
 		}
+		sendConfig(t, e, "IID_FIT_ORIGIN:"+string(rune('0'+iidNum)), map[string]interface{}{
+			"lat": 51.0, "lon": 0.0, "period_s": steppedPeriodS,
+		})
 		radars = append(radars, &steppedRadar{e: e, clock: clock, iid: iidNum, baseUS: 1000e6})
 	}
 	return radars
@@ -102,7 +105,7 @@ func TestFramesResumeAfterClockStepsBack(t *testing.T) {
 	if got := state.FrameStateSnapshot(1).PeriodS; math.Abs(got-steppedPeriodS) > 1e-3 {
 		t.Errorf("period became %v", got)
 	}
-	if _, _, generation := r.e.fmState.BeamOrigin(7, rcclock.UnixSeconds()); generation == 0 {
+	if r.e.beamOrigin(state, rcclock.UnixSeconds()).Generation == 0 {
 		t.Error("site lost")
 	}
 }
