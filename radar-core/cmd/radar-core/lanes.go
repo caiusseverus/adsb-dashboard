@@ -39,19 +39,21 @@ type radarLane struct {
 // and still be that radar's.
 const laneGateDeg = 10.0
 
-// mainRadar is the index of the listed radar whose period the code's base
-// period matches, nearest within 1 %, or -1.
+// mainRadar is the index of the listed radar the code's own state follows:
+// the one the backend marks as the code's timing radar, if the code's base
+// period matches it within 1 %; else -1, and every listed radar has a lane.
+// The backend marks none when two radars on the code are too close in period
+// to tell apart; the code then measures from the solver's site, not a radar.
 func mainRadar(radars []listedRadar, basePeriodS float64) int {
-	main, nearest := -1, 0.01
 	if basePeriodS <= 0 {
 		return -1
 	}
 	for i, radar := range radars {
-		if off := math.Abs(radar.periodS/basePeriodS - 1); off <= nearest {
-			main, nearest = i, off
+		if radar.timing && math.Abs(radar.periodS/basePeriodS-1) <= 0.01 {
+			return i
 		}
 	}
-	return main
+	return -1
 }
 
 // reconcileLanes gives each listed radar but the main one a lane, and drops
