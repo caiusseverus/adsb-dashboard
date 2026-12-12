@@ -88,6 +88,9 @@ func (e *engine) beamOrigin(s *iid.IIDState, wallTS float64) iid.BeamOrigin {
 		return lane.origin
 	}
 	if origin, ok := e.fitOrigins[s.IID]; ok && fitPeriodsAgree(s.BasePeriodSnapshot(), origin.periodS) {
+		if s.AdoptRadarRate(origin.periodS) {
+			slog.Info("radar-core: adopted the radar's period as the verified rate", "iid", s.IID, "period_s", origin.periodS)
+		}
 		return iid.BeamOrigin{Lat: origin.lat, Lon: origin.lon, Generation: origin.generation}
 	}
 	lat, lon, generation := e.fmState.BeamOrigin(s.IID, wallTS)

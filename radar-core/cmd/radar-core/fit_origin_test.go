@@ -85,3 +85,19 @@ func TestBadFitOriginsAreRefused(t *testing.T) {
 		t.Fatalf("unexpected origin: %+v", got)
 	}
 }
+
+// A code that never locked a rate of its own times frames from its radar's.
+func TestACodeFollowingALocatedRadarTakesItsPeriod(t *testing.T) {
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	sendConfig(t, e, "IID_BASE_PERIOD_S:18", 5.999)
+	s := e.states[18]
+	if got := s.FrameStateSnapshot(42).PeriodS; got == 6.0003 {
+		t.Fatal("radar period used before a fit origin arrived")
+	}
+	sendConfig(t, e, "IID_FIT_ORIGIN:18", map[string]interface{}{"lat": 49.31, "lon": 4.05, "period_s": 6.0003})
+	e.beamOrigin(s, 0)
+	if got := s.FrameStateSnapshot(42).PeriodS; got != 6.0003 {
+		t.Fatalf("frame period %v, want the radar's 6.0003", got)
+	}
+}
