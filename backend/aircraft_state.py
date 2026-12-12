@@ -980,8 +980,8 @@ def _select_output_position(
 def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: float) -> bool:
     """Buffer an MLAT fix, run spike detection, and write position.
 
-    Phase A (MLAT_FUSION=none): last-write-wins, no behaviour change.
-    Phase B (spike_filter / weighted): position write is gated on quality.
+    Return whether the fix can anchor subsequent MLAT CPR decoding.
+    A usable fix may still yield to a fresh ADS-B position for display.
     """
     # Initialise per-source state on first fix from this source
     if source not in ac.mlat_fixes:
@@ -1067,6 +1067,16 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             return False
         lat, lon = pos
 
+    # Keep fusion and per-network diagnostics warm, but don't let a secondary
+    # fix move a fresh ADS-B track or change its source in the live snapshot.
+    if not ac.mlat and _pos_reliable(ac) and now - ac.last_pos_ts <= config.POS_FRESH_S:
+        return not is_spike
+
+    if (ac.has_adsb and ac.lat is not None
+            and now - ac._last_mlat_force_ts > _MLAT_FORCE_INTERVAL_S
+            and _haversine_nm(ac.lat, ac.lon, lat, lon) > _MLAT_FORCE_DISTANCE_NM):
+        ac._last_mlat_force_ts = now
+        ac.pos_reliable_odd = ac.pos_reliable_even = _POS_RELIABLE_PUBLISH
     ac.lat, ac.lon = round(lat, 5), round(lon, 5)
     ac.last_pos_ts = now
     ac._pos_source = "mlat"
@@ -1405,11 +1415,6 @@ def _apply_cpr(ac: Aircraft, df: int, raw: bytes, nd: dict | None, surface: bool
             and _haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, lat, lon) > config.MAX_RANGE_NM):
         return
     if mlat_source is not None:
-        if (ac.has_adsb and ac.lat is not None
-                and now - ac._last_mlat_force_ts > _MLAT_FORCE_INTERVAL_S
-                and _haversine_nm(ac.lat, ac.lon, lat, lon) > _MLAT_FORCE_DISTANCE_NM):
-            ac._last_mlat_force_ts = now
-            ac.pos_reliable_odd = ac.pos_reliable_even = _POS_RELIABLE_PUBLISH
         accepted = _record_mlat_fix(ac, mlat_source, lat, lon, now)
     else:
         accepted = _accept_adsb_position(ac, lat, lon, paired, bool(odd), now, beast_ts_us=beast_ts_us)
