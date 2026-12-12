@@ -4890,13 +4890,6 @@ class RadarState:
         self._dwell_profiles: dict[int, deque] = {}
         self._DWELL_PROFILE_MAX = 1_000
 
-        # Real-time DF11 flash events for the sweep diagram.
-        # Written from the decoder thread; read from the async event loop.
-        # Sequence counter lets the frontend poll for new events since last fetch.
-        # Bounded deque prevents unbounded growth; 2000 events ≈ a few seconds at high rate.
-        self._flash_events: deque[tuple[int, int, str, int]] = deque(maxlen=2000)
-        self._flash_seq: int = 0
-
         # ------------------------------------------------------------------
         # Stage 3 live state — sync states and detection buffer.
         # These are updated from the decoder thread and read by the localiser.
@@ -5937,10 +5930,6 @@ class RadarState:
                 self._iid_latest_arrival_us[iid] = arrival_us
                 self._dirty_iids.add(iid)
                 chart_open = self._chart_open_locked(iid)
-
-            if self._diagnostics_enabled:
-                self._flash_seq += 1
-                self._flash_events.append((self._flash_seq, iid, icao_hex, int(arrival_us)))
 
             if chart_open:
                 self._record_df11_residual_snapshot(iid, icao_hex, arrival_us, signal_dbfs)
@@ -15933,54 +15922,6 @@ class RadarState:
             "observation_model_diagnostics": observation_model_diagnostics,
             "retention_diagnostics": retention_diagnostics,
         }
-
-    def get_dwell_profile(self, iid: int, icao: str, sweep_idx: int | None = None) -> list[dict]:
-        """Return per-reply RSSI+timestamp within the most recent (or specified) burst."""
-        with self._lock:
-            history = self._sweep_history.get(iid)
-            sweeps = list(history) if history else []
-            dwell_entries = list(self._dwell_profiles.get(iid, []))
-
-        if not sweeps:
-            sweeps = self._compute_sweep_history_for_iid(iid)
-            if not sweeps:
-                return []
-
-        if not sweeps:
-            return []
-
-        if sweep_idx is not None:
-            if sweep_idx < 0 or sweep_idx >= len(sweeps):
-                return []
-            sweep = sweeps[sweep_idx]
-        else:
-            # Find most recent sweep containing this ICAO
-            sweep = None
-            for s in reversed(sweeps):
-                if any(a["icao"] == icao for a in s["aircraft"]):
-                    sweep = s
-                    break
-            if sweep is None:
-                return []
-
-        # Find the burst for this ICAO in the sweep
-        for aircraft_entry in sweep["aircraft"]:
-            if aircraft_entry["icao"] == icao:
-                replies = aircraft_entry.get("replies")
-                if replies:
-                    return list(replies)
-                beam_center_us = aircraft_entry.get("beam_center_us")
-                if beam_center_us is None:
-                    return []
-                matches = [
-                    entry for entry in dwell_entries
-                    if entry.get("icao") == icao
-                    and abs(float(entry.get("beam_center_us", 0.0)) - float(beam_center_us)) <= 1.0
-                ]
-                if not matches:
-                    return []
-                return list(matches[-1].get("replies", []))
-        return []
 
     def get_aircraft_burst_position(self, icao: str, ts_us: int) -> dict | None:
         """Return aircraft position/geometry for one burst timestamp, if available."""

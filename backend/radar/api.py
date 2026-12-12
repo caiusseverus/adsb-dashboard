@@ -1567,99 +1567,6 @@ async def get_all_rotation():
 
 
 # ---------------------------------------------------------------------------
-# Stage 2: Sweep waterfall and dwell profiles
-# ---------------------------------------------------------------------------
-
-@router.get("/iids/{iid}/sweeps")
-async def get_iid_sweeps(iid: int, n: int = Query(default=30, ge=1, le=200)):
-    """Burst centroids per sweep for waterfall visualisation."""
-    import config as _config
-    if not _config.RADAR_DIAGNOSTICS:
-        return {"iid": iid, "sweeps": [], "diagnostics_disabled": True}
-    if _state is None:
-        return {"iid": iid, "sweeps": []}
-
-    sweeps = _state.get_sweep_history(iid, n)
-    model = _state.get_rotation_model(iid)
-    display = _authoritative_position(model)
-    has_location = (
-        display["source"] != "none"
-        and display["lat"] is not None
-        and display["lon"] is not None
-    )
-
-    sweeps_out = []
-    for idx, sweep in enumerate(sweeps):
-        azimuths = []
-        for ac in sweep.get("aircraft", []):
-            az_entry: dict = {
-                "icao": ac["icao"],
-                "range_nm": None,
-                "azimuth_deg": None,
-                "interpolated": False,
-            }
-
-            position = None
-            if ac.get("lat") is not None and ac.get("lon") is not None:
-                position = {
-                    "lat": ac["lat"],
-                    "lon": ac["lon"],
-                    "interpolated": bool(ac.get("interpolated")),
-                }
-            else:
-                position = _state.get_aircraft_burst_position(ac["icao"], ac.get("centroid_us", sweep["centroid_us"]))
-            if position is not None:
-                if position.get("range_nm") is not None:
-                    az_entry["range_nm"] = position.get("range_nm")
-                elif position.get("lat") is not None and position.get("lon") is not None:
-                    import config as _config
-                    receiver_lat = getattr(_config, "RECEIVER_LAT", None)
-                    receiver_lon = getattr(_config, "RECEIVER_LON", None)
-                    if receiver_lat is not None and receiver_lon is not None:
-                        from .localiser import _haversine_m
-                        az_entry["range_nm"] = round(
-                            _haversine_m(receiver_lat, receiver_lon, position["lat"], position["lon"]) / 1852.0,
-                            2,
-                        )
-                az_entry["interpolated"] = bool(position.get("interpolated"))
-                if has_location:
-                    az_entry["azimuth_deg"] = round(
-                        _bearing_deg(display["lat"], display["lon"], position["lat"], position["lon"]),
-                        2,
-                    )
-
-            azimuths.append(az_entry)
-
-        sweeps_out.append({
-            "sweep_idx": idx,
-            "centroid_us": sweep["centroid_us"],
-            "n_aircraft": sweep["n_aircraft"],
-            "azimuths": azimuths,
-        })
-
-    return {"iid": iid, "sweeps": sweeps_out}
-
-
-@router.get("/iids/{iid}/dwell")
-async def get_iid_dwell(
-    iid: int,
-    icao: str = Query(...),
-    sweep_idx: Optional[int] = Query(default=None),
-):
-    """Per-reply RSSI profile for a selected aircraft/sweep."""
-    if _state is None:
-        return {"replies": []}
-
-    replies = _state.get_dwell_profile(iid, icao.upper(), sweep_idx)
-    return {
-        "iid": iid,
-        "icao": icao.upper(),
-        "sweep_idx": sweep_idx,
-        "replies": replies,
-    }
-
-
-# ---------------------------------------------------------------------------
 # Stage 2: Localisation
 # ---------------------------------------------------------------------------
 
@@ -2677,26 +2584,6 @@ async def set_reference_aircraft(iid: int, icao: dict):
         "success": True,
         "reference_icao": target_icao,
     }
-
-
-@router.get("/iids/{iid}/df11-flash")
-def get_df11_flash(iid: int, since: int = Query(0)):
-    """Return DF11 flash events for this IID since the given sequence number.
-
-    Poll at ~100ms for real-time sweep diagram dot flashing.
-    Returns {events: [{seq, icao, ts_us}], seq: <latest_seq>}.
-    """
-    import config as _config
-    if not _config.RADAR_DIAGNOSTICS:
-        return {"events": [], "seq": since, "diagnostics_disabled": True}
-    if _state is None:
-        return {"events": [], "seq": 0}
-    events = [
-        {"seq": seq, "icao": icao, "ts_us": ts_us}
-        for seq, ev_iid, icao, ts_us in list(_state._flash_events)
-        if ev_iid == iid and seq > since
-    ]
-    return {"events": events, "seq": events[-1]["seq"] if events else since}
 
 
 # ---------------------------------------------------------------------------
