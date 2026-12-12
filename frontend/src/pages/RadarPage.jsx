@@ -21,7 +21,7 @@ import {
   selectMessageFieldEvents,
 } from '../utils/messageField'
 import { destinationPoint } from '../utils/geo'
-import { describeEventLosses } from '../utils/radarEventLosses'
+import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
 import {
   humanizeSyncReason,
   formatAuthorityLabel,
@@ -393,6 +393,7 @@ function smoothAxisMax(nextTarget, axisState, nowMs) {
 function useRadarStatus() {
   const [receiverPosition, setReceiverPosition] = useState(null)
   const [eventLosses, setEventLosses] = useState(null)
+  const [radarOff, setRadarOff] = useState(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -407,6 +408,7 @@ function useRadarStatus() {
       if (controller.signal.aborted) return
       if (lat != null && lon != null) setReceiverPosition({ lat, lon })
       if (d?.radar_core?.event_losses) setEventLosses(d.radar_core.event_losses)
+      if (d) setRadarOff(describeRadarOff(d.radar_core))
     }
     fetchStatus()
     const id = setInterval(fetchStatus, 60_000)
@@ -416,7 +418,7 @@ function useRadarStatus() {
     }
   }, [])
 
-  return { receiverPosition, eventLosses }
+  return { receiverPosition, eventLosses, radarOff }
 }
 
 function EventLossNotice({ losses }) {
@@ -3864,7 +3866,7 @@ const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
 export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
-  const { receiverPosition, eventLosses } = useRadarStatus()
+  const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
   const [selectedIid, setSelectedIid] = useState(null)
   const [resettingAll, setResettingAll] = useState(false)
   const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
@@ -3900,6 +3902,12 @@ export default function RadarPage({ debugMode = false }) {
   return (
     <main className={styles.main}>
       <div className={styles.stack}>
+        {radarOff && (
+          <div className={styles.eventLossNotice} role="status">
+            <strong>{radarOff.title}</strong>
+            <span>{radarOff.detail}</span>
+          </div>
+        )}
         <EventLossNotice losses={eventLosses} />
         <div data-slot="codes">
           <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
