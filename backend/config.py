@@ -227,7 +227,6 @@ DECODE_BATCH_BACKLOG_THRESHOLD: int = int(os.getenv("DECODE_BATCH_BACKLOG_THRESH
 RADAR_UPDATE_MAX_IIDS: int = int(os.getenv("RADAR_UPDATE_MAX_IIDS", "8"))
 RADAR_UPDATE_BUDGET_MS: float = float(os.getenv("RADAR_UPDATE_BUDGET_MS", "750"))
 RADAR_IID_WS_REBUILD_INTERVAL_S: float = float(os.getenv("RADAR_IID_WS_REBUILD_INTERVAL_S", "5.0"))
-RADAR_COINCIDENT_BACKGROUND_ENABLED: bool = _bool("RADAR_COINCIDENT_BACKGROUND_ENABLED", False)
 
 # Chart-history payload budgets — limit the number of residual points returned
 # per chart-history response.  When stored history exceeds the budget, points

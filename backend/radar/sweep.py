@@ -34,7 +34,6 @@ from .models import (
     PinnedPeriod,
     RadarIID,
     RotationModel,
-    CalibrationPair,
     BurstRecord,
 )
 from .aircraft_models import Stage3DetectionSnapshot, Stage3LiveDetection
@@ -341,10 +340,8 @@ _SYNC_DIAGNOSTIC_HISTORY_MAX = 1500
 
 # Co-sweep window: two bursts within 70ms are considered one radar sweep
 CO_SWEEP_WINDOW_US = 70_000
-MAX_PAIR_TDOA_US = 5_000
-PAIR_GENERATION_WINDOW_S = 120.0
 
-# Position freshness gates for calibration pairs
+# Position freshness gates for aircraft position lookups
 POS_AGE_FRESH_S = 5.0       # use raw position directly
 POS_AGE_INTERP_S = 15.0     # extrapolate with velocity if older than fresh but within this
 POS_ADSB_DIRECT_S = 1.0
@@ -4855,8 +4852,6 @@ class RadarState:
         self._SWEEP_HISTORY_MAX = 200  # keep last 200 sweeps per IID
 
         # Pending calibration pairs not yet flushed to DB
-        self._pending_pairs: list[CalibrationPair] = []
-        self._seen_pair_keys: set[tuple] = set()
 
         # ------------------------------------------------------------------
         # Per-IID live SweepFrame builder — processes each DF11 as it arrives.
@@ -6095,14 +6090,6 @@ class RadarState:
                 for icao in stale:
                     del burst_map[icao]
 
-            # _seen_pair_keys size cap: keys are position+tdoa tuples that grow
-            # monotonically with ICAO churn.  Reset when the set grows large;
-            # within-call dedup via the local copy in generate_calibration_pairs()
-            # still prevents duplicates within a single generation cycle.
-            _SEEN_PAIR_KEYS_MAX = 20_000
-            if len(self._seen_pair_keys) > _SEEN_PAIR_KEYS_MAX:
-                self._seen_pair_keys = set()
-
         # _adsb_tracker: prune positions older than 2× _ADSB_POSITION_MAX_AGE_S
         self._adsb_tracker.prune_stale()
 
@@ -6334,8 +6321,6 @@ class RadarState:
                     round(n_burst_records / len(non_empty_burst_counts), 1)
                     if non_empty_burst_counts else 0.0
                 ),
-                "seen_pair_keys":      len(self._seen_pair_keys),
-                "pending_pairs":       len(self._pending_pairs),
                 "adsb_tracker_positions": self._adsb_tracker.size(),
                 "live_icao_sync_quality_total": n_icao_quality,
                 "live_last_arrival_total":      n_last_arrival,
@@ -12033,21 +12018,6 @@ class RadarState:
         )
         return circular_delta_us <= tolerance_us
 
-    @staticmethod
-    def _eligible_for_pair_generation(model: RadarIID, icao: str) -> bool:
-        rotation_model = getattr(model, "rotation_model", None)
-        if rotation_model is None:
-            return True
-        if icao in getattr(rotation_model, "residual", {}):
-            return False
-        if icao in getattr(rotation_model, "secondary_folded", {}):
-            return False
-        folded = getattr(rotation_model, "folded", {})
-        if folded:
-            return icao in folded
-        return True
-
-
     def _select_reference_from_live_bursts(self, iid: int, period_s: float, now_us: float = 0.0) -> str | None:
         """Select (or re-evaluate) reference aircraft from completed burst centroid history.
 
@@ -12968,14 +12938,6 @@ class RadarState:
                 del self._iid_latest_arrival_us[iid]
                 had_any = True
             self._reply_buckets.forget(iid)
-            if self._pending_pairs:
-                filtered_pairs = [pair for pair in self._pending_pairs if pair.iid != iid]
-                had_any = had_any or len(filtered_pairs) != len(self._pending_pairs)
-                self._pending_pairs = filtered_pairs
-            if self._seen_pair_keys:
-                filtered_keys = {key for key in self._seen_pair_keys if key[0] != iid}
-                had_any = had_any or len(filtered_keys) != len(self._seen_pair_keys)
-                self._seen_pair_keys = filtered_keys
             to_remove = [key for key in self._chart_history_cache if key[0] == iid]
             if to_remove:
                 for key in to_remove:
@@ -13010,8 +12972,6 @@ class RadarState:
                 "sweeps": len(self._sweep_history),
                 "events": len(self._iid_events),
                 "burst_records": sum(len(v) for v in self._burst_records.values()),
-                "pending_pairs": len(self._pending_pairs),
-                "seen_pair_keys": len(self._seen_pair_keys),
                 "sync_states": len(self._live_sync_states),
                 "icao_sync_quality": len(self._live_icao_sync_quality),
                 "simple_sync_throttle": len(self._last_simple_sync_update_ts),
@@ -13027,8 +12987,6 @@ class RadarState:
             self._burst_records.clear()
             self._dirty_iids.clear()
             self._iid_latest_arrival_us.clear()
-            self._pending_pairs.clear()
-            self._seen_pair_keys.clear()
             self._live_bursts.clear()
             self._live_burst_diagnostic_replies.clear()
             self._live_last_arrival.clear()
@@ -16192,170 +16150,6 @@ class RadarState:
             }
         except Exception:
             return None
-
-    def update_calibration_pairs(self) -> list[CalibrationPair]:
-        """Find co-sweep aircraft pairs and compute TDOA for each.
-
-        Returns newly identified CalibrationPair objects (also appended to
-        self._pending_pairs).
-        """
-        import config as _config
-        receiver_lat = getattr(_config, "RECEIVER_LAT", None)
-        receiver_lon = getattr(_config, "RECEIVER_LON", None)
-        if receiver_lat is None or receiver_lon is None:
-            return []
-
-        with self._lock:
-            models_snapshot = dict(self._models)
-            latest_arrival_us = self._iid_events[-1][0] if self._iid_events else None
-            if latest_arrival_us is None:
-                # Fall back to most recent burst record centroid
-                for br_deque in self._burst_records.values():
-                    if br_deque:
-                        latest_arrival_us = max(latest_arrival_us or 0, br_deque[-1].centroid_us)
-            seen_pair_keys = set(self._seen_pair_keys)
-            if latest_arrival_us is None:
-                return []
-            eligible_iids = {
-                iid
-                for iid, model in models_snapshot.items()
-                if not model.multi_radar_flag and model.status in ("SINGLE_RADAR", "LIKELY_SINGLE")
-            }
-            if not eligible_iids:
-                return []
-            cutoff_us = latest_arrival_us - int(PAIR_GENERATION_WINDOW_S * 1_000_000)
-            sweep_snapshot: dict[int, list[dict]] = {}
-            for iid in eligible_iids:
-                history = self._sweep_history.get(iid)
-                if history:
-                    sweep_snapshot[iid] = [
-                        sweep for sweep in history
-                        if sweep.get("centroid_us") is not None and sweep["centroid_us"] >= cutoff_us
-                    ]
-            # Snapshot recent burst records per eligible IID for fallback sweep rebuild
-            recent_bursts_by_iid: dict[int, list] = {}
-            for iid in eligible_iids:
-                br_deque = self._burst_records.get(iid)
-                if br_deque:
-                    relevant = [r for r in br_deque if r.centroid_us >= cutoff_us]
-                    if relevant:
-                        recent_bursts_by_iid[iid] = relevant
-
-        for iid, burst_list in recent_bursts_by_iid.items():
-            rebuilt_sweeps = self._build_sweeps_from_burst_records(burst_list)
-            if rebuilt_sweeps and not sweep_snapshot.get(iid):
-                sweep_snapshot[iid] = rebuilt_sweeps
-
-        new_pairs: list[CalibrationPair] = []
-        position_cache: dict[tuple[str, float], dict | None] = {}
-
-        for iid, model in models_snapshot.items():
-            if model.multi_radar_flag:
-                continue
-            if model.status not in ("SINGLE_RADAR", "LIKELY_SINGLE"):
-                continue
-
-            sweeps = sweep_snapshot.get(iid, [])
-            for sweep in sweeps:
-                aircraft = sweep.get("aircraft", [])
-                if len(aircraft) < 2:
-                    continue
-
-                centroid_us = sweep["centroid_us"]
-
-                # Get positions for all aircraft in this sweep
-                positioned: list[tuple[str, dict, float]] = []
-                for ac_entry in aircraft:
-                    icao = ac_entry["icao"]
-                    if not self._eligible_for_pair_generation(model, icao):
-                        continue
-                    ac_arrivals = ac_entry.get("arrivals_us", [centroid_us])
-                    raw_centroid = (sum(ac_arrivals) / len(ac_arrivals)) if ac_arrivals else centroid_us
-                    ac_beam_center = ac_entry.get("beam_center_us", raw_centroid)
-                    cache_key = (icao, ac_beam_center)
-                    if cache_key not in position_cache:
-                        position_cache[cache_key] = self._get_aircraft_position(
-                            icao,
-                            ac_beam_center,
-                            latest_arrival_us=latest_arrival_us,
-                        )
-                    pos = position_cache[cache_key]
-                    if pos is not None:
-                        positioned.append((icao, pos, ac_beam_center))
-
-                if len(positioned) < 2:
-                    continue
-
-                # Form all pairs within CO_SWEEP_WINDOW_US
-                for i in range(len(positioned)):
-                    for j in range(i + 1, len(positioned)):
-                        icao_a, pos_a, centroid_a = positioned[i]
-                        icao_b, pos_b, centroid_b = positioned[j]
-
-                        if abs(centroid_a - centroid_b) > CO_SWEEP_WINDOW_US:
-                            continue
-
-                        # TDOA: difference in arrival times in µs
-                        tdoa_us = float(centroid_a - centroid_b)
-                        if abs(tdoa_us) > MAX_PAIR_TDOA_US:
-                            continue
-
-                        if icao_b < icao_a:
-                            icao_a, icao_b = icao_b, icao_a
-                            pos_a, pos_b = pos_b, pos_a
-                            centroid_a, centroid_b = centroid_b, centroid_a
-                            tdoa_us = -tdoa_us
-
-                        sweep_wall_ts = self._estimate_wall_time_from_arrival_us(centroid_us, latest_arrival_us) or time.time()
-                        pair_key = (
-                            iid,
-                            round(sweep_wall_ts, 1),
-                            icao_a,
-                            icao_b,
-                            round(pos_a["lat"], 5),
-                            round(pos_a["lon"], 5),
-                            round(pos_b["lat"], 5),
-                            round(pos_b["lon"], 5),
-                            round(tdoa_us, 3),
-                        )
-                        if pair_key in seen_pair_keys:
-                            continue
-                        seen_pair_keys.add(pair_key)
-
-                        pair = CalibrationPair(
-                            iid=iid,
-                            ts=sweep_wall_ts,
-                            icao_a=icao_a,
-                            icao_b=icao_b,
-                            lat_a=pos_a["lat"],
-                            lon_a=pos_a["lon"],
-                            lat_b=pos_b["lat"],
-                            lon_b=pos_b["lon"],
-                            tdoa_us=tdoa_us,
-                            receiver_lat=receiver_lat,
-                            receiver_lon=receiver_lon,
-                        )
-                        new_pairs.append(pair)
-
-        with self._lock:
-            self._pending_pairs.extend(new_pairs)
-            self._seen_pair_keys = seen_pair_keys
-
-        return new_pairs
-
-    def pop_pending_pairs(self) -> list[CalibrationPair]:
-        """Return and clear the pending calibration pairs buffer."""
-        with self._lock:
-            pairs = list(self._pending_pairs)
-            self._pending_pairs.clear()
-        return pairs
-
-    def requeue_pending_pairs(self, pairs: list[CalibrationPair]) -> None:
-        """Put unsaved calibration pairs back into the pending buffer."""
-        if not pairs:
-            return
-        with self._lock:
-            self._pending_pairs = list(pairs) + self._pending_pairs
 
     # ------------------------------------------------------------------
     # Startup load from DB
