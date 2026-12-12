@@ -758,7 +758,7 @@ func TestRadarSyncRoundTrip(t *testing.T) {
 
 func TestSearchStatusRoundTrip(t *testing.T) {
 	orig := &protocol.SearchStatus{
-		MsgType: protocol.MsgSearchStatus, At: 1_797_000_000.5, MinBursts: 1000, FreeCPU: 0.62, IdleFactor: 2.2,
+		MsgType: protocol.MsgSearchStatus, At: 1_797_000_000.5, MinBursts: 1000, MinSpanS: 600, FreeCPU: 0.62, IdleFactor: 2.2,
 		Codes: []protocol.CodeSearch{
 			{IID: 74, Bursts: 2210, SpanS: 1800, State: "fitting", DueS: 1700, Pending: 2, LastAt: 1_796_999_900,
 				LastBursts: 2190, Periods: []float64{3.931, 5.008}, Outcomes: []string{"usable", "queued"}},

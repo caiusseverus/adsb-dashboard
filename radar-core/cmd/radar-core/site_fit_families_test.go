@@ -182,10 +182,13 @@ func TestFamilyShadowFitsEachRadarSharingACode(t *testing.T) {
 	radars := []famRadar{{51.3, 11.7, 4.0, nil}, {49.2, 8.4, 5.3, nil}}
 	feedSharedCode(s, 7, radars, 300, base)
 
-	if _, ok := s.due(base); !ok {
+	if _, ok := s.due(base.Add(famMinSpan / 2)); ok {
+		t.Fatal("due before its bursts reach back far enough")
+	}
+	if _, ok := s.due(base.Add(famMinSpan + time.Minute)); !ok {
 		t.Fatal("expected the IID to be due")
 	}
-	if _, ok := s.due(base.Add(time.Minute)); ok {
+	if _, ok := s.due(base.Add(famMinSpan + 2*time.Minute)); ok {
 		t.Fatal("searched again before the interval")
 	}
 	s.prepare(7, famRx, base)

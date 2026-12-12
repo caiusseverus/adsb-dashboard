@@ -30,7 +30,11 @@ func TestTheSearchStatusFollowsACodeFromGatheringToFitted(t *testing.T) {
 		return
 	}
 
-	if c := code(7); c.state != "due" || c.place != 1 || c.bursts < famMinBursts || math.Abs(c.span-300) > 10 {
+	if c := code(7); c.state != "gathering" || c.bursts < famMinBursts || math.Abs(c.span-300) > 10 {
+		t.Fatalf("code 7 with enough bursts over too short a time: %+v", c)
+	}
+	now = base.Add(famMinSpan + time.Minute)
+	if c := code(7); c.state != "due" || c.place != 1 || c.span < famMinSpan.Seconds() {
 		t.Fatalf("code 7 before its search: %+v", c)
 	}
 	if c := code(9); c.state != "gathering" || c.bursts >= famMinBursts {
