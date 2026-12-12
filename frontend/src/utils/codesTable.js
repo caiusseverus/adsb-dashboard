@@ -40,3 +40,53 @@ export function describeSpacings(code) {
   if (spacings.length === 0) return '—'
   return spacings.map(s => `${s.number == null ? '' : `${s.number}: `}${s.spacing_ms.toFixed(2)}`).join(' · ') + ' ms'
 }
+
+function duration(seconds) {
+  const s = Math.max(0, Math.round(seconds))
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
+}
+
+// Where the radar search stands on a code: gathering bursts, queued, searching,
+// fitting, or waiting for its next search. The title has the detail.
+export function describeSearch(code, minBursts, now) {
+  const search = code.search
+  if (!search) return { text: '—', tone: 'none', title: 'The radar search has not reported this code' }
+  const lines = [`${search.bursts} bursts held, over the last ${duration(search.span_s)}`]
+  if (search.last) {
+    const found = search.last.found.length === 0 ? 'no periods' : search.last.found
+      .map(f => `${f.period_s.toFixed(3)} s (${f.outcome})`).join(', ')
+    lines.push(`Last search ${duration(now - search.last.ts)} ago on ${search.last.bursts} bursts: ${found}`)
+  } else {
+    lines.push('Not searched yet')
+  }
+  if (search.settled) lines.push('Settled: the last search found only confirmed radars, so it is searched every 3 h')
+  const title = lines.join('\n')
+  switch (search.state) {
+    case 'gathering':
+      return { text: `Gathering ${search.bursts}${minBursts ? ` / ${minBursts}` : ''}`, tone: 'none', title }
+    case 'due':
+      return { text: search.place ? `Queued #${search.place}` : 'Queued', tone: 'warn', title }
+    case 'searching':
+      return { text: 'Searching', tone: 'good', title }
+    case 'fitting':
+      return { text: search.pending_fits > 1 ? `Fitting · ${search.pending_fits} left` : 'Fitting', tone: 'good', title }
+    default: {
+      const next = `next in ${duration(search.due_in_s)}`
+      return search.settled
+        ? { text: `Settled · ${next}`, tone: 'none', title }
+        : { text: `Waiting · ${next}`, tone: 'none', title }
+    }
+  }
+}
+
+// The search as a whole: how much of the machine is free and how hard it works.
+export function describePace(search) {
+  if (!search) return null
+  const share = 1 / (1 + search.idle_factor)
+  const free = search.free_cpu == null ? 'free CPU unknown' : `${Math.round(search.free_cpu * 100)} % CPU free`
+  return `Search: ${free}, working ${Math.round(share * 100)} % of the time`
+}
