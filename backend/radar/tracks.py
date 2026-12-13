@@ -720,7 +720,11 @@ def _closest_by_sync(period_s: float, rows: list[dict]) -> dict | None:
 
 
 class OriginUpdates:
-    """The worker's beam origins from the radar list: all at connect, then only changes."""
+    """The worker's beam origins, all at connect, then only changes.
+
+    A code's origin is the place of the radar its timing follows, else the code's own pin
+    (the same order as its published position). Without either a code has no origin.
+    """
 
     def __init__(self, tracks: RadarTracks) -> None:
         self._tracks = tracks
@@ -739,10 +743,15 @@ class OriginUpdates:
         origins = self._tracks.origins(codes)
         self._following = {iid: origin["track_id"] for iid, origin in origins.items()}
         self._places = origins
-        return {
+        current = {
             f"{ORIGIN_KEY}{iid}": {"lat": origin["lat"], "lon": origin["lon"], "period_s": origin["period_s"]}
             for iid, origin in origins.items()
         }
+        for iid, period in codes.items():
+            lat, lon = getattr(models[iid], "manual_lat", None), getattr(models[iid], "manual_lon", None)
+            if iid not in origins and lat is not None and lon is not None:
+                current[f"{ORIGIN_KEY}{iid}"] = {"lat": float(lat), "lon": float(lon), "period_s": period}
+        return dict(sorted(current.items(), key=lambda item: int(item[0][len(ORIGIN_KEY):])))
 
     def place(self, iid: int) -> dict | None:
         """The place of the radar a code's timing follows (lat, lon, period_s, track_id, source), if any."""
