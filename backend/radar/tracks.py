@@ -407,12 +407,17 @@ class RadarTracks:
         """Every radar for display, by code.
 
         ``also_on`` lists other codes with a confirmed radar of the same period and place;
-        ``place`` is where the radar is taken to be (``_place``: its pin, else its fits).
+        ``place`` is where the radar is taken to be (``_place``: its pin, else its fits);
+        ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
+        (``lat``, ``lon``), oldest first, so the page can draw where the fits land.
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         for row in rows:
-            del row["recent_fits"]
+            fits = [Fit(*f) for f in json.loads(row.pop("recent_fits"))]
+            row["fit_offsets_km"] = [
+                [round(v, 3) for v in _offset_km(row["lat"], row["lon"], fit.lat, fit.lon).values()] for fit in fits
+            ]
             lat, lon, source = _place(row)
             row["place"] = {"lat": lat, "lon": lon, "source": source}
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
