@@ -65,7 +65,7 @@ func (sync *SyncState) phaseCurrentLocked(period, now float64, refreshDiagnostic
 		return sync.refreshSyncUsableDiagnosticsLocked()
 	}
 	return sync.SyncQuality >= 0.3 && !sync.Holdover && sync.PeriodAgreesWithDF &&
-		sync.PeriodRejectReason == "" && sync.LastUpdateEpochStrictGatePass
+		sync.PeriodRejectReason == "" && sync.strictGateHeldLocked()
 }
 
 // populationPhaseOverriddenLocked says whether the frame sync outranks an
