@@ -532,68 +532,6 @@ def test_sync_snapshot_exposes_transition_quarantine_counters_from_live_sync_sta
     assert payload["sync_state"]["transition_quarantine_window_s"] == pytest.approx(30.0)
 
 
-def test_get_iid_sync_debug_endpoint_exposes_summary_and_observation(monkeypatch):
-    import config as _cfg
-    monkeypatch.setattr(_cfg, "RADAR_DIAGNOSTICS", True)
-    monkeypatch.setattr("radar.sweep.RADAR_DIAGNOSTICS", True)
-    state = RadarState()
-    now_ts = 1_000.0
-    state._iid_latest_arrival_us[23] = 4_100_000.0
-    state._live_sync_states[23] = LiveSyncState(
-        iid=23,
-        period_s=4.0,
-        phase_epoch_us=0.0,
-        phase_offset_deg=0.0,
-        sync_quality=1.0,
-        sync_jitter_deg=3.0,
-        last_sync_update_ts=now_ts,
-        source="multi_aircraft_burst",
-        usable=True,
-    )
-    state._live_burst_timeline_obs[23] = deque([
-        AlignedBurstSyncObs(
-            burst_centroid_us=4_100_000.0,
-            icao="AAAAAA",
-            bearing_deg=9.0,
-            n_replies=4,
-            signal_dbfs=-18.0,
-            pos_age_s=0.4,
-            range_nm=12.0,
-            ts=now_ts,
-            sync_update_eligible=True,
-            raw_arrival_us=4_100_000.0,
-        )
-    ], maxlen=state._BURST_SYNC_TIMELINE_OBS_MAX)
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-        payload = asyncio.run(radar_api.get_iid_sync_debug(23, window_s=60.0, limit=20))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is True
-    assert payload["summary"]["wall_clock_used_operationally"] is False
-    assert payload["summary"]["predictors_consistent_burst_sync"] is True
-    assert "motion_comp_applied_count" in payload["summary"]
-    assert "period_authoritative_source" not in payload["summary"]
-    assert "fit_eligible_observations" in payload["summary"]
-    assert "phase_anchor_candidate_count" in payload["summary"]
-    assert payload["observations"][0]["iid"] == 23
-    assert "pred_position_verification_deg" in payload["observations"][0]
-    assert "pred_using_wall_clock_deg" in payload["observations"][0]
-    assert "motion_comp_improvement_deg" in payload["observations"][0]
-    assert "residual_detrended_deg" in payload["observations"][0]
-    assert "phase_deg" in payload["observations"][0]
-    assert "cycle_index" in payload["observations"][0]
-    assert "observation_model_diagnostics" in payload
-    assert payload["observation_model_diagnostics"]["method_summary_overall"]
-    assert payload["summary"]["operational_burst_timestamp_method"] is not None
-    assert payload["retention_diagnostics"]["timeline"]["count"] == 1
-    assert payload["summary"]["retention_diagnostics"]["timeline"]["count"] == 1
-
-
 def test_get_iid_sync_snapshot_endpoint_combines_fast_sync_payloads(monkeypatch):
     import config as _cfg
     monkeypatch.setattr(_cfg, "RADAR_DIAGNOSTICS", True)
@@ -825,13 +763,10 @@ def test_get_iid_sync_snapshot_uses_compact_go_sync_diagnostics_for_go_owned_syn
     ], maxlen=state._BURST_SYNC_TIMELINE_OBS_MAX)
 
     payload = radar_api.build_iid_sync_snapshot_payload(state, 23, window_s=60.0, debug_limit=20)
-    debug_payload = state.get_sync_debug_payload(23, window_s=60.0, limit=20)
 
     assert payload["sync_state"]["source"] == "go_frame_sync"
     assert "chart_streams" in payload
     assert "buffer_sizes" in payload
-    assert debug_payload["summary"]["diagnostics_mode"] == "compact_go_sync"
-    assert debug_payload["summary"]["rich_diagnostics_available"] is False
 
 
 def test_get_iid_sync_snapshot_partial_sync_state_does_not_crash():

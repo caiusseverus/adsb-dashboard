@@ -520,66 +520,6 @@ async def get_iid_timeline(iid: int, window_s: float = Query(default=30.0, ge=5,
         _record_api_timing("iid_timeline", t0)
 
 
-@router.get("/iids/{iid}/burst_sync_timeline")
-@router.get("/iids/{iid}/burst-sync-timeline")
-async def get_burst_sync_timeline(iid: int, window_s: float = Query(default=60.0, ge=10, le=300)):
-    """Burst-centre sync observations with residuals for verification plotting.
-
-    Returns one entry per burst-centre observation (not per DF11 message) within
-    the requested window, annotated with predicted bearing, residual, and
-    classification against the current sync model. Payloads include observations
-    that did not steer sync updates so visual diagnostics are not artificially sparse.
-    """
-    import config as _config
-    if not _config.RADAR_DIAGNOSTICS:
-        return {"observations": [], "sync_state": None, "window_s": window_s, "diagnostics_disabled": True}
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"observations": [], "sync_state": None, "window_s": window_s}
-        return _state.get_burst_sync_timeline(iid, window_s)
-    finally:
-        _record_api_timing("burst_sync_timeline", t0)
-
-
-@router.get("/iids/{iid}/sync-debug")
-async def get_iid_sync_debug(
-    iid: int,
-    window_s: float = Query(default=60.0, ge=10, le=300),
-    limit: int = Query(default=80, ge=1, le=300),
-):
-    """Targeted sync consistency diagnostics for one IID.
-
-    The payload compares authoritative, localiser-live, position-verification,
-    and burst-sync predictions for the exact same burst-centre observations.
-    Wall-clock-derived prediction is included only as a diagnostic comparison;
-    operational sync math remains Beast-relative.
-    """
-    import config as _config
-    if not _config.RADAR_DIAGNOSTICS:
-        return {
-            "iid": iid,
-            "available": False,
-            "reason": "RADAR_DIAGNOSTICS not enabled",
-            "observations": [],
-            "summary": {"iid": iid, "wall_clock_used_operationally": False},
-            "diagnostics_disabled": True,
-        }
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {
-                "iid": iid,
-                "available": False,
-                "reason": "radar module not initialised",
-                "observations": [],
-                "summary": {"iid": iid, "wall_clock_used_operationally": False},
-            }
-        return _state.get_sync_debug_payload(iid, window_s=window_s, limit=limit)
-    finally:
-        _record_api_timing("sync_debug", t0)
-
-
 @router.get("/iids/{iid}/sync-snapshot")
 async def get_iid_sync_snapshot(
     iid: int,

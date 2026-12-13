@@ -20,9 +20,7 @@ from radar.sweep import (
     AlignedBurstSyncObs,
     LiveSyncState,
     RadarState,
-    SyncPrediction,
     _fit_per_aircraft_slope,
-    _fit_weighted_slope,
     predict_sync_observation,
 )
 # ---------------------------------------------------------------------------

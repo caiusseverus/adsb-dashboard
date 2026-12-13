@@ -297,42 +297,6 @@ def build_compact_residual_observations_from_entries(entries: list[dict], source
     return results
 
 
-def build_compact_sync_debug_payload(state: Any, iid: int, sync: "LiveSyncState", burst_timeline: dict, limit: int) -> dict:
-    observations = list(burst_timeline.get("observations") or [])
-    if limit > 0:
-        observations = observations[-limit:]
-    motion_summary = burst_timeline.get("motion_comp_summary") or {}
-    retention_diagnostics = burst_timeline.get("retention_diagnostics")
-    fit_eligible_count = sum(1 for row in observations if row.get("fit_eligible"))
-    sync_update_eligible_count = sum(1 for row in observations if row.get("sync_update_eligible"))
-    alignment_status = burst_timeline.get("alignment_status")
-    return {
-        "iid": iid,
-        "available": True,
-        "observations": observations,
-        "summary": {
-            "iid": iid,
-            "sync_source": getattr(sync, "source", None),
-            "diagnostics_mode": "compact_go_sync",
-            "rich_diagnostics_available": False,
-            "compact_reason": "rich_python_multi_aircraft_diagnostics_unavailable_for_go_sync_source",
-            "wall_clock_used_operationally": False,
-            "observation_count": len(observations),
-            "fit_eligible_count": fit_eligible_count,
-            "sync_update_eligible_count": sync_update_eligible_count,
-            "motion_comp_applied_count": int(motion_summary.get("applied_count") or 0),
-            "retention_diagnostics": retention_diagnostics,
-            "alignment_status": alignment_status,
-        },
-        "retention_diagnostics": retention_diagnostics,
-        "alignment_status": alignment_status,
-        "observation_model_diagnostics": {
-            "mode": "compact_go_sync",
-            "reason": "rich_python_multi_aircraft_diagnostics_unavailable_for_sync_source",
-        },
-    }
-
-
 def build_sync_mode_diagnostics(state: Any, iid: int, sync: "LiveSyncState | None", alignment_status: dict | None) -> dict:
     with state._lock:
         compact_debug = dict(state._compact_sync_debug_by_iid.get(iid) or {})
