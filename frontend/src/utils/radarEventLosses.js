@@ -1,14 +1,13 @@
-// Order follows the data path from the receiver to the solver.
+// Order follows the data path from the receiver to the worker.
 const STAGES = [
   ['decoder_queue_messages', 'messages before decoding'],
   ['radar_queue_events', 'in the backend radar queue'],
   ['client_queue_events', 'waiting to be sent to the worker'],
   ['client_write_events', 'while being sent to the worker'],
-  ['solver_queue_frames', 'frames in the position solver queue'],
 ]
 
 // Returns null when nothing was lost or the backend does not report losses.
-// A null stage is unknown (an older worker), so it is never shown as a zero.
+// A missing or null stage is unknown, so it is never shown as a zero.
 export function describeEventLosses(losses) {
   if (!losses) return null
   const parts = STAGES

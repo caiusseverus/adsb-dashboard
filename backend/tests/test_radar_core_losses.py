@@ -12,7 +12,6 @@ def test_event_losses_total_counts_radar_events_only():
         client_stats={
             "radar_events_dropped_total": 7,
             "radar_events_write_failed_total": 3,
-            "latest_health": {"sbs": 10.0, "dc": 2},
         },
     )
     assert losses == {
@@ -21,33 +20,15 @@ def test_event_losses_total_counts_radar_events_only():
         "radar_queue_events": 14_275,
         "client_queue_events": 7,
         "client_write_events": 3,
-        "solver_queue_frames": 2,
     }
 
 
-def test_worker_load_reports_busy_share():
-    load = worker_load({
-        "latest_health": {"up": 100.0, "sbs": 71.0, "qd": 4, "dc": 1},
-        "latest_health_age_s": 3.0,
-    })
-    assert load == {
-        "solver_busy_s": 71.0,
-        "solver_busy_share": 0.71,
-        "solver_queue_depth": 4,
-        "solver_frames_dropped": 1,
+def test_worker_load_reports_uptime_and_health_age():
+    assert worker_load({"latest_health": {"up": 100.0}, "latest_health_age_s": 3.0}) == {
         "uptime_s": 100.0,
         "health_age_s": 3.0,
     }
-
-
-def test_old_worker_or_no_health_is_unknown_not_zero():
-    # Workers without the busy counter always sent qd=0 and dc=0.
-    for stats in ({}, {"latest_health": None}, {"latest_health": {"up": 50.0, "qd": 0, "dc": 0}}):
-        load = worker_load(stats)
-        assert load["solver_busy_share"] is None
-        assert load["solver_queue_depth"] is None
-        assert load["solver_frames_dropped"] is None
-        assert event_losses(0, 0, stats)["solver_queue_frames"] is None
+    assert worker_load({}) == {"uptime_s": None, "health_age_s": None}
 
 
 def _run_one_failed_send(client):

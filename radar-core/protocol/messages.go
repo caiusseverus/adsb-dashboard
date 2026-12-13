@@ -467,8 +467,6 @@ type Health struct {
 	EventsIn                         uint64  `codec:"ei"`
 	BurstsFired                      uint64  `codec:"bf"`
 	FramesEmitted                    uint64  `codec:"fe"`
-	QueueDepth                       uint16  `codec:"qd"`
-	DropCount                        uint32  `codec:"dc"`
 	ActiveIIDs                       uint8   `codec:"ai"`
 	SnapshotStatusRequestsReceived   uint64  `codec:"ssrr"`
 	SnapshotStatusRequestsCoalesced  uint64  `codec:"ssrc"`
@@ -491,9 +489,8 @@ type Health struct {
 	WriterLowDepth                   uint32  `codec:"wld"`
 	WriterNormalOldestAgeMS          uint64  `codec:"wna"`
 	WriterLowOldestAgeMS             uint64  `codec:"wla"`
-	// SolverBusyS is the cumulative wall time spent on queued FM frames.
-	// Workers that send it also fill QueueDepth and DropCount.
-	SolverBusyS float64 `codec:"sbs"`
+	// Keys qd, dc and sbs (the retired position solver's queue depth, drops and
+	// busy time) are not reused.
 }
 
 // SiteFit is one usable long-window fit of a radar's site. Several radars can

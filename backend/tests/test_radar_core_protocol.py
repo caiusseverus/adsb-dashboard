@@ -380,8 +380,7 @@ class TestHealthDecode:
             "t": P.MSG_HEALTH,
             "up": 3600.5,
             "ei": 1_234_567, "bf": 89_000,
-            "fe": 4_200, "qd": 12,
-            "dc": 0, "ai": 3,
+            "fe": 4_200, "ai": 3,
         })
         assert d["t"] == P.MSG_HEALTH
         assert d["ei"] == 1_234_567
