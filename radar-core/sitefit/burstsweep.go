@@ -71,7 +71,7 @@ func TurnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64) []Sw
 			}
 			seen = append(seen, o.ICAO)
 			pos := unit(o.Lat, o.Lon)
-			all = append(all, aircraft{pos, (o.T - start) - chordKM(pos, receiver)/lightKMS})
+			all = append(all, aircraft{pos, ellipsoid(o.Lat, o.Lon), (o.T - start) - chordKM(pos, receiver)/lightKMS})
 		}
 		i = j
 		if len(all) >= minWindowAircraft {

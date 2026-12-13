@@ -18,6 +18,12 @@ const (
 	lightKMS        = 299792.458
 	capS            = 0.09 // capped absolute loss
 
+	// WGS84 ellipsoid, km, for bearings: a radar's antenna turns in its level
+	// plane, square to the ellipsoid normal, not to the line from Earth's centre.
+	wgsA  = 6378.137
+	wgsF  = 1 / 298.257223563
+	wgsE2 = wgsF * (2 - wgsF)
+
 	maxAircraft     = 24
 	minObservations = 3
 
@@ -49,17 +55,40 @@ func unit(lat, lon float64) vec {
 	return vec{cosLat * cosLon, cosLat * sinLon, sinLat}
 }
 
-// site is a candidate position with its local east and north axes.
-type site struct{ up, east, north vec }
+// ellipsoid is a sea-level WGS84 position in Earth-centred, Earth-fixed km.
+func ellipsoid(lat, lon float64) vec {
+	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
+	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
+	n := wgsA / math.Sqrt(1-wgsE2*sinLat*sinLat)
+	return vec{n * cosLat * cosLon, n * cosLat * sinLon, n * (1 - wgsE2) * sinLat}
+}
+
+// site is a candidate position with its local east and north axes. The axes
+// are geodetic, so they span the WGS84 level plane at the site; ground is the
+// site on the ellipsoid, for bearings.
+type site struct{ up, east, north, ground vec }
 
 func newSite(lat, lon float64) site {
 	sinLat, cosLat := math.Sincos(lat * math.Pi / 180)
 	sinLon, cosLon := math.Sincos(lon * math.Pi / 180)
 	return site{
-		up:    vec{cosLat * cosLon, cosLat * sinLon, sinLat},
-		east:  vec{-sinLon, cosLon, 0},
-		north: vec{-sinLat * cosLon, -sinLat * sinLon, cosLat},
+		up:     vec{cosLat * cosLon, cosLat * sinLon, sinLat},
+		east:   vec{-sinLon, cosLon, 0},
+		north:  vec{-sinLat * cosLon, -sinLat * sinLon, cosLat},
+		ground: ellipsoid(lat, lon),
 	}
+}
+
+// turnAt is the bearing from the site to ground (an ellipsoid position), in
+// turns clockwise from north, between -0.5 and 0.5. It is the azimuth in the
+// site's level plane of the line between the two points on the ellipsoid.
+// Taking it on the sphere instead, with geodetic latitudes, is off by up to
+// 0.07 degrees, varying with azimuth; on synthetic sweeps that moved fits
+// 200-550 m. Heights are left out: 40,000 ft changes it by under 0.0002
+// degrees.
+func (at site) turnAt(ground vec) float64 {
+	d := vec{ground.x - at.ground.x, ground.y - at.ground.y, ground.z - at.ground.z}
+	return math.Atan2(d.dot(at.east), d.dot(at.north)) / (2 * math.Pi)
 }
 
 func chordKM(a, b vec) float64 {
@@ -73,8 +102,9 @@ func DistanceKM(lat1, lon1, lat2, lon2 float64) float64 {
 }
 
 type aircraft struct {
-	pos vec
-	t   float64 // arrival relative to the reference, receive path removed
+	pos    vec     // unit sphere, for path lengths
+	ground vec     // on the ellipsoid, for bearings
+	t      float64 // arrival relative to the reference, receive path removed
 }
 
 // Sweep is one rotation's usable observations.
@@ -113,7 +143,7 @@ func NewSweep(frame *protocol.FrameReady, rxLat, rxLon float64) (Sweep, bool) {
 			return
 		}
 		pos := unit(lat, lon)
-		all = append(all, aircraft{pos, (arrivalUS-frame.RefArrivalUS)/1e6 - chordKM(pos, receiver)/lightKMS})
+		all = append(all, aircraft{pos, ellipsoid(lat, lon), (arrivalUS-frame.RefArrivalUS)/1e6 - chordKM(pos, receiver)/lightKMS})
 	}
 	add(frame.RefLat, frame.RefLon, frame.RefArrivalUS)
 	for _, o := range frame.Observations {
@@ -146,7 +176,7 @@ func wrap(v, period float64) float64 { return v - period*math.Floor(v/period) }
 // both directions.
 func (s *Sweep) phases(at site, cw, ccw []float64) {
 	for i, a := range s.aircraft {
-		turn := math.Atan2(a.pos.dot(at.east), a.pos.dot(at.north)) / (2 * math.Pi)
+		turn := at.turnAt(a.ground)
 		base := a.t - chordKM(a.pos, at.up)/lightKMS
 		cw[i] = wrap(base-s.period*turn, s.period)
 		if ccw != nil {

@@ -1,8 +1,10 @@
 package sitefit
 
 import (
+	"cmp"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
@@ -11,10 +13,57 @@ import (
 // Synthetic geometry only; not any real receiver or radar.
 const rxLat, rxLon, periodS = 50.0, 10.0, 4.0
 
+// bearingTurn is the bearing a radar at (lat1, lon1) sees (lat2, lon2) at, in
+// turns: on the WGS84 ellipsoid, as the fit takes it.
 func bearingTurn(lat1, lon1, lat2, lon2 float64) float64 {
+	return newSite(lat1, lon1).turnAt(ellipsoid(lat2, lon2))
+}
+
+// sphereTurn is the great-circle bearing, in turns: the fit's bearing before
+// it moved to the ellipsoid.
+func sphereTurn(lat1, lon1, lat2, lon2 float64) float64 {
 	a, b, c, d := lat1*math.Pi/180, lon1*math.Pi/180, lat2*math.Pi/180, lon2*math.Pi/180
 	return math.Atan2(math.Sin(d-b)*math.Cos(c),
 		math.Cos(a)*math.Sin(c)-math.Sin(a)*math.Cos(c)*math.Cos(d-b)) / (2 * math.Pi)
+}
+
+// destination is the point dKM from (lat, lon) along bearing azDeg on the
+// sphere; only used to place test aircraft.
+func destination(lat, lon, azDeg, dKM float64) (float64, float64) {
+	d, la, lo, b := dKM/(earthDiameterKM/2), lat*math.Pi/180, lon*math.Pi/180, azDeg*math.Pi/180
+	lat2 := math.Asin(math.Sin(la)*math.Cos(d) + math.Cos(la)*math.Sin(d)*math.Cos(b))
+	lon2 := lo + math.Atan2(math.Sin(b)*math.Sin(d)*math.Cos(la), math.Cos(d)-math.Sin(la)*math.Sin(lat2))
+	return lat2 * 180 / math.Pi, lon2 * 180 / math.Pi
+}
+
+// geodesicAzimuth is Vincenty's initial azimuth on WGS84, in degrees: an
+// independent reference for turnAt (normal-section and geodesic azimuths
+// differ by well under 0.001 degree at these ranges).
+func geodesicAzimuth(lat1, lon1, lat2, lon2 float64) float64 {
+	u1 := math.Atan((1 - wgsF) * math.Tan(lat1*math.Pi/180))
+	u2 := math.Atan((1 - wgsF) * math.Tan(lat2*math.Pi/180))
+	l := (lon2 - lon1) * math.Pi / 180
+	sinU1, cosU1 := math.Sincos(u1)
+	sinU2, cosU2 := math.Sincos(u2)
+	lambda := l
+	for range 100 {
+		sinL, cosL := math.Sincos(lambda)
+		sinS := math.Hypot(cosU2*sinL, cosU1*sinU2-sinU1*cosU2*cosL)
+		cosS := sinU1*sinU2 + cosU1*cosU2*cosL
+		sigma := math.Atan2(sinS, cosS)
+		sinA := cosU1 * cosU2 * sinL / sinS
+		cos2A := 1 - sinA*sinA
+		cos2Sm := cosS - 2*sinU1*sinU2/cos2A
+		c := wgsF / 16 * cos2A * (4 + wgsF*(4-3*cos2A))
+		next := l + (1-c)*wgsF*sinA*(sigma+c*sinS*(cos2Sm+c*cosS*(-1+2*cos2Sm*cos2Sm)))
+		done := math.Abs(next-lambda) < 1e-13
+		lambda = next
+		if done {
+			break
+		}
+	}
+	sinL, cosL := math.Sincos(lambda)
+	return math.Atan2(cosU2*sinL, cosU1*sinU2-sinU1*cosU2*cosL) * 180 / math.Pi
 }
 
 // synthetic builds sweeps seen from a radar rotating in direction dir. A
@@ -142,4 +191,71 @@ func TestHalvesMayDisagreeMoreForADistantRadar(t *testing.T) {
 			t.Errorf("halves %.1f km at %.0f km: got %v", tc.halves, tc.rangeKM, got)
 		}
 	}
+}
+
+func TestBearingIsOnTheEllipsoid(t *testing.T) {
+	for _, at := range [][2]float64{{52, 0}, {48.5, -4}, {56, 10}} {
+		for _, az := range []float64{10, 45, 100, 135, 200, 225, 315} {
+			for _, dKM := range []float64{30, 150, 450} {
+				lat, lon := destination(at[0], at[1], az, dKM)
+				got := bearingTurn(at[0], at[1], lat, lon) * 360
+				want := geodesicAzimuth(at[0], at[1], lat, lon)
+				if d := math.Remainder(got-want, 360); math.Abs(d) > 0.001 {
+					t.Errorf("from %v at %.0f deg, %.0f km: bearing %.4f deg, geodesic %.4f", at, az, dKM, got, want)
+				}
+			}
+		}
+	}
+	// The great-circle bearing the fit used before is 0.07 degrees out at 45.
+	lat, lon := destination(52, 0, 45, 150)
+	if d := (bearingTurn(52, 0, lat, lon) - sphereTurn(52, 0, lat, lon)) * 360; math.Abs(d) < 0.05 {
+		t.Fatalf("ellipsoid and sphere bearings differ by only %.4f deg", d)
+	}
+}
+
+// sectorSweeps is a distant radar heard through aircraft 200-400 km from it,
+// in a 40 degree sector around the receiver's bearing (west), as the receiver
+// hears one. With aircraft all round a radar a wrong bearing model averages
+// out of the fit. In one sector a constant bearing error looks like a phase
+// offset and is absorbed too, but the ellipsoid's error changes sign every
+// 90 degrees and changes fastest due north, east, south and west, where it
+// pulls the fit. turn gives the true bearing.
+func sectorSweeps(rng *rand.Rand, radarLat, radarLon float64, turn func(lat1, lon1, lat2, lon2 float64) float64) []Sweep {
+	var obs []Obs
+	for k := 0; k < 128; k++ {
+		phase := 0.37
+		for j := 0; j < 10; j++ {
+			lat, lon := destination(radarLat, radarLon, 250+rng.Float64()*40, 200+rng.Float64()*200)
+			tu := turn(radarLat, radarLon, lat, lon)
+			if tu < 0 {
+				tu++
+			}
+			at := float64(k)*periodS + phase + periodS*tu +
+				(DistanceKM(radarLat, radarLon, lat, lon)+DistanceKM(lat, lon, rxLat, rxLon))/lightKMS
+			obs = append(obs, Obs{ICAO: uint32(j + 1), T: at, Lat: lat, Lon: lon})
+		}
+	}
+	slices.SortFunc(obs, func(a, b Obs) int { return cmp.Compare(a.T, b.T) })
+	return TurnSweeps(obs, periodS, 1, rxLat, rxLon)
+}
+
+func TestEvaluateTakesBearingsOnTheEllipsoid(t *testing.T) {
+	// A radar 300 km east of the receiver.
+	lat, lon := destination(rxLat, rxLon, 90, 300)
+	r, ok := Evaluate(sectorSweeps(rand.New(rand.NewSource(5)), lat, lon, bearingTurn))
+	if !ok || !r.Usable {
+		t.Fatalf("not usable: %+v", r)
+	}
+	d := DistanceKM(r.Fit.Lat, r.Fit.Lon, lat, lon)
+	if d > 0.03 {
+		t.Fatalf("site %.3f km out: %+v", d, r.Fit)
+	}
+	// The same radar with great-circle bearings lands well away: this
+	// geometry would catch a return to them.
+	r, _ = Evaluate(sectorSweeps(rand.New(rand.NewSource(5)), lat, lon, sphereTurn))
+	sphere := DistanceKM(r.Fit.Lat, r.Fit.Lon, lat, lon)
+	if sphere < 0.1 {
+		t.Fatalf("great-circle bearings fitted only %.3f km out; the test cannot tell the models apart", sphere)
+	}
+	t.Logf("site %.3f km out; with great-circle bearings %.3f km", d, sphere)
 }
