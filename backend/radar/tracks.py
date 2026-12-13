@@ -378,6 +378,21 @@ class RadarTracks:
         ]
         return row
 
+    def pinned_period(self, iid: int, lat: float, lon: float) -> float | None:
+        """The period of the radar on this code pinned at (lat, lon), if any.
+
+        Code pins are copied from radar pins, so a code's pin usually marks one of its radars.
+        """
+        with self._lock:
+            for track in self._tracks:
+                pin = track.pin
+                if (
+                    track.iid == iid and pin is not None and pin.lat is not None and pin.lon is not None
+                    and abs(pin.lat - lat) < 1e-6 and abs(pin.lon - lon) < 1e-6
+                ):
+                    return track.period_s
+        return None
+
     def set_pin(self, track_id: int, pin: Pin | None) -> bool:
         """Set or clear one radar's own pin. False if there is no such radar."""
         with self._lock:
@@ -724,6 +739,9 @@ class OriginUpdates:
 
     A code's origin is the place of the radar its timing follows, else the code's own pin
     (the same order as its published position). Without either a code has no origin.
+    A code's pin usually marks one of its radars, and then goes with that radar's period:
+    the worker uses an origin only while the code's period agrees with it, so a pin that
+    marks a different radar from the one the code's timing follows is not used.
     """
 
     def __init__(self, tracks: RadarTracks) -> None:
@@ -750,7 +768,8 @@ class OriginUpdates:
         for iid, period in codes.items():
             lat, lon = getattr(models[iid], "manual_lat", None), getattr(models[iid], "manual_lon", None)
             if iid not in origins and lat is not None and lon is not None:
-                current[f"{ORIGIN_KEY}{iid}"] = {"lat": float(lat), "lon": float(lon), "period_s": period}
+                pinned = self._tracks.pinned_period(iid, float(lat), float(lon))
+                current[f"{ORIGIN_KEY}{iid}"] = {"lat": float(lat), "lon": float(lon), "period_s": pinned or period}
         return dict(sorted(current.items(), key=lambda item: int(item[0][len(ORIGIN_KEY):])))
 
     def place(self, iid: int) -> dict | None:
