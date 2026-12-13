@@ -172,9 +172,23 @@ const laneMaxRejectShare = 0.7
 // radar: the frames it accepts are ones that fell inside the outlier limit by
 // chance. A lane not usable goes on being seeded.
 func laneUsable(s *iid.IIDState) bool {
-	_, usable, _, _, _, _, _, _, _, _, _ := s.SyncProtocolSnapshot()
-	share, ok := s.RejectShare()
-	return usable && s.SyncTight() && ok && share <= laneMaxRejectShare
+	return laneUnusableReason(s) == ""
+}
+
+// laneRejectsMost is laneUnusableReason's answer for a sync rejecting more
+// than laneMaxRejectShare of its recent frames.
+const laneRejectsMost = "rejects_most_frames"
+
+// laneUnusableReason is why a lane's sync is not good enough to use, or "" if
+// it is: the sync's own reason (iid.SyncUnusableReason), else laneRejectsMost.
+func laneUnusableReason(s *iid.IIDState) string {
+	if reason := s.SyncUnusableReason(); reason != "" {
+		return reason
+	}
+	if share, ok := s.RejectShare(); !ok || share > laneMaxRejectShare {
+		return laneRejectsMost
+	}
+	return ""
 }
 
 // gateBurst is the phase gate, for a burst pulse sorting could not place,
@@ -346,6 +360,7 @@ type laneRecord struct {
 	Frames         uint64   `json:"frames"`
 	Sync           bool     `json:"sync"`
 	Usable         bool     `json:"usable"`
+	NotUsable      string   `json:"not_usable,omitempty"` // why not, when Usable is false (laneUnusableReason)
 	Holdover       bool     `json:"holdover"`
 	Quality        float32  `json:"quality"`
 	SyncFrames     uint16   `json:"sync_frames"`
@@ -357,11 +372,12 @@ type laneRecord struct {
 }
 
 func laneSync(s *iid.IIDState, iidNum uint8, radar int64, listedPeriodS float64, bursts, frames uint64) laneRecord {
-	present, usable, periodS, _, _, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
+	present, _, periodS, _, _, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
 	quality, ref := s.SyncSnapshot()
+	reason := laneUnusableReason(s)
 	return laneRecord{
 		Kind: "lane", IID: iidNum, Radar: radar, ListedPeriodS: listedPeriodS, Bursts: bursts, Records: s.BurstRecordCount(), Frames: frames,
-		Sync: present, Usable: usable && laneUsable(s), Holdover: holdover, Quality: quality, SyncFrames: nFrames, RejectedFrames: nRejected,
+		Sync: present, Usable: reason == "", NotUsable: reason, Holdover: holdover, Quality: quality, SyncFrames: nFrames, RejectedFrames: nRejected,
 		RefICAO: ref, SyncPeriodS: periodS, JitterDeg: jitter, ResidualEMA: residual,
 	}
 }

@@ -326,3 +326,44 @@ func TestALooseOrLostSyncIsNotUsable(t *testing.T) {
 		t.Fatalf("reported residual %v, want the accepted frames' 2", r)
 	}
 }
+
+func TestALaneRecordSaysWhyItsSyncIsNotUsable(t *testing.T) {
+	synced := func(change func(*iid.SyncState)) *iid.IIDState {
+		s := iid.NewIIDState(40)
+		s.Sync = &iid.SyncState{
+			SyncQuality: 1, PeriodAgreesWithDF: true, LastUpdateEpochStrictGatePass: true,
+			BasePeriodS: 4.0, EffectivePeriodS: 4.0, ResidualEMA: 2, AcceptedResidualEMA: 2,
+		}
+		if change != nil {
+			change(s.Sync)
+		}
+		return s
+	}
+	cases := []struct {
+		name  string
+		state *iid.IIDState
+		want  string
+	}{
+		{"usable", synced(nil), ""},
+		{"no sync", iid.NewIIDState(40), iid.SyncUnusableReasonNoSync},
+		{"weak", synced(func(s *iid.SyncState) { s.SyncQuality = 0.1 }), "quality_below_threshold"},
+		{"coasting", synced(func(s *iid.SyncState) { s.Holdover = true }), "holdover"},
+		{"period", synced(func(s *iid.SyncState) { s.PeriodAgreesWithDF = false }), "period_disagrees_with_df"},
+		{"gate", synced(func(s *iid.SyncState) { s.LastUpdateEpochStrictGatePass = false }), "strict_gate_failed"},
+		{"loose", synced(func(s *iid.SyncState) { s.AcceptedResidualEMA = 26 }), "residual_above_limit"},
+		{"lost", synced(func(s *iid.SyncState) { s.RejectShareEMA = 0.8 }), laneRejectsMost},
+	}
+	for _, c := range cases {
+		record := laneSync(c.state, 40, 9, 4.0, 0, 0)
+		if record.NotUsable != c.want || record.Usable != (c.want == "") || laneUsable(c.state) != (c.want == "") {
+			t.Errorf("%s: not_usable %q usable %v, want %q", c.name, record.NotUsable, record.Usable, c.want)
+		}
+		line, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := strings.Contains(string(line), `"not_usable"`); has != (c.want != "") {
+			t.Errorf("%s: logged %s", c.name, line)
+		}
+	}
+}
