@@ -173,7 +173,7 @@ class RadarPositionResolver:
                 updated_at=_optional_timestamp(getattr(model, "manual_updated_ts", None)),
                 config_epoch=_config_epoch(model, "manual"),
                 valid=True,
-                quality="operator_locked" if resolution_mode == "locked_position" else "pin",
+                quality="pin",
                 provenance={
                     "method": "manual",
                     "note": getattr(model, "manual_note", None),
