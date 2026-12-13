@@ -128,8 +128,10 @@ async def coverage_azimuth_elevation(days: int = Query(default=30, ge=1, le=90))
 
 @router.get("/range_trend")
 async def coverage_range_trend(response: Response, days: int = Query(default=90, ge=7, le=365)) -> list[dict]:
-    """Daily max and mean range, for the receiver page trend chart."""
-    rows, warming = await asyncio.to_thread(stats_db.query_coverage_range_trend, days, include_warming=True)
+    """Daily P95, P99, mean and sample count for the receiver range trend."""
+    rows, warming = await asyncio.to_thread(
+        stats_db.query_coverage_range_trend, days, include_warming=True, include_counts=True,
+    )
     if warming:
         response.headers["X-History-Warming"] = "true"
     return rows

@@ -30,6 +30,11 @@ _LOCK_RETRY_ATTEMPTS = 5
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
+RECEIVER_METRICS = (
+    "msgs", "aircraft", "per_aircraft", "signal", "position", "mlat",
+    "df17", "df11", "df4", "df5", "df18", "df20", "df21", "df0", "df16", "df24",
+    "noise", "drops", "range", "weak", "rejected", "p90", "strong_pct", "fresh_adsb", "fresh_mlat",
+)
 
 # The two event tables predate lifecycle tracking. Keep old IDs (and URLs)
 # intact and mark old rows as legacy rather than guessing their outcome.
@@ -359,7 +364,17 @@ class StatsDB:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            # Keep local receiver counters separate from legacy mixed-stream rates.
+            columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
+            conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS receiver_annotations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts INTEGER NOT NULL,
+                    label TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_receiver_annotations_ts ON receiver_annotations(ts);
+
                 CREATE TABLE IF NOT EXISTS minute_stats (
                     ts          INTEGER PRIMARY KEY,
                     msg_min     REAL    NOT NULL,
@@ -519,6 +534,16 @@ class StatsDB:
             log.info("DB: migrated aircraft_registry — added first_seen_flag")
         except Exception:
             pass  # column already exists
+
+        # Old summaries lack sample counts. Backfill them one day at a time.
+        with self._connect() as conn:
+            existing = {r[1] for r in conn.execute("PRAGMA table_info(receiver_daily_history)")}
+            for name, kind in (("range_count", "INTEGER"), ("p99_nm", "REAL"), ("local_max_nm", "REAL")):
+                if name not in existing:
+                    conn.execute(f"ALTER TABLE receiver_daily_history ADD COLUMN {name} {kind}")
+            if "local_max_nm" not in existing and "range_count" in existing:
+                # Invalidate only the derived range cache on intermediate installs.
+                conn.execute("UPDATE receiver_daily_history SET range_count = NULL WHERE range_count > 0")
 
         # Signal columns in minute_stats
         with self._connect() as conn:
@@ -894,14 +919,29 @@ class StatsDB:
             self.recalculate_type_rarity()
             self._last_rarity_recalc = now
 
+    def write_receiver_metrics(self, samples: list[dict]) -> None:
+        """Store completed UTC minutes. A missing measurement stays NULL, including at restart."""
+        if not samples:
+            return
+        columns = ", ".join(RECEIVER_METRICS)
+        placeholders = ", ".join("?" for _ in RECEIVER_METRICS)
+        with self._connect() as conn:
+            conn.executemany(
+                f"INSERT OR REPLACE INTO receiver_minutes (ts, {columns}) VALUES (?, {placeholders})",
+                [(row["ts"], *(row.get(k) for k in RECEIVER_METRICS)) for row in samples],
+            )
+
     def write_readsb_stats(self, ts: int, stats: dict) -> None:
         """Update SDR/CPR health columns on the minute_stats row for timestamp ts.
 
-        Called from readsb_stats_poller() after each 60-second poll.  Uses UPDATE
-        rather than INSERT so it never creates orphan rows — if write_minute() hasn't
-        written the row yet the update is a no-op (harmless; next poll will catch it).
+        The minute writer calls this after saving the corresponding traffic row.
+        A missing row is left alone so an SDR measurement cannot fabricate traffic.
         """
         with self._connect() as conn:
+            conn.execute(
+                "UPDATE receiver_minutes SET noise = ? WHERE ts = ? AND noise IS NOT ?",
+                (stats.get("noise_dbfs"), ts, stats.get("noise_dbfs")),
+            )
             conn.execute(
                 """UPDATE minute_stats SET
                     noise_dbfs      = ?,
@@ -1114,6 +1154,7 @@ class StatsDB:
             SELECT day FROM days
             WHERE NOT EXISTS (
                 SELECT 1 FROM receiver_daily_history WHERE date = day AND pending_token IS NULL
+                  AND (NOT ? OR range_count IS NOT NULL)
             )
               AND (
                 (? AND EXISTS (
@@ -1123,13 +1164,13 @@ class StatsDB:
                 OR (? AND EXISTS (SELECT 1 FROM daily_aircraft_seen WHERE date = day))
               )
             LIMIT ?
-        """, (today, today, cutoff, cutoff, ranges, positions, limit))]
+        """, (today, today, cutoff, cutoff, ranges, ranges, positions, limit))]
 
     @staticmethod
     def _receiver_range_for_day(conn: sqlite3.Connection, day: str) -> sqlite3.Row:
         return conn.execute("""
             WITH ranked AS (
-                SELECT range_nm,
+                SELECT range_nm, mlat,
                        ROW_NUMBER() OVER (ORDER BY range_nm) AS rn,
                        COUNT(*) OVER () AS n
                 FROM coverage_samples
@@ -1137,10 +1178,13 @@ class StatsDB:
                   AND range_nm > 0
             )
             SELECT ? AS date,
-                   ROUND(MAX(CASE WHEN rn * 100 <= n * 95 THEN range_nm ELSE 0 END), 1) AS max_nm,
-                   ROUND(AVG(range_nm), 1) AS avg_nm
+                   ROUND(MIN(CASE WHEN rn * 100 >= n * 95 THEN range_nm END), 1) AS max_nm,
+                   ROUND(AVG(range_nm), 1) AS avg_nm,
+                   ROUND(MIN(CASE WHEN rn * 100 >= n * 99 THEN range_nm END), 1) AS p99_nm,
+                   COUNT(*) AS range_count,
+                   ROUND(MAX(CASE WHEN mlat = 0 AND range_nm <= ? THEN range_nm END), 1) AS local_max_nm
             FROM ranked
-        """, (day, day, day)).fetchone()
+        """, (day, day, day, config.MAX_RANGE_NM)).fetchone()
 
     @staticmethod
     def _receiver_positions_for_day(conn: sqlite3.Connection, day: str) -> sqlite3.Row:
@@ -1191,7 +1235,8 @@ class StatsDB:
             # commits may run during the expensive scan and sort.
             conn.execute("""
                 UPDATE receiver_daily_history
-                SET max_nm = ?, avg_nm = ?, total = ?, adsb_count = ?, mlat_count = ?,
+                SET max_nm = ?, avg_nm = ?, p99_nm = ?, range_count = ?, local_max_nm = ?,
+                    total = ?, adsb_count = ?, mlat_count = ?,
                     no_pos_count = ?, pending_token = NULL
                 WHERE date = ? AND pending_token = ?
             """, (*tuple(ranges)[1:], *tuple(positions)[1:], day, token))
@@ -1207,11 +1252,12 @@ class StatsDB:
             live_days.append(local_day)
         calculate = self._receiver_range_for_day if ranges else self._receiver_positions_for_day
         field = "max_nm" if ranges else "total"
+        ready = "AND range_count IS NOT NULL" if ranges else ""
         with self._connect() as conn:
             conn.execute("BEGIN")
             rows = conn.execute(f"""
                 SELECT * FROM receiver_daily_history
-                WHERE date >= ? AND date < ? AND pending_token IS NULL AND {field} IS NOT NULL
+                WHERE date >= ? AND date < ? AND pending_token IS NULL AND {field} IS NOT NULL {ready}
             """, (cutoff, today.isoformat())).fetchall()
             missing = self._missing_receiver_days(
                 conn, cutoff, today.isoformat(), 2, ranges=ranges, positions=not ranges,
@@ -1296,6 +1342,8 @@ class StatsDB:
         )
         coverage_cutoff_date = datetime.fromtimestamp(coverage_cutoff_ts, timezone.utc).date().isoformat()
         with self._connect() as conn:
+            # The receiver raster has a separate, full-year window.
+            conn.execute("DELETE FROM receiver_minutes WHERE ts < ?", (int(time.time()) - 365 * 86400,))
             conn.execute("DELETE FROM minute_stats WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_df_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_type_counts WHERE ts < ?", (cutoff_ts,))
@@ -1312,7 +1360,7 @@ class StatsDB:
             """, (cutoff_date,))
             conn.execute("""
                 UPDATE receiver_daily_history
-                SET max_nm = NULL, avg_nm = NULL,
+                SET max_nm = NULL, avg_nm = NULL, p99_nm = NULL, range_count = 0, local_max_nm = NULL,
                     adsb_count = 0, mlat_count = 0, no_pos_count = total
                 WHERE date < ? AND (max_nm IS NOT NULL OR adsb_count > 0 OR mlat_count > 0)
             """, (coverage_cutoff_date,))
@@ -2629,8 +2677,9 @@ class StatsDB:
         Uses pre-aggregated daily tables for speed; falls back to raw samples for today
         and for non-standard sector counts."""
         band_nm = 25
-        today = date.today().isoformat()
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        utc_day = datetime.now(timezone.utc).date()
+        today = utc_day.isoformat()
+        cutoff = (utc_day - timedelta(days=days - 1)).isoformat()
         sector_width = 360.0 / bearing_sectors
 
         with self._connect() as conn:
@@ -2644,15 +2693,16 @@ class StatsDB:
                 """, (cutoff, today)).fetchall()
             else:
                 # Fallback for non-standard sector counts
-                cutoff_ts = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
                 past_rows = conn.execute("""
                     SELECT CAST(bearing_deg / ? AS INTEGER) AS b,
                            CAST(range_nm    / ? AS INTEGER) AS r,
                            COUNT(*) AS count
                     FROM coverage_samples
-                    WHERE ts >= ? AND bearing_deg IS NOT NULL AND range_nm IS NOT NULL
+                    WHERE ts >= CAST(strftime('%s', ?) AS INTEGER)
+                      AND ts < CAST(strftime('%s', ?) AS INTEGER)
+                      AND bearing_deg IS NOT NULL AND range_nm IS NOT NULL
                     GROUP BY b, r
-                """, (sector_width, band_nm, cutoff_ts)).fetchall()
+                """, (sector_width, band_nm, cutoff, today)).fetchall()
 
             # Today's data always from raw samples
             today_rows = conn.execute("""
@@ -2680,7 +2730,7 @@ class StatsDB:
         for (_, r), c in bins_dict.items():
             band_totals[r] += c
         total = sum(band_totals.values())
-        target = int(0.95 * total)
+        target = math.ceil(0.95 * total)
         cumulative = 0
         cap_band = 0
         for r in sorted(band_totals.keys()):
@@ -2691,9 +2741,11 @@ class StatsDB:
         max_range = math.ceil((cap_band + 1) * band_nm / band_nm) * band_nm
         range_bands = max_range // band_nm
 
-        bins = [{"b": b, "r": min(r, range_bands - 1), "count": c}
+        # Clip beyond the display radius. Clamping would paint several bins
+        # over the same outer cell and misstate its hover count.
+        bins = [{"b": b, "r": r, "count": c}
                 for (b, r), c in bins_dict.items()
-                if b * sector_width < 360]
+                if 0 <= b < bearing_sectors and 0 <= r < range_bands]
         return {
             "bins": bins,
             "max_range": max_range,
@@ -2707,8 +2759,9 @@ class StatsDB:
         Uses pre-aggregated daily histograms for speed; today's data from raw samples.
         Bearing values are sector left-edges (0°, 10°, …, 350°) with 360° appended = wrap."""
         sector_width = 360.0 / sectors  # 10.0 for default 36 sectors
-        today = date.today().isoformat()
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        utc_day = datetime.now(timezone.utc).date()
+        today = utc_day.isoformat()
+        cutoff = (utc_day - timedelta(days=days - 1)).isoformat()
 
         with self._connect() as conn:
             # Past days from pre-aggregated histogram (stored at 10° resolution)
@@ -2740,11 +2793,9 @@ class StatsDB:
             return []
 
         result = []
-        for sector_idx in sorted(sector_buckets.keys()):
+        for sector_idx in range(sectors):
             buckets = sector_buckets[sector_idx]
             total = sum(buckets.values())
-            if not total:
-                continue
             cumulative = 0
             p50 = p90 = p95 = None
             for bkt in sorted(buckets.keys()):
@@ -2869,18 +2920,34 @@ class StatsDB:
         return [{"date": r["date"], "count": r["unique_aircraft"]} for r in rows]
 
     def query_completeness(self, days: int) -> list[dict]:
-        """Daily reception completeness: % of the day's 1440 minutes that had data."""
-        cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
+        """Fraction of elapsed UTC minutes with messages, including missing days."""
+        now = datetime.now(timezone.utc)
+        end = int(now.timestamp()) // 60 * 60
+        start = end // 86400 * 86400 - (days - 1) * 86400
         with self._connect() as conn:
             rows = conn.execute("""
-                SELECT date(ts, 'unixepoch') AS day,
-                       MIN(100.0, ROUND(COUNT(*) * 100.0 / 1440, 1)) AS pct
-                FROM minute_stats
-                WHERE ts >= ?
-                GROUP BY day
-                ORDER BY day
-            """, (cutoff,)).fetchall()
-        return [{"date": r["day"], "pct": r["pct"]} for r in rows]
+                WITH minutes AS (
+                    SELECT ts, msg_mean AS msgs FROM minute_stats
+                    WHERE ts >= :start AND ts < COALESCE((SELECT MIN(ts) FROM receiver_minutes), :end)
+                      AND ts < :end
+                    UNION ALL
+                    SELECT ts, msgs FROM receiver_minutes WHERE ts >= :start AND ts < :end
+                )
+                SELECT ts / 86400 * 86400, SUM(msgs > 0), COUNT(msgs)
+                FROM minutes GROUP BY 1
+            """, {"start": start, "end": end}).fetchall()
+        observed = {day: (active or 0, n) for day, active, n in rows}
+        first = min(observed, default=end)
+        result = []
+        for day in range(start, start + days * 86400, 86400):
+            active, recorded = observed.get(day, (0, 0))
+            elapsed = min(1440, (end - day) // 60)
+            result.append({
+                "date": datetime.fromtimestamp(day, timezone.utc).date().isoformat(),
+                "pct": round(100 * active / elapsed, 1) if day >= first and elapsed else None,
+                "active": active, "recorded": recorded, "elapsed": elapsed,
+            })
+        return result
 
     def query_position_decode_rate(
         self, days: int, *, include_warming: bool = False,
@@ -3325,11 +3392,16 @@ class StatsDB:
         return {"start_ts": start_ts, "end_ts": end_ts, "tracks": tracks}
 
     def query_coverage_range_trend(
-        self, days: int = 90, *, include_warming: bool = False,
+        self, days: int = 90, *, include_warming: bool = False, include_counts: bool = False,
     ) -> list[dict] | tuple[list[dict], bool]:
         """Daily 95th-percentile and mean range from positive coverage samples."""
         rows, warming = self._receiver_history_rows(days, ranges=True)
         result = [{"date": r["date"], "max_nm": r["max_nm"], "avg_nm": r["avg_nm"]} for r in rows]
+        if include_counts:
+            # max_nm is a legacy alias of the percentile, never a raw maximum.
+            for entry, row in zip(result, rows):
+                entry.update(p95_nm=row["max_nm"], p99_nm=row["p99_nm"], count=row["range_count"],
+                             local_max_nm=row["local_max_nm"])
         return (result, warming) if include_warming else result
 
     def query_coverage_flow(self, days: int = 7, grid_deg: float = 0.05) -> dict:

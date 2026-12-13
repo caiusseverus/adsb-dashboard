@@ -1,0 +1,165 @@
+"""Receiver comparisons. UTC, with legacy combined traffic kept separate."""
+from collections import defaultdict
+from functools import lru_cache
+from statistics import median
+import time
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Response
+
+from db import stats_db
+import config
+
+router = APIRouter(prefix="/receiver")
+_DAY = 86400
+_WINDOWS = {1: 60, 6: 60, 24: 300, 168: 1800, 720: 7200}
+
+
+def _timeline(db, now: int, hours: int) -> dict:
+    step = _WINDOWS[hours]
+    end = now // 60 * 60
+    start = end - hours * 3600
+    # Preserve missing intervals. Never splice a historical all-feed rate
+    # into the curve for the primary receiver.
+    with db._connect() as conn:
+        rows = conn.execute("""
+            WITH minutes AS (
+                SELECT ts FROM minute_stats WHERE ts >= :start AND ts < :end
+                UNION SELECT ts FROM receiver_minutes WHERE ts >= :start AND ts < :end
+            )
+            SELECT (ts - :start) / :step AS slot, COUNT(*) AS n,
+                   AVG(r.msgs) AS msgs, AVG(r.per_aircraft) AS per_aircraft,
+                   AVG(COALESCE(r.aircraft, m.ac_total)) AS aircraft,
+                   AVG(CASE WHEN r.msgs IS NULL THEN m.msg_mean END) AS combined,
+                   AVG(r.fresh_adsb) AS fresh_adsb, AVG(r.fresh_mlat) AS fresh_mlat,
+                   AVG(r.range) AS range, AVG(r.weak) AS weak, AVG(r.signal) AS signal,
+                   AVG(r.p90) AS p90, AVG(r.noise) AS noise, AVG(r.strong_pct) AS strong_pct,
+                   AVG(r.rejected) AS rejected, SUM(r.drops) AS drops
+            FROM minutes LEFT JOIN receiver_minutes r USING (ts)
+                         LEFT JOIN minute_stats m USING (ts)
+            GROUP BY slot
+        """, {"start": start, "end": end, "step": step}).fetchall()
+    points = [{"ts": ts, "n": 0} for ts in range(start, end, step)]
+    for row in rows:
+        point = points[row["slot"]]
+        for k, v in dict(row).items():
+            if v is not None and k != "slot":
+                point[k] = round(v, 2)
+    return {"step": step, "points": points, "minutes": sum(p["n"] for p in points)}
+
+
+@router.get("/timeline")
+def timeline(response: Response, hours: int = 24):
+    if hours not in _WINDOWS:
+        raise HTTPException(422, "Choose 1, 6, 24, 168 or 720 hours")
+    response.headers["Cache-Control"] = "private, max-age=30"
+    return _timeline(stats_db, int(time.time()), hours)
+
+
+def _reference(db, now: int) -> dict:
+    """Compare one mean per day so longer sessions don't dominate the band."""
+    day = now // _DAY
+    hour = now // 3600 % 24
+    with db._connect() as conn:
+        rows = conn.execute("""
+            SELECT ts / 86400 AS day, AVG(msgs) AS msgs, AVG(aircraft) AS aircraft,
+                   AVG(per_aircraft) AS per_aircraft, AVG(fresh_adsb) AS fresh_adsb,
+                   AVG(fresh_mlat) AS fresh_mlat, AVG(range) AS range, AVG(weak) AS weak,
+                   AVG(rejected) AS rejected
+            FROM receiver_minutes WHERE ts >= ? AND ts < ? AND ts / 3600 % 24 = ?
+            GROUP BY day
+        """, ((day - 30) * _DAY, day * _DAY, hour)).fetchall()
+    # Epoch day zero was Thursday.
+    def weekend(d):
+        return (d + 3) % 7 >= 5
+
+    matched = [r for r in rows if weekend(r["day"]) == weekend(day)]
+    split = len(matched) >= 4
+    if split:
+        rows = matched
+    bands = {}
+    for name in rows[0].keys() if rows else ():
+        if name == "day":
+            continue
+        vals = sorted(r[name] for r in rows if r[name] is not None)
+        if vals:
+            bands[name] = dict(median=round(median(vals), 2), n=len(vals),
+                               low=round(vals[len(vals) // 10], 2),
+                               high=round(vals[-1 - len(vals) // 10], 2))
+    trend = _timeline(db, now, 1)["points"]
+    return {"hour": hour, "days": len(rows), "split": split, "bands": bands, "trend": trend,
+            "antenna_ft": config.RECEIVER_ALT_FT}
+
+
+@router.get("/reference")
+def reference(response: Response):
+    response.headers["Cache-Control"] = "private, max-age=30"
+    return _reference(stats_db, int(time.time()))
+
+
+def _direction_bins(db, start, end, band):
+    """5 nm histograms by UTC day and bearing, excluding network positions."""
+    with db._connect() as conn:
+        rows = conn.execute("""
+            SELECT ts / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
+                   CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
+            FROM coverage_samples
+            WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
+              AND bearing_deg >= 0 AND bearing_deg < 360
+              AND (? = 'all' OR (? = 'low' AND altitude < 10000)
+                   OR (? = 'high' AND altitude >= 25000))
+            GROUP BY day, sector, bucket ORDER BY day, sector, bucket
+        """, (start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
+    bins = defaultdict(list)
+    for day, sector, bucket, n in rows:
+        bins[day, sector].append((bucket * 5 + 2.5, n))
+    result = defaultdict(list)
+    for (_, sector), hist in bins.items():
+        total = sum(n for _, n in hist)
+        cumulative = 0
+        for distance, n in hist:
+            cumulative += n
+            if cumulative * 100 >= total * 95:
+                result[sector].append((distance, total))
+                break
+    return result
+
+
+@lru_cache(maxsize=6)
+def _prior_directions(db, midnight, band):
+    return _direction_bins(db, midnight - 30 * _DAY, midnight, band)
+
+
+@lru_cache(maxsize=6)
+def _directions(db, end, band):
+    midnight = end // _DAY * _DAY
+    previous = _prior_directions(db, midnight, band)
+    current = _direction_bins(db, midnight, end, band)
+    result = []
+    for sector in range(36):
+        value, samples = current.get(sector, [(None, 0)])[0]
+        history = [distance for distance, count in previous.get(sector, []) if count >= 20]
+        base = median(history) if history else None
+        delta = value - base if samples >= 20 and len(history) >= 3 else None
+        result.append(dict(bearing=sector * 10, p95=value, count=samples,
+                           baseline=base, days=len(history), change=delta))
+    return result
+
+
+@router.get("/directions")
+def directions(response: Response, band: Literal["all", "low", "high"] = "all"):
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return _directions(stats_db, int(time.time()) // 60 * 60, band)
+
+
+@router.get("/traffic")
+def traffic(response: Response, days: int = 1):
+    """Return aligned local samples; pre-upgrade data uses the legacy scatter route."""
+    if days not in (1, 3, 7, 14, 30):
+        raise HTTPException(422, "Invalid traffic period")
+    response.headers["Cache-Control"] = "private, max-age=60"
+    with stats_db._connect() as conn:
+        return [dict(r) for r in conn.execute("""
+            SELECT ts, aircraft AS ac, ROUND(msgs, 1) AS msgs, signal
+            FROM receiver_minutes WHERE ts >= ? AND msgs IS NOT NULL ORDER BY ts
+        """, (int(time.time()) - days * _DAY,))]

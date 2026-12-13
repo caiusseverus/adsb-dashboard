@@ -1,15 +1,15 @@
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import db as db_module
 
 
 def test_receiver_coverage_queries_use_indexed_utc_day_bounds(tmp_path, monkeypatch):
-    class FixedDate(date):
+    class FixedDate(datetime):
         @classmethod
-        def today(cls):
-            return cls(2026, 3, 29)
+        def now(cls, tz=None):
+            return cls(2026, 3, 29, tzinfo=tz)
 
-    monkeypatch.setattr(db_module, "date", FixedDate)
+    monkeypatch.setattr(db_module, "datetime", FixedDate)
     monkeypatch.setattr(db_module.config, "DB_PATH", tmp_path / "test.db")
     db = db_module.StatsDB()
     conn = db._connect()
@@ -25,14 +25,17 @@ def test_receiver_coverage_queries_use_indexed_utc_day_bounds(tmp_path, monkeypa
     statements = []
     conn.set_trace_callback(statements.append)
     try:
-        polar = db.query_polar_bins(days=1)
-        percentiles = db.query_range_percentiles(days=1)
+        polar = db.query_polar_bins(days=2)
+        percentiles = db.query_range_percentiles(days=2)
     finally:
         conn.set_trace_callback(None)
 
     assert polar["bins"] == [{"b": 0, "r": 0, "count": 5}]
     sector = {"bearing": 0.0, "p50": 12.5, "p90": 22.5, "p95": 22.5, "count": 5}
-    assert percentiles == [sector, {**sector, "bearing": 360.0}]
+    assert len(percentiles) == 37
+    assert percentiles[0] == sector
+    assert percentiles[-1] == {**sector, "bearing": 360.0}
+    assert percentiles[1] == {"bearing": 10.0, "p50": None, "p90": None, "p95": None, "count": 0}
 
     raw_queries = [sql for sql in statements if "FROM coverage_samples" in sql]
     assert len(raw_queries) == 2

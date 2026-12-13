@@ -49,7 +49,7 @@ def test_backfill_resumes_and_leaves_current_day_live(db, monkeypatch):
     assert warming
     assert ranges == [
         {"date": newest.isoformat(), "max_nm": 19, "avg_nm": 14.5},
-        {"date": today.isoformat(), "max_nm": 0, "avg_nm": 50},
+        {"date": today.isoformat(), "max_nm": 50, "avg_nm": 50},
     ]
     assert db.query_position_decode_rate(7, include_warming=True)[1]
 
@@ -78,6 +78,12 @@ def test_backfill_resumes_and_leaves_current_day_live(db, monkeypatch):
     assert not warming
     assert [row["date"] for row in ranges] == [d.isoformat() for d in (oldest, older, newest, today)]
     assert ranges[-2] == {"date": newest.isoformat(), "max_nm": 19, "avg_nm": 14.5}
+    # Check persisted values without adding a read to the live-day spy.
+    with resumed._connect() as conn:
+        assert tuple(conn.execute(
+            "SELECT range_count, p99_nm FROM receiver_daily_history WHERE date = ?",
+            (newest.isoformat(),),
+        ).fetchone()) == (20, 100)
     positions, warming = resumed.query_position_decode_rate(7, include_warming=True)
     assert not warming
     assert positions[-2] == {
@@ -132,7 +138,7 @@ def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
 
     db.prune()
     assert db.query_coverage_range_trend(100) == [
-        {"date": boundary.isoformat(), "max_nm": 0, "avg_nm": 30},
+        {"date": boundary.isoformat(), "max_nm": 30, "avg_nm": 30},
     ]
     assert [row["no_pos_pct"] for row in db.query_position_decode_rate(100)] == [100, 50]
     assert db.backfill_receiver_history_day()

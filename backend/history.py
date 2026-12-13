@@ -11,8 +11,12 @@ from fastapi.responses import JSONResponse
 
 from db import StatsDB, stats_db
 import enrichment
+from receiver_insights import router as insights_router
+from receiver_raster import router as raster_router
 
 router = APIRouter(prefix="/api/history")
+router.include_router(insights_router)
+router.include_router(raster_router)
 
 # Whitelists prevent SQL injection via dynamic column names
 _HEATMAP_METRICS = {
