@@ -205,12 +205,14 @@ def test_the_overview_places_each_recent_fit_from_the_fitted_place():
     tracks = RadarTracks()
     heard(tracks, 46, WEST)
     heard(tracks, 46, WEST, north_km=2.0, times=1)
+    tracks._tracks[0].id = 7  # as if saved
     row = tracks.overview()[0]
     offsets = row["fit_offsets_km"]
     assert len(offsets) == row["fits"] and all(len(o) == 2 for o in offsets)
     assert "recent_fits" not in row
     assert offsets[-1][1] - offsets[0][1] == pytest.approx(2.0, abs=0.05), "the last fit lies 2 km north of the first"
     assert min(abs(e) + abs(n) for e, n in offsets) < 0.01, "the fitted place is the median, on one of the fits"
+    assert tracks.detail(7)["fit_offsets_km"] == offsets, "the detail sends the same fits as the list"
 
 
 def test_the_route_serves_the_list_with_the_operators_pins(monkeypatch):
