@@ -197,7 +197,10 @@ func laneUnusableReason(s *iid.IIDState) string {
 // lane gets the burst too. If none
 // does and the code's own synced radar rules it out, every lane not yet
 // synced gets it, so that a lane pulse sorting cannot feed can still start.
-// Sends nothing. The caller holds burstMu.
+// So does every burst while the code's own radar has no phase at all: a code
+// whose own period follows none of its radars never gets one, and its lanes
+// were then fed nothing (75-1 and 78-1 got no burst in 130 minutes on dev,
+// 2026-12-13). Sends nothing. The caller holds burstMu.
 func (e *engine) gateBurst(s *iid.IIDState, f *burst.FiredBurst, ctx *burstContext, activeAircraft int) {
 	lanes := e.lanes[s.IID]
 	if len(lanes) == 0 || !ctx.position.Present || !ctx.position.Fresh {
@@ -232,8 +235,13 @@ func (e *engine) gateBurst(s *iid.IIDState, f *burst.FiredBurst, ctx *burstConte
 		e.feedLaneBurst(claimed[0], f, activeAircraft)
 		return
 	}
-	if len(claimed) > 0 || math.IsInf(mainOff, 1) {
+	if len(claimed) > 0 {
 		return
+	}
+	if math.IsInf(mainOff, 1) {
+		if _, _, _, _, phased := s.BeamPhase(); phased {
+			return // placed nowhere, but the code's own radar may have lit it
+		}
 	}
 	for _, lane := range unsynced {
 		lane.seeded++

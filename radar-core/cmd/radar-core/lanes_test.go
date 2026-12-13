@@ -367,3 +367,64 @@ func TestALaneRecordSaysWhyItsSyncIsNotUsable(t *testing.T) {
 		}
 	}
 }
+
+func TestALaneStartsOnACodeWhoseOwnRadarHasNoPhase(t *testing.T) {
+	// As codes 75 and 78 on dev (2026-12-13): the code's own period follows
+	// none of its radars, so the code has no place and never syncs, and pulse
+	// sorting does not know its one listed radar. The lane must still be fed.
+	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
+	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
+	t.Cleanup(rcclock.Set(clock))
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	e.restoreVerifiedModel(&protocol.ConfigUpdate{
+		Key:   "IID_VERIFIED_MODEL:7",
+		Value: map[string]interface{}{"base_period_s": 3.6, "verified_period_s": 3.6},
+	})
+	r := laneOther
+	sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{
+		"radars": []interface{}{map[string]interface{}{"id": 2, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}},
+	})
+	const aircraft, seconds = 10, 600.0
+	type event struct {
+		atUS float64
+		icao uint32
+	}
+	var events []event
+	for turn := 0; float64(turn)*r.periodS < seconds; turn++ {
+		for a := range aircraft {
+			bearing := (float64(a) + 0.5) * 2 * math.Pi / aircraft
+			atUS := 1000e6 + (float64(turn)+bearingDeg(r.lat, r.lon, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing))/360)*r.periodS*1e6
+			for reply := range 4 {
+				events = append(events, event{atUS + float64(reply)*r.gapUS, uint32(0xA00001 + a)})
+			}
+		}
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].atUS < events[j].atUS })
+	lastUS, nextAnalysis := events[0].atUS, events[0].atUS+1e6
+	for _, ev := range events {
+		clock.Advance(time.Duration(ev.atUS-lastUS) * time.Microsecond)
+		lastUS = ev.atUS
+		bearing := (float64(ev.icao-0xA00001) + 0.5) * 2 * math.Pi / aircraft
+		e.positions.Update(ev.icao, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing), nil, float64(rcclock.Now().UnixNano())/1e9)
+		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
+		if ev.atUS >= nextAnalysis {
+			e.analyseAllIIDs()
+			e.analyseLanes(rcclock.Now())
+			nextAnalysis += 1e6
+		}
+	}
+	if _, _, _, _, phased := e.states[7].BeamPhase(); phased {
+		t.Fatal("the code's own radar has a phase; the test needs it to have none")
+	}
+	lanes := e.lanes[7]
+	if len(lanes) != 1 {
+		t.Fatalf("want one lane: %+v", lanes)
+	}
+	lane := lanes[0]
+	_, usable, periodS, _, _, _, _, _, _, _, _ := lane.state.SyncProtocolSnapshot()
+	t.Logf("lane: %d bursts, %d seeded, usable %v", lane.bursts, lane.seeded, usable)
+	if lane.seeded == 0 || !usable || periodS == nil || math.Abs(*periodS-r.periodS) > 0.002 {
+		t.Fatalf("lane not fed and synced: %d seeded, usable %v, period %v", lane.seeded, usable, periodS)
+	}
+}
