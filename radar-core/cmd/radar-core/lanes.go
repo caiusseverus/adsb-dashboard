@@ -43,7 +43,8 @@ const laneGateDeg = 10.0
 // the one the backend marks as the code's timing radar, if the code's base
 // period matches it within 1 %; else -1, and every listed radar has a lane.
 // The backend marks none when two radars on the code are too close in period
-// to tell apart; the code then measures from the solver's site, not a radar.
+// to tell apart; the code then measures from its own pin, if that pin marks a
+// radar of its period, else it has no beam origin.
 func mainRadar(radars []listedRadar, basePeriodS float64) int {
 	if basePeriodS <= 0 {
 		return -1
