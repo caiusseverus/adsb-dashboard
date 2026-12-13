@@ -1,16 +1,10 @@
+"""Optional local readsb/Airspy health telemetry independent of aircraft ingest.
+
+Keep the latest values for live clients. The minute writer joins readsb windows
+to completed receiver records after the corresponding minute_stats row exists.
 """
-readsb stats supplementation — reads /run/readsb/stats.json (and optionally
-/run/airspy_adsb/stats.json) once per minute to collect SDR health, CPR
-quality, and signal metrics that are not available from the aircraft snapshot.
-
-Used when INGEST_MODE=readsb or INGEST_MODE=hybrid.
-
-The parsed stats are stored in _latest and exposed via get_latest() for the
-status and debug endpoints.  No DB schema changes are required for Phase 1;
-the data is in-memory only.
-"""
-
 import asyncio
+from collections import deque
 import logging
 import os
 import time
@@ -26,18 +20,25 @@ except ImportError:
         return _json_lib.loads(data)
 
 import config
-from db import stats_db
 
 log = logging.getLogger(__name__)
 
 # Module-level cache — last successfully parsed stats snapshot
 _latest: dict[str, Any] = {}
-_latest_ts: float = 0.0
+_windows: deque[tuple[int, dict]] = deque(maxlen=5)
+
+
+def completed_windows() -> dict[int, dict]:
+    return dict(_windows)
+
 
 
 def get_latest() -> dict[str, Any]:
     """Return the most recently parsed readsb stats (empty dict if never read)."""
-    return _latest
+    latest = _latest
+    if not latest:
+        return {}
+    return {**latest, "age_s": round(max(0, time.time() - latest["ts"]), 1)}
 
 
 def _read_json_file(path: str) -> dict | None:
@@ -59,8 +60,8 @@ def _parse_readsb_stats(data: dict) -> dict:
     tracks = last1.get("tracks", {})
     cpu   = last1.get("cpu", {})
 
-    accepted = local.get("accepted", [])
-    total_accepted = sum(accepted) if isinstance(accepted, list) else 0
+    accepted = local.get("accepted")
+    total_accepted = sum(accepted) if isinstance(accepted, list) else None
 
     return {
         # Signal quality
@@ -73,6 +74,9 @@ def _parse_readsb_stats(data: dict) -> dict:
         "mode_s_total":      local.get("modes"),
         "bad_preambles":     local.get("bad"),
         # SDR health
+        "gain_db":           local.get("gain_db", local.get("gain")),
+        "samples_processed": local.get("samples_processed"),
+        "samples_dropped":   local.get("samples_dropped"),
         "blocks_processed":  local.get("blocks_processed"),
         "blocks_dropped":    local.get("blocks_dropped"),
         # CPR quality
@@ -124,45 +128,35 @@ def _parse_airspy_stats(data: dict) -> dict:
     }
 
 
+def _collect(stats_path: str, airspy_path: str) -> dict:
+    # A successful reread of a stale file must not make the receiver look healthy.
+    result = {}
+    data = _read_json_file(stats_path)
+    if data and data.get("last1min"):
+        end = data["last1min"].get("end")
+        result = _parse_readsb_stats(data)
+        result["ts"] = float(end) if end else os.path.getmtime(stats_path)
+
+    airspy = _read_json_file(airspy_path)
+    if airspy:
+        stamp = os.path.getmtime(airspy_path)
+        if time.time() - stamp <= 120:
+            result.update(_parse_airspy_stats(airspy))
+            result.setdefault("ts", stamp)
+    return result
+
+
 async def readsb_stats_poller() -> None:
-    """Async background task: read readsb stats.json every 60 seconds.
-
-    Populates the module-level _latest dict for consumption by status/debug endpoints.
-    """
-    global _latest, _latest_ts
-
-    stats_path  = os.path.join(config.READSB_JSON_DIR, "stats.json")
-    airspy_path = config.AIRSPY_STATS_PATH
-
+    """Poll health files once per minute without blocking aircraft ingestion."""
+    global _latest
+    stats_path = os.path.join(config.READSB_JSON_DIR, "stats.json")
     log.info("readsb_stats: polling %s every 60s", stats_path)
-
     while True:
         try:
-            stats_data = await asyncio.to_thread(_read_json_file, stats_path)
-            result: dict[str, Any] = {"ts": time.time()}
-
-            if stats_data:
-                result.update(_parse_readsb_stats(stats_data))
-            else:
-                log.debug("readsb_stats: stats.json not available")
-
-            # Optional airspy_adsb supplementation
-            airspy_data = await asyncio.to_thread(_read_json_file, airspy_path)
-            if airspy_data:
-                result.update(_parse_airspy_stats(airspy_data))
-
-            _latest    = result
-            _latest_ts = result["ts"]
-
-            # Persist SDR/CPR health into the most recently completed minute row.
-            # last1min data aligns with the previous 60-second boundary.
-            if stats_data:
-                minute_ts = (int(_latest_ts) // 60) * 60 - 60
-                await asyncio.to_thread(stats_db.write_readsb_stats, minute_ts, result)
-
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.exception("readsb_stats: unexpected error: %s", exc)
-
+            _latest = await asyncio.to_thread(_collect, stats_path, config.AIRSPY_STATS_PATH)
+            if "noise_dbfs" in _latest:
+                ts = (int(_latest["ts"]) // 60 - 1) * 60
+                _windows.append((ts, _latest))
+        except Exception:
+            log.exception("readsb_stats: unable to collect health telemetry")
         await asyncio.sleep(60)

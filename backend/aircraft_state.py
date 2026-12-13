@@ -7,7 +7,7 @@ import time
 import threading
 import logging
 import re
-from collections import deque, OrderedDict
+from collections import Counter, deque, OrderedDict
 from itertools import repeat
 from dataclasses import dataclass, field
 from datetime import date
@@ -33,6 +33,7 @@ import config
 import enrichment
 from beast_clock import MAX_LATE_US, TICKS_PER_US, BeastClock
 from db import INTERESTING_TYPE_CODES
+from receiver_metrics import ReceiverMetrics, Second, position_metrics, window_metrics
 from signal_utils import (
     average_raw_signals_to_dbfs,
     clamp_dbfs,
@@ -636,6 +637,8 @@ def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
         "altitude":          ac.altitude if _alt_baro_reliable(ac) else None,
         "squawk":            ac.squawk,
         "signal":            ac.signal,
+        "local_rate":        round(ac.local_count / max(1.0, now - ac.first_seen), 2)
+                             if config.INGEST_MODE != "readsb" else None,
         "signal_raw":        ac.signal_raw,
         "msg_count":         ac.msg_count,
         "age":               round(now - ac.last_seen, 1),
@@ -1185,6 +1188,7 @@ class Aircraft:
     signal: Optional[float] = None   # canonical readsb-style aircraft dBFS
     signal_raw: Optional[int] = None
     signal_recent_raws: deque[int] = field(default_factory=lambda: deque(maxlen=8), repr=False)
+    local_count: int = 0
     msg_count: int = 0
     registration: Optional[str] = None
     type_code: Optional[str] = None
@@ -1225,6 +1229,8 @@ class Aircraft:
     _pos_source: Optional[str] = field(default=None, repr=False)
     # Count of positions rejected by the speed gate
     pos_rejected_count: int = field(default=0, repr=False)
+    _last_published_ts: float = field(default=0.0, repr=False)
+    _last_published_mlat: bool = field(default=False, repr=False)
     sighting_count: int = 1               # from aircraft_registry; 1 = unique (never seen before)
     max_altitude: Optional[int] = None    # highest altitude seen this visit
     # MLAT
@@ -1579,6 +1585,12 @@ def _decode_ehs(
                     pass
 
 
+def _mean_signal(histogram: Counter) -> float | None:
+    if not histogram:
+        return None
+    return round(sum(raw * n for raw, n in histogram.items()) / histogram.total(), 1)
+
+
 class AircraftState:
     def __init__(self, aircraft_timeout: int = 60):
         self._timeout = aircraft_timeout
@@ -1588,15 +1600,17 @@ class AircraftState:
         # Per-second counters (rolling 60-second window for current rate)
         self._sec_counts: deque[tuple[int, int]] = deque(maxlen=60)
         self._cur_sec: int = int(time.time())
+        self.receiver = ReceiverMetrics()
+        self.receiver_runtime = None
         self._cur_sec_count: int = 0
 
         # Per-minute stats (rolling 60-minute window for chart)
         # Each entry: (minute, msg_min, msg_max, msg_mean, ac_total, ac_civil, ac_military,
         #              sig_avg, sig_min, sig_max)
         self._min_stats: deque[tuple] = deque(maxlen=60)
-        self._cur_min: int = int(time.time() // 60)
+        self._cur_min: int = self._cur_sec // 60
         self._cur_min_sec_counts: list[int] = []
-        self._cur_min_signals: list[int] = []        # Beast RSSI bytes seen this minute
+        self._cur_min_signals: Counter = Counter()  # raw amplitudes, bounded to 256 bins
         self._cur_min_df_counts: dict[int, int] = {} # DF type → message count this minute
         # Rolling DF history (parallel to _min_stats)
         self._min_df_stats: deque[tuple] = deque(maxlen=60)  # (minute, df_counts_dict)
@@ -1705,7 +1719,9 @@ class AircraftState:
             "native_single_errors": self._native_single_errors,
         }
 
-    def _reject_beast(self, raw: bytes, reason: str) -> None:
+    def _reject_beast(self, raw: bytes, reason: str, local: bool) -> None:
+        if local:
+            self.receiver.current.rejected[reason] += 1
         df = raw[0] >> 3 if raw else None
         counts = self._beast_rejected.get(reason)
         if counts is None:
@@ -1744,11 +1760,21 @@ class AircraftState:
                 self._mlat_total += 1
             self._tick(now, mlat=mlat)
 
+        second = self.receiver.current
+        local = not mlat and stream_name is None
+        if local:
+            second.local += 1
+            self.receiver.last_message = now
+        elif mlat:
+            second.synthetic += 1
+        else:
+            second.forwarded += 1
+
         if len(raw) not in (7, 14):
-            return self._reject_beast(raw, "invalid_length")
+            return self._reject_beast(raw, "invalid_length", local)
         if _NATIVE_DECODE and not isinstance(decoded, dict):
             # Replaying here could use addresses learned later in the batch.
-            return self._reject_beast(raw, decoded or "native_rejected")
+            return self._reject_beast(raw, decoded or "native_rejected", local)
         return self._decode(raw, signal, now, timestamp, mlat=mlat,
                             mlat_source=(stream_name or "mlat") if mlat else None,
                             stream_name=stream_name, native_decoded=decoded)
@@ -2392,6 +2418,11 @@ class AircraftState:
         "type_code", "operator", "age", "acas_ra_active", "squawk", "pos_confident",
     })
 
+    def receiver_minutes(self, after: int) -> list[dict]:
+        """Completed minute records are immutable. Keep them for retry after write failures."""
+        with self._lock:
+            return [row for row in self.receiver.minutes if row["ts"] > after]
+
     def get_snapshot(self, mode: str = "full") -> dict:
         now = time.time()
 
@@ -2412,6 +2443,10 @@ class AircraftState:
         #     it is stable even if self._aircraft is mutated afterwards.
         # ----------------------------------------------------------------
         with self._lock:
+            # Advance during receiver silence too, even with no decoder traffic.
+            self._roll_sec_if_needed(now)
+            seconds = list(self.receiver.seconds)
+            last_message = self.receiver.last_message
             # Scalar counters
             total_messages = self._total
             mlat_total     = self._mlat_total
@@ -2424,7 +2459,7 @@ class AircraftState:
             sec_slice      = list(self._sec_counts)[-10:]
             mlat_sec_slice = list(self._mlat_sec_counts)[-10:]
             cur_min_secs   = list(self._cur_min_sec_counts)
-            cur_min_sigs   = list(self._cur_min_signals)
+            cur_min_sigs   = self._cur_min_signals.copy()
             cur_min        = self._cur_min
             cur_min_df     = dict(self._cur_min_df_counts)
             cur_min_mlat   = self._cur_min_mlat_count
@@ -2456,13 +2491,15 @@ class AircraftState:
         else:
             cur_mn = cur_mx = cur_me = 0.0
 
-        cur_sig_avg = round(sum(cur_min_sigs) / len(cur_min_sigs), 1) if cur_min_sigs else None
+        cur_sig_avg = _mean_signal(cur_min_sigs)
 
         cur_mil = cur_with_pos = cur_mlat_pos = mlat_aircraft_count = 0
         aircraft_list = []
+        positions = []
 
         for ac in aircraft_refs:
             entry, has_pos, is_mlat = _aircraft_to_dict(ac, now)
+            positions.append((ac.last_pos_ts if has_pos else None, is_mlat, entry["range_nm"]))
             if ac.military:
                 cur_mil += 1
             if has_pos:
@@ -2495,7 +2532,14 @@ class AircraftState:
                 for entry in aircraft_list
             ]
 
+        receiver = window_metrics(seconds)
+        receiver.update(position_metrics(positions, now))
+        receiver["last_message_age_s"] = round(max(0, now - last_message), 2) if last_message is not None else None
+        if self.receiver_runtime is not None:
+            receiver.update(self.receiver_runtime())
+
         return {
+            "receiver": receiver,
             "aircraft_count":         len(aircraft_list),
             "live_military":          live_military,
             "msg_per_sec":            msg_per_sec,
@@ -2532,13 +2576,27 @@ class AircraftState:
     def _roll_sec_if_needed(self, now: float) -> None:
         """Rotate the current-second bucket if the wall-clock second has advanced."""
         sec = int(now)
-        if sec != self._cur_sec:
+        if sec <= self._cur_sec:
+            return
+        # Bound catch-up after a suspended host or a large wall-clock adjustment.
+        if sec - self._cur_sec > 3600:
+            self._cur_sec = (sec // 60 - 59) * 60
+            self._cur_min = self._cur_sec // 60
+            self._cur_sec_count = self._cur_sec_mlat_count = self._cur_min_mlat_count = 0
+            self._cur_min_sec_counts.clear()
+            self._cur_min_df_counts.clear()
+            self._cur_min_signals.clear()
+            self.receiver.current = Second()
+        while self._cur_sec < sec:
             self._sec_counts.append((self._cur_sec, self._cur_sec_count))
             self._mlat_sec_counts.append((self._cur_sec, self._cur_sec_mlat_count))
             self._cur_min_sec_counts.append(self._cur_sec_count)
-            self._cur_sec = sec
+            self.receiver.close_second()
+            self._cur_sec += 1
             self._cur_sec_count = 0
             self._cur_sec_mlat_count = 0
+            if self._cur_sec % 60 == 0:
+                self._roll_minute_if_needed(self._cur_sec)
 
     def _roll_minute_if_needed(self, now: float) -> None:
         """Flush accumulated per-minute stats when the wall-clock minute advances."""
@@ -2551,10 +2609,14 @@ class AircraftState:
                 mn = mx = me = 0.0
             total = len(self._aircraft)
             mil = sum(1 for ac in self._aircraft.values() if ac.military)
-            with_pos = sum(1 for ac in self._aircraft.values() if _pos_reliable(ac))
-            mlat_pos = sum(1 for ac in self._aircraft.values() if ac.mlat and _pos_reliable(ac))
+            positions = [(ac.last_pos_ts if _pos_reliable(ac) else None, ac.mlat, ac.range_nm)
+                         for ac in self._aircraft.values()]
+            with_pos = sum(ts is not None for ts, _, _ in positions)
+            mlat_pos = sum(ts is not None and mlat for ts, mlat, _ in positions)
+            if secs:
+                self.receiver.close_minute(self._cur_min * 60, len(secs), positions)
             sigs = self._cur_min_signals
-            sig_avg = round(sum(sigs) / len(sigs), 1) if sigs else None
+            sig_avg = _mean_signal(sigs)
             sig_min = min(sigs) if sigs else None
             sig_max = max(sigs) if sigs else None
             self._min_stats.append(
@@ -2565,7 +2627,7 @@ class AircraftState:
             self._min_mlat_counts.append((self._cur_min, self._cur_min_mlat_count))
             self._cur_min = minute
             self._cur_min_sec_counts = []
-            self._cur_min_signals = []
+            self._cur_min_signals.clear()
             self._cur_min_df_counts = {}
             self._cur_min_mlat_count = 0
 
@@ -2574,8 +2636,6 @@ class AircraftState:
         self._cur_sec_count += 1
         if mlat:
             self._cur_sec_mlat_count += 1
-        self._roll_minute_if_needed(now)
-        if mlat:
             self._cur_min_mlat_count += 1
 
     def _classify_timing_source(self, df: int) -> int:
@@ -2656,6 +2716,7 @@ class AircraftState:
                 mlat: bool = False, mlat_source: Optional[str] = None,
                 stream_name: Optional[str] = None,
                 native_decoded: dict | None = None) -> tuple[int, int, str, float | None] | None:
+        local = not mlat and stream_name is None
         raw_len = len(raw)
         if raw_len < 7:          # Too short to contain an ICAO address
             return None
@@ -2675,12 +2736,12 @@ class AircraftState:
         if _NATIVE_DECODE:
             _nd = native_decoded if native_decoded is not None else _decode_cffi.decode_message(raw, signal, timestamp)
             if _nd is None:
-                return self._reject_beast(raw, "native_rejected")
+                return self._reject_beast(raw, "native_rejected", local)
 
             df = _nd['df']
             addr = _nd.get("addr")
             if not addr:
-                return self._reject_beast(raw, "missing_address")
+                return self._reject_beast(raw, "missing_address", local)
             icao = f"{addr:06X}"
             clean = _nd.get("correctedbits") == 0
             iid = _nd.get("iid")
@@ -2700,20 +2761,20 @@ class AircraftState:
                         clean = False
                 if df in (17, 18):
                     if raw_len != 14 or pms.crc(_raw_hex()) != 0:
-                        return self._reject_beast(raw, "invalid_parity")
+                        return self._reject_beast(raw, "invalid_parity", local)
                 elif df == 11:
                     # Interrogator parity occupies only the low seven bits.
                     iid = pms.crc(_raw_hex())
                     if raw_len != 7 or iid & ~0x7F:
-                        return self._reject_beast(raw, "invalid_parity")
+                        return self._reject_beast(raw, "invalid_parity", local)
                 elif df not in _AP_DFS:
-                    return self._reject_beast(raw, "unsupported_df")
+                    return self._reject_beast(raw, "unsupported_df", local)
                 icao = pms.icao(_raw_hex())
                 if not icao or icao == "000000":
-                    return self._reject_beast(raw, "missing_address")
+                    return self._reject_beast(raw, "missing_address", local)
                 icao = icao.upper()
             except (ValueError, TypeError, IndexError):
-                return self._reject_beast(raw, "fallback_error")
+                return self._reject_beast(raw, "fallback_error", local)
 
         # Mirror native address acquisition in input order, even when the
         # native batch has already seen a later frame for this aircraft.
@@ -2725,7 +2786,7 @@ class AircraftState:
         elif df in _AP_DFS:
             confirmed = self._confirmed_icaos.get(icao)
             if confirmed is None or not 0 <= now - confirmed < _ICAO_FILTER_EXPIRY_S:
-                return self._reject_beast(raw, "unconfirmed_address")
+                return self._reject_beast(raw, "unconfirmed_address", local)
 
         timing_ref = self._timing_arrival_ref(timestamp, stream_name)
         crc_clean = df in (17, 18) and clean
@@ -2795,8 +2856,14 @@ class AircraftState:
             self._today_mil_icaos.add(icao)
 
         # Accumulate per-minute signal and DF stats
-        if signal is not None:
-            self._cur_min_signals.append(clamp_raw_signal(signal))
+        if local:
+            ac.local_count += 1
+            self.receiver.current.df[df] += 1
+            if not clean:
+                self.receiver.current.corrected += 1
+            if raw_signal:
+                self.receiver.current.signals[raw_signal] += 1
+                self._cur_min_signals[raw_signal] += 1
         self._cur_min_df_counts[df] = self._cur_min_df_counts.get(df, 0) + 1
         self._beast_accepted[df] += 1
 
@@ -2806,6 +2873,8 @@ class AircraftState:
         if df in (17, 18) and raw_len == 14:
             _decode_df17_18(ac, df, raw, raw_len, _nd, crc_clean, source, mlat, mlat_source, now,
                             beast_ts_us=timing_ref[1] if timing_ref is not None else None)
+            if ac.last_pos_ts == now and _pos_reliable(ac):
+                self.receiver.current.position(ac, now)
 
         # --- Altitude from surveillance altitude reply (DF 4) ---
         # Lower integrity than ADS-B: parity is XOR-masked with aircraft address.
@@ -2988,7 +3057,8 @@ class AircraftState:
             # Accumulate per-second count (as a batch delta); roll second and minute buckets.
             self._roll_sec_if_needed(now)
             self._cur_sec_count += delta
-        self._roll_minute_if_needed(now)
+            if delta:
+                self.receiver.last_message = now
 
         # Midnight rollover (mirrors process_message path)
         today = date.today().isoformat()
@@ -3059,8 +3129,8 @@ class AircraftState:
                 ac.signal = clamp_dbfs(float(rssi))
                 ac.signal_raw = dbfs_to_raw_signal(ac.signal)
                 ac.signal_recent_raws.clear()
-                if ac.signal_raw is not None:
-                    self._cur_min_signals.append(ac.signal_raw)
+                if ac.signal_raw and config.INGEST_MODE == "readsb":
+                    self._cur_min_signals[ac.signal_raw] += 1
 
             # Per-aircraft message delta (readsb gives cumulative from its start)
             readsb_msgs = ac_data.get("messages")
@@ -3094,6 +3164,7 @@ class AircraftState:
                 ac.lon = lon
                 seen_pos = ac_data.get("seen_pos", 0)
                 ac.last_pos_ts = now - seen_pos
+                self.receiver.current.position(ac, ac.last_pos_ts)
                 # Trust readsb's CPR decode: set reliability to max
                 ac.pos_reliable_odd  = _POS_RELIABLE_MAX
                 ac.pos_reliable_even = _POS_RELIABLE_MAX

@@ -50,6 +50,7 @@ class BeastClient:
         self._on_message = on_message
         self._buf = bytearray()
         self._running = False
+        self.connections = 0
         self._native_parser = None
         if _decode_cffi is not None:
             try:
@@ -76,6 +77,7 @@ class BeastClient:
     async def _connect_and_read(self) -> None:
         log.info("Connecting to Beast stream: %s at %s:%s", self._name, self._host, self._port)
         reader, writer = await asyncio.open_connection(self._host, self._port)
+        self.connections += 1
         log.info("Beast stream connected: %s", self._name)
         global reconnect_discarded_bytes
         reconnect_discarded_bytes += len(self._buf)

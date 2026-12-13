@@ -25,8 +25,9 @@ from fastapi.staticfiles import StaticFiles
 import config
 import enrichment
 from beast_client import BeastClient
+from receiver_metrics import percentile
 from aircraft_state import (
-    AircraftState,
+    AircraftState, msg_timings,
     get_latency_waveforms as _get_latency_waveforms,
     push_timings as _push_timings_store,
     record_push_perf_sample as _record_push_perf_sample,
@@ -239,6 +240,31 @@ _DECODE_SENTINEL = object()   # placed on queue to signal the decoder thread to 
 _decoder_thread: threading.Thread | None = None
 # Cumulative count of Beast/MLAT messages dropped due to full queue
 _msg_drops: int = 0
+_receiver_client: BeastClient | None = None
+
+
+def _receiver_runtime() -> dict:
+    beast = config.INGEST_MODE != "readsb"
+    client = _receiver_client
+    timings = list(msg_timings) if beast else []
+    stats = readsb_stats.get_latest() if config.READSB_STATS_ENABLED else {}
+    # This integer-keyed table is consumed internally by readsb_ingest.
+    # The WebSocket already carries DF counts under receiver.df_counts.
+    stats.pop("airspy_df_counts", None)
+    return {
+        "queue_depth": _msg_queue.qsize() if beast else None,
+        "queue_capacity": _MSG_QUEUE_MAX if beast else None,
+        "drops_total": _msg_drops if beast else None,
+        "reconnects_total": max(0, client.connections - 1) if client else None,
+        # Amortised processing time per frame across the most recent decoder batches.
+        "decode_p95_ms": percentile([t * 1000 for t in timings], 95),
+        "stats_enabled": config.READSB_STATS_ENABLED,
+        "stats": stats,
+    }
+
+
+state.receiver_runtime = _receiver_runtime
+
 # Queue depth sampled once per push cycle (maxlen matches push_timings window)
 _queue_depth_samples: _deque[int] = _deque(maxlen=120)
 _RADAR_QUEUE_MAX = 5000
@@ -621,15 +647,21 @@ def _get_cycle_snapshot(mode: str = "full") -> dict:
 # ---------------------------------------------------------------------------
 
 async def _beast_runner() -> None:
+    global _receiver_client
+
     def on_message(msg: dict) -> None:
         global _msg_drops
         try:
             _msg_queue.put_nowait((msg, None))
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
+            state.receiver.drops = _msg_drops
 
-    client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, on_message, name="receiver")
-    await client.run()
+    _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, on_message, name="receiver")
+    try:
+        await _receiver_client.run()
+    finally:
+        _receiver_client = None
 
 
 async def _mlat_runner(name: str, host: str, port: int) -> None:
@@ -639,6 +671,7 @@ async def _mlat_runner(name: str, host: str, port: int) -> None:
             _msg_queue.put_nowait((msg, name))
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
+            state.receiver.drops = _msg_drops
 
     client = BeastClient(host, port, on_mlat_message, name=f"MLAT {name}")
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
@@ -870,6 +903,24 @@ def _coverage_is_mlat(ac: dict) -> bool:
     return source == "mlat" if source else bool(ac.get("mlat"))
 
 
+_receiver_written_ts = -1
+
+
+def _write_receiver_minutes() -> None:
+    """Persist each completed interval, allowing late stats.json polls to fill in noise."""
+    global _receiver_written_ts
+    windows = readsb_stats.completed_windows()
+    rows = state.receiver_minutes(_receiver_written_ts)
+    if rows:
+        stats_db.write_receiver_metrics(rows)
+        _receiver_written_ts = rows[-1]["ts"]
+    # The poller and DB loop can wake in either order. Update matching
+    # timestamps even if their receiver minute was written on the last cycle.
+    for ts, stats in windows.items():
+        if ts <= _receiver_written_ts:
+            stats_db.write_readsb_stats(ts, stats)
+
+
 async def _db_writer() -> None:
     """Write completed minute stats to SQLite every minute; roll up at day boundary."""
     import time
@@ -888,6 +939,10 @@ async def _db_writer() -> None:
             credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
             snapshot = {**snapshot, "aircraft": credible}
         await asyncio.to_thread(stats_db.write_minute, snapshot)
+        try:
+            await asyncio.to_thread(_write_receiver_minutes)
+        except Exception:
+            log.exception("Receiver minute write failed, retrying next cycle")
 
         # Periodic WAL checkpoint — keeps the WAL file small between restarts.
         # PASSIVE mode doesn't block readers or writers.
@@ -1433,6 +1488,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     try:
         final_snapshot = state.get_snapshot()
         await asyncio.to_thread(stats_db.write_minute, final_snapshot)
+        await asyncio.to_thread(_write_receiver_minutes)
         # write_minute() may not flush the registry buffer if the interval hasn't
         # elapsed — force a final flush so no aircraft data is lost on clean shutdown.
         await asyncio.to_thread(stats_db.flush_registry_now)
@@ -1668,14 +1724,12 @@ async def lifespan(app: FastAPI):
         # Pure readsb mode: no Beast connection, no decode thread
         log.info("Ingest mode: readsb JSON (no Beast TCP)")
         _bg(readsb_ingest.readsb_poller(state))
-        _bg(readsb_stats.readsb_stats_poller())
     elif config.INGEST_MODE == "hybrid":
         # Hybrid: readsb JSON for positions/EHS + Beast TCP for ACAS, DF counts,
         # and per-source MLAT attribution.  Beast CPR position updates are suppressed
         # in aircraft_state so readsb JSON remains authoritative for position.
         log.info("Ingest mode: hybrid (readsb JSON + Beast TCP for ACAS/MLAT)")
         _bg(readsb_ingest.readsb_poller(state))
-        _bg(readsb_stats.readsb_stats_poller())
         _radar_thread = _start_radar_processor()
         _decoder_thread = _start_msg_processor()
         _bg(_beast_runner())
@@ -1683,6 +1737,8 @@ async def lifespan(app: FastAPI):
             _bg(_mlat_runner(name, host, port))
     else:
         raise ValueError(f"Unknown INGEST_MODE: {config.INGEST_MODE!r} (expected beast/readsb/hybrid)")
+    if config.READSB_STATS_ENABLED:
+        _bg(readsb_stats.readsb_stats_poller())
     _bg(_housekeeping_loop())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())

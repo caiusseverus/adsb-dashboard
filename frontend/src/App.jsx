@@ -255,7 +255,7 @@ export default function App() {
         {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           exploreFilters={exploreFilters} watch={watch} onSettings={() => setTab('settings')} />}
-        {tab === 'receiver' && <ReceiverPage snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
+        {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
         {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}

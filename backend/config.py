@@ -180,6 +180,8 @@ READSB_AIRCRAFT_JSON_URL: str = os.getenv("READSB_AIRCRAFT_JSON_URL", "http://ad
 # readsb  — poll readsb JSON files; no Beast connection
 # hybrid  — readsb JSON for positions + Beast/MLAT for ACAS/raw DF counts
 INGEST_MODE: str = os.getenv("INGEST_MODE", "beast").lower()
+# Supplement primary Beast input with local SDR health files when available.
+READSB_STATS_ENABLED: bool = _bool("READSB_STATS_ENABLED", INGEST_MODE in {"readsb", "hybrid"})
 # Directory written by readsb (aircraft.json, stats.json, receiver.json).
 READSB_JSON_DIR: str = os.getenv("READSB_JSON_DIR", "/run/readsb")
 # Path to airspy_adsb stats.json — optional, only present on Airspy SDR installs.

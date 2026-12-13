@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import styles from './SignalHeatmap.module.css'
+import { Panel, useHistory } from './receiver/Panels'
+import styles from './receiver/Receiver.module.css'
 
 // dbfs_bucket is the positive magnitude of readsb dBFS:
 // 0 = 0 dBFS (strongest), larger buckets are weaker. Y axis puts 0 dBFS at top.
-const NORMAL_CEIL_DB = 80   // show 0 to -80 dBFS in normal view
-const PX_PER_DB      = 4    // canvas rows per 1 dBFS bucket → 320px normal height
+const NORMAL_CEIL_DB = 50
+const PX_PER_DB      = 4
 const TIME_AXIS_H    = 22
 const YAXIS_W        = 60
 
@@ -40,18 +41,18 @@ function drawYAxis(canvas, ceilDb) {
   ctx.fillStyle = '#0b0c10'
   ctx.fillRect(0, 0, YAXIS_W, H)
 
-  ctx.fillStyle = '#484f58'
+  ctx.fillStyle = '#a1b1c4'
   ctx.font = '10px monospace'
   ctx.textAlign = 'right'
   ctx.textBaseline = 'middle'
 
-  // Label every 20 dBFS; bucket index equals the magnitude (0=0 dBFS, 20=-20 dBFS, etc.)
-  for (let db = 0; db <= ceilDb; db += 20) {
+  // Label every 10 dBFS; bucket index equals the magnitude (0=0 dBFS, 20=-20 dBFS, etc.)
+  for (let db = 0; db <= ceilDb; db += 10) {
     const y = db * PX_PER_DB
     ctx.fillText(db === 0 ? '0' : `-${db}`, YAXIS_W - 12, y)
     ctx.fillStyle = '#30363d'
     ctx.fillRect(YAXIS_W - 10, y, 8, 1)
-    ctx.fillStyle = '#484f58'
+    ctx.fillStyle = '#a1b1c4'
   }
 }
 
@@ -101,120 +102,42 @@ function drawHeatmap(canvas, data, ceilDb) {
   // Time axis
   ctx.fillStyle = '#30363d'
   ctx.fillRect(0, H, W, 1)
-  ctx.fillStyle = '#484f58'
+  ctx.fillStyle = '#a1b1c4'
   ctx.font = '9px monospace'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
 
   const firstHourTs = Math.ceil(min_ts / 3600) * 3600
-  for (let ts = firstHourTs; ts <= min_ts + W * 60; ts += 3600) {
+  for (let ts = firstHourTs; ts <= min_ts + W * 60; ts += Math.max(1, Math.ceil(minutes / 900)) * 3600) {
     const m = (ts - min_ts) / 60
     if (m < 0 || m >= W) continue
-    const label = new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const label = new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hourCycle: 'h23' })
     ctx.fillStyle = '#30363d'
     ctx.fillRect(m, H, 1, 4)
-    ctx.fillStyle = '#484f58'
+    ctx.fillStyle = '#a1b1c4'
     ctx.fillText(label, m, H + 5)
   }
 }
 
 export default function SignalHeatmap() {
-  const yAxisRef   = useRef(null)
-  const heatmapRef = useRef(null)
-  const dataRef    = useRef(null)
-
-  const [hours,    setHours]    = useState(24)
-  const [extended, setExtended] = useState(false)
-  const [loading,  setLoading]  = useState(true)
-  const [error,    setError]    = useState(null)
-
-  // Extended ceiling: max observed bucket rounded up to next 10, minimum 100
-  const extendedCeil = dataRef.current?.max_dbfs_bucket
-    ? Math.max(100, Math.ceil(dataRef.current.max_dbfs_bucket / 10) * 10)
-    : 127
-  const ceilDb = extended ? extendedCeil : NORMAL_CEIL_DB
-
+  const axis = useRef(null)
+  const plot = useRef(null)
+  const [hours, setHours] = useState(24)
+  const resource = useHistory('/api/history/signal_heatmap?hours=' + hours, 300000)
+  const data = resource.data
   useEffect(() => {
-    if (!dataRef.current) return
-    if (yAxisRef.current)   drawYAxis(yAxisRef.current, ceilDb)
-    if (heatmapRef.current) drawHeatmap(heatmapRef.current, dataRef.current, ceilDb)
-  }, [ceilDb])
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-
-    fetch(`/api/history/signal_heatmap?hours=${hours}`)
-      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(data => {
-        if (cancelled) return
-        dataRef.current = data
-        setLoading(false)
-        if (yAxisRef.current)   drawYAxis(yAxisRef.current, ceilDb)
-        if (heatmapRef.current) drawHeatmap(heatmapRef.current, data, ceilDb)
-      })
-      .catch(e => { if (!cancelled) { setLoading(false); setError(e.message) } })
-
-    return () => { cancelled = true }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hours])
-
-  return (
-    <section className={styles.section}>
-      <div className={styles.titleRow}>
-        <h2 className={styles.title}>Signal Distribution</h2>
-        <div className={styles.controls}>
-          {[6, 12, 24, 48].map(h => (
-            <button key={h}
-              className={hours === h ? styles.btnActive : styles.btn}
-              onClick={() => setHours(h)}
-            >{h}h</button>
-          ))}
-          <span className={styles.sep} />
-          <button
-            className={!extended ? styles.btnActive : styles.btn}
-            onClick={() => setExtended(false)}
-          >Normal</button>
-          <button
-            className={extended ? styles.btnActive : styles.btn}
-            onClick={() => setExtended(true)}
-          >Extended</button>
-        </div>
-      </div>
-      <p className={styles.subtitle}>
-        Aircraft count per 1 dBFS band per minute — 1 px = 1 min × 1 dBFS, strongest at top, newest on right
-        {extended && dataRef.current?.max_dbfs_bucket > 0 &&
-          ` · floor −${extendedCeil} dBFS`}
-      </p>
-
-      {error   && <div className={styles.status}>Error: {error}</div>}
-      {loading && !error && <div className={styles.status}>Loading…</div>}
-
-      <div className={styles.chartWrap}>
-        <canvas
-          ref={yAxisRef}
-          width={YAXIS_W}
-          height={ceilDb * PX_PER_DB}
-          className={styles.yAxis}
-          style={{ height: `${ceilDb * PX_PER_DB}px` }}
-        />
-        <div className={styles.scrollArea}>
-          <canvas
-            ref={heatmapRef}
-            className={styles.heatmap}
-            style={{ height: `${ceilDb * PX_PER_DB + TIME_AXIS_H}px` }}
-          />
-        </div>
-      </div>
-
-      <div className={styles.legend}>
-        <span>dBFS</span>
-        <span className={styles.spacer} />
-        <span>0 aircraft</span>
-        <div className={styles.legendGradient} />
-        <span>many</span>
-      </div>
-    </section>
-  )
+    if (!data?.cells?.length) return
+    drawYAxis(axis.current, NORMAL_CEIL_DB)
+    drawHeatmap(plot.current, { ...data, minutes: hours * 60 + 1 }, NORMAL_CEIL_DB)
+  }, [data, hours])
+  return <Panel title="Signal distribution" resource={resource}
+    subtitle="Positioned aircraft samples per minute · 1 dBFS bands · brighter means more samples · UTC"
+    controls={<select value={hours} aria-label="Signal history" onChange={e => setHours(+e.target.value)}>
+      {[6,12,24,48].map(h => <option key={h} value={h}>{h}h</option>)}
+    </select>}>
+    {data?.cells?.length ? <div className={styles.signal}>
+      <canvas ref={axis} width={YAXIS_W} />
+      <canvas ref={plot} aria-label="Signal distribution from zero to minus fifty dBFS" />
+    </div> : <p>No signal samples</p>}
+  </Panel>
 }
