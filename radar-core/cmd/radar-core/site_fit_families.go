@@ -553,8 +553,9 @@ func (s *familyShadow) fit(job familyJob) {
 	// Another radar's bursts in the family pull the fit about. Once the fit has
 	// placed this radar roughly, its own bursts line up at one phase of its turn:
 	// refit on those, at its own period, and search the rest for other radars.
+	// A fit beyond the search area is split only when it is usable there.
 	period, own := job.period, allIndexes(len(job.obs))
-	if !result.Fit.AtBound {
+	if !result.Fit.AtBound || result.Usable {
 		split, ok := sitefit.SplitByPhase(job.obs, result.Fit, job.period)
 		if ok && split.Share >= sitefit.SplitMinShare {
 			if refit, ok := s.refit(job, split); ok {

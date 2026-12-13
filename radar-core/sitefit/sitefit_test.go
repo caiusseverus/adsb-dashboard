@@ -138,9 +138,55 @@ func TestEvaluateRejectsDisagreeingHalves(t *testing.T) {
 }
 
 func TestEvaluateRejectsSiteBeyondSearchArea(t *testing.T) {
+	// 111 km beyond the edge. The whole fit finds it, but one half's search
+	// does not reach it, so the halves disagree and it is refused.
 	r, ok := Evaluate(synthetic(rand.New(rand.NewSource(3)), rxLat+5, rxLon, 1, 32, 0))
 	if !ok || r.Usable {
 		t.Fatalf("a site outside the search area must not be usable: %+v", r)
+	}
+	// 333 km beyond: the search lands somewhere else with a poor loss.
+	r, ok = Evaluate(synthetic(rand.New(rand.NewSource(3)), rxLat+halfLat+3, rxLon, 1, 32, 0))
+	if !ok || r.Usable {
+		t.Fatalf("a site far outside the search area must not be usable: %+v", r)
+	}
+}
+
+func TestEvaluateKeepsSiteJustBeyondSearchArea(t *testing.T) {
+	// About 20 km past the edge, east and north: the refinement is not held to
+	// the grid and finds it. Fits like these (Dusseldorf, Glasgow, Dublin) were
+	// refused until 2026-12-13.
+	for _, at := range [][2]float64{{rxLat + 1, rxLon + halfLon + 0.3}, {rxLat + halfLat + 0.2, rxLon}} {
+		r, ok := Evaluate(synthetic(rand.New(rand.NewSource(3)), at[0], at[1], 1, 32, 0))
+		if !ok || !r.Usable || !r.Fit.AtBound {
+			t.Fatalf("a good fit just beyond the search area must be usable and marked beyond it: %+v", r)
+		}
+		if d := DistanceKM(r.Fit.Lat, r.Fit.Lon, at[0], at[1]); d > 0.5 {
+			t.Fatalf("site %.3f km out: %+v", d, r.Fit)
+		}
+	}
+}
+
+func TestOnlyAGoodFitNotFarBeyondTheSearchAreaIsWithinReach(t *testing.T) {
+	near := Fit{Lat: rxLat + halfLat + 0.5, Lon: rxLon, LossS: 0.013, AtBound: true} // 56 km beyond
+	if !withinReach(near, rxLat, rxLon) {
+		t.Fatal("a good fit 56 km beyond the edge is within reach")
+	}
+	poor := near
+	poor.LossS = widenLossS
+	if withinReach(poor, rxLat, rxLon) {
+		t.Fatal("a fit beyond the edge with a poor loss is not")
+	}
+	far := near
+	far.Lat = rxLat + halfLat + 2 // 222 km beyond
+	if withinReach(far, rxLat, rxLon) {
+		t.Fatal("a fit far beyond the edge is not")
+	}
+	inside := Fit{Lat: rxLat + 1, Lon: rxLon + 1, LossS: 0.05}
+	if !withinReach(inside, rxLat, rxLon) {
+		t.Fatal("a fit inside the search area is, whatever its loss")
+	}
+	if d := beyondEdgeKM(rxLat, rxLon+halfLon+1, rxLat, rxLon); math.Abs(d-111.2*math.Cos(rxLat*math.Pi/180)) > 1e-9 {
+		t.Fatalf("1 deg of longitude beyond the edge measured as %.3f km", d)
 	}
 }
 
