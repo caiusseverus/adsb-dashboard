@@ -141,6 +141,7 @@ describe('buildResidualChartViewModel', () => {
 
     assert.deepEqual(view.phaseResidualRows.map(row => row.phaseDeg), [-5, 20, 20])
     assert.deepEqual(view.rangeResidualRows.map(row => row.rangeNm), [10, 20, 30])
+    assert.ok(view.rangeResidualRows.every(row => view.visibleObservations.includes(row.observation)), 'each row keeps its burst, for its radar colour')
     assert.deepEqual(view.foldedPhaseCurve, [
       { phaseCenterDeg: 22.5, residualDeg: 5 },
       { phaseCenterDeg: 352.5, residualDeg: -4 },

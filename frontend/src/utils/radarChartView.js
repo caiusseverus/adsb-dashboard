@@ -131,6 +131,7 @@ export function buildResidualChartViewModel({
       icao: observation?.icao,
       bearingDeg: Number(observation?.bearing_deg),
       rangeNm: Number(observation?.range_nm),
+      observation,
     }))
     .filter(row => Number.isFinite(row.phaseDeg) && Number.isFinite(row.residualDeg))
     .sort((a, b) => (a.phaseDeg - b.phaseDeg) || a.key.localeCompare(b.key))
