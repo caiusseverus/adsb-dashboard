@@ -14,3 +14,13 @@ export const darkTiles = {
   label: 'Dark',
   options: { ...streetTiles.options, className: 'osm-dark-tiles' },
 }
+
+export const satelliteTiles = {
+  label: 'Satellite',
+  url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  options: {
+    attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS User Community',
+    maxZoom: 19,
+    maxNativeZoom: 18,
+  },
+}

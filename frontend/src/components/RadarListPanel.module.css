@@ -172,3 +172,24 @@
   vertical-align: -1px;
   box-sizing: border-box;
 }
+
+.mapControls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #c9d1d9;
+}
+
+.mapControls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.mapControls button {
+  margin-left: auto;
+}
+
