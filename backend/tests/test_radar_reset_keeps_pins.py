@@ -85,12 +85,6 @@ def test_resetting_everything_keeps_operator_entries(radar):
             _assert_only_operator_entries_left(model, iid)
 
 
-def test_old_solver_epoch_stays_retired_after_a_reset(radar):
-    state, _ = radar
-    asyncio.run(radar_api.reset_iid_rotation(1))
-    assert 9 in state._retired_go_fm_epochs_by_iid[1]
-
-
 @pytest.mark.parametrize("iid", [1, 2])
 def test_clearing_a_codes_pin_leaves_learning_alone(radar, iid):
     """A code's pin is cleared when its radar's pin is; nothing learned goes with it."""

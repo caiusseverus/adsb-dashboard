@@ -1,61 +1,10 @@
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .models import SweepFrame
-
-
-def normalise_go_frame_position(entry: dict) -> dict | None:
-    try:
-        lat = entry.get("lat")
-        lon = entry.get("lon")
-        if lat is None or lon is None:
-            return None
-        return {
-            "frame_index": int(entry["frame_index"]),
-            "sweep_start_us": float(entry["sweep_start_us"]),
-            "lat": float(lat),
-            "lon": float(lon),
-            "cep_km": float(entry.get("cep_km") or 0.0),
-            "n_contributing_arcs": int(entry.get("n_contributing_arcs") or 0),
-            "azimuth_spread_deg": float(entry.get("azimuth_spread_deg") or 0.0),
-            "weight": float(entry.get("weight") or 0.0),
-            "centroid_membership": entry.get("centroid_membership") or None,
-        }
-    except Exception:
-        return None
-
-
-def go_frame_position_signature(entry: dict) -> tuple:
-    return (
-        entry.get("frame_index"),
-        entry.get("sweep_start_us"),
-        entry.get("lat"),
-        entry.get("lon"),
-        entry.get("cep_km"),
-        entry.get("n_contributing_arcs"),
-        entry.get("azimuth_spread_deg"),
-        entry.get("weight"),
-        entry.get("centroid_membership"),
-    )
-
-
-def set_go_frame_positions_locked(
-    state: Any,
-    iid: int,
-    entries: list[dict],
-) -> bool:
-    existing = list(state._go_frame_positions.get(iid, ()))
-    existing_sig = tuple(go_frame_position_signature(entry) for entry in existing)
-    next_sig = tuple(go_frame_position_signature(entry) for entry in entries)
-    if existing_sig == next_sig:
-        return False
-    state._go_frame_positions[iid] = deque(entries, maxlen=state._GO_FRAME_POSITIONS_MAX)
-    state._go_frame_positions_revision[iid] = state._go_frame_positions_revision.get(iid, 0) + 1
-    return True
 
 
 def normalise_go_multi_sync_admission(entry: dict) -> dict | None:

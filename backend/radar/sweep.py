@@ -64,18 +64,15 @@ from .geo import _bearing_deg_simple, _haversine_nm_simple
 from .go_diagnostics import (
     GoSweepFrame as _DiagGoSweepFrame,
     go_evidence_event_snapshot as _go_evidence_event_snapshot_helper,
-    go_frame_position_signature as _go_frame_position_signature_helper,
     go_multi_sync_admission_snapshot as _go_multi_sync_admission_snapshot_helper,
     go_sweep_frame_signature as _go_sweep_frame_signature_helper,
     go_track_observation_snapshot as _go_track_observation_snapshot_helper,
     normalise_go_anchor_candidates as _normalise_go_anchor_candidates_helper,
     normalise_go_evidence_event as _normalise_go_evidence_event_helper,
-    normalise_go_frame_position as _normalise_go_frame_position_helper,
     normalise_go_multi_sync_admission as _normalise_go_multi_sync_admission_helper,
     normalise_go_sweep_frame as _normalise_go_sweep_frame_helper,
     normalise_go_track_observation as _normalise_go_track_observation_helper,
     prune_go_evidence_events_locked as _prune_go_evidence_events_locked_helper,
-    set_go_frame_positions_locked as _set_go_frame_positions_locked_helper,
 )
 from .motion_comp import _estimate_aircraft_bearing_rate
 from .radar_position import get_authoritative_radar_position
@@ -4779,12 +4776,6 @@ class RadarState:
         except Exception:
             self._diagnostics_enabled = False
 
-        self._go_fm_states: dict[int, dict] = {}
-        self._go_fm_pipeline_stats: dict[int, dict] = {}
-        self._retired_go_fm_epochs_by_iid: dict[int, set[int]] = {}
-        self._GO_FRAME_POSITIONS_MAX = 5000
-        self._go_frame_positions: dict[int, deque] = {}
-        self._go_frame_positions_revision: dict[int, int] = {}
         self._GO_TRACK_OBSERVATIONS_MAX = 8_000
         # Evidence-event retention: count-cap is a safety bound; time-based
         # pruning at DF11_RESIDUAL_EVENT_MAX_AGE_S (360s) is the actual governor
@@ -6736,22 +6727,6 @@ class RadarState:
                 sample[key] = round(value, 2) if key.endswith("_ms") else value
             record_df11_batch_phase_timing(sample)
 
-    def get_go_fm_pipeline_stats(self, iid: int) -> dict | None:
-        with self._lock:
-            stats = self._go_fm_pipeline_stats.get(iid)
-            return dict(stats) if stats is not None else None
-
-    @staticmethod
-    def _normalise_go_frame_position(entry: dict) -> dict | None:
-        return _normalise_go_frame_position_helper(entry)
-
-    @staticmethod
-    def _go_frame_position_signature(entry: dict) -> tuple:
-        return _go_frame_position_signature_helper(entry)
-
-    def _set_go_frame_positions_locked(self, iid: int, entries: list[dict]) -> bool:
-        return _set_go_frame_positions_locked_helper(self, iid, entries)
-
     def update_go_snapshot(self, snapshot: dict) -> None:
         iids_payload = snapshot.get("iids")
         if not isinstance(iids_payload, dict):
@@ -6820,24 +6795,6 @@ class RadarState:
                     self._go_multi_sync_admission_by_iid[iid] = admission
                 elif iid in self._go_multi_sync_admission_by_iid:
                     self._go_multi_sync_admission_by_iid.pop(iid, None)
-
-                if "frame_positions" in iid_payload:
-                    entries = []
-                    for raw_entry in iid_payload.get("frame_positions") or []:
-                        if not isinstance(raw_entry, dict):
-                            continue
-                        entry = self._normalise_go_frame_position(raw_entry)
-                        if entry is not None:
-                            entries.append(entry)
-                    self._set_go_frame_positions_locked(iid, entries)
-                elif (
-                    iid in self._go_frame_positions
-                    and (
-                        "frame_position_pipeline" in iid_payload
-                        or "forward_model" in iid_payload
-                    )
-                ):
-                    self._set_go_frame_positions_locked(iid, [])
             track_entries = []
             for raw_entry in snapshot.get("track_observations") or []:
                 entry = self._normalise_go_track_observation(raw_entry)
@@ -9826,30 +9783,6 @@ class RadarState:
             association_confidence=float(entry.get("association_confidence") or 0.0),
         )
 
-    def get_go_frame_positions(self, iid: int) -> list[dict]:
-        with self._lock:
-            entries = [dict(entry) for entry in self._go_frame_positions.get(iid, ())]
-            fm_state = self._go_fm_states.get(iid, {})
-        if entries and "cf" in fm_state:
-            membership = {
-                abs(start): "inlier" if start > 0 else "outlier"
-                for start in fm_state["cf"] or ()
-            }
-            for entry in entries:
-                entry["centroid_membership"] = membership.get(entry["sweep_start_us"])
-        return entries
-
-    def get_go_frame_positions_revision(self, iid: int) -> int:
-        with self._lock:
-            return int(self._go_frame_positions_revision.get(iid, 0))
-
-    def clear_go_frame_positions(self, iid: int) -> None:
-        with self._lock:
-            existing = self._go_frame_positions.get(iid)
-            if existing:
-                self._go_frame_positions.pop(iid, None)
-                self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
-
     def _seed_live_sync_from_frame(
         self,
         iid: int,
@@ -12605,11 +12538,6 @@ class RadarState:
                 self._dirty_iids.discard(iid)
                 had_any = True
             if iid in self._models:
-                fm_epoch = self._models[iid].fm_config_epoch
-                if fm_epoch is not None:
-                    self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
-                        int(fm_epoch)
-                    )
                 kept = self._models.pop(iid).without_learning()
                 if kept is not None:
                     self._models[iid] = kept
@@ -12661,16 +12589,6 @@ class RadarState:
                     had_any = True
             if iid in self._native_burst_processors:
                 del self._native_burst_processors[iid]
-                had_any = True
-            if iid in self._go_fm_states:
-                del self._go_fm_states[iid]
-                had_any = True
-            if iid in self._go_fm_pipeline_stats:
-                del self._go_fm_pipeline_stats[iid]
-                had_any = True
-            if iid in self._go_frame_positions:
-                del self._go_frame_positions[iid]
-                self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
                 had_any = True
             if iid in self._go_sweep_frames_by_iid:
                 del self._go_sweep_frames_by_iid[iid]
@@ -12763,14 +12681,8 @@ class RadarState:
         with self._lock:
             reset_iids = sorted(
                 set(self._models)
-                | set(self._go_fm_states)
                 | set(self._go_iid_state_revision)
             )
-            for iid, model in self._models.items():
-                if model.fm_config_epoch is not None:
-                    self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
-                        int(model.fm_config_epoch)
-                    )
             cleared = {
                 "models": len(self._models),
                 "sweeps": len(self._sweep_history),
@@ -12838,10 +12750,6 @@ class RadarState:
             self._live_detection_buffer.clear()
             self._native_burst_processors.clear()
             self._dwell_profiles.clear()
-            self._go_fm_states.clear()
-            self._go_fm_pipeline_stats.clear()
-            self._go_frame_positions.clear()
-            self._go_frame_positions_revision.clear()
             self._go_sweep_frames_by_iid.clear()
             self._go_sweep_frames_revision.clear()
             self._go_sync_states_by_iid.clear()
@@ -13097,7 +13005,6 @@ class RadarState:
         recomputed_source_count = len(go_evidence) if go_evidence else len(burst_timeline or aligned_obs)
         df_alignment_source = self.get_iid_timeline(iid, window_s=300.0) or {}
         df_alignment_source_count = sum(len(arrivals or []) for arrivals in df_alignment_source.values())
-        fm_position_count = len(self.get_go_frame_positions(iid) or [])
 
         last_frame_arrival_us = None
         if go_frames:
@@ -13119,7 +13026,6 @@ class RadarState:
             "burst_sync_recorded_event_count": len(recorded_burst) + len(recorded_df11),
             "burst_sync_recomputed_source_count": int(recomputed_source_count),
             "df_alignment_source_count": int(df_alignment_source_count),
-            "fm_position_accumulation_count": int(fm_position_count),
             "last_frame_ingest_age_s": (
                 max(0.0, (float(latest_arrival_us) - last_frame_arrival_us) / 1_000_000.0)
                 if latest_arrival_us is not None and last_frame_arrival_us is not None else None
@@ -16020,101 +15926,6 @@ class RadarState:
                     configs[f"IID_VERIFIED_MODEL:{iid}"] = payload
             return configs
 
-    def update_forward_model_location(
-        self,
-        iid: int,
-        lat: float,
-        lon: float,
-        cep_m: float,
-        n_observations: int,
-        window_s: float,
-        source: str = "airport_prior",
-    ) -> None:
-        """Update the stored forward-model radar position for an IID."""
-        with self._lock:
-            if iid not in self._models:
-                self._models[iid] = RadarIID(iid=iid)
-            model = self._models[iid]
-            model.fm_lat = lat
-            model.fm_lon = lon
-            model.fm_cep_m = cep_m
-            model.fm_source = source
-            model.fm_n_observations = n_observations
-            model.fm_window_s = window_s
-            updated_ts = time.time()
-            model.last_updated = updated_ts
-            model.fm_updated_ts = updated_ts
-            model.fm_valid = True
-            model.fm_quality = "accepted"
-            model.fm_provenance = {
-                "engine": "python",
-                "solver_source": source,
-                "n_observations": n_observations,
-                "input_window_s": window_s,
-            }
-            model.fm_config_epoch = model.position_config_epoch
-            model.fm_solve_epoch += 1
-            model.fm_convergence_history.append({
-                "ts": updated_ts,
-                "lat": lat,
-                "lon": lon,
-                "cep_m": cep_m,
-                "n_observations": n_observations,
-                "source": source,
-            })
-            # Keep last 50 convergence entries
-            if len(model.fm_convergence_history) > 50:
-                model.fm_convergence_history = model.fm_convergence_history[-50:]
-        self._bootstrap_live_sync_from_recent_frame_if_possible(iid)
-
-    def record_forward_model_attempt(self, iid: int, result: dict | None, elapsed_ms: float) -> None:
-        """Record the latest FM run outcome for operator diagnostics."""
-        with self._lock:
-            if iid not in self._models:
-                self._models[iid] = RadarIID(iid=iid)
-            model = self._models[iid]
-            payload = result or {"error": "unknown failure", "stage": "unknown"}
-            success = "error" not in payload
-            detail_keys = (
-                "n_frames",
-                "n_good",
-                "n_good_frames",
-                "n_marginal",
-                "n_pairs",
-                "n_observations",
-                "n_unique_aircraft",
-                "intersection_direction",
-                "intersection_rms_km",
-                "cluster_member_count",
-                "dominance_ratio",
-                "high_quality_frames",
-                "azimuth_spread_deg",
-                "final_residual_sigma_deg",
-                "seed_residual_sigma_deg",
-            )
-            detail = {
-                key: payload.get(key)
-                for key in detail_keys
-                if payload.get(key) is not None
-            }
-            model.fm_last_run = {
-                "ts": time.time(),
-                "success": success,
-                "stored": payload.get("stored") if success else False,
-                "elapsed_ms": round(elapsed_ms, 2),
-                "stage": payload.get("stage") or ("complete" if success else "unknown"),
-                "reason": payload.get("error") or (
-                    "Not stored because it regressed against the current FM uncertainty"
-                    if success and payload.get("stored") is False
-                    else None
-                ),
-                "lat": payload.get("lat"),
-                "lon": payload.get("lon"),
-                "cep_m": payload.get("cep_m"),
-                "source": payload.get("source"),
-                "detail": detail,
-            }
-
     # ------------------------------------------------------------------
     # Stage 3: live sync state accessors
     # ------------------------------------------------------------------
@@ -16865,45 +16676,3 @@ class RadarState:
                 )["retained_duration_s"],
             },
         }
-
-    def reset_forward_model(self, iid: int) -> bool:
-        """Clear forward-model state for one IID (position, hypothesis, convergence).
-
-        Must acquire the lock to race with update_forward_model_location().
-        """
-        with self._lock:
-            model = self._models.get(iid)
-            if model is None:
-                return False
-            model.fm_lat = None
-            model.fm_lon = None
-            model.fm_cep_m = None
-            model.fm_source = None
-            model.fm_n_observations = 0
-            model.fm_window_s = 0.0
-            model.fm_valid = False
-            model.fm_quality = "reset"
-            # The worker receives RESET_IID and discards the paired verified rate.
-            model.verified_period_s = None
-            model.fm_updated_ts = None
-            model.fm_provenance = {"reason": "operator_reset"}
-            if model.fm_config_epoch is not None:
-                model.fm_retired_config_epoch = int(model.fm_config_epoch)
-                self._retired_go_fm_epochs_by_iid.setdefault(iid, set()).add(
-                    int(model.fm_config_epoch)
-                )
-            model.position_config_epoch = max(
-                int(model.position_config_epoch) + 1,
-                time.time_ns(),
-            )
-            model.airport_hypothesis = []
-            model.fm_convergence_history = []
-            model.fm_last_run = None
-            self._go_fm_states.pop(iid, None)
-            self._go_fm_pipeline_stats.pop(iid, None)
-            if iid in self._go_frame_positions:
-                del self._go_frame_positions[iid]
-                self._go_frame_positions_revision[iid] = self._go_frame_positions_revision.get(iid, 0) + 1
-        if self.radar_core_reset_sink is not None:
-            self.radar_core_reset_sink(iid)
-        return True
