@@ -2418,36 +2418,46 @@ function RotationAlignmentPanel({
     visibleDf11ResidualDots,
     yAbs,
   ])
+  // A residual point takes its burst's radar colour once the code's radars are known, as on the timeline.
+  const residualFill = useCallback(row => {
+    if (codeRadars.length === 0) return burstSyncClassColor(row?.classification)
+    const radarIndex = burstRadarOf.get(row?.observation)
+    return radarIndex == null ? NO_RADAR_COLOUR : codeRadars[radarIndex].colour
+  }, [burstRadarOf, codeRadars])
+  const residualSeries = useCallback(
+    row => `${row?.classification ?? 'unknown'}:${burstRadarOf.get(row?.observation) ?? 'none'}`,
+    [burstRadarOf],
+  )
   const phaseCanvasPoints = useMemo(() => {
     const rows = downsampleScatterByPixel(phaseResidualRows, {
       x: row => (((Number(row?.phaseDeg) % 360) + 360) % 360) / 360 * phasePlotW,
       y: row => Number(row?.residualDeg),
-      series: row => row?.classification ?? 'unknown',
+      series: residualSeries,
       width: phasePlotW,
     })
     return rows.map(row => ({
       x: phasePadL + (((Number(row?.phaseDeg) % 360) + 360) % 360) / 360 * phasePlotW,
       y: phasePadT + ((yAbs - Number(row?.residualDeg)) / (2 * yAbs)) * phasePlotH,
       radius: 2.2,
-      fill: burstSyncClassColor(row?.classification),
+      fill: residualFill(row),
       opacity: 0.78,
     }))
-  }, [phasePadL, phasePadT, phasePlotH, phasePlotW, phaseResidualRows, yAbs])
+  }, [phasePadL, phasePadT, phasePlotH, phasePlotW, phaseResidualRows, residualFill, residualSeries, yAbs])
   const rangeCanvasPoints = useMemo(() => {
     const rows = downsampleScatterByPixel(rangeResidualRows, {
       x: row => Math.max(0, Number(row?.rangeNm)) / Math.max(1, maxRangeNm) * phasePlotW,
       y: row => Number(row?.residualCorrectedDeg),
-      series: row => row?.classification ?? 'unknown',
+      series: residualSeries,
       width: phasePlotW,
     })
     return rows.map(row => ({
       x: phasePadL + Math.max(0, Number(row?.rangeNm)) / Math.max(1, maxRangeNm) * phasePlotW,
       y: phasePadT + ((yAbs - Number(row?.residualCorrectedDeg)) / (2 * yAbs)) * phasePlotH,
       radius: 2.2,
-      fill: burstSyncClassColor(row?.classification),
+      fill: residualFill(row),
       opacity: 0.78,
     }))
-  }, [maxRangeNm, phasePadL, phasePadT, phasePlotH, phasePlotW, rangeResidualRows, yAbs])
+  }, [maxRangeNm, phasePadL, phasePadT, phasePlotH, phasePlotW, rangeResidualRows, residualFill, residualSeries, yAbs])
   const latestBurstAnnotation = filteredObservations.at(-1) ?? null
 
   function legacyClassColor(classification, selected) {
