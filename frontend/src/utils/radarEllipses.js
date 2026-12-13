@@ -1,7 +1,8 @@
-// Each radar's fit ellipse on the map and in a KML file for Google Earth.
-// The ellipse is the detail panel's (fitEllipse), from the radar list's
-// fit_offsets_km: each recent fit in km east and north of the fitted place.
-import { describeEllipse, fitEllipse } from './radarDetail.js'
+// Each radar's fit spread for the map, the detail panel and a KML file for
+// Google Earth. All three take it from radarSpread, on the same fits: the
+// backend's fit_offsets_km, each recent fit in km east and north of the fitted
+// place (sent the same way in the radar list and in one radar's detail).
+import { describeEllipse, describeNoSpread, describePinAgainstEllipse, fitSpread } from './radarDetail.js'
 import { radarLabel } from './radarList.js'
 
 // The backend's flat km grid (tracks.py _offset_km); fine over the tens of km an ellipse spans.
@@ -22,26 +23,57 @@ export function latLonToOffset(lat0, lon0, lat, lon) {
   }
 }
 
-// A radar's ellipse in latitude and longitude, or null without enough fits.
-// pinInside is null when it has no pin.
-export function radarEllipse(radar, count = 72) {
-  const fits = (radar.fit_offsets_km ?? []).map(([east, north]) => ({ east_km: east, north_km: north }))
-  const ellipse = fitEllipse(fits)
-  if (!ellipse || radar.lat == null || radar.lon == null) return null
+// A radar's fit spread: its fits (lat/lon), the ellipse and its outline (lat/lon)
+// when the fits give one, else the reason they don't, and the pin against it.
+// Offsets stay relative to the fitted place (radar.lat, radar.lon).
+export function radarSpread(radar, count = 72) {
+  if (radar.lat == null || radar.lon == null) return null
+  const offsets = (radar.fit_offsets_km ?? []).map(([east, north]) => ({ east_km: east, north_km: north }))
   const toLatLon = ({ east_km: east, north_km: north }) => offsetToLatLon(radar.lat, radar.lon, east, north)
-  const pin = radar.pin ? latLonToOffset(radar.lat, radar.lon, radar.pin.lat, radar.pin.lon) : null
+  const result = fitSpread(offsets)
+  const ellipse = result.ellipse ?? null
+  const pinOffset = radar.pin ? latLonToOffset(radar.lat, radar.lon, radar.pin.lat, radar.pin.lon) : null
   return {
     ellipse,
-    outline: ellipse.points(count).map(toLatLon),
-    fits: fits.map(toLatLon),
-    pinInside: pin ? ellipse.contains(pin.east_km, pin.north_km) : null,
+    noSpread: ellipse ? null : describeNoSpread(result),
+    outline: ellipse ? ellipse.points(count).map(toLatLon) : null,
+    fits: offsets.map(toLatLon),
+    pinOffset,
+    pin: ellipse && pinOffset ? describePinAgainstEllipse(ellipse, pinOffset.east_km, pinOffset.north_km) : null,
   }
 }
 
-export function describeRadarEllipse(radar, shape) {
+// The ellipse moved by (east, north) km, for drawing it in another frame (the
+// detail panel plots around the pin).
+export function shiftEllipse(ellipse, east, north) {
+  return {
+    ...ellipse,
+    centre: { east_km: ellipse.centre.east_km + east, north_km: ellipse.centre.north_km + north },
+    contains: (e, n) => ellipse.contains(e - east, n - north),
+    distance: (e, n) => ellipse.distance(e - east, n - north),
+    along: (e, n) => ellipse.along(e - east, n - north),
+    points: count => ellipse.points(count).map(p => ({ east_km: p.east_km + east, north_km: p.north_km + north })),
+  }
+}
+
+// The map tooltip's lines, as plain text.
+export function spreadTooltipLines(radar, spread) {
   const name = radar.pin?.note ? ` · ${radar.pin.note}` : ''
-  const pin = shape.pinInside === true ? ' · pin inside' : shape.pinInside === false ? ' · pin outside' : ''
-  return `Radar ${radarLabel(radar)}${name}\n${describeEllipse(shape.ellipse)}${pin}`
+  const lines = [`Radar ${radarLabel(radar)}${name}`]
+  if (spread.ellipse) lines.push(describeEllipse(spread.ellipse))
+  if (spread.pin) lines.push(spread.pin.text)
+  return lines
+}
+
+// A tooltip node holding lines as text, never markup: a pin note is free text.
+// (Leaflet sets a string tooltip as HTML.)
+export function textTooltip(lines, doc = globalThis.document) {
+  const node = doc.createElement('div')
+  lines.forEach((line, i) => {
+    if (i > 0) node.appendChild(doc.createElement('br'))
+    node.appendChild(doc.createTextNode(line))
+  })
+  return node
 }
 
 function xml(text) {
@@ -55,33 +87,37 @@ function point(name, style, place, description = '') {
     + `<styleUrl>#${style}</styleUrl><Point><coordinates>${coord(place)}</coordinates></Point></Placemark>`
 }
 
-function radarFolder(radar, shape, generated) {
+function radarFolder(radar, spread, generated) {
   const label = radarLabel(radar)
   const title = radar.pin?.note ? `${label} · ${radar.pin.note}` : label
   const parts = []
-  if (shape) {
+  if (spread.ellipse) {
+    const about = `${describeEllipse(spread.ellipse)}. Where about 9 in 10 of the recent fits land, not a confidence region.`
     parts.push(
-      `<Placemark><name>${xml(`${label} fit spread`)}</name><description>${xml(`${describeEllipse(shape.ellipse)}. Where 9 in 10 of the recent fits land, not a confidence region.`)}</description>`
-      + `<styleUrl>#${shape.pinInside === false ? 'spreadOutside' : 'spread'}</styleUrl>`
-      + `<Polygon><outerBoundaryIs><LinearRing><coordinates>${shape.outline.map(coord).join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`,
+      `<Placemark><name>${xml(`${label} fit spread`)}</name><description>${xml(spread.pin ? `${about} ${spread.pin.text}.` : about)}</description>`
+      + `<styleUrl>#${spread.pin && !spread.pin.inside ? 'spreadOutside' : 'spread'}</styleUrl>`
+      + `<Polygon><outerBoundaryIs><LinearRing><coordinates>${spread.outline.map(coord).join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`,
     )
   }
-  parts.push(point(`${label} fitted place`, 'place', { lat: radar.lat, lon: radar.lon }, `Median of the recent fits, ${radar.period_s?.toFixed(4) ?? '?'} s`))
+  parts.push(point(`${label} fitted place`, 'place', { lat: radar.lat, lon: radar.lon },
+    `Median of the recent fits, ${radar.period_s?.toFixed(4) ?? '?'} s${spread.noSpread ? `. ${spread.noSpread}.` : ''}`))
   if (radar.pin) parts.push(point(`${label} pin`, 'pin', radar.pin, radar.pin.note ?? ''))
-  if (shape) {
-    parts.push(`<Folder><name>Fits</name><visibility>0</visibility>${shape.fits.map((fit, i) => point('', 'fit', fit, `${label} fit ${i + 1} of ${shape.fits.length}`)).join('')}</Folder>`)
+  if (spread.fits.length) {
+    parts.push(`<Folder><name>Fits</name><visibility>0</visibility>${spread.fits.map((fit, i) => point('', 'fit', fit, `${label} fit ${i + 1} of ${spread.fits.length}`)).join('')}</Folder>`)
   }
   return `<Folder><name>${xml(title)}</name><description>${xml(`Exported ${generated}`)}</description>${parts.join('')}</Folder>`
 }
 
-// One KML file with every confirmed radar: ellipse, fitted place, pin and fits.
-// Radars whose pin falls outside their ellipse come first.
+// One KML file with every confirmed radar: its fitted place, pin and recent
+// fits, and its fit spread where the fits give one. Radars whose pin falls
+// outside their spread come first, furthest out first.
 export function radarsKml(radars, generated = new Date().toISOString()) {
   const rows = radars
     .filter(radar => radar.confirmed && radar.lat != null && radar.lon != null)
-    .map(radar => ({ radar, shape: radarEllipse(radar) }))
+    .map(radar => ({ radar, spread: radarSpread(radar) }))
+  const outside = rows.filter(row => row.spread.pin && !row.spread.pin.inside).sort((a, b) => b.spread.pin.distance - a.spread.pin.distance)
   const group = (name, members, open = false) => (members.length
-    ? `<Folder><name>${xml(name)}</name><open>${open ? 1 : 0}</open>${members.map(({ radar, shape }) => radarFolder(radar, shape, generated)).join('')}</Folder>`
+    ? `<Folder><name>${xml(name)}</name><open>${open ? 1 : 0}</open>${members.map(({ radar, spread }) => radarFolder(radar, spread, generated)).join('')}</Folder>`
     : '')
   const style = (id, body) => `<Style id="${id}">${body}</Style>`
   return '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -92,8 +128,8 @@ export function radarsKml(radars, generated = new Date().toISOString()) {
     + style('place', '<IconStyle><color>ff3e88f0</color><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle>')
     + style('pin', '<IconStyle><color>ffffffff</color><Icon><href>http://maps.google.com/mapfiles/kml/pushpin/wht-pushpin.png</href></Icon></IconStyle>')
     + style('fit', '<IconStyle><color>ffff8cbc</color><scale>0.4</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/shaded_dot.png</href></Icon></IconStyle><LabelStyle><scale>0</scale></LabelStyle>')
-    + group('Pin outside the fit spread', rows.filter(row => row.shape?.pinInside === false), true)
-    + group('Radars', rows.filter(row => row.shape && row.shape.pinInside !== false))
-    + group('Too few fits for a spread', rows.filter(row => !row.shape))
+    + group('Pin outside the fit spread', outside, true)
+    + group('Radars', rows.filter(row => row.spread.ellipse && !outside.includes(row)))
+    + group('No spread ellipse', rows.filter(row => !row.spread.ellipse))
     + '</Document></kml>\n'
 }

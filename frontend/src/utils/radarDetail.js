@@ -110,11 +110,9 @@ function formatKmShort(km) {
   return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`
 }
 
-// Chi-square, two degrees of freedom: the boundary of the drawn ellipse is
-// scaled to this, so a_km and b_km are its semi-axes.
-export const ELLIPSE_LEVEL = 4.605
-const ELLIPSE_MIN_FITS = 6
+export const ELLIPSE_MIN_FITS = 10 // with fewer, the long axis is mostly noise (review 2026-12-13: 90th-percentile axis error 62 deg at 6 fits, 33 deg at 10)
 const ELLIPSE_MIN_AXIS_KM = 0.01
+const ELLIPSE_SHARE = 0.9
 const CORE_SHARE = 0.75 // the shape comes from the tightest three quarters of the fits...
 const STRAY_D2 = 9.21   // ...plus any others within the 99 % chi-square distance of that core
 
@@ -143,16 +141,44 @@ function distance2(c, east, north) {
   return (c.NN * de * de - 2 * c.EN * de * dn + c.EE * dn * dn) / det
 }
 
-// Where 9 in 10 of the recent fits land. Its shape and centre come from the
-// fits' core, so one or two stray fits don't stretch it; its size is then set
-// so 9 in 10 of these fits lie inside. On the dev radars a left-out fit landed
-// inside about 85 % of the time, so the fits' tails are heavy. It is the
-// spread of single fits, not how well their middle is known. Null with too few
-// fits or a spread with no width.
-export function fitEllipse(recent, level = ELLIPSE_LEVEL) {
-  if (!recent || recent.length < ELLIPSE_MIN_FITS) return null
-  const points = recent.map(fit => [fit.east_km, fit.north_km])
+// The larger and smaller eigenvalues of a spread; the smaller as det / larger,
+// which keeps its precision when the spread is long and thin.
+function eigen(c) {
+  const det = c.EE * c.NN - c.EN * c.EN
+  const half = (c.EE + c.NN) / 2
+  const major = half + Math.sqrt(Math.max(0, half * half - det))
+  return { major, minor: major > 0 ? Math.max(0, det) / major : 0 }
+}
+
+// Why the recent fits give no ellipse, or null if they do. For the panel's message.
+function noSpread(points, c) {
+  if (points.length < ELLIPSE_MIN_FITS) return { reason: 'few', fits: points.length }
+  const { major, minor } = eigen(c)
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return { reason: 'invalid' }
+  if (Math.sqrt(major) < ELLIPSE_MIN_AXIS_KM) return { reason: 'same_place' }
+  if (Math.sqrt(minor) < ELLIPSE_MIN_AXIS_KM) return { reason: 'line', length_km: 2 * Math.sqrt(major) * 2 }
+  return null
+}
+
+// Where about 9 in 10 of the recent fits land: {ellipse} or {reason}.
+//
+// Its shape and centre come from the fits' core, so one or two stray fits
+// don't stretch it; its size is then set so 9 in 10 of these fits lie inside
+// (the boundary is at distance 1). On the dev radars a left-out fit landed
+// inside about 85 % of the time and the next fit about 81 %: the fits' tails
+// are heavy and they drift. It is the spread of single fits, not how well
+// their middle is known. The core is found from one start, so on rare knife
+// edges a sub-metre change can swap a fit in or out of it; a multi-start core
+// was tried and was no steadier (review 2026-12-13).
+//
+// reason is 'few' (with fits), 'same_place', 'line' (with length_km) or 'invalid'.
+export function fitSpread(recent) {
+  const points = (recent ?? []).map(fit => [fit.east_km, fit.north_km])
   const n = points.length
+  if (n < ELLIPSE_MIN_FITS) return { reason: 'few', fits: n }
+  const plain = spread(points)
+  const before = noSpread(points, plain)
+  if (before) return before
   const h = Math.ceil(CORE_SHARE * n)
   // The core: start from the fits nearest the coordinate median, then keep the
   // h fits nearest the core's own spread until that set stops changing.
@@ -169,42 +195,64 @@ export function fitEllipse(recent, level = ELLIPSE_LEVEL) {
   // Rescale the core so its median distance is a normal spread's, take back the
   // fits within reach of it, and take the shape and centre from those.
   const coreScale = median(points.map(p => distance2(c, ...p))) / (2 * Math.LN2)
-  if (!(coreScale > 0) || !Number.isFinite(coreScale)) return null
+  if (!(coreScale > 0) || !Number.isFinite(coreScale)) return { reason: 'line', length_km: 4 * Math.sqrt(eigen(plain).major) }
   const kept = points.filter(p => distance2(c, ...p) / coreScale <= STRAY_D2)
-  if (kept.length < 3) return null
+  if (kept.length < 3) return { reason: 'invalid' }
   c = spread(kept)
-  // Size: the boundary passes through the fit that puts 9 in 10 inside.
-  const reach = points.map(p => distance2(c, ...p)).sort((a, b) => a - b)[Math.ceil(0.9 * n) - 1]
-  if (!Number.isFinite(reach) || !(reach > 0)) return null
-  const f = reach / level
-  c = { ...c, EE: c.EE * f, EN: c.EN * f, NN: c.NN * f }
-  const det = c.EE * c.NN - c.EN * c.EN
-  const half = (c.EE + c.NN) / 2
-  const root = Math.sqrt(Math.max(0, half * half - det))
-  const a = Math.sqrt((half + root) * level)
-  const b = Math.sqrt(Math.max(0, half - root) * level)
-  if (b < ELLIPSE_MIN_AXIS_KM) return null
+  // Size: the boundary (distance 1) passes through the fit that puts 9 in 10 inside.
+  const reach = points.map(p => distance2(c, ...p)).sort((a, b) => a - b)[Math.ceil(ELLIPSE_SHARE * n) - 1]
+  if (!Number.isFinite(reach) || !(reach > 0)) return { reason: 'invalid' }
+  c = { ...c, EE: c.EE * reach, EN: c.EN * reach, NN: c.NN * reach }
+  const { major, minor } = eigen(c)
+  const a = Math.sqrt(major)
+  const b = Math.sqrt(minor)
+  if (b < ELLIPSE_MIN_AXIS_KM) return { reason: 'line', length_km: 2 * a }
   const theta = 0.5 * Math.atan2(2 * c.EN, c.EE - c.NN) // long axis, radians anticlockwise from east
-  const contains = (east, north) => distance2(c, east, north) <= level * (1 + 1e-9)
+  const [ux, uy] = [Math.cos(theta), Math.sin(theta)]
+  // Distance from the centre in units of the ellipse's own reach: 1 on its edge.
+  const distance = (east, north) => Math.sqrt(distance2(c, east, north))
+  const contains = (east, north) => distance2(c, east, north) <= 1 + 1e-9
   return {
-    centre: { east_km: c.e, north_km: c.n },
-    a_km: a,
-    b_km: b,
-    axisDeg: ((90 - theta * 180 / Math.PI) % 180 + 180) % 180,
-    inside: points.filter(p => contains(...p)).length,
-    total: n,
-    contains,
-    points: (count = 72) => Array.from({ length: count + 1 }, (_, i) => {
-      const t = 2 * Math.PI * i / count
-      const x = a * Math.cos(t)
-      const y = b * Math.sin(t)
-      return {
-        east_km: c.e + x * Math.cos(theta) - y * Math.sin(theta),
-        north_km: c.n + x * Math.sin(theta) + y * Math.cos(theta),
-      }
-    }),
+    ellipse: {
+      centre: { east_km: c.e, north_km: c.n },
+      a_km: a,
+      b_km: b,
+      axisDeg: ((90 - theta * 180 / Math.PI) % 180 + 180) % 180,
+      inside: points.filter(p => contains(...p)).length,
+      total: n,
+      contains,
+      distance,
+      // A point's offset from the centre along the long axis and across it, km (signed).
+      along: (east, north) => ({
+        major_km: (east - c.e) * ux + (north - c.n) * uy,
+        minor_km: -(east - c.e) * uy + (north - c.n) * ux,
+      }),
+      points: (count = 72) => Array.from({ length: count + 1 }, (_, i) => {
+        const t = 2 * Math.PI * i / count
+        const x = a * Math.cos(t)
+        const y = b * Math.sin(t)
+        return { east_km: c.e + x * ux - y * uy, north_km: c.n + x * uy + y * ux }
+      }),
+    },
   }
 }
+
+// The ellipse alone, or null.
+export function fitEllipse(recent) {
+  return fitSpread(recent).ellipse ?? null
+}
+
+// What the panel says when there is no ellipse.
+export function describeNoSpread(spreadResult) {
+  switch (spreadResult.reason) {
+    case 'few': return `${spreadResult.fits} recent fit${spreadResult.fits === 1 ? '' : 's'}; a spread ellipse needs ${ELLIPSE_MIN_FITS}`
+    case 'same_place': return 'The recent fits all sit within 10 m of each other'
+    case 'line': return `The recent fits lie along a line about ${formatSpreadKm(spreadResult.length_km)} long, with no measurable width`
+    default: return 'The recent fits give no usable spread'
+  }
+}
+
+const formatSpreadKm = value => (value < 1 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)
 
 // The furthest east/west and north/south the ellipse reaches from the plot's centre.
 function ellipseBox(ellipse) {
@@ -215,9 +263,22 @@ function ellipseBox(ellipse) {
   return [Math.abs(e) + halfE, Math.abs(n) + halfN]
 }
 
-// "9 in 10 within 1.2 × 0.4 km, long axis 35°–215°"
+// "18 of 20 fits within 2.4 × 0.6 km, long axis 35°–215°": full axis lengths.
 export function describeEllipse(ellipse) {
-  const km = value => (value < 1 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)
   const axis = Math.round(ellipse.axisDeg) % 180
-  return `9 in 10 within ${km(2 * ellipse.a_km)} × ${km(2 * ellipse.b_km)}, long axis ${axis}°–${axis + 180}°`
+  return `${ellipse.inside} of ${ellipse.total} fits within ${formatSpreadKm(2 * ellipse.a_km)} × ${formatSpreadKm(2 * ellipse.b_km)}, long axis ${axis}°–${axis + 180}°`
+}
+
+// The pin against the ellipse: how far out, in the ellipse's own reach (1 on its
+// edge), and its offset from the centre along the long axis and across it. Not a
+// significance level: it compares the pin with where single fits land.
+export function describePinAgainstEllipse(ellipse, pinEast, pinNorth) {
+  const d = ellipse.distance(pinEast, pinNorth)
+  const { major_km: along, minor_km: across } = ellipse.along(pinEast, pinNorth)
+  const where = `${formatSpreadKm(Math.abs(along))} along the long axis, ${formatSpreadKm(Math.abs(across))} across`
+  return {
+    inside: d <= 1 + 1e-9,
+    distance: d,
+    text: d <= 1 + 1e-9 ? `pin inside (${d.toFixed(2)} of the way to the edge; ${where})` : `pin outside: ${d.toFixed(1)} × the ellipse's reach (${where})`,
+  }
 }

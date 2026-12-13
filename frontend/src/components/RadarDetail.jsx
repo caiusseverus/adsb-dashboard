@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
-  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, fitEllipse, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
 import { describeSync, formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -74,7 +75,7 @@ function FitScatter({ detail, ellipse }) {
             strokeOpacity={0.7}
             strokeWidth={2}
           >
-            <title>{`Where 9 in 10 of these fits land: ${ellipse.inside} of ${ellipse.total} inside.\nShaped by the bulk of the fits, so a stray one doesn't stretch it.\nThe spread of single fits, not how well their middle is known.`}</title>
+            <title>{`Where about 9 in 10 of these fits land: ${ellipse.inside} of ${ellipse.total} inside.\nShaped by the bulk of the fits, so a stray one doesn't stretch it.\nThe spread of single fits, not how well their middle is known.`}</title>
           </polygon>
         )}
         {detail.recent.map(fit => (
@@ -99,7 +100,7 @@ function FitScatter({ detail, ellipse }) {
       <div className={styles.legend}>
         <span><i style={{ background: FIT }} /> fit</span>
         <span><i style={{ border: `2px solid ${PLACE}` }} /> fitted place</span>
-        {ellipse && <span><i style={{ border: `2px solid ${FIT}`, borderRadius: '50%' }} /> 9 in 10 fits</span>}
+        {ellipse && <span><i style={{ border: `2px solid ${FIT}`, borderRadius: '50%' }} /> fit spread</span>}
         {detail.pin && <span><b style={{ color: INK.text }}>+</b> pin{half >= AGREE_KM ? `, dashed circle ${AGREE_KM} km` : ''}</span>}
       </div>
     </figure>
@@ -194,8 +195,9 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
   const bursts = median(recent.map(fit => fit.bursts))
   const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
   const pinCheck = detail.pin && describePinCheck(detail.pin)
-  const ellipse = fitEllipse(recent)
-  const pinInside = ellipse && detail.relative_to === 'pin' ? ellipse.contains(0, 0) : null
+  // The same spread as the map's and the KML's (from the fitted place), drawn around the pin.
+  const spread = radarSpread(detail)
+  const ellipse = spread?.ellipse ? shiftEllipse(spread.ellipse, detail.place_offset.east_km, detail.place_offset.north_km) : null
   const sync = describeSync(detail)
   return (
     <section className={styles.detail} aria-label={`Radar ${radarLabel(detail)}`}>
@@ -235,11 +237,11 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
         </dd>
         <dt title="Half of the recent fits lie within this distance of the fitted place">Spread</dt>
         <dd>{formatKm(detail.spread_km)}</dd>
-        <dt title="The spread of the recent fits: where 9 in 10 of them land, shaped by the bulk so a stray fit does not stretch it. It says where one fit tends to fall, not how well their middle is known">Fit spread</dt>
+        <dt title="The spread of the recent fits: where about 9 in 10 of them land, shaped by the bulk so a stray fit does not stretch it. It says where one fit tends to fall, not how well their middle is known">Fit spread</dt>
         <dd>
-          {ellipse ? describeEllipse(ellipse) : 'Too few fits for a spread ellipse'}
-          {pinInside === true && <span className={styles.detailMuted}> · pin inside</span>}
-          {pinInside === false && <span style={{ color: '#d29922' }}> · pin outside: the fits sit to one side of it</span>}
+          {ellipse ? describeEllipse(ellipse) : spread?.noSpread ?? 'No fits'}
+          {spread?.pin?.inside === true && <span className={styles.detailMuted}> · {spread.pin.text}</span>}
+          {spread?.pin?.inside === false && <span style={{ color: '#d29922' }}> · {spread.pin.text}: the fits sit to one side of it</span>}
         </dd>
         <dt>Period</dt>
         <dd>
