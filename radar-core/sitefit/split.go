@@ -42,8 +42,7 @@ func SplitByPhase(obs []Obs, fit Fit, period float64) (Split, bool) {
 	turn := make([]float64, len(obs)) // bearing from the site, in turns, signed by direction
 	first, last := math.Inf(1), math.Inf(-1)
 	for i, o := range obs {
-		pos := unit(o.Lat, o.Lon)
-		turn[i] = float64(fit.Dir) * math.Atan2(pos.dot(at.east), pos.dot(at.north)) / (2 * math.Pi)
+		turn[i] = float64(fit.Dir) * at.turnAt(ellipsoid(o.Lat, o.Lon))
 		first, last = min(first, o.T), max(last, o.T)
 	}
 	// Phase drifts by span·dP/P² turns across the bursts for a period error dP.
