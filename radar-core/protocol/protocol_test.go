@@ -514,8 +514,6 @@ func TestHealthRoundTrip(t *testing.T) {
 		EventsIn:      1_234_567,
 		BurstsFired:   89_000,
 		FramesEmitted: 4_200,
-		QueueDepth:    12,
-		DropCount:     0,
 		ActiveIIDs:    3,
 	}
 	got := roundTrip(t, orig).(*protocol.Health)

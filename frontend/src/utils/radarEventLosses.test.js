@@ -5,26 +5,19 @@ import { describeEventLosses, describeRadarOff } from './radarEventLosses.js'
 
 const none = {
   radar_events_total: 0, decoder_queue_messages: 0, radar_queue_events: 0,
-  client_queue_events: 0, client_write_events: 0, solver_queue_frames: 0,
+  client_queue_events: 0, client_write_events: 0,
 }
 
-test('shows nothing without losses, without a report, or with an unknown solver count', () => {
+test('shows nothing without losses or without a report', () => {
   assert.equal(describeEventLosses(undefined), null)
   assert.equal(describeEventLosses(none), null)
-  assert.equal(describeEventLosses({ ...none, solver_queue_frames: null }), null)
+  assert.equal(describeEventLosses({ ...none, radar_queue_events: null }), null)
 })
 
 test('totals radar events and lists only the stages that lost data', () => {
   assert.deepEqual(describeEventLosses({ ...none, radar_events_total: 14278, radar_queue_events: 14275, client_write_events: 3 }), {
     title: '14,278 radar events lost since the last restart',
     detail: '14,275 in the backend radar queue · 3 while being sent to the worker',
-  })
-})
-
-test('reports solver frames without calling them events', () => {
-  assert.deepEqual(describeEventLosses({ ...none, solver_queue_frames: 2 }), {
-    title: 'Radar data lost since the last restart',
-    detail: '2 frames in the position solver queue',
   })
 })
 
