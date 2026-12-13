@@ -580,6 +580,17 @@ def test_a_code_without_a_radar_has_its_own_pin_as_origin():
     assert updates.changed(models) == {"IID_FIT_ORIGIN:38": None}
 
 
+def test_a_code_pin_that_marks_another_radar_goes_with_that_radars_period():
+    # Code 38 turns at 4.827 s, but its pin is that of its 6.0 s radar (as on dev, 2026-12-13): the
+    # origin keeps the radar's period, so the worker does not use it for the code's 4.827 s timing.
+    tracks = RadarTracks()
+    cherbourg = confirmed(tracks, 38, (6.0, 49.645, -1.469))
+    cherbourg.pin = Pin(49.645, -1.469, "Cherbourg")
+    updates = OriginUpdates(tracks)
+    origins = updates.all({38: Model(4.827, (49.645, -1.469, "Cherbourg"))})
+    assert origins["IID_FIT_ORIGIN:38"]["period_s"] == pytest.approx(6.0)
+
+
 def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
     import main
     tracks = RadarTracks()
