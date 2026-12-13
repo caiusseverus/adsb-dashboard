@@ -204,7 +204,7 @@ type Fit struct {
 	Lon     float64 `json:"lon"`
 	Dir     int     `json:"dir"`
 	LossS   float64 `json:"loss_s"`
-	AtBound bool    `json:"at_bound"`
+	AtBound bool    `json:"at_bound"` // beyond the search area around the receiver
 }
 
 type candidate struct {
@@ -268,8 +268,12 @@ func Solve(sweeps []Sweep) Fit {
 			best = Fit{Lat: point[0], Lon: point[1], Dir: c.dir, LossS: value}
 		}
 	}
-	best.AtBound = math.Abs(best.Lat-sweeps[0].rxLat) > halfLat-0.15 ||
-		math.Abs(best.Lon-sweeps[0].rxLon) > halfLon-0.25
+	// The refinement is not held inside the search area, so a radar beyond it
+	// is fitted beyond it; one just inside the edge is fitted where it is.
+	// Spangdahlem, inside the outer 0.25 deg of longitude, was refused for being
+	// near the edge on every fit, though each lay within 3 km of it.
+	best.AtBound = math.Abs(best.Lat-sweeps[0].rxLat) > halfLat ||
+		math.Abs(best.Lon-sweeps[0].rxLon) > halfLon
 	return best
 }
 

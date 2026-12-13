@@ -95,6 +95,18 @@ func TestEvaluateRejectsSiteBeyondSearchArea(t *testing.T) {
 	}
 }
 
+func TestEvaluateKeepsSiteJustInsideSearchArea(t *testing.T) {
+	// Inside the outer 0.25 deg of longitude, where fits used to be refused.
+	lat, lon := rxLat+1, rxLon+halfLon-0.1
+	r, ok := Evaluate(synthetic(rand.New(rand.NewSource(4)), lat, lon, 1, 32, 0))
+	if !ok || !r.Usable || r.Fit.AtBound {
+		t.Fatalf("a site just inside the search area must be usable: %+v", r)
+	}
+	if d := DistanceKM(r.Fit.Lat, r.Fit.Lon, lat, lon); d > 0.5 {
+		t.Fatalf("site %.3f km out: %+v", d, r.Fit)
+	}
+}
+
 func TestNewSweepLimits(t *testing.T) {
 	frame := &protocol.FrameReady{PeriodS: periodS, RefLat: 51, RefLon: 10, RefArrivalUS: 1e9}
 	for i := 0; i < 2; i++ {
