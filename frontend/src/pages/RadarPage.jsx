@@ -65,7 +65,6 @@ const CHART_MIN_BURST_POINTS = 480
 const CHART_MAX_BURST_POINTS = 2400
 const CHART_MIN_DF11_POINTS = 240
 const CHART_MAX_DF11_POINTS = 1200
-const BURST_SYNC_DF11_ON_TIME_THRESHOLD_DEG = 6
 const POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG = 6
 const RADAR_FIELD_PERSISTENCE_US = 3_000_000
 const RADAR_FIELD_BUFFER_MAX = 60_000
@@ -242,14 +241,6 @@ function statusColor(status) {
   }
 }
 
-function readinessColor(readiness) {
-  switch (readiness) {
-    case 'ESTABLISHED': return '#3fb950'
-    case 'PROVISIONAL': return '#d29922'
-    case 'TENTATIVE': return '#db6d28'
-    default: return '#484f58'
-  }
-}
 
 function useRadarLiveStream() {
   const [iidMap, setIidMap] = useState({})
@@ -2523,17 +2514,18 @@ function RotationAlignmentPanel({
               <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Shared-IID evidence</option>
             </select>
           </label>
-          <div className={styles.workspaceTabs} role="tablist" aria-label="Radar workspace view">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspaceView === RADAR_WORKSPACE_OPERATOR}
-              className={`${styles.workspaceTab} ${workspaceView === RADAR_WORKSPACE_OPERATOR ? styles.workspaceTabActive : ''}`}
-              onClick={() => handleWorkspaceView(RADAR_WORKSPACE_OPERATOR)}
-            >
-              Operator
-            </button>
-            {debugMode && (
+          {/* Only in debug mode is there a second view to switch to. */}
+          {debugMode && (
+            <div className={styles.workspaceTabs} role="tablist" aria-label="Radar workspace view">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceView === RADAR_WORKSPACE_OPERATOR}
+                className={`${styles.workspaceTab} ${workspaceView === RADAR_WORKSPACE_OPERATOR ? styles.workspaceTabActive : ''}`}
+                onClick={() => handleWorkspaceView(RADAR_WORKSPACE_OPERATOR)}
+              >
+                Operator
+              </button>
               <button
                 type="button"
                 role="tab"
@@ -2543,8 +2535,8 @@ function RotationAlignmentPanel({
               >
                 Diagnostics
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
         {diagnosticsVisible && (
         <div className={styles.metricRow} data-view="diagnostics-workspace">
