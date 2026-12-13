@@ -357,9 +357,9 @@ type Result struct {
 	SecondHalf  Fit     `json:"second_half"`
 	HalvesKM    float64 `json:"halves_km"`
 	TimingShare float64 `json:"timing_share"`
-	// Usable means repeatable, not proven accurate: the estimate is inside the
-	// search area and the two chronological halves agree, within more for a
-	// distant radar than a near one.
+	// Usable means repeatable, not proven accurate: the two chronological
+	// halves agree, within more for a distant radar than a near one, and the
+	// estimate is inside the search area or, with a good loss, not far beyond it.
 	Usable bool `json:"usable"`
 }
 
@@ -374,8 +374,30 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 	r.HalvesKM = DistanceKM(r.FirstHalf.Lat, r.FirstHalf.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon)
 	r.TimingShare = timingShare(sweeps, r.Fit)
 	rxLat, rxLon := sweeps[0].Receiver()
-	r.Usable = !r.Fit.AtBound && halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
+	r.Usable = withinReach(r.Fit, rxLat, rxLon) &&
+		halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
 	return r, true
+}
+
+// beyondKM is how far past the search area's edge a fit may lie and still be
+// used. The refinement starts inside the grid but is not held there, and finds
+// radars a little beyond it: on synthetic sweeps, radars up to 30 km beyond
+// were fitted within 0.25 km, and every search that failed further out (60 to
+// 100 km) had a loss above 35 ms and halves that disagreed. Live, Dusseldorf,
+// Glasgow, Dublin, La Dole and others were fitted 2 to 130 km beyond, with
+// agreeing halves and a loss near 13 ms, and refused (review 2026-12-13).
+const beyondKM = 150.0
+
+// withinReach says whether a fit is inside the search area, or beyond it by no
+// more than beyondKM with a loss good enough to trust it.
+func withinReach(fit Fit, rxLat, rxLon float64) bool {
+	return !fit.AtBound || fit.LossS < widenLossS && beyondEdgeKM(fit.Lat, fit.Lon, rxLat, rxLon) <= beyondKM
+}
+
+// beyondEdgeKM is how far a position lies outside the search area, km;
+// negative inside it.
+func beyondEdgeKM(lat, lon, rxLat, rxLon float64) float64 {
+	return max((math.Abs(lat-rxLat)-halfLat)*111.2, (math.Abs(lon-rxLon)-halfLon)*111.2*math.Cos(rxLat*math.Pi/180))
 }
 
 // halvesAgree says whether the fits of two halves are close enough for a radar
