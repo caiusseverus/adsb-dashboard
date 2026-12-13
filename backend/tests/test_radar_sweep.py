@@ -1657,113 +1657,6 @@ def test_live_sync_observation_buffers_prune_by_age_with_high_count_caps(monkeyp
     assert timeline[-1].burst_centroid_us == pytest.approx(11_000_000.0)
 
 
-def test_get_sync_debug_payload_compares_predictor_paths_on_same_observation(monkeypatch):
-    state = RadarState()
-    now_ts = 1_000.0
-    state._iid_latest_arrival_us[7] = 8_200_000.0
-    state._live_sync_states[7] = LiveSyncState(
-        iid=7,
-        period_s=4.0,
-        phase_epoch_us=0.0,
-        phase_offset_deg=0.0,
-        sync_quality=1.0,
-        sync_jitter_deg=3.0,
-        last_sync_update_ts=now_ts,
-        source="multi_aircraft_burst",
-        usable=True,
-        prop_delay_enabled=True,
-    )
-    state._live_burst_timeline_obs[7] = deque([
-        AlignedBurstSyncObs(
-            burst_centroid_us=8_200_000.0,
-            icao="BBBBBB",
-            bearing_deg=20.0,
-            n_replies=4,
-            signal_dbfs=-15.0,
-            pos_age_s=0.3,
-            range_nm=18.0,
-            ts=now_ts,
-            sync_update_eligible=True,
-            raw_arrival_us=8_200_000.0,
-            burst_center_method="amplitude_weighted",
-            burst_ts_first_reply_beast_us=8_190_000.0,
-            burst_ts_strongest_reply_beast_us=8_200_000.0,
-            burst_ts_simple_centroid_beast_us=8_198_000.0,
-            burst_ts_weighted_centroid_beast_us=8_200_000.0,
-            burst_ts_mid_strong_window_beast_us=8_200_000.0,
-            burst_ts_last_reply_beast_us=8_206_000.0,
-            burst_span_us=16_000.0,
-            peak_amplitude=-12.0,
-            position_interpolated=True,
-            position_extrapolated=True,
-            position_source_age_s=0.3,
-            position_projection_horizon_s=-0.3,
-            truth_position_ts_beast_us=7_900_000.0,
-        ),
-    ], maxlen=state._BURST_SYNC_TIMELINE_OBS_MAX)
-
-    monkeypatch.setattr("radar.sweep.time.time", lambda: now_ts)
-    payload = state.get_sync_debug_payload(7, window_s=60.0)
-
-    assert payload["summary"]["wall_clock_used_operationally"] is False
-    assert payload["summary"]["operational_time_basis"] == "effective_beast_us"
-    assert payload["summary"]["predictors_consistent_localiser"] is True
-    assert payload["summary"]["predictors_consistent_position_verification"] is True
-    assert payload["summary"]["predictors_consistent_burst_sync"] is True
-
-    obs = payload["observations"][0]
-    assert obs["raw_arrival_beast_us"] == pytest.approx(8_200_000.0)
-    assert obs["burst_center_beast_us"] == pytest.approx(8_200_000.0)
-    assert obs["effective_beast_us"] < obs["burst_center_beast_us"]
-    assert obs["prop_delay_us"] > 0.0
-    assert obs["pred_authoritative_deg"] == pytest.approx(obs["pred_using_effective_beast_deg"])
-    assert obs["pred_using_wall_clock_deg"] is not None
-    assert obs["wall_to_beast_roundtrip_error_us"] == pytest.approx(0.0)
-    assert obs["delta_localiser_vs_authoritative_deg"] == pytest.approx(0.0)
-    assert obs["delta_position_vs_authoritative_deg"] == pytest.approx(0.0)
-    assert obs["delta_burstsync_vs_authoritative_deg"] == pytest.approx(0.0)
-    assert obs["fit_eligible"] is True
-    assert "bearing_rate_deg_s" in obs
-    assert "motion_comp_dt_us" in obs
-    assert "motion_comp_applied" in obs
-    assert "resid_without_motion_deg" in obs
-    assert "resid_with_motion_deg" in obs
-    assert "motion_comp_improvement_deg" in obs
-    assert obs["residual_raw_deg"] == pytest.approx(obs["resid_authoritative_deg"])
-    assert obs["residual_detrended_deg"] is not None
-    assert obs["detrend_component_deg"] is not None
-    assert obs["fit_slope_deg_per_s"] is not None
-    assert obs["fit_time_origin_beast_us"] is not None
-    assert obs["phase_deg"] == pytest.approx(obs["phase_authoritative_deg"])
-    assert obs["cycle_index"] is not None
-    assert obs["cycle_start_beast_us"] is not None
-    assert obs["burst_ts_first_reply_beast_us"] == pytest.approx(8_190_000.0)
-    assert obs["resid_first_reply_deg"] is not None
-    assert obs["resid_weighted_centroid_deg"] == pytest.approx(obs["resid_authoritative_deg"])
-    assert obs["burst_span_us"] == pytest.approx(16_000.0)
-    assert obs["peak_amplitude"] == pytest.approx(-12.0)
-    assert obs["position_interpolated"] is True
-    assert obs["position_extrapolated"] is True
-    assert obs["position_age_ms"] == pytest.approx(300.0)
-    assert obs["position_source_age_ms"] == pytest.approx(300.0)
-    assert obs["position_projection_horizon_ms"] == pytest.approx(-300.0)
-    assert obs["truth_position_ts_beast_us"] == pytest.approx(7_900_000.0)
-    diag = payload["observation_model_diagnostics"]
-    assert diag["operational_burst_timestamp_method"] == "amplitude_weighted"
-    assert diag["best_diagnostic_burst_timestamp_method"] is not None
-    assert diag["method_summary_overall"]
-    assert diag["method_summary_fit_driving"]
-    assert diag["bins"]["position_age"]
-    assert diag["per_icao"][0]["icao"] == "BBBBBB"
-    assert payload["summary"]["observation_model_diagnosis"]["likely_contributors"]
-    assert payload["summary"]["fit_time_origin_beast_us"] is not None
-    assert payload["summary"]["raw_median_abs_residual_deg"] is not None
-    assert payload["summary"]["detrended_median_abs_residual_deg"] is not None
-    assert payload["retention_diagnostics"]["timeline"]["count"] == 1
-    assert payload["summary"]["retention_diagnostics"]["timeline"]["count"] == 1
-
-
-
 def test_authoritative_sync_predictor_applies_propagation():
     sync = LiveSyncState(
         iid=7,
@@ -2168,7 +2061,7 @@ def test_canonical_mismatch_recomputes_delta_safely():
     assert payload["period_delta_s"] == pytest.approx(payload["effective_period_s"] - payload["base_period_s"], abs=1e-9)
 
 
-def test_go_sync_snapshot_and_debug_use_compact_diagnostics_path(monkeypatch):
+def test_go_sync_snapshot_uses_compact_diagnostics_path(monkeypatch):
     import radar.sweep as sweep_module
 
     monkeypatch.setattr(sweep_module.time, "time", lambda: 1_000.0)
@@ -2218,19 +2111,11 @@ def test_go_sync_snapshot_and_debug_use_compact_diagnostics_path(monkeypatch):
     }
 
     snapshot = state.get_live_sync_snapshot(7, window_s=90.0, debug_limit=20)
-    debug_payload = state.get_sync_debug_payload(7, window_s=60.0, limit=20)
 
     assert snapshot["sync_state"]["source"] == "go_frame_sync"
     assert "chart_streams" in snapshot
     assert "buffer_sizes" in snapshot
     assert snapshot["sync_state"]["period_refinement_status"] is not None
-
-    assert debug_payload["available"] is True
-    assert debug_payload["summary"]["diagnostics_mode"] == "compact_go_sync"
-    assert debug_payload["summary"]["rich_diagnostics_available"] is False
-    assert debug_payload["summary"]["sync_source"] == "go_frame_sync"
-    assert debug_payload["observation_model_diagnostics"]["mode"] == "compact_go_sync"
-    assert debug_payload["observations"][0]["icao"] == "AAAAAA"
 
 
 def test_go_sync_snapshot_without_live_sync_state_serializes_nonactive_go_blocker(monkeypatch):

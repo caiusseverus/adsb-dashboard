@@ -31,36 +31,6 @@ def normalise_go_multi_sync_admission(entry: dict) -> dict | None:
     }
 
 
-def normalise_go_anchor_candidates(entries: list | None) -> list[dict]:
-    if not isinstance(entries, list):
-        return []
-    results: list[dict] = []
-    for raw in entries:
-        if not isinstance(raw, dict):
-            continue
-        icao = raw.get("i")
-        try:
-            icao_text = f"{int(icao):06X}" if icao is not None else None
-        except Exception:
-            icao_text = None
-        if not icao_text:
-            continue
-        reject_reasons = raw.get("rr") or []
-        if not isinstance(reject_reasons, list):
-            reject_reasons = []
-        results.append({
-            "icao": icao_text,
-            "score": float(raw.get("s") or 0.0),
-            "spread_deg": float(raw.get("sp") or 0.0),
-            "obs_count": int(raw.get("o") or 0),
-            "fit_eligible_count": int(raw.get("f") or 0),
-            "fit_eligible_fraction": float(raw.get("ff") or 0.0),
-            "status": raw.get("st") or "unknown",
-            "reject_reasons": [str(reason) for reason in reject_reasons if reason],
-        })
-    return results
-
-
 def _family_eligibility(entry: dict) -> str:
     value = str(entry.get("family_eligibility") or "").lower()
     if value in {"unknown", "eligible", "ineligible"}:
@@ -209,12 +179,6 @@ def go_evidence_event_snapshot(state: Any, iid: int | None = None) -> list[dict]
         if iid is None:
             return list(state._go_evidence_events)
         return [entry for entry in state._go_evidence_events if int(entry.get("iid", -1)) == iid]
-
-
-def go_multi_sync_admission_snapshot(state: Any, iid: int) -> dict | None:
-    with state._lock:
-        payload = state._go_multi_sync_admission_by_iid.get(iid)
-        return dict(payload) if payload is not None else None
 
 
 def prune_go_evidence_events_locked(state: Any, now_ts: float, retention_s: float) -> int:

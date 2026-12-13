@@ -1,24 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
-
 from .sync_models import IcaoSyncQuality
-
-
-def _sync_quality_from_model(model: Any) -> float:
-    """Derive a 0-1 sync quality score from the rotation model status."""
-    if model is None or getattr(model, "period_s", None) is None:
-        return 0.0
-    status = getattr(model, "status", "UNKNOWN")
-    if status == "SINGLE_RADAR":
-        return 1.0
-    if status == "LIKELY_SINGLE":
-        return 0.8
-    if status == "CHECK_MULTI":
-        return 0.5
-    if status == "MULTI_RADAR":
-        return 0.3
-    return 0.0
 
 
 def _icao_quality_memory_score(entry: IcaoSyncQuality | None) -> float:
