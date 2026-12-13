@@ -42,6 +42,10 @@ const (
 //	bearing_deg = ((arrival_us - PhaseEpochUS) / (PeriodS*1e6) * 360 + PhaseOffsetDeg) mod 360
 type SyncState struct {
 	populationPhase populationPhaseFit
+	// lastStrictPassUnix is when a frame last passed the strict gate, while
+	// the sync has held since (0: not since the last holdover or reacquire).
+	lastStrictPassUnix float64
+
 	// The last independently verified rotation rate belongs to the radar
 	// family, even while its current beam phase is unavailable.
 	verifiedPeriodS                               float64
@@ -1378,6 +1382,7 @@ func (s *SyncState) enterHoldover(reason string) {
 		s.HoldoverEnteredUnix = rcclock.UnixSeconds()
 	}
 	s.Holdover = true
+	s.lastStrictPassUnix = 0
 	s.setRefinedState(RefinedStateHoldover, reason)
 	s.refreshOperationalPeriodLocked()
 	s.HoldoverReason = reason
@@ -1776,6 +1781,23 @@ const syncUsableMaxResidualDeg = 10.0
 // syncUnusableResidual is the reported reason for a sync missing by more.
 const syncUnusableResidual = "residual_above_limit"
 
+// strictPassHoldS is how long a frame that passed the strict gate (enough
+// aircraft) keeps the sync usable through accepted frames with fewer. Refused
+// only for its latest frame's aircraft, a sync misses by little more than a
+// usable one (median 2.4 against 1.1 degrees on dev, 2026-12-13) and goes over
+// the residual limit in the next minute 3 times in 421. Most such refusals
+// last one to three minutes. Holdover and the residual limit still apply.
+const strictPassHoldS = 180.0
+
+// strictGateHeldLocked says the latest frame passed the strict gate, or one
+// did within strictPassHoldS with no holdover or reacquire since.
+func (s *SyncState) strictGateHeldLocked() bool {
+	if s.LastUpdateEpochStrictGatePass {
+		return true
+	}
+	return s.lastStrictPassUnix > 0 && rcclock.UnixSeconds()-s.lastStrictPassUnix <= strictPassHoldS
+}
+
 // tightLocked says the frames sync accepted miss by no more than the limit.
 func (s *SyncState) tightLocked() bool {
 	return s.AcceptedResidualEMA <= syncUsableMaxResidualDeg
@@ -1787,7 +1809,7 @@ func (s *SyncState) refreshSyncUsableDiagnosticsLocked() bool {
 	s.SyncUsableHoldoverOK = !s.Holdover
 	s.SyncUsablePeriodAgrees = s.PeriodAgreesWithDF
 	s.SyncUsablePeriodRejectReason = s.PeriodRejectReason
-	s.SyncUsableStrictGatePass = s.LastUpdateEpochStrictGatePass
+	s.SyncUsableStrictGatePass = s.strictGateHeldLocked()
 	s.SyncUnusableReason = ""
 	if !s.SyncUsableQualityOK {
 		s.SyncUnusableReason = "quality_below_threshold"
@@ -2025,6 +2047,7 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 				s.setRefinedState(RefinedStateCandidateRefining, "reacquired_provisional")
 				s.refreshOperationalPeriodLocked()
 				s.LastUpdateEpochStrictGatePass = false
+				s.lastStrictPassUnix = 0
 				s.ReacquiredProvisional = true
 				s.LastUpdateEpochOutcome = "provisional_reacquire"
 				s.UpdateEpochAccepts++
@@ -2107,6 +2130,9 @@ func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float
 	s.LastUpdateEpochStrictGatePass = strictEligible
 	s.LastAcceptedEpochUS = newEpochUS
 	s.LastAcceptedEpochAtUnix = rcclock.UnixSeconds()
+	if strictEligible {
+		s.lastStrictPassUnix = s.LastAcceptedEpochAtUnix
+	}
 	s.ConsecutiveHardResidualRejects = 0
 	s.LastAcceptedEpochAgeS = 0
 	s.SyncEpochAgeS = 0
