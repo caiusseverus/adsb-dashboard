@@ -1846,6 +1846,28 @@ func (s *IIDState) SyncTight() bool {
 	return s.Sync != nil && s.Sync.tightLocked()
 }
 
+// SyncUnusableReasonNoSync is SyncUnusableReason's answer for a state with no sync.
+const SyncUnusableReasonNoSync = "no_sync"
+
+// SyncUnusableReason is why the sync is not usable and tight now, or "" if it
+// is: the first check it fails, in the order the usable check makes them
+// (quality, holdover, period, strict gate), then residual_above_limit.
+func (s *IIDState) SyncUnusableReason() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sync == nil {
+		return SyncUnusableReasonNoSync
+	}
+	s.Sync.refreshOperationalPeriodLocked()
+	if !s.Sync.refreshSyncUsableDiagnosticsLocked() {
+		return s.Sync.SyncUnusableReason
+	}
+	if !s.Sync.tightLocked() {
+		return syncUnusableResidual
+	}
+	return ""
+}
+
 // RejectShare is the recent share of sync frames rejected as outliers, 0 to
 // 1. ok is false with no sync.
 func (s *IIDState) RejectShare() (share float64, ok bool) {
