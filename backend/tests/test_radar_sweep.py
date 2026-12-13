@@ -3646,7 +3646,6 @@ def test_fired_burst_processing_emits_burst_records_and_diagnostic_dwell():
     state._models[25] = RadarIID(
         iid=25,
         period_s=4.0,
-        reference_aircraft_override="AAAAAA",
         rotation_model=RotationModel(folded={"AAAAAA": {"multiplier": 1}}),
     )
     state._native_burst_processors[25] = NativeProcessor()

@@ -1266,28 +1266,6 @@ async def get_all_pipeline_health():
     return result
 
 
-@router.post("/iids/{iid}/set-reference-aircraft")
-async def set_reference_aircraft(iid: int, icao: dict):
-    """Manually set the reference aircraft for an IID's next FM run.
-
-    Body: {"icao": "ABC123"}  — set override
-    Body: {"icao": null}       — clear override, revert to auto-selection
-
-    The override is temporary: the next FM run will use it, but subsequent
-    runs will re-evaluate unless re-set.
-    """
-    if _state is None:
-        return {"iid": iid, "success": False, "reason": "Radar module not initialised"}
-
-    target_icao = icao.get("icao")  # may be None to clear
-    _state.set_reference_aircraft_override(iid, target_icao)
-    return {
-        "iid": iid,
-        "success": True,
-        "reference_icao": target_icao,
-    }
-
-
 # ---------------------------------------------------------------------------
 # Lean live-state stream (Stage 7)
 # ---------------------------------------------------------------------------

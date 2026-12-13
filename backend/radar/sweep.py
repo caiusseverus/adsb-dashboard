@@ -12802,7 +12802,7 @@ class RadarState:
             return model
 
     def clear_manual_position(self, iid: int) -> tuple[bool, RadarIID | None]:
-        """Remove the operator's position. A lock on that position goes with it."""
+        """Remove the operator's position."""
         with self._lock:
             model = self._models.get(iid)
             if model is None or model.manual_lat is None:
@@ -12811,27 +12811,8 @@ class RadarState:
             model.manual_lon = None
             model.manual_note = None
             model.manual_updated_ts = None
-            if model.resolution_mode == "locked_position":
+            if model.resolution_mode == "locked_position":  # a lock saved before locking was removed
                 model.resolution_mode = "auto"
-            return True, model
-
-    def lock_manual_position(self, iid: int) -> tuple[bool, RadarIID | None, str | None]:
-        with self._lock:
-            model = self._models.get(iid)
-            if model is None:
-                model = RadarIID(iid=iid)
-                self._models[iid] = model
-            if model.manual_lat is None or model.manual_lon is None:
-                return False, model, "manual position not set"
-            model.resolution_mode = "locked_position"
-            return True, model, None
-
-    def unlock_position(self, iid: int) -> tuple[bool, RadarIID | None]:
-        with self._lock:
-            model = self._models.get(iid)
-            if model is None:
-                return False, None
-            model.resolution_mode = "auto"
             return True, model
 
     def mark_unresolvable(self, iid: int, reason: str | None = None) -> RadarIID:
@@ -16400,18 +16381,6 @@ class RadarState:
             "challengers": ref.challengers,
         }
 
-    def set_reference_aircraft_override(self, iid: int, icao: Optional[str]) -> bool:
-        """Set or clear the manual reference aircraft override.
-
-        When set, the next FM run will use this ICAO as the reference instead of
-        auto-selecting based on score. The override is cleared after each FM run.
-        """
-        model = self._models.get(iid)
-        if model is None:
-            return False
-        model.reference_aircraft_override = icao
-        return True
-
     def get_pipeline_health(self, iid: int, sweep_frames: list | None = None) -> dict:
         """Return 5-stage pipeline health for an IID."""
         model = self._models.get(iid)
@@ -16577,8 +16546,6 @@ class RadarState:
         reference_icao = None
         if model is not None and model.reference_aircraft is not None:
             reference_icao = model.reference_aircraft.ref_icao
-        if reference_icao is None and model is not None and model.reference_aircraft_override is not None:
-            reference_icao = model.reference_aircraft_override
         has_reference_icao = bool(reference_icao)
 
         open_frame_n_aircraft = 0

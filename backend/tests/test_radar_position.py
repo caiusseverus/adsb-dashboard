@@ -45,7 +45,7 @@ def test_resolver_returns_typed_manual_authority_and_metadata():
     assert isinstance(result, RadarPosition)
     assert result.source == "manual"
     assert result.valid is True
-    assert result.quality == "operator_locked"
+    assert result.quality == "pin"
     assert result.updated_at == 1234.0
     assert result.provenance["note"] == "surveyed"
 

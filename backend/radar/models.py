@@ -169,11 +169,6 @@ class RadarIID:
     # Reference aircraft selection state (runtime only, not persisted to DB)
     reference_aircraft: Optional["ReferenceAircraftInfo"] = None
 
-    # Manual reference aircraft override (runtime only, not persisted to DB).
-    # When set, the next FM run uses this ICAO as reference instead of auto-scoring.
-    # Cleared after each FM run so subsequent runs re-evaluate unless re-set.
-    reference_aircraft_override: Optional[str] = None
-
     # Operator-supplied authoritative location and notes.
     manual_lat: Optional[float] = None
     manual_lon: Optional[float] = None
