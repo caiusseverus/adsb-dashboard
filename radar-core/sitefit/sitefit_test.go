@@ -257,5 +257,17 @@ func TestEvaluateTakesBearingsOnTheEllipsoid(t *testing.T) {
 	if sphere < 0.1 {
 		t.Fatalf("great-circle bearings fitted only %.3f km out; the test cannot tell the models apart", sphere)
 	}
-	t.Logf("site %.3f km out; with great-circle bearings %.3f km", d, sphere)
+	// Bearings from an independent reference, Vincenty's geodesic azimuth on the
+	// same ellipsoid, not the fitter's own turnAt. Out to 500 km the two differ
+	// by under 0.4 arcsec, so the fit should still land on the radar.
+	vincenty := func(lat1, lon1, lat2, lon2 float64) float64 { return geodesicAzimuth(lat1, lon1, lat2, lon2) / 360 }
+	r, ok = Evaluate(sectorSweeps(rand.New(rand.NewSource(5)), lat, lon, vincenty))
+	if !ok || !r.Usable {
+		t.Fatalf("not usable with geodesic bearings: %+v", r)
+	}
+	geodesic := DistanceKM(r.Fit.Lat, r.Fit.Lon, lat, lon)
+	if geodesic > 0.03 {
+		t.Fatalf("site %.3f km out with geodesic bearings: %+v", geodesic, r.Fit)
+	}
+	t.Logf("site %.3f km out; with geodesic bearings %.3f km; with great-circle bearings %.3f km", d, geodesic, sphere)
 }
