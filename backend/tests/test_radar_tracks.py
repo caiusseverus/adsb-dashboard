@@ -564,6 +564,22 @@ def test_origin_updates_send_everything_at_connect_then_changes():
     assert updates.changed(models) == {}
 
 
+def test_a_code_without_a_radar_has_its_own_pin_as_origin():
+    tracks = RadarTracks()
+    confirmed(tracks, 14, WEST)
+    updates = OriginUpdates(tracks)
+    pin = (52.0, 1.0, "tower")
+    models = {14: Model(4.023, pin), 38: Model(4.827, pin), 39: Model(4.5)}
+    origins = updates.all(models)
+    assert origins["IID_FIT_ORIGIN:14"]["lat"] != 52.0, "a radar's place comes before the code's pin"
+    assert origins["IID_FIT_ORIGIN:38"] == {"lat": 52.0, "lon": 1.0, "period_s": 4.827}
+    assert "IID_FIT_ORIGIN:39" not in origins, "neither a radar nor a pin: no origin"
+    assert updates.following() == {14: tracks.origins({14: 4.023})[14]["track_id"]}
+    assert updates.place(38) is None, "the code's pin is not a radar's place"
+    models[38] = Model(4.827)  # the pin is cleared
+    assert updates.changed(models) == {"IID_FIT_ORIGIN:38": None}
+
+
 def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
     import main
     tracks = RadarTracks()
