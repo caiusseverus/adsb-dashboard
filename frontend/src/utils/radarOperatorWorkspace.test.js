@@ -41,6 +41,7 @@ test('diagnostic-only controls and panels require explicit debug mode', () => {
   assert.match(app, /<RadarPage debugMode=\{debugMode\}/)
   assert.match(radarPage, /const diagnosticsVisible = debugMode && workspaceView === RADAR_WORKSPACE_DIAGNOSTICS/)
   assert.match(radarPage, />\s*Operator\s*</)
+  assert.match(radarPage, /\{debugMode && \(\s*<div className=\{styles\.workspaceTabs\}/, 'the view tabs show only when there is a second view')
   assert.match(radarPage, />\s*Diagnostics\s*</)
   assert.match(radarPage, /data-view="diagnostics-workspace"/)
   assert.match(radarPage, /Raw diagnostics/)
