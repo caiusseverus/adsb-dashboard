@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
-import { darkTiles } from '../utils/mapTiles'
+import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
+import { describeRadarEllipse, radarEllipse, radarsKml } from '../utils/radarEllipses'
 import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -12,6 +13,7 @@ const POLL_MS = 60_000
 const RADAR_COLOUR = '#bc8cff'
 const SELECTED_COLOUR = '#f0883e'
 const PIN_COLOURS = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
+const OUTSIDE_COLOUR = '#d29922'
 
 function useRadars() {
   const [state, setState] = useState({ radars: null, failed: false })
@@ -103,15 +105,31 @@ function PinEditor({ radar, onSaved, onClose }) {
   )
 }
 
-function RadarMap({ radars, selectedIid, focus, onSelect }) {
+// Saves the KML of every confirmed radar's fit spread, for Google Earth.
+function downloadKml(radars) {
+  const generated = new Date().toISOString()
+  const blob = new Blob([radarsKml(radars, generated)], { type: 'application/vnd.google-earth.kml+xml' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `radar-fit-spreads-${generated.slice(0, 10)}.kml`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
+  const spreadLayerRef = useRef(null)
+  const tilesRef = useRef(null)
   const fittedRef = useRef(false)
 
   const mapDivRef = useCallback(node => {
     if (node) {
       const map = L.map(node, { center: [51, 2], zoom: 5 })
-      L.tileLayer(darkTiles.url, darkTiles.options).addTo(map)
+      spreadLayerRef.current = L.layerGroup().addTo(map)
       layerRef.current = L.layerGroup().addTo(map)
       mapRef.current = map
     } else {
@@ -120,6 +138,36 @@ function RadarMap({ radars, selectedIid, focus, onSelect }) {
       fittedRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    const tiles = satellite ? satelliteTiles : darkTiles
+    const layer = L.tileLayer(tiles.url, tiles.options).addTo(mapRef.current)
+    layer.bringToBack()
+    tilesRef.current?.remove()
+    tilesRef.current = layer
+  }, [satellite])
+
+  // Where 9 in 10 of each radar's recent fits land; amber where its pin is outside.
+  useEffect(() => {
+    spreadLayerRef.current.clearLayers()
+    if (!showSpreads) return
+    for (const radar of radars) {
+      const shape = radarEllipse(radar)
+      if (!shape) continue
+      const colour = radar.iid === selectedIid ? SELECTED_COLOUR : shape.pinInside === false ? OUTSIDE_COLOUR : RADAR_COLOUR
+      L.polygon(shape.outline.map(p => [p.lat, p.lon]), {
+        color: colour, weight: shape.pinInside === false ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
+      })
+        .bindTooltip(describeRadarEllipse(radar, shape).replace('\n', '<br>'), { sticky: true })
+        .on('click', () => onSelect(radar))
+        .addTo(spreadLayerRef.current)
+      if (radar.pin) {
+        L.circleMarker([radar.pin.lat, radar.pin.lon], {
+          radius: 3, color: '#ffffff', weight: 1.5, fill: false, interactive: false,
+        }).addTo(spreadLayerRef.current)
+      }
+    }
+  }, [radars, selectedIid, onSelect, showSpreads])
 
   useEffect(() => {
     layerRef.current.clearLayers()
@@ -151,6 +199,8 @@ function RadarMap({ radars, selectedIid, focus, onSelect }) {
 
 export default function RadarListPanel({ selectedIid, activeIids, onSelectIid }) {
   const { radars, failed, reload } = useRadars()
+  const [showSpreads, setShowSpreads] = useState(true)
+  const [satellite, setSatellite] = useState(false)
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [detailId, setDetailId] = useState(null)
@@ -193,7 +243,30 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
         <div className={pageStyles.empty}>No radars yet. The first usually appear within an hour or two, if the site fit is switched on.</div>
       ) : (
         <>
-          <RadarMap radars={radars.filter(radar => radar.confirmed)} selectedIid={selectedIid} focus={focus} onSelect={openOnMap} />
+          <div className={styles.mapControls}>
+            <label title="Where 9 in 10 of each radar's recent fits land; amber where its pin is outside. Not a confidence region">
+              <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Fit spreads
+            </label>
+            <label title="Satellite imagery from Esri World Imagery">
+              <input type="checkbox" checked={satellite} onChange={event => setSatellite(event.target.checked)} /> Satellite
+            </label>
+            <button
+              type="button"
+              className={pageStyles.actionButton}
+              onClick={() => downloadKml(radars)}
+              title="Every confirmed radar's fit spread, fitted place, pin and fits, for Google Earth. Radars with the pin outside their spread come first"
+            >
+              Download KML
+            </button>
+          </div>
+          <RadarMap
+            radars={radars.filter(radar => radar.confirmed)}
+            selectedIid={selectedIid}
+            focus={focus}
+            onSelect={openOnMap}
+            showSpreads={showSpreads}
+            satellite={satellite}
+          />
           {detailId != null && radars.some(radar => radar.id === detailId) && (
             <RadarDetail key={detailId} radarId={detailId} refreshKey={radars} onClose={() => setDetailId(null)} />
           )}
