@@ -3,7 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
-import { describeRadarEllipse, radarEllipse, radarsKml } from '../utils/radarEllipses'
+import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -152,13 +152,14 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
     spreadLayerRef.current.clearLayers()
     if (!showSpreads) return
     for (const radar of radars) {
-      const shape = radarEllipse(radar)
-      if (!shape) continue
-      const colour = radar.iid === selectedIid ? SELECTED_COLOUR : shape.pinInside === false ? OUTSIDE_COLOUR : RADAR_COLOUR
-      L.polygon(shape.outline.map(p => [p.lat, p.lon]), {
-        color: colour, weight: shape.pinInside === false ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
+      const spread = radarSpread(radar)
+      if (!spread?.ellipse) continue
+      const outside = spread.pin && !spread.pin.inside
+      const colour = radar.iid === selectedIid ? SELECTED_COLOUR : outside ? OUTSIDE_COLOUR : RADAR_COLOUR
+      L.polygon(spread.outline.map(p => [p.lat, p.lon]), {
+        color: colour, weight: outside ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
       })
-        .bindTooltip(describeRadarEllipse(radar, shape).replace('\n', '<br>'), { sticky: true })
+        .bindTooltip(textTooltip(spreadTooltipLines(radar, spread)), { sticky: true })
         .on('click', () => onSelect(radar))
         .addTo(spreadLayerRef.current)
       if (radar.pin) {
@@ -244,7 +245,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
       ) : (
         <>
           <div className={styles.mapControls}>
-            <label title="Where 9 in 10 of each radar's recent fits land; amber where its pin is outside. Not a confidence region">
+            <label title="Where about 9 in 10 of each radar's recent fits land; amber where its pin is outside. Not a confidence region">
               <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Fit spreads
             </label>
             <label title="Satellite imagery from Esri World Imagery">

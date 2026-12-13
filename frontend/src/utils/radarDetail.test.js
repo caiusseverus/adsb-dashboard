@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeEllipse, describeSpacing, fitEllipse, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeEllipse, describeNoSpread, describePinAgainstEllipse, describeSpacing, fitEllipse, fitSpread, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from './radarDetail.js'
 
 test('says where the fitted place lies from the pin', () => {
@@ -100,18 +100,53 @@ test('a stray fit does not stretch the fit ellipse', () => {
   assert.ok(Math.abs(stray.axisDeg - 135) < 10, `long axis ${stray.axisDeg}`)
   assert.ok(!stray.contains(9, 4))
   assert.equal(stray.inside, 18)
+  assert.ok(stray.distance(9, 4) > 1)
 })
 
-test('describes the fit ellipse', () => {
-  assert.equal(describeEllipse({ a_km: 2.55, b_km: 0.5, axisDeg: 135.2 }), '9 in 10 within 5.1 km × 1.0 km, long axis 135°–315°')
-  assert.equal(describeEllipse({ a_km: 0.2565, b_km: 0.128, axisDeg: 44.8 }), '9 in 10 within 513 m × 256 m, long axis 45°–225°')
-  assert.equal(describeEllipse({ a_km: 1, b_km: 1, axisDeg: 179.7 }), '9 in 10 within 2.0 km × 2.0 km, long axis 0°–180°')
+test('describes the fit ellipse with the fits it holds, full axis lengths', () => {
+  const e = (a_km, b_km, axisDeg, inside = 18, total = 20) => ({ a_km, b_km, axisDeg, inside, total })
+  assert.equal(describeEllipse(e(2.55, 0.5, 135.2)), '18 of 20 fits within 5.1 km × 1.0 km, long axis 135°–315°')
+  assert.equal(describeEllipse(e(0.2565, 0.128, 44.8, 9, 10)), '9 of 10 fits within 513 m × 256 m, long axis 45°–225°')
+  assert.equal(describeEllipse(e(1, 1, 179.7)), '18 of 20 fits within 2.0 km × 2.0 km, long axis 0°–180°')
 })
 
-test('no fit ellipse from too few fits or fits in a line', () => {
-  assert.equal(fitEllipse(cloud(5, 1, 1, 0)), null)
-  assert.equal(fitEllipse([0, 1, 2, 3, 4, 5, 6].map(k => ({ east_km: k, north_km: 2 * k }))), null)
+test('no fit ellipse from too few fits, one place or a line, and says which', () => {
+  assert.equal(fitEllipse(cloud(9, 1, 1, 0)), null)
+  assert.deepEqual(fitSpread(cloud(9, 1, 1, 0)), { reason: 'few', fits: 9 })
+  assert.match(describeNoSpread(fitSpread(cloud(9, 1, 1, 0))), /^9 recent fits; a spread ellipse needs 10$/)
+  const same = Array.from({ length: 12 }, (_, i) => ({ east_km: 1 + i * 1e-4, north_km: 2 - i * 1e-4 }))
+  assert.equal(fitSpread(same).reason, 'same_place')
+  const line = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => ({ east_km: k, north_km: 2 * k }))
+  const result = fitSpread(line)
+  assert.equal(result.reason, 'line')
+  assert.match(describeNoSpread(result), /^The recent fits lie along a line about [\d.]+ km long/)
   assert.equal(fitEllipse([]), null)
+})
+
+test('a long thin spread keeps its short axis', () => {
+  // 10 km by 120 m: the short axis survives the eigenvalue arithmetic.
+  const thin = cloud(20, 5, 0.06, 60)
+  const ellipse = fitEllipse(thin)
+  assert.ok(ellipse, 'drawn')
+  assert.ok(ellipse.b_km > 0.02 && ellipse.b_km < 0.1, `short semi-axis ${ellipse.b_km}`)
+  assert.ok(Math.abs(ellipse.axisDeg - 60) < 1, `long axis ${ellipse.axisDeg}`)
+  assert.equal(ellipse.inside, 18)
+})
+
+test("the pin is measured in the ellipse's own reach, along and across its long axis", () => {
+  const ellipse = fitEllipse(cloud(20, 2, 0.5, 90)) // long axis about east-west
+  const { east_km: e, north_km: n } = ellipse.centre
+  const t = ellipse.axisDeg * Math.PI / 180
+  const [ue, un] = [Math.sin(t), Math.cos(t)] // along the long axis
+  const [ve, vn] = [-un, ue] // across it
+  const onEdge = describePinAgainstEllipse(ellipse, e + ellipse.a_km * ue, n + ellipse.a_km * un)
+  assert.ok(Math.abs(onEdge.distance - 1) < 1e-9 && onEdge.inside)
+  // 1 km out along the long axis is well inside; 1 km across it is well outside.
+  const along = describePinAgainstEllipse(ellipse, e + ue, n + un)
+  const across = describePinAgainstEllipse(ellipse, e + ve, n + vn)
+  assert.ok(along.inside && !across.inside && across.distance > 1.5, `${along.distance} ${across.distance}`)
+  assert.match(across.text, /^pin outside: [\d.]+ × the ellipse's reach \(0 m along the long axis, 1\.0 km across\)$/)
+  assert.match(along.text, /^pin inside \(0\.\d\d of the way to the edge; 1\.0 km along the long axis, 0 m across\)$/)
 })
 
 test('the scatter also holds the fit ellipse', () => {
