@@ -170,6 +170,15 @@ def _offset_km(lat0: float, lon0: float, lat: float, lon: float) -> dict:
     }
 
 
+def _fit_offsets(lat0: float, lon0: float, fits: list[Fit]) -> list[list[float]]:
+    """Each fit as [east, north] km from (lat0, lon0), to the metre, oldest first.
+
+    The radar list and one radar's detail both send these from the fitted place, so
+    the page draws the same fit spread on the map, in the detail and in the KML.
+    """
+    return [[round(v, 3) for v in _offset_km(lat0, lon0, fit.lat, fit.lon).values()] for fit in fits]
+
+
 class Fit(NamedTuple):
     ts: float
     period_s: float
@@ -351,7 +360,10 @@ class RadarTracks:
             ]
 
     def detail(self, track_id: int) -> dict | None:
-        """One radar with its recent fits, each placed in km east and north of its pin, else of its place."""
+        """One radar with its recent fits, each placed in km east and north of its pin, else of its place.
+
+        ``fit_offsets_km`` holds the same fits from the fitted place, as in the radar list.
+        """
         with self._lock:
             track = next((t for t in self._tracks if t.id == track_id), None)
             if track is None:
@@ -367,6 +379,7 @@ class RadarTracks:
         ref_lat, ref_lon = (own.lat, own.lon) if own.lat is not None else (row["lat"], row["lon"])
         row["relative_to"] = "pin" if own.lat is not None else "place"
         row["place_offset"] = _offset_km(ref_lat, ref_lon, row["lat"], row["lon"])
+        row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], recent)
         row["recent"] = [
             {
                 "ts": fit.ts, "period_s": fit.period_s, "lat": fit.lat, "lon": fit.lon, "bursts": fit.bursts,
@@ -414,10 +427,7 @@ class RadarTracks:
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         for row in rows:
-            fits = [Fit(*f) for f in json.loads(row.pop("recent_fits"))]
-            row["fit_offsets_km"] = [
-                [round(v, 3) for v in _offset_km(row["lat"], row["lon"], fit.lat, fit.lon).values()] for fit in fits
-            ]
+            row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], [Fit(*f) for f in json.loads(row.pop("recent_fits"))])
             lat, lon, source = _place(row)
             row["place"] = {"lat": lat, "lon": lon, "source": source}
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
