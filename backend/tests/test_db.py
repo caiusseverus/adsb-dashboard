@@ -226,30 +226,6 @@ class TestPositionDecodeRate:
 class TestForwardModelFields:
     """Verify FM fields persist through DB upsert and reload cycle."""
 
-    def test_retired_fm_epoch_survives_reload(self, db):
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        state = RadarState()
-        state._models[26] = RadarIID(
-            iid=26,
-            fm_lat=51.4706,
-            fm_lon=-0.4619,
-            fm_cep_m=2500.0,
-            fm_updated_ts=999.0,
-            fm_valid=True,
-            fm_quality="accepted",
-            fm_config_epoch=501,
-            fm_solve_epoch=3,
-            position_config_epoch=501,
-        )
-        assert state.reset_forward_model(26) is True
-        db.upsert_radar_iid(state._models[26])
-
-        restored = RadarState()
-        restored.load_from_db(db.load_radar_iids())
-        assert restored._models[26].fm_retired_config_epoch == 501
-
     def test_fm_fields_round_trip_through_db(self, db):
         from radar.models import RadarIID
         from radar.sweep import RadarState
@@ -303,31 +279,6 @@ class TestForwardModelFields:
         assert loaded.fm_provenance == {"engine": "python", "input_window_s": 600.0}
         assert loaded.fm_config_epoch == 44
         assert loaded.fm_solve_epoch == 3
-
-    def test_update_forward_model_location_stores_fm_fields(self):
-        from radar.sweep import RadarState
-
-        state = RadarState()
-        state.update_forward_model_location(
-            iid=7,
-            lat=52.1234,
-            lon=-1.5678,
-            cep_m=3000.0,
-            n_observations=450,
-            window_s=600.0,
-            source="airport_prior",
-        )
-
-        model = state._models[7]
-        assert model.fm_lat == 52.1234
-        assert model.fm_lon == -1.5678
-        assert model.fm_cep_m == 3000.0
-        assert model.fm_source == "airport_prior"
-        assert model.fm_valid is True
-        assert model.fm_quality == "accepted"
-        assert model.fm_updated_ts is not None
-        assert model.fm_config_epoch == model.position_config_epoch
-        assert model.fm_solve_epoch == 1
 
     def test_legacy_fm_coordinates_load_as_diagnostic_only(self):
         from radar.sweep import RadarState
@@ -517,19 +468,6 @@ class TestLockRetry:
         assert len(rows) == 1
         assert rows[0]["iid"] == 7
 
-    def test_fm_convergence_history_bounded(self):
-        from radar.sweep import RadarState
-
-        state = RadarState()
-        for i in range(60):
-            state.update_forward_model_location(
-                iid=1, lat=50.0 + i * 0.001, lon=-1.0,
-                cep_m=1000.0, n_observations=100, window_s=600.0,
-            )
-
-        assert len(state._models[1].fm_convergence_history) == 50
-
-
 class TestSignalSemantics:
     def test_query_scatter_returns_canonical_dbfs(self, db):
         now_ts = int(datetime(2026, 4, 5, 12, 0, tzinfo=timezone.utc).timestamp())
@@ -578,10 +516,6 @@ def test_verified_rate_restores_from_sqlite(db):
         "IID_VERIFIED_MODEL:61": {"base_period_s": 3.97653, "verified_period_s": 3.99914}
     }
     assert restored.get_authoritative_display_period_s(61) == 3.99914
-    assert restored.reset_forward_model(61)
-    assert restored.go_verified_model_configs() == {
-        "IID_VERIFIED_MODEL:61": {"base_period_s": 3.97653}
-    }
 
 
 def test_range_distribution_uses_only_samples_within_selected_utc_day(db, monkeypatch):

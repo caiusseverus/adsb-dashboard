@@ -1257,8 +1257,6 @@ func messageTypeLabel(msg interface{}) string {
 		return snapshotMessageLabel(snapshotScopeLabel(typed.Payload))
 	case *protocol.Health:
 		return "HEALTH"
-	case *protocol.FMFrameResult:
-		return "FM_FRAME_RESULT"
 	case *protocol.SiteFit:
 		return "SITE_FIT"
 	case *protocol.RadarFingerprint:
@@ -1267,8 +1265,6 @@ func messageTypeLabel(msg interface{}) string {
 		return "RADAR_SYNC"
 	case *protocol.SearchStatus:
 		return "SEARCH_STATUS"
-	case *protocol.FMState:
-		return "FM_STATE"
 	case *protocol.RadarEvent:
 		return "RADAR_EVENT"
 	case *protocol.PositionUpdate:

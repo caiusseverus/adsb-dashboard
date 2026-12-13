@@ -85,12 +85,6 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 	case MsgHealth:
 		var m Health
 		return &m, newDec().Decode(&m)
-	case MsgFMFrameResult:
-		var m FMFrameResult
-		return &m, newDec().Decode(&m)
-	case MsgFMState:
-		var m FMState
-		return &m, newDec().Decode(&m)
 	case MsgSiteFit:
 		var m SiteFit
 		return &m, newDec().Decode(&m)

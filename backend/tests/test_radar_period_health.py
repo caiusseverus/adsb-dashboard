@@ -133,7 +133,6 @@ def test_pipeline_debug_reads_counts_from_production_payload(served, monkeypatch
         "events_dropped_before_send": 13, "worker_load": {"health_age_s": 2.0},
     })
     debug = http("/api/radar/iids/1/pipeline-debug")
-    assert debug["frame_position_pipeline"]["go_frames_received_by_python"] == 189_668
     go = debug["go"]
     assert go["frames_received_by_python"] == 189_668
     assert go["frames_emitted_total"] == 191_705

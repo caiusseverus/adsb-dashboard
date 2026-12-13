@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import time
 import json as _json
 from collections import deque
@@ -29,7 +28,6 @@ from .sweep import (
     _confidence_from_support,
     detect_bursts,
 )
-from .geo import _bearing_deg, _haversine_m
 from .radar_position import (
     get_authoritative_radar_position,
 )
@@ -53,9 +51,6 @@ _search_status: Optional["SearchStatus"] = None
 _on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's pin from the radar list
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
-# Shared ForwardModel instance — airports are loaded once and cached.
-# Imported lazily so the module can load without scipy installed.
-_fm: Optional[object] = None
 api_timings: deque[dict] = deque(maxlen=400)
 
 
@@ -108,14 +103,6 @@ class UnresolvablePayload(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
-def _get_fm():
-    global _fm
-    if _fm is None:
-        from radar.forward_model import ForwardModel
-        _fm = ForwardModel()
-    return _fm
-
-
 def _readiness_from_confidence(confidence: float, period_s: float | None) -> str:
     if period_s is None:
         return "INSUFFICIENT"
@@ -132,97 +119,8 @@ def _authoritative_position(model) -> dict:
     return get_authoritative_radar_position(model)
 
 
-def _automatic_solutions(model) -> list[dict]:
-    """Automatic position candidates besides the radar list: none since the frame solver was retired."""
-    return []
-
-
-def _build_combined_solution(candidates: list[dict]) -> dict | None:
-    if len(candidates) < 2:
-        return None
-    finite = [
-        candidate
-        for candidate in candidates
-        if candidate.get("valid") and candidate.get("cep_m") is not None
-    ]
-    if len(finite) < 2:
-        return None
-
-    best = min(finite, key=lambda candidate: candidate["cep_m"])
-    agreeing = [
-        candidate for candidate in finite
-        if _haversine_m(best["lat"], best["lon"], candidate["lat"], candidate["lon"]) <= 25_000.0
-    ]
-    if len(agreeing) < 2:
-        return None
-
-    total_weight = 0.0
-    sum_lat = 0.0
-    sum_lon = 0.0
-    for candidate in agreeing:
-        cep_m = max(candidate["cep_m"], 1.0)
-        weight = 1.0 / (cep_m ** 2)
-        total_weight += weight
-        sum_lat += candidate["lat"] * weight
-        sum_lon += candidate["lon"] * weight
-    if total_weight <= 0:
-        return None
-
-    combined = {
-        "source": "combined",
-        "lat": sum_lat / total_weight,
-        "lon": sum_lon / total_weight,
-        "cep_m": min(candidate["cep_m"] for candidate in agreeing) / math.sqrt(len(agreeing)),
-        "updated_ts": max(candidate.get("updated_ts") or 0.0 for candidate in agreeing) or None,
-        "contributors": [candidate["source"] for candidate in agreeing],
-        "valid": True,
-        "quality": "diagnostic_correlated_fusion",
-        "authority_eligible": False,
-        "provenance": {
-            "method": "diagnostic_inverse_cep_weighting",
-            "contributors": [candidate["source"] for candidate in agreeing],
-        },
-    }
-    return combined
-
-
-def _build_solution_comparison(model) -> dict:
-    candidates = _automatic_solutions(model)
-    combined = _build_combined_solution(candidates)
-    methods = list(candidates)
-    if combined is not None:
-        methods.append(combined)
-    methods.sort(key=lambda candidate: (candidate.get("cep_m") is None, candidate.get("cep_m") or float("inf")))
-    return {
-        "methods": methods,
-        "selected": _authoritative_position(model),
-    }
-
-
-def _best_effort_automatic_position(model) -> dict:
-    candidates = _automatic_solutions(model)
-    return candidates[0] if candidates else get_authoritative_radar_position(None)
-
-
 def _control_payload(model) -> dict:
     auth = _authoritative_position(model)
-    comparison = _build_solution_comparison(model)
-    best_effort = _best_effort_automatic_position(model) if model is not None else {"source": "none", "lat": None, "lon": None, "cep_m": None}
-    manual_reference_error_m = None
-    if (
-        model is not None
-        and model.manual_lat is not None
-        and model.manual_lon is not None
-        and best_effort.get("source") != "none"
-        and best_effort.get("lat") is not None
-        and best_effort.get("lon") is not None
-    ):
-        manual_reference_error_m = _haversine_m(
-            model.manual_lat,
-            model.manual_lon,
-            best_effort["lat"],
-            best_effort["lon"],
-        )
     return {
         "resolution_mode": model.resolution_mode if model is not None else "auto",
         "manual_lat": model.manual_lat if model is not None else None,
@@ -235,61 +133,6 @@ def _control_payload(model) -> dict:
         "display_lat": auth["lat"],
         "display_lon": auth["lon"],
         "display_cep_m": auth["cep_m"],
-        "best_effort_source": best_effort.get("source"),
-        "best_effort_lat": best_effort.get("lat"),
-        "best_effort_lon": best_effort.get("lon"),
-        "best_effort_cep_m": best_effort.get("cep_m"),
-        "manual_reference_error_m": round(manual_reference_error_m, 1) if manual_reference_error_m is not None else None,
-        "available_solutions": comparison["methods"],
-    }
-
-
-def _point_feature(lat: float, lon: float, **properties) -> dict:
-    return {
-        "geometry": {"type": "Point", "coordinates": [round(lon, 6), round(lat, 6)]},
-        "properties": properties,
-    }
-
-
-def _line_feature(points: list[tuple[float, float]], **properties) -> dict:
-    return {
-        "geometry": {
-            "type": "LineString",
-            "coordinates": [[round(lon, 6), round(lat, 6)] for lat, lon in points],
-        },
-        "properties": properties,
-    }
-
-
-def _circle_feature(center_lat: float, center_lon: float, radius_km: float, **properties) -> dict:
-    return {
-        "geometry": {
-            "type": "Circle",
-            "center": [round(center_lon, 6), round(center_lat, 6)],
-            "radius_km": round(radius_km, 3),
-        },
-        "properties": properties,
-    }
-
-
-def _layer(
-    method: str,
-    label: str,
-    geometry_type: str,
-    features: list[dict],
-    *,
-    confidence: float | None = None,
-    source_count: int | None = None,
-    active_estimate: dict | None = None,
-) -> dict:
-    return {
-        "method": method,
-        "label": label,
-        "geometry_type": geometry_type,
-        "confidence": confidence,
-        "source_count": source_count,
-        "active_estimate": active_estimate,
-        "features": features,
     }
 
 
@@ -306,62 +149,6 @@ def _sanitize_floats(obj):
     return obj
 
 
-def _extend_line_through_points(
-    lat_a: float,
-    lon_a: float,
-    lat_b: float,
-    lon_b: float,
-    *,
-    extra_km: float = 300.0,
-) -> list[tuple[float, float]]:
-    mean_lat = (lat_a + lat_b) / 2.0
-    km_per_deg_lat = 111.32
-    km_per_deg_lon = max(111.32 * math.cos(math.radians(mean_lat)), 1e-6)
-
-    ax = lon_a * km_per_deg_lon
-    ay = lat_a * km_per_deg_lat
-    bx = lon_b * km_per_deg_lon
-    by = lat_b * km_per_deg_lat
-    dx = bx - ax
-    dy = by - ay
-    norm = math.hypot(dx, dy)
-    if norm <= 1e-6:
-        return [(lat_a, lon_a), (lat_b, lon_b)]
-    ux = dx / norm
-    uy = dy / norm
-    start_x = ax - ux * extra_km
-    start_y = ay - uy * extra_km
-    end_x = bx + ux * extra_km
-    end_y = by + uy * extra_km
-    return [
-        (start_y / km_per_deg_lat, start_x / km_per_deg_lon),
-        (end_y / km_per_deg_lat, end_x / km_per_deg_lon),
-    ]
-
-
-def _ray_from_origin(
-    origin_lat: float,
-    origin_lon: float,
-    target_lat: float,
-    target_lon: float,
-    *,
-    length_km: float = 450.0,
-) -> list[tuple[float, float]]:
-    mean_lat = (origin_lat + target_lat) / 2.0
-    km_per_deg_lat = 111.32
-    km_per_deg_lon = max(111.32 * math.cos(math.radians(mean_lat)), 1e-6)
-    dx = (target_lon - origin_lon) * km_per_deg_lon
-    dy = (target_lat - origin_lat) * km_per_deg_lat
-    norm = math.hypot(dx, dy)
-    if norm <= 1e-6:
-        return [(origin_lat, origin_lon), (target_lat, target_lon)]
-    ux = dx / norm
-    uy = dy / norm
-    end_lat = origin_lat + (uy * length_km / km_per_deg_lat)
-    end_lon = origin_lon + (ux * length_km / km_per_deg_lon)
-    return [(origin_lat, origin_lon), (end_lat, end_lon)]
-
-
 async def _persist_model(iid: int) -> None:
     from db import stats_db
 
@@ -371,241 +158,6 @@ async def _persist_model(iid: int) -> None:
     if model is None:
         return
     await asyncio.to_thread(stats_db.upsert_radar_iid, model)
-
-
-def _evidence_meta(iid: int, method: str, model) -> dict:
-    auth = _authoritative_position(model)
-    return {
-        "iid": iid,
-        "method": method,
-        "resolution_mode": model.resolution_mode if model is not None else "auto",
-        "manual_lat": model.manual_lat if model is not None else None,
-        "manual_lon": model.manual_lon if model is not None else None,
-        "display_position": {
-            "source": auth["source"],
-            "lat": auth["lat"],
-            "lon": auth["lon"],
-            "cep_m": auth["cep_m"],
-        },
-    }
-
-
-def _build_forward_model_evidence(iid: int, model) -> dict:
-    if _state is None:
-        return {
-            **_evidence_meta(iid, "forward_model", model),
-            "available": False,
-            "reason": "radar module not initialised",
-            "layers": [],
-        }
-
-    frames = [f for f in _state.get_sweep_frames(iid) if getattr(f, "quality", None) in ("good", "marginal")][-8:]
-    if not frames:
-        return {
-            **_evidence_meta(iid, "forward_model", model),
-            "available": False,
-            "reason": "no sweep frames",
-            "layers": [],
-        }
-
-    aircraft_features: list[dict] = []
-    ref_lines: list[dict] = []
-    estimate = None
-    if model is not None and model.fm_lat is not None and model.fm_lon is not None:
-        estimate = {"lat": model.fm_lat, "lon": model.fm_lon, "cep_m": model.fm_cep_m, "source": "fm"}
-
-    for frame in frames:
-        aircraft_features.append(
-            _point_feature(
-                frame.ref_lat,
-                frame.ref_lon,
-                icao=frame.ref_icao,
-                role="reference",
-                frame_index=frame.frame_index,
-            )
-        )
-        if estimate is not None:
-            ref_lines.append(
-                _line_feature(
-                    [(estimate["lat"], estimate["lon"]), (frame.ref_lat, frame.ref_lon)],
-                    frame_index=frame.frame_index,
-                    icao=frame.ref_icao,
-                    role="reference_bearing",
-                )
-            )
-        for obs in frame.observations:
-            dt_s = (obs.arrival_us - frame.ref_arrival_us) / 1_000_000.0
-            observed_phase_deg = ((dt_s / frame.period_s) * 360.0) % 360.0 if frame.period_s else None
-            aircraft_features.append(
-                _point_feature(
-                    obs.lat,
-                    obs.lon,
-                    icao=obs.icao,
-                    role="observation",
-                    frame_index=frame.frame_index,
-                    observed_phase_deg=round(observed_phase_deg, 2) if observed_phase_deg is not None else None,
-                    interpolated=bool(getattr(obs, "interpolated", False)),
-                )
-            )
-            if estimate is not None:
-                ref_lines.append(
-                    _line_feature(
-                        [(estimate["lat"], estimate["lon"]), (obs.lat, obs.lon)],
-                        frame_index=frame.frame_index,
-                        icao=obs.icao,
-                        role="observation_bearing",
-                    )
-                )
-
-    fm = _get_fm()
-    frame_est_features = [
-        _point_feature(
-            fp.lat, fp.lon,
-            role="frame_position_estimate",
-            frame_index=fp.frame_index,
-            sweep_start_us=fp.sweep_start_us,
-            n_contributing_arcs=fp.n_contributing_arcs,
-            cep_km=round(fp.cep_km, 2),
-            azimuth_spread_deg=round(fp.azimuth_spread_deg, 1),
-        )
-        for fp in fm.get_frame_positions(iid)
-    ]
-
-    layers = [
-        _layer("forward_model", "Sweep Aircraft", "point", aircraft_features, source_count=len(aircraft_features), active_estimate=estimate),
-        _layer("forward_model", "Predicted Bearings", "line", ref_lines, source_count=len(ref_lines), active_estimate=estimate),
-    ]
-    if frame_est_features:
-        layers.append(
-            _layer(
-                "forward_model",
-                "Per-Frame Estimates",
-                "point",
-                frame_est_features,
-                source_count=len(frame_est_features),
-                active_estimate=None,
-            )
-        )
-    if estimate is not None:
-        layers.append(
-            _layer(
-                "forward_model",
-                "Forward-Model Estimate",
-                "point",
-                [_point_feature(estimate["lat"], estimate["lon"], source="fm", cep_m=estimate["cep_m"], fm_source=model.fm_source if model is not None else None)],
-                source_count=1,
-                active_estimate=estimate,
-            )
-        )
-    return {
-        **_evidence_meta(iid, "forward_model", model),
-        "available": True,
-        "source_count": len(frames),
-        "layers": layers,
-    }
-
-
-def _build_inscribed_angle_evidence(iid: int, model) -> dict:
-    if _state is None or model is None or model.period_s is None:
-        return {
-            **_evidence_meta(iid, "inscribed_angle", model),
-            "available": False,
-            "reason": "insufficient sweep-frame context",
-            "layers": [],
-        }
-
-    from .forward_model import (
-        _OPTIM_MAX_FRAMES,
-        _preprocess_scoring_frames,
-        _select_intersection_observations_with_diagnostics,
-    )
-
-    frames = [f for f in _state.get_sweep_frames(iid) if getattr(f, "quality", None) in ("good", "marginal")]
-    if not frames:
-        return {
-            **_evidence_meta(iid, "inscribed_angle", model),
-            "available": False,
-            "reason": "no sweep frames",
-            "layers": [],
-        }
-
-    scored_frames = _preprocess_scoring_frames(frames[-_OPTIM_MAX_FRAMES:], model.period_s, sweep_direction=1)
-    selected, diagnostics = _select_intersection_observations_with_diagnostics(scored_frames, min_sin_phi=0.15)
-    if not selected:
-        return {
-            **_evidence_meta(iid, "inscribed_angle", model),
-            "available": False,
-            "reason": "no qualifying observations",
-            "selection_diagnostics": diagnostics,
-            "layers": [],
-        }
-
-    mean_lat = sum(obs.ref_lat + obs.obs_lat for obs in selected) / (2 * len(selected))
-    km_per_deg_lat = 111.32
-    km_per_deg_lon = max(111.32 * math.cos(math.radians(mean_lat)), 1e-6)
-
-    def to_xy(lat: float, lon: float) -> tuple[float, float]:
-        return lon * km_per_deg_lon, lat * km_per_deg_lat
-
-    def from_xy(x: float, y: float) -> tuple[float, float]:
-        return y / km_per_deg_lat, x / km_per_deg_lon
-
-    circle_features: list[dict] = []
-    point_features: list[dict] = []
-    for idx, obs in enumerate(selected[:30]):
-        ax, ay = to_xy(obs.ref_lat, obs.ref_lon)
-        bx, by = to_xy(obs.obs_lat, obs.obs_lon)
-        phi_rad = math.radians(obs.observed_phase_deg)
-        sin_phi = math.sin(phi_rad)
-        d = math.hypot(bx - ax, by - ay)
-        if d < 1e-6 or abs(sin_phi) < 1e-6:
-            continue
-        radius_km = d / (2.0 * abs(sin_phi))
-        px, py = -((by - ay) / d), (bx - ax) / d
-        h = -(d / 2.0) * (math.cos(phi_rad) / sin_phi)
-        cx = (ax + bx) / 2.0 + h * px
-        cy = (ay + by) / 2.0 + h * py
-        center_lat, center_lon = from_xy(cx, cy)
-        circle_features.append(
-            _circle_feature(
-                center_lat,
-                center_lon,
-                radius_km,
-                pair_index=idx,
-                ref_icao=obs.icao,
-                observed_phase_deg=round(obs.observed_phase_deg, 2),
-                quality_weight=round(obs.quality_weight, 4),
-            )
-        )
-        point_features.append(_point_feature(obs.ref_lat, obs.ref_lon, icao=obs.icao, role="reference_like"))
-        point_features.append(_point_feature(obs.obs_lat, obs.obs_lon, icao=obs.icao, role="observation"))
-
-    estimate = None
-    if model.fm_lat is not None and model.fm_lon is not None:
-        estimate = {"lat": model.fm_lat, "lon": model.fm_lon, "cep_m": model.fm_cep_m, "source": "fm"}
-
-    layers = [
-        _layer("inscribed_angle", "Sweep Aircraft", "point", point_features, source_count=len(point_features), active_estimate=estimate),
-        _layer("inscribed_angle", "Inscribed-Angle Circles", "circle", circle_features, source_count=len(circle_features), active_estimate=estimate),
-    ]
-    if estimate is not None:
-        layers.append(
-            _layer(
-                "inscribed_angle",
-                "Intersection Seed / FM Estimate",
-                "point",
-                [_point_feature(estimate["lat"], estimate["lon"], source="fm", cep_m=estimate["cep_m"])],
-                source_count=1,
-                active_estimate=estimate,
-            )
-        )
-    return {
-        **_evidence_meta(iid, "inscribed_angle", model),
-        "available": True,
-        "source_count": len(circle_features),
-        "selection_diagnostics": diagnostics,
-        "layers": layers,
-    }
 
 
 def build_iid_timeline_payload(state: "RadarState" | None, iid: int, window_s: float = 30.0) -> dict:
@@ -872,11 +424,6 @@ async def get_iids(window_s: float = Query(default=600.0, ge=10, le=7200)):
                 "period_std_s": _state.get_authoritative_display_period_std_s(iid),
                 "rpm": _state.get_authoritative_display_rpm(iid),
                 "status": model.status if model else None,
-                # Forward model fields
-                "fm_lat": model.fm_lat if model else None,
-                "fm_lon": model.fm_lon if model else None,
-                "fm_cep_m": model.fm_cep_m if model else None,
-                "fm_source": model.fm_source if model else None,
                 **_control_payload(model),
             })
 
@@ -1254,16 +801,6 @@ async def reset_all_radar_learning():
     memory = _state.reset_all()
     persisted = await asyncio.to_thread(stats_db.clear_radar_learning)
 
-    # Also clear ForwardModel's in-memory frame position cache so it doesn't
-    # re-serve deleted rows on the next FM run.
-    try:
-        fm = _get_fm()
-        with fm._frame_positions_lock:
-            fm._frame_positions.clear()
-            fm._frame_positions_loaded.clear()
-    except Exception:
-        pass
-
     return {
         "reset": True,
         "memory": memory,
@@ -1311,9 +848,6 @@ async def get_all_rotation():
             "secondary_confidence": 0.0,
             "last_updated": model.last_updated,
             "period_health": _state.get_period_health(iid),
-            # FM fields
-            "fm_cep_m": model.fm_cep_m,
-            "fm_source": model.fm_source,
             # Reference aircraft
             "ref_icao": model.reference_aircraft.ref_icao if model.reference_aircraft else None,
             # Sweep frame counts
@@ -1390,58 +924,6 @@ async def get_iid_location(iid: int):
     }
 
 
-def _build_evidence_for_method(iid: int, method: str):
-    model = _state.get_rotation_model(iid) if _state is not None else None
-    if method == "forward_model":
-        return _build_forward_model_evidence(iid, model)
-    if method == "inscribed_angle":
-        return _build_inscribed_angle_evidence(iid, model)
-    return {
-        **_evidence_meta(iid, method, model),
-        "available": False,
-        "reason": "unknown method",
-        "layers": [],
-    }
-
-
-@router.get("/iids/{iid}/evidence")
-async def get_iid_evidence(iid: int):
-    """Return all localisation evidence layers for one IID."""
-    t0 = time.perf_counter()
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised", "methods": []}
-
-        model = _state.get_rotation_model(iid)
-        methods = await asyncio.to_thread(
-            lambda: [
-                _build_forward_model_evidence(iid, model),
-                _build_inscribed_angle_evidence(iid, model),
-            ]
-        )
-        return {
-            "iid": iid,
-            "available": True,
-            **_control_payload(model),
-            "methods": methods,
-        }
-    finally:
-        _record_api_timing("iid_evidence", t0)
-
-
-@router.get("/iids/{iid}/evidence/{method}")
-async def get_iid_evidence_method(iid: int, method: str):
-    """Return one method-specific localisation evidence payload."""
-    t0 = time.perf_counter()
-    safe_method = method if method in {"forward_model", "inscribed_angle"} else "unknown"
-    try:
-        if _state is None:
-            return {"iid": iid, "method": method, "available": False, "reason": "radar module not initialised", "layers": []}
-        return await asyncio.to_thread(_build_evidence_for_method, iid, method)
-    finally:
-        _record_api_timing(f"iid_evidence_{safe_method}", t0)
-
-
 @router.get("/map")
 async def get_radar_map():
     """GeoJSON FeatureCollection of all localised radars."""
@@ -1467,9 +949,6 @@ async def get_radar_map():
             "resolution_mode": model.resolution_mode,
             "display_source": auth["source"],
         }
-        if auth["source"] == "fm":
-            props["fm_source"] = model.fm_source
-            props["n_observations"] = model.fm_n_observations
         if auth["source"] == "manual":
             props["manual_note"] = model.manual_note
 
@@ -1482,421 +961,7 @@ async def get_radar_map():
     return {"type": "FeatureCollection", "features": features}
 
 
-# ---------------------------------------------------------------------------
-# Forward Model endpoints
-# ---------------------------------------------------------------------------
-
-@router.get("/iids/{iid}/fm-status")
-async def get_iid_fm_status(iid: int):
-    """Diagnostics for the forward model pipeline on one IID.
-
-    Shows rotation model state, observation counts, last FM pass result,
-    and airport hypothesis state — all in one call for debugging.
-    """
-    if _state is None:
-        return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "available": False, "reason": "IID not seen"}
-
-    # Rotation model info
-    status = {
-        "iid": iid,
-        "available": True,
-        "rotation_model": {
-            "period_s": model.period_s,
-            "rpm": model.rpm,
-            "status": model.status,
-            "multi_radar_flag": model.multi_radar_flag,
-        },
-        "forward_model": {
-            "has_position": model.fm_lat is not None,
-            "fm_lat": model.fm_lat,
-            "fm_lon": model.fm_lon,
-            "fm_cep_m": model.fm_cep_m,
-            "fm_source": model.fm_source,
-            "n_observations": model.fm_n_observations,
-            "window_s": model.fm_window_s,
-            "n_convergence_entries": len(model.fm_convergence_history),
-            "n_airport_candidates": len(model.airport_hypothesis),
-            "last_run": getattr(model, "fm_last_run", None),
-        },
-    }
-
-    # If hypothesis data exists, include the top candidate
-    if model.airport_hypothesis:
-        top = model.airport_hypothesis[0]
-        status["forward_model"]["top_candidate"] = {
-            "airport_icao": top.get("airport_icao"),
-            "score": top.get("score"),
-            "residual_sigma_ms": top.get("residual_sigma_ms"),
-            "n_aircraft": top.get("n_aircraft"),
-        }
-        status["forward_model"]["directional_signal"] = top.get("directional_signal")
-
-    return status
-
-
-def _build_frame_accumulation_summary(iid: int, model) -> dict:
-    """Summarise the per-frame position buffer for one IID."""
-    try:
-        if _state is not None:
-            go_stats = _state.get_go_fm_pipeline_stats(iid)
-            if go_stats is not None:
-                centroid = None
-                if model is not None and model.fm_lat is not None and model.fm_lon is not None:
-                    centroid = {
-                        "lat": model.fm_lat,
-                        "lon": model.fm_lon,
-                        "cep_km": (model.fm_cep_m or 0.0) / 1000.0,
-                        "n_estimates": go_stats.get("centroid_inliers", 0),
-                        "n_total": go_stats.get("accumulated_frame_positions", 0),
-                        "n_stage0_survivors": go_stats.get("centroid_stage0_survivors", 0),
-                        "n_inliers": go_stats.get("centroid_inliers", 0),
-                        "rejection_counts": go_stats.get("centroid_rejection_counts", {}),
-                        "source": "go_radar_core",
-                    }
-                error_m = None
-                if centroid and model.manual_lat is not None and model.manual_lon is not None:
-                    error_m = _haversine_m(
-                        centroid["lat"], centroid["lon"],
-                        model.manual_lat, model.manual_lon,
-                    )
-                return {
-                    "n_estimates": go_stats.get("accumulated_frame_positions", 0),
-                    "centroid": centroid,
-                    "error_vs_manual_m": round(error_m) if error_m is not None else None,
-                    "source": "go_radar_core",
-                }
-        fm = _get_fm()
-        estimates = fm.get_frame_positions(iid)
-        centroid = fm.compute_weighted_centroid(iid) if estimates else None
-
-        # Error vs manual reference
-        error_m = None
-        if centroid and model.manual_lat is not None and model.manual_lon is not None:
-            error_m = _haversine_m(
-                centroid["lat"], centroid["lon"],
-                model.manual_lat, model.manual_lon,
-            )
-
-        return {
-            "n_estimates": len(estimates),
-            "centroid": centroid,
-            "error_vs_manual_m": round(error_m) if error_m is not None else None,
-        }
-    except Exception:
-        return {"n_estimates": 0, "centroid": None, "error_vs_manual_m": None}
-
-
 _FM_DIAG_CACHE_TTL_S = 3.0
-_fm_diag_cache: dict[int, tuple[float, dict]] = {}
-
-
-async def get_iid_fm_diagnostics(iid: int):
-    """Show the data funnel: how many burst centroids become usable SweepFrames.
-
-    This answers: 'why is run_full_pipeline returning None?'
-
-    Result is cached per-IID for a few seconds because the underlying work
-    (build_sweep_frames + get_sweep_history) is expensive and the frontend
-    polls this endpoint repeatedly.
-    """
-    t0 = time.perf_counter()
-    cached = _fm_diag_cache.get(iid)
-    if cached is not None and (t0 - cached[0]) < _FM_DIAG_CACHE_TTL_S:
-        _record_api_timing("iid_fm_diagnostics", t0)
-        return cached[1]
-    try:
-        if _state is None:
-            return {"iid": iid, "available": False, "reason": "radar module not initialised"}
-
-        model = _state.get_rotation_model(iid)
-        if model is None:
-            return {"iid": iid, "available": False, "reason": "IID not seen"}
-
-        # Build sweep frames to diagnose the data funnel
-        sweep_frames = _state.build_sweep_frames(iid)
-        n_good = sum(1 for f in sweep_frames if f.quality == "good")
-        n_marginal = sum(1 for f in sweep_frames if f.quality == "marginal")
-        n_observations = sum(1 + len(f.observations) for f in sweep_frames)
-        n_unique = len(set(
-            [f.ref_icao for f in sweep_frames] +
-            [obs.icao for f in sweep_frames for obs in f.observations]
-        )) if sweep_frames else 0
-
-        # Sweep history info
-        sweeps = _state.get_sweep_history(iid, n=_state._SWEEP_HISTORY_MAX)
-        n_sweeps = len(sweeps)
-        sweep_aircraft_counts = [s.get("n_aircraft", 0) for s in sweeps]
-        max_aircraft = max(sweep_aircraft_counts) if sweep_aircraft_counts else 0
-
-        payload = {
-            "iid": iid,
-            "available": True,
-            "rotation_model": {
-                "period_s": model.period_s,
-                "rpm": model.rpm,
-                "status": model.status,
-                "multi_radar_flag": model.multi_radar_flag,
-            },
-            "data_funnel": {
-                "sweeps_in_history": n_sweeps,
-                "max_aircraft_per_sweep": max_aircraft,
-                "sweep_frames_built": len(sweep_frames),
-                "good_frames": n_good,
-                "marginal_frames": n_marginal,
-                "total_observations": n_observations,
-                "unique_aircraft": n_unique,
-                "bottleneck": (
-                    "rotation model not established" if model.period_s is None else
-                    "no sweeps in history" if n_sweeps == 0 else
-                    f"only {max_aircraft} aircraft per sweep — need 3+" if max_aircraft < 3 else
-                    f"0 valid frames built from {n_sweeps} sweeps" if len(sweep_frames) == 0 else
-                    f"only {n_marginal} marginal frames — need good frames with 4+ aircraft" if n_good == 0 else
-                    None
-                ),
-            },
-            "forward_model": {
-                "has_position": model.fm_lat is not None,
-                "fm_lat": model.fm_lat,
-                "fm_lon": model.fm_lon,
-                "fm_cep_m": model.fm_cep_m,
-                "fm_source": model.fm_source,
-                "n_observations": model.fm_n_observations,
-                "n_convergence_entries": len(model.fm_convergence_history),
-                "n_airport_candidates": len(model.airport_hypothesis),
-                "last_run": getattr(model, "fm_last_run", None),
-                "top_candidate": (
-                    {
-                        "airport_icao": model.airport_hypothesis[0].get("airport_icao"),
-                        "airport_name": model.airport_hypothesis[0].get("airport_name") or model.airport_hypothesis[0].get("name"),
-                        "score": model.airport_hypothesis[0].get("score"),
-                        "residual_sigma_deg": model.airport_hypothesis[0].get("residual_sigma_deg"),
-                        "residual_sigma_ms": model.airport_hypothesis[0].get("residual_sigma_ms"),
-                        "n_aircraft": model.airport_hypothesis[0].get("n_aircraft"),
-                        "directional_signal": model.airport_hypothesis[0].get("directional_signal"),
-                    }
-                    if model.airport_hypothesis
-                    else None
-                ),
-            },
-            "frame_accumulation": _build_frame_accumulation_summary(iid, model),
-        }
-        _fm_diag_cache[iid] = (time.perf_counter(), payload)
-        return payload
-    finally:
-        _record_api_timing("iid_fm_diagnostics", t0)
-
-
-@router.post("/iids/{iid}/fm-run")
-async def run_iid_fm(iid: int):
-    """Manually trigger a forward model pass for one IID.
-
-    Use this for debugging: runs the full airport hypothesis + 2D optimisation
-    pipeline immediately instead of waiting for the 10-minute background cycle.
-    Any manual reference aircraft override is consumed (cleared) after this run.
-    """
-    if _state is None:
-        return {"iid": iid, "success": False, "reason": "radar module not initialised"}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "success": False, "reason": "IID not seen"}
-
-    fm = _get_fm()
-    try:
-        import asyncio
-        t_run = time.perf_counter()
-        result = await asyncio.to_thread(fm.run_full_pipeline, iid, _state)
-        elapsed_ms = (time.perf_counter() - t_run) * 1000
-        _state.record_forward_model_attempt(iid, result, elapsed_ms)
-        # Consume the manual reference override regardless of success/failure
-        _state.set_reference_aircraft_override(iid, None)
-        if result is None or "error" in result:
-            return {
-                "iid": iid,
-                "success": False,
-                "reason": result.get("error", "unknown failure") if result else "unknown failure",
-                "stage": result.get("stage") if result else None,
-                "detail": {k: v for k, v in (result or {}).items() if k not in ("error", "stage")},
-                "rotation_period_s": model.period_s,
-                "rotation_status": model.status,
-                "multi_radar_flag": model.multi_radar_flag,
-            }
-        return {
-            "iid": iid,
-            "success": True,
-            "result": result,
-        }
-    except Exception as e:
-        # Consume the manual reference override even on exception
-        _state.set_reference_aircraft_override(iid, None)
-        try:
-            _state.record_forward_model_attempt(
-                iid,
-                {"error": str(e), "stage": "exception"},
-                0.0,
-            )
-        except Exception:
-            pass
-        log.exception("FM manual run failed for IID %d", iid)
-        return {"iid": iid, "success": False, "error": str(e)}
-
-
-@router.get("/iids/{iid}/airport-hypothesis")
-async def get_iid_airport_hypothesis(iid: int):
-    """Ranked airport candidates for a given IID based on forward model scoring."""
-    if _state is None:
-        return {"iid": iid, "status": "NOT_AVAILABLE", "reason": "radar module not initialised"}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "status": "NOT_AVAILABLE", "reason": "IID not seen"}
-
-    # Return cached hypothesis results from the model (runtime-only)
-    if model.airport_hypothesis:
-        return {
-            "iid": iid,
-            "period_s": model.period_s,
-            "status": "AVAILABLE",
-            "candidates": model.airport_hypothesis,
-        }
-
-    # Provide diagnostic context so users can debug why scoring hasn't happened
-    return {
-        "iid": iid,
-        "period_s": model.period_s,
-        "status": "NOT_SCORED_YET",
-        "reason": "forward model pass not yet completed for this IID",
-        "diagnostics": {
-            "multi_radar_flag": model.multi_radar_flag,
-            "rotation_status": model.status,
-            "hint": "FM pass runs every 10 minutes. Check /api/radar/iids/{iid}/fm-status for details.",
-        },
-        "candidates": [],
-    }
-
-
-@router.get("/iids/{iid}/fm-convergence")
-async def get_iid_fm_convergence(iid: int):
-    """Position convergence history for the forward model.
-
-    Always-on path returns the last 20 entries (most recent fixes).
-    Full history requires RADAR_DIAGNOSTICS=1.
-    """
-    import config as _config
-    if _state is None:
-        return {"iid": iid, "history": []}
-
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return {"iid": iid, "history": []}
-
-    history = model.fm_convergence_history
-    if not _config.RADAR_DIAGNOSTICS:
-        history = history[-20:] if len(history) > 20 else history
-
-    return {"iid": iid, "history": history}
-
-
-@router.post("/iids/{iid}/fm-reset")
-async def reset_iid_fm(iid: int):
-    """Clear forward-model state for one IID (position, hypothesis, convergence).
-
-    The reset is performed inside the RadarState lock to avoid racing with
-    the background loop's update_forward_model_location() writes.
-    """
-    if _state is None:
-        return {"iid": iid, "reset": False, "reason": "radar module not initialised"}
-
-    did_reset = _state.reset_forward_model(iid)
-    if not did_reset:
-        return {"iid": iid, "reset": False, "reason": "IID not seen"}
-
-    _state.clear_go_frame_positions(iid)
-    _get_fm().clear_frame_positions(iid)
-
-    # Flush immediately so the reset survives a server restart.
-    # Without this, the old FM fields would be restored from DB on next boot.
-    try:
-        from db import stats_db
-        model = _state.get_rotation_model(iid)
-        if model is not None:
-            await asyncio.to_thread(stats_db.upsert_radar_iid, model)
-    except Exception:
-        log.exception("FM reset: failed to flush IID %d to DB", iid)
-        # Reset was done in memory — return success anyway
-
-    return {"iid": iid, "reset": True}
-
-
-@router.get("/iids/{iid}/frame-positions/filter-analysis")
-async def analyze_frame_position_filter(iid: int):
-    """Run the four-stage frame filter and classify each frame as inlier or outlier.
-
-    Returns the sweep_start_us values of frames rejected by the filter so the
-    caller can highlight or delete them.
-    """
-    import config as _cfg
-    fm = _get_fm()
-    estimates = fm.get_frame_positions(iid)
-    if not estimates:
-        return {
-            "iid": iid, "n_total": 0, "n_stage0_survivors": 0,
-            "n_inliers": 0, "n_outliers": 0,
-            "outlier_sweep_start_us": [], "rejection_counts": {},
-        }
-    receiver_lat = getattr(_cfg, "RECEIVER_LAT", None)
-    receiver_lon = getattr(_cfg, "RECEIVER_LON", None)
-    if receiver_lat is None or receiver_lon is None:
-        from fastapi import HTTPException
-        raise HTTPException(status_code=400, detail="RECEIVER_LAT/LON not configured")
-    from .frame_filter import filter_frame_estimates
-    result = filter_frame_estimates(estimates, receiver_lat, receiver_lon)
-    all_sus = {e.sweep_start_us for e in estimates}
-    outlier_sus = sorted(all_sus - result.inlier_sweep_start_us)
-    return {
-        "iid": iid,
-        "n_total": result.n_total,
-        "n_stage0_survivors": result.n_stage0_survivors,
-        "n_inliers": result.n_inliers,
-        "n_outliers": len(outlier_sus),
-        "outlier_sweep_start_us": outlier_sus,
-        "rejection_counts": result.rejection_counts,
-    }
-
-
-class _BulkDeleteBody(BaseModel):
-    sweep_start_us: list[float]
-
-
-@router.post("/iids/{iid}/frame-positions/bulk-delete")
-async def bulk_delete_frame_positions(iid: int, body: _BulkDeleteBody):
-    """Delete multiple per-frame position estimates and rerun FM pipeline."""
-    fm = _get_fm()
-    deleted = fm.remove_frame_positions_bulk(iid, body.sweep_start_us)
-    if deleted > 0 and _state is not None:
-        result = await asyncio.to_thread(fm.run_full_pipeline, iid, _state)
-        if result is not None:
-            _state.record_forward_model_attempt(iid, result, 0)
-    return {"iid": iid, "deleted": deleted}
-
-
-@router.delete("/iids/{iid}/frame-positions/{frame_index}")
-async def delete_frame_position(iid: int, frame_index: int):
-    """Remove a single per-frame position estimate and immediately recompute the centroid."""
-    import asyncio
-    fm = _get_fm()
-    removed = fm.remove_frame_position(iid, frame_index)
-    if removed and _state is not None:
-        result = await asyncio.to_thread(fm.run_full_pipeline, iid, _state)
-        if result is not None:
-            _state.record_forward_model_attempt(iid, result, 0)
-    return {"iid": iid, "frame_index": frame_index, "removed": removed}
-
-
 @router.get("/iids/{iid}/sweep-frames")
 async def get_iid_sweep_frames(iid: int):
     """Return SweepFrames for an IID with per-aircraft phase information.
@@ -1987,10 +1052,6 @@ async def get_iid_pipeline_debug(iid: int):
             return {"iid": iid, "available": False, "reason": "radar module not initialised"}
 
         python_debug = _state.get_live_pipeline_debug(iid)
-        go_fm_pipeline = _state.get_go_fm_pipeline_stats(iid)
-        fm_pipeline = go_fm_pipeline
-        if fm_pipeline is None:
-            fm_pipeline = _get_fm().get_frame_pipeline_stats(iid)
 
         radar_core_stats = _radar_core_stats_provider() if _radar_core_stats_provider is not None else {}
         client_stats = radar_core_stats.get("client") or radar_core_stats
@@ -2066,7 +1127,7 @@ async def get_iid_pipeline_debug(iid: int):
         elif display_period is None:
             stage, blocker = "period", "display_period_unavailable"
         elif not verified_site:
-            if frame_ready_seen or (go_fm_pipeline or {}).get("frames_reaching_solver"):
+            if frame_ready_seen:
                 stage, blocker = "site", "eligible_site_unavailable"
             else:
                 stage, blocker = "frames", "no_iid_frames_observed"
@@ -2117,13 +1178,6 @@ async def get_iid_pipeline_debug(iid: int):
                 "site": {
                     "display_source": site_source,
                     "go_verified": verified_site,
-                    "candidates": [
-                        {key: item.get(key) for key in ("source", "authority_eligible", "updated_at")}
-                        for item in control["available_solutions"]
-                    ],
-                    "go_solver_attempts": (go_fm_pipeline or {}).get("frames_reaching_solver"),
-                    "go_last_rejection_reason": (go_fm_pipeline or {}).get("last_rejection_reason"),
-                    "go_rejection_counts": (go_fm_pipeline or {}).get("accumulation_rejection_reasons"),
                 },
                 "verification": {
                     "candidate_first_failed_gate": evidence.get("candidate_first_failed_gate") or None,
@@ -2137,24 +1191,6 @@ async def get_iid_pipeline_debug(iid: int):
                 },
             },
             "python": python_debug,
-            "frame_position_pipeline": {
-                "go_frames_received_by_python": int(python_frames_received or 0),
-                "go_frames_injected_into_python": int(python_debug.get("go_frames_injected_count", 0)),
-                "frames_reaching_solver": int(fm_pipeline.get("frames_reaching_solver", 0)),
-                "frames_solved_for_position": int(fm_pipeline.get("solver_success", 0)),
-                "candidate_frame_positions": int(fm_pipeline.get("candidate_positions", 0)),
-                "solver_no_candidate": int(fm_pipeline.get("solver_no_candidate", 0)),
-                "accumulation_rejected": int(fm_pipeline.get("accumulation_rejected", 0)),
-                "accumulation_rejection_reasons": fm_pipeline.get("accumulation_rejection_reasons", {}),
-                "accumulation_accepted": int(fm_pipeline.get("accumulation_accepted", 0)),
-                "accumulation_acceptance_tiers": fm_pipeline.get("accumulation_acceptance_tiers", {}),
-                "accumulation_written": int(fm_pipeline.get("accumulation_written", 0)),
-                "storage_errors": int(fm_pipeline.get("storage_errors", 0)),
-                "accumulated_frame_positions": int(fm_pipeline.get("accumulated_frame_positions", 0)),
-                "centroid_available": bool(fm_pipeline.get("centroid_available", False)),
-                "last_rejection_reason": fm_pipeline.get("last_rejection_reason"),
-                "last_admission_tier": fm_pipeline.get("last_admission_tier"),
-            },
             "go": {
                 "enabled": bool(radar_core_stats.get("enabled", False)),
                 "frames_enabled": bool(radar_core_stats.get("frames_enabled", False)),

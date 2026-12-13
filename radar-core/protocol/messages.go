@@ -12,13 +12,12 @@ const (
 
 // Message type constants — outbound (radar-core → Python).
 const (
-	MsgBurstFired       uint8 = 10
-	MsgFrameReady       uint8 = 11
-	MsgIIDState         uint8 = 12
-	MsgSnapshotResp     uint8 = 13
-	MsgHealth           uint8 = 14
-	MsgFMFrameResult    uint8 = 15
-	MsgFMState          uint8 = 16
+	MsgBurstFired   uint8 = 10
+	MsgFrameReady   uint8 = 11
+	MsgIIDState     uint8 = 12
+	MsgSnapshotResp uint8 = 13
+	MsgHealth       uint8 = 14
+	// 15 and 16 were the retired frame solver's FM_FRAME_RESULT and FM_STATE; do not reuse.
 	MsgBurstFiredBatch  uint8 = 18
 	MsgSiteFit          uint8 = 19
 	MsgRadarFingerprint uint8 = 20
@@ -495,84 +494,6 @@ type Health struct {
 	// SolverBusyS is the cumulative wall time spent on queued FM frames.
 	// Workers that send it also fill QueueDepth and DropCount.
 	SolverBusyS float64 `codec:"sbs"`
-}
-
-// FMFrameResult is emitted after radar-core solves/adjudicates one sweep frame.
-type FMFrameResult struct {
-	MsgType                  uint8    `codec:"t"`
-	IID                      uint8    `codec:"i"`
-	FrameIndex               uint32   `codec:"fi"`
-	SweepStartUS             float64  `codec:"su"`
-	Success                  bool     `codec:"ok"`
-	SolveStatus              string   `codec:"ss"`
-	SolveReason              string   `codec:"sr"`
-	CandidatePosition        bool     `codec:"cp"`
-	AccumAccepted            bool     `codec:"aa"`
-	RejectionReason          string   `codec:"rr"`
-	AdmissionTier            string   `codec:"at"`
-	Lat                      *float64 `codec:"la"`
-	Lon                      *float64 `codec:"lo"`
-	CEPM                     *float64 `codec:"cep"`
-	NContributingArcs        uint16   `codec:"na"`
-	AzimuthSpreadDeg         float32  `codec:"az"`
-	Weight                   float64  `codec:"w"`
-	PairwiseRMSDeg           float32  `codec:"rms"`
-	ClusterMemberCount       uint16   `codec:"cm"`
-	SecondClusterMemberCount uint16   `codec:"sm"`
-	MemberDominanceRatio     float32  `codec:"md"`
-	WeightDominanceRatio     float32  `codec:"wd"`
-	SupportDominanceRatio    float32  `codec:"sd"`
-	BestClusterSupportScore  float32  `codec:"bs"`
-	AmbiguitySameLobeBypass  bool     `codec:"sl"`
-	ProcessedAt              float64  `codec:"ts"`
-}
-
-// FMState is the compact per-IID accumulated FM state authored by radar-core.
-type FMState struct {
-	MsgType                       uint8             `codec:"t"`
-	IID                           uint8             `codec:"i"`
-	FramesReachingSolver          uint64            `codec:"fr"`
-	SolverSuccess                 uint64            `codec:"sc"`
-	CandidatePositions            uint64            `codec:"cp"`
-	SolverNoCandidate             uint64            `codec:"nc"`
-	AccumulationRejected          uint64            `codec:"ar"`
-	AccumulationRejectionReasons  map[string]uint64 `codec:"rr"`
-	AccumulationAccepted          uint64            `codec:"aa"`
-	AccumulationAcceptanceTiers   map[string]uint64 `codec:"at"`
-	AccumulationWritten           uint64            `codec:"aw"`
-	LastRejectionReason           string            `codec:"lr"`
-	LastAdmissionTier             string            `codec:"lt"`
-	AccumulatedFramePositions     uint32            `codec:"af"`
-	CentroidAvailable             bool              `codec:"ca"`
-	CentroidLat                   *float64          `codec:"la"`
-	CentroidLon                   *float64          `codec:"lo"`
-	CentroidCEPM                  *float64          `codec:"cep"`
-	CentroidInliers               uint32            `codec:"ci"`
-	CentroidTotal                 uint32            `codec:"ct"`
-	CentroidStage0Survivors       uint32            `codec:"cs"`
-	CentroidRejectionCounts       map[string]int    `codec:"cr"`
-	CentroidFrameMembership       []float64         `codec:"cf"` // Positive sweep starts are inliers. Negative starts were excluded.
-	LastFrameSuccess              bool              `codec:"fs"`
-	LastFrameReason               string            `codec:"frr"`
-	LastFrameIndex                uint32            `codec:"fi"`
-	LastFrameHadCandidatePosition bool              `codec:"fh"`
-	LastSolveStatus               string            `codec:"lss"`
-	LastSolveReason               string            `codec:"lsr"`
-	LastAmbiguitySameLobeBypass   bool              `codec:"lsl"`
-	LastClusterMemberCount        uint16            `codec:"lcm"`
-	LastSecondClusterMemberCount  uint16            `codec:"lsm"`
-	LastSupportDominanceRatio     float32           `codec:"lsd"`
-	LastPairwiseRMSDeg            float32           `codec:"lpr"`
-	LastFrameLat                  *float64          `codec:"fla"`
-	LastFrameLon                  *float64          `codec:"flo"`
-	LastFrameCEPM                 *float64          `codec:"fcep"`
-	UpdatedAt                     float64           `codec:"ts"`
-	Valid                         bool              `codec:"v"`
-	Quality                       string            `codec:"q"`
-	ConfigEpoch                   uint64            `codec:"ce"`
-	SolveEpoch                    uint64            `codec:"se"`
-	LastValidAt                   float64           `codec:"va"`
-	InputWindowS                  float64           `codec:"iw"`
 }
 
 // SiteFit is one usable long-window fit of a radar's site. Several radars can

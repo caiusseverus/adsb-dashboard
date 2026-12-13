@@ -1130,25 +1130,6 @@ def test_get_iid_pipeline_debug_combines_python_and_go_diagnostics():
 
     prior_state = radar_api._state
     prior_provider = radar_api._radar_core_stats_provider
-    prior_fm = radar_api._fm
-    radar_api._fm = SimpleNamespace(
-        get_frame_pipeline_stats=lambda iid: {
-            "frames_reaching_solver": 4,
-            "solver_success": 3,
-            "candidate_positions": 3,
-            "solver_no_candidate": 1,
-            "accumulation_rejected": 2,
-            "accumulation_rejection_reasons": {"too_few_inlier_pair_circles": 2},
-            "accumulation_accepted": 1,
-            "accumulation_acceptance_tiers": {"accepted_reduced_arc_high_quality": 1},
-            "accumulation_written": 1,
-            "storage_errors": 0,
-            "accumulated_frame_positions": 1,
-            "centroid_available": False,
-            "last_rejection_reason": "too_few_inlier_pair_circles",
-            "last_admission_tier": "accepted_reduced_arc_high_quality",
-        }
-    )
     radar_api._state = state
     radar_api.register_radar_core_stats_provider(lambda: {
         "connected": True,
@@ -1191,7 +1172,6 @@ def test_get_iid_pipeline_debug_combines_python_and_go_diagnostics():
     finally:
         radar_api._state = prior_state
         radar_api._radar_core_stats_provider = prior_provider
-        radar_api._fm = prior_fm
 
     assert payload["available"] is True
     assert payload["python"]["has_period"] is True
@@ -1201,14 +1181,6 @@ def test_get_iid_pipeline_debug_combines_python_and_go_diagnostics():
     assert payload["go"]["frame_ready_seen"] is False
     assert payload["go"]["dominant_blocking_gate"] == "ref_not_dominant"
     assert payload["go"]["retained_state"]["active_aircraft_estimate"] == 100
-    assert payload["frame_position_pipeline"]["go_frames_received_by_python"] == 0
-    assert payload["frame_position_pipeline"]["go_frames_injected_into_python"] == 0
-    assert payload["frame_position_pipeline"]["frames_reaching_solver"] == 4
-    assert payload["frame_position_pipeline"]["accumulation_rejected"] == 2
-    assert payload["frame_position_pipeline"]["accumulation_rejection_reasons"] == {
-        "too_few_inlier_pair_circles": 2
-    }
-    assert payload["frame_position_pipeline"]["accumulated_frame_positions"] == 1
     assert payload["python"]["retained_state"]["burst_records_dynamic_cap"] >= 800
     assert payload["inferred_blocker"] == "go_no_frame_ready"
 
@@ -1224,25 +1196,6 @@ def test_get_iid_pipeline_debug_supports_nested_runtime_stats_provider():
 
     prior_state = radar_api._state
     prior_provider = radar_api._radar_core_stats_provider
-    prior_fm = radar_api._fm
-    radar_api._fm = SimpleNamespace(
-        get_frame_pipeline_stats=lambda iid: {
-            "frames_reaching_solver": 9,
-            "solver_success": 7,
-            "candidate_positions": 7,
-            "solver_no_candidate": 2,
-            "accumulation_rejected": 3,
-            "accumulation_rejection_reasons": {"poor_support_score": 3},
-            "accumulation_accepted": 4,
-            "accumulation_acceptance_tiers": {"accepted_high_confidence": 4},
-            "accumulation_written": 4,
-            "storage_errors": 0,
-            "accumulated_frame_positions": 4,
-            "centroid_available": True,
-            "last_rejection_reason": "poor_support_score",
-            "last_admission_tier": "accepted_high_confidence",
-        }
-    )
     radar_api._state = state
     radar_api.register_radar_core_stats_provider(lambda: {
         "enabled": True,
@@ -1292,7 +1245,6 @@ def test_get_iid_pipeline_debug_supports_nested_runtime_stats_provider():
     finally:
         radar_api._state = prior_state
         radar_api._radar_core_stats_provider = prior_provider
-        radar_api._fm = prior_fm
 
     assert payload["go"]["enabled"] is True
     assert payload["go"]["frames_enabled"] is True
@@ -1302,11 +1254,6 @@ def test_get_iid_pipeline_debug_supports_nested_runtime_stats_provider():
     assert payload["go"]["events_sent_to_worker"] == 123
     assert payload["go"]["position_updates_sent_to_worker"] == 17
     assert payload["go"]["frames_received_by_python"] == 9
-    assert payload["frame_position_pipeline"]["go_frames_received_by_python"] == 9
-    assert payload["frame_position_pipeline"]["frames_solved_for_position"] == 7
-    assert payload["frame_position_pipeline"]["accumulation_accepted"] == 4
-    assert payload["frame_position_pipeline"]["accumulated_frame_positions"] == 4
-    assert payload["frame_position_pipeline"]["centroid_available"] is True
 
 
 def test_get_iid_sweep_frames_includes_period_and_latest_arrival_anchor():
@@ -1520,90 +1467,6 @@ def test_get_iid_location_ignores_a_saved_frame_solver_site():
     assert "lat" not in payload
 
 
-def test_get_iid_fm_diagnostics_includes_last_run_status():
-    state = RadarState()
-    state._models = {
-        8: RadarIID(
-            iid=8,
-            resolution_mode="auto",
-            status="SINGLE_RADAR",
-            period_s=10.0,
-            fm_lat=51.1,
-            fm_lon=-1.2,
-            fm_cep_m=900.0,
-            fm_n_observations=12,
-            fm_last_run={
-                "ts": 1234.0,
-                "success": False,
-                "stored": False,
-                "elapsed_ms": 321.0,
-                "stage": "quality_gates",
-                "reason": "intersection quality gate failed: dominance_ratio",
-                "detail": {"n_frames": 4, "n_pairs": 6},
-            },
-        )
-    }
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.get_iid_fm_diagnostics(8))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["available"] is True
-    last_run = payload["forward_model"]["last_run"]
-    assert last_run["stage"] == "quality_gates"
-    assert last_run["reason"] == "intersection quality gate failed: dominance_ratio"
-    assert last_run["detail"] == {"n_frames": 4, "n_pairs": 6}
-
-
-def test_get_iid_inscribed_angle_and_forward_model_evidence_returns_geometry_layers():
-    state = RadarState()
-    state._models = {
-        9: RadarIID(iid=9, period_s=4.0, fm_lat=51.5, fm_lon=-1.5, fm_cep_m=800.0, fm_source="intersection_refined"),
-    }
-    state._live_completed_frames[9] = deque([
-        SweepFrame(
-            frame_index=0,
-            sweep_start_us=0.0,
-            ref_icao="AAAAAA",
-            ref_lat=51.0,
-            ref_lon=-1.0,
-            ref_arrival_us=0.0,
-            observations=[
-                SweepFrameObservation("BBBBBB", 51.4, -1.2, 1_000_000.0),
-                SweepFrameObservation("CCCCCC", 51.6, -1.8, 1_500_000.0),
-            ],
-            quality="good",
-            period_s=4.0,
-        )
-    ], maxlen=state._LIVE_FRAMES_MAX)
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    try:
-        inscribed = asyncio.run(radar_api.get_iid_evidence_method(9, "inscribed_angle"))
-        forward_model = asyncio.run(radar_api.get_iid_evidence_method(9, "forward_model"))
-        combined = asyncio.run(radar_api.get_iid_evidence(9))
-    finally:
-        radar_api._state = prior_state
-
-    assert inscribed["available"] is True
-    circle_layer = next(layer for layer in inscribed["layers"] if layer["label"] == "Inscribed-Angle Circles")
-    assert circle_layer["features"]
-    assert circle_layer["features"][0]["geometry"]["type"] == "Circle"
-
-    assert forward_model["available"] is True
-    bearing_layer = next(layer for layer in forward_model["layers"] if layer["label"] == "Predicted Bearings")
-    assert bearing_layer["features"]
-    assert combined["available"] is True
-    assert {method["method"] for method in combined["methods"]} == {
-        "forward_model",
-        "inscribed_angle",
-    }
-
-
 def test_radar_live_state_shows_verified_rate_without_phase():
     state = RadarState()
     state.load_from_db([{
@@ -1654,7 +1517,6 @@ def test_pipeline_acquisition_uses_routine_go_snapshot(monkeypatch, gate, phase,
         }
     monkeypatch.setattr(radar_api, "_state", state)
     monkeypatch.setattr(radar_api, "_radar_core_stats_provider", lambda: {"frames_received": 42})
-    monkeypatch.setattr(radar_api, "_fm", SimpleNamespace(get_frame_pipeline_stats=lambda iid: {}))
 
     result = asyncio.run(radar_api.get_iid_pipeline_debug(7))["acquisition"]
 
@@ -1665,7 +1527,6 @@ def test_pipeline_acquisition_uses_routine_go_snapshot(monkeypatch, gate, phase,
     assert result["reference"]["positioned_aircraft"] is None
     assert result["verification"]["candidate_first_failed_gate"] == "fit_span"
     assert result["verification"]["df11_sample_count"] == 0
-    assert result["site"]["go_solver_attempts"] is None
     assert result["phase_path"] == ("sparse" if phase == "go_runtime" else None)
 
 
@@ -1674,7 +1535,6 @@ def test_pipeline_acquisition_does_not_use_global_frame_count(monkeypatch):
     state._models[7] = RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)
     monkeypatch.setattr(radar_api, "_state", state)
     monkeypatch.setattr(radar_api, "_radar_core_stats_provider", lambda: {"frames_received": 42})
-    monkeypatch.setattr(radar_api, "_fm", SimpleNamespace(get_frame_pipeline_stats=lambda iid: {}))
 
     payload = asyncio.run(radar_api.get_iid_pipeline_debug(7))
 
