@@ -165,7 +165,62 @@ def test_a_fit_keeps_its_evidence_when_the_worker_sends_it(db):  # noqa: F811
     assert after.snapshot()[0]["median_loss_s"] == 0.0083
 
 
-@pytest.mark.parametrize("changes", [{"la": math.nan}, {"la": 91.0}, {"lo": -181.0}, {"p": 0.0}, {"ts": math.inf}, {"ls": math.nan}, {"hk": -1.0}])
+def test_a_fit_keeps_its_model_and_one_from_an_older_worker_counts_as_the_first(db):  # noqa: F811
+    tracks = RadarTracks()
+    tracks.on_site_fit(message(mv=2))
+    tracks.on_site_fit(message(ts=2000.0))  # an older worker sends none
+    tracks.save(db.save_radar_tracks)
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+    assert [f.model for f in after._tracks[0].recent] == [2, None]
+
+
+def test_a_radar_saved_before_models_loads():
+    row = RadarTracks()
+    row.add(14, fit(WEST, 1000.0))
+    saved = row.snapshot()[0]
+    saved["recent_fits"] = '[[1000.0, 4.023, 49.36, 1.17, 2000, null, null]]'  # seven fields, as saved before
+    after = RadarTracks()
+    after.load([{**saved, "id": 1, "pin_lat": None, "pin_lon": None, "pin_note": None}])
+    assert after._tracks[0].recent[0].model is None
+
+
+def model_fits(tracks, old, new):
+    """`old` fits of the first model at WEST, then `new` of the second 3 km north."""
+    for n in range(old):
+        tracks.add(14, fit(WEST, 1000.0 + n))
+    for n in range(new):
+        tracks.add(14, fit(WEST, 2000.0 + n, north_km=3.0)._replace(model=2))
+
+
+@pytest.mark.parametrize("new, north_km, set_aside", [
+    (9, 0.0, 0),    # too few of the new model: all twenty place it, mostly old
+    (10, 3.0, 10),  # enough: the new model's alone
+    (20, 3.0, 0),   # the old have aged out
+])
+def test_a_radar_is_placed_by_its_newest_fit_model_once_it_has_enough(new, north_km, set_aside):
+    tracks = RadarTracks()
+    model_fits(tracks, 20, new)
+    (row,) = tracks.snapshot()
+    assert row["lat"] == pytest.approx(WEST[1] + north_km / 111.2)
+    if new >= 10:
+        assert row["spread_km"] == pytest.approx(0.0, abs=1e-9)
+
+    tracks._tracks[0].id = 7
+    detail = tracks.detail(7)
+    assert detail["set_aside_fits"] == set_aside
+    assert len(detail["recent"]) == 20 - set_aside
+    (listed,) = tracks.overview()
+    assert len(listed["fit_offsets_km"]) == 20 - set_aside
+
+
+def test_fits_of_the_new_model_still_join_a_radar_placed_by_the_old():
+    tracks = RadarTracks()
+    model_fits(tracks, 20, 15)
+    assert len(tracks.snapshot()) == 1
+
+
+@pytest.mark.parametrize("changes", [{"la": math.nan}, {"la": 91.0}, {"lo": -181.0}, {"p": 0.0}, {"ts": math.inf}, {"ls": math.nan}, {"hk": -1.0}, {"mv": 0}])
 def test_an_impossible_fit_is_refused(changes):
     tracks = RadarTracks()
     with pytest.raises(ValueError):
