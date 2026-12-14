@@ -1,0 +1,59 @@
+.field {
+  width: min(100%, 720px);
+  margin-inline: auto;
+  min-width: 0;
+}
+.layers {
+  position: relative;
+  background: #0b0f15;
+  border: 1px solid #283543;
+  border-radius: 8px;
+  aspect-ratio: 1;
+}
+.layers canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+.layers canvas:active {
+  cursor: grabbing;
+}
+.layers canvas + canvas {
+  pointer-events: none;
+}
+.controls {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  display: flex;
+  gap: 4px;
+}
+.controls button {
+  background: #161e28;
+  border: 1px solid #344459;
+  color: #d8e5f3;
+  border-radius: 5px;
+  font-size: 0.8rem;
+  min-width: 30px;
+  min-height: 30px;
+  cursor: pointer;
+}
+.controls button:disabled {
+  opacity: 0.5;
+}
+.controls button:hover:enabled {
+  border-color: #79c0ff;
+}
+.legend {
+  color: var(--radar-text-secondary);
+  font-size: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.2rem 0.85rem;
+  margin-top: 0.45rem;
+  text-align: center;
+}

@@ -13,16 +13,12 @@ import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import RadarOverview from '../components/RadarOverview'
-import { attributeReply, beamBearingDeg, burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
+import PositionVerification from '../components/PositionVerification'
+import { burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
-import { selectTimingEventWindow, useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
-import {
-  MESSAGE_FIELD_RENDER_HOLDBACK_US,
-  selectMessageFieldEvents,
-} from '../utils/messageField'
-import { destinationPoint } from '../utils/geo'
+import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
 import {
   humanizeSyncReason,
@@ -68,12 +64,7 @@ const CHART_MIN_BURST_POINTS = 480
 const CHART_MAX_BURST_POINTS = 2400
 const CHART_MIN_DF11_POINTS = 240
 const CHART_MAX_DF11_POINTS = 1200
-const POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG = 6
-const RADAR_FIELD_PERSISTENCE_US = 3_000_000
 const RADAR_FIELD_BUFFER_MAX = 60_000
-const RADAR_FIELD_AXIS_HEADROOM = 1.08
-const RADAR_FIELD_AXIS_SHRINK_HOLD_MS = 45_000
-const RADAR_FIELD_AXIS_SHRINK_TIME_CONSTANT_MS = 12_000
 const BURST_SYNC_VIEW_MODE_RESIDUALS = 'burst_sync_residuals'
 const BURST_SYNC_VIEW_MODE_LEGACY = 'legacy_live_df_alignment'
 const BURST_SYNC_VIEW_MODE_HISTOGRAM = 'burst_interval_histogram'
@@ -363,30 +354,6 @@ function useRadarLiveStream() {
   return { rows }
 }
 
-function smoothAxisMax(nextTarget, axisState, nowMs) {
-  const safeTarget = Math.max(1, nextTarget)
-  if (!axisState || !Number.isFinite(axisState.value) || axisState.value <= 0) {
-    return { value: safeTarget, belowSinceMs: null, lastSampleMs: nowMs }
-  }
-
-  const previousValue = axisState.value
-  const lastSampleMs = Number.isFinite(axisState.lastSampleMs) ? axisState.lastSampleMs : nowMs
-
-  if (safeTarget >= previousValue) {
-    return { value: safeTarget, belowSinceMs: null, lastSampleMs: nowMs }
-  }
-
-  const belowSinceMs = Number.isFinite(axisState.belowSinceMs) ? axisState.belowSinceMs : nowMs
-  if (nowMs - belowSinceMs < RADAR_FIELD_AXIS_SHRINK_HOLD_MS) {
-    return { value: previousValue, belowSinceMs, lastSampleMs: nowMs }
-  }
-
-  const deltaMs = Math.max(0, nowMs - lastSampleMs)
-  const shrinkFraction = 1 - Math.exp(-deltaMs / RADAR_FIELD_AXIS_SHRINK_TIME_CONSTANT_MS)
-  const nextValue = previousValue - (previousValue - safeTarget) * shrinkFraction
-  return { value: nextValue, belowSinceMs, lastSampleMs: nowMs }
-}
-
 function useRadarStatus() {
   const [receiverPosition, setReceiverPosition] = useState(null)
   const [eventLosses, setEventLosses] = useState(null)
@@ -458,7 +425,10 @@ function useSweepFrames(iid) {
 function useCodeRadars(iid) {
   const { radars, failed, loadedAt } = useRadarTracks()
   return useMemo(() => ({
-    timedSite: timedRadarSite(radars, iid), radars: codeRadars(radars, iid), loaded: radars != null, failed, loadedAt,
+    timedSite: timedRadarSite(radars, iid),
+    radars: codeRadars(radars, iid),
+    confirmedCount: radars?.filter(row => row.iid === iid && row.confirmed).length ?? 0,
+    loaded: radars != null, failed, loadedAt,
   }), [radars, iid, failed, loadedAt])
 }
 
@@ -1692,7 +1662,6 @@ function OperatorRadarSummary({
   radarList = { loaded: true, failed: false, loadedAt: null },
   syncSnapshot,
   syncFeedStatus,
-  onOpenActions,
 }) {
   const syncState = selectCurrentSyncState(syncSnapshot)
   const operationalBlocker = formatOperationalBlocker(syncState)
@@ -1731,72 +1700,24 @@ function OperatorRadarSummary({
     : phaseAuthority === 'go_runtime' ? 'Beam synced'
       : phaseAuthority === 'holdover' ? 'Beam phase holdover'
         : retainedRate ? 'Awaiting beam sync' : 'Phase unavailable for localisation'
-  const blockerTitle = operational ? 'Operational' : operationalBlocker.title
-  const blockerExplanation = operational
-    ? 'Maintained Go sync is active and available to the radar pipeline.'
-    : operationalBlocker.explanation
-
   return (
-    <section className={`${styles.card} ${styles.operatorOverview}`} data-view="operator-workspace">
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>Radar overview</div>
-          <div className={styles.sectionLead}>
-            Operational trust, location, timing authority, freshness, and the primary blocker.
-          </div>
-        </div>
-        <button type="button" className={styles.actionsButton} onClick={onOpenActions}>
-          Actions
-        </button>
+    <header className={styles.verificationHeader} data-view="operator-workspace">
+      <div className={styles.verificationLine}>
+        <h3 className={styles.cardTitle}>Position Verification</h3>
+        <strong className={styles.operatorSummaryValue} data-status={usabilityStatus}>{usabilityLabel}</strong>
+        <span>{syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}</span>
+        <span>{displayedPeriod != null ? `${Number(displayedPeriod).toFixed(4)} s` : 'Period unavailable'}{retainedRate && ' (retained)'}</span>
+        {hasQuality && <span>{qualityPct}% coherent</span>}
+        <span>{phaseLabel}</span>
       </div>
-      <div className={styles.operatorSummary}>
-        <div className={styles.operatorSummaryCard}>
-          <div className={styles.operatorSummaryLabel}>Usability</div>
-          <div className={styles.operatorSummaryValue} data-status={usabilityStatus}>{usabilityLabel}</div>
-          <div className={styles.operatorSummaryDetail}>
-            {syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}
-          </div>
-        </div>
-        <div className={styles.operatorSummaryCard}>
-          <div className={styles.operatorSummaryLabel}>Timing measures from</div>
-          <div className={styles.operatorSummaryValue}>
-            {timingSourceLabel(timedSite, radarList)}
-          </div>
-          {radarList.loaded && radarList.failed && (
-            <div className={styles.operatorSummaryDetail}>
-              {`The list of radars could not be refreshed; this is as read at ${new Date(radarList.loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`}
-            </div>
-          )}
-          {timedSite?.overrideKm != null && (
-            <div className={styles.operatorSummaryDetail}>
-              {`Its fits sit ${timedSite.overrideKm.toFixed(1)} km from its pin, far beyond their spread: check the pin.`}
-            </div>
-          )}
-          <div className={styles.operatorSummaryDetail}>
-            {'Aircraft positions use '}
-            {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'no site yet'}
-            {hasLocation ? ` (${sourceLabel.toLowerCase()}` : ''}
-            {hasLocation ? ')' : ''}
-          </div>
-        </div>
-        <div className={`${styles.operatorSummaryCard} ${styles.operatorBlockerCard}`}>
-          <div className={styles.operatorSummaryLabel}>Primary reason</div>
-          <div className={styles.operatorSummaryValue}>{blockerTitle}</div>
-          <div className={styles.operatorSummaryDetail}>{blockerExplanation}</div>
-        </div>
-        <div className={styles.operatorSummaryCard}>
-          <div className={styles.operatorSummaryLabel}>Timing &amp; phase</div>
-          <div className={styles.operatorSummaryValue}>
-            {displayedPeriod != null ? `${Number(displayedPeriod).toFixed(4)}s` : 'Period unavailable'}
-          </div>
-          <div className={styles.operatorSummaryDetail}>
-            {retainedRate ? 'Verified period retained · ' : ''}
-            {hasQuality ? `${qualityPct}% coherent · ` : ''}
-            {phaseLabel}
-          </div>
-        </div>
-      </div>
-    </section>
+      <details>
+        <summary>Timing measures from · {timingSourceLabel(timedSite, radarList)}</summary>
+        Aircraft positions use {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)} (${sourceLabel})` : 'no site yet'}
+      </details>
+      {!operational && <div role="status"><strong>{operationalBlocker.title}</strong> · {operationalBlocker.explanation}</div>}
+      {radarList.failed && <div role="status">Radar list unavailable. {radarList.loaded && `Last read at ${new Date(radarList.loadedAt).toLocaleTimeString()}.`}</div>}
+      {timedSite?.overrideKm != null && <div role="status">Fits are {timedSite.overrideKm.toFixed(1)} km from the pin. Check the pin.</div>}
+    </header>
   )
 }
 
@@ -3410,305 +3331,16 @@ function RotationAlignmentPanel({
   )
 }
 
-// Bearing from (lat1,lon1) to (lat2,lon2) in degrees (0=N, CW)
-function bearing(lat1, lon1, lat2, lon2) {
-  const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180
-  const Δλ = (lon2 - lon1) * Math.PI / 180
-  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ)
-  const y = Math.sin(Δλ) * Math.cos(φ2)
-  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360
-}
-
-function haversineNm(lat1, lon1, lat2, lon2) {
-  const R_M = 6371000
-  const φ1 = lat1 * Math.PI / 180
-  const φ2 = lat2 * Math.PI / 180
-  const Δφ = (lat2 - lat1) * Math.PI / 180
-  const Δλ = (lon2 - lon1) * Math.PI / 180
-  const a = Math.sin(Δφ / 2) ** 2 + Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) ** 2
-  const d = 2 * R_M * Math.asin(Math.sqrt(a))
-  return d / 1852
-}
-
-// Every confirmed radar on the code, each at its place with its own beam, over the live DF11
-// replies around the receiver. A reply takes the colour of the radar whose beam pointed at the
-// aircraft when it arrived (within POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG); grey if none did.
-function ReceiverCentredRadarField({
-  iid,
-  radars,
-  receiverPos,
-  timingView,
-}) {
-  const canvasRef = useRef(null)
-  const rafRef = useRef(null)
-  const rangeAxisMaxRef = useRef(null)
-  const displayNowUsRef = useRef(0)
-  const displayNowWallRef = useRef(performance.now())
-  const lastDrawMsRef = useRef(0)
-  const canvasSizeRef = useRef({ width: 0, height: 0 })
-
-  useEffect(() => {
-    const packetNowUs = Number(timingView?.nowUs ?? 0)
-    const wallNowMs = performance.now()
-    const projectedDisplayNowUs = displayNowUsRef.current > 0
-      ? displayNowUsRef.current + Math.max(0, wallNowMs - displayNowWallRef.current) * 1000
-      : packetNowUs
-    displayNowUsRef.current = Math.max(projectedDisplayNowUs, packetNowUs)
-    displayNowWallRef.current = wallNowMs
-  }, [timingView?.nowUs])
-
-  useEffect(() => {
-    rangeAxisMaxRef.current = null
-  }, [iid])
-
-  const receiverLat = receiverPos?.lat
-  const receiverLon = receiverPos?.lon
-  const hasReceiver = [receiverLat, receiverLon].every(Number.isFinite)
-  const codeRadarList = useMemo(() => radars ?? [], [radars])
-  const beamCount = codeRadarList.filter(radar => radar.beam?.usable).length
-  const radarFieldEvents = useMemo(() => {
-    const events = selectMessageFieldEvents({
-      events: timingView?.events ?? [],
-      renderNowUs: Number(timingView?.nowUs ?? 0),
-      persistenceUs: RADAR_FIELD_PERSISTENCE_US + MESSAGE_FIELD_RENDER_HOLDBACK_US,
-      trafficFilter: 'df_surveillance',
-      iidFilter: iid == null ? 'all' : iid,
-    }).filter(ev => Number.isFinite(ev.bearing_deg) && Number.isFinite(ev.range_nm))
-    if (!hasReceiver) return events.map(event => ({ ...event, radarIndex: null }))
-    return events.map(event => {
-      const aircraft = destinationPoint(receiverLat, receiverLon, event.bearing_deg, event.range_nm)
-      const match = attributeReply(codeRadarList, aircraft, event.arrival_us, POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG)
-      return { ...event, radarIndex: match?.index ?? null }
-    })
-  }, [codeRadarList, hasReceiver, iid, receiverLat, receiverLon, timingView?.events, timingView?.nowUs])
-  const repliesByRadar = useMemo(() => {
-    const counts = codeRadarList.map(() => 0)
-    let unmatched = 0
-    for (const ev of radarFieldEvents) {
-      if (ev.radarIndex == null) unmatched += 1
-      else counts[ev.radarIndex] += 1
-    }
-    return { counts, unmatched }
-  }, [codeRadarList, radarFieldEvents])
-
-  useEffect(() => {
-    const draw = () => {
-      rafRef.current = requestAnimationFrame(draw)
-      const canvas = canvasRef.current
-      if (!canvas || document.hidden) return
-      const frameNowMs = performance.now()
-      if ((frameNowMs - lastDrawMsRef.current) < 50) return
-      lastDrawMsRef.current = frameNowMs
-
-      const width = canvas.offsetWidth || 720
-      const height = canvas.offsetHeight || 720
-      if (canvasSizeRef.current.width !== width || canvasSizeRef.current.height !== height) {
-        canvas.width = width
-        canvas.height = height
-        canvasSizeRef.current = { width, height }
-      }
-      const ctx = canvas.getContext('2d')
-      const interpUs = Math.max(0, frameNowMs - displayNowWallRef.current) * 1000
-      const liveClockUs = Math.max(0, displayNowUsRef.current + interpUs)
-      const renderNowUs = Math.max(0, liveClockUs - MESSAGE_FIELD_RENDER_HOLDBACK_US)
-      const rawCutoffUs = Math.max(0, renderNowUs - RADAR_FIELD_PERSISTENCE_US)
-      const rawEvents = []
-      for (let index = radarFieldEvents.length - 1; index >= 0; index -= 1) {
-        const ev = radarFieldEvents[index]
-        if (ev.arrival_us > renderNowUs) continue
-        if (ev.arrival_us < rawCutoffUs) break
-        rawEvents.push(ev)
-      }
-
-      ctx.fillStyle = '#0b0c10'
-      ctx.fillRect(0, 0, width, height)
-
-      const left = 18
-      const top = 18
-      const right = 18
-      const bottom = 28
-      const plotW = Math.max(80, width - left - right)
-      const plotH = Math.max(80, height - top - bottom)
-      const cx = left + plotW / 2
-      const cy = top + plotH / 2
-      const radius = Math.min(plotW / 2 - 8, plotH / 2 - 8)
-
-      ctx.fillStyle = '#8b949e'
-      ctx.font = '10px monospace'
-
-      const rawMaxRange = rawEvents.reduce((max, ev) => Math.max(max, ev.range_nm ?? 0), 0)
-      const targetRangeMax = Math.max(50, Math.max(rawMaxRange, 1) * RADAR_FIELD_AXIS_HEADROOM)
-      const nextRangeState = smoothAxisMax(targetRangeMax, rangeAxisMaxRef.current, frameNowMs)
-      rangeAxisMaxRef.current = nextRangeState
-      const maxRangeNm = nextRangeState.value
-
-      ctx.strokeStyle = '#21262d'
-      ctx.lineWidth = 1
-      for (let ring = 0.25; ring <= 1.0; ring += 0.25) {
-        ctx.beginPath()
-        ctx.arc(cx, cy, radius * ring, 0, Math.PI * 2)
-        ctx.stroke()
-        const ringRange = maxRangeNm * ring
-        ctx.textAlign = 'left'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(`${ringRange.toFixed(ringRange >= 10 ? 0 : 1)} nm`, cx + 8, cy - radius * ring)
-      }
-      for (const deg of [0, 45, 90, 135, 180, 225, 270, 315]) {
-        const rad = (deg - 90) * Math.PI / 180
-        ctx.beginPath()
-        ctx.moveTo(cx, cy)
-        ctx.lineTo(cx + Math.cos(rad) * radius, cy + Math.sin(rad) * radius)
-        ctx.stroke()
-      }
-
-      // Each radar's beam starts at its true place, which can lie off the plot; the marker is
-      // kept on the plot's edge then, hollow.
-      const markers = []
-      if (hasReceiver) {
-        for (const radar of codeRadarList) {
-          const theta = (bearing(receiverLat, receiverLon, radar.lat, radar.lon) - 90) * Math.PI / 180
-          const r = (haversineNm(receiverLat, receiverLon, radar.lat, radar.lon) / Math.max(1e-6, maxRangeNm)) * radius
-          const origin = { x: cx + Math.cos(theta) * r, y: cy + Math.sin(theta) * r }
-          const shownR = Math.min(r, radius)
-          markers.push({ radar, beyond: r > radius, x: cx + Math.cos(theta) * shownR, y: cy + Math.sin(theta) * shownR })
-          const beamDeg = beamBearingDeg(radar.beam, renderNowUs)
-          if (beamDeg == null) continue
-          const sweepRad = (beamDeg - 90) * Math.PI / 180
-          const beamLength = Math.max(width, height) * 1.8 + r
-          const trailRad = 4 * Math.PI / 180
-          ctx.globalAlpha = radar.beam.usable ? 0.12 : 0.05
-          ctx.beginPath()
-          ctx.moveTo(origin.x, origin.y)
-          ctx.lineTo(origin.x + Math.cos(sweepRad - trailRad) * beamLength, origin.y + Math.sin(sweepRad - trailRad) * beamLength)
-          ctx.lineTo(origin.x + Math.cos(sweepRad + trailRad) * beamLength, origin.y + Math.sin(sweepRad + trailRad) * beamLength)
-          ctx.closePath()
-          ctx.fillStyle = radar.colour
-          ctx.fill()
-          ctx.globalAlpha = radar.beam.usable ? 0.8 : 0.35
-          ctx.setLineDash(radar.beam.usable ? [] : [6, 6])
-          ctx.beginPath()
-          ctx.moveTo(origin.x, origin.y)
-          ctx.lineTo(origin.x + Math.cos(sweepRad) * beamLength, origin.y + Math.sin(sweepRad) * beamLength)
-          ctx.strokeStyle = radar.colour
-          ctx.lineWidth = 1.5
-          ctx.stroke()
-          ctx.setLineDash([])
-          ctx.globalAlpha = 1
-        }
-      }
-
-      for (const ev of rawEvents) {
-        const r = (ev.range_nm / Math.max(1e-6, maxRangeNm)) * radius
-        const theta = (ev.bearing_deg - 90) * Math.PI / 180
-        const x = cx + Math.cos(theta) * r
-        const y = cy + Math.sin(theta) * r
-        const ageRatio = (renderNowUs - ev.arrival_us) / Math.max(1, RADAR_FIELD_PERSISTENCE_US)
-        ctx.globalAlpha = 0.18 + (1 - Math.min(1, ageRatio)) * 0.8
-        ctx.fillStyle = ev.radarIndex == null ? '#8b949e' : codeRadarList[ev.radarIndex].colour
-        const size = ev.msg_len >= 14 ? 3.5 : 2.5
-        ctx.fillRect(x - size / 2, y - size / 2, size, size)
-        ctx.globalAlpha = 1
-      }
-
-      ctx.beginPath()
-      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2)
-      ctx.fillStyle = '#58a6ff'
-      ctx.fill()
-
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      for (const { radar, beyond, x, y } of markers) {
-        ctx.beginPath()
-        ctx.arc(x, y, 5, 0, Math.PI * 2)
-        ctx.strokeStyle = radar.colour
-        ctx.fillStyle = radar.colour
-        ctx.lineWidth = 2
-        if (beyond) ctx.stroke()
-        else ctx.fill()
-        ctx.fillStyle = '#c9d1d9'
-        ctx.fillText(radar.label, x + 8, y)
-      }
-
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'alphabetic'
-      ctx.fillStyle = '#8b949e'
-      ctx.fillText('Receiver-centred DF11 field', left, height - 12)
-      ctx.textAlign = 'right'
-      ctx.fillText(`${rawEvents.length} raw DF11`, width - 12, height - 12)
-    }
-
-    rafRef.current = requestAnimationFrame(draw)
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
-    }
-  }, [codeRadarList, hasReceiver, radarFieldEvents, receiverLat, receiverLon])
-
-  const syncLabel = (
-    <span style={{ color: beamCount > 0 ? '#3fb950' : '#d29922', marginLeft: '0.6rem', fontSize: '0.82rem' }}>
-      {codeRadarList.length === 0 ? 'no confirmed radar' : `${beamCount} of ${codeRadarList.length} radars synced`}
-    </span>
-  )
-
-  return (
-    <section className={styles.card}>
-      <div className={styles.cardHeader}>
-        <div>
-          <div className={styles.cardTitle}>
-            Position Verification{syncLabel}
-          </div>
-          <div className={styles.sectionLead}>
-            {`Every radar on code ${codeName(iid)} with its own beam. Each DF11 reply takes the colour of the radar whose beam pointed at the aircraft within ${POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG}° when it arrived; grey if none did.`}
-          </div>
-        </div>
-        <div className={styles.metricRow}>
-          <span className={styles.metricPill}>
-            Raw DF11 <span className={styles.metricValue}>{radarFieldEvents.length}</span>
-          </span>
-          <span className={styles.metricPill}>
-            Radars <span className={styles.metricValue}>{codeRadarList.length}</span>
-          </span>
-          <span className={styles.metricPill}>
-            Refresh <span className={styles.metricValue}>{timingView?.nowUs ? 'live stream' : 'connecting'}</span>
-          </span>
-        </div>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'center', padding: '0.5rem 0' }}>
-        <canvas
-          ref={canvasRef}
-          width={720}
-          height={720}
-          style={{ borderRadius: '4px', background: '#0b0c10', width: '100%', maxWidth: '720px', aspectRatio: '1 / 1' }}
-        />
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '0.45rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
-        {codeRadarList.map((radar, index) => (
-          <span key={radar.id ?? radar.label} className={styles.legendChip} title={radar.beam ? (radar.beam.usable ? 'Synced' : 'Sync not usable: beam dashed, no replies given to it') : 'No sync from the worker lately: no beam'}>
-            <span style={{ ...legendDotStyle, background: radar.colour }} />
-            {`Radar ${radar.label} · ${radar.periodS?.toFixed(3) ?? '?'} s · ${radar.placeSource === 'pin' ? 'pin' : 'fitted place'}${radar.timing ? ' · timing' : ''}${radar.beam?.usable ? '' : radar.beam ? ' · not synced' : ' · no sync'} · ${repliesByRadar.counts[index]}`}
-          </span>
-        ))}
-        <span className={styles.legendChip}>
-          <span style={{ ...legendDotStyle, background: '#8b949e' }} />
-          {`No radar's beam · ${repliesByRadar.unmatched}`}
-        </span>
-      </div>
-      <div style={{ fontSize: '0.72rem', color: '#8b949e', textAlign: 'center', marginTop: '0.25rem' }}>
-        Receiver shown in blue; each radar at its pin, or its fitted place where it has no pin or the fits override it.
-        A radar beyond the plot is drawn hollow on its edge, and its beam still comes from its true place.
-        Counts are replies in the last {RADAR_FIELD_PERSISTENCE_US / 1e6} s.
-      </div>
-    </section>
-  )
-}
-
 const MemoCodesPanel = memo(CodesPanel)
 const MemoRadarListPanel = memo(RadarListPanel)
 const MemoRotationAlignmentPanel = memo(RotationAlignmentPanel)
-const MemoReceiverCentredRadarField = memo(ReceiverCentredRadarField)
 const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
 
 function RadarTimingPanels({
   iid,
+  header,
+  modelsAvailable,
+  confirmedCount,
   selectedIcao,
   onSelectIcao,
   syncSnapshot,
@@ -3722,24 +3354,26 @@ function RadarTimingPanels({
     enabled: iid != null,
     iid,
     df11Only: true,
+    messageField: true,
     debugLabel: 'radar_page_df11',
   })
-  const timingView = useTimingEventBuffer(
-    timingPacket,
-    RADAR_FIELD_PERSISTENCE_US,
-    RADAR_FIELD_BUFFER_MAX,
-  )
-  const radarFieldTimingView = useMemo(
-    () => selectTimingEventWindow(
-      timingView,
-      RADAR_FIELD_PERSISTENCE_US + MESSAGE_FIELD_RENDER_HOLDBACK_US,
-      0,
-    ),
-    [timingView],
-  )
+  const timingView = useTimingEventBuffer(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX)
 
   return (
     <>
+      <section className={styles.card} data-slot="position-verification">
+        {header}
+        <PositionVerification
+          key={timingView.epoch ?? iid}
+          iid={iid}
+          radars={codeRadars}
+          modelsAvailable={modelsAvailable}
+          confirmedCount={confirmedCount}
+          receiver={receiverPosition}
+          view={timingView}
+          capacity={RADAR_FIELD_BUFFER_MAX}
+        />
+      </section>
       <div data-slot="rotation-alignment">
         <MemoRotationAlignmentPanel
           iid={iid}
@@ -3751,15 +3385,6 @@ function RadarTimingPanels({
           timingNowUs={timingView.nowUs}
           codeRadars={codeRadars}
           debugMode={debugMode}
-        />
-      </div>
-
-      <div data-slot="position-verification">
-        <MemoReceiverCentredRadarField
-          iid={iid}
-          radars={codeRadars}
-          receiverPos={receiverPosition}
-          timingView={radarFieldTimingView}
         />
       </div>
     </>
@@ -3775,9 +3400,11 @@ function SelectedIidWorkspace({
   debugMode = false,
 }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
-  const [actionsOpen, setActionsOpen] = useState(false)
   const sharedSweepFrames = useSweepFrames(iid)
-  const { timedSite, radars: codeRadarList, loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt } = useCodeRadars(iid)
+  const {
+    timedSite, radars: codeRadarList, confirmedCount,
+    loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
+  } = useCodeRadars(iid)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
     iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
@@ -3791,10 +3418,6 @@ function SelectedIidWorkspace({
     'recorded',
   )
 
-  const handleCloseActions = useCallback(() => {
-    setActionsOpen(false)
-  }, [])
-
   return (
     <div className={styles.workspaceGrid}>
       {selectedRow == null && (
@@ -3803,16 +3426,28 @@ function SelectedIidWorkspace({
           <span>It may have gone quiet. What follows is as it was last seen; choose another code in the Codes table to move on.</span>
         </div>
       )}
-      <div data-slot="operator-summary">
-        <OperatorRadarSummary
-          selectedRow={selectedRow}
-          timedSite={timedSite?.site ?? null}
-          radarList={{ loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt }}
-          syncSnapshot={syncSnapshot}
-          syncFeedStatus={syncFeedStatus}
-          onOpenActions={() => setActionsOpen(true)}
-        />
-      </div>
+      <MemoRadarTimingPanels
+        iid={iid}
+        confirmedCount={confirmedCount}
+        modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
+        header={(
+          <OperatorRadarSummary
+            selectedRow={selectedRow}
+            timedSite={timedSite?.site ?? null}
+            radarList={{ loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt }}
+            syncSnapshot={syncSnapshot}
+            syncFeedStatus={syncFeedStatus}
+          />
+        )}
+        selectedIcao={selectedIcao}
+        onSelectIcao={setSelectedIcao}
+        syncSnapshot={syncSnapshot}
+        chartHistory={chartHistory}
+        syncFeedStatus={syncFeedStatus}
+        codeRadars={codeRadarList}
+        receiverPosition={receiverPosition}
+        debugMode={debugMode}
+      />
 
       <div data-slot="sweep-frames">
         <SweepResidualPanel
@@ -3824,30 +3459,12 @@ function SelectedIidWorkspace({
         />
       </div>
 
-      <MemoRadarTimingPanels
-        iid={iid}
-        selectedIcao={selectedIcao}
-        onSelectIcao={setSelectedIcao}
-        syncSnapshot={syncSnapshot}
-        chartHistory={chartHistory}
-        syncFeedStatus={syncFeedStatus}
-        codeRadars={codeRadarList}
-        receiverPosition={receiverPosition}
-        debugMode={debugMode}
-      />
-
       {debugMode && (
         <div data-slot="diagnostics">
           <MemoRadarEndpointDiagnostics iid={iid} />
         </div>
       )}
 
-      <RadarActionsModal
-        open={actionsOpen}
-        onClose={handleCloseActions}
-        iid={iid}
-        unresolvableReason={selectedRow?.unresolvable_reason ?? null}
-      />
     </div>
   )
 }
@@ -3855,24 +3472,34 @@ function SelectedIidWorkspace({
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
 // Jumps between the page's sections without losing the selected code: the Codes table, the
-// Radars map and list, and the selected code's timing overview. The page never moves on its
+// Radars map and list, and the selected code's verification panel. The page never moves on its
 // own when something is selected; these do it on request.
-const SECTIONS = [['overview', 'Overview'], ['codes', 'Codes'], ['radar-list', 'Radars'], ['operator-summary', 'Timing overview']]
+const SECTIONS = [['overview', 'Overview'], ['codes', 'Codes'], ['radar-list', 'Radars'], ['position-verification', 'Verification']]
 
-function SelectionBar({ iid, live }) {
+function SelectionBar({ iid, live, reason }) {
+  const [open, setOpen] = useState(false)
+  const trigger = useRef(null)
+  const close = useCallback(() => {
+    setOpen(false)
+    trigger.current?.focus()
+  }, [])
   const jump = slot => document.querySelector(`[data-slot="${slot}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   return (
-    <nav className={styles.selectionBar} aria-label="Radar page sections">
-      <span>
-        <strong title={codeTitle(iid)}>{`Code ${codeName(iid)}`}</strong>
-        <span className={styles.selectionBarMuted}>{live ? ' selected' : ' selected · no live timing now'}</span>
-      </span>
-      <span className={styles.selectionBarLinks}>
-        {SECTIONS.map(([slot, label]) => (
-          <button key={slot} type="button" onClick={() => jump(slot)}>{label}</button>
-        ))}
-      </span>
-    </nav>
+    <>
+      <nav className={styles.selectionBar} aria-label="Radar page sections">
+        <span>
+          <strong title={codeTitle(iid)}>{`Code ${codeName(iid)}`}</strong>
+          <span className={styles.selectionBarMuted}>{live ? ' selected' : ' selected · no live timing now'}</span>
+        </span>
+        <button ref={trigger} type="button" className={styles.actionsButton} aria-haspopup="dialog" onClick={() => setOpen(true)}>Actions</button>
+        <span className={styles.selectionBarLinks}>
+          {SECTIONS.map(([slot, label]) => (
+            <button key={slot} type="button" onClick={() => jump(slot)}>{label}</button>
+          ))}
+        </span>
+      </nav>
+      <RadarActionsModal open={open} onClose={close} iid={iid} unresolvableReason={reason} />
+    </>
   )
 }
 
@@ -3910,7 +3537,7 @@ export default function RadarPage({ debugMode = false }) {
           </div>
         )}
         <EventLossNotice losses={eventLosses} />
-        {selectedIid != null && <SelectionBar iid={selectedIid} live={selectedRow != null} />}
+        {selectedIid != null && <SelectionBar key={`selection-${selectedIid}`} reason={selectedRow?.unresolvable_reason} iid={selectedIid} live={selectedRow != null} />}
         <div data-slot="overview">
           <RadarOverview onOpenRadar={handleOpenRadar} />
         </div>
@@ -3923,7 +3550,7 @@ export default function RadarPage({ debugMode = false }) {
 
         {selectedIid != null && (
           <MemoSelectedIidWorkspace
-            key={selectedIid}
+            key={`workspace-${selectedIid}`}
             iid={selectedIid}
             selectedRow={selectedRow}
             receiverPosition={receiverPosition}

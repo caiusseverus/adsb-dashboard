@@ -14,7 +14,7 @@ function sourceSlice(source, startMarker, endMarker) {
 }
 
 test('all-IID HTTP transport is a guarded stale-stream fallback', () => {
-  const liveHook = sourceSlice(radarPage, 'function useRadarLiveStream()', 'function smoothAxisMax(')
+  const liveHook = sourceSlice(radarPage, 'function useRadarLiveStream()', 'function useRadarStatus(')
   assert.match(liveHook, /\/api\/radar\/live\/latest/)
   assert.doesNotMatch(liveHook, /\/api\/radar\/iids\?window_s=/)
   assert.match(liveHook, /msg\.type === 'radar_live_heartbeat'/)
@@ -31,7 +31,7 @@ test('all-IID HTTP transport is a guarded stale-stream fallback', () => {
 })
 
 test('current authority and chart history have separate canonical sources', () => {
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
   const syncMode = sourceSlice(radarPage, 'function SyncModeStatusPanel(', 'function PhaseAnchorPanel(')
   const phasePanel = sourceSlice(radarPage, 'function PhaseAnchorPanel(', 'function RotationAlignmentPanel(')
   const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
@@ -72,11 +72,11 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   const timingPanels = sourceSlice(radarPage, 'function RadarTimingPanels(', 'const MemoRadarTimingPanels')
   assert.match(timingPanels, /useTimingEventStream/)
   assert.match(timingPanels, /useTimingEventBuffer\(/)
-  assert.match(timingPanels, /selectTimingEventWindow\(/)
+  assert.match(timingPanels, /useTimingEventBuffer\(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX\)/)
   assert.match(timingPanels, /timingNowUs=\{timingView\.nowUs\}/)
-  assert.match(timingPanels, /timingView=\{radarFieldTimingView\}/)
+  assert.match(timingPanels, /view=\{timingView\}/)
   assert.match(timingPanels, /<MemoRotationAlignmentPanel/)
-  assert.match(timingPanels, /<MemoReceiverCentredRadarField/)
+  assert.match(timingPanels, /<PositionVerification/)
   assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips/)
   assert.doesNotMatch(timingPanels, /<MemoEvidenceMapPanel/)
 
@@ -89,8 +89,8 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
 
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
-  const radarField = sourceSlice(radarPage, 'function ReceiverCentredRadarField(', 'const MemoCodesPanel')
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
+  const radarField = readFileSync(new URL('../components/PositionVerification.jsx', import.meta.url), 'utf8')
   assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
@@ -133,7 +133,7 @@ test('dead radar panels and their private polling paths stay removed', () => {
 })
 
 test('residual histories use one bounded view model and canvas point layers', () => {
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', '// Bearing from')
+  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
   assert.match(alignment, /buildResidualChartViewModel\(/)
   assert.match(alignment, /downsampleScatterByPixel\(/)
   assert.doesNotMatch(alignment, /setRecordedEventBuffer/)

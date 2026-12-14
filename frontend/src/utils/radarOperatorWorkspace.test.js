@@ -23,14 +23,14 @@ const phaseAnchor = radarPage.slice(
   radarPage.indexOf('function OperatorRadarSummary('),
 )
 
-test('radar overview provides prioritized operator answers', () => {
+test('verification header provides prioritized operator answers', () => {
   assert.match(radarPage, /useState\(RADAR_WORKSPACE_OPERATOR\)/)
   assert.match(operatorSummary, /data-view="operator-workspace"/)
-  assert.match(operatorSummary, />Usability</)
-  assert.match(operatorSummary, />Timing measures from</)
+  assert.match(operatorSummary, /usabilityLabel/)
+  assert.match(operatorSummary, />Timing measures from/)
   assert.match(operatorSummary, /Aircraft positions use /)
-  assert.match(operatorSummary, />Primary reason</)
-  assert.match(operatorSummary, />Timing &amp; phase</)
+  assert.match(operatorSummary, /operationalBlocker.title/)
+  assert.match(operatorSummary, /phaseLabel/)
   assert.match(operatorSummary, /go_operational_active === true/)
   assert.doesNotMatch(operatorSummary, /Raw diagnostics/)
   assert.doesNotMatch(operatorSummary, /candidate/i)
@@ -58,10 +58,10 @@ test('diagnostic-only controls and panels require explicit debug mode', () => {
 test('expert controls live in one accessible actions modal', () => {
   const alignment = radarPage.slice(
     radarPage.indexOf('function RotationAlignmentPanel('),
-    radarPage.indexOf('// Bearing from'),
+    radarPage.indexOf('const MemoCodesPanel'),
   )
 
-  assert.match(operatorSummary, /className=\{styles\.actionsButton\}[\s\S]*Actions/)
+  assert.match(radarPage, /function SelectionBar[\s\S]*className=\{styles\.actionsButton\}[\s\S]*Actions/)
   assert.match(actionsModal, /role="dialog"/)
   assert.match(actionsModal, /aria-modal="true"/)
   assert.match(actionsModal, /event\.key === 'Escape'/)
@@ -82,7 +82,7 @@ test('expert controls live in one accessible actions modal', () => {
 test('workspace uses a responsive semantic layout without duplicate IID controls', () => {
   const alignment = radarPage.slice(
     radarPage.indexOf('function RotationAlignmentPanel('),
-    radarPage.indexOf('// Bearing from'),
+    radarPage.indexOf('const MemoCodesPanel'),
   )
   const controller = radarPage.slice(
     radarPage.indexOf('function SelectedIidWorkspace('),
@@ -90,13 +90,14 @@ test('workspace uses a responsive semantic layout without duplicate IID controls
   )
 
   assert.match(controller, /className=\{styles\.workspaceGrid\}/)
-  assert.match(controller, /data-slot="operator-summary"[\s\S]*<OperatorRadarSummary/)
+  assert.doesNotMatch(radarPage, /data-slot="operator-summary"/)
+  assert.match(controller, /header=\{\([\s\S]*<OperatorRadarSummary/)
+  assert.match(radarPage, /data-slot="position-verification"[\s\S]*\{header\}[\s\S]*<PositionVerification/)
   assert.doesNotMatch(alignment, /<OperatorRadarSummary/)
   assert.doesNotMatch(alignment, /onSelectIid/)
   assert.doesNotMatch(alignment, /compactSelect/)
 
   for (const area of [
-    '"summary summary"',
     '"verification verification"',
     '"alignment alignment"',
     '"sweeps sweeps"',
@@ -105,7 +106,7 @@ test('workspace uses a responsive semantic layout without duplicate IID controls
     assert.match(radarCss, new RegExp(area))
   }
   assert.match(radarCss, /@media \(max-width: 900px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/)
-  assert.match(radarCss, /"summary"[\s\S]*"verification"[\s\S]*"alignment"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
+  assert.match(radarCss, /"verification"[\s\S]*"alignment"[\s\S]*"sweeps"[\s\S]*"diagnostics"/)
 })
 
 test('charts and controls adapt without nested card scroll regions', () => {
@@ -144,4 +145,9 @@ test('the frame-solver panels and their position polling are gone', () => {
     assert.doesNotMatch(radarPage, new RegExp(`function ${name}\\(`))
   }
   assert.doesNotMatch(radarPage, /\/(?:control|solution-comparison|position-accumulation|fm-location|fm-geometry)\b/)
+})
+
+test('the selection bar and workspace have distinct stable keys on live updates', () => {
+  assert.match(radarPage, /<SelectionBar key=\{`selection-\$\{selectedIid\}`\}/)
+  assert.match(radarPage, /<MemoSelectedIidWorkspace\s+key=\{`workspace-\$\{selectedIid\}`\}/)
 })
