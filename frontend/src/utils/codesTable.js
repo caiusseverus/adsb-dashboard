@@ -28,6 +28,34 @@ export function describePins(code) {
   return { text, tone: off > 0 ? 'warn' : code.pin_checked === code.radars ? 'good' : 'none' }
 }
 
+const RADAR_SYNC_TITLES = {
+  synced: 'its timing is in use',
+  holdover: 'coasting on its last good timing',
+  not_synced: 'it has a timing model but it is not usable now',
+  none: 'no timing model yet',
+}
+
+// The sync of each found radar on the code, as badges: every radar has its own.
+// A code with no found radar shows the code's own timing state instead.
+export function describeRadarSyncs(code) {
+  const syncs = code.radar_syncs || []
+  if (syncs.length === 0) {
+    return [{ key: 'code', ...(TIMING[code.timing] ?? TIMING.none) }]
+  }
+  const follows = code.timing_follows?.id
+  return syncs.map(sync => {
+    const state = TIMING[sync.state] ?? TIMING.none
+    const name = sync.number == null ? `${code.iid}` : `${code.iid}-${sync.number}`
+    return {
+      key: sync.id,
+      tone: state.tone,
+      label: syncs.length > 1 ? `${sync.number ?? '?'} ${state.label}` : state.label,
+      title: `Radar ${name}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
+        + (sync.id === follows ? `. The code's own timing follows it` : ''),
+    }
+  })
+}
+
 export function timingFollows(code) {
   const radar = code.timing_follows
   if (!radar) return null

@@ -45,17 +45,18 @@ def test_quiet_minutes_lower_the_rate_and_old_ones_drop_out():
     assert activity.summary() == {}
 
 
-def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000.0, id=None, spacing=None):
+def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000.0, id=None, spacing=None, sync=None):
     return {
         "id": id, "iid": iid, "number": number, "confirmed": confirmed, "timing": timing,
         "pin": pin, "last_seen": last_seen, "fingerprint": None if spacing is None else {"spacing_ms": spacing},
+        "sync": sync,
     }
 
 
 def test_each_code_summarises_its_radars_and_timing():
     radars = [
-        radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45),
-        radar(14, 2, id=2, timing=True, pin={"agrees": False}, last_seen=1200.0),
+        radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45, sync={"present": True, "usable": False, "holdover": True}),
+        radar(14, 2, id=2, timing=True, pin={"agrees": False}, last_seen=1200.0, sync={"present": True, "usable": True}),
         radar(14, None, confirmed=False, last_seen=1300.0, spacing=2.66),
         radar(20, 1, id=3),
     ]
@@ -73,8 +74,10 @@ def test_each_code_summarises_its_radars_and_timing():
         "iid": 14, "replies_per_min": 120.0, "aircraft": 9, "last_heard": 5.0,
         "radars": 2, "tentative": 1, "pinned": 2, "pin_checked": 1, "last_fit": 1300.0,
         "timing_follows": {"id": 2, "number": 2}, "timing": "synced", "unresolvable_reason": None, "search": None,
+        "radar_syncs": [{"id": 1, "number": 1, "state": "holdover"}, {"id": 2, "number": 2, "state": "synced"}],
         "spacings": [{"id": 1, "number": 1, "spacing_ms": 6.45}],
     }
+    assert rows[20]["radar_syncs"] == [{"id": 3, "number": 1, "state": "none"}]  # no sync from the worker
     assert (rows[20]["timing"], rows[20]["timing_follows"], rows[20]["replies_per_min"]) == ("holdover", None, None)
     assert (rows[33]["timing"], rows[33]["unresolvable_reason"], rows[33]["last_fit"]) == ("none", "too few replies", None)
     assert rows[41]["radars"] == 0
