@@ -249,9 +249,9 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
       )}
       {(() => {
         const evidence = describeFitEvidence(detail)
-        const timing = detail.timing ? `Code ${detail.iid}'s timing measures from ${timingReference(detail).text}.` : `Code ${detail.iid}'s timing follows another radar.`
+        const timing = detail.timing ? `Code ${detail.iid}'s timing measures from ${timingReference(detail).text}.` : `Code ${detail.iid}'s timing does not follow this radar.`
         return (
-          <p className={styles.evidence} title="Recent fits are the ones shown below; spread is half the fits' distance from the fitted place">
+          <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from the fitted place: half lie within it">
             {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}
           </p>
         )

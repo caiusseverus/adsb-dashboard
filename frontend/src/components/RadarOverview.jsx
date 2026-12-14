@@ -39,9 +39,10 @@ export default function RadarOverview({ onOpenRadar }) {
       <div className={pageStyles.overviewStats}>
         <Stat value={summary.codes?.heard} label="codes heard">
           {summary.codes && `${summary.codes.withRadars} with radars found · ${summary.codes.tentativeOnly} with tentative ones only · ${summary.codes.background} with none`}
+          {summary.codes?.silent > 0 && ` · ${summary.codes.silent} more known but not heard in 5 min`}
         </Stat>
         <Stat value={summary.radars?.confirmed} label="confirmed radars">
-          {summary.radars && `plus ${summary.radars.tentative} tentative · ${summary.radars.pinned} pinned, ${summary.radars.pinsAgree} agreeing with their fits`}
+          {summary.radars && `plus ${summary.radars.tentative} tentative · ${summary.radars.pinned} pinned, ${summary.radars.pinsWithin} of them within 5 km of their fitted place${summary.radars.pinsClear ? ` · ${summary.radars.pinsClear} with fits sitting clear of the pin` : ''}`}
         </Stat>
         <Stat value={sync?.locked} label="radars locked to their sweep">
           {sync && Object.entries(sync).filter(([state]) => state !== 'locked').map(([state, n]) => `${n} ${SYNC_LABELS[state]}`).join(' · ')}
@@ -58,11 +59,11 @@ export default function RadarOverview({ onOpenRadar }) {
       {summary.attention.length > 0 && (
         <ul className={pageStyles.attentionList}>
           {summary.attention.map(item => (
-            <li key={`${item.kind}-${item.id}`}>
+            <li key={item.id}>
               <button type="button" onClick={() => onOpenRadar(item)} title={`Open radar ${item.label}${item.note ? ` (${item.note})` : ''} in the Radars panel`}>
                 <strong>{item.label}</strong>{item.note && <span>{` ${item.note}`}</span>}
               </button>
-              <span>{item.text}</span>
+              <span>{item.texts.join(' ')}</span>
             </li>
           ))}
         </ul>

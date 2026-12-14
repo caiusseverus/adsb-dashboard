@@ -21,8 +21,9 @@ export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
 
 // The evidence for a radar's place, in a line: how many fits over how long, how tightly they
 // agree, how far the fitted place is from the pin, and whether the newer fits moved away from the
-// older ones. A shift is reported only when the two halves' medians sit further apart than the
-// spread (half the fits lie within it of the fitted place), which their own scatter rarely does.
+// older ones. The two halves' medians are compared and their separation always given; it is
+// called beyond the spread (the median distance of the fits from the fitted place) only when it
+// is, which their own scatter rarely makes it. Below that the line says so, not "no shift".
 export const SHIFT_MIN_FITS = 6
 const SHIFT_MIN_KM = 0.1
 
@@ -48,9 +49,12 @@ export function describeFitEvidence(detail) {
     const [oldEast, oldNorth] = centre(fits.slice(0, half))
     const [newEast, newNorth] = centre(fits.slice(fits.length - half))
     const shift = Math.hypot(newEast - oldEast, newNorth - oldNorth)
-    parts.push(shift > Math.max(detail.spread_km ?? 0, SHIFT_MIN_KM)
-      ? `the newer half of the fits sits ${formatKmShort(shift)} ${compass(newEast - oldEast, newNorth - oldNorth)} of the older half`
-      : 'no shift between the older and newer halves of the fits')
+    if (shift < SHIFT_MIN_KM / 2) {
+      parts.push('the newer half of the fits sits where the older half does')
+    } else {
+      const where = `the newer half of the fits sits ${formatKmShort(shift)} ${compass(newEast - oldEast, newNorth - oldNorth)} of the older half`
+      parts.push(shift > Math.max(detail.spread_km ?? 0, SHIFT_MIN_KM) ? `${where}, beyond their spread` : `${where}, within their spread`)
+    }
   }
   return parts
 }

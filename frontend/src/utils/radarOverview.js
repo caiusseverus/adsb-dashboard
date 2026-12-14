@@ -32,7 +32,8 @@ function hours(seconds) {
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`
 }
 
-// What needs a look, firmest first: pins the fits disagree with, then radars gone quiet.
+// What needs a look, one entry per radar, firmest first: pins the fits disagree with, then
+// radars gone quiet. A radar with both has both reasons in its entry (texts, in that order).
 export function attentionItems(codes, radars, now) {
   const byIid = new Map((codes ?? []).map(code => [code.iid, code]))
   const items = []
@@ -59,9 +60,18 @@ export function attentionItems(codes, radars, now) {
       })
     }
   }
-  return items
-    .sort((a, b) => a.rank - b.rank || a.order - b.order)
-    .map(({ radar, kind, text }) => ({ id: radar.id, iid: radar.iid, label: radarLabel(radar), note: radar.pin?.note ?? null, kind, text }))
+  const byRadar = new Map()
+  for (const item of items.sort((a, b) => a.rank - b.rank || a.order - b.order)) {
+    const entry = byRadar.get(item.radar.id)
+    if (entry) {
+      entry.kinds.push(item.kind)
+      entry.texts.push(item.text)
+    } else {
+      const { radar } = item
+      byRadar.set(radar.id, { id: radar.id, iid: radar.iid, label: radarLabel(radar), note: radar.pin?.note ?? null, kinds: [item.kind], texts: [item.text] })
+    }
+  }
+  return [...byRadar.values()]
 }
 
 function median(values) {
@@ -74,9 +84,15 @@ function median(values) {
 export function summariseOverview(codes, radars, now) {
   const summary = { codes: null, radars: null, sync: null, traffic: null, attention: [] }
   if (codes) {
-    const withRadars = codes.filter(code => code.radars > 0).length
-    const tentativeOnly = codes.filter(code => !code.radars && code.tentative > 0).length
-    summary.codes = { heard: codes.length, withRadars, tentativeOnly, background: codes.length - withRadars - tentativeOnly }
+    // Heard: a reply in the last 5 minutes. The codes list also carries codes known only from
+    // their radars, models or searches; those are counted apart, not as heard.
+    const heard = codes.filter(code => code.last_heard != null)
+    const withRadars = heard.filter(code => code.radars > 0).length
+    const tentativeOnly = heard.filter(code => !code.radars && code.tentative > 0).length
+    summary.codes = {
+      heard: heard.length, withRadars, tentativeOnly, background: heard.length - withRadars - tentativeOnly,
+      silent: codes.length - heard.length,
+    }
   }
   if (radars) {
     const confirmed = radars.filter(radar => radar.confirmed)
@@ -85,7 +101,10 @@ export function summariseOverview(codes, radars, now) {
       confirmed: confirmed.length,
       tentative: radars.length - confirmed.length,
       pinned: pinned.length,
-      pinsAgree: pinned.filter(radar => radar.pin.agrees && !radar.pin.fits_elsewhere && !radar.pin.overridden).length,
+      // The Codes table's measure: fitted place within 5 km of the pin (pin.agrees). Fits that
+      // sit clear of their own spread from the pin are a separate, finer test, counted apart.
+      pinsWithin: pinned.filter(radar => radar.pin.agrees).length,
+      pinsClear: pinned.filter(radar => radar.pin.fits_elsewhere || radar.pin.overridden).length,
     }
     const sync = { locked: 0, holding: 0, acquiring: 0, searching: 0, notFollowed: 0 }
     for (const radar of confirmed) sync[syncState(radar)] += 1
