@@ -11,6 +11,7 @@ import { memo, startTransition, useCallback, useEffect, useMemo, useRef, useStat
 import styles from './RadarPage.module.css'
 import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
+import { useRadarTracks } from '../hooks/useRadarTracks'
 import { attributeReply, beamBearingDeg, burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
@@ -449,26 +450,14 @@ function useSweepFrames(iid) {
   return data
 }
 
-// The radar list, refreshed often enough that each radar's beam model stays current: the timed
-// radar's site and every confirmed radar on the code.
+// The page's shared radar list (useRadarTracks), refreshed often enough that each radar's beam
+// model stays current: the timed radar's site and every confirmed radar on the code. failed and
+// loaded say whether the list could be read, so "no radar timed" is only said when it was.
 function useCodeRadars(iid) {
-  const [radars, setRadars] = useState(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
-        if (response.ok) setRadars((await response.json()).tracks)
-      } catch {}
-    }
-    load()
-    const id = setInterval(load, 10_000)
-    return () => {
-      controller.abort()
-      clearInterval(id)
-    }
-  }, [])
-  return useMemo(() => ({ timedSite: timedRadarSite(radars, iid), radars: codeRadars(radars, iid) }), [radars, iid])
+  const { radars, failed, loadedAt } = useRadarTracks()
+  return useMemo(() => ({
+    timedSite: timedRadarSite(radars, iid), radars: codeRadars(radars, iid), loaded: radars != null, failed, loadedAt,
+  }), [radars, iid, failed, loadedAt])
 }
 
 function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
@@ -1753,9 +1742,18 @@ function PhaseAnchorPanel({ syncState, observations, candidates, identity }) {
   )
 }
 
+// What the code's timing measures from. "No radar timed yet" is only said once the list of
+// radars has been read: without it, nothing is known either way.
+function timingSourceLabel(timedSite, radarList) {
+  if (timedSite) return `Radar ${timedSite.label}, ${timedSite.source === 'pin' ? 'its pin' : 'its fitted place'}`
+  if (!radarList.loaded) return radarList.failed ? 'Unknown: the list of radars could not be read' : 'Reading the list of radars…'
+  return 'No radar timed yet'
+}
+
 function OperatorRadarSummary({
   selectedRow,
   timedSite = null,
+  radarList = { loaded: true, failed: false, loadedAt: null },
   syncSnapshot,
   syncFeedStatus,
   onOpenActions,
@@ -1826,8 +1824,13 @@ function OperatorRadarSummary({
         <div className={styles.operatorSummaryCard}>
           <div className={styles.operatorSummaryLabel}>Timing measures from</div>
           <div className={styles.operatorSummaryValue}>
-            {timedSite ? `Radar ${timedSite.label}, ${timedSite.source === 'pin' ? 'its pin' : 'its fitted place'}` : 'No radar timed yet'}
+            {timingSourceLabel(timedSite, radarList)}
           </div>
+          {radarList.loaded && radarList.failed && (
+            <div className={styles.operatorSummaryDetail}>
+              {`The list of radars could not be refreshed; this is as read at ${new Date(radarList.loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`}
+            </div>
+          )}
           {timedSite?.overrideKm != null && (
             <div className={styles.operatorSummaryDetail}>
               {`Its fits sit ${timedSite.overrideKm.toFixed(1)} km from its pin, far beyond their spread: check the pin.`}
@@ -3841,7 +3844,7 @@ function SelectedIidWorkspace({
   const [actionsOpen, setActionsOpen] = useState(false)
   const [resettingIid, setResettingIid] = useState(false)
   const sharedSweepFrames = useSweepFrames(iid)
-  const { timedSite, radars: codeRadarList } = useCodeRadars(iid)
+  const { timedSite, radars: codeRadarList, loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt } = useCodeRadars(iid)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
     iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
@@ -3889,6 +3892,7 @@ function SelectedIidWorkspace({
         <OperatorRadarSummary
           selectedRow={selectedRow}
           timedSite={timedSite?.site ?? null}
+          radarList={{ loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt }}
           syncSnapshot={syncSnapshot}
           syncFeedStatus={syncFeedStatus}
           onOpenActions={() => setActionsOpen(true)}
@@ -3940,6 +3944,28 @@ function SelectedIidWorkspace({
 
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
+// Jumps between the page's sections without losing the selected code: the Codes table, the
+// Radars map and list, and the selected code's timing overview. The page never moves on its
+// own when something is selected; these do it on request.
+const SECTIONS = [['codes', 'Codes'], ['radar-list', 'Radars'], ['operator-summary', 'Timing overview']]
+
+function SelectionBar({ iid, live }) {
+  const jump = slot => document.querySelector(`[data-slot="${slot}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  return (
+    <nav className={styles.selectionBar} aria-label="Radar page sections">
+      <span>
+        <strong>{`Code ${iid}`}</strong>
+        <span className={styles.selectionBarMuted}>{live ? ' selected' : ' selected · no live timing now'}</span>
+      </span>
+      <span className={styles.selectionBarLinks}>
+        {SECTIONS.map(([slot, label]) => (
+          <button key={slot} type="button" onClick={() => jump(slot)}>{label}</button>
+        ))}
+      </span>
+    </nav>
+  )
+}
+
 export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
@@ -3986,6 +4012,7 @@ export default function RadarPage({ debugMode = false }) {
           </div>
         )}
         <EventLossNotice losses={eventLosses} />
+        {selectedIid != null && <SelectionBar iid={selectedIid} live={selectedRow != null} />}
         <div data-slot="codes">
           <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
         </div>

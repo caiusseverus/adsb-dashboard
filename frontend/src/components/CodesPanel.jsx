@@ -93,6 +93,13 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                     key={code.iid}
                     className={code.iid === selectedIid ? pageStyles.rowSelected : pageStyles.row}
                     onClick={selectable ? () => onSelectIid(code.iid) : undefined}
+                    tabIndex={selectable ? 0 : undefined}
+                    aria-current={code.iid === selectedIid ? 'true' : undefined}
+                    onKeyDown={selectable ? event => {
+                      if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+                      event.preventDefault()
+                      onSelectIid(code.iid)
+                    } : undefined}
                     style={selectable ? undefined : { cursor: 'default', opacity: 0.6 }}
                     title={selectable ? undefined : 'No timing state for this code yet'}
                   >
