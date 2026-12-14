@@ -26,7 +26,7 @@ export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
 // spread alone; with no spread there is no comparison. Under SHIFT_FLOOR_KM the separation is
 // below what is worth reporting, and the line says so in those words.
 export const SHIFT_MIN_FITS = 6
-const SHIFT_FLOOR_KM = 0.05
+export const SHIFT_FLOOR_KM = 0.05
 
 function compass(east, north) {
   return COMPASS[Math.round(((Math.atan2(east, north) * 180 / Math.PI + 360) % 360) / 45) % 8]
@@ -44,21 +44,28 @@ export function describeFitEvidence(detail) {
   const parts = [fits.length === 1 ? '1 recent fit' : `${fits.length} recent fits over ${spanText(fits[fits.length - 1].ts - fits[0].ts)}`]
   if (detail.spread_km != null && fits.length > 1) parts.push(`half within ${formatKmShort(detail.spread_km)} of the fitted place`)
   if (detail.pin) parts.push(`fitted place ${formatKmShort(detail.pin.distance_km)} from the pin`)
-  if (fits.length >= SHIFT_MIN_FITS) {
-    const half = Math.floor(fits.length / 2)
-    const centre = list => [median(list.map(fit => fit.east_km)), median(list.map(fit => fit.north_km))]
-    const [oldEast, oldNorth] = centre(fits.slice(0, half))
-    const [newEast, newNorth] = centre(fits.slice(fits.length - half))
-    const shift = Math.hypot(newEast - oldEast, newNorth - oldNorth)
-    if (shift < SHIFT_FLOOR_KM) {
+  const moved = halvesShift(fits)
+  if (moved) {
+    if (moved.km < SHIFT_FLOOR_KM) {
       parts.push(`the newer and older halves of the fits are less than ${formatKmShort(SHIFT_FLOOR_KM)} apart`)
     } else {
-      const where = `the newer half of the fits sits ${formatKmShort(shift)} ${compass(newEast - oldEast, newNorth - oldNorth)} of the older half`
+      const where = `the newer half of the fits sits ${formatKmShort(moved.km)} ${compass(moved.east, moved.north)} of the older half`
       const spread = detail.spread_km
-      parts.push(spread == null ? where : `${where}, ${shift > spread ? 'beyond' : 'within'} their spread`)
+      parts.push(spread == null ? where : `${where}, ${moved.km > spread ? 'beyond' : 'within'} their spread`)
     }
   }
   return parts
+}
+
+// How far the median of the newer half of the fits (oldest first) sits from that of the older
+// half, in km and as east and north; null with fewer than SHIFT_MIN_FITS.
+export function halvesShift(fits) {
+  if (fits.length < SHIFT_MIN_FITS) return null
+  const half = Math.floor(fits.length / 2)
+  const centre = list => [median(list.map(fit => fit.east_km)), median(list.map(fit => fit.north_km))]
+  const [oldEast, oldNorth] = centre(fits.slice(0, half))
+  const [newEast, newNorth] = centre(fits.slice(fits.length - half))
+  return { km: Math.hypot(newEast - oldEast, newNorth - oldNorth), east: newEast - oldEast, north: newNorth - oldNorth }
 }
 
 // Half-width of a square plot that holds every fit, the place and (if there is one) the pin's 5 km circle.

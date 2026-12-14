@@ -26,10 +26,10 @@ test('only pin disagreements and long-quiet radars need a look, pins first', () 
   ]
   const items = attentionItems(codes, radars, NOW)
   assert.deepEqual(items.map(item => [item.label, item.kinds]), [['II-9/1', ['pin']], ['II-8/2', ['pin']], ['II-14/1', ['stale']], ['SI-26/2', ['stale']]])
-  assert.deepEqual(items[0].texts, ["Its fits sit 9.1 km from its pin, far beyond their spread, so code II-9's timing uses its fitted place. Check the pin."])
-  assert.deepEqual(items[1].texts, ['Its fits sit 4.7 km from its pin, clear of their spread.'], 'code 8 does not follow this radar, so timing is not mentioned')
+  assert.deepEqual(items[0].texts, ["Its fits sit 9.1 km from its pin, far beyond their spread, so its sync measures from its fitted place. Check the pin."])
+  assert.deepEqual(items[1].texts, ['Its fits sit 4.7 km from its pin, clear of their spread.'], 'its sync is not used, so timing is not mentioned')
   assert.equal(items[1].note, 'Debden')
-  assert.deepEqual(attentionItems(codes, [radar(8, 2, { timing: true, pin: pin({ distance_km: 4.7, fits_elsewhere: true }) })], NOW)[0].texts, ["Its fits sit 4.7 km from its pin, clear of their spread. Code II-8's timing still uses the pin."])
+  assert.deepEqual(attentionItems(codes, [radar(8, 2, { timing: true, pin: pin({ distance_km: 4.7, fits_elsewhere: true }) })], NOW)[0].texts, ["Its fits sit 4.7 km from its pin, clear of their spread. Its sync still measures from the pin."])
   assert.match(items[2].texts[0], /^No usable fit for 3 days; code II-14 is not heard now\./)
   assert.match(items[3].texts[0], /^No usable fit for 2 days; code SI-26 heard 3 aircraft in the last 5 min\./)
   // One radar with both findings is one entry with both reasons, pin first.

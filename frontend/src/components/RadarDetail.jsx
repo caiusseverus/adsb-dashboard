@@ -9,7 +9,7 @@ import { describeEvent, formatEventTime } from '../utils/radarHistory'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
-import { codeName } from '../utils/codeName'
+import { confidenceRows } from '../utils/radarConfidence'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const AGREE_KM = 5
@@ -51,6 +51,8 @@ function useRadarDetail(radarId, refreshKey) {
   }, [radarId, refreshKey])
   return state
 }
+
+const CONFIDENCE_TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
 
 // This radar's own entries in the change history, newest first.
 function RadarHistoryList({ radarId }) {
@@ -257,7 +259,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           <strong>Radar {radarLabel(detail)}</strong>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
-            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? `, code ${codeName(detail.iid)}'s timing follows it` : ''}
+            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? ', its sync is used' : ''}
             {from ? ` · ${from.text}` : ''}
           </span>
         </div>
@@ -277,13 +279,22 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
       )}
       {(() => {
         const evidence = describeFitEvidence(detail)
-        const timing = detail.timing ? `Code ${codeName(detail.iid)}'s timing measures from ${timingReference(detail).text}.` : `Code ${codeName(detail.iid)}'s timing does not follow this radar.`
+        const timing = detail.timing ? `Its sync is used, measured from ${timingReference(detail).text}.` : 'Its sync is not used yet.'
         return (
           <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from the fitted place: half lie within it">
             {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}
           </p>
         )
       })()}
+      <ul className={styles.confidence} aria-label="Confidence, by what it is in">
+        {confidenceRows(detail, now).map(item => (
+          <li key={item.label}>
+            <span className={styles.confidenceLabel}>{item.label}</span>
+            <span style={{ color: CONFIDENCE_TONES[item.tone] }}>{item.state}</span>
+            <span className={styles.confidenceEvidence}>{item.evidence}</span>
+          </li>
+        ))}
+      </ul>
       <dl className={styles.facts}>
         <dt>Fitted place</dt>
         <dd>

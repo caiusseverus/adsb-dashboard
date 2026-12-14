@@ -60,7 +60,7 @@ export function describeEvent(event) {
     case 'fitting_again':
       return d.quiet_s != null ? `Fitting again after ${duration(d.quiet_s)} without a usable fit.` : 'Fitting again.'
     case 'timing_switch':
-      return `Code ${codeName(event.iid)}'s timing now follows this radar${d.from_number != null ? `, not ${radarLabel({ iid: event.iid, number: d.from_number })}` : ''}.`
+      return `Its sync is now the one used${d.from_number != null ? `, instead of ${radarLabel({ iid: event.iid, number: d.from_number })}'s` : ''}.`
     default:
       return event.kind
   }

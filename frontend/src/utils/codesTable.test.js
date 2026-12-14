@@ -83,7 +83,7 @@ test('shows each found radar\'s sync, else the code\'s own', () => {
     radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
   }))
   assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 · Synced', 'good'], ['2 · Holdover', 'warn']])
-  assert.match(two[1].title, /^Radar II-14\/2: .*Code timing follows this radar$/)
+  assert.match(two[1].title, /^Radar II-14\/2: .*Its sync is the one used$/)
   assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
 
@@ -93,10 +93,10 @@ test('a synced radar is never said to be in use, and only the followed one is sa
     radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }],
   }))
   for (const badge of both) assert.doesNotMatch(badge.title, /in use/)
-  assert.doesNotMatch(both[0].title, /follows/)
-  assert.match(both[1].title, /Code timing follows this radar$/)
+  assert.doesNotMatch(both[0].title, /one used/)
+  assert.match(both[1].title, /Its sync is the one used$/)
   const none = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }] }))
-  for (const badge of none) assert.doesNotMatch(badge.title, /follows/)
+  for (const badge of none) assert.doesNotMatch(badge.title, /one used/)
 })
 
 test('badges carry the pin name and the evidence behind the state', () => {

@@ -77,7 +77,7 @@ export function describeRadarSyncs(code, radars = []) {
       tone: state.tone,
       label: syncs.length > 1 ? `${sync.number ?? '?'}${pinName ? ` ${pinName}` : ''} · ${state.label}` : state.label,
       title: `Radar ${name}${radar?.pin?.note ? ` (${radar.pin.note})` : ''}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
-        + evidence + (sync.id === follows ? '. Code timing follows this radar' : ''),
+        + evidence + (sync.id === follows ? '. Its sync is the one used' : ''),
     }
   })
 }
