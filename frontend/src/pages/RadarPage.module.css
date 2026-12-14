@@ -18,6 +18,52 @@
   gap: 1.25rem;
 }
 
+/* The selected code and jumps between sections; it stays under the app's header. */
+.selectionBar {
+  position: sticky;
+  top: var(--app-header-height, 3.3rem);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 6px;
+  background: rgba(22, 27, 34, 0.96);
+  color: var(--radar-text);
+  font-size: var(--radar-control-text);
+}
+
+.selectionBarMuted {
+  color: var(--radar-text-secondary);
+}
+
+.selectionBarLinks {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.selectionBarLinks button {
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 4px;
+  background: transparent;
+  color: #58a6ff;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.selectionBarLinks button:hover,
+.selectionBarLinks button:focus-visible {
+  border-color: #388bfd;
+}
+
+/* Sections a jump lands on clear the app header and the selection bar. */
+.main [data-slot] {
+  scroll-margin-top: 6.5rem;
+}
+
 .eventLossNotice {
   display: flex;
   flex-wrap: wrap;
@@ -544,6 +590,12 @@
 
 .rowSelected td {
   background: #388bfd18;
+}
+
+.row:focus-visible,
+.rowSelected:focus-visible {
+  outline: 2px solid #388bfd;
+  outline-offset: -2px;
 }
 
 .table td {

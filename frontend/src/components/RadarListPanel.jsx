@@ -3,6 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
+import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference } from '../utils/radarList'
@@ -10,7 +11,6 @@ import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const POLL_MS = 60_000
 const RADAR_COLOUR = '#bc8cff'
 const SELECTED_COLOUR = '#f0883e'
 const PIN_COLOURS = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
@@ -55,33 +55,9 @@ function useOsmTowers() {
   return { ...state, search, clear }
 }
 
+// The page's shared radar list (useRadarTracks).
 function useRadars() {
-  const [state, setState] = useState({ radars: null, failed: false })
-  const loadRef = useRef(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const { tracks } = await response.json()
-        setState({ radars: tracks, failed: false })
-        return true
-      } catch {
-        if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
-        return false
-      }
-    }
-    loadRef.current = load
-    load()
-    const id = setInterval(load, POLL_MS)
-    return () => {
-      controller.abort()
-      clearInterval(id)
-    }
-  }, [])
-  const reload = useCallback(() => loadRef.current(), [])
-  return { ...state, reload }
+  return { ...useRadarTracks(), reload: reloadRadarTracks }
 }
 
 // position is the panel's, so that a click on the map can fill it in. dirtyRef tells
@@ -438,7 +414,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
         </div>
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
       </div>
-      {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every minute.</div>}
+      {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every 10 seconds.</div>}
       {unshownPin && (
         <div className={styles.error} role="status">
           The pin for radar {unshownPin} was saved, but the list could not be read back, so the map and table may still show the old pin.
@@ -563,6 +539,14 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                       key={`${radar.iid}:${radar.first_seen}`}
                       className={radar.id != null && radar.id === detailId ? pageStyles.rowSelected : pageStyles.row}
                       onClick={() => selectInList(radar)}
+                      tabIndex={0}
+                      aria-current={radar.id != null && radar.id === detailId ? 'true' : undefined}
+                      onKeyDown={event => {
+                        // Enter or Space on the row itself; its pin button and map link keep their own keys.
+                        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+                        event.preventDefault()
+                        selectInList(radar)
+                      }}
                     >
                       <td className={pageStyles.monoCell}>{radarLabel(radar)}</td>
                       <td>
