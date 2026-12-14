@@ -90,11 +90,33 @@ export function parseOverpass(answer) {
   return features.sort((a, b) => order[a.kind] - order[b.kind])
 }
 
-// One line on what was found, for beside the button.
+// How many of each kind were found.
+export function countFeatures(features) {
+  const counts = { radar: 0, tower: 0, named: 0 }
+  for (const feature of features) counts[feature.kind] += 1
+  return counts
+}
+
+// The line beside the button when there is nothing to list by kind, or a note
+// that the answer was cut short; empty when the key says it all.
 export function summariseFeatures(features, truncated) {
   if (features.length === 0) return 'No towers or radar tags in view'
-  const count = kind => features.filter(feature => feature.kind === kind).length
-  const parts = [`${count('radar')} radar-tagged`, `${count('tower')} other towers`]
-  if (count('named')) parts.push(`${count('named')} named radar only`)
-  return `${parts.join(', ')}${truncated ? ` (first ${MAX_FEATURES}; zoom in for all)` : ''}`
+  return truncated ? `First ${MAX_FEATURES} only; zoom in for all` : ''
+}
+
+// Each kind's mark, as SVG: outlined so it shows on imagery and on the dark map.
+// The same shapes are drawn in the key beside the button.
+const OUTLINE = '#0d131a'
+export const OSM_MARKS = {
+  radar: { label: 'radar-tagged', size: 14, svg: `<path d="M7 0.8 13.2 7 7 13.2 0.8 7Z" fill="#f0b429" stroke="${OUTLINE}" stroke-width="1.5"/>` },
+  tower: { label: 'other towers', size: 14, svg: `<path d="M7 1 13.2 12.6H0.8Z" fill="#ffffff" stroke="${OUTLINE}" stroke-width="1.5"/>` },
+  named: {
+    label: 'named radar only', size: 16,
+    svg: `<circle cx="8" cy="8" r="5.5" fill="none" stroke="${OUTLINE}" stroke-width="4.5"/><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ff5fd2" stroke-width="2.5"/>`,
+  },
+}
+
+export function markSvg(kind) {
+  const { size, svg } = OSM_MARKS[kind]
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${svg}</svg>`
 }
