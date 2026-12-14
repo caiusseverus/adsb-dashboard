@@ -181,10 +181,12 @@ test('the evidence line counts the fits, their spread, the pin and any shift', (
   const steady = [0, 1, 2, 3, 4, 5, 6, 7].map(h => fit(h, h % 2 ? 0.05 : -0.05))
   assert.deepEqual(
     describeFitEvidence({ recent: steady, spread_km: 0.06, pin: { distance_km: 0.13 } }),
-    ['8 recent fits over 7 h', 'half within 60 m of the fitted place', 'fitted place 130 m from the pin', 'no shift between the older and newer halves of the fits'],
+    ['8 recent fits over 7 h', 'half within 60 m of the fitted place', 'fitted place 130 m from the pin', 'the newer half of the fits sits where the older half does'],
   )
   const moved = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 0, 0.8)))
-  assert.equal(describeFitEvidence({ recent: moved, spread_km: 0.4, pin: null })[2], 'the newer half of the fits sits 800 m N of the older half')
+  assert.equal(describeFitEvidence({ recent: moved, spread_km: 0.4, pin: null })[2], 'the newer half of the fits sits 800 m N of the older half, beyond their spread')
+  const drifted = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 1)))
+  assert.equal(describeFitEvidence({ recent: drifted, spread_km: 1.5, pin: null })[2], 'the newer half of the fits sits 1.0 km E of the older half, within their spread', 'a real move inside a wide spread is still given')
   assert.deepEqual(describeFitEvidence({ recent: [fit(0, 0)], spread_km: null, pin: null }), ['1 recent fit'])
   assert.equal(describeFitEvidence({ recent: steady.slice(0, 5), spread_km: 0.06, pin: null }).length, 2, 'too few fits to compare halves')
   assert.deepEqual(describeFitEvidence({ recent: [], spread_km: null, pin: null }), [])
