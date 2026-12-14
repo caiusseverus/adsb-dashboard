@@ -71,10 +71,14 @@ export function historyScale(values, { zero = false, minSpan }) {
 
 // Which points start a new stretch of a fit-history line: the first, and any after a gap of
 // more than 3 times the usual spacing between fits, and at least minGapS. A line drawn across
-// such a gap would suggest a measurement that was not made.
+// such a gap would suggest a measurement that was not made. With few gaps the long ones are
+// themselves most of the median (two fits a day apart give a "usual" spacing of a day), so
+// the spacing is only learnt from CADENCE_MIN_GAPS gaps or more; below that minGapS alone decides.
+const CADENCE_MIN_GAPS = 5
 export function historyBreaks(points, minGapS = 7200) {
   const gaps = points.slice(1).map((point, index) => point.ts - points[index].ts)
-  const limit = Math.max(minGapS, 3 * (gaps.length ? median(gaps) : 0))
+  const usual = gaps.length >= CADENCE_MIN_GAPS ? median(gaps) : 0
+  const limit = Math.max(minGapS, 3 * usual)
   return points.map((point, index) => index === 0 || gaps[index - 1] > limit)
 }
 

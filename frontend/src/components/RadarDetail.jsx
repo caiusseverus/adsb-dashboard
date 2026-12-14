@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
@@ -13,11 +13,24 @@ const INK = { text: '#c9d1d9', muted: '#8b949e', grid: '#21262d', axis: '#30363d
 const FIT = '#bc8cff'
 const PLACE = '#f0883e'
 
+// Reads one radar's detail, and again whenever refreshKey changes (each list poll). A refresh
+// never cancels a read still under way, or a slow read would never finish: it is skipped. Only
+// another radar or closing the panel cancels.
 function useRadarDetail(radarId, refreshKey) {
   // loadedAt: when the detail shown was read, so a failed refresh can say how old it is.
   const [state, setState] = useState({ detail: null, failed: false, loadedAt: null })
+  const controllerRef = useRef(null)
+  const inflightRef = useRef(false)
   useEffect(() => {
     const controller = new AbortController()
+    controllerRef.current = controller
+    inflightRef.current = false
+    return () => controller.abort()
+  }, [radarId])
+  useEffect(() => {
+    const controller = controllerRef.current
+    if (!controller || controller.signal.aborted || inflightRef.current) return
+    inflightRef.current = true
     fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: controller.signal })
       .then(response => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -27,7 +40,9 @@ function useRadarDetail(radarId, refreshKey) {
       .catch(() => {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
       })
-    return () => controller.abort()
+      .finally(() => {
+        if (controllerRef.current === controller) inflightRef.current = false
+      })
   }, [radarId, refreshKey])
   return state
 }
@@ -110,7 +125,7 @@ function FitScatter({ detail, ellipse }) {
 
 // One measure per fit over time. Hover a dot for its value. minSpan is the narrowest value range
 // drawn, so that ticks are never finer than format can label; the line breaks across long gaps.
-function FitHistory({ title, points, format, minSpan, zero = false }) {
+function FitHistory({ title, points, format, pointFormat = format, minSpan, zero = false }) {
   const width = 360
   const height = 150
   const pad = { left: 44, right: 10, top: 10, bottom: 22 }
@@ -147,7 +162,7 @@ function FitHistory({ title, points, format, minSpan, zero = false }) {
           <g key={point.ts}>
             <circle cx={x(point.ts)} cy={y(point.value)} r={4} fill={FIT} stroke={INK.surface} strokeWidth={2} />
             <circle cx={x(point.ts)} cy={y(point.value)} r={9} fill="transparent">
-              <title>{`${new Date(point.ts * 1000).toLocaleString()}\n${format(point.value)}`}</title>
+              <title>{`${new Date(point.ts * 1000).toLocaleString()}\n${pointFormat(point.value)}`}</title>
             </circle>
           </g>
         ))}
@@ -293,6 +308,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
             title="Each fit's period, ppm from the median"
             points={ppm}
             format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
+            pointFormat={value => `${value > 0 ? '+' : ''}${value.toFixed(1)} ppm`}
             minSpan={3}
             zero
           />

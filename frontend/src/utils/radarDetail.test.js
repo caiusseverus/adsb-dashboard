@@ -168,4 +168,10 @@ test('a fit history line breaks across a long gap', () => {
   const at = hours => ({ ts: hours * 3600, value: 1 })
   assert.deepEqual(historyBreaks([at(0), at(0.5), at(1), at(9), at(9.5)]), [true, false, false, true, false])
   assert.deepEqual(historyBreaks([at(0), at(1), at(2.5)]), [true, false, false], 'under 2 h is never a gap')
+  // Too few gaps to learn a spacing from: the long gap would be most of the median.
+  assert.deepEqual(historyBreaks([at(0), at(24)]), [true, true])
+  assert.deepEqual(historyBreaks([at(0), at(0.5), at(24)]), [true, false, true])
+  const sixHourly = [0, 6, 12, 18, 24, 30].map(at)
+  assert.deepEqual(historyBreaks(sixHourly), [true, false, false, false, false, false], 'a steady 6-hour cadence is learnt')
+  assert.deepEqual(historyBreaks([...sixHourly, at(60)]), [true, false, false, false, false, false, true])
 })

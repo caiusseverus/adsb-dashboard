@@ -63,12 +63,18 @@ function useRadars() {
 // position is the panel's, so that a click on the map can fill it in. dirtyRef tells
 // the panel whether there is anything to lose; viewing names another radar the
 // page is showing, whose map clicks still place this radar's pin.
-function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, viewing }) {
+function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, viewing, onBusy, missing }) {
   const editable = radar.pin ?? null
   const [note, setNote] = useState(editable?.note ?? '')
   const [initial] = useState(() => ({ position, note: editable?.note ?? '' }))
   dirtyRef.current = position !== initial.position || note !== initial.note
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusyState] = useState(false)
+  // The panel holds every other Edit while a save is under way, so its outcome always lands here.
+  const setBusy = value => {
+    setBusyState(value)
+    onBusy(value)
+  }
+  useEffect(() => () => onBusy(false), [onBusy])
   const [error, setError] = useState(null)
   const label = radarLabel(radar)
 
@@ -110,6 +116,11 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, v
       <div className={styles.editorHint}>
         Click the map on the antenna to place the pin, or type its latitude and longitude. The new pin shows as a cyan ring.
       </div>
+      {missing && (
+        <div className={styles.editorWarning} role="status">
+          Radar {label} is no longer in the list of radars, so this pin may not save. Cancel discards it.
+        </div>
+      )}
       {viewing && (
         <div className={styles.editorWarning} role="status">
           Showing radar {viewing}. Clicks on the map still place the pin for radar {label}.
@@ -344,7 +355,12 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
   const [detailId, setDetailId] = useState(null)
-  const editing = editingId == null ? null : radars?.find(radar => radar.id === editingId)
+  // The radar being pinned as it was when the editor opened: a poll that drops it from the list
+  // must not lose the editor or its draft.
+  const [editTarget, setEditTarget] = useState(null)
+  const listed = editingId == null ? null : radars?.find(radar => radar.id === editingId)
+  const editing = editingId == null ? null : listed ?? editTarget
+  const [saving, setSaving] = useState(false)
   const draft = editing ? parsePosition(pinText) : null
   const editingIdRef = useRef(null) // the editor open now, for a save that finishes late
   editingIdRef.current = editingId
@@ -378,12 +394,20 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   // fitted place, unless the radar is the selected one and the map is already zoomed in
   // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
   const editPin = radar => {
-    if (editingId != null && editingId !== radar.id && dirtyRef.current
+    if (saving) return
+    const at = radar.pin ?? radar
+    if (editingId === radar.id) {
+      // Already open: show it again, keeping whatever has been typed or picked.
+      setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
+      if (radar.id != null) setDetailId(radar.id)
+      return
+    }
+    if (editingId != null && dirtyRef.current
       && !window.confirm(`Discard the unsaved pin for radar ${radarLabel(editing)}?`)) return
     dirtyRef.current = false
-    const at = radar.pin ?? radar
     if (editingId == null) satelliteBeforeRef.current = satellite
     setEditingId(radar.id)
+    setEditTarget(radar)
     setPinText(radar.pin ? `${radar.pin.lat}, ${radar.pin.lon}` : '')
     setSatellite(true)
     if (radar.id !== detailId || mapZoom == null || mapZoom < MIN_ZOOM) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
@@ -396,6 +420,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const closeEditor = id => {
     if (editingIdRef.current !== id) return
     setEditingId(null)
+    setEditTarget(null)
     if (satelliteBeforeRef.current != null) setSatellite(satelliteBeforeRef.current)
     satelliteBeforeRef.current = null
   }
@@ -473,6 +498,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
               }}
               onClose={() => closeEditor(editing.id)}
               dirtyRef={dirtyRef}
+              onBusy={setSaving}
+              missing={!listed}
               viewing={detailId != null && detailId !== editingId ? radarLabel(radars.find(radar => radar.id === detailId) ?? {}) : null}
             />
           )}
@@ -507,7 +534,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
               radarId={detailId}
               refreshKey={radars}
               onClose={() => setDetailId(null)}
-              onEditPin={editingId === detailId ? null : () => {
+              onEditPin={editingId === detailId || saving ? null : () => {
                 const radar = radars.find(item => item.id === detailId)
                 if (radar) editPin(radar)
               }}
@@ -589,8 +616,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                         <button
                           type="button"
                           className={styles.pinButton}
-                          disabled={radar.id == null}
-                          title={radar.id == null ? 'New radar: it can be pinned within a minute' : undefined}
+                          disabled={radar.id == null || saving}
+                          title={radar.id == null ? 'New radar: it can be pinned within a minute' : saving ? 'A pin is being saved' : undefined}
                           aria-label={`${radar.pin ? 'Edit' : 'Set'} the pin of radar ${radarLabel(radar)}`}
                           onClick={event => {
                             event.stopPropagation()
