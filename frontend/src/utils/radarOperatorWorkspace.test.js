@@ -48,7 +48,6 @@ test('diagnostic-only controls and panels require explicit debug mode', () => {
   assert.match(radarPage, /<SyncModeStatusPanel/)
   assert.match(radarPage, /<PopulationResidualMonitorPanel/)
   assert.match(radarPage, /<PhaseAnchorPanel/)
-  assert.match(actionsModal, /\{debugMode && \([\s\S]*Reset IID/)
   assert.match(
     radarPage,
     /diagnosticsVisible && \(\s*<>\s*<SyncModeStatusPanel/,
@@ -76,14 +75,8 @@ test('expert controls live in one accessible actions modal', () => {
   assert.doesNotMatch(codesPanel, /Purge Radar Learning/)
   assert.doesNotMatch(phaseAnchor, /geographic_phase_calibration|Save calibration/)
   assert.doesNotMatch(alignment, /set-reference-aircraft|Reset IID/)
-  assert.match(
-    radarPage,
-    /Reset IID \$\{iid\}\?\\n\\nThis clears the backend's learned rotation model and stored frame positions for this code; they are relearned\. The Go worker's timing and the radar list are not reset\.\\n\\nPins and the unresolvable mark are kept/,
-  )
-  assert.match(
-    radarPage,
-    /Purge all radar learning\?\\n\\nThis clears the backend\\'s learned rotation models and stored frame positions for every code; they are relearned\. The Go worker\\'s timing and the radar list are not reset\.\\n\\nPins and unresolvable marks are kept/,
-  )
+  // Reset and Purge were removed (2026-12-14): nothing showed them outside debug mode.
+  assert.doesNotMatch(radarPage, /Reset IID|Purge Radar Learning|\/api\/radar\/reset|\/reset`/)
 })
 
 test('workspace uses a responsive semantic layout without duplicate IID controls', () => {

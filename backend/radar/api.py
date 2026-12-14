@@ -715,39 +715,6 @@ async def clear_iid_unresolvable(iid: int):
     return {"iid": iid, "updated": True, "persisted": True, **_control_payload(model)}
 
 
-@router.post("/iids/{iid}/reset")
-async def reset_iid_rotation(iid: int):
-    """Clear in-memory, persisted, and radar-core learning for one IID. Operator entries stay."""
-    if _state is None:
-        return {"iid": iid, "reset": False, "reason": "radar module not initialised"}
-    did_reset = _state.reset_iid(iid)
-    if did_reset:
-        from db import stats_db
-        stats_db.delete_radar_iid_learning(iid)
-    return {"iid": iid, "reset": did_reset}
-
-
-@router.post("/reset")
-async def reset_all_radar_learning():
-    """Clear all learned passive-radar state: memory, calibration history, and frame positions.
-
-    Manual positions and unresolvable marks stay.
-    """
-    if _state is None:
-        return {"reset": False, "reason": "radar module not initialised"}
-
-    from db import stats_db
-
-    memory = _state.reset_all()
-    persisted = await asyncio.to_thread(stats_db.clear_radar_learning)
-
-    return {
-        "reset": True,
-        "memory": memory,
-        "persisted": persisted,
-    }
-
-
 @router.get("/rotation")
 async def get_all_rotation():
     """Summary table of rotation models across all active IIDs.

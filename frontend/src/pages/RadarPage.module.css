@@ -396,8 +396,7 @@
 
 .actionModalHeader p,
 .actionSectionHeader p,
-.actionNote,
-.actionDangerRow p {
+.actionNote {
   margin: 0.35rem 0 0;
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
@@ -469,43 +468,6 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 0.65rem;
   align-items: end;
-}
-
-.actionDanger {
-  border-color: #6e3036;
-}
-
-.actionDangerRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid #5a1e24;
-}
-
-.actionDangerRow strong {
-  color: #ffb3ba;
-}
-
-.actionDangerButton {
-  flex: 0 0 auto;
-  appearance: none;
-  border: 1px solid #8e333b;
-  border-radius: 999px;
-  padding: 0.48rem 0.8rem;
-  color: #ffb3ba;
-  background: #2a1115;
-  cursor: pointer;
-}
-
-.actionDangerButton:hover:not(:disabled) {
-  background: #3b171c;
-}
-
-.actionDangerButton:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 .actionError {
@@ -837,11 +799,6 @@
 
   .actionFormWide {
     grid-column: auto;
-  }
-
-  .actionDangerRow {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }
 
