@@ -1,0 +1,192 @@
+"""The radar change history: which differences between snapshots become events."""
+
+import asyncio
+
+import pytest
+
+import config
+import db as db_module
+from radar import api as radar_api
+from radar.history import MOVE_EVERY_S, QUIET_S, RadarHistory
+
+T0 = 2_000_000_000.0
+
+
+def row(rid, iid=1, number=1, confirmed=True, lat=52.0, lon=0.5, spread_km=0.2, last_seen=T0 - 600, pin=None):
+    return {"id": rid, "iid": iid, "number": number, "confirmed": confirmed, "lat": lat, "lon": lon,
+            "spread_km": spread_km, "last_seen": last_seen, "pin": pin}
+
+
+def pin(lat=52.0, lon=0.5, note="Pinned", elsewhere=False, overridden=False):
+    return {"lat": lat, "lon": lon, "note": note, "fits_elsewhere": elsewhere, "overridden": overridden}
+
+
+def kinds(events):
+    return [e["kind"] for e in events]
+
+
+def started(rows, following=None):
+    history = RadarHistory()
+    first = history.observe(rows, following or {}, T0)
+    return history, first
+
+
+def test_the_first_snapshot_is_only_a_baseline():
+    _, first = started([row(1), row(2, confirmed=False), row(3, last_seen=T0 - 2 * QUIET_S)])
+    assert kinds(first) == ["restarted"]
+    assert first[0]["detail"] == {"radars": 3}
+    assert first[0]["radar_id"] is None
+
+
+def test_nothing_changes_nothing_fires():
+    history, _ = started([row(1, pin=pin())], {1: 1})
+    assert history.observe([row(1, pin=pin())], {1: 1}, T0 + 60) == []
+
+
+def test_a_radar_is_found_once_when_confirmed():
+    history, _ = started([row(1, confirmed=False, number=None)])
+    events = history.observe([row(1, confirmed=True, number=2)], {}, T0 + 60)
+    assert kinds(events) == ["found"]
+    assert (events[0]["radar_id"], events[0]["iid"], events[0]["number"]) == (1, 1, 2)
+    assert history.observe([row(1, confirmed=True, number=2)], {}, T0 + 120) == []
+
+
+def test_a_radar_saved_after_confirming_is_found_when_it_gets_its_id():
+    history, _ = started([])
+    unsaved = row(None)
+    assert history.observe([unsaved], {}, T0 + 60) == [], "no id yet: it waits"
+    assert kinds(history.observe([row(7)], {}, T0 + 120)) == ["found"]
+
+
+def test_a_new_tentative_radar_fires_nothing_and_its_drop_is_recorded():
+    history, _ = started([])
+    assert history.observe([row(4, confirmed=False, number=None)], {}, T0 + 60) == []
+    events = history.observe([], {}, T0 + 120)
+    assert kinds(events) == ["dropped"]
+    assert events[0]["detail"] == {"confirmed": False}
+
+
+def test_pin_set_moved_renamed_and_cleared():
+    history, _ = started([row(1)])
+    set_ = history.observe([row(1, pin=pin())], {}, T0 + 60)
+    assert kinds(set_) == ["pin"] and set_[0]["detail"]["old"] is None and set_[0]["detail"]["moved_km"] is None
+    moved = history.observe([row(1, pin=pin(lat=52.01))], {}, T0 + 120)
+    assert abs(moved[0]["detail"]["moved_km"] - 1.11) < 0.01
+    renamed = history.observe([row(1, pin=pin(lat=52.01, note="RAF Lakenheath"))], {}, T0 + 180)
+    assert renamed[0]["detail"]["moved_km"] == 0 and renamed[0]["detail"]["new"]["note"] == "RAF Lakenheath"
+    cleared = history.observe([row(1)], {}, T0 + 240)
+    assert cleared[0]["detail"]["new"] is None
+
+
+def test_fits_leaving_and_coming_back_to_the_pin():
+    history, _ = started([row(1, pin=pin())])
+    left = history.observe([row(1, lat=52.04, pin=pin(elsewhere=True))], {}, T0 + 60)
+    assert kinds(left) == ["fits_left_pin"]
+    assert abs(left[0]["detail"]["distance_km"] - 4.45) < 0.01
+    assert kinds(history.observe([row(1, lat=52.04, pin=pin(overridden=True))], {}, T0 + 120)) == [], "still clear"
+    assert kinds(history.observe([row(1, pin=pin())], {}, T0 + 180)) == ["fits_back_on_pin"]
+
+
+def test_setting_a_pin_away_from_the_fits_is_a_pin_event_only():
+    history, _ = started([row(1)])
+    assert kinds(history.observe([row(1, pin=pin(lat=52.1, elsewhere=True))], {}, T0 + 60)) == ["pin"]
+
+
+def test_the_place_moving_beyond_its_spread_at_most_every_6_hours():
+    history, _ = started([row(1, spread_km=0.2)])
+    later = T0 + MOVE_EVERY_S + 60
+    assert history.observe([row(1, lat=52.005)], {}, later) == [], "550 m is within max(1 km, 3 x spread)"
+    events = history.observe([row(1, lat=52.02)], {}, later + 60)
+    assert kinds(events) == ["place_moved"]
+    assert abs(events[0]["detail"]["moved_km"] - 2.22) < 0.01
+    assert history.observe([row(1, lat=52.04)], {}, later + 120) == [], "within 6 h of the last"
+    assert kinds(history.observe([row(1, lat=52.04)], {}, later + 60 + MOVE_EVERY_S)) == ["place_moved"]
+
+
+def test_a_wide_spread_needs_a_bigger_move():
+    history, _ = started([row(1, spread_km=1.0)])
+    assert history.observe([row(1, lat=52.02, spread_km=1.0)], {}, T0 + MOVE_EVERY_S + 60) == [], "2.2 km < 3 x 1 km"
+
+
+def test_gone_quiet_once_then_fitting_again():
+    history, _ = started([row(1, last_seen=T0 - 600)])
+    quiet = history.observe([row(1, last_seen=T0 - 600)], {}, T0 - 600 + QUIET_S + 60)
+    assert kinds(quiet) == ["gone_quiet"]
+    assert quiet[0]["detail"] == {"last_fit": T0 - 600}
+    assert history.observe([row(1, last_seen=T0 - 600)], {}, T0 + 2 * QUIET_S) == []
+    back = history.observe([row(1, last_seen=T0 + 2 * QUIET_S)], {}, T0 + 2 * QUIET_S + 60)
+    assert kinds(back) == ["fitting_again"]
+    assert back[0]["detail"]["quiet_s"] == 2 * QUIET_S + 600
+
+
+def test_a_radar_already_quiet_at_start_is_not_reported_again():
+    history, _ = started([row(1, last_seen=T0 - 3 * QUIET_S)])
+    assert history.observe([row(1, last_seen=T0 - 3 * QUIET_S)], {}, T0 + 60) == []
+    assert kinds(history.observe([row(1, last_seen=T0 + 100)], {}, T0 + 120)) == ["fitting_again"]
+
+
+def test_tentative_radars_are_never_quiet():
+    history, _ = started([row(1, confirmed=False, number=None)])
+    assert history.observe([row(1, confirmed=False, number=None)], {}, T0 + 2 * QUIET_S) == []
+
+
+def test_timing_switches_only_between_two_radars():
+    history, _ = started([row(1, number=1), row(2, number=2)], {1: 1})
+    assert history.observe([row(1, number=1), row(2, number=2)], {1: None}, T0 + 60) == [], "a code losing its timing is not a switch"
+    events = history.observe([row(1, number=1), row(2, number=2)], {1: 2}, T0 + 120)
+    assert kinds(events) == ["timing_switch"]
+    assert (events[0]["radar_id"], events[0]["number"], events[0]["detail"]) == (2, 2, {"from_id": 1, "from_number": 1})
+    assert history.observe([row(1, number=1), row(2, number=2)], {1: 2}, T0 + 180) == []
+    assert history.observe([row(1, number=1), row(2, number=2)], {2: 7}, T0 + 240) == [], "a code's first timing is not a switch"
+
+
+# --- Storage and the API -------------------------------------------------------------------
+
+@pytest.fixture
+def stats_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "history.db")
+    instance = db_module.StatsDB()
+    monkeypatch.setattr(db_module, "stats_db", instance)
+    return instance
+
+
+def event(ts, kind, rid=1, detail=None):
+    return {"ts": ts, "radar_id": rid, "iid": 8, "number": 2, "kind": kind, "detail": detail or {}}
+
+
+def test_events_are_stored_and_read_newest_first(stats_db):
+    stats_db.insert_radar_events([event(T0, "found"), event(T0 + 60, "pin", detail={"old": None, "new": {"lat": 52.0, "lon": 0.5, "note": "X"}})])
+    stats_db.insert_radar_events([event(T0 + 120, "gone_quiet", rid=2)])
+    stats_db.insert_radar_events([])
+    rows = stats_db.load_radar_events()
+    assert [r["kind"] for r in rows] == ["gone_quiet", "pin", "found"]
+    assert rows[1]["detail"]["new"]["note"] == "X"
+    assert [r["kind"] for r in stats_db.load_radar_events(radar_id=1)] == ["pin", "found"]
+    assert [r["kind"] for r in stats_db.load_radar_events(since=T0 + 60)] == ["gone_quiet", "pin"]
+    assert len(stats_db.load_radar_events(limit=1)) == 1
+
+
+def test_the_history_is_never_pruned(stats_db):
+    stats_db.insert_radar_events([event(1_000_000.0, "found")])  # 1970: far past any retention
+    stats_db.prune()
+    assert len(stats_db.load_radar_events()) == 1
+
+
+def test_the_events_route(stats_db):
+    stats_db.insert_radar_events([event(T0, "found"), event(T0 + 60, "found", rid=3)])
+    payload = asyncio.run(radar_api.get_radar_events(since=None, radar=3, limit=100))
+    assert [(e["radar_id"], e["kind"], e["iid"], e["number"]) for e in payload["events"]] == [(3, "found", 8, 2)]
+
+
+def test_a_real_radar_list_feeds_the_watcher():
+    """The watcher reads RadarTracks.overview() rows as they are, pins included."""
+    from radar.tracks import Fit, Pin, RadarTracks
+    tracks = RadarTracks()
+    for n in range(3):
+        tracks.add(5, Fit(T0 + n, 4.8, 52.0 + n * 1e-4, 0.5, 900, None, None, 2))
+    tracks.save(lambda rows, dropped: [11 for _ in rows])
+    history = RadarHistory()
+    history.observe(tracks.overview(), {}, T0 + 10)
+    tracks.set_pin(11, Pin(52.0, 0.5, "Somewhere"))
+    events = history.observe(tracks.overview(), {5: 11}, T0 + 70)
+    assert [(e["kind"], e["radar_id"], e["number"]) for e in events] == [("pin", 11, 1)]

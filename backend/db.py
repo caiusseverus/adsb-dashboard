@@ -823,6 +823,21 @@ class StatsDB:
                 ) WITHOUT ROWID
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS event_track_ts ON event_track_points(ts)")
+            # The radar change history (radar/history.py). Kept forever (owner decision,
+            # 14 Dec 2026): tens of rows a week, so it is left out of prune().
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS radar_events (
+                    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts       REAL    NOT NULL,
+                    radar_id INTEGER,
+                    iid      INTEGER,
+                    number   INTEGER,
+                    kind     TEXT    NOT NULL,
+                    detail   TEXT    NOT NULL
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS radar_events_ts ON radar_events(ts)")
+            conn.execute("CREATE INDEX IF NOT EXISTS radar_events_radar ON radar_events(radar_id, ts)")
 
     # ------------------------------------------------------------------
     # Write path (called every minute via asyncio.to_thread)
@@ -4313,6 +4328,36 @@ class StatsDB:
                 conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
             return ids
         return self._run_with_lock_retry("save_radar_tracks", _write)
+
+    def insert_radar_events(self, events: list[dict]) -> None:
+        """Store radar change-history events (radar/history.py); detail is kept as JSON."""
+        if not events:
+            return
+        rows = [(e["ts"], e["radar_id"], e["iid"], e["number"], e["kind"], json.dumps(e["detail"])) for e in events]
+
+        def _write() -> None:
+            with self._connect() as conn:
+                conn.executemany(
+                    "INSERT INTO radar_events (ts, radar_id, iid, number, kind, detail) VALUES (?, ?, ?, ?, ?, ?)", rows,
+                )
+        self._run_with_lock_retry("insert_radar_events", _write)
+
+    def load_radar_events(self, since: float | None = None, radar_id: int | None = None, limit: int = 200) -> list[dict]:
+        """Radar change-history events, newest first. With radar_id, that radar's own only."""
+        where, args = [], []
+        if since is not None:
+            where.append("ts >= ?")
+            args.append(since)
+        if radar_id is not None:
+            where.append("radar_id = ?")
+            args.append(radar_id)
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, ts, radar_id, iid, number, kind, detail FROM radar_events {clause} ORDER BY ts DESC, id DESC LIMIT ?",
+                [*args, limit],
+            ).fetchall()
+        return [{**dict(row), "detail": json.loads(row["detail"])} for row in rows]
 
     def load_radar_tracks(self) -> list[dict]:
         with self._connect() as conn:
