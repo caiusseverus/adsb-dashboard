@@ -44,10 +44,10 @@ export function attentionItems(codes, radars, now) {
     if (pin && (pin.overridden || pin.fits_elsewhere || !pin.agrees)) {
       items.push({
         radar, kind: 'pin', rank: 0, order: -pin.distance_km,
-        // Only the radar a code's timing follows has its pin used for timing.
+        // Only a radar whose sync is used has its pin used for timing.
         text: pin.overridden && radar.timing
-          ? `Its fits sit ${formatKm(pin.distance_km)} from its pin, far beyond their spread, so code ${codeName(radar.iid)}'s timing uses its fitted place. Check the pin.`
-          : `Its fits sit ${formatKm(pin.distance_km)} from its pin${pin.fits_elsewhere || pin.overridden ? ', clear of their spread' : ''}.${radar.timing ? ` Code ${codeName(radar.iid)}'s timing still uses the pin.` : ''}`,
+          ? `Its fits sit ${formatKm(pin.distance_km)} from its pin, far beyond their spread, so its sync measures from its fitted place. Check the pin.`
+          : `Its fits sit ${formatKm(pin.distance_km)} from its pin${pin.fits_elsewhere || pin.overridden ? ', clear of their spread' : ''}.${radar.timing ? ' Its sync still measures from the pin.' : ''}`,
       })
     }
     const quiet = now - radar.last_seen

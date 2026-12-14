@@ -617,7 +617,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                   <th title="Code, then the radar's own number on that code">Radar</th>
                   <th>State</th>
                   <th>Period</th>
-                  <th title="This radar's own sync: the code's own timing follows one radar on the code, each other confirmed radar is followed separately">Sync</th>
+                  <th title="This radar's own sync. On each code one radar's sync is used, marked Timing; the others are worked out separately and not used yet">Sync</th>
                   <th title="The median of its recent fits. The code's timing may measure from the pin instead: see Timing">Fitted place</th>
                   <th title="Half of the recent fits lie within this distance of the fitted place">Spread</th>
                   <th>Fits</th>
@@ -657,7 +657,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                           <span
                             className={pageStyles.statusBadge}
                             style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
-                            title={`Code ${codeName(radar.iid)}'s timing follows this radar and measures from ${timingReference(radar).text}`}
+                            title={`This radar's sync is used, measured from ${timingReference(radar).text}`}
                           >
                             Timing
                           </span>

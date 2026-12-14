@@ -168,8 +168,8 @@ test('timing measures from the pin unless the fits overrode it, and the editor s
   assert.match(timingReference(overridden).text, /7\.2 km from its pin.*check the pin/)
   assert.equal(timedRadarSite([overridden], 14).site.overrideKm, 7.2)
   assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
-  assert.match(pinEditorNote(pinned), /follows this radar.*measures from its pin/)
-  assert.match(pinEditorNote({ ...pinned, timing: false }), /does not follow this radar/)
+  assert.match(pinEditorNote(pinned), /sync is used, and measures from its pin/)
+  assert.match(pinEditorNote({ ...pinned, timing: false }), /sync is not used yet/)
 })
 
 test('distance and bearing from the receiver', () => {

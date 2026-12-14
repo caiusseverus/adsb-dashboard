@@ -275,3 +275,37 @@
 .history li {
   margin: 0.15rem 0;
 }
+
+/* A radar's confidence, one cell per thing it is in (utils/radarConfidence.js). */
+.confidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
+  gap: 0.35rem;
+  margin: 0.5rem 0 0.7rem;
+  padding: 0;
+  list-style: none;
+}
+
+.confidence li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  background: #0d1117;
+  font-size: var(--radar-control-text);
+}
+
+.confidenceLabel {
+  color: #8b949e;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.confidenceEvidence {
+  color: #8b949e;
+  font-size: 0.78rem;
+  line-height: 1.3;
+}
