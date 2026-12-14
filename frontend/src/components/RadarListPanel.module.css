@@ -88,6 +88,17 @@
   font-size: 0.84rem;
 }
 
+.editorWarning {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #d29922;
+  font-size: 0.84rem;
+}
+
+.draftLabel {
+  color: #39d0d8;
+}
+
 .editorTitle span {
   margin-left: 0.6rem;
   color: #8b949e;

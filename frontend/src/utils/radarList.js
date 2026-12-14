@@ -53,13 +53,35 @@ export function pinRequest(radar, pin) {
     : { path, options: { method: 'DELETE' } }
 }
 
-// Where a code's timing measures from: the pin of the radar it follows, else that radar's fitted place.
-// The other of the two, if there is one, is given as the reference to compare against.
+// What a radar's timing measures from when its code follows it: its pin, which is taken
+// as the truth, unless its fits sit clearly elsewhere (the backend's rule, pin.overridden),
+// and else its fitted place. text completes "measures from ...".
+export function timingReference(radar) {
+  if (!radar.pin) return { source: 'place', text: 'its fitted place, as it has no pin' }
+  if (radar.pin.overridden) {
+    return {
+      source: 'place',
+      overrideKm: radar.pin.distance_km,
+      text: `its fitted place: its fits sit ${formatKm(radar.pin.distance_km)} from its pin, far beyond their spread, so check the pin`,
+    }
+  }
+  return { source: 'pin', text: 'its pin' }
+}
+
+// The pin editor's note on what the pin is used for.
+export function pinEditorNote(radar) {
+  if (!radar.timing) return `Code ${radar.iid}'s timing does not follow this radar. The pin marks where it is, and its fits are compared with it.`
+  return `Code ${radar.iid}'s timing follows this radar, holds the code's period to it and measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
+}
+
+// Where a code's timing measures from: the radar it follows, by timingReference. When that
+// is the pin, the fitted place is given as the reference to compare against.
 export function timedRadarSite(radars, iid) {
   const radar = radars?.find(row => row.iid === iid && row.timing)
   if (!radar) return null
   const place = { status: 'LOCALISED', lat: radar.lat, lon: radar.lon, source: 'place', label: radarLabel(radar) }
-  if (!radar.pin || radar.pin.overridden) return { site: place, reference: null }
+  const from = timingReference(radar)
+  if (from.source === 'place') return { site: { ...place, overrideKm: from.overrideKm ?? null }, reference: null }
   return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }
 

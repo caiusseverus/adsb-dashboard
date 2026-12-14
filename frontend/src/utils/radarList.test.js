@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel, timedRadarSite, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -147,4 +147,16 @@ test('writes a place picked on the map as text the pin editor reads back', () =>
   assert.deepEqual(parsePosition(formatPosition(50.4321, -5.0109)), { lat: 50.4321, lon: -5.0109 })
   assert.equal(formatPosition(51.5, 362.25), '51.50000, 2.25000')
   assert.equal(formatPosition(51.5, -181), '51.50000, 179.00000')
+})
+
+test('timing measures from the pin unless the fits overrode it, and the editor says which', () => {
+  const pinned = { iid: 14, number: 1, timing: true, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1, distance_km: 1.1, overridden: false } }
+  assert.equal(timingReference(pinned).source, 'pin')
+  const overridden = { ...pinned, pin: { ...pinned.pin, distance_km: 7.2, overridden: true } }
+  assert.equal(timingReference(overridden).source, 'place')
+  assert.match(timingReference(overridden).text, /7\.2 km from its pin.*check the pin/)
+  assert.equal(timedRadarSite([overridden], 14).site.overrideKm, 7.2)
+  assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
+  assert.match(pinEditorNote(pinned), /follows this radar.*measures from its pin/)
+  assert.match(pinEditorNote({ ...pinned, timing: false }), /does not follow this radar/)
 })

@@ -2,7 +2,7 @@
 // A code has no place of its own; its radars have.
 
 export const TIMING = {
-  synced: { label: 'Synced', tone: 'good', title: 'The timing of the radar this code follows is in use' },
+  synced: { label: 'Synced', tone: 'good', title: "The code's own timing agrees with recent replies" },
   holdover: { label: 'Holdover', tone: 'warn', title: 'Timing is coasting on the last good fit' },
   not_synced: { label: 'Not synced', tone: 'bad', title: 'There is a timing model but it is not usable now' },
   none: { label: 'None', tone: 'none', title: 'No timing model for this code' },
@@ -29,7 +29,7 @@ export function describePins(code) {
 }
 
 const RADAR_SYNC_TITLES = {
-  synced: 'its timing is in use',
+  synced: 'its own timing agrees with recent replies',
   holdover: 'coasting on its last good timing',
   not_synced: 'it has a timing model but it is not usable now',
   none: 'no timing model yet',
@@ -51,7 +51,7 @@ export function describeRadarSyncs(code) {
       tone: state.tone,
       label: syncs.length > 1 ? `${sync.number ?? '?'} ${state.label}` : state.label,
       title: `Radar ${name}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
-        + (sync.id === follows ? `. The code's own timing follows it` : ''),
+        + (sync.id === follows ? ". Code timing follows this radar" : ''),
     }
   })
 }

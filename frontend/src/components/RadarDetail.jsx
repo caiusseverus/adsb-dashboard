@@ -14,7 +14,8 @@ const FIT = '#bc8cff'
 const PLACE = '#f0883e'
 
 function useRadarDetail(radarId, refreshKey) {
-  const [state, setState] = useState({ detail: null, failed: false })
+  // loadedAt: when the detail shown was read, so a failed refresh can say how old it is.
+  const [state, setState] = useState({ detail: null, failed: false, loadedAt: null })
   useEffect(() => {
     const controller = new AbortController()
     fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: controller.signal })
@@ -22,7 +23,7 @@ function useRadarDetail(radarId, refreshKey) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.json()
       })
-      .then(detail => setState({ detail, failed: false }))
+      .then(detail => setState({ detail, failed: false, loadedAt: Date.now() }))
       .catch(() => {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
       })
@@ -185,8 +186,10 @@ function Fingerprint({ fp, now }) {
 }
 
 export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin }) {
-  const { detail, failed } = useRadarDetail(radarId, refreshKey)
-  if (failed && !detail) return <div className={styles.error} role="status">This radar's detail could not be loaded.</div>
+  const { detail, failed, loadedAt } = useRadarDetail(radarId, refreshKey)
+  if (failed && !detail) {
+    return <div className={styles.error} role="status">This radar's detail could not be loaded. It is tried again when the list of radars next refreshes.</div>
+  }
   if (!detail) return <div className={pageStyles.empty}>Loading radar…</div>
   const now = Date.now() / 1000
   const recent = detail.recent
@@ -218,6 +221,11 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
           <button type="button" className={pageStyles.actionButton} onClick={onClose}>Close</button>
         </div>
       </div>
+      {failed && (
+        <div className={styles.error} role="status">
+          {`Not refreshed: this is the detail as read at ${new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It is tried again when the list of radars next refreshes.`}
+        </div>
+      )}
       <dl className={styles.facts}>
         <dt>Fitted place</dt>
         <dd>

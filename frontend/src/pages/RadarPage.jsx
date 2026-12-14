@@ -1279,17 +1279,24 @@ function SyncModeStatusPanel({
 function UnresolvableActions({ iid, reason }) {
   const [draft, setDraft] = useState(reason ?? '')
   const [busy, setBusy] = useState(false)
+  // The outcome of the last Mark or Clear: { ok, text }. A failure keeps the reason typed.
+  const [outcome, setOutcome] = useState(null)
 
   useEffect(() => {
     setDraft(reason ?? '')
   }, [reason])
 
-  async function call(path, options = {}) {
+  async function call(path, options, done) {
     if (iid == null) return
     setBusy(true)
+    setOutcome(null)
     try {
-      await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
-    } catch {}
+      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      setOutcome({ ok: true, text: `${done} It shows here when code ${iid}'s state next refreshes.` })
+    } catch (error) {
+      setOutcome({ ok: false, text: `Code ${iid} could not be changed (${error.message || 'no answer'}). Nothing was changed; try again.` })
+    }
     setBusy(false)
   }
 
@@ -1315,12 +1322,15 @@ function UnresolvableActions({ iid, reason }) {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ reason: draft || null }),
-          })}
+          }, 'Marked unresolvable.')}
         >
           Mark unresolvable
         </button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' })} disabled={busy || !reason}>Clear</button>
+        <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' }, 'Mark cleared.')} disabled={busy || !reason}>Clear</button>
       </div>
+      {outcome && (
+        <div className={outcome.ok ? styles.actionNote : styles.actionError} role={outcome.ok ? 'status' : 'alert'}>{outcome.text}</div>
+      )}
     </section>
   )
 }
@@ -1818,6 +1828,11 @@ function OperatorRadarSummary({
           <div className={styles.operatorSummaryValue}>
             {timedSite ? `Radar ${timedSite.label}, ${timedSite.source === 'pin' ? 'its pin' : 'its fitted place'}` : 'No radar timed yet'}
           </div>
+          {timedSite?.overrideKm != null && (
+            <div className={styles.operatorSummaryDetail}>
+              {`Its fits sit ${timedSite.overrideKm.toFixed(1)} km from its pin, far beyond their spread: check the pin.`}
+            </div>
+          )}
           <div className={styles.operatorSummaryDetail}>
             {'Aircraft positions use '}
             {hasLocation ? `${displayLat.toFixed(5)}, ${displayLon.toFixed(5)}` : 'no site yet'}
@@ -3864,6 +3879,12 @@ function SelectedIidWorkspace({
 
   return (
     <div className={styles.workspaceGrid}>
+      {selectedRow == null && (
+        <div className={styles.eventLossNotice} role="status">
+          <strong>{`Code ${iid} has no live timing state now`}</strong>
+          <span>It may have gone quiet. What follows is as it was last seen; choose another code in the Codes table to move on.</span>
+        </div>
+      )}
       <div data-slot="operator-summary">
         <OperatorRadarSummary
           selectedRow={selectedRow}
@@ -3928,11 +3949,12 @@ export default function RadarPage({ debugMode = false }) {
   const activeIidKey = rows.map(row => row.iid).join()
   const activeIids = useMemo(() => new Set(activeIidKey.split(',').map(Number)), [activeIidKey])
 
+  // The first live code is chosen only when nothing is. A chosen code that drops out of
+  // the live rows, as quiet codes do at night, stays chosen and says so, rather than the
+  // page silently showing another code.
   useEffect(() => {
     if (rows.length === 0) return
-    if (selectedIid == null || !rows.some(row => row.iid === selectedIid)) {
-      setSelectedIid(rows[0].iid)
-    }
+    if (selectedIid == null) setSelectedIid(rows[0].iid)
   }, [rows, selectedIid])
 
   const handleSelectIid = useCallback(iid => {
