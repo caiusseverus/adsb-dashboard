@@ -507,6 +507,8 @@ type SiteFit struct {
 	// far apart the fits of its two halves landed.
 	LossS    float64 `codec:"ls"`
 	HalvesKM float64 `codec:"hk"`
+	// The fit model that placed it, sitefit.ModelVersion; 0 from older workers.
+	Model uint8 `codec:"mv,omitempty"`
 }
 
 // RadarFingerprint describes one radar on an IID from the replies it draws, as
