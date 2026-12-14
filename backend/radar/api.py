@@ -439,6 +439,17 @@ async def get_iids(window_s: float = Query(default=600.0, ge=10, le=7200)):
     return await asyncio.to_thread(_build)
 
 
+@router.get("/events")
+async def get_radar_events(
+    since: Optional[float] = Query(None, description="Only events at or after this time (Unix seconds)"),
+    radar: Optional[int] = Query(None, description="Only this radar's events"),
+    limit: int = Query(100, ge=1, le=200),
+):
+    """The radar change history (radar/history.py), newest first."""
+    from db import stats_db
+    return {"events": await asyncio.to_thread(stats_db.load_radar_events, since, radar, limit)}
+
+
 @router.get("/tracks")
 async def get_tracks():
     """Every radar found by the site fit; several can share an IID. ``timing`` marks the radar each code's timing follows."""

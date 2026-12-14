@@ -67,6 +67,7 @@ from interrogators import router as interrogators_router
 from timing import build_timing_page_events, message_field_batch, router as timing_router
 from radar.sweep import RadarState
 from radar.activity import CodeActivity
+from radar.history import RadarHistory
 from radar.search_status import SearchStatus
 from radar.radar_position import set_radar_place_source
 from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
@@ -94,6 +95,7 @@ state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
 event_recorder = EventRecorder(state, stats_db, track_store)
 radar_tracks = RadarTracks()
+radar_history = RadarHistory()  # the radar change history, from the radar list once a minute
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 search_status = SearchStatus()  # where the worker's radar search stands on each code
 # The refined beam model measures from the radar list's positions where it has them.
@@ -1583,6 +1585,16 @@ async def _radar_loop() -> None:
                 _refresh_code_pins()
             except Exception:
                 log.exception("Radar: refreshing code pins failed")
+            try:
+                # After the save, so new radars have their ids, and after the beam origins,
+                # so the timing each code follows is current.
+                following = beam_origins.following() if beam_origins is not None else {}
+                events = radar_history.observe(await asyncio.to_thread(radar_tracks.overview), following, time.time())
+                await asyncio.to_thread(stats_db.insert_radar_events, events)
+                for event in events:
+                    log.info("Radar history: %s radar %s code %s %s", event["kind"], event["radar_id"], event["iid"], event["detail"])
+            except Exception:
+                log.exception("Radar: recording the radar history failed")
         _radar_loop_timings.append({
             "ts_s": time.time(),
             "update_ms": round(update_ms, 2),
