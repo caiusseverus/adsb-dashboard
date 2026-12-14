@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { getOperationalPeriodTriple } from '../utils/radarSync'
 import { SweepHeatmap, PolarResiduals, ModelComparison } from './SweepEvidence'
-import { buildSweepResiduals, compareSweepModels, sweepSectors } from '../utils/sweepResiduals'
+import { buildSweepResiduals, compareSweepModels, modelsAtArrival, sweepSectors } from '../utils/sweepResiduals'
 import { degSuffix, describeRotation } from '../utils/rotation'
 import styles from './SweepResidualPanel.module.css'
 
@@ -188,9 +188,43 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync, receiverCloc
   const clockReset = frozen && (reset || latestUs < frozen.latestUs ||
     (frozen.epoch && frameData?.epoch && frozen.epoch !== frameData.epoch))
   const pending = useRef(null)
+  const arrivalPending = useRef(null)
   useEffect(() => {
     pending.current = { model: live, captured: performance.now() }
+    arrivalPending.current = { model: live, captured: performance.now() }
   }, [live])
+  // How each sweep is scored: 'arrival', against the model current when it arrived, so a
+  // refinement changes only later sweeps; 'reference', against one kept model; 'live', against the
+  // current model, every sweep re-scored on each change.
+  const [mode, setMode] = useState('arrival')
+  const follow = mode === 'live'
+  // The live model's revisions, each stamped on the receiver clock a second after it was
+  // seen, so that a sweep is never scored against a model published after it began.
+  const arrival = useRef([])
+  const [arrivalVersion, setArrivalVersion] = useState(0)
+  useEffect(() => {
+    if (frozen || mode !== 'arrival') return
+    let lastUs = null
+    let lastEpoch = null
+    const timer = setInterval(() => {
+      const clock = receiverClock.current
+      if (!clock || !Number.isFinite(clock.nowUs)) return
+      if ((lastEpoch !== null && clock.epoch !== lastEpoch) || (lastUs !== null && clock.nowUs < lastUs)) {
+        arrival.current = []
+      }
+      lastEpoch = clock.epoch
+      lastUs = clock.nowUs
+      const revision = arrivalPending.current
+      if (!revision || !(clock.receivedAtMs > revision.captured)) return
+      arrivalPending.current = null
+      if (!revision.model) return
+      const list = arrival.current
+      list.push({ at: list.length ? clock.nowUs + 1e6 : clock.nowUs, model: revision.model })
+      if (list.length > 2048) list.shift()
+      setArrivalVersion(version => version + 1)
+    }, 100)
+    return () => clearInterval(timer)
+  }, [frozen, mode, receiverClock])
   useEffect(() => {
     if (!frozen) return
     if (clockReset) {
@@ -219,7 +253,6 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync, receiverCloc
   // Keep one reference across the rolling window. Reapplying a phase
   // correction to earlier bursts translates the entire plot vertically.
   const [reference, setReference] = useState(null)
-  const [follow, setFollow] = useState(false)
   const [previous, setPrevious] = useState(null)
   // A refined location is still the same numbered radar.
   const siteKey = site && JSON.stringify([site.label, site.source])
@@ -228,12 +261,19 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync, receiverCloc
     (frameData?.epoch && previous.epoch && frameData.epoch !== previous.epoch) ||
     (Number.isFinite(latestUs) && latestUs < previous.latestUs)
   )
-  const basis = frozen?.model ?? (changed || follow ? live : reference ?? live)
+  const basis = frozen?.model ?? (changed || mode !== 'reference' ? live ?? reference : reference ?? live)
+  const atArrival = useMemo(
+    () => (!frozen && mode === 'arrival' ? modelsAtArrival(frameData?.frames ?? [], arrival.current) : null),
+    // arrivalVersion stands for the revisions held in the ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [frozen, mode, frameData?.frames, arrivalVersion],
+  )
   const candidate = useMemo(
     () => (basis && !clockReset ? buildSweepResiduals(frameData?.frames ?? [], basis, {
       afterUs: frozen?.afterUs,
+      forecasts: atArrival?.size ? atArrival : null,
     }) : null),
-    [frameData?.frames, basis, frozen, clockReset],
+    [frameData?.frames, basis, frozen, clockReset, atArrival],
   )
   const available = !!candidate?.points.length && !!(live || frozen) && frameData?.frames_enabled !== false
   const retained = !available && !changed && !frozen && frameData?.frames_enabled !== false && previous
@@ -245,6 +285,7 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync, receiverCloc
     if (changed || frameData?.frames_enabled === false) {
       setPrevious(null)
       setReference(null)
+      arrival.current = []
       if (frozen) setReset(true)
     }
     if (available && !frozen) {
@@ -278,12 +319,19 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync, receiverCloc
           <h3>Sweep residual diagnosis</h3>
           <p>{frozen ? 'Frozen site, period and phase · later bursts only' : retained
             ? 'Last valid sweeps · ' + (live ? 'waiting for completed frames' : 'waiting for usable sync and site')
-            : follow ? 'Current model reapplied on every update' : 'Stable reference · new sweeps use the same site, period and phase'}</p>
+            : follow ? 'Current model reapplied to every sweep on every update'
+              : mode === 'arrival' ? 'Each sweep as timed when it arrived · a refined period or phase changes later sweeps only'
+                : 'Stable reference · new sweeps use the same site, period and phase'}</p>
         </div>
         {!frozen && <label>
-          <input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> Follow live model
+          Score sweeps{' '}
+          <select value={mode} onChange={e => setMode(e.target.value)}>
+            <option value="arrival">As timed when they arrived</option>
+            <option value="reference">Against one fixed reference</option>
+            <option value="live">Against the current model</option>
+          </select>
         </label>}
-        {!frozen && !follow && <button type="button" disabled={!live || !available}
+        {!frozen && mode === 'reference' && <button type="button" disabled={!live || !available}
           onClick={() => setReference(live)}>Update reference</button>}
         <button type="button" disabled={!frozen && !canFreeze}
           onClick={() => {

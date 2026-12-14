@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { haversineNm } from './geo.js'
-import { buildSweepResiduals } from './sweepResiduals.js'
+import { buildSweepResiduals, modelsAtArrival } from './sweepResiduals.js'
 
 const model = { lat: 0, lon: 0, periodS: 4, epochUs: 10e6, phaseDeg: 0 }
 const observation = (lat, lon, arrivalUs, icao = 'ABCD01') => ({ lat, lon, arrival_us: arrivalUs, icao })
@@ -107,4 +107,25 @@ test('score only common whole sweeps, excluding future revisions and lost sync',
   assert.equal(scores.forecast.medianAbsMs, 10)
   assert.equal(scores.forecast.p95Ms, 20)
   assert.equal(scores.retrospective.medianAbsMs, 0)
+})
+
+test('a refined model scores only the sweeps that arrive after it', () => {
+  // Owner, 14 Dec: the arrival error plot jumped whole as the period was refined by tiny amounts.
+  const frames = [sweep(0, 20), sweep(1, 20), sweep(2, 20), sweep(3, 20)]
+  const refined = { ...model, periodS: 4.0004 }
+  const before = [{ at: 0, model }]
+  const after = [...before, { at: frames[3].ref_arrival_us - 1, model: refined }]
+  const residuals = revisions => buildSweepResiduals(frames, refined, { forecasts: modelsAtArrival(frames, revisions) })
+    .points.map(point => [point.frameIndex, point.residualMs])
+  const old = residuals(before)
+  const now = residuals(after)
+  assert.deepEqual(now.filter(([frame]) => frame < 3), old.filter(([frame]) => frame < 3), 'earlier sweeps do not move')
+  assert.notDeepEqual(now.filter(([frame]) => frame === 3), old.filter(([frame]) => frame === 3), 'the new sweep uses the refined model')
+})
+
+test('sweeps from before the first revision use the earliest model known', () => {
+  const frames = [sweep(0, 20), sweep(1, 20)]
+  const models = modelsAtArrival(frames, [{ at: frames[1].ref_arrival_us + 5e6, model }])
+  assert.equal(models.size, 2)
+  assert.equal(modelsAtArrival(frames, []).size, 0)
 })
