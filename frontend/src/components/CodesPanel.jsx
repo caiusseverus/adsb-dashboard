@@ -1,5 +1,7 @@
+import { useState } from 'react'
 import { useRadarCodes } from '../hooks/useRadarCodes'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate } from '../utils/codesTable'
+import { useRadarTracks } from '../hooks/useRadarTracks'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -16,6 +18,10 @@ function Badge({ tone, title, children }) {
 
 export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
   const { codes, search, failed } = useRadarCodes()
+  const { radars } = useRadarTracks()
+  const [showFolded, setShowFolded] = useState(false)
+  const { shown, folded } = splitCodes(codes, selectedIid)
+  const rows = showFolded ? codes : shown
   const pace = describePace(search)
   const now = Date.now() / 1000
   return (
@@ -25,7 +31,8 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
           <div className={pageStyles.cardTitle}>Codes</div>
           <div className={pageStyles.sectionLead}>
             What each interrogator code is hearing and how much of it is understood. A code has no place of its own:
-            its radars, listed below, do. Click a code to inspect its timing.
+            its radars, listed below, do. Click a code to inspect its timing. Codes with no radar yet are folded
+            below the table unless selected, marked or being searched.
           </div>
         </div>
         {codes && (
@@ -57,9 +64,9 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
               </tr>
             </thead>
             <tbody>
-              {codes.map(code => {
+              {rows.map(code => {
                 const pins = describePins(code)
-                const syncs = describeRadarSyncs(code)
+                const syncs = describeRadarSyncs(code, radars ?? [])
                 const searchState = describeSearch(code, search, now)
                 const selectable = activeIids.has(code.iid)
                 return (
@@ -100,6 +107,13 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
               })}
             </tbody>
           </table>
+          {folded.length > 0 && (
+            <button type="button" className={pageStyles.linkButton} onClick={() => setShowFolded(!showFolded)} aria-expanded={showFolded}>
+              {showFolded
+                ? `Hide the ${folded.length} code${folded.length === 1 ? '' : 's'} with no radar`
+                : `Show ${folded.length} code${folded.length === 1 ? '' : 's'} with no radar`}
+            </button>
+          )}
         </div>
       )}
     </section>

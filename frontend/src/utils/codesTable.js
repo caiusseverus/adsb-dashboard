@@ -35,25 +35,64 @@ const RADAR_SYNC_TITLES = {
   none: 'no timing model yet',
 }
 
+// A pin note cut to a name for a badge: up to the first comma, semicolon or bracket, at most 16
+// characters, cut after a whole word where one fits.
+const NAME_MAX = 16
+
+export function shortName(note) {
+  const name = (note ?? '').split(/[,;(]/)[0].trim()
+  if (name.length <= NAME_MAX) return name
+  let kept = ''
+  for (const word of name.split(/\s+/)) {
+    const next = kept ? `${kept} ${word}` : word
+    if (next.length > NAME_MAX - 1) break
+    kept = next
+  }
+  return `${kept || name.slice(0, NAME_MAX - 1)}…`
+}
+
 // The sync of each found radar on the code, as badges: every radar has its own.
-// A code with no found radar shows the code's own timing state instead.
-export function describeRadarSyncs(code) {
+// A code with no found radar shows the code's own timing state instead. radars (the radar list,
+// optional) gives each badge its pin's name and the evidence behind its state.
+export function describeRadarSyncs(code, radars = []) {
   const syncs = code.radar_syncs || []
   if (syncs.length === 0) {
     return [{ key: 'code', ...(TIMING[code.timing] ?? TIMING.none) }]
   }
   const follows = code.timing_follows?.id
+  const byId = new Map(radars.map(radar => [radar.id, radar]))
   return syncs.map(sync => {
     const state = TIMING[sync.state] ?? TIMING.none
     const name = sync.number == null ? `${code.iid}` : `${code.iid}-${sync.number}`
+    const radar = byId.get(sync.id)
+    const pinName = shortName(radar?.pin?.note)
+    const lane = radar?.sync
+    const evidence = lane && lane.sync_frames != null && lane.rejected_frames != null
+      ? `. ${lane.sync_frames} of ${lane.sync_frames + lane.rejected_frames} frames agreed${lane.bursts != null ? `, ${lane.bursts} bursts held` : ''}`
+      : ''
     return {
       key: sync.id,
       tone: state.tone,
-      label: syncs.length > 1 ? `${sync.number ?? '?'} ${state.label}` : state.label,
-      title: `Radar ${name}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
-        + (sync.id === follows ? ". Code timing follows this radar" : ''),
+      label: syncs.length > 1 ? `${sync.number ?? '?'}${pinName ? ` ${pinName}` : ''} · ${state.label}` : state.label,
+      title: `Radar ${name}${radar?.pin?.note ? ` (${radar.pin.note})` : ''}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
+        + evidence + (sync.id === follows ? '. Code timing follows this radar' : ''),
     }
   })
+}
+
+// The table shows codes with a radar, found or tentative. A code with none is folded away unless
+// it is selected, marked unresolvable, or its search is at work on it (queued, searching or fitting).
+const BUSY = new Set(['due', 'searching', 'fitting'])
+
+export function splitCodes(codes, selectedIid) {
+  const shown = []
+  const folded = []
+  for (const code of codes ?? []) {
+    const keep = code.radars > 0 || code.tentative > 0 || code.iid === selectedIid
+      || code.unresolvable_reason || BUSY.has(code.search?.state)
+    ;(keep ? shown : folded).push(code)
+  }
+  return { shown, folded }
 }
 
 export function timingFollows(code) {
