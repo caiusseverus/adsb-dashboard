@@ -5,7 +5,7 @@ import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -66,8 +66,10 @@ function useRadars() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const { tracks } = await response.json()
         setState({ radars: tracks, failed: false })
+        return true
       } catch {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
+        return false
       }
     }
     loadRef.current = load
@@ -82,10 +84,14 @@ function useRadars() {
   return { ...state, reload }
 }
 
-// position is the panel's, so that a click on the map can fill it in.
-function PinEditor({ radar, position, setPosition, onSaved, onClose }) {
+// position is the panel's, so that a click on the map can fill it in. dirtyRef tells
+// the panel whether there is anything to lose; viewing names another radar the
+// page is showing, whose map clicks still place this radar's pin.
+function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, viewing }) {
   const editable = radar.pin ?? null
   const [note, setNote] = useState(editable?.note ?? '')
+  const [initial] = useState(() => ({ position, note: editable?.note ?? '' }))
+  dirtyRef.current = position !== initial.position || note !== initial.note
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const label = radarLabel(radar)
@@ -123,13 +129,16 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose }) {
     <form className={styles.editor} onSubmit={save} aria-label={`Pin for radar ${label}`}>
       <div className={styles.editorTitle}>
         Pin for radar {label}
-        <span>
-          {`While code ${radar.iid}'s timing follows this radar, the timing measures from this pin and the code's period is held to this radar.`}
-        </span>
+        <span>{pinEditorNote(radar)}</span>
       </div>
       <div className={styles.editorHint}>
         Click the map on the antenna to place the pin, or type its latitude and longitude. The new pin shows as a cyan ring.
       </div>
+      {viewing && (
+        <div className={styles.editorWarning} role="status">
+          Showing radar {viewing}. Clicks on the map still place the pin for radar {label}.
+        </div>
+      )}
       <label>
         Latitude, longitude
         <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" />
@@ -139,7 +148,7 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose }) {
         <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} />
       </label>
       <div className={styles.editorButtons}>
-        <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin</button>
+        <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin for {label}</button>
         {editable && <button type="button" className={pageStyles.actionButton} onClick={clear} disabled={busy}>Clear pin</button>}
         <button type="button" className={pageStyles.actionButton} onClick={onClose} disabled={busy}>Cancel</button>
       </div>
@@ -183,7 +192,7 @@ function downloadKml(radars) {
 // osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
 // click on one puts the pin on it. viewRef is given the map's bounds and zoom,
 // and onZoom is told each new zoom.
-function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, editingId, osmFeatures, viewRef, onZoom }) {
+function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
@@ -341,7 +350,12 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
     L.circleMarker([draftLat, draftLon], {
       radius: 1.5, color: DRAFT_COLOUR, weight: 2, fillColor: DRAFT_COLOUR, fillOpacity: 1, interactive: false,
     }).addTo(draftLayerRef.current)
-  }, [draftLat, draftLon])
+    // Name whose pin it is, so a draft placed while another radar is shown is not mistaken for that one's.
+    L.tooltip({ permanent: true, direction: 'right', offset: [10, 0], className: `${styles.label} ${styles.draftLabel}`, interactive: false })
+      .setLatLng([draftLat, draftLon])
+      .setContent(textTooltip([`New pin for ${draftLabel}`]))
+      .addTo(draftLayerRef.current)
+  }, [draftLat, draftLon, draftLabel])
 
   return <div ref={mapDivRef} className={styles.map} role="region" aria-label="Map of confirmed radars" />
 }
@@ -356,6 +370,12 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const [detailId, setDetailId] = useState(null)
   const editing = editingId == null ? null : radars?.find(radar => radar.id === editingId)
   const draft = editing ? parsePosition(pinText) : null
+  const editingIdRef = useRef(null) // the editor open now, for a save that finishes late
+  editingIdRef.current = editingId
+  const dirtyRef = useRef(false)
+  // A pin saved while the list could not be read back: which radar, until a read works.
+  const [unshownPin, setUnshownPin] = useState(null)
+  useEffect(() => setUnshownPin(null), [radars])
   const pick = useCallback((lat, lon) => setPinText(formatPosition(lat, lon)), [])
   const satelliteBeforeRef = useRef(null) // the tiles shown before the editor opened
   const viewRef = useRef(null)
@@ -382,6 +402,9 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   // fitted place, unless the radar is the selected one and the map is already zoomed in
   // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
   const editPin = radar => {
+    if (editingId != null && editingId !== radar.id && dirtyRef.current
+      && !window.confirm(`Discard the unsaved pin for radar ${radarLabel(editing)}?`)) return
+    dirtyRef.current = false
     const at = radar.pin ?? radar
     if (editingId == null) satelliteBeforeRef.current = satellite
     setEditingId(radar.id)
@@ -392,8 +415,10 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
     selectOnMap(radar)
   }
 
-  // Saved or cancelled: back to the map as it was before.
-  const closeEditor = () => {
+  // Saved or cancelled: back to the map as it was before. Only the editor for id
+  // closes: a save that finishes after another editor was opened leaves that one be.
+  const closeEditor = id => {
+    if (editingIdRef.current !== id) return
     setEditingId(null)
     if (satelliteBeforeRef.current != null) setSatellite(satelliteBeforeRef.current)
     satelliteBeforeRef.current = null
@@ -414,6 +439,11 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
       </div>
       {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every minute.</div>}
+      {unshownPin && (
+        <div className={styles.error} role="status">
+          The pin for radar {unshownPin} was saved, but the list could not be read back, so the map and table may still show the old pin.
+        </div>
+      )}
       {radars == null ? (
         !failed && <div className={pageStyles.empty}>Loading…</div>
       ) : radars.length === 0 ? (
@@ -462,8 +492,12 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
               radar={editing}
               position={pinText}
               setPosition={setPinText}
-              onSaved={reload}
-              onClose={closeEditor}
+              onSaved={async () => {
+                if (!await reload()) setUnshownPin(radarLabel(editing))
+              }}
+              onClose={() => closeEditor(editing.id)}
+              dirtyRef={dirtyRef}
+              viewing={detailId != null && detailId !== editingId ? radarLabel(radars.find(radar => radar.id === detailId) ?? {}) : null}
             />
           )}
           <RadarMap
@@ -475,11 +509,22 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             satellite={satellite}
             onPick={editing ? pick : null}
             draft={draft}
+            draftLabel={editing ? radarLabel(editing) : null}
             editingId={editingId}
             osmFeatures={osm.features}
             viewRef={viewRef}
             onZoom={setMapZoom}
           />
+          {(() => {
+            // A radar on a code without live timing cannot become the code shown below.
+            const shown = radars.find(radar => radar.id === detailId)
+            if (!shown || selectedIid == null || shown.iid === selectedIid || activeIids.has(shown.iid)) return null
+            return (
+              <div className={styles.editorWarning} role="status">
+                {`Code ${shown.iid} has no live timing state, so the timing overview below still shows code ${selectedIid}.`}
+              </div>
+            )
+          })()}
           {detailId != null && radars.some(radar => radar.id === detailId) && (
             <RadarDetail
               key={`detail-${detailId}`}
@@ -500,8 +545,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                   <th>State</th>
                   <th>Period</th>
                   <th title="This radar's own sync: the code's own timing follows one radar on the code, each other confirmed radar is followed separately">Sync</th>
-                  <th>Place</th>
-                  <th title="Half of the recent fits lie within this distance of the place shown">Spread</th>
+                  <th title="The median of its recent fits. The code's timing may measure from the pin instead: see Timing">Fitted place</th>
+                  <th title="Half of the recent fits lie within this distance of the fitted place">Spread</th>
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>
@@ -531,7 +576,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                           <span
                             className={pageStyles.statusBadge}
                             style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
-                            title={`Code ${radar.iid}'s timing follows this radar and measures from its ${radar.pin ? 'pin' : 'place'}`}
+                            title={`Code ${radar.iid}'s timing follows this radar and measures from ${timingReference(radar).text}`}
                           >
                             Timing
                           </span>
