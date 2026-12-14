@@ -260,3 +260,18 @@
   font-size: var(--radar-control-text);
   line-height: 1.45;
 }
+
+/* A radar's own change history, below its charts. */
+.history {
+  margin-top: 0.6rem;
+  font-size: var(--radar-control-text);
+}
+
+.history ul {
+  margin: 0.3rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.history li {
+  margin: 0.15rem 0;
+}

@@ -1,6 +1,9 @@
+import { useState } from 'react'
 import { useRadarCodes } from '../hooks/useRadarCodes'
+import { useRadarEvents } from '../hooks/useRadarEvents'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { SYNC_LABELS, summariseOverview } from '../utils/radarOverview'
+import { describeEvent, eventSubject, formatEventTime, recentEvents } from '../utils/radarHistory'
 import pageStyles from '../pages/RadarPage.module.css'
 
 function Stat({ value, label, children }) {
@@ -30,6 +33,48 @@ const TERMS = [
   ['Residual', 'The difference between when a reply came and when the timing model expected it. 1 ms is a fraction of a degree of the sweep.'],
   ['ppm', 'Parts per million: 1 ppm of a 4.8 s period is about 5 µs.'],
 ]
+
+const RECENT_SHOWN = 10
+
+// The last week of the radar change history, newest first. A radar still listed opens on click.
+function RecentChanges({ radars, onOpenRadar }) {
+  const { events, failed } = useRadarEvents()
+  const [all, setAll] = useState(false)
+  const now = Date.now() / 1000
+  const recent = recentEvents(events, now)
+  const listed = new Set((radars ?? []).map(radar => radar.id))
+  const shown = all ? recent : recent.slice(0, RECENT_SHOWN)
+  return (
+    <div className={pageStyles.recentChanges}>
+      <div className={pageStyles.overviewLabel}>
+        Recent changes, last 7 days
+        {failed && <span className={pageStyles.overviewNotice}>{' · could not be read just now'}</span>}
+      </div>
+      {events && recent.length === 0 && <div className={pageStyles.overviewDetail}>None recorded in the last 7 days.</div>}
+      {shown.length > 0 && (
+        <ul className={pageStyles.attentionList}>
+          {shown.map(event => {
+            const subject = eventSubject(event)
+            return (
+              <li key={event.id}>
+                <span className={pageStyles.eventTime}>{formatEventTime(event.ts, now)}</span>
+                {subject && (listed.has(event.radar_id)
+                  ? <button type="button" onClick={() => onOpenRadar({ id: event.radar_id })} title={`Open radar ${subject} in the Radars panel`}><strong>{subject}</strong></button>
+                  : <strong>{subject}</strong>)}
+                <span>{describeEvent(event)}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {recent.length > RECENT_SHOWN && (
+        <button type="button" className={pageStyles.linkButton} onClick={() => setAll(!all)}>
+          {all ? 'Show the latest 10' : `Show all ${recent.length}`}
+        </button>
+      )}
+    </div>
+  )
+}
 
 // The page's overview: what is heard, what is found and how it is tracked, and the few radars
 // that need a look. onOpenRadar opens one in the Radars panel.
@@ -86,6 +131,7 @@ export default function RadarOverview({ onOpenRadar }) {
           ))}
         </ul>
       )}
+      <RecentChanges radars={radars} onOpenRadar={onOpenRadar} />
       <details className={pageStyles.overviewTerms}>
         <summary>Terms used on this page</summary>
         <dl>

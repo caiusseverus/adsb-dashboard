@@ -919,3 +919,23 @@
   margin: 0;
   line-height: 1.4;
 }
+
+.recentChanges {
+  margin-top: 0.9rem;
+}
+
+.eventTime {
+  flex: 0 0 auto;
+  min-width: 6.5rem;
+  color: var(--radar-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.linkButton {
+  margin-top: 0.4rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #58a6ff;
+  cursor: pointer;
+}
