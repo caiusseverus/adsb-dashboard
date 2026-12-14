@@ -1591,6 +1591,7 @@ async def _radar_loop() -> None:
                 following = beam_origins.following() if beam_origins is not None else {}
                 events = radar_history.observe(await asyncio.to_thread(radar_tracks.overview), following, time.time())
                 await asyncio.to_thread(stats_db.insert_radar_events, events)
+                radar_history.saved(len(events))
                 for event in events:
                     log.info("Radar history: %s radar %s code %s %s", event["kind"], event["radar_id"], event["iid"], event["detail"])
             except Exception:

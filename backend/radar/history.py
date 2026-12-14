@@ -7,8 +7,10 @@ so a week of history reads in a minute:
 
 - ``found``: a radar is confirmed (its third usable fit);
 - ``dropped``: a radar leaves the list;
-- ``pin``: its pin is set, moved, renamed or cleared (old and new);
-- ``fits_left_pin`` / ``fits_back_on_pin``: its fits start, or stop, sitting clear of the pin;
+- ``pin``: its pin is set, moved, renamed or cleared (old and new, and how the fits sit against the new pin);
+- ``fits_left_pin`` / ``fits_back_on_pin``: with the pin unchanged, its fits move clear of the pin, or come back
+  within the pin check's distance after being clear. Fits that stop being clear only because their spread
+  grew, still beyond that distance, are neither: nothing is recorded until they settle one way;
 - ``place_moved``: its fitted place moves more than max(1 km, 3 x spread) from where it last stood,
   at most once every 6 h;
 - ``gone_quiet`` / ``fitting_again``: no usable fit for a day, and the first fit after that;
@@ -17,7 +19,8 @@ so a week of history reads in a minute:
   fires nothing else, and changes while the backend was down are not reconstructed.
 
 Sync is not recorded: it changes thousands of times a day with traffic (owner decision, 14 Dec 2026).
-Events hold figures, not text; the page writes the words.
+Events hold figures, not text; the page writes the words. Events are kept until the caller says they
+are stored (``saved``), so a failed write is retried with the next snapshot instead of lost.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ QUIET_S = 24 * 3600
 MOVE_MIN_KM = 1.0
 MOVE_SPREADS = 3.0
 MOVE_EVERY_S = 6 * 3600
+UNSAVED_MAX = 1000  # events held while writes fail; the oldest go first beyond this
 
 
 def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -44,7 +48,8 @@ class _State(NamedTuple):
     number: int | None
     confirmed: bool
     pin: tuple | None  # (lat, lon, note)
-    clear: bool        # fits sitting clear of the pin (fits_elsewhere or overridden)
+    fits: str | None   # how the fits sit against the pin: "clear" (fits_elsewhere or overridden), "on" (within the
+                       # pin check's distance, not clear) or None (neither, or no pin)
     lat: float
     lon: float
     spread_km: float | None
@@ -56,9 +61,17 @@ def _state(row: dict) -> _State:
     return _State(
         iid=row["iid"], number=row.get("number"), confirmed=bool(row.get("confirmed")),
         pin=None if pin is None else (pin["lat"], pin["lon"], pin.get("note")),
-        clear=bool(pin and (pin.get("fits_elsewhere") or pin.get("overridden"))),
+        fits=_fits_against(pin),
         lat=row["lat"], lon=row["lon"], spread_km=row.get("spread_km"), last_seen=row["last_seen"],
     )
+
+
+def _fits_against(pin: dict | None) -> str | None:
+    if not pin:
+        return None
+    if pin.get("fits_elsewhere") or pin.get("overridden"):
+        return "clear"
+    return "on" if pin.get("agrees") else None
 
 
 def _pin(pin: tuple | None) -> dict | None:
@@ -73,15 +86,29 @@ class RadarHistory:
         self._following: dict[int, int] = {}
         self._anchor: dict[int, tuple[float, float, float]] = {}  # id -> (lat, lon, when) of its place as last recorded
         self._quiet: set[int] = set()  # ids already reported gone quiet
+        self._fits: dict[int, str | None] = {}  # id -> how its fits last settled against its pin ("clear" or "on")
+        self._unsaved: list[dict] = []  # events not yet stored by the caller
 
     def observe(self, rows: list[dict], following: dict[int, int | None], now: float) -> list[dict]:
-        """Events since the last call, oldest rules first. Radars not saved yet (no id) wait."""
+        """Events not yet stored: those left from a failed write, then this snapshot's, oldest rules first.
+        Radars not saved yet (no id) wait. Call ``saved`` once they are stored."""
+        self._unsaved += self._observe(rows, following, now)
+        if len(self._unsaved) > UNSAVED_MAX:
+            del self._unsaved[:len(self._unsaved) - UNSAVED_MAX]
+        return list(self._unsaved)
+
+    def saved(self, count: int) -> None:
+        """The first ``count`` events ``observe`` returned are stored."""
+        del self._unsaved[:count]
+
+    def _observe(self, rows: list[dict], following: dict[int, int | None], now: float) -> list[dict]:
         current = {row["id"]: _state(row) for row in rows if row.get("id") is not None}
         timed = {iid: rid for iid, rid in following.items() if rid is not None}
         if self._last is None:
             self._last, self._following = current, timed
             for rid, s in current.items():
                 self._anchor[rid] = (s.lat, s.lon, now)
+                self._fits[rid] = s.fits
                 if s.confirmed and now - s.last_seen > QUIET_S:
                     self._quiet.add(rid)
             return [self._event(now, "restarted", None, None, None, {"radars": len(current)})]
@@ -91,6 +118,7 @@ class RadarHistory:
             before = self._last.get(rid)
             if before is None:
                 self._anchor[rid] = (s.lat, s.lon, now)
+                self._fits[rid] = s.fits
             if s.confirmed and (before is None or not before.confirmed):
                 events.append(self._event(now, "found", rid, s.iid, s.number, {
                     "lat": s.lat, "lon": s.lon, "spread_km": s.spread_km,
@@ -99,11 +127,12 @@ class RadarHistory:
                 moved = None if before.pin is None or s.pin is None else _distance_km(before.pin[0], before.pin[1], s.pin[0], s.pin[1])
                 events.append(self._event(now, "pin", rid, s.iid, s.number, {
                     "old": _pin(before.pin), "new": _pin(s.pin), "moved_km": moved,
+                    "fits": s.fits if s.confirmed else None,
                 }))
-            if s.confirmed and s.pin is not None and before is not None and before.pin is not None and before.clear != s.clear:
-                events.append(self._event(now, "fits_left_pin" if s.clear else "fits_back_on_pin", rid, s.iid, s.number, {
-                    "distance_km": _distance_km(s.pin[0], s.pin[1], s.lat, s.lon), "spread_km": s.spread_km,
-                }))
+                # A new pin is a new comparison, not a movement of the fits.
+                self._fits[rid] = s.fits
+            elif before is not None:
+                events += self._fits_moved(rid, s, now)
             events += self._moved(rid, s, now)
             events += self._quietness(rid, s, before, now)
         for rid, before in self._last.items():
@@ -111,6 +140,7 @@ class RadarHistory:
                 events.append(self._event(now, "dropped", rid, before.iid, before.number, {"confirmed": before.confirmed}))
                 self._anchor.pop(rid, None)
                 self._quiet.discard(rid)
+                self._fits.pop(rid, None)
         for iid, rid in timed.items():
             was = self._following.get(iid)
             if was is not None and was != rid:
@@ -120,6 +150,18 @@ class RadarHistory:
                 }))
         self._last, self._following = current, {**self._following, **timed}
         return events
+
+    def _fits_moved(self, rid: int, s: _State, now: float) -> list[dict]:
+        """With the pin unchanged: the fits moving clear of it, or back within the check after being clear."""
+        if not s.confirmed or s.pin is None or s.fits is None or s.fits == self._fits.get(rid):
+            return []
+        was, self._fits[rid] = self._fits.get(rid), s.fits
+        if s.fits == "on" and was != "clear":
+            return []  # settling on the pin without having left it
+        kind = "fits_left_pin" if s.fits == "clear" else "fits_back_on_pin"
+        return [self._event(now, kind, rid, s.iid, s.number, {
+            "distance_km": _distance_km(s.pin[0], s.pin[1], s.lat, s.lon), "spread_km": s.spread_km,
+        })]
 
     def _moved(self, rid: int, s: _State, now: float) -> list[dict]:
         lat, lon, when = self._anchor[rid]
