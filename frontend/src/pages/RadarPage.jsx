@@ -13,6 +13,8 @@ import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import RadarOverview from '../components/RadarOverview'
+import AlignmentEvidence from '../components/AlignmentEvidence'
+import { mergeChartHistoryPayload } from '../utils/chartHistory'
 import PositionVerification from '../components/PositionVerification'
 import { burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
@@ -512,7 +514,7 @@ function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
       const streamRevisionAtRequest = streamRevision
       try {
         const payload = await trackedRadarFetchJson(
-          `${API_BASE}/api/radar/iids/${iid}/sync-snapshot?window_s=${windowS}&debug_limit=${debugLimit}`,
+          `${API_BASE}/api/radar/iids/${iid}/sync-snapshot?dashboard=true&window_s=${windowS}&debug_limit=${debugLimit}`,
           {
             endpoint: 'iid_sync_snapshot',
             trigger: 'sync_snapshot_stream_fallback',
@@ -535,7 +537,7 @@ function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
 
     const connect = () => {
       if (closed) return
-      ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/sync`)
+      ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/sync?dashboard=true`)
       ws.onopen = () => {
         recordRadarPageStream('ws_iid_sync_snapshot', 'open', { iid })
         try {
@@ -582,119 +584,117 @@ function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
   return { data, status }
 }
 
-function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points, mode, basis) {
+function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points) {
   const [data, setData] = useState(null)
-  const cursorsRef = useRef({ burstSeq: 0, df11Seq: 0, bootstrapped: false })
+  const [connection, setConnection] = useState('Connecting')
 
   useEffect(() => {
-    if (iid == null) {
-      setData(null)
-      cursorsRef.current = { burstSeq: 0, df11Seq: 0, bootstrapped: false }
-      return
-    }
     setData(null)
-    cursorsRef.current = { burstSeq: 0, df11Seq: 0, bootstrapped: false }
+    setConnection('Connecting')
+    if (iid == null) return
     const controller = new AbortController()
-    let inFlight = false
-    async function poll() {
-      if (inFlight) return
-      inFlight = true
-      const cursor = cursorsRef.current
+    let cursor = null
+    let socket
+    let retryAt = 0
+    let deadline = 0
+    let polling = false
+    let nextPoll = 0
+
+    function paramsForCursor() {
       const params = new URLSearchParams({
         window_s: String(windowS),
         max_burst_points: String(maxBurstPoints),
         max_df11_points: String(maxDf11Points),
-        mode: mode ?? 'recorded',
-        basis: basis ?? 'runtime_effective',
+        mode: 'recorded',
       })
-      if (cursor.bootstrapped && (mode ?? 'recorded') === 'recorded') {
+      if (cursor) {
         params.set('incremental', 'true')
-        params.set('since_burst_seq', String(cursor.burstSeq))
-        params.set('since_df11_seq', String(cursor.df11Seq))
+        params.set('since_burst_seq', String(cursor.burst_seq))
+        params.set('since_df11_seq', String(cursor.df11_seq))
+        if (cursor.epoch) params.set('epoch', cursor.epoch)
       }
+      return params
+    }
+
+    function accept(payload) {
+      const cursors = payload?.chart_cursors
+      if (payload?.iid !== iid || !cursors) return false
+      if (cursors.delta && (cursors.reset_required || !cursor || payload.epoch !== cursor.epoch
+        || cursors.burst_seq < cursor.burst_seq || cursors.df11_seq < cursor.df11_seq)) {
+        cursor = null
+        return false
+      }
+      if (cursors.delta && cursor.burst_seq === cursors.burst_seq && cursor.df11_seq === cursors.df11_seq) return true
+      cursor = { ...cursors, epoch: payload.epoch }
+      setData(previous => mergeChartHistoryPayload(previous, payload, windowS, maxBurstPoints, maxDf11Points))
+      return true
+    }
+
+    async function poll() {
+      polling = true
       try {
-        const d = await trackedRadarFetchJson(
-          `${API_BASE}/api/radar/iids/${iid}/chart-history?${params}`,
+        const payload = await trackedRadarFetchJson(
+          `${API_BASE}/api/radar/iids/${iid}/chart-history?${paramsForCursor()}`,
           {
             endpoint: 'chart_history',
-            trigger: cursor.bootstrapped ? 'cursor_poll' : 'iid_change_or_bootstrap',
+            trigger: cursor ? 'cursor_poll' : 'iid_change_or_bootstrap',
             signal: controller.signal,
           },
         )
-        if (controller.signal.aborted || !d) return
-        setData(previous => mergeChartHistoryPayload(
-          previous,
-          d,
-          windowS,
-          maxBurstPoints,
-          maxDf11Points,
-        ))
-        const nextCursors = d.chart_cursors ?? {}
-        cursorsRef.current = {
-          burstSeq: Number(nextCursors.burst_seq ?? 0),
-          df11Seq: Number(nextCursors.df11_seq ?? 0),
-          bootstrapped: true,
-        }
+        if (!controller.signal.aborted) setConnection(accept(payload) ? 'HTTP fallback' : 'History unavailable')
       } finally {
-        inFlight = false
+        polling = false
       }
     }
-    poll()
-    const id = setInterval(poll, BURST_SYNC_POLL_MS)
-    return () => { controller.abort(); clearInterval(id) }
-  }, [iid, windowS, maxBurstPoints, maxDf11Points, mode, basis])
 
-  return { data }
-}
+    function connect() {
+      const ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/chart-history?${paramsForCursor()}`)
+      socket = ws
+      deadline = performance.now() + 8000
+      ws.onmessage = event => {
+        if (socket !== ws) return
+        try {
+          if (!accept(JSON.parse(event.data))) return ws.close()
+          deadline = performance.now() + 4000
+          setConnection('Streaming')
+        } catch {
+          ws.close()
+        }
+      }
+      ws.onclose = () => {
+        if (socket !== ws) return
+        socket = null
+        retryAt = performance.now() + 10_000
+        nextPoll = 0
+        setConnection('Reconnecting')
+      }
+    }
 
-function mergeChartEvents(existing, incoming, timeKey, windowS, maxPoints) {
-  const merged = new Map()
-  for (const event of [...(existing ?? []), ...(incoming ?? [])]) {
-    const eventUs = Number(event?.[timeKey] ?? 0)
-    if (!Number.isFinite(eventUs) || eventUs <= 0) continue
-    const key = String(
-      event?.event_id
-      ?? `${event?.event_kind ?? timeKey}:${event?.event_seq ?? 0}:${event?.icao ?? 'unknown'}:${eventUs}`,
-    )
-    merged.set(key, event)
-  }
-  const ordered = [...merged.values()].sort(
-    (left, right) => Number(left?.[timeKey] ?? 0) - Number(right?.[timeKey] ?? 0),
-  )
-  const latestUs = Number(ordered.at(-1)?.[timeKey] ?? 0)
-  const cutoffUs = latestUs > 0 ? latestUs - Number(windowS) * 1_000_000 : 0
-  const windowed = ordered.filter(event => Number(event?.[timeKey] ?? 0) >= cutoffUs)
-  return windowed.length > maxPoints ? windowed.slice(-maxPoints) : windowed
-}
+    // A single owner advances the cursors. Never race a reconnect against an HTTP read.
+    function tick() {
+      const now = performance.now()
+      if (socket) {
+        if (now > deadline) socket.close()
+      } else if (!polling) {
+        if (now >= retryAt) connect()
+        else if (now >= nextPoll) {
+          nextPoll = now + BURST_SYNC_POLL_MS
+          poll()
+        }
+      }
+    }
+    tick()
+    const timer = setInterval(tick, 250)
+    return () => {
+      clearInterval(timer)
+      controller.abort()
+      const old = socket
+      socket = null
+      old?.close()
+    }
+  }, [iid, windowS, maxBurstPoints, maxDf11Points])
 
-function mergeChartHistoryPayload(previous, incoming, windowS, maxBurstPoints, maxDf11Points) {
-  const cursors = incoming?.chart_cursors ?? {}
-  if (
-    !previous
-    || !cursors.delta
-    || cursors.reset_required
-    || previous.iid !== incoming.iid
-  ) {
-    return incoming
-  }
-  return {
-    ...previous,
-    ...incoming,
-    recorded_observations: mergeChartEvents(
-      previous.recorded_observations,
-      incoming.recorded_observations,
-      'beam_center_us',
-      windowS,
-      maxBurstPoints,
-    ),
-    recorded_df11_residual_observations: mergeChartEvents(
-      previous.recorded_df11_residual_observations,
-      incoming.recorded_df11_residual_observations,
-      'arrival_beast_us',
-      windowS,
-      maxDf11Points,
-    ),
-  }
+  return { data, connection }
 }
 
 function useChartPointBudgets() {
@@ -1824,8 +1824,10 @@ function RotationAlignmentPanel({
   onSelectIcao,
   syncSnapshot,
   chartHistory,
+  chartConnection,
   syncFeedStatus,
   timingNowUs,
+  timingReceivedAtMs,
   codeRadars = NO_RADARS,
   debugMode = false,
 }) {
@@ -1935,10 +1937,12 @@ function RotationAlignmentPanel({
     ...(backendRecordedEventDiagnostics ?? {}),
     frontend_recorded_buffer_size: frontendRecordedBufferSize,
   }
-  const observations = residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
+  // The operator plot computes its own trend from compact evidence. Avoid
+  // rebuilding the hidden diagnostic scatter plots on each incoming delta.
+  const observations = !diagnosticsVisible ? NO_RADARS : residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
     ? recomputedObservations
     : recordedObservations
-  const activeDf11ResidualDots = residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
+  const activeDf11ResidualDots = !diagnosticsVisible ? NO_RADARS : residualChartMode === RESIDUAL_CHART_MODE_RECOMPUTED
     ? recomputedDf11ResidualDots
     : recordedDf11ResidualDots
   const latestResidualUs = useMemo(() => {
@@ -2032,6 +2036,7 @@ function RotationAlignmentPanel({
     entry.icao,
     codeRadars.length > 0 ? burstRadarIndexes(codeRadars, entry.arrivals_us ?? []) : [],
   ])), [codeRadars, legacyIcaosForCode])
+  const evidenceRows = diagnosticsVisible ? observations : (chartHistory?.alignment_observations ?? recordedObservations)
   const burstRadarOf = useMemo(() => {
     const result = new Map()
     if (codeRadars.length === 0) return result
@@ -2042,13 +2047,13 @@ function RotationAlignmentPanel({
       byIcao.get(icao).push([t, observation])
     }
     for (const entry of legacyIcaosForCode) for (const t of entry.arrivals_us ?? []) add(entry.icao, Number(t), null)
-    for (const observation of observations) add(observation?.icao, Number(observation?.beam_center_us), observation)
+    for (const observation of evidenceRows) add(observation?.icao, Number(observation?.beam_center_us), observation)
     for (const rows of byIcao.values()) {
       const indexes = burstRadarIndexes(codeRadars, rows.map(([t]) => t))
       rows.forEach(([, observation], index) => { if (observation) result.set(observation, indexes[index]) })
     }
     return result
-  }, [codeRadars, legacyIcaosForCode, observations])
+  }, [codeRadars, legacyIcaosForCode, evidenceRows])
   const legacyRadarCounts = useMemo(
     () => countByRadar(codeRadars, [...legacyRadarIndexes.values()].flat()),
     [codeRadars, legacyRadarIndexes],
@@ -2712,9 +2717,9 @@ function RotationAlignmentPanel({
         )}
       </div>
 
-      {workspaceView === RADAR_WORKSPACE_OPERATOR && (
+      {workspaceView === RADAR_WORKSPACE_OPERATOR && alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS && (
         <div className={styles.operatorChartContext}>
-          Recorded sync-driving burst residuals are shown below. Select an aircraft to focus both operational charts.
+          Select an aircraft to filter the timeline, distribution and observation counts.
         </div>
       )}
 
@@ -2745,7 +2750,20 @@ function RotationAlignmentPanel({
 
       {alignmentMode === BURST_SYNC_VIEW_MODE_RESIDUALS ? (
         <>
-          {filteredObservations.length === 0 && visibleDf11ResidualDots.length === 0 ? (
+          {!diagnosticsVisible ? (
+            <AlignmentEvidence
+              rows={evidenceRows}
+              sampled={!chartHistory?.alignment_observations}
+              radars={codeRadars}
+              attribution={burstRadarOf}
+              timingNowUs={timingNowUs}
+              receivedAtMs={timingReceivedAtMs}
+              connection={chartConnection}
+              selectedIcao={selectedIcao}
+              onSelectIcao={onSelectIcao}
+              windowUs={bufferWindowUs}
+            />
+          ) : filteredObservations.length === 0 && visibleDf11ResidualDots.length === 0 ? (
             <div className={styles.empty}>
               <div>
                 {residualChartMode === RESIDUAL_CHART_MODE_RECORDED
@@ -3345,6 +3363,7 @@ function RadarTimingPanels({
   onSelectIcao,
   syncSnapshot,
   chartHistory,
+  chartConnection,
   syncFeedStatus,
   codeRadars,
   receiverPosition,
@@ -3381,8 +3400,10 @@ function RadarTimingPanels({
           onSelectIcao={onSelectIcao}
           syncSnapshot={syncSnapshot}
           chartHistory={chartHistory}
+          chartConnection={chartConnection}
           syncFeedStatus={syncFeedStatus}
           timingNowUs={timingView.nowUs}
+          timingReceivedAtMs={timingView.receivedAtMs}
           codeRadars={codeRadars}
           debugMode={debugMode}
         />
@@ -3410,12 +3431,11 @@ function SelectedIidWorkspace({
     BURST_SYNC_ALIGNMENT_WINDOW_S,
   )
   const chartPointBudgets = useChartPointBudgets()
-  const { data: chartHistory } = useChartHistory(
+  const { data: chartHistory, connection: chartConnection } = useChartHistory(
     iid,
     BURST_SYNC_ALIGNMENT_WINDOW_S,
     chartPointBudgets.burst,
     chartPointBudgets.df11,
-    'recorded',
   )
 
   return (
@@ -3443,6 +3463,7 @@ function SelectedIidWorkspace({
         onSelectIcao={setSelectedIcao}
         syncSnapshot={syncSnapshot}
         chartHistory={chartHistory}
+        chartConnection={chartConnection}
         syncFeedStatus={syncFeedStatus}
         codeRadars={codeRadarList}
         receiverPosition={receiverPosition}

@@ -1858,6 +1858,7 @@ radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
 app.include_router(radar_api.router)
+app.include_router(radar_api.chart_router)
 radar_aircraft_api._localiser = aircraft_localiser  # type: ignore[attr-defined]
 radar_aircraft_api._msg_queue = _msg_queue  # type: ignore[attr-defined]
 app.include_router(radar_aircraft_api.router)
@@ -2348,7 +2349,7 @@ async def radar_iid_websocket_endpoint(ws: WebSocket, iid: int) -> None:
 
 
 @app.websocket("/ws/radar/iids/{iid}/sync")
-async def radar_iid_sync_websocket_endpoint(ws: WebSocket, iid: int) -> None:
+async def radar_iid_sync_websocket_endpoint(ws: WebSocket, iid: int, dashboard: bool = False) -> None:
     """Selected-IID pushed sync snapshot feed for RadarPage default diagnostics."""
     await ws.accept()
     window_s = 90.0
@@ -2387,6 +2388,8 @@ async def radar_iid_sync_websocket_endpoint(ws: WebSocket, iid: int) -> None:
                 last_rebuild = now
                 sequence = payload.get("sequence")
                 if sequence != last_sequence or now - last_emission >= 1.0:
+                    if dashboard:
+                        payload = radar_api.dashboard_sync_snapshot(payload)
                     await ws.send_text(_json_dumps(payload))
                     last_sequence = sequence
                     last_emission = now

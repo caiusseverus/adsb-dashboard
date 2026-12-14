@@ -16,6 +16,7 @@ import json
 import statistics
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 from pathlib import Path
 from types import MappingProxyType
@@ -4722,6 +4723,18 @@ def _reinforce_radar_characteristics(
         radar_iid.multi_radar_flag = model.status in ("MULTI_RADAR", "CHECK_MULTI")
 
 
+_ALIGNMENT_FIELDS = (
+    "event_seq", "icao", "beam_center_us", "residual_deg", "sync_update_eligible",
+    "fit_eligible", "recomputed", "refinement_reset_rebase_active", "reference_icao",
+    "effective_period_s", "handoff_state", "phase_authority",
+)
+
+
+def _alignment_observations(rows):
+    """Keep all retained burst measurements independent of the drawing budget."""
+    return [{key: row.get(key) for key in _ALIGNMENT_FIELDS} for row in rows]
+
+
 class RadarState:
     """In-process IID event accumulator and rotation model store.
 
@@ -4949,6 +4962,7 @@ class RadarState:
         self._live_sync_snapshot_cache: dict[int, tuple[tuple, dict]] = {}
         self._live_sync_snapshot_seq: dict[int, int] = {}
         self._live_sync_snapshot_last_cache_hit: dict[int, bool] = {}
+        self._chart_epochs: dict[int, str] = {}
         self._chart_burst_residual_seq: dict[int, int] = {}
         self._chart_df11_residual_seq: dict[int, int] = {}
         self._chart_history_cache: dict[tuple, tuple[float, dict]] = {}
@@ -10576,6 +10590,8 @@ class RadarState:
                 # Raw events are stored, and this mark read, under one lock: each
                 # event is either in the copies below or recorded as it arrives.
                 self._chart_viewed_until[iid] = time.monotonic() + self._CHART_VIEW_TTL_S
+                if not was_open or iid not in self._chart_epochs:
+                    self._chart_epochs[iid] = uuid.uuid4().hex
                 if was_open:
                     return
                 limit = self._BURST_SYNC_RESIDUAL_EVENTS_MAX
@@ -12059,6 +12075,7 @@ class RadarState:
                                 self._live_sweep_frame_summary_signature,
                                 self._live_sweep_frame_summary_revision,
                                 self._live_sweep_frame_summary_last_cache_hit,
+                                self._chart_epochs,
                                 self._chart_burst_residual_seq,
                                 self._chart_df11_residual_seq,
                                 self._chart_history_last_cache_hit,
@@ -12219,6 +12236,7 @@ class RadarState:
             self._live_sync_snapshot_cache.clear()
             self._live_sync_snapshot_seq.clear()
             self._live_sync_snapshot_last_cache_hit.clear()
+            self._chart_epochs.clear()
             self._chart_burst_residual_seq.clear()
             self._chart_df11_residual_seq.clear()
             self._chart_history_cache.clear()
@@ -13922,6 +13940,7 @@ class RadarState:
         since_burst_seq: int = 0,
         since_df11_seq: int = 0,
         incremental: bool = False,
+        epoch: str | None = None,
     ) -> dict:
         """Return bounded, cached chart history for one IID.
 
@@ -13937,10 +13956,13 @@ class RadarState:
         now = time.monotonic()
         cursor_reset_reason = None
         with self._lock:
+            current_epoch = self._chart_epochs.get(iid)
             bootstrap_burst_seq = int(self._chart_burst_residual_seq.get(iid, 0) or 0)
             bootstrap_df11_seq = int(self._chart_df11_residual_seq.get(iid, 0) or 0)
 
-        if incremental and mode == "recorded":
+        if incremental and epoch is not None and epoch != current_epoch:
+            cursor_reset_reason = "chart_epoch_changed"
+        if incremental and mode == "recorded" and not cursor_reset_reason:
             def _cursor_gap_reason(requested: int, latest: int, first_retained: int, stream: str) -> str | None:
                 if requested > latest:
                     return f"{stream}_cursor_ahead"
@@ -14007,6 +14029,7 @@ class RadarState:
                         or float(event.get("arrival_beast_us") or 0.0) >= cutoff_us
                     )
                 ]
+                alignment = _alignment_observations(burst_delta)
                 burst_delta = self._decimate_observations(
                     burst_delta,
                     max_burst_points,
@@ -14025,6 +14048,8 @@ class RadarState:
                     "sequence": max(latest_burst_seq, latest_df11_seq),
                     "server_ts": time.time(),
                     "window_s": window_s,
+                    "epoch": current_epoch,
+                    "alignment_observations": alignment,
                     "recorded_observations": burst_delta,
                     "recorded_df11_residual_observations": df11_delta,
                     "chart_cursors": {
@@ -14046,6 +14071,7 @@ class RadarState:
             mode,
             basis,
             cursor_reset_reason,
+            current_epoch,
         )
         cached = self._chart_history_cache.get(cache_key)
         if cached is not None:
@@ -14077,6 +14103,7 @@ class RadarState:
             recomputed_by_basis = burst_timeline.get("recomputed_observations_by_basis") or {}
             recomputed_df11_by_basis = burst_timeline.get("recomputed_df11_residual_observations_by_basis") or {}
 
+        alignment = _alignment_observations(recorded_burst)
         recorded_burst = self._decimate_observations(
             recorded_burst, max_burst_points,
             class_key="classification",
@@ -14120,6 +14147,8 @@ class RadarState:
             "chart_overlay_consistent": burst_timeline.get("chart_overlay_consistent", False),
             "residual_chart_default_mode": burst_timeline.get("residual_chart_default_mode", "recorded"),
             "projection_basis_options": burst_timeline.get("projection_basis_options", []),
+            "epoch": current_epoch,
+            "alignment_observations": alignment,
             "recorded_observations": recorded_burst,
             "recorded_df11_residual_observations": recorded_df11,
             "recomputed_observations": recomputed_burst,

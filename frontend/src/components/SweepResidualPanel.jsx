@@ -1,7 +1,4 @@
-import { memo, useMemo, useState } from 'react'
-import {
-  CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis,
-} from 'recharts'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { getOperationalPeriodTriple } from '../utils/radarSync'
 import { buildSweepResiduals } from '../utils/sweepResiduals'
 import { degSuffix, describeRotation } from '../utils/rotation'
@@ -24,9 +21,7 @@ function captureModel(site, sync) {
   }
 }
 
-function ResidualTooltip({ active, payload, geometry }) {
-  const row = payload?.[0]?.payload
-  if (!active || !row) return null
+function ResidualTooltip({ row, geometry }) {
   const value = geometry ? row.geometryMs : (row.residualMs ?? row.medianResidualMs)
   return (
     <div className={styles.tooltip}>
@@ -39,42 +34,116 @@ function ResidualTooltip({ active, payload, geometry }) {
 
 function ResidualPlot({ geometry = false, points, sweeps }) {
   const title = geometry ? 'Site geometry by radar bearing' : 'Arrival error over time'
-  const xKey = geometry ? 'bearingDeg' : 'elapsedS'
-  const yKey = geometry ? 'geometryMs' : 'residualMs'
-  const sweepMedians = geometry ? [] : sweeps.map(sweep => ({
-    ...sweep, residualMs: sweep.medianResidualMs,
-  }))
-  const span = Math.max(10, ...points.map(point => Math.abs(point[yKey])),
-    ...sweepMedians.map(sweep => Math.abs(sweep.residualMs)))
+  const canvas = useRef(null)
+  const samples = useRef([])
+  const [hover, setHover] = useState(null)
+  const [width, setWidth] = useState(0)
+  const [visible, setVisible] = useState(false)
+
+  useEffect(() => {
+    const resize = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
+    const visibility = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting))
+    resize.observe(canvas.current)
+    visibility.observe(canvas.current)
+    return () => { resize.disconnect(); visibility.disconnect() }
+  }, [])
+
+  // Keep the scatter layer out of React reconciliation. One draw handles the
+  // entire batch, and an offscreen plot catches up when it comes into view.
+  useEffect(() => {
+    if (!visible || width < 100) return
+    const el = canvas.current
+    const ratio = Math.min(window.devicePixelRatio, 3)
+    const pixels = Math.round(width * ratio)
+    if (el.width !== pixels || el.height !== Math.round(245 * ratio)) {
+      el.width = pixels
+      el.height = Math.round(245 * ratio)
+    }
+    const ctx = el.getContext('2d')
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    ctx.clearRect(0, 0, width, 245)
+    const left = 65
+    const right = width - 22
+    const span = Math.ceil(Math.max(10, ...points.map(p => Math.abs(geometry ? p.geometryMs : p.residualMs)),
+      ...(!geometry ? sweeps.map(s => Math.abs(s.medianResidualMs)) : [])) / 2) * 2
+    const extent = geometry ? 360 : Math.ceil(Math.max(1, ...points.map(p => p.elapsedS), ...sweeps.map(s => s.elapsedS)) / 4) * 4
+    const x = v => left + (right - left) * v / extent
+    const y = v => 105 - 92 * v / span
+    const palette = getComputedStyle(el)
+    const colour = name => palette.getPropertyValue('--radar-residual-' + name)
+    ctx.font = '12px system-ui'
+    ctx.fillStyle = '#a1aab6'
+    ctx.setLineDash([3, 5])
+    for (let i = 0; i <= 4; i++) {
+      const value = (2 - i) * span / 2
+      const tick = i * extent / 4
+      ctx.textAlign = 'right'
+      ctx.fillText(value + ' ms', left - 8, y(value) + 4)
+      ctx.strokeStyle = colour(value === 0 ? 'zero' : 'grid')
+      ctx.beginPath()
+      ctx.moveTo(left, y(value))
+      ctx.lineTo(right, y(value))
+      ctx.stroke()
+      ctx.strokeStyle = colour('grid')
+      ctx.beginPath()
+      ctx.moveTo(x(tick), 13)
+      ctx.lineTo(x(tick), 197)
+      ctx.stroke()
+      ctx.textAlign = 'center'
+      if (width > 320 || i % 2 === 0) ctx.fillText(tick + (geometry ? '°' : 's'), x(tick), 215)
+    }
+    ctx.fillText(geometry ? 'Bearing from radar' : 'Elapsed sweep time', (left + right) / 2, 238)
+    const hits = []
+    ctx.fillStyle = colour('burst')
+    ctx.globalAlpha = 0.55
+    for (const row of points) {
+      const px = x(geometry ? row.bearingDeg : row.elapsedS)
+      const py = y(geometry ? row.geometryMs : row.residualMs)
+      hits.push({ px, py, row })
+      ctx.beginPath()
+      ctx.arc(px, py, 3.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+    if (!geometry) {
+      ctx.fillStyle = colour('median')
+      for (const row of sweeps) {
+        const px = x(row.elapsedS)
+        const py = y(row.medianResidualMs)
+        hits.push({ px, py, row })
+        ctx.beginPath()
+        ctx.moveTo(px, py - 6)
+        ctx.lineTo(px + 4, py)
+        ctx.lineTo(px, py + 6)
+        ctx.lineTo(px - 4, py)
+        ctx.fill()
+      }
+    }
+    samples.current = hits
+  }, [geometry, points, sweeps, visible, width])
+
+  function inspect(event) {
+    const box = event.currentTarget.getBoundingClientRect()
+    let best = 100
+    let closest = null
+    for (const point of samples.current) {
+      const d = (event.clientX - box.left - point.px) ** 2 + (event.clientY - box.top - point.py) ** 2
+      if (d <= best) {
+        best = d
+        closest = point
+      }
+    }
+    setHover(closest)
+  }
   return (
     <div className={styles.plot} role="group" aria-label={title}>
       <h4>{title}</h4>
       <p>{geometry ? 'Each sweep’s common offset is removed.' : 'Dots are burst centres. Diamonds are sweep medians.'}</p>
-      <ResponsiveContainer width="100%" height={245}>
-        <ScatterChart margin={{ top: 10, right: 20, bottom: 24, left: 6 }}>
-          <CartesianGrid stroke="var(--radar-residual-grid)" strokeDasharray="3 5" />
-          <XAxis
-            type="number" dataKey={xKey} domain={geometry ? [0, 360] : [0, 'auto']}
-            ticks={geometry ? [0, 90, 180, 270, 360] : undefined}
-            tickFormatter={value => geometry ? `${value}°` : `${value}s`}
-            label={{ value: geometry ? 'Bearing from radar' : 'Elapsed sweep time', position: 'bottom', offset: 8 }}
-          />
-          <YAxis
-            type="number" dataKey={yKey} domain={[-span, span]} width={62}
-            tickFormatter={value => `${Math.round(value)} ms`}
-          />
-          <ReferenceLine y={0} stroke="var(--radar-residual-zero)" />
-          <Tooltip cursor={false} content={<ResidualTooltip geometry={geometry} />} />
-          <Scatter name="Burst centre" data={points} fill="var(--radar-residual-burst)" fillOpacity={0.55}
-            isAnimationActive={false} shape="circle" yAxisId={0}
-          />
-          {!geometry && (
-            <Scatter name="Sweep median" data={sweepMedians} fill="var(--radar-residual-median)"
-              isAnimationActive={false} shape="diamond" yAxisId={0}
-            />
-          )}
-        </ScatterChart>
-      </ResponsiveContainer>
+      <canvas ref={canvas} className={styles.scatter} role="img" aria-label={title + ' in milliseconds'}
+        onPointerMove={inspect} onPointerLeave={() => setHover(null)} />
+      {hover && <div className={styles.readout} style={{ left: Math.max(0, Math.min(width - 200, hover.px + 8)), bottom: 245 - hover.py }}>
+        <ResidualTooltip row={hover.row} geometry={geometry} />
+      </div>}
     </div>
   )
 }

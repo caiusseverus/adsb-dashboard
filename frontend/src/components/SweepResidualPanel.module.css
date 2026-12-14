@@ -52,10 +52,17 @@
 }
 .plot {
   min-width: 0;
+  position: relative;
 }
-.plot :global(.recharts-text) {
-  fill: #a1aab6;
-  font-size: 0.72rem;
+.scatter {
+  display: block;
+  width: 100%;
+  height: 245px;
+}
+.readout {
+  position: absolute;
+  pointer-events: none;
+  max-width: 100%;
 }
 .tooltip {
   display: grid;

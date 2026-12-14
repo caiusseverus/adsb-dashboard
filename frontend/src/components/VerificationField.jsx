@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bearingDeg, haversineNm } from '../utils/geo'
 import { advanceFieldClock } from '../utils/messageField'
 import { beamBearingDeg } from '../utils/radarList'
@@ -41,7 +41,6 @@ function prepare(canvas, width) {
   if (canvas.width !== pixels || canvas.height !== pixels) canvas.width = canvas.height = pixels
   const ctx = canvas.getContext('2d')
   ctx.setTransform(pixels / width, 0, 0, pixels / width, pixels / 2, pixels / 2)
-  ctx.clearRect(-width / 2, -width / 2, width, width)
   return ctx
 }
 
@@ -136,7 +135,7 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
   const beams = useRef(null)
   const points = useRef([])
   const drag = useRef(null)
-  const clock = useRef(null)
+  const scene = useRef(null)
   const rangeNm = useRef(200)
   const [size, setSize] = useState(0)
   const [view, setView] = useState(INITIAL)
@@ -158,9 +157,10 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     return () => { resize.disconnect(); visibility.disconnect() }
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible || size < 60) return
     const ctx = prepare(plot.current, size)
+    ctx.clearRect(-size / 2, -size / 2, size, size)
     const sweep = prepare(beams.current, size)
     const radius = size / 2 - 18
     const origin = centre ?? receiver
@@ -227,19 +227,29 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     }
     const markers = positioned ? radars.map(radar => ({ radar, ...screen(offset(origin, radar.lat, radar.lon)) })) : []
     for (const marker of markers) drawMarker(ctx, marker, radius)
-    // A quiet code can go a full second between timing heartbeats. Keep
-    // drawing independently of packets until the feed is marked stale.
-    const animate = liveView && markers.some(m => m.radar.beam)
-      && !matchMedia('(prefers-reduced-motion: reduce)').matches
-    let frame
-    function draw() {
-      clock.current = animate ? advanceFieldClock(clock.current, liveView, performance.now()) : null
-      drawSweep(sweep, markers, clock.current?.renderNowUs ?? nowUs, radius)
-      if (animate) frame = requestAnimationFrame(draw)
+    scene.current = { sweep, markers, radius, liveView }
+    if (!liveView || !markers.some(m => m.radar.beam) || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      drawSweep(sweep, markers, nowUs, radius)
     }
-    draw()
-    return () => cancelAnimationFrame(frame)
   }, [visible, size, view, events, centre, radars, receiver, nowUs, trailUs, liveView, mode, focus])
+
+  // One loop per visible live session. A packet replaces the scene without
+  // drawing a second, out-of-phase frame or cancelling a scheduled paint.
+  const animate = !!liveView && visible && size >= 60 && radars.some(r => r.beam)
+  useEffect(() => {
+    if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let frame
+    let clock = null
+    function draw(time) {
+      const { sweep, markers, radius, liveView: current } = scene.current
+      if (!current) return
+      clock = advanceFieldClock(clock, current, time)
+      drawSweep(sweep, markers, clock?.renderNowUs ?? current.nowUs, radius)
+      frame = requestAnimationFrame(draw)
+    }
+    frame = requestAnimationFrame(draw)
+    return () => cancelAnimationFrame(frame)
+  }, [animate])
 
   function inspect(sample) {
     if (!sample || sample.event.arrival_us === focus) return
