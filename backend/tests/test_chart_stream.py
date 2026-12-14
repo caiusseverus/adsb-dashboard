@@ -42,6 +42,8 @@ def test_chart_stream_reconnect_and_epoch_reset(monkeypatch):
         return messages[0]
 
     initial = asyncio.run(receive_first())
+    assert "completed_sweep" not in initial
+    assert asyncio.run(receive_first("&sweeps=true"))["completed_sweep"] == []
     assert not initial["chart_cursors"]["delta"]
     assert len(initial["recorded_observations"]) <= 4
     assert len(initial["alignment_observations"]) == 10
@@ -72,3 +74,23 @@ def test_dashboard_snapshot_keeps_live_state_without_modifying_diagnostic_snapsh
     )}
     assert full["period_history"] == [1, 2]
     assert full["period_authority_transitions"] == [{"id": 9}]
+
+
+def test_completed_sweep_cursor_and_bounded_history(monkeypatch):
+    from radar.models import RadarIID, SweepFrame
+
+    state = RadarState()
+    monkeypatch.setattr(api, "_state", state)
+    state._models = {7: RadarIID(iid=7, status="SINGLE_RADAR", period_s=4.0)}
+    assert state.completed_sweep_cursor(7) == ()
+    state._live_completed_frames[7] = deque(
+        SweepFrame(frame_index=i, sweep_start_us=i * 4e6, ref_icao="AAAAAA",
+                   ref_lat=51., ref_lon=-1., ref_arrival_us=i * 4e6,
+                   observations=[], quality="good", period_s=4.)
+        for i in range(1, 27)
+    )
+    assert state.completed_sweep_cursor(7) == ("python", 26, 104e6, 26)
+    limited = asyncio.run(api.get_iid_sweep_frames(7, completed_only=True))
+    assert limited["n_frames"] == 24
+    assert [f["frame_index"] for f in limited["frames"] if f["completed"]] == list(range(3, 27))
+    assert asyncio.run(api.get_iid_sweep_frames(7))["n_frames"] == 26

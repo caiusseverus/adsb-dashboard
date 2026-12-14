@@ -48,14 +48,17 @@ function fitSweepDrift(sweeps, periodS) {
       }
     }
   }
+  if (!slopes.length) return { periodErrorMs: null, phaseOffsetMs: null }
   const slopeMsPerS = median(slopes)
+  const deviations = slopes.map(slope => Math.abs(slope - slopeMsPerS) * periodS)
   return {
     periodErrorMs: slopeMsPerS * periodS,
+    slopeMadMs: median(deviations),
     phaseOffsetMs: median(sweeps.map(sweep => sweep.medianResidualMs - slopeMsPerS * sweep.elapsedS)),
   }
 }
 
-export function buildSweepResiduals(frames, model, { afterUs = null } = {}) {
+export function buildSweepResiduals(frames, model, { afterUs = null, forecasts = null } = {}) {
   const sweeps = []
   const points = []
   const empty = { sweeps, points, periodErrorMs: null, phaseOffsetMs: null, medianAbsGeometryMs: null }
@@ -63,31 +66,35 @@ export function buildSweepResiduals(frames, model, { afterUs = null } = {}) {
     || !Number.isFinite(model.periodS) || model.periodS <= 0
     || !Number.isFinite(model.epochUs) || !Number.isFinite(model.phaseDeg)) return empty
 
-  const { lat, lon, periodS, epochUs, phaseDeg, propDelayEnabled } = model
+  const { periodS } = model
   const periodMs = periodS * 1000
   const selected = (frames ?? [])
-    .filter(frame => frame.quality === 'good' && Number.isFinite(frame.ref_arrival_us)
+    .filter(frame => frame.completed !== false && frame.quality === 'good' && Number.isFinite(frame.ref_arrival_us)
       && (afterUs === null || frame.ref_arrival_us > afterUs))
     .sort((a, b) => a.ref_arrival_us - b.ref_arrival_us)
     .slice(-MAX_SWEEPS)
   const startUs = selected[0]?.ref_arrival_us
 
   for (const frame of selected) {
+    const basis = forecasts ? forecasts.get(frame) : model
+    if (!basis) continue
+    const { lat, lon, phaseDeg, epochUs, propDelayEnabled } = basis
+    const turnMs = basis.periodS * 1000
     const bursts = []
     for (const observation of frame.observations ?? []) {
       if (observation.interpolated || !validPosition(observation.lat, observation.lon)
         || !Number.isFinite(observation.arrival_us)
         || (afterUs !== null && observation.arrival_us <= afterUs)) continue
       const bearing = bearingDeg(lat, lon, observation.lat, observation.lon)
-      const propDelayUs = propDelayEnabled
-        ? haversineNm(lat, lon, observation.lat, observation.lon) * US_PER_NM_LIGHT
-        : 0
+      const rangeNm = haversineNm(lat, lon, observation.lat, observation.lon)
+      const propDelayUs = propDelayEnabled ? rangeNm * US_PER_NM_LIGHT : 0
       const actualMs = (observation.arrival_us - epochUs - propDelayUs) / 1000
-      const expectedMs = (bearing - phaseDeg) / 360 * periodMs
+      const expectedMs = (bearing - phaseDeg) / 360 * turnMs
       bursts.push({
         elapsedS: (observation.arrival_us - startUs) / 1e6,
         bearingDeg: bearing,
-        residualMs: wrapSigned(actualMs - expectedMs, periodMs),
+        rangeNm,
+        residualMs: wrapSigned(actualMs - expectedMs, turnMs),
         icao: observation.icao,
         frameIndex: frame.frame_index,
       })
@@ -96,6 +103,8 @@ export function buildSweepResiduals(frames, model, { afterUs = null } = {}) {
 
     const center = circularMedian(bursts.map(burst => burst.residualMs), periodMs)
     sweeps.push({
+      frameIndex: frame.frame_index,
+      burstCount: bursts.length,
       elapsedS: (frame.ref_arrival_us - startUs) / 1e6,
       medianResidualMs: center,
     })
@@ -124,10 +133,65 @@ export function buildSweepResiduals(frames, model, { afterUs = null } = {}) {
     for (const sweep of sweeps) sweep.medianResidualMs -= shift
     for (const point of points) point.residualMs -= shift
   }
+  const absolute = points.map(p => Math.abs(p.residualMs)).sort((a, b) => a - b)
   return {
+    medianAbsMs: median(absolute),
+    p95Ms: absolute[Math.ceil(absolute.length * 0.95) - 1],
     sweeps,
     points,
     ...timing,
     medianAbsGeometryMs: median(points.map(point => Math.abs(point.geometryMs))),
+  }
+}
+
+// Use the model captured before the first observation, including the reference.
+// Both predictors are scored on exactly the same eligible frames and bursts.
+export function compareSweepModels(frames, frozen, revisions, current) {
+  const forecasts = new Map()
+  for (const frame of frames) {
+    const first = Math.min(frame.ref_arrival_us, ...(frame.observations ?? [])
+      .map(row => row.arrival_us).filter(Number.isFinite))
+    if (first <= frozen.afterUs) continue
+    const prior = revisions.findLast(entry => entry.at < first)
+    if (prior?.model && prior.model.epochUs < first) forecasts.set(frame, prior.model)
+  }
+  const common = frames.filter(frame => forecasts.has(frame))
+  const options = { afterUs: frozen.afterUs }
+  return {
+    baseline: buildSweepResiduals(common, frozen.model, options),
+    forecast: buildSweepResiduals(common, frozen.model, { ...options, forecasts }),
+    retrospective: current ? buildSweepResiduals(common, current, options) : null,
+  }
+}
+
+export const SECTORS = 24
+
+function sectorStats(rows) {
+  if (!rows.length) return null
+  const values = rows.map(p => p.geometryMs).sort((a, b) => a - b)
+  return {
+    count: rows.length,
+    aircraft: new Set(rows.map(p => p.icao).filter(Boolean)).size,
+    median: median(values),
+    raw: median(rows.map(p => p.residualMs)),
+    low: values[Math.floor((values.length - 1) * .25)],
+    high: values[Math.ceil((values.length - 1) * .75)],
+    minNm: Math.min(...rows.map(p => p.rangeNm)),
+    maxNm: Math.max(...rows.map(p => p.rangeNm)),
+  }
+}
+
+export function sweepSectors({ points, sweeps }) {
+  const bins = () => Array.from({ length: SECTORS }, () => [])
+  const byFrame = new Map(sweeps.map(s => [s.frameIndex, bins()]))
+  const all = bins()
+  for (const point of points) {
+    const index = Math.floor(point.bearingDeg * SECTORS / 360) % SECTORS
+    byFrame.get(point.frameIndex)[index].push(point)
+    all[index].push(point)
+  }
+  return {
+    sectors: all.map(sectorStats),
+    rows: sweeps.map(s => ({ ...s, cells: byFrame.get(s.frameIndex).map(sectorStats) })),
   }
 }

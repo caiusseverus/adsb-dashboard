@@ -153,7 +153,7 @@ def test_radar_page_uses_dedicated_endpoints_not_state_bulk_sections():
     for retired in ("/control`", "/solution-comparison", "/position-accumulation", "/fm-location", "/fm-geometry"):
         assert retired not in text  # the frame-solver panels are gone; radars are located by the site fit
     assert "function SelectedIidWorkspace(" in text
-    assert "const sharedSweepFrames = useSweepFrames(iid)" in text
+    assert "const { data: sharedSweepFrames, notify } = useSweepFrames(iid)" in text
     assert "frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}" in text
     assert "selectedIidState?.frames" not in text
     assert "selectedIidState?.sync" not in text

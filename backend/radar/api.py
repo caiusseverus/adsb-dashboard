@@ -618,10 +618,12 @@ async def stream_chart_history(
     since_burst_seq: int = Query(0, ge=0),
     since_df11_seq: int = Query(0, ge=0),
     epoch: str | None = None,
+    sweeps: bool = False,
 ):
     """One cursor pair per viewer. A slow socket never queues additional batches."""
     await ws.accept()
     last_sent = 0.0
+    previous_sweep = None
     try:
         while True:
             payload = await get_iid_chart_history(
@@ -634,6 +636,11 @@ async def stream_chart_history(
                 return
             changed = (not cursor["delta"] or cursor["burst_seq"] != since_burst_seq
                        or cursor["df11_seq"] != since_df11_seq)
+            if sweeps:
+                token = _state.completed_sweep_cursor(iid)
+                changed = changed or token != previous_sweep
+                previous_sweep = token
+                payload = {**payload, "completed_sweep": token}
             if changed or time.monotonic() - last_sent >= 1:
                 await ws.send_text(await asyncio.to_thread(json.dumps, payload, separators=(",", ":"), allow_nan=False))
                 last_sent = time.monotonic()
@@ -933,7 +940,7 @@ async def get_radar_map():
 
 _FM_DIAG_CACHE_TTL_S = 3.0
 @router.get("/iids/{iid}/sweep-frames")
-async def get_iid_sweep_frames(iid: int):
+async def get_iid_sweep_frames(iid: int, completed_only: bool = False):
     """Return SweepFrames for an IID with per-aircraft phase information.
 
     ``frames_enabled`` says whether the worker sends frames here at all: it does
@@ -953,6 +960,9 @@ async def get_iid_sweep_frames(iid: int):
 
         payload = _state.get_sweep_frame_summary_payload(iid)
         cache_hit = _state.get_sweep_frame_summary_last_cache_hit(iid)
+        if completed_only:
+            frames = [frame for frame in payload["frames"] if frame.get("completed")][-24:]
+            payload = {**payload, "frames": frames, "n_frames": len(frames)}
         if payload.get("n_frames", 0) <= 0:
             return {"iid": iid, "frames": [], "frames_enabled": enabled}
         return {

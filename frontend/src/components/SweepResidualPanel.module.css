@@ -99,3 +99,45 @@
   text-align: left;
   vertical-align: top;
 }
+
+.matrix, .comparison {
+  margin-top: 1rem;
+  padding: .9rem;
+  background: #101720;
+  color: #dce7f1;
+  border: 1px solid #293546;
+  border-radius: .5rem;
+  font-size: .86rem;
+}
+.panel select {
+  background: #151f2c;
+  color: #dae5f1;
+  border: 1px solid #37495e;
+  border-radius: .35rem;
+  padding: .42rem;
+  font: inherit;
+}
+.panel label { font-size: .85rem; color: #aebfd0; }
+.matrix canvas { background: #090e15; }
+.cell { position: absolute; outline: 1px solid white; pointer-events: none; }
+.scale {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  justify-content: center;
+  margin-top: .8rem;
+  font-size: .76rem;
+}
+.scale i {
+  flex: 1;
+  max-width: 12rem;
+  height: .5rem;
+  background: linear-gradient(90deg, #40a3ff, #2c3f4b, #ff744f);
+}
+.matrix p { margin: .6rem 0; }
+.matrix p:last-child { min-height: 2.4em; margin-bottom: 0; }
+.polar { display: block; height: 245px; width: 100%; }
+.comparison { overflow-x: auto; }
+.comparison table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.comparison td, .comparison th { text-align: right; padding: .45rem; border-top: 1px solid #344153; }
+.comparison th:first-child { text-align: left; }

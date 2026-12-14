@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bearingDeg, haversineNm } from '../utils/geo'
-import { advanceFieldClock } from '../utils/messageField'
+import { advanceFieldClock, MESSAGE_FIELD_RENDER_HOLDBACK_US } from '../utils/messageField'
 import { beamBearingDeg } from '../utils/radarList'
 import styles from './VerificationField.module.css'
 
@@ -136,6 +136,7 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
   const points = useRef([])
   const drag = useRef(null)
   const scene = useRef(null)
+  const clock = useRef(null)
   const rangeNm = useRef(200)
   const [size, setSize] = useState(0)
   const [view, setView] = useState(INITIAL)
@@ -165,6 +166,10 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     const radius = size / 2 - 18
     const origin = centre ?? receiver
     const positioned = [origin?.lat, origin?.lon].every(Number.isFinite)
+    const animated = liveView && radars.some(r => r.beam) && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    const presentedUs = animated && clock.current?.epoch === liveView.epoch
+      ? clock.current?.renderNowUs ?? nowUs : nowUs
+    const queued = []
     const samples = []
     let maximum = 0
     for (const event of events) {
@@ -182,23 +187,8 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     const screen = ({ x, y }) => ({ x: radius * (view.x + x / extent), y: radius * (view.y + y / extent) })
     drawGrid(ctx, radius, extent, view)
     points.current = []
-    // On long trails, paint the newest sample per two-pixel cell and category.
-    // Keep every reply available to the inspector and evidence totals.
-    const cells = samples.length > 1000 ? new Map() : null
-    for (const sample of samples) {
-      const { event } = sample
-      const { x, y } = screen(sample)
-      if (x * x + y * y > radius * radius) continue
-      const point = { x, y, event }
-      points.current.push(point)
-      if (cells) {
-        const key = [Math.round(x / 2), Math.round(y / 2), event.status, pointColour(event, mode)].join('/')
-        const last = cells.get(key)
-        if (!last || last.event.arrival_us < event.arrival_us) cells.set(key, point)
-      }
-    }
-    for (const { x, y, event } of cells ? cells.values() : points.current) {
-      ctx.globalAlpha = Math.max(0.3, Math.min(1, 1 - 0.7 * (nowUs - event.arrival_us) / trailUs))
+    function paint({ x, y, event }, timeUs) {
+      ctx.globalAlpha = Math.max(0.3, Math.min(1, 1 - 0.7 * (timeUs - event.arrival_us) / trailUs))
       ctx.fillStyle = ctx.strokeStyle = pointColour(event, mode)
       if (event.status === 'ambiguous') {
         ctx.fillRect(x - 3, y - 1, 6, 2)
@@ -210,6 +200,26 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
         ctx.fillRect(x - 2, y - 2, 4, 4)
       }
     }
+    // On long trails, paint the newest sample per two-pixel cell and category.
+    // Keep every reply available to the inspector and evidence totals.
+    const cells = samples.length > 1000 ? new Map() : null
+    for (const sample of samples) {
+      const { event } = sample
+      const { x, y } = screen(sample)
+      if (x * x + y * y > radius * radius) continue
+      const point = { x, y, event }
+      if (event.arrival_us > presentedUs) {
+        if (animated) queued.push(point)
+        continue
+      }
+      points.current.push(point)
+      if (cells) {
+        const key = [Math.round(x / 2), Math.round(y / 2), event.status, pointColour(event, mode)].join('/')
+        const last = cells.get(key)
+        if (!last || last.event.arrival_us < event.arrival_us) cells.set(key, point)
+      }
+    }
+    for (const point of cells ? cells.values() : points.current) paint(point, presentedUs)
     ctx.globalAlpha = 1
     const inspected = points.current.find(point => point.event.arrival_us === focus)
     if (inspected) {
@@ -227,8 +237,18 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     }
     const markers = positioned ? radars.map(radar => ({ radar, ...screen(offset(origin, radar.lat, radar.lon)) })) : []
     for (const marker of markers) drawMarker(ctx, marker, radius)
-    scene.current = { sweep, markers, radius, liveView }
-    if (!liveView || !markers.some(m => m.radar.beam) || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    let next = 0
+    function reveal(timeUs) {
+      while (next < queued.length && queued[next].event.arrival_us <= timeUs) {
+        const point = queued[next++]
+        if (timeUs - point.event.arrival_us > trailUs) continue
+        points.current.push(point)
+        paint(point, timeUs)
+      }
+      ctx.globalAlpha = 1
+    }
+    scene.current = { sweep, markers, radius, liveView, reveal }
+    if (!animated || !markers.length) {
       drawSweep(sweep, markers, nowUs, radius)
     }
   }, [visible, size, view, events, centre, radars, receiver, nowUs, trailUs, liveView, mode, focus])
@@ -239,12 +259,14 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
   useEffect(() => {
     if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return
     let frame
-    let clock = null
+    clock.current = null
     function draw(time) {
-      const { sweep, markers, radius, liveView: current } = scene.current
+      const { sweep, markers, radius, reveal, liveView: current } = scene.current
       if (!current) return
-      clock = advanceFieldClock(clock, current, time)
-      drawSweep(sweep, markers, clock?.renderNowUs ?? current.nowUs, radius)
+      clock.current = advanceFieldClock(clock.current, current, time)
+      const timeUs = clock.current?.renderNowUs ?? current.nowUs - MESSAGE_FIELD_RENDER_HOLDBACK_US
+      reveal(timeUs)
+      drawSweep(sweep, markers, timeUs, radius)
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
