@@ -256,7 +256,14 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
           {ppmSpread != null && recent.length > 2 && <span className={styles.detailMuted}> · fits vary by a median {Math.round(ppmSpread)} ppm</span>}
         </dd>
         <dt>Fits</dt>
-        <dd>{detail.fits} in all, the last {recent.length} shown · median {Math.round(bursts)} bursts each · last {formatAgo(detail.last_seen, now)}</dd>
+        <dd>
+          {detail.fits} in all, the last {recent.length} shown · median {Math.round(bursts)} bursts each · last {formatAgo(detail.last_seen, now)}
+          {detail.set_aside_fits > 0 && (
+            <span className={styles.detailMuted} title="Fits from before the latest change to the site fitter are left out of the place, spread and charts once the new fitter has made 10">
+              {' '}· {detail.set_aside_fits} older-fitter {detail.set_aside_fits === 1 ? 'fit' : 'fits'} set aside
+            </span>
+          )}
+        </dd>
         <Fingerprint fp={detail.fingerprint} now={now} />
       </dl>
       <div className={styles.detailCharts}>

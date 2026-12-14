@@ -42,6 +42,10 @@ _PIN_ELSEWHERE_SPREADS = 2.0
 _PIN_OVERRIDE_KM = 5.0
 _PIN_OVERRIDE_FITS = 10
 _PIN_OVERRIDE_SPREADS = 3.0
+# A radar's place and spread come from the fits of the newest fit model once it
+# has this many (the ellipse's minimum too), so that a change to the fitter does
+# not mix old and new fits; until then from all its recent fits.
+_MODEL_MIN_FITS = 10
 _GOOD_LOSS_S = 0.015  # a fit's mean per-aircraft timing disagreement; good fits are under it
 _TENTATIVE_MAX_AGE_S = 14 * 86400.0
 _PERIODS_APART = 0.005  # closer than this, the code's period cannot tell two radars apart
@@ -188,6 +192,20 @@ class Fit(NamedTuple):
     # The fit's evidence; None from older workers and saved fits.
     loss_s: float | None = None    # mean per-aircraft timing disagreement
     halves_km: float | None = None  # how far apart its two halves were placed
+    model: int | None = None  # the worker's fit model; None (taken as 1) from before versioning
+
+
+def _model(fit: Fit) -> int:
+    return fit.model or 1
+
+
+def _used(fits: list[Fit]) -> list[Fit]:
+    """The fits a radar's place and spread come from: the newest model's once there are enough, else all."""
+    if not fits:
+        return fits
+    newest = max(_model(f) for f in fits)
+    same = [f for f in fits if _model(f) == newest]
+    return same if len(same) >= _MODEL_MIN_FITS else fits
 
 
 class Pin(NamedTuple):
@@ -232,8 +250,14 @@ class RadarTrack:
         return self.recent[-1].period_s
 
     @property
+    def used(self) -> list[Fit]:
+        """Its recent fits that its place and spread come from (``_used``)."""
+        return _used(self.recent)
+
+    @property
     def site(self) -> tuple[float, float]:
-        return median(f.lat for f in self.recent), median(f.lon for f in self.recent)
+        used = self.used
+        return median(f.lat for f in used), median(f.lon for f in used)
 
     @property
     def spread_km(self) -> float | None:
@@ -241,11 +265,11 @@ class RadarTrack:
         if not self.confirmed:
             return None
         site = self.site
-        return median(_distance_km(*site, f.lat, f.lon) for f in self.recent)
+        return median(_distance_km(*site, f.lat, f.lon) for f in self.used)
 
     @property
     def median_loss_s(self) -> float | None:
-        losses = [f.loss_s for f in self.recent if f.loss_s is not None]
+        losses = [f.loss_s for f in self.used if f.loss_s is not None]
         return median(losses) if losses else None
 
     def distance_km(self, fit: Fit) -> float:
@@ -372,8 +396,11 @@ class RadarTracks:
                 **track.page_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
                 "median_loss_s": track.median_loss_s, "sync": track.current_sync(time.time()),
             }
-            recent = list(track.recent)
+            recent = track.used
+            set_aside = len(track.recent) - len(recent)
         del row["recent_fits"]
+        # Recent fits of an older fit model, left out of its place and spread.
+        row["set_aside_fits"] = set_aside
         own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
         row["pin"] = None if own.lat is None else _compare(own, row)
         ref_lat, ref_lon = (own.lat, own.lon) if own.lat is not None else (row["lat"], row["lon"])
@@ -427,7 +454,7 @@ class RadarTracks:
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         for row in rows:
-            row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], [Fit(*f) for f in json.loads(row.pop("recent_fits"))])
+            row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], _used([Fit(*f) for f in json.loads(row.pop("recent_fits"))]))
             lat, lon, source = _place(row)
             row["place"] = {"lat": lat, "lon": lon, "source": source}
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
@@ -556,9 +583,10 @@ class RadarTracks:
         fit = Fit(
             float(message["ts"]), float(message["p"]), float(message["la"]), float(message["lo"]), int(message["n"]),
             optional("ls"), optional("hk"),  # older workers do not send them
+            None if message.get("mv") is None else int(message["mv"]),  # nor this
         )
         if (not all(math.isfinite(v) for v in fit if v is not None) or fit.period_s <= 0
-                or abs(fit.lat) > 90 or abs(fit.lon) > 180 or any(v is not None and v < 0 for v in fit[5:])):
+                or abs(fit.lat) > 90 or abs(fit.lon) > 180 or any(v is not None and v < 0 for v in fit[5:7]) or (fit.model is not None and fit.model < 1)):
             raise ValueError(f"impossible site fit {fit}")
         self.add(int(message["i"]), fit)
 
