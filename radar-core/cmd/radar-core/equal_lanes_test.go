@@ -171,3 +171,62 @@ func TestEqualLanesAreLoggedNotSent(t *testing.T) {
 		t.Fatalf("want both radars, the code's own marked: %+v", got)
 	}
 }
+
+func TestACodesOnlyEqualLaneKeepsAnUnlistedRadarsBurstsOut(t *testing.T) {
+	// As II-11 on dev (2026-12-14): the code lists one radar, but most of its
+	// bursts come from another, not yet found. Once the listed radar's lane is
+	// usable, bursts off its beam are left out rather than fed to it.
+	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
+	t.Cleanup(rcclock.Set(clock))
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	listed, unlisted := laneOther, laneMain
+	sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{
+		"radars": []interface{}{map[string]interface{}{"id": 2, "period_s": listed.periodS, "lat": listed.lat, "lon": listed.lon, "source": "pin"}},
+	})
+	const aircraft, seconds = 10, 900.0
+	type event struct {
+		atUS float64
+		icao uint32
+	}
+	var events []event
+	place := func(a int) (float64, float64) {
+		bearing := (float64(a) + 0.5) * 2 * math.Pi / aircraft
+		return 51.0 + 0.6*math.Cos(bearing), 1.0 + 1.0*math.Sin(bearing)
+	}
+	for _, r := range []struct {
+		radar   laneRadar
+		replies int
+	}{{listed, 2}, {unlisted, 6}} { // the unlisted radar is heard three times as often
+		for turn := 0; float64(turn)*r.radar.periodS < seconds; turn++ {
+			for a := range aircraft {
+				lat, lon := place(a)
+				atUS := 1000e6 + (float64(turn)+bearingDeg(r.radar.lat, r.radar.lon, lat, lon)/360)*r.radar.periodS*1e6
+				for reply := range r.replies {
+					events = append(events, event{atUS + float64(reply)*r.radar.gapUS, uint32(0xA00001 + a)})
+				}
+			}
+		}
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].atUS < events[j].atUS })
+	lastUS, nextAnalysis := events[0].atUS, events[0].atUS+1e6
+	for _, ev := range events {
+		clock.Advance(time.Duration(ev.atUS-lastUS) * time.Microsecond)
+		lastUS = ev.atUS
+		lat, lon := place(int(ev.icao - 0xA00001))
+		e.positions.Update(ev.icao, lat, lon, nil, float64(rcclock.Now().UnixNano())/1e9)
+		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
+		if ev.atUS >= nextAnalysis {
+			e.analyseAllIIDs()
+			e.analyseEqualLanes(rcclock.Now())
+			nextAnalysis += 1e6
+		}
+	}
+	lane := equalLaneSynced(t, e, 2, listed)
+	if e.equalCounts[lane].offBeam == 0 {
+		t.Fatal("no burst was kept off the code's only lane")
+	}
+	t.Logf("only lane: %d bursts taken, %d kept out", e.equalCounts[lane].sole, e.equalCounts[lane].offBeam)
+}
