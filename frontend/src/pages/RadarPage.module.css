@@ -818,3 +818,76 @@
 :global(.frame-geom-icao-label::before) {
   display: none;
 }
+
+/* The page overview: four figures and the radars that need a look. */
+.overviewStats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.75rem;
+}
+
+.overviewStat {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 6px;
+}
+
+.overviewValue {
+  color: var(--radar-text);
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.overviewLabel {
+  color: var(--radar-text);
+  font-size: var(--radar-control-text);
+}
+
+.overviewDetail {
+  margin-top: 0.3rem;
+  color: var(--radar-text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.overviewNotice {
+  margin-bottom: 0.6rem;
+  color: #d29922;
+  font-size: var(--radar-control-text);
+}
+
+.attentionList {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--radar-control-text);
+  color: var(--radar-text-secondary);
+}
+
+.attentionList li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.3rem 0;
+  border-top: 1px solid var(--radar-border);
+}
+
+.attentionList button {
+  flex: 0 0 auto;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 4px;
+  background: transparent;
+  color: #58a6ff;
+  cursor: pointer;
+}
+
+.attentionList button:hover,
+.attentionList button:focus-visible {
+  border-color: #388bfd;
+}

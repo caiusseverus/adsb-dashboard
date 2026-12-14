@@ -19,6 +19,42 @@ export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
   return `${distance} ${COMPASS[Math.round(bearing / 45) % 8]} of ${what}`
 }
 
+// The evidence for a radar's place, in a line: how many fits over how long, how tightly they
+// agree, how far the fitted place is from the pin, and whether the newer fits moved away from the
+// older ones. A shift is reported only when the two halves' medians sit further apart than the
+// spread (half the fits lie within it of the fitted place), which their own scatter rarely does.
+export const SHIFT_MIN_FITS = 6
+const SHIFT_MIN_KM = 0.1
+
+function compass(east, north) {
+  return COMPASS[Math.round(((Math.atan2(east, north) * 180 / Math.PI + 360) % 360) / 45) % 8]
+}
+
+function spanText(seconds) {
+  const hours = seconds / 3600
+  if (hours < 1) return `${Math.max(1, Math.round(seconds / 60))} min`
+  return hours < 48 ? `${Math.round(hours)} h` : `${Math.round(hours / 24)} days`
+}
+
+export function describeFitEvidence(detail) {
+  const fits = [...detail.recent].sort((a, b) => a.ts - b.ts)
+  if (fits.length === 0) return []
+  const parts = [fits.length === 1 ? '1 recent fit' : `${fits.length} recent fits over ${spanText(fits[fits.length - 1].ts - fits[0].ts)}`]
+  if (detail.spread_km != null && fits.length > 1) parts.push(`half within ${formatKmShort(detail.spread_km)} of the fitted place`)
+  if (detail.pin) parts.push(`fitted place ${formatKmShort(detail.pin.distance_km)} from the pin`)
+  if (fits.length >= SHIFT_MIN_FITS) {
+    const half = Math.floor(fits.length / 2)
+    const centre = list => [median(list.map(fit => fit.east_km)), median(list.map(fit => fit.north_km))]
+    const [oldEast, oldNorth] = centre(fits.slice(0, half))
+    const [newEast, newNorth] = centre(fits.slice(fits.length - half))
+    const shift = Math.hypot(newEast - oldEast, newNorth - oldNorth)
+    parts.push(shift > Math.max(detail.spread_km ?? 0, SHIFT_MIN_KM)
+      ? `the newer half of the fits sits ${formatKmShort(shift)} ${compass(newEast - oldEast, newNorth - oldNorth)} of the older half`
+      : 'no shift between the older and newer halves of the fits')
+  }
+  return parts
+}
+
 // Half-width of a square plot that holds every fit, the place and (if there is one) the pin's 5 km circle.
 // With an ellipse (from fitEllipse) the plot holds that too.
 export function scatterExtentKm(detail, agreeKm = 5, ellipse = null) {

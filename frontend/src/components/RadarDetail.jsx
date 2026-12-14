@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
-import { describeSync, formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import { describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -247,6 +247,15 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
           {`Not refreshed: this is the detail as read at ${new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It is tried again when the list of radars next refreshes.`}
         </div>
       )}
+      {(() => {
+        const evidence = describeFitEvidence(detail)
+        const timing = detail.timing ? `Code ${detail.iid}'s timing measures from ${timingReference(detail).text}.` : `Code ${detail.iid}'s timing follows another radar.`
+        return (
+          <p className={styles.evidence} title="Recent fits are the ones shown below; spread is half the fits' distance from the fitted place">
+            {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}
+          </p>
+        )
+      })()}
       <dl className={styles.facts}>
         <dt>Fitted place</dt>
         <dd>

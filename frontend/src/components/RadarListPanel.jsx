@@ -348,7 +348,9 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
   return <div ref={mapDivRef} className={styles.map} role="region" aria-label="Map of confirmed radars" />
 }
 
-export default function RadarListPanel({ selectedIid, activeIids, onSelectIid }) {
+// openRequest ({ id }, a new object each time) opens that radar as a click on its row would,
+// and brings the panel into view: the overview's links use it.
+export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, openRequest = null }) {
   const { radars, failed, reload } = useRadars()
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
@@ -390,6 +392,18 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
     if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
   }
+
+  const selectInListRef = useRef(selectInList)
+  selectInListRef.current = selectInList
+  const radarsRef = useRef(radars)
+  radarsRef.current = radars
+  useEffect(() => {
+    if (!openRequest) return
+    const radar = radarsRef.current?.find(item => item.id === openRequest.id)
+    if (!radar) return
+    selectInListRef.current(radar)
+    document.querySelector('[data-slot="radar-list"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }, [openRequest])
 
   // Opens the pin editor on satellite imagery. The map goes to the radar's pin, else its
   // fitted place, unless the radar is the selected one and the map is already zoomed in
