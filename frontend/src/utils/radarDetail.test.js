@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
+import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
 
 test('says where the fitted place lies from the pin', () => {
   assert.equal(describeOffset({ east_km: 0.01, north_km: 0.02 }, 'pin'), 'on the pin')
@@ -174,4 +174,18 @@ test('a fit history line breaks across a long gap', () => {
   const sixHourly = [0, 6, 12, 18, 24, 30].map(at)
   assert.deepEqual(historyBreaks(sixHourly), [true, false, false, false, false, false], 'a steady 6-hour cadence is learnt')
   assert.deepEqual(historyBreaks([...sixHourly, at(60)]), [true, false, false, false, false, false, true])
+})
+
+test('the evidence line counts the fits, their spread, the pin and any shift', () => {
+  const fit = (hours, east, north = 0) => ({ ts: hours * 3600, east_km: east, north_km: north })
+  const steady = [0, 1, 2, 3, 4, 5, 6, 7].map(h => fit(h, h % 2 ? 0.05 : -0.05))
+  assert.deepEqual(
+    describeFitEvidence({ recent: steady, spread_km: 0.06, pin: { distance_km: 0.13 } }),
+    ['8 recent fits over 7 h', 'half within 60 m of the fitted place', 'fitted place 130 m from the pin', 'no shift between the older and newer halves of the fits'],
+  )
+  const moved = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 0, 0.8)))
+  assert.equal(describeFitEvidence({ recent: moved, spread_km: 0.4, pin: null })[2], 'the newer half of the fits sits 800 m N of the older half')
+  assert.deepEqual(describeFitEvidence({ recent: [fit(0, 0)], spread_km: null, pin: null }), ['1 recent fit'])
+  assert.equal(describeFitEvidence({ recent: steady.slice(0, 5), spread_km: 0.06, pin: null }).length, 2, 'too few fits to compare halves')
+  assert.deepEqual(describeFitEvidence({ recent: [], spread_km: null, pin: null }), [])
 })

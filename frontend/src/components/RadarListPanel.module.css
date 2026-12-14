@@ -252,3 +252,11 @@
   vertical-align: bottom;
   white-space: nowrap;
 }
+
+/* One line of evidence above a radar's facts. */
+.evidence {
+  margin: 0.4rem 0 0.6rem;
+  color: var(--radar-text);
+  font-size: var(--radar-control-text);
+  line-height: 1.45;
+}

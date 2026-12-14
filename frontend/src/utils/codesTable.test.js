@@ -29,7 +29,9 @@ test('names the radar the timing follows and formats rates', () => {
 
 test('the codes table shows no place or period: those belong to radars', () => {
   const panel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
-  assert.match(panel, /\/api\/radar\/codes/)
+  // The panel reads the codes through the page's shared store (useRadarCodes).
+  assert.match(panel, /useRadarCodes/)
+  assert.match(readFileSync(new URL('../hooks/useRadarCodes.js', import.meta.url), 'utf8'), /\/api\/radar\/codes/)
   assert.doesNotMatch(panel, /period_s|\.lat\b|\.lon\b|manual_/)
 })
 

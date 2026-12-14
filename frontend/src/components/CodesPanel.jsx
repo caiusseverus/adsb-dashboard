@@ -1,35 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useRadarCodes } from '../hooks/useRadarCodes'
 import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const POLL_MS = 30_000
 const TONES = { good: '#3fb950', warn: '#d29922', bad: '#ff7b72', none: '#8b949e' }
-
-function useCodes() {
-  const [state, setState] = useState({ codes: null, search: null, failed: false })
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/codes`, { signal: controller.signal })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const { codes, search = null } = await response.json()
-        setState({ codes, search, failed: false })
-      } catch {
-        if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
-      }
-    }
-    load()
-    const id = setInterval(load, POLL_MS)
-    return () => {
-      controller.abort()
-      clearInterval(id)
-    }
-  }, [])
-  return state
-}
 
 function Badge({ tone, title, children }) {
   const colour = TONES[tone]
@@ -41,7 +15,7 @@ function Badge({ tone, title, children }) {
 }
 
 export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
-  const { codes, search, failed } = useCodes()
+  const { codes, search, failed } = useRadarCodes()
   const pace = describePace(search)
   const now = Date.now() / 1000
   return (

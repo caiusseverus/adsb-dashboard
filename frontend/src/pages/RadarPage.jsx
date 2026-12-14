@@ -12,6 +12,7 @@ import styles from './RadarPage.module.css'
 import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
+import RadarOverview from '../components/RadarOverview'
 import { attributeReply, beamBearingDeg, burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
@@ -3855,7 +3856,7 @@ const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 // Jumps between the page's sections without losing the selected code: the Codes table, the
 // Radars map and list, and the selected code's timing overview. The page never moves on its
 // own when something is selected; these do it on request.
-const SECTIONS = [['codes', 'Codes'], ['radar-list', 'Radars'], ['operator-summary', 'Timing overview']]
+const SECTIONS = [['overview', 'Overview'], ['codes', 'Codes'], ['radar-list', 'Radars'], ['operator-summary', 'Timing overview']]
 
 function SelectionBar({ iid, live }) {
   const jump = slot => document.querySelector(`[data-slot="${slot}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -3894,6 +3895,10 @@ export default function RadarPage({ debugMode = false }) {
     setSelectedIid(iid)
   }, [])
 
+  // A radar opened from the overview: the Radars panel shows it, as a click on its row would.
+  const [openRequest, setOpenRequest] = useState(null)
+  const handleOpenRadar = useCallback(item => setOpenRequest({ id: item.id }), [])
+
   return (
     <main className={styles.main}>
       <div className={styles.stack}>
@@ -3905,11 +3910,14 @@ export default function RadarPage({ debugMode = false }) {
         )}
         <EventLossNotice losses={eventLosses} />
         {selectedIid != null && <SelectionBar iid={selectedIid} live={selectedRow != null} />}
+        <div data-slot="overview">
+          <RadarOverview onOpenRadar={handleOpenRadar} />
+        </div>
         <div data-slot="codes">
           <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
         </div>
         <div data-slot="radar-list">
-          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
+          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} openRequest={openRequest} />
         </div>
 
         {selectedIid != null && (
