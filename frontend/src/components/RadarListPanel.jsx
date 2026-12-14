@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -14,6 +14,9 @@ const RADAR_COLOUR = '#bc8cff'
 const SELECTED_COLOUR = '#f0883e'
 const PIN_COLOURS = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
 const OUTSIDE_COLOUR = '#d29922'
+const DRAFT_COLOUR = '#39d0d8'
+const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
+const PIN_RING = '#ffffff'
 
 function useRadars() {
   const [state, setState] = useState({ radars: null, failed: false })
@@ -42,9 +45,9 @@ function useRadars() {
   return { ...state, reload }
 }
 
-function PinEditor({ radar, onSaved, onClose }) {
+// position is the panel's, so that a click on the map can fill it in.
+function PinEditor({ radar, position, setPosition, onSaved, onClose }) {
   const editable = radar.pin ?? null
-  const [position, setPosition] = useState(editable ? `${editable.lat}, ${editable.lon}` : '')
   const [note, setNote] = useState(editable?.note ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -87,6 +90,9 @@ function PinEditor({ radar, onSaved, onClose }) {
           {`While code ${radar.iid}'s timing follows this radar, the timing measures from this pin and the code's period is held to this radar.`}
         </span>
       </div>
+      <div className={styles.editorHint}>
+        Click the map on the antenna to place the pin, or type its latitude and longitude. The new pin shows as a cyan ring.
+      </div>
       <label>
         Latitude, longitude
         <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" />
@@ -119,18 +125,29 @@ function downloadKml(radars) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite }) {
+// While a pin is being placed (onPick set), a click anywhere on the map picks
+// that place instead of selecting a radar, draft marks the pin so far, and the
+// radar being pinned (editingId) shows its fits and its spread even with spreads
+// off. Leaving returns the map to where it was.
+function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, editingId }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
+  const draftLayerRef = useRef(null)
   const tilesRef = useRef(null)
   const fittedRef = useRef(false)
+  const pickingRef = useRef(false)
+  pickingRef.current = onPick != null
+  const select = useCallback(radar => {
+    if (!pickingRef.current) onSelect(radar)
+  }, [onSelect])
 
   const mapDivRef = useCallback(node => {
     if (node) {
       const map = L.map(node, { center: [51, 2], zoom: 5 })
       spreadLayerRef.current = L.layerGroup().addTo(map)
       layerRef.current = L.layerGroup().addTo(map)
+      draftLayerRef.current = L.layerGroup().addTo(map)
       mapRef.current = map
     } else {
       mapRef.current?.remove()
@@ -148,11 +165,25 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
   }, [satellite])
 
   // Where 9 in 10 of each radar's recent fits land; amber where its pin is outside.
+  // Every pin is a white ring; the radar being pinned also shows each of its fits.
   useEffect(() => {
     spreadLayerRef.current.clearLayers()
-    if (!showSpreads) return
     for (const radar of radars) {
+      if (radar.pin) {
+        L.circleMarker([radar.pin.lat, radar.pin.lon], {
+          radius: 3, color: PIN_RING, weight: 1.5, fill: false, interactive: false,
+        }).addTo(spreadLayerRef.current)
+      }
+      const editing = radar.id != null && radar.id === editingId
+      if (!showSpreads && !editing) continue
       const spread = radarSpread(radar)
+      if (editing) {
+        for (const fit of spread?.fits ?? []) {
+          L.circleMarker([fit.lat, fit.lon], {
+            radius: 3, color: RADAR_COLOUR, weight: 1, fillColor: RADAR_COLOUR, fillOpacity: 0.8, interactive: false,
+          }).addTo(spreadLayerRef.current)
+        }
+      }
       if (!spread?.ellipse) continue
       const outside = spread.pin && !spread.pin.inside
       const colour = radar.iid === selectedIid ? SELECTED_COLOUR : outside ? OUTSIDE_COLOUR : RADAR_COLOUR
@@ -160,15 +191,10 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
         color: colour, weight: outside ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
       })
         .bindTooltip(textTooltip(spreadTooltipLines(radar, spread)), { sticky: true })
-        .on('click', () => onSelect(radar))
+        .on('click', () => select(radar))
         .addTo(spreadLayerRef.current)
-      if (radar.pin) {
-        L.circleMarker([radar.pin.lat, radar.pin.lon], {
-          radius: 3, color: '#ffffff', weight: 1.5, fill: false, interactive: false,
-        }).addTo(spreadLayerRef.current)
-      }
     }
-  }, [radars, selectedIid, onSelect, showSpreads])
+  }, [radars, selectedIid, select, showSpreads, editingId])
 
   useEffect(() => {
     layerRef.current.clearLayers()
@@ -182,18 +208,46 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
           permanent: true, direction: 'right', offset: [6, 0],
           className: selected ? `${styles.label} ${styles.labelSelected}` : styles.label,
         })
-        .on('click', () => onSelect(radar))
+        .on('click', () => select(radar))
         .addTo(layerRef.current)
     }
     if (!fittedRef.current && radars.length > 0) {
       mapRef.current.fitBounds(radars.map(radar => [radar.lat, radar.lon]), { padding: [30, 30], maxZoom: 9 })
       fittedRef.current = true
     }
-  }, [radars, selectedIid, onSelect])
+  }, [radars, selectedIid, select])
+
+  // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
+  useEffect(() => {
+    if (!onPick) return undefined
+    const map = mapRef.current
+    const before = { center: map.getCenter(), zoom: map.getZoom() }
+    const pick = event => onPick(event.latlng.lat, event.latlng.lng)
+    map.on('click', pick)
+    map.getContainer().style.cursor = 'crosshair'
+    return () => {
+      map.off('click', pick)
+      map.getContainer().style.cursor = ''
+      if (mapRef.current === map) map.setView(before.center, before.zoom)
+    }
+  }, [onPick])
 
   useEffect(() => {
-    if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), 8))
+    if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), focus.zoom ?? 8))
   }, [focus])
+
+  const draftLat = draft?.lat
+  const draftLon = draft?.lon
+  useEffect(() => {
+    draftLayerRef.current.clearLayers()
+    if (draftLat == null) return
+    L.circleMarker([draftLat, draftLon], {
+      radius: 9, color: DRAFT_COLOUR, weight: 2.5, fill: false, interactive: false,
+    }).addTo(draftLayerRef.current)
+    L.circleMarker([draftLat, draftLon], {
+      radius: 1.5, color: DRAFT_COLOUR, weight: 2, fillColor: DRAFT_COLOUR, fillOpacity: 1, interactive: false,
+    }).addTo(draftLayerRef.current)
+  }, [draftLat, draftLon])
 
   return <div ref={mapDivRef} className={styles.map} role="region" aria-label="Map of confirmed radars" />
 }
@@ -204,8 +258,12 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const [satellite, setSatellite] = useState(false)
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
+  const [pinText, setPinText] = useState('')
   const [detailId, setDetailId] = useState(null)
   const editing = editingId == null ? null : radars?.find(radar => radar.id === editingId)
+  const draft = editing ? parsePosition(pinText) : null
+  const pick = useCallback((lat, lon) => setPinText(formatPosition(lat, lon)), [])
+  const satelliteBeforeRef = useRef(null) // the tiles shown before the editor opened
   const now = Date.now() / 1000
 
   const selectOnMap = useCallback(radar => {
@@ -221,6 +279,27 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
     setFocus({ lat: radar.lat, lon: radar.lon })
     if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
+  }
+
+  // Opens the pin editor on satellite imagery. For a radar not already selected the map
+  // starts at its pin, else its fitted place; for the selected radar it stays where it
+  // is, since the antenna may already have been found there.
+  const editPin = radar => {
+    const at = radar.pin ?? radar
+    if (editingId == null) satelliteBeforeRef.current = satellite
+    setEditingId(radar.id)
+    setPinText(radar.pin ? `${radar.pin.lat}, ${radar.pin.lon}` : '')
+    setSatellite(true)
+    if (radar.id !== detailId) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
+    if (radar.id != null) setDetailId(radar.id)
+    selectOnMap(radar)
+  }
+
+  // Saved or cancelled: back to the map as it was before.
+  const closeEditor = () => {
+    setEditingId(null)
+    if (satelliteBeforeRef.current != null) setSatellite(satelliteBeforeRef.current)
+    satelliteBeforeRef.current = null
   }
 
   return (
@@ -260,6 +339,16 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
               Download KML
             </button>
           </div>
+          {editing && (
+            <PinEditor
+              key={`pin-${editingId}`}
+              radar={editing}
+              position={pinText}
+              setPosition={setPinText}
+              onSaved={reload}
+              onClose={closeEditor}
+            />
+          )}
           <RadarMap
             radars={radars.filter(radar => radar.confirmed)}
             selectedIid={selectedIid}
@@ -267,11 +356,22 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             onSelect={openOnMap}
             showSpreads={showSpreads}
             satellite={satellite}
+            onPick={editing ? pick : null}
+            draft={draft}
+            editingId={editingId}
           />
           {detailId != null && radars.some(radar => radar.id === detailId) && (
-            <RadarDetail key={detailId} radarId={detailId} refreshKey={radars} onClose={() => setDetailId(null)} />
+            <RadarDetail
+              key={`detail-${detailId}`}
+              radarId={detailId}
+              refreshKey={radars}
+              onClose={() => setDetailId(null)}
+              onEditPin={editingId === detailId ? null : () => {
+                const radar = radars.find(item => item.id === detailId)
+                if (radar) editPin(radar)
+              }}
+            />
           )}
-          {editing && <PinEditor key={editingId} radar={editing} onSaved={reload} onClose={() => setEditingId(null)} />}
           <div className={pageStyles.tableWrap}>
             <table className={pageStyles.table}>
               <thead>
@@ -344,8 +444,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                           aria-label={`${radar.pin ? 'Edit' : 'Set'} the pin of radar ${radarLabel(radar)}`}
                           onClick={event => {
                             event.stopPropagation()
-                            setEditingId(radar.id)
-                            selectInList(radar)
+                            editPin(radar)
                           }}
                         >
                           {radar.pin ? 'Edit' : 'Set pin'}
