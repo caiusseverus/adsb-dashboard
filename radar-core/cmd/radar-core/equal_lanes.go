@@ -22,7 +22,10 @@ import (
 //
 //  1. by pulse pattern, to the lane of the radar whose pattern it matches, or
 //     to none if that radar has no lane;
-//  2. to the code's only lane, if it has one;
+//  2. to the code's only lane, if it has one, unless that lane is usable and
+//     the aircraft is not within laneGateDeg of its predicted beam (or has no
+//     fresh position to tell): such bursts are another radar's, as today's
+//     lanes treat them (gateBurst);
 //  3. by phase, to the one usable lane whose predicted beam is within
 //     laneGateDeg of the aircraft (more than one: to none);
 //  4. otherwise to every lane not yet usable (seeding).
@@ -40,6 +43,7 @@ func equalLanesEnabled() bool {
 type equalLaneCounts struct {
 	sorted      uint64 // by pulse pattern
 	sole        uint64 // as the code's only lane
+	offBeam     uint64 // not given to the code's only lane: off its usable beam
 	smoothing   periodSmoothing
 	disciplined disciplinedModel
 }
@@ -98,6 +102,13 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 		return // another radar's, with no lane: none of these
 	}
 	if len(lanes) == 1 {
+		if laneUsable(lanes[0].state) && !e.onLaneBeam(lanes[0], f) {
+			// Without this, a code's unlisted radars fed its only lane every
+			// burst: II-11/70 and SI-59/69 were usable far less often than
+			// today's lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
+			e.equalCounts[lanes[0]].offBeam++
+			return
+		}
 		e.equalCounts[lanes[0]].sole++
 		e.scorePeriods(lanes[0], f)
 		e.feedLaneBurst(lanes[0], f, activeAircraft)
@@ -132,6 +143,17 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 	}
 }
 
+// onLaneBeam says whether a burst's aircraft, at a fresh position, is within
+// laneGateDeg of where the lane's usable beam pointed when it arrived.
+func (e *engine) onLaneBeam(lane *radarLane, f *burst.FiredBurst) bool {
+	position := e.positions.SnapshotAt(f.ICAO, rcclock.Now())
+	if !position.Present || !position.Fresh {
+		return false
+	}
+	bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, position.Lat, position.Lon)
+	return beamOffDeg(lane.state, bearing, f.CentroidUS) <= laneGateDeg
+}
+
 // nearestLane is the lane of the radar nearest in period to periodS, within 1 %.
 func nearestLane(lanes []*radarLane, periodS float64) *radarLane {
 	var chosen *radarLane
@@ -163,9 +185,9 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 		e.equalLogged = now
 	}
 	type laneCounts struct {
-		sorted, sole uint64
-		scores       *periodScores
-		disciplined  *disciplinedScores
+		sorted, sole, offBeam uint64
+		scores                *periodScores
+		disciplined           *disciplinedScores
 	}
 	var lanes []*radarLane
 	counts := map[*radarLane]laneCounts{}
@@ -173,7 +195,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 		for _, lane := range list {
 			lanes = append(lanes, lane)
 			c := e.equalCounts[lane]
-			entry := laneCounts{sorted: c.sorted, sole: c.sole}
+			entry := laneCounts{sorted: c.sorted, sole: c.sole, offBeam: c.offBeam}
 			if logNow {
 				entry.scores = c.smoothing.take()
 				entry.disciplined = c.disciplined.take()
@@ -196,7 +218,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			record.Kind = "equal_lane"
 			record.Timing = lane.radar.timing
 			record.Gated, record.Seeded = lane.gated, lane.seeded
-			record.Sorted, record.Sole = counts[lane].sorted, counts[lane].sole
+			record.Sorted, record.Sole, record.OffBeam = counts[lane].sorted, counts[lane].sole, counts[lane].offBeam
 			record.Periods = counts[lane].scores
 			record.Disciplined = counts[lane].disciplined
 			e.logLane(now, record)
