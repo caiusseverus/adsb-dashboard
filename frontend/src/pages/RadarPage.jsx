@@ -398,27 +398,70 @@ function EventLossNotice({ losses }) {
   )
 }
 
-/** Shared hook: fetch sweep frames for an IID, polling every 10s. */
+// The chart stream announces completed sweeps. Older servers and disconnected
+// clients retain one bounded HTTP read every two seconds.
 function useSweepFrames(iid) {
   const [data, setData] = useState(null)
-
+  const notify = useRef(null)
   useEffect(() => {
-    if (iid == null) { setData(null); return }
+    if (iid == null) return
     const controller = new AbortController()
-    async function poll() {
-      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/sweep-frames`, {
+    let lastNotice = -Infinity
+    let lastFetch = -Infinity
+    let token = null
+    let epoch = null
+    let inFlight = false
+    let pending = false
+    async function load() {
+      if (inFlight) {
+        pending = true
+        return
+      }
+      inFlight = true
+      lastFetch = performance.now()
+      const requested = token
+      const d = await trackedRadarFetchJson(`${API_BASE}/api/radar/iids/${iid}/sweep-frames?completed_only=true`, {
         endpoint: 'iid_sweep_frames',
-        trigger: 'iid_change_or_poll',
-        signal: controller.signal,
+        trigger: token ? 'completed_sweep' : 'iid_change_or_poll',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
       })
-      if (!controller.signal.aborted && d) setData(d)
+      inFlight = false
+      if (controller.signal.aborted) return
+      if (d?.iid === iid && requested === token) {
+        const frames = new Map()
+        for (const frame of d.frames ?? []) {
+          if (frame.completed ?? frame.period_s != null) frames.set(frame.frame_index, frame)
+        }
+        setData({ ...d, epoch, frames: [...frames.values()].slice(-24) })
+      } else if (!d) {
+        token = null
+      }
+      if (pending) {
+        pending = false
+        load()
+      }
     }
-    poll()
-    const id = setInterval(poll, 2_000)
-    return () => { controller.abort(); clearInterval(id) }
+    notify.current = payload => {
+      if (!Array.isArray(payload.completed_sweep)) return
+      lastNotice = performance.now()
+      const next = JSON.stringify([payload.epoch, ...payload.completed_sweep])
+      if (token === next) return
+      token = next
+      epoch = payload.epoch
+      load()
+    }
+    load()
+    const timer = setInterval(() => {
+      const now = performance.now()
+      if (!inFlight && now - lastNotice > 3000 && now - lastFetch >= 2000) load()
+    }, 500)
+    return () => {
+      notify.current = null
+      controller.abort()
+      clearInterval(timer)
+    }
   }, [iid])
-
-  return data
+  return { data, notify }
 }
 
 // The page's shared radar list (useRadarTracks), refreshed often enough that each radar's beam
@@ -584,7 +627,7 @@ function useIidSyncSnapshot(iid, windowS, debugLimit = 120) {
   return { data, status }
 }
 
-function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points) {
+function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points, sweepNotice) {
   const [data, setData] = useState(null)
   const [connection, setConnection] = useState('Connecting')
 
@@ -624,6 +667,7 @@ function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points) {
         cursor = null
         return false
       }
+      sweepNotice.current?.(payload)
       if (cursors.delta && cursor.burst_seq === cursors.burst_seq && cursor.df11_seq === cursors.df11_seq) return true
       cursor = { ...cursors, epoch: payload.epoch }
       setData(previous => mergeChartHistoryPayload(previous, payload, windowS, maxBurstPoints, maxDf11Points))
@@ -648,7 +692,7 @@ function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points) {
     }
 
     function connect() {
-      const ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/chart-history?${paramsForCursor()}`)
+      const ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/iids/${iid}/chart-history?sweeps=true&${paramsForCursor()}`)
       socket = ws
       deadline = performance.now() + 8000
       ws.onmessage = event => {
@@ -692,7 +736,7 @@ function useChartHistory(iid, windowS, maxBurstPoints, maxDf11Points) {
       socket = null
       old?.close()
     }
-  }, [iid, windowS, maxBurstPoints, maxDf11Points])
+  }, [iid, windowS, maxBurstPoints, maxDf11Points, sweepNotice])
 
   return { data, connection }
 }
@@ -3358,6 +3402,7 @@ function RadarTimingPanels({
   iid,
   header,
   modelsAvailable,
+  receiverClock,
   confirmedCount,
   selectedIcao,
   onSelectIcao,
@@ -3377,6 +3422,9 @@ function RadarTimingPanels({
     debugLabel: 'radar_page_df11',
   })
   const timingView = useTimingEventBuffer(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX)
+  useEffect(() => {
+    receiverClock.current = { nowUs: timingView.nowUs, receivedAtMs: timingView.receivedAtMs, epoch: timingView.epoch }
+  }, [receiverClock, timingView])
 
   return (
     <>
@@ -3421,7 +3469,8 @@ function SelectedIidWorkspace({
   debugMode = false,
 }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
-  const sharedSweepFrames = useSweepFrames(iid)
+  const { data: sharedSweepFrames, notify } = useSweepFrames(iid)
+  const receiverClock = useRef(null)
   const {
     timedSite, radars: codeRadarList, confirmedCount,
     loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
@@ -3436,6 +3485,7 @@ function SelectedIidWorkspace({
     BURST_SYNC_ALIGNMENT_WINDOW_S,
     chartPointBudgets.burst,
     chartPointBudgets.df11,
+    notify,
   )
 
   return (
@@ -3447,6 +3497,7 @@ function SelectedIidWorkspace({
         </div>
       )}
       <MemoRadarTimingPanels
+        receiverClock={receiverClock}
         iid={iid}
         confirmedCount={confirmedCount}
         modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
@@ -3472,6 +3523,7 @@ function SelectedIidWorkspace({
 
       <div data-slot="sweep-frames">
         <SweepResidualPanel
+          receiverClock={receiverClock}
           key={iid}
           frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}
           site={timedSite?.site ?? null}

@@ -73,6 +73,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
     source.events.length >= capacity ? source.events[0].arrival_us : 0))
   const nowUs = paused ? Math.max(start, end - offset) : end
   const model = revisions.findLast(item => item.start <= nowUs)
+    ?? (!paused && revisions[0]?.backfill ? revisions[0] : null)
   const sites = model?.radars ?? EMPTY
   const total = model?.confirmedCount ?? 0
   const radar = sites.find(item => String(item.id) === selected)
@@ -121,6 +122,20 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
       rows, revisions, start, nowUs, trailUs, focus, isolate: radar && sites.length > 1, assess,
     })
   }, [source.events, nowUs, trailUs, start, revisions, assess, focus, radar, sites])
+  // Stage the holdback window for per-frame release. It must not contribute
+  // to the packet-time totals or appear when scrubbing a paused recording.
+  const fieldEvents = useMemo(() => {
+    if (paused || stale || !shown.some(site => site.beam)) return events
+    const rows = selectMessageFieldEvents({
+      events: source.events, renderNowUs: source.nowUs, persistenceUs: MESSAGE_FIELD_RENDER_HOLDBACK_US,
+      trafficFilter: 'df11', iidFilter: iid,
+    }).filter(row => row.arrival_us > nowUs)
+    const staged = verificationWindow({
+      rows, revisions, start, nowUs: source.nowUs, trailUs: MESSAGE_FIELD_RENDER_HOLDBACK_US,
+      focus, isolate: radar && sites.length > 1, assess,
+    })
+    return events.concat(staged.events)
+  }, [events, paused, stale, shown, source, iid, nowUs, revisions, start, focus, radar, sites, assess])
   const bins = useMemo(() => {
     const result = [0, 0, 0, 0]
     for (const reply of summary) {
@@ -180,7 +195,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
         {(offset / SECOND).toFixed(1)} s before pause
       </div>}
       <div className={styles.layout}>
-        <VerificationField events={events} radars={shown} receiver={model?.receiver} nowUs={nowUs}
+        <VerificationField events={fieldEvents} radars={shown} receiver={model?.receiver} nowUs={nowUs}
           trailUs={trailUs} liveView={paused || stale ? null : view} centreId={centred && focus ? String(focus.id) : ''}
           mode={mode} onInspect={setInspection} />
         <aside>

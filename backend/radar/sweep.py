@@ -14858,6 +14858,17 @@ class RadarState:
             "interpolated": obs.interpolated,
         }
 
+    def completed_sweep_cursor(self, iid: int) -> tuple:
+        """Cheap change token for completed frames, independent of incoming replies."""
+        with self._lock:
+            go = self._go_sweep_frames_by_iid.get(iid)
+            frames = go or self._live_completed_frames.get(iid)
+            if not frames:
+                return ()
+            last = frames[-1]
+            return ("go" if go else "python", last.frame_index, last.ref_arrival_us,
+                    self._go_sweep_frames_revision.get(iid, 0) if go else len(frames))
+
     def _build_live_sweep_frame_summary_payload_locked(self, iid: int, model: RadarIID | None) -> dict:
         go_frames = list(self._go_sweep_frames_by_iid.get(iid, ()))
         completed = go_frames if go_frames else list(self._live_completed_frames.get(iid, []))
@@ -14870,6 +14881,7 @@ class RadarState:
         for frame in completed:
             out_frames.append({
                 "frame_index": frame.frame_index,
+                "completed": True,
                 "sweep_start_us": frame.sweep_start_us,
                 "ref_icao": frame.ref_icao,
                 "ref_lat": round(frame.ref_lat, 6),
@@ -14891,6 +14903,7 @@ class RadarState:
                 in_progress_index = self._live_frame_counters.get(iid, 0)
                 out_frames.append({
                     "frame_index": in_progress_index,
+                    "completed": False,
                     "sweep_start_us": in_progress.ref_arrival_us,
                     "ref_icao": in_progress.ref_icao,
                     "ref_lat": round(in_progress.ref_lat, 6),

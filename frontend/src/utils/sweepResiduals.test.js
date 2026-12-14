@@ -74,3 +74,37 @@ test('anomalous sweeps do not move subsequent observations by a full period', ()
   assert.equal(data.periodErrorMs, 0)
   assert.equal(data.phaseOffsetMs, 0)
 })
+
+import { compareSweepModels, sweepSectors } from './sweepResiduals.js'
+
+test('sector statistics preserve signed bias, unsupported cells and elapsed gaps', () => {
+  const data = buildSweepResiduals([sweep(0, 20, -15), sweep(2, 30, -15), sweep(3, 35, -15),
+    { ...sweep(4, 500), completed: false }], model)
+  assert.equal(data.slopeMadMs, 0)
+  assert.equal(data.periodErrorMs, 5)
+  const { rows, sectors } = sweepSectors(data)
+  assert.deepEqual(rows.map(r => r.elapsedS), [0, 8, 12])
+  assert.equal(rows[0].cells[6].raw, 5)
+  assert.equal(rows[0].cells[6].median, -15)
+  assert.equal(sectors[6].median, -15)
+  assert.equal(sectors[6].aircraft, 1)
+  assert.equal(sectors[6].count, 3)
+  assert.equal(sectors[5], null)
+})
+
+test('score only common whole sweeps, excluding future revisions and lost sync', () => {
+  const revised = { ...model, epochUs: model.epochUs + 20000 }
+  const frozen = { model, afterUs: 11e6 }
+  const frames = [sweep(0, 20), sweep(1, 20), sweep(2, 20), sweep(3, 20)]
+  const scores = compareSweepModels(frames, frozen, [
+    { at: 11e6, model }, { at: 14e6, model: revised }, { at: 21e6, model: null },
+  ], revised)
+  for (const result of Object.values(scores)) {
+    assert.deepEqual(result.sweeps.map(s => s.frameIndex), [1, 2])
+    assert.equal(result.points.length, 6)
+  }
+  assert.equal(scores.baseline.medianAbsMs, 20)
+  assert.equal(scores.forecast.medianAbsMs, 10)
+  assert.equal(scores.forecast.p95Ms, 20)
+  assert.equal(scores.retrospective.medianAbsMs, 0)
+})
