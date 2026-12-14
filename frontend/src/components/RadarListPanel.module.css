@@ -242,3 +242,13 @@
 .osmError {
   color: #d29922;
 }
+
+/* A long pin name is cut short in the radar table; the whole name shows on hover. */
+.pinNote {
+  display: inline-block;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
