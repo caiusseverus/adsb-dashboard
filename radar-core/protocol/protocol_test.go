@@ -653,7 +653,7 @@ func TestFramingTruncatedPayloadReturnsEOF(t *testing.T) {
 
 func TestSiteFitRoundTrip(t *testing.T) {
 	orig := &protocol.SiteFit{
-		MsgType: protocol.MsgSiteFit, IID: 14, PeriodS: 4.0233, Lat: 49.36, Lon: 1.17, Bursts: 2123, At: 1_797_000_000.25, LossS: 0.0083, HalvesKM: 1.4,
+		MsgType: protocol.MsgSiteFit, IID: 14, PeriodS: 4.0233, Lat: 49.36, Lon: 1.17, Bursts: 2123, At: 1_797_000_000.25, LossS: 0.0083, HalvesKM: 1.4, Model: 2,
 	}
 	if got := roundTrip(t, orig).(*protocol.SiteFit); *got != *orig {
 		t.Fatalf("got %+v, want %+v", got, orig)

@@ -585,7 +585,7 @@ func (s *familyShadow) fit(job familyJob) {
 			MsgType: protocol.MsgSiteFit, IID: job.iid, PeriodS: period,
 			Lat: result.Fit.Lat, Lon: result.Fit.Lon,
 			Bursts: uint32(len(own)), At: float64(record.At.UnixMilli()) / 1e3,
-			LossS: result.Fit.LossS, HalvesKM: result.HalvesKM,
+			LossS: result.Fit.LossS, HalvesKM: result.HalvesKM, Model: sitefit.ModelVersion,
 		})
 	}
 	if s.sendPrint != nil {

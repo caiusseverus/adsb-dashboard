@@ -13,6 +13,14 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
+// ModelVersion numbers the fit model: bump it whenever a change moves where
+// fits of the same bursts land, so that the backend does not mix fits from the
+// old and new models in one radar's place and spread.
+//
+//	1: bearings on a sphere (before 5260d62); fits from before versioning
+//	2: bearings on the WGS84 ellipsoid
+const ModelVersion = 2
+
 const (
 	earthDiameterKM = 12742.0
 	lightKMS        = 299792.458
