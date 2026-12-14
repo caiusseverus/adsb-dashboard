@@ -144,6 +144,21 @@ export function buildSweepResiduals(frames, model, { afterUs = null, forecasts =
   }
 }
 
+// Each frame paired with the model that was current when it began: the latest revision stamped
+// before its first arrival, else the earliest one known (frames from before the page was watching).
+// A later model never re-scores an earlier sweep, so a refinement only changes sweeps that follow it.
+export function modelsAtArrival(frames, revisions) {
+  const models = new Map()
+  if (!revisions?.length) return models
+  for (const frame of frames ?? []) {
+    const first = Math.min(frame.ref_arrival_us, ...(frame.observations ?? [])
+      .map(row => row.arrival_us).filter(Number.isFinite))
+    const prior = revisions.findLast(entry => entry.at < first) ?? revisions[0]
+    if (prior.model) models.set(frame, prior.model)
+  }
+  return models
+}
+
 // Use the model captured before the first observation, including the reference.
 // Both predictors are scored on exactly the same eligible frames and bursts.
 export function compareSweepModels(frames, frozen, revisions, current) {
