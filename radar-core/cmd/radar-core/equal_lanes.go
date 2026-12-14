@@ -38,9 +38,10 @@ func equalLanesEnabled() bool {
 
 // equalLaneCounts says how a lane's bursts reached it.
 type equalLaneCounts struct {
-	sorted    uint64 // by pulse pattern
-	sole      uint64 // as the code's only lane
-	smoothing periodSmoothing
+	sorted      uint64 // by pulse pattern
+	sole        uint64 // as the code's only lane
+	smoothing   periodSmoothing
+	disciplined disciplinedModel
 }
 
 // reconcileEqualLanes gives every listed radar on a code an equal lane, and
@@ -164,6 +165,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 	type laneCounts struct {
 		sorted, sole uint64
 		scores       *periodScores
+		disciplined  *disciplinedScores
 	}
 	var lanes []*radarLane
 	counts := map[*radarLane]laneCounts{}
@@ -174,6 +176,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			entry := laneCounts{sorted: c.sorted, sole: c.sole}
 			if logNow {
 				entry.scores = c.smoothing.take()
+				entry.disciplined = c.disciplined.take()
 			}
 			counts[lane] = entry
 		}
@@ -195,6 +198,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			record.Gated, record.Seeded = lane.gated, lane.seeded
 			record.Sorted, record.Sole = counts[lane].sorted, counts[lane].sole
 			record.Periods = counts[lane].scores
+			record.Disciplined = counts[lane].disciplined
 			e.logLane(now, record)
 		}
 	}

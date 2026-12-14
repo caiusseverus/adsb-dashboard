@@ -72,6 +72,10 @@ func (p *periodSmoothing) median(now, windowS float64) float64 {
 // lane is fed it. The caller holds burstMu.
 func (e *engine) scorePeriods(lane *radarLane, f *burst.FiredBurst) {
 	p := &e.equalCounts[lane].smoothing
+	if burstTap != nil {
+		e.tapBurst(lane, f)
+	}
+	e.discipline(lane, f)
 	if p.short <= 0 || p.long <= 0 || !laneUsable(lane.state) {
 		p.skipped++
 		return
@@ -158,4 +162,19 @@ func (e *engine) samplePeriods(now time.Time) {
 			}
 		}
 	}
+}
+
+// burstTap, when set (replay experiments only; nil live), sees every burst
+// scorePeriods is given, with the aircraft's bearing from the lane's radar and
+// the lane's model at that moment, usable or not.
+var burstTap func(lane *radarLane, f *burst.FiredBurst, bearingDeg float64, usable bool, periodS, epochUS, offsetDeg float64, haveModel bool)
+
+func (e *engine) tapBurst(lane *radarLane, f *burst.FiredBurst) {
+	position := e.positions.SnapshotAt(f.ICAO, rcclock.Now())
+	if !position.Present || !position.Fresh {
+		return
+	}
+	bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, position.Lat, position.Lon)
+	periodS, epochUS, offsetDeg, _, ok := lane.state.BeamPhase()
+	burstTap(lane, f, bearing, laneUsable(lane.state), periodS, epochUS, offsetDeg, ok)
 }
