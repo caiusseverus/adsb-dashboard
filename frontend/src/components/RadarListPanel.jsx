@@ -6,7 +6,7 @@ import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel, syncUse } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
@@ -535,8 +535,14 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                   >
                     {selectedIid == null ? 'Fit to code' : `Fit to ${codeName(selectedIid)}`}
                   </button>
-                  <button type="button" className={pageStyles.actionButton} onClick={() => fit(confirmed)} title="Zoom out to every confirmed radar">
-                    Show all radars
+                  <button
+                    type="button"
+                    className={pageStyles.actionButton}
+                    disabled={confirmed.length === 0}
+                    onClick={() => fit(confirmed)}
+                    title={confirmed.length === 0 ? 'No confirmed radar yet: tentative ones have no settled place to show' : `Zoom out to ${confirmed.length === 1 ? 'the one confirmed radar' : `all ${confirmed.length} confirmed radars`}; tentative ones are not included`}
+                  >
+                    Show confirmed radars
                   </button>
                 </>
               )
@@ -657,7 +663,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                           <span
                             className={pageStyles.statusBadge}
                             style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
-                            title={`This radar's sync is used, measured from ${timingReference(radar).text}`}
+                            title={`This radar: ${syncUse(radar).title}`}
                           >
                             Timing
                           </span>

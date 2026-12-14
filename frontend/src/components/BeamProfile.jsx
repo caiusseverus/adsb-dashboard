@@ -126,7 +126,7 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
         <strong>{codeName(iid)} · Beam profile</strong>
         {tracks.length > 0 && <label>Radar{' '}
           <select aria-label="Beam profile radar" className={styles.select} value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
-            <option value="">Auto ({iid}{automatic?.number != null ? `-${automatic.number}` : ''})</option>
+            <option value="">Auto ({radarLabel({ iid, number: automatic?.number })})</option>
             {tracks.map(t => <option key={t.id} value={t.id}>{radarLabel({ iid, number: t.number })} · {t.period_s.toFixed(4)} s</option>)}
           </select>
         </label>}

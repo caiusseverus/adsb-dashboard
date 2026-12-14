@@ -1,4 +1,5 @@
 import { codeName } from '../utils/codeName'
+import { radarLabel } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
 import BeamProfile from '../components/BeamProfile'
 import BurstPlot from '../components/BurstPlot'
@@ -1488,7 +1489,7 @@ function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId,
             {hasCodePeriod && <option value="">Code timing</option>}
             {tracks.map(track => (
               <option key={track.id} value={track.id}>
-                Radar {iid}{track.number != null ? `-${track.number}` : ''} · {track.period_s.toFixed(4)} s
+                Radar {radarLabel({ iid, number: track.number })} · {track.period_s.toFixed(4)} s
                 {track.fingerprint?.spacing_ms != null ? ` · ${track.fingerprint.spacing_ms.toFixed(2)} ms spacing` : ''}
                 {track.timing ? ' · followed' : ''}
               </option>

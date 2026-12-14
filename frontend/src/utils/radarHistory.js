@@ -22,13 +22,20 @@ function pinText(pin) {
   return pin.note ? pin.note : `${pin.lat.toFixed(4)}, ${pin.lon.toFixed(4)}`
 }
 
-function describePin({ old, new: now, moved_km: moved }) {
-  if (!old) return `Pin set: ${pinText(now)}.`
+function describePin({ old, new: now, moved_km: moved, fits }) {
+  if (!old) return `Pin set: ${pinText(now)}.${fitsAgainst(fits)}`
   if (!now) return `Pin cleared (was ${pinText(old)}).`
   const parts = []
   if (moved != null && moved >= 0.005) parts.push(`moved ${formatKm(moved)}`)
   if ((old.note ?? null) !== (now.note ?? null)) parts.push(old.note && now.note ? `renamed from ${old.note} to ${now.note}` : now.note ? `named ${now.note}` : 'name removed')
-  return `Pin ${parts.length ? parts.join(', ') : 'saved unchanged'}.`
+  return `Pin ${parts.length ? parts.join(', ') : 'saved unchanged'}.${fitsAgainst(fits)}`
+}
+
+// How the fits sit against a new pin (history.py records it with each pin change).
+function fitsAgainst(fits) {
+  if (fits === 'clear') return ' Its fits sit clear of it.'
+  if (fits === 'on') return ' Its fits agree with it.'
+  return ''
 }
 
 // Who the event is about, as the list labels it: a radar, a code, or nothing (a restart).
@@ -60,7 +67,7 @@ export function describeEvent(event) {
     case 'fitting_again':
       return d.quiet_s != null ? `Fitting again after ${duration(d.quiet_s)} without a usable fit.` : 'Fitting again.'
     case 'timing_switch':
-      return `Its sync is now the one used${d.from_number != null ? `, instead of ${radarLabel({ iid: event.iid, number: d.from_number })}'s` : ''}.`
+      return `Its sync is now the one chosen to time its code's replies${d.from_number != null ? `, instead of ${radarLabel({ iid: event.iid, number: d.from_number })}'s` : ''}.`
     default:
       return event.kind
   }

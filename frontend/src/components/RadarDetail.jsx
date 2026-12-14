@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
-import { describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
+import { describeSync, formatAgo, formatKm, radarLabel, syncUse } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import { describeRotation } from '../utils/rotation'
 import { describeEvent, formatEventTime } from '../utils/radarHistory'
@@ -259,7 +259,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           <strong>Radar {radarLabel(detail)}</strong>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
-            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? ', its sync is used' : ''}
+            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? (syncUse(detail).state === 'used' ? ', its sync is used' : ', its sync is chosen') : ''}
             {from ? ` · ${from.text}` : ''}
           </span>
         </div>
@@ -279,7 +279,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
       )}
       {(() => {
         const evidence = describeFitEvidence(detail)
-        const timing = detail.timing ? `Its sync is used, measured from ${timingReference(detail).text}.` : 'Its sync is not used yet.'
+        const timing = syncUse(detail).text
         return (
           <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from the fitted place: half lie within it">
             {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}
