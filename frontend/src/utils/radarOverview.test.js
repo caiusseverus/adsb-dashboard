@@ -25,13 +25,13 @@ test('only pin disagreements and long-quiet radars need a look, pins first', () 
     radar(42, 3, { confirmed: false, last_seen: NOW - 99 * 3600 }), // tentative radars are not listed
   ]
   const items = attentionItems(codes, radars, NOW)
-  assert.deepEqual(items.map(item => [item.label, item.kinds]), [['9-1', ['pin']], ['8-2', ['pin']], ['14-1', ['stale']], ['42-2', ['stale']]])
-  assert.deepEqual(items[0].texts, ["Its fits sit 9.1 km from its pin, far beyond their spread, so code 9's timing uses its fitted place. Check the pin."])
+  assert.deepEqual(items.map(item => [item.label, item.kinds]), [['II-9/1', ['pin']], ['II-8/2', ['pin']], ['II-14/1', ['stale']], ['SI-26/2', ['stale']]])
+  assert.deepEqual(items[0].texts, ["Its fits sit 9.1 km from its pin, far beyond their spread, so code II-9's timing uses its fitted place. Check the pin."])
   assert.deepEqual(items[1].texts, ['Its fits sit 4.7 km from its pin, clear of their spread.'], 'code 8 does not follow this radar, so timing is not mentioned')
   assert.equal(items[1].note, 'Debden')
-  assert.deepEqual(attentionItems(codes, [radar(8, 2, { timing: true, pin: pin({ distance_km: 4.7, fits_elsewhere: true }) })], NOW)[0].texts, ["Its fits sit 4.7 km from its pin, clear of their spread. Code 8's timing still uses the pin."])
-  assert.match(items[2].texts[0], /^No usable fit for 3 days; code 14 is not heard now\./)
-  assert.match(items[3].texts[0], /^No usable fit for 2 days; code 42 heard 3 aircraft in the last 5 min\./)
+  assert.deepEqual(attentionItems(codes, [radar(8, 2, { timing: true, pin: pin({ distance_km: 4.7, fits_elsewhere: true }) })], NOW)[0].texts, ["Its fits sit 4.7 km from its pin, clear of their spread. Code II-8's timing still uses the pin."])
+  assert.match(items[2].texts[0], /^No usable fit for 3 days; code II-14 is not heard now\./)
+  assert.match(items[3].texts[0], /^No usable fit for 2 days; code SI-26 heard 3 aircraft in the last 5 min\./)
   // One radar with both findings is one entry with both reasons, pin first.
   const both = attentionItems(codes, [radar(8, 3, { last_seen: NOW - 30 * 3600, pin: pin({ distance_km: 6, agrees: false }) })], NOW)
   assert.equal(both.length, 1)
@@ -61,7 +61,7 @@ test('the overview counts codes, radars and their sync, with the traffic on foun
   assert.deepEqual(summary.radars, { confirmed: 4, tentative: 1, pinned: 3, pinsWithin: 3, pinsClear: 2 })
   assert.deepEqual(summary.sync, { locked: 1, holding: 1, acquiring: 0, searching: 0, notFollowed: 2 })
   assert.deepEqual(summary.traffic, { least: 0, median: 7, most: 11 })
-  assert.deepEqual(summary.attention.map(item => [item.label, item.kinds]), [['5-1', ['pin', 'stale']], ['1-2', ['pin']]], 'a silent code\'s radar is still checked')
+  assert.deepEqual(summary.attention.map(item => [item.label, item.kinds]), [['II-5/1', ['pin', 'stale']], ['II-1/2', ['pin']]], 'a silent code\'s radar is still checked')
 })
 
 test('the overview shows what it can while a list is missing', () => {

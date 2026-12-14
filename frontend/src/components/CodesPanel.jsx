@@ -4,6 +4,7 @@ import { useRadarTracks } from '../hooks/useRadarTracks'
 import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
+import { codeName, codeTitle } from '../utils/codeName'
 
 const TONES = { good: '#3fb950', warn: '#d29922', bad: '#ff7b72', none: '#8b949e' }
 
@@ -84,7 +85,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                     style={selectable ? undefined : { cursor: 'default', opacity: 0.6 }}
                     title={selectable ? undefined : 'No timing state for this code yet'}
                   >
-                    <td className={pageStyles.monoCell}>{code.iid}</td>
+                    <td className={pageStyles.monoCell} title={codeTitle(code.iid)}>{codeName(code.iid)}</td>
                     <td className={pageStyles.monoCell}>{formatRate(code.replies_per_min)}</td>
                     <td className={pageStyles.monoCell}>{code.aircraft}</td>
                     <td>{describeRadars(code)}</td>

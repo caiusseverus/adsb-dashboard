@@ -18,7 +18,7 @@ test('each kind of event in words', () => {
   assert.equal(describeEvent(event('gone_quiet', { last_fit: 0 })), 'No usable fit for a day.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 3 * 86400 })), 'Fitting again after 3 days without a usable fit.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 30 * 3600 })), 'Fitting again after 30 h without a usable fit.')
-  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Code 8's timing now follows this radar, not 8-1.")
+  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Code II-8's timing now follows this radar, not II-8/1.")
 })
 
 test('pin changes say what changed', () => {
@@ -32,8 +32,8 @@ test('pin changes say what changed', () => {
 })
 
 test('who an event is about', () => {
-  assert.equal(eventSubject(event('found')), '8-2')
-  assert.equal(eventSubject(event('dropped', {}, { number: null, iid: 17 })), '17 (tentative)')
+  assert.equal(eventSubject(event('found')), 'II-8/2')
+  assert.equal(eventSubject(event('dropped', {}, { number: null, iid: 17 })), 'SI-1 (tentative)')
   assert.equal(eventSubject(event('restarted', {}, { radar_id: null })), null)
 })
 
