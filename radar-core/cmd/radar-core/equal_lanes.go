@@ -38,8 +38,9 @@ func equalLanesEnabled() bool {
 
 // equalLaneCounts says how a lane's bursts reached it.
 type equalLaneCounts struct {
-	sorted uint64 // by pulse pattern
-	sole   uint64 // as the code's only lane
+	sorted    uint64 // by pulse pattern
+	sole      uint64 // as the code's only lane
+	smoothing periodSmoothing
 }
 
 // reconcileEqualLanes gives every listed radar on a code an equal lane, and
@@ -90,12 +91,14 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 	if periodS := e.sorter.whose(iidNum, f.ReplyGapsUS); periodS > 0 {
 		if lane := nearestLane(lanes, periodS); lane != nil {
 			e.equalCounts[lane].sorted++
+			e.scorePeriods(lane, f)
 			e.feedLaneBurst(lane, f, activeAircraft)
 		}
 		return // another radar's, with no lane: none of these
 	}
 	if len(lanes) == 1 {
 		e.equalCounts[lanes[0]].sole++
+		e.scorePeriods(lanes[0], f)
 		e.feedLaneBurst(lanes[0], f, activeAircraft)
 		return
 	}
@@ -153,17 +156,27 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			e.reconcileEqualLanes(iidNum)
 		}
 	}
-	var lanes []*radarLane
-	counts := map[*radarLane]equalLaneCounts{}
-	for _, list := range e.equalLanes {
-		for _, lane := range list {
-			lanes = append(lanes, lane)
-			counts[lane] = *e.equalCounts[lane]
-		}
-	}
+	e.samplePeriods(now)
 	logNow := now.Sub(e.equalLogged) >= laneLogInterval
 	if logNow {
 		e.equalLogged = now
+	}
+	type laneCounts struct {
+		sorted, sole uint64
+		scores       *periodScores
+	}
+	var lanes []*radarLane
+	counts := map[*radarLane]laneCounts{}
+	for _, list := range e.equalLanes {
+		for _, lane := range list {
+			lanes = append(lanes, lane)
+			c := e.equalCounts[lane]
+			entry := laneCounts{sorted: c.sorted, sole: c.sole}
+			if logNow {
+				entry.scores = c.smoothing.take()
+			}
+			counts[lane] = entry
+		}
 	}
 	e.burstMu.Unlock()
 
@@ -181,6 +194,7 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			record.Timing = lane.radar.timing
 			record.Gated, record.Seeded = lane.gated, lane.seeded
 			record.Sorted, record.Sole = counts[lane].sorted, counts[lane].sole
+			record.Periods = counts[lane].scores
 			e.logLane(now, record)
 		}
 	}

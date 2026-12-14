@@ -357,30 +357,31 @@ func radarSync(s *iid.IIDState, radarID int64, main bool, now time.Time) *protoc
 // laneRecord is one lane's sync, logged once a minute. Radar 0 is the code's
 // own sync, the main lane.
 type laneRecord struct {
-	Kind           string   `json:"kind"`
-	TS             float64  `json:"ts"`
-	IID            uint8    `json:"iid"`
-	Radar          int64    `json:"radar"`
-	ListedPeriodS  float64  `json:"listed_period_s,omitempty"`
-	Bursts         uint64   `json:"bursts,omitempty"` // fed to a lane since it opened
-	Gated          uint64   `json:"gated,omitempty"`  // of bursts, by its phase gate
-	Seeded         uint64   `json:"seeded,omitempty"` // of bursts, ruled out by the code's own radar
-	Sorted         uint64   `json:"sorted,omitempty"` // equal lanes: of bursts, by pulse pattern
-	Sole           uint64   `json:"sole,omitempty"`   // equal lanes: of bursts, as the code's only lane
-	Timing         bool     `json:"timing,omitempty"` // equal lanes: the radar the code's own sync follows today
-	Records        int      `json:"records"`          // bursts the state holds now
-	Frames         uint64   `json:"frames"`
-	Sync           bool     `json:"sync"`
-	Usable         bool     `json:"usable"`
-	NotUsable      string   `json:"not_usable,omitempty"` // why not, when Usable is false (laneUnusableReason)
-	Holdover       bool     `json:"holdover"`
-	Quality        float32  `json:"quality"`
-	SyncFrames     uint16   `json:"sync_frames"`
-	RejectedFrames uint16   `json:"rejected_frames"`
-	RefICAO        *uint32  `json:"ref_icao,omitempty"`
-	SyncPeriodS    *float64 `json:"sync_period_s,omitempty"`
-	JitterDeg      *float32 `json:"jitter_deg,omitempty"`
-	ResidualEMA    *float32 `json:"residual_ema,omitempty"`
+	Kind           string        `json:"kind"`
+	TS             float64       `json:"ts"`
+	IID            uint8         `json:"iid"`
+	Radar          int64         `json:"radar"`
+	ListedPeriodS  float64       `json:"listed_period_s,omitempty"`
+	Bursts         uint64        `json:"bursts,omitempty"`  // fed to a lane since it opened
+	Gated          uint64        `json:"gated,omitempty"`   // of bursts, by its phase gate
+	Seeded         uint64        `json:"seeded,omitempty"`  // of bursts, ruled out by the code's own radar
+	Sorted         uint64        `json:"sorted,omitempty"`  // equal lanes: of bursts, by pulse pattern
+	Sole           uint64        `json:"sole,omitempty"`    // equal lanes: of bursts, as the code's only lane
+	Timing         bool          `json:"timing,omitempty"`  // equal lanes: the radar the code's own sync follows today
+	Periods        *periodScores `json:"periods,omitempty"` // equal lanes: the minute's period smoothing scores
+	Records        int           `json:"records"`           // bursts the state holds now
+	Frames         uint64        `json:"frames"`
+	Sync           bool          `json:"sync"`
+	Usable         bool          `json:"usable"`
+	NotUsable      string        `json:"not_usable,omitempty"` // why not, when Usable is false (laneUnusableReason)
+	Holdover       bool          `json:"holdover"`
+	Quality        float32       `json:"quality"`
+	SyncFrames     uint16        `json:"sync_frames"`
+	RejectedFrames uint16        `json:"rejected_frames"`
+	RefICAO        *uint32       `json:"ref_icao,omitempty"`
+	SyncPeriodS    *float64      `json:"sync_period_s,omitempty"`
+	JitterDeg      *float32      `json:"jitter_deg,omitempty"`
+	ResidualEMA    *float32      `json:"residual_ema,omitempty"`
 }
 
 func laneSync(s *iid.IIDState, iidNum uint8, radar int64, listedPeriodS float64, bursts, frames uint64) laneRecord {
