@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
-import { MAX_FEATURES, MIN_ZOOM, OVERPASS_URL, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
+import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -18,7 +18,6 @@ const OUTSIDE_COLOUR = '#d29922'
 const DRAFT_COLOUR = '#39d0d8'
 const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
 const PIN_RING = '#ffffff'
-const OSM_COLOURS = { radar: '#f0b429', tower: '#9aa4ae', named: '#e3b8ff' }
 
 // Asks Overpass for radar-like features in the view. Started by a click, as the
 // public server asks; its answer is kept until the next search or Clear.
@@ -146,6 +145,20 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose }) {
       </div>
       {error && <div className={styles.error} role="alert">{error}</div>}
     </form>
+  )
+}
+
+// The tower search's key: each kind's mark and how many were found.
+function OsmKey({ counts }) {
+  return (
+    <>
+      {Object.entries(OSM_MARKS).filter(([kind]) => kind !== 'named' || counts.named > 0).map(([kind, mark]) => (
+        <span key={kind} className={styles.osmKeyItem}>
+          <span className={styles.osmMark} dangerouslySetInnerHTML={{ __html: markSvg(kind) }} />
+          {counts[kind]} {mark.label}
+        </span>
+      ))}
+    </>
   )
 }
 
@@ -289,21 +302,24 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
     if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), focus.zoom ?? 8))
   }, [focus])
 
-  // Radar-tagged features as amber diamonds, other towers as grey dots, name-only matches lilac.
+  // Radar-tagged features as amber diamonds, other towers as white triangles, and
+  // name-only matches as magenta rings labelled with the name. Radars are drawn last, on top.
   const picking = onPick != null
   useEffect(() => {
     osmLayerRef.current.clearLayers()
-    for (const feature of osmFeatures ?? []) {
-      const colour = OSM_COLOURS[feature.kind]
-      const marker = feature.kind === 'radar'
-        ? L.marker([feature.lat, feature.lon], {
-          icon: L.divIcon({ className: styles.osmRadar, html: '<span></span>', iconSize: [12, 12], iconAnchor: [6, 6] }),
-          keyboard: false,
-        })
-        : L.circleMarker([feature.lat, feature.lon], {
-          radius: feature.kind === 'tower' ? 3.5 : 4.5, color: colour, weight: 1.5, fillColor: colour, fillOpacity: 0.6,
-          bubblingMouseEvents: false,
-        })
+    for (const feature of [...(osmFeatures ?? [])].reverse()) {
+      const size = OSM_MARKS[feature.kind].size
+      const marker = L.marker([feature.lat, feature.lon], {
+        icon: L.divIcon({ className: styles.osmMark, html: markSvg(feature.kind), iconSize: [size, size], iconAnchor: [size / 2, size / 2] }),
+        keyboard: false,
+        zIndexOffset: feature.kind === 'radar' ? 1000 : feature.kind === 'named' ? 500 : 0,
+      })
+      if (feature.kind === 'named') {
+        L.tooltip({ permanent: true, direction: 'right', offset: [8, 0], className: `${styles.label} ${styles.osmNamedLabel}`, interactive: false })
+          .setLatLng([feature.lat, feature.lon])
+          .setContent(textTooltip([feature.lines[0]]))
+          .addTo(osmLayerRef.current)
+      }
       marker
         .bindTooltip(textTooltip([...feature.lines, picking ? 'Click to put the pin here' : 'OpenStreetMap']), { sticky: true })
         .on('click', event => {
@@ -424,7 +440,10 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             </button>
             {osm.status !== 'idle' && (
               <>
-                <span className={osm.status === 'error' ? styles.osmError : styles.osmText} role="status">{osm.text}</span>
+                <span className={osm.status === 'error' ? styles.osmError : styles.osmText} role="status">
+                  {osm.status === 'done' && osm.features.length > 0 && <OsmKey counts={countFeatures(osm.features)} />}
+                  {osm.text}
+                </span>
                 <button type="button" className={pageStyles.actionButton} onClick={osm.clear}>Clear</button>
               </>
             )}

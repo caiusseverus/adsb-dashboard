@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { classifyTags, describeTags, overpassQuery, parseOverpass, summariseFeatures } from './osmTowers.js'
+import { classifyTags, countFeatures, describeTags, markSvg, overpassQuery, parseOverpass, summariseFeatures } from './osmTowers.js'
 
 test('asks Overpass for every radar tagging within the view', () => {
   const query = overpassQuery({ south: 49.6, west: -1.5, north: 49.7, east: -1.4 })
@@ -48,9 +48,15 @@ test('describes a feature by name, match and its telling tags', () => {
   assert.equal(describeTags({}, 'tower')[0], 'Unnamed')
 })
 
-test('summarises what was found', () => {
-  assert.equal(summariseFeatures([]), 'No towers or radar tags in view')
+test('counts each kind and notes an empty or cut-short answer', () => {
   const features = [{ kind: 'radar' }, { kind: 'tower' }, { kind: 'tower' }, { kind: 'named' }]
-  assert.equal(summariseFeatures(features), '1 radar-tagged, 2 other towers, 1 named radar only')
-  assert.match(summariseFeatures(features, true), /first 500; zoom in for all/)
+  assert.deepEqual(countFeatures(features), { radar: 1, tower: 2, named: 1 })
+  assert.equal(summariseFeatures([]), 'No towers or radar tags in view')
+  assert.equal(summariseFeatures(features), '')
+  assert.match(summariseFeatures(features, true), /First 500 only; zoom in for all/)
+})
+
+test('draws each kind as its own outlined shape', () => {
+  for (const kind of ['radar', 'tower', 'named']) assert.match(markSvg(kind), /^<svg [^>]*>.*stroke="#0d131a".*<\/svg>$/)
+  assert.match(markSvg('tower'), /fill="#ffffff"/)
 })
