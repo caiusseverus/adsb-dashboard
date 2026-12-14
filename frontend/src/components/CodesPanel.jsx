@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { describePace, describePins, describeRadars, describeSearch, describeSpacings, formatRate, TIMING, timingFollows } from '../utils/codesTable'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -76,7 +76,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 <th title="Radars on this code: found means confirmed by three or more site fits">Radars</th>
                 <th title="Each found radar's time between interrogations, from the latest period search">Pulse spacing</th>
                 <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
-                <th title="The worker times one radar per code">Timing</th>
+                <th title="Each found radar's sync, by its number; a code with no found radar shows its own">Sync</th>
                 <th title="Where the radar search stands on this code. Hover a cell for its bursts and last search">Search</th>
                 <th title="The latest usable site fit of any radar on this code">Last fit</th>
                 <th>Mark</th>
@@ -85,8 +85,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
             <tbody>
               {codes.map(code => {
                 const pins = describePins(code)
-                const timing = TIMING[code.timing] ?? TIMING.none
-                const follows = timingFollows(code)
+                const syncs = describeRadarSyncs(code)
                 const searchState = describeSearch(code, search, now)
                 const selectable = activeIids.has(code.iid)
                 return (
@@ -104,8 +103,9 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                     <td className={pageStyles.monoCell}>{describeSpacings(code)}</td>
                     <td style={{ color: TONES[pins.tone] }}>{pins.text}</td>
                     <td>
-                      <Badge tone={timing.tone} title={timing.title}>{timing.label}</Badge>
-                      {follows && <span className={pageStyles.monoCell} style={{ marginLeft: 6 }} title="The radar this code's timing follows">→ {follows}</span>}
+                      <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                        {syncs.map(sync => <Badge key={sync.key} tone={sync.tone} title={sync.title}>{sync.label}</Badge>)}
+                      </span>
                     </td>
                     <td title={searchState.title} style={{ color: TONES[searchState.tone], whiteSpace: 'nowrap' }}>{searchState.text}</td>
                     <td title={code.last_fit ? new Date(code.last_fit * 1000).toLocaleString() : undefined}>

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 
 def _timing_state(sync: dict | None) -> str:
-    if not sync:
+    if not sync or sync.get("present") is False:
         return "none"
     if sync.get("usable"):
         return "synced"
@@ -45,7 +45,13 @@ def summarise_codes(
             "pin_checked": sum(1 for radar in confirmed if radar["pin"] and radar["pin"]["agrees"]),
             "last_fit": max((radar["last_seen"] for radar in mine), default=None),
             "timing_follows": None if timed is None else {"id": timed["id"], "number": timed["number"]},
+            # The code's own timing state. It follows one of its radars only when the code's
+            # period matches one; each radar's own sync is in ``radar_syncs``.
             "timing": _timing_state(row.get("sync")),
+            "radar_syncs": [
+                {"id": radar["id"], "number": radar["number"], "state": _timing_state(radar.get("sync"))}
+                for radar in confirmed
+            ],
             "unresolvable_reason": row.get("unresolvable_reason"),
             "search": search.get(iid),
             # Each confirmed radar's pulse spacing, which tells radars on one code apart.

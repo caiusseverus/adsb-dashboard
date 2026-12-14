@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePace, describePins, describeRadars, describeSearch, describeSpacings, formatRate, timingFollows } from './codesTable.js'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, timingFollows } from './codesTable.js'
 
 const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, timing_follows: null, ...fields })
 
@@ -67,4 +67,15 @@ test('says how hard the search works for the free CPU', () => {
   assert.equal(describePace(null), null)
   assert.equal(describePace({ free_cpu: 0.62, idle_factor: 3 }), 'Search: 62 % CPU free, working 25 % of the time')
   assert.equal(describePace({ free_cpu: null, idle_factor: 1 }), 'Search: free CPU unknown, working 50 % of the time')
+})
+
+test('shows each found radar\'s sync, else the code\'s own', () => {
+  assert.deepEqual(describeRadarSyncs(code({ timing: 'holdover' })).map(b => b.label), ['Holdover'])
+  const two = describeRadarSyncs(code({
+    timing: 'none', timing_follows: { id: 9, number: 2 },
+    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
+  }))
+  assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 Synced', 'good'], ['2 Holdover', 'warn']])
+  assert.match(two[1].title, /^Radar 14-2: .*The code's own timing follows it$/)
+  assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
