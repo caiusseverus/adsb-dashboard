@@ -17,16 +17,25 @@ def row(rid, iid=1, number=1, confirmed=True, lat=52.0, lon=0.5, spread_km=0.2, 
             "spread_km": spread_km, "last_seen": last_seen, "pin": pin}
 
 
-def pin(lat=52.0, lon=0.5, note="Pinned", elsewhere=False, overridden=False):
-    return {"lat": lat, "lon": lon, "note": note, "fits_elsewhere": elsewhere, "overridden": overridden}
+def pin(lat=52.0, lon=0.5, note="Pinned", elsewhere=False, overridden=False, agrees=True):
+    return {"lat": lat, "lon": lon, "note": note, "fits_elsewhere": elsewhere, "overridden": overridden, "agrees": agrees}
 
 
 def kinds(events):
     return [e["kind"] for e in events]
 
 
-def started(rows, following=None):
-    history = RadarHistory()
+class SavingHistory(RadarHistory):
+    """As the radar loop uses it when every write succeeds: each batch is stored."""
+
+    def observe(self, rows, following, now):
+        events = super().observe(rows, following, now)
+        self.saved(len(events))
+        return events
+
+
+def started(rows, following=None, history=None):
+    history = history or SavingHistory()
     first = history.observe(rows, following or {}, T0)
     return history, first
 
@@ -85,6 +94,53 @@ def test_fits_leaving_and_coming_back_to_the_pin():
     assert abs(left[0]["detail"]["distance_km"] - 4.45) < 0.01
     assert kinds(history.observe([row(1, lat=52.04, pin=pin(overridden=True))], {}, T0 + 120)) == [], "still clear"
     assert kinds(history.observe([row(1, pin=pin())], {}, T0 + 180)) == ["fits_back_on_pin"]
+
+
+def test_moving_only_the_pin_is_a_pin_event_not_the_fits_moving():
+    # Review 23.2: the fits stay put; the pin moves 6.67 km away from them.
+    history, _ = started([row(1, pin=pin())])
+    moved = history.observe([row(1, pin=pin(lat=52.06, elsewhere=True, agrees=False))], {}, T0 + 60)
+    assert kinds(moved) == ["pin"] and moved[0]["detail"]["fits"] == "clear"
+    assert kinds(history.observe([row(1, pin=pin(lat=52.06, elsewhere=True, agrees=False))], {}, T0 + 120)) == []
+    back = history.observe([row(1, pin=pin())], {}, T0 + 180)
+    assert kinds(back) == ["pin"] and back[0]["detail"]["fits"] == "on", "moving the pin back is not the fits returning"
+
+
+def test_a_widening_spread_is_not_the_fits_coming_back():
+    # Review 23.2: same separation, spread 0.2 -> 4 km, so no longer clear, but still beyond the pin check.
+    history, _ = started([row(1, lat=52.06, pin=pin(elsewhere=True, agrees=False))])
+    wide = history.observe([row(1, lat=52.06, spread_km=4.0, pin=pin(agrees=False))], {}, T0 + 60)
+    assert kinds(wide) == []
+    again = history.observe([row(1, lat=52.06, pin=pin(elsewhere=True, agrees=False))], {}, T0 + 120)
+    assert kinds(again) == [], "clear again, having never come back, is not a new departure"
+    assert kinds(history.observe([row(1, pin=pin())], {}, T0 + 180)) == ["fits_back_on_pin"]
+
+
+def test_settling_on_the_pin_without_having_left_it_fires_nothing():
+    history, _ = started([row(1, lat=52.06, spread_km=4.0, pin=pin(agrees=False))])
+    assert kinds(history.observe([row(1, pin=pin())], {}, T0 + 60)) == []
+
+
+def test_a_failed_write_keeps_its_events_for_the_next_snapshot():
+    # Review 23.3: the write fails, the next snapshot is unchanged; the event is still stored once.
+    history, first = started([row(1)], history=RadarHistory())
+    history.saved(len(first))
+    pending = history.observe([row(1, pin=pin())], {}, T0 + 60)
+    assert kinds(pending) == ["pin"]  # write fails: saved() not called
+    retried = history.observe([row(1, pin=pin())], {}, T0 + 120)
+    assert retried == pending
+    history.saved(len(retried))
+    assert history.observe([row(1, pin=pin())], {}, T0 + 180) == []
+
+
+def test_events_held_while_writes_fail_are_capped(monkeypatch):
+    from radar import history as history_module
+    monkeypatch.setattr(history_module, "UNSAVED_MAX", 3)
+    history, first = started([row(1)], history=RadarHistory())
+    history.saved(len(first))
+    for i in range(5):
+        held = history.observe([row(1, pin=pin(note=f"n{i}"))], {}, T0 + 60 * (i + 1))
+    assert len(held) == 3 and held[-1]["detail"]["new"]["note"] == "n4"
 
 
 def test_setting_a_pin_away_from_the_fits_is_a_pin_event_only():
@@ -185,7 +241,7 @@ def test_a_real_radar_list_feeds_the_watcher():
     for n in range(3):
         tracks.add(5, Fit(T0 + n, 4.8, 52.0 + n * 1e-4, 0.5, 900, None, None, 2))
     tracks.save(lambda rows, dropped: [11 for _ in rows])
-    history = RadarHistory()
+    history = SavingHistory()
     history.observe(tracks.overview(), {}, T0 + 10)
     tracks.set_pin(11, Pin(52.0, 0.5, "Somewhere"))
     events = history.observe(tracks.overview(), {5: 11}, T0 + 70)

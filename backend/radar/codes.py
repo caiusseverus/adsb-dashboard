@@ -17,6 +17,15 @@ def _timing_state(sync: dict | None) -> str:
     return "not_synced"
 
 
+def _radar_sync(radar: dict) -> dict:
+    sync = radar.get("sync") or {}
+    return {
+        "id": radar["id"], "number": radar["number"], "state": _timing_state(radar.get("sync")),
+        "main": bool(sync.get("main")), "sync_frames": sync.get("sync_frames"),
+        "rejected_frames": sync.get("rejected_frames"), "bursts": sync.get("bursts"),
+    }
+
+
 def summarise_codes(
     activity: dict[int, dict], radars: list[dict], live_rows: list[dict], search: dict[int, dict] | None = None,
 ) -> list[dict]:
@@ -48,10 +57,9 @@ def summarise_codes(
             # The code's own timing state. It follows one of its radars only when the code's
             # period matches one; each radar's own sync is in ``radar_syncs``.
             "timing": _timing_state(row.get("sync")),
-            "radar_syncs": [
-                {"id": radar["id"], "number": radar["number"], "state": _timing_state(radar.get("sync"))}
-                for radar in confirmed
-            ],
+            # With the counts behind each state, from the same report, so a badge never joins
+            # one poll's state to another's counts.
+            "radar_syncs": [_radar_sync(radar) for radar in confirmed],
             "unresolvable_reason": row.get("unresolvable_reason"),
             "search": search.get(iid),
             # Each confirmed radar's pulse spacing, which tells radars on one code apart.
