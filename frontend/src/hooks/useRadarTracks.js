@@ -8,6 +8,9 @@ import { useSyncExternalStore } from 'react'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 export const RADAR_TRACKS_POLL_MS = 10_000
+// A read that has not answered by then counts as failed, so one stalled request cannot hold up
+// every later poll and the reload after a pin is saved.
+const READ_TIMEOUT_MS = 20_000
 
 // radars: the last list read, or null; failed: whether the latest read failed; loadedAt: when
 // the list shown was read (ms), so a reader can say how old it is.
@@ -25,7 +28,7 @@ function load() {
   if (inflight) return inflight
   inflight = (async () => {
     try {
-      const response = await fetch(`${API_BASE}/api/radar/tracks`)
+      const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const { tracks } = await response.json()
       publish({ radars: tracks, failed: false, loadedAt: Date.now() })
