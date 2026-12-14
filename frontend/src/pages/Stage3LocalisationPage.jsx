@@ -13,6 +13,7 @@
  *   - Manual trigger buttons: calibrate, localise, reset tracks
  */
 
+import { codeName } from '../utils/codeName'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -215,7 +216,7 @@ export default function Stage3LocalisationPage({ snapshot }) {
               fillColor: eligible ? COLOUR.radarOrigin : COLOUR.radarOriginInact,
               fillOpacity: eligible ? 0.25 : 0.1,
               weight: eligible ? 2 : 1,
-            }).bindTooltip(`IID ${props.iid} (${props.quality || 'none'})${hasObs ? ' ✓' : ''}`, {
+            }).bindTooltip(`${codeName(props.iid)} (${props.quality || 'none'})${hasObs ? ' ✓' : ''}`, {
               permanent: false, direction: 'top',
             }).addTo(group)
           }
@@ -231,7 +232,7 @@ export default function Stage3LocalisationPage({ snapshot }) {
               opacity: 0.7,
               dashArray: null,
             }).bindTooltip(
-              `IID ${props.iid} · ${(props.bearing_obs_deg || 0).toFixed(1)}° ±${(props.bearing_sigma_deg || 0).toFixed(1)}°`,
+              `${codeName(props.iid)} · ${(props.bearing_obs_deg || 0).toFixed(1)}° ±${(props.bearing_sigma_deg || 0).toFixed(1)}°`,
               { permanent: false, direction: 'center' }
             ).addTo(group)
           }
@@ -430,10 +431,10 @@ export default function Stage3LocalisationPage({ snapshot }) {
                     key={r.iid}
                     className={`${isActive ? styles.radarChipActive : styles.radarChip} ${qualClass}`}
                     onClick={() => toggleIid(r.iid)}
-                    title={`IID ${r.iid} · σ=${r.bearing_sigma_deg?.toFixed(1) ?? '?'}° · ${r.n_calibration_samples ?? 0} samples`}
+                    title={`${codeName(r.iid)} · σ=${r.bearing_sigma_deg?.toFixed(1) ?? '?'}° · ${r.n_calibration_samples ?? 0} samples`}
                   >
                     <span className={styles.qualityDot}>{QUALITY_DOT[r.calibration_quality] || '○'}</span>
-                    IID {r.iid}
+                    {codeName(r.iid)}
                   </span>
                 )
               })}

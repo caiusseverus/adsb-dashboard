@@ -1,3 +1,4 @@
+import { codeName } from '../utils/codeName'
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import receiverStyles from './ReceiverPage.module.css'
 import styles from './MessageFieldPage.module.css'
@@ -21,7 +22,7 @@ const MODE_OPTIONS = [
   { value: 'range-signal', label: 'Range × Signal', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
   { value: 'signal-time', label: 'Signal × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
   { value: 'range-time', label: 'Range × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'iid-time', label: 'IID × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'iid-time', label: 'Code × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
   { value: 'bearing-rate', label: 'Bearing × Message Rate', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
   { value: 'range-rate', label: 'Range × Message Rate', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
 ]
@@ -32,7 +33,7 @@ const GEOMETRY_OPTIONS = [
 const COLOUR_OPTIONS = [
   { value: 'df', label: 'DF' },
   { value: 'source', label: 'Source' },
-  { value: 'iid', label: 'IID' },
+  { value: 'iid', label: 'Code' },
   { value: 'signal', label: 'Signal' },
 ]
 const TRAFFIC_OPTIONS = [
@@ -101,7 +102,7 @@ function buildLegend(mode, iids) {
       [label, messageFieldPointColour({ source_class }, mode)])
   }
   if (mode === 'iid') {
-    return [...iids.map(iid => [`IID ${iid}`, messageFieldPointColour({ iid }, mode)]), ['Unknown IID', '#6e7681']]
+    return [...iids.map(iid => [codeName(iid), messageFieldPointColour({ iid }, mode)]), ['Unknown code', '#6e7681']]
   }
   return [...Object.entries(DF_COLOURS).map(([df, colour]) => [`DF${df}`, colour]), ['Other', '#6e7681']]
 }
@@ -205,7 +206,7 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
     range: axis('range', 'Range (nm)', 0, range, ev => ev.range_nm),
     signal: axis('signal', 'Signal (dBFS)', polarSignal ? 0 : floor, polarSignal ? floor : 0, ev => ev.signal_dbfs),
     time: axis('time', 'Age (s)', seconds, 0, ev => (renderNowUs - ev.arrival_us) / 1e6, 5),
-    iid: axis('iid', 'IID', -0.5, Math.max(0.5, iids.length - 0.5), ev => lanes.get(ev.iid)),
+    iid: axis('iid', 'Code', -0.5, Math.max(0.5, iids.length - 0.5), ev => lanes.get(ev.iid)),
   }
   const x = axes[second === 'time' ? second : first]
   if (width < 380) x.steps = 2
@@ -326,7 +327,7 @@ function MessageFieldCanvas({ frame, settings, highlight, onHighlight, empty }) 
     </div>
     {!rate && <div className={styles.inspect}>
       {ev ? <>
-        <b>{ev.icao || 'Unknown'}</b> · DF{ev.df} · IID {ev.iid ?? '—'}
+        <b>{ev.icao || 'Unknown'}</b> · DF{ev.df} · {ev.iid == null ? 'code unknown' : codeName(ev.iid)}
         {ev.iid != null && [4, 5].includes(ev.df) && ' (inferred)'}
         {' · '}{ev.bearing_deg?.toFixed(1) ?? '—'}° · {ev.range_nm?.toFixed(1) ?? '—'} nm · {formatSignalDbfs(ev.signal_dbfs)}
         {' · '}{Math.round((frame.renderNowUs - ev.arrival_us) / 1000)} ms ago · Position age at receipt {ev.position_age_s?.toFixed(1) ?? '—'} s
@@ -377,7 +378,7 @@ function Limits({ settings, update }) {
         onChange={e => update({ [key]: e.target.value === '' ? DEFAULTS[key] : e.target.valueAsNumber })} /></label>
     ))}
     <label><input type="checkbox" checked={settings.observedOnly}
-      onChange={e => update({ observedOnly: e.target.checked })} /> Direct IIDs only (DF11)</label>
+      onChange={e => update({ observedOnly: e.target.checked })} /> Direct codes only (DF11)</label>
   </div>
 }
 
@@ -453,9 +454,9 @@ export default function MessageFieldPage() {
   }
   const geometries = MODE_CONFIG[mode].geometries
   const isRate = mode.endsWith('-rate')
-  const iids = activeIids.map(iid => ({ value: iid, label: `IID ${iid}` }))
+  const iids = activeIids.map(iid => ({ value: iid, label: codeName(iid) }))
   if (Number.isInteger(iidFilter) && !activeIids.includes(iidFilter)) {
-    iids.push({ value: iidFilter, label: `IID ${iidFilter} (inactive)` })
+    iids.push({ value: iidFilter, label: `${codeName(iidFilter)} (inactive)` })
   }
   const age = live.view.receivedAtMs == null ? null : live.now - live.view.receivedAtMs
   const state = age == null ? 'Connecting' : age > 2500 ? 'Stream stale' : 'Live'
@@ -485,7 +486,7 @@ export default function MessageFieldPage() {
           <FieldSelect label="Colour" options={COLOUR_OPTIONS} value={colour} disabled={isRate || rendering === 'density'}
             onChange={colour => update({ colour })} />
           <FieldSelect label="Traffic" options={TRAFFIC_OPTIONS} value={trafficFilter} onChange={trafficFilter => update({ trafficFilter })} />
-          <FieldSelect label="IID filter" options={[{ value: 'all', label: 'All IID' }, { value: 'exclude-zero', label: 'Exclude IID 0' }, ...iids]}
+          <FieldSelect label="Code filter" options={[{ value: 'all', label: 'All codes' }, { value: 'exclude-zero', label: 'Exclude II-0' }, ...iids]}
             value={iidFilter} onChange={v => update({ iidFilter: Number.isNaN(Number(v)) ? v : Number(v) })} />
           <FieldSelect label="Rendering" options={[{ value: 'fade', label: 'Fading' }, { value: 'points', label: 'Points' }, { value: 'density', label: 'Density' }]}
             disabled={isRate} value={rendering} onChange={rendering => update({ rendering })} />
@@ -497,7 +498,7 @@ export default function MessageFieldPage() {
           <span>Strongest visible signal: {formatSignalDbfs(frame.strongest)}</span>
           <span>{received}/s received · {frame.recent}/s visible</span>
           <span>{view.events.length.toLocaleString()} buffered · {history.toFixed(1)} s</span>
-          {frame.inferred > 0 && <span>{frame.inferred} inferred IIDs (DF4/5)</span>}
+          {frame.inferred > 0 && <span>{frame.inferred} inferred codes (DF4/5)</span>}
           {frame.missing > 0 && <span>{frame.missing} missing data</span>}
           {frame.outside > 0 && <span>{frame.outside} outside limits</span>}
           {highlight && <button className={receiverStyles.btn} onClick={() => setHighlight('')}>Clear {highlight} ×</button>}

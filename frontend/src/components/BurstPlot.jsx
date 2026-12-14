@@ -1,3 +1,4 @@
+import { codeName } from '../utils/codeName'
 import { recordBeamBursts } from '../utils/beamProfile'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { burstSummary, extendBurstHistory, overlayStyle, persistenceOptions, visibleBursts } from '../utils/timingBursts'
@@ -173,7 +174,7 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
   return (
     <section className={styles.card}>
       <div className={local.controls}>
-        <strong>IID {iid} · Reply bursts</strong>
+        <strong>{codeName(iid)} · Reply bursts</strong>
         <select className={styles.select} aria-label="Burst view" value={mode} onChange={e => setMode(e.target.value)}>
           <option value="overlay">Overlay</option>
           <option value="raster">Raster</option>

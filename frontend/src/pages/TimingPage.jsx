@@ -1,3 +1,4 @@
+import { codeName } from '../utils/codeName'
 import { createBeamStore } from '../utils/beamProfile'
 import BeamProfile from '../components/BeamProfile'
 import BurstPlot from '../components/BurstPlot'
@@ -1481,7 +1482,7 @@ function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId,
   }, [iid])
   return (
     <div ref={panel}>
-      <Panel title={`IID ${iid} · Rotation fold`} controls={<button className={styles.btn} onClick={onClose}>Close</button>}>
+      <Panel title={`${codeName(iid)} · Rotation fold`} controls={<button className={styles.btn} onClick={onClose}>Close</button>}>
         {tracks.length > 0 && <label className={styles.iidNote}>Fold period{' '}
           <select className={styles.select} value={trackId} onChange={event => onTrack(event.target.value)}>
             {hasCodePeriod && <option value="">Code timing</option>}
@@ -1495,11 +1496,11 @@ function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId,
           </select>
         </label>}
         {!periodUs ? <p className={styles.iidNote}>
-          {iid === 0 ? 'IID 0 mixes spontaneous transmissions and replies.' : 'No radar period available for this code.'}
+          {iid === 0 ? 'II-0 mixes spontaneous transmissions and replies.' : 'No radar period available for this code.'}
         </p> : <>
           <p className={styles.iidNote}>
             {(periodUs / 1e6).toFixed(4)} s per turn · {(60e6 / periodUs).toFixed(2)} rpm · {packet.window_s} s fade.
-            {' '}All IID {iid} replies appear here. Selecting a period aligns matching sweeps. Vertical spread separates dots.
+            {' '}All {codeName(iid)} replies appear here. Selecting a period aligns matching sweeps. Vertical spread separates dots.
           </p>
           <RotationPoints key={trackId} iid={iid} packet={packet} periodUs={periodUs} paused={paused} />
           <p className={styles.iidNote} style={{ margin: '0.5rem 0 0' }}>
@@ -1589,7 +1590,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
         <label><input type="checkbox" checked={excludeZero} onChange={e => {
           setExcludeZero(e.target.checked)
           if (highlight === 0) setHighlight(null)
-        }} /> Exclude IID 0</label>
+        }} /> Exclude II-0</label>
         <label>Message window{' '}
           <select className={styles.select} disabled={paused} value={timingWindowS} onChange={e => setTimingWindowS(Number(e.target.value))}>
             {[2, 5, 10].map(s => <option key={s} value={s}>{s} s</option>)}
