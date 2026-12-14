@@ -4,7 +4,7 @@
 // no single badge is given. Each row has a state, a tone, and the figures behind it. The rules are
 // the ones used elsewhere on the page; nothing here makes a new judgement.
 import { SHIFT_FLOOR_KM, SHIFT_MIN_FITS, halvesShift, median, periodPpm } from './radarDetail.js'
-import { describeSync, formatAgo, formatKm, timingReference } from './radarList.js'
+import { describeSync, formatAgo, formatKm, syncUse } from './radarList.js'
 import { STALE_FIT_S } from './radarOverview.js'
 
 const CONFIRMED_FITS = 3 // backend radar/tracks.py _CONFIRMED_FITS
@@ -69,11 +69,11 @@ function freshness(detail, now) {
     : row('Freshness', 'Current', 'good', fit + sync)
 }
 
-// Whether this radar's own sync is used. One radar's sync on each code times its replies; every
-// other radar's sync is worked out and shown, but nothing uses it yet.
+// Whether this radar's own sync is used (syncUse): chosen for its code, and reported in use and
+// locked by the worker. Every other radar's sync is worked out and shown, but nothing uses it yet.
 function use(detail) {
-  if (detail.timing) return row('In use', 'Used', 'good', `its sync is used to time replies, measured from ${timingReference(detail).text}`)
-  return row('In use', 'Not used', 'none', 'its sync is worked out and shown here, but nothing uses it yet')
+  const used = syncUse(detail)
+  return row('In use', used.label, used.tone, used.title)
 }
 
 export function confidenceRows(detail, now) {

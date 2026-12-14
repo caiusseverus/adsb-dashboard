@@ -234,7 +234,7 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
   if (y.key === 'iid') {
     const stride = Math.max(1, Math.ceil(iids.length * 14 / rect.h))
     iids.forEach((iid, i) => {
-      if (i % stride === 0) ctx.fillText(iid, rect.left - 6, rect.bottom - rect.h * y.fraction({ iid }) + 4)
+      if (i % stride === 0) ctx.fillText(codeName(iid), rect.left - 6, rect.bottom - rect.h * y.fraction({ iid }) + 4)
     })
   }
   const columns = Math.ceil(width / 5)

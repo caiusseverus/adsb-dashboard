@@ -1,4 +1,5 @@
 import { codeName } from '../utils/codeName'
+import { radarLabel } from '../utils/radarList'
 import { recordBeamBursts } from '../utils/beamProfile'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { burstSummary, extendBurstHistory, overlayStyle, persistenceOptions, visibleBursts } from '../utils/timingBursts'
@@ -191,7 +192,7 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
         </label>
         <select className={styles.select} aria-label="Burst spacing match" value={active} onChange={e => setFilter(e.target.value)}>
           <option value="">All spacings</option>
-          {candidates.map(t => <option key={t.id} value={t.id}>Radar {iid}{t.number == null ? '' : `-${t.number}`} · {ms(t.fingerprint.spacing_ms)}</option>)}
+          {candidates.map(t => <option key={t.id} value={t.id}>Radar {radarLabel({ iid, number: t.number })} · {ms(t.fingerprint.spacing_ms)}</option>)}
           <option value="unknown">Unclassified</option>
           <option value="ambiguous">Ambiguous</option>
         </select>

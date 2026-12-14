@@ -80,33 +80,48 @@ test('shows each found radar\'s sync, else the code\'s own', () => {
   assert.deepEqual(describeRadarSyncs(code({ timing: 'holdover' })).map(b => b.label), ['Holdover'])
   const two = describeRadarSyncs(code({
     timing: 'none', timing_follows: { id: 9, number: 2 },
-    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
+    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover', main: true }],
   }))
   assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 · Synced', 'good'], ['2 · Holdover', 'warn']])
-  assert.match(two[1].title, /^Radar II-14\/2: .*Its sync is the one used$/)
+  assert.match(two[1].title, /^Radar II-14\/2: .*Its sync is the one chosen, but not locked now$/)
   assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
 
 test('a synced radar is never said to be in use, and only the followed one is said to be followed', () => {
   const both = describeRadarSyncs(code({
     timing: 'synced', timing_follows: { id: 9, number: 2 },
-    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }],
+    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced', main: true }],
   }))
   for (const badge of both) assert.doesNotMatch(badge.title, /in use/)
   assert.doesNotMatch(both[0].title, /one used/)
   assert.match(both[1].title, /Its sync is the one used$/)
+  // Review 23.1: chosen by the backend, but the worker reports another radar's sync as the code's, or none.
+  const unreported = describeRadarSyncs(code({
+    timing: 'synced', timing_follows: { id: 9, number: 2 },
+    radar_syncs: [{ id: 8, number: 1, state: 'synced', main: true }, { id: 9, number: 2, state: 'synced', main: false }],
+  }))
+  assert.match(unreported[1].title, /the one chosen, but the worker has not reported it as the one used lately$/)
+  assert.doesNotMatch(unreported[0].title, /one used|chosen/)
   const none = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }] }))
   for (const badge of none) assert.doesNotMatch(badge.title, /one used/)
 })
 
 test('badges carry the pin name and the evidence behind the state', () => {
+  // The counts come with each state in the codes row (review 23.4); the radar list, polled
+  // separately, gives only the names and no longer the counts.
   const radars = [
-    { id: 8, pin: { note: 'RAF Lakenheath' }, sync: { sync_frames: 50, rejected_frames: 2, bursts: 300 } },
-    { id: 9, pin: { note: 'Reims-Champagne Air Base (suspected position)' }, sync: { sync_frames: 4, rejected_frames: 96, bursts: 201 } },
+    { id: 8, pin: { note: 'RAF Lakenheath' }, sync: { sync_frames: 999, rejected_frames: 0, bursts: 999 } },
+    { id: 9, pin: { note: 'Reims-Champagne Air Base (suspected position)' } },
   ]
   const badges = describeRadarSyncs(code({
-    timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }, { id: 10, number: 3, state: 'none' }],
+    timing: 'none',
+    radar_syncs: [
+      { id: 8, number: 1, state: 'synced', sync_frames: 50, rejected_frames: 2, bursts: 300 },
+      { id: 9, number: 2, state: 'holdover', sync_frames: 4, rejected_frames: 96, bursts: 201 },
+      { id: 10, number: 3, state: 'none', sync_frames: null, rejected_frames: null, bursts: null },
+    ],
   }), radars)
+  assert.equal(badges[0].title, 'Radar II-14/1 (RAF Lakenheath): its own timing agrees with recent replies. 50 of 52 frames agreed, 300 bursts held')
   assert.deepEqual(badges.map(b => b.label), ['1 RAF Lakenheath · Synced', '2 Reims-Champagne… · Holdover', '3 · None'])
   assert.equal(badges[1].title, 'Radar II-14/2 (Reims-Champagne Air Base (suspected position)): coasting on its last good timing. 4 of 100 frames agreed, 201 bursts held')
 })

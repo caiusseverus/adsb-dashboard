@@ -18,7 +18,7 @@ test('each kind of event in words', () => {
   assert.equal(describeEvent(event('gone_quiet', { last_fit: 0 })), 'No usable fit for a day.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 3 * 86400 })), 'Fitting again after 3 days without a usable fit.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 30 * 3600 })), 'Fitting again after 30 h without a usable fit.')
-  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Its sync is now the one used, instead of II-8/1's.")
+  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Its sync is now the one chosen to time its code's replies, instead of II-8/1's.")
 })
 
 test('pin changes say what changed', () => {
@@ -29,6 +29,9 @@ test('pin changes say what changed', () => {
   assert.equal(describeEvent(event('pin', { old: at('A'), new: at('A', 52.41), moved_km: 0.23 })), 'Pin moved 230 m.')
   assert.equal(describeEvent(event('pin', { old: at('A'), new: at('B'), moved_km: 0 })), 'Pin renamed from A to B.')
   assert.equal(describeEvent(event('pin', { old: at(), new: at('B', 52.41), moved_km: 0.23 })), 'Pin moved 230 m, named B.')
+  // Review 23.2: a pin change records how the fits sit against the new pin, not as the fits moving.
+  assert.equal(describeEvent(event('pin', { old: at('A'), new: at('A', 52.47), moved_km: 6.67, fits: 'clear' })), 'Pin moved 6.7 km. Its fits sit clear of it.')
+  assert.equal(describeEvent(event('pin', { old: null, new: at('A'), moved_km: null, fits: 'on' })), 'Pin set: A. Its fits agree with it.')
 })
 
 test('who an event is about', () => {

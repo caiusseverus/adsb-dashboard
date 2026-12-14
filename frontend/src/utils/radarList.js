@@ -79,6 +79,32 @@ export function pinEditorNote(radar) {
   return `This radar's sync is used, and measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
 }
 
+// Whether this radar's sync is used. The backend chooses one radar on each code to time its
+// replies (radar.timing), measured from that radar's pin or place. Its sync is in use only while
+// the worker also reports it as that one (sync.main) and locked; reports lapse after 30 s.
+export function syncUse(radar) {
+  if (!radar.timing) {
+    return { state: 'not_used', label: 'Not used', tone: 'none', text: 'Its sync is not used yet.', title: 'its sync is worked out and shown here, but nothing uses it yet' }
+  }
+  const from = timingReference(radar).text
+  const sync = radar.sync
+  if (sync?.main && sync.usable) {
+    return { state: 'used', label: 'Used', tone: 'good', text: `Its sync is used, measured from ${from}.`, title: `its sync is used to time replies, measured from ${from}` }
+  }
+  if (sync?.main) {
+    return {
+      state: 'not_locked', label: 'Chosen, not locked', tone: 'warn',
+      text: `Its sync is the one chosen, measured from ${from}, but it is not locked now.`,
+      title: `its sync is the one chosen to time replies, measured from ${from}, but it is not locked now, so no replies are timed from it`,
+    }
+  }
+  return {
+    state: 'unreported', label: 'Chosen, not reported', tone: 'warn',
+    text: `Its sync is the one chosen, measured from ${from}, but the worker has not reported it as the one used lately.`,
+    title: `its sync is the one chosen to time replies, measured from ${from}, but the worker has not reported it as the one used in the last 30 s`,
+  }
+}
+
 // Where a code's timing measures from: the radar it follows, by timingReference. When that
 // is the pin, the fitted place is given as the reference to compare against.
 export function timedRadarSite(radars, iid) {

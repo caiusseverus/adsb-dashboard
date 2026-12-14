@@ -53,6 +53,13 @@ export function shortName(note) {
   return `${kept || name.slice(0, NAME_MAX - 1)}…`
 }
 
+// For the radar chosen to time the code's replies: whether the worker reports its sync in use.
+function chosenNote(sync) {
+  if (sync.main && sync.state === 'synced') return 'Its sync is the one used'
+  if (sync.main) return 'Its sync is the one chosen, but not locked now'
+  return 'Its sync is the one chosen, but the worker has not reported it as the one used lately'
+}
+
 // The sync of each found radar on the code, as badges: every radar has its own.
 // A code with no found radar shows the code's own timing state instead. radars (the radar list,
 // optional) gives each badge its pin's name and the evidence behind its state.
@@ -68,16 +75,16 @@ export function describeRadarSyncs(code, radars = []) {
     const name = radarLabel({ iid: code.iid, number: sync.number })
     const radar = byId.get(sync.id)
     const pinName = shortName(radar?.pin?.note)
-    const lane = radar?.sync
-    const evidence = lane && lane.sync_frames != null && lane.rejected_frames != null
-      ? `. ${lane.sync_frames} of ${lane.sync_frames + lane.rejected_frames} frames agreed${lane.bursts != null ? `, ${lane.bursts} bursts held` : ''}`
+    // The counts come with the state, from the same report.
+    const evidence = sync.sync_frames != null && sync.rejected_frames != null
+      ? `. ${sync.sync_frames} of ${sync.sync_frames + sync.rejected_frames} frames agreed${sync.bursts != null ? `, ${sync.bursts} bursts held` : ''}`
       : ''
     return {
       key: sync.id,
       tone: state.tone,
       label: syncs.length > 1 ? `${sync.number ?? '?'}${pinName ? ` ${pinName}` : ''} · ${state.label}` : state.label,
       title: `Radar ${name}${radar?.pin?.note ? ` (${radar.pin.note})` : ''}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
-        + evidence + (sync.id === follows ? '. Its sync is the one used' : ''),
+        + evidence + (sync.id === follows ? `. ${chosenNote(sync)}` : ''),
     }
   })
 }

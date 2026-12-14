@@ -54,3 +54,19 @@ test('in use speaks of the radar\'s own sync, never its code', () => {
   }
   assert.equal(byLabel(confidenceRows(detail(), NOW))['In use'].evidence, 'its sync is used to time replies, measured from its pin')
 })
+
+test('a radar chosen for its code is said to be used only while the worker reports its sync as the one used and locked', () => {
+  // Review 23.1: timing (the place chosen) and the worker's report are separate facts.
+  const inUse = detail => byLabel(confidenceRows(detail, NOW))['In use']
+  const missing = inUse(detail({ sync: null }))
+  assert.deepEqual([missing.state, missing.tone], ['Chosen, not reported', 'warn'])
+  assert.match(missing.evidence, /not reported it as the one used in the last 30 s/)
+  const secondary = inUse(detail({ sync: { ...detail().sync, main: false } }))
+  assert.deepEqual([secondary.state, secondary.tone], ['Chosen, not reported', 'warn'])
+  const unlocked = inUse(detail({ sync: { ...detail().sync, usable: false, holdover: true } }))
+  assert.deepEqual([unlocked.state, unlocked.tone], ['Chosen, not locked', 'warn'])
+  assert.match(unlocked.evidence, /no replies are timed from it/)
+  for (const row of [missing, secondary, unlocked]) assert.doesNotMatch(row.state, /^Used$/)
+  const rows = byLabel(confidenceRows(detail({ sync: null }), NOW))
+  assert.equal(rows.Phase.state, 'Not followed', 'no sync reported, and the panel says so in both rows')
+})
