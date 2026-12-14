@@ -989,33 +989,6 @@ def test_get_all_rotation_includes_primary_readiness():
     assert rows[10]["primary_readiness"] == "TENTATIVE"
 
 
-def test_reset_iid_rotation_endpoint_clears_iid_state(monkeypatch):
-    import db as db_module
-
-    state = RadarState()
-    state._iid_events = deque([(1_000_000, 6, "AAAAAA", None)])
-    state._models = {
-        6: RadarIID(iid=6, status="SINGLE_RADAR", period_s=4.0, primary_support_count=8),
-    }
-
-    prior_state = radar_api._state
-    persisted = []
-    monkeypatch.setattr(
-        db_module.stats_db,
-        "delete_radar_iid_learning",
-        lambda iid: persisted.append(iid) or {},
-    )
-    radar_api._state = state
-    try:
-        payload = asyncio.run(radar_api.reset_iid_rotation(6))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload == {"iid": 6, "reset": True}
-    assert state.get_rotation_model(6) is None
-    assert persisted == [6]
-
-
 def test_get_iid_pipeline_health_reports_live_sweep_frames():
     state = RadarState()
     state._models = {
@@ -1226,38 +1199,6 @@ def test_get_iid_sweep_frames_includes_period_and_latest_arrival_anchor():
     assert payload["frames"][0]["period_s"] == 4.0
     assert payload["frames"][0]["ref_arrival_us"] == 1_000_000.0
     assert payload["frames"][0]["observations"][0]["arrival_us"] == 1_200_000.0
-
-
-def test_reset_all_radar_learning_clears_memory_and_db(monkeypatch):
-    state = RadarState()
-    state._iid_events = deque([(1_000_000, 6, "AAAAAA", None)])
-    state._models = {
-        6: RadarIID(iid=6, status="SINGLE_RADAR", period_s=4.0, primary_support_count=8),
-    }
-
-    class FakeStatsDB:
-        def clear_radar_learning(self):
-            return {"radar_iids_deleted": 3, "calibration_deleted": 9, "frame_positions_deleted": 12}
-
-    prior_state = radar_api._state
-    prior_db_module = sys.modules.get("db")
-    radar_api._state = state
-    sys.modules["db"] = SimpleNamespace(stats_db=FakeStatsDB())
-    try:
-        payload = asyncio.run(radar_api.reset_all_radar_learning())
-    finally:
-        radar_api._state = prior_state
-        if prior_db_module is not None:
-            sys.modules["db"] = prior_db_module
-        else:
-            del sys.modules["db"]
-
-    assert payload["reset"] is True
-    assert payload["memory"]["models"] == 1
-    assert payload["memory"]["events"] == 1
-    assert payload["persisted"] == {"radar_iids_deleted": 3, "calibration_deleted": 9, "frame_positions_deleted": 12}
-    assert state.get_rotation_model(6) is None
-    assert list(state._iid_events) == []
 
 
 def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monkeypatch):

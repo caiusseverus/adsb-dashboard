@@ -1,7 +1,5 @@
 """A reset clears what the system learned, never what the operator entered."""
 
-import asyncio
-
 import pytest
 
 import config
@@ -59,10 +57,13 @@ def _assert_only_operator_entries_left(model, iid):
     assert model.status == "UNKNOWN" and model.primary_support_count == 0
 
 
+# The reset routes and their buttons were removed (2026-12-14); the state and database resets they
+# called remain until the clean-up, so they are checked here directly, as the routes called them.
 @pytest.mark.parametrize("iid", [1, 2, 3])
 def test_resetting_one_iid_keeps_its_operator_entries(radar, iid):
     state, stats_db = radar
-    assert asyncio.run(radar_api.reset_iid_rotation(iid)) == {"iid": iid, "reset": True}
+    assert state.reset_iid(iid) is True
+    stats_db.delete_radar_iid_learning(iid)
     _assert_only_operator_entries_left(state._models[iid], iid)
     reloaded = _reloaded(stats_db)
     _assert_only_operator_entries_left(reloaded[iid], iid)
@@ -71,18 +72,25 @@ def test_resetting_one_iid_keeps_its_operator_entries(radar, iid):
 
 def test_resetting_an_iid_without_operator_entries_removes_it(radar):
     state, stats_db = radar
-    asyncio.run(radar_api.reset_iid_rotation(4))
+    state.reset_iid(4)
+    stats_db.delete_radar_iid_learning(4)
     assert 4 not in state._models
     assert sorted(_reloaded(stats_db)) == [1, 2, 3]
 
 
 def test_resetting_everything_keeps_operator_entries(radar):
     state, stats_db = radar
-    assert asyncio.run(radar_api.reset_all_radar_learning())["reset"] is True
+    state.reset_all()
+    stats_db.clear_radar_learning()
     for models in (state._models, _reloaded(stats_db)):
         assert sorted(models) == [1, 2, 3]
         for iid, model in models.items():
             _assert_only_operator_entries_left(model, iid)
+
+
+@pytest.mark.parametrize("endpoint", ["reset_iid_rotation", "reset_all_radar_learning"])
+def test_the_reset_routes_are_gone(endpoint):
+    assert not hasattr(radar_api, endpoint)
 
 
 @pytest.mark.parametrize("iid", [1, 2])

@@ -850,26 +850,6 @@ function RadarEndpointDiagnostics({ iid }) {
   )
 }
 
-async function resetIid(iid) {
-  const response = await fetch(`${API_BASE}/api/radar/iids/${iid}/reset`, {
-    method: 'POST',
-  })
-  if (!response.ok) {
-    throw new Error(`Failed to reset IID ${iid}`)
-  }
-  return response.json()
-}
-
-async function resetAllRadarLearning() {
-  const response = await fetch(`${API_BASE}/api/radar/reset`, {
-    method: 'POST',
-  })
-  if (!response.ok) {
-    throw new Error('Failed to purge radar learning')
-  }
-  return response.json()
-}
-
 function burstSyncClassColor(classification) {
   switch (classification) {
     case 'inlier': return '#3fb950'
@@ -1329,11 +1309,6 @@ function RadarActionsModal({
   onClose,
   iid,
   unresolvableReason,
-  onResetIid,
-  resettingIid,
-  debugMode,
-  onResetAll,
-  resettingAll,
 }) {
   const closeButtonRef = useRef(null)
 
@@ -1379,47 +1354,6 @@ function RadarActionsModal({
         </div>
         <div className={styles.actionModalBody}>
           <UnresolvableActions iid={iid} reason={unresolvableReason} />
-
-          {debugMode && (
-            <section className={`${styles.actionSection} ${styles.actionDanger}`}>
-              <div className={styles.actionSectionHeader}>
-                <div>
-                  <h3>Advanced learning controls</h3>
-                  <p>These diagnostic actions change or delete learned radar state.</p>
-                </div>
-              </div>
-
-              <div className={styles.actionDangerRow}>
-                <div>
-                  <strong>Reset this IID</strong>
-                  <p>Clears the backend's learned rotation model and stored frame positions for this code. The Go worker's timing and the radar list are not reset. Keeps pins and the unresolvable mark.</p>
-                </div>
-                <button
-                  type="button"
-                  className={styles.actionDangerButton}
-                  onClick={onResetIid}
-                  disabled={resettingIid}
-                >
-                  {resettingIid ? 'Resetting…' : 'Reset IID'}
-                </button>
-              </div>
-
-              <div className={styles.actionDangerRow}>
-                <div>
-                  <strong>Purge all radar learning</strong>
-                  <p>Clears the backend's learned rotation models and stored frame positions for every code. The Go worker's timing and the radar list are not reset. Keeps pins and unresolvable marks.</p>
-                </div>
-                <button
-                  type="button"
-                  className={styles.actionDangerButton}
-                  onClick={onResetAll}
-                  disabled={resettingAll}
-                >
-                  {resettingAll ? 'Purging…' : 'Purge Radar Learning'}
-                </button>
-              </div>
-            </section>
-          )}
         </div>
       </div>
     </div>
@@ -3837,12 +3771,9 @@ function SelectedIidWorkspace({
   selectedRow,
   receiverPosition,
   debugMode = false,
-  onResetAll,
-  resettingAll,
 }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
   const [actionsOpen, setActionsOpen] = useState(false)
-  const [resettingIid, setResettingIid] = useState(false)
   const sharedSweepFrames = useSweepFrames(iid)
   const { timedSite, radars: codeRadarList, loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt } = useCodeRadars(iid)
   const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
@@ -3861,24 +3792,6 @@ function SelectedIidWorkspace({
   const handleCloseActions = useCallback(() => {
     setActionsOpen(false)
   }, [])
-
-  const handleResetIid = useCallback(async () => {
-    if (iid == null || resettingIid) return
-    const confirmed = window.confirm(
-      `Reset IID ${iid}?\n\nThis clears the backend's learned rotation model and stored frame positions for this code; they are relearned. The Go worker's timing and the radar list are not reset.\n\nPins and the unresolvable mark are kept.`,
-    )
-    if (!confirmed) return
-
-    setResettingIid(true)
-    try {
-      await resetIid(iid)
-      setSelectedIcao(null)
-      setActionsOpen(false)
-    } catch {
-    } finally {
-      setResettingIid(false)
-    }
-  }, [iid, resettingIid])
 
   return (
     <div className={styles.workspaceGrid}>
@@ -3932,11 +3845,6 @@ function SelectedIidWorkspace({
         onClose={handleCloseActions}
         iid={iid}
         unresolvableReason={selectedRow?.unresolvable_reason ?? null}
-        onResetIid={handleResetIid}
-        resettingIid={resettingIid}
-        debugMode={debugMode}
-        onResetAll={onResetAll}
-        resettingAll={resettingAll}
       />
     </div>
   )
@@ -3970,7 +3878,6 @@ export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
   const [selectedIid, setSelectedIid] = useState(null)
-  const [resettingAll, setResettingAll] = useState(false)
   const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
   const activeIidKey = rows.map(row => row.iid).join()
   const activeIids = useMemo(() => new Set(activeIidKey.split(',').map(Number)), [activeIidKey])
@@ -3986,21 +3893,6 @@ export default function RadarPage({ debugMode = false }) {
   const handleSelectIid = useCallback(iid => {
     setSelectedIid(iid)
   }, [])
-
-  const handleResetAll = useCallback(async () => {
-    if (resettingAll) return
-    const confirmed = window.confirm(
-      'Purge all radar learning?\n\nThis clears the backend\'s learned rotation models and stored frame positions for every code; they are relearned. The Go worker\'s timing and the radar list are not reset.\n\nPins and unresolvable marks are kept.',
-    )
-    if (!confirmed) return
-
-    setResettingAll(true)
-    try {
-      await resetAllRadarLearning()
-      setSelectedIid(null)
-    } catch {}
-    setResettingAll(false)
-  }, [resettingAll])
 
   return (
     <main className={styles.main}>
@@ -4027,8 +3919,6 @@ export default function RadarPage({ debugMode = false }) {
             selectedRow={selectedRow}
             receiverPosition={receiverPosition}
             debugMode={debugMode}
-            onResetAll={handleResetAll}
-            resettingAll={resettingAll}
           />
         )}
       </div>
