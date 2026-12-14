@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import RadarDetail from './RadarDetail'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
+import { MAX_FEATURES, MIN_ZOOM, OVERPASS_URL, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -17,6 +18,43 @@ const OUTSIDE_COLOUR = '#d29922'
 const DRAFT_COLOUR = '#39d0d8'
 const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
 const PIN_RING = '#ffffff'
+const OSM_COLOURS = { radar: '#f0b429', tower: '#9aa4ae', named: '#e3b8ff' }
+
+// Asks Overpass for radar-like features in the view. Started by a click, as the
+// public server asks; its answer is kept until the next search or Clear.
+function useOsmTowers() {
+  const [state, setState] = useState({ status: 'idle', features: [], text: '' })
+  const controllerRef = useRef(null)
+  const search = useCallback(async bounds => {
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
+    setState({ status: 'loading', features: [], text: 'Asking OpenStreetMap…' })
+    try {
+      const response = await fetch(OVERPASS_URL, {
+        method: 'POST',
+        body: new URLSearchParams({ data: overpassQuery(bounds) }),
+        signal: controller.signal,
+      })
+      if (response.status === 429 || response.status >= 500) throw new Error('busy')
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const answer = await response.json()
+      const features = parseOverpass(answer)
+      setState({ status: 'done', features, text: summariseFeatures(features, (answer.elements?.length ?? 0) >= MAX_FEATURES) })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setState({
+        status: 'error', features: [],
+        text: error.message === 'busy' ? 'OpenStreetMap search is busy. Try again in a minute.' : 'The OpenStreetMap search failed.',
+      })
+    }
+  }, [])
+  const clear = useCallback(() => {
+    controllerRef.current?.abort()
+    setState({ status: 'idle', features: [], text: '' })
+  }, [])
+  return { ...state, search, clear }
+}
 
 function useRadars() {
   const [state, setState] = useState({ radars: null, failed: false })
@@ -129,11 +167,17 @@ function downloadKml(radars) {
 // that place instead of selecting a radar, draft marks the pin so far, and the
 // radar being pinned (editingId) shows its fits and its spread even with spreads
 // off. Leaving returns the map to where it was.
-function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, editingId }) {
+// osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
+// click on one puts the pin on it. viewRef is given the map's bounds and zoom,
+// and onZoom is told each new zoom.
+function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, editingId, osmFeatures, viewRef, onZoom }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
   const draftLayerRef = useRef(null)
+  const osmLayerRef = useRef(null)
+  const pickRef = useRef(onPick)
+  pickRef.current = onPick
   const tilesRef = useRef(null)
   const fittedRef = useRef(false)
   const pickingRef = useRef(false)
@@ -147,8 +191,17 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
       const map = L.map(node, { center: [51, 2], zoom: 5 })
       spreadLayerRef.current = L.layerGroup().addTo(map)
       layerRef.current = L.layerGroup().addTo(map)
+      osmLayerRef.current = L.layerGroup().addTo(map)
       draftLayerRef.current = L.layerGroup().addTo(map)
       mapRef.current = map
+      map.on('zoomend', () => onZoom?.(map.getZoom()))
+      onZoom?.(map.getZoom())
+      if (viewRef) {
+        viewRef.current = () => {
+          const bounds = map.getBounds()
+          return { zoom: map.getZoom(), south: bounds.getSouth(), west: bounds.getWest(), north: bounds.getNorth(), east: bounds.getEast() }
+        }
+      }
     } else {
       mapRef.current?.remove()
       mapRef.current = null
@@ -236,6 +289,31 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
     if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), focus.zoom ?? 8))
   }, [focus])
 
+  // Radar-tagged features as amber diamonds, other towers as grey dots, name-only matches lilac.
+  const picking = onPick != null
+  useEffect(() => {
+    osmLayerRef.current.clearLayers()
+    for (const feature of osmFeatures ?? []) {
+      const colour = OSM_COLOURS[feature.kind]
+      const marker = feature.kind === 'radar'
+        ? L.marker([feature.lat, feature.lon], {
+          icon: L.divIcon({ className: styles.osmRadar, html: '<span></span>', iconSize: [12, 12], iconAnchor: [6, 6] }),
+          keyboard: false,
+        })
+        : L.circleMarker([feature.lat, feature.lon], {
+          radius: feature.kind === 'tower' ? 3.5 : 4.5, color: colour, weight: 1.5, fillColor: colour, fillOpacity: 0.6,
+          bubblingMouseEvents: false,
+        })
+      marker
+        .bindTooltip(textTooltip([...feature.lines, picking ? 'Click to put the pin here' : 'OpenStreetMap']), { sticky: true })
+        .on('click', event => {
+          L.DomEvent.stopPropagation(event)
+          pickRef.current?.(feature.lat, feature.lon)
+        })
+        .addTo(osmLayerRef.current)
+    }
+  }, [osmFeatures, picking])
+
   const draftLat = draft?.lat
   const draftLon = draft?.lon
   useEffect(() => {
@@ -264,6 +342,9 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
   const draft = editing ? parsePosition(pinText) : null
   const pick = useCallback((lat, lon) => setPinText(formatPosition(lat, lon)), [])
   const satelliteBeforeRef = useRef(null) // the tiles shown before the editor opened
+  const viewRef = useRef(null)
+  const [mapZoom, setMapZoom] = useState(null)
+  const osm = useOsmTowers()
   const now = Date.now() / 1000
 
   const selectOnMap = useCallback(radar => {
@@ -281,16 +362,16 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
     selectOnMap(radar)
   }
 
-  // Opens the pin editor on satellite imagery. For a radar not already selected the map
-  // starts at its pin, else its fitted place; for the selected radar it stays where it
-  // is, since the antenna may already have been found there.
+  // Opens the pin editor on satellite imagery. The map goes to the radar's pin, else its
+  // fitted place, unless the radar is the selected one and the map is already zoomed in
+  // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
   const editPin = radar => {
     const at = radar.pin ?? radar
     if (editingId == null) satelliteBeforeRef.current = satellite
     setEditingId(radar.id)
     setPinText(radar.pin ? `${radar.pin.lat}, ${radar.pin.lon}` : '')
     setSatellite(true)
-    if (radar.id !== detailId) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
+    if (radar.id !== detailId || mapZoom == null || mapZoom < MIN_ZOOM) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
     if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
   }
@@ -333,6 +414,23 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             <button
               type="button"
               className={pageStyles.actionButton}
+              disabled={mapZoom == null || mapZoom < MIN_ZOOM || osm.status === 'loading'}
+              onClick={() => osm.search(viewRef.current())}
+              title={mapZoom != null && mapZoom < MIN_ZOOM
+                ? 'Zoom in further to search OpenStreetMap'
+                : 'Search OpenStreetMap in this view for towers, domes and anything tagged or named as a radar'}
+            >
+              Find towers here
+            </button>
+            {osm.status !== 'idle' && (
+              <>
+                <span className={osm.status === 'error' ? styles.osmError : styles.osmText} role="status">{osm.text}</span>
+                <button type="button" className={pageStyles.actionButton} onClick={osm.clear}>Clear</button>
+              </>
+            )}
+            <button
+              type="button"
+              className={pageStyles.actionButton}
               onClick={() => downloadKml(radars)}
               title="Every confirmed radar's fit spread, fitted place, pin and fits, for Google Earth. Radars with the pin outside their spread come first"
             >
@@ -359,6 +457,9 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             onPick={editing ? pick : null}
             draft={draft}
             editingId={editingId}
+            osmFeatures={osm.features}
+            viewRef={viewRef}
+            onZoom={setMapZoom}
           />
           {detailId != null && radars.some(radar => radar.id === detailId) && (
             <RadarDetail
