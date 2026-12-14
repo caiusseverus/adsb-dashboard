@@ -27,15 +27,16 @@
 #
 # Output: NAME_YYYYMMDD-HHMMZ.tar in the current directory (your home folder if that can't be written),
 # holding beast.gz (the raw stream, gzipped) and meta.json (start and end times, decoder found, position
-# if given). About 90-100 MB per hour at a busy site. The upload goes to transfer.whalebone.io (kept 7
-# days, 350 MB per file; larger samples go up in parts) and the links are printed at the end and saved
-# next to the sample.
+# if given). About 90-100 MB per hour at a busy site. The upload goes to storage.to (no account; the
+# link lasts 7 days) and the link is printed at the end and saved next to the sample. Uploading needs
+# curl and python3 or jq.
 
 # Everything is inside main, called on the last line, so that when this arrives through a pipe
 # ("curl ... | bash") bash has read all of it before anything runs. Questions are read from the
 # terminal (/dev/tty), not from the pipe.
 
 set -uo pipefail
+work=""
 
 usage() {
     cat <<'EOF'
@@ -105,10 +106,78 @@ decoder_position() {
     done
 }
 
+# json_get FILE KEY...: a value from a JSON file (python3, else jq), empty if missing.
+json_get() {
+    local file=$1; shift
+    if command -v python3 >/dev/null; then
+        python3 -c 'import json, sys
+v = json.load(open(sys.argv[1]))
+for k in sys.argv[2:]:
+    v = v.get(k) if isinstance(v, dict) else None
+print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))' "$file" "$@"
+    else
+        local path="" k
+        for k in "$@"; do path="$path[\"$k\"]"; done
+        jq -r "$path // empty" "$file"
+    fi
+}
+
+# storage_to_upload FILE WORKDIR: upload FILE to storage.to without an account (as its open-source CLI,
+# github.com/storageto/cli, does: init, PUT to the address given, in 32 MB parts if large, then confirm);
+# prints the share link. Progress and errors go to stderr.
+storage_to_upload() {
+    local file=$1 work=$2 api="https://storage.to/api" name size type key
+    name=$(basename "$file")
+    size=$(stat -c %s "$file")
+    type="application/x-tar"
+    post() {  # PATH JSON OUT
+        local code
+        code=$(curl -sS --retry 3 -X POST "$api$1" -H "Content-Type: application/json" -H "Accept: application/json" \
+            -d "$2" -o "$3" -w '%{http_code}') && [ "$code" -lt 400 ] ||
+            { echo "storage.to $1 (HTTP ${code:-none}): $(head -c 300 "$3" 2>/dev/null)" >&2; return 1; }
+    }
+    post /upload/init "{\"filename\":\"$name\",\"content_type\":\"$type\",\"size\":$size}" "$work/init.json" || return 1
+    [ "$(json_get "$work/init.json" success)" = true ] || { echo "storage.to: $(json_get "$work/init.json" error)" >&2; return 1; }
+    key=$(json_get "$work/init.json" r2_key)
+    if [ "$(json_get "$work/init.json" type)" = single ]; then
+        curl -sS --fail --retry 3 -X PUT -H "Content-Type: $type" --upload-file "$file" \
+            "$(json_get "$work/init.json" upload_url)" -o /dev/null --progress-bar >&2 || return 1
+    else
+        local id owner part_size parts n url etag list=""
+        id=$(json_get "$work/init.json" upload_id)
+        owner=$(json_get "$work/init.json" owner_token)
+        part_size=$(json_get "$work/init.json" part_size)
+        parts=$(json_get "$work/init.json" total_parts)
+        [ $((part_size % 1048576)) = 0 ] || { echo "storage.to: unexpected part size $part_size" >&2; return 1; }
+        for ((n = 1; n <= parts; n++)); do
+            url=$(json_get "$work/init.json" initial_urls "$n")
+            if [ -z "$url" ]; then
+                post /upload/parts "{\"upload_id\":\"$id\",\"part_numbers\":[$n]}" "$work/parts.json" || return 1
+                url=$(json_get "$work/parts.json" urls "$n")
+            fi
+            [ -n "$url" ] || { echo "storage.to gave no address for part $n" >&2; return 1; }
+            dd if="$file" of="$work/part" bs=1048576 skip=$(( (n - 1) * part_size / 1048576 )) count=$((part_size / 1048576)) status=none
+            printf '  part %d of %d\n' "$n" "$parts" >&2
+            curl -sS --fail --retry 3 -X PUT --upload-file "$work/part" "$url" -D "$work/part.headers" -o /dev/null || {
+                curl -sS -X POST "$api/upload/abort" -H "Content-Type: application/json" -H "X-Owner-Token: $owner" -d "{\"upload_id\":\"$id\"}" -o /dev/null
+                return 1
+            }
+            etag=$(grep -i '^etag:' "$work/part.headers" | tr -d '\r"' | sed 's/^[Ee][Tt][Aa][Gg]: *//')
+            [ -n "$etag" ] || { echo "storage.to: no ETag for part $n" >&2; return 1; }
+            list="${list:+$list,}{\"partNumber\":$n,\"etag\":\"$etag\"}"
+        done
+        rm -f "$work/part" "$work/part.headers"
+        post /upload/complete-multipart "{\"upload_id\":\"$id\",\"parts\":[$list]}" "$work/complete.json" || return 1
+        [ "$(json_get "$work/complete.json" success)" = true ] || { echo "storage.to: $(json_get "$work/complete.json" error)" >&2; return 1; }
+    fi
+    post /upload/confirm "{\"filename\":\"$name\",\"size\":$size,\"content_type\":\"$type\",\"r2_key\":\"$key\",\"expiry_days\":7}" "$work/confirm.json" || return 1
+    url=$(json_get "$work/confirm.json" file url)
+    [ -n "$url" ] || { echo "storage.to: $(json_get "$work/confirm.json" error)" >&2; return 1; }
+    echo "$url"
+}
+
 main() {
     local name="" minutes=120 host="localhost" port=30005 lat="" lon="" upload=1 assume_yes=0
-    local upload_site="https://transfer.whalebone.io"
-    local part_size=$((340 * 1024 * 1024))
     local interactive=0
 
     [ $# -eq 0 ] && interactive=1
@@ -127,7 +196,7 @@ main() {
         esac
     done
 
-    for tool in timeout gzip tar od split; do
+    for tool in timeout gzip tar od dd; do
         command -v "$tool" >/dev/null || die "$tool is missing (sudo apt install coreutils gzip tar)"
     done
     if ! [ -w . ]; then
@@ -185,8 +254,8 @@ main() {
         fi
 
         echo
-        echo "When it's done, it can upload the sample to $upload_site, where anyone with the link"
-        echo "can download it for 7 days, and print the link for you to send on."
+        echo "When it's done, it can upload the sample to storage.to (no account needed), where anyone"
+        echo "with the link can download it for 7 days, and print the link for you to send on."
         if yes_no "Upload it when done?" y; then
             upload=1 assume_yes=1
         else
@@ -211,13 +280,14 @@ main() {
     [ "$port" = 30006 ] && echo "warning: 30006 is usually beast-reduce, which leaves out the replies this sample is for" >&2
     if [ "$upload" = 1 ]; then
         command -v curl >/dev/null || die "curl is missing (sudo apt install curl), or use --no-upload"
+        command -v python3 >/dev/null || command -v jq >/dev/null || die "uploading needs python3 or jq (sudo apt install jq), or use --no-upload"
     fi
     if [ "$interactive" = 0 ]; then
         echo "Checking the Beast output at $host:$port ..."
         beast_at "$host" "$port" || die "no Beast data from $host:$port. Is the decoder running, and is its Beast output on that port?"
     fi
 
-    local stamp base work
+    local stamp base  # work (the working folder) stays global: the EXIT trap runs after main returns
     stamp=$(date -u +%Y%m%d-%H%MZ)
     base="${name}_${stamp}"
     work=$(mktemp -d "./.${base}.XXXX") || die "cannot make a working folder here"
@@ -285,28 +355,18 @@ main() {
             echo "Not uploaded (no terminal to ask on; use -y to upload). Please send ${base}.tar some other way."
             exit 0
         fi
-        echo "Upload it to $upload_site? Anyone with the link can download it for 7 days."
+        echo "Upload it to storage.to? Anyone with the link can download it for 7 days."
         [ -n "$lat" ] && echo "It includes the receiver position you gave."
         yes_no "Upload now?" n || { echo "Not uploaded. Please send ${base}.tar some other way, or run again with -y."; exit 0; }
     fi
 
-    local files=("${base}.tar") file url links="${base}.links.txt"
-    if [ "$total" -gt "$part_size" ]; then
-        split -b "$part_size" -d -a 2 "${base}.tar" "${base}.tar.part" || die "could not split the sample"
-        files=( "${base}.tar.part"* )
-        echo "The sample is over 340 MB, so it goes up in ${#files[@]} parts."
-    fi
-    : >"$links"
-    for file in "${files[@]}"; do
-        echo "Uploading $file ..."
-        url=$(curl --fail --show-error --progress-bar -H "Max-Days: 7" --upload-file "$file" "$upload_site/$(basename "$file")") \
-            || die "the upload of $file failed; the sample is still here as $(pwd)/${base}.tar"
-        echo "$url" | tee -a "$links"
-    done
-    [ "${#files[@]}" -gt 1 ] && rm -f "${base}.tar.part"*
+    local url links="${base}.link.txt"
+    echo "Uploading ${base}.tar to storage.to ..."
+    url=$(storage_to_upload "${base}.tar" "$work") || die "the upload failed; the sample is still here as $(pwd)/${base}.tar"
+    echo "$url" >"$links"
     echo
-    echo "Done. Please send these links (also saved in $(pwd)/$links) to whoever asked for the sample:"
-    cat "$links"
+    echo "Done. Please send this link (also saved in $(pwd)/$links) to whoever asked for the sample:"
+    echo "  $url"
 }
 
 main "$@"
