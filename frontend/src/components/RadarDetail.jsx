@@ -5,6 +5,8 @@ import {
 import { describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import { describeRotation } from '../utils/rotation'
+import { describeEvent, formatEventTime } from '../utils/radarHistory'
+import { useRadarHistory } from '../hooks/useRadarEvents'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -47,6 +49,28 @@ function useRadarDetail(radarId, refreshKey) {
       })
   }, [radarId, refreshKey])
   return state
+}
+
+// This radar's own entries in the change history, newest first.
+function RadarHistoryList({ radarId }) {
+  const { events, failed } = useRadarHistory(radarId)
+  const now = Date.now() / 1000
+  return (
+    <div className={styles.history}>
+      <strong>History</strong>
+      {failed && !events && <span className={styles.detailMuted}> · could not be read</span>}
+      {events && events.length === 0 && <span className={styles.detailMuted}> · no changes recorded for this radar yet</span>}
+      {events && events.length > 0 && (
+        <ul>
+          {events.map(event => (
+            <li key={event.id}>
+              <span className={styles.detailMuted}>{formatEventTime(event.ts, now)}</span> {describeEvent(event)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 function timeLabel(ts, spanS) {
@@ -330,6 +354,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
         find it, or its fit was refused; the page cannot tell which. The pulse figures come from the bursts that fit
         this radar's period and no other, in the latest search.
       </p>
+      <RadarHistoryList radarId={radarId} />
     </section>
   )
 }
