@@ -45,7 +45,7 @@ def test_radar_page_labels_recorded_mode_as_immutable_without_recomputed_fallbac
     assert "Recorded immutable event history" in text
     assert "current authority is shown separately" in text
     assert "Recorded warming up (showing recomputed fallback)" not in text
-    assert "Recorded residual data is unavailable or still insufficient for this IID." in text
+    assert "Recorded residual data is unavailable or still insufficient for this code." in text
 
 
 def test_radar_page_labels_recomputed_mode_as_projection_and_uses_explicit_bases():

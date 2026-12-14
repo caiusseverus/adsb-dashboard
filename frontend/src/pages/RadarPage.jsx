@@ -817,7 +817,7 @@ function RadarEndpointDiagnostics({ iid }) {
   return (
     <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <div><div className={styles.cardTitle}>Selected-IID Fetch Diagnostics</div></div>
+        <div><div className={styles.cardTitle}>Selected-code Fetch Diagnostics</div></div>
       </div>
       <div className={styles.tableWrap}>
         <table className={styles.table}>
@@ -843,7 +843,7 @@ function RadarEndpointDiagnostics({ iid }) {
               )
             })}
             {rows.length === 0 && (
-              <tr><td colSpan={7} className={styles.monoCell}>No selected-IID fetch activity yet.</td></tr>
+              <tr><td colSpan={7} className={styles.monoCell}>No selected-code fetch activity yet.</td></tr>
             )}
           </tbody>
         </table>
@@ -1000,7 +1000,7 @@ function PopulationResidualMonitorPanel({ monitor, identity, currentAnchorIcao }
           background: '#ff7b7218', border: '1px solid #ff7b7240', borderRadius: '3px',
           color: '#ff9090', fontSize: '0.74rem',
         }}>
-          Population residuals disagree with selected anchor ({anchor_icao ?? '—'}); possible bad anchor or same-IID contamination.
+          Population residuals disagree with selected anchor ({anchor_icao ?? '—'}); possible bad anchor or same-code contamination.
           {reason ? ` Reason: ${reason}.` : ''}
         </div>
       )}
@@ -2206,7 +2206,7 @@ function RotationAlignmentPanel({
     ? `${sourceCounts.recomputed} points from before this chart was opened are recalculated with the sync state of that moment. Newer points are recorded as they arrive.`
     : null
   const df11DotsNote = burstSyncDiagnostic?.radar_position_available === false && allDf11ResidualDots.length === 0
-    ? 'DF11 early/late dots need a radar position, which this IID does not have yet.'
+    ? 'DF11 early/late dots need a radar position, which this code does not have yet.'
     : null
   const recordedPhaseEmptyReason = (() => {
     if (residualChartMode !== RESIDUAL_CHART_MODE_RECORDED) {
@@ -2431,11 +2431,11 @@ function RotationAlignmentPanel({
           <div>
             <div className={styles.cardTitle}>Radar Operator Workspace</div>
             <div className={styles.sectionLead}>
-              Select an IID to review radar usability, location, and the primary operational blocker.
+              Select a code to review radar usability, location, and the primary operational blocker.
             </div>
           </div>
         </div>
-        <div className={styles.empty}>Choose an IID from the selector above.</div>
+        <div className={styles.empty}>Choose a code from the selector above.</div>
       </section>
     )
   }
@@ -2465,7 +2465,7 @@ function RotationAlignmentPanel({
             >
               <option value={BURST_SYNC_VIEW_MODE_RESIDUALS}>Burst Sync Residuals</option>
               <option value={BURST_SYNC_VIEW_MODE_HISTOGRAM}>Burst interval histogram</option>
-              <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Shared-IID evidence</option>
+              <option value={BURST_SYNC_VIEW_MODE_LEGACY}>Shared-code evidence</option>
             </select>
           </label>
           {/* Only in debug mode is there a second view to switch to. */}
@@ -2828,10 +2828,10 @@ function RotationAlignmentPanel({
             <div className={styles.empty}>
               <div>
                 {residualChartMode === RESIDUAL_CHART_MODE_RECORDED
-                  ? (df11DotsNote ?? 'Recorded residual data is unavailable or still insufficient for this IID.')
+                  ? (df11DotsNote ?? 'Recorded residual data is unavailable or still insufficient for this code.')
                   : (alignmentStatus?.detail
                     ?? (syncState
-                      ? 'No recomputed burst-sync or DF11 residual data yet for this IID.'
+                      ? 'No recomputed burst-sync or DF11 residual data yet for this code.'
                       : 'Waiting for a maintained sync model before recomputed residual projections can be built.'))}
               </div>
               {diagnosticsVisible && burstSyncDiagnostic && (
@@ -3224,7 +3224,7 @@ function RotationAlignmentPanel({
       ) : (
         <>
           {sortedLegacyIcaos.length === 0 ? (
-            <div className={styles.empty}>No burst timeline data yet for this IID.</div>
+            <div className={styles.empty}>No burst timeline data yet for this code.</div>
           ) : (
             <>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.7rem' }}>

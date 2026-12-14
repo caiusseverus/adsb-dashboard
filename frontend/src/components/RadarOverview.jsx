@@ -18,7 +18,7 @@ function Stat({ value, label, children }) {
 
 // Plain-English meanings of the words the radar page uses.
 const TERMS = [
-  ['Code (IID)', 'The interrogator identifier: the II or SI code a Mode S radar puts in its interrogations, which aircraft echo in their DF11 replies. Several radars can share one code.'],
+  ['Code (II/SI)', 'The interrogator identifier a Mode S radar puts in its interrogations, which aircraft echo in their DF11 replies: II-1 to II-15 (Interrogator Identifier) or SI-1 to SI-63 (Surveillance Identifier). II-0 means no identifiable interrogator. Several radars can share one code. Hover a code for the raw DF11 value.'],
   ['ICAO address', "An aircraft's 24-bit address, shown in hex."],
   ['Burst', "A run of one aircraft's replies close together: the radar's beam passing over it."],
   ['Period', 'The time a radar takes for one full turn, in seconds.'],

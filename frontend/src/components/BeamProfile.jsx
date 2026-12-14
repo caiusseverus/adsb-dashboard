@@ -1,3 +1,5 @@
+import { codeName } from '../utils/codeName'
+import { radarLabel } from '../utils/radarList'
 import { useEffect, useRef, useState } from 'react'
 import { buildBeamProfile, percentile } from '../utils/beamProfile'
 import styles from '../pages/ReceiverPage.module.css'
@@ -121,11 +123,11 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
   return (
     <section className={styles.card}>
       <div className={local.controls}>
-        <strong>IID {iid} · Beam profile</strong>
+        <strong>{codeName(iid)} · Beam profile</strong>
         {tracks.length > 0 && <label>Radar{' '}
           <select aria-label="Beam profile radar" className={styles.select} value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
             <option value="">Auto ({iid}{automatic?.number != null ? `-${automatic.number}` : ''})</option>
-            {tracks.map(t => <option key={t.id} value={t.id}>{iid}{t.number == null ? '' : `-${t.number}`} · {t.period_s.toFixed(4)} s</option>)}
+            {tracks.map(t => <option key={t.id} value={t.id}>{radarLabel({ iid, number: t.number })} · {t.period_s.toFixed(4)} s</option>)}
           </select>
         </label>}
         <select className={styles.select} aria-label="Beam profile view" value={view} onChange={e => setMode(e.target.value)}>
@@ -168,7 +170,7 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
           {clipped > 0 && <span>{clipped} above axis, included in statistics</span>}
         </div>
         {!profile.points.length && <p className={styles.iidNote}>No matching bursts yet. Try fewer minimum replies or a wider selection.</p>}
-        <p className={styles.iidNote}>Collects while this IID is selected. Updates every 5 s. Keeps up to 6 hours or 120,000 bursts across codes until you leave Timing or the stream resets.</p>
+        <p className={styles.iidNote}>Collects while this code is selected. Updates every 5 s. Keeps up to 6 hours or 120,000 bursts across codes until you leave Timing or the stream resets.</p>
       </>}
     </section>
   )

@@ -1,3 +1,4 @@
+import { codeName, codeTitle } from '../utils/codeName'
 import { activityPath } from '../utils/timingActivity'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
@@ -88,7 +89,7 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
 
   return (
     <Card
-      title="DF11 Interrogator Codes (IID)"
+      title="DF11 Interrogator Codes (II/SI)"
       controls={!managedStream && (
         <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
           {managedStream || streamData !== null ? (
@@ -116,10 +117,10 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
       {(managedStream || (!waiting && sortedCodes.length > 0)) && (
         <>
           <p className={styles.iidNote}>
-            {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · IID 0 excluded'}
+            {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · II-0 excluded'}
           </p>
           <p className={styles.iidNote}>
-            IID 0 includes spontaneous aircraft broadcasts and can include all-call replies.
+            II-0 includes spontaneous aircraft broadcasts and can include all-call replies.
             A code alone cannot identify a radar.
           </p>
           {(managedStream || streamData) && <p className={styles.iidNote}>
@@ -129,8 +130,8 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
             <table className={styles.iidTable}>
               <thead>
                 <tr>
-                  <th>IID</th>
                   <th>Code</th>
+                  <th title="The code's value as received in DF11">Raw</th>
                   <th>Messages</th>
                   <th>Msg/s</th>
                   {managedStream && <th>Period</th>}
@@ -150,11 +151,12 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
                       <button type="button" disabled={!onHighlight} aria-pressed={highlight === code.iid} onClick={() => onHighlight?.(code.iid)}
                         className={styles.iidCode}
                         style={{ color: code.iid === 0 ? '#3fb950' : '#58a6ff' }}
+                        title={codeTitle(code.iid)}
                       >
-                        IID {code.iid}
+                        {codeName(code.iid)}
                       </button>
                     </td>
-                    <td>{code.iid === 0 ? 'Mixed' : code.iid <= 15 ? `II ${code.iid}` : code.iid === 16 ? 'Unused' : `SI ${code.iid - 16}`}</td>
+                    <td className={styles.iidNum}>{code.iid}</td>
                     <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
                     <td className={styles.iidNum}>{(code.count / (streamData?.window_s ?? data?.window_s ?? windowS)).toFixed(1)}</td>
                     {managedStream && <td className={styles.iidNum}>
@@ -320,7 +322,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: 
         ctx.font = '10px monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
-        ctx.fillText(`IID ${lane.iid}`, LABEL_W - 4, yC)
+        ctx.fillText(codeName(lane.iid), LABEL_W - 4, yC)
 
         ctx.fillStyle = lane.iid === 0 ? 'rgba(63,185,80,0.75)' : 'rgba(56,139,253,0.75)'
         for (const arrivalUs of lane.arrivals_us) {
@@ -370,7 +372,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: 
       )}
     >
       <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
-        One tick per DF11 message · 1 s grid. Click a lane to select its IID. Click again to clear it.
+        One tick per DF11 message · 1 s grid. Click a lane to select its code. Click again to clear it.
       </p>
       <label className={styles.iidNote}>
         <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show all codes ({excludeZero ? 1 : 0}–79)
