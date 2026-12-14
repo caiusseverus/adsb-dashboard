@@ -12,6 +12,7 @@ const AGREE_KM = 5
 const INK = { text: '#c9d1d9', muted: '#8b949e', grid: '#21262d', axis: '#30363d', surface: '#0d131a' }
 const FIT = '#bc8cff'
 const PLACE = '#f0883e'
+const READ_TIMEOUT_MS = 20_000 // a stalled read fails, so the next poll can try again
 
 // Reads one radar's detail, and again whenever refreshKey changes (each list poll). A refresh
 // never cancels a read still under way, or a slow read would never finish: it is skipped. Only
@@ -31,7 +32,7 @@ function useRadarDetail(radarId, refreshKey) {
     const controller = controllerRef.current
     if (!controller || controller.signal.aborted || inflightRef.current) return
     inflightRef.current = true
-    fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: controller.signal })
+    fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]) })
       .then(response => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.json()

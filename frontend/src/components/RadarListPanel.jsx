@@ -69,7 +69,8 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, v
   const [initial] = useState(() => ({ position, note: editable?.note ?? '' }))
   dirtyRef.current = position !== initial.position || note !== initial.note
   const [busy, setBusyState] = useState(false)
-  // The panel holds every other Edit while a save is under way, so its outcome always lands here.
+  // The panel holds every other Edit while a save is under way, so its outcome always lands here,
+  // and the fields and map picking are held too: what is sent is what the editor shows.
   const setBusy = value => {
     setBusyState(value)
     onBusy(value)
@@ -128,11 +129,11 @@ function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, v
       )}
       <label>
         Latitude, longitude
-        <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" />
+        <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" disabled={busy} />
       </label>
       <label>
         Name
-        <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} />
+        <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} disabled={busy} />
       </label>
       <div className={styles.editorButtons}>
         <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin for {label}</button>
@@ -510,7 +511,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
             onSelect={openOnMap}
             showSpreads={showSpreads}
             satellite={satellite}
-            onPick={editing ? pick : null}
+            onPick={editing && !saving ? pick : null}
             draft={draft}
             draftLabel={editing ? radarLabel(editing) : null}
             editingId={editingId}
