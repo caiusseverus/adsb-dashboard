@@ -526,7 +526,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>
-                  <th title="Other codes with a radar of the same period and place">Also on code</th>
+                  <th title="Other codes with a radar of the same period and place">Also on</th>
                 </tr>
               </thead>
               <tbody>
@@ -584,7 +584,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid })
                       <td className={pageStyles.monoCell}>{radar.fits}</td>
                       <td title={new Date(radar.last_seen * 1000).toLocaleString()}>{formatAgo(radar.last_seen, now)}</td>
                       <td style={{ color: PIN_COLOURS[pin.tone] }}>
-                        {pin.text}
+                        {pin.note && <span className={styles.pinNote} title={pin.note}>{pin.note}</span>}
+                        {pin.note ? ` · ${pin.measure}` : pin.measure}
                         <button
                           type="button"
                           className={styles.pinButton}

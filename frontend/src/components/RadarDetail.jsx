@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
 import { describeSync, formatAgo, formatKm, radarLabel } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
@@ -108,26 +108,31 @@ function FitScatter({ detail, ellipse }) {
   )
 }
 
-// One measure per fit over time. Hover a dot for its value.
-function FitHistory({ title, points, format, zero = false }) {
+// One measure per fit over time. Hover a dot for its value. minSpan is the narrowest value range
+// drawn, so that ticks are never finer than format can label; the line breaks across long gaps.
+function FitHistory({ title, points, format, minSpan, zero = false }) {
   const width = 360
   const height = 150
   const pad = { left: 44, right: 10, top: 10, bottom: 22 }
   if (points.length < 2) return null
   const t0 = points[0].ts
   const t1 = points[points.length - 1].ts
-  const values = points.map(point => point.value)
-  const low = zero ? Math.min(0, ...values) : Math.min(...values)
-  const high = Math.max(...values, low + 1e-9)
+  const { low, high, flat } = historyScale(points.map(point => point.value), { zero, minSpan })
   const ticks = niceTicks(low, high, 3)
   const yMin = ticks[0]
   const yMax = ticks[ticks.length - 1]
   const x = ts => pad.left + (ts - t0) / Math.max(t1 - t0, 1) * (width - pad.left - pad.right)
   const y = value => height - pad.bottom - (value - yMin) / (yMax - yMin) * (height - pad.top - pad.bottom)
-  const path = points.map((point, index) => `${index ? 'L' : 'M'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
+  const breaks = historyBreaks(points)
+  const path = points.map((point, index) => `${breaks[index] ? 'M' : 'L'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
+  const gaps = breaks.filter(Boolean).length - 1
   return (
     <figure className={styles.figure}>
-      <figcaption>{title}</figcaption>
+      <figcaption>
+        {title}
+        {flat && <span className={styles.detailMuted}> · no measurable variation</span>}
+        {gaps > 0 && <span className={styles.detailMuted}>{` · line broken at ${gaps === 1 ? 'a gap' : `${gaps} gaps`} without fits`}</span>}
+      </figcaption>
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ maxWidth: width }} role="img" aria-label={title}>
         {ticks.map(value => (
           <g key={value}>
@@ -281,19 +286,22 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
             title={`Each fit's distance from the ${reference}`}
             points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
             format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
+            minSpan={0.03}
             zero
           />
           <FitHistory
             title="Each fit's period, ppm from the median"
             points={ppm}
             format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
+            minSpan={3}
             zero
           />
         </div>
       </div>
       <p className={styles.detailMuted}>
-        Only searches that gave a usable fit reach this page, so gaps are searches that did not. The pulse figures
-        come from the bursts that fit this radar's period and no other, in the latest search.
+        Only usable fits reach this page. A gap means this radar had none then: no search ran, the search did not
+        find it, or its fit was refused; the page cannot tell which. The pulse figures come from the bursts that fit
+        this radar's period and no other, in the latest search.
       </p>
     </section>
   )

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeEllipse, describeNoSpread, describePinAgainstEllipse, describeSpacing, fitEllipse, fitSpread, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
-} from './radarDetail.js'
+import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
 
 test('says where the fitted place lies from the pin', () => {
   assert.equal(describeOffset({ east_km: 0.01, north_km: 0.02 }, 'pin'), 'on the pin')
@@ -155,4 +153,19 @@ test('the scatter also holds the fit ellipse', () => {
   const wide = { centre: { east_km: 0, north_km: 0 }, a_km: 3, b_km: 1, axisDeg: 90 }
   assert.ok(Math.abs(scatterExtentKm(base, 5, wide) - 3 * 1.15) < 1e-9)
   assert.equal(scatterExtentKm(base, 5), scatterExtentKm(base, 5, null))
+})
+
+test('a flat or nearly flat fit history gets a range its labels can show', () => {
+  assert.deepEqual(historyScale([5, 5, 5], { zero: true, minSpan: 3 }), { low: 0, high: 5, flat: true })
+  assert.deepEqual(historyScale([0, 0], { zero: true, minSpan: 3 }), { low: 0, high: 3, flat: true })
+  const near = historyScale([-0.4, 0.6], { zero: true, minSpan: 3 })
+  assert.equal(near.high - near.low, 3)
+  assert.equal(near.flat, false)
+  assert.deepEqual(historyScale([2, 10], { minSpan: 3 }), { low: 2, high: 10, flat: false })
+})
+
+test('a fit history line breaks across a long gap', () => {
+  const at = hours => ({ ts: hours * 3600, value: 1 })
+  assert.deepEqual(historyBreaks([at(0), at(0.5), at(1), at(9), at(9.5)]), [true, false, false, true, false])
+  assert.deepEqual(historyBreaks([at(0), at(1), at(2.5)]), [true, false, false], 'under 2 h is never a gap')
 })

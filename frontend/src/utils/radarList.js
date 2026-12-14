@@ -15,12 +15,15 @@ export function formatAgo(ts, now) {
   return `${Math.floor(minutes / 1440)} days ago`
 }
 
+// text is the whole description; note and measure are its two parts, so a table can shorten
+// a long pin name without losing the distance.
 export function describePin(radar) {
-  if (!radar.pin) return { text: 'No pin', tone: 'none' }
+  if (!radar.pin) return { text: 'No pin', tone: 'none', note: null, measure: 'No pin' }
   const name = radar.pin.note ? `${radar.pin.note}, ` : ''
   const tone = radar.pin.agrees && !radar.pin.fits_elsewhere ? 'good' : 'warn'
   const elsewhere = radar.pin.fits_elsewhere ? ', fits sit elsewhere' : ''
-  return { text: `${name}${formatKm(radar.pin.distance_km)} from pin${elsewhere}`, tone }
+  const measure = `${formatKm(radar.pin.distance_km)} from pin${elsewhere}`
+  return { text: `${name}${measure}`, tone, note: radar.pin.note || null, measure }
 }
 
 export function countRadars(radars) {

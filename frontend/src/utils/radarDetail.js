@@ -49,6 +49,35 @@ export function niceTicks(min, max, count = 4) {
   return ticks
 }
 
+// A fit-history chart's value range: from the values (and 0 with zero), widened to at least
+// minSpan so that a nearly flat series does not get ticks finer than its labels can show.
+// flat says the values do not vary at all.
+export function historyScale(values, { zero = false, minSpan }) {
+  const least = Math.min(...values)
+  const most = Math.max(...values)
+  let low = zero ? Math.min(0, least) : least
+  let high = zero ? Math.max(0, most) : most
+  if (high - low < minSpan) {
+    if (zero && low === 0) high = minSpan
+    else if (zero && high === 0) low = -minSpan
+    else {
+      const middle = (low + high) / 2
+      low = middle - minSpan / 2
+      high = middle + minSpan / 2
+    }
+  }
+  return { low, high, flat: most - least === 0 }
+}
+
+// Which points start a new stretch of a fit-history line: the first, and any after a gap of
+// more than 3 times the usual spacing between fits, and at least minGapS. A line drawn across
+// such a gap would suggest a measurement that was not made.
+export function historyBreaks(points, minGapS = 7200) {
+  const gaps = points.slice(1).map((point, index) => point.ts - points[index].ts)
+  const limit = Math.max(minGapS, 3 * (gaps.length ? median(gaps) : 0))
+  return points.map((point, index) => index === 0 || gaps[index - 1] > limit)
+}
+
 // --- Fingerprint: what a radar's replies look like, from the worker's latest period search.
 
 const MULTIPLE_TOLERANCE = 0.02 // a gap within 2 % of a whole number of spacings is a missed reply, not a stagger
@@ -246,7 +275,8 @@ export function fitEllipse(recent) {
 export function describeNoSpread(spreadResult) {
   switch (spreadResult.reason) {
     case 'few': return `${spreadResult.fits} recent fit${spreadResult.fits === 1 ? '' : 's'}; a spread ellipse needs ${ELLIPSE_MIN_FITS}`
-    case 'same_place': return 'The recent fits all sit within 10 m of each other'
+    // A standard deviation, not a maximum: one fit can still lie further out.
+    case 'same_place': return 'Too tight to draw: the recent fits vary by under 10 m (standard deviation) in every direction'
     case 'line': return `The recent fits lie along a line about ${formatSpreadKm(spreadResult.length_km)} long, with no measurable width`
     default: return 'The recent fits give no usable spread'
   }
