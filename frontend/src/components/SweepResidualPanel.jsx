@@ -4,6 +4,7 @@ import {
 } from 'recharts'
 import { getOperationalPeriodTriple } from '../utils/radarSync'
 import { buildSweepResiduals } from '../utils/sweepResiduals'
+import { degSuffix, describeRotation } from '../utils/rotation'
 import styles from './SweepResidualPanel.module.css'
 
 function captureModel(site, sync) {
@@ -135,13 +136,13 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync }) {
             <span>{model.periodS.toFixed(6)} s period</span>
             <span>{diagnostics.sweeps.length} sweeps · {pointCount} burst centres</span>
             {Number.isFinite(diagnostics.phaseOffsetMs) && (
-              <span>Initial timing offset {diagnostics.phaseOffsetMs.toFixed(1)} ms</span>
+              <span>Initial timing offset {diagnostics.phaseOffsetMs.toFixed(1)} ms{degSuffix(diagnostics.phaseOffsetMs, model.periodS)}</span>
             )}
             {Number.isFinite(diagnostics.periodErrorMs) && (
-              <span>Timing drift {diagnostics.periodErrorMs >= 0 ? '+' : ''}{diagnostics.periodErrorMs.toFixed(1)} ms/sweep</span>
+              <span>Timing drift {diagnostics.periodErrorMs >= 0 ? '+' : ''}{diagnostics.periodErrorMs.toFixed(1)} ms/sweep{degSuffix(diagnostics.periodErrorMs, model.periodS)}</span>
             )}
             {Number.isFinite(diagnostics.medianAbsGeometryMs) && (
-              <span>Median absolute geometry residual {diagnostics.medianAbsGeometryMs.toFixed(1)} ms</span>
+              <span>Median absolute geometry residual {diagnostics.medianAbsGeometryMs.toFixed(1)} ms{degSuffix(diagnostics.medianAbsGeometryMs, model.periodS)}</span>
             )}
             {Number.isFinite(comparisonGeometryMs) && (
               <span title="The same bursts measured from the radar's fitted place instead of its pin">Fitted place, same bursts {comparisonGeometryMs.toFixed(1)} ms</span>
@@ -151,7 +152,24 @@ function SweepResidualPanel({ frameData, site, referenceSite, sync }) {
             <ResidualPlot points={diagnostics.points} sweeps={diagnostics.sweeps} />
             <ResidualPlot geometry points={diagnostics.points} sweeps={diagnostics.sweeps} />
           </div>
-          <p className={styles.note}>Positive means late. A shared offset suggests phase error, drift suggests period error, and recurring differences by bearing suggest a geometry error.</p>
+          <p className={styles.note}>
+            Positive means late. A shared offset suggests phase error, drift suggests period error, and recurring differences by bearing suggest a geometry error.
+            {' '}{describeRotation(model.periodS)}.
+          </p>
+          <details className={styles.guide}>
+            <summary>Reading the residuals</summary>
+            <p>Patterns to look for. Each suggests a cause; none proves one.</p>
+            <table>
+              <thead><tr><th>Pattern</th><th>Possible cause</th></tr></thead>
+              <tbody>
+                <tr><td>Every sweep offset by the same amount</td><td>Phase error: the sweep's timing is shifted</td></tr>
+                <tr><td>Offset growing sweep by sweep</td><td>Period error: the turn is slightly longer or shorter than modelled</td></tr>
+                <tr><td>Two separate bands</td><td>Two radars on the code mixed together</td></tr>
+                <tr><td>Scatter widening over time</td><td>Timing losing hold, often as traffic thins</td></tr>
+                <tr><td>The same difference at the same bearing each sweep</td><td>Geometry error: the radar's place is off</td></tr>
+              </tbody>
+            </table>
+          </details>
         </>
       )}
     </section>

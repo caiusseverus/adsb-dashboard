@@ -95,6 +95,14 @@ export function describeSearch(code, overall, now) {
     lines.push('Not searched yet')
   }
   if (search.settled) lines.push('Settled: the last search found only confirmed radars, so it is searched every 3 h')
+  if (search.state === 'gathering' && minBursts && minSpan) {
+    // A search needs both enough bursts and enough time; say which is still short.
+    const short = [
+      search.bursts < minBursts && `${minBursts - search.bursts} more bursts`,
+      search.span_s < minSpan && `${Math.ceil((minSpan - search.span_s) / 60)} more min of them`,
+    ].filter(Boolean)
+    lines.push(`The next search needs ${minBursts} bursts spread over ${Math.round(minSpan / 60)} min: ${short.length ? `still ${short.join(' and ')}` : 'both met'}. Bursts come from aircraft replying to this code, so a quiet code fills slowly`)
+  }
   const title = lines.join('\n')
   switch (search.state) {
     case 'gathering':

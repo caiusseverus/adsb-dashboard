@@ -891,3 +891,31 @@
 .attentionList button:focus-visible {
   border-color: #388bfd;
 }
+
+.overviewTerms {
+  margin-top: 0.75rem;
+  font-size: var(--radar-control-text);
+  color: var(--radar-text-secondary);
+}
+
+.overviewTerms summary {
+  cursor: pointer;
+  color: #58a6ff;
+}
+
+.overviewTerms dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: 0.4rem 1.5rem;
+  margin: 0.5rem 0 0;
+}
+
+.overviewTerms dt {
+  color: var(--radar-text);
+  font-weight: 600;
+}
+
+.overviewTerms dd {
+  margin: 0;
+  line-height: 1.4;
+}

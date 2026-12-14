@@ -180,7 +180,10 @@ function downloadKml(radars) {
 // osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
 // click on one puts the pin on it. viewRef is given the map's bounds and zoom,
 // and onZoom is told each new zoom.
-function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom }) {
+// Two selections show at once: the selected code's radars are orange, and the radar open in
+// the detail panel (shown) has a white ring. A tentative radar is drawn only while it is
+// open, dashed, since its place rests on one or two fits.
+function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
@@ -261,24 +264,32 @@ function RadarMap({ radars, selectedIid, focus, onSelect, showSpreads, satellite
 
   useEffect(() => {
     layerRef.current.clearLayers()
-    for (const radar of radars) {
+    const tentative = shown && !shown.confirmed && shown.lat != null ? [shown] : []
+    for (const radar of [...radars, ...tentative]) {
       const selected = radar.iid === selectedIid
       const colour = selected ? SELECTED_COLOUR : RADAR_COLOUR
+      const dashed = !radar.confirmed
       L.circleMarker([radar.lat, radar.lon], {
-        radius: selected ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: 0.35,
+        radius: selected ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: dashed ? 0.1 : 0.35,
+        dashArray: dashed ? '3 3' : null,
       })
-        .bindTooltip(radarLabel(radar), {
+        .bindTooltip(dashed ? `${radarLabel(radar)} (tentative)` : radarLabel(radar), {
           permanent: true, direction: 'right', offset: [6, 0],
           className: selected ? `${styles.label} ${styles.labelSelected}` : styles.label,
         })
         .on('click', () => select(radar))
         .addTo(layerRef.current)
+      if (shown && radar.id === shown.id) {
+        L.circleMarker([radar.lat, radar.lon], {
+          radius: 13, color: PIN_RING, weight: 2, fill: false, interactive: false, dashArray: dashed ? '3 3' : null,
+        }).addTo(layerRef.current)
+      }
     }
     if (!fittedRef.current && radars.length > 0) {
       mapRef.current.fitBounds(radars.map(radar => [radar.lat, radar.lon]), { padding: [30, 30], maxZoom: 9 })
       fittedRef.current = true
     }
-  }, [radars, selectedIid, select])
+  }, [radars, shown, selectedIid, select])
 
   // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
   useEffect(() => {
@@ -449,7 +460,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
             Every radar found, including several sharing one code. Places come from the site fit. Each code's timing
             follows the radar whose period matches the code's, and measures from its pin, else its place; the
             fitted place wins over a pin only when the fits sit clearly elsewhere. That radar's place is the code's.
-            Click a radar for its fits against its pin.
+            Click a radar for its fits against its pin. On the map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
@@ -486,7 +497,11 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
             </button>
             {osm.status !== 'idle' && (
               <>
-                <span className={osm.status === 'error' ? styles.osmError : styles.osmText} role="status">
+                <span
+                  className={osm.status === 'error' ? styles.osmError : styles.osmText}
+                  role="status"
+                  title={osm.status === 'done' ? 'Shown until the next search, Clear or a page reload; not saved' : undefined}
+                >
                   {osm.status === 'done' && osm.features.length > 0 && <OsmKey counts={countFeatures(osm.features)} />}
                   {osm.text}
                 </span>
@@ -520,6 +535,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
           )}
           <RadarMap
             radars={radars.filter(radar => radar.confirmed)}
+            shown={detailId == null ? null : radars.find(radar => radar.id === detailId) ?? null}
             selectedIid={selectedIid}
             focus={focus}
             onSelect={openOnMap}

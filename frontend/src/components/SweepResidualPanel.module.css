@@ -70,3 +70,25 @@
 .note {
   margin-bottom: 0;
 }
+
+.guide {
+  margin-top: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.guide summary {
+  cursor: pointer;
+  color: #58a6ff;
+}
+
+.guide table {
+  border-collapse: collapse;
+  margin-top: 0.4rem;
+}
+
+.guide th,
+.guide td {
+  padding: 0.2rem 0.75rem 0.2rem 0;
+  text-align: left;
+  vertical-align: top;
+}

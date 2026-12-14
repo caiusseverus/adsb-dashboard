@@ -52,6 +52,11 @@ test('says where the radar search stands on a code', () => {
   assert.equal(describeSearch(search({ state: 'gathering', bursts: 410 }), overall, now).text, 'Gathering 410 / 1000')
   assert.equal(describeSearch(search({ state: 'gathering', bursts: 2400, span_s: 250 }), overall, now).text, 'Gathering · 4 of 10 min')
   assert.equal(describeSearch(search({ state: 'gathering', bursts: 410 }), null, now).text, 'Gathering 410')
+  // The tooltip names whichever need is still short: bursts, time, or both.
+  const need = fields => describeSearch(search({ state: 'gathering', ...fields }), overall, now).title.split('\n').at(-1)
+  assert.match(need({ bursts: 410, span_s: 900 }), /^The next search needs 1000 bursts spread over 10 min: still 590 more bursts\./)
+  assert.match(need({ bursts: 2400, span_s: 250 }), /: still 6 more min of them\./)
+  assert.match(need({ bursts: 410, span_s: 250 }), /: still 590 more bursts and 6 more min of them\./)
   assert.equal(describeSearch(search({ state: 'due', place: 3 }), overall, now).text, 'Queued #3')
   assert.equal(describeSearch(search({ state: 'searching' }), overall, now).text, 'Searching')
   assert.equal(describeSearch(search({ state: 'fitting', pending_fits: 2 }), overall, now).text, 'Fitting · 2 left')

@@ -13,6 +13,24 @@ function Stat({ value, label, children }) {
   )
 }
 
+// Plain-English meanings of the words the radar page uses.
+const TERMS = [
+  ['Code (IID)', 'The interrogator identifier: the II or SI code a Mode S radar puts in its interrogations, which aircraft echo in their DF11 replies. Several radars can share one code.'],
+  ['ICAO address', "An aircraft's 24-bit address, shown in hex."],
+  ['Burst', "A run of one aircraft's replies close together: the radar's beam passing over it."],
+  ['Period', 'The time a radar takes for one full turn, in seconds.'],
+  ['Phase', 'Where in its turn a radar is: which way its beam points at a given moment.'],
+  ['Sync', "A radar's timing model: its period and phase, checked against the replies it draws. Locked: recent replies agree. Holding: no fresh agreement, so the last good model carries on. Acquiring: a model that does not yet agree."],
+  ['Fit', "One estimate of a radar's place and period from the site search, made from bursts collected over a span of time."],
+  ['Fitted place', "The median latitude and median longitude of a radar's recent usable fits."],
+  ['Spread', 'The median distance of the recent fits from the fitted place: half lie within it.'],
+  ['Pin', 'Where the radar was found on satellite imagery, set by hand. It is the reference the fits are checked against.'],
+  ['Timing reference', "The place a code's timing measures from: the pin of the radar it follows, or that radar's fitted place if it has no pin or its fits sit clearly elsewhere."],
+  ['Tentative', 'A radar with only one or two usable fits so far. It is confirmed at its third.'],
+  ['Residual', 'The difference between when a reply came and when the timing model expected it. 1 ms is a fraction of a degree of the sweep.'],
+  ['ppm', 'Parts per million: 1 ppm of a 4.8 s period is about 5 µs.'],
+]
+
 // The page's overview: what is heard, what is found and how it is tracked, and the few radars
 // that need a look. onOpenRadar opens one in the Radars panel.
 export default function RadarOverview({ onOpenRadar }) {
@@ -68,6 +86,17 @@ export default function RadarOverview({ onOpenRadar }) {
           ))}
         </ul>
       )}
+      <details className={pageStyles.overviewTerms}>
+        <summary>Terms used on this page</summary>
+        <dl>
+          {TERMS.map(([term, meaning]) => (
+            <div key={term}>
+              <dt>{term}</dt>
+              <dd>{meaning}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
     </section>
   )
 }
