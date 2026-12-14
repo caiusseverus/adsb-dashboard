@@ -98,6 +98,7 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 		if ev.atUS >= nextAnalysis {
 			e.analyseAllIIDs()
 			e.analyseLanes(rcclock.Now())
+			e.analyseEqualLanes(rcclock.Now())
 			nextAnalysis += 1e6
 		}
 	}
@@ -411,6 +412,7 @@ func TestALaneStartsOnACodeWhoseOwnRadarHasNoPhase(t *testing.T) {
 		if ev.atUS >= nextAnalysis {
 			e.analyseAllIIDs()
 			e.analyseLanes(rcclock.Now())
+			e.analyseEqualLanes(rcclock.Now())
 			nextAnalysis += 1e6
 		}
 	}

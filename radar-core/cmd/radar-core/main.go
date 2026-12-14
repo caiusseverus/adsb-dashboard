@@ -206,13 +206,17 @@ type engine struct {
 	accumulators               map[uint8]*frame.Accumulator // per IID; mutation guarded by burstMu
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
-	fitOrigins                 map[uint8]fitOrigin          // guarded by burstMu
-	fitOriginSeq               uint64                       // guarded by burstMu
-	radarLists                 map[uint8][]listedRadar      // per code, from the backend; guarded by burstMu
-	lanes                      map[uint8][]*radarLane       // per code, see lanes.go; guarded by burstMu
-	laneStates                 map[*iid.IIDState]*radarLane // every lane by its state; guarded by burstMu
-	lanesLogged                time.Time                    // guarded by burstMu
-	revisions                  map[uint8]uint32             // monotonic IID_STATE revision counter
+	fitOrigins                 map[uint8]fitOrigin             // guarded by burstMu
+	fitOriginSeq               uint64                          // guarded by burstMu
+	radarLists                 map[uint8][]listedRadar         // per code, from the backend; guarded by burstMu
+	lanes                      map[uint8][]*radarLane          // per code, see lanes.go; guarded by burstMu
+	laneStates                 map[*iid.IIDState]*radarLane    // every lane by its state; guarded by burstMu
+	lanesLogged                time.Time                       // guarded by burstMu
+	equalLanesOn               bool                            // the equal-lane shadow, see equal_lanes.go
+	equalLanes                 map[uint8][]*radarLane          // per code; guarded by burstMu
+	equalCounts                map[*radarLane]*equalLaneCounts // guarded by burstMu
+	equalLogged                time.Time                       // guarded by burstMu
+	revisions                  map[uint8]uint32                // monotonic IID_STATE revision counter
 	hysteresis                 map[uint8]goHysteresisDiagnostics
 	positions                  *iid.PositionCache // global ADS-B position cache (thread-safe)
 	exports                    *rcexport.Store
@@ -282,6 +286,9 @@ func newEngine() *engine {
 		radarLists:                 map[uint8][]listedRadar{},
 		lanes:                      map[uint8][]*radarLane{},
 		laneStates:                 map[*iid.IIDState]*radarLane{},
+		equalLanesOn:               equalLanesEnabled(),
+		equalLanes:                 map[uint8][]*radarLane{},
+		equalCounts:                map[*radarLane]*equalLaneCounts{},
 		sorter:                     sorter,
 		revisions:                  make(map[uint8]uint32),
 		hysteresis:                 make(map[uint8]goHysteresisDiagnostics),
@@ -507,6 +514,9 @@ func (e *engine) processFiredBursts(
 		tBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
+		if e.equalLanesOn {
+			e.routeEqual(s.IID, f, activeAircraft)
+		}
 		verdict, matchedPeriodS := burstUnknown, 0.0
 		if e.sorter != nil {
 			verdict, matchedPeriodS = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
@@ -3039,6 +3049,7 @@ func (e *engine) runRotationTicker(stop <-chan struct{}) {
 		case <-ticker.C:
 			e.analyseAllIIDs()
 			e.analyseLanes(time.Now())
+			e.analyseEqualLanes(time.Now())
 		}
 	}
 }

@@ -1,0 +1,173 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+)
+
+// equalLaneSynced fails unless the code's equal lane for radar id is usable at
+// the radar's period.
+func equalLaneSynced(t *testing.T, e *engine, id int64, r laneRadar) *radarLane {
+	t.Helper()
+	for _, lane := range e.equalLanes[7] {
+		if lane.radar.id != id {
+			continue
+		}
+		_, usable, periodS, _, _, _, residual, _, nFrames, _, _ := lane.state.SyncProtocolSnapshot()
+		counts := e.equalCounts[lane]
+		t.Logf("radar %d: %d bursts (%d sorted, %d sole, %d gated, %d seeded), usable %v, %d frames, residual %v",
+			id, lane.bursts, counts.sorted, counts.sole, lane.gated, lane.seeded, usable, nFrames, deref(residual))
+		if !usable || periodS == nil || math.Abs(*periodS-r.periodS) > 0.002 {
+			t.Fatalf("radar %d's equal lane not synced at %.1f s: usable %v, period %v", id, r.periodS, usable, periodS)
+		}
+		return lane
+	}
+	t.Fatalf("radar %d has no equal lane: %+v", id, e.equalLanes[7])
+	return nil
+}
+
+func deref(v *float32) float32 {
+	if v == nil {
+		return float32(math.NaN())
+	}
+	return *v
+}
+
+func TestEqualLanesSyncEveryRadarOnASharedCode(t *testing.T) {
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	e := playTwoRadars(t, 600, true)
+	if len(e.equalLanes[7]) != 2 {
+		t.Fatalf("want an equal lane for each listed radar, the code's own included: %+v", e.equalLanes[7])
+	}
+	own := equalLaneSynced(t, e, 1, laneMain)
+	other := equalLaneSynced(t, e, 2, laneOther)
+	if e.equalCounts[own].sorted == 0 || e.equalCounts[other].sorted == 0 {
+		t.Fatal("with both radars' pulse patterns known, bursts are sorted to each")
+	}
+}
+
+func TestEqualLanesSyncByPhaseWithoutPulsePatterns(t *testing.T) {
+	// Radars spaced too alike to tell apart: only the phase gate and seeding
+	// can share their bursts out.
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	e := playRadars(t, 900, true, false)
+	equalLaneSynced(t, e, 1, laneMain)
+	equalLaneSynced(t, e, 2, laneOther)
+}
+
+func TestEqualLanesLeaveEverythingElseAsItWas(t *testing.T) {
+	type out struct {
+		frames, records, emitted, laneBursts uint64
+		sync, laneSync                       [3]float64
+	}
+	read := func(e *engine) out {
+		_, _, periodS, epochUS, offset, _, _, _, nFrames, _, _ := e.states[7].SyncProtocolSnapshot()
+		o := out{frames: e.framesEmitted.Load(), records: uint64(e.states[7].BurstRecordCount()), emitted: uint64(nFrames)}
+		if periodS != nil {
+			o.sync = [3]float64{*periodS, *epochUS, *offset}
+		}
+		lane := e.lanes[7][0]
+		o.laneBursts = lane.bursts
+		if _, _, p, ep, off, _, _, _, _, _, _ := lane.state.SyncProtocolSnapshot(); p != nil {
+			o.laneSync = [3]float64{*p, *ep, *off}
+		}
+		return o
+	}
+	off := playTwoRadars(t, 300, true)
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	on := playTwoRadars(t, 300, true)
+	if len(off.equalLanes) != 0 || len(on.equalLanes[7]) != 2 {
+		t.Fatal("equal lanes only when switched on")
+	}
+	if a, b := read(off), read(on); a != b {
+		t.Fatalf("the code's own sync or its lanes changed with equal lanes:\noff %+v\non  %+v", a, b)
+	}
+}
+
+func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
+	// As SI-59 and SI-62 on dev (2026-12-14): the code's own period matches
+	// none of its radars. Its one radar's equal lane takes every burst.
+	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
+	t.Cleanup(rcclock.Set(clock))
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	e.restoreVerifiedModel(&protocol.ConfigUpdate{
+		Key:   "IID_VERIFIED_MODEL:7",
+		Value: map[string]interface{}{"base_period_s": 3.6, "verified_period_s": 3.6},
+	})
+	r := laneOther
+	sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{
+		"radars": []interface{}{map[string]interface{}{"id": 2, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}},
+	})
+	const aircraft, seconds = 10, 600.0
+	type event struct {
+		atUS float64
+		icao uint32
+	}
+	var events []event
+	for turn := 0; float64(turn)*r.periodS < seconds; turn++ {
+		for a := range aircraft {
+			bearing := (float64(a) + 0.5) * 2 * math.Pi / aircraft
+			atUS := 1000e6 + (float64(turn)+bearingDeg(r.lat, r.lon, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing))/360)*r.periodS*1e6
+			for reply := range 4 {
+				events = append(events, event{atUS + float64(reply)*r.gapUS, uint32(0xA00001 + a)})
+			}
+		}
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].atUS < events[j].atUS })
+	lastUS, nextAnalysis := events[0].atUS, events[0].atUS+1e6
+	for _, ev := range events {
+		clock.Advance(time.Duration(ev.atUS-lastUS) * time.Microsecond)
+		lastUS = ev.atUS
+		bearing := (float64(ev.icao-0xA00001) + 0.5) * 2 * math.Pi / aircraft
+		e.positions.Update(ev.icao, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing), nil, float64(rcclock.Now().UnixNano())/1e9)
+		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
+		if ev.atUS >= nextAnalysis {
+			e.analyseAllIIDs()
+			e.analyseEqualLanes(rcclock.Now())
+			nextAnalysis += 1e6
+		}
+	}
+	lane := equalLaneSynced(t, e, 2, r)
+	if e.equalCounts[lane].sole == 0 {
+		t.Fatal("the code's only lane takes the bursts no pattern sorts")
+	}
+}
+
+func TestEqualLanesAreLoggedNotSent(t *testing.T) {
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	e := playTwoRadars(t, 300, true)
+	path := filepath.Join(t.TempDir(), "site-fit.ndjson")
+	e.siteFamilies = newFamilyShadow(path, "1", nil)
+	e.equalLogged = time.Time{}
+	e.analyseEqualLanes(rcclock.Now())
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]laneRecord{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var r laneRecord
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Kind != "equal_lane" {
+			t.Fatalf("only equal lanes logged here: %+v", r)
+		}
+		got[r.Radar] = r
+	}
+	if len(got) != 2 || !got[1].Timing || got[2].Timing || got[1].Bursts == 0 || got[2].Bursts == 0 {
+		t.Fatalf("want both radars, the code's own marked: %+v", got)
+	}
+}

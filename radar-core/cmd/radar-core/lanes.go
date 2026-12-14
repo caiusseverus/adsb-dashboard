@@ -62,6 +62,7 @@ func mainRadar(radars []listedRadar, basePeriodS float64) int {
 // whose radar moves 1 km or more gets the new place and loses its phase, as
 // the main lane does. The caller holds burstMu.
 func (e *engine) reconcileLanes(iidNum uint8) {
+	defer e.reconcileEqualLanes(iidNum)
 	e.mapMu.RLock()
 	s := e.states[iidNum]
 	e.mapMu.RUnlock()
@@ -364,6 +365,9 @@ type laneRecord struct {
 	Bursts         uint64   `json:"bursts,omitempty"` // fed to a lane since it opened
 	Gated          uint64   `json:"gated,omitempty"`  // of bursts, by its phase gate
 	Seeded         uint64   `json:"seeded,omitempty"` // of bursts, ruled out by the code's own radar
+	Sorted         uint64   `json:"sorted,omitempty"` // equal lanes: of bursts, by pulse pattern
+	Sole           uint64   `json:"sole,omitempty"`   // equal lanes: of bursts, as the code's only lane
+	Timing         bool     `json:"timing,omitempty"` // equal lanes: the radar the code's own sync follows today
 	Records        int      `json:"records"`          // bursts the state holds now
 	Frames         uint64   `json:"frames"`
 	Sync           bool     `json:"sync"`
