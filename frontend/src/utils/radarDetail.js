@@ -21,11 +21,12 @@ export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
 
 // The evidence for a radar's place, in a line: how many fits over how long, how tightly they
 // agree, how far the fitted place is from the pin, and whether the newer fits moved away from the
-// older ones. The two halves' medians are compared and their separation always given; it is
-// called beyond the spread (the median distance of the fits from the fitted place) only when it
-// is, which their own scatter rarely makes it. Below that the line says so, not "no shift".
+// older ones. The two halves' medians are compared and their separation given, and said to be
+// within or beyond the spread (the median distance of the fits from the fitted place) by that
+// spread alone; with no spread there is no comparison. Under SHIFT_FLOOR_KM the separation is
+// below what is worth reporting, and the line says so in those words.
 export const SHIFT_MIN_FITS = 6
-const SHIFT_MIN_KM = 0.1
+const SHIFT_FLOOR_KM = 0.05
 
 function compass(east, north) {
   return COMPASS[Math.round(((Math.atan2(east, north) * 180 / Math.PI + 360) % 360) / 45) % 8]
@@ -49,11 +50,12 @@ export function describeFitEvidence(detail) {
     const [oldEast, oldNorth] = centre(fits.slice(0, half))
     const [newEast, newNorth] = centre(fits.slice(fits.length - half))
     const shift = Math.hypot(newEast - oldEast, newNorth - oldNorth)
-    if (shift < SHIFT_MIN_KM / 2) {
-      parts.push('the newer half of the fits sits where the older half does')
+    if (shift < SHIFT_FLOOR_KM) {
+      parts.push(`the newer and older halves of the fits are less than ${formatKmShort(SHIFT_FLOOR_KM)} apart`)
     } else {
       const where = `the newer half of the fits sits ${formatKmShort(shift)} ${compass(newEast - oldEast, newNorth - oldNorth)} of the older half`
-      parts.push(shift > Math.max(detail.spread_km ?? 0, SHIFT_MIN_KM) ? `${where}, beyond their spread` : `${where}, within their spread`)
+      const spread = detail.spread_km
+      parts.push(spread == null ? where : `${where}, ${shift > spread ? 'beyond' : 'within'} their spread`)
     }
   }
   return parts

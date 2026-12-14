@@ -181,7 +181,7 @@ test('the evidence line counts the fits, their spread, the pin and any shift', (
   const steady = [0, 1, 2, 3, 4, 5, 6, 7].map(h => fit(h, h % 2 ? 0.05 : -0.05))
   assert.deepEqual(
     describeFitEvidence({ recent: steady, spread_km: 0.06, pin: { distance_km: 0.13 } }),
-    ['8 recent fits over 7 h', 'half within 60 m of the fitted place', 'fitted place 130 m from the pin', 'the newer half of the fits sits where the older half does'],
+    ['8 recent fits over 7 h', 'half within 60 m of the fitted place', 'fitted place 130 m from the pin', 'the newer and older halves of the fits are less than 50 m apart'],
   )
   const moved = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 0, 0.8)))
   assert.equal(describeFitEvidence({ recent: moved, spread_km: 0.4, pin: null })[2], 'the newer half of the fits sits 800 m N of the older half, beyond their spread')
@@ -190,4 +190,14 @@ test('the evidence line counts the fits, their spread, the pin and any shift', (
   assert.deepEqual(describeFitEvidence({ recent: [fit(0, 0)], spread_km: null, pin: null }), ['1 recent fit'])
   assert.equal(describeFitEvidence({ recent: steady.slice(0, 5), spread_km: 0.06, pin: null }).length, 2, 'too few fits to compare halves')
   assert.deepEqual(describeFitEvidence({ recent: [], spread_km: null, pin: null }), [])
+})
+
+test('the evidence line compares the halves with the measured spread alone', () => {
+  // Six fits in time order: three at the origin, then three `east` km east, so the halves sit `east` apart.
+  const halves = east => [0, 1, 2, 3, 4, 5].map(h => ({ ts: h * 3600, east_km: h < 3 ? 0 : east, north_km: 0 }))
+  const shift = (east, spread) => describeFitEvidence({ recent: halves(east), spread_km: spread, pin: null }).at(-1)
+  assert.equal(shift(0.04, 0.02), 'the newer and older halves of the fits are less than 50 m apart', 'under the floor, said as such')
+  assert.equal(shift(0.08, 0.04), 'the newer half of the fits sits 80 m E of the older half, beyond their spread')
+  assert.equal(shift(0.1, 0.1), 'the newer half of the fits sits 100 m E of the older half, within their spread', 'equal is within')
+  assert.equal(shift(0.08, null), 'the newer half of the fits sits 80 m E of the older half', 'no spread, no comparison')
 })
