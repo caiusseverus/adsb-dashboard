@@ -57,9 +57,10 @@ export function shiftEllipse(ellipse, east, north) {
 }
 
 // The map tooltip's lines, as plain text.
-export function spreadTooltipLines(radar, spread) {
+export function spreadTooltipLines(radar, spread, from = null) {
   const name = radar.pin?.note ? ` · ${radar.pin.note}` : ''
   const lines = [`Radar ${radarLabel(radar)}${name}`]
+  if (from) lines.push(from.text)
   if (spread.ellipse) lines.push(describeEllipse(spread.ellipse))
   if (spread.pin) lines.push(spread.pin.text)
   return lines

@@ -67,13 +67,13 @@ test('a pin note in the map tooltip is text, never markup', () => {
   const note = '<img src=x onerror="alert(1)"> & <b>Lowther</b>'
   const r = radar({ pin: { ...offsetToLatLon(55.37, -3.74, 3, 0), note } })
   const lines = spreadTooltipLines(r, radarSpread(r))
-  assert.equal(lines[0], `Radar 60-2 · ${note}`)
+  assert.equal(lines[0], `Radar SI-44/2 · ${note}`)
   assert.match(lines[1], /^\d+ of 20 fits within/)
   assert.match(lines[2], /^pin outside/)
   const node = textTooltip(lines, fakeDocument)
   assert.equal(node.tag, 'div')
   assert.deepEqual(node.children.map(child => child.tag ?? 'text'), ['text', 'br', 'text', 'br', 'text'])
-  assert.equal(node.children[0].text, `Radar 60-2 · ${note}`, 'the note goes in as a text node, unchanged')
+  assert.equal(node.children[0].text, `Radar SI-44/2 · ${note}`, 'the note goes in as a text node, unchanged')
 })
 
 test('the KML holds every confirmed radar, pins furthest outside their spread first', () => {
@@ -87,9 +87,9 @@ test('the KML holds every confirmed radar, pins furthest outside their spread fi
   assert.match(kml, /^<\?xml version="1.0" encoding="UTF-8"\?>\n<kml xmlns="http:\/\/www.opengis.net\/kml\/2.2">/)
   const folders = [...kml.matchAll(/<Folder><name>([^<]*)<\/name><open>/g)].map(m => m[1])
   assert.deepEqual(folders, ['Pin outside the fit spread', 'Radars', 'No spread ellipse'])
-  assert.ok(kml.indexOf('60-5 · Far off') < kml.indexOf('60-2 · Off &lt;to&gt; the side'), 'furthest out first')
-  assert.ok(kml.indexOf('60-2 · Off &lt;to&gt; the side') < kml.indexOf('60-1 · Inside &amp; fine'))
-  assert.ok(!kml.includes('60-4'), 'tentative radars are left out')
+  assert.ok(kml.indexOf('SI-44/5 · Far off') < kml.indexOf('SI-44/2 · Off &lt;to&gt; the side'), 'furthest out first')
+  assert.ok(kml.indexOf('SI-44/2 · Off &lt;to&gt; the side') < kml.indexOf('SI-44/1 · Inside &amp; fine'))
+  assert.ok(!kml.includes('SI-44/4'), 'tentative radars are left out')
   assert.equal((kml.match(/<Polygon>/g) ?? []).length, 3)
   assert.equal((kml.match(/<styleUrl>#spreadOutside</g) ?? []).length, 2)
   const ring = kml.match(/<LinearRing><coordinates>([^<]*)</)[1].split(' ')

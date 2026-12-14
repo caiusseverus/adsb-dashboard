@@ -1,4 +1,5 @@
 import { formatKm, radarLabel } from './radarList.js'
+import { codeName } from './codeName.js'
 
 // The words for the radar change history (backend radar/history.py). Events hold figures, so
 // the wording here can change without rewriting history.
@@ -33,7 +34,7 @@ function describePin({ old, new: now, moved_km: moved }) {
 // Who the event is about, as the list labels it: a radar, a code, or nothing (a restart).
 export function eventSubject(event) {
   if (event.radar_id == null) return null
-  if (event.number == null) return `${event.iid} (tentative)`
+  if (event.number == null) return `${codeName(event.iid)} (tentative)`
   return radarLabel(event)
 }
 
@@ -59,7 +60,7 @@ export function describeEvent(event) {
     case 'fitting_again':
       return d.quiet_s != null ? `Fitting again after ${duration(d.quiet_s)} without a usable fit.` : 'Fitting again.'
     case 'timing_switch':
-      return `Code ${event.iid}'s timing now follows this radar${d.from_number != null ? `, not ${event.iid}-${d.from_number}` : ''}.`
+      return `Code ${codeName(event.iid)}'s timing now follows this radar${d.from_number != null ? `, not ${radarLabel({ iid: event.iid, number: d.from_number })}` : ''}.`
     default:
       return event.kind
   }

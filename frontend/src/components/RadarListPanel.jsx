@@ -6,9 +6,10 @@ import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { codeName } from '../utils/codeName'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_COLOUR = '#bc8cff'
@@ -183,7 +184,9 @@ function downloadKml(radars) {
 // Two selections show at once: the selected code's radars are orange, and the radar open in
 // the detail panel (shown) has a white ring. A tentative radar is drawn only while it is
 // open, dashed, since its place rests on one or two fits.
-function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom }) {
+// receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
+// fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
+function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
@@ -202,6 +205,7 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
   const mapDivRef = useCallback(node => {
     if (node) {
       const map = L.map(node, { center: [51, 2], zoom: 5 })
+      L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map)
       spreadLayerRef.current = L.layerGroup().addTo(map)
       layerRef.current = L.layerGroup().addTo(map)
       osmLayerRef.current = L.layerGroup().addTo(map)
@@ -256,11 +260,11 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
       L.polygon(spread.outline.map(p => [p.lat, p.lon]), {
         color: colour, weight: outside ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
       })
-        .bindTooltip(textTooltip(spreadTooltipLines(radar, spread)), { sticky: true })
+        .bindTooltip(textTooltip(spreadTooltipLines(radar, spread, fromReceiver(receiver, radar.place?.lat ?? radar.lat, radar.place?.lon ?? radar.lon))), { sticky: true })
         .on('click', () => select(radar))
         .addTo(spreadLayerRef.current)
     }
-  }, [radars, selectedIid, select, showSpreads, editingId])
+  }, [radars, selectedIid, select, showSpreads, editingId, receiver])
 
   useEffect(() => {
     layerRef.current.clearLayers()
@@ -305,6 +309,12 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
       if (mapRef.current === map) map.setView(before.center, before.zoom)
     }
   }, [onPick])
+
+  useEffect(() => {
+    const points = fitRequest?.points ?? []
+    if (points.length === 0) return
+    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: 9 })
+  }, [fitRequest])
 
   useEffect(() => {
     if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), focus.zoom ?? 8))
@@ -361,10 +371,11 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
 
 // openRequest ({ id }, a new object each time) opens that radar as a click on its row would,
 // and brings the panel into view: the overview's links use it.
-export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, openRequest = null }) {
+export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, openRequest = null, receiverPosition = null }) {
   const { radars, failed, reload } = useRadars()
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
+  const [fitRequest, setFitRequest] = useState(null)
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
@@ -508,6 +519,28 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                 <button type="button" className={pageStyles.actionButton} onClick={osm.clear}>Clear</button>
               </>
             )}
+            {(() => {
+              // Confirmed radars only: tentative ones are not drawn unless open.
+              const confirmed = radars.filter(radar => radar.confirmed)
+              const onCode = confirmed.filter(radar => radar.iid === selectedIid)
+              const fit = list => setFitRequest(previous => ({ points: list.map(radar => [radar.lat, radar.lon]), n: (previous?.n ?? 0) + 1 }))
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={pageStyles.actionButton}
+                    disabled={onCode.length === 0}
+                    onClick={() => fit(onCode)}
+                    title={selectedIid == null ? 'Select a code to show its radars' : onCode.length === 0 ? `Code ${codeName(selectedIid)} has no confirmed radar` : `Zoom to the ${onCode.length} confirmed radar${onCode.length === 1 ? '' : 's'} on code ${codeName(selectedIid)}`}
+                  >
+                    {selectedIid == null ? 'Fit to code' : `Fit to ${codeName(selectedIid)}`}
+                  </button>
+                  <button type="button" className={pageStyles.actionButton} onClick={() => fit(confirmed)} title="Zoom out to every confirmed radar">
+                    Show all radars
+                  </button>
+                </>
+              )
+            })()}
             <button
               type="button"
               className={pageStyles.actionButton}
@@ -548,6 +581,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
             osmFeatures={osm.features}
             viewRef={viewRef}
             onZoom={setMapZoom}
+            receiver={receiverPosition}
+            fitRequest={fitRequest}
           />
           {(() => {
             // A radar on a code without live timing cannot become the code shown below.
@@ -555,7 +590,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
             if (!shown || selectedIid == null || shown.iid === selectedIid || activeIids.has(shown.iid)) return null
             return (
               <div className={styles.editorWarning} role="status">
-                {`Code ${shown.iid} has no live timing state, so the timing overview below still shows code ${selectedIid}.`}
+                {`Code ${codeName(shown.iid)} has no live timing state, so the timing overview below still shows code ${codeName(selectedIid)}.`}
               </div>
             )
           })()}
@@ -564,6 +599,10 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
               key={`detail-${detailId}`}
               radarId={detailId}
               refreshKey={radars}
+              from={(() => {
+                const radar = radars.find(item => item.id === detailId)
+                return radar ? fromReceiver(receiverPosition, radar.place?.lat ?? radar.lat, radar.place?.lon ?? radar.lon) : null
+              })()}
               onClose={() => setDetailId(null)}
               onEditPin={editingId === detailId || saving ? null : () => {
                 const radar = radars.find(item => item.id === detailId)
@@ -618,7 +657,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                           <span
                             className={pageStyles.statusBadge}
                             style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
-                            title={`Code ${radar.iid}'s timing follows this radar and measures from ${timingReference(radar).text}`}
+                            title={`Code ${codeName(radar.iid)}'s timing follows this radar and measures from ${timingReference(radar).text}`}
                           >
                             Timing
                           </span>

@@ -9,6 +9,7 @@ import { describeEvent, formatEventTime } from '../utils/radarHistory'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { codeName } from '../utils/codeName'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const AGREE_KM = 5
@@ -231,7 +232,8 @@ function Fingerprint({ fp, now }) {
   )
 }
 
-export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin }) {
+// from: its distance and bearing from the receiver (fromReceiver), or null.
+export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, from = null }) {
   const { detail, failed, loadedAt } = useRadarDetail(radarId, refreshKey)
   if (failed && !detail) {
     return <div className={styles.error} role="status">This radar's detail could not be loaded. It is tried again when the list of radars next refreshes.</div>
@@ -255,7 +257,8 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
           <strong>Radar {radarLabel(detail)}</strong>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
-            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? `, code ${detail.iid}'s timing follows it` : ''}
+            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? `, code ${codeName(detail.iid)}'s timing follows it` : ''}
+            {from ? ` · ${from.text}` : ''}
           </span>
         </div>
         <div className={styles.editorButtons}>
@@ -274,7 +277,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
       )}
       {(() => {
         const evidence = describeFitEvidence(detail)
-        const timing = detail.timing ? `Code ${detail.iid}'s timing measures from ${timingReference(detail).text}.` : `Code ${detail.iid}'s timing does not follow this radar.`
+        const timing = detail.timing ? `Code ${codeName(detail.iid)}'s timing measures from ${timingReference(detail).text}.` : `Code ${codeName(detail.iid)}'s timing does not follow this radar.`
         return (
           <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from the fitted place: half lie within it">
             {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}

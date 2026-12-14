@@ -21,7 +21,7 @@ test('says how many pins agree with their radars and flags those that do not', (
 
 test('names the radar the timing follows and formats rates', () => {
   assert.equal(timingFollows(code()), null)
-  assert.equal(timingFollows(code({ timing_follows: { id: 9, number: 2 } })), '14-2')
+  assert.equal(timingFollows(code({ timing_follows: { id: 9, number: 2 } })), 'II-14/2')
   assert.equal(formatRate(null), '—')
   assert.equal(formatRate(12.345), '12.3')
   assert.equal(formatRate(1234.5), '1235')
@@ -83,7 +83,7 @@ test('shows each found radar\'s sync, else the code\'s own', () => {
     radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
   }))
   assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 · Synced', 'good'], ['2 · Holdover', 'warn']])
-  assert.match(two[1].title, /^Radar 14-2: .*Code timing follows this radar$/)
+  assert.match(two[1].title, /^Radar II-14\/2: .*Code timing follows this radar$/)
   assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
 
@@ -108,7 +108,7 @@ test('badges carry the pin name and the evidence behind the state', () => {
     timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }, { id: 10, number: 3, state: 'none' }],
   }), radars)
   assert.deepEqual(badges.map(b => b.label), ['1 RAF Lakenheath · Synced', '2 Reims-Champagne… · Holdover', '3 · None'])
-  assert.equal(badges[1].title, 'Radar 14-2 (Reims-Champagne Air Base (suspected position)): coasting on its last good timing. 4 of 100 frames agreed, 201 bursts held')
+  assert.equal(badges[1].title, 'Radar II-14/2 (Reims-Champagne Air Base (suspected position)): coasting on its last good timing. 4 of 100 frames agreed, 201 bursts held')
 })
 
 test('pin notes cut to a short name', () => {

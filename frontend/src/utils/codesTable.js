@@ -1,3 +1,5 @@
+import { radarLabel } from './radarList.js'
+
 // The codes table: what each code hears, which radars it has, and the state of its timing.
 // A code has no place of its own; its radars have.
 
@@ -63,7 +65,7 @@ export function describeRadarSyncs(code, radars = []) {
   const byId = new Map(radars.map(radar => [radar.id, radar]))
   return syncs.map(sync => {
     const state = TIMING[sync.state] ?? TIMING.none
-    const name = sync.number == null ? `${code.iid}` : `${code.iid}-${sync.number}`
+    const name = radarLabel({ iid: code.iid, number: sync.number })
     const radar = byId.get(sync.id)
     const pinName = shortName(radar?.pin?.note)
     const lane = radar?.sync
@@ -98,7 +100,7 @@ export function splitCodes(codes, selectedIid) {
 export function timingFollows(code) {
   const radar = code.timing_follows
   if (!radar) return null
-  return radar.number == null ? `${code.iid}` : `${code.iid}-${radar.number}`
+  return radarLabel({ iid: code.iid, number: radar.number })
 }
 
 // Each found radar's pulse spacing: radars on one code differ here.

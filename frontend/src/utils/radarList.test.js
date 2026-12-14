@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
+import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
-  assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
-  assert.equal(radarLabel({ iid: 14, number: null }), '14')
+  assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
+  assert.equal(radarLabel({ iid: 14, number: null }), 'II-14')
 })
 
 test('formats distances and ages', () => {
@@ -61,7 +61,7 @@ test('a code times from the pin of the radar it follows, else from its fitted pl
   assert.equal(timedRadarSite(radars, 9), null)
   assert.equal(timedRadarSite(null, 14), null)
   const pinned = timedRadarSite(radars, 14)
-  assert.deepEqual([pinned.site.lat, pinned.site.source, pinned.site.label, pinned.reference.lat], [51.16, 'pin', '14-2', 51.15])
+  assert.deepEqual([pinned.site.lat, pinned.site.source, pinned.site.label, pinned.reference.lat], [51.16, 'pin', 'II-14/2', 51.15])
   const unpinned = timedRadarSite(radars, 20)
   assert.deepEqual([unpinned.site.lat, unpinned.site.source, unpinned.reference], [50.0, 'place', null])
 })
@@ -107,7 +107,7 @@ test('lists a code\'s confirmed radars in order, each at its place with its beam
   ]
   const radars = codeRadars(rows, 14)
   assert.deepEqual(radars.map(r => [r.label, r.colour, r.timing, r.lat, r.placeSource]), [
-    ['14-1', RADAR_COLOURS[0], true, 49, 'pin'], ['14-2', RADAR_COLOURS[1], false, 51, 'fits'], ['14-3', RADAR_COLOURS[2], false, 50, 'fits'],
+    ['II-14/1', RADAR_COLOURS[0], true, 49, 'pin'], ['II-14/2', RADAR_COLOURS[1], false, 51, 'fits'], ['II-14/3', RADAR_COLOURS[2], false, 50, 'fits'],
   ])
   assert.deepEqual(radars[0].beam, { periodUs: 4e6, epochUs: 1e6, offsetDeg: 90, usable: true })
   assert.equal(radars[1].beam.usable, false)
@@ -170,4 +170,13 @@ test('timing measures from the pin unless the fits overrode it, and the editor s
   assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
   assert.match(pinEditorNote(pinned), /follows this radar.*measures from its pin/)
   assert.match(pinEditorNote({ ...pinned, timing: false }), /does not follow this radar/)
+})
+
+test('distance and bearing from the receiver', () => {
+  const receiver = { lat: 52, lon: 0 }
+  assert.equal(fromReceiver(receiver, 53, 0).text, '111 km at 0° (N) from the receiver')
+  assert.equal(fromReceiver(receiver, 52, 0.1).text, '6.8 km at 90° (E) from the receiver')
+  assert.equal(fromReceiver(receiver, 51.5, -0.8).text, '78 km at 225° (SW) from the receiver')
+  assert.equal(fromReceiver(null, 53, 0), null)
+  assert.equal(fromReceiver(receiver, null, 0), null)
 })

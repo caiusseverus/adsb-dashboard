@@ -1,4 +1,5 @@
 import { formatKm, radarLabel } from './radarList.js'
+import { codeName } from './codeName.js'
 
 // The radar page's overview: what is heard, what is found, how it is tracked, and what needs a
 // look. Built from the codes list and the radar list as the page already reads them.
@@ -45,15 +46,15 @@ export function attentionItems(codes, radars, now) {
         radar, kind: 'pin', rank: 0, order: -pin.distance_km,
         // Only the radar a code's timing follows has its pin used for timing.
         text: pin.overridden && radar.timing
-          ? `Its fits sit ${formatKm(pin.distance_km)} from its pin, far beyond their spread, so code ${radar.iid}'s timing uses its fitted place. Check the pin.`
-          : `Its fits sit ${formatKm(pin.distance_km)} from its pin${pin.fits_elsewhere || pin.overridden ? ', clear of their spread' : ''}.${radar.timing ? ` Code ${radar.iid}'s timing still uses the pin.` : ''}`,
+          ? `Its fits sit ${formatKm(pin.distance_km)} from its pin, far beyond their spread, so code ${codeName(radar.iid)}'s timing uses its fitted place. Check the pin.`
+          : `Its fits sit ${formatKm(pin.distance_km)} from its pin${pin.fits_elsewhere || pin.overridden ? ', clear of their spread' : ''}.${radar.timing ? ` Code ${codeName(radar.iid)}'s timing still uses the pin.` : ''}`,
       })
     }
     const quiet = now - radar.last_seen
     if (quiet > STALE_FIT_S) {
       const code = byIid.get(radar.iid)
-      const heard = !code?.last_heard ? `code ${radar.iid} is not heard now`
-        : `code ${radar.iid} heard ${code.aircraft} aircraft in the last 5 min`
+      const heard = !code?.last_heard ? `code ${codeName(radar.iid)} is not heard now`
+        : `code ${codeName(radar.iid)} heard ${code.aircraft} aircraft in the last 5 min`
       items.push({
         radar, kind: 'stale', rank: 1, order: -quiet,
         text: `No usable fit for ${hours(quiet)}; ${heard}. Its radar may have stopped transmitting, or the search no longer finds it.`,

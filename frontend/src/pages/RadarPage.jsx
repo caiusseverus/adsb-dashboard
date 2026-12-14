@@ -39,6 +39,7 @@ import {
   classifyResidualDiagnosticRow,
   summarizeResidualDiagnostics,
 } from '../utils/radarSync'
+import { codeName, codeTitle } from '../utils/codeName'
 import {
   buildResidualChartViewModel,
   downsampleScatterByPixel,
@@ -1263,9 +1264,9 @@ function UnresolvableActions({ iid, reason }) {
     try {
       const response = await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      setOutcome({ ok: true, text: `${done} It shows here when code ${iid}'s state next refreshes.` })
+      setOutcome({ ok: true, text: `${done} It shows here when code ${codeName(iid)}'s state next refreshes.` })
     } catch (error) {
-      setOutcome({ ok: false, text: `Code ${iid} could not be changed (${error.message || 'no answer'}). Nothing was changed; try again.` })
+      setOutcome({ ok: false, text: `Code ${codeName(iid)} could not be changed (${error.message || 'no answer'}). Nothing was changed; try again.` })
     }
     setBusy(false)
   }
@@ -1340,7 +1341,7 @@ function RadarActionsModal({
       >
         <div className={styles.actionModalHeader}>
           <div>
-            <h2 id="radar-actions-title">Actions for IID {iid}</h2>
+            <h2 id="radar-actions-title">Actions for code {codeName(iid)}</h2>
             <p>Operator changes are grouped here to keep the live workspace focused on radar state.</p>
           </div>
           <button
@@ -3656,7 +3657,7 @@ function ReceiverCentredRadarField({
             Position Verification{syncLabel}
           </div>
           <div className={styles.sectionLead}>
-            {`Every radar on code ${iid} with its own beam. Each DF11 reply takes the colour of the radar whose beam pointed at the aircraft within ${POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG}° when it arrived; grey if none did.`}
+            {`Every radar on code ${codeName(iid)} with its own beam. Each DF11 reply takes the colour of the radar whose beam pointed at the aircraft within ${POSITION_VERIFICATION_ON_TIME_THRESHOLD_DEG}° when it arrived; grey if none did.`}
           </div>
         </div>
         <div className={styles.metricRow}>
@@ -3798,7 +3799,7 @@ function SelectedIidWorkspace({
     <div className={styles.workspaceGrid}>
       {selectedRow == null && (
         <div className={styles.eventLossNotice} role="status">
-          <strong>{`Code ${iid} has no live timing state now`}</strong>
+          <strong>{`Code ${codeName(iid)} has no live timing state now`}</strong>
           <span>It may have gone quiet. What follows is as it was last seen; choose another code in the Codes table to move on.</span>
         </div>
       )}
@@ -3863,7 +3864,7 @@ function SelectionBar({ iid, live }) {
   return (
     <nav className={styles.selectionBar} aria-label="Radar page sections">
       <span>
-        <strong>{`Code ${iid}`}</strong>
+        <strong title={codeTitle(iid)}>{`Code ${codeName(iid)}`}</strong>
         <span className={styles.selectionBarMuted}>{live ? ' selected' : ' selected · no live timing now'}</span>
       </span>
       <span className={styles.selectionBarLinks}>
@@ -3917,7 +3918,7 @@ export default function RadarPage({ debugMode = false }) {
           <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
         </div>
         <div data-slot="radar-list">
-          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} openRequest={openRequest} />
+          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} openRequest={openRequest} receiverPosition={receiverPosition} />
         </div>
 
         {selectedIid != null && (

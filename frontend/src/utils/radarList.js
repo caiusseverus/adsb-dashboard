@@ -1,5 +1,7 @@
+import { codeName } from './codeName.js'
+
 export function radarLabel(radar) {
-  return radar.number == null ? `${radar.iid}` : `${radar.iid}-${radar.number}`
+  return radar.number == null ? codeName(radar.iid) : `${codeName(radar.iid)}/${radar.number}`
 }
 
 export function formatKm(km) {
@@ -73,8 +75,8 @@ export function timingReference(radar) {
 
 // The pin editor's note on what the pin is used for.
 export function pinEditorNote(radar) {
-  if (!radar.timing) return `Code ${radar.iid}'s timing does not follow this radar. The pin marks where it is, and its fits are compared with it.`
-  return `Code ${radar.iid}'s timing follows this radar, holds the code's period to it and measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
+  if (!radar.timing) return `Code ${codeName(radar.iid)}'s timing does not follow this radar. The pin marks where it is, and its fits are compared with it.`
+  return `Code ${codeName(radar.iid)}'s timing follows this radar, holds the code's period to it and measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
 }
 
 // Where a code's timing measures from: the radar it follows, by timingReference. When that
@@ -162,6 +164,21 @@ export function bearingDeg(lat1, lon1, lat2, lon2) {
   const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl)
   const y = Math.sin(dl) * Math.cos(p2)
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360
+}
+
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
+
+// How far a place is from the receiver and which way: "312 km at 128° (SE) from the receiver".
+// Null without a receiver position or a place.
+export function fromReceiver(receiver, lat, lon) {
+  if (!receiver || ![receiver.lat, receiver.lon, lat, lon].every(Number.isFinite)) return null
+  const p1 = receiver.lat * Math.PI / 180
+  const p2 = lat * Math.PI / 180
+  const a = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((lon - receiver.lon) * Math.PI / 360) ** 2
+  const km = 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(a)))
+  const deg = bearingDeg(receiver.lat, receiver.lon, lat, lon)
+  const text = `${km < 10 ? km.toFixed(1) : Math.round(km)} km at ${Math.round(deg) % 360}° (${COMPASS[Math.round(deg / 45) % 8]}) from the receiver`
+  return { km, deg, text }
 }
 
 // Which radar's beam pointed at an aircraft when its reply arrived: the radar with a usable beam
