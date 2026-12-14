@@ -19,12 +19,12 @@ function sourceBetween(startMarker, endMarker) {
 
 describe('RadarPage canonical period field enforcement', () => {
   it('does not read unprefixed legacy period fields in operational UI sections', () => {
-    const liveStreamSource = sourceBetween('function useRadarLiveStream()', 'function smoothAxisMax')
-    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'function bearing(')
+    const liveStreamSource = sourceBetween('function useRadarLiveStream()', 'function useRadarStatus')
+    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'const MemoCodesPanel')
     const alignmentCompatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
     assert.notStrictEqual(alignmentCompatibilityStart, -1)
     const operationalAlignmentSource = alignmentSource.slice(0, alignmentCompatibilityStart)
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
+    const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
     const operationalSources = [
       liveStreamSource,
       operationalAlignmentSource,
@@ -45,7 +45,7 @@ describe('RadarPage canonical period field enforcement', () => {
   })
 
   it('keeps legacy period access isolated to the named compatibility view', () => {
-    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'function bearing(')
+    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'const MemoCodesPanel')
     const compatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
     const compatibilitySource = alignmentSource.slice(compatibilityStart)
     assert.match(compatibilitySource, /rotation\?\.period_s/)
@@ -66,15 +66,12 @@ describe('RadarPage canonical period field enforcement', () => {
   })
 
   it('fails closed when canonical live timing authority is unavailable', () => {
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
+    const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
     const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
     const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 
-    // Each radar's own beam; a reply goes to a radar only through attributeReply, which takes
-    // usable beams only (radarList.test.js), and is grey otherwise.
-    assert.match(receiverSource, /attributeReply\(codeRadarList, aircraft, event\.arrival_us/)
-    assert.match(receiverSource, /ev\.radarIndex == null \? '#8b949e'/)
-    assert.match(receiverSource, /beamBearingDeg\(radar\.beam, renderNowUs\)/)
+    assert.match(receiverSource, /assessReply\(event, revision\?\.radars, revision\?\.receiver, tolerance\)/)
+    assert.match(receiverSource, /modelsAvailable \? radars : NO_MODELS/)
     assert.doesNotMatch(receiverSource, /beamAnchor/)
     assert.doesNotMatch(receiverSource, /latestFrame/)
     assert.doesNotMatch(receiverSource, /frame anchor/)
@@ -85,7 +82,7 @@ describe('RadarPage canonical period field enforcement', () => {
     assert.doesNotMatch(radarPageSource, /function beamResidualAtTimestampDeg/)
   })
 
-  it('uses radar-centred geometry for timing while plotting the receiver-centred track', () => {
+  it('uses radar-centred geometry for timing while plotting the receiver-centred track', async () => {
     const receiver = [51.566, 0.222]
     const radar = [50.528, -2.477]
     const aircraft = [50.595, 1.104]
@@ -99,10 +96,10 @@ describe('RadarPage canonical period field enforcement', () => {
     assert.ok(Math.abs(rxBearing - radarBearing) > 6)
     assert.ok(Math.abs(rxRange - radarRange) > 10)
 
-    const receiverSource = sourceBetween('function ReceiverCentredRadarField(', 'const MemoCodesPanel')
-    assert.match(receiverSource, /destinationPoint\(receiverLat, receiverLon, event\.bearing_deg, event\.range_nm\)/)
-    assert.match(receiverSource, /const theta = \(ev\.bearing_deg - 90\)/)
-    // the residual is measured from each radar's place, inside attributeReply
-    assert.match(receiverSource, /attributeReply\(codeRadarList, aircraft,/)
+    const { assessReply } = await import('./verification.js')
+    const site = { lat: radar[0], lon: radar[1], beam: { usable: true, offsetDeg: radarBearing, periodUs: 4e6, epochUs: 0 } }
+    const reply = assessReply({ arrival_us: 0, bearing_deg: rxBearing, range_nm: rxRange }, [site], { lat: receiver[0], lon: receiver[1] })
+    assert.equal(reply.status, 'unique')
+    assert.ok(Math.abs(reply.match.error) < 1e-9)
   })
 })
