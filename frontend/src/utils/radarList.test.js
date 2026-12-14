@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, parsePosition, pinRequest, radarLabel, timedRadarSite, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel, timedRadarSite, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), '14-2')
@@ -140,4 +140,11 @@ test('a missed sweep still matches at a whole number of turns', () => {
   const radars = [{ periodS: 5, beam: null }]
   assert.deepEqual(burstRadarIndexes(radars, [15e6, 0]), [0, 0])
   assert.deepEqual(burstRadarIndexes(radars, [0, 35e6]), [null, null])
+})
+
+test('writes a place picked on the map as text the pin editor reads back', () => {
+  assert.equal(formatPosition(52.331612345, 4.717849), '52.33161, 4.71785')
+  assert.deepEqual(parsePosition(formatPosition(50.4321, -5.0109)), { lat: 50.4321, lon: -5.0109 })
+  assert.equal(formatPosition(51.5, 362.25), '51.50000, 2.25000')
+  assert.equal(formatPosition(51.5, -181), '51.50000, 179.00000')
 })

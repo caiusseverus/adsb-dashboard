@@ -37,6 +37,13 @@ export function parsePosition(text) {
   return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? { lat, lon } : null
 }
 
+// A place picked on the map, as the pin editor's text: five decimals (about a metre),
+// the longitude brought back within ±180 if the map was panned round the world.
+export function formatPosition(lat, lon) {
+  const wrapped = ((((lon + 180) % 360) + 360) % 360) - 180
+  return `${lat.toFixed(5)}, ${wrapped.toFixed(5)}`
+}
+
 // Pins belong to radars; a code takes the pin of the radar its timing follows.
 export function pinRequest(radar, pin) {
   const headers = { 'Content-Type': 'application/json' }

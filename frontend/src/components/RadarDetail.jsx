@@ -184,7 +184,7 @@ function Fingerprint({ fp, now }) {
   )
 }
 
-export default function RadarDetail({ radarId, refreshKey, onClose }) {
+export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin }) {
   const { detail, failed } = useRadarDetail(radarId, refreshKey)
   if (failed && !detail) return <div className={styles.error} role="status">This radar's detail could not be loaded.</div>
   if (!detail) return <div className={pageStyles.empty}>Loading radar…</div>
@@ -209,7 +209,14 @@ export default function RadarDetail({ radarId, refreshKey, onClose }) {
             {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}{detail.timing ? `, code ${detail.iid}'s timing follows it` : ''}
           </span>
         </div>
-        <button type="button" className={pageStyles.actionButton} onClick={onClose}>Close</button>
+        <div className={styles.editorButtons}>
+          {onEditPin && (
+            <button type="button" className={pageStyles.actionButton} onClick={onEditPin} title="Place the pin on the satellite map">
+              {detail.pin ? 'Edit pin' : 'Set pin'}
+            </button>
+          )}
+          <button type="button" className={pageStyles.actionButton} onClick={onClose}>Close</button>
+        </div>
       </div>
       <dl className={styles.facts}>
         <dt>Fitted place</dt>
