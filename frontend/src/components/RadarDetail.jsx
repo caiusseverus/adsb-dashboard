@@ -4,6 +4,7 @@ import {
 } from '../utils/radarDetail'
 import { describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
+import { describeRotation } from '../utils/rotation'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 
@@ -290,7 +291,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin })
         </dd>
         <dt>Period</dt>
         <dd>
-          {detail.period_s.toFixed(4)} s ({(60 / detail.period_s).toFixed(2)} rpm)
+          <span title="A timing error of 1 ms is 1/(ms per degree) degrees of this radar's sweep">{detail.period_s.toFixed(4)} s ({describeRotation(detail.period_s)})</span>
           {ppmSpread != null && recent.length > 2 && <span className={styles.detailMuted}> · fits vary by a median {Math.round(ppmSpread)} ppm</span>}
         </dd>
         <dt>Fits</dt>
