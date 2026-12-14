@@ -16,7 +16,7 @@ from collections import deque
 from types import SimpleNamespace
 from typing import Callable, Optional, TYPE_CHECKING
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from .secondary_family import detect_secondary_family
 from .codes import summarise_codes
@@ -531,11 +531,20 @@ async def get_iid_timeline(iid: int, window_s: float = Query(default=30.0, ge=5,
         _record_api_timing("iid_timeline", t0)
 
 
+def dashboard_sync_snapshot(snapshot: dict) -> dict:
+    """Project the shared snapshot without mutating history for diagnostic clients."""
+    return {key: snapshot[key] for key in (
+        "type", "schema_version", "iid", "sequence", "server_ts", "transport",
+        "rotation", "sync_state",
+    ) if key in snapshot}
+
+
 @router.get("/iids/{iid}/sync-snapshot")
 async def get_iid_sync_snapshot(
     iid: int,
     window_s: float = Query(default=90.0, ge=10, le=300),
     debug_limit: int = Query(default=120, ge=1, le=300),
+    dashboard: bool = False,
 ):
     """Shared fast-changing Radar sync snapshot used by the pushed UI feed."""
     t0 = time.perf_counter()
@@ -560,7 +569,7 @@ async def get_iid_sync_snapshot(
                     "source": "shared_snapshot_cache" if cache_hit else payload.get("transport", {}).get("source", "shared_snapshot"),
                 },
             }
-        return payload
+        return dashboard_sync_snapshot(payload) if dashboard and payload is not None else payload
     finally:
         _record_api_timing(
             "sync_snapshot",
@@ -596,6 +605,46 @@ async def get_iid_sync_event_history(
     }
 
 
+chart_router = APIRouter()
+
+
+@chart_router.websocket("/ws/radar/iids/{iid}/chart-history")
+async def stream_chart_history(
+    ws: WebSocket,
+    iid: int,
+    window_s: float = Query(300, ge=10, le=300),
+    max_burst_points: int = Query(2400, ge=1, le=2400),
+    max_df11_points: int = Query(1200, ge=1, le=1200),
+    since_burst_seq: int = Query(0, ge=0),
+    since_df11_seq: int = Query(0, ge=0),
+    epoch: str | None = None,
+):
+    """One cursor pair per viewer. A slow socket never queues additional batches."""
+    await ws.accept()
+    last_sent = 0.0
+    try:
+        while True:
+            payload = await get_iid_chart_history(
+                iid, window_s, max_burst_points, max_df11_points, "recorded",
+                "runtime_effective", since_burst_seq, since_df11_seq, bool(epoch), epoch,
+            )
+            cursor = payload.get("chart_cursors")
+            if not cursor or not payload.get("epoch"):
+                await ws.close(code=1013)
+                return
+            changed = (not cursor["delta"] or cursor["burst_seq"] != since_burst_seq
+                       or cursor["df11_seq"] != since_df11_seq)
+            if changed or time.monotonic() - last_sent >= 1:
+                await ws.send_text(await asyncio.to_thread(json.dumps, payload, separators=(",", ":"), allow_nan=False))
+                last_sent = time.monotonic()
+                epoch = payload["epoch"]
+                since_burst_seq = cursor["burst_seq"]
+                since_df11_seq = cursor["df11_seq"]
+            await asyncio.sleep(0.25)
+    except WebSocketDisconnect:
+        return
+
+
 @router.get("/iids/{iid}/chart-history")
 async def get_iid_chart_history(
     iid: int,
@@ -607,6 +656,7 @@ async def get_iid_chart_history(
     since_burst_seq: int = Query(default=0, ge=0),
     since_df11_seq: int = Query(default=0, ge=0),
     incremental: bool = Query(default=False),
+    epoch: str | None = None,
 ):
     """Bounded chart history endpoint — burst residuals, DF11 dots, diagnostics.
 
@@ -634,7 +684,9 @@ async def get_iid_chart_history(
             since_burst_seq=since_burst_seq,
             since_df11_seq=since_df11_seq,
             incremental=incremental,
+            **({"epoch": epoch} if epoch else {}),
         )
+        payload = dict(payload)
         monitor = payload.get("population_residual_monitor")
         if isinstance(monitor, dict):
             now_ts = time.time()

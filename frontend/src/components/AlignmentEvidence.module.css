@@ -1,0 +1,70 @@
+.panel {
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
+  font-variant-numeric: tabular-nums;
+}
+.legend, .axis, .ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.legend { flex-wrap: wrap; justify-content: flex-start; gap: .5rem 1rem; margin: .7rem 0; }
+.legend select {
+  font: inherit;
+  background: var(--radar-surface-inset);
+  color: var(--radar-text);
+  border: 1px solid var(--radar-border);
+  border-radius: 5px;
+  padding: .35rem;
+}
+.charts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(210px, 22%);
+  gap: 1rem;
+}
+.plot, .distribution {
+  background: var(--radar-surface-inset);
+  border: 1px solid var(--radar-border);
+  border-radius: 8px;
+  padding: .8rem;
+  min-width: 0;
+}
+.plot { padding-left: 3.2rem; position: relative; font-size: .76rem; }
+.timeline { height: 300px; position: relative; overflow: hidden; cursor: crosshair; }
+.timeline canvas { width: 100%; height: 300px; will-change: transform; }
+.timeline i { position: absolute; top: 0; bottom: 0; border-left: 1px solid #b3c7d9; }
+.axes { position: relative; }
+.axes span {
+  position: absolute;
+  left: -2.9rem;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+  justify-content: flex-end;
+}
+.axes span::after { content: ""; width: calc(100% - 2.9rem); border-bottom: 1px solid #24303f; }
+.axes span:nth-child(3)::after { border-color: #6b8299; }
+.axis { margin: .4rem 0 .75rem; }
+.caption { min-height: 2.6em; }
+.distribution strong { color: var(--radar-text); }
+.bins {
+  margin: 1.2rem 0 .3rem;
+  height: 160px;
+  display: flex;
+  align-items: end;
+  gap: 1px;
+  background: linear-gradient(to right, transparent 49.7%, #526981 50%, transparent 50.3%);
+  border-bottom: 1px solid #526981;
+}
+.bins span { background: #65b6ff; flex: 1; }
+.bins span:hover { background: white; }
+.ticks { font-size: .75rem; }
+.panel summary { cursor: pointer; color: #d0b4f4; }
+@media (max-width: 850px) {
+  .charts { grid-template-columns: minmax(0, 1fr); }
+  .bins { height: 100px; }
+  .axis span:nth-child(even) { display: none; }
+}
