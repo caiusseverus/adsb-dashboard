@@ -88,6 +88,17 @@ export function timedRadarSite(radars, iid) {
   return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }
 
+// The sync's frames: those that agreed with its timing, of all it tested.
+function frameCount(sync) {
+  if (sync.rejected_frames == null) return `${sync.sync_frames} sync frames`
+  return `${sync.sync_frames} of ${sync.sync_frames + sync.rejected_frames} frames agreed`
+}
+
+function frameRatio(sync) {
+  if (sync.rejected_frames == null || sync.sync_frames == null) return ''
+  return ` · ${sync.sync_frames}/${sync.sync_frames + sync.rejected_frames} frames`
+}
+
 // A radar's own sync, as the worker last reported it. The code's own state follows one radar on the
 // code; each other confirmed radar is followed separately.
 export function describeSync(radar) {
@@ -100,7 +111,8 @@ export function describeSync(radar) {
     how,
     sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
     sync.residual_deg != null && `residual ${sync.residual_deg.toFixed(1)}°`,
-    `${sync.sync_frames} sync frames`,
+    frameCount(sync),
+    sync.bursts != null && `${sync.bursts} bursts held`,
     sync.ref_icao && `reference ${sync.ref_icao}`,
     !sync.main && sync.gated + sync.seeded > 0 && `${sync.gated} bursts by timing, ${sync.seeded} while starting`,
   ].filter(Boolean).join(' · ')
@@ -108,7 +120,8 @@ export function describeSync(radar) {
     const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''
     return { text: `Locked${jitter}`, tone: 'good', title: details }
   }
-  if (sync.present) return { text: sync.holdover ? 'Holding' : 'Acquiring', tone: 'warn', title: details }
+  // Not usable: say how much agreed, so holding on thin evidence (a quiet night) reads as such.
+  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${frameRatio(sync)}`, tone: 'warn', title: details }
   return { text: 'Searching', tone: 'none', title: details }
 }
 

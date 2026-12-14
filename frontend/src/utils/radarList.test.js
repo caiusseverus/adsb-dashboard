@@ -82,6 +82,11 @@ test('says how each radar is synced', () => {
     text: 'Acquiring', tone: 'warn', title: "the code's own timing · period 3.9309 s · residual 1.0° · 57 sync frames",
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
+  const thin = { ...own, holdover: true, sync_frames: 4, rejected_frames: 96, bursts: 201 }
+  assert.deepEqual(describeSync({ confirmed: true, sync: thin }), {
+    text: 'Holding · 4/100 frames', tone: 'warn',
+    title: "the code's own timing · period 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held",
+  })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })
 

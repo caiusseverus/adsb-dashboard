@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, timingFollows } from './codesTable.js'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, shortName, splitCodes, timingFollows } from './codesTable.js'
 
 const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, timing_follows: null, ...fields })
 
@@ -82,7 +82,7 @@ test('shows each found radar\'s sync, else the code\'s own', () => {
     timing: 'none', timing_follows: { id: 9, number: 2 },
     radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
   }))
-  assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 Synced', 'good'], ['2 Holdover', 'warn']])
+  assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 · Synced', 'good'], ['2 · Holdover', 'warn']])
   assert.match(two[1].title, /^Radar 14-2: .*Code timing follows this radar$/)
   assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
@@ -97,4 +97,39 @@ test('a synced radar is never said to be in use, and only the followed one is sa
   assert.match(both[1].title, /Code timing follows this radar$/)
   const none = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }] }))
   for (const badge of none) assert.doesNotMatch(badge.title, /follows/)
+})
+
+test('badges carry the pin name and the evidence behind the state', () => {
+  const radars = [
+    { id: 8, pin: { note: 'RAF Lakenheath' }, sync: { sync_frames: 50, rejected_frames: 2, bursts: 300 } },
+    { id: 9, pin: { note: 'Reims-Champagne Air Base (suspected position)' }, sync: { sync_frames: 4, rejected_frames: 96, bursts: 201 } },
+  ]
+  const badges = describeRadarSyncs(code({
+    timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }, { id: 10, number: 3, state: 'none' }],
+  }), radars)
+  assert.deepEqual(badges.map(b => b.label), ['1 RAF Lakenheath · Synced', '2 Reims-Champagne… · Holdover', '3 · None'])
+  assert.equal(badges[1].title, 'Radar 14-2 (Reims-Champagne Air Base (suspected position)): coasting on its last good timing. 4 of 100 frames agreed, 201 bursts held')
+})
+
+test('pin notes cut to a short name', () => {
+  assert.deepEqual(
+    ['Aberporth airfield; satellite and street view', "St Anne's NATS (Blackpool)", 'Saint-Hubert, next to the airbase', 'Vélizy-Villacoublay Air Base', null].map(shortName),
+    ['Aberporth…', "St Anne's NATS", 'Saint-Hubert', 'Vélizy-Villacou…', ''],
+  )
+})
+
+test('codes with no radar fold away unless selected, marked or being searched', () => {
+  const codes = [
+    { iid: 1, radars: 2, tentative: 0 },
+    { iid: 2, radars: 0, tentative: 1 },
+    { iid: 3, radars: 0, tentative: 0 },
+    { iid: 4, radars: 0, tentative: 0, unresolvable_reason: 'two radars' },
+    { iid: 5, radars: 0, tentative: 0, search: { state: 'searching' } },
+    { iid: 6, radars: 0, tentative: 0, search: { state: 'gathering' } },
+    { iid: 7, radars: 0, tentative: 0 },
+  ]
+  const { shown, folded } = splitCodes(codes, 7)
+  assert.deepEqual(shown.map(c => c.iid), [1, 2, 4, 5, 7])
+  assert.deepEqual(folded.map(c => c.iid), [3, 6])
+  assert.deepEqual(splitCodes(null, null), { shown: [], folded: [] })
 })
