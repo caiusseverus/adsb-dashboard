@@ -45,6 +45,7 @@ async def get_status():
     if not enabled or _localiser is None:
         return {
             "enabled": False,
+            "off_reason": config.STAGE3_OFF_REASON,
             "n_calibrated_radars": 0,
             "n_active_tracks": 0,
             "last_calibration_ts": None,

@@ -1804,6 +1804,8 @@ async def lifespan(app: FastAPI):
     if config.STAGE3_ENABLED:
         _bg(_aircraft_bearing_calibration_loop())
         _bg(_aircraft_localisation_loop())
+    elif config.STAGE3_REQUESTED:
+        log.warning("Aircraft localiser: STAGE3_ENABLED is set but ignored. %s", config.STAGE3_OFF_REASON)
     health_module.register_context(_msg_queue, _clients, radar_state=radar_state)
 
     def _runtime_stats_payload() -> dict:
