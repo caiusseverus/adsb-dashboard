@@ -22,8 +22,9 @@ type listedRadar struct {
 	periodS  float64
 	lat, lon float64
 	pinned   bool
-	timing   bool             // the radar the code's timing follows, by the backend
 	pattern  *spacing.Pattern // its saved pulse pattern; nil if none or unreadable
+	// Until 15 Dec 2026 the list also marked the radar the code's timing followed
+	// ("timing"); only the lane log used it.
 }
 
 // setRadarList applies an IID_RADARS config. A value without usable radars
@@ -74,9 +75,8 @@ func parseRadarList(value interface{}) []listedRadar {
 			math.IsNaN(lat) || math.IsNaN(lon) || math.Abs(lat) > 90 || math.Abs(lon) > 180 {
 			continue
 		}
-		timing, _ := field(entry, "timing").(bool)
 		out = append(out, listedRadar{
-			id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin", timing: timing,
+			id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin",
 			pattern: parsePattern(field(entry, "pattern")),
 		})
 	}

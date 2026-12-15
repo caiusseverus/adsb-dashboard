@@ -153,19 +153,20 @@ func radarSync(s *iid.IIDState, radarID int64, now time.Time) *protocol.RadarSyn
 // laneRecord is one lane's sync, logged once a minute. Radar 0 is the code's
 // own sync, kind "lane", logged beside the lanes for comparison while it runs.
 type laneRecord struct {
-	Kind           string             `json:"kind"`
-	TS             float64            `json:"ts"`
-	IID            uint8              `json:"iid"`
-	Radar          int64              `json:"radar"`
-	ListedPeriodS  float64            `json:"listed_period_s,omitempty"`
-	Bursts         uint64             `json:"bursts,omitempty"`      // fed to a lane since it opened
-	Gated          uint64             `json:"gated,omitempty"`       // of bursts, by its phase gate
-	Seeded         uint64             `json:"seeded,omitempty"`      // of bursts, given while not usable
-	Sorted         uint64             `json:"sorted,omitempty"`      // equal lanes: of bursts, by pulse pattern
-	Sole           uint64             `json:"sole,omitempty"`        // equal lanes: of bursts, as the code's only lane
-	OffBeam        uint64             `json:"off_beam,omitempty"`    // equal lanes: not given to the code's only lane, off its beam
-	Unlocated      uint64             `json:"unlocated,omitempty"`   // equal lanes: not seeded (nor given to an unusable only lane), no fresh position
-	Timing         bool               `json:"timing,omitempty"`      // equal lanes: the radar the backend marks as the code's timing radar
+	Kind          string  `json:"kind"`
+	TS            float64 `json:"ts"`
+	IID           uint8   `json:"iid"`
+	Radar         int64   `json:"radar"`
+	ListedPeriodS float64 `json:"listed_period_s,omitempty"`
+	Bursts        uint64  `json:"bursts,omitempty"`    // fed to a lane since it opened
+	Gated         uint64  `json:"gated,omitempty"`     // of bursts, by its phase gate
+	Seeded        uint64  `json:"seeded,omitempty"`    // of bursts, given while not usable
+	Sorted        uint64  `json:"sorted,omitempty"`    // equal lanes: of bursts, by pulse pattern
+	Sole          uint64  `json:"sole,omitempty"`      // equal lanes: of bursts, as the code's only lane
+	OffBeam       uint64  `json:"off_beam,omitempty"`  // equal lanes: not given to the code's only lane, off its beam
+	Unlocated     uint64  `json:"unlocated,omitempty"` // equal lanes: not seeded (nor given to an unusable only lane), no fresh position
+	// Until 15 Dec 2026 equal-lane records also had "timing": the radar the
+	// backend marked as the one its code's timing followed.
 	Periods        *periodScores      `json:"periods,omitempty"`     // equal lanes: the minute's period smoothing scores
 	Disciplined    *disciplinedScores `json:"disciplined,omitempty"` // equal lanes: the minute's disciplined-model scores
 	Records        int                `json:"records"`               // bursts the state holds now

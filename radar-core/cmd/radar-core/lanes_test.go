@@ -58,7 +58,7 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 	}
 	if listed {
 		radar := func(id int, r laneRadar) map[string]interface{} {
-			return map[string]interface{}{"id": id, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin", "timing": r == laneMain}
+			return map[string]interface{}{"id": id, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}
 		}
 		sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{
 			"radars": []interface{}{radar(1, laneMain), radar(2, laneOther)},
@@ -113,11 +113,11 @@ func TestLanesFollowTheRadarList(t *testing.T) {
 		}
 		sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{"radars": entries})
 	}
-	timed := map[string]interface{}{"id": 1, "period_s": 4.001, "lat": 51.0, "lon": 0.0, "timing": true}
+	timed := map[string]interface{}{"id": 1, "period_s": 4.001, "lat": 51.0, "lon": 0.0}
 	other := map[string]interface{}{"id": 2, "period_s": 5.0, "lat": 51.0, "lon": 2.0}
 	list(timed, other)
 	if lanes := e.equalLanes[7]; len(lanes) != 2 || lanes[0].radar.id != 1 || lanes[1].radar.id != 2 {
-		t.Fatalf("every listed radar has a lane, the code's timing radar included: %+v", lanes)
+		t.Fatalf("every listed radar has a lane: %+v", lanes)
 	}
 	first := e.equalLanes[7][1]
 	moved := map[string]interface{}{"id": 2, "period_s": 5.0, "lat": 51.05, "lon": 2.0}
