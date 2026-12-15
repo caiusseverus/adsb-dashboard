@@ -24,57 +24,8 @@ def _fm_authority_metadata(epoch: int = 1) -> dict:
     }
 
 
-def test_get_iids_reports_per_iid_last_seen_from_event_times():
-    state = RadarState()
-    state._burst_records[10] = deque([
-        BurstRecord(iid=10, icao="AAAAAA", centroid_us=1_000_000, n_replies=1),
-        BurstRecord(iid=10, icao="CCCCCC", centroid_us=3_000_000, n_replies=1),
-    ])
-    state._burst_records[11] = deque([
-        BurstRecord(iid=11, icao="BBBBBB", centroid_us=1_500_000, n_replies=1),
-    ])
-    for deq in state._burst_records.values():
-        for rec in deq:
-            state._reply_buckets.add(rec.centroid_us, rec.iid, rec.icao)
-    state._models = {
-        10: RadarIID(iid=10, status="SINGLE_RADAR", period_s=4.0),
-        11: RadarIID(iid=11, status="CHECK_MULTI", period_s=5.0),
-    }
-
-    prior_state = radar_api._state
-    radar_api._state = state
-    start = time.time()
-    try:
-        payload = asyncio.run(radar_api.get_iids(window_s=600.0))
-    finally:
-        radar_api._state = prior_state
-
-    assert payload["window_s"] == 600.0
-    rows = {row["iid"]: row for row in payload["iids"]}
-
-    assert rows[10]["latest_icao"] == "CCCCCC"
-    assert rows[11]["latest_icao"] == "BBBBBB"
-    assert rows[10]["last_seen"] > rows[11]["last_seen"]
-
-    # IID 11's latest event is 1.5 s older than IID 10's latest event.
-    observed_delta = rows[10]["last_seen"] - rows[11]["last_seen"]
-    assert observed_delta == 1.5
-
-    # Sanity check that the values are anchored to the current wall clock.
-    assert rows[10]["last_seen"] <= round(time.time(), 1)
-    assert rows[10]["last_seen"] >= round(start - 0.5, 1)
-
-
-
-
-
-
-
-
-
-
-
-
+# Until 15 Dec 2026 test_get_iids_reports_per_iid_last_seen_from_event_times covered GET /iids, the
+# per-code list from the code-level model; the endpoint went with the model (stage 4b-4d).
 
 
 def _mk_operational_sync(iid: int) -> LiveSyncState:
@@ -183,22 +134,18 @@ def test_geographic_phase_calibration_stale_demotes(tmp_path):
 
 
 
-def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monkeypatch):
-    state = RadarState()
-    state._models = {
-        45: RadarIID(
-            iid=45,
-            status="SINGLE_RADAR",
-            fm_lat=51.0,
-            fm_lon=-1.0,
-            fm_cep_m=1200.0,
-            **_fm_authority_metadata(),
-        ),
-    }
+def test_mark_unresolvable_writes_only_the_mark_and_can_clear():
+    """Until 15 Dec 2026 a code also had a displayed place, hidden while marked (``display_source``
+    "none"); a code no longer has a place. The mark is written column by column."""
+    from radar.code_models import CodeModels
+
+    state = CodeModels()
+    state.load([{"iid": 45, "resolution_mode": "auto", "period_s": 4.8}])
+    writes = []
 
     class FakeStatsDB:
-        def upsert_radar_iid(self, model):
-            return None
+        def set_radar_iid_unresolvable(self, iid, reason, updated_ts):
+            writes.append((iid, reason, updated_ts is not None))
 
     prior_state = radar_api._state
     prior_db_module = sys.modules.get("db")
@@ -212,6 +159,7 @@ def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monke
             )
         )
         cleared = asyncio.run(radar_api.clear_iid_unresolvable(45))
+        unseen = asyncio.run(radar_api.clear_iid_unresolvable(46))
     finally:
         radar_api._state = prior_state
         if prior_db_module is not None:
@@ -219,20 +167,11 @@ def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monke
         else:
             del sys.modules["db"]
 
-    assert marked["updated"] is True
+    assert marked["updated"] is True and marked["persisted"] is True
     assert marked["resolution_mode"] == "locked_unresolvable"
-    assert marked["display_source"] == "none"
-    assert cleared["updated"] is True
+    assert marked["unresolvable_reason"] == "Insufficient coherent pulse family"
+    assert "display_source" not in marked
+    assert cleared["updated"] is True and cleared["persisted"] is True
     assert cleared["resolution_mode"] == "auto"
-
-
-
-
-
-
-
-
-
-
-
-
+    assert unseen["updated"] is False
+    assert writes == [(45, "Insufficient coherent pulse family", True), (45, None, False)]

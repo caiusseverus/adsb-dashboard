@@ -114,20 +114,18 @@ def test_a_radars_detail_places_its_fits_around_its_pin():
 def test_the_routes_serve_a_radar_and_the_codes(monkeypatch):
     from fastapi import HTTPException
     from radar import api
-    from radar.models import RadarIID
-    from radar.sweep import RadarState
+    from radar.code_models import CodeModels
 
-    tracks, state, clock = RadarTracks(), RadarState(), Clock(6000.0)
+    tracks, state, clock = RadarTracks(), CodeModels(), Clock(6000.0)
     for n in range(3):
         tracks.add(14, Fit(1000.0 + n, 4.0, 51.0, 1.0, 1500))
     tracks._tracks[0].id = 7
-    state._models = {14: RadarIID(iid=14), 52: RadarIID(iid=52, unresolvable_reason="no coherent bursts")}
+    state.load([{"iid": 14}, {"iid": 52, "unresolvable_reason": "no coherent bursts"}])
     activity = CodeActivity(clock)
     activity.add(replies(14, ["a", "b"]))
     clock.t += 60
     monkeypatch.setattr(api, "_state", state)
     monkeypatch.setattr(api, "_tracks", tracks)
-    monkeypatch.setattr(api, "_beam_origins", None)
     monkeypatch.setattr(api, "_code_activity", activity)
 
     detail = asyncio.run(api.get_track(7))
