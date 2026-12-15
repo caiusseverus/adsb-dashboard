@@ -69,6 +69,28 @@ export default function App() {
   const [exploreFilters, setExploreFilters] = useState(null)
   const watch = useWatchlist(tab, !!selectedIcao)
   const tabsRef = useRef(null)
+  const headerRef = useRef(null)
+  useEffect(() => {
+    if (tab !== 'radar') return
+    const header = headerRef.current
+    const layout = header.parentElement
+    // The sticky menu scrolls out when its viewport-height container ends.
+    const alignToolbar = () => {
+      const visible = Math.max(0, header.getBoundingClientRect().bottom)
+      layout.style.setProperty('--app-header-height', visible + 'px')
+    }
+    const observer = new ResizeObserver(alignToolbar)
+    observer.observe(header)
+    observer.observe(layout)
+    alignToolbar()
+    window.addEventListener('scroll', alignToolbar, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', alignToolbar)
+      observer.disconnect()
+      layout.style.removeProperty('--app-header-height')
+    }
+  }, [tab])
+
   useEffect(() => {
     if (tab !== 'sightings') setExploreFilters(null)
     const nav = tabsRef.current
@@ -183,7 +205,7 @@ export default function App() {
 
   return (
     <div className={tab === 'fleet' || tab === 'sightings' ? styles.reportLayout : styles.layout}>
-      <header className={styles.header}>
+      <header ref={headerRef} className={styles.header}>
         <div className={styles.title}>
           <span className={styles.titleIcon}>📡</span>
           ADS-B Dashboard
