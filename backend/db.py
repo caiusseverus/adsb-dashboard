@@ -1739,6 +1739,19 @@ class StatsDB:
             """, (bucket_mins * 60, *params, int(start.timestamp()), int(now.timestamp()))).fetchall()
         return [{**dict(row), "value": round(row["value"], 2)} for row in rows]
 
+    def query_live_rates(self, end_minute: int, minutes: int) -> list[dict]:
+        """Completed all-feed minutes and the same UTC interval one day earlier."""
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT ts / 60 AS minute, msg_min AS min, msg_max AS max,
+                       msg_mean AS mean, ac_total, ac_military
+                FROM minute_stats
+                WHERE (ts >= :start AND ts < :end)
+                   OR (ts >= :start - 86400 AND ts < :end - 86400)
+                ORDER BY ts
+            """, {"start": (end_minute - minutes) * 60, "end": end_minute * 60}).fetchall()
+        return [dict(row) for row in rows]
+
     def query_traffic_profile(self, day_start: int) -> list[dict]:
         """Quarter-hour totals for a UTC day and four prior weeks, excluding gaps."""
         with self._connect() as conn:

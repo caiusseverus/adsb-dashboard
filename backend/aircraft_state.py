@@ -617,7 +617,8 @@ def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
     try:
         mlat_sources = {
             src: {
-                "fixes":        len(buf),
+                # Match cumulative spikes, not the bounded position buffer.
+                "fixes":        ac.mlat_fix_counts.get(src, len(buf)),
                 "spikes":       sum(ac.mlat_spike_counts.get(src, {}).values()),
                 "spike_detail": dict(ac.mlat_spike_counts.get(src, {})),
                 "median_residual": (
@@ -642,6 +643,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
         "signal_raw":        ac.signal_raw,
         "msg_count":         ac.msg_count,
         "age":               round(now - ac.last_seen, 1),
+        "tracked_s":         max(0, int(now - ac.first_seen)),
         "registration":      ac.registration,
         "type_code":         ac.type_code,
         "type_desc":         ac.type_desc,

@@ -63,19 +63,19 @@ function qualityBar(q) {
 export default function MlatScorecard({ aircraft }) {
   // useMemo must be called unconditionally — early return is on rows, not aircraft
   const rows = useMemo(() => aggregateSources(aircraft ?? []), [aircraft])
-  if (!rows.length) return null
+  if (!rows.length) return <p className={styles.note}>No network samples available for tracked aircraft.</p>
 
   return (
     <div className={styles.card}>
-      <div className={styles.heading}>MLAT Network Quality</div>
+      <div className={styles.note}>Counts include tracked aircraft with samples from each network. An aircraft can appear on several networks even when its current position comes from ADS-B.</div>
       <table className={styles.table}>
         <thead>
           <tr>
             <th>Network</th>
-            <th className={styles.right}>Aircraft</th>
-            <th className={styles.right}>Fixes</th>
+            <th className={styles.right}>Aircraft sampled</th>
+            <th className={styles.right}>Accepted fixes</th>
             <th className={styles.right}>Spike&nbsp;rate</th>
-            <th className={styles.right}>Residual&nbsp;(p10–p90)</th>
+            <th className={styles.right}>Median residual</th>
             <th className={styles.quality}>Quality</th>
           </tr>
         </thead>
@@ -95,7 +95,7 @@ export default function MlatScorecard({ aircraft }) {
                 </span>
                 {row.p10Res != null && (
                   <div className={styles.residualRange}>
-                    {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)}
+                    P10–P90 {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)} nm
                   </div>
                 )}
               </td>

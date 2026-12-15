@@ -1,19 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import { watchReturns } from '../utils/watchReturns'
+import { useEffect, useState } from 'react'
 import styles from './WatchReturns.module.css'
 
-export default function WatchReturns({ entries, aircraft, onSelect }) {
-  const history = useRef(new Map())
+export default function WatchReturns({ arrivals, onSelect }) {
   const [alerts, setAlerts] = useState([])
   useEffect(() => {
-    if (!entries?.length || !aircraft) {
-      history.current.clear()
-      return
-    }
-    const { next, arrivals } = watchReturns(history.current, entries, aircraft, Date.now() / 1000)
-    history.current = next
     if (arrivals.length) setAlerts(old => [...arrivals, ...old].slice(0, 4))
-  }, [entries, aircraft])
+  }, [arrivals])
 
   useEffect(() => {
     if (!alerts.length) return

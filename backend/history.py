@@ -38,6 +38,16 @@ _NOTABLE_SORT_COLS = frozenset(StatsDB._NOTABLE_SORT_MAP)
 _VALID_BUCKETS = {15, 60}
 
 
+@router.get("/live-rates")
+async def live_rates(
+    end_minute: int = Query(..., ge=0, le=1_000_000_000),
+    minutes: int = Query(60),
+) -> list[dict]:
+    if minutes not in (15, 60, 360, 1440):
+        raise HTTPException(422, "Choose 15, 60, 360 or 1440 minutes")
+    return await asyncio.to_thread(stats_db.query_live_rates, end_minute, minutes)
+
+
 @router.get("/profile")
 async def traffic_profile(day: date) -> list[dict]:
     start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp())

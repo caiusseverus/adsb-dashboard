@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
+import { liveStatus } from './utils/liveStatus'
+import { useLivePreference } from './hooks/useLivePreference'
 import StatsBar from './components/StatsBar'
 import MlatScorecard from './components/MlatScorecard'
 import MessageRateChart from './components/MessageRateChart'
@@ -6,7 +8,7 @@ import AircraftTable from './components/AircraftTable'
 import AircraftDetailPanel from './components/AircraftDetailPanel'
 import styles from './App.module.css'
 import { useWatchlist } from './hooks/useWatchlist'
-import WatchReturns from './components/WatchReturns'
+import LiveActivity from './components/LiveActivity'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
 // Recharts) are only fetched when the user first visits that tab.
@@ -34,8 +36,23 @@ const WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`
   : 'ws://localhost:8000/ws'
 
+function LiveDiagnostic({ name, title, children }) {
+  const [open, toggle] = useLivePreference(name)
+  return (
+    <section className={styles.diagnostic}>
+      <button type="button" aria-expanded={open} onClick={toggle}>
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span> {title}
+      </button>
+      {open && children}
+    </section>
+  )
+}
+
 export default function App() {
-  const [snapshot, setSnapshot] = useState(null)
+  const [frame, setFrame] = useState(null)
+  const snapshot = frame?.data
+  const [awaiting, setAwaiting] = useState(true)
+  const [now, setNow] = useState(Date.now)
   const [connected, setConnected] = useState(false)
   const [tab, setTab] = useState('live')
   const [historyWindow, setHistoryWindow] = useState(null)
@@ -97,17 +114,24 @@ export default function App() {
     wsRef.current = ws
 
     ws.onopen = () => {
+      if (wsRef.current !== ws) return
+      setAwaiting(true)
       setConnected(true)
       clearTimeout(retryRef.current)
     }
     ws.onmessage = (e) => {
       try {
-        setSnapshot(JSON.parse(e.data))
+        if (wsRef.current !== ws) return
+        const data = JSON.parse(e.data)
+        if (!Array.isArray(data?.aircraft) || !Array.isArray(data.rate_history)) return
+        setFrame({ data, received: Date.now() })
+        setAwaiting(false)
       } catch {
         // ignore malformed frames
       }
     }
     ws.onclose = () => {
+      if (wsRef.current !== ws) return
       setConnected(false)
       // Skip reconnect if this close was triggered by our own cleanup
       if (!closingRef.current && wsRef.current === ws) {
@@ -142,6 +166,20 @@ export default function App() {
       })
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (tab !== 'live') return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [tab])
+
+  const elapsed = frame ? Math.max(0, Math.floor((now - frame.received) / 1000)) : 0
+  const receiverAge = snapshot?.receiver?.last_message_age_s
+  const status = tab === 'live'
+    ? liveStatus(connected, awaiting, elapsed, receiverAge)
+    : connected ? 'Live' : 'Reconnecting…'
+  const warning = status !== 'Live'
 
   return (
     <div className={tab === 'fleet' || tab === 'sightings' ? styles.reportLayout : styles.layout}>
@@ -222,23 +260,36 @@ export default function App() {
             onClick={() => setTab('settings')}
           >Settings</button>
         </nav>
-        <span className={connected ? styles.live : styles.offline}>
-          {(tab === 'map' || tab === 'sky') && replay ? 'Replay' : connected ? '● Live' : '○ Reconnecting…'}
+        <span className={!warning ? styles.live : status === 'Delayed' ? styles.delayed : styles.offline}>
+          {(tab === 'map' || tab === 'sky') && replay ? 'Replay' : warning ? '○ ' + status : '● Live'}
         </span>
       </header>
-      <WatchReturns entries={watch.entries} aircraft={connected ? snapshot?.aircraft : null}
+      <LiveActivity entries={watch.entries} frame={frame} live={tab === 'live'}
+        connected={connected && !awaiting} warning={warning} now={now}
         onSelect={handleSelectIcao} />
 
       {tab === 'live' && (
         <main className={styles.main}>
           {snapshot ? (
             <>
-              <StatsBar snapshot={snapshot} />
-              {(snapshot.mlat_total ?? 0) > 0 && (
-                <MlatScorecard aircraft={snapshot.aircraft} />
+              {warning && (
+                <div className={styles.notice} role="status">
+                  <strong>{status}</strong>
+                  {status === 'Feed silent' && ` · Last receiver message ${Math.floor(receiverAge + elapsed)}s ago`}
+                  {status === 'Awaiting receiver' && ' · No receiver timestamp available'}
+                  {' · Last dashboard update '}{new Date(frame.received).toISOString().slice(11, 19)} UTC ({elapsed}s ago)
+                </div>
               )}
-              <MessageRateChart data={snapshot.rate_history} />
-              <AircraftTable aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} queueSize={snapshot.hexdb_queue_size ?? 0} />
+              <StatsBar snapshot={snapshot} />
+              <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} queueSize={snapshot.hexdb_queue_size ?? 0} />
+              <LiveDiagnostic name="rates" title="Traffic and message rate · UTC">
+                <MessageRateChart data={snapshot.rate_history} />
+              </LiveDiagnostic>
+              {(snapshot.mlat_total ?? 0) > 0 && (
+                <LiveDiagnostic name="networks" title="MLAT network quality">
+                  <MlatScorecard aircraft={snapshot.aircraft} />
+                </LiveDiagnostic>
+              )}
             </>
           ) : (
             <div className={styles.waiting}>

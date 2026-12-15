@@ -80,3 +80,20 @@ def test_unconfirmed_cpr_does_not_block_mlat(monkeypatch):
     assert not state._pos_reliable(ac)
     assert state._record_mlat_fix(ac, "test", 52.001, 1, 101)
     assert ac.mlat and state._pos_reliable(ac)
+
+
+def test_snapshot_counts_accepted_fixes_beyond_position_buffer():
+    ac = state.Aircraft(icao="ABC123")
+    ac.mlat_fixes["network"] = [state.MlatFix(ts=i, lat=51, lon=0) for i in range(20)]
+    ac.mlat_fix_counts["network"] = 95
+    ac.mlat_spike_counts["network"] = {"speed": 5}
+    entry, _, _ = state._aircraft_to_dict(ac, ac.last_seen)
+    stats = entry["mlat_sources"]["network"]
+    assert (stats["fixes"], stats["spikes"]) == (95, 5)
+
+
+def test_live_tracking_duration_is_independent_of_last_message_age():
+    ac = state.Aircraft(icao="ABC123", first_seen=10, last_seen=309)
+    entry, _, _ = state._aircraft_to_dict(ac, 310)
+    assert entry["tracked_s"] == 300
+    assert entry["age"] == 1

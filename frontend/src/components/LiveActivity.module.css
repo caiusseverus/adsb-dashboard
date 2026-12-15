@@ -1,0 +1,51 @@
+.activity {
+  flex: none;
+  width: 100%;
+  max-width: 1600px;
+  margin: .7rem auto 0;
+  padding: 0 clamp(.5rem, 1.5vw, 1.5rem);
+  font-size: .83rem;
+}
+.activity button {
+  font: inherit;
+  color: #c9d1d9;
+  border: 0;
+  cursor: pointer;
+}
+.row, .tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .75rem;
+  padding: .5rem .8rem;
+  background: #161d26;
+}
+.activity .row {
+  width: 100%;
+  text-align: left;
+  border-left: 3px solid #539bf5;
+  border-bottom: 1px solid #30363d;
+  overflow-wrap: anywhere;
+}
+.row strong { color: #8ec6ff; }
+.row[data-kind='Watchlist'] strong { color: #61d890; }
+.row b { color: #f0f6fc; }
+.row time { margin-left: auto; color: #a8b7ca; font-variant-numeric: tabular-nums; }
+.active .row {
+  background: #301c21;
+  border-left-color: #ff7069;
+}
+.active strong { color: #ff9891; }
+.active .row[data-kind='ACAS'] { background: #302719; border-left-color: #e3b341; }
+.active .row[data-kind='ACAS'] strong { color: #ffda88; }
+.state { font-weight: 600; }
+.tools { padding-block: .2rem; }
+.tools strong { margin-right: auto; color: #b1becf; font-size: .76rem; }
+.tools button { background: transparent; padding: .35rem; color: #8ec6ff; }
+.tools button:hover { text-decoration: underline; }
+.row:hover { filter: brightness(1.25); }
+.recent { max-height: 28dvh; overflow-y: auto; }
+@media (max-width: 600px) {
+  .row, .tools { gap: .25rem .5rem; padding-inline: .5rem; }
+  .activity { font-size: .77rem; }
+}
