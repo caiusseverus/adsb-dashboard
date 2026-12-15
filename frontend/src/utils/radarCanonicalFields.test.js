@@ -19,15 +19,11 @@ function sourceBetween(startMarker, endMarker) {
 
 describe('RadarPage canonical period field enforcement', () => {
   it('does not read unprefixed legacy period fields in operational UI sections', () => {
+    // The rotation alignment panel was checked here too until it was removed (15 Dec 2026, stage 4b-4).
     const liveStreamSource = sourceBetween('function useRadarLiveStream()', 'function useRadarStatus')
-    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'const MemoCodesPanel')
-    const alignmentCompatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
-    assert.notStrictEqual(alignmentCompatibilityStart, -1)
-    const operationalAlignmentSource = alignmentSource.slice(0, alignmentCompatibilityStart)
     const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
     const operationalSources = [
       liveStreamSource,
-      operationalAlignmentSource,
       receiverSource,
     ]
     const forbiddenReads = [
@@ -41,27 +37,6 @@ describe('RadarPage canonical period field enforcement', () => {
       for (const forbiddenRead of forbiddenReads) {
         assert.doesNotMatch(source, forbiddenRead)
       }
-    }
-  })
-
-  it('keeps legacy period access isolated to the named compatibility view', () => {
-    const alignmentSource = sourceBetween('function RotationAlignmentPanel(', 'const MemoCodesPanel')
-    const compatibilityStart = alignmentSource.indexOf('const legacyCompatibilityPeriodS')
-    const compatibilitySource = alignmentSource.slice(compatibilityStart)
-    assert.match(compatibilitySource, /rotation\?\.period_s/)
-    assert.match(compatibilitySource, /legacyCompatibilityPeriodS/)
-  })
-
-  it('uses the canonical operational period fields', () => {
-    for (const field of [
-      'base_period_s',
-      'period_delta_s',
-      'effective_period_s',
-      'period_authority',
-      'period_refinement_status',
-      'sync_authority',
-    ]) {
-      assert.match(radarPageSource, new RegExp(`\\b${field}\\b`))
     }
   })
 
