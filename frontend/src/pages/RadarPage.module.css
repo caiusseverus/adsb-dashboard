@@ -911,8 +911,3 @@
   cursor: pointer;
 }
 
-/* The code-level timing, folded until opened (being retired, stage 4b-4). */
-.codeLevelFold { display: flex; flex-direction: column; gap: 1.25rem; }
-.codeLevelFold > summary { cursor: pointer; color: var(--radar-text-secondary); font-size: 0.85rem; padding: 0.25rem 0; }
-.codeLevelFold[open] > summary { margin-bottom: 1rem; }
-.codeLevelFold > * + * { margin-top: 1.25rem; }

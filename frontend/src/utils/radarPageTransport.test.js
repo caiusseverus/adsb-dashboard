@@ -30,25 +30,6 @@ test('all-IID HTTP transport is a guarded stale-stream fallback', () => {
   assert.doesNotMatch(liveHook, /rollingHistory/)
 })
 
-test('current authority and chart history have separate canonical sources', () => {
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
-  const syncMode = sourceSlice(radarPage, 'function SyncModeStatusPanel(', 'function PhaseAnchorPanel(')
-  const phasePanel = sourceSlice(radarPage, 'function PhaseAnchorPanel(', 'function RotationAlignmentPanel(')
-  // The code's own sync state is read only in the folded code-level timing (15 Dec 2026).
-  const controller = sourceSlice(radarPage, 'function CodeLevelTiming(', 'function VerificationHeader(')
-
-  assert.match(alignment, /const burstTimeline = chartHistory\b/)
-  assert.doesNotMatch(alignment, /chartHistory \?\? syncSnapshot/)
-  assert.match(alignment, /selectCurrentSyncState\(syncSnapshot\)/)
-  assert.doesNotMatch(alignment, /burstTimeline\?\.recomputed_observations(?!_)/)
-  assert.match(alignment, /recomputed basis unavailable/)
-  assert.doesNotMatch(syncMode, /syncState\.readiness\?\.period/)
-  assert.doesNotMatch(phasePanel, /syncState\.readiness\?\.phase/)
-  assert.doesNotMatch(phasePanel, /phase_basis \?\? 'sweep_epoch_only'/)
-  assert.match(controller, /selectCurrentSyncState\(syncSnapshot\)/)
-  assert.doesNotMatch(controller, /selectCurrentSyncState\(syncSnapshot, chartHistory\)/)
-})
-
 test('timing HTTP transport stays idle on empty websocket heartbeats', () => {
   assert.match(timingHook, /const nextPacket = JSON\.parse\(event\.data\)/)
   assert.match(timingHook, /lastStreamPacketWallRef\.current = performance\.now\(\)/)
@@ -69,40 +50,25 @@ test('root page no longer owns selected-IID or timing subscriptions', () => {
   assert.doesNotMatch(root, /useChartHistory/)
 })
 
-test('selected-IID controller owns polling while timing has a narrow boundary', () => {
+test("the selected code's workspace has a narrow timing boundary and no code-level polling", () => {
   const timingPanels = sourceSlice(radarPage, 'function RadarTimingPanels(', 'const MemoRadarTimingPanels')
   assert.match(timingPanels, /useTimingEventStream/)
-  assert.match(timingPanels, /useTimingEventBuffer\(/)
   assert.match(timingPanels, /useTimingEventBuffer\(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX\)/)
   assert.match(timingPanels, /view=\{timingView\}/)
   assert.match(timingPanels, /<PositionVerification/)
-  // Since 15 Dec 2026 the code-level rotation alignment is in the folded code-level timing, which
-  // reads the receiver clock the timing panels keep.
-  assert.doesNotMatch(timingPanels, /<MemoRotationAlignmentPanel/)
-  assert.match(timingPanels, /receiverClock\.current = \{ nowUs: timingView\.nowUs/)
-  const codeLevel = sourceSlice(radarPage, 'function CodeLevelTiming(', 'function VerificationHeader(')
-  assert.match(codeLevel, /<MemoRotationAlignmentPanel/)
-  assert.match(codeLevel, /timingNowUs=\{clock\.nowUs\}/)
-  assert.match(codeLevel, /useSweepFrames\(iid\)/)
-  assert.match(codeLevel, /useIidSyncSnapshot\(/)
-  assert.match(codeLevel, /useChartHistory\(/)
-  assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips/)
-  assert.doesNotMatch(timingPanels, /<MemoEvidenceMapPanel/)
+  assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips|<MemoEvidenceMapPanel|RotationAlignment/)
 
+  // Since 15 Dec 2026 (stage 4b-4) the workspace reads no code-level sync: each radar's own timing
+  // is read by RadarTimingWorkspace (useRadarTiming).
   const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
-  // The workspace polls nothing code-level until the fold is opened; each radar's own timing
-  // is read by RadarTimingWorkspace.
-  assert.doesNotMatch(controller, /useSweepFrames\(|useIidSyncSnapshot\(|useChartHistory\(/)
-  assert.match(controller, /\{codeLevelOpen && \(\s*<CodeLevelTiming/)
+  assert.doesNotMatch(controller, /useSweepFrames\(|useIidSyncSnapshot\(|useChartHistory\(|CodeLevelTiming/)
   assert.match(controller, /<RadarTimingWorkspace/)
   assert.match(controller, /useCodeRadars\(iid\)/)
   assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics|useFmLocation|useIidControl|MemoEvidenceMapPanel|MemoSweepFrameStrips/)
   assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
 
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
   const radarField = readFileSync(new URL('../components/PositionVerification.jsx', import.meta.url), 'utf8')
-  assert.doesNotMatch(alignment, /useTimingEventBuffer\(/)
   assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
   assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
 })
@@ -143,14 +109,3 @@ test('dead radar panels and their private polling paths stay removed', () => {
   assert.doesNotMatch(radarPage, /\/fm-diagnostics/)
 })
 
-test('residual histories use one bounded view model and canvas point layers', () => {
-  const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
-  assert.match(alignment, /buildResidualChartViewModel\(/)
-  assert.match(alignment, /downsampleScatterByPixel\(/)
-  assert.doesNotMatch(alignment, /setRecordedEventBuffer/)
-  assert.doesNotMatch(alignment, /recordedEventBuffer/)
-  assert.equal((alignment.match(/<CanvasScatterLayer/g) ?? []).length, 3)
-  assert.match(alignment, /styles\.chartAxes/)
-  assert.doesNotMatch(alignment, /phaseResidualRows\.map\(row => \(/)
-  assert.doesNotMatch(alignment, /rangeResidualRows\.map\(row => \(/)
-})

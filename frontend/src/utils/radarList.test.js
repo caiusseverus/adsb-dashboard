@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS, burstRadarIndexes } from './radarList.js'
+import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -133,24 +133,6 @@ test('gives a reply to the radar whose beam points at the aircraft', () => {
   assert.equal(attributeReply(radars, aircraft, 2.5e6, 6), null, 'neither points at it')
   assert.ok(Math.abs(attributeReply(radars, aircraft, 1.05e6, 6).residualDeg + 4.5) < 0.5, 'late by about 4.5 degrees')
   assert.equal(attributeReply([{ ...east, beam: { ...east.beam, usable: false } }], aircraft, 1e6, 6), null, 'only usable beams')
-})
-
-test('bursts are given to the radar whose turn separates them', () => {
-  const radars = [{ periodS: 4.8, beam: null }, { periodS: 4.0, beam: { periodUs: 4_000_000, usable: true } }]
-  // radar 0 at 0, 4.8, 9.6 s; radar 1 at 1, 5, 9 s; one stray burst at 20.3 s
-  const arrivals = [0, 1e6, 4.8e6 + 2000, 5e6, 9e6, 9.6e6, 20.3e6]
-  assert.deepEqual(burstRadarIndexes(radars, arrivals), [0, 1, 0, 1, 1, 0, null])
-})
-
-test('a burst two radars explain equally well goes to neither', () => {
-  const radars = [{ periodS: 4.0, beam: null }, { periodS: 4.001, beam: null }]
-  assert.deepEqual(burstRadarIndexes(radars, [0, 4.0005e6]), [null, null])
-})
-
-test('a missed sweep still matches at a whole number of turns', () => {
-  const radars = [{ periodS: 5, beam: null }]
-  assert.deepEqual(burstRadarIndexes(radars, [15e6, 0]), [0, 0])
-  assert.deepEqual(burstRadarIndexes(radars, [0, 35e6]), [null, null])
 })
 
 test('writes a place picked on the map as text the pin editor reads back', () => {
