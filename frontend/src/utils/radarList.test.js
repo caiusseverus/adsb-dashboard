@@ -70,22 +70,22 @@ test('says how each radar is synced', () => {
   assert.deepEqual(describeSync({ confirmed: true, sync: null }).text, 'Not followed')
   assert.deepEqual(describeSync({ confirmed: false, sync: null }).text, '—')
   const lane = {
-    main: false, present: true, usable: true, holdover: false, period_s: 3.93092, jitter_deg: 1.5, residual_deg: 1.04,
+    present: true, usable: true, holdover: false, period_s: 3.93092, jitter_deg: 1.5, residual_deg: 1.04,
     sync_frames: 57, ref_icao: '4070E9', gated: 1820, seeded: 280,
   }
   assert.deepEqual(describeSync({ confirmed: true, sync: lane }), {
     text: 'Locked ±1.5°', tone: 'good',
-    title: 'followed separately · period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts by timing, 280 while starting',
+    title: 'period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts placed, 280 while starting',
   })
-  const own = { ...lane, main: true, usable: false, jitter_deg: null, ref_icao: null }
+  const own = { ...lane, usable: false, jitter_deg: null, ref_icao: null, gated: 0, seeded: 0 }
   assert.deepEqual(describeSync({ confirmed: true, sync: own }), {
-    text: 'Acquiring', tone: 'warn', title: "the code's own timing · period 3.9309 s · residual 1.0° · 57 sync frames",
+    text: 'Acquiring', tone: 'warn', title: 'period 3.9309 s · residual 1.0° · 57 sync frames',
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
   const thin = { ...own, holdover: true, sync_frames: 4, rejected_frames: 96, bursts: 201 }
   assert.deepEqual(describeSync({ confirmed: true, sync: thin }), {
     text: 'Holding · 4/100 frames', tone: 'warn',
-    title: "the code's own timing · period 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held",
+    title: 'period 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held',
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })
@@ -168,8 +168,11 @@ test('timing measures from the pin unless the fits overrode it, and the editor s
   assert.match(timingReference(overridden).text, /7\.2 km from its pin.*check the pin/)
   assert.equal(timedRadarSite([overridden], 14).site.overrideKm, 7.2)
   assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
-  assert.match(pinEditorNote(pinned), /sync is used, and measures from its pin/)
-  assert.match(pinEditorNote({ ...pinned, timing: false }), /sync is not used yet/)
+  // Every radar's sync measures from its place, whichever radar the code-level charts follow.
+  for (const radar of [pinned, { ...pinned, timing: false }]) {
+    assert.match(pinEditorNote(radar), /^This radar's sync measures from its pin\./)
+  }
+  assert.match(pinEditorNote(overridden), /measures from its fitted place/)
 })
 
 test('distance and bearing from the receiver', () => {

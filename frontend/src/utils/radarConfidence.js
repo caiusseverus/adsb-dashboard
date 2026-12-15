@@ -4,7 +4,7 @@
 // no single badge is given. Each row has a state, a tone, and the figures behind it. The rules are
 // the ones used elsewhere on the page; nothing here makes a new judgement.
 import { SHIFT_FLOOR_KM, SHIFT_MIN_FITS, halvesShift, median, periodPpm } from './radarDetail.js'
-import { describeSync, formatAgo, formatKm, syncUse } from './radarList.js'
+import { describeSync, formatAgo, formatKm, timingReference } from './radarList.js'
 import { STALE_FIT_S } from './radarOverview.js'
 
 const CONFIRMED_FITS = 3 // backend radar/tracks.py _CONFIRMED_FITS
@@ -69,13 +69,14 @@ function freshness(detail, now) {
     : row('Freshness', 'Current', 'good', fit + sync)
 }
 
-// Whether this radar's own sync is used (syncUse): chosen for its code, and reported in use and
-// locked by the worker. Every other radar's sync is worked out and shown, but nothing uses it yet.
-function use(detail) {
-  const used = syncUse(detail)
-  return row('In use', used.label, used.tone, used.title)
+// What this radar's own sync measures from: its pin, unless its fits override it, else its fitted
+// place. Until 15 Dec 2026 this row said whether the sync was the one used for its code.
+function measuredFrom(detail) {
+  const from = timingReference(detail)
+  if (from.source === 'pin') return row('Measured from', 'Pin', 'good', `its sync measures from ${from.text}`)
+  return row('Measured from', 'Fitted place', from.overrideKm != null ? 'warn' : 'none', `its sync measures from ${from.text}`)
 }
 
 export function confidenceRows(detail, now) {
-  return [identification(detail), position(detail), pinCheck(detail), period(detail), phase(detail), freshness(detail, now), use(detail)]
+  return [identification(detail), position(detail), pinCheck(detail), period(detail), phase(detail), freshness(detail, now), measuredFrom(detail)]
 }

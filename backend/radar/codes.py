@@ -1,4 +1,4 @@
-"""One summary row per code: what it hears, which radars it has, and the state of its timing.
+"""One summary row per code: what it hears, which radars it has, and each radar's own sync.
 
 A code has no place of its own; only its radars have. So this says how well the data on a code
 is understood, not where anything is.
@@ -21,7 +21,7 @@ def _radar_sync(radar: dict) -> dict:
     sync = radar.get("sync") or {}
     return {
         "id": radar["id"], "number": radar["number"], "state": _timing_state(radar.get("sync")),
-        "main": bool(sync.get("main")), "sync_frames": sync.get("sync_frames"),
+        "sync_frames": sync.get("sync_frames"),
         "rejected_frames": sync.get("rejected_frames"), "bursts": sync.get("bursts"),
     }
 
@@ -29,8 +29,12 @@ def _radar_sync(radar: dict) -> dict:
 def summarise_codes(
     activity: dict[int, dict], radars: list[dict], live_rows: list[dict], search: dict[int, dict] | None = None,
 ) -> list[dict]:
-    """Join the reply counts, the radar list (with ``timing`` marked), the live timing rows and the
-    radar search's state by code."""
+    """Join the reply counts, the radar list, the live rows (for ``unresolvable_reason``) and the
+    radar search's state by code.
+
+    A code has no sync of its own: each confirmed radar has its own, in ``radar_syncs``, and a code
+    with none has nothing to sync to (stage 4 of retiring the code-level sync, 15 Dec 2026; the
+    code's own ``timing`` state and ``timing_follows`` went with it)."""
     search = search or {}
     live = {row["iid"]: row for row in live_rows}
     by_code: dict[int, list[dict]] = {}
@@ -41,7 +45,6 @@ def summarise_codes(
         heard = activity.get(iid, {})
         mine = by_code.get(iid, [])
         confirmed = [radar for radar in mine if radar["confirmed"]]
-        timed = next((radar for radar in mine if radar.get("timing")), None)
         row = live.get(iid, {})
         rows.append({
             "iid": iid,
@@ -53,12 +56,8 @@ def summarise_codes(
             "pinned": sum(1 for radar in confirmed if radar["pin"]),
             "pin_checked": sum(1 for radar in confirmed if radar["pin"] and radar["pin"]["agrees"]),
             "last_fit": max((radar["last_seen"] for radar in mine), default=None),
-            "timing_follows": None if timed is None else {"id": timed["id"], "number": timed["number"]},
-            # The code's own timing state. It follows one of its radars only when the code's
-            # period matches one; each radar's own sync is in ``radar_syncs``.
-            "timing": _timing_state(row.get("sync")),
-            # With the counts behind each state, from the same report, so a badge never joins
-            # one poll's state to another's counts.
+            # Each confirmed radar's own sync, with the counts behind its state, from the same
+            # report, so a badge never joins one poll's state to another's counts.
             "radar_syncs": [_radar_sync(radar) for radar in confirmed],
             "unresolvable_reason": row.get("unresolvable_reason"),
             "search": search.get(iid),

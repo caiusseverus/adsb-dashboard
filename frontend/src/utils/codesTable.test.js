@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, shortName, splitCodes, timingFollows } from './codesTable.js'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, shortName, splitCodes } from './codesTable.js'
 
-const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, timing_follows: null, ...fields })
+const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, ...fields })
 
 test('counts radars found and tentative', () => {
   assert.equal(describeRadars(code({ radars: 0 })), 'None found')
@@ -19,9 +19,7 @@ test('says how many pins agree with their radars and flags those that do not', (
   assert.deepEqual(describePins(code({ pinned: 2, pin_checked: 1 })), { text: '1 of 2 agree · 1 off', tone: 'warn' })
 })
 
-test('names the radar the timing follows and formats rates', () => {
-  assert.equal(timingFollows(code()), null)
-  assert.equal(timingFollows(code({ timing_follows: { id: 9, number: 2 } })), 'II-14/2')
+test('formats rates', () => {
   assert.equal(formatRate(null), '—')
   assert.equal(formatRate(12.345), '12.3')
   assert.equal(formatRate(1234.5), '1235')
@@ -76,34 +74,19 @@ test('says how hard the search works for the free CPU', () => {
   assert.equal(describePace({ free_cpu: null, idle_factor: 1 }), 'Search: free CPU unknown, working 50 % of the time')
 })
 
-test('shows each found radar\'s sync, else the code\'s own', () => {
-  assert.deepEqual(describeRadarSyncs(code({ timing: 'holdover' })).map(b => b.label), ['Holdover'])
+test('shows each found radar\'s sync; a code with none has nothing to sync to', () => {
+  // Until 15 Dec 2026 a code with no found radar showed its own timing state, and the radar its
+  // timing followed was said to be chosen or used. A code has no sync of its own now.
+  const empty = describeRadarSyncs(code({ radars: 0 }))
+  assert.deepEqual(empty.map(b => [b.label, b.tone]), [['—', 'none']])
+  assert.match(empty[0].title, /nothing to sync to/)
   const two = describeRadarSyncs(code({
-    timing: 'none', timing_follows: { id: 9, number: 2 },
-    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover', main: true }],
+    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'holdover' }],
   }))
   assert.deepEqual(two.map(b => [b.label, b.tone]), [['1 · Synced', 'good'], ['2 · Holdover', 'warn']])
-  assert.match(two[1].title, /^Radar II-14\/2: .*Its sync is the one chosen, but not locked now$/)
-  assert.deepEqual(describeRadarSyncs(code({ timing: 'none', radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
-})
-
-test('a synced radar is never said to be in use, and only the followed one is said to be followed', () => {
-  const both = describeRadarSyncs(code({
-    timing: 'synced', timing_follows: { id: 9, number: 2 },
-    radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced', main: true }],
-  }))
-  for (const badge of both) assert.doesNotMatch(badge.title, /in use/)
-  assert.doesNotMatch(both[0].title, /one used/)
-  assert.match(both[1].title, /Its sync is the one used$/)
-  // Review 23.1: chosen by the backend, but the worker reports another radar's sync as the code's, or none.
-  const unreported = describeRadarSyncs(code({
-    timing: 'synced', timing_follows: { id: 9, number: 2 },
-    radar_syncs: [{ id: 8, number: 1, state: 'synced', main: true }, { id: 9, number: 2, state: 'synced', main: false }],
-  }))
-  assert.match(unreported[1].title, /the one chosen, but the worker has not reported it as the one used lately$/)
-  assert.doesNotMatch(unreported[0].title, /one used|chosen/)
-  const none = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }, { id: 9, number: 2, state: 'synced' }] }))
-  for (const badge of none) assert.doesNotMatch(badge.title, /one used/)
+  assert.match(two[1].title, /^Radar II-14\/2: coasting on its last good timing$/)
+  for (const badge of two) assert.doesNotMatch(badge.title, /chosen|one used|in use/)
+  assert.deepEqual(describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
 
 test('badges carry the pin name and the evidence behind the state', () => {

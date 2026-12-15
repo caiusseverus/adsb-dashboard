@@ -1,10 +1,11 @@
 import { radarLabel } from './radarList.js'
 
-// The codes table: what each code hears, which radars it has, and the state of its timing.
-// A code has no place of its own; its radars have.
+// The codes table: what each code hears, which radars it has, and each radar's own sync.
+// A code has no place or sync of its own; its radars have.
 
+// A radar's sync state, as a badge.
 export const TIMING = {
-  synced: { label: 'Synced', tone: 'good', title: "The code's own timing agrees with recent replies" },
+  synced: { label: 'Synced', tone: 'good', title: 'Its timing agrees with recent replies' },
   holdover: { label: 'Holdover', tone: 'warn', title: 'Timing is coasting on the last good fit' },
   not_synced: { label: 'Not synced', tone: 'bad', title: 'There is a timing model but it is not usable now' },
   none: { label: 'None', tone: 'none', title: 'No timing model for this code' },
@@ -53,22 +54,15 @@ export function shortName(note) {
   return `${kept || name.slice(0, NAME_MAX - 1)}…`
 }
 
-// For the radar chosen to time the code's replies: whether the worker reports its sync in use.
-function chosenNote(sync) {
-  if (sync.main && sync.state === 'synced') return 'Its sync is the one used'
-  if (sync.main) return 'Its sync is the one chosen, but not locked now'
-  return 'Its sync is the one chosen, but the worker has not reported it as the one used lately'
-}
-
-// The sync of each found radar on the code, as badges: every radar has its own.
-// A code with no found radar shows the code's own timing state instead. radars (the radar list,
-// optional) gives each badge its pin's name and the evidence behind its state.
+// The sync of each found radar on the code, as badges: every radar has its own. A code with no
+// found radar has nothing to sync to (until 15 Dec 2026 it showed the code's own timing state).
+// radars (the radar list, optional) gives each badge its pin's name and the evidence behind its
+// state.
 export function describeRadarSyncs(code, radars = []) {
   const syncs = code.radar_syncs || []
   if (syncs.length === 0) {
-    return [{ key: 'code', ...(TIMING[code.timing] ?? TIMING.none) }]
+    return [{ key: 'none', label: '—', tone: 'none', title: 'No radar found on this code yet, so nothing to sync to' }]
   }
-  const follows = code.timing_follows?.id
   const byId = new Map(radars.map(radar => [radar.id, radar]))
   return syncs.map(sync => {
     const state = TIMING[sync.state] ?? TIMING.none
@@ -84,7 +78,7 @@ export function describeRadarSyncs(code, radars = []) {
       tone: state.tone,
       label: syncs.length > 1 ? `${sync.number ?? '?'}${pinName ? ` ${pinName}` : ''} · ${state.label}` : state.label,
       title: `Radar ${name}${radar?.pin?.note ? ` (${radar.pin.note})` : ''}: ${RADAR_SYNC_TITLES[sync.state] ?? RADAR_SYNC_TITLES.none}`
-        + evidence + (sync.id === follows ? `. ${chosenNote(sync)}` : ''),
+        + evidence,
     }
   })
 }
@@ -102,12 +96,6 @@ export function splitCodes(codes, selectedIid) {
     ;(keep ? shown : folded).push(code)
   }
   return { shown, folded }
-}
-
-export function timingFollows(code) {
-  const radar = code.timing_follows
-  if (!radar) return null
-  return radarLabel({ iid: code.iid, number: radar.number })
 }
 
 // Each found radar's pulse spacing: radars on one code differ here.

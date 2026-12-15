@@ -6,7 +6,7 @@ import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel, syncUse } from '../utils/radarList'
+import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
@@ -659,15 +659,6 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                         >
                           {radar.confirmed ? 'Confirmed' : 'Tentative'}
                         </span>
-                        {radar.timing && (
-                          <span
-                            className={pageStyles.statusBadge}
-                            style={{ marginLeft: 4, background: '#388bfd22', color: '#388bfd', borderColor: '#388bfd55' }}
-                            title={`This radar: ${syncUse(radar).title}`}
-                          >
-                            Timing
-                          </span>
-                        )}
                       </td>
                       <td className={pageStyles.monoCell}>{radar.period_s.toFixed(3)}s</td>
                       <td style={{ color: PIN_COLOURS[sync.tone] }} title={sync.title}>{sync.text}</td>
