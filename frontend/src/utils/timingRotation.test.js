@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { rotationPeriods, repeatReference, foldArrivals, pointOpacity, radarChoices } from './timingRotation.js'
+import { rotationPeriods, repeatReference, foldArrivals, pointOpacity, radarChoices, defaultChoice } from './timingRotation.js'
 
 test('ignore missing periods, mixed code zero and unassigned codes', () => {
   const rows = [0, 7, 16, 79, 80].map(iid => ({ iid, period_s: 4 }))
@@ -23,8 +23,19 @@ test('offer only confirmed tracks for this code with usable periods', () => {
   const track = { iid: 7, id: 1, period_s: 4, confirmed: true }
   const other = { ...track, id: 2, period_s: 5 }
   const tracks = [track, other, { ...track, iid: 3 }, { ...track, confirmed: false }, { ...track, period_s: null }]
-  assert.deepEqual(radarChoices(tracks, 7), [track, other])
+  const fitted = t => ({ ...t, fit_period_s: t.period_s, period_source: 'fit' })
+  assert.deepEqual(radarChoices(tracks, 7), [fitted(track), fitted(other)])
   assert.deepEqual(radarChoices(tracks, 0), [])
+  assert.equal(defaultChoice([]), null)
+})
+
+test('each radar folds at its own sync period while usable, else its fitted one', () => {
+  const synced = { iid: 7, id: 1, period_s: 4, confirmed: true, sync: { usable: true, period_s: 4.0012 } }
+  const lost = { ...synced, id: 2, sync: { usable: false, period_s: 4.2 } }
+  const [a, b] = radarChoices([lost, synced], 7)
+  assert.deepEqual([a.period_s, a.period_source, b.period_s, b.period_source, b.fit_period_s], [4, 'fit', 4.0012, 'sync', 4])
+  assert.equal(defaultChoice([a, b]).id, 1, 'the first with a usable sync')
+  assert.equal(defaultChoice([a]).id, 2)
 })
 
 test('require a recent repeat from the same aircraft and same DF11 code', () => {

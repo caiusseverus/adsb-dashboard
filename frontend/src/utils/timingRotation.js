@@ -73,8 +73,20 @@ export function pointOpacity(ageUs, lifetimeUs) {
   return 1 - ageUs / lifetimeUs
 }
 
+// The radars on a code to fold and plot at, each at its own period: its sync's while that is
+// usable, else its fitted one (period_source says which; fit_period_s keeps the fitted one).
+// Until 15 Dec 2026 this was always the fitted period, and the code's own timing was offered too.
 export function radarChoices(tracks, iid) {
   if (iid === 0 || iid === 16) return []
   return tracks.filter(track => track.iid === iid && track.confirmed && track.id != null &&
     Number.isFinite(track.period_s) && track.period_s >= 0.1)
+    .map(track => {
+      const synced = track.sync?.usable && Number.isFinite(track.sync.period_s) && track.sync.period_s >= 0.1
+      return { ...track, fit_period_s: track.period_s, period_s: synced ? track.sync.period_s : track.period_s, period_source: synced ? 'sync' : 'fit' }
+    })
+}
+
+// The radar a code's fold follows unless one is chosen: the first with a usable sync, else the first.
+export function defaultChoice(choices) {
+  return choices.find(track => track.period_source === 'sync') ?? choices[0] ?? null
 }

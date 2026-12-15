@@ -401,7 +401,7 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
   const now = Date.now() / 1000
 
   const selectOnMap = useCallback(radar => {
-    if (activeIids.has(radar.iid)) onSelectIid(radar.iid)
+    if (activeIids.has(radar.iid)) onSelectIid(radar.iid, radar.id ?? null)
   }, [activeIids, onSelectIid])
 
   const openOnMap = useCallback(radar => {

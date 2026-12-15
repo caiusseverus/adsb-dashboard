@@ -4,7 +4,7 @@ import { radarLabel } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
 import BeamProfile from '../components/BeamProfile'
 import BurstPlot from '../components/BurstPlot'
-import { foldArrivals, pointOpacity, radarChoices, repeatReference, rotationPeriods } from '../utils/timingRotation'
+import { defaultChoice, foldArrivals, pointOpacity, radarChoices, repeatReference, rotationPeriods } from '../utils/timingRotation'
 import { scatterHeight } from '../utils/timingScatter'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { InterrogatorCodes, InterrogatorTimeline, MessageTimingPlot } from './ReceiverPage'
@@ -1477,7 +1477,7 @@ function RotationPoints({ replies, packet, iid, periodUs, paused }) {
     style={{ width: '100%', height: 110, display: 'block', borderRadius: 4 }} />
 }
 
-function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks, trackId, onTrack, hasCodePeriod }) {
+function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks, trackId, onTrack }) {
   const { periodUs, reference } = rotation
   const next = reference && reference.time + (Math.floor((packet.now_us - reference.time) / periodUs) + 1) * periodUs
   const panel = useRef(null)
@@ -1489,12 +1489,10 @@ function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks,
       <Panel title={`${codeName(iid)} · Rotation fold`} controls={<button className={styles.btn} onClick={onClose}>Close</button>}>
         {tracks.length > 0 && <label className={styles.iidNote}>Fold period{' '}
           <select className={styles.select} value={trackId} onChange={event => onTrack(event.target.value)}>
-            {hasCodePeriod && <option value="">Code timing</option>}
             {tracks.map(track => (
               <option key={track.id} value={track.id}>
-                Radar {radarLabel({ iid, number: track.number })} · {track.period_s.toFixed(4)} s
+                Radar {radarLabel({ iid, number: track.number })} · {track.period_s.toFixed(4)} s ({track.period_source === 'sync' ? 'its sync' : 'fitted'})
                 {track.fingerprint?.spacing_ms != null ? ` · ${track.fingerprint.spacing_ms.toFixed(2)} ms spacing` : ''}
-                {track.timing ? ' · followed' : ''}
               </option>
             ))}
           </select>
@@ -1566,8 +1564,9 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   const tracks = useFoldTracks(highlight != null && highlight > 0, paused)
   const choices = useMemo(() => radarChoices(tracks, highlight), [tracks, highlight])
   const chosen = choices.find(track => String(track.id) === trackChoice)
+  // A code's own period is used only when it has no radar to fold at.
   const codePeriod = periods?.get(highlight)
-  const selected = chosen ?? (!codePeriod ? choices[0] : null)
+  const selected = chosen ?? defaultChoice(choices)
   const periodUs = Math.round((selected?.period_s ?? codePeriod ?? 0) * 1e6)
   const previousReference = useRef(null)
   const rotation = useMemo(() => {
@@ -1610,7 +1609,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
       <Fragment key={timing.epoch}>
         {highlight != null && interrogators && <RotationFold replies={timing.replies} key={highlight} iid={highlight}
           packet={interrogators} rotation={rotation} tracks={choices}
-          trackId={String(selected?.id ?? '')} onTrack={setTrackChoice} hasCodePeriod={!!codePeriod}
+          trackId={String(selected?.id ?? '')} onTrack={setTrackChoice}
           paused={paused} onClose={() => setHighlight(null)} />}
         {highlight > 0 && highlight !== 16 && <BurstPlot key={`bursts-${highlight}`} iid={highlight} timing={timing}
           beamStore={beamStore} liveTiming={live.timing} persistence={persistence} onPersistence={setPersistence}

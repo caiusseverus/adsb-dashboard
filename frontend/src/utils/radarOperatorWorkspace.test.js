@@ -23,6 +23,8 @@ const phaseAnchor = radarPage.slice(
   radarPage.indexOf('function OperatorRadarSummary('),
 )
 
+const sourceOf = (start, end) => radarPage.slice(radarPage.indexOf(start), radarPage.indexOf(end))
+
 test('verification header provides prioritized operator answers', () => {
   assert.match(radarPage, /useState\(RADAR_WORKSPACE_OPERATOR\)/)
   assert.match(operatorSummary, /data-view="operator-workspace"/)
@@ -52,7 +54,8 @@ test('diagnostic-only controls and panels require explicit debug mode', () => {
     radarPage,
     /diagnosticsVisible && \(\s*<>\s*<SyncModeStatusPanel/,
   )
-  assert.match(radarPage, /\{debugMode && \(\s*<div data-slot="diagnostics">\s*<MemoRadarEndpointDiagnostics iid=\{iid\} \/>/)
+  // Since 15 Dec 2026 the endpoint diagnostics sit in the folded code-level timing.
+  assert.match(radarPage, /\{debugMode && <MemoRadarEndpointDiagnostics iid=\{iid\} \/>\}/)
 })
 
 test('expert controls live in one accessible actions modal', () => {
@@ -91,7 +94,11 @@ test('workspace uses a responsive semantic layout without duplicate IID controls
 
   assert.match(controller, /className=\{styles\.workspaceGrid\}/)
   assert.doesNotMatch(radarPage, /data-slot="operator-summary"/)
-  assert.match(controller, /header=\{\([\s\S]*<OperatorRadarSummary/)
+  // Position verification is headed by its radars (each judged by its own sync); the code-level
+  // summary went into the folded code-level timing on 15 Dec 2026.
+  assert.match(controller, /header=\{<VerificationHeader /)
+  assert.doesNotMatch(controller, /<OperatorRadarSummary/)
+  assert.match(sourceOf('function CodeLevelTiming(', 'function VerificationHeader('), /<OperatorRadarSummary/)
   assert.match(radarPage, /data-slot="position-verification"[\s\S]*\{header\}[\s\S]*<PositionVerification/)
   assert.doesNotMatch(alignment, /<OperatorRadarSummary/)
   assert.doesNotMatch(alignment, /onSelectIid/)

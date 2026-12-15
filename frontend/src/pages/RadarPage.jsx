@@ -18,6 +18,8 @@ import { mergeChartHistoryPayload } from '../utils/chartHistory'
 import PositionVerification from '../components/PositionVerification'
 import { burstRadarIndexes, codeRadars, radarTurnUs, timedRadarSite } from '../utils/radarList'
 import SweepResidualPanel from '../components/SweepResidualPanel'
+import RadarTimingWorkspace from '../components/RadarTimingWorkspace'
+import { chooseRadar } from '../utils/radarTiming'
 import BurstIntervalHistogram from '../components/BurstIntervalHistogram'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
@@ -1706,6 +1708,7 @@ function OperatorRadarSummary({
   radarList = { loaded: true, failed: false, loadedAt: null },
   syncSnapshot,
   syncFeedStatus,
+  title = 'Position Verification',
 }) {
   const syncState = selectCurrentSyncState(syncSnapshot)
   const operationalBlocker = formatOperationalBlocker(syncState)
@@ -1747,7 +1750,7 @@ function OperatorRadarSummary({
   return (
     <header className={styles.verificationHeader} data-view="operator-workspace">
       <div className={styles.verificationLine}>
-        <h3 className={styles.cardTitle}>Position Verification</h3>
+        <h3 className={styles.cardTitle}>{title}</h3>
         <strong className={styles.operatorSummaryValue} data-status={usabilityStatus}>{usabilityLabel}</strong>
         <span>{syncFeedAgeS != null ? `Sync updated ${syncFeedAgeS.toFixed(1)}s ago` : 'Waiting for sync state'}</span>
         <span>{displayedPeriod != null ? `${Number(displayedPeriod).toFixed(4)} s` : 'Period unavailable'}{retainedRate && ' (retained)'}</span>
@@ -3398,21 +3401,16 @@ const MemoRadarListPanel = memo(RadarListPanel)
 const MemoRotationAlignmentPanel = memo(RotationAlignmentPanel)
 const MemoRadarEndpointDiagnostics = memo(RadarEndpointDiagnostics)
 
+// Position verification: every radar on the code, each judged by its own sync. Until 15 Dec 2026
+// this also held the code-level rotation alignment, now in CodeLevelTiming.
 function RadarTimingPanels({
   iid,
   header,
   modelsAvailable,
   receiverClock,
   confirmedCount,
-  selectedIcao,
-  onSelectIcao,
-  syncSnapshot,
-  chartHistory,
-  chartConnection,
-  syncFeedStatus,
   codeRadars,
   receiverPosition,
-  debugMode = false,
 }) {
   const timingPacket = useTimingEventStream({
     enabled: iid != null,
@@ -3427,58 +3425,31 @@ function RadarTimingPanels({
   }, [receiverClock, timingView])
 
   return (
-    <>
-      <section className={styles.card} data-slot="position-verification">
-        {header}
-        <PositionVerification
-          key={timingView.epoch ?? iid}
-          iid={iid}
-          radars={codeRadars}
-          modelsAvailable={modelsAvailable}
-          confirmedCount={confirmedCount}
-          receiver={receiverPosition}
-          view={timingView}
-          capacity={RADAR_FIELD_BUFFER_MAX}
-        />
-      </section>
-      <div data-slot="rotation-alignment">
-        <MemoRotationAlignmentPanel
-          iid={iid}
-          selectedIcao={selectedIcao}
-          onSelectIcao={onSelectIcao}
-          syncSnapshot={syncSnapshot}
-          chartHistory={chartHistory}
-          chartConnection={chartConnection}
-          syncFeedStatus={syncFeedStatus}
-          timingNowUs={timingView.nowUs}
-          timingReceivedAtMs={timingView.receivedAtMs}
-          codeRadars={codeRadars}
-          debugMode={debugMode}
-        />
-      </div>
-    </>
+    <section className={styles.card} data-slot="position-verification">
+      {header}
+      <PositionVerification
+        key={timingView.epoch ?? iid}
+        iid={iid}
+        radars={codeRadars}
+        modelsAvailable={modelsAvailable}
+        confirmedCount={confirmedCount}
+        receiver={receiverPosition}
+        view={timingView}
+        capacity={RADAR_FIELD_BUFFER_MAX}
+      />
+    </section>
   )
 }
 
 const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
-function SelectedIidWorkspace({
-  iid,
-  selectedRow,
-  receiverPosition,
-  debugMode = false,
-}) {
+// The code-level timing the page showed until 15 Dec 2026: the code's own sync, followed by one
+// "timing" radar. Each radar's own timing (RadarTimingWorkspace) replaces it; it stays here,
+// folded and reading nothing until opened, until the backend stops keeping it (stage 4b-4).
+function CodeLevelTiming({ iid, selectedRow, timedSite, radarList, receiverClock, codeRadars, debugMode }) {
   const [selectedIcao, setSelectedIcao] = useState(null)
   const { data: sharedSweepFrames, notify } = useSweepFrames(iid)
-  const receiverClock = useRef(null)
-  const {
-    timedSite, radars: codeRadarList, confirmedCount,
-    loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
-  } = useCodeRadars(iid)
-  const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(
-    iid,
-    BURST_SYNC_ALIGNMENT_WINDOW_S,
-  )
+  const { data: syncSnapshot, status: syncFeedStatus } = useIidSyncSnapshot(iid, BURST_SYNC_ALIGNMENT_WINDOW_S)
   const chartPointBudgets = useChartPointBudgets()
   const { data: chartHistory, connection: chartConnection } = useChartHistory(
     iid,
@@ -3487,6 +3458,76 @@ function SelectedIidWorkspace({
     chartPointBudgets.df11,
     notify,
   )
+  const clock = receiverClock.current ?? {}
+  return (
+    <>
+      <section className={styles.card}>
+        <OperatorRadarSummary
+          selectedRow={selectedRow}
+          timedSite={timedSite?.site ?? null}
+          radarList={radarList}
+          syncSnapshot={syncSnapshot}
+          syncFeedStatus={syncFeedStatus}
+          title={`Code ${codeName(iid)}'s own sync`}
+        />
+      </section>
+      <MemoRotationAlignmentPanel
+        iid={iid}
+        selectedIcao={selectedIcao}
+        onSelectIcao={setSelectedIcao}
+        syncSnapshot={syncSnapshot}
+        chartHistory={chartHistory}
+        chartConnection={chartConnection}
+        syncFeedStatus={syncFeedStatus}
+        timingNowUs={clock.nowUs}
+        timingReceivedAtMs={clock.receivedAtMs}
+        codeRadars={codeRadars}
+        debugMode={debugMode}
+      />
+      <SweepResidualPanel
+        receiverClock={receiverClock}
+        key={iid}
+        frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}
+        site={timedSite?.site ?? null}
+        referenceSite={timedSite?.reference ?? null}
+        sync={syncSnapshot?.iid === iid ? selectCurrentSyncState(syncSnapshot) : null}
+      />
+      {debugMode && <MemoRadarEndpointDiagnostics iid={iid} />}
+    </>
+  )
+}
+
+function VerificationHeader({ iid, radars, loaded, failed }) {
+  const usable = radars.filter(r => r.beam?.usable).length
+  return (
+    <header className={styles.verificationHeader} data-view="operator-workspace">
+      <div className={styles.verificationLine}>
+        <h3 className={styles.cardTitle}>Position Verification</h3>
+        <span>
+          {!loaded ? (failed ? 'The list of radars could not be read' : 'Reading the list of radars…')
+            : radars.length === 0 ? `No confirmed radar on code ${codeName(iid)} yet`
+              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${usable} with a usable sync`}
+        </span>
+      </div>
+    </header>
+  )
+}
+
+function SelectedIidWorkspace({
+  iid,
+  selectedRow,
+  receiverPosition,
+  selectedRadarId = null,
+  onSelectRadar,
+  debugMode = false,
+}) {
+  const receiverClock = useRef(null)
+  const [codeLevelOpen, setCodeLevelOpen] = useState(false)
+  const {
+    timedSite, radars: codeRadarList, confirmedCount,
+    loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
+  } = useCodeRadars(iid)
+  const chosenRadarId = chooseRadar(codeRadarList, selectedRadarId)
 
   return (
     <div className={styles.workspaceGrid}>
@@ -3501,43 +3542,38 @@ function SelectedIidWorkspace({
         iid={iid}
         confirmedCount={confirmedCount}
         modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
-        header={(
-          <OperatorRadarSummary
-            selectedRow={selectedRow}
-            timedSite={timedSite?.site ?? null}
-            radarList={{ loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt }}
-            syncSnapshot={syncSnapshot}
-            syncFeedStatus={syncFeedStatus}
-          />
-        )}
-        selectedIcao={selectedIcao}
-        onSelectIcao={setSelectedIcao}
-        syncSnapshot={syncSnapshot}
-        chartHistory={chartHistory}
-        chartConnection={chartConnection}
-        syncFeedStatus={syncFeedStatus}
+        header={<VerificationHeader iid={iid} radars={codeRadarList} loaded={radarsLoaded} failed={radarsFailed} />}
         codeRadars={codeRadarList}
         receiverPosition={receiverPosition}
-        debugMode={debugMode}
       />
 
-      <div data-slot="sweep-frames">
-        <SweepResidualPanel
-          receiverClock={receiverClock}
-          key={iid}
-          frameData={sharedSweepFrames?.iid === iid ? sharedSweepFrames : null}
-          site={timedSite?.site ?? null}
-          referenceSite={timedSite?.reference ?? null}
-          sync={syncSnapshot?.iid === iid ? selectCurrentSyncState(syncSnapshot) : null}
+      <div data-slot="rotation-alignment">
+        <RadarTimingWorkspace
+          radars={codeRadarList}
+          chosenId={chosenRadarId}
+          onChoose={onSelectRadar}
+          debugMode={debugMode}
         />
       </div>
 
-      {debugMode && (
-        <div data-slot="diagnostics">
-          <MemoRadarEndpointDiagnostics iid={iid} />
-        </div>
-      )}
-
+      <details
+        data-slot="sweep-frames"
+        className={styles.codeLevelFold}
+        onToggle={event => setCodeLevelOpen(event.currentTarget.open)}
+      >
+        <summary>Code-level timing (being retired)</summary>
+        {codeLevelOpen && (
+          <CodeLevelTiming
+            iid={iid}
+            selectedRow={selectedRow}
+            timedSite={timedSite}
+            radarList={{ loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt }}
+            receiverClock={receiverClock}
+            codeRadars={codeRadarList}
+            debugMode={debugMode}
+          />
+        )}
+      </details>
     </div>
   )
 }
@@ -3580,6 +3616,7 @@ export default function RadarPage({ debugMode = false }) {
   const { rows } = useRadarLiveStream()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
   const [selectedIid, setSelectedIid] = useState(null)
+  const [selectedRadarId, setSelectedRadarId] = useState(null) // the radar whose timing the workspace shows
   const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
   const activeIidKey = rows.map(row => row.iid).join()
   const activeIids = useMemo(() => new Set(activeIidKey.split(',').map(Number)), [activeIidKey])
@@ -3592,8 +3629,11 @@ export default function RadarPage({ debugMode = false }) {
     if (selectedIid == null) setSelectedIid(rows[0].iid)
   }, [rows, selectedIid])
 
-  const handleSelectIid = useCallback(iid => {
+  // A code chosen in the Codes table shows its first usable radar; a radar chosen in the Radars
+  // panel shows that radar.
+  const handleSelectIid = useCallback((iid, radarId = null) => {
     setSelectedIid(iid)
+    setSelectedRadarId(radarId)
   }, [])
 
   // A radar opened from the overview: the Radars panel shows it, as a click on its row would.
@@ -3627,6 +3667,8 @@ export default function RadarPage({ debugMode = false }) {
             iid={selectedIid}
             selectedRow={selectedRow}
             receiverPosition={receiverPosition}
+            selectedRadarId={selectedRadarId}
+            onSelectRadar={setSelectedRadarId}
             debugMode={debugMode}
           />
         )}
