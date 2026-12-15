@@ -273,7 +273,7 @@ func TestLookAlikeRadarsAreNotSortedByPattern(t *testing.T) {
 			t.Errorf("period %.3f: %d bursts sorted by a pattern its look-alike shares", r.PeriodS, r.Sorted)
 		}
 	}
-	if got := sorter.judge(7, 4.0, []float64{2660, 5320, 7980}); got != burstUnknown {
-		t.Errorf("the sorter judged a look-alike's burst: verdict %d", got)
+	if got := sorter.whose(7, []float64{2660, 5320, 7980}); got != 0 {
+		t.Errorf("the sorter matched a look-alike's burst to period %v", got)
 	}
 }

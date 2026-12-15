@@ -14,7 +14,6 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/ugorji/go/codec"
@@ -30,13 +29,21 @@ func (c *captureConn) Write(p []byte) (int, error) {
 	defer c.mu.Unlock()
 	return c.buf.Write(p)
 }
-func (c *captureConn) Read(_ []byte) (int, error)         { return 0, io.EOF }
-func (c *captureConn) Close() error                       { return nil }
-func (c *captureConn) LocalAddr() net.Addr                { return nil }
-func (c *captureConn) RemoteAddr() net.Addr               { return nil }
-func (c *captureConn) SetDeadline(_ time.Time) error      { return nil }
-func (c *captureConn) SetReadDeadline(_ time.Time) error  { return nil }
+
+func (c *captureConn) Read(_ []byte) (int, error) { return 0, io.EOF }
+
+func (c *captureConn) Close() error { return nil }
+
+func (c *captureConn) LocalAddr() net.Addr { return nil }
+
+func (c *captureConn) RemoteAddr() net.Addr { return nil }
+
+func (c *captureConn) SetDeadline(_ time.Time) error { return nil }
+
+func (c *captureConn) SetReadDeadline(_ time.Time) error { return nil }
+
 func (c *captureConn) SetWriteDeadline(_ time.Time) error { return nil }
+
 func (c *captureConn) Bytes() []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -396,63 +403,6 @@ func TestComputeSyncPopulationDiagnostics_PreservesObservedZeros(t *testing.T) {
 	}
 }
 
-func TestBuildStatusSnapshotPayloadPreservesCompactOperationalFields(t *testing.T) {
-	e := newEngine()
-	iidNum := uint8(7)
-	s := iid.NewIIDState(iidNum)
-	base := 4.0
-	s.SetBasePeriod(base)
-	refICAO := uint32(0xABCDEF)
-	s.RefICAO = &refICAO
-	s.Sync = iid.NewSyncState(iidNum, base, 0.0, 0.0, 1.0)
-	e.mapMu.Lock()
-	e.builders[iidNum] = burst.NewBuilder(iidNum)
-	e.states[iidNum] = s
-	e.accumulators[iidNum] = frame.New(iidNum, e.writer, e.positions)
-	e.mapMu.Unlock()
-
-	payload := e.buildStatusSnapshotPayload()
-	if got := payload["snapshot_mode"]; got != "status" {
-		t.Fatalf("snapshot_mode=%v want status", got)
-	}
-	if _, ok := payload["handler_profile"]; !ok {
-		t.Fatalf("missing handler_profile")
-	}
-	if _, ok := payload["writer_profile"]; !ok {
-		t.Fatalf("missing writer_profile")
-	}
-	if _, ok := payload["profile"]; ok {
-		t.Fatalf("status snapshot unexpectedly exported full profile")
-	}
-	if _, ok := payload["track_observations"]; ok {
-		t.Fatalf("status snapshot unexpectedly exported track observations")
-	}
-
-	iidsPayload, ok := payload["iids"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("iids payload has unexpected type %T", payload["iids"])
-	}
-	iidPayload, ok := iidsPayload[strconv.Itoa(int(iidNum))].(map[string]interface{})
-	if !ok {
-		t.Fatalf("iid payload missing for %d", iidNum)
-	}
-	if _, ok := iidPayload["status"].(string); !ok {
-		t.Fatalf("status type=%T want string", iidPayload["status"])
-	}
-	if _, ok := iidPayload["has_period"].(bool); !ok {
-		t.Fatalf("has_period type=%T want bool", iidPayload["has_period"])
-	}
-	if _, ok := iidPayload["has_reference_icao"].(bool); !ok {
-		t.Fatalf("has_reference_icao type=%T want bool", iidPayload["has_reference_icao"])
-	}
-	if _, ok := iidPayload["retained_state"].(map[string]interface{}); !ok {
-		t.Fatalf("missing retained_state")
-	}
-	if _, ok := iidPayload["frame_accumulator"].(map[string]interface{}); !ok {
-		t.Fatalf("missing frame_accumulator")
-	}
-}
-
 func TestSnapshotRequestsCoalesceAndReuseCachedFullPayload(t *testing.T) {
 	e := newEngine()
 	conn := &captureConn{}
@@ -772,38 +722,6 @@ func TestMaybeObserveDF11VerificationExcludesStalePosition(t *testing.T) {
 	}
 }
 
-func BenchmarkBuildSnapshotPayloadStatus(b *testing.B) {
-	e := newEngine()
-	s := iid.NewIIDState(7)
-	base := 4.0
-	s.SetBasePeriod(base)
-	refICAO := uint32(0xABCDEF)
-	s.RefICAO = &refICAO
-	e.states[7] = s
-	e.accumulators[7] = frame.New(7, e.writer, e.positions)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = e.buildSnapshotPayload("status")
-	}
-}
-
-func BenchmarkBuildSnapshotPayloadFull(b *testing.B) {
-	e := newEngine()
-	s := iid.NewIIDState(7)
-	base := 4.0
-	s.SetBasePeriod(base)
-	refICAO := uint32(0xABCDEF)
-	s.RefICAO = &refICAO
-	e.states[7] = s
-	e.accumulators[7] = frame.New(7, e.writer, e.positions)
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = e.buildSnapshotPayload("all")
-	}
-}
-
 func BenchmarkOnSnapshotReqEnqueue(b *testing.B) {
 	e := newEngine()
 	msg := &protocol.SnapshotReq{ReqID: 1, Scope: "all"}
@@ -848,204 +766,6 @@ func readyHysteresisTestState() *iid.IIDState {
 		RefinementLastObservationUnix: float64(time.Now().UnixNano()) / 1e9,
 	}
 	return s
-}
-
-func TestGoHysteresisPendingReadiness(t *testing.T) {
-	e := newEngine()
-	s := readyHysteresisTestState()
-	_, gateReady, gateReason := deriveGoPrimitiveReadiness(s, true, false)
-	if !gateReady {
-		t.Fatalf("primitive gate not ready: %s", gateReason)
-	}
-	diag := e.updateGoHysteresisDiagnostics(42, gateReady, gateReason)
-	readiness := deriveGoReadinessFields(s, true, false, diag)
-	if diag.Decision != "pending" {
-		t.Fatalf("decision=%q, want pending", diag.Decision)
-	}
-	if diag.CurrentConsec != 1 || diag.RequiredConsec != goOperationalHysteresisRequiredConsecutive {
-		t.Fatalf("consecutive=%d/%d", diag.CurrentConsec, diag.RequiredConsec)
-	}
-	if readiness.State != "pending_hysteresis" || readiness.Reason != "go_ready_pending_hysteresis" {
-		t.Fatalf("readiness=%s:%s", readiness.State, readiness.Reason)
-	}
-	if readiness.BlockingGate != "go_readiness_hysteresis" {
-		t.Fatalf("blocking gate=%q", readiness.BlockingGate)
-	}
-}
-
-func TestGoHysteresisNotStartedReadiness(t *testing.T) {
-	e := newEngine()
-	s := readyHysteresisTestState()
-	_, gateReady, gateReason := deriveGoPrimitiveReadiness(s, true, false)
-	diag := e.currentGoHysteresisDiagnostics(42, gateReady, gateReason)
-	readiness := deriveGoReadinessFields(s, true, false, diag)
-	if diag.Decision != "not_started" {
-		t.Fatalf("decision=%q, want not_started", diag.Decision)
-	}
-	if readiness.State != "hysteresis_not_started" || readiness.Reason != "go_ready_hysteresis_not_started" {
-		t.Fatalf("readiness=%s:%s", readiness.State, readiness.Reason)
-	}
-}
-
-func TestGoHysteresisPassedReadiness(t *testing.T) {
-	e := newEngine()
-	s := readyHysteresisTestState()
-	_, gateReady, gateReason := deriveGoPrimitiveReadiness(s, true, false)
-	var diag goHysteresisDiagnostics
-	for i := 0; i < goOperationalHysteresisRequiredConsecutive; i++ {
-		diag = e.updateGoHysteresisDiagnostics(42, gateReady, gateReason)
-	}
-	readiness := deriveGoReadinessFields(s, true, false, diag)
-	if diag.Decision != "passed" {
-		t.Fatalf("decision=%q, want passed", diag.Decision)
-	}
-	if readiness.State != "operational" || readiness.Reason != "go_runtime_operational" {
-		t.Fatalf("readiness=%s:%s", readiness.State, readiness.Reason)
-	}
-}
-
-func TestBuildOperationalIIDStatePublishesFinalAuthorityAndPhasePrimitives(t *testing.T) {
-	snap := readyHysteresisTestState().EmissionSnapshot()
-	snap.Status = "SINGLE_RADAR"
-	snap.SyncPresent = true
-	snap.SyncUsable = true
-	snap.SyncHoldover = false
-	snap.SyncPhaseEpochUS = 1_234_567.0
-	snap.SyncPhaseOffsetDeg = 42.5
-	readiness := goReadinessFields{
-		State:  "operational",
-		Reason: "go_runtime_operational",
-	}
-
-	got := buildOperationalIIDState(42, 9, 123.5, &snap, readiness, true)
-
-	if got.Version != operationalIIDStateVersion || got.IID != 42 || got.Revision != 9 {
-		t.Fatalf("identity=%+v", got)
-	}
-	if !got.OwnerEnabled || !got.Operational || !got.Usable || got.Holdover {
-		t.Fatalf("operational flags=%+v", got)
-	}
-	if got.HandoffState != "GO_REFINED_READY" ||
-		got.PeriodAuthority != "go_refined" ||
-		got.SyncAuthority != "go_runtime" ||
-		got.PhaseAuthority != "go_runtime" {
-		t.Fatalf("authority=%+v", got)
-	}
-	if !got.PhaseTimingUsable || got.PhaseAbsolute || got.PhaseBasis != "anchor_relative" {
-		t.Fatalf("phase primitives=%+v", got)
-	}
-	if got.PhaseEpochUS == nil || *got.PhaseEpochUS != snap.SyncPhaseEpochUS ||
-		got.PhaseOffsetDeg == nil || *got.PhaseOffsetDeg != snap.SyncPhaseOffsetDeg {
-		t.Fatalf("phase values=%+v", got)
-	}
-}
-
-func TestBuildOperationalIIDStateFailsClosedBeforePromotion(t *testing.T) {
-	snap := readyHysteresisTestState().EmissionSnapshot()
-	readiness := goReadinessFields{
-		State:        "pending_hysteresis",
-		Reason:       "go_ready_pending_hysteresis",
-		BlockingGate: "go_readiness_hysteresis",
-	}
-
-	got := buildOperationalIIDState(42, 1, 10.0, &snap, readiness, true)
-
-	if got.Operational || got.Usable {
-		t.Fatalf("pre-promotion state became usable: %+v", got)
-	}
-	if got.PeriodAuthority != "unavailable" ||
-		got.SyncAuthority != "unavailable" ||
-		got.PhaseAuthority != "unavailable" {
-		t.Fatalf("pre-promotion authority did not fail closed: %+v", got)
-	}
-	if got.HandoffState != "GO_REFINING" {
-		t.Fatalf("handoff=%q", got.HandoffState)
-	}
-}
-
-func TestBuildOperationalIIDStatePreservesExplicitLegacyOwnerMode(t *testing.T) {
-	snap := readyHysteresisTestState().EmissionSnapshot()
-	readiness := goReadinessFields{
-		State:  "operational",
-		Reason: "go_runtime_operational",
-	}
-
-	got := buildOperationalIIDState(42, 1, 10.0, &snap, readiness, false)
-
-	if got.OwnerEnabled || got.Operational || got.Usable {
-		t.Fatalf("disabled owner became operational: %+v", got)
-	}
-	if got.ReadinessState != "unavailable" ||
-		got.ReadinessReason != "operational_refiner_disabled" ||
-		got.ReadinessBlockingGate != "go_operational.enabled" {
-		t.Fatalf("disabled owner readiness=%+v", got)
-	}
-	if got.HandoffState != "BOOTSTRAPPING_PY" ||
-		got.PeriodAuthority != "py_base" ||
-		got.SyncAuthority != "py_bootstrap" ||
-		got.PhaseAuthority != "py_bootstrap" {
-		t.Fatalf("legacy owner authority=%+v", got)
-	}
-}
-
-func TestGoHysteresisUnavailableWhenPrimitiveGateBlocked(t *testing.T) {
-	e := newEngine()
-	s := iid.NewIIDState(42)
-	primitive, gateReady, gateReason := deriveGoPrimitiveReadiness(s, false, false)
-	diag := e.updateGoHysteresisDiagnostics(42, gateReady, gateReason)
-	if diag.Decision != "unavailable" {
-		t.Fatalf("decision=%q, want unavailable", diag.Decision)
-	}
-	readiness := deriveGoReadinessFields(s, false, false, diag)
-	if readiness != primitive {
-		t.Fatalf("readiness=%+v, want primitive %+v", readiness, primitive)
-	}
-}
-
-func TestGoReadinessUnavailableWithoutBasePeriod(t *testing.T) {
-	s := iid.NewIIDState(42)
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, false, false)
-	if gateReady {
-		t.Fatal("expected primitive gate blocked")
-	}
-	if primitive.State != "unavailable" || primitive.Reason != "base_period_unavailable" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.base_period_available" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
-func TestGoReadinessCandidateRefiningUsesTypedBlocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateCandidateRefining
-	s.Sync.RefinedStateReason = "candidate_refining"
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, false)
-	if gateReady {
-		t.Fatal("expected candidate refining to remain blocked")
-	}
-	if primitive.State != "candidate_refining" || primitive.Reason != "candidate_refining" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.refined_state_locked" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
-func TestGoReadinessCandidateObservingUsesInternalGateBlocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateCandidateObserving
-	s.Sync.CandidateInternalGateFirstFailed = "strict_gate_failed"
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, false)
-	if gateReady {
-		t.Fatal("expected candidate observing to remain blocked")
-	}
-	if primitive.State != "candidate_observing" || primitive.Reason != "strict_gate_failed" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.candidate_internal_gates" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
 }
 
 func TestDebugStateSnapshotExportsCandidateInternalGateDiagnostics(t *testing.T) {
@@ -1105,238 +825,19 @@ func TestDebugStateSnapshotExportsCandidateInternalGateDiagnostics(t *testing.T)
 	}
 }
 
-func TestGoReadinessCandidateVerifyingUnavailableUsesDF11Blocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateCandidateVerifying
-	s.Sync.RefinedStateReason = "candidate_verification_unavailable"
-	s.Sync.DF11VerificationState = iid.DF11VerificationUnavailable
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, false)
-	if gateReady {
-		t.Fatal("expected candidate verifying to remain blocked")
-	}
-	if primitive.State != "candidate_verifying" || primitive.Reason != "df11_verification_pending" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.df11_verified" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
-func TestGoReadinessCandidateVerifyingRefinedWorseUsesDF11Blocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateCandidateVerifying
-	s.Sync.DF11VerificationState = iid.DF11VerificationRefinedWorse
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, false)
-	if gateReady {
-		t.Fatal("expected candidate verifying to remain blocked")
-	}
-	if primitive.State != "candidate_verifying" || primitive.Reason != "df11_refined_worse_than_base" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.df11_verified" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
-func TestGoReadinessRefinedDegradedUsesTypedBlocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateDegraded
-	s.Sync.RefinedDegradedReason = "candidate_verification_unavailable"
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, false)
-	if gateReady {
-		t.Fatal("expected degraded state to remain blocked")
-	}
-	if primitive.State != "refined_degraded" || primitive.Reason != "candidate_verification_unavailable" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.refined_state_healthy" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
-func TestGoReadinessHoldoverUsesTypedBlocker(t *testing.T) {
-	s := readyHysteresisTestState()
-	s.Sync.RefinedState = iid.RefinedStateHoldover
-	s.Sync.Holdover = true
-	s.Sync.HoldoverReason = "hard_residual_reject"
-	primitive, gateReady, _ := deriveGoPrimitiveReadiness(s, true, true)
-	if gateReady {
-		t.Fatal("expected holdover to remain blocked")
-	}
-	if primitive.State != "holdover" || primitive.Reason != "hard_residual_reject" {
-		t.Fatalf("readiness=%+v", primitive)
-	}
-	if primitive.BlockingGate != "go_readiness.go_not_holdover" {
-		t.Fatalf("blocking gate=%q", primitive.BlockingGate)
-	}
-}
-
 func benchmarkReadyEngine() *engine {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e := newEngine()
-	const iidNum = 7
-	basePeriod := 4.0
-	refICAO := uint32(0xAA0001)
-
 	now := float64(time.Now().Unix())
-	e.positions.Update(refICAO, 51.50, -0.10, nil, now)
+	e.positions.Update(0xAA0001, 51.50, -0.10, nil, now)
 	e.positions.Update(0xAA0002, 51.55, -0.12, nil, now)
 	e.positions.Update(0xAA0003, 51.60, -0.14, nil, now)
-
-	s := iid.NewIIDState(iidNum)
-	s.SetBasePeriod(basePeriod)
-	s.RefICAO = &refICAO
-	s.Sync = iid.NewSyncState(iidNum, basePeriod, 1_000_000.0, 0.0, 1.0)
-	s.ApplyRotation(&iid.RotationModel{
-		DominantPeriodS: &basePeriod,
-		Family: &iid.ICAOFamily{
-			FoldedICAOs: map[uint32]struct{}{
-				refICAO:  {},
-				0xAA0002: {},
-				0xAA0003: {},
-			},
-		},
-	})
-
-	e.mapMu.Lock()
-	e.states[iidNum] = s
-	e.builders[iidNum] = burst.NewBuilder(iidNum)
-	e.accumulators[iidNum] = frame.New(iidNum, e.writer, e.positions)
-	e.mapMu.Unlock()
+	// Until 15 Dec 2026 (stage 4b-4e) this gave code 7 its own synced state and
+	// accumulator; it now lists one radar, so each burst goes to that lane.
+	e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_RADARS:7", Value: map[string]interface{}{
+		"radars": []interface{}{map[string]interface{}{"id": 1.0, "period_s": 4.0, "lat": 51.0, "lon": 0.0, "source": "pin"}},
+	}})
 	return e
-}
-
-func TestEmitIIDStateUsesOperationalEnvelopeForAllDiagnosticModes(t *testing.T) {
-	for _, deep := range []string{"", "1"} {
-		t.Run("deep="+deep, func(t *testing.T) {
-			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", deep)
-			e := benchmarkReadyEngine()
-			defer e.writer.Close()
-			s := e.states[7]
-			s.Sync.CandidateDeltaS = 0.0125
-			s.Sync.PeriodDeltaS = 0.0125
-			s.Sync.CandidateEffectivePeriodS = 4.0125
-			expected := s.EmissionSnapshot()
-			conn := &captureConn{}
-			e.writer.SetConn(conn)
-
-			e.emitIIDState(7, s, 64)
-
-			waitForCompleteFrames(t, conn, 1)
-			frameBytes, err := protocol.ReadFrame(bytes.NewReader(conn.Bytes()))
-			if err != nil {
-				t.Fatalf("ReadFrame failed: %v", err)
-			}
-			if len(frameBytes) > 768 {
-				t.Fatalf("operational IID_STATE payload=%d bytes want <=768", len(frameBytes))
-			}
-			decoded, err := protocol.Decode(frameBytes)
-			if err != nil {
-				t.Fatalf("Decode failed: %v", err)
-			}
-			msg, ok := decoded.(*protocol.IIDState)
-			if !ok {
-				t.Fatalf("decoded message type %T, want *protocol.IIDState", decoded)
-			}
-			op := msg.Operational
-			if op.Version != operationalIIDStateVersion || op.IID != 7 || op.Revision != 1 {
-				t.Fatalf("operational identity=%+v", op)
-			}
-			if op.RotationStatus != expected.Status ||
-				op.BasePeriodS == nil ||
-				*op.BasePeriodS != expected.BasePeriodS {
-				t.Fatalf("operational rotation/period=%+v", op)
-			}
-			if op.CandidatePeriodS == nil ||
-				*op.CandidatePeriodS != expected.CandidateEffectivePeriodS {
-				t.Fatalf(
-					"candidate period=%v want %.12f",
-					op.CandidatePeriodS,
-					expected.CandidateEffectivePeriodS,
-				)
-			}
-			raw := decodeRawFrameMap(t, conn.Bytes())
-			if len(raw) != 2 || raw["t"] == nil || raw["op"] == nil {
-				t.Fatalf("live IID_STATE keys=%v want only t/op", raw)
-			}
-		})
-	}
-}
-
-func TestEmitIIDStateOperationalSnapshotRemainsStableAfterMutation(t *testing.T) {
-	e := benchmarkReadyEngine()
-	s := e.states[7]
-	conn := &captureConn{}
-	e.writer.SetConn(conn)
-
-	s.Sync.CandidateEffectivePeriodS = 4.01
-	s.Sync.LockedEffectivePeriodS = 4.02
-	s.Sync.OperationalEffectivePeriodS = 4.02
-	s.Sync.RefinedState = iid.RefinedStateLocked
-	expected := s.EmissionSnapshot()
-	e.emitIIDState(7, s, 64)
-
-	s.SetBasePeriod(5.0)
-	s.Sync.CandidateEffectivePeriodS = 5.25
-	s.Sync.LockedEffectivePeriodS = 5.5
-	s.Sync.OperationalEffectivePeriodS = 5.5
-
-	waitForCompleteFrames(t, conn, 1)
-	frame, err := protocol.ReadFrame(bytes.NewReader(conn.Bytes()))
-	if err != nil {
-		t.Fatalf("ReadFrame failed: %v", err)
-	}
-	decoded, err := protocol.Decode(frame)
-	if err != nil {
-		t.Fatalf("Decode failed: %v", err)
-	}
-	op := decoded.(*protocol.IIDState).Operational
-	if op.BasePeriodS == nil || math.Abs(*op.BasePeriodS-expected.BasePeriodS) > 1e-12 {
-		t.Fatalf("BasePeriodS=%v want %.12f", op.BasePeriodS, expected.BasePeriodS)
-	}
-	if op.CandidatePeriodS == nil ||
-		math.Abs(*op.CandidatePeriodS-expected.CandidateEffectivePeriodS) > 1e-12 {
-		t.Fatalf(
-			"CandidatePeriodS=%v want %.12f",
-			op.CandidatePeriodS,
-			expected.CandidateEffectivePeriodS,
-		)
-	}
-	if op.LockedPeriodS == nil ||
-		math.Abs(*op.LockedPeriodS-expected.LockedEffectivePeriodS) > 1e-12 {
-		t.Fatalf("LockedPeriodS=%v want %.12f", op.LockedPeriodS, expected.LockedEffectivePeriodS)
-	}
-	if op.OperationalPeriodS == nil ||
-		math.Abs(*op.OperationalPeriodS-expected.OperationalEffectivePeriodS) > 1e-12 {
-		t.Fatalf(
-			"OperationalPeriodS=%v want %.12f",
-			op.OperationalPeriodS,
-			expected.OperationalEffectivePeriodS,
-		)
-	}
-}
-
-func TestDeepIIDDiagnosticsRemainInPullSnapshot(t *testing.T) {
-	e := benchmarkReadyEngine()
-	s := e.states[7]
-	s.Sync.FitObservationCount = 19
-	s.Sync.CandidateInternalGateFirstFailed = "strict_gate_failed"
-
-	payload := e.buildFullSnapshotPayload("iid:7")
-	iids, ok := payload["iids"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("snapshot iids=%T", payload["iids"])
-	}
-	iidPayload, ok := iids["7"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("snapshot iid 7=%T", iids["7"])
-	}
-	if got := iidPayload["fit_observation_count"]; got != 19 {
-		t.Fatalf("fit_observation_count=%v want 19", got)
-	}
-	if got := iidPayload["candidate_internal_gate_first_failed"]; got != "strict_gate_failed" {
-		t.Fatalf("candidate_internal_gate_first_failed=%v", got)
-	}
 }
 
 func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
@@ -1629,8 +1130,7 @@ func TestExportRetentionConsumerFlags(t *testing.T) {
 func TestDisabledExportRetentionRecordersAreNoOps(t *testing.T) {
 	e := newEngine()
 	e.recordObservationExports(nil, nil)
-	e.recordSweepFrame(nil)
-	e.onResetIID(&protocol.ResetIID{IID: 7})
+	// recordSweepFrame and onResetIID were checked here too until 15 Dec 2026.
 }
 
 func BenchmarkDisabledObservationExport(b *testing.B) {
@@ -1638,17 +1138,6 @@ func BenchmarkDisabledObservationExport(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		e.recordObservationExports(nil, nil)
-	}
-}
-
-func BenchmarkEmitIIDStateHotPath(b *testing.B) {
-	e := benchmarkReadyEngine()
-	s := e.states[7]
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		e.emitIIDState(7, s, 64)
 	}
 }
 
@@ -1686,31 +1175,6 @@ func TestIdleBurstExpiryRunsDownstreamExactlyOnce(t *testing.T) {
 	e.expireIdleBurstsAt(received.Add(2 * gap))
 	if got := e.burstsFired.Load(); got != 1 {
 		t.Fatalf("duplicate idle expiry increased fired count to %d", got)
-	}
-}
-
-func TestResetPreventsScheduledIdleBurstEmission(t *testing.T) {
-	e := newEngine()
-	defer e.writer.Close()
-	received := time.Unix(2_000, 0)
-	msg := &protocol.RadarEvent{
-		MsgType: protocol.MsgRadarEvent,
-		IID:     9,
-		ICAO:    0x123456,
-	}
-	e.burstMu.Lock()
-	e.onRadarEventLocked(msg, received)
-	e.burstMu.Unlock()
-
-	e.onResetIID(&protocol.ResetIID{IID: 9})
-	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
-	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
-
-	if got := e.burstsFired.Load(); got != 0 {
-		t.Fatalf("post-reset idle burst fired=%d want 0", got)
-	}
-	if got := e.builders[9].ActiveICAOs(); got != 0 {
-		t.Fatalf("post-reset active=%d want 0", got)
 	}
 }
 
@@ -1761,47 +1225,5 @@ func BenchmarkOnRadarEventBurstFiring(b *testing.B) {
 			msg.ArrivalUS = base + msg.ArrivalUS
 			e.onRadarEvent(&msg)
 		}
-	}
-}
-
-func TestVerifiedPopulationPhasePublishesWithoutNewPeriodCandidate(t *testing.T) {
-	snap := iid.DebugSnapshot{
-		BasePeriodS: 4, OperationalEffectivePeriodS: 4.012,
-		OperationalPeriodSource: "go_refined_retained", VerifiedPopulationPhase: true,
-		SyncPresent: true, SyncUsable: true, SyncPhaseEpochUS: 1e6, SyncPhaseOffsetDeg: 12,
-	}
-	readiness := deriveGoReadinessFieldsFromSnapshot(&snap, true, false, goHysteresisDiagnostics{Decision: "passed"})
-	got := buildOperationalIIDState(61, 1, 50, &snap, readiness, true)
-	if !got.Operational || got.PhaseAuthority != "go_runtime" || got.OperationalPeriodS == nil || *got.OperationalPeriodS != 4.012 {
-		t.Fatalf("population phase publication did not preserve the verified rate: %+v", got)
-	}
-}
-
-func TestStatusSnapshotDistinguishesUnobservedSyncEvidence(t *testing.T) {
-	e := newEngine()
-	state := iid.NewIIDState(7)
-	e.states[7] = state
-
-	iidPayload := func() map[string]interface{} {
-		return e.buildStatusSnapshotPayload()["iids"].(map[string]interface{})["7"].(map[string]interface{})
-	}
-	if _, ok := iidPayload()["sync_evidence"]; ok {
-		t.Fatal("sync evidence exported before sync exists")
-	}
-
-	state.Sync = iid.NewSyncState(7, 4.0, 0.0, 0.0, 1.0)
-	state.Sync.CandidateInternalGateFirstFailed = "fit_span"
-	evidence := iidPayload()["sync_evidence"].(map[string]interface{})
-	if got := evidence["candidate_first_failed_gate"]; got != "fit_span" {
-		t.Fatalf("candidate gate = %v, want fit_span", got)
-	}
-	if _, ok := evidence["positioned_aircraft"]; ok {
-		t.Fatal("positioned aircraft count exported before an epoch attempt")
-	}
-	state.Sync.UpdateEpochAttempts = 1
-	state.Sync.LastUpdateEpochPositionedAircraftCount = 3
-	evidence = iidPayload()["sync_evidence"].(map[string]interface{})
-	if got := evidence["positioned_aircraft"]; got != 3 {
-		t.Fatalf("positioned aircraft = %v, want 3", got)
 	}
 }

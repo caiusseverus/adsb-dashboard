@@ -41,15 +41,9 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 	t.Cleanup(rcclock.Set(clock))
 	e := newEngine()
 	t.Cleanup(e.writer.Close)
-	e.restoreVerifiedModel(&protocol.ConfigUpdate{
-		Key: "IID_VERIFIED_MODEL:7",
-		Value: map[string]interface{}{
-			"base_period_s": laneMain.periodS, "verified_period_s": laneMain.periodS,
-		},
-	})
-	sendConfig(t, e, "IID_FIT_ORIGIN:7", map[string]interface{}{
-		"lat": laneMain.lat, "lon": laneMain.lon, "period_s": laneMain.periodS,
-	})
+	// Until 15 Dec 2026 (stage 4b-4e) the code's own model was seeded here with
+	// the main radar's period and place (IID_VERIFIED_MODEL, IID_FIT_ORIGIN), and
+	// its rotation analysed beside the lanes'. Neither changed what a lane did.
 	if patterns {
 		e.sorter.learn(7, []*spacingRadar{
 			{period: laneMain.periodS, latest: steadyPattern(laneMain.gapUS / 1000)},
@@ -94,7 +88,6 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 		e.positions.Update(ev.icao, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing), nil, now)
 		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
 		if ev.atUS >= nextAnalysis {
-			e.analyseAllIIDs()
 			e.analyseEqualLanes(rcclock.Now())
 			nextAnalysis += 1e6
 		}
@@ -105,7 +98,6 @@ func playRadars(t *testing.T, seconds float64, listed, patterns bool) *engine {
 func TestLanesFollowTheRadarList(t *testing.T) {
 	e := newEngine()
 	t.Cleanup(e.writer.Close)
-	sendConfig(t, e, "IID_BASE_PERIOD_S:7", 4.0)
 	list := func(radars ...map[string]interface{}) {
 		entries := make([]interface{}, len(radars))
 		for i, r := range radars {
@@ -299,4 +291,19 @@ func TestANotUsableSyncSaysWhy(t *testing.T) {
 			t.Fatalf("a usable sync gives no reason: %+v", sync)
 		}
 	}
+}
+
+// sendConfig passes a value through the wire encoding, as the backend sends it.
+// (It lived in fit_origin_test.go until that file went on 15 Dec 2026.)
+func sendConfig(t *testing.T, e *engine, key string, value interface{}) {
+	t.Helper()
+	raw, err := protocol.Encode(&protocol.ConfigUpdate{MsgType: protocol.MsgConfigUpdate, Key: key, Value: value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := protocol.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.onConfigUpdate(msg.(*protocol.ConfigUpdate))
 }

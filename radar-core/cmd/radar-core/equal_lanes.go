@@ -40,9 +40,9 @@ import (
 //     rule, against 1 and 2).
 //
 // Each lane's sync goes to the backend as RADAR_SYNC on every analysis. Lanes
-// are logged once a minute as kind "equal_lane", beside the code's own sync
-// (kind "lane", radar 0), which still runs for IID_STATE but decides no
-// radar's bursts. As a shadow they ran only with RADAR_CORE_EQUAL_LANES=1;
+// are logged once a minute as kind "equal_lane". Until 15 Dec 2026 the code's
+// own sync was logged beside them (kind "lane", radar 0); it ran for IID_STATE
+// but decided no radar's bursts, and is gone. As a shadow they ran only with RADAR_CORE_EQUAL_LANES=1;
 // they now always run, and that switch is gone.
 
 // equalLaneCounts says how a lane's bursts reached it.
@@ -222,9 +222,9 @@ func nearestLane(lanes []*radarLane, periodS float64) *radarLane {
 	return chosen
 }
 
-// analyseEqualLanes is analyseAllIIDs for the lanes: it updates each one's
-// rotation model and reference aircraft, sends each radar's sync as
-// RADAR_SYNC, and logs every lane, and each code's own sync beside them, once a
+// analyseEqualLanes was analyseAllIIDs for the lanes, and since 15 Dec 2026 is
+// the only analysis: it updates each lane's rotation model and reference
+// aircraft, sends each radar's sync as RADAR_SYNC, and logs every lane once a
 // minute.
 func (e *engine) analyseEqualLanes(now time.Time) {
 	e.burstMu.Lock()
@@ -245,15 +245,6 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 	}
 	var lanes []*radarLane
 	counts := map[*radarLane]laneCounts{}
-	var codes map[uint8]*iid.IIDState
-	if logNow {
-		codes = map[uint8]*iid.IIDState{}
-		e.mapMu.RLock()
-		for iidNum := range e.equalLanes {
-			codes[iidNum] = e.states[iidNum]
-		}
-		e.mapMu.RUnlock()
-	}
 	for _, list := range e.equalLanes {
 		for _, lane := range list {
 			lanes = append(lanes, lane)
@@ -293,17 +284,13 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			e.logLane(now, record)
 		}
 	}
-	// The code's own sync beside its lanes, for comparison while it runs.
-	for iidNum, s := range codes {
-		if s != nil {
-			e.logLane(now, laneSync(s, iidNum, 0, 0, 0, 0))
-		}
-	}
+	// Until 15 Dec 2026 (stage 4b-4e) the code's own sync was logged here
+	// beside its lanes, for comparison while it ran.
 }
 
 // whose is the period of the radar whose pulse pattern a burst on a code
 // matches, or 0 if none does or the code's patterns cannot be told apart.
-// Unlike judgeRadar it does not need the code's own period.
+// Unlike judgeRadar (until 15 Dec 2026) it never needed the code's own period.
 func (b *burstSorter) whose(iid uint8, gapsUS []float64) float64 {
 	if b == nil || len(gapsUS) == 0 {
 		return 0
