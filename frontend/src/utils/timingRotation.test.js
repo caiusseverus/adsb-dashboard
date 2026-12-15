@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { rotationPeriods, repeatReference, foldArrivals, pointOpacity, radarChoices, defaultChoice } from './timingRotation.js'
+import { codePeriods, repeatReference, foldArrivals, pointOpacity, radarChoices, defaultChoice } from './timingRotation.js'
 
-test('ignore missing periods, mixed code zero and unassigned codes', () => {
-  const rows = [0, 7, 16, 79, 80].map(iid => ({ iid, period_s: 4 }))
-  rows.push({ iid: 5, period_s: null }, { iid: 8, period_s: 0 })
-  assert.deepEqual([...rotationPeriods(rows)], [[7, 4], [79, 4]])
+test("each code's periods are its found radars', for codes a fold can be drawn for", () => {
+  const radar = (id, iid, extra = {}) => ({ id, iid, confirmed: true, period_s: 4, sync: null, ...extra })
+  const tracks = [radar(1, 0), radar(2, 7), radar(3, 7, { period_s: 4.8, sync: { usable: true, period_s: 4.801 } }), radar(4, 16), radar(5, 80),
+    radar(6, 9, { confirmed: false }), radar(7, 5, { period_s: null })]
+  const periods = codePeriods(tracks)
+  assert.deepEqual([...periods.keys()], [7])
+  assert.deepEqual(periods.get(7).map(choice => [choice.id, choice.period_s, choice.period_source]), [[2, 4, 'fit'], [3, 4.801, 'sync']])
+  assert.equal(codePeriods(null).size, 0)
 })
 
 test('dots align across turns and stay fixed through period refinements', () => {

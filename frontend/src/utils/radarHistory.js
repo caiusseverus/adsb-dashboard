@@ -66,8 +66,9 @@ export function describeEvent(event) {
       return 'No usable fit for a day.'
     case 'fitting_again':
       return d.quiet_s != null ? `Fitting again after ${duration(d.quiet_s)} without a usable fit.` : 'Fitting again.'
+    // Recorded until 15 Dec 2026, while each code's timing followed one of its radars.
     case 'timing_switch':
-      return `Its sync is now the one chosen to time its code's replies${d.from_number != null ? `, instead of ${radarLabel({ iid: event.iid, number: d.from_number })}'s` : ''}.`
+      return `Its sync became the one its code's timing followed${d.from_number != null ? `, instead of ${radarLabel({ iid: event.iid, number: d.from_number })}'s` : ''}.`
     default:
       return event.kind
   }

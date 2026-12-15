@@ -85,7 +85,7 @@ function ProfileChart({ profile, view }) {
   return <canvas className={local.plot} ref={ref} aria-label={`Observed beam span by ${view}`} />
 }
 
-export default function BeamProfile({ store, iid, timing, receiver, tracks, selected, codePeriod, paused }) {
+export default function BeamProfile({ store, iid, timing, receiver, tracks, selected, paused }) {
   const [choice, setChoice] = useState('')
   const [minutes, setMinutes] = useState(360)
   const [minimum, setMinimum] = useState(3)
@@ -96,7 +96,7 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
   const automatic = selected ?? tracks[0] // the radar the fold follows, else the code's first
   const chosen = tracks.find(t => String(t.id) === choice)
   const track = chosen ?? automatic
-  const period = track?.period_s ?? codePeriod
+  const period = track?.period_s
   const site = track?.pin ?? track
   const spatial = receiver && Number.isFinite(site?.lat) && Number.isFinite(site?.lon)
   const view = spatial ? mode : 'distribution'

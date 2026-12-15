@@ -1,10 +1,13 @@
 import { BURST_GAP_US } from './timingBursts.js'
 
-export function rotationPeriods(rows) {
+// Each code's found radars, as radarChoices gives them, for the codes a fold can be drawn for.
+// Until 15 Dec 2026 each code had one period of its own, from /api/radar/iids (rotationPeriods).
+export function codePeriods(tracks) {
   const periods = new Map()
-  for (const { iid, period_s } of rows) {
+  for (const iid of new Set((tracks ?? []).map(track => track.iid))) {
     if (!Number.isInteger(iid) || iid < 1 || iid === 16 || iid > 79) continue
-    if (Number.isFinite(period_s) && period_s >= 0.1) periods.set(iid, period_s)
+    const choices = radarChoices(tracks, iid)
+    if (choices.length) periods.set(iid, choices)
   }
   return periods
 }

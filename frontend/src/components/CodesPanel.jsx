@@ -17,7 +17,7 @@ function Badge({ tone, title, children }) {
   )
 }
 
-export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
+export default function CodesPanel({ selectedIid, onSelectIid }) {
   const { codes, search, failed } = useRadarCodes()
   const { radars } = useRadarTracks()
   const [showFolded, setShowFolded] = useState(false)
@@ -58,7 +58,7 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 <th title="Radars on this code: found means confirmed by three or more site fits">Radars</th>
                 <th title="Each found radar's time between interrogations, from the latest period search">Pulse spacing</th>
                 <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
-                <th title="Each found radar's sync, by its number; a code with no found radar shows its own">Sync</th>
+                <th title="Each found radar's sync, by its number; a code with no found radar has nothing to sync to">Sync</th>
                 <th title="Where the radar search stands on this code. Hover a cell for its bursts and last search">Search</th>
                 <th title="The latest usable site fit of any radar on this code">Last fit</th>
                 <th>Mark</th>
@@ -69,21 +69,20 @@ export default function CodesPanel({ selectedIid, activeIids, onSelectIid }) {
                 const pins = describePins(code)
                 const syncs = describeRadarSyncs(code, radars ?? [])
                 const searchState = describeSearch(code, search, now)
-                const selectable = activeIids.has(code.iid)
+                // Every code can be chosen. Until 15 Dec 2026 a code without a live timing state of
+                // its own was greyed out here.
                 return (
                   <tr
                     key={code.iid}
                     className={code.iid === selectedIid ? pageStyles.rowSelected : pageStyles.row}
-                    onClick={selectable ? () => onSelectIid(code.iid) : undefined}
-                    tabIndex={selectable ? 0 : undefined}
+                    onClick={() => onSelectIid(code.iid)}
+                    tabIndex={0}
                     aria-current={code.iid === selectedIid ? 'true' : undefined}
-                    onKeyDown={selectable ? event => {
+                    onKeyDown={event => {
                       if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
                       event.preventDefault()
                       onSelectIid(code.iid)
-                    } : undefined}
-                    style={selectable ? undefined : { cursor: 'default', opacity: 0.6 }}
-                    title={selectable ? undefined : 'No timing state for this code yet'}
+                    }}
                   >
                     <td className={pageStyles.monoCell} title={codeTitle(code.iid)}>{codeName(code.iid)}</td>
                     <td className={pageStyles.monoCell}>{formatRate(code.replies_per_min)}</td>

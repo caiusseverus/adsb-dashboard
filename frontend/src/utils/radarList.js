@@ -49,7 +49,7 @@ export function formatPosition(lat, lon) {
   return `${lat.toFixed(5)}, ${wrapped.toFixed(5)}`
 }
 
-// Pins belong to radars; a code takes the pin of the radar its timing follows.
+// Pins belong to radars, each used by that radar's own sync.
 export function pinRequest(radar, pin) {
   const headers = { 'Content-Type': 'application/json' }
   const path = `/api/radar/tracks/${radar.id}/pin`
@@ -76,17 +76,6 @@ export function timingReference(radar) {
 // The pin editor's note on what the pin is used for. Every radar's sync measures from its place.
 export function pinEditorNote(radar) {
   return `This radar's sync measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
-}
-
-// Where a code's timing measures from: the radar it follows, by timingReference. When that
-// is the pin, the fitted place is given as the reference to compare against.
-export function timedRadarSite(radars, iid) {
-  const radar = radars?.find(row => row.iid === iid && row.timing)
-  if (!radar) return null
-  const place = { status: 'LOCALISED', lat: radar.lat, lon: radar.lon, source: 'place', label: radarLabel(radar) }
-  const from = timingReference(radar)
-  if (from.source === 'place') return { site: { ...place, overrideKm: from.overrideKm ?? null }, reference: null }
-  return { site: { ...place, lat: radar.pin.lat, lon: radar.pin.lon, source: 'pin' }, reference: place }
 }
 
 // The sync's frames: those that agreed with its timing, of all it tested.
@@ -141,7 +130,7 @@ export function codeRadars(radars, iid) {
         ? { periodUs: sync.period_s * 1e6, epochUs: sync.phase_epoch_us, offsetDeg: sync.phase_offset_deg, usable: Boolean(sync.usable) }
         : null
       return {
-        id: row.id, label: radarLabel(row), colour: RADAR_COLOURS[index], timing: Boolean(row.timing),
+        id: row.id, label: radarLabel(row), colour: RADAR_COLOURS[index],
         lat: row.place.lat, lon: row.place.lon, placeSource: row.place.source, periodS: row.period_s, beam,
       }
     })

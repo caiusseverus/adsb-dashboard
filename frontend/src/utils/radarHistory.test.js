@@ -18,7 +18,7 @@ test('each kind of event in words', () => {
   assert.equal(describeEvent(event('gone_quiet', { last_fit: 0 })), 'No usable fit for a day.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 3 * 86400 })), 'Fitting again after 3 days without a usable fit.')
   assert.equal(describeEvent(event('fitting_again', { quiet_s: 30 * 3600 })), 'Fitting again after 30 h without a usable fit.')
-  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Its sync is now the one chosen to time its code's replies, instead of II-8/1's.")
+  assert.equal(describeEvent(event('timing_switch', { from_id: 9, from_number: 1 })), "Its sync became the one its code's timing followed, instead of II-8/1's.")
 })
 
 test('pin changes say what changed', () => {

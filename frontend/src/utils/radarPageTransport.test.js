@@ -13,21 +13,13 @@ function sourceSlice(source, startMarker, endMarker) {
   return source.slice(start, end)
 }
 
-test('all-IID HTTP transport is a guarded stale-stream fallback', () => {
-  const liveHook = sourceSlice(radarPage, 'function useRadarLiveStream()', 'function useRadarStatus(')
-  assert.match(liveHook, /\/api\/radar\/live\/latest/)
-  assert.doesNotMatch(liveHook, /\/api\/radar\/iids\?window_s=/)
-  assert.match(liveHook, /msg\.type === 'radar_live_heartbeat'/)
-  assert.match(liveHook, /now - lastStreamMessageAt < RADAR_LIVE_STALE_MS/)
-  assert.match(liveHook, /fallbackInFlight/)
-  assert.match(liveHook, /streamRevisionAtRequest = streamRevision/)
-  assert.match(liveHook, /streamRevision !== streamRevisionAtRequest/)
-  assert.match(liveHook, /signal: controller\.signal/)
-  assert.match(liveHook, /setIidMap\(Object\.fromEntries\(iids\.map/)
-  assert.doesNotMatch(liveHook, /sync: \(next\[entry\.iid\]/)
-  assert.doesNotMatch(liveHook, /const next = \{ \.\.\.prev \}/)
-  assert.doesNotMatch(liveHook, /ROLLING_HISTORY_MAX/)
-  assert.doesNotMatch(liveHook, /rollingHistory/)
+test('the page root reads the codes list, not a code-level live stream', () => {
+  // Until 15 Dec 2026 (stage 4b-4b) the root read each code's own sync state from /ws/radar/live,
+  // with /api/radar/live/latest as a stale-stream fallback.
+  const code = radarPage.replace(/^\s*\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /useRadarLiveStream|\/ws\/radar\/live|\/api\/radar\/live\/latest|\/api\/radar\/iids\?window_s=/)
+  assert.match(radarPage, /const \{ codes \} = useRadarCodes\(\)/)
+  assert.match(radarPage, /await reloadRadarCodes\(\)/)
 })
 
 test('timing HTTP transport stays idle on empty websocket heartbeats', () => {
@@ -41,7 +33,7 @@ test('timing HTTP transport stays idle on empty websocket heartbeats', () => {
 
 test('root page no longer owns selected-IID or timing subscriptions', () => {
   const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
-  assert.match(root, /const \{ rows \} = useRadarLiveStream\(\)/)
+  assert.match(root, /const \{ codes \} = useRadarCodes\(\)/)
   assert.match(root, /<MemoCodesPanel/)
   assert.match(root, /<MemoSelectedIidWorkspace/)
   assert.doesNotMatch(root, /useTimingEventStream/)

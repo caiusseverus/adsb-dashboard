@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timedRadarSite, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS } from './radarList.js'
+import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -52,20 +52,6 @@ test("sends every pin change to the radar itself", () => {
   assert.deepEqual(paths({ id: 7, iid: 44, pin: { agrees: false } }), own)
 })
 
-test('a code times from the pin of the radar it follows, else from its fitted place', () => {
-  const radars = [
-    { iid: 14, number: 1, lat: 49.36, lon: 1.17, timing: false, pin: null },
-    { iid: 14, number: 2, lat: 51.15, lon: 3.24, timing: true, pin: { lat: 51.16, lon: 3.25 } },
-    { iid: 20, number: 1, lat: 50.0, lon: 2.0, timing: true, pin: null },
-  ]
-  assert.equal(timedRadarSite(radars, 9), null)
-  assert.equal(timedRadarSite(null, 14), null)
-  const pinned = timedRadarSite(radars, 14)
-  assert.deepEqual([pinned.site.lat, pinned.site.source, pinned.site.label, pinned.reference.lat], [51.16, 'pin', 'II-14/2', 51.15])
-  const unpinned = timedRadarSite(radars, 20)
-  assert.deepEqual([unpinned.site.lat, unpinned.site.source, unpinned.reference], [50.0, 'place', null])
-})
-
 test('says how each radar is synced', () => {
   assert.deepEqual(describeSync({ confirmed: true, sync: null }).text, 'Not followed')
   assert.deepEqual(describeSync({ confirmed: false, sync: null }).text, '—')
@@ -90,24 +76,19 @@ test('says how each radar is synced', () => {
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })
 
-test('a pin overridden by the fits is not used as the timed site', () => {
-  const radars = [{ iid: 58, number: 1, timing: true, lat: 52.33, lon: 4.72, pin: { lat: 52.40, lon: 4.72, overridden: true } }]
-  assert.deepEqual([timedRadarSite(radars, 58).site.lat, timedRadarSite(radars, 58).reference], [52.33, null])
-})
-
 const SYNC = { period_s: 4.0, phase_epoch_us: 1_000_000, phase_offset_deg: 90, usable: true }
 
 test('lists a code\'s confirmed radars in order, each at its place with its beam', () => {
   const rows = [
     { id: 7, iid: 14, number: 2, confirmed: true, period_s: 4.0, place: { lat: 51, lon: 3, source: 'fits' }, sync: { ...SYNC, usable: false } },
-    { id: 5, iid: 14, number: 1, confirmed: true, timing: true, period_s: 4.02, place: { lat: 49, lon: 1, source: 'pin' }, sync: SYNC },
+    { id: 5, iid: 14, number: 1, confirmed: true, period_s: 4.02, place: { lat: 49, lon: 1, source: 'pin' }, sync: SYNC },
     { id: 9, iid: 14, number: null, confirmed: false, place: { lat: 0, lon: 0, source: 'fits' } },
     { id: 3, iid: 15, number: 1, confirmed: true, place: { lat: 0, lon: 0, source: 'fits' } },
     { id: 8, iid: 14, number: 3, confirmed: true, period_s: 5.0, place: { lat: 50, lon: 2, source: 'fits' }, sync: { ...SYNC, phase_epoch_us: null } },
   ]
   const radars = codeRadars(rows, 14)
-  assert.deepEqual(radars.map(r => [r.label, r.colour, r.timing, r.lat, r.placeSource]), [
-    ['II-14/1', RADAR_COLOURS[0], true, 49, 'pin'], ['II-14/2', RADAR_COLOURS[1], false, 51, 'fits'], ['II-14/3', RADAR_COLOURS[2], false, 50, 'fits'],
+  assert.deepEqual(radars.map(r => [r.label, r.colour, r.lat, r.placeSource]), [
+    ['II-14/1', RADAR_COLOURS[0], 49, 'pin'], ['II-14/2', RADAR_COLOURS[1], 51, 'fits'], ['II-14/3', RADAR_COLOURS[2], 50, 'fits'],
   ])
   assert.deepEqual(radars[0].beam, { periodUs: 4e6, epochUs: 1e6, offsetDeg: 90, usable: true })
   assert.equal(radars[1].beam.usable, false)
@@ -143,17 +124,15 @@ test('writes a place picked on the map as text the pin editor reads back', () =>
 })
 
 test('timing measures from the pin unless the fits overrode it, and the editor says which', () => {
-  const pinned = { iid: 14, number: 1, timing: true, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1, distance_km: 1.1, overridden: false } }
+  const pinned = { iid: 14, number: 1, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1, distance_km: 1.1, overridden: false } }
   assert.equal(timingReference(pinned).source, 'pin')
   const overridden = { ...pinned, pin: { ...pinned.pin, distance_km: 7.2, overridden: true } }
   assert.equal(timingReference(overridden).source, 'place')
   assert.match(timingReference(overridden).text, /7\.2 km from its pin.*check the pin/)
-  assert.equal(timedRadarSite([overridden], 14).site.overrideKm, 7.2)
+  assert.equal(timingReference(overridden).overrideKm, 7.2)
   assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
-  // Every radar's sync measures from its place, whichever radar the code-level charts follow.
-  for (const radar of [pinned, { ...pinned, timing: false }]) {
-    assert.match(pinEditorNote(radar), /^This radar's sync measures from its pin\./)
-  }
+  // Every radar's sync measures from its place.
+  assert.match(pinEditorNote(pinned), /^This radar's sync measures from its pin\./)
   assert.match(pinEditorNote(overridden), /measures from its fitted place/)
 })
 

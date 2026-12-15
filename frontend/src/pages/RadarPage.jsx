@@ -12,6 +12,7 @@ import styles from './RadarPage.module.css'
 import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
+import { useRadarCodes, reloadRadarCodes } from '../hooks/useRadarCodes'
 import RadarOverview from '../components/RadarOverview'
 import PositionVerification from '../components/PositionVerification'
 import { codeRadars } from '../utils/radarList'
@@ -23,14 +24,15 @@ import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses
 import { codeName, codeTitle } from '../utils/codeName'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const RADAR_SYNC_WS_BASE = import.meta.env.PROD
-  ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`
-  : 'ws://localhost:8000'
-const RADAR_LIVE_STALE_MS = 7500
-const RADAR_LIVE_FALLBACK_CHECK_MS = 1000
-const RADAR_LIVE_FALLBACK_POLL_MS = 5000
 const RADAR_SYNC_SCHEMA_VERSION = 1
 const RADAR_FIELD_BUFFER_MAX = 60_000
+// A code counts as heard while it has replied within this long: the codes list's activity
+// window, so a code it shows replies for is never called quiet.
+const QUIET_AFTER_S = 300
+
+function isHeard(code, nowS) {
+  return code?.last_heard != null && nowS - code.last_heard <= QUIET_AFTER_S
+}
 function getRadarPageMetricsStore() {
   if (typeof window === 'undefined') return null
   if (!window.__RADAR_PAGE_REQUEST_METRICS__) {
@@ -160,124 +162,6 @@ async function trackedRadarFetchJson(url, { endpoint, trigger, signal, ...option
   }
 }
 
-function useRadarLiveStream() {
-  const [iidMap, setIidMap] = useState({})
-
-  useEffect(() => {
-    let ws = null
-    let closed = false
-    let retryTimeout = null
-    let streamRevision = 0
-    let lastStreamMessageAt = 0
-    let lastFallbackAttemptAt = 0
-    let fallbackInFlight = false
-    const controller = new AbortController()
-
-    async function pollFallback(force = false) {
-      if (closed || fallbackInFlight) return
-      const now = performance.now()
-      if (!force && now - lastStreamMessageAt < RADAR_LIVE_STALE_MS) return
-      if (!force && now - lastFallbackAttemptAt < RADAR_LIVE_FALLBACK_POLL_MS) return
-      fallbackInFlight = true
-      lastFallbackAttemptAt = now
-      const streamRevisionAtRequest = streamRevision
-      try {
-        const payload = await trackedRadarFetchJson(`${API_BASE}/api/radar/live/latest`, {
-          endpoint: 'radar_live_latest',
-          trigger: 'radar_live_fallback_poll',
-          signal: controller.signal,
-        })
-        const iids = Array.isArray(payload?.iids) ? payload.iids : []
-        if (closed || streamRevision !== streamRevisionAtRequest) return
-        setIidMap(Object.fromEntries(iids.map(entry => [entry.iid, entry])))
-      } finally {
-        fallbackInFlight = false
-      }
-    }
-
-    function connect() {
-      if (closed) return
-      ws = new WebSocket(`${RADAR_SYNC_WS_BASE}/ws/radar/live`)
-
-      ws.onmessage = event => {
-        try {
-          const msg = JSON.parse(event.data)
-          if (msg.type === 'radar_live_heartbeat') {
-            streamRevision += 1
-            lastStreamMessageAt = performance.now()
-            return
-          }
-          if (msg.type !== 'radar_live') return
-          streamRevision += 1
-          lastStreamMessageAt = performance.now()
-          const iids = Array.isArray(msg.iids) ? msg.iids : []
-          setIidMap(Object.fromEntries(iids.map(entry => [entry.iid, entry])))
-        } catch {}
-      }
-
-      ws.onclose = () => {
-        if (!closed) {
-          pollFallback(true)
-          retryTimeout = setTimeout(connect, 3000)
-        }
-      }
-    }
-
-    connect()
-    pollFallback(true)
-    const fallbackInterval = setInterval(pollFallback, RADAR_LIVE_FALLBACK_CHECK_MS)
-    return () => {
-      closed = true
-      controller.abort()
-      clearTimeout(retryTimeout)
-      clearInterval(fallbackInterval)
-      ws?.close()
-    }
-  }, [])
-
-  const rows = useMemo(
-    () => Object.values(iidMap).sort((a, b) => a.iid - b.iid).map(entry => {
-      const loc = entry.localiser ?? {}
-      const syncCoherent = entry.sync?.fit_support_count ?? null
-      const syncResidual = entry.sync?.fit_reject_count ?? null
-      const syncTotal = syncCoherent != null && syncResidual != null ? syncCoherent + syncResidual : null
-      return {
-        iid: entry.iid,
-        status: entry.status,
-        effective_period_s: entry.sync?.effective_period_s ?? null,
-        base_period_s: entry.sync?.base_period_s ?? null,
-        period_delta_s: entry.sync?.period_delta_s ?? null,
-        period_authority: entry.sync?.period_authority ?? null,
-        period_source: entry.sync?.period_source ?? null,
-        period_refinement_status: entry.sync?.period_refinement_status ?? null,
-        sync_authority: entry.sync?.sync_authority ?? null,
-        phase_authority: entry.sync?.phase_authority ?? null,
-        period_std_s: entry.period_std_s,
-        rpm: entry.rpm,
-        last_updated: entry.last_updated,
-        ref_icao: entry.ref_icao,
-        display_lat: loc.lat,
-        display_lon: loc.lon,
-        display_source: loc.source,
-        display_place: loc.place ?? null,
-        site_verified: loc.verified === true,
-        manual_lat: loc.source === 'manual' ? loc.lat : null,
-        manual_lon: loc.source === 'manual' ? loc.lon : null,
-        manual_note: entry.manual_note,
-        unresolvable_reason: entry.unresolvable_reason,
-        sync: entry.sync,
-        quality_pct: syncTotal != null && syncTotal > 0 ? Math.round(100 * syncCoherent / syncTotal) : null,
-        quality_coherent: syncCoherent,
-        quality_residual: syncResidual,
-        quality_low_sample: syncTotal != null && syncTotal < 3,
-      }
-    }),
-    [iidMap],
-  )
-
-  return { rows }
-}
-
 function useRadarStatus() {
   const [receiverPosition, setReceiverPosition] = useState(null)
   const [eventLosses, setEventLosses] = useState(null)
@@ -396,7 +280,7 @@ function VerificationHeader({ iid, radars, loaded, failed }) {
 
 function SelectedIidWorkspace({
   iid,
-  selectedRow,
+  heard,
   receiverPosition,
   selectedRadarId = null,
   onSelectRadar,
@@ -410,10 +294,10 @@ function SelectedIidWorkspace({
 
   return (
     <div className={styles.workspaceGrid}>
-      {selectedRow == null && (
+      {!heard && (
         <div className={styles.eventLossNotice} role="status">
-          <strong>{`Code ${codeName(iid)} has no live timing state now`}</strong>
-          <span>It may have gone quiet. What follows is as it was last seen; choose another code in the Codes table to move on.</span>
+          <strong>{`Code ${codeName(iid)} has not been heard in the last ${QUIET_AFTER_S / 60} minutes`}</strong>
+          <span>What follows is as it was last seen; choose another code in the Codes table to move on.</span>
         </div>
       )}
       <MemoRadarTimingPanels
@@ -458,7 +342,8 @@ function UnresolvableActions({ iid, reason }) {
     try {
       const response = await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      setOutcome({ ok: true, text: `${done} It shows here when code ${codeName(iid)}'s state next refreshes.` })
+      await reloadRadarCodes()
+      setOutcome({ ok: true, text: done })
     } catch (error) {
       setOutcome({ ok: false, text: `Code ${codeName(iid)} could not be changed (${error.message || 'no answer'}). Nothing was changed; try again.` })
     }
@@ -561,7 +446,7 @@ function RadarActionsModal({
 // own when something is selected; these do it on request.
 const SECTIONS = [['overview', 'Overview'], ['codes', 'Codes'], ['radar-list', 'Radars'], ['position-verification', 'Verification']]
 
-function SelectionBar({ iid, live, reason }) {
+function SelectionBar({ iid, heard, reason }) {
   const [open, setOpen] = useState(false)
   const trigger = useRef(null)
   const close = useCallback(() => {
@@ -574,7 +459,7 @@ function SelectionBar({ iid, live, reason }) {
       <nav className={styles.selectionBar} aria-label="Radar page sections">
         <span>
           <strong title={codeTitle(iid)}>{`Code ${codeName(iid)}`}</strong>
-          <span className={styles.selectionBarMuted}>{live ? ' selected' : ' selected · no live timing now'}</span>
+          <span className={styles.selectionBarMuted}>{heard ? ' selected' : ' selected · not heard lately'}</span>
         </span>
         <button ref={trigger} type="button" className={styles.actionsButton} aria-haspopup="dialog" onClick={() => setOpen(true)}>Actions</button>
         <span className={styles.selectionBarLinks}>
@@ -589,21 +474,21 @@ function SelectionBar({ iid, live, reason }) {
 }
 
 export default function RadarPage({ debugMode = false }) {
-  const { rows } = useRadarLiveStream()
+  const { codes } = useRadarCodes()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
   const [selectedIid, setSelectedIid] = useState(null)
   const [selectedRadarId, setSelectedRadarId] = useState(null) // the radar whose timing the workspace shows
-  const selectedRow = rows.find(row => row.iid === selectedIid) ?? null
-  const activeIidKey = rows.map(row => row.iid).join()
-  const activeIids = useMemo(() => new Set(activeIidKey.split(',').map(Number)), [activeIidKey])
+  const selectedCode = codes?.find(code => code.iid === selectedIid) ?? null
+  const heard = isHeard(selectedCode, Date.now() / 1000)
 
-  // The first live code is chosen only when nothing is. A chosen code that drops out of
-  // the live rows, as quiet codes do at night, stays chosen and says so, rather than the
-  // page silently showing another code.
+  // A code is chosen for the page only when nothing is: the first with a radar found, else the
+  // first. A chosen code that goes quiet, as codes do at night, stays chosen and says so, rather
+  // than the page silently showing another. Until 15 Dec 2026 only codes with a live timing state
+  // of their own (/ws/radar/live) could be chosen; every code on the list now can.
   useEffect(() => {
-    if (rows.length === 0) return
-    if (selectedIid == null) setSelectedIid(rows[0].iid)
-  }, [rows, selectedIid])
+    if (!codes?.length || selectedIid != null) return
+    setSelectedIid((codes.find(code => code.radars > 0) ?? codes[0]).iid)
+  }, [codes, selectedIid])
 
   // A code chosen in the Codes table shows its first usable radar; a radar chosen in the Radars
   // panel shows that radar.
@@ -626,22 +511,22 @@ export default function RadarPage({ debugMode = false }) {
           </div>
         )}
         <EventLossNotice losses={eventLosses} />
-        {selectedIid != null && <SelectionBar key={`selection-${selectedIid}`} reason={selectedRow?.unresolvable_reason} iid={selectedIid} live={selectedRow != null} />}
+        {selectedIid != null && <SelectionBar key={`selection-${selectedIid}`} reason={selectedCode?.unresolvable_reason} iid={selectedIid} heard={heard} />}
         <div data-slot="overview">
           <RadarOverview onOpenRadar={handleOpenRadar} />
         </div>
         <div data-slot="codes">
-          <MemoCodesPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} />
+          <MemoCodesPanel selectedIid={selectedIid} onSelectIid={handleSelectIid} />
         </div>
         <div data-slot="radar-list">
-          <MemoRadarListPanel selectedIid={selectedIid} activeIids={activeIids} onSelectIid={handleSelectIid} openRequest={openRequest} receiverPosition={receiverPosition} />
+          <MemoRadarListPanel selectedIid={selectedIid} onSelectIid={handleSelectIid} openRequest={openRequest} receiverPosition={receiverPosition} />
         </div>
 
         {selectedIid != null && (
           <MemoSelectedIidWorkspace
             key={`workspace-${selectedIid}`}
             iid={selectedIid}
-            selectedRow={selectedRow}
+            heard={heard}
             receiverPosition={receiverPosition}
             selectedRadarId={selectedRadarId}
             onSelectRadar={setSelectedRadarId}
