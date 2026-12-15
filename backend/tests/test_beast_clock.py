@@ -6,10 +6,13 @@ when readsb does. Everything downstream needs a time that never jumps.
 
 import pytest
 
-import aircraft_state as aircraft_state_module
-from aircraft_state import AircraftState
 from beast_clock import BeastClock
-from radar.sweep import RadarState
+
+# Until 15 Dec 2026 this file also tested the code-level sync (radar/sweep.py and the modules only it
+# used), removed in stage 4b-4d: test_radar_and_timing_page_share_one_clock,
+# test_radar_time_never_steps_back_over_a_restart, test_mlat_messages_never_reach_the_radar,
+# test_messages_without_a_timestamp_do_not_disturb_the_clock,
+# test_a_reply_is_not_given_a_radar_from_before_a_long_restart.
 
 TICKS_PER_S = 12_000_000
 WRAP = 1 << 48
@@ -101,74 +104,4 @@ def test_timeline_keeps_single_ticks():
 
 # ── through the decoder and into the radar ──────────────────────────────────
 
-def _df11(iid=IID, icao=ICAO):
-    data = bytes([0x5D]) + icao.to_bytes(3, "big")
-    crc = 0
-    for byte in data:
-        crc ^= byte << 16
-        for _ in range(8):
-            crc = (crc << 1) ^ (0x1FFF409 if crc & 0x800000 else 0)
-    return data + ((crc & 0xFFFFFF) ^ iid).to_bytes(3, "big")
 
-
-@pytest.fixture
-def pipeline(monkeypatch):
-    mono = [0.0]
-    monkeypatch.setattr(aircraft_state_module.time, "monotonic", lambda: mono[0])
-    state, radar, sent = AircraftState(), RadarState(), []
-    radar.radar_core_event_sink = lambda arrival_us, *_rest: sent.append(arrival_us)
-
-    def feed(raw_ticks, at_s, stream=None):
-        mono[0] = at_s
-        events = state.process_messages_batch([({"raw": _df11(), "signal": 30, "timestamp": raw_ticks}, stream)])
-        radar.on_df11_batch(events)
-        return events
-
-    return state, radar, sent, feed
-
-
-def test_radar_and_timing_page_share_one_clock(pipeline):
-    state, radar, sent, feed = pipeline
-    # A message that is no use to the radar sets the starting point.
-    state._timing_arrival_ref(5_000_000, None)
-    feed(5_000_000 + 49_001, 0.1)
-    assert sent == [pytest.approx(49_001 / 12)]
-    assert state._timing_events[-1][1] == int(sent[0])
-    assert radar.get_iid_latest_arrival_us(IID) == sent[0]
-
-
-def test_radar_time_never_steps_back_over_a_restart(pipeline):
-    state, _radar, sent, feed = pipeline
-    for s in range(5):
-        feed((300 + s) * TICKS_PER_S, float(s))
-    for s in range(5):
-        feed(s * TICKS_PER_S + 1, 8.0 + s)
-    assert [round(us / 1e6, 3) for us in sent] == [0, 1, 2, 3, 4, 8, 9, 10, 11, 12]
-    assert state._timing_epoch == 1
-
-
-def test_mlat_messages_never_reach_the_radar(pipeline):
-    _state, _radar, sent, feed = pipeline
-    feed(TICKS_PER_S, 0.0)
-    assert feed(99 * TICKS_PER_S, 1.0, stream="mlat") == []
-    assert feed(aircraft_state_module._MLAT_TS_MARKER, 1.0) == []
-    feed(2 * TICKS_PER_S, 1.0)
-    assert sent == [0.0, pytest.approx(1e6)]
-
-
-def test_messages_without_a_timestamp_do_not_disturb_the_clock(pipeline):
-    state, _radar, sent, feed = pipeline
-    feed(100 * TICKS_PER_S, 0.0)
-    assert feed(0, 0.5) == []
-    feed(101 * TICKS_PER_S, 1.0)
-    assert sent == [0.0, pytest.approx(1e6)]
-    assert state._timing_epoch == 0
-
-
-def test_a_reply_is_not_given_a_radar_from_before_a_long_restart(pipeline):
-    """The dwell cache compares times, so it must see the gap."""
-    state, _radar, _sent, feed = pipeline
-    feed(300 * TICKS_PER_S, 0.0)
-    _iid, seen_us = state._last_iid_by_icao["ABC123"]
-    later = state._timing_arrival_ref(TICKS_PER_S, None)
-    assert later[1] >= seen_us

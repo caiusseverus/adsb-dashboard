@@ -13,6 +13,12 @@ from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from aircraft_state import Aircraft, AircraftState
 
+# Until 15 Dec 2026 this file also tested the code-level sync (radar/sweep.py and the modules only it
+# used), removed in stage 4b-4d: test_radar_state_prefers_go_track_observations_for_live_detections,
+# test_stage3_detection_snapshot_is_latest_fresh_immutable_and_go_authoritative,
+# test_radar_state_prefers_go_frame_ready_for_sweep_frame_reads,
+# test_radar_state_go_snapshot_drives_reference_and_frame_summary_reads.
+
 
 def test_radar_core_client_uses_one_bidirectional_socket(tmp_path):
     sock_path = str(tmp_path / "radar-core.sock")
@@ -555,177 +561,6 @@ def test_positions_snapshot_exposes_live_radar_core_forwarding_fields():
     assert pos["pos_confident"] is True
 
 
-def test_radar_state_prefers_go_track_observations_for_live_detections():
-    from radar.sweep import RadarState
-
-    radar_state = RadarState(receiver_lat=51.5, receiver_lon=-0.12)
-    radar_state.record_live_radar_detection(
-        iid=1,
-        icao="AAAAAA",
-        arrival_us=10.0,
-        df=11,
-        signal_dbfs=-20.0,
-        truth_lat=51.0,
-        truth_lon=-1.0,
-        position_age_seconds=0.5,
-        association_confidence=1.0,
-    )
-    radar_state.update_go_burst_fired({
-        "i": 2,
-        "c": 0xABCDEF,
-        "cu": 22.0,
-        "n": 3,
-        "s": -18.0,
-        "la": 52.0,
-        "lo": -0.5,
-        "pa": 0.4,
-        "df": True,
-        "se": True,
-    })
-
-    detections = radar_state.get_recent_live_detections()
-    assert len(detections) == 1
-    assert detections[0].iid == 2
-    assert detections[0].icao == "ABCDEF"
-    assert detections[0].truth_lat == 52.0
-
-
-def test_stage3_detection_snapshot_is_latest_fresh_immutable_and_go_authoritative():
-    from radar.sweep import RadarState
-
-    radar_state = RadarState(receiver_lat=51.5, receiver_lon=-0.12)
-    now = time.time()
-    radar_state.record_live_radar_detection(
-        iid=1,
-        icao="PYTHON",
-        arrival_us=10.0,
-        df=11,
-        signal_dbfs=-20.0,
-    )
-    for arrival_us, wall_offset_s in ((30.0, -0.5), (20.0, -2.0)):
-        radar_state.update_go_burst_fired({
-            "i": 2,
-            "c": 0xABCDEF,
-            "cu": arrival_us,
-            "n": 3,
-            "s": -18.0,
-            "df": True,
-            "se": True,
-        })
-        radar_state._go_track_observations[-1]["wall_ts"] = now + wall_offset_s
-    radar_state.update_go_burst_fired({
-        "i": 3,
-        "c": 0x123456,
-        "cu": 40.0,
-        "n": 3,
-        "s": -19.0,
-        "df": True,
-        "se": True,
-    })
-    radar_state._go_track_observations[-1]["wall_ts"] = now - 60.0
-
-    snapshot = radar_state.get_stage3_detection_snapshot(max_age_s=30.0, now_ts=now)
-
-    assert snapshot.active_icaos == ("ABCDEF",)
-    assert snapshot.get("ABCDEF", 2).arrival_us == 30.0
-    assert snapshot.get("PYTHON", 1) is None
-    assert snapshot.get("123456", 3) is None
-    with pytest.raises(TypeError):
-        snapshot.latest_by_target[("OTHER", 9)] = snapshot.get("ABCDEF", 2)
-
-
-def test_radar_state_prefers_go_frame_ready_for_sweep_frame_reads():
-    from radar.sweep import RadarState
-    from radar.models import LiveFrameState, SweepFrameObservation
-
-    state = RadarState()
-    state._live_completed_frames[7] = []
-    state._live_frame_counters[7] = 1
-    state._live_frames[7] = LiveFrameState(
-        ref_icao="AAAAAA",
-        ref_lat=51.0,
-        ref_lon=-1.0,
-        ref_arrival_us=1000.0,
-        observations=[
-            SweepFrameObservation(
-                icao="BBBBBB",
-                lat=51.1,
-                lon=-1.1,
-                arrival_us=1100.0,
-            )
-        ],
-        seen_icaos={"AAAAAA", "BBBBBB"},
-    )
-
-    state.update_go_frame_ready({
-        "i": 7,
-        "fi": 3,
-        "p": 4.0,
-        "rc": 0xCCCCCC,
-        "rla": 52.0,
-        "rlo": -0.5,
-        "ra": 2000.0,
-        "obs": [
-            {"c": 0xDDDDDD, "la": 52.1, "lo": -0.6, "a": 2200.0, "n": 3, "pa": 0.4},
-        ],
-        "q": "marginal",
-    })
-
-    frames = state.get_sweep_frames(7)
-    assert len(frames) == 1
-    assert frames[0].frame_index == 3
-    assert frames[0].ref_icao == "CCCCCC"
-    assert frames[0].observations[0].icao == "DDDDDD"
-
-
-def test_radar_state_go_snapshot_drives_reference_and_frame_summary_reads():
-    from radar.sweep import RadarState
-
-    state = RadarState()
-    state.update_go_snapshot({
-        "iids": {
-            "12": {
-                "iid": 12,
-                "has_reference_icao": True,
-                "reference_icao": 0xABCDEF,
-            }
-        },
-        "sweep_frames": [
-            {
-                "iid": 12,
-                "frame_index": 9,
-                "period_s": 4.0,
-                "ref_icao": 0xABCDEF,
-                "ref_lat": 51.5,
-                "ref_lon": -0.2,
-                "ref_arrival_us": 12345.0,
-                "quality": "good",
-                "observations": [
-                    {
-                        "icao": 0x010203,
-                        "lat": 51.6,
-                        "lon": -0.25,
-                        "arrival_us": 12400.0,
-                        "n_replies": 2,
-                        "position_age_s": 0.3,
-                    }
-                ],
-            }
-        ],
-    })
-
-    reference = state.get_reference_aircraft(12)
-    assert reference["status"] == "SELECTED"
-    assert reference["ref_icao"] == "ABCDEF"
-    assert reference["source"] == "go_snapshot"
-
-    summary = state.get_sweep_frame_summary_payload(12)
-    assert summary["n_frames"] == 1
-    assert summary["frames"][0]["frame_index"] == 9
-    assert summary["frames"][0]["ref_icao"] == "ABCDEF"
-    assert summary["frames"][0]["observations"][0]["icao"] == "010203"
-
-
 def test_position_coalescing_latest_wins():
     client = RadarCoreClient("/tmp/unused-radar-core.sock")
     client.send_position_update(0xAAAAAA, 51.0, -0.1, 10000, 1000.0)
@@ -1223,3 +1058,17 @@ def test_connection_configs_restore_current_verified_model():
         "v": {"base_period_s": 4.0, "verified_period_s": 4.001},
     }
     assert wire.read() == b""
+
+
+# Moved here from test_stage3r_handoff.py on 15 Dec 2026, when the code-level sync and its tests went.
+@pytest.mark.parametrize("value, expected", [(None, True), ("false", False), ("true", True)])
+def test_go_refiner_operational_default_on(monkeypatch, value, expected):
+    """Left off, the backend repeats the worker's sync work and a Pi falls behind."""
+    import runpy
+    from pathlib import Path
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)  # ignore a developer's .env
+    monkeypatch.delenv("RADAR_SYNC_GO_REFINER_OPERATIONAL", raising=False)
+    if value is not None:
+        monkeypatch.setenv("RADAR_SYNC_GO_REFINER_OPERATIONAL", value)
+    config = runpy.run_path(str(Path(__file__).parents[1] / "config.py"))
+    assert config["RADAR_SYNC_GO_REFINER_OPERATIONAL"] is expected

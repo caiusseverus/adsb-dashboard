@@ -13,6 +13,10 @@ from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
 
+# Until 15 Dec 2026 this file also tested the code-level sync (radar/sweep.py and the modules only it
+# used), removed in stage 4b-4d: test_the_route_serves_the_list_with_the_operators_pins,
+# test_pin_routes_save_at_once.
+
 # Two radars on one code whose periods are only 0.56 % apart.
 WEST = (4.023, 49.360, 1.170)
 EAST = (4.001, 51.150, 3.240)
@@ -270,23 +274,6 @@ def test_the_overview_places_each_recent_fit_from_the_fitted_place():
     assert tracks.detail(7)["fit_offsets_km"] == offsets, "the detail sends the same fits as the list"
 
 
-def test_the_route_serves_the_list_with_the_operators_pins(monkeypatch):
-    from radar import api
-    from radar.models import RadarIID
-    from radar.sweep import RadarState
-
-    tracks, state = RadarTracks(), RadarState()
-    heard(tracks, 14, WEST)
-    tracks._tracks[0].pin = Pin(WEST[1], WEST[2], "Rouen")
-    state._models = {14: RadarIID(iid=14), 9: RadarIID(iid=9)}
-    monkeypatch.setattr(api, "_state", state)
-    assert asyncio.run(api.get_tracks()) == {"tracks": []}, "before main.py has set the list"
-
-    monkeypatch.setattr(api, "_tracks", tracks)
-    (row,) = asyncio.run(api.get_tracks())["tracks"]
-    assert (row["iid"], row["number"], row["pin"]["note"], row["pin"]["agrees"]) == (14, 1, "Rouen", True)
-
-
 def test_each_radar_on_a_code_can_have_its_own_pin(db):  # noqa: F811
     tracks = RadarTracks()
     heard(tracks, 14, WEST)
@@ -355,32 +342,6 @@ def test_a_table_made_before_pins_gains_them(db):  # noqa: F811
     tracks.load(db.load_radar_tracks())
     assert tracks.set_pin(7, Pin(49.0, 1.0)) and tracks.save(db.save_radar_tracks) == 1
     assert db.load_radar_tracks()[0]["pin_lat"] == 49.0
-
-
-def test_pin_routes_save_at_once(monkeypatch, db):  # noqa: F811
-    import db as db_module
-    from fastapi import HTTPException
-    from radar import api
-    from radar.models import RadarIID
-    from radar.sweep import RadarState
-
-    tracks, state = RadarTracks(), RadarState()
-    heard(tracks, 14, EAST)
-    tracks.save(db.save_radar_tracks)
-    state._models = {14: RadarIID(iid=14, manual_lat=WEST[1], manual_lon=WEST[2], manual_note="Rouen")}
-    monkeypatch.setattr(api, "_state", state)
-    monkeypatch.setattr(api, "_tracks", tracks)
-    monkeypatch.setattr(db_module, "stats_db", db)
-
-    payload = api.ManualPositionPayload(lat=EAST[1], lon=EAST[2], note="Bruges")
-    assert asyncio.run(api.put_track_pin(1, payload)) == {"id": 1, "persisted": True}
-    assert db.load_radar_tracks()[0]["pin_note"] == "Bruges"
-    assert (state._models[14].manual_lat, state._models[14].manual_note) == (WEST[1], "Rouen")
-
-    assert asyncio.run(api.delete_track_pin(1)) == {"id": 1, "persisted": True}
-    assert db.load_radar_tracks()[0]["pin_lat"] is None
-    with pytest.raises(HTTPException):
-        asyncio.run(api.put_track_pin(99, payload))
 
 
 # The refined beam model's origin: which radar a code's period belongs to, and where it is.
@@ -471,7 +432,6 @@ def test_a_pin_is_preferred_to_the_fits():
     west.pin = Pin(49.37, 1.18)
     origin = tracks.origins({14: 4.023})[14]
     assert (origin["lat"], origin["source"]) == (49.37, "pin")
-
 
 
 # A pin is the radar's place unless many tightly grouped fits converge clearly elsewhere.
@@ -748,7 +708,6 @@ def test_a_fingerprint_goes_to_the_radar_with_its_period():
     tracks.on_fingerprint(fingerprint(sp=2.66, ts=5600.0))
     (west,) = [row["fingerprint"] for row in tracks.snapshot() if row["fingerprint"]]
     assert west["steady"] is False
-
 
 
 def spacing_by_period(tracks):

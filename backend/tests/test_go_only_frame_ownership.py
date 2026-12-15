@@ -7,8 +7,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def test_python_live_frame_fallback_is_absent():
     config_source = (REPO_ROOT / "backend" / "config.py").read_text(encoding="utf-8")
     main_source = (REPO_ROOT / "backend" / "main.py").read_text(encoding="utf-8")
-    sweep_source = (REPO_ROOT / "backend" / "radar" / "sweep.py").read_text(encoding="utf-8")
-
     assert 'RADAR_CORE_ENABLED: bool = _bool("RADAR_CORE_ENABLED", True)' in config_source
     for retired_name in (
         "RADAR_CORE_FRAMES_ENABLED",
@@ -24,19 +22,16 @@ def test_python_live_frame_fallback_is_absent():
     ):
         assert retired_name not in config_source
         assert retired_name not in main_source
-        assert retired_name not in sweep_source
 
 
-def test_go_burst_diagnostic_and_refinement_bridge_remains():
-    sweep_source = (REPO_ROOT / "backend" / "radar" / "sweep.py").read_text(encoding="utf-8")
+def test_the_code_level_bridge_is_gone():
+    """Until 15 Dec 2026 radar/sweep.py took the worker's bursts and frames into each code's own
+    sync (update_go_burst_fired, update_go_frame_ready, ...), and this test kept that bridge. Each
+    radar now syncs on its own lane in the worker, and the backend keeps only each code's stored
+    row (stage 4b-4d)."""
+    main_source = (REPO_ROOT / "backend" / "main.py").read_text(encoding="utf-8")
 
-    for required_name in (
-        "update_go_burst_fired",
-        "_record_go_burst_residual_snapshot",
-        "_record_live_burst_detection",
-        "_record_burst_sync_timeline_obs",
-        "_record_aligned_burst_sync_obs",
-        "_update_simple_live_sync_state",
-        "update_go_frame_ready",
-    ):
-        assert f"def {required_name}" in sweep_source
+    assert not (REPO_ROOT / "backend" / "radar" / "sweep.py").exists()
+    assert "radar.sweep" not in main_source
+    for retired_name in ("update_go_burst_fired", "update_go_frame_ready", "update_go_iid_state"):
+        assert retired_name not in main_source

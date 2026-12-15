@@ -3,6 +3,10 @@
 Run this file to rewrite ``radar-core/testdata/rotation_periods.json``, which
 the Go and Python tests both read. Do that only when the estimator is meant to
 change, and check that both languages still agree with it.
+
+Since 15 Dec 2026 (stage 4b-4d) the Python estimator (radar/rotation_analysis.py) and its test are
+gone, so the file can no longer be rewritten from here: the Go test reads it as it stands, until the
+worker's code-level period estimate it checks is retired too (stage 4b-4e).
 """
 
 import json
@@ -65,6 +69,7 @@ def build_cases():
 
 
 def write_cases():
+    """No longer runs: radar.rotation_analysis was removed on 15 Dec 2026 (see the module docstring)."""
     from radar.models import BurstRecord
     from radar.rotation_analysis import _analyse_burst_records
 

@@ -16,6 +16,14 @@ import sqlite3
 import config
 from datetime import datetime, timezone
 
+# Until 15 Dec 2026 this file also tested the code-level sync (radar/sweep.py and the modules only it
+# used), removed in stage 4b-4d: TestForwardModelFields.test_fm_fields_round_trip_through_db,
+# TestForwardModelFields.test_legacy_fm_coordinates_load_as_diagnostic_only,
+# TestRadarResolutionControlFields.test_locked_position_fields_round_trip_through_db,
+# TestRadarResolutionControlFields.test_locked_unresolvable_fields_round_trip_through_db,
+# TestLegacyCoincidentColumns.test_an_old_database_keeps_working_and_loses_its_empty_pair_table,
+# test_verified_rate_restores_from_sqlite.
+
 
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
@@ -226,81 +234,6 @@ class TestPositionDecodeRate:
 class TestForwardModelFields:
     """Verify FM fields persist through DB upsert and reload cycle."""
 
-    def test_fm_fields_round_trip_through_db(self, db):
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        # Create a model with FM fields
-        model = RadarIID(
-            iid=42,
-            status="SINGLE_RADAR",
-            period_s=4.0,
-            rpm=14.93,
-            last_updated=1000.0,
-            fm_lat=51.4706,
-            fm_lon=-0.4619,
-            fm_cep_m=2500.0,
-            fm_source="airport_prior",
-            fm_updated_ts=999.0,
-            fm_valid=True,
-            fm_quality="accepted",
-            fm_provenance={"engine": "python", "input_window_s": 600.0},
-            fm_config_epoch=44,
-            fm_solve_epoch=3,
-            position_config_epoch=44,
-        )
-        db.upsert_radar_iid(model)
-
-        # Reload and verify FM fields survive
-        rows = db.load_radar_iids()
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["fm_lat"] == 51.4706
-        assert row["fm_lon"] == -0.4619
-        assert row["fm_cep_m"] == 2500.0
-        assert row["fm_source"] == "airport_prior"
-        assert row["fm_updated_ts"] == 999.0
-        assert row["fm_valid"] == 1
-        assert row["fm_quality"] == "accepted"
-        assert row["fm_config_epoch"] == 44
-        assert row["fm_solve_epoch"] == 3
-
-        # Verify RadarState.load_from_db restores FM fields
-        state = RadarState()
-        state.load_from_db(rows)
-        loaded = state._models[42]
-        assert loaded.fm_lat == 51.4706
-        assert loaded.fm_lon == -0.4619
-        assert loaded.fm_cep_m == 2500.0
-        assert loaded.fm_source == "airport_prior"
-        assert loaded.fm_updated_ts == 999.0
-        assert loaded.fm_valid is True
-        assert loaded.fm_quality == "accepted"
-        assert loaded.fm_provenance == {"engine": "python", "input_window_s": 600.0}
-        assert loaded.fm_config_epoch == 44
-        assert loaded.fm_solve_epoch == 3
-
-    def test_legacy_fm_coordinates_load_as_diagnostic_only(self):
-        from radar.sweep import RadarState
-
-        state = RadarState()
-        state.load_from_db([{
-            "iid": 43,
-            "fm_lat": 51.2,
-            "fm_lon": -0.3,
-            "fm_cep_m": 1800.0,
-            "fm_source": "legacy_solver",
-            "last_updated": 5000.0,
-        }])
-
-        loaded = state._models[43]
-        assert loaded.fm_lat == 51.2
-        assert loaded.fm_lon == -0.3
-        assert loaded.fm_valid is False
-        assert loaded.fm_quality == "legacy_unverified"
-        assert loaded.fm_updated_ts is None
-        assert loaded.fm_config_epoch is None
-        assert loaded.fm_provenance == {"migration": "legacy_metadata_missing"}
 
     def test_delete_radar_iid_learning_prevents_reload(self, db):
         from radar.models import RadarIID
@@ -310,97 +243,6 @@ class TestForwardModelFields:
 
         assert deleted["radar_iids_deleted"] == 1
         assert db.load_radar_iids() == []
-
-
-class TestRadarResolutionControlFields:
-    """Verify localisation control fields persist through DB and state load."""
-
-    def test_locked_position_fields_round_trip_through_db(self, db):
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        model = RadarIID(
-            iid=62,
-            resolution_mode="locked_position",
-            status="SINGLE_RADAR",
-            manual_lat=51.5033,
-            manual_lon=-0.1195,
-            manual_note="Pinned from satellite photo",
-            manual_updated_ts=2000.0,
-            last_updated=2100.0,
-        )
-        db.upsert_radar_iid(model)
-
-        rows = db.load_radar_iids()
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["resolution_mode"] == "locked_position"
-        assert row["manual_lat"] == 51.5033
-        assert row["manual_lon"] == -0.1195
-        assert row["manual_note"] == "Pinned from satellite photo"
-        assert row["manual_updated_ts"] == 2000.0
-
-        state = RadarState()
-        state.load_from_db(rows)
-        loaded = state._models[62]
-        assert loaded.resolution_mode == "locked_position"
-        assert loaded.manual_lat == 51.5033
-        assert loaded.manual_lon == -0.1195
-        assert loaded.manual_note == "Pinned from satellite photo"
-        assert loaded.manual_updated_ts == 2000.0
-
-    def test_locked_unresolvable_fields_round_trip_through_db(self, db):
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        model = RadarIID(
-            iid=91,
-            resolution_mode="locked_unresolvable",
-            status="INSUFFICIENT_DATA",
-            unresolvable_reason="No coherent pulse family after visual inspection",
-            unresolvable_updated_ts=3000.0,
-            last_updated=3100.0,
-        )
-        db.upsert_radar_iid(model)
-
-        rows = db.load_radar_iids()
-        assert len(rows) == 1
-        row = rows[0]
-        assert row["resolution_mode"] == "locked_unresolvable"
-        assert row["unresolvable_reason"] == "No coherent pulse family after visual inspection"
-        assert row["unresolvable_updated_ts"] == 3000.0
-
-        state = RadarState()
-        state.load_from_db(rows)
-        loaded = state._models[91]
-        assert loaded.resolution_mode == "locked_unresolvable"
-        assert loaded.unresolvable_reason == "No coherent pulse family after visual inspection"
-        assert loaded.unresolvable_updated_ts == 3000.0
-
-
-class TestLegacyCoincidentColumns:
-    def test_an_old_database_keeps_working_and_loses_its_empty_pair_table(self, db):
-        """Databases from before the coincident locator was removed still have
-        its ci_* columns and pair table. Models save and load without them."""
-        import importlib
-        import db as db_module
-        from radar.models import RadarIID
-        from radar.sweep import RadarState
-
-        with db._connect() as conn:
-            conn.execute("CREATE TABLE radar_calibration (id INTEGER PRIMARY KEY, iid INTEGER)")
-            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_valid INTEGER NOT NULL DEFAULT 0")
-            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_provenance TEXT NOT NULL DEFAULT '{}'")
-            conn.execute("ALTER TABLE radar_iids ADD COLUMN ci_lat REAL")
-        reopened = db_module.StatsDB()  # start-up on the old schema
-
-        reopened.upsert_radar_iid(RadarIID(iid=76, status="SINGLE_RADAR", fm_lat=51.4, fm_lon=-1.4))
-        state = RadarState()
-        state.load_from_db(reopened.load_radar_iids())
-        assert state._models[76].fm_lat == 51.4
-        with reopened._connect() as conn:
-            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert "radar_calibration" not in tables
 
 
 class TestLockRetry:
@@ -496,26 +338,6 @@ class TestSignalSemantics:
 
         assert payload["hours"] == 24
         assert payload["points"] == [[123.4, 45.6, 12000, -9.6]]
-
-
-def test_verified_rate_restores_from_sqlite(db):
-    from radar.models import RadarIID
-    from radar.sweep import RadarState
-
-    db.upsert_radar_iid(RadarIID(
-        iid=61, period_s=3.97653, verified_period_s=3.99914,
-        fm_lat=50.506, fm_lon=-2.523, fm_cep_m=136.0, fm_updated_ts=1234.0,
-        fm_valid=True, fm_quality="accepted", fm_source="go_frame_accumulation",
-        fm_config_epoch=15, fm_solve_epoch=4, position_config_epoch=15,
-        fm_provenance={"engine": "go_radar_core", "n_observations": 5},
-    ))
-    restored = RadarState()
-    restored.load_from_db(db.load_radar_iids())
-    # The saved frame-solver site is no longer sent: radars are placed by the radar list.
-    assert restored.go_verified_model_configs() == {
-        "IID_VERIFIED_MODEL:61": {"base_period_s": 3.97653, "verified_period_s": 3.99914}
-    }
-    assert restored.get_authoritative_display_period_s(61) == 3.99914
 
 
 def test_range_distribution_uses_only_samples_within_selected_utc_day(db, monkeypatch):

@@ -38,8 +38,10 @@ from .radar_position import get_authoritative_radar_position
 from .sync_models import LiveSyncState
 from .sync_prediction import predict_sync_observation
 
+# ``radar_state`` was radar/sweep.py's RadarState, the code-level sync, removed on 15 Dec 2026
+# (stage 4b-4d). The localiser is off and not built; it is to be rebuilt on each radar's own sync.
 if TYPE_CHECKING:
-    from .sweep import RadarState
+    RadarState = object
 
 log = logging.getLogger(__name__)
 
