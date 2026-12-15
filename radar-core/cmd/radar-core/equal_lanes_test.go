@@ -63,34 +63,9 @@ func TestEqualLanesSyncByPhaseWithoutPulsePatterns(t *testing.T) {
 	equalLaneSynced(t, e, 2, laneOther)
 }
 
-func TestLanesLeaveTheCodesOwnSyncAsItWas(t *testing.T) {
-	// The code's own state still runs, for IID_STATE, but no lane feeds it:
-	// with or without a radar list, and so with or without lanes, its sync
-	// and frames are the same; with pulse patterns and without.
-	type out struct {
-		frames, records, emitted uint64
-		usable                   bool
-		sync                     [3]float64
-	}
-	read := func(e *engine) out {
-		_, usable, periodS, epochUS, offset, _, _, _, nFrames, _, _ := e.states[7].SyncProtocolSnapshot()
-		o := out{frames: e.framesEmitted.Load(), records: uint64(e.states[7].BurstRecordCount()), emitted: uint64(nFrames), usable: usable}
-		if periodS != nil {
-			o.sync = [3]float64{*periodS, *epochUS, *offset}
-		}
-		return o
-	}
-	for _, patterns := range []bool{true, false} {
-		without := playRadars(t, 300, false, patterns)
-		with := playRadars(t, 300, true, patterns)
-		if len(without.equalLanes) != 0 || len(with.equalLanes[7]) != 2 {
-			t.Fatal("lanes only with a radar list")
-		}
-		if a, b := read(without), read(with); a != b {
-			t.Fatalf("patterns %v: the code's own sync or frames changed with lanes:\nwithout %+v\nwith    %+v", patterns, a, b)
-		}
-	}
-}
+// Until 15 Dec 2026 (stage 4b-4e) TestLanesLeaveTheCodesOwnSyncAsItWas checked
+// that the code's own state, still run then for IID_STATE, had the same sync and
+// frames with lanes as without. That state is gone.
 
 func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
 	// As SI-59 and SI-62 on dev (2026-12-14), and codes 75 and 78
@@ -102,10 +77,8 @@ func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
 	t.Cleanup(rcclock.Set(clock))
 	e := newEngine()
 	t.Cleanup(e.writer.Close)
-	e.restoreVerifiedModel(&protocol.ConfigUpdate{
-		Key:   "IID_VERIFIED_MODEL:7",
-		Value: map[string]interface{}{"base_period_s": 3.6, "verified_period_s": 3.6},
-	})
+	// Until 15 Dec 2026 the code's own model was seeded here with that stale
+	// 3.6 s period (IID_VERIFIED_MODEL); the code no longer has a model.
 	r := laneOther
 	sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{
 		"radars": []interface{}{map[string]interface{}{"id": 2, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}},
@@ -134,7 +107,6 @@ func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
 		e.positions.Update(ev.icao, 51.0+0.6*math.Cos(bearing), 1.0+1.0*math.Sin(bearing), nil, float64(rcclock.Now().UnixNano())/1e9)
 		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
 		if ev.atUS >= nextAnalysis {
-			e.analyseAllIIDs()
 			e.analyseEqualLanes(rcclock.Now())
 			nextAnalysis += 1e6
 		}
@@ -230,7 +202,6 @@ func TestACodesOnlyEqualLaneKeepsAnUnlistedRadarsBurstsOut(t *testing.T) {
 		e.positions.Update(ev.icao, lat, lon, nil, float64(rcclock.Now().UnixNano())/1e9)
 		e.onRadarEvent(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: ev.icao, ArrivalUS: ev.atUS})
 		if ev.atUS >= nextAnalysis {
-			e.analyseAllIIDs()
 			e.analyseEqualLanes(rcclock.Now())
 			nextAnalysis += 1e6
 		}

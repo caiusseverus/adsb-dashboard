@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,62 +37,35 @@ func TestBurstSorterDisabled(t *testing.T) {
 	}
 	var b *burstSorter
 	b.learn(7, nil)
-	if b.judge(7, 4, []float64{9830}) != burstUnknown || !b.times(7, burstUnknown, 1) {
-		t.Fatal("without a sorter every burst is treated as before")
+	if b.whose(7, []float64{9830}) != 0 {
+		t.Fatal("without a sorter no burst is matched")
 	}
 }
 
-func TestBurstSorterJudgesAgainstTheRadarFollowed(t *testing.T) {
+// Until 15 Dec 2026 (stage 4b-4e) this was TestBurstSorterJudgesAgainstTheRadarFollowed,
+// on judge, which also needed the code's own period, and
+// TestBurstSorterUsesUnknownBurstsOnlyWhenKnownOnesAreScarce tested times.
+func TestBurstSorterNamesTheRadarWhosePatternMatches(t *testing.T) {
 	b := twoRadars()
 	for _, tc := range []struct {
 		name string
 		iid  uint8
-		base float64
 		gaps []float64
-		want burstVerdict
+		want float64
 	}{
-		{"own burst", 7, 4.002, []float64{9830}, burstOurs},
-		{"the other radar's", 7, 4.002, []float64{6800}, burstOther},
-		{"following the other radar", 7, 4.99, []float64{6800}, burstOurs},
-		{"lone reply", 7, 4.0, nil, burstUnknown},
-		{"gap of neither", 7, 4.0, []float64{4100}, burstUnknown},
-		{"followed radar has no pattern", 7, 6.0, []float64{6800}, burstUnknown},
-		{"no base period", 7, 0, []float64{6800}, burstUnknown},
-		{"nothing learned", 8, 4.0, []float64{6800}, burstUnknown},
+		{"the 4 s radar's", 7, []float64{9830}, 4.0},
+		{"the 5 s radar's", 7, []float64{6800}, 5.0},
+		{"lone reply", 7, nil, 0},
+		{"gap of neither", 7, []float64{4100}, 0},
+		{"nothing learned", 8, []float64{6800}, 0},
 	} {
-		if got := b.judge(tc.iid, tc.base, tc.gaps); got != tc.want {
-			t.Errorf("%s: verdict %d, want %d", tc.name, got, tc.want)
+		if got := b.whose(tc.iid, tc.gaps); got != tc.want {
+			t.Errorf("%s: period %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	b.learn(7, nil)
-	if b.judge(7, 4, []float64{6800}) != burstUnknown {
+	if b.whose(7, []float64{6800}) != 0 {
 		t.Error("a forgotten IID must not be sorted")
-	}
-}
-
-func TestBurstSorterUsesUnknownBurstsOnlyWhenKnownOnesAreScarce(t *testing.T) {
-	b := twoRadars()
-	now := 1e9
-	if !b.times(7, burstUnknown, now) {
-		t.Fatal("with no known bursts, unknown ones are needed")
-	}
-	for range 200 { // 5 a second
-		now += 200_000
-		if !b.times(7, burstOurs, now) {
-			t.Fatal("a known burst must always be used")
-		}
-	}
-	if b.times(7, burstUnknown, now) {
-		t.Fatal("unknown bursts are not needed while known ones are plentiful")
-	}
-	if !b.times(8, burstUnknown, now) {
-		t.Fatal("one IID's supply must not affect another")
-	}
-	if !b.times(7, burstUnknown, now+180e6) {
-		t.Fatal("unknown bursts are needed again once known ones stop")
-	}
-	if !b.times(7, burstUnknown, now-3600e6) {
-		t.Fatal("a clock step must not leave the old supply in force")
 	}
 }
 
@@ -109,8 +83,8 @@ func TestFamilyShadowLearnsForSorterWithoutALog(t *testing.T) {
 		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
 		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
 	}, time.Unix(1_800_000_000, 0))
-	if got := sorter.judge(7, 4.0, []float64{6630}); got != burstOther {
-		t.Fatalf("verdict %d after learning", got)
+	if got := sorter.whose(7, []float64{6630}); math.Abs(got-5.3) > 0.01 {
+		t.Fatalf("period %v after learning, want the 5.3 s radar's", got)
 	}
 	if len(s.queue) != 0 {
 		t.Fatal("no site fits are wanted with the search off")
@@ -119,16 +93,16 @@ func TestFamilyShadowLearnsForSorterWithoutALog(t *testing.T) {
 		t.Fatalf("files written: %v", files)
 	}
 	s.clear(7)
-	if sorter.judge(7, 4.0, []float64{6630}) != burstUnknown {
+	if sorter.whose(7, []float64{6630}) != 0 {
 		t.Fatal("a cleared IID must be forgotten by the sorter")
 	}
 }
 
-func BenchmarkBurstSorterJudge(b *testing.B) {
+func BenchmarkBurstSorterWhose(b *testing.B) {
 	sorter := twoRadars()
 	gaps := []float64{9830, 9830, 19660}
 	for b.Loop() {
-		sorter.judge(7, 4, gaps)
+		sorter.whose(7, gaps)
 	}
 }
 

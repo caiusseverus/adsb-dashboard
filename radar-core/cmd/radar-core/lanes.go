@@ -28,7 +28,8 @@ import (
 // gateBurst seeded every burst while the code had no phase. Equal lanes ran
 // beside them as a shadow and replaced them (stage 3,
 // .docs/development/retire_code_sync_plan_2026-12-14.md). The code's own state
-// still runs, for IID_STATE, but no longer decides any radar's bursts.
+// then still ran, for IID_STATE, but decided no radar's bursts; it went on
+// 15 Dec 2026 (stage 4b-4e).
 
 // laneLogInterval is how often each lane's sync is logged.
 const laneLogInterval = time.Minute
@@ -124,15 +125,6 @@ func laneUnusableReason(s *iid.IIDState) string {
 		return laneRejectsMost
 	}
 	return ""
-}
-
-// emitIfMain sends a state only if it is a code's own, not a lane's. The
-// caller holds burstMu.
-func (e *engine) emitIfMain(s *iid.IIDState) {
-	if _, lane := e.laneStates[s]; lane {
-		return
-	}
-	e.emitIIDState(s.IID, s, uint16(minInt(s.BurstRecordCount(), 65535)))
 }
 
 // radarSync is the message giving one radar's sync from its lane's state.
