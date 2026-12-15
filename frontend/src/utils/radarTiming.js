@@ -1,0 +1,108 @@
+// One radar's own timing, as /api/radar/tracks/{id}/timing serves it (stage 4b-3 of retiring
+// the code-level sync): its sync history, the misses of the bursts placed to it against its own
+// beam, how they spread, and the aircraft they agree best on. Pure helpers for the radar page.
+
+// Why a radar's sync is not usable, in plain words. The worker's reasons: iid.SyncUnusableReason
+// and lanes.go laneUnusableReason.
+const REASONS = {
+  holdover: 'Holding on its last good timing',
+  no_sync: 'No sync yet',
+  residual_above_limit: 'Misses too large',
+  strict_gate_failed: 'Failed the strict check',
+  quality_below_threshold: 'Quality too low',
+  rejects_most_frames: 'Rejecting most frames',
+  period_disagrees_with_df: 'Period disagrees with the replies',
+  previous_diagnostic: 'Not settled yet',
+}
+
+export function describeReason(reason) {
+  if (!reason) return null
+  return REASONS[reason] ?? reason.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
+}
+
+// How the code's lanes took a burst: by its pulse pattern, as the code's only radar, by this
+// radar's beam, or while it was starting (no usable radar claimed it).
+export const ROUTES = [
+  { key: 'sorted', label: 'Pulse pattern', colour: '#bc8cff' },
+  { key: 'sole', label: 'Only radar on code', colour: '#388bfd' },
+  { key: 'gated', label: 'On its beam', colour: '#3fb950' },
+  { key: 'seeded', label: 'While starting', colour: '#8b949e' },
+]
+
+export const GATE_DEG = 10 // the worker's lane gate: beyond it a burst is off the beam
+
+// A sync's state: usable, holding, or not usable (with why).
+export function syncState(sync) {
+  if (!sync) return { key: 'none', label: 'No sync reported', tone: 'none' }
+  if (sync.usable) return { key: 'usable', label: 'Usable', tone: 'good' }
+  if (sync.holdover || sync.not_usable === 'holdover') return { key: 'holdover', label: 'Holding', tone: 'warn', reason: describeReason('holdover') }
+  return { key: 'not_usable', label: 'Not usable', tone: 'bad', reason: describeReason(sync.not_usable) }
+}
+
+// The page polls with the last sequence number it holds and gets only newer bursts, unless the
+// server says to start again (a gap, or a cursor ahead of the server's after a restart).
+export function mergeTiming(previous, next) {
+  if (!next) return previous
+  if (!previous || previous.id !== next.id || !next.cursor?.delta) return next
+  const oldest = next.server_ts - next.window_s
+  const bursts = previous.bursts.filter(b => b.ts >= oldest).concat(next.bursts)
+  return { ...next, bursts }
+}
+
+// The sync history as runs of one state, for the status strip: each from its first entry to the
+// next run's first (the last to now).
+export function syncSegments(history, now) {
+  const segments = []
+  for (const entry of history ?? []) {
+    const state = syncState(entry)
+    const last = segments[segments.length - 1]
+    if (last && last.key === state.key && last.reason === (state.reason ?? null)) continue
+    if (last) last.to = entry.ts
+    segments.push({ key: state.key, label: state.label, tone: state.tone, reason: state.reason ?? null, from: entry.ts, to: now })
+  }
+  return segments
+}
+
+// Bursts as chart points: minutes before now against the miss, misses beyond limitDeg pinned at
+// the edge (and marked), at most maxPoints kept evenly through the window, the newest always.
+export function burstPoints(bursts, now, { limitDeg = 30, maxPoints = 2000 } = {}) {
+  const located = (bursts ?? []).filter(b => Number.isFinite(b.residual_deg))
+  const step = Math.max(1, Math.ceil(located.length / maxPoints))
+  const points = []
+  for (let i = located.length - 1; i >= 0; i -= step) {
+    const b = located[i]
+    const clipped = Math.abs(b.residual_deg) > limitDeg
+    points.push({
+      minutes: (b.ts - now) / 60,
+      miss: clipped ? Math.sign(b.residual_deg) * limitDeg : b.residual_deg,
+      actual: b.residual_deg, clipped, route: b.route, usable: b.usable, icao: b.icao,
+    })
+  }
+  return points.reverse()
+}
+
+// Misses while usable as a histogram of binDeg bins from -limitDeg to +limitDeg; misses beyond
+// fall in the end bins.
+export function missHistogram(bursts, { binDeg = 1, limitDeg = 20, usableOnly = true } = {}) {
+  const n = Math.round(2 * limitDeg / binDeg)
+  const bins = Array.from({ length: n }, (_, i) => ({ from: -limitDeg + i * binDeg, count: 0 }))
+  for (const b of bursts ?? []) {
+    if (!Number.isFinite(b.residual_deg) || (usableOnly && !b.usable)) continue
+    const index = Math.min(n - 1, Math.max(0, Math.floor((b.residual_deg + limitDeg) / binDeg)))
+    bins[index].count += 1
+  }
+  return bins.map(bin => ({ ...bin, centre: bin.from + binDeg / 2 }))
+}
+
+// The radar the workspace shows for a code: the one asked for if it is on the code, else the
+// first usable, else the first.
+export function chooseRadar(radars, wantedId) {
+  if (!radars?.length) return null
+  return radars.find(r => r.id === wantedId)?.id
+    ?? radars.find(r => r.beam?.usable)?.id
+    ?? radars[0].id
+}
+
+export function formatDeg(value, digits = 1) {
+  return Number.isFinite(value) ? `${value.toFixed(digits)}°` : '—'
+}

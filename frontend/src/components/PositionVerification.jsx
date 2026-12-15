@@ -208,7 +208,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
               : synced < total && <p role="status">Partial coverage · only synced beams assessed.</p>}
             {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length} confirmed radars outside this comparison.</p>}
             {sites.map(r => <p key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
-              {r.timing && ' · timing'}{!r.beam?.usable && ' · no usable sync'} · {events.filter(e => e.status === 'unique' && e.match.radar.id === r.id).length} unique</p>)}
+              {!r.beam?.usable && ' · no usable sync'} · {events.filter(e => e.status === 'unique' && e.match.radar.id === r.id).length} unique</p>)}
           </section>
           <section>
             <h4>Trail · {(Math.min(nowUs - start, trailUs) / SECOND).toFixed(1)} s</h4>

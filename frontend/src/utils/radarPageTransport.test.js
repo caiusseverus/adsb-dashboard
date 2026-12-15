@@ -34,7 +34,8 @@ test('current authority and chart history have separate canonical sources', () =
   const alignment = sourceSlice(radarPage, 'function RotationAlignmentPanel(', 'const MemoCodesPanel')
   const syncMode = sourceSlice(radarPage, 'function SyncModeStatusPanel(', 'function PhaseAnchorPanel(')
   const phasePanel = sourceSlice(radarPage, 'function PhaseAnchorPanel(', 'function RotationAlignmentPanel(')
-  const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
+  // The code's own sync state is read only in the folded code-level timing (15 Dec 2026).
+  const controller = sourceSlice(radarPage, 'function CodeLevelTiming(', 'function VerificationHeader(')
 
   assert.match(alignment, /const burstTimeline = chartHistory\b/)
   assert.doesNotMatch(alignment, /chartHistory \?\? syncSnapshot/)
@@ -73,17 +74,27 @@ test('selected-IID controller owns polling while timing has a narrow boundary', 
   assert.match(timingPanels, /useTimingEventStream/)
   assert.match(timingPanels, /useTimingEventBuffer\(/)
   assert.match(timingPanels, /useTimingEventBuffer\(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX\)/)
-  assert.match(timingPanels, /timingNowUs=\{timingView\.nowUs\}/)
   assert.match(timingPanels, /view=\{timingView\}/)
-  assert.match(timingPanels, /<MemoRotationAlignmentPanel/)
   assert.match(timingPanels, /<PositionVerification/)
+  // Since 15 Dec 2026 the code-level rotation alignment is in the folded code-level timing, which
+  // reads the receiver clock the timing panels keep.
+  assert.doesNotMatch(timingPanels, /<MemoRotationAlignmentPanel/)
+  assert.match(timingPanels, /receiverClock\.current = \{ nowUs: timingView\.nowUs/)
+  const codeLevel = sourceSlice(radarPage, 'function CodeLevelTiming(', 'function VerificationHeader(')
+  assert.match(codeLevel, /<MemoRotationAlignmentPanel/)
+  assert.match(codeLevel, /timingNowUs=\{clock\.nowUs\}/)
+  assert.match(codeLevel, /useSweepFrames\(iid\)/)
+  assert.match(codeLevel, /useIidSyncSnapshot\(/)
+  assert.match(codeLevel, /useChartHistory\(/)
   assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips/)
   assert.doesNotMatch(timingPanels, /<MemoEvidenceMapPanel/)
 
   const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
-  assert.match(controller, /useSweepFrames\(iid\)/)
-  assert.match(controller, /useIidSyncSnapshot\(/)
-  assert.match(controller, /useChartHistory\(/)
+  // The workspace polls nothing code-level until the fold is opened; each radar's own timing
+  // is read by RadarTimingWorkspace.
+  assert.doesNotMatch(controller, /useSweepFrames\(|useIidSyncSnapshot\(|useChartHistory\(/)
+  assert.match(controller, /\{codeLevelOpen && \(\s*<CodeLevelTiming/)
+  assert.match(controller, /<RadarTimingWorkspace/)
   assert.match(controller, /useCodeRadars\(iid\)/)
   assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics|useFmLocation|useIidControl|MemoEvidenceMapPanel|MemoSweepFrameStrips/)
   assert.match(controller, /<MemoRadarTimingPanels/)

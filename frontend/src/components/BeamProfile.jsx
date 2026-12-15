@@ -93,7 +93,7 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
   const [band, setBand] = useState('all')
   const [strict, setStrict] = useState(true)
   const [profile, setProfile] = useState(null)
-  const automatic = selected ?? tracks.find(t => t.timing) ?? tracks[0]
+  const automatic = selected ?? tracks[0] // the radar the fold follows, else the code's first
   const chosen = tracks.find(t => String(t.id) === choice)
   const track = chosen ?? automatic
   const period = track?.period_s ?? codePeriod
