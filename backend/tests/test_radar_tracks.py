@@ -577,22 +577,21 @@ def test_only_codes_whose_pin_differs_change():
 
 def test_main_moves_code_pins_to_radars_then_follows_the_list(monkeypatch):
     import main
-    from radar.models import RadarIID
-    from radar.sweep import RadarState
+    from radar.code_models import CodeModels
 
-    tracks, state = RadarTracks(), RadarState()
+    tracks, state = RadarTracks(), CodeModels()
     west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
     west.id, east.id = 1, 2
-    state._models = {
-        14: RadarIID(iid=14, period_s=4.001, manual_lat=EAST[1], manual_lon=EAST[2], manual_note="Bruges"),
-        50: RadarIID(iid=50, period_s=4.0, manual_lat=0.0, manual_lon=0.0, manual_note="nowhere"),
-        60: RadarIID(iid=60, period_s=4.0),
-    }
-    saved = []
+    state.load([
+        {"iid": 14, "period_s": 4.001, "manual_lat": EAST[1], "manual_lon": EAST[2], "manual_note": "Bruges"},
+        {"iid": 50, "period_s": 4.0, "manual_lat": 0.0, "manual_lon": 0.0, "manual_note": "nowhere"},
+        {"iid": 60, "period_s": 4.0},
+    ])
+    saved, written = [], []
     monkeypatch.setattr(main, "radar_tracks", tracks)
-    monkeypatch.setattr(main, "radar_state", state)
-    monkeypatch.setattr(main, "beam_origins", OriginUpdates(tracks))
+    monkeypatch.setattr(main, "code_models", state)
     monkeypatch.setattr(main.stats_db, "save_radar_tracks", lambda rows, dropped: saved.append(rows) or [row["id"] for row in rows])
+    monkeypatch.setattr(main.stats_db, "set_radar_iid_pin", lambda iid, lat, lon, note, ts: written.append((iid, note)))
     monkeypatch.setattr(main, "_code_pins_ready", False)
     monkeypatch.setattr(main, "_code_pins_kept", set())
 
@@ -600,15 +599,17 @@ def test_main_moves_code_pins_to_radars_then_follows_the_list(monkeypatch):
     asyncio.run(main._adopt_code_pins())
 
     assert east.pin == Pin(EAST[1], EAST[2], "Bruges") and west.pin is None and saved
-    assert (state._models[14].manual_lat, state._models[14].manual_note) == (EAST[1], "Bruges")
-    assert state._models[50].manual_note == "nowhere", "a pin no radar could take is kept"
-    west.pin = Pin(WEST[1], WEST[2], "Rouen")
-    main.beam_origins.all({14: Model(4.023)})  # the code's timing now follows WEST
+    assert (state.get(14).manual_lat, state.get(14).manual_note) == (EAST[1], "Bruges")
+    assert state.get(50).manual_note == "nowhere", "a pin no radar could take is kept"
+    assert written == [], "the copies already match"
+    # The code's copy follows its radars' pins, and is written, so the next start does not
+    # give a cleared or moved pin back to a radar.
+    east.pin, west.pin = None, Pin(WEST[1], WEST[2], "Rouen")
     assert main._refresh_code_pins() == 1
-    assert state._models[14].manual_note == "Rouen"
-    west.pin = east.pin = None
+    assert state.get(14).manual_note == "Rouen" and written == [(14, "Rouen")]
+    west.pin = None
     assert main._refresh_code_pins() == 1
-    assert state._models[14].manual_lat is None
+    assert state.get(14).manual_lat is None and written[-1] == (14, None)
 
 
 class Model:
@@ -660,15 +661,15 @@ def test_a_code_pin_that_marks_another_radar_goes_with_that_radars_period():
     assert origins["IID_FIT_ORIGIN:38"]["period_s"] == pytest.approx(6.0)
 
 
-def test_beam_origins_reach_the_worker_at_connect(monkeypatch):
+def test_code_seeds_no_longer_reach_the_worker_at_connect(monkeypatch):
+    """Until 15 Dec 2026 each code's beam origin (IID_FIT_ORIGIN) and verified period
+    (IID_VERIFIED_MODEL, IID_BASE_PERIOD_S) were sent at connect, to seed the code-level sync."""
     import main
     tracks = RadarTracks()
     confirmed(tracks, 14, WEST)
-    monkeypatch.setattr(main, "beam_origins", OriginUpdates(tracks))
-    monkeypatch.setattr(main.radar_state, "get_all_rotation_models", lambda: {14: Model(4.023)})
-    monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
+    monkeypatch.setattr(main, "radar_lists", RadarListUpdates(tracks))
     configs = main._radar_core_client.verified_model_configs()
-    assert configs["IID_FIT_ORIGIN:14"]["period_s"] == 4.023
+    assert not [key for key in configs if key.startswith(("IID_FIT_ORIGIN:", "IID_VERIFIED_MODEL:", "IID_BASE_PERIOD_S:"))]
 
 
 def test_radar_lists_send_each_codes_confirmed_radars_then_changes():
@@ -699,29 +700,22 @@ def test_radar_lists_reach_the_worker_at_connect(monkeypatch):
     tracks = RadarTracks()
     confirmed(tracks, 14, WEST).id = 7
     monkeypatch.setattr(main, "radar_lists", RadarListUpdates(tracks))
-    monkeypatch.setattr(main, "beam_origins", None)
-    monkeypatch.setattr(main.radar_state, "go_verified_model_configs", lambda: {})
     configs = main._radar_core_client.verified_model_configs()
     assert [r["id"] for r in configs["IID_RADARS:14"]["radars"]] == [7]
 
 
 def test_the_route_no_longer_marks_a_codes_timing_radar(monkeypatch):
     from radar import api
+    from radar.code_models import CodeModels
 
     tracks = RadarTracks()
     west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
     west.id, east.id = 1, 2
-    updates = OriginUpdates(tracks)
-    updates.all({14: Model(4.001)})
-    monkeypatch.setattr(api, "_state", type("S", (), {"get_all_rotation_models": lambda self: {}})())
+    monkeypatch.setattr(api, "_state", CodeModels())
     monkeypatch.setattr(api, "_tracks", tracks)
-    monkeypatch.setattr(api, "_beam_origins", None)
-    monkeypatch.setattr(api, "_beam_origins", updates)
     rows = asyncio.run(api.get_tracks())["tracks"]
     assert [row["id"] for row in rows] == [1, 2] and not any("timing" in row for row in rows), \
         "each radar has its own sync; until 15 Dec 2026 the radar a code's timing followed was marked"
-
-    assert updates.following() == {14: 2}
 
 
 def fingerprint(**changes):

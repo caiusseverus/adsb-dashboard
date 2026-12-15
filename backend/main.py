@@ -65,17 +65,15 @@ from position_quality import router as position_quality_router, PositionQualityC
 from benchmark import make_pause_aware_decoder
 from interrogators import router as interrogators_router
 from timing import build_timing_page_events, message_field_batch, router as timing_router
-from radar.sweep import RadarState
+from radar.code_models import CodeModels
 from radar.activity import CodeActivity
 from radar.history import RadarHistory
 from radar.search_status import SearchStatus
-from radar.radar_position import set_radar_place_source
-from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
+from radar.tracks import Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a radar keeps it
 from radar.radar_timing import RadarTiming
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
-from radar.aircraft_localiser import AircraftLocaliser
 from radar_core.client import RadarCoreClient
 from radar_core.losses import event_losses, worker_load
 from radar_core.writer_metrics import project_writer_profile
@@ -101,11 +99,12 @@ radar_timing = RadarTiming()  # each radar's own sync history, burst misses and 
 radar_history = RadarHistory()  # the radar change history, from the radar list once a minute
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 search_status = SearchStatus()  # where the worker's radar search stands on each code
-# The refined beam model measures from the radar list's positions where it has them.
-beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
+# Until 15 Dec 2026 (stage 4b-4d) OriginUpdates sent each code's beam origin (IID_FIT_ORIGIN) from
+# the radar its timing followed, for the code-level refined beam model; each radar now has its own.
 radar_lists = RadarListUpdates(radar_tracks)
-# Pins belong to radars. Each code's pin is that of the radar its timing follows, refreshed from the
-# list; only once the old code pins have been given to their radars (see _adopt_code_pins).
+# Pins belong to radars. Each code keeps a copy of its best pinned radar's pin (confirmed, then most
+# fitted), refreshed from the list once the old code pins have been given to their radars (see
+# _adopt_code_pins, which reads the copies at every start: they must follow the radars' pins).
 _code_pins_ready = False
 _code_pins_kept: set[int] = set()  # codes whose old pin no radar could take; left as they were
 
@@ -114,15 +113,11 @@ def _refresh_code_pins() -> int:
     """Bring each code's pin into line with the radar list. Returns how many changed."""
     if not _code_pins_ready:
         return 0
-    following = beam_origins.following() if beam_origins is not None else {}
-    changes = code_pin_changes(
-        radar_state.get_all_rotation_models(), radar_tracks.code_pins(following), _code_pins_kept
-    )
+    changes = code_pin_changes(code_models.all(), radar_tracks.code_pins({}), _code_pins_kept)
     for iid, pin in changes.items():
-        if pin is None:
-            radar_state.clear_manual_position(iid)
-        else:
-            radar_state.set_manual_position(iid, pin.lat, pin.lon, pin.note)
+        model = code_models.set_pin(iid, *(pin if pin is not None else (None, None, None)))
+        # Rare (only when a pin changes), so written here rather than queued.
+        stats_db.set_radar_iid_pin(iid, model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts)
         log.info("Radar: code %d pin -> %s", iid, "none" if pin is None else f"{pin.note or ''} {pin.lat:.4f},{pin.lon:.4f}")
     return len(changes)
 
@@ -132,7 +127,7 @@ async def _adopt_code_pins() -> None:
     global _code_pins_ready, _code_pins_kept
     old = {
         iid: Pin(model.manual_lat, model.manual_lon, model.manual_note)
-        for iid, model in radar_state.get_all_rotation_models().items()
+        for iid, model in code_models.all().items()
         if model.manual_lat is not None and model.manual_lon is not None
     }
     placed, refused = radar_tracks.adopt_code_pins(old)
@@ -143,25 +138,12 @@ async def _adopt_code_pins() -> None:
     await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
     _code_pins_kept = set(refused)
     _code_pins_ready = True
-    _refresh_code_pins()
-radar_state = RadarState(
-    aircraft_state=state,
-    track_store=track_store,
-    receiver_lat=config.RECEIVER_LAT,
-    receiver_lon=config.RECEIVER_LON,
-)
-aircraft_localiser = AircraftLocaliser(
-    radar_state=radar_state,
-    aircraft_state=state,
-    receiver_lat=config.RECEIVER_LAT,
-    receiver_lon=config.RECEIVER_LON,
-    min_calibration_samples=config.STAGE3_MIN_CALIBRATION_SAMPLES,
-    min_radars_for_fix=config.STAGE3_MIN_RADARS_FOR_FIX,
-    max_cep_m=config.STAGE3_MAX_CEP_M,
-    stable_calibration_samples=config.STAGE3_STABLE_CALIBRATION_SAMPLES,
-)
-# Wire live-path config into localiser
-aircraft_localiser._ray_retention_s = config.STAGE3_RAY_RETENTION_S
+    await asyncio.to_thread(_refresh_code_pins)
+# Each code's stored row: the operator's unresolvable mark and a copy of its radar's pin. Until
+# 15 Dec 2026 (stage 4b-4d) this was radar/sweep.py's RadarState, the code-level sync and model.
+code_models = CodeModels()
+# The aircraft localiser (radar/aircraft_localiser.py) read that code-level sync. It is switched
+# off (config.STAGE3_OFF_REASON) and no longer built here; it is to be rebuilt on each radar's sync.
 
 # radar-core IPC client. Go is the sole production frame/FM owner. External
 # FRAME_READY is retained only for diagnostic sweep-frame projections.
@@ -177,12 +159,11 @@ if config.RADAR_CORE_ENABLED:
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
     )
     def _on_burst_fired(event: dict) -> None:
-        # Each radar's misses first: cheap, and kept even if the code-level handling fails.
+        # Each radar's misses. Until 15 Dec 2026 the burst also went to the code-level sync.
         try:
             radar_timing.on_burst(event)
         except Exception:
             log.debug("Radar timing: burst not kept", exc_info=True)
-        radar_state.update_go_burst_fired(event)
 
     def _on_radar_sync(message: dict) -> bool:
         accepted = radar_tracks.on_radar_sync(message)
@@ -193,18 +174,13 @@ if config.RADAR_CORE_ENABLED:
     _radar_core_client = RadarCoreClient(
         config.RADAR_CORE_SOCKET,
         on_burst_fired=_on_burst_fired,
-        on_frame_ready=(
-            radar_state.update_go_frame_ready
-            if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
-            else None
-        ),
+        # A code's own frames (FRAME_READY without a radar) and its IID_STATE and SNAPSHOT_RESP
+        # went to the code-level sync until 15 Dec 2026; they are no longer taken.
         on_radar_frame=(
             radar_timing.on_radar_frame
             if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
             else None
         ),
-        on_iid_state=radar_state.update_go_iid_state,
-        on_snapshot=radar_state.update_go_snapshot,
         on_site_fit=radar_tracks.on_site_fit,
         on_radar_fingerprint=radar_tracks.on_fingerprint,
         on_radar_sync=_on_radar_sync,
@@ -221,16 +197,12 @@ if config.RADAR_CORE_ENABLED:
             for key, value in (("RECEIVER_LAT", config.RECEIVER_LAT), ("RECEIVER_LON", config.RECEIVER_LON))
             if value is not None
         }
-        configs = receiver | radar_state.go_verified_model_configs()
-        if beam_origins is not None:
-            configs |= beam_origins.all(radar_state.get_all_rotation_models())
-        configs |= radar_lists.all()
-        return configs
+        # Until 15 Dec 2026 each code's verified period (IID_VERIFIED_MODEL, IID_BASE_PERIOD_S) and
+        # beam origin (IID_FIT_ORIGIN) were sent too, to seed the worker's code-level sync.
+        return receiver | radar_lists.all()
 
     _radar_core_client.verified_model_configs = _go_startup_configs
-    radar_state.radar_core_event_sink = _radar_core_client.send_radar_event
-    radar_state.radar_core_config_sink = _radar_core_client.send_config_update
-    radar_state.radar_core_reset_sink = _radar_core_client.send_reset_iid
+    code_models.radar_core_event_sink = _radar_core_client.send_radar_event
 
 # Each connected WebSocket gets its own bounded send queue.
 # _push_updates enqueues the serialised payload and returns immediately;
@@ -621,7 +593,7 @@ def _start_radar_processor() -> threading.Thread:
                 batch_fill_s = time.perf_counter() - t_batch_fill_start
                 t_process_start = time.perf_counter()
                 t_process_cpu_start = time.thread_time()
-                radar_state.on_df11_batch(batch)
+                code_models.on_df11_batch(batch)
                 process_cpu_s = time.thread_time() - t_process_cpu_start
                 process_wall_s = time.perf_counter() - t_process_start
                 try:
@@ -1468,11 +1440,6 @@ async def _seed_startup_state() -> None:
     if config.GHOST_FILTER_MSGS > 0:
         await asyncio.to_thread(stats_db.purge_ghost_aircraft)
 
-    # Load Stage 3 bearing calibrations from DB
-    if config.STAGE3_ENABLED:
-        cal_rows = await asyncio.to_thread(stats_db.load_radar_bearing_calibrations)
-        aircraft_localiser.load_calibrations(cal_rows)
-
     # Correct country/foreign_military for all military aircraft using ICAO block.
     # Repairs entries written before the registration-prefix bug was fixed.
     mil_icaos = await asyncio.to_thread(stats_db.query_military_icaos)
@@ -1521,11 +1488,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     except Exception:
         log.exception("Shutdown: final DB write failed")
 
-    try:
-        models = radar_state.get_all_rotation_models()
-        await asyncio.to_thread(stats_db.upsert_radar_iids, list(models.values()))
-    except Exception:
-        log.exception("Shutdown: final radar model write failed")
+    # Until 15 Dec 2026 every code's model was written here; a code's row is now written when changed.
 
     try:
         await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
@@ -1547,147 +1510,62 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
 
 async def _radar_loop() -> None:
-    """Background task: update radar rotation models every 30s, flush DB every 60s."""
-    iteration = 0
+    """Background task: every 60 s save the radar list, send changed radar lists to the worker,
+    refresh the codes' pin copies and record the radar history.
+
+    Until 15 Dec 2026 (stage 4b-4d) it also re-estimated each code's rotation model every 30 s,
+    wrote every code's model to the DB and sent changed beam origins (IID_FIT_ORIGIN).
+    """
     while True:
-        await asyncio.sleep(30)
-        update_ms = 0.0
-        flush_ms = 0.0
-        models_flushed = 0
+        await asyncio.sleep(60)
         queue_backlog = _msg_queue.qsize()
         if queue_backlog >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
             _radar_loop_timings.append({
                 "ts_s": time.time(),
-                "update_ms": 0.0,
                 "flush_ms": 0.0,
-                "models_flushed": 0,
                 "msg_queue_depth": queue_backlog,
                 "skipped_for_backlog": True,
             })
             continue
+        t_flush = time.perf_counter()
         try:
-            t_update = time.perf_counter()
-            await asyncio.to_thread(
-                radar_state.update_rotation_models,
-                config.RADAR_UPDATE_MAX_IIDS,
-                config.RADAR_UPDATE_BUDGET_MS,
-            )
-            update_ms = (time.perf_counter() - t_update) * 1000
+            await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
         except Exception:
-            log.exception("Radar: update_rotation_models failed")
-
-        iteration += 1
-        if iteration % 2 == 0 and _msg_queue.qsize() < _BACKGROUND_QUEUE_BACKLOG_SKIP:  # every 60s: flush to DB
+            log.exception("Radar: saving the list of radars failed")
+        flush_ms = (time.perf_counter() - t_flush) * 1000
+        if _radar_core_client is not None:
             try:
-                t_flush = time.perf_counter()
-                models = radar_state.get_all_rotation_models()
-                await asyncio.to_thread(stats_db.upsert_radar_iids, list(models.values()))
-                models_flushed = len(models)
-                flush_ms = (time.perf_counter() - t_flush) * 1000
+                for key, radars in radar_lists.changed().items():
+                    _radar_core_client.send_config_update(key, radars)
+                    log.info("Radar: radar list %s -> %d radars", key, len((radars or {}).get("radars", [])))
             except Exception:
-                log.exception("Radar: DB flush failed")
-            try:
-                await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
-            except Exception:
-                log.exception("Radar: saving the list of radars failed")
-            sink = radar_state.radar_core_config_sink
-            if beam_origins is not None and sink is not None:
-                try:
-                    for key, origin in beam_origins.changed(radar_state.get_all_rotation_models()).items():
-                        sink(key, origin)
-                        log.info("Radar: beam origin %s -> %s", key, origin)
-                except Exception:
-                    log.exception("Radar: sending beam origins failed")
-            if sink is not None:
-                try:
-                    for key, radars in radar_lists.changed().items():
-                        sink(key, radars)
-                        log.info("Radar: radar list %s -> %d radars", key, len((radars or {}).get("radars", [])))
-                except Exception:
-                    log.exception("Radar: sending radar lists failed")
-            try:
-                _refresh_code_pins()
-            except Exception:
-                log.exception("Radar: refreshing code pins failed")
-            try:
-                # After the save, so new radars have their ids.
-                overview = await asyncio.to_thread(radar_tracks.overview)
-                radar_timing.prune({row["id"] for row in overview if row["id"] is not None})
-                events = radar_history.observe(overview, time.time())
-                await asyncio.to_thread(stats_db.insert_radar_events, events)
-                radar_history.saved(len(events))
-                for event in events:
-                    log.info("Radar history: %s radar %s code %s %s", event["kind"], event["radar_id"], event["iid"], event["detail"])
-            except Exception:
-                log.exception("Radar: recording the radar history failed")
+                log.exception("Radar: sending radar lists failed")
+        try:
+            await asyncio.to_thread(_refresh_code_pins)
+        except Exception:
+            log.exception("Radar: refreshing code pins failed")
+        try:
+            # After the save, so new radars have their ids.
+            overview = await asyncio.to_thread(radar_tracks.overview)
+            radar_timing.prune({row["id"] for row in overview if row["id"] is not None})
+            events = radar_history.observe(overview, time.time())
+            await asyncio.to_thread(stats_db.insert_radar_events, events)
+            radar_history.saved(len(events))
+            for event in events:
+                log.info("Radar history: %s radar %s code %s %s", event["kind"], event["radar_id"], event["iid"], event["detail"])
+        except Exception:
+            log.exception("Radar: recording the radar history failed")
         _radar_loop_timings.append({
             "ts_s": time.time(),
-            "update_ms": round(update_ms, 2),
             "flush_ms": round(flush_ms, 2),
-            "models_flushed": models_flushed,
             "msg_queue_depth": _msg_queue.qsize(),
             "skipped_for_backlog": False,
         })
 
 
-async def _aircraft_bearing_calibration_loop() -> None:
-    """Stage 3: continuously fit per-radar bearing calibration from truth aircraft."""
-    await asyncio.sleep(30)  # let the radar loop seed first
-    while True:
-        await asyncio.sleep(config.STAGE3_CALIBRATION_INTERVAL_S)
-        try:
-            if radar_state.is_update_active():
-                continue
-            if _msg_queue.qsize() >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-                aircraft_localiser._backlog_skips += 1
-                log.debug("Stage3 cal loop: skipped — queue backlog %d", _msg_queue.qsize())
-                continue
-            updated = await asyncio.to_thread(
-                aircraft_localiser.run_calibration_cycle,
-                config.STAGE3_MAX_TARGETS_PER_CYCLE,
-            )
-            if updated:
-                await asyncio.to_thread(stats_db.upsert_radar_bearing_calibrations, updated)
-                log.info("Stage3: calibrated %d radar(s)", len(updated))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Stage3 calibration loop error")
-
-
-async def _aircraft_localisation_loop() -> None:
-    """Stage 3: continuously solve aircraft positions from live bearing observations."""
-    await asyncio.sleep(60)  # let calibration run first
-    while True:
-        await asyncio.sleep(config.STAGE3_LOCALISATION_INTERVAL_S)
-        try:
-            if radar_state.is_update_active():
-                continue
-            if _msg_queue.qsize() >= _BACKGROUND_QUEUE_BACKLOG_SKIP:
-                aircraft_localiser._backlog_skips += 1
-                log.debug("Stage3 loc loop: skipped — queue backlog %d", _msg_queue.qsize())
-                continue
-
-            detection_snapshot = radar_state.get_stage3_detection_snapshot(
-                max_age_s=config.STAGE3_RAY_RETENTION_S,
-            )
-            target_icaos = radar_aircraft_api._get_active_icaos(detection_snapshot)
-
-            if not target_icaos:
-                continue
-
-            fixes = await asyncio.to_thread(
-                aircraft_localiser.run_localisation_cycle,
-                target_icaos,
-                config.STAGE3_MAX_TARGETS_PER_CYCLE,
-                detection_snapshot=detection_snapshot,
-            )
-            if fixes:
-                log.debug("Stage3: produced %d fix(es) for %d target(s)", len(fixes), len(target_icaos))
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("Stage3 localisation loop error")
+# Until 15 Dec 2026 (stage 4b-4d) _aircraft_bearing_calibration_loop and _aircraft_localisation_loop
+# ran the aircraft localiser here on the code-level sync. It is off (config.STAGE3_OFF_REASON) and is
+# to be rebuilt on each radar's own sync; the localiser itself is kept in radar/aircraft_localiser.py.
 
 
 async def _backfill_receiver_history() -> None:
@@ -1709,8 +1587,7 @@ async def lifespan(app: FastAPI):
 
     # Load persisted models on startup
     try:
-        db_models = await asyncio.to_thread(stats_db.load_radar_iids)
-        radar_state.load_from_db(db_models)
+        code_models.load(await asyncio.to_thread(stats_db.load_radar_iids))
     except Exception:
         log.exception("Radar: failed to load persisted IID models")
     try:
@@ -1801,15 +1678,12 @@ async def lifespan(app: FastAPI):
     _bg(_radar_loop())
     if _radar_core_client is not None:
         _bg(_radar_core_position_loop())
-    if config.STAGE3_ENABLED:
-        _bg(_aircraft_bearing_calibration_loop())
-        _bg(_aircraft_localisation_loop())
-    elif config.STAGE3_REQUESTED:
+    if config.STAGE3_REQUESTED:
         log.warning("Aircraft localiser: STAGE3_ENABLED is set but ignored. %s", config.STAGE3_OFF_REASON)
-    health_module.register_context(_msg_queue, _clients, radar_state=radar_state)
+    health_module.register_context(_msg_queue, _clients, radar_state=code_models)
 
     def _runtime_stats_payload() -> dict:
-        radar_state_stats = radar_state.get_memory_stats()
+        radar_state_stats = code_models.memory_stats()
         return {
             "ws_clients":        len(_clients),
             # route_enrichment_queue: async HTTP lookup queue for adsbdb.com route data.
@@ -1874,11 +1748,9 @@ interrogators_router._state = state  # type: ignore[attr-defined]
 app.include_router(interrogators_router)
 timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
-radar_api._state = radar_state  # type: ignore[attr-defined]
+radar_api._state = code_models  # type: ignore[attr-defined]
 radar_api._tracks = radar_tracks
 radar_api._radar_timing = radar_timing
-radar_api._beam_origins = beam_origins
-set_radar_place_source(beam_origins.place if beam_origins is not None else None)
 radar_api._on_pins_changed = _refresh_code_pins
 radar_api._code_activity = code_activity
 radar_api._search_status = search_status
@@ -1886,7 +1758,7 @@ radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
 app.include_router(radar_api.router)
-radar_aircraft_api._localiser = aircraft_localiser  # type: ignore[attr-defined]
+# radar_aircraft_api._localiser stays None: the localiser is off and no longer built (stage 4b-4d).
 radar_aircraft_api._msg_queue = _msg_queue  # type: ignore[attr-defined]
 app.include_router(radar_aircraft_api.router)
 if config.DEBUG_ENRICHMENT:

@@ -15,7 +15,6 @@ import aircraft_state as _state_module
 import beast_client as _beast_client_module
 import benchmark as _benchmark_module
 import enrichment as enrichment_module
-import radar.sweep as _radar_sweep_module
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
@@ -52,7 +51,6 @@ async def get_perf() -> dict:
     _radar_loop_timings = getattr(_main_module, "_radar_loop_timings", [])
     _radar_queue = getattr(_main_module, "_radar_queue")
     _radar_queue_depth_samples = getattr(_main_module, "_radar_queue_depth_samples", [])
-    _radar_ws_timings = getattr(_main_module, "_radar_ws_timings", [])
     _http_request_timings = getattr(_main_module, "_http_request_timings", [])
     _http_inflight_requests = int(getattr(_main_module, "_http_inflight_requests", 0) or 0)
     _radar_worker_timings = getattr(_main_module, "_radar_worker_timings", [])
@@ -65,18 +63,13 @@ async def get_perf() -> dict:
     push_t       = list(_state_module.push_timings)
     qdepth       = sorted(_queue_depth_samples)
     radar_qdepth = sorted(_radar_queue_depth_samples)
-    radar_df11_t = sorted(_radar_sweep_module.df11_event_timings)
-    radar_builder_t = sorted(_radar_sweep_module.df11_builder_timings)
-    radar_worker_phase_t = list(getattr(_radar_sweep_module, "df11_batch_phase_timings", []))
-    radar_rotation_t = list(_radar_sweep_module.rotation_update_timings)
+    # Until 15 Dec 2026 (stage 4b-4d) the code-level sync's DF11, rotation-model, fired-burst and lock
+    # timings and the code websocket's (radar_iid_ws_ms) were reported here; that sync is gone.
     radar_loop_t = list(_radar_loop_timings)
     radar_worker_t = list(_radar_worker_timings)
-    radar_ws_t = list(_radar_ws_timings)
     timing_ws_t = list(_timing_ws_timings)
     decoder_batch_t = list(_benchmark_module.decoder_batch_timings)
     beast_chunk_t = list(_beast_client_module.chunk_timings)
-    _radar_state = getattr(_main_module, "radar_state", None)
-    radar_lock_t = _radar_state.get_lock_timing_stats() if _radar_state is not None else {}
 
     def percentiles(data: list[float], scale: float = 1_000_000) -> dict:
         n = len(data)
@@ -160,30 +153,11 @@ async def get_perf() -> dict:
             "ws_clients_dropped_total": 0,
             "ws_send_max_avg":        push_avg("ws_send_max_ms"),
         },
-        "radar_decoder_ms": {
-            "df11_event": percentiles(radar_df11_t, scale=1_000),
-            "df11_builder": percentiles(radar_builder_t, scale=1_000),
-        },
-        "radar_rotation_ms": {
-            "samples": len(radar_rotation_t),
-            "total_avg": sample_avg(radar_rotation_t, "total_ms"),
-            "snapshot_avg": sample_avg(radar_rotation_t, "snapshot_ms"),
-            "tracker_refresh_avg": sample_avg(radar_rotation_t, "tracker_refresh_ms"),
-            "history_fetch_avg": sample_avg(radar_rotation_t, "history_fetch_ms"),
-            "cache_build_avg": sample_avg(radar_rotation_t, "cache_build_ms"),
-            "sweep_build_avg": sample_avg(radar_rotation_t, "sweep_build_ms"),
-            "analyse_swap_avg": sample_avg(radar_rotation_t, "analyse_swap_ms"),
-            "iid_count_avg": sample_avg(radar_rotation_t, "iid_count"),
-            "event_count_avg": sample_avg(radar_rotation_t, "event_count"),
-            "deferred_iid_count_avg": sample_avg(radar_rotation_t, "deferred_iid_count"),
-        },
         "radar_loop_ms": {
             "samples": len(radar_loop_t),
-            "update_avg": sample_avg(radar_loop_t, "update_ms"),
             "flush_avg": sample_avg(radar_loop_t, "flush_ms"),
             "msg_queue_depth_avg": sample_avg(radar_loop_t, "msg_queue_depth"),
             "skipped_for_backlog_count": sum(1 for sample in radar_loop_t if sample.get("skipped_for_backlog")),
-            "models_flushed_avg": sample_avg(radar_loop_t, "models_flushed"),
         },
         "radar_worker_ms": {
             "samples": len(radar_worker_t),
@@ -194,55 +168,6 @@ async def get_perf() -> dict:
             "process_offcpu_avg": sample_avg(radar_worker_t, "process_offcpu_ms"),
             "batch_size_avg": sample_avg(radar_worker_t, "batch_size"),
             "batch_target_avg": sample_avg(radar_worker_t, "batch_target"),
-        },
-        "radar_worker_phase_ms": {
-            "samples": len(radar_worker_phase_t),
-            "input_count_avg": sample_avg(radar_worker_phase_t, "input_count"),
-            "processed_count_avg": sample_avg(radar_worker_phase_t, "processed_count"),
-            "active_iid_count_avg": sample_avg(radar_worker_phase_t, "active_iid_count"),
-            "fired_burst_count_avg": sample_avg(radar_worker_phase_t, "fired_burst_count"),
-            "prepare_avg": sample_avg(radar_worker_phase_t, "prepare_ms"),
-            "append_avg": sample_avg(radar_worker_phase_t, "append_ms"),
-            "group_avg": sample_avg(radar_worker_phase_t, "group_ms"),
-            "builder_wall_avg": sample_avg(radar_worker_phase_t, "builder_wall_ms"),
-            "builder_cpu_avg": sample_avg(radar_worker_phase_t, "builder_cpu_ms"),
-            "builder_offcpu_avg": sample_avg(radar_worker_phase_t, "builder_offcpu_ms"),
-            "native_burst_avg": sample_avg(radar_worker_phase_t, "native_burst_ms"),
-            "process_burst_avg": sample_avg(radar_worker_phase_t, "process_burst_ms"),
-            "total_wall_avg": sample_avg(radar_worker_phase_t, "total_wall_ms"),
-            "total_cpu_avg": sample_avg(radar_worker_phase_t, "total_cpu_ms"),
-            "total_offcpu_avg": sample_avg(radar_worker_phase_t, "total_offcpu_ms"),
-        },
-        "radar_fired_burst_phase_ms": {
-            "samples": len(radar_worker_phase_t),
-            "fired_burst_count_avg": sample_avg(radar_worker_phase_t, "fired_burst_count"),
-            "reference_select_count_avg": sample_avg(radar_worker_phase_t, "reference_select_count"),
-            "reference_reuse_count_avg": sample_avg(radar_worker_phase_t, "reference_reuse_count"),
-            "reference_rescore_count_avg": sample_avg(radar_worker_phase_t, "reference_rescore_count"),
-            "position_lookup_count_avg": sample_avg(radar_worker_phase_t, "position_lookup_count"),
-            "dominant_check_count_avg": sample_avg(radar_worker_phase_t, "dominant_check_count"),
-            "phase_check_count_avg": sample_avg(radar_worker_phase_t, "phase_check_count"),
-            "frame_start_count_avg": sample_avg(radar_worker_phase_t, "frame_start_count"),
-            "observation_count_avg": sample_avg(radar_worker_phase_t, "observation_count"),
-            "frame_finalized_count_avg": sample_avg(radar_worker_phase_t, "frame_finalized_count"),
-            "fm_callback_count_avg": sample_avg(radar_worker_phase_t, "fm_callback_count"),
-            "setup_avg": sample_avg(radar_worker_phase_t, "setup_ms"),
-            "centroid_avg": sample_avg(radar_worker_phase_t, "centroid_ms"),
-            "finalize_avg": sample_avg(radar_worker_phase_t, "finalize_ms"),
-            "reference_select_avg": sample_avg(radar_worker_phase_t, "reference_select_ms"),
-            "position_lookup_avg": sample_avg(radar_worker_phase_t, "position_lookup_ms"),
-            "dominant_check_avg": sample_avg(radar_worker_phase_t, "dominant_check_ms"),
-            "suppression_avg": sample_avg(radar_worker_phase_t, "suppression_ms"),
-            "phase_check_avg": sample_avg(radar_worker_phase_t, "phase_check_ms"),
-            "frame_mutation_avg": sample_avg(radar_worker_phase_t, "frame_mutation_ms"),
-            "fm_callback_avg": sample_avg(radar_worker_phase_t, "fm_callback_ms"),
-        },
-        "radar_iid_ws_ms": {
-            "samples": len(radar_ws_t),
-            "elapsed_avg": sample_avg(radar_ws_t, "elapsed_ms"),
-            "full_send_count": sum(1 for sample in radar_ws_t if sample.get("sent_kind") == "full"),
-            "heartbeat_count": sum(1 for sample in radar_ws_t if sample.get("sent_kind") == "heartbeat"),
-            "rebuild_count": sum(1 for sample in radar_ws_t if sample.get("rebuilt")),
         },
         "timing_ws_ms": {
             "samples": len(timing_ws_t),
@@ -278,7 +203,6 @@ async def get_perf() -> dict:
         },
         "http_requests_ms": http_summary(list(_http_request_timings)),
         "http_inflight_requests": _http_inflight_requests,
-        "radar_lock_timing_ms": radar_lock_t,
         "beast_ingest": {
             "malformed_bytes": _beast_client_module.malformed_bytes,
             "mode_ac_skipped": _beast_client_module.mode_ac_skipped,
@@ -369,10 +293,10 @@ async def get_memory_stats() -> dict:
     import cast as _cast_module
 
     state = _main_module.state
-    radar_state = _main_module.radar_state
+    code_models = _main_module.code_models
 
     aircraft_stats = await asyncio.to_thread(state.get_aux_dict_sizes)
-    radar_stats = await asyncio.to_thread(radar_state.get_memory_stats)
+    radar_stats = await asyncio.to_thread(code_models.memory_stats)
 
     with _cast_module._photo_cache_lock:
         photo_cache_size = len(_cast_module._photo_cache)

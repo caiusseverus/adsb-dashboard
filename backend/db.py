@@ -4276,6 +4276,49 @@ class StatsDB:
 
         self._run_with_lock_retry("upsert_radar_iids", _write)
 
+    def set_radar_iid_unresolvable(self, iid: int, reason: str | None, updated_ts: float | None) -> None:
+        """Mark a code unresolvable (reason not None) or clear the mark, touching only those columns, so
+        whatever else its row holds stays as stored. Since 15 Dec 2026 (stage 4b-4d) nothing else writes
+        radar_iids rows: each radar syncs on its own lane and the code-level model is no longer kept."""
+        mode = "auto" if reason is None and updated_ts is None else "locked_unresolvable"
+
+        def _write() -> None:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO radar_iids (iid, resolution_mode, unresolvable_reason, unresolvable_updated_ts)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(iid) DO UPDATE SET
+                        resolution_mode = excluded.resolution_mode,
+                        unresolvable_reason = excluded.unresolvable_reason,
+                        unresolvable_updated_ts = excluded.unresolvable_updated_ts
+                    """,
+                    (iid, mode, reason, updated_ts),
+                )
+
+        self._run_with_lock_retry("set_radar_iid_unresolvable", _write)
+
+    def set_radar_iid_pin(self, iid: int, lat: float | None, lon: float | None, note: str | None,
+                          updated_ts: float | None) -> None:
+        """Set or clear (lat None) a code's copy of its radar's pin, touching only those columns. The
+        copy is what _adopt_code_pins reads at start, so it must follow the radars' pins."""
+        def _write() -> None:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO radar_iids (iid, manual_lat, manual_lon, manual_note, manual_updated_ts)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(iid) DO UPDATE SET
+                        manual_lat = excluded.manual_lat,
+                        manual_lon = excluded.manual_lon,
+                        manual_note = excluded.manual_note,
+                        manual_updated_ts = excluded.manual_updated_ts
+                    """,
+                    (iid, lat, lon, note, updated_ts),
+                )
+
+        self._run_with_lock_retry("set_radar_iid_pin", _write)
+
     def load_radar_iids(self) -> list[dict]:
         """Load all persisted RadarIID rows."""
         with self._connect() as conn:

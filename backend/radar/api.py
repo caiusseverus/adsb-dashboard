@@ -9,49 +9,37 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from .codes import summarise_codes
 from .tracks import Pin
-from .radar_position import (
-    get_authoritative_radar_position,
-)
 
 if TYPE_CHECKING:
     from .radar_timing import RadarTiming
     from .activity import CodeActivity
     from .search_status import SearchStatus
-    from .sweep import RadarState
-    from .tracks import OriginUpdates, RadarTracks
+    from .code_models import CodeModels
+    from .tracks import RadarTracks
 
 log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/radar", tags=["radar"])
 
 # Populated by main.py after instantiation
-_state: Optional["RadarState"] = None
+_state: Optional["CodeModels"] = None  # each code's stored row (unresolvable mark, pin copy)
 _tracks: Optional["RadarTracks"] = None
 _radar_timing: Optional["RadarTiming"] = None  # each radar's own sync history, misses and frames
-_beam_origins: Optional["OriginUpdates"] = None
 _code_activity: Optional["CodeActivity"] = None
 _search_status: Optional["SearchStatus"] = None
-_on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's pin from the radar list
+_on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's copy of its radar's pin
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
 def register_radar_core_stats_provider(provider: Callable[[], dict]) -> None:
     """Injected by main.py so radar endpoints can include live radar-core stats."""
     global _radar_core_stats_provider
     _radar_core_stats_provider = provider
-
-
-# TTL cache for expensive diagnostic endpoints keyed by "iid:type".
-# Calibration pairs accumulate at most once per 30s maintenance cycle, so
-# caching for 30s eliminates redundant computation on rapid IID switches and
-# the 15s frontend poll without staleness risk.
-_frame_geometry_cache: dict[tuple, dict] = {}
 
 
 class ManualPositionPayload(BaseModel):
@@ -64,24 +52,9 @@ class UnresolvablePayload(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
-def _readiness_from_confidence(confidence: float, period_s: float | None) -> str:
-    if period_s is None:
-        return "INSUFFICIENT"
-    if confidence >= 0.75:
-        return "ESTABLISHED"
-    if confidence >= 0.35:
-        return "PROVISIONAL"
-    if confidence > 0.0:
-        return "TENTATIVE"
-    return "INSUFFICIENT"
-
-
-def _authoritative_position(model) -> dict:
-    return get_authoritative_radar_position(model)
-
-
 def _control_payload(model) -> dict:
-    auth = _authoritative_position(model)
+    """A code's operator state. Until 15 Dec 2026 this also gave the code's displayed place
+    (``display_*``); a code no longer has a place, its radars do."""
     return {
         "resolution_mode": model.resolution_mode if model is not None else "auto",
         "manual_lat": model.manual_lat if model is not None else None,
@@ -90,133 +63,22 @@ def _control_payload(model) -> dict:
         "manual_updated_ts": model.manual_updated_ts if model is not None else None,
         "unresolvable_reason": model.unresolvable_reason if model is not None else None,
         "unresolvable_updated_ts": model.unresolvable_updated_ts if model is not None else None,
-        "display_source": auth["source"],
-        "display_lat": auth["lat"],
-        "display_lon": auth["lon"],
-        "display_cep_m": auth["cep_m"],
     }
 
 
-def _sanitize_floats(obj):
-    """Recursively replace non-finite floats (inf, -inf, nan) with None."""
-    if isinstance(obj, float):
-        return None if not (obj == obj and obj != float("inf") and obj != float("-inf")) else obj
-    if isinstance(obj, dict):
-        return {k: _sanitize_floats(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize_floats(v) for v in obj]
-    if isinstance(obj, tuple):
-        return tuple(_sanitize_floats(v) for v in obj)
-    return obj
-
-
-async def _persist_model(iid: int) -> None:
+async def _persist_unresolvable(model) -> None:
     from db import stats_db
 
-    if _state is None:
-        return
-    model = _state.get_rotation_model(iid)
-    if model is None:
-        return
-    await asyncio.to_thread(stats_db.upsert_radar_iid, model)
-
-
-
-
-
-
-
-
-def _pick_family_sequence(
-    centroids_us: list[int],
-    period_s: float | None,
-    tolerance: float = 0.12,
-) -> list[int]:
-    """Return the strongest forward sequence that fits integer multiples of period_s."""
-    if period_s is None or period_s <= 0 or len(centroids_us) < 2:
-        return []
-
-    best: list[int] = []
-    best_error = float("inf")
-
-    for anchor_idx, anchor_us in enumerate(centroids_us):
-        matched = [anchor_us]
-        error_sum = 0.0
-        for centroid_us in centroids_us[anchor_idx + 1:]:
-            delta_s = (centroid_us - anchor_us) / 1_000_000.0
-            nearest = round(delta_s / period_s)
-            if nearest < 1:
-                continue
-            frac_error = abs(delta_s - (nearest * period_s)) / period_s
-            if frac_error <= tolerance:
-                matched.append(centroid_us)
-                error_sum += frac_error
-
-        if len(matched) > len(best) or (len(matched) == len(best) and error_sum < best_error):
-            best = matched
-            best_error = error_sum
-
-    return best if len(best) >= 2 else []
-
-
-def _remove_matched_centroids(centroids_us: list[int], matched_us: list[int]) -> list[int]:
-    remaining = list(centroids_us)
-    for centroid_us in matched_us:
-        try:
-            remaining.remove(centroid_us)
-        except ValueError:
-            continue
-    return remaining
-
-
+    await asyncio.to_thread(
+        stats_db.set_radar_iid_unresolvable, model.iid, model.unresolvable_reason, model.unresolvable_updated_ts,
+    )
 
 
 # ---------------------------------------------------------------------------
 # Stage 1: IID activity and rotation
 # ---------------------------------------------------------------------------
-
-@router.get("/iids")
-async def get_iids(window_s: float = Query(default=600.0, ge=10, le=7200)):
-    """All IIDs seen in the last window_s seconds with activity counts."""
-    if _state is None:
-        return {"iids": [], "window_s": window_s}
-    def _build() -> dict:
-        activity = _state.get_iid_activity(window_s)
-        models = _state.get_all_rotation_models()
-        now_wall = time.time()
-        latest_arrival_us = _state.get_latest_arrival_us()
-
-        iids_out = []
-        for iid, entry in activity.items():
-            model = models.get(iid)
-            last_us = entry.get("last_us", 0)
-            if latest_arrival_us is not None and last_us <= latest_arrival_us:
-                last_seen = now_wall - ((latest_arrival_us - last_us) / 1_000_000.0)
-            else:
-                last_seen = now_wall
-            iids_out.append({
-                "iid": iid,
-                "count": entry["count"],
-                "last_seen": round(last_seen, 1),
-                "latest_icao": entry.get("latest_icao", ""),
-                "period_s": _state.get_authoritative_display_period_s(iid),
-                "period_std_s": _state.get_authoritative_display_period_std_s(iid),
-                "rpm": _state.get_authoritative_display_rpm(iid),
-                "status": model.status if model else None,
-                **_control_payload(model),
-            })
-
-        iids_out.sort(key=lambda x: x["iid"])
-
-        import config as _config
-        return {
-            "iids": iids_out,
-            "window_s": window_s,
-            "receiver_lat": getattr(_config, "RECEIVER_LAT", None),
-            "receiver_lon": getattr(_config, "RECEIVER_LON", None),
-        }
-    return await asyncio.to_thread(_build)
-
+# Until 15 Dec 2026 GET /iids listed each code's replies, period and place from the code-level
+# model; nothing read it once the radar page moved to /codes, and the model is gone (stage 4b-4d).
 
 @router.get("/events")
 async def get_radar_events(
@@ -277,7 +139,7 @@ async def get_codes():
     activity = _code_activity.summary() if _code_activity is not None else {}
     unresolvable = {
         iid: model.unresolvable_reason
-        for iid, model in _state.get_all_rotation_models().items() if model.unresolvable_reason
+        for iid, model in _state.all().items() if model.unresolvable_reason
     }
     search = _search_status.current() if _search_status is not None else None
     codes = (search or {}).get("codes", {})
@@ -325,7 +187,7 @@ async def mark_iid_unresolvable(iid: int, payload: UnresolvablePayload):
 
     model = _state.mark_unresolvable(iid, payload.reason)
     try:
-        await _persist_model(iid)
+        await _persist_unresolvable(model)
     except Exception:
         log.exception("mark-unresolvable: failed to persist IID %d", iid)
         return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
@@ -344,7 +206,7 @@ async def clear_iid_unresolvable(iid: int):
         return {"iid": iid, "updated": False, "reason": "IID not seen"}
 
     try:
-        await _persist_model(iid)
+        await _persist_unresolvable(model)
     except Exception:
         log.exception("clear-unresolvable: failed to persist IID %d", iid)
         return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
