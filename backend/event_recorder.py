@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import threading
 import time
+from collections import deque
 
 from fastapi import Query
 
@@ -13,10 +15,11 @@ log = logging.getLogger(__name__)
 
 
 class EventRecorder:
-    def __init__(self, state, db, tracks):
+    def __init__(self, state, db):
         self.state = state
         self.db = db
-        self.tracks = tracks
+        self.tracks = {}
+        self.track_lock = threading.Lock()
         self.pending = {}
         self.windows = {}
         self.cursor = {}
@@ -32,7 +35,40 @@ class EventRecorder:
 
     def start(self):
         self.stop = asyncio.Event()
+        self.sampler = asyncio.create_task(self._sample_loop(), name="event-track-sampler")
         self.task = asyncio.create_task(self._run(), name="event-recorder")
+
+    async def _sample_loop(self):
+        # Keep sampling even when a database flush is slow or no browser is open.
+        while not self.stop.is_set():
+            started = time.monotonic()
+            try:
+                await asyncio.to_thread(self._sample_positions)
+            except Exception:
+                log.exception("Event position sampling failed")
+            try:
+                await asyncio.wait_for(self.stop.wait(), timeout=max(0, started + 1 - time.monotonic()))
+            except TimeoutError:
+                pass
+
+    def _sample_positions(self):
+        positions = self.state.get_positions_snapshot()
+        # Five minutes allows a late threat identification to recover pre-RA fixes.
+        cutoff = time.time() - 300
+        with self.track_lock:
+            for ac in positions:
+                ts = ac["last_pos_ts"]
+                if not ac["pos_confident"] or not ts or ts < cutoff:
+                    continue
+                track = self.tracks.setdefault(ac["icao"], deque(maxlen=301))
+                # Preserve fix time. Repeated snapshots are not new observations.
+                if not track or ts > track[-1][0]:
+                    track.append((ts, ac["lat"], ac["lon"], ac["altitude"]))
+            for icao, track in list(self.tracks.items()):
+                while track and track[0][0] < cutoff:
+                    track.popleft()
+                if not track:
+                    del self.tracks[icao]
 
     async def _run(self):
         while not self.stop.is_set():
@@ -46,7 +82,7 @@ class EventRecorder:
         # Allow in-flight SQLite work to finish before the final drain.
         if self.task:
             self.stop.set()
-            await self.task
+            await asyncio.gather(self.task, self.sampler)
         for attempt in range(3):
             if await self.flush():
                 break
@@ -119,15 +155,18 @@ class EventRecorder:
     def _save_tracks(self, now):
         """Keep two minutes either side, using the existing rolling position history."""
         for key, row in list(self.windows.items()):
-            end = row["ts_last"] + 120
+            end = (row.get("code_change_ts") or row["ts_last"]) + 120
             aircraft = {row["icao"]}
             if row.get("threat_icao"):
                 aircraft.add(row["threat_icao"])
+            with self.track_lock:
+                tracks = {icao: tuple(self.tracks.get(icao, ())) for icao in aircraft}
             points = []
-            for icao, samples in self.tracks.get_tracks(aircraft).items():
-                since = self.cursor.get((key, icao), row["ts"] - 120)
-                points.extend((key, icao, p["ts"], p["lat"], p["lon"], p["altitude_ft"])
-                              for p in samples if since < p["ts"] <= end)
+            for icao, samples in tracks.items():
+                since = self.cursor.get((key, icao), 0)
+                points.extend((key, icao, ts, lat, lon, altitude)
+                              for ts, lat, lon, altitude in samples
+                              if since < ts and row["ts"] - 120 <= ts <= end)
             if points:
                 self.db.write_event_tracks(points)
                 for _, icao, ts, *_ in points:

@@ -19,9 +19,8 @@ def recorder(tmp_path, monkeypatch):
     from aircraft_state import AircraftState
     from db import StatsDB
     from event_recorder import EventRecorder
-    from track_store import TrackStore
     monkeypatch.setattr(notifications, "_any_channel", lambda: False)
-    return EventRecorder(AircraftState(), StatsDB(), TrackStore())
+    return EventRecorder(AircraftState(), StatsDB())
 
 
 def frame(state, payload, ts, df=17):
@@ -95,7 +94,12 @@ async def test_retry_restart_and_tracks(recorder, monkeypatch):
     from event_recorder import EventRecorder
     now = time.time()
     frame(recorder.state, "E12AAA00000000", now - 4)
-    recorder.tracks.record("ABCDEF", 90, 5, 10000, 51, -1, False, False, False, False, now=now - 6)
+    fixes = []
+    monkeypatch.setattr(recorder.state, "get_positions_snapshot", lambda: fixes)
+    for offset in range(-6, 1):
+        fixes[:] = [dict(icao=icao, last_pos_ts=now + offset, pos_confident=True,
+                        lat=51, lon=-1, altitude=10000) for icao in ("ABCDEF", "123456")]
+        recorder._sample_positions()
     db = recorder.db
     original = db.upsert_events
     def uncertain_write(rows):
@@ -110,13 +114,19 @@ async def test_retry_restart_and_tracks(recorder, monkeypatch):
     await recorder.shutdown()
     row, = db.query_squawk_events(1)
     assert row["status"] == "active"
-    assert db.query_squawk_context(row["id"])["tracks"][0]["altitude"] == 10000
-    restarted = EventRecorder(AircraftState(), db, recorder.tracks)
+    tracks = db.query_squawk_context(row["id"])["tracks"]
+    assert [(p["icao"], p["ts"], p["altitude"]) for p in tracks] == [
+        ("ABCDEF", now + offset, 10000) for offset in range(-6, 1)
+    ]
+    restarted = EventRecorder(AircraftState(), db)
     await restarted.restore()
     frame(restarted.state, "E1008000000000", now)
+    restarted.tracks["ABCDEF"] = [(now + 120, 51, -1, 9000), (now + 121, 51, -1, 8975)]
     await restarted.shutdown()
     final, = db.query_squawk_events(1, filter="7700", search="abc")
     assert final["id"] == row["id"] and final["status"] == "cleared"
+    assert final["code_change_ts"] == now and final["ts_last"] == now - 1
+    assert db.query_squawk_context(final["id"])["tracks"][-1]["ts"] == now + 120
     assert not db.open_events()
 
 
@@ -208,3 +218,52 @@ async def test_notifications_sent_once_after_commit(recorder, monkeypatch):
     await recorder.shutdown()
     row, = recorder.db.query_squawk_events(1)
     assert sent == [row["event_key"]]
+
+
+def test_ra_snippet_uses_fix_times_and_late_threat(recorder, monkeypatch):
+    now = time.time()
+    fixes = []
+    monkeypatch.setattr(recorder.state, "get_positions_snapshot", lambda: fixes)
+    for offset in (-121, -120, -2, -1, 0, 1, 120, 121):
+        fixes[:] = [
+            dict(icao=icao, lat=51, lon=-1, altitude=10000 + offset,
+                 last_pos_ts=now + offset, pos_confident=icao != "BAD")
+            for icao in ("ABCDEF", "123456", "OTHER", "BAD")
+        ]
+        recorder._sample_positions()
+        recorder._sample_positions()
+    assert "BAD" not in recorder.tracks
+    row = dict(kind="acas", icao="ABCDEF", ts=now, ts_last=now)
+    recorder.windows["test"] = row
+    recorder._save_tracks(now)
+    row["threat_icao"] = "123456"
+    recorder._save_tracks(now + 121)
+    assert not recorder.windows and not recorder.cursor
+    with sqlite3.connect(config.DB_PATH) as conn:
+        points = conn.execute("SELECT icao, ts, altitude FROM event_track_points ORDER BY icao, ts").fetchall()
+    assert points == [(icao, now + offset, 10000 + offset)
+                      for icao in ("123456", "ABCDEF") for offset in (-120, -2, -1, 0, 1, 120)]
+    monkeypatch.setattr(time, "time", lambda: now + 422)
+    recorder._sample_positions()
+    assert not recorder.tracks
+
+
+@pytest.mark.asyncio
+async def test_ra_sampler_without_clients(recorder, monkeypatch):
+    now = time.time()
+    calls = []
+    def snapshot():
+        calls.append(now + len(calls))
+        return [dict(icao="ABCDEF", last_pos_ts=calls[-1], pos_confident=True,
+                     lat=51, lon=-1, altitude=5000)]
+
+    monkeypatch.setattr(recorder.state, "get_positions_snapshot", snapshot)
+    recorder.start()
+    try:
+        async with asyncio.timeout(4):
+            while len(recorder.tracks.get("ABCDEF", ())) < 2:
+                await asyncio.sleep(.05)
+    finally:
+        await recorder.shutdown()
+    assert recorder.sampler.done()
+    assert [p[0] for p in recorder.tracks["ABCDEF"]] == calls

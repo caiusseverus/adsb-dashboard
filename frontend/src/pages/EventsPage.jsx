@@ -162,15 +162,18 @@ function ActiveEvents({ rows, onSelectIcao }) {
 
 function EventDetail({ event, refresh }) {
   const kind = event.squawk ? 'squawks' : 'acas'
-  const recent = event.status === 'active' || Date.now() / 1000 - (event.ts_last || event.ts) < 150
+  const recent = event.status === 'active' || Date.now() / 1000 - (event.code_change_ts || event.ts_last || event.ts) < 150
   const context = useResource('/api/' + kind + '/context/' + event.id, recent ? refresh : 0)
   const facts = {
     'First received': timestamp(event.ts), 'Last received': timestamp(event.ts_last),
     Source: event.source, Observations: event.observations, 'Aircraft type': event.type_code,
     Operator: formatOperator(event.operator), Country: event.country,
     ...(event.squawk ? {
+      ...(event.code_change_ts != null && { 'Code changed': timestamp(event.code_change_ts) }),
       'Previous code': event.previous_squawk, 'Next code': event.next_squawk, 'Emergency status': event.emergency,
     } : {
+      'RA issued to': [event.icao, event.registration].filter(Boolean).join(' · '),
+      'Other aircraft': [event.threat_icao, event.threat_reg].filter(Boolean).join(' · ') || 'Unknown',
       'Sensitivity level': event.sensitivity_level, 'Multiple threats': event.mte == null ? null : event.mte ? 'Yes' : 'No',
       'Threat type': event.threat_type_code, 'Reported threat': event.raw_threat_icao,
       'Threat altitude': fmtAlt(event.threat_alt), 'Threat range': event.threat_range_nm == null ? null : event.threat_range_nm + ' nm',
@@ -182,9 +185,9 @@ function EventDetail({ event, refresh }) {
       {Object.entries(facts).map(([key, value]) =>
         <Fragment key={key}><dt>{key}</dt><dd>{value ?? '—'}</dd></Fragment>)}
     </dl>
-    {!!event.stages?.length && <ol className={styles.stages}>
+    {!!event.stages?.length && <><strong>Advisories for {event.icao}</strong><ol className={styles.stages}>
       {event.stages.map((stage, i) => <li key={i}><time>{utcClock(stage.ts)}</time> {stage.ra_description}</li>)}
-    </ol>}
+    </ol></>}
     {context.data ? <EventTracks event={event} tracks={context.data.tracks || []} />
       : <RequestState resource={context} name="track data" />}
   </div>

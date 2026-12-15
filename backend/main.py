@@ -93,7 +93,7 @@ log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBU
 # ---------------------------------------------------------------------------
 state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
-event_recorder = EventRecorder(state, stats_db, track_store)
+event_recorder = EventRecorder(state, stats_db)
 radar_tracks = RadarTracks()
 radar_history = RadarHistory()  # the radar change history, from the radar list once a minute
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
