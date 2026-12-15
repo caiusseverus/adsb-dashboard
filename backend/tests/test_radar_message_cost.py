@@ -13,10 +13,29 @@ import radar.sweep as sweep_module
 from radar.sweep import LiveSyncState, RadarState, _live_sync_state_to_dict
 from radar.sync_models import AlignedBurstSyncObs
 from radar.sync_prediction import predict_sync_observation
-from tests.test_radar_sync_publication import operational_contract
 
 IID = 7
 PERIOD_S = 4.0
+
+
+# The worker's operational contract for a code, as test_radar_sync_publication.py (removed 15 Dec
+# 2026 with the code-level live stream) built it.
+def operational_contract(iid=7, revision=1, operational=True):
+    return {
+        "v": "radar_operational_iid_v1", "i": iid, "rv": revision,
+        "st": "SINGLE_RADAR", "bp": 4.0, "cp": 4.001, "lp": 4.0005,
+        "op": 4.0005 if operational else 4.0, "ps": "go_refined_locked",
+        "rc": 0xAAAAAA, "rs": "operational" if operational else "candidate_refining",
+        "rr": "go_runtime_operational" if operational else "candidate_delta_updated",
+        "bg": "" if operational else "go_readiness.refined_state_locked",
+        "oe": True, "ok": operational,
+        "hs": "GO_REFINED_READY" if operational else "UNAVAILABLE",
+        "pa": "go_refined" if operational else "unavailable",
+        "sa": "go_runtime" if operational else "unavailable",
+        "pha": "go_runtime" if operational else "unavailable",
+        "u": operational, "h": False, "pb": "anchor_relative",
+        "pe": 1e6, "po": 90.0, "pt": True, "abs": False, "ts": 1000.0,
+    }
 
 
 @pytest.fixture

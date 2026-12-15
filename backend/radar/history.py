@@ -1,7 +1,7 @@
 """The radar change history: the changes to each radar that matter, worked out by comparing snapshots.
 
-Once a minute the radar loop hands ``RadarHistory.observe`` the radar list (``RadarTracks.overview``)
-and the radar each code's timing follows (``OriginUpdates.following``). Each difference that meets a
+Once a minute the radar loop hands ``RadarHistory.observe`` the radar list (``RadarTracks.overview``).
+Each difference that meets a
 rule below becomes an event; the caller stores them (``radar_events``). Only firm changes are kept,
 so a week of history reads in a minute:
 
@@ -14,7 +14,9 @@ so a week of history reads in a minute:
 - ``place_moved``: its fitted place moves more than max(1 km, 3 x spread) from where it last stood,
   at most once every 6 h;
 - ``gone_quiet`` / ``fitting_again``: no usable fit for a day, and the first fit after that;
-- ``timing_switch``: a code's timing moves from one radar to another;
+- ``timing_switch`` (recorded until 15 Dec 2026, while each code's timing followed one of its radars,
+  from ``OriginUpdates.following``): a code's timing moved from one radar to another. Each radar now
+  has its own sync, so there is nothing to switch; stored events of this kind are kept and still read;
 - ``restarted``: the first snapshot after a start. It is only the baseline, so the restart itself
   fires nothing else, and changes while the backend was down are not reconstructed.
 
@@ -83,16 +85,15 @@ class RadarHistory:
 
     def __init__(self) -> None:
         self._last: dict[int, _State] | None = None
-        self._following: dict[int, int] = {}
         self._anchor: dict[int, tuple[float, float, float]] = {}  # id -> (lat, lon, when) of its place as last recorded
         self._quiet: set[int] = set()  # ids already reported gone quiet
         self._fits: dict[int, str | None] = {}  # id -> how its fits last settled against its pin ("clear" or "on")
         self._unsaved: list[dict] = []  # events not yet stored by the caller
 
-    def observe(self, rows: list[dict], following: dict[int, int | None], now: float) -> list[dict]:
+    def observe(self, rows: list[dict], now: float) -> list[dict]:
         """Events not yet stored: those left from a failed write, then this snapshot's, oldest rules first.
         Radars not saved yet (no id) wait. Call ``saved`` once they are stored."""
-        self._unsaved += self._observe(rows, following, now)
+        self._unsaved += self._observe(rows, now)
         if len(self._unsaved) > UNSAVED_MAX:
             del self._unsaved[:len(self._unsaved) - UNSAVED_MAX]
         return list(self._unsaved)
@@ -101,11 +102,10 @@ class RadarHistory:
         """The first ``count`` events ``observe`` returned are stored."""
         del self._unsaved[:count]
 
-    def _observe(self, rows: list[dict], following: dict[int, int | None], now: float) -> list[dict]:
+    def _observe(self, rows: list[dict], now: float) -> list[dict]:
         current = {row["id"]: _state(row) for row in rows if row.get("id") is not None}
-        timed = {iid: rid for iid, rid in following.items() if rid is not None}
         if self._last is None:
-            self._last, self._following = current, timed
+            self._last = current
             for rid, s in current.items():
                 self._anchor[rid] = (s.lat, s.lon, now)
                 self._fits[rid] = s.fits
@@ -141,14 +141,7 @@ class RadarHistory:
                 self._anchor.pop(rid, None)
                 self._quiet.discard(rid)
                 self._fits.pop(rid, None)
-        for iid, rid in timed.items():
-            was = self._following.get(iid)
-            if was is not None and was != rid:
-                old, new = current.get(was) or self._last.get(was), current.get(rid)
-                events.append(self._event(now, "timing_switch", rid, iid, None if new is None else new.number, {
-                    "from_id": was, "from_number": None if old is None else old.number,
-                }))
-        self._last, self._following = current, {**self._following, **timed}
+        self._last = current
         return events
 
     def _fits_moved(self, rid: int, s: _State, now: float) -> list[dict]:

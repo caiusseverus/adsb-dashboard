@@ -5,13 +5,12 @@ import time
 from collections import deque
 from types import SimpleNamespace
 
-import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from radar import api as radar_api
-from radar.models import BurstRecord, RadarIID, ReferenceAircraftInfo, SweepFrame, SweepFrameObservation
-from radar.sweep import AlignedBurstSyncObs, LiveSyncState, RadarState
+from radar.models import BurstRecord, RadarIID
+from radar.sweep import LiveSyncState, RadarState
 
 
 def _fm_authority_metadata(epoch: int = 1) -> dict:
@@ -158,77 +157,6 @@ def test_geographic_phase_calibration_stale_demotes(tmp_path):
 
 
 
-def test_build_radar_live_state_payload_prefers_go_sync_summary():
-    state = RadarState()
-    state._models[23] = RadarIID(iid=23, status="SINGLE_RADAR", period_s=4.0)
-    state._live_sync_states[23] = LiveSyncState(
-        iid=23,
-        period_s=4.0,
-        phase_epoch_us=0.0,
-        phase_offset_deg=0.0,
-        sync_quality=0.35,
-        sync_jitter_deg=9.0,
-        residual_ema_deg=12.0,
-        n_sync_frames=2,
-        n_rejected_frames=5,
-        holdover=True,
-        n_burst_obs_inliers=7,
-        n_burst_obs_rejected=4,
-        phase_anchor_icao="AAAAAA",
-        last_sync_update_ts=1000.0,
-        source="multi_aircraft_burst",
-        usable=False,
-        base_period_s=4.0,
-        period_delta_s=0.25,
-        effective_period_s=4.25,
-        period_authority="py_refined",
-        period_refinement_status="stable",
-        sync_authority="py_refined",
-        period_readiness={"ready": True, "state": "ready", "reason": "all_gates_pass", "blocking_gate": None, "gates": {}},
-        phase_readiness={"ready": False, "state": "not_ready", "reason": "anchor_age_stale_or_missing", "blocking_gate": "phase_anchor_fresh", "gates": {}},
-    )
-    state.update_go_snapshot({
-        "iids": {
-            "23": {
-                "iid": 23,
-                "sync_state_present": True,
-                "sync_state_usable": True,
-                "sync_quality": 0.82,
-                "sync_period_s": 4.25,
-                "sync_jitter_deg": 1.5,
-                "sync_residual_ema_deg": 2.5,
-                "sync_n_frames": 17,
-                "sync_n_rejected_frames": 3,
-                "sync_holdover": False,
-                "sync_last_updated": 1234.5,
-            }
-        }
-    })
-
-    payload = radar_api.build_radar_live_state_payload(state)
-    row = payload["iids"][0]
-
-    assert row["sync"]["period_s"] == 4.25
-    assert row["sync"]["base_period_s"] == 4.0
-    assert row["sync"]["period_delta_s"] == 0.25
-    assert row["sync"]["effective_period_s"] == 4.25
-    assert row["sync"]["period_authority"] == "py_refined"
-    assert row["sync"]["period_refinement_status"] == "stable"
-    assert row["sync"]["sync_authority"] == "py_refined"
-    assert row["sync"]["base_period_s"] + row["sync"]["period_delta_s"] == row["sync"]["effective_period_s"]
-    assert row["sync"]["sync_jitter_deg"] == 1.5
-    assert row["sync"]["residual_ema_deg"] == 2.5
-    assert row["sync"]["n_sync_frames"] == 17
-    assert row["sync"]["n_rejected_frames"] == 3
-    assert row["sync"]["holdover"] is False
-    assert row["sync"]["usable"] is True
-    assert row["sync"]["sync_quality"] == 0.82
-    assert row["sync"]["phase_anchor_icao"] == "AAAAAA"
-    assert row["sync"]["fit_support_count"] == 7
-    assert row["sync"]["fit_reject_count"] == 4
-    assert row["sync"]["period_readiness"] == state._live_sync_states[23].period_readiness
-    assert row["sync"]["phase_readiness"] == state._live_sync_states[23].phase_readiness
-    assert set(row["sync"]["period_readiness"]) == {"ready", "state", "reason", "blocking_gate", "gates"}
 
 
 
@@ -304,23 +232,6 @@ def test_mark_unresolvable_suppresses_authoritative_position_and_can_clear(monke
 
 
 
-def test_radar_live_state_shows_verified_rate_without_phase():
-    state = RadarState()
-    state.load_from_db([{
-        "iid": 61, "period_s": 4.0, "verified_period_s": 4.001,
-        "fm_lat": 50.506, "fm_lon": -2.523, "fm_cep_m": 136.0,
-        "fm_updated_ts": 1234.0, "fm_valid": True, "fm_quality": "accepted",
-        "fm_source": "go_frame_accumulation", "fm_config_epoch": 21,
-        "fm_solve_epoch": 2, "fm_provenance": {"engine": "go_radar_core"},
-    }])
-
-    row = radar_api.build_radar_live_state_payload(state)["iids"][0]
-    assert row["localiser"]["valid"] is False, "a saved frame-solver site is no longer a position"
-    assert row["localiser"]["verified"] is False
-    assert row["period_s"] == 4.001
-    assert row["sync"]["effective_period_s"] == 4.001
-    assert row["sync"]["period_source"] == "go_refined_retained"
-    assert not row["sync"]["usable"]
 
 
 
