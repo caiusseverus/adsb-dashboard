@@ -3275,7 +3275,8 @@ class AircraftState:
             _maybe("roll",              "roll")
             _maybe("true_heading",      "true_heading")
             _maybe("geom_rate",         "geom_rate",        int)
-            _maybe("emergency",         "emergency")
+            if fresh_json or ac_data.get("emergency") is not None:
+                ac.emergency = ac_data.get("emergency")
             _maybe("nav_qnh",           "nav_qnh")
             _maybe("nav_altitude_fms",  "nav_altitude_fms", int)
             _maybe("nav_heading",       "nav_heading")

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { altitudeRuns, eventCsv, eventTimeline, fetchEvents, selectEvents } from './events.js'
+import { altitudeRuns, eventCsv, eventTimeline, fetchEvents, replayPoints, selectEvents } from './events.js'
 
 const rows = [
   { id: 1, ts: 10, ts_last: 13, squawk: '7700', status: 'unconfirmed' },
@@ -37,4 +37,14 @@ test('pagination collapses overlapping IDs and reports failed requests', async t
   assert.equal((await fetchEvents('/api/acas/events?days=7')).length, 501)
   fetch.mock.mockImplementation(async () => new Response(null, { status: 503 }))
   await assert.rejects(fetchEvents('/api/acas/events?days=7'), /503/)
+})
+
+test('replay keeps both aircraft together across the date line in either direction', () => {
+  for (const sign of [-1, 1]) {
+    const lon = sign * 179.999
+    const tracks = [{ lat: null, lon: 0 }, { icao: 'A', lat: 0, lon }, { icao: 'B', lat: 0, lon: -lon }]
+    const [, a, b] = replayPoints(tracks)
+    assert.ok(Math.abs((b.lon - a.lon) * 60 - sign * 0.12) < 1e-8)
+    assert.equal(tracks[2].lon, -lon)
+  }
 })

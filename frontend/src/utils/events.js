@@ -104,3 +104,14 @@ export function altitudeRuns(tracks) {
   }
   return runs
 }
+
+// Keep both aircraft in the same Leaflet world copy and preserve raw CPA inputs.
+export function replayPoints(tracks) {
+  const origin = tracks.find(p => Number.isFinite(p.lat) && Number.isFinite(p.lon))
+  if (!origin) return tracks
+  return tracks.map(p => {
+    if (!Number.isFinite(p.lon)) return p
+    const turns = Math.round((origin.lon - p.lon) / 360)
+    return turns ? { ...p, lon: p.lon + 360 * turns } : p
+  })
+}

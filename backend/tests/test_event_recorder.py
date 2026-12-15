@@ -267,3 +267,16 @@ async def test_ra_sampler_without_clients(recorder, monkeypatch):
         await recorder.shutdown()
     assert recorder.sampler.done()
     assert [p[0] for p in recorder.tracks["ABCDEF"]] == calls
+
+
+def test_readsb_omitted_emergency_clears_live_state(recorder, monkeypatch):
+    monkeypatch.setattr(config, "INGEST_MODE", "readsb")
+    state = recorder.state
+    now = time.time()
+    data = {"hex": "abcdef", "seen": 1, "messages": 8}
+    state.update_from_json([{**data, "squawk": "7700", "emergency": "general"}], now - 1, 20)
+    assert state.get_aircraft_live("ABCDEF")["emergency"] == "general"
+    state.update_from_json([{**data, "squawk": "1200", "messages": 9}], now, 21)
+    live = state.get_aircraft_live("ABCDEF")
+    assert live["squawk"] == "1200"
+    assert live["emergency"] is None

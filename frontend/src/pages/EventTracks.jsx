@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { altitudeRuns, utcClock } from '../utils/events'
+import { altitudeRuns, replayPoints, utcClock } from '../utils/events'
 import { fmtAlt } from '../utils/format'
 import { closestApproach } from '../utils/closestApproach'
 import EventMap from './EventMap'
@@ -11,11 +11,12 @@ export default function EventTracks({ event, tracks }) {
   const [cursor, setCursor] = useState(null)
   const [playing, setPlaying] = useState(false)
   const [mapOpen, setMapOpen] = useState(false)
+  const displayTracks = useMemo(() => replayPoints(tracks), [tracks])
   const aircraft = useMemo(() => [event.icao, event.threat_icao].filter(Boolean).map((icao, i) => {
-    const points = tracks.filter(p => p.icao === icao)
+    const points = displayTracks.filter(p => p.icao === icao)
     const fixes = points.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon))
     return { icao, points, fixes, color: colors[i] }
-  }), [tracks, event.icao, event.threat_icao])
+  }), [displayTracks, event.icao, event.threat_icao])
   const change = event.squawk && event.next_squawk ? event.code_change_ts ?? event.ts_last : null
   const changeLabel = event.code_change_ts != null ? 'Changed to ' + event.next_squawk : 'Last ' + event.squawk
   const stages = event.stages || []
