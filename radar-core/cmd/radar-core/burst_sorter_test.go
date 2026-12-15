@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
@@ -96,43 +95,10 @@ func TestBurstSorterUsesUnknownBurstsOnlyWhenKnownOnesAreScarce(t *testing.T) {
 	}
 }
 
-// TestPulseSortingKeepsAnotherRadarsBurstsOut runs whole bursts through the
-// engine: an aircraft lit by both radars sharing the code.
-func TestPulseSortingKeepsAnotherRadarsBurstsOut(t *testing.T) {
-	for _, sorting := range []bool{false, true} {
-		t.Setenv("RADAR_CORE_PULSE_SORTING", map[bool]string{false: "", true: "1"}[sorting])
-		e := newEngine()
-		defer e.writer.Close()
-		if sorting {
-			e.sorter.learn(7, []*spacingRadar{
-				{period: 4.0, latest: steadyPattern(9.83)},
-				{period: 5.0, latest: steadyPattern(6.8)},
-			})
-		}
-		e.onConfigUpdate(&protocol.ConfigUpdate{Key: "IID_BASE_PERIOD_S:7", Value: 4.0})
-		now := time.Unix(1_800_000_000, 0)
-		for _, b := range []struct{ at, gap float64 }{{1e6, 9830}, {2e6, 6800}, {5e6, 9830}, {7e6, 6800}} {
-			for i := range 3 {
-				e.burstMu.Lock()
-				e.onRadarEventLocked(&protocol.RadarEvent{IID: 7, ICAO: 0xA1, ArrivalUS: b.at + float64(i)*b.gap}, now)
-				e.burstMu.Unlock()
-			}
-		}
-		e.burstMu.Lock()
-		e.onRadarEventLocked(&protocol.RadarEvent{IID: 7, ICAO: 0xA2, ArrivalUS: 9e6}, now)
-		e.burstMu.Unlock()
-		want := 4
-		if sorting {
-			want = 2
-		}
-		if got := e.states[7].BurstRecordCount(); got != want {
-			t.Errorf("sorting %v: %d bursts recorded, want %d", sorting, got, want)
-		}
-		if got := e.burstsFired.Load(); got != 4 {
-			t.Errorf("sorting %v: %d bursts reported, want all 4", sorting, got)
-		}
-	}
-}
+// Until 15 Dec 2026 (stage 4b-4e) TestPulseSortingKeepsAnotherRadarsBurstsOut
+// checked that sorting kept another radar's bursts out of the code's own state.
+// Bursts no longer feed a code's state; routing them to each radar's lane is
+// checked in equal_lanes_test.go.
 
 func TestFamilyShadowLearnsForSorterWithoutALog(t *testing.T) {
 	dir := t.TempDir()

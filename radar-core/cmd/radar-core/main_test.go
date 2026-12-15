@@ -1678,9 +1678,7 @@ func TestIdleBurstExpiryRunsDownstreamExactlyOnce(t *testing.T) {
 	if builder.ActiveICAOs() != 0 {
 		t.Fatalf("active after expiry=%d want 0", builder.ActiveICAOs())
 	}
-	if got := e.states[7].BurstRecordCount(); got != 1 {
-		t.Fatalf("burst records=%d want 1", got)
-	}
+	// Until 15 Dec 2026 the code's own state also had to hold one burst record.
 	if got := e.burstsFired.Load(); got != 1 {
 		t.Fatalf("bursts fired=%d want 1", got)
 	}

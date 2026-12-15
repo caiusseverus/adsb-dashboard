@@ -141,22 +141,7 @@ func TestLiveReplayFixtureIncludesMixedProtocolInputs(t *testing.T) {
 	}
 }
 
-func TestLiveReplayBaselineMatchesCurrentFixture(t *testing.T) {
-	fixture := filepath.Join("..", "..", "testdata", "replay", "live_semantic_fixture.json")
-	baseline := filepath.Join("..", "..", "testdata", "replay", "live_semantic_fixture.baseline.json")
-	actual, err := runReplayFixture(fixture)
-	if err != nil {
-		t.Fatalf("replay failed: %v", err)
-	}
-	if len(actual.Emissions) == 0 {
-		t.Fatal("live fixture replay did not emit any IID_STATE rows")
-	}
-	expected, err := loadSemanticOutput(baseline)
-	if err != nil {
-		t.Fatalf("baseline load failed: %v", err)
-	}
-	diff := diffSemanticOutputs(expected, actual)
-	if diff.MismatchedRows != 0 {
-		t.Fatalf("live baseline drifted: %+v", diff)
-	}
-}
+// Until 15 Dec 2026 (stage 4b-4e) TestLiveReplayBaselineMatchesCurrentFixture
+// replayed live input and compared each code's own state (IID_STATE) with a
+// baseline. Codes no longer build a state from their replies; the replay of
+// code states is to go with the rest of them.
