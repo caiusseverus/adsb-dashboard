@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
@@ -229,4 +230,52 @@ func TestACodesOnlyEqualLaneKeepsAnUnlistedRadarsBurstsOut(t *testing.T) {
 		t.Fatal("no burst was kept off the code's only lane")
 	}
 	t.Logf("only lane: %d bursts taken, %d kept out", e.equalCounts[lane].sole, e.equalCounts[lane].offBeam)
+}
+
+func TestEqualLanesSeedOnlyBurstsWithAPosition(t *testing.T) {
+	// As II-2/45 on dev (2026-12-15): a lane not usable was seeded with every
+	// burst no usable lane claimed, those of aircraft with no fresh position
+	// included, 166 a minute against today's 0, and could not get back.
+	// Today's gateBurst seeds nothing without a position; nor do equal lanes,
+	// on a shared code or as a code's only lane.
+	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
+	t.Cleanup(rcclock.Set(clock))
+	for _, listed := range [][]laneRadar{{laneMain, laneOther}, {laneMain}} {
+		e := newEngine()
+		t.Cleanup(e.writer.Close)
+		radars := make([]interface{}, len(listed))
+		for i, r := range listed {
+			radars[i] = map[string]interface{}{"id": i + 1, "period_s": r.periodS, "lat": r.lat, "lon": r.lon, "source": "pin"}
+		}
+		sendConfig(t, e, "IID_RADARS:7", map[string]interface{}{"radars": radars})
+		lanes := e.equalLanes[7]
+		if len(lanes) != len(listed) {
+			t.Fatalf("%d equal lanes for %d radars", len(lanes), len(listed))
+		}
+		fed := func() (n uint64) {
+			for _, lane := range lanes {
+				n += lane.bursts
+			}
+			return n
+		}
+		e.burstMu.Lock()
+		e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: 0xA00001, CentroidUS: 1000e6, NReplies: 2}, 1)
+		e.burstMu.Unlock()
+		if n := fed(); n != 0 {
+			t.Fatalf("%d radar(s): a burst with no position was fed %d times", len(listed), n)
+		}
+		for _, lane := range lanes {
+			if e.equalCounts[lane].unlocated != 1 {
+				t.Fatalf("%d radar(s): radar %d counted %d bursts with no position, want 1", len(listed), lane.radar.id, e.equalCounts[lane].unlocated)
+			}
+		}
+		e.positions.Update(0xA00002, 51.2, 1.3, nil, float64(rcclock.Now().UnixNano())/1e9)
+		e.burstMu.Lock()
+		e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: 0xA00002, CentroidUS: 1001e6, NReplies: 2}, 1)
+		e.burstMu.Unlock()
+		if n := fed(); n != uint64(len(lanes)) {
+			t.Fatalf("%d radar(s): a burst with a fresh position was fed %d times, want %d", len(listed), n, len(lanes))
+		}
+	}
 }
