@@ -19,7 +19,7 @@ test('only pin disagreements and long-quiet radars need a look, pins first', () 
   const radars = [
     radar(1, 1, { pin: pin(), sync: { usable: false, present: true, holdover: true } }), // holding on a busy code: counted, not listed
     radar(8, 2, { pin: pin({ distance_km: 4.7, fits_elsewhere: true, note: 'Debden' }) }),
-    radar(9, 1, { timing: true, pin: pin({ distance_km: 9.1, overridden: true, agrees: false }) }),
+    radar(9, 1, { pin: pin({ distance_km: 9.1, overridden: true, agrees: false }) }),
     radar(42, 2, { last_seen: NOW - 62 * 3600 }),
     radar(14, 1, { last_seen: NOW - 88 * 3600 }),
     radar(42, 3, { confirmed: false, last_seen: NOW - 99 * 3600 }), // tentative radars are not listed
@@ -27,9 +27,8 @@ test('only pin disagreements and long-quiet radars need a look, pins first', () 
   const items = attentionItems(codes, radars, NOW)
   assert.deepEqual(items.map(item => [item.label, item.kinds]), [['II-9/1', ['pin']], ['II-8/2', ['pin']], ['II-14/1', ['stale']], ['SI-26/2', ['stale']]])
   assert.deepEqual(items[0].texts, ["Its fits sit 9.1 km from its pin, far beyond their spread, so its sync measures from its fitted place. Check the pin."])
-  assert.deepEqual(items[1].texts, ['Its fits sit 4.7 km from its pin, clear of their spread.'], 'its sync is not used, so timing is not mentioned')
+  assert.deepEqual(items[1].texts, ['Its fits sit 4.7 km from its pin, clear of their spread. Its sync still measures from the pin.'])
   assert.equal(items[1].note, 'Debden')
-  assert.deepEqual(attentionItems(codes, [radar(8, 2, { timing: true, pin: pin({ distance_km: 4.7, fits_elsewhere: true }) })], NOW)[0].texts, ["Its fits sit 4.7 km from its pin, clear of their spread. Its sync still measures from the pin."])
   assert.match(items[2].texts[0], /^No usable fit for 3 days; code II-14 is not heard now\./)
   assert.match(items[3].texts[0], /^No usable fit for 2 days; code SI-26 heard 3 aircraft in the last 5 min\./)
   // One radar with both findings is one entry with both reasons, pin first.

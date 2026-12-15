@@ -4,7 +4,7 @@ import { radarLabel } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
 import BeamProfile from '../components/BeamProfile'
 import BurstPlot from '../components/BurstPlot'
-import { defaultChoice, foldArrivals, pointOpacity, radarChoices, repeatReference, rotationPeriods } from '../utils/timingRotation'
+import { codePeriods, defaultChoice, foldArrivals, pointOpacity, radarChoices, repeatReference } from '../utils/timingRotation'
 import { scatterHeight } from '../utils/timingScatter'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { InterrogatorCodes, InterrogatorTimeline, MessageTimingPlot } from './ReceiverPage'
@@ -1344,38 +1344,6 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
 }
 
 
-function useRadarPeriods(epoch) {
-  const [model, setModel] = useState(null)
-  useEffect(() => {
-    if (epoch == null) return
-    let stopped = false
-    let timer
-    let controller
-    const refresh = async () => {
-      controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 5000)
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/iids?window_s=60`, { signal: controller.signal })
-        if (!response.ok) throw new Error('Radar periods unavailable')
-        const data = await response.json()
-        if (!stopped) setModel({ epoch, periods: rotationPeriods(data.iids) })
-      } catch {
-        if (!stopped) setModel(null)
-      } finally {
-        clearTimeout(timeout)
-        if (!stopped) timer = setTimeout(refresh, 10000)
-      }
-    }
-    refresh()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [epoch])
-  return model?.epoch === epoch ? model?.periods : null
-}
-
 function useFoldTracks(enabled, paused) {
   const [tracks, setTracks] = useState([])
   useEffect(() => {
@@ -1524,7 +1492,6 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   const [timingWindowS, setTimingWindowS] = useState(5)
   const timingWindowUs = timingWindowS * 1_000_000
   const live = useTimingPageStream({ interrogatorWindowS, timingWindowS })
-  const livePeriods = useRadarPeriods(live?.timing.epoch)
   const [snapshot, setSnapshot] = useState(null)
   const [excludeZero, setExcludeZero] = useState(false)
   const [highlight, setHighlight] = useState(null)
@@ -1555,19 +1522,21 @@ export default function TimingPage({ onSelectIcao, receiver }) {
       (SOURCE_LABELS[event.source_class] ? event.source_class : 0) === Number(source)),
   }), [timing, paused, source])
   const interrogators = pageStream?.interrogators ?? null
-  const periods = paused ? snapshot.periods : livePeriods
   const [trackChoice, setTrackChoice] = useState('')
   const toggleIid = iid => {
     setTrackChoice('')
     setHighlight(current => current === iid ? null : iid)
   }
-  const tracks = useFoldTracks(highlight != null && highlight > 0, paused)
+  // Every code's found radars, for the codes table's periods and the highlighted code's fold;
+  // held while paused.
+  const tracks = useFoldTracks(true, paused)
+  const periods = useMemo(() => codePeriods(tracks), [tracks])
   const choices = useMemo(() => radarChoices(tracks, highlight), [tracks, highlight])
   const chosen = choices.find(track => String(track.id) === trackChoice)
-  // A code's own period is used only when it has no radar to fold at.
-  const codePeriod = periods?.get(highlight)
+  // A code with no radar found has no period to fold at. Until 15 Dec 2026 its own period, from
+  // the code-level sync, was used then.
   const selected = chosen ?? defaultChoice(choices)
-  const periodUs = Math.round((selected?.period_s ?? codePeriod ?? 0) * 1e6)
+  const periodUs = Math.round((selected?.period_s ?? 0) * 1e6)
   const previousReference = useRef(null)
   const rotation = useMemo(() => {
     const prior = previousReference.current
@@ -1582,7 +1551,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   return (
     <main className={styles.main}>
       <div className={styles.timingControls}>
-        <button className={styles.btn} disabled={!live} onClick={() => setSnapshot(paused ? null : { ...live, periods: livePeriods })}>
+        <button className={styles.btn} disabled={!live} onClick={() => setSnapshot(paused ? null : live)}>
           {paused ? 'Resume live' : 'Pause'}
         </button>
         <label>DF11 window{' '}
@@ -1616,7 +1585,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
           tracks={choices} selected={selected} paused={paused} />}
         {highlight > 0 && highlight !== 16 && <BeamProfile key={`beam-${highlight}`} store={beamStore}
           iid={highlight} timing={timing} receiver={receiver} tracks={choices}
-          selected={selected} codePeriod={codePeriod} paused={paused} />}
+          selected={selected} paused={paused} />}
         <InterrogatorTimeline
           onHighlight={toggleIid}
           streamData={interrogators}

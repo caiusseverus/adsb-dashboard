@@ -6,6 +6,9 @@ import { createPollingStore } from './pollingStore'
 // whole; failed and loadedAt as for the radar list.
 const store = createPollingStore('/api/radar/codes', 30_000, ({ codes, search = null }) => ({ codes, search }), { codes: null, search: null })
 
+// Reads the list again now, for every reader: after a code is marked or cleared.
+export const reloadRadarCodes = store.reload
+
 export function useRadarCodes() {
   return useSyncExternalStore(store.subscribe, store.current)
 }

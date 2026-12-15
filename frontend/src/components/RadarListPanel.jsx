@@ -371,7 +371,7 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
 
 // openRequest ({ id }, a new object each time) opens that radar as a click on its row would,
 // and brings the panel into view: the overview's links use it.
-export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, openRequest = null, receiverPosition = null }) {
+export default function RadarListPanel({ selectedIid, onSelectIid, openRequest = null, receiverPosition = null }) {
   const { radars, failed, reload } = useRadars()
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
@@ -400,9 +400,10 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
   const osm = useOsmTowers()
   const now = Date.now() / 1000
 
+  // Until 15 Dec 2026 only a radar on a code with a live timing state of its own could be chosen.
   const selectOnMap = useCallback(radar => {
-    if (activeIids.has(radar.iid)) onSelectIid(radar.iid, radar.id ?? null)
-  }, [activeIids, onSelectIid])
+    onSelectIid(radar.iid, radar.id ?? null)
+  }, [onSelectIid])
 
   const openOnMap = useCallback(radar => {
     if (radar.id != null) setDetailId(radar.id)
@@ -468,9 +469,9 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
         <div>
           <div className={pageStyles.cardTitle}>Radars</div>
           <div className={pageStyles.sectionLead}>
-            Every radar found, including several sharing one code. Places come from the site fit. Each code's timing
-            follows the radar whose period matches the code's, and measures from its pin, else its place; the
-            fitted place wins over a pin only when the fits sit clearly elsewhere. That radar's place is the code's.
+            Every radar found, including several sharing one code. Places come from the site fit. Each radar has
+            its own sync, which measures from its pin, else its fitted place; the fitted place wins over a pin
+            only when the fits sit clearly elsewhere.
             Click a radar for its fits against its pin. On the map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
@@ -590,16 +591,6 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
             receiver={receiverPosition}
             fitRequest={fitRequest}
           />
-          {(() => {
-            // A radar on a code without live timing cannot become the code shown below.
-            const shown = radars.find(radar => radar.id === detailId)
-            if (!shown || selectedIid == null || shown.iid === selectedIid || activeIids.has(shown.iid)) return null
-            return (
-              <div className={styles.editorWarning} role="status">
-                {`Code ${codeName(shown.iid)} has no live timing state, so the timing overview below still shows code ${codeName(selectedIid)}.`}
-              </div>
-            )
-          })()}
           {detailId != null && radars.some(radar => radar.id === detailId) && (
             <RadarDetail
               key={`detail-${detailId}`}
@@ -623,8 +614,8 @@ export default function RadarListPanel({ selectedIid, activeIids, onSelectIid, o
                   <th title="Code, then the radar's own number on that code">Radar</th>
                   <th>State</th>
                   <th>Period</th>
-                  <th title="This radar's own sync. On each code one radar's sync is used, marked Timing; the others are worked out separately and not used yet">Sync</th>
-                  <th title="The median of its recent fits. The code's timing may measure from the pin instead: see Timing">Fitted place</th>
+                  <th title="This radar's own sync">Sync</th>
+                  <th title="The median of its recent fits. Its sync measures from the pin instead, unless the fits override it">Fitted place</th>
                   <th title="Half of the recent fits lie within this distance of the fitted place">Spread</th>
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>

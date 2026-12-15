@@ -19,11 +19,10 @@ function sourceBetween(startMarker, endMarker) {
 
 describe('RadarPage canonical period field enforcement', () => {
   it('does not read unprefixed legacy period fields in operational UI sections', () => {
-    // The rotation alignment panel was checked here too until it was removed (15 Dec 2026, stage 4b-4).
-    const liveStreamSource = sourceBetween('function useRadarLiveStream()', 'function useRadarStatus')
+    // The rotation alignment panel and the live stream's rows were checked here too until they were
+    // removed (15 Dec 2026, stages 4b-4a and 4b-4b).
     const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
     const operationalSources = [
-      liveStreamSource,
       receiverSource,
     ]
     const forbiddenReads = [

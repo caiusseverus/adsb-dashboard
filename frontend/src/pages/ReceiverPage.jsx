@@ -124,7 +124,7 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
             A code alone cannot identify a radar.
           </p>
           {(managedStream || streamData) && <p className={styles.iidNote}>
-            Select a code to highlight its lane and fold arrivals by rotation. Periods come from the radar model and may be retained estimates. Activity uses 250 ms bins scaled to each row’s peak.
+            Select a code to highlight its lane and fold arrivals by rotation. Periods are each found radar's on the code: its sync's when usable, else its fits'. Activity uses 250 ms bins scaled to each row’s peak.
           </p>}
           <div className={managedStream ? styles.liveTableWrap : styles.iidTableWrap}>
             <table className={styles.iidTable}>
@@ -160,7 +160,11 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
                     <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
                     <td className={styles.iidNum}>{(code.count / (streamData?.window_s ?? data?.window_s ?? windowS)).toFixed(1)}</td>
                     {managedStream && <td className={styles.iidNum}>
-                      {periods?.has(code.iid) ? `${periods.get(code.iid).toFixed(4)} s` : '—'}
+                      {periods?.has(code.iid)
+                        ? <span title={periods.get(code.iid).map(radar => `${radar.number != null ? `Radar ${radar.number}` : `Radar ${radar.id}`}: ${radar.period_s.toFixed(4)} s, from its ${radar.period_source === 'sync' ? 'sync' : 'fits'}`).join('\n')}>
+                            {`${periods.get(code.iid).map(radar => radar.period_s.toFixed(4)).join(' · ')} s`}
+                          </span>
+                        : '—'}
                     </td>}
                     <td className={styles.iidNum}>{(100 * code.count / total).toFixed(1)}%</td>
                     {streamData && <td>
