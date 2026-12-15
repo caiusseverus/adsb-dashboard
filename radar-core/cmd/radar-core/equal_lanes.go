@@ -3,7 +3,6 @@ package main
 import (
 	"log/slog"
 	"math"
-	"os"
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
@@ -12,38 +11,38 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
-// Equal lanes: a shadow of per-radar sync with no code-level sync (stage 1 of
-// retiring it, .docs/development/retire_code_sync_plan_2026-12-14.md).
+// Equal lanes: per-radar sync with no code-level sync. Built as a shadow
+// (stage 1 of retiring the code-level sync,
+// .docs/development/retire_code_sync_plan_2026-12-14.md), and the radars' only
+// sync since stage 3 (15 Dec 2026).
 //
 // Every confirmed radar on a code's radar list gets an equal lane, the one the
-// code's own state follows today included, started from the radar's own
-// period and place. Nothing uses the code's own period. Each burst on the code
-// goes, first answer wins:
+// code's own state follows included, started from the radar's own period and
+// place. Nothing uses the code's own period. Each burst on the code goes,
+// first answer wins:
 //
 //  1. by pulse pattern, to the lane of the radar whose pattern it matches, or
 //     to none if that radar has no lane;
 //  2. to the code's only lane, if it has one, unless that lane is usable and
 //     the aircraft is not within laneGateDeg of its predicted beam (or has no
-//     fresh position to tell): such bursts are another radar's, as today's
-//     lanes treat them (gateBurst); nor, while the lane is not usable, a
+//     fresh position to tell): such bursts are another radar's, as the old
+//     lanes treated them (gateBurst); nor, while the lane is not usable, a
 //     burst whose aircraft has no fresh position;
 //  3. by phase, to the one usable lane whose predicted beam is within
 //     laneGateDeg of the aircraft (more than one: to none);
 //  4. otherwise, if the aircraft has a fresh position, to every lane not yet
-//     usable (seeding). Today's gateBurst seeds nothing without one; seeding
-//     such bursts flooded a lane that had dropped out with other radars'
-//     bursts, so that it could not get back (dev 15 Dec: II-2/45 fed 166
-//     seeded bursts a minute against 0 today; replay of both captures: no
-//     single-radar code worse than today with this rule, against 1 and 2).
+//     usable (seeding). The old gateBurst seeded nothing without one;
+//     seeding such bursts flooded a lane that had dropped out with other
+//     radars' bursts, so that it could not get back (dev 15 Dec: II-2/45 fed
+//     166 seeded bursts a minute against 0 on the old lanes; replay of both
+//     captures: no single-radar code worse than the old lanes with this
+//     rule, against 1 and 2).
 //
-// Equal lanes send nothing. They are logged once a minute as kind
-// "equal_lane", beside today's lanes, so that the two can be compared. They
-// run only with RADAR_CORE_EQUAL_LANES=1, and leave everything else as it was.
-
-// equalLanesEnabled says whether the equal-lane shadow runs.
-func equalLanesEnabled() bool {
-	return os.Getenv("RADAR_CORE_EQUAL_LANES") == "1"
-}
+// Each lane's sync goes to the backend as RADAR_SYNC on every analysis. Lanes
+// are logged once a minute as kind "equal_lane", beside the code's own sync
+// (kind "lane", radar 0), which still runs for IID_STATE but decides no
+// radar's bursts. As a shadow they ran only with RADAR_CORE_EQUAL_LANES=1;
+// they now always run, and that switch is gone.
 
 // equalLaneCounts says how a lane's bursts reached it.
 type equalLaneCounts struct {
@@ -59,9 +58,6 @@ type equalLaneCounts struct {
 // drops those of radars no longer listed. A radar moved 1 km or more keeps its
 // lane with the new place and loses its phase. The caller holds burstMu.
 func (e *engine) reconcileEqualLanes(iidNum uint8) {
-	if !e.equalLanesOn {
-		return
-	}
 	existing := map[int64]*radarLane{}
 	for _, lane := range e.equalLanes[iidNum] {
 		existing[lane.radar.id] = lane
@@ -118,7 +114,7 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 		if laneUsable(lanes[0].state) && !e.onLaneBeam(lanes[0], f) {
 			// Without this, a code's unlisted radars fed its only lane every
 			// burst: II-11/70 and SI-59/69 were usable far less often than
-			// today's lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
+			// the old lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
 			e.equalCounts[lanes[0]].offBeam++
 			return
 		}
@@ -181,13 +177,11 @@ func nearestLane(lanes []*radarLane, periodS float64) *radarLane {
 	return chosen
 }
 
-// analyseEqualLanes is analyseLanes for the equal lanes: it updates each one's
-// rotation model and reference aircraft, and logs them once a minute. It sends
-// nothing.
+// analyseEqualLanes is analyseAllIIDs for the lanes: it updates each one's
+// rotation model and reference aircraft, sends each radar's sync as
+// RADAR_SYNC, and logs every lane, and each code's own sync beside them, once a
+// minute.
 func (e *engine) analyseEqualLanes(now time.Time) {
-	if !e.equalLanesOn {
-		return
-	}
 	e.burstMu.Lock()
 	for iidNum := range e.equalLanes {
 		if _, listed := e.radarLists[iidNum]; !listed {
@@ -206,6 +200,15 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 	}
 	var lanes []*radarLane
 	counts := map[*radarLane]laneCounts{}
+	var codes map[uint8]*iid.IIDState
+	if logNow {
+		codes = map[uint8]*iid.IIDState{}
+		e.mapMu.RLock()
+		for iidNum := range e.equalLanes {
+			codes[iidNum] = e.states[iidNum]
+		}
+		e.mapMu.RUnlock()
+	}
 	for _, list := range e.equalLanes {
 		for _, lane := range list {
 			lanes = append(lanes, lane)
@@ -228,6 +231,12 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			s.ApplyRotation(iid.AnalyseBurstRecords(records))
 			s.RefreshReference(records, records[len(records)-1].CentroidUS, e.positions)
 		}
+		c := counts[lane]
+		msg := radarSync(s, lane.radar.id, now)
+		// RADAR_SYNC has two counts: bursts placed (by pattern, as the code's
+		// only lane, or by phase) and bursts given while not usable.
+		msg.Gated, msg.Seeded = c.sorted+c.sole+lane.gated, lane.seeded
+		e.writer.SendRadarSync(msg)
 		if logNow {
 			record := laneSync(s, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames)
 			record.Kind = "equal_lane"
@@ -238,6 +247,12 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 			record.Periods = counts[lane].scores
 			record.Disciplined = counts[lane].disciplined
 			e.logLane(now, record)
+		}
+	}
+	// The code's own sync beside its lanes, for comparison while it runs.
+	for iidNum, s := range codes {
+		if s != nil {
+			e.logLane(now, laneSync(s, iidNum, 0, 0, 0, 0))
 		}
 	}
 }
