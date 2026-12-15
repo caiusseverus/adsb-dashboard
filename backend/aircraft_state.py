@@ -31,7 +31,7 @@ import acas as acas_decoder
 from event_state import EventState, EMERGENCY_STATES
 import config
 import enrichment
-from beast_clock import MAX_LATE_US, TICKS_PER_US, BeastClock
+from beast_clock import MAX_LATE_US, TICKS_PER_S, TICKS_PER_US, BeastClock
 from db import INTERESTING_TYPE_CODES
 from receiver_metrics import ReceiverMetrics, Second, position_metrics, window_metrics
 from signal_utils import (
@@ -1599,19 +1599,21 @@ class AircraftState:
         self._lock = threading.Lock()
         self._aircraft: dict[str, Aircraft] = {}
 
-        # Per-second counters (rolling 60-second window for current rate)
-        self._sec_counts: deque[tuple[int, int]] = deque(maxlen=60)
-        self._cur_sec: int = int(time.time())
+        # Keep individual seconds for the chart so late data can repair closed minutes.
+        self._cur_sec = int(time.time())
+        self._sec_counts = {self._cur_sec: 0}
+        self._rate_end = self._cur_sec
+        self._rate_clock = BeastClock()
+        self._rate_origin: float | None = None
+        self._readsb_last_time: float | None = None
         self.receiver = ReceiverMetrics()
         self.receiver_runtime = None
-        self._cur_sec_count: int = 0
 
         # Per-minute stats (rolling 60-minute window for chart)
-        # Each entry: (minute, msg_min, msg_max, msg_mean, ac_total, ac_civil, ac_military,
+        # Each entry: (minute, ac_total, ac_civil, ac_military,
         #              sig_avg, sig_min, sig_max)
         self._min_stats: deque[tuple] = deque(maxlen=60)
         self._cur_min: int = self._cur_sec // 60
-        self._cur_min_sec_counts: list[int] = []
         self._cur_min_signals: Counter = Counter()  # raw amplitudes, bounded to 256 bins
         self._cur_min_df_counts: dict[int, int] = {} # DF type → message count this minute
         # Rolling DF history (parallel to _min_stats)
@@ -1685,7 +1687,7 @@ class AircraftState:
         # Cumulative message total from the last aircraft.json poll (for delta computation).
         # Initialised to -1 so the first poll is detected and its delta suppressed
         # (readsb's cumulative count could be millions at startup — without this the
-        # first poll floods _cur_sec_count and spikes msg_per_sec for 60 seconds).
+        # first poll floods the rate counters and spikes msg_per_sec for 60 seconds).
         self._readsb_last_total: int = -1
         # Per-aircraft readsb cumulative message counts (for per-session delta tracking)
         self._readsb_msg_counts: dict[str, int] = {}
@@ -1760,7 +1762,7 @@ class AircraftState:
             self._total += 1
             if mlat:
                 self._mlat_total += 1
-            self._tick(now, mlat=mlat)
+            self._tick(now, mlat, timestamp if stream_name is None else 0)
 
         second = self.receiver.current
         local = not mlat and stream_name is None
@@ -1822,8 +1824,7 @@ class AircraftState:
 
         Reduces per-message lock acquire/release overhead and GIL context-switch
         frequency compared to calling process_message() for each message individually.
-        All messages share one timestamp (now) — at typical batch sizes the staleness
-        is <5 ms, which is negligible for rate counters and position freshness gates.
+        Freshness uses batch time. Primary rates use individual receiver timestamps.
         """
         if not batch:
             return []
@@ -2458,9 +2459,14 @@ class AircraftState:
             hexdb_qsize    = len(self._hexdb_queue)
 
             # Rate data — small bounded deque slices
-            sec_slice      = list(self._sec_counts)[-10:]
+            # Allow two seconds for a delayed batch or skipped JSON poll.
+            # Longer outages must still decay to zero on the wall clock.
+            end = self._cur_sec
+            if 0 < end - self._rate_end <= 2:
+                end = self._rate_end
+            sec_slice = self._rate_seconds(end - 10, end)
             mlat_sec_slice = list(self._mlat_sec_counts)[-10:]
-            cur_min_secs   = list(self._cur_min_sec_counts)
+            cur_min_secs   = self._rate_seconds(self._cur_min * 60, end)
             cur_min_sigs   = self._cur_min_signals.copy()
             cur_min        = self._cur_min
             cur_min_df     = dict(self._cur_min_df_counts)
@@ -2469,7 +2475,7 @@ class AircraftState:
             # History cache — rebuilt at most once per minute
             if self._snapshot_history_minute != self._cur_min or self._snapshot_history_cache is None:
                 self._snapshot_history_cache = (
-                    list(self._min_stats),
+                    [self._minute_rates(row) for row in self._min_stats],
                     list(self._min_df_stats),
                     list(self._min_mlat_counts),
                 )
@@ -2483,7 +2489,7 @@ class AircraftState:
         # Stage 2 — build payload outside lock
         # ----------------------------------------------------------------
 
-        msg_per_sec  = round(sum(c for _, c in sec_slice)      / max(len(sec_slice), 1),      1)
+        msg_per_sec  = round(sum(sec_slice)      / max(len(sec_slice), 1),      1)
         mlat_per_sec = round(sum(c for _, c in mlat_sec_slice) / max(len(mlat_sec_slice), 1), 1)
 
         if cur_min_secs:
@@ -2584,18 +2590,17 @@ class AircraftState:
         if sec - self._cur_sec > 3600:
             self._cur_sec = (sec // 60 - 59) * 60
             self._cur_min = self._cur_sec // 60
-            self._cur_sec_count = self._cur_sec_mlat_count = self._cur_min_mlat_count = 0
-            self._cur_min_sec_counts.clear()
+            self._cur_sec_mlat_count = self._cur_min_mlat_count = 0
+            self._sec_counts = {self._cur_sec: 0}
             self._cur_min_df_counts.clear()
             self._cur_min_signals.clear()
             self.receiver.current = Second()
         while self._cur_sec < sec:
-            self._sec_counts.append((self._cur_sec, self._cur_sec_count))
             self._mlat_sec_counts.append((self._cur_sec, self._cur_sec_mlat_count))
-            self._cur_min_sec_counts.append(self._cur_sec_count)
             self.receiver.close_second()
             self._cur_sec += 1
-            self._cur_sec_count = 0
+            self._sec_counts[self._cur_sec] = 0
+            self._sec_counts.pop(self._cur_sec - 3660, None)
             self._cur_sec_mlat_count = 0
             if self._cur_sec % 60 == 0:
                 self._roll_minute_if_needed(self._cur_sec)
@@ -2604,11 +2609,7 @@ class AircraftState:
         """Flush accumulated per-minute stats when the wall-clock minute advances."""
         minute = int(now // 60)
         if minute != self._cur_min:
-            secs = self._cur_min_sec_counts
-            if secs:
-                mn, mx, me = min(secs), max(secs), round(sum(secs) / len(secs), 1)
-            else:
-                mn = mx = me = 0.0
+            secs = self._rate_seconds(self._cur_min * 60, self._cur_sec)
             total = len(self._aircraft)
             mil = sum(1 for ac in self._aircraft.values() if ac.military)
             positions = [(ac.last_pos_ts if _pos_reliable(ac) else None, ac.mlat, ac.range_nm)
@@ -2622,20 +2623,48 @@ class AircraftState:
             sig_min = min(sigs) if sigs else None
             sig_max = max(sigs) if sigs else None
             self._min_stats.append(
-                (self._cur_min, mn, mx, me, total, total - mil, mil,
+                (self._cur_min, total, total - mil, mil,
                  sig_avg, sig_min, sig_max, with_pos, mlat_pos)
             )
             self._min_df_stats.append((self._cur_min, dict(self._cur_min_df_counts)))
             self._min_mlat_counts.append((self._cur_min, self._cur_min_mlat_count))
             self._cur_min = minute
-            self._cur_min_sec_counts = []
             self._cur_min_signals.clear()
             self._cur_min_df_counts = {}
             self._cur_min_mlat_count = 0
 
-    def _tick(self, now: float, mlat: bool = False) -> None:
+    def _rate_seconds(self, start: int, end: int) -> list[int]:
+        return [self._sec_counts[t] for t in range(start, end) if t in self._sec_counts]
+
+    def _minute_rates(self, row: tuple) -> tuple:
+        start = row[0] * 60
+        secs = self._rate_seconds(start, start + 60)
+        return (row[0], min(secs), max(secs), round(sum(secs) / len(secs), 1), *row[1:])
+
+    def _add_rate(self, sec: int, count: int) -> None:
+        if sec in self._sec_counts:
+            self._sec_counts[sec] += count
+            if sec < self._cur_min * 60:
+                self._snapshot_history_cache = None
+
+    def _tick(self, now: float, mlat: bool, timestamp: int) -> None:
         self._roll_sec_if_needed(now)
-        self._cur_sec_count += 1
+        sec = self._cur_sec
+        if timestamp and not mlat:
+            # The smallest host offset seen excludes queue delay. Re-anchor
+            # after a receiver restart or a long break in the feed.
+            epoch = self._rate_clock.epoch
+            elapsed = self._rate_clock.read(timestamp, now) / TICKS_PER_S
+            offset = now - elapsed
+            if (self._rate_origin is None or epoch != self._rate_clock.epoch
+                    or offset - self._rate_origin > 60):
+                self._rate_origin = offset
+            else:
+                self._rate_origin = min(self._rate_origin, offset)
+            sec = int(self._rate_origin + elapsed)
+        if config.INGEST_MODE != "readsb":
+            self._rate_end = max(self._rate_end, sec + 1)
+        self._add_rate(sec, 1)
         if mlat:
             self._cur_sec_mlat_count += 1
             self._cur_min_mlat_count += 1
@@ -3056,10 +3085,22 @@ class AircraftState:
         if config.INGEST_MODE != "hybrid":
             self._total += delta
 
-            # Accumulate per-second count (as a batch delta); roll second and minute buckets.
             self._roll_sec_if_needed(now)
-            self._cur_sec_count += delta
+            start = self._readsb_last_time
+            self._readsb_last_time = now
+            self._rate_end = int(now)
             if delta:
+                if start is None or start >= now:
+                    self._add_rate(int(now), delta)
+                else:
+                    # Difference rounded cumulative shares to preserve every
+                    # message, including across fractional snapshot boundaries.
+                    first = max(int(start), self._cur_sec - 3659)
+                    assigned = round(delta * max(0, first - start) / (now - start))
+                    for sec in range(first, int(now) + 1):
+                        through = round(delta * (min(now, sec + 1) - start) / (now - start))
+                        self._add_rate(sec, through - assigned)
+                        assigned = through
                 self.receiver.last_message = now
 
         # Midnight rollover (mirrors process_message path)
