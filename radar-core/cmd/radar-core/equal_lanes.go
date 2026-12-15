@@ -8,6 +8,7 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
@@ -89,39 +90,56 @@ func (e *engine) reconcileEqualLanes(iidNum uint8) {
 	e.equalLanes[iidNum] = kept
 }
 
+// burstRoute is how a code's lanes took a burst, for BURST_FIRED: how (see
+// protocol.BurstFired.Route) and each lane fed, with the burst's miss against
+// it before it was fed.
+type burstRoute struct {
+	how   string
+	lanes []protocol.BurstLane
+}
+
 // routeEqual gives a burst on a code to its equal lanes, as the file comment
-// says. The caller holds burstMu.
-func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft int) {
+// says, and says how. The caller holds burstMu.
+func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft int) burstRoute {
 	lanes := e.equalLanes[iidNum]
 	if len(lanes) == 0 {
-		return
+		return burstRoute{}
+	}
+	position := e.positions.SnapshotAt(f.ICAO, rcclock.Now())
+	located := position.Present && position.Fresh
+	var route burstRoute
+	feed := func(lane *radarLane, how string) {
+		route.how = how
+		route.lanes = append(route.lanes, protocol.BurstLane{
+			RadarID: lane.radar.id, ResidualDeg: laneResidual(lane, position, f.CentroidUS), Usable: laneUsable(lane.state),
+		})
+		e.feedLaneBurst(lane, f, activeAircraft)
 	}
 	if periodS := e.sorter.whose(iidNum, f.ReplyGapsUS); periodS > 0 {
 		if lane := nearestLane(lanes, periodS); lane != nil {
 			e.equalCounts[lane].sorted++
 			e.scorePeriods(lane, f)
-			e.feedLaneBurst(lane, f, activeAircraft)
+			feed(lane, "sorted")
+			return route
 		}
-		return // another radar's, with no lane: none of these
+		return burstRoute{how: "other"} // another radar's, with no lane: none of these
 	}
-	position := e.positions.SnapshotAt(f.ICAO, rcclock.Now())
-	located := position.Present && position.Fresh
 	if len(lanes) == 1 {
 		if !located && !laneUsable(lanes[0].state) {
 			e.equalCounts[lanes[0]].unlocated++
-			return
+			return burstRoute{how: "unlocated"}
 		}
 		if laneUsable(lanes[0].state) && !e.onLaneBeam(lanes[0], f) {
 			// Without this, a code's unlisted radars fed its only lane every
 			// burst: II-11/70 and SI-59/69 were usable far less often than
 			// the old lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
 			e.equalCounts[lanes[0]].offBeam++
-			return
+			return burstRoute{how: "off_beam"}
 		}
 		e.equalCounts[lanes[0]].sole++
 		e.scorePeriods(lanes[0], f)
-		e.feedLaneBurst(lanes[0], f, activeAircraft)
-		return
+		feed(lanes[0], "sole")
+		return route
 	}
 	var claimed, unsynced []*radarLane
 	for _, lane := range lanes {
@@ -139,19 +157,46 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 	switch {
 	case len(claimed) == 1:
 		claimed[0].gated++
-		e.feedLaneBurst(claimed[0], f, activeAircraft)
+		feed(claimed[0], "gated")
 	case len(claimed) > 1:
 		// Two synced radars could have lit it: neither is sure.
+		return burstRoute{how: "ambiguous"}
 	case !located:
 		for _, lane := range unsynced {
 			e.equalCounts[lane].unlocated++
 		}
+		return burstRoute{how: "unlocated"}
+	case len(unsynced) == 0:
+		return burstRoute{how: "unclaimed"} // every lane usable, none lit it
 	default:
 		for _, lane := range unsynced {
 			lane.seeded++
-			e.feedLaneBurst(lane, f, activeAircraft)
+			feed(lane, "seeded")
 		}
 	}
+	return route
+}
+
+// laneResidual is how far an aircraft at a fresh position was from where a
+// lane's beam pointed when its burst arrived: its bearing from the radar minus
+// the predicted beam, in (-180, 180] degrees. Nil without a fresh position or
+// a phase.
+func laneResidual(lane *radarLane, position iid.PositionSnapshot, arrivalUS float64) *float32 {
+	if !position.Present || !position.Fresh {
+		return nil
+	}
+	periodS, epochUS, offsetDeg, _, ok := lane.state.BeamPhase()
+	if !ok {
+		return nil
+	}
+	bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, position.Lat, position.Lon)
+	predicted := offsetDeg + 360*(arrivalUS-epochUS)/(periodS*1e6)
+	r := math.Remainder(bearing-predicted, 360)
+	if r == -180 {
+		r = 180
+	}
+	v := float32(r)
+	return &v
 }
 
 // onLaneBeam says whether a burst's aircraft, at a fresh position, is within

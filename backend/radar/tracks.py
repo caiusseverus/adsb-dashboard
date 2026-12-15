@@ -124,6 +124,8 @@ def _radar_sync(message: dict) -> dict:
     return {
         "ts": ts, "main": bool(message.get("m")), "present": bool(message.get("sp")),
         "usable": bool(message.get("su")), "holdover": bool(message.get("ho")), "period_s": period,
+        # Why it is not usable (the worker's laneUnusableReason), when it is not; None from older workers.
+        "not_usable": None if message.get("su") else (message.get("nu") or None),
         # beam bearing = 360 * (t - phase_epoch_us) / period + phase_offset_deg, clockwise, on the arrival clock
         "phase_epoch_us": optional("pe"), "phase_offset_deg": optional("po"),
         "quality": optional("q"), "jitter_deg": optional("j"), "residual_deg": optional("re"),

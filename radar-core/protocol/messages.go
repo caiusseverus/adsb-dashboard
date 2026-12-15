@@ -106,6 +106,26 @@ type BurstFired struct {
 	PosAgeS            *float32 `codec:"pa"`
 	DominantFamily     bool     `codec:"df"`
 	FamilyEligibility  string   `codec:"fe"`
+	// Route is how the code's radar lanes took the burst (stage 4b-1 of
+	// retiring the code-level sync): "sorted" (pulse pattern), "sole" (the
+	// code's only lane), "gated" (one usable lane's beam), "seeded" (every lane
+	// not usable), or, fed to none: "other" (an unlisted radar's pattern),
+	// "off_beam", "unlocated", "ambiguous" (two usable beams), "unclaimed".
+	// Empty when the code has no lanes.
+	Route string      `codec:"rt,omitempty"`
+	Lanes []BurstLane `codec:"ln,omitempty"` // the lanes fed, with the burst's miss against each
+}
+
+// BurstLane is one radar lane a burst was fed to, and how far the aircraft
+// was from where that lane's beam pointed when the burst arrived, judged
+// before the burst updated the lane.
+type BurstLane struct {
+	RadarID int64 `codec:"ri"`
+	// ResidualDeg is the aircraft's bearing from the radar minus the lane's
+	// predicted beam, in (-180, 180]; absent without a phase or a fresh
+	// position.
+	ResidualDeg *float32 `codec:"r,omitempty"`
+	Usable      bool     `codec:"u,omitempty"` // the lane's sync was usable then
 }
 
 // BurstFiredBatch wraps already-normalised BurstFired events to reduce
@@ -153,6 +173,9 @@ type FrameReady struct {
 	RefPositionSourceTS float64            `codec:"rpts"`
 	Observations        []FrameObservation `codec:"obs"`
 	Quality             string             `codec:"q"`
+	// RadarID is the radar whose lane closed the frame; 0 for the code's own
+	// state (stage 4b-1).
+	RadarID int64 `codec:"ri,omitempty"`
 }
 
 // OperationalIIDState is the small, versioned operational contract authored by
@@ -548,6 +571,7 @@ type RadarSync struct {
 	Main           bool     `codec:"m"`
 	Present        bool     `codec:"sp"`
 	Usable         bool     `codec:"su"`
+	NotUsable      string   `codec:"nu,omitempty"` // why not, when Usable is false (laneUnusableReason)
 	Holdover       bool     `codec:"ho"`
 	PeriodS        *float64 `codec:"p,omitempty"`
 	PhaseEpochUS   *float64 `codec:"pe,omitempty"`
@@ -559,7 +583,7 @@ type RadarSync struct {
 	RejectedFrames uint16   `codec:"nr"`
 	RefICAO        *uint32  `codec:"rc,omitempty"`
 	Bursts         uint64   `codec:"b"` // bursts the radar's state holds now
-	Gated          uint64   `codec:"g"` // a lane's: bursts its phase gate gave it since it opened
+	Gated          uint64   `codec:"g"` // bursts placed to the lane since it opened: by pattern, as the only lane, or by phase
 	Seeded         uint64   `codec:"sd"`
 	At             float64  `codec:"ts"` // unix seconds
 }

@@ -115,7 +115,11 @@ class RadarCoreClient:
     events in the sender loop to ensure freshness.
 
     on_burst_fired: optional callback(dict) called for each received BURST_FIRED.
-    on_frame_ready: optional callback(dict) called for each received FRAME_READY.
+    on_frame_ready: optional callback(dict) called for each received FRAME_READY from a code's own
+      state.
+    on_radar_frame: optional callback(dict) called for each FRAME_READY from a radar's lane (it
+      carries the radar's id, ``ri``). Never passed to on_frame_ready, so that a code's frames and
+      its radars' are not mixed; dropped, and counted, if not set.
       This is a diagnostic projection; Go retains production frame/FM ownership.
     on_snapshot: optional callback(dict) called for each received SNAPSHOT_RESP
       payload so Python can hydrate/reconcile mirrored Go state after reconnect.
@@ -132,6 +136,7 @@ class RadarCoreClient:
         socket_path: str,
         on_burst_fired: Optional[Callable[[dict], None]] = None,
         on_frame_ready: Optional[Callable[[dict], None]] = None,
+        on_radar_frame: Optional[Callable[[dict], None]] = None,
         on_iid_state: Optional[Callable[[dict], None]] = None,
         on_snapshot: Optional[Callable[[dict], None]] = None,
         on_site_fit: Optional[Callable[[dict], None]] = None,
@@ -149,6 +154,7 @@ class RadarCoreClient:
         self._socket_path = socket_path
         self._on_burst_fired = on_burst_fired
         self._on_frame_ready = on_frame_ready
+        self._on_radar_frame = on_radar_frame
         self._on_iid_state = on_iid_state
         self._on_snapshot = on_snapshot
         self._on_site_fit = on_site_fit
@@ -230,6 +236,7 @@ class RadarCoreClient:
         self._burst_fired_batch_handler_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._burst_fired_event_effective_handler_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._frames_received = 0
+        self._radar_frames_received = 0
         self._iid_states_received = 0
         self._callback_errors = 0
         self._connect_attempts = 0
@@ -537,6 +544,7 @@ class RadarCoreClient:
                 "burst_fired_batch_handler_ms": burst_batch_handler_summary,
                 "burst_fired_event_effective_handler_ms": burst_event_effective_handler_summary,
                 "frames_received": self._frames_received,
+                "radar_frames_received": self._radar_frames_received,
                 "iid_states_received": self._iid_states_received,
                 "callback_errors": self._callback_errors,
                 "connect_attempts": self._connect_attempts,
@@ -991,6 +999,17 @@ class RadarCoreClient:
                     with self._stats_lock:
                         self._callback_errors += 1
                     log.debug("RadarCoreClient: IID_STATE callback failed", exc_info=True)
+        elif msg_type == P.MSG_FRAME_READY and d.get("ri"):
+            # A radar lane's frame (stage 4b-1 of retiring the code-level sync).
+            with self._stats_lock:
+                self._radar_frames_received += 1
+            if self._on_radar_frame:
+                try:
+                    self._on_radar_frame(d)
+                except Exception:
+                    with self._stats_lock:
+                        self._callback_errors += 1
+                    log.debug("RadarCoreClient: radar FRAME_READY callback failed", exc_info=True)
         elif msg_type == P.MSG_FRAME_READY:
             with self._stats_lock:
                 self._frames_received += 1

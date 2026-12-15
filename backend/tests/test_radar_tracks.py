@@ -845,15 +845,17 @@ def test_each_radars_sync_is_kept_and_served_while_fresh():
     west.id, east.id = 1, 2
     client = RadarCoreClient("unused", on_radar_sync=tracks.on_radar_sync)
     client._handle_outbound(P.dispatch(msgpack.packb(radar_sync(2, 1000.0))))
-    client._handle_outbound(P.dispatch(msgpack.packb(radar_sync(1, 1000.0, m=True, p=4.023, su=False, j=None, rc=None))))
+    client._handle_outbound(P.dispatch(msgpack.packb(radar_sync(1, 1000.0, m=True, p=4.023, su=False, nu="loose", j=None, rc=None))))
 
     rows = {row["id"]: row["sync"] for row in tracks.snapshot(now=1010.0)}
     assert rows[2] == {
         "ts": 1000.0, "age_s": 10.0, "main": False, "present": True, "usable": True, "holdover": False,
         "period_s": 4.0011, "phase_epoch_us": 1.2e12, "phase_offset_deg": 211.5, "quality": pytest.approx(0.9), "jitter_deg": 1.5, "residual_deg": pytest.approx(0.8),
         "sync_frames": 29, "rejected_frames": 0, "ref_icao": "4869C1", "bursts": 138, "gated": 500, "seeded": 12,
+        "not_usable": None,
     }
     assert rows[1]["main"] and not rows[1]["usable"] and rows[1]["jitter_deg"] is None and rows[1]["ref_icao"] is None
+    assert rows[1]["not_usable"] == "loose", "why a sync is not usable is kept"
     assert all(row["sync"] is None for row in tracks.snapshot(now=1031.0)), "stale once the worker stops sending"
 
     assert tracks.on_radar_sync(radar_sync(2, 1005.0, p=4.0012))
