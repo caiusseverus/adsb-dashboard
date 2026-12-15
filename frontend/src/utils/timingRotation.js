@@ -1,3 +1,5 @@
+import { BURST_GAP_US } from './timingBursts.js'
+
 export function rotationPeriods(rows) {
   const periods = new Map()
   for (const { iid, period_s } of rows) {
@@ -29,7 +31,7 @@ export function repeatReference(events, iid, periodUs, nowUs, preferred) {
 
 // Integrate phase between receiver samples so period refinements affect only
 // future arrivals. The timing epoch and selected radar own this history.
-export function foldArrivals(previous, arrivals, nowUs, windowS, periodUs) {
+export function foldArrivals(previous, arrivals, nowUs, windowS, periodUs, events = [], iid) {
   const start = nowUs - windowS * 1e6
   const anchor = previous?.nowUs ?? nowUs
   const phase = previous?.phase ?? 0
@@ -41,11 +43,27 @@ export function foldArrivals(previous, arrivals, nowUs, windowS, periodUs) {
   for (const [time, point] of previous?.points ?? []) {
     if (time >= start) points.set(time, point)
   }
+  const aircraft = new Map()
+  for (const event of events) {
+    if (event.df === 11 && event.iid === iid && event.icao && event.arrival_us >= start) {
+      aircraft.set(event.arrival_us, event.icao)
+    }
+  }
+  // Lanes are in arrival order. Reuse the first visible point's height
+  // when the start of a burst has already faded out.
+  const last = new Map()
   for (const time of arrivals) {
-    if (time < start || time > nowUs || points.has(time)) continue
-    // Stable vertical spread even for closely spaced arrivals.
+    if (time < start || time > nowUs) continue
+    const prior = points.get(time)
+    const icao = aircraft.get(time) ?? prior?.icao
+    const previousReply = last.get(icao)
     const bits = Math.imul(time ^ (time >>> 16), 0x9e3779b1)
-    points.set(time, { x: phaseAt(time), y: (bits >>> 0) / 4294967296 })
+    const y = previousReply && time - previousReply.time <= BURST_GAP_US
+      ? previousReply.y : prior?.y ?? (bits >>> 0) / 4294967296
+    if (icao) last.set(icao, { time, y })
+    if (!prior || prior.y !== y || prior.icao !== icao) {
+      points.set(time, { x: prior?.x ?? phaseAt(time), y, icao })
+    }
   }
   return { nowUs, phase: phaseAt(nowUs), points }
 }

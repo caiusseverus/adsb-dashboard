@@ -1,4 +1,4 @@
-const BURST_GAP_US = 200_000
+export const BURST_GAP_US = 200_000
 const NEAR_US = 10_000
 const nearbyFormats = new Set([4, 5, 20, 21])
 
@@ -21,7 +21,7 @@ export function spacingMatch(gapsMs, tracks) {
 
 // Work from the unfiltered timing feed. An inferred DF4/5 IID can be 30 s
 // old, so associate by immediate same-aircraft proximity instead.
-export function buildBursts(events, iid, nowUs, windowUs, mixed, tracks) {
+export function buildBursts(events, iid, nowUs, windowUs, mixed, tracks, startUs = events[0]?.arrival_us) {
   const cutoff = nowUs - windowUs
   const byAircraft = new Map()
   for (const event of events) {
@@ -56,7 +56,7 @@ export function buildBursts(events, iid, nowUs, windowUs, mixed, tracks) {
       const end = direct.at(-1).arrival_us
       // A closed burst has a stable start, count and sequence. Skip the
       // truncated left edge of a newly connected stream.
-      if (first.arrival_us - events[0].arrival_us <= BURST_GAP_US) continue
+      if (first.arrival_us - startUs <= BURST_GAP_US) continue
       if (end <= cutoff || nowUs - end <= BURST_GAP_US) continue
       const replies = [...direct]
       for (const candidate of nearby) {
@@ -110,15 +110,34 @@ export const persistenceOptions = [5, 10, 30, 60, 120, 300]
 const historyUs = persistenceOptions.at(-1) * 1e6
 const replyLimit = 60_000
 
+// Seed a newly selected code from all recent replies, even after the
+// shorter message timeline rolls over. Preserve the stream's left edge
+// so the first complete burst isn't mistaken for a truncated one.
+export function retainReplies(previous, incoming, nowUs) {
+  const cutoff = nowUs - historyUs - BURST_GAP_US
+  const replies = incoming.filter(e => e.df === 11 || nearbyFormats.has(e.df))
+  let events = (previous?.events ?? []).concat(replies)
+  if (previous?.events.length && replies.length && replies[0].seq <= previous.events.at(-1).seq) {
+    events = [...new Map(events.map(e => [e.seq, e])).values()].sort((a, b) => a.seq - b.seq)
+  }
+  events = events.filter(e => e.arrival_us >= cutoff).slice(-replyLimit)
+  const startUs = Math.max(cutoff, previous?.startUs ?? incoming[0]?.arrival_us ?? nowUs,
+    events.length === replyLimit ? events[0].arrival_us : -Infinity)
+  return { events, startUs }
+}
+
 // Keep only closed bursts for the selected code. The stream replays overlapping
 // windows, so use the first direct reply's sequence as the identity.
 export function extendBurstHistory(previous, timing, iid) {
-  const { events, epoch, nowUs } = timing
+  const { epoch, nowUs } = timing
   const prior = previous?.epoch === epoch && previous?.iid === iid && previous.nowUs <= nowUs
     ? previous : null
+  const seed = prior ? null : timing.replies
+  const events = seed?.events ?? timing.events
+  const streamStart = seed?.startUs ?? events[0]?.arrival_us ?? nowUs
   const cutoff = nowUs - historyUs
-  let startUs = Math.max(cutoff, Math.min(prior?.startUs ?? nowUs, events[0]?.arrival_us ?? nowUs))
-  const fresh = buildBursts(events, iid, nowUs, historyUs, true, [])
+  let startUs = Math.max(cutoff, Math.min(prior?.startUs ?? nowUs, streamStart))
+  const fresh = buildBursts(events, iid, nowUs, historyUs, true, [], streamStart)
   const combined = new Map()
   for (const burst of prior?.bursts ?? []) {
     if (burst.end > cutoff) combined.set(burst.id, burst)

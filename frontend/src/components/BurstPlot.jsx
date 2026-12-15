@@ -218,7 +218,7 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
       </div>
       <div className={local.details}>
         <div>
-          <p className={styles.iidNote}>{bursts.length ? 'Most frequent reply sequences' : 'Waiting for matching bursts with at least two replies…'}</p>
+          <p className={styles.iidNote}>{bursts.length ? 'Most frequent reply sequences' : 'Waiting for two replies from the same aircraft within 200 ms…'}</p>
           {summary.sequences.map(([sequence, count]) => <div className={local.sequence} key={sequence} title={sequence}>{count} × DF {sequence}</div>)}
         </div>
         <GapHistogram bursts={bursts} />
