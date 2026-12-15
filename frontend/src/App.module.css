@@ -79,10 +79,10 @@
 
 .main {
   flex: 1;
-  padding: 1.25rem 1.5rem;
+  padding: .75rem clamp(.5rem, 1.5vw, 1.5rem);
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: .65rem;
   max-width: 1600px;
   width: 100%;
   margin: 0 auto;
@@ -106,3 +106,33 @@
   .tabs { order: 3; width: 100%; }
   .tab, .tabActive { padding: .55rem .8rem; }
 }
+
+.delayed { color: #e3b341; font-size: 0.85rem; }
+.notice {
+  padding: 0.65rem 1rem;
+  color: #ffda88;
+  background: #302618;
+  border-left: 3px solid #e3b341;
+  border-radius: 4px;
+  font-size: 0.85rem;
+}
+.notice ~ * { opacity: 0.76; }
+
+.diagnostic {
+  min-width: 0;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  background: #161b22;
+}
+.diagnostic > button {
+  width: 100%;
+  text-align: left;
+  padding: .75rem;
+  color: #c9d1d9;
+  font: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+.diagnostic > button:hover { color: #79c0ff; }
+.diagnostic > button span { color: #58a6ff; margin-right: .4rem; }

@@ -1,15 +1,36 @@
 .container {
-  background: #161b22;
-  border: 1px solid #21262d;
-  border-radius: 8px;
-  padding: 1.25rem 1.5rem;
+  padding: .25rem clamp(.5rem, 1.5vw, 1.25rem) 1rem;
+  font-size: .8rem;
+  color: #adbacc;
+  font-variant-numeric: tabular-nums;
 }
-
-.heading {
-  font-size: 0.75rem;
-  color: #484f58;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 500;
-  margin-bottom: 0.75rem;
+.controls, .summary, .axes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .65rem;
+  margin-bottom: .7rem;
 }
+.summary { gap: .3rem 1.25rem; }
+.container b { color: #e6edf3; }
+.container button {
+  background: #10161e;
+  color: #adbacc;
+  font: inherit;
+  cursor: pointer;
+  padding: .35rem .55rem;
+  border: 1px solid #364354;
+  border-radius: .35rem;
+}
+.container button[aria-pressed=true] { background: #203247; color: #e6edf3; border-color: #4d7098; }
+.container button:hover { border-color: #8cc6ff; }
+.container button:disabled { cursor: default; }
+.axes { justify-content: space-between; font-size: .74rem; margin: 0; }
+.tooltip {
+  background: #0d1117;
+  border: 1px solid #405166;
+  padding: .6rem;
+  border-radius: .4rem;
+  font-size: .75rem;
+}
+.container p { margin-top: .45rem; }

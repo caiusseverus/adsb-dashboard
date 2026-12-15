@@ -1,4 +1,5 @@
 .card {
+  overflow-x: auto;
   background: #161b22;
   border: 1px solid #21262d;
   border-top: 3px solid #388bfd;
@@ -6,14 +7,6 @@
   padding: 1rem 1.25rem;
 }
 
-.heading {
-  font-size: 0.7rem;
-  font-weight: 500;
-  color: #484f58;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  margin-bottom: 0.75rem;
-}
 
 .table {
   width: 100%;
@@ -23,7 +16,7 @@
 }
 
 .table th {
-  color: #484f58;
+  color: #a8b2bf;
   font-size: 0.68rem;
   font-weight: 500;
   text-transform: uppercase;
@@ -66,7 +59,7 @@
 
 .residualRange {
   font-size: 0.68rem;
-  color: #484f58;
+  color: #a8b2bf;
   margin-top: 1px;
 }
 
@@ -97,3 +90,4 @@
   padding-left: 0.4rem;
   font-variant-numeric: tabular-nums;
 }
+.note { margin: .5rem .75rem; font-size: 0.8rem; color: #a8b2bf; margin-bottom: 0.6rem; }

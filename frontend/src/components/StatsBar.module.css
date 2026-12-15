@@ -1,16 +1,16 @@
 .bar {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: .4rem;
 }
 
 .card {
   background: #161b22;
   border: 1px solid #21262d;
   border-radius: 8px;
-  padding: 1.25rem 1.5rem;
+  padding: .55rem .15rem;
   text-align: center;
-  border-top: 3px solid transparent;
+  border-top: 2px solid transparent;
   transition: border-color 0.2s;
 }
 
@@ -19,7 +19,7 @@
 .card.purple { border-top-color: #bc8cff; }
 
 .value {
-  font-size: 2.2rem;
+  font-size: clamp(1rem, 1.6vw, 1.45rem);
   font-weight: 700;
   color: #e6edf3;
   font-variant-numeric: tabular-nums;
@@ -29,9 +29,32 @@
 
 .label {
   margin-top: 0.35rem;
-  font-size: 0.75rem;
-  color: #484f58;
+  font-size: 0.69rem;
+  color: #a8b2bf;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.025em;
   font-weight: 500;
 }
+
+.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 1020px) {
+  .bar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .bar { gap: .25rem; }
+  .card { padding: .4rem .1rem; }
+  .label { font-size: .65rem; text-transform: none; line-height: 1.15; letter-spacing: 0; }
+  .value { font-size: .93rem; overflow-wrap: anywhere; }
+}
+
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem 1.1rem;
+  font-size: .77rem;
+  color: #a8b2bf;
+  font-variant-numeric: tabular-nums;
+}
+.metrics:empty { display: none; }
+.metrics b { color: #e6edf3; font-weight: 600; }
