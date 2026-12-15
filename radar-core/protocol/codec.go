@@ -64,9 +64,6 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 	case MsgSnapshotReq:
 		var m SnapshotReq
 		return &m, newDec().Decode(&m)
-	case MsgResetIID:
-		var m ResetIID
-		return &m, newDec().Decode(&m)
 	case MsgBurstFired:
 		var m BurstFired
 		return &m, newDec().Decode(&m)
@@ -75,9 +72,6 @@ func decodeTyped(msgType uint8, payload []byte) (interface{}, error) {
 		return &m, newDec().Decode(&m)
 	case MsgFrameReady:
 		var m FrameReady
-		return &m, newDec().Decode(&m)
-	case MsgIIDState:
-		var m IIDState
 		return &m, newDec().Decode(&m)
 	case MsgSnapshotResp:
 		var m SnapshotResp

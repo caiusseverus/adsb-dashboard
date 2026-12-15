@@ -6,28 +6,24 @@ import (
 )
 
 func TestStoreSnapshotFiltersByIIDAndRetention(t *testing.T) {
-	store := NewStore(8, 8, 8, 60.0)
+	store := NewStore(8, 8, 60.0)
 	now := float64(time.Now().UnixNano()) / float64(time.Second)
 	store.RecordTrackObservation(TrackObservation{IID: 1, ICAO: 0xABCDEF, WallTS: now})
 	store.RecordTrackObservation(TrackObservation{IID: 2, ICAO: 0x123456, WallTS: now})
 	store.RecordEvidenceEvent(EvidenceEvent{IID: 1, ICAO: 0xABCDEF, WallTS: now})
-	store.RecordSweepFrame(SweepFrame{IID: 2, FrameIndex: 7, ExportedAt: now})
 
 	iid := uint8(1)
-	track, evidence, frames := store.Snapshot(&iid)
+	track, evidence := store.Snapshot(&iid)
 	if len(track) != 1 || track[0].IID != 1 {
 		t.Fatalf("unexpected track snapshot: %+v", track)
 	}
 	if len(evidence) != 1 || evidence[0].IID != 1 {
 		t.Fatalf("unexpected evidence snapshot: %+v", evidence)
 	}
-	if len(frames) != 0 {
-		t.Fatalf("unexpected filtered frames: %+v", frames)
-	}
 }
 
 func TestStoreRetainsOrderAcrossTrimAndCompaction(t *testing.T) {
-	store := NewStore(3, 3, 3, 3600.0)
+	store := NewStore(3, 3, 3600.0)
 	now := float64(time.Now().UnixNano()) / float64(time.Second)
 	for i := 0; i < 6; i++ {
 		store.RecordTrackObservation(TrackObservation{
@@ -38,7 +34,7 @@ func TestStoreRetainsOrderAcrossTrimAndCompaction(t *testing.T) {
 		})
 	}
 
-	tracks, _, _ := store.Snapshot(nil)
+	tracks, _ := store.Snapshot(nil)
 	if len(tracks) != 3 {
 		t.Fatalf("track len=%d, want 3", len(tracks))
 	}
@@ -54,7 +50,7 @@ func TestStoreRetainsOrderAcrossTrimAndCompaction(t *testing.T) {
 }
 
 func TestStorePrunesExpiredWithoutDroppingFreshOrder(t *testing.T) {
-	store := NewStore(16, 16, 16, 10.0)
+	store := NewStore(16, 16, 10.0)
 	now := time.Now()
 	oldTS := float64(now.Add(-20*time.Second).UnixNano()) / float64(time.Second)
 	fresh1 := float64(now.Add(-5*time.Second).UnixNano()) / float64(time.Second)
@@ -73,7 +69,7 @@ func TestStorePrunesExpiredWithoutDroppingFreshOrder(t *testing.T) {
 	}
 	store.mu.Unlock()
 
-	tracks, evidence, _ := store.Snapshot(nil)
+	tracks, evidence := store.Snapshot(nil)
 	if len(tracks) != 2 || tracks[0].ICAO != 0xAA0002 || tracks[1].ICAO != 0xAA0003 {
 		t.Fatalf("unexpected pruned tracks: %+v", tracks)
 	}
@@ -83,7 +79,7 @@ func TestStorePrunesExpiredWithoutDroppingFreshOrder(t *testing.T) {
 }
 
 func TestStoreDeepHeadCompactionPreservesNewestWithoutDuplicates(t *testing.T) {
-	store := NewStore(8, 8, 8, 3600.0)
+	store := NewStore(8, 8, 3600.0)
 	now := float64(time.Now().UnixNano()) / float64(time.Second)
 	for i := 0; i < retainedCompactHeadThreshold+32; i++ {
 		store.RecordTrackObservation(TrackObservation{
@@ -94,7 +90,7 @@ func TestStoreDeepHeadCompactionPreservesNewestWithoutDuplicates(t *testing.T) {
 		})
 	}
 
-	tracks, _, _ := store.Snapshot(nil)
+	tracks, _ := store.Snapshot(nil)
 	if len(tracks) != 8 {
 		t.Fatalf("track len=%d want 8", len(tracks))
 	}
@@ -119,7 +115,7 @@ func TestStoreDeepHeadCompactionPreservesNewestWithoutDuplicates(t *testing.T) {
 }
 
 func BenchmarkStoreRecordBurstActivity(b *testing.B) {
-	store := NewStore(4096, 8192, 512, 360.0)
+	store := NewStore(4096, 8192, 360.0)
 	now := float64(time.Now().UnixNano()) / float64(time.Second)
 	track := TrackObservation{
 		IID:                   7,

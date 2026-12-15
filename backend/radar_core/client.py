@@ -13,8 +13,8 @@ over radar events to ensure Go's position cache stays fresh even under heavy
 event load.  This prevents stale_ref_position holdover that blocks refined
 lock eligibility.
 
-Settings and resets wait in their own map, latest value per key, and go out
-before anything else.  They are kept until written, so neither a full event
+Settings wait in their own map, latest value per key, and go out before
+anything else (until 15 Dec 2026 RESET_IID waited there too).  They are kept until written, so neither a full event
 queue nor a lost connection can drop them.  Radar events are only useful while
 fresh: those held through a disconnect are discarded and counted.
 
@@ -68,7 +68,6 @@ _OUTBOUND_TYPE_LABELS = {
     P.MSG_BURST_FIRED: "BURST_FIRED",
     P.MSG_BURST_FIRED_BATCH: "BURST_FIRED_BATCH",
     P.MSG_FRAME_READY: "FRAME_READY",
-    P.MSG_IID_STATE: "IID_STATE",
     P.MSG_SNAPSHOT_RESP: "SNAPSHOT_RESP",
     P.MSG_HEALTH: "HEALTH",
     P.MSG_SITE_FIT: "SITE_FIT",
@@ -137,7 +136,6 @@ class RadarCoreClient:
         on_burst_fired: Optional[Callable[[dict], None]] = None,
         on_frame_ready: Optional[Callable[[dict], None]] = None,
         on_radar_frame: Optional[Callable[[dict], None]] = None,
-        on_iid_state: Optional[Callable[[dict], None]] = None,
         on_snapshot: Optional[Callable[[dict], None]] = None,
         on_site_fit: Optional[Callable[[dict], None]] = None,
         on_radar_fingerprint: Optional[Callable[[dict], None]] = None,
@@ -155,7 +153,6 @@ class RadarCoreClient:
         self._on_burst_fired = on_burst_fired
         self._on_frame_ready = on_frame_ready
         self._on_radar_frame = on_radar_frame
-        self._on_iid_state = on_iid_state
         self._on_snapshot = on_snapshot
         self._on_site_fit = on_site_fit
         self._on_radar_fingerprint = on_radar_fingerprint
@@ -237,7 +234,6 @@ class RadarCoreClient:
         self._burst_fired_event_effective_handler_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._frames_received = 0
         self._radar_frames_received = 0
-        self._iid_states_received = 0
         self._callback_errors = 0
         self._connect_attempts = 0
         self._latest_health: Optional[dict] = None
@@ -359,15 +355,8 @@ class RadarCoreClient:
             self._config_updates_seen_total += 1
             self._config_updates_queued_total += 1
 
-    def send_reset_iid(self, iid: int) -> bool:
-        """Queue an operator-requested RESET_IID; never blocks."""
-        iid = int(iid)
-        with self._pending_control_lock:
-            # The worker would clear these settings anyway.
-            for key in (f"IID_BASE_PERIOD_S:{iid}", f"RESET_IID:{iid}"):
-                self._pending_control.pop(key, None)
-            self._pending_control[f"RESET_IID:{iid}"] = ("reset_iid", iid, time.monotonic())
-        return True
+    # Until 15 Dec 2026 (stage 4b-4e) send_reset_iid queued RESET_IID, which
+    # cleared a code's own sync in the worker. Nothing called it any more.
 
     def _drain_pending_control(self, wfile, generation: int) -> bool:
         """Send waiting settings and resets in order. False if the connection broke."""
@@ -545,7 +534,6 @@ class RadarCoreClient:
                 "burst_fired_event_effective_handler_ms": burst_event_effective_handler_summary,
                 "frames_received": self._frames_received,
                 "radar_frames_received": self._radar_frames_received,
-                "iid_states_received": self._iid_states_received,
                 "callback_errors": self._callback_errors,
                 "connect_attempts": self._connect_attempts,
                 "connected": self._connected.is_set(),
@@ -978,27 +966,8 @@ class RadarCoreClient:
                 "RadarCoreClient: health uptime=%.0fs events_in=%d bursts_fired=%d",
                 d.get("up", 0), d.get("ei", 0), d.get("bf", 0),
             )
-        elif msg_type == P.MSG_IID_STATE:
-            with self._stats_lock:
-                self._iid_states_received += 1
-            operational = d.get("op") if isinstance(d.get("op"), dict) else {}
-            # Shadow-mode comparison logging for Stage 2/3 parity verification.
-            log.debug(
-                "RadarCoreClient: IID_STATE iid=%s status=%s period_s=%s "
-                "usable=%s revision=%s",
-                d.get("i", operational.get("i", "?")),
-                d.get("st", operational.get("st", "?")),
-                d.get("p", operational.get("op")),
-                operational.get("u", d.get("su", False)),
-                d.get("rv", operational.get("rv", 0)),
-            )
-            if self._on_iid_state:
-                try:
-                    self._on_iid_state(d)
-                except Exception:
-                    with self._stats_lock:
-                        self._callback_errors += 1
-                    log.debug("RadarCoreClient: IID_STATE callback failed", exc_info=True)
+        # Until 15 Dec 2026 (stage 4b-4e) IID_STATE, each code's own sync, was
+        # counted and handed to on_iid_state here; the worker no longer sends it.
         elif msg_type == P.MSG_FRAME_READY and d.get("ri"):
             # A radar lane's frame (stage 4b-1 of retiring the code-level sync).
             with self._stats_lock:
@@ -1134,9 +1103,6 @@ class RadarCoreClient:
         elif kind == "config_update":
             _, key, value, _enqueue_mono = item
             return P.config_update(key, value)
-        elif kind == "reset_iid":
-            _, iid, _enqueue_mono = item
-            return P.reset_iid(iid)
         return None
 
     def _sample_event_queue_depth_locked(self) -> None:
@@ -1174,10 +1140,6 @@ class RadarCoreClient:
             age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
             self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
             self._config_updates_sent_total += 1
-        elif kind == "reset_iid":
-            enqueue_mono = float(item[2])
-            age_ms = max(0.0, (time.monotonic() - enqueue_mono) * 1000.0)
-            self._event_enqueue_to_send_age_ms_samples.append(round(age_ms, 3))
 
     def _collect_radar_event_batch(self, first_item: tuple) -> tuple[list[tuple], float]:
         batch_items = [first_item]
@@ -1256,14 +1218,6 @@ class _ReplayCaptureWriter:
                 "at_unix_s": now,
                 "key": key,
                 "value": value,
-                "capture_source": "python_sender",
-            }
-        if kind == "reset_iid":
-            _, iid, _enqueue_mono = item
-            return {
-                "kind": "reset_iid",
-                "at_unix_s": now,
-                "iid": int(iid),
                 "capture_source": "python_sender",
             }
         if kind == "radar_event":

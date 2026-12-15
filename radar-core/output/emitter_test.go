@@ -89,11 +89,10 @@ func TestWriterSendSerializesFrameWrites(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < sendsPerG; i++ {
-				w.SendIIDState(&protocol.IIDState{
-					MsgType:  protocol.MsgIIDState,
-					IID:      uint8(g),
-					Status:   "SINGLE_RADAR",
-					Revision: uint32(g*sendsPerG + i),
+				w.SendRadarSync(&protocol.RadarSync{
+					MsgType: protocol.MsgRadarSync,
+					IID:     uint8(g),
+					RadarID: int64(uint32(g*sendsPerG + i)),
 				})
 			}
 		}()
@@ -110,7 +109,7 @@ func TestWriterSendSerializesFrameWrites(t *testing.T) {
 	}
 }
 
-func TestWriterSnapshotQueueDoesNotBlockIIDStateEnqueue(t *testing.T) {
+func TestWriterSnapshotQueueDoesNotBlockNormalEnqueue(t *testing.T) {
 	w := output.NewWriter()
 	t.Cleanup(w.Close)
 
@@ -135,14 +134,13 @@ func TestWriterSnapshotQueueDoesNotBlockIIDStateEnqueue(t *testing.T) {
 	})
 
 	start := time.Now()
-	w.SendIIDState(&protocol.IIDState{
-		MsgType:  protocol.MsgIIDState,
-		IID:      7,
-		Status:   "SINGLE_RADAR",
-		Revision: 1,
+	w.SendRadarSync(&protocol.RadarSync{
+		MsgType: protocol.MsgRadarSync,
+		IID:     7,
+		RadarID: int64(1),
 	})
 	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
-		t.Fatalf("SendIIDState blocked for %v", elapsed)
+		t.Fatalf("SendRadarSync blocked for %v", elapsed)
 	}
 
 	close(release)
@@ -160,7 +158,7 @@ func TestWriterCoalescesPendingStatusSnapshots(t *testing.T) {
 	conn := &spyConn{blockRelease: release, writeStarted: started}
 	w.SetConn(conn)
 
-	w.SendIIDState(&protocol.IIDState{MsgType: protocol.MsgIIDState, IID: 1, Status: "SINGLE_RADAR", Revision: 1})
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: int64(1)})
 	waitFor(t, time.Second, func() bool {
 		select {
 		case <-started:
@@ -302,7 +300,7 @@ func TestWriterServicesLowPriorityStatusAfterNormalQuota(t *testing.T) {
 	conn := &spyConn{blockRelease: release, writeStarted: started}
 	w.SetConn(conn)
 
-	w.SendIIDState(&protocol.IIDState{MsgType: protocol.MsgIIDState, IID: 1, Status: "SINGLE_RADAR", Revision: 1})
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: int64(1)})
 	waitFor(t, time.Second, func() bool {
 		select {
 		case <-started:
@@ -316,7 +314,7 @@ func TestWriterServicesLowPriorityStatusAfterNormalQuota(t *testing.T) {
 		"snapshot_mode":  "status",
 	}, []uint32{99})
 	for rev := uint32(2); rev <= 80; rev++ {
-		w.SendIIDState(&protocol.IIDState{MsgType: protocol.MsgIIDState, IID: 1, Status: "SINGLE_RADAR", Revision: rev})
+		w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: int64(rev)})
 	}
 	close(release)
 
@@ -330,7 +328,7 @@ func TestWriterServicesLowPriorityStatusAfterNormalQuota(t *testing.T) {
 		switch msg.(type) {
 		case *protocol.SnapshotResp:
 			snapshotIndex = idx
-		case *protocol.IIDState:
+		case *protocol.RadarSync:
 			if snapshotIndex < 0 {
 				normalBeforeSnapshot++
 			}
@@ -358,18 +356,20 @@ func TestWriterServicesLowPriorityStatusAfterNormalQuota(t *testing.T) {
 	}
 }
 
-func TestWriterPreservesIIDStateOrdering(t *testing.T) {
+// Until 15 Dec 2026 (stage 4b-4e) this and the tests near it sent IID_STATE,
+// each code's own sync, which the worker no longer has; RADAR_SYNC, also of
+// normal priority, takes its place.
+func TestWriterPreservesNormalMessageOrdering(t *testing.T) {
 	w := output.NewWriter()
 	t.Cleanup(w.Close)
 	conn := &spyConn{}
 	w.SetConn(conn)
 
 	for rev := uint32(1); rev <= 3; rev++ {
-		w.SendIIDState(&protocol.IIDState{
-			MsgType:  protocol.MsgIIDState,
-			IID:      7,
-			Status:   "SINGLE_RADAR",
-			Revision: rev,
+		w.SendRadarSync(&protocol.RadarSync{
+			MsgType: protocol.MsgRadarSync,
+			IID:     7,
+			RadarID: int64(rev),
 		})
 	}
 
@@ -378,49 +378,19 @@ func TestWriterPreservesIIDStateOrdering(t *testing.T) {
 	})
 	frames := decodeFrames(t, conn.Bytes())
 	for idx, msg := range frames {
-		state, ok := msg.(*protocol.IIDState)
+		state, ok := msg.(*protocol.RadarSync)
 		if !ok {
-			t.Fatalf("frame %d type=%T want *protocol.IIDState", idx, msg)
+			t.Fatalf("frame %d type=%T want *protocol.RadarSync", idx, msg)
 		}
-		want := uint32(idx + 1)
-		if state.Revision != want {
-			t.Fatalf("frame %d revision=%d want %d", idx, state.Revision, want)
+		want := int64(idx + 1)
+		if state.RadarID != want {
+			t.Fatalf("frame %d radar=%d want %d", idx, state.RadarID, want)
 		}
 	}
 }
 
-func TestWriterLabelsIIDStateShapes(t *testing.T) {
-	for _, msg := range []interface{}{
-		&protocol.IIDState{
-			MsgType:  protocol.MsgIIDState,
-			IID:      7,
-			Status:   "SINGLE_RADAR",
-			Revision: 1,
-		},
-		&protocol.OperationalIIDStateMessage{
-			MsgType: protocol.MsgIIDState,
-			Operational: protocol.OperationalIIDState{
-				Version:  "radar_operational_iid_v1",
-				IID:      7,
-				Revision: 2,
-			},
-		},
-	} {
-		w := output.NewWriter()
-		conn := &spyConn{}
-		w.SetConn(conn)
-		w.Send(msg)
-
-		waitFor(t, 2*time.Second, func() bool {
-			return countFrames(t, conn.Bytes()) == 1
-		})
-		stats := messageStatsForTest(t, w.StatsSnapshot(), "IID_STATE")
-		if got := stats["sent_total"].(uint64); got != 1 {
-			t.Fatalf("message %T sent_total=%d want 1", msg, got)
-		}
-		w.Close()
-	}
-}
+// Until 15 Dec 2026 (stage 4b-4e) TestWriterLabelsIIDStateShapes checked that
+// both IID_STATE shapes (full and operational) were counted as IID_STATE.
 
 func TestWriterBatchesBurstFiredBySize(t *testing.T) {
 	w := output.NewWriter()
@@ -490,7 +460,7 @@ func TestWriterFlushesBurstFiredBeforeNonBurst(t *testing.T) {
 
 	w.SendBurstFired(testBurst(1, 10))
 	w.SendBurstFired(testBurst(2, 20))
-	w.SendIIDState(&protocol.IIDState{MsgType: protocol.MsgIIDState, IID: 1, Status: "SINGLE_RADAR", Revision: 1})
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: int64(1)})
 
 	waitFor(t, 2*time.Second, func() bool {
 		return countFrames(t, conn.Bytes()) == 2
@@ -499,8 +469,8 @@ func TestWriterFlushesBurstFiredBeforeNonBurst(t *testing.T) {
 	if _, ok := frames[0].(*protocol.BurstFiredBatch); !ok {
 		t.Fatalf("frame 0 type=%T want *protocol.BurstFiredBatch", frames[0])
 	}
-	if _, ok := frames[1].(*protocol.IIDState); !ok {
-		t.Fatalf("frame 1 type=%T want *protocol.IIDState", frames[1])
+	if _, ok := frames[1].(*protocol.RadarSync); !ok {
+		t.Fatalf("frame 1 type=%T want *protocol.RadarSync", frames[1])
 	}
 }
 
@@ -554,7 +524,7 @@ func TestWriterCloseDropsPendingMessagesCleanly(t *testing.T) {
 	conn := &spyConn{blockRelease: release, writeStarted: started}
 	w.SetConn(conn)
 
-	w.SendIIDState(&protocol.IIDState{MsgType: protocol.MsgIIDState, IID: 1, Status: "SINGLE_RADAR", Revision: 1})
+	w.SendRadarSync(&protocol.RadarSync{MsgType: protocol.MsgRadarSync, IID: 1, RadarID: int64(1)})
 	waitFor(t, time.Second, func() bool {
 		select {
 		case <-started:

@@ -158,24 +158,4 @@ class TestBurstCentroidAgreement:
         assert msg["n"] == 1  # only the first reply was in the burst
         rc.close()
 
-    def test_reset_iid(self, radar_core_proc):
-        rc = RC(radar_core_proc)
-        rc.send(P.config_update("BURST_GAP_US", 200_000.0))  # restore default
-        time.sleep(0.05)
-
-        rc.send_event(0.0,  11, 0xAB)
-        rc.send_event(50.0, 11, 0xAB)
-        rc.send(P.reset_iid(11))
-        time.sleep(0.05)
-
-        # Trigger: only 0xCD may fire, not 0xAB (was reset)
-        rc.send_event(300_000.0, 11, 0xCD)
-
-        rc._sock.settimeout(0.5)
-        try:
-            msg = P.dispatch(P.read_frame(rc._rfile))
-            if msg["t"] == P.MSG_BURST_FIRED:
-                assert msg["c"] != 0xAB, "0xAB burst should have been discarded by reset"
-        except TimeoutError:
-            pass  # no burst — reset worked
-        rc.close()
+    # Until 15 Dec 2026 (stage 4b-4e) test_reset_iid tested RESET_IID or IID_STATE, which went with each code's own sync.

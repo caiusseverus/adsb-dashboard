@@ -22,7 +22,7 @@ type Handlers struct {
 	OnPositionUpdate func(msg *protocol.PositionUpdate)
 	OnConfigUpdate   func(msg *protocol.ConfigUpdate)
 	OnSnapshotReq    func(msg *protocol.SnapshotReq)
-	OnResetIID       func(msg *protocol.ResetIID)
+	// OnResetIID (RESET_IID) went on 15 Dec 2026 with each code's own sync.
 }
 
 // Listener accepts connections on a Unix socket and dispatches messages.
@@ -226,10 +226,6 @@ func (l *Listener) dispatch(msg interface{}) {
 	case *protocol.SnapshotReq:
 		if l.handlers.OnSnapshotReq != nil {
 			l.handlers.OnSnapshotReq(m)
-		}
-	case *protocol.ResetIID:
-		if l.handlers.OnResetIID != nil {
-			l.handlers.OnResetIID(m)
 		}
 	}
 }

@@ -50,23 +50,6 @@ func (b *retainedBuffer[T]) snapshot(filter func(T) bool) []T {
 	return out
 }
 
-func (b *retainedBuffer[T]) retain(filter func(T) bool) {
-	active := b.entries[b.head:]
-	if len(active) == 0 {
-		b.entries = b.entries[:0]
-		b.head = 0
-		return
-	}
-	dst := b.entries[:0]
-	for _, entry := range active {
-		if filter(entry) {
-			dst = append(dst, entry)
-		}
-	}
-	b.entries = dst
-	b.head = 0
-}
-
 func (b *retainedBuffer[T]) compactIfNeeded() {
 	if b.head <= 0 {
 		return
@@ -89,18 +72,18 @@ type Store struct {
 	mu          sync.Mutex
 	track       retainedBuffer[TrackObservation]
 	evidence    retainedBuffer[EvidenceEvent]
-	sweepFrames retainedBuffer[SweepFrame]
 	maxTrack    int
 	maxEvidence int
-	maxFrames   int
 	retentionS  float64
 }
 
-func NewStore(maxTrack, maxEvidence, maxFrames int, retentionS float64) *Store {
+// NewStore keeps at most maxTrack track observations and maxEvidence evidence
+// events, each for retentionS. Until 15 Dec 2026 it also kept each code's
+// sweep frames (maxFrames), and ResetIID cleared one code's entries.
+func NewStore(maxTrack, maxEvidence int, retentionS float64) *Store {
 	return &Store{
 		maxTrack:    maxTrack,
 		maxEvidence: maxEvidence,
-		maxFrames:   maxFrames,
 		retentionS:  retentionS,
 	}
 }
@@ -127,22 +110,7 @@ func (s *Store) RecordBurstActivity(obs TrackObservation, evt EvidenceEvent) {
 	s.evidence.append(evt, s.maxEvidence)
 }
 
-func (s *Store) RecordSweepFrame(frame SweepFrame) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pruneLocked(time.Now())
-	s.sweepFrames.append(frame, s.maxFrames)
-}
-
-func (s *Store) ResetIID(iid uint8) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.track.retain(func(entry TrackObservation) bool { return entry.IID != iid })
-	s.evidence.retain(func(entry EvidenceEvent) bool { return entry.IID != iid })
-	s.sweepFrames.retain(func(entry SweepFrame) bool { return entry.IID != iid })
-}
-
-func (s *Store) Snapshot(targetIID *uint8) ([]TrackObservation, []EvidenceEvent, []SweepFrame) {
+func (s *Store) Snapshot(targetIID *uint8) ([]TrackObservation, []EvidenceEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(time.Now())
@@ -159,10 +127,7 @@ func (s *Store) Snapshot(targetIID *uint8) ([]TrackObservation, []EvidenceEvent,
 	evidence := s.evidence.snapshot(func(entry EvidenceEvent) bool {
 		return filterIID == nil || filterIID(entry.IID)
 	})
-	frames := s.sweepFrames.snapshot(func(entry SweepFrame) bool {
-		return filterIID == nil || filterIID(entry.IID)
-	})
-	return tracks, evidence, frames
+	return tracks, evidence
 }
 
 func (s *Store) pruneLocked(now time.Time) {
@@ -175,8 +140,5 @@ func (s *Store) pruneLocked(now time.Time) {
 	})
 	s.evidence.pruneBefore(cutoff, func(entry EvidenceEvent) int64 {
 		return int64(entry.WallTS * float64(time.Second))
-	})
-	s.sweepFrames.pruneBefore(cutoff, func(entry SweepFrame) int64 {
-		return int64(entry.ExportedAt * float64(time.Second))
 	})
 }

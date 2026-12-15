@@ -993,7 +993,7 @@ func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
 	e.emitBurstFired(fired, &ctx)
 	waitForCompleteFrames(t, conn, 1)
 
-	tracks, evidence, _ := e.exports.Snapshot(nil)
+	tracks, evidence := e.exports.Snapshot(nil)
 	if len(tracks) != 1 || len(evidence) != 1 {
 		t.Fatalf("export lengths tracks=%d evidence=%d", len(tracks), len(evidence))
 	}
@@ -1072,9 +1072,7 @@ func TestBuildFullSnapshotPayloadOmitsHeavyExportsByDefault(t *testing.T) {
 	if _, ok := payload["evidence_events"]; ok {
 		t.Fatal("default full snapshot unexpectedly included evidence_events")
 	}
-	if _, ok := payload["sweep_frames"]; ok {
-		t.Fatal("default full snapshot unexpectedly included sweep_frames")
-	}
+	// sweep_frames (each code's own frames) was checked here until 15 Dec 2026.
 	if _, ok := payload["profile"]; ok {
 		t.Fatal("default full snapshot unexpectedly included full profile")
 	}
@@ -1095,8 +1093,8 @@ func TestBuildFullSnapshotPayloadIncludesHeavyExportsWhenEnabled(t *testing.T) {
 	if _, ok := payload["evidence_events"]; !ok {
 		t.Fatal("full snapshot omitted evidence_events with replay enabled")
 	}
-	if _, ok := payload["sweep_frames"]; !ok {
-		t.Fatal("full snapshot omitted sweep_frames with replay enabled")
+	if _, ok := payload["sweep_frames"]; ok {
+		t.Fatal("sweep_frames went with each code's own frames on 15 Dec 2026")
 	}
 	if _, ok := payload["profile"]; !ok {
 		t.Fatal("full snapshot omitted full profile with profile metrics enabled")
