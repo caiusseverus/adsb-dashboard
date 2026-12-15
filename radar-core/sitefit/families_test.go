@@ -3,6 +3,7 @@ package sitefit
 import (
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"testing"
 )
@@ -174,5 +175,25 @@ func TestSweepsOfSeveralTurnsPlaceAQuietRadar(t *testing.T) {
 	r, ok := Evaluate(sweeps)
 	if !ok || !r.Usable || DistanceKM(r.Fit.Lat, r.Fit.Lon, 51.3, 11.7) > 1 {
 		t.Fatalf("site %.3f %.3f usable %v: %+v", r.Fit.Lat, r.Fit.Lon, r.Usable, r)
+	}
+}
+
+func TestStrictMembersDropBurstsThatLineUpOnlyOnce(t *testing.T) {
+	// One aircraft heard on three turns of a 4 s radar: each burst lines up
+	// with the period twice. Another heard once by it and once, by chance,
+	// 4.01 s later by another radar: each lines up once.
+	const period = 4.0
+	bursts := []BurstTime{
+		{0xA1, 100}, {0xA1, 100 + period}, {0xA1, 100 + 2*period},
+		{0xB2, 200}, {0xB2, 200 + period + 0.01},
+	}
+	family := Family{PeriodS: period, Members: []int{0, 1, 2, 3, 4}}
+	if got := StrictMembers(bursts, family); !slices.Equal(got, []int{0, 1, 2}) {
+		t.Fatalf("strict members %v, want [0 1 2]", got)
+	}
+	// Only members are returned, even if others line up.
+	family.Members = []int{1, 3}
+	if got := StrictMembers(bursts, family); !slices.Equal(got, []int{1}) {
+		t.Fatalf("strict members %v, want [1]", got)
 	}
 }
