@@ -438,22 +438,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 		}
 		e.builders[msg.IID] = b
 	}
-	s, ok := e.states[msg.IID]
-	if !ok {
-		s = iid.NewIIDState(msg.IID)
-		e.states[msg.IID] = s
-	}
-	acc, ok := e.accumulators[msg.IID]
-	if !ok {
-		acc = frame.New(msg.IID, e.writer, e.positions)
-		acc.SetFrameReadyOutputEnabled(rcconfig.Get().FrameReadyOutputEnabled)
-		acc.ObserveStage = e.profiler.Observe
-		acc.OnFrameEmitted = func(frameMsg *protocol.FrameReady) {
-			e.framesEmitted.Add(1)
-			e.recordSweepFrame(frameMsg)
-		}
-		e.accumulators[msg.IID] = acc
-	}
+	// Until 15 Dec 2026 each code also got its own state and accumulator here.
 	e.mapMu.Unlock()
 
 	var sigPtr *float64
@@ -471,7 +456,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 		return
 	}
 	e.profiler.AddCounter("events_with_burst_close_total", 1)
-	e.processFiredBursts(s, b, acc, fired)
+	e.processFiredBursts(msg.IID, b, fired)
 }
 
 // resetTimingLocked drops everything measured on a clock that has stepped back,
@@ -495,76 +480,44 @@ func (e *engine) resetTimingLocked(arrivalUS float64) {
 	for _, acc := range e.accumulators {
 		acc.ResetTiming()
 	}
+	// Each radar's lane too: until 15 Dec 2026 only the code's own state was
+	// reset here, so a lane kept the old timeline after a step back. The caller
+	// holds burstMu, which guards the lanes.
+	for _, lanes := range e.equalLanes {
+		for _, lane := range lanes {
+			lane.state.ResetTiming()
+			lane.acc.ResetTiming()
+		}
+	}
 }
 
+// processFiredBursts routes each closed burst to its code's radar lanes and
+// reports it (BURST_FIRED).
+//
+// Until 15 Dec 2026 (stage 4b-4e) each burst also fed the code's own state and
+// accumulator: the sorter's verdict on whether the code's radar sent it, DF11
+// verification, the code's sync and refinement, and the code's frames. Each
+// radar now syncs on its own lane (equal_lanes.go), and nothing reads the code's.
 func (e *engine) processFiredBursts(
-	s *iid.IIDState,
+	iidNum uint8,
 	b *burst.Builder,
-	acc *frame.Accumulator,
 	fired []burst.FiredBurst,
 ) {
 	e.profiler.AddCounter("bursts_closed_total", uint64(len(fired)))
-	e.profiler.AddBurstFiredIID(s.IID, uint64(len(fired)))
+	e.profiler.AddBurstFiredIID(iidNum, uint64(len(fired)))
 	for i := range fired {
 		f := &fired[i]
 		tBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
-		route := e.routeEqual(s.IID, f, activeAircraft)
-		verdict := burstUnknown
-		if e.sorter != nil {
-			verdict, _ = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
-		}
-		if verdict == burstOther {
-			// Report the burst, but keep it out of everything that follows the radar.
-			e.profiler.AddCounter("bursts_other_radar_total", 1)
-			ctx := e.buildBurstContext(s, f, activeAircraft)
-			ctx.familyEligibility = iid.FamilyIneligible
-			ctx.route = route
-			e.recordObservationExports(f, &ctx)
-			e.emitBurstFired(f, &ctx)
-			e.profiler.Observe("burst_processing", time.Since(tBurst))
-			continue
-		}
-		tAddBurst := time.Now()
-		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
-		e.profiler.Observe("add_burst", time.Since(tAddBurst))
-		ctx := e.buildBurstContext(s, f, activeAircraft)
-		ctx.route = route
-
-		if e.sorter.times(s.IID, verdict, f.CentroidUS) {
-			tDF11 := time.Now()
-			e.maybeObserveDF11Verification(s, f, &ctx)
-			e.profiler.Observe("df11_verification", time.Since(tDF11))
-
-			// Stage 3: advance sync epoch when reference ICAO fires.
-			tSync := time.Now()
-			e.maybeUpdateSync(s, f, &ctx, acc)
-			e.profiler.Observe("sync_update", time.Since(tSync))
-			tResidual := time.Now()
-			e.maybeObserveRefinementResidual(s, f, &ctx)
-			e.profiler.Observe("refinement_residual", time.Since(tResidual))
-		}
-
-		// Stage 4: feed the frame accumulator.
-		tFrame := time.Now()
-		acc.OnBurstContext(
-			f.ICAO,
-			f.CentroidUS,
-			f.NReplies,
-			f.SignalDBFS,
-			s.FrameStateSnapshot(f.ICAO),
-			ctx.position,
-			nil,
-		)
-		e.profiler.Observe("frame_accumulator", time.Since(tFrame))
+		ctx := e.reportContext(f, activeAircraft)
+		ctx.route = e.routeEqual(iidNum, f, activeAircraft)
 		tExport := time.Now()
 		e.recordObservationExports(f, &ctx)
 		e.profiler.Observe("observation_export", time.Since(tExport))
 		tEmit := time.Now()
 		e.emitBurstFired(f, &ctx)
 		e.profiler.Observe("burst_emission", time.Since(tEmit))
-
 		e.profiler.Observe("burst_processing", time.Since(tBurst))
 	}
 }
@@ -576,6 +529,24 @@ func (e *engine) observeFamilyBurst(f *burst.FiredBurst) {
 	}
 	if anchor, ok := e.burstAnchors[f.IID]; ok {
 		e.siteFamilies.observeBurst(f.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received, f.ReplyGapsUS)
+	}
+}
+
+// reportContext gathers what a burst's report (BURST_FIRED) needs. Until 15 Dec
+// 2026 the report took the aircraft's family eligibility from the code's own
+// state; it is now "unknown". Each lane still builds its own context, with its
+// state's family and bearing (buildBurstContext).
+func (e *engine) reportContext(f *burst.FiredBurst, activeAircraft int) burstContext {
+	now := rcclock.Now()
+	cfg := rcconfig.Get()
+	return burstContext{
+		activeAircraft:    activeAircraft,
+		receiverPresent:   cfg.HasReceiver,
+		receiverLat:       cfg.ReceiverLat,
+		receiverLon:       cfg.ReceiverLon,
+		position:          e.positions.SnapshotAt(f.ICAO, now),
+		familyEligibility: iid.FamilyUnknown,
+		wallTS:            float64(now.UnixNano()) / 1e9,
 	}
 }
 
@@ -3101,18 +3072,10 @@ func (e *engine) expireIdleBurstsAt(now time.Time) {
 	type expiryTarget struct {
 		iid     uint8
 		builder *burst.Builder
-		state   *iid.IIDState
-		acc     *frame.Accumulator
 	}
 	targets := make([]expiryTarget, 0, len(e.builders))
 	for iidNum, builder := range e.builders {
-		state := e.states[iidNum]
-		acc := e.accumulators[iidNum]
-		if state != nil && acc != nil {
-			targets = append(targets, expiryTarget{
-				iid: iidNum, builder: builder, state: state, acc: acc,
-			})
-		}
+		targets = append(targets, expiryTarget{iid: iidNum, builder: builder})
 	}
 	e.mapMu.RUnlock()
 
@@ -3132,7 +3095,7 @@ func (e *engine) expireIdleBurstsAt(now time.Time) {
 			continue
 		}
 		e.profiler.AddCounter("idle_bursts_closed_total", uint64(len(fired)))
-		e.processFiredBursts(target.state, target.builder, target.acc, fired)
+		e.processFiredBursts(target.iid, target.builder, fired)
 		if target.builder.ActiveICAOs() == 0 {
 			delete(e.burstAnchors, target.iid)
 		}

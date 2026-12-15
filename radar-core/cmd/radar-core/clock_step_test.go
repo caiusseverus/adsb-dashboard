@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -11,6 +12,11 @@ import (
 
 // steppedRadar plays a radar at (51, 0) sweeping eight aircraft in a ring
 // around it. Its event times run from baseUS, which a test may move.
+//
+// Until 15 Dec 2026 (stage 4b-4e) these tests checked the code's own sync and
+// frames, seeded with IID_VERIFIED_MODEL and IID_FIT_ORIGIN. They now check the
+// radar's lane, from its list (IID_RADARS); only then was it found that a
+// clock step reset the code's timing but not the lanes'.
 type steppedRadar struct {
 	e      *engine
 	clock  *rcclock.Manual
@@ -33,27 +39,25 @@ func newSteppedRadar(t *testing.T, iids ...uint8) []*steppedRadar {
 	t.Cleanup(e.writer.Close)
 	var radars []*steppedRadar
 	for _, iidNum := range iids {
-		e.restoreVerifiedModel(&protocol.ConfigUpdate{
-			Key: "IID_VERIFIED_MODEL:" + string(rune('0'+iidNum)),
-			Value: map[string]interface{}{
-				"base_period_s": steppedPeriodS, "verified_period_s": steppedPeriodS,
-				"lat": 51.0, "lon": 0.0, "cep_m": 100.0, "site_inliers": 18, "site_verified_at": 100.0,
-			},
+		sendConfig(t, e, "IID_RADARS:"+strconv.Itoa(int(iidNum)), map[string]interface{}{
+			"radars": []interface{}{map[string]interface{}{
+				"id": int(iidNum), "period_s": steppedPeriodS, "lat": 51.0, "lon": 0.0, "source": "pin",
+			}},
 		})
-		if e.states[iidNum] == nil {
-			t.Fatal("model not restored")
+		if len(e.equalLanes[iidNum]) != 1 {
+			t.Fatal("no lane for the listed radar")
 		}
-		sendConfig(t, e, "IID_FIT_ORIGIN:"+string(rune('0'+iidNum)), map[string]interface{}{
-			"lat": 51.0, "lon": 0.0, "period_s": steppedPeriodS,
-		})
 		radars = append(radars, &steppedRadar{e: e, clock: clock, iid: iidNum, baseUS: 1000e6})
 	}
 	return radars
 }
 
-// run plays sweeps and returns how many frames they produced.
+// lane is the radar's lane.
+func (r *steppedRadar) lane() *radarLane { return r.e.equalLanes[r.iid][0] }
+
+// run plays sweeps and returns how many frames its lane produced.
 func (r *steppedRadar) run(sweeps int) int {
-	before := r.e.framesEmitted.Load()
+	before := r.lane().frames
 	for range sweeps {
 		for a := range steppedAircraft {
 			bearing := (float64(a) + 0.5) * 2 * math.Pi / steppedAircraft
@@ -70,9 +74,9 @@ func (r *steppedRadar) run(sweeps int) int {
 			r.clock.Advance(time.Duration(steppedPeriodS*1e6) * time.Microsecond / steppedAircraft)
 		}
 		r.sweep++
-		r.e.analyseAllIIDs()
+		r.e.analyseEqualLanes(rcclock.Now())
 	}
-	return int(r.e.framesEmitted.Load() - before)
+	return int(r.lane().frames - before)
 }
 
 func TestFramesResumeAfterClockStepsBack(t *testing.T) {
@@ -81,8 +85,9 @@ func TestFramesResumeAfterClockStepsBack(t *testing.T) {
 	if got := r.run(40); got != 40 {
 		t.Fatalf("steady radar gave %d frames in 40 sweeps", got)
 	}
-	if !r.e.states[7].EmissionSnapshot().VerifiedPopulationPhase {
-		t.Fatal("phase not verified before the step")
+	// A lane's sync is judged usable rather than verified, as the code's was.
+	if !laneUsable(r.lane().state) {
+		t.Fatalf("sync not usable before the step: %s", laneUnusableReason(r.lane().state))
 	}
 
 	r.baseUS -= stepBackUS
@@ -92,22 +97,24 @@ func TestFramesResumeAfterClockStepsBack(t *testing.T) {
 	if got := r.run(20); got != 20 {
 		t.Errorf("%d frames in the next 20 sweeps, want 20", got)
 	}
-	state := r.e.states[7]
-	snap := state.EmissionSnapshot()
-	if !snap.VerifiedPopulationPhase {
-		t.Error("phase not verified again after the step")
+	state := r.lane().state
+	if !laneUsable(state) {
+		t.Errorf("sync not usable again after the step: %s", laneUnusableReason(state))
+	}
+	_, epochUS, offsetDeg, _, ok := state.BeamPhase()
+	if !ok {
+		t.Fatal("no beam phase after the step")
 	}
 	// The radar points north at each whole period after baseUS.
-	err := math.Mod(snap.SyncPhaseOffsetDeg-360*(snap.SyncPhaseEpochUS-r.baseUS)/1e6/steppedPeriodS, 360)
+	err := math.Mod(offsetDeg-360*(epochUS-r.baseUS)/1e6/steppedPeriodS, 360)
 	if err = math.Abs(math.Remainder(err, 360)); err > 3 {
 		t.Errorf("phase %.1f deg out after the step", err)
 	}
 	if got := state.FrameStateSnapshot(1).PeriodS; math.Abs(got-steppedPeriodS) > 1e-3 {
 		t.Errorf("period became %v", got)
 	}
-	if r.e.beamOrigin(state, rcclock.UnixSeconds()).Generation == 0 {
-		t.Error("site lost")
-	}
+	// Until 15 Dec 2026 the code's site (beamOrigin) was checked here too; a
+	// lane's place comes from the radar list and is not touched by a step.
 }
 
 // All radars share the receiver's clock, so one that was silent at the step
@@ -131,14 +138,14 @@ func TestQuietRadarRecoversFromClockStep(t *testing.T) {
 func TestLateEventsKeepTimingState(t *testing.T) {
 	r := newSteppedRadar(t, 7)[0]
 	r.run(20)
-	records := r.e.states[7].BurstRecordCount()
+	records := r.lane().state.BurstRecordCount()
 	last := r.baseUS + float64(r.sweep)*steppedPeriodS*1e6
 	for _, lateUS := range []float64{2e3, 1e6, 12e6, 29e6} {
 		r.e.onRadarEvent(&protocol.RadarEvent{
 			MsgType: protocol.MsgRadarEvent, IID: 7, ICAO: 0xB00001, ArrivalUS: last - lateUS,
 		})
 	}
-	if got := r.e.states[7].BurstRecordCount(); got < records {
+	if got := r.lane().state.BurstRecordCount(); got < records {
 		t.Fatalf("late events cut burst records from %d to %d", records, got)
 	}
 	if got := r.run(20); got != 20 {

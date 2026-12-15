@@ -145,7 +145,10 @@ func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
 	}
 }
 
-func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
+// Until 15 Dec 2026 (stage 4b-4e) the code's own sync was logged beside its
+// lanes, as radar 0, for comparison; it is no longer fed, so nothing is logged
+// for it.
+func TestEachLanesSyncIsLogged(t *testing.T) {
 	e := playTwoRadars(t, 300, true)
 	path := filepath.Join(t.TempDir(), "site-fit.ndjson")
 	e.siteFamilies = newFamilyShadow(path, "1", nil)
@@ -174,9 +177,10 @@ func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
 	if len(lanes) != 2 || lanes[1].Bursts == 0 || lanes[2].Bursts == 0 {
 		t.Fatalf("want both radars: %+v", lanes)
 	}
-	if len(own) != 1 || own[0].IID != 7 || own[0].Radar != 0 || !own[0].Sync || own[0].SyncPeriodS == nil ||
-		math.Abs(*own[0].SyncPeriodS-laneMain.periodS) > 0.002 {
-		t.Fatalf("want the code's own sync logged beside its lanes, as radar 0: %+v", own)
+	for _, r := range own {
+		if r.Sync {
+			t.Fatalf("the code's own state should no longer sync: %+v", r)
+		}
 	}
 }
 

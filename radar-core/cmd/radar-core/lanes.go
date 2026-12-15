@@ -73,8 +73,8 @@ func (e *engine) newLane(iidNum uint8, radar listedRadar) *radarLane {
 	return lane
 }
 
-// feedLaneBurst runs a burst through a lane, as processFiredBursts runs the
-// code's own bursts, without sending anything. The caller holds burstMu.
+// feedLaneBurst runs a burst through a lane, as processFiredBursts ran the
+// code's own bursts until 15 Dec 2026, without sending anything. The caller holds burstMu.
 func (e *engine) feedLaneBurst(lane *radarLane, f *burst.FiredBurst, activeAircraft int) {
 	lane.bursts++
 	s := lane.state
