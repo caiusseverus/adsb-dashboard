@@ -368,6 +368,7 @@ type laneRecord struct {
 	Sorted         uint64             `json:"sorted,omitempty"`      // equal lanes: of bursts, by pulse pattern
 	Sole           uint64             `json:"sole,omitempty"`        // equal lanes: of bursts, as the code's only lane
 	OffBeam        uint64             `json:"off_beam,omitempty"`    // equal lanes: not given to the code's only lane, off its beam
+	Unlocated      uint64             `json:"unlocated,omitempty"`   // equal lanes: not seeded (nor given to an unusable only lane), no fresh position
 	Timing         bool               `json:"timing,omitempty"`      // equal lanes: the radar the code's own sync follows today
 	Periods        *periodScores      `json:"periods,omitempty"`     // equal lanes: the minute's period smoothing scores
 	Disciplined    *disciplinedScores `json:"disciplined,omitempty"` // equal lanes: the minute's disciplined-model scores
