@@ -10,20 +10,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import json as _json
 from typing import Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from .codes import summarise_codes
 from .tracks import Pin
-from .sweep import (
-    PRIMARY_CONFIDENCE_TARGET,
-    SECONDARY_CONFIDENCE_TARGET,
-    _compatible_verified_period,
-    _confidence_from_support,
-    detect_bursts,
-)
 from .radar_position import (
     get_authoritative_radar_position,
 )
@@ -131,38 +123,6 @@ async def _persist_model(iid: int) -> None:
 
 
 
-def build_iid_rotation_payload(state: "RadarState" | None, iid: int) -> dict:
-    """Build the reinforced rotation-model payload for one IID."""
-    if state is None:
-        return {"iid": iid, "status": "INSUFFICIENT_DATA"}
-
-    model = state.get_rotation_model(iid)
-    if model is None or model.rotation_model is None:
-        return {"iid": iid, "status": "INSUFFICIENT_DATA"}
-
-    rm = model.rotation_model
-    primary_confidence = _confidence_from_support(model.primary_support_count, PRIMARY_CONFIDENCE_TARGET)
-    return {
-        "iid": iid,
-        "status": model.status,
-        "primary_readiness": _readiness_from_confidence(primary_confidence, model.period_s),
-        "period_s": model.period_s,
-        "secondary_period_s": None,
-        "period_std_s": model.period_std_s,
-        "rpm": model.rpm,
-        "dominant_period_s": model.period_s,
-        "n_icaos_qualifying": rm.n_qualifying,
-        "n_harmonic": rm.n_harmonic,
-        "n_residual": rm.n_residual,
-        "current_status": rm.status,
-        "current_period_s": rm.dominant_period_s,
-        "current_secondary_period_s": None,
-        "primary_support_count": model.primary_support_count,
-        "secondary_support_count": 0,
-        "primary_confidence": primary_confidence,
-        "secondary_confidence": 0.0,
-        "last_updated": rm.last_updated,
-    }
 
 
 
@@ -209,40 +169,6 @@ def _remove_matched_centroids(centroids_us: list[int], matched_us: list[int]) ->
     return remaining
 
 
-def _build_family_series(
-    arrivals_us: list[int],
-    primary_period_s: float | None,
-    primary_entry: dict | None,
-) -> list[dict]:
-    """Split one ICAO's bursts into primary/residual series for the Stage 1 visual."""
-    bursts = detect_bursts(arrivals_us)
-    centroids_us = [burst["centroid_us"] for burst in bursts]
-    if not centroids_us:
-        return []
-
-    remaining = centroids_us
-    series: list[dict] = []
-
-    primary_sequence = _pick_family_sequence(remaining, primary_period_s)
-    if primary_sequence:
-        primary_multiplier = int((primary_entry or {}).get("multiplier", 1))
-        series.append({
-            "family": "primary_harmonic" if primary_multiplier > 1 else "primary",
-            "arrivals_us": primary_sequence,
-            "multiplier": primary_multiplier,
-            "method": (primary_entry or {}).get("method"),
-        })
-        remaining = _remove_matched_centroids(remaining, primary_sequence)
-
-    if remaining:
-        series.append({
-            "family": "residual",
-            "arrivals_us": remaining,
-            "multiplier": None,
-            "method": None,
-        })
-
-    return series
 
 
 # ---------------------------------------------------------------------------
@@ -305,14 +231,11 @@ async def get_radar_events(
 
 @router.get("/tracks")
 async def get_tracks():
-    """Every radar found by the site fit; several can share an IID. ``timing`` marks the radar each code's timing follows."""
+    """Every radar found by the site fit; several can share an IID. Until 15 Dec 2026 ``timing`` marked
+    the radar each code's timing followed; each radar now has its own sync."""
     if _state is None or _tracks is None:
         return {"tracks": []}
-    rows = _tracks.overview()
-    following = _beam_origins.following() if _beam_origins is not None else {}
-    for row in rows:
-        row["timing"] = row["id"] is not None and following.get(row["iid"]) == row["id"]
-    return {"tracks": rows}
+    return {"tracks": _tracks.overview()}
 
 
 @router.get("/tracks/{track_id}/timing")
@@ -338,14 +261,12 @@ async def get_track(track_id: int):
     detail = _tracks.detail(track_id) if _tracks is not None else None
     if detail is None:
         raise HTTPException(404, "no such radar")
-    following = _beam_origins.following() if _beam_origins is not None else {}
-    detail["timing"] = following.get(detail["iid"]) == track_id
     return detail
 
 
 @router.get("/codes")
 async def get_codes():
-    """One row per code: what it hears, its radars, its timing and its radar search. Polled slowly.
+    """One row per code: what it hears, its radars and their syncs, and its radar search. Polled slowly.
 
     ``search`` is the worker's search as a whole (its pace and the bursts a code needs), or None if
     the worker has not reported it lately.
@@ -354,11 +275,14 @@ async def get_codes():
         return {"codes": [], "search": None}
     radars = (await get_tracks())["tracks"]
     activity = _code_activity.summary() if _code_activity is not None else {}
-    live = build_radar_live_state_payload(_state)["iids"]
+    unresolvable = {
+        iid: model.unresolvable_reason
+        for iid, model in _state.get_all_rotation_models().items() if model.unresolvable_reason
+    }
     search = _search_status.current() if _search_status is not None else None
     codes = (search or {}).get("codes", {})
     overall = None if search is None else {k: v for k, v in search.items() if k != "codes"}
-    return {"codes": summarise_codes(activity, radars, live, codes), "search": overall}
+    return {"codes": summarise_codes(activity, radars, unresolvable, codes), "search": overall}
 
 
 @router.put("/tracks/{track_id}/pin")
@@ -439,205 +363,9 @@ async def clear_iid_unresolvable(iid: int):
 # Lean live-state stream (Stage 7)
 # ---------------------------------------------------------------------------
 
-def build_radar_live_state_payload(state: "RadarState" | None) -> dict:
-    """Build the lean multi-IID live-state payload for /ws/radar/live.
-
-    One entry per active IID: current period, sync health, localiser result.
-    No observation arrays — frontend accumulates rolling history from this stream.
-    """
-    server_ts = time.time()
-    if state is None:
-        return {"type": "radar_live", "server_ts": server_ts, "iids": []}
-
-    models = state.get_all_rotation_models()
-    iids_out = []
-    with state._lock:
-        for iid, model in sorted(models.items()):
-            sync = state._live_sync_states.get(iid)
-            go_sync = state._go_sync_states_by_iid.get(iid)
-            contract = state._go_operational_contract_by_iid.get(iid)
-            retained = _compatible_verified_period(model.period_s, model.verified_period_s)
-            retains_rate = retained is not None and contract is None
-
-            def canonical_sync_value(name: str):
-                if retains_rate:
-                    if name == "effective_period_s":
-                        return retained
-                    if name == "base_period_s":
-                        return model.period_s
-                    if name == "period_delta_s":
-                        return retained - model.period_s
-                    if name == "period_authority":
-                        return "go_refined"
-                    if name == "period_source":
-                        return "go_refined_retained"
-                if contract is not None:
-                    if name == "effective_period_s":
-                        return contract.get("operational_period_s")
-                    if name == "period_delta_s":
-                        period = contract.get("operational_period_s")
-                        base = contract.get("base_period_s")
-                        return period - base if period is not None and base is not None else None
-                    if name in {
-                        "base_period_s", "period_authority", "period_source", "sync_authority", "phase_authority",
-                    }:
-                        return contract.get(name)
-                if sync is not None:
-                    value = getattr(sync, name, None)
-                    if value is not None:
-                        return value
-                return go_sync.get(name) if go_sync is not None else None
-
-            entry: dict = {
-                "iid": iid,
-                "status": model.status,
-                # Compatibility alias: operational clients use sync's canonical fields.
-                "period_s": state.get_authoritative_display_period_s(iid),
-                "period_std_s": state.get_authoritative_display_period_std_s(iid),
-                "rpm": state.get_authoritative_display_rpm(iid),
-                "last_updated": model.last_updated,
-                "ref_icao": model.reference_aircraft.ref_icao if model.reference_aircraft else None,
-                # Localiser best-estimate (manual > FM)
-                "localiser": _authoritative_position(model),
-                # Operator-set labels (slow-changing, needed for IID table)
-                "manual_note": model.manual_note,
-                "unresolvable_reason": model.unresolvable_reason,
-                # Sync health — None when no sync state yet
-                "sync": None,
-            }
-            entry["localiser"]["verified"] = entry["localiser"]["source"] in ("radar", "manual")
-            if sync is not None or go_sync is not None or contract is not None or retained is not None:
-                population_fresh = sync is not None
-                if sync is not None and sync.population_fit_last_observation_ts is not None:
-                    population_fresh = (
-                        server_ts - sync.population_fit_last_observation_ts
-                        <= state._fit_window_s_for_period(sync.period_base_s)
-                    )
-                entry["sync"] = {
-                    "base_period_s": canonical_sync_value("base_period_s"),
-                    "period_delta_s": canonical_sync_value("period_delta_s"),
-                    "effective_period_s": canonical_sync_value("effective_period_s"),
-                    "period_authority": canonical_sync_value("period_authority"),
-                    "period_source": canonical_sync_value("period_source"),
-                    "phase_authority": canonical_sync_value("phase_authority"),
-                    "period_refinement_status": canonical_sync_value("period_refinement_status"),
-                    "sync_authority": canonical_sync_value("sync_authority"),
-                    # Compatibility alias retained for external consumers.
-                    "period_s": (
-                        go_sync.get("period_s")
-                        if go_sync is not None and go_sync.get("period_s") is not None
-                        else (sync.period_s if sync is not None else None)
-                    ),
-                    "period_correction_ppm": sync.period_correction_ppm if sync is not None else None,
-                    "sync_jitter_deg": (
-                        go_sync.get("sync_jitter_deg")
-                        if go_sync is not None and go_sync.get("sync_jitter_deg") is not None
-                        else (sync.sync_jitter_deg if sync is not None else None)
-                    ),
-                    "residual_ema_deg": (
-                        go_sync.get("residual_ema_deg")
-                        if go_sync is not None and go_sync.get("residual_ema_deg") is not None
-                        else (sync.residual_ema_deg if sync is not None else None)
-                    ),
-                    "n_sync_frames": (
-                        go_sync.get("n_sync_frames")
-                        if go_sync is not None
-                        else (sync.n_sync_frames if sync is not None else None)
-                    ),
-                    "n_rejected_frames": (
-                        go_sync.get("n_rejected_frames")
-                        if go_sync is not None
-                        else (sync.n_rejected_frames if sync is not None else None)
-                    ),
-                    "holdover": (
-                        go_sync.get("holdover")
-                        if go_sync is not None
-                        else (sync.holdover if sync is not None else None)
-                    ),
-                    "phase_anchor_icao": sync.phase_anchor_icao if sync is not None else None,
-                    "fit_support_count": sync.n_burst_obs_inliers if population_fresh else None,
-                    "fit_reject_count": sync.n_burst_obs_rejected if population_fresh else None,
-                    "usable": (
-                        go_sync.get("usable")
-                        if go_sync is not None
-                        else (sync.usable if sync is not None else None)
-                    ),
-                    "sync_quality": (
-                        go_sync.get("sync_quality")
-                        if go_sync is not None
-                        else (sync.sync_quality if sync is not None else None)
-                    ),
-                    "period_readiness": canonical_sync_value("period_readiness") or {},
-                    "phase_readiness": canonical_sync_value("phase_readiness") or {},
-                }
-            iids_out.append(entry)
-
-    return {"type": "radar_live", "server_ts": server_ts, "iids": iids_out}
 
 
-def _radar_live_signature(state: "RadarState" | None) -> tuple:
-    """Lightweight change-detection signature across all active IIDs."""
-    if state is None:
-        return ()
-    sig_parts = []
-    with state._lock:
-        for iid, model in state._models.items():
-            sync = state._live_sync_states.get(iid)
-            go_sync = state._go_sync_states_by_iid.get(iid)
-            contract = state._go_operational_contract_by_iid.get(iid) or {}
-            def canonical_sync_value(name: str):
-                if sync is not None:
-                    value = getattr(sync, name, None)
-                    if value is not None:
-                        return value
-                return go_sync.get(name) if go_sync is not None else None
-
-            sig_parts.append((
-                iid,
-                model.period_s,
-                model.verified_period_s,
-                model.last_updated,
-                model.fm_lat, model.fm_lon,
-                # Operator-set fields and status, which the payload carries too
-                model.status, model.manual_lat, model.manual_lon, model.manual_note, model.unresolvable_reason,
-                contract.get("period_source"), contract.get("period_authority"), contract.get("phase_authority"),
-                contract.get("operational_period_s"), contract.get("base_period_s"),
-                go_sync.get("usable") if go_sync is not None else getattr(sync, "usable", None),
-                (
-                    go_sync.get("last_updated")
-                    if go_sync is not None
-                    else getattr(sync, "last_sync_update_ts", None)
-                ),
-                (
-                    go_sync.get("period_s")
-                    if go_sync is not None
-                    else getattr(sync, "period_s", None)
-                ),
-                canonical_sync_value("base_period_s"),
-                canonical_sync_value("period_delta_s"),
-                canonical_sync_value("effective_period_s"),
-                canonical_sync_value("period_authority"),
-                canonical_sync_value("period_refinement_status"),
-                canonical_sync_value("sync_authority"),
-                _json.dumps(canonical_sync_value("period_readiness") or {}, sort_keys=True, separators=(",", ":")),
-                _json.dumps(canonical_sync_value("phase_readiness") or {}, sort_keys=True, separators=(",", ":")),
-                (
-                    go_sync.get("n_sync_frames")
-                    if go_sync is not None
-                    else getattr(sync, "n_sync_frames", None)
-                ),
-                (
-                    go_sync.get("holdover")
-                    if go_sync is not None
-                    else getattr(sync, "holdover", None)
-                ),
-            ))
-    return tuple(sig_parts)
 
 
-@router.get("/live/latest")
-async def get_radar_live_latest():
-    """Current lean live-state snapshot for all active IIDs (initial page load)."""
-    return build_radar_live_state_payload(_state)
 
 

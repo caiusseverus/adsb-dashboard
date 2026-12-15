@@ -45,9 +45,9 @@ def test_quiet_minutes_lower_the_rate_and_old_ones_drop_out():
     assert activity.summary() == {}
 
 
-def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000.0, id=None, spacing=None, sync=None):
+def radar(iid, number, *, confirmed=True, pin=None, last_seen=1000.0, id=None, spacing=None, sync=None):
     return {
-        "id": id, "iid": iid, "number": number, "confirmed": confirmed, "timing": timing,
+        "id": id, "iid": iid, "number": number, "confirmed": confirmed,
         "pin": pin, "last_seen": last_seen, "fingerprint": None if spacing is None else {"spacing_ms": spacing},
         "sync": sync,
     }
@@ -56,19 +56,15 @@ def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000
 def test_each_code_summarises_its_radars_and_their_syncs():
     radars = [
         radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45, sync={"present": True, "usable": False, "holdover": True}),
-        radar(14, 2, id=2, timing=True, pin={"agrees": False}, last_seen=1200.0,
+        radar(14, 2, id=2, pin={"agrees": False}, last_seen=1200.0,
               sync={"present": True, "usable": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0}),
         radar(14, None, confirmed=False, last_seen=1300.0, spacing=2.66),
         radar(20, 1, id=3),
     ]
-    live = [
-        {"iid": 14, "sync": {"usable": True}, "unresolvable_reason": None},
-        {"iid": 20, "sync": {"usable": False, "holdover": True}},
-        {"iid": 33, "sync": None, "unresolvable_reason": "too few replies"},
-    ]
+    unresolvable = {33: "too few replies"}
     activity = {14: {"replies_per_min": 120.0, "aircraft": 9, "last_heard": 5.0}, 41: {"replies_per_min": 1.0, "aircraft": 1, "last_heard": 4.0}}
 
-    rows = {row["iid"]: row for row in summarise_codes(activity, radars, live)}
+    rows = {row["iid"]: row for row in summarise_codes(activity, radars, unresolvable)}
 
     assert list(rows) == [14, 20, 33, 41]
     assert rows[14] == {
@@ -85,7 +81,7 @@ def test_each_code_summarises_its_radars_and_their_syncs():
     assert rows[20]["radar_syncs"] == [  # no sync from the worker
         {"id": 3, "number": 1, "state": "none", "sync_frames": None, "rejected_frames": None, "bursts": None},
     ]
-    # A code has no sync of its own: the code-level state in the live rows is not shown.
+    # A code has no sync of its own.
     assert "timing" not in rows[20] and "timing_follows" not in rows[20] and rows[20]["replies_per_min"] is None
     assert (rows[33]["radar_syncs"], rows[33]["unresolvable_reason"], rows[33]["last_fit"]) == ([], "too few replies", None)
     assert rows[41]["radars"] == 0
@@ -125,7 +121,7 @@ def test_the_routes_serve_a_radar_and_the_codes(monkeypatch):
     for n in range(3):
         tracks.add(14, Fit(1000.0 + n, 4.0, 51.0, 1.0, 1500))
     tracks._tracks[0].id = 7
-    state._models = {14: RadarIID(iid=14)}
+    state._models = {14: RadarIID(iid=14), 52: RadarIID(iid=52, unresolvable_reason="no coherent bursts")}
     activity = CodeActivity(clock)
     activity.add(replies(14, ["a", "b"]))
     clock.t += 60
@@ -135,8 +131,11 @@ def test_the_routes_serve_a_radar_and_the_codes(monkeypatch):
     monkeypatch.setattr(api, "_code_activity", activity)
 
     detail = asyncio.run(api.get_track(7))
-    assert (detail["id"], detail["timing"], len(detail["recent"])) == (7, False, 3)
+    assert (detail["id"], len(detail["recent"])) == (7, 3) and "timing" not in detail
     with pytest.raises(HTTPException):
         asyncio.run(api.get_track(8))
     (code,) = [row for row in asyncio.run(api.get_codes())["codes"] if row["iid"] == 14]
     assert (code["radars"], code["aircraft"], code["replies_per_min"]) == (1, 2, 2.0)
+    # A code marked unresolvable is listed with its reason, from its stored model, even if not heard.
+    marked = {row["iid"]: row for row in asyncio.run(api.get_codes())["codes"]}
+    assert (marked[14]["unresolvable_reason"], marked[52]["unresolvable_reason"]) == (None, "no coherent bursts")

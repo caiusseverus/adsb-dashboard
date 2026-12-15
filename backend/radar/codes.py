@@ -27,25 +27,24 @@ def _radar_sync(radar: dict) -> dict:
 
 
 def summarise_codes(
-    activity: dict[int, dict], radars: list[dict], live_rows: list[dict], search: dict[int, dict] | None = None,
+    activity: dict[int, dict], radars: list[dict], unresolvable: dict[int, str], search: dict[int, dict] | None = None,
 ) -> list[dict]:
-    """Join the reply counts, the radar list, the live rows (for ``unresolvable_reason``) and the
-    radar search's state by code.
+    """Join the reply counts, the radar list, the codes marked unresolvable (code -> reason) and the
+    radar search's state by code. Until 15 Dec 2026 (stage 4b-4b) the reasons came with the code-level
+    live rows, which also added any code with a live sync state of its own.
 
     A code has no sync of its own: each confirmed radar has its own, in ``radar_syncs``, and a code
     with none has nothing to sync to (stage 4 of retiring the code-level sync, 15 Dec 2026; the
     code's own ``timing`` state and ``timing_follows`` went with it)."""
     search = search or {}
-    live = {row["iid"]: row for row in live_rows}
     by_code: dict[int, list[dict]] = {}
     for radar in radars:
         by_code.setdefault(radar["iid"], []).append(radar)
     rows = []
-    for iid in sorted(set(activity) | set(by_code) | set(live) | set(search)):
+    for iid in sorted(set(activity) | set(by_code) | set(unresolvable) | set(search)):
         heard = activity.get(iid, {})
         mine = by_code.get(iid, [])
         confirmed = [radar for radar in mine if radar["confirmed"]]
-        row = live.get(iid, {})
         rows.append({
             "iid": iid,
             "replies_per_min": heard.get("replies_per_min"),
@@ -59,7 +58,7 @@ def summarise_codes(
             # Each confirmed radar's own sync, with the counts behind its state, from the same
             # report, so a badge never joins one poll's state to another's counts.
             "radar_syncs": [_radar_sync(radar) for radar in confirmed],
-            "unresolvable_reason": row.get("unresolvable_reason"),
+            "unresolvable_reason": unresolvable.get(iid),
             "search": search.get(iid),
             # Each confirmed radar's pulse spacing, which tells radars on one code apart.
             "spacings": [

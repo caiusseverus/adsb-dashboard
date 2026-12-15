@@ -705,7 +705,7 @@ def test_radar_lists_reach_the_worker_at_connect(monkeypatch):
     assert [r["id"] for r in configs["IID_RADARS:14"]["radars"]] == [7]
 
 
-def test_the_route_marks_the_radar_each_codes_timing_follows(monkeypatch):
+def test_the_route_no_longer_marks_a_codes_timing_radar(monkeypatch):
     from radar import api
 
     tracks = RadarTracks()
@@ -716,10 +716,11 @@ def test_the_route_marks_the_radar_each_codes_timing_follows(monkeypatch):
     monkeypatch.setattr(api, "_state", type("S", (), {"get_all_rotation_models": lambda self: {}})())
     monkeypatch.setattr(api, "_tracks", tracks)
     monkeypatch.setattr(api, "_beam_origins", None)
-    assert [row["timing"] for row in asyncio.run(api.get_tracks())["tracks"]] == [False, False]
     monkeypatch.setattr(api, "_beam_origins", updates)
     rows = asyncio.run(api.get_tracks())["tracks"]
-    assert {row["id"]: row["timing"] for row in rows} == {1: False, 2: True}
+    assert [row["id"] for row in rows] == [1, 2] and not any("timing" in row for row in rows), \
+        "each radar has its own sync; until 15 Dec 2026 the radar a code's timing followed was marked"
+
     assert updates.following() == {14: 2}
 
 
