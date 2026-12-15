@@ -48,8 +48,20 @@ const (
 	// fits within 5 km of their pin (85 % before) and passed 4 that were
 	// 5-6.5 km off. The residual limit keeps out fits that land on the wrong
 	// radar, seen live at 22-39 ms; right ones were 4-7 ms.
+	//
+	// Raised to 40 ms (2026-12-15). Those wrong fits were code-level fits from
+	// before families split a code's radars by period. Scored on families over
+	// sliding windows at two stations, against both stations' pins: at a station
+	// where most radars turn at 4.61-4.62 s, other radars' bursts sit in each
+	// family and right fits had losses of 20-51 ms, so 20 ms refused right fits;
+	// 40 ms kept 90 % of right families there (79 % at 20 ms) and 93 % here
+	// (92 %), and every fit it newly accepted that has a pin was 0-5.2 km from
+	// it. The share of accepted fits within 5 km of their pin did not change. The
+	// one wrong fit it let through was anticlockwise; Usable now requires a
+	// clockwise fit (no right fit on either station was anticlockwise). At 60 ms
+	// a fit more than 25 km from its pin got through.
 	agreeShare = 0.02
-	widenLossS = 0.020
+	widenLossS = 0.040
 	goodS      = 0.06
 )
 
@@ -385,7 +397,9 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 	r.HalvesKM = DistanceKM(r.FirstHalf.Lat, r.FirstHalf.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon)
 	r.TimingShare = timingShare(sweeps, r.Fit)
 	rxLat, rxLon := sweeps[0].Receiver()
-	r.Usable = withinReach(r.Fit, rxLat, rxLon) &&
+	// Radars turn clockwise (owner decision, 2026-12-10); an anticlockwise fit
+	// is a mirror and never usable.
+	r.Usable = r.Fit.Dir > 0 && withinReach(r.Fit, rxLat, rxLon) &&
 		halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
 	if FarSearch && r.Fit.Dir < 0 {
 		if far := evaluateFar(sweeps); far.Fit.LossS < r.Fit.LossS {

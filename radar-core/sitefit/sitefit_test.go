@@ -115,8 +115,10 @@ func TestEvaluateRecoversSite(t *testing.T) {
 	}{{"clockwise", 1, 0}, {"anticlockwise", -1, 0}, {"wrong-phase arrivals", 1, 0.2}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, ok := Evaluate(synthetic(rand.New(rand.NewSource(1)), 51.3, 11.7, tc.dir, 32, tc.outliers))
-			if !ok || !r.Usable || r.Fit.Dir != tc.dir {
-				t.Fatalf("not usable or wrong direction: %+v", r)
+			// The solver still finds an anticlockwise radar and its direction,
+			// but radars turn clockwise, so such a fit is a mirror: never usable.
+			if !ok || r.Usable != (tc.dir > 0) || r.Fit.Dir != tc.dir {
+				t.Fatalf("wrong usability or direction: %+v", r)
 			}
 			if d := DistanceKM(r.Fit.Lat, r.Fit.Lon, 51.3, 11.7); d > 0.1 {
 				t.Fatalf("site %.3f km out: %+v", d, r.Fit)
@@ -125,6 +127,21 @@ func TestEvaluateRecoversSite(t *testing.T) {
 				t.Fatalf("timing share %.2f", r.TimingShare)
 			}
 		})
+	}
+}
+
+func TestAFitUpTo40msWidensHalvesAndReachesBeyondTheEdge(t *testing.T) {
+	// At a station where most radars share a period, right fits had losses of
+	// 20-51 ms; these were refused at 20 ms (2026-12-15).
+	near := Fit{Lat: rxLat + halfLat + 0.5, Lon: rxLon, LossS: 0.030, AtBound: true, Dir: 1}
+	if !withinReach(near, rxLat, rxLon) {
+		t.Fatal("a 30 ms fit 56 km beyond the edge is within reach")
+	}
+	if !halvesAgree(6, 0.030, 485) {
+		t.Fatal("a 30 ms fit 485 km away may have halves 6 km apart")
+	}
+	if halvesAgree(6, 0.045, 485) {
+		t.Fatal("a 45 ms fit needs halves within 2 km")
 	}
 }
 
@@ -231,7 +248,7 @@ func TestHalvesMayDisagreeMoreForADistantRadar(t *testing.T) {
 		{5.9, 8, 300, true},
 		{7.0, 8, 300, false},
 		{9.0, 8, 500, true},
-		{3.0, 39, 350, false}, // a poor fit is not given the wider limit
+		{3.0, 45, 350, false}, // a poor fit is not given the wider limit (39 ms before the limit rose to 40, 2026-12-15)
 	} {
 		if got := halvesAgree(tc.halves, tc.lossMS/1000, tc.rangeKM); got != tc.agree {
 			t.Errorf("halves %.1f km at %.0f km: got %v", tc.halves, tc.rangeKM, got)
