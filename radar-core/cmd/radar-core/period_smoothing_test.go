@@ -33,7 +33,6 @@ func TestPeriodMediansWaitForHalfTheirWindowAndForgetOldSamples(t *testing.T) {
 }
 
 func TestEqualLanesScoreBurstsWithEachPeriodAndChangeNothing(t *testing.T) {
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	e := playTwoRadars(t, 1500, true)
 	for _, lane := range e.equalLanes[7] {
 		p := e.equalCounts[lane].smoothing

@@ -209,10 +209,7 @@ type engine struct {
 	fitOrigins                 map[uint8]fitOrigin             // guarded by burstMu
 	fitOriginSeq               uint64                          // guarded by burstMu
 	radarLists                 map[uint8][]listedRadar         // per code, from the backend; guarded by burstMu
-	lanes                      map[uint8][]*radarLane          // per code, see lanes.go; guarded by burstMu
 	laneStates                 map[*iid.IIDState]*radarLane    // every lane by its state; guarded by burstMu
-	lanesLogged                time.Time                       // guarded by burstMu
-	equalLanesOn               bool                            // the equal-lane shadow, see equal_lanes.go
 	equalLanes                 map[uint8][]*radarLane          // per code; guarded by burstMu
 	equalCounts                map[*radarLane]*equalLaneCounts // guarded by burstMu
 	equalLogged                time.Time                       // guarded by burstMu
@@ -284,9 +281,7 @@ func newEngine() *engine {
 		siteFamilies:               siteFamilies,
 		fitOrigins:                 map[uint8]fitOrigin{},
 		radarLists:                 map[uint8][]listedRadar{},
-		lanes:                      map[uint8][]*radarLane{},
 		laneStates:                 map[*iid.IIDState]*radarLane{},
-		equalLanesOn:               equalLanesEnabled(),
 		equalLanes:                 map[uint8][]*radarLane{},
 		equalCounts:                map[*radarLane]*equalLaneCounts{},
 		sorter:                     sorter,
@@ -514,15 +509,12 @@ func (e *engine) processFiredBursts(
 		tBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
-		if e.equalLanesOn {
-			e.routeEqual(s.IID, f, activeAircraft)
-		}
-		verdict, matchedPeriodS := burstUnknown, 0.0
+		e.routeEqual(s.IID, f, activeAircraft)
+		verdict := burstUnknown
 		if e.sorter != nil {
-			verdict, matchedPeriodS = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
+			verdict, _ = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
 		}
 		if verdict == burstOther {
-			e.feedLane(s.IID, matchedPeriodS, f, activeAircraft)
 			// Report the burst, but keep it out of everything that follows the radar.
 			e.profiler.AddCounter("bursts_other_radar_total", 1)
 			ctx := e.buildBurstContext(s, f, activeAircraft)
@@ -549,10 +541,6 @@ func (e *engine) processFiredBursts(
 			tResidual := time.Now()
 			e.maybeObserveRefinementResidual(s, f, &ctx)
 			e.profiler.Observe("refinement_residual", time.Since(tResidual))
-		}
-
-		if verdict != burstOurs {
-			e.gateBurst(s, f, &ctx, activeAircraft)
 		}
 
 		// Stage 4: feed the frame accumulator.
@@ -3048,7 +3036,6 @@ func (e *engine) runRotationTicker(stop <-chan struct{}) {
 			return
 		case <-ticker.C:
 			e.analyseAllIIDs()
-			e.analyseLanes(time.Now())
 			e.analyseEqualLanes(time.Now())
 		}
 	}

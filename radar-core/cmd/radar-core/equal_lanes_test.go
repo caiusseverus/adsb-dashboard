@@ -44,7 +44,6 @@ func deref(v *float32) float32 {
 }
 
 func TestEqualLanesSyncEveryRadarOnASharedCode(t *testing.T) {
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	e := playTwoRadars(t, 600, true)
 	if len(e.equalLanes[7]) != 2 {
 		t.Fatalf("want an equal lane for each listed radar, the code's own included: %+v", e.equalLanes[7])
@@ -59,46 +58,46 @@ func TestEqualLanesSyncEveryRadarOnASharedCode(t *testing.T) {
 func TestEqualLanesSyncByPhaseWithoutPulsePatterns(t *testing.T) {
 	// Radars spaced too alike to tell apart: only the phase gate and seeding
 	// can share their bursts out.
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	e := playRadars(t, 900, true, false)
 	equalLaneSynced(t, e, 1, laneMain)
 	equalLaneSynced(t, e, 2, laneOther)
 }
 
-func TestEqualLanesLeaveEverythingElseAsItWas(t *testing.T) {
+func TestLanesLeaveTheCodesOwnSyncAsItWas(t *testing.T) {
+	// The code's own state still runs, for IID_STATE, but no lane feeds it:
+	// with or without a radar list, and so with or without lanes, its sync
+	// and frames are the same; with pulse patterns and without.
 	type out struct {
-		frames, records, emitted, laneBursts uint64
-		sync, laneSync                       [3]float64
+		frames, records, emitted uint64
+		usable                   bool
+		sync                     [3]float64
 	}
 	read := func(e *engine) out {
-		_, _, periodS, epochUS, offset, _, _, _, nFrames, _, _ := e.states[7].SyncProtocolSnapshot()
-		o := out{frames: e.framesEmitted.Load(), records: uint64(e.states[7].BurstRecordCount()), emitted: uint64(nFrames)}
+		_, usable, periodS, epochUS, offset, _, _, _, nFrames, _, _ := e.states[7].SyncProtocolSnapshot()
+		o := out{frames: e.framesEmitted.Load(), records: uint64(e.states[7].BurstRecordCount()), emitted: uint64(nFrames), usable: usable}
 		if periodS != nil {
 			o.sync = [3]float64{*periodS, *epochUS, *offset}
 		}
-		lane := e.lanes[7][0]
-		o.laneBursts = lane.bursts
-		if _, _, p, ep, off, _, _, _, _, _, _ := lane.state.SyncProtocolSnapshot(); p != nil {
-			o.laneSync = [3]float64{*p, *ep, *off}
-		}
 		return o
 	}
-	off := playTwoRadars(t, 300, true)
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
-	on := playTwoRadars(t, 300, true)
-	if len(off.equalLanes) != 0 || len(on.equalLanes[7]) != 2 {
-		t.Fatal("equal lanes only when switched on")
-	}
-	if a, b := read(off), read(on); a != b {
-		t.Fatalf("the code's own sync or its lanes changed with equal lanes:\noff %+v\non  %+v", a, b)
+	for _, patterns := range []bool{true, false} {
+		without := playRadars(t, 300, false, patterns)
+		with := playRadars(t, 300, true, patterns)
+		if len(without.equalLanes) != 0 || len(with.equalLanes[7]) != 2 {
+			t.Fatal("lanes only with a radar list")
+		}
+		if a, b := read(without), read(with); a != b {
+			t.Fatalf("patterns %v: the code's own sync or frames changed with lanes:\nwithout %+v\nwith    %+v", patterns, a, b)
+		}
 	}
 }
 
 func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
-	// As SI-59 and SI-62 on dev (2026-12-14): the code's own period matches
-	// none of its radars. Its one radar's equal lane takes every burst.
+	// As SI-59 and SI-62 on dev (2026-12-14), and codes 75 and 78
+	// (2026-12-13): the code's own period matches none of its radars, so the
+	// code has no place and never syncs, and pulse sorting does not know its
+	// one listed radar. Its one radar's equal lane takes every burst.
 	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
 	t.Cleanup(rcclock.Set(clock))
 	e := newEngine()
@@ -146,8 +145,7 @@ func TestAnEqualLaneSyncsWhereTheCodesOwnPeriodIsStale(t *testing.T) {
 	}
 }
 
-func TestEqualLanesAreLoggedNotSent(t *testing.T) {
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
+func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
 	e := playTwoRadars(t, 300, true)
 	path := filepath.Join(t.TempDir(), "site-fit.ndjson")
 	e.siteFamilies = newFamilyShadow(path, "1", nil)
@@ -157,19 +155,28 @@ func TestEqualLanesAreLoggedNotSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[int64]laneRecord{}
+	lanes := map[int64]laneRecord{}
+	var own []laneRecord
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		var r laneRecord
 		if err := json.Unmarshal([]byte(line), &r); err != nil {
 			t.Fatal(err)
 		}
-		if r.Kind != "equal_lane" {
-			t.Fatalf("only equal lanes logged here: %+v", r)
+		switch r.Kind {
+		case "equal_lane":
+			lanes[r.Radar] = r
+		case "lane":
+			own = append(own, r)
+		default:
+			t.Fatalf("unexpected record: %+v", r)
 		}
-		got[r.Radar] = r
 	}
-	if len(got) != 2 || !got[1].Timing || got[2].Timing || got[1].Bursts == 0 || got[2].Bursts == 0 {
-		t.Fatalf("want both radars, the code's own marked: %+v", got)
+	if len(lanes) != 2 || !lanes[1].Timing || lanes[2].Timing || lanes[1].Bursts == 0 || lanes[2].Bursts == 0 {
+		t.Fatalf("want both radars, the code's timing radar marked: %+v", lanes)
+	}
+	if len(own) != 1 || own[0].IID != 7 || own[0].Radar != 0 || !own[0].Sync || own[0].SyncPeriodS == nil ||
+		math.Abs(*own[0].SyncPeriodS-laneMain.periodS) > 0.002 {
+		t.Fatalf("want the code's own sync logged beside its lanes, as radar 0: %+v", own)
 	}
 }
 
@@ -178,7 +185,6 @@ func TestACodesOnlyEqualLaneKeepsAnUnlistedRadarsBurstsOut(t *testing.T) {
 	// bursts come from another, not yet found. Once the listed radar's lane is
 	// usable, bursts off its beam are left out rather than fed to it.
 	t.Setenv("RADAR_CORE_PULSE_SORTING", "1")
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
 	t.Cleanup(rcclock.Set(clock))
 	e := newEngine()
@@ -235,10 +241,9 @@ func TestACodesOnlyEqualLaneKeepsAnUnlistedRadarsBurstsOut(t *testing.T) {
 func TestEqualLanesSeedOnlyBurstsWithAPosition(t *testing.T) {
 	// As II-2/45 on dev (2026-12-15): a lane not usable was seeded with every
 	// burst no usable lane claimed, those of aircraft with no fresh position
-	// included, 166 a minute against today's 0, and could not get back.
-	// Today's gateBurst seeds nothing without a position; nor do equal lanes,
+	// included, 166 a minute against 0 on the old lanes, and could not get back.
+	// The old gateBurst seeded nothing without a position; nor do equal lanes,
 	// on a shared code or as a code's only lane.
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	clock := rcclock.NewManual(time.Unix(1_800_000_000, 0))
 	t.Cleanup(rcclock.Set(clock))
 	for _, listed := range [][]laneRadar{{laneMain, laneOther}, {laneMain}} {

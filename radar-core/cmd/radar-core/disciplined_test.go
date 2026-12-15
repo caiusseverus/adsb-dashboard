@@ -83,7 +83,6 @@ func TestADisciplinedModelRestartsWhenItLosesTheRadarOrTheClock(t *testing.T) {
 }
 
 func TestEqualLanesRunADisciplinedModelEach(t *testing.T) {
-	t.Setenv("RADAR_CORE_EQUAL_LANES", "1")
 	e := playTwoRadars(t, 1500, true)
 	for _, lane := range e.equalLanes[7] {
 		scores := e.equalCounts[lane].disciplined.take()
