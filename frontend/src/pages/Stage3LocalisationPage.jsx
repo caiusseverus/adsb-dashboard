@@ -375,9 +375,10 @@ export default function Stage3LocalisationPage({ snapshot }) {
         {/* Status strip */}
         <div className={styles.statusStrip}>
           {actionFeedback && <span style={{ color: '#d29922', fontSize: '0.72rem' }}>{actionFeedback}</span>}
-          <span className={`${styles.statusBadge} ${enabled ? styles.enabled : styles.disabled}`}>
+          <span className={`${styles.statusBadge} ${enabled ? styles.enabled : styles.disabled}`} title={enabled ? undefined : status?.off_reason}>
             {enabled ? '● enabled' : '○ disabled'}
           </span>
+          {!enabled && status?.off_reason && <span style={{ fontSize: '0.72rem', color: '#8b949e' }}>{status.off_reason}</span>}
           <span className={styles.statusBadge}>{nCalibrated} calibrated</span>
           <span className={styles.statusBadge}>{nTracks} tracks</span>
           {backlog && <span className={`${styles.statusBadge} ${styles.backlog}`}>⚠ backlog</span>}

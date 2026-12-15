@@ -295,7 +295,16 @@ RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED: bool = _bool("RADAR_SYNC_STAGE8_FAMILY_D
 # ---------------------------------------------------------------------------
 # Stage 3 — aircraft localisation from known radar bearings
 # ---------------------------------------------------------------------------
-STAGE3_ENABLED: bool = _bool("STAGE3_ENABLED", False)
+# Switched off in code on 15 Dec 2026 (owner decision): the localiser reads each code's own sync,
+# frames and place, which are being retired now that every radar syncs on its own lane. It is to
+# be rebuilt on each radar's sync; until then STAGE3_ENABLED in .env is read only to say it is
+# ignored, and the localiser's code is kept.
+STAGE3_REQUESTED: bool = _bool("STAGE3_ENABLED", False)
+STAGE3_ENABLED: bool = False
+STAGE3_OFF_REASON = (
+    "Switched off while the code-level sync it reads is retired; "
+    "it is to be rebuilt on each radar's own sync."
+)
 STAGE3_MIN_CALIBRATION_SAMPLES: int = int(os.getenv("STAGE3_MIN_CALIBRATION_SAMPLES", "10"))
 STAGE3_MIN_RADARS_FOR_FIX: int = int(os.getenv("STAGE3_MIN_RADARS_FOR_FIX", "2"))
 STAGE3_MAX_CEP_M: float = float(os.getenv("STAGE3_MAX_CEP_M", "50000"))
