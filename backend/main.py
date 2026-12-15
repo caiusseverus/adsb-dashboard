@@ -71,6 +71,8 @@ from radar.history import RadarHistory
 from radar.search_status import SearchStatus
 from radar.radar_position import set_radar_place_source
 from radar.tracks import OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
+from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a radar keeps it
+from radar.radar_timing import RadarTiming
 from radar import api as radar_api
 from radar import aircraft_api as radar_aircraft_api
 from radar.aircraft_localiser import AircraftLocaliser
@@ -95,6 +97,7 @@ state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
 track_store = TrackStore()
 event_recorder = EventRecorder(state, stats_db)
 radar_tracks = RadarTracks()
+radar_timing = RadarTiming()  # each radar's own sync history, burst misses and frames, for the radar page
 radar_history = RadarHistory()  # the radar change history, from the radar list once a minute
 code_activity = CodeActivity()  # replies and aircraft per code, for the codes table
 search_status = SearchStatus()  # where the worker's radar search stands on each code
@@ -173,11 +176,30 @@ if config.RADAR_CORE_ENABLED:
         debug_logging=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
     )
+    def _on_burst_fired(event: dict) -> None:
+        # Each radar's misses first: cheap, and kept even if the code-level handling fails.
+        try:
+            radar_timing.on_burst(event)
+        except Exception:
+            log.debug("Radar timing: burst not kept", exc_info=True)
+        radar_state.update_go_burst_fired(event)
+
+    def _on_radar_sync(message: dict) -> bool:
+        accepted = radar_tracks.on_radar_sync(message)
+        if accepted:
+            radar_timing.on_radar_sync(int(message["ri"]), radar_sync_record(message))
+        return accepted
+
     _radar_core_client = RadarCoreClient(
         config.RADAR_CORE_SOCKET,
-        on_burst_fired=radar_state.update_go_burst_fired,
+        on_burst_fired=_on_burst_fired,
         on_frame_ready=(
             radar_state.update_go_frame_ready
+            if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
+            else None
+        ),
+        on_radar_frame=(
+            radar_timing.on_radar_frame
             if config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED
             else None
         ),
@@ -185,7 +207,7 @@ if config.RADAR_CORE_ENABLED:
         on_snapshot=radar_state.update_go_snapshot,
         on_site_fit=radar_tracks.on_site_fit,
         on_radar_fingerprint=radar_tracks.on_fingerprint,
-        on_radar_sync=radar_tracks.on_radar_sync,
+        on_radar_sync=_on_radar_sync,
         on_search_status=search_status.on_search_status,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
@@ -477,6 +499,8 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
         "go_frames_received_by_python": int(client_stats.get("frames_received", 0)),
+        "go_radar_frames_received_by_python": int(client_stats.get("radar_frames_received", 0)),
+        "radar_timing": radar_timing.stats(),
         "position_updates_queued": _radar_core_position_sent,
         "position_updates_skipped": _radar_core_position_skipped,
         "position_updates_forced_refresh": _radar_core_position_forced_refresh,
@@ -1589,7 +1613,9 @@ async def _radar_loop() -> None:
                 # After the save, so new radars have their ids, and after the beam origins,
                 # so the timing each code follows is current.
                 following = beam_origins.following() if beam_origins is not None else {}
-                events = radar_history.observe(await asyncio.to_thread(radar_tracks.overview), following, time.time())
+                overview = await asyncio.to_thread(radar_tracks.overview)
+                radar_timing.prune({row["id"] for row in overview if row["id"] is not None})
+                events = radar_history.observe(overview, following, time.time())
                 await asyncio.to_thread(stats_db.insert_radar_events, events)
                 radar_history.saved(len(events))
                 for event in events:
@@ -1850,6 +1876,7 @@ timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
 radar_api._state = radar_state  # type: ignore[attr-defined]
 radar_api._tracks = radar_tracks
+radar_api._radar_timing = radar_timing
 radar_api._beam_origins = beam_origins
 set_radar_place_source(beam_origins.place if beam_origins is not None else None)
 radar_api._on_pins_changed = _refresh_code_pins

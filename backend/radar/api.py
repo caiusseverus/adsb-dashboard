@@ -33,6 +33,7 @@ from .radar_position import (
 )
 
 if TYPE_CHECKING:
+    from .radar_timing import RadarTiming
     from .activity import CodeActivity
     from .search_status import SearchStatus
     from .sweep import RadarState
@@ -45,6 +46,7 @@ router = APIRouter(prefix="/api/radar", tags=["radar"])
 # Populated by main.py after instantiation
 _state: Optional["RadarState"] = None
 _tracks: Optional["RadarTracks"] = None
+_radar_timing: Optional["RadarTiming"] = None  # each radar's own sync history, misses and frames
 _beam_origins: Optional["OriginUpdates"] = None
 _code_activity: Optional["CodeActivity"] = None
 _search_status: Optional["SearchStatus"] = None
@@ -460,6 +462,23 @@ async def get_tracks():
     for row in rows:
         row["timing"] = row["id"] is not None and following.get(row["iid"]) == row["id"]
     return {"tracks": rows}
+
+
+@router.get("/tracks/{track_id}/timing")
+async def get_track_timing(
+    track_id: int,
+    since_seq: int = Query(0, ge=0),
+    window_s: float = Query(900.0, gt=0, le=900.0),
+    history_s: float = Query(7200.0, gt=0, le=7200.0),
+):
+    """One radar's own timing: its sync history (2 h), the misses of the bursts
+    placed to it against its own beam (after ``since_seq``, within ``window_s``),
+    how they spread, the aircraft they agree best on, and its sweep frames."""
+    if _tracks is None or _radar_timing is None or _tracks.detail(track_id) is None:
+        raise HTTPException(404, "no such radar")
+    return await asyncio.to_thread(
+        _radar_timing.timing, track_id, since_seq=since_seq, window_s=window_s, history_s=history_s,
+    )
 
 
 @router.get("/tracks/{track_id}")
