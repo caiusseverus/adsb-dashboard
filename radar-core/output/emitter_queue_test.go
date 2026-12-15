@@ -72,11 +72,10 @@ func queueTestItem(label string, revision uint32) *queuedItem {
 		priority:   normalPriority,
 		label:      label,
 		enqueuedAt: time.Now(),
-		msg: &protocol.IIDState{
-			MsgType:  protocol.MsgIIDState,
-			IID:      7,
-			Status:   "SINGLE_RADAR",
-			Revision: revision,
+		msg: &protocol.RadarSync{
+			MsgType: protocol.MsgRadarSync,
+			IID:     7,
+			RadarID: int64(revision),
 		},
 	}
 }
@@ -84,10 +83,10 @@ func queueTestItem(label string, revision uint32) *queuedItem {
 func TestItemQueueWrapsInFIFOOrderAndClearsSlots(t *testing.T) {
 	queue := newItemQueue(3)
 	items := []*queuedItem{
-		queueTestItem("IID_STATE", 1),
-		queueTestItem("IID_STATE", 2),
-		queueTestItem("IID_STATE", 3),
-		queueTestItem("IID_STATE", 4),
+		queueTestItem("RADAR_SYNC", 1),
+		queueTestItem("RADAR_SYNC", 2),
+		queueTestItem("RADAR_SYNC", 3),
+		queueTestItem("RADAR_SYNC", 4),
 	}
 	for idx := 0; idx < 3; idx++ {
 		if !queue.Push(items[idx], 100) {
@@ -129,8 +128,8 @@ func TestItemQueueWrapsInFIFOOrderAndClearsSlots(t *testing.T) {
 
 func TestItemQueueMaintainsIncrementalByteEstimate(t *testing.T) {
 	queue := newItemQueue(4)
-	first := queueTestItem("IID_STATE", 1)
-	second := queueTestItem("IID_STATE", 2)
+	first := queueTestItem("RADAR_SYNC", 1)
+	second := queueTestItem("RADAR_SYNC", 2)
 	health := queueTestItem("HEALTH", 3)
 
 	queue.Push(first, 100)
@@ -140,7 +139,7 @@ func TestItemQueueMaintainsIncrementalByteEstimate(t *testing.T) {
 		t.Fatalf("estimated bytes=%d want 240", queue.estimatedBytes)
 	}
 
-	queue.updateFrameBytes("IID_STATE", 100, 120)
+	queue.updateFrameBytes("RADAR_SYNC", 100, 120)
 	if queue.estimatedBytes != 280 {
 		t.Fatalf("updated estimated bytes=%d want 280", queue.estimatedBytes)
 	}
@@ -163,10 +162,9 @@ func TestWriterRingPreservesFullQueueSkipAccounting(t *testing.T) {
 	writer := NewWriter()
 	writer.SetConn(&queueBlockingConn{release: release, started: started})
 
-	writer.SendIIDState(&protocol.IIDState{
-		MsgType: protocol.MsgIIDState,
+	writer.SendRadarSync(&protocol.RadarSync{
+		MsgType: protocol.MsgRadarSync,
 		IID:     7,
-		Status:  "SINGLE_RADAR",
 	})
 	select {
 	case <-started:
@@ -175,11 +173,10 @@ func TestWriterRingPreservesFullQueueSkipAccounting(t *testing.T) {
 	}
 
 	for revision := 1; revision <= normalQueueCap+1; revision++ {
-		writer.SendIIDState(&protocol.IIDState{
-			MsgType:  protocol.MsgIIDState,
-			IID:      7,
-			Status:   "SINGLE_RADAR",
-			Revision: uint32(revision),
+		writer.SendRadarSync(&protocol.RadarSync{
+			MsgType: protocol.MsgRadarSync,
+			IID:     7,
+			RadarID: int64(uint32(revision)),
 		})
 	}
 
@@ -190,7 +187,7 @@ func TestWriterRingPreservesFullQueueSkipAccounting(t *testing.T) {
 		t.Fatalf("normal current=%d want %d", got, normalQueueCap)
 	}
 	messages := stats["messages"].(map[string]interface{})
-	iidStats := messages["IID_STATE"].(map[string]interface{})
+	iidStats := messages["RADAR_SYNC"].(map[string]interface{})
 	if got := iidStats["skipped_total"].(uint64); got != 1 {
 		t.Fatalf("skipped total=%d want 1", got)
 	}
@@ -203,7 +200,7 @@ func BenchmarkItemQueuePushPop(b *testing.B) {
 	for _, depth := range []int{64, 4096} {
 		b.Run(fmt.Sprintf("depth_%d", depth), func(b *testing.B) {
 			queue := newItemQueue(depth)
-			item := queueTestItem("IID_STATE", 1)
+			item := queueTestItem("RADAR_SYNC", 1)
 			for idx := 0; idx < depth-1; idx++ {
 				queue.Push(item, 128)
 			}

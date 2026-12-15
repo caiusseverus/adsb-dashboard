@@ -23,17 +23,17 @@ MSG_RADAR_EVENT      = 1
 MSG_POSITION_UPDATE  = 2
 MSG_CONFIG_UPDATE    = 3
 MSG_SNAPSHOT_REQ     = 4
-MSG_RESET_IID        = 5
+# 5 was RESET_IID, which cleared a code's own sync (until 15 Dec 2026); do not reuse.
 MSG_RADAR_EVENT_BATCH = 6
 
 # Outbound (radar-core → Python)
 MSG_BURST_FIRED   = 10
 MSG_FRAME_READY   = 11
-MSG_IID_STATE     = 12
+# 12 was IID_STATE, each code's own sync (until 15 Dec 2026); do not reuse.
 MSG_SNAPSHOT_RESP = 13
 MSG_HEALTH        = 14
 # 15 and 16 were the retired frame solver's FM_FRAME_RESULT and FM_STATE; do not reuse.
-MSG_MULTI_SYNC_STATE = 17  # per-IID multi-aircraft sync refinement state
+# 17 was MULTI_SYNC_STATE, a code's multi-aircraft sync refinement; the worker no longer sends it.
 MSG_BURST_FIRED_BATCH = 18
 MSG_SITE_FIT          = 19  # one usable site fit of one radar on an IID
 MSG_RADAR_FINGERPRINT = 20  # one radar's pulse spacing and burst shape on an IID
@@ -146,10 +146,6 @@ def snapshot_req(req_id: int, scope: str) -> bytes:
     return encode({"t": MSG_SNAPSHOT_REQ, "r": req_id, "sc": scope})
 
 
-def reset_iid(iid: int) -> bytes:
-    return encode({"t": MSG_RESET_IID, "i": iid})
-
-
 # ---------------------------------------------------------------------------
 # Message decoders — outbound (radar-core → Python)
 # ---------------------------------------------------------------------------
@@ -163,10 +159,6 @@ def decode_frame_ready(d: dict) -> dict:
     return d
 
 
-def decode_iid_state(d: dict) -> dict:
-    return d
-
-
 def decode_health(d: dict) -> dict:
     return d
 
@@ -176,11 +168,11 @@ def dispatch(payload: bytes) -> dict:
     d = decode(payload)
     msg_type = d["t"]
     if msg_type not in (
-        MSG_BURST_FIRED, MSG_BURST_FIRED_BATCH, MSG_FRAME_READY, MSG_IID_STATE,
+        MSG_BURST_FIRED, MSG_BURST_FIRED_BATCH, MSG_FRAME_READY,
         MSG_SNAPSHOT_RESP, MSG_HEALTH,
-        MSG_SITE_FIT, MSG_RADAR_FINGERPRINT, MSG_RADAR_SYNC, MSG_SEARCH_STATUS, MSG_MULTI_SYNC_STATE,
+        MSG_SITE_FIT, MSG_RADAR_FINGERPRINT, MSG_RADAR_SYNC, MSG_SEARCH_STATUS,
         MSG_RADAR_EVENT, MSG_POSITION_UPDATE, MSG_CONFIG_UPDATE,
-        MSG_SNAPSHOT_REQ, MSG_RESET_IID, MSG_RADAR_EVENT_BATCH,
+        MSG_SNAPSHOT_REQ, MSG_RADAR_EVENT_BATCH,
     ):
         raise ValueError(f"unknown message type {msg_type}")
     return d

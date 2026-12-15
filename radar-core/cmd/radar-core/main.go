@@ -223,7 +223,7 @@ func newEngine() *engine {
 	eventHistoryEnabled := envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED")
 	var exportStore *rcexport.Store
 	if residualReplayEnabled || eventHistoryEnabled {
-		exportStore = rcexport.NewStore(4096, 8192, 512, 360.0)
+		exportStore = rcexport.NewStore(4096, 8192, 360.0)
 	}
 	sorter := newBurstSorter(os.Getenv("RADAR_CORE_PULSE_SORTING"))
 	siteFitPath := os.Getenv("RADAR_CORE_SITE_FIT_PATH")
@@ -1206,21 +1206,17 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 		BurstsFired:       payload["bursts_fired"].(uint64),
 		FramesEmitted:     payload["frames_emitted"].(uint64),
 		ActiveIIDs:        payload["active_iids"].(int),
-		IIDs:              nil,
-		SweepFrames:       nil,
 		EvidenceEvents:    nil,
 		TrackObservations: nil,
 		Profile:           nil,
 	}
 	if e.exports != nil && (e.eventHistoryEnabled || e.residualReplayEnabled) {
-		trackObservations, evidenceEvents, sweepFrames := e.exports.Snapshot(targetIID)
-		stableSnapshot.SweepFrames = sweepFrames
+		trackObservations, evidenceEvents := e.exports.Snapshot(targetIID)
 		stableSnapshot.EvidenceEvents = evidenceEvents
 		stableSnapshot.TrackObservations = trackObservations
 		payload["radar_snapshot"] = stableSnapshot
 		payload["track_observations"] = trackObservations
 		payload["evidence_events"] = evidenceEvents
-		payload["sweep_frames"] = sweepFrames
 	}
 	if e.profileMetricsEnabled {
 		stableSnapshot.Profile = e.profiler.Snapshot()

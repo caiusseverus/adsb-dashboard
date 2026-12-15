@@ -371,9 +371,6 @@ func (w *Writer) SendSnapshotResponses(scope string, mode string, payload map[st
 // SendBurstFired is a typed convenience wrapper.
 func (w *Writer) SendBurstFired(msg *protocol.BurstFired) { w.Send(msg) }
 
-// SendIIDState is a typed convenience wrapper.
-func (w *Writer) SendIIDState(msg *protocol.IIDState) { w.Send(msg) }
-
 // SendHealth is a typed convenience wrapper.
 func (w *Writer) SendHealth(msg *protocol.Health) { w.Send(msg) }
 
@@ -1249,10 +1246,6 @@ func messageTypeLabel(msg interface{}) string {
 		return "BURST_FIRED_BATCH"
 	case *protocol.FrameReady:
 		return "FRAME_READY"
-	case *protocol.IIDState:
-		return "IID_STATE"
-	case *protocol.OperationalIIDStateMessage:
-		return "IID_STATE"
 	case *protocol.SnapshotResp:
 		return snapshotMessageLabel(snapshotScopeLabel(typed.Payload))
 	case *protocol.Health:
@@ -1273,8 +1266,6 @@ func messageTypeLabel(msg interface{}) string {
 		return "CONFIG_UPDATE"
 	case *protocol.SnapshotReq:
 		return "SNAPSHOT_REQ"
-	case *protocol.ResetIID:
-		return "RESET_IID"
 	default:
 		return "UNKNOWN"
 	}

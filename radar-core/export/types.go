@@ -8,63 +8,14 @@ type RadarSnapshot struct {
 	BurstsFired       uint64                  `codec:"bursts_fired" json:"bursts_fired"`
 	FramesEmitted     uint64                  `codec:"frames_emitted" json:"frames_emitted"`
 	ActiveIIDs        int                     `codec:"active_iids" json:"active_iids"`
-	IIDs              map[string]IIDSnapshot  `codec:"iids" json:"iids"`
-	SweepFrames       []SweepFrame            `codec:"sweep_frames" json:"sweep_frames"`
 	EvidenceEvents    []EvidenceEvent         `codec:"evidence_events" json:"evidence_events"`
 	TrackObservations []TrackObservation      `codec:"track_observations" json:"track_observations"`
 	Profile           map[string]StageProfile `codec:"profile" json:"profile"`
 }
 
-// IIDSnapshot is the stable compact exported per-IID view.
-type IIDSnapshot struct {
-	IID                 uint8    `codec:"iid" json:"iid"`
-	Status              string   `codec:"status" json:"status"`
-	PeriodS             *float64 `codec:"period_s" json:"period_s"`
-	ReferenceICAO       *uint32  `codec:"reference_icao" json:"reference_icao"`
-	SyncQuality         float64  `codec:"sync_quality" json:"sync_quality"`
-	SyncStateUsable     bool     `codec:"sync_state_usable" json:"sync_state_usable"`
-	SyncStatePresent    bool     `codec:"sync_state_present" json:"sync_state_present"`
-	SyncPeriodS         *float64 `codec:"sync_period_s" json:"sync_period_s"`
-	SyncPhaseEpochUS    *float64 `codec:"sync_phase_epoch_us" json:"sync_phase_epoch_us"`
-	SyncPhaseOffsetDeg  *float64 `codec:"sync_phase_offset_deg" json:"sync_phase_offset_deg"`
-	SyncJitterDeg       *float64 `codec:"sync_jitter_deg" json:"sync_jitter_deg"`
-	SyncResidualEMADeg  *float64 `codec:"sync_residual_ema_deg" json:"sync_residual_ema_deg"`
-	SyncLastResidualDeg *float64 `codec:"sync_last_residual_deg" json:"sync_last_residual_deg"`
-	SyncNFrames         int      `codec:"sync_n_frames" json:"sync_n_frames"`
-	SyncNRejectedFrames int      `codec:"sync_n_rejected_frames" json:"sync_n_rejected_frames"`
-	SyncHoldover        bool     `codec:"sync_holdover" json:"sync_holdover"`
-	SyncLastUpdated     *float64 `codec:"sync_last_updated" json:"sync_last_updated"`
-	RetainedBurstSpan   float64  `codec:"retained_burst_span_s" json:"retained_burst_span_s"`
-}
-
-// SweepFrame is the stable exported frame DTO.
-type SweepFrame struct {
-	IID                 uint8                   `codec:"iid" json:"iid"`
-	FrameIndex          uint32                  `codec:"frame_index" json:"frame_index"`
-	PeriodS             float64                 `codec:"period_s" json:"period_s"`
-	RefICAO             uint32                  `codec:"ref_icao" json:"ref_icao"`
-	RefLat              float64                 `codec:"ref_lat" json:"ref_lat"`
-	RefLon              float64                 `codec:"ref_lon" json:"ref_lon"`
-	RefArrivalUS        float64                 `codec:"ref_arrival_us" json:"ref_arrival_us"`
-	RefPosAgeS          *float32                `codec:"ref_pos_age_s" json:"ref_pos_age_s"`
-	RefInterpolated     bool                    `codec:"ref_interpolated" json:"ref_interpolated"`
-	RefPositionSourceTS float64                 `codec:"ref_position_source_ts" json:"ref_position_source_ts"`
-	Quality             string                  `codec:"quality" json:"quality"`
-	ExportedAt          float64                 `codec:"exported_at" json:"exported_at"`
-	Observations        []SweepFrameObservation `codec:"observations" json:"observations"`
-}
-
-// SweepFrameObservation is one non-reference aircraft within an exported frame.
-type SweepFrameObservation struct {
-	ICAO             uint32  `codec:"icao" json:"icao"`
-	Lat              float64 `codec:"lat" json:"lat"`
-	Lon              float64 `codec:"lon" json:"lon"`
-	ArrivalUS        float64 `codec:"arrival_us" json:"arrival_us"`
-	NReplies         uint8   `codec:"n_replies" json:"n_replies"`
-	PosAgeS          float32 `codec:"position_age_s" json:"position_age_s"`
-	Interpolated     bool    `codec:"interpolated" json:"interpolated"`
-	PositionSourceTS float64 `codec:"position_source_ts" json:"position_source_ts"`
-}
+// Until 15 Dec 2026 (stage 4b-4e) the snapshot also had IIDs (IIDSnapshot, each
+// code's own sync) and SweepFrames (SweepFrame, SweepFrameObservation: the
+// code's own frames). Neither is made any more: each radar's sync is RADAR_SYNC.
 
 // EvidenceEvent is the stable exported compact evidence DTO.
 type EvidenceEvent struct {

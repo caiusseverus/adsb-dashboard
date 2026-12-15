@@ -96,16 +96,7 @@ def test_radar_core_client_uses_one_bidirectional_socket(tmp_path):
         server_thread.join(timeout=1.0)
 
 
-def test_reset_iid_is_queued_and_encoded():
-    client = RadarCoreClient("/tmp/nonexistent-radar-core.sock")
-
-    assert client.send_reset_iid(23) is True
-    [item] = client._pending_control.values()
-    decoded = P.decode(RadarCoreClient._encode_item(item))
-
-    assert item[0] == "reset_iid"
-    assert decoded == {"t": P.MSG_RESET_IID, "i": 23}
-
+# Until 15 Dec 2026 (stage 4b-4e) test_reset_iid_is_queued_and_encoded tested RESET_IID or IID_STATE, which went with each code's own sync.
 
 def test_radar_core_client_handles_burst_fired_batch_in_order():
     callbacks: list[dict] = []
@@ -248,53 +239,7 @@ def test_a_radar_lanes_frame_is_kept_apart_from_its_codes():
     assert len(frames) == 1 and bare.stats()["radar_frames_received"] == 1
 
 
-@pytest.mark.parametrize("op_only", [False, True])
-def test_radar_core_client_iid_state_callback_and_stats(op_only):
-    states: list[dict] = []
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", on_iid_state=states.append)
-
-    legacy_msg = {
-        "t": P.MSG_IID_STATE,
-        "i": 2,
-        "st": "SINGLE_RADAR",
-        "p": 4.0,
-        "sq": 0.9,
-        "sp": True,
-        "su": True,
-        "sps": 4.0,
-        "sep": 12345.0,
-        "sod": 15.0,
-        "sj": 2.5,
-        "sre": 4.0,
-        "slr": 1.5,
-        "snf": 6,
-        "snr": 1,
-        "sh": False,
-        "nb": 10,
-        "lu": 1000.0,
-        "rv": 3,
-    }
-    msg = (
-        {
-            "t": P.MSG_IID_STATE,
-            "op": {
-                "v": "radar_operational_iid_v1",
-                "i": 2,
-                "rv": 3,
-                "st": "SINGLE_RADAR",
-                "op": 4.0,
-                "u": True,
-            },
-        }
-        if op_only else legacy_msg
-    )
-    client._handle_outbound(msg)
-
-    assert states == [msg]
-    stats = client.stats()
-    assert stats["iid_states_received"] == 1
-    assert stats["callback_errors"] == 0
-
+# Until 15 Dec 2026 (stage 4b-4e) test_radar_core_client_iid_state_callback_and_stats tested RESET_IID or IID_STATE, which went with each code's own sync.
 
 def test_radar_core_client_records_snapshot_response_in_stats():
     client = RadarCoreClient("/tmp/unused-radar-core.sock")

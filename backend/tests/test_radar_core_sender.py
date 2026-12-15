@@ -69,10 +69,6 @@ def _config(key, value):
     return {"t": P.MSG_CONFIG_UPDATE, "k": key, "v": value}
 
 
-def _reset(iid):
-    return {"t": P.MSG_RESET_IID, "i": iid}
-
-
 def _events(messages):
     out = []
     for m in messages:
@@ -80,14 +76,18 @@ def _events(messages):
     return [e["a"] for e in out]
 
 
-def test_full_event_queue_cannot_lose_a_setting_or_a_reset(monkeypatch):
+# Until 15 Dec 2026 this also queued a RESET_IID, and the next test a reset
+# with a setting; resets went with each code's own sync.
+def test_full_event_queue_cannot_lose_a_setting(monkeypatch):
     link = _Link(monkeypatch)
     link.client._send_queue = queue.Queue(maxsize=1)
     link.client.send_radar_event(1.0, 7, 0xABCDEF, None)
-    link.client.send_config_update("IID_BASE_PERIOD_S:7", 4.0)
-    assert link.client.send_reset_iid(8) is True
+    link.client.send_config_update("IID_RADARS:7", {"radars": []})
+    link.client.send_config_update("IID_RADARS:8", {"radars": []})
     link.run_until(lambda: len(link.wires[0].messages()) == 3)
-    assert link.wires[0].messages()[:2] == [_config("IID_BASE_PERIOD_S:7", 4.0), _reset(8)]
+    assert link.wires[0].messages()[:2] == [
+        _config("IID_RADARS:7", {"radars": []}), _config("IID_RADARS:8", {"radars": []}),
+    ]
     assert link.client.stats()["config_updates_dropped_total"] == 0
 
 
@@ -99,33 +99,19 @@ def test_only_the_latest_value_of_a_setting_is_sent(monkeypatch):
     assert link.wires[0].messages() == [_config("IID_BASE_PERIOD_S:7", 4.2)]
 
 
-def test_reset_stays_ahead_of_the_period_learned_after_it(monkeypatch):
-    link = _Link(monkeypatch)
-    link.client.send_config_update("IID_BASE_PERIOD_S:7", 4.0)  # learned before the reset, so obsolete
-    link.client.send_config_update("IID_BASE_PERIOD_S:8", 6.0)
-    link.client.send_reset_iid(7)
-    link.client.send_config_update("IID_BASE_PERIOD_S:7", 5.0)
-    link.run_until(lambda: len(link.wires[0].messages()) >= 3)
-    assert link.wires[0].messages() == [
-        _config("IID_BASE_PERIOD_S:8", 6.0), _reset(7), _config("IID_BASE_PERIOD_S:7", 5.0),
+# Until 15 Dec 2026 (stage 4b-4e) test_reset_stays_ahead_of_the_period_learned_after_it tested RESET_IID or IID_STATE, which went with each code's own sync.
+
+def test_settings_are_sent_again_after_a_failed_write(monkeypatch):
+    link = _Link(monkeypatch, _Wire(breaks_on=lambda m: m["t"] == P.MSG_CONFIG_UPDATE))
+    link.client.send_config_update("IID_RADARS:7", {"radars": []})
+    link.client.send_config_update("IID_RADARS:8", {"radars": []})
+    link.run_until(lambda: len(link.wires) > 1 and len(link.wires[1].messages()) == 2)
+    assert link.wires[1].messages() == [
+        _config("IID_RADARS:7", {"radars": []}), _config("IID_RADARS:8", {"radars": []}),
     ]
 
 
-def test_setting_and_reset_are_sent_again_after_a_failed_write(monkeypatch):
-    link = _Link(monkeypatch, _Wire(breaks_on=lambda m: m["t"] in (P.MSG_CONFIG_UPDATE, P.MSG_RESET_IID)))
-    link.client.send_reset_iid(7)
-    link.client.send_config_update("IID_BASE_PERIOD_S:7", 5.0)
-    link.run_until(lambda: len(link.wires) > 1 and len(link.wires[1].messages()) == 2)
-    assert link.wires[1].messages() == [_reset(7), _config("IID_BASE_PERIOD_S:7", 5.0)]
-
-
-def test_waiting_reset_cannot_wipe_the_settings_restored_on_connect(monkeypatch):
-    link = _Link(monkeypatch)
-    link.client.verified_model_configs = lambda: {"IID_VERIFIED_MODEL:7": {"base_period_s": 5.0}}
-    link.client.send_reset_iid(7)
-    link.run_until(lambda: len(link.wires[0].messages()) == 2)
-    assert link.wires[0].messages() == [_reset(7), _config("IID_VERIFIED_MODEL:7", {"base_period_s": 5.0})]
-
+# Until 15 Dec 2026 (stage 4b-4e) test_waiting_reset_cannot_wipe_the_settings_restored_on_connect tested RESET_IID or IID_STATE, which went with each code's own sync.
 
 def test_events_held_through_a_disconnect_are_discarded_and_counted(monkeypatch):
     link = _Link(monkeypatch, _Wire(), _Wire())
