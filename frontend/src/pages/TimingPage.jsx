@@ -1,3 +1,4 @@
+import { retainReplies } from '../utils/timingBursts'
 import { codeName } from '../utils/codeName'
 import { radarLabel } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
@@ -407,7 +408,8 @@ function mergeTimingEvents(previousView, packet, windowUs) {
   }
 
   if (events.length > TIMING_BUFFER_MAX) events = events.slice(-TIMING_BUFFER_MAX)
-  return { nowUs, epoch: packet.epoch, events }
+  const replies = retainReplies(previousView?.epoch === packet.epoch ? previousView.replies : null, incoming, nowUs)
+  return { nowUs, epoch: packet.epoch, events, replies }
 }
 
 function BearingTimeSweepHeatmap({ timingView, timingWindowUs }) {
@@ -1406,7 +1408,7 @@ function useFoldTracks(enabled, paused) {
   return tracks
 }
 
-function RotationPoints({ packet, iid, periodUs, paused }) {
+function RotationPoints({ replies, packet, iid, periodUs, paused }) {
   const canvasRef = useRef(null)
   const history = useRef(null)
   const clock = useRef(0)
@@ -1415,9 +1417,10 @@ function RotationPoints({ packet, iid, periodUs, paused }) {
     const arrivals = packet.lanes.find(lane => lane.iid === iid)?.arrivals_us ?? []
     // Keep the tail until the delayed display clock has finished fading it.
     const retainedS = packet.window_s + RENDER_HOLDBACK_US / 1e6
-    history.current = foldArrivals(history.current, arrivals, packet.now_us, retainedS, periodUs)
+    history.current = foldArrivals(history.current, arrivals, packet.now_us, retainedS, periodUs,
+      replies.events, iid)
     advanceMonotonicNowUs(clock, wall, packet.now_us)
-  }, [packet, iid, periodUs])
+  }, [packet, iid, periodUs, replies])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -1474,7 +1477,7 @@ function RotationPoints({ packet, iid, periodUs, paused }) {
     style={{ width: '100%', height: 110, display: 'block', borderRadius: 4 }} />
 }
 
-function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId, onTrack, hasCodePeriod }) {
+function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks, trackId, onTrack, hasCodePeriod }) {
   const { periodUs, reference } = rotation
   const next = reference && reference.time + (Math.floor((packet.now_us - reference.time) / periodUs) + 1) * periodUs
   const panel = useRef(null)
@@ -1501,9 +1504,9 @@ function RotationFold({ iid, packet, rotation, paused, onClose, tracks, trackId,
         </p> : <>
           <p className={styles.iidNote}>
             {(periodUs / 1e6).toFixed(4)} s per turn · {(60e6 / periodUs).toFixed(2)} rpm · {packet.window_s} s fade.
-            {' '}All {codeName(iid)} replies appear here. Selecting a period aligns matching sweeps. Vertical spread separates dots.
+            {' '}All {codeName(iid)} replies appear here. Selecting a period aligns matching sweeps. Replies from one aircraft share a height until a gap exceeds 200 ms.
           </p>
-          <RotationPoints key={trackId} iid={iid} packet={packet} periodUs={periodUs} paused={paused} />
+          <RotationPoints replies={replies} key={trackId} iid={iid} packet={packet} periodUs={periodUs} paused={paused} />
           <p className={styles.iidNote} style={{ margin: '0.5rem 0 0' }}>
             {reference
               ? `Amber lane markers estimate repeats for ${reference.icao}. Next +${((next - packet.now_us) / 1e6).toFixed(2)} s from the ${paused ? 'paused' : 'latest'} sample.`
@@ -1605,7 +1608,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
         </label>
       </div>
       <Fragment key={timing.epoch}>
-        {highlight != null && interrogators && <RotationFold key={highlight} iid={highlight}
+        {highlight != null && interrogators && <RotationFold replies={timing.replies} key={highlight} iid={highlight}
           packet={interrogators} rotation={rotation} tracks={choices}
           trackId={String(selected?.id ?? '')} onTrack={setTrackChoice} hasCodePeriod={!!codePeriod}
           paused={paused} onClose={() => setHighlight(null)} />}

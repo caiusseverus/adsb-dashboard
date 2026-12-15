@@ -37,3 +37,16 @@ test('require a recent repeat from the same aircraft and same DF11 code', () => 
   assert.equal(repeatReference(burst, 7, 4000000, 6000000).time, 5000000)
   assert.equal(repeatReference(burst, 7, 4000000, 12000000), null)
 })
+
+test('fold heights follow aircraft bursts through interleaving and window expiry', () => {
+  const times = [1e6, 1100000, 1200000, 1400001]
+  const events = times.map((arrival_us, i) => ({ arrival_us, df: 11, iid: 7, icao: i === 1 ? 'B' : 'A' }))
+  const first = foldArrivals(null, times, 2e6, 1, 4e6, events, 7)
+  const [a, b, c, d] = first.points.values()
+  assert.equal(a.y, c.y)
+  assert.notEqual(a.x, c.x)
+  assert.notEqual(a.y, b.y)
+  assert.notEqual(c.y, d.y)
+  const next = foldArrivals(first, times.slice(2), 2150000, 1, 4e6, events, 7)
+  assert.equal(next.points.get(1200000).y, a.y)
+})

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildBursts, burstSummary, spacingMatch, extendBurstHistory, visibleBursts, overlayStyle } from './timingBursts.js'
+import { retainReplies, buildBursts, burstSummary, spacingMatch, extendBurstHistory, visibleBursts, overlayStyle } from './timingBursts.js'
 
 const event = (arrival_us, df = 11, iid = 1, icao = 'ABC123') => ({ arrival_us, df, iid, icao })
 const start = event(0, 17, null)
@@ -67,4 +67,16 @@ test('long persistence reduces dot radius and opacity', () => {
     assert.ok(overlayStyle(short).radius > overlayStyle(long).radius)
     assert.ok(overlayStyle(short).opacity > overlayStyle(long).opacity)
   }
+})
+
+test('switching codes recovers bursts older than the message window without replay duplicates', () => {
+  const events = [start, event(1e6), event(1005000), event(2e6, 11, 2), event(2005000, 11, 2)]
+    .map((e, seq) => ({ ...e, seq }))
+  const replies = retainReplies(retainReplies(null, events, 3e6), events.slice(2), 20e6)
+  const timing = { epoch: 1, nowUs: 20e6, events: [], replies }
+  const first = extendBurstHistory(null, timing, 1)
+  const second = extendBurstHistory(first, timing, 2)
+  assert.deepEqual(visibleBursts(first, 30e6, false, []).map(b => b.start), [1e6])
+  assert.deepEqual(visibleBursts(second, 30e6, false, []).map(b => b.gaps), [[5]])
+  assert.equal(retainReplies(replies, [], 310e6).events.length, 0)
 })
