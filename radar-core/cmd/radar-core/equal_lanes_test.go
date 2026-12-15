@@ -171,8 +171,8 @@ func TestEachLanesSyncIsLoggedBesideTheCodesOwn(t *testing.T) {
 			t.Fatalf("unexpected record: %+v", r)
 		}
 	}
-	if len(lanes) != 2 || !lanes[1].Timing || lanes[2].Timing || lanes[1].Bursts == 0 || lanes[2].Bursts == 0 {
-		t.Fatalf("want both radars, the code's timing radar marked: %+v", lanes)
+	if len(lanes) != 2 || lanes[1].Bursts == 0 || lanes[2].Bursts == 0 {
+		t.Fatalf("want both radars: %+v", lanes)
 	}
 	if len(own) != 1 || own[0].IID != 7 || own[0].Radar != 0 || !own[0].Sync || own[0].SyncPeriodS == nil ||
 		math.Abs(*own[0].SyncPeriodS-laneMain.periodS) > 0.002 {

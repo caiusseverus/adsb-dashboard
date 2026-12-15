@@ -285,7 +285,6 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 		if logNow {
 			record := laneSync(s, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames)
 			record.Kind = "equal_lane"
-			record.Timing = lane.radar.timing
 			record.Gated, record.Seeded = lane.gated, lane.seeded
 			record.Sorted, record.Sole, record.OffBeam = counts[lane].sorted, counts[lane].sole, counts[lane].offBeam
 			record.Unlocated = counts[lane].unlocated
