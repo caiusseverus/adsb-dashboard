@@ -92,6 +92,7 @@ class EventState:
         row = self._current("squawk", ac.icao, now)
         if row and row["squawk"] != code:
             row["next_squawk"] = code
+            row["code_change_ts"] = now
             self._close(row, "cleared")
             row = None
         if code not in EMERGENCY:

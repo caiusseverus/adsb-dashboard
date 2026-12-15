@@ -49,6 +49,7 @@ _EVENT_COMMON = {
 _EVENT_ADDITIONS = {
     "squawk": {
         **_EVENT_COMMON, "previous_squawk": "TEXT", "next_squawk": "TEXT", "emergency": "TEXT",
+        "code_change_ts": "REAL",
     },
     "acas": {
         **_EVENT_COMMON, "ts_last": "INTEGER", "callsign": "TEXT", "raw_threat_icao": "TEXT",
