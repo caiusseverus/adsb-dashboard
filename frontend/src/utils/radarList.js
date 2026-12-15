@@ -58,7 +58,7 @@ export function pinRequest(radar, pin) {
     : { path, options: { method: 'DELETE' } }
 }
 
-// What a radar's sync measures from when it is used: its pin, which is taken
+// What a radar's sync measures from: its pin, which is taken
 // as the truth, unless its fits sit clearly elsewhere (the backend's rule, pin.overridden),
 // and else its fitted place. text completes "measures from ...".
 export function timingReference(radar) {
@@ -73,36 +73,9 @@ export function timingReference(radar) {
   return { source: 'pin', text: 'its pin' }
 }
 
-// The pin editor's note on what the pin is used for.
+// The pin editor's note on what the pin is used for. Every radar's sync measures from its place.
 export function pinEditorNote(radar) {
-  if (!radar.timing) return 'This radar\'s sync is not used yet. The pin marks where it is, and its fits are compared with it.'
-  return `This radar's sync is used, and measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
-}
-
-// Whether this radar's sync is used. The backend chooses one radar on each code to time its
-// replies (radar.timing), measured from that radar's pin or place. Its sync is in use only while
-// the worker also reports it as that one (sync.main) and locked; reports lapse after 30 s.
-export function syncUse(radar) {
-  if (!radar.timing) {
-    return { state: 'not_used', label: 'Not used', tone: 'none', text: 'Its sync is not used yet.', title: 'its sync is worked out and shown here, but nothing uses it yet' }
-  }
-  const from = timingReference(radar).text
-  const sync = radar.sync
-  if (sync?.main && sync.usable) {
-    return { state: 'used', label: 'Used', tone: 'good', text: `Its sync is used, measured from ${from}.`, title: `its sync is used to time replies, measured from ${from}` }
-  }
-  if (sync?.main) {
-    return {
-      state: 'not_locked', label: 'Chosen, not locked', tone: 'warn',
-      text: `Its sync is the one chosen, measured from ${from}, but it is not locked now.`,
-      title: `its sync is the one chosen to time replies, measured from ${from}, but it is not locked now, so no replies are timed from it`,
-    }
-  }
-  return {
-    state: 'unreported', label: 'Chosen, not reported', tone: 'warn',
-    text: `Its sync is the one chosen, measured from ${from}, but the worker has not reported it as the one used lately.`,
-    title: `its sync is the one chosen to time replies, measured from ${from}, but the worker has not reported it as the one used in the last 30 s`,
-  }
+  return `This radar's sync measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
 }
 
 // Where a code's timing measures from: the radar it follows, by timingReference. When that
@@ -127,22 +100,20 @@ function frameRatio(sync) {
   return ` · ${sync.sync_frames}/${sync.sync_frames + sync.rejected_frames} frames`
 }
 
-// A radar's own sync, as the worker last reported it. The code's own state follows one radar on the
-// code; each other confirmed radar is followed separately.
+// A radar's own sync, as the worker last reported it. Every confirmed radar is followed by its own
+// lane; none is the code's own (stage 3, 15 Dec 2026).
 export function describeSync(radar) {
   const sync = radar.sync
   if (!sync) {
     return { text: radar.confirmed ? 'Not followed' : '—', tone: 'none', title: 'The worker has not reported sync for this radar lately' }
   }
-  const how = sync.main ? `the code's own timing` : 'followed separately'
   const details = [
-    how,
     sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
     sync.residual_deg != null && `residual ${sync.residual_deg.toFixed(1)}°`,
     frameCount(sync),
     sync.bursts != null && `${sync.bursts} bursts held`,
     sync.ref_icao && `reference ${sync.ref_icao}`,
-    !sync.main && sync.gated + sync.seeded > 0 && `${sync.gated} bursts by timing, ${sync.seeded} while starting`,
+    sync.gated + sync.seeded > 0 && `${sync.gated} bursts placed, ${sync.seeded} while starting`,
   ].filter(Boolean).join(' · ')
   if (sync.usable) {
     const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''

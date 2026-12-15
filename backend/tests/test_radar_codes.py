@@ -53,11 +53,11 @@ def radar(iid, number, *, confirmed=True, timing=False, pin=None, last_seen=1000
     }
 
 
-def test_each_code_summarises_its_radars_and_timing():
+def test_each_code_summarises_its_radars_and_their_syncs():
     radars = [
         radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45, sync={"present": True, "usable": False, "holdover": True}),
         radar(14, 2, id=2, timing=True, pin={"agrees": False}, last_seen=1200.0,
-              sync={"present": True, "usable": True, "main": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0}),
+              sync={"present": True, "usable": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0}),
         radar(14, None, confirmed=False, last_seen=1300.0, spacing=2.66),
         radar(20, 1, id=3),
     ]
@@ -74,19 +74,20 @@ def test_each_code_summarises_its_radars_and_timing():
     assert rows[14] == {
         "iid": 14, "replies_per_min": 120.0, "aircraft": 9, "last_heard": 5.0,
         "radars": 2, "tentative": 1, "pinned": 2, "pin_checked": 1, "last_fit": 1300.0,
-        "timing_follows": {"id": 2, "number": 2}, "timing": "synced", "unresolvable_reason": None, "search": None,
+        "unresolvable_reason": None, "search": None,
         "radar_syncs": [
-            {"id": 1, "number": 1, "state": "holdover", "main": False, "sync_frames": None, "rejected_frames": None, "bursts": None},
+            {"id": 1, "number": 1, "state": "holdover", "sync_frames": None, "rejected_frames": None, "bursts": None},
             # Review 23.4: the counts come with the state from one report, here a reset just after it locked.
-            {"id": 2, "number": 2, "state": "synced", "main": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0},
+            {"id": 2, "number": 2, "state": "synced", "sync_frames": 0, "rejected_frames": 0, "bursts": 0},
         ],
         "spacings": [{"id": 1, "number": 1, "spacing_ms": 6.45}],
     }
     assert rows[20]["radar_syncs"] == [  # no sync from the worker
-        {"id": 3, "number": 1, "state": "none", "main": False, "sync_frames": None, "rejected_frames": None, "bursts": None},
+        {"id": 3, "number": 1, "state": "none", "sync_frames": None, "rejected_frames": None, "bursts": None},
     ]
-    assert (rows[20]["timing"], rows[20]["timing_follows"], rows[20]["replies_per_min"]) == ("holdover", None, None)
-    assert (rows[33]["timing"], rows[33]["unresolvable_reason"], rows[33]["last_fit"]) == ("none", "too few replies", None)
+    # A code has no sync of its own: the code-level state in the live rows is not shown.
+    assert "timing" not in rows[20] and "timing_follows" not in rows[20] and rows[20]["replies_per_min"] is None
+    assert (rows[33]["radar_syncs"], rows[33]["unresolvable_reason"], rows[33]["last_fit"]) == ([], "too few replies", None)
     assert rows[41]["radars"] == 0
 
 
