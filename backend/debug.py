@@ -15,7 +15,6 @@ import aircraft_state as _state_module
 import beast_client as _beast_client_module
 import benchmark as _benchmark_module
 import enrichment as enrichment_module
-import radar.api as _radar_api_module
 import radar.sweep as _radar_sweep_module
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -76,7 +75,6 @@ async def get_perf() -> dict:
     timing_ws_t = list(_timing_ws_timings)
     decoder_batch_t = list(_benchmark_module.decoder_batch_timings)
     beast_chunk_t = list(_beast_client_module.chunk_timings)
-    radar_api_t = list(_radar_api_module.api_timings)
     _radar_state = getattr(_main_module, "radar_state", None)
     radar_lock_t = _radar_state.get_lock_timing_stats() if _radar_state is not None else {}
 
@@ -113,22 +111,6 @@ async def get_perf() -> dict:
         if not samples:
             return 0.0
         return round(sum(float(sample.get(key, 0.0)) for sample in samples) / len(samples), 2)
-
-    def endpoint_summary(samples: list[dict]) -> dict:
-        by_name: dict[str, list[dict]] = {}
-        for sample in samples:
-            name = str(sample.get("endpoint", "unknown"))
-            by_name.setdefault(name, []).append(sample)
-        return {
-            name: {
-                "samples": len(values),
-                "avg_ms": round(sum(float(value.get("elapsed_ms", 0.0)) for value in values) / len(values), 2) if values else 0.0,
-                "max_ms": round(max(float(value.get("elapsed_ms", 0.0)) for value in values), 2) if values else 0.0,
-                "cache_hit_count": sum(1 for value in values if value.get("cache_status") == "hit"),
-                "cache_miss_count": sum(1 for value in values if value.get("cache_status") == "miss"),
-            }
-            for name, values in sorted(by_name.items())
-        }
 
     def http_summary(samples: list[dict]) -> dict:
         if not samples:
@@ -293,11 +275,6 @@ async def get_perf() -> dict:
             "total_wall_avg": sample_avg(decoder_phase_t, "total_wall_ms"),
             "total_cpu_avg": sample_avg(decoder_phase_t, "total_cpu_ms"),
             "total_offcpu_avg": sample_avg(decoder_phase_t, "total_offcpu_ms"),
-        },
-        "radar_api_ms": {
-            "samples": len(radar_api_t),
-            "elapsed_avg": sample_avg(radar_api_t, "elapsed_ms"),
-            "by_endpoint": endpoint_summary(radar_api_t),
         },
         "http_requests_ms": http_summary(list(_http_request_timings)),
         "http_inflight_requests": _http_inflight_requests,

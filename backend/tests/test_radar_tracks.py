@@ -879,22 +879,6 @@ def test_a_radars_sync_is_in_its_detail_and_not_saved(db):  # noqa: F811
     assert "sync" not in track.to_row()
 
 
-def test_radar_lists_mark_the_radar_each_codes_timing_follows():
-    tracks = RadarTracks()
-    west, east = confirmed(tracks, 14, WEST), confirmed(tracks, 14, EAST)
-    west.id, east.id = 1, 2
-    following = {14: 2}
-    updates = RadarListUpdates(tracks, lambda: following)
-    radars = updates.all()["IID_RADARS:14"]["radars"]
-    assert [radar.get("timing", False) for radar in radars] == [False, True]
-    following[14] = None
-    assert [radar.get("timing", False) for radar in updates.changed()["IID_RADARS:14"]["radars"]] == [False, False], \
-        "a code that follows no listed radar marks none, and the change is sent"
-    assert RadarListUpdates(tracks).all()["IID_RADARS:14"]["radars"] == [
-        {k: v for k, v in radar.items() if k != "timing"} for radar in radars
-    ], "without origins from the list, nothing is marked"
-
-
 def test_radar_lists_count_each_codes_tentative_radars():
     tracks = RadarTracks()
     confirmed(tracks, 14, WEST).id = 1

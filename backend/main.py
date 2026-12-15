@@ -103,7 +103,7 @@ code_activity = CodeActivity()  # replies and aircraft per code, for the codes t
 search_status = SearchStatus()  # where the worker's radar search stands on each code
 # The refined beam model measures from the radar list's positions where it has them.
 beam_origins = OriginUpdates(radar_tracks) if config.RADAR_BEAM_ORIGIN_FROM_LIST else None
-radar_lists = RadarListUpdates(radar_tracks, beam_origins.following if beam_origins is not None else None)
+radar_lists = RadarListUpdates(radar_tracks)
 # Pins belong to radars. Each code's pin is that of the radar its timing follows, refreshed from the
 # list; only once the old code pins have been given to their radars (see _adopt_code_pins).
 _code_pins_ready = False
@@ -1886,7 +1886,6 @@ radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
 app.include_router(radar_api.router)
-app.include_router(radar_api.chart_router)
 radar_aircraft_api._localiser = aircraft_localiser  # type: ignore[attr-defined]
 radar_aircraft_api._msg_queue = _msg_queue  # type: ignore[attr-defined]
 app.include_router(radar_aircraft_api.router)
@@ -2300,133 +2299,8 @@ async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
         log.debug("Timing page WebSocket error: %s", exc)
 
 
-@app.websocket("/ws/radar/iids/{iid}")
-async def radar_iid_websocket_endpoint(ws: WebSocket, iid: int) -> None:
-    """Selected-IID Stage 1 stream carrying live alignment timeline plus rotation summary."""
-    await ws.accept()
-    window_s = 90.0
-    last_payload = None
-    last_heartbeat = 0.0
-    last_rebuild = 0.0
-    last_signature = None
-    try:
-        while True:
-            try:
-                msg = await asyncio.wait_for(ws.receive_text(), timeout=0.2)
-                try:
-                    payload = json.loads(msg)
-                    req_window_s = float(payload.get("window_s", window_s))
-                    if 10 <= req_window_s <= 300:
-                        window_s = req_window_s
-                except Exception:
-                    pass
-            except asyncio.TimeoutError:
-                pass
-
-            now = time.time()
-            loop_t0 = time.perf_counter()
-            payload = last_payload
-            rebuilt = False
-            model = radar_state.get_rotation_model(iid)
-            current_signature = (
-                radar_state.get_iid_latest_arrival_us(iid),
-                model.last_updated if model is not None else None,
-                model.period_s if model is not None else None,
-                model.status if model is not None else None,
-                model.reference_aircraft.ref_icao if model is not None and model.reference_aircraft else None,
-                window_s,
-            )
-            if (
-                payload is None
-                or (
-                    current_signature != last_signature
-                    and (now - last_rebuild) >= _RADAR_IID_REBUILD_INTERVAL_S
-                )
-            ):
-                payload = {
-                    "type": "radar_iid",
-                    "timeline": radar_api.build_iid_timeline_payload(radar_state, iid, window_s),
-                    "rotation": radar_api.build_iid_rotation_payload(radar_state, iid),
-                }
-                last_rebuild = now
-                last_signature = current_signature
-                rebuilt = True
-            if payload != last_payload:
-                await ws.send_text(_json_dumps(payload))
-                last_payload = payload
-                last_heartbeat = now
-                sent_kind = "full"
-            elif now - last_heartbeat >= 1.0:
-                await ws.send_text(_json_dumps({"type": "radar_iid_heartbeat", "iid": iid}))
-                last_heartbeat = now
-                sent_kind = "heartbeat"
-            else:
-                sent_kind = "none"
-            _radar_ws_timings.append({
-                "ts_s": now,
-                "elapsed_ms": round((time.perf_counter() - loop_t0) * 1000, 2),
-                "iid": iid,
-                "sent_kind": sent_kind,
-                "rebuilt": rebuilt,
-            })
-            await asyncio.sleep(0.1)
-    except WebSocketDisconnect:
-        pass
-    except Exception as exc:
-        log.debug("Radar IID WebSocket error: %s", exc)
 
 
-@app.websocket("/ws/radar/iids/{iid}/sync")
-async def radar_iid_sync_websocket_endpoint(ws: WebSocket, iid: int, dashboard: bool = False) -> None:
-    """Selected-IID pushed sync snapshot feed for RadarPage default diagnostics."""
-    await ws.accept()
-    window_s = 90.0
-    debug_limit = 120
-    last_sequence = None
-    last_emission = 0.0
-    last_rebuild = 0.0
-    try:
-        while True:
-            try:
-                msg = await asyncio.wait_for(ws.receive_text(), timeout=0.2)
-                try:
-                    request = json.loads(msg)
-                    req_window_s = float(request.get("window_s", window_s))
-                    req_debug_limit = int(request.get("debug_limit", debug_limit))
-                    if 10 <= req_window_s <= 300:
-                        window_s = req_window_s
-                    if 1 <= req_debug_limit <= 300:
-                        debug_limit = req_debug_limit
-                except Exception:
-                    pass
-            except asyncio.TimeoutError:
-                pass
-
-            now = time.time()
-            if now - last_rebuild >= 0.25:
-                global _ws_sync_rebuilds, _ws_sync_emissions
-                _ws_sync_rebuilds += 1
-                payload = await asyncio.to_thread(
-                    radar_api.build_iid_sync_snapshot_payload,
-                    radar_state,
-                    iid,
-                    window_s,
-                    debug_limit,
-                )
-                last_rebuild = now
-                sequence = payload.get("sequence")
-                if sequence != last_sequence or now - last_emission >= 1.0:
-                    if dashboard:
-                        payload = radar_api.dashboard_sync_snapshot(payload)
-                    await ws.send_text(_json_dumps(payload))
-                    last_sequence = sequence
-                    last_emission = now
-                    _ws_sync_emissions += 1
-            await asyncio.sleep(0.1)
-    except WebSocketDisconnect:
-        pass
-    except Exception as exc:
-        log.debug("Radar IID sync WebSocket error: %s", exc)
 
 
 @app.websocket("/ws/radar/live")

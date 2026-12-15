@@ -716,29 +716,23 @@ RADARS_KEY = "IID_RADARS:"
 class RadarListUpdates:
     """Each code's confirmed radars for the worker: all at connect, then only changes.
 
-    ``following`` gives, for each code, the id of the radar its timing follows (as
-    ``OriginUpdates.following``); that radar is marked ``timing`` in the list, and the
-    worker's own state for the code is that radar's. A code with none marked has
-    every listed radar followed separately. ``tentative`` counts the code's radars
-    not yet confirmed; the worker searches a code with any more often.
+    ``tentative`` counts the code's radars not yet confirmed; the worker searches a
+    code with any more often. Until 15 Dec 2026 the list also marked ``timing`` the
+    radar each code's timing followed (from ``OriginUpdates.following``); only the
+    worker's lane log used it, and each radar now syncs on its own lane.
     """
 
-    def __init__(self, tracks: RadarTracks, following: Callable[[], dict[int, int | None]] | None = None) -> None:
+    def __init__(self, tracks: RadarTracks) -> None:
         self._tracks = tracks
-        self._following = following or dict
         self._lock = threading.Lock()
         self._sent: dict[str, dict] = {}
 
     def _current(self) -> dict[str, dict]:
-        following = self._following()
         lists = self._tracks.radar_lists()
         tentative = self._tracks.tentative_counts()
         return {
             f"{RADARS_KEY}{iid}": {
-                "radars": [
-                    {**radar, "timing": True} if following.get(iid) == radar["id"] else radar
-                    for radar in lists.get(iid, [])
-                ],
+                "radars": list(lists.get(iid, [])),
                 "tentative": tentative.get(iid, 0),
             }
             for iid in sorted(lists.keys() | tentative.keys())
