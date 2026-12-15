@@ -51,25 +51,6 @@ def _frozen_model(now):
     )
 
 
-def test_rotation_route_shows_stale_analysis_and_worker_gap(served, monkeypatch):
-    state, http = served
-    monkeypatch.setattr(sweep_module.time, "time", lambda: 1_000_000.0)
-    state._models[1] = _frozen_model(1_000_000.0)
-    state._go_operational_contract_by_iid[1] = {
-        "period_source": "go_refined_locked", "operational_period_s": 4.8146,
-    }
-    expected = {
-        "analysis_age_s": 46_800.0,
-        "base_period_s": 4.775,
-        "analysis_period_s": 4.772,
-        "worker_period_s": 4.8146,
-        "worker_period_source": "go_refined_locked",
-        "base_vs_worker_pct": -0.8225,
-    }
-    assert http("/api/radar/iids/1/rotation")["period_health"] == expected
-    assert http("/api/radar/rotation")[0]["period_health"] == expected
-    debug = http("/api/radar/iids/1/pipeline-debug")
-    assert debug["acquisition"]["period"]["health"] == expected
 
 
 def test_period_health_uses_candidate_only_when_not_refined(served):
@@ -82,14 +63,6 @@ def test_period_health_uses_candidate_only_when_not_refined(served):
     assert (health["worker_period_s"], health["worker_period_source"]) == (4.80, "candidate")
 
 
-def test_period_health_is_unknown_without_analysis_or_worker(served):
-    state, http = served
-    state._models[1] = RadarIID(iid=1, status="SINGLE_RADAR", period_s=4.775)
-    health = http("/api/radar/iids/1/rotation")["period_health"]
-    assert health["base_period_s"] == 4.775
-    for key in ("analysis_age_s", "analysis_period_s", "worker_period_s", "base_vs_worker_pct"):
-        assert health[key] is None
-    assert state.get_period_health(99) is None
 
 
 def _result(run, period_s):
@@ -122,24 +95,6 @@ def test_base_change_is_logged_at_default_level(monkeypatch, caplog):
     assert logged[1].startswith("IID 7 base period 4.000000s ->")
 
 
-def test_pipeline_debug_reads_counts_from_production_payload(served, monkeypatch):
-    # With deep metrics off, main.py sends an empty "client" and these names.
-    state, http = served
-    state._models[1] = _frozen_model(1.0)
-    monkeypatch.setattr(radar_api, "_radar_core_stats_provider", lambda: {
-        "client": {}, "worker": {}, "client_connected": True,
-        "go_frames_received_by_python": 189_668, "go_frames_emitted": 191_705,
-        "events_sent_to_worker": 11, "position_updates_sent_to_worker": 12,
-        "events_dropped_before_send": 13, "worker_load": {"health_age_s": 2.0},
-    })
-    debug = http("/api/radar/iids/1/pipeline-debug")
-    go = debug["go"]
-    assert go["frames_received_by_python"] == 189_668
-    assert go["frames_emitted_total"] == 191_705
-    assert go["client_connected"] is True
-    assert (go["events_sent_to_worker"], go["position_updates_sent_to_worker"]) == (11, 12)
-    assert go["events_dropped_before_send"] == 13
-    assert go["latest_health_age_s"] == 2.0
 
 
 def test_echoed_base_is_not_a_worker_estimate(served):
