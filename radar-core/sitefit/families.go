@@ -228,6 +228,32 @@ func FindFamilies(bursts []BurstTime, count int) []Family {
 	return out
 }
 
+// StrictMembers is the members of a family that take part in two or more
+// intervals at its period, among the bursts FindFamilies was given. One
+// interval is enough to join a family, and on a code where other radars send
+// most of the bursts many join by a single chance pairing: II-11's 3.96 s
+// family on the captures of 8 Dec had 11-14 % of its aircraft at the loss cap
+// at the radar's place, which put the fit's loss at 18-20 ms; on these members
+// it is 9 ms (.docs/development/far_radars_mirror_2026-12-15.md). Quiet
+// families lose too many bursts this way to fit, so it is a second try only.
+func StrictMembers(bursts []BurstTime, family Family) []int {
+	dts, first, second := pairIntervals(bursts)
+	hits := make([]int, len(bursts))
+	for n, dt := range dts {
+		if foldAbs(dt, family.PeriodS) < familyTolS {
+			hits[first[n]]++
+			hits[second[n]]++
+		}
+	}
+	var out []int
+	for _, idx := range family.Members {
+		if hits[idx] >= 2 {
+			out = append(out, idx)
+		}
+	}
+	return out
+}
+
 // FitsPeriods reports which periods each burst fits, as bits in the order
 // given: bit i is set when the burst took part in an interval at periods[i].
 func FitsPeriods(bursts []BurstTime, periods []float64) []uint64 {

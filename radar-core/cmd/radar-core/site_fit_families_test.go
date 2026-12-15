@@ -293,6 +293,47 @@ func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
 	}
 }
 
+func TestARefusedFitIsTriedAgainOnStrictMembers(t *testing.T) {
+	// The family's fit is refused (its halves disagree: the second half's
+	// sweeps are another radar's), but its strict members are the radar's own
+	// bursts: they are fitted again, and that fit is used, logged and sent.
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	radar := famRadar{51.3, 11.7, 4.0, nil}
+	feedSharedCode(s, 7, []famRadar{radar}, 300, base)
+	s.due(base)
+	s.prepare(7, famRx, base)
+	if len(s.queue) != 1 {
+		t.Fatalf("expected one job, got %d", len(s.queue))
+	}
+	job := s.queue[0]
+	s2 := newFamilyShadow("unused", "1", nil)
+	feedSharedCode(s2, 7, []famRadar{{49.2, 8.4, 4.0, nil}}, 300, base)
+	s2.due(base)
+	s2.prepare(7, famRx, base)
+	half := len(job.sweeps) / 2
+	job.sweeps = append(slices.Clone(job.sweeps[:half]), s2.queue[0].sweeps[half:]...)
+	job.strict = allIndexes(len(job.obs))[1:]
+	var sent []*protocol.SiteFit
+	s.send = func(msg *protocol.SiteFit) { sent = append(sent, msg) }
+	s.fit(job)
+	_, families := readFamilyLog(t, path)
+	if len(families) != 1 || len(sent) != 1 {
+		t.Fatalf("expected one family record and one fit sent, got %d and %d", len(families), len(sent))
+	}
+	f := families[0]
+	if f.Strict == nil || f.Strict.FirstFit.Usable || f.Strict.Bursts != len(job.obs) || f.Bursts != len(job.obs)-1 {
+		t.Fatalf("expected a refused first fit of %d bursts and a second on %d: %+v", len(job.obs), len(job.obs)-1, f.Strict)
+	}
+	if !f.Usable {
+		t.Fatalf("the second try is not usable: %+v", f.Result)
+	}
+	if d := sitefit.DistanceKM(sent[0].Lat, sent[0].Lon, radar.lat, radar.lon); d > 1 {
+		t.Fatalf("sent a fit %.2f km from the radar", d)
+	}
+}
+
 func TestEngineFitsEachCodeOnceAndReportsRadars(t *testing.T) {
 	e := newEngine()
 	if !e.siteFamilies.fits() || e.siteFamilies.send == nil {

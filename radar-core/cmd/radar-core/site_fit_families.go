@@ -113,6 +113,7 @@ type familyJob struct {
 	turns      int           // per sweep; more than one on a quiet code
 	obs        []sitefit.Obs // the family's bursts, in time order
 	kept       []famBurst    // the same bursts, for their reply gaps
+	strict     []int         // of obs, the strict members (sitefit.StrictMembers): the second try
 	rx         [2]float64
 	// split marks a family found among bursts split off a fitted radar; it is
 	// not split again, which bounds the work of one search. parent is where
@@ -169,20 +170,28 @@ type familyShadow struct {
 }
 
 type familyRecord struct {
-	At             time.Time    `json:"at"`
-	Kind           string       `json:"kind"`
-	IID            uint8        `json:"iid"`
-	PeriodS        float64      `json:"period_s"`
-	Explained      float64      `json:"explained"`
-	Bursts         int          `json:"bursts"`
-	Sweeps         int          `json:"sweeps"`
-	SweepTurns     int          `json:"sweep_turns"`
-	MedianAircraft int          `json:"median_aircraft"`
-	Seconds        float64      `json:"fit_seconds"`
-	FromSplit      bool         `json:"from_split,omitempty"`
-	SameAsParent   bool         `json:"same_as_parent,omitempty"`
-	Split          *splitRecord `json:"split,omitempty"`
+	At             time.Time     `json:"at"`
+	Kind           string        `json:"kind"`
+	IID            uint8         `json:"iid"`
+	PeriodS        float64       `json:"period_s"`
+	Explained      float64       `json:"explained"`
+	Bursts         int           `json:"bursts"`
+	Sweeps         int           `json:"sweeps"`
+	SweepTurns     int           `json:"sweep_turns"`
+	MedianAircraft int           `json:"median_aircraft"`
+	Seconds        float64       `json:"fit_seconds"`
+	FromSplit      bool          `json:"from_split,omitempty"`
+	SameAsParent   bool          `json:"same_as_parent,omitempty"`
+	Split          *splitRecord  `json:"split,omitempty"`
+	Strict         *strictRecord `json:"strict,omitempty"`
 	sitefit.Result
+}
+
+// strictRecord says that a family's fit was refused and its strict members'
+// fit used instead.
+type strictRecord struct {
+	Bursts   int            `json:"bursts"`    // the family's bursts; the record's are the strict ones
+	FirstFit sitefit.Result `json:"first_fit"` // the refused fit of them all
 }
 
 type discoveryRecord struct {
@@ -465,7 +474,7 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 		if !s.search {
 			continue
 		}
-		job, skipped := newFamilyJob(iid, generation, family, obs, kept, rx, false)
+		job, skipped := newFamilyJob(iid, generation, family, sitefit.StrictMembers(bursts, family), obs, kept, rx, false)
 		if skipped != "" {
 			record.Skipped = append(record.Skipped, skipped)
 			outcomes[i] = skipped
@@ -497,7 +506,7 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 // newFamilyJob gathers a family's bursts into a fit job, or says why not.
 // obs and kept are aligned and in time order.
 func newFamilyJob(
-	iid uint8, generation uint64, family sitefit.Family, obs []sitefit.Obs, kept []famBurst, rx [2]float64, split bool,
+	iid uint8, generation uint64, family sitefit.Family, strict []int, obs []sitefit.Obs, kept []famBurst, rx [2]float64, split bool,
 ) (familyJob, string) {
 	if len(family.Members) < famMinFamilyBursts {
 		return familyJob{}, "few bursts"
@@ -514,10 +523,43 @@ func newFamilyJob(
 	if len(sweeps) > famMaxSweeps {
 		sweeps = sweeps[len(sweeps)-famMaxSweeps:]
 	}
+	isStrict := make(map[int]bool, len(strict))
+	for _, idx := range strict {
+		isStrict[idx] = true
+	}
+	var strictAt []int
+	for i, idx := range family.Members {
+		if isStrict[idx] {
+			strictAt = append(strictAt, i)
+		}
+	}
 	return familyJob{
 		iid: iid, generation: generation, period: family.PeriodS, explained: family.Explained,
-		bursts: len(family.Members), sweeps: sweeps, turns: turns, obs: members, kept: memberBursts, rx: rx, split: split,
+		bursts: len(family.Members), sweeps: sweeps, turns: turns, obs: members, kept: memberBursts, strict: strictAt,
+		rx: rx, split: split,
 	}, ""
+}
+
+// strictJob is the job on its strict members only, if they are fewer than all
+// and enough to fit.
+func (job familyJob) strictJob() (familyJob, bool) {
+	if len(job.strict) == 0 || len(job.strict) == len(job.obs) {
+		return familyJob{}, false
+	}
+	out := job
+	out.obs, out.kept, out.strict = make([]sitefit.Obs, len(job.strict)), make([]famBurst, len(job.strict)), nil
+	for i, idx := range job.strict {
+		out.obs[i], out.kept[i] = job.obs[idx], job.kept[idx]
+	}
+	out.bursts = len(out.obs)
+	out.sweeps, out.turns = sitefit.BestSweeps(out.obs, job.period, job.rx[0], job.rx[1])
+	if len(out.sweeps) < famMinSweeps {
+		return familyJob{}, false
+	}
+	if len(out.sweeps) > famMaxSweeps {
+		out.sweeps = out.sweeps[len(out.sweeps)-famMaxSweeps:]
+	}
+	return out, true
 }
 
 // log appends a record, if there is a log.
@@ -544,6 +586,19 @@ func (s *familyShadow) fit(job familyJob) {
 	if !ok || !s.current(job) {
 		return
 	}
+	// A refused fit is tried again on the bursts that line up with the period
+	// more than once (sitefit.StrictMembers). On the captures of 8 Dec this
+	// gave 10 usable fits where there were none, each within 0.5-6.4 km of a
+	// listed radar, and cannot lose one.
+	var strict *strictRecord
+	if !result.Usable {
+		if second, ok := job.strictJob(); ok {
+			if again, ok := sitefit.Evaluate(second.sweeps); ok && again.Usable {
+				strict = &strictRecord{Bursts: job.bursts, FirstFit: result}
+				job, result = second, again
+			}
+		}
+	}
 	aircraft := make([]int, len(job.sweeps))
 	for i, sweep := range job.sweeps {
 		aircraft[i] = sweep.Aircraft()
@@ -552,7 +607,7 @@ func (s *familyShadow) fit(job familyJob) {
 	record := familyRecord{
 		At: time.Now().UTC(), Kind: "family", IID: job.iid, PeriodS: job.period, Explained: job.explained,
 		Bursts: job.bursts, Sweeps: len(job.sweeps), SweepTurns: job.turns, MedianAircraft: aircraft[len(aircraft)/2],
-		FromSplit: job.split, Result: result,
+		FromSplit: job.split, Strict: strict, Result: result,
 	}
 	// Another radar's bursts in the family pull the fit about. Once the fit has
 	// placed this radar roughly, its own bursts line up at one phase of its turn:
@@ -641,7 +696,8 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 		if math.Abs(family.PeriodS/split.PeriodS-1) < famSplitSamePeriod {
 			continue // the placed radar again, from bursts near the edge of its phase
 		}
-		if next, skipped := newFamilyJob(job.iid, job.generation, family, obs, kept, job.rx, true); skipped == "" {
+		strict := sitefit.StrictMembers(bursts, family)
+		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
 			next.parent = [2]float64{placed.Lat, placed.Lon}
 			s.enqueue(next)
 			s.mu.Lock()
