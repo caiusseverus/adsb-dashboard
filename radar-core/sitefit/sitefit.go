@@ -369,6 +369,9 @@ type Result struct {
 	// halves agree, within more for a distant radar than a near one, and the
 	// estimate is inside the search area or, with a good loss, not far beyond it.
 	Usable bool `json:"usable"`
+	// Far marks a fit from the far search, which replaced an anticlockwise
+	// best fit (see far.go).
+	Far bool `json:"far,omitempty"`
 }
 
 // Evaluate fits all sweeps and each chronological half. Sweeps must be in time
@@ -384,6 +387,11 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 	rxLat, rxLon := sweeps[0].Receiver()
 	r.Usable = withinReach(r.Fit, rxLat, rxLon) &&
 		halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
+	if FarSearch && r.Fit.Dir < 0 {
+		if far := evaluateFar(sweeps); far.Fit.LossS < r.Fit.LossS {
+			return far, true
+		}
+	}
 	return r, true
 }
 
