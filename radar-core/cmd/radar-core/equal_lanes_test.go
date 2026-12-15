@@ -284,3 +284,45 @@ func TestEqualLanesSeedOnlyBurstsWithAPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestEachBurstSaysHowItWasRoutedAndItsMissPerLane(t *testing.T) {
+	// Stage 4b-1: BURST_FIRED says which radar's lane took a burst and how far
+	// the aircraft was from that lane's beam, judged before the burst updated
+	// it; the backend cannot rebuild that from the latest RADAR_SYNC.
+	e := playRadars(t, 900, true, false) // phase only: no pulse patterns
+	lane := equalLaneSynced(t, e, 1, laneMain)
+	periodS, epochUS, offsetDeg, _, ok := lane.state.BeamPhase()
+	if !ok {
+		t.Fatal("no beam phase")
+	}
+	const icao = 0xB00001
+	lat, lon := 51.3, 1.6
+	e.positions.Update(icao, lat, lon, nil, float64(rcclock.Now().UnixNano())/1e9)
+	bearing := bearingDeg(laneMain.lat, laneMain.lon, lat, lon)
+	// The arrival at which radar 1's beam points at the aircraft, a little
+	// after the last burst played, then 4° later.
+	turn := math.Ceil((float64(rcclock.Now().UnixNano())/1e3-epochUS)/(periodS*1e6)) + 1
+	onBeamUS := epochUS + (turn+(bearing-offsetDeg)/360)*periodS*1e6
+	for _, c := range []struct{ arrivalUS, wantDeg float64 }{{onBeamUS, 0}, {onBeamUS + 4.0/360*periodS*1e6, -4}} {
+		e.burstMu.Lock()
+		route := e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: c.arrivalUS, NReplies: 2}, 1)
+		e.burstMu.Unlock()
+		if route.how != "gated" || len(route.lanes) != 1 || route.lanes[0].RadarID != 1 || !route.lanes[0].Usable {
+			t.Fatalf("want the burst gated to radar 1 alone: %+v", route)
+		}
+		if r := route.lanes[0].ResidualDeg; r == nil || math.Abs(float64(*r)-c.wantDeg) > 0.5 {
+			t.Fatalf("miss %v, want %.0f°", deref(r), c.wantDeg)
+		}
+	}
+	// Far off radar 1's beam it is never radar 1's: radar 2's if on its beam
+	// (gated, as it happens here), else said to be unclaimed with no lane named.
+	e.burstMu.Lock()
+	route := e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: onBeamUS + 90.0/360*periodS*1e6, NReplies: 2}, 1)
+	e.burstMu.Unlock()
+	switch {
+	case route.how == "unclaimed" && len(route.lanes) == 0:
+	case route.how == "gated" && len(route.lanes) == 1 && route.lanes[0].RadarID == 2 && math.Abs(float64(deref(route.lanes[0].ResidualDeg))) <= laneGateDeg:
+	default:
+		t.Fatalf("a burst 90° off radar 1's beam: %+v", route)
+	}
+}

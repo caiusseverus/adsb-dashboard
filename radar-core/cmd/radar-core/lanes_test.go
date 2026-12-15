@@ -239,3 +239,64 @@ func TestALaneRecordSaysWhyItsSyncIsNotUsable(t *testing.T) {
 		}
 	}
 }
+
+// sent decodes what the engine wrote to conn, waiting up to 3 s for want
+// messages that keep says to keep.
+func sent(conn *captureConn, want int, keep func(interface{}) bool) []interface{} {
+	var got []interface{}
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		got = got[:0]
+		reader := bytes.NewReader(conn.Bytes())
+		for reader.Len() > 0 {
+			payload, err := protocol.ReadFrame(reader)
+			if err != nil {
+				break
+			}
+			if msg, err := protocol.Decode(payload); err == nil && keep(msg) {
+				got = append(got, msg)
+			}
+		}
+		if len(got) >= want {
+			break
+		}
+	}
+	return got
+}
+
+func TestEachLanesFramesGoOutTaggedWithItsRadar(t *testing.T) {
+	// Stage 4b-1: a lane's frames reach the backend, tagged with the radar, so
+	// that the page can show one radar's sweep. Its accumulator's own, untagged
+	// output stays off.
+	e := playTwoRadars(t, 120, true)
+	conn := &captureConn{}
+	e.writer.SetConn(conn)
+	for _, lane := range e.equalLanes[7] {
+		lane.acc.OnFrameEmitted(&protocol.FrameReady{MsgType: protocol.MsgFrameReady, IID: 7, PeriodS: lane.radar.periodS})
+	}
+	frames := sent(conn, 2, func(m interface{}) bool { _, ok := m.(*protocol.FrameReady); return ok })
+	radars := map[int64]bool{}
+	for _, m := range frames {
+		radars[m.(*protocol.FrameReady).RadarID] = true
+	}
+	if len(frames) != 2 || !radars[1] || !radars[2] {
+		t.Fatalf("want one frame tagged with each of radars 1 and 2: %+v", frames)
+	}
+}
+
+func TestANotUsableSyncSaysWhy(t *testing.T) {
+	e := playTwoRadars(t, 300, true)
+	conn := &captureConn{}
+	e.writer.SetConn(conn)
+	lane := e.equalLanes[7][0]
+	lane.state.Sync = nil // lost
+	e.analyseEqualLanes(rcclock.Now())
+	for _, m := range sent(conn, 2, func(m interface{}) bool { _, ok := m.(*protocol.RadarSync); return ok }) {
+		sync := m.(*protocol.RadarSync)
+		switch {
+		case sync.RadarID == lane.radar.id && (sync.Usable || sync.NotUsable == ""):
+			t.Fatalf("a lost sync must say why it is not usable: %+v", sync)
+		case sync.RadarID != lane.radar.id && (!sync.Usable || sync.NotUsable != ""):
+			t.Fatalf("a usable sync gives no reason: %+v", sync)
+		}
+	}
+}

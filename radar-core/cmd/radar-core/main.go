@@ -59,6 +59,7 @@ type burstContext struct {
 	bearingDeg        float64
 	familyEligibility iid.FamilyEligibility
 	wallTS            float64
+	route             burstRoute // how the code's radar lanes took the burst
 }
 
 const (
@@ -509,7 +510,7 @@ func (e *engine) processFiredBursts(
 		tBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
 		e.observeFamilyBurst(f)
-		e.routeEqual(s.IID, f, activeAircraft)
+		route := e.routeEqual(s.IID, f, activeAircraft)
 		verdict := burstUnknown
 		if e.sorter != nil {
 			verdict, _ = e.sorter.judgeRadar(s.IID, s.BasePeriodSnapshot(), f.ReplyGapsUS)
@@ -519,6 +520,7 @@ func (e *engine) processFiredBursts(
 			e.profiler.AddCounter("bursts_other_radar_total", 1)
 			ctx := e.buildBurstContext(s, f, activeAircraft)
 			ctx.familyEligibility = iid.FamilyIneligible
+			ctx.route = route
 			e.recordObservationExports(f, &ctx)
 			e.emitBurstFired(f, &ctx)
 			e.profiler.Observe("burst_processing", time.Since(tBurst))
@@ -528,6 +530,7 @@ func (e *engine) processFiredBursts(
 		s.AddBurst(f.ICAO, f.CentroidUS, f.NReplies, activeAircraft)
 		e.profiler.Observe("add_burst", time.Since(tAddBurst))
 		ctx := e.buildBurstContext(s, f, activeAircraft)
+		ctx.route = route
 
 		if e.sorter.times(s.IID, verdict, f.CentroidUS) {
 			tDF11 := time.Now()
@@ -806,6 +809,8 @@ func (e *engine) emitBurstFired(f *burst.FiredBurst, ctx *burstContext) {
 		PosAgeS:           posAgePtr,
 		DominantFamily:    dominantFamily,
 		FamilyEligibility: string(ctx.familyEligibility),
+		Route:             ctx.route.how,
+		Lanes:             ctx.route.lanes,
 	}
 	if e.syncDeepDiagnosticsEnabled || e.exports != nil {
 		simpleCentroid := f.SimpleCentroidUS

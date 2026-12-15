@@ -221,6 +221,27 @@ def test_radar_core_client_frame_ready_callback_and_stats():
     assert client.stats()["frames_received"] == 1
 
 
+def test_a_radar_lanes_frame_is_kept_apart_from_its_codes():
+    # Stage 4b-1: frames tagged with a radar go only to on_radar_frame, never to
+    # the code's own frame handling; without a handler they are counted and dropped.
+    frames: list[dict] = []
+    radar_frames: list[dict] = []
+    client = RadarCoreClient(
+        "/tmp/unused-radar-core.sock", on_frame_ready=frames.append, on_radar_frame=radar_frames.append,
+    )
+    code_msg = {"t": P.MSG_FRAME_READY, "i": 2, "fi": 9, "p": 4.0, "rc": 0xAAAAAA, "obs": [], "q": "good"}
+    radar_msg = {**code_msg, "ri": 17}
+    client._handle_outbound(P.dispatch(msgpack.packb(code_msg)))
+    client._handle_outbound(P.dispatch(msgpack.packb(radar_msg)))
+    assert [f.get("ri") for f in frames] == [None]
+    assert [f["ri"] for f in radar_frames] == [17]
+    assert client.stats()["frames_received"] == 1 and client.stats()["radar_frames_received"] == 1
+
+    bare = RadarCoreClient("/tmp/unused-radar-core.sock", on_frame_ready=frames.append)
+    bare._handle_outbound(radar_msg)
+    assert len(frames) == 1 and bare.stats()["radar_frames_received"] == 1
+
+
 @pytest.mark.parametrize("op_only", [False, True])
 def test_radar_core_client_iid_state_callback_and_stats(op_only):
     states: list[dict] = []

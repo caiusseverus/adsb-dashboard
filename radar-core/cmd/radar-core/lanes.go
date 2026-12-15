@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
+	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
@@ -58,7 +59,16 @@ func (e *engine) newLane(iidNum uint8, radar listedRadar) *radarLane {
 		iid: iidNum, radar: radar, state: state, acc: acc,
 		origin: iid.BeamOrigin{Lat: radar.lat, Lon: radar.lon, Generation: fitOriginGenerationBit | e.fitOriginSeq},
 	}
-	acc.OnFrameEmitted = func(*protocol.FrameReady) { lane.frames++ }
+	// A lane's frames go to the backend tagged with its radar, under the same
+	// switch as the code's own (stage 4b-1); its accumulator's own output stays
+	// off, so that untagged copies are never sent.
+	acc.OnFrameEmitted = func(msg *protocol.FrameReady) {
+		lane.frames++
+		if rcconfig.Get().FrameReadyOutputEnabled {
+			msg.RadarID = lane.radar.id
+			e.writer.SendFrameReady(msg)
+		}
+	}
 	e.laneStates[state] = lane
 	return lane
 }
@@ -129,11 +139,11 @@ func (e *engine) emitIfMain(s *iid.IIDState) {
 // Main is never set: no radar's sync is the code's own any more (stage 3).
 func radarSync(s *iid.IIDState, radarID int64, now time.Time) *protocol.RadarSync {
 	present, _, periodS, epochUS, offsetDeg, jitter, residual, _, nFrames, nRejected, holdover := s.SyncProtocolSnapshot()
-	usable := laneUsable(s)
+	reason := laneUnusableReason(s)
 	quality, ref := s.SyncSnapshot()
 	return &protocol.RadarSync{
 		MsgType: protocol.MsgRadarSync, IID: s.IID, RadarID: radarID,
-		Present: present, Usable: usable, Holdover: holdover, PeriodS: periodS, PhaseEpochUS: epochUS,
+		Present: present, Usable: reason == "", NotUsable: reason, Holdover: holdover, PeriodS: periodS, PhaseEpochUS: epochUS,
 		PhaseOffsetDeg: offsetDeg, Quality: quality, JitterDeg: jitter, ResidualEMA: residual,
 		SyncFrames: nFrames, RejectedFrames: nRejected, RefICAO: ref, Bursts: uint64(s.BurstRecordCount()),
 		At: float64(now.UnixNano()) / 1e9,
