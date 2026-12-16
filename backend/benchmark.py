@@ -48,6 +48,14 @@ from typing import Any
 _decoder_paused = threading.Event()   # set   → decoder should pause
 _decoder_resume = threading.Event()   # set   → decoder may continue
 _decoder_resume.set()                 # starts in running state
+
+
+def resume_decoder_for_shutdown() -> None:
+    """Release a benchmark pause before waiting for the decoder to drain."""
+    _decoder_paused.clear()
+    _decoder_resume.set()
+
+
 decoder_batch_timings: deque[dict[str, float | int]] = deque(maxlen=400)
 
 

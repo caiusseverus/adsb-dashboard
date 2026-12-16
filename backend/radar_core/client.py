@@ -278,14 +278,29 @@ class RadarCoreClient:
         self._receiver_thread.start()
         log.debug("RadarCoreClient: started (socket=%s)", self._socket_path)
 
+    def _outstanding_events(self) -> int:
+        # Includes events already removed from the queue for a socket write.
+        with self._stats_lock:
+            return (self._radar_events_seen_total - self._radar_events_sent_total
+                    - self._radar_events_dropped_total - self._radar_events_write_failed_total)
+
     def stop(self) -> None:
-        """Signal threads to stop and wait up to 2s for them to exit."""
-        self._stop_event.set()
+        """Allow connected writes to finish before closing the socket."""
+        deadline = time.monotonic() + 2.0
+        while self.is_connected() and self._outstanding_events() > 0:
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        with self._stats_lock:
+            self._stop_event.set()
         self._close_connection()
         if self._sender_thread:
             self._sender_thread.join(timeout=2.0)
         if self._receiver_thread:
             self._receiver_thread.join(timeout=2.0)
+        self._discard_stale_events()
+        if outstanding := self._outstanding_events():
+            log.warning("Shutdown: %d radar events still unaccounted for", outstanding)
         if self._replay_capture is not None:
             self._replay_capture.close()
 
@@ -300,17 +315,19 @@ class RadarCoreClient:
         enqueue_mono = time.monotonic()
         with self._stats_lock:
             self._radar_events_seen_total += 1
-        try:
-            self._send_queue.put_nowait(("radar_event", arrival_us, iid, icao, signal_dbfs, enqueue_mono, "df11"))
-            with self._stats_lock:
-                self._radar_events_queued_total += 1
-                self._sample_event_queue_depth_locked()
-        except queue.Full:
-            with self._stats_lock:
-                self._events_dropped += 1
-                self._radar_events_dropped_total += 1
-                self._record_drop_attribution_locked(iid=iid, df_type="df11")
-                self._sample_event_queue_depth_locked()
+            if not self._stop_event.is_set():
+                try:
+                    self._send_queue.put_nowait(("radar_event", arrival_us, iid, icao, signal_dbfs, enqueue_mono, "df11"))
+                except queue.Full:
+                    pass
+                else:
+                    self._radar_events_queued_total += 1
+                    self._sample_event_queue_depth_locked()
+                    return
+            self._events_dropped += 1
+            self._radar_events_dropped_total += 1
+            self._record_drop_attribution_locked(iid=iid, df_type="df11")
+            self._sample_event_queue_depth_locked()
 
     def send_position_update(
         self,
