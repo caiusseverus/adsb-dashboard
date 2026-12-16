@@ -290,6 +290,7 @@ _RADAR_CORE_POSITION_ALT_DELTA_FT = 100
 _radar_core_position_last_sent: dict[str, tuple[float, float, int | None, float]] = {}
 _radar_core_position_sent: int = 0
 _radar_core_position_skipped: int = 0
+_radar_core_ineligible_origins: dict[str, int] = {}
 _radar_core_position_forced_refresh: int = 0
 _timing_ws_timings: _deque[dict] = _deque(maxlen=400)
 _http_request_timings: _deque[dict] = _deque(maxlen=800)
@@ -477,6 +478,7 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "radar_timing": radar_timing.stats(),
         "position_updates_queued": _radar_core_position_sent,
         "position_updates_skipped": _radar_core_position_skipped,
+        "position_skips_by_origin": dict(_radar_core_ineligible_origins),
         "position_updates_forced_refresh": _radar_core_position_forced_refresh,
         "position_cache_entries": len(_radar_core_position_last_sent),
         "position_interval_s": _RADAR_CORE_POSITION_INTERVAL_S,
@@ -1284,6 +1286,13 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     global _radar_core_position_skipped
     if ac.get("lat") is None or ac.get("lon") is None:
         _radar_core_position_skipped += 1
+        return False
+    origin = ac.get("position_origin") or "unknown"
+    if origin != "adsb":
+        _radar_core_position_skipped += 1
+        _radar_core_ineligible_origins[origin] = _radar_core_ineligible_origins.get(origin, 0) + 1
+        # A returning direct fix must reseed even at unchanged coordinates.
+        _radar_core_position_last_sent.pop(ac.get("icao"), None)
         return False
     if not ac.get("pos_confident"):
         _radar_core_position_skipped += 1

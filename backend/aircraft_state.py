@@ -600,6 +600,19 @@ def _published_position(ac: "Aircraft") -> tuple[float | None, float | None, flo
     return ac.lat, ac.lon, ac.range_nm, ac.bearing_deg
 
 
+def _json_position_origin(row: dict) -> str:
+    """Coordinate-level source flags override the aircraft's general address type."""
+    kind = row.get("type") or ""
+    coordinates = {"lat", "lon"}
+    if kind == "mlat" or coordinates.intersection(row.get("mlat") or ()):
+        return "mlat"
+    if kind.startswith(("tisb", "adsr")) or coordinates.intersection(row.get("tisb") or ()):
+        return "rebroadcast"
+    if kind in ("adsb_icao", "adsb_icao_nt") and not row["hex"].startswith("~"):
+        return "adsb"
+    return "unknown"
+
+
 def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
     """Serialise one Aircraft to a snapshot dict.
 
@@ -637,6 +650,9 @@ def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
                              if config.INGEST_MODE != "readsb" else None,
         "signal_raw":        ac.signal_raw,
         "msg_count":         ac.msg_count,
+        "forwarded_msg_count": ac.forwarded_msg_count,
+        "readsb_msg_count": ac.readsb_msg_count,
+        "readsb_signal": ac.readsb_signal,
         "age":               round(now - ac.last_seen, 1),
         "tracked_s":         max(0, int(now - ac.first_seen)),
         "registration":      ac.registration,
@@ -679,6 +695,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float) -> tuple[dict, bool, bool]:
         "pos_reliable_even": ac.pos_reliable_even,
         "pos_confident":     has_pos,
         "pos_source":        ac._pos_source,
+        "position_origin":   ac.position_origin,
         "pos_rejected_count": ac.pos_rejected_count,
         # readsb-only fields (None when in Beast mode)
         "alt_geom":          ac.alt_geom,
@@ -799,7 +816,7 @@ def _apply_position_gate(ac: "Aircraft", lat: float, lon: float, now: float,
 
 def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
                           pos_from_global: bool, cpr_odd: bool, now: float,
-                          beast_ts_us: int | None = None) -> bool:
+                          beast_ts_us: int | None = None, *, origin: str = "adsb") -> bool:
     """Write a validated ADS-B CPR position to the aircraft record.
 
     Applies a speed-check gate (readsb track.c speed_check) and maintains a
@@ -836,6 +853,7 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
     ac.lon = round(lon, 5)
     ac.last_pos_ts = now
     ac._position_sequence += 1
+    ac.position_origin = origin
     ac.mlat = False
     ac.mlat_source = None
     if pos_from_global:
@@ -847,7 +865,7 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
         ac.pos_by_ref = True
         ac._pos_source = "local_cpr"
     _update_range_bearing(ac)
-    if ac.pos_global or config.MAX_RANGE_NM <= 180:
+    if origin in ("adsb", "forwarded") and (ac.pos_global or config.MAX_RANGE_NM <= 180):
         _record_adsb_position_sample(ac, now, beast_ts_us, position_sequence=ac._position_sequence)
     return True
 
@@ -1076,6 +1094,10 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             return False
         lat, lon = pos
 
+    # Keep per-network diagnostics in hybrid, but only JSON selects a fix.
+    if config.INGEST_MODE == "hybrid":
+        return not is_spike
+
     # Keep fusion and per-network diagnostics warm, but don't let a secondary
     # fix move a fresh ADS-B track or change its source in the live snapshot.
     if not ac.mlat and _pos_reliable(ac) and now - ac.last_pos_ts <= config.POS_FRESH_S:
@@ -1090,6 +1112,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
     ac.last_pos_ts = now
     ac._position_sequence += 1
     ac._pos_source = "mlat"
+    ac.position_origin = "mlat"
     ac.mlat = True
     if source != "mlat" or ac.mlat_source is None:
         ac.mlat_source = source
@@ -1195,6 +1218,9 @@ class Aircraft:
     signal: Optional[float] = None   # canonical readsb-style aircraft dBFS
     signal_raw: Optional[int] = None
     signal_recent_raws: deque[int] = field(default_factory=lambda: deque(maxlen=8), repr=False)
+    readsb_signal: float | None = None
+    readsb_msg_count: int = 0
+    forwarded_msg_count: int = 0
     local_count: int = 0
     msg_count: int = 0
     registration: Optional[str] = None
@@ -1234,6 +1260,7 @@ class Aircraft:
     _last_mlat_force_ts: float = field(default=0.0, repr=False)
     # Position source: "global_cpr", "local_cpr", or "mlat" — set on each accepted position
     _pos_source: Optional[str] = field(default=None, repr=False)
+    position_origin: str = "unknown"  # Origin of the selected fix, independent of CPR method.
     # Count of positions rejected by the speed gate
     pos_rejected_count: int = field(default=0, repr=False)
     _last_published_ts: float = field(default=0.0, repr=False)
@@ -1462,7 +1489,16 @@ def _apply_cpr(ac: Aircraft, df: int, raw: bytes, nd: dict | None, surface: bool
     if mlat_source is not None:
         accepted = _record_mlat_fix(ac, mlat_source, lat, lon, now)
     else:
-        accepted = _accept_adsb_position(ac, lat, lon, paired, bool(odd), now, beast_ts_us=beast_ts_us)
+        # DF18 control field 0 is direct ADS-B from a non-transponder.
+        # Other CF values may describe non-ICAO addresses or rebroadcasts.
+        if df == 18 and (raw[0] & 7) in (2, 3, 5, 6):
+            origin = "rebroadcast"
+        elif df == 17 or (df == 18 and (raw[0] & 7) == 0):
+            origin = "adsb" if stream_name is None else "forwarded"
+        else:
+            origin = "unknown"
+        accepted = _accept_adsb_position(ac, lat, lon, paired, bool(odd), now,
+                                         beast_ts_us=beast_ts_us, origin=origin)
     if accepted and (paired or pair.anchor is not None):
         pair.anchor = (lat, lon, now)
 
@@ -2281,6 +2317,9 @@ class AircraftState:
                 "signal":        ac.signal,
                 "signal_raw":    ac.signal_raw,
                 "msg_count":     ac.msg_count,
+                "forwarded_msg_count": ac.forwarded_msg_count,
+                "readsb_msg_count": ac.readsb_msg_count,
+                "readsb_signal": ac.readsb_signal,
                 "age":           round(now - ac.last_seen, 1),
                 "registration":  ac.registration,
                 "type_code":     ac.type_code,
@@ -2311,6 +2350,8 @@ class AircraftState:
                 "pos_reliable_odd":  ac.pos_reliable_odd,
                 "pos_reliable_even": ac.pos_reliable_even,
                 "pos_confident":     _pos_reliable(ac),
+                "pos_source":        ac._pos_source,
+                "position_origin":   ac.position_origin,
                 "last_pos_age":    round(now - ac.last_pos_ts, 1) if ac.last_pos_ts > 0 else None,
                 "last_alt_age":    round(now - ac.last_alt_ts, 1) if ac.last_alt_ts > 0 else None,
                 "acas_ra_active":     ac.acas_ra_ts is not None and (now - ac.acas_ra_ts) < 60,
@@ -2414,6 +2455,8 @@ class AircraftState:
                         "last_pos_ts": ac.last_pos_ts if ac.last_pos_ts else None,
                         "last_pos_age": round(now - ac.last_pos_ts, 1) if ac.last_pos_ts > 0 else None,
                         "pos_confident": _pos_reliable(ac),
+                        "pos_source": ac._pos_source,
+                        "position_origin": ac.position_origin,
                     })
             return result
 
@@ -2501,6 +2544,7 @@ class AircraftState:
         "icao", "callsign", "lat", "lon", "altitude", "bearing_deg", "range_nm",
         "signal", "msg_count", "military", "interesting", "mlat", "mlat_source",
         "type_code", "operator", "age", "acas_ra_active", "squawk", "pos_confident",
+        "pos_source", "position_origin",
     })
 
     def receiver_minutes(self, after: int) -> list[dict]:
@@ -2933,12 +2977,15 @@ class AircraftState:
 
         ac = self._aircraft[icao]
         ac.last_seen = max(ac.last_seen, now)
-        ac.msg_count += 1
-        raw_signal = clamp_raw_signal(signal)
-        ac.signal_raw = raw_signal
-        if raw_signal is not None:
-            ac.signal_recent_raws.append(raw_signal)
-            ac.signal = average_raw_signals_to_dbfs(ac.signal_recent_raws)
+        if local:
+            ac.msg_count += 1
+            raw_signal = clamp_raw_signal(signal)
+            ac.signal_raw = raw_signal
+            if raw_signal is not None:
+                ac.signal_recent_raws.append(raw_signal)
+                ac.signal = average_raw_signals_to_dbfs(ac.signal_recent_raws)
+        elif not mlat:
+            ac.forwarded_msg_count += 1
         if mlat:
             ac.mlat_msg_count += 1
             # Before the first position, use the stream as a provisional tag.
@@ -3157,6 +3204,10 @@ class AircraftState:
         """Inner implementation — must be called with self._lock held."""
 
         # ── Message-count bookkeeping ──────────────────────────────────────
+        if total_messages < self._readsb_last_total:
+            # The first poll after a readsb restart establishes every baseline
+            # again, even for aircraft absent from this particular snapshot.
+            self._readsb_msg_counts.clear()
         if self._readsb_last_total < 0:
             # First poll: readsb's cumulative count could be very large (millions).
             # Set baseline without generating a delta to avoid spiking msg_per_sec.
@@ -3248,16 +3299,17 @@ class AircraftState:
                 ac.altitude = None
                 ac.alt_reliable = 0
 
-            # readsb already reports aircraft RSSI in display-grade dBFS.
-            # Keep that as the live/public value, and derive a Beast-equivalent
-            # raw amplitude byte only for existing storage paths that still use it.
+            # In hybrid, readsb may describe the same RF reception as Beast.
+            # Keep its signal and delta available without touching the local window.
             rssi = ac_data.get("rssi")
             if rssi is not None:
-                ac.signal = clamp_dbfs(float(rssi))
-                ac.signal_raw = dbfs_to_raw_signal(ac.signal)
-                ac.signal_recent_raws.clear()
-                if ac.signal_raw and config.INGEST_MODE == "readsb":
-                    self._cur_min_signals[ac.signal_raw] += 1
+                ac.readsb_signal = clamp_dbfs(float(rssi))
+                if config.INGEST_MODE == "readsb":
+                    ac.signal = ac.readsb_signal
+                    ac.signal_raw = dbfs_to_raw_signal(ac.signal)
+                    ac.signal_recent_raws.clear()
+                    if ac.signal_raw:
+                        self._cur_min_signals[ac.signal_raw] += 1
 
             # Per-aircraft message delta (readsb gives cumulative from its start)
             readsb_msgs = ac_data.get("messages")
@@ -3265,28 +3317,27 @@ class AircraftState:
                 prev_msgs = self._readsb_msg_counts.get(icao, readsb_msgs)
                 msg_delta = max(0, readsb_msgs - prev_msgs)
                 self._readsb_msg_counts[icao] = readsb_msgs
-                ac.msg_count += msg_delta
+                ac.readsb_msg_count += msg_delta
+                if config.INGEST_MODE == "readsb":
+                    ac.msg_count += msg_delta
 
-            # MLAT flag: type=="mlat" or lat is in the mlat-derived field list
-            ac_type    = ac_data.get("type", "")
-            mlat_fields = ac_data.get("mlat", [])
-            is_mlat = ac_type == "mlat" or "lat" in mlat_fields
-            if is_mlat:
-                if not ac.mlat:
-                    # Only count the transition to MLAT, not every subsequent poll.
-                    self._mlat_total += 1
-                    self._cur_sec_mlat_count += 1
-                    self._cur_min_mlat_count += 1
-                ac.mlat = True
-            elif ac_type.startswith("adsb"):
-                # Confirmed ADS-B — clear any prior MLAT tag
-                ac.mlat = False
+            origin = _json_position_origin(ac_data)
+            is_mlat = origin == "mlat"
+            if is_mlat and not ac.mlat and config.INGEST_MODE == "readsb":
+                self._mlat_total += 1
+                self._cur_sec_mlat_count += 1
+                self._cur_min_mlat_count += 1
+            ac.mlat = is_mlat
+            ac.mlat_source = None
+            if origin == "adsb":
                 ac.has_adsb = True
 
             # Position
             lat = ac_data.get("lat")
             lon = ac_data.get("lon")
             if lat is not None and lon is not None:
+                ac.position_origin = origin
+                ac._pos_source = "mlat" if is_mlat else "readsb"
                 ac.lat = lat
                 ac.lon = lon
                 seen_pos = ac_data.get("seen_pos", 0)
@@ -3300,6 +3351,8 @@ class AircraftState:
             else:
                 # readsb no longer has a position for this aircraft — withdraw
                 # it so stale coordinates aren't published.
+                ac.position_origin = "unknown"
+                ac._pos_source = None
                 ac.lat = None
                 ac.lon = None
                 ac.range_nm = None
@@ -3419,7 +3472,7 @@ class AircraftState:
             _maybe("oat",               "oat",              int)
             _maybe("tat",               "tat",              int)
 
-            if lat is not None and lon is not None and not is_mlat:
+            if lat is not None and lon is not None and origin == "adsb":
                 _record_adsb_position_sample(ac, ac.last_pos_ts)
 
         # ── DF type breakdown from airspy_adsb (optional) ─────────────────
