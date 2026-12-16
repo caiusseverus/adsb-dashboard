@@ -8,6 +8,7 @@ import logging
 
 TICKS_PER_US = 12
 TICKS_PER_S = TICKS_PER_US * 1_000_000
+MLAT_TS_MARKER = int.from_bytes(b"\xff\x00MLAT", "big")
 _MODULUS = 1 << 48
 _HALF = _MODULUS // 2
 # Messages can arrive a little out of order. A larger step back is a restart.

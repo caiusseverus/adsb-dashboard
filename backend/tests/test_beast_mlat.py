@@ -21,17 +21,22 @@ def test_mlat_position_survives_adsb_velocity(monkeypatch, native, fusion):
     monkeypatch.setattr(state.config, "RECEIVER_LON", 1)
     receiver = state.AircraftState()
 
-    def feed(*frames, network=None):
-        timestamp = state._MLAT_TS_MARKER if network else 12000000
+    # Receiver time advances across the handover. The synthetic MLAT marker
+    # has no receiver timestamp, so it uses the intermediate read time.
+    start = state.time.time() - 4
+
+    def feed(second, *frames, network=None):
+        timestamp = state._MLAT_TS_MARKER if network else second * state.TICKS_PER_S
         receiver.process_messages_batch([
-            ({"raw": bytes.fromhex(frame), "signal": 40, "timestamp": timestamp}, network)
+            ({"raw": bytes.fromhex(frame), "signal": 40, "timestamp": timestamp,
+              "received_wall": start + second, "received_mono": float(second)}, network)
             for frame in frames
         ])
 
     velocity = df17("99440994083817")
-    feed(velocity)
-    feed("924D228B907172A6745765775CAF", "924D228B907176129C54F84BC6DD", network="test")
-    feed(velocity)
+    feed(1, velocity)
+    feed(2, "924D228B907172A6745765775CAF", "924D228B907176129C54F84BC6DD", network="test")
+    feed(3, velocity)
     snapshot = receiver.get_snapshot()
     ac, = snapshot["aircraft"]
     assert ac["pos_source"] == "mlat" and ac["lat"] is not None
@@ -39,7 +44,7 @@ def test_mlat_position_survives_adsb_velocity(monkeypatch, native, fusion):
     assert snapshot["mlat_aircraft_count"] == 1
     assert "test" in receiver.get_mlat_fixes_all()["4D228B"]
 
-    feed(df17("907172A6745765"), df17("907176129C54F8"))
+    feed(4, df17("907172A6745765"), df17("907176129C54F8"))
     ac, = receiver.get_snapshot()["aircraft"]
     assert ac["pos_source"] == "global_cpr"
     assert not ac["mlat"] and ac["mlat_source"] is None

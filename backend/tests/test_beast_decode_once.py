@@ -115,7 +115,8 @@ def test_batch_api_failure_recovers_outside_lock(monkeypatch, failure):
     monkeypatch.setattr(state._decode_cffi, "decode_message", decode_one)
     events = receiver.process_messages_batch([(message("5D40621D4F94D7", t), None) for t in (12, 24)])
     assert calls == [12, 24]
-    assert [event[:3] for event in events] == [(0, 7, "40621D")]
+    # The rejected frame still established receiver time, without emitting an event.
+    assert [event[:3] for event in events] == [(12, 7, "40621D")]
     stats = receiver.get_beast_decode_stats()
     assert stats["native_batch_errors"] == stats["native_single_errors"] == 1
     assert stats["rejected_by_reason"] == {"native_error": {"11": 1}}
