@@ -135,6 +135,9 @@ async def get_perf() -> dict:
         "pure_decode_us":  percentiles(decode_t, scale=1_000_000),
         "msg_queue_depth": _msg_queue.qsize(),
         "msg_queue_stats": int_percentiles(qdepth),
+        "oldest_message_in_batch_ms": percentiles(sorted(
+            sample["queue_age_ms"] for sample in decoder_phase_t if sample.get("queue_age_ms") is not None
+        ), scale=1),
         "msg_drops_total": _msg_drops,
         "radar_queue_depth": _radar_queue.qsize(),
         "radar_queue_stats": int_percentiles(radar_qdepth),

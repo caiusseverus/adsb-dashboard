@@ -33,7 +33,6 @@ def frame(ticks, signal=60, stream=None, raw=IDENTIFICATION):
     return {"raw": raw, "timestamp": ticks, "signal": signal}, stream
 
 
-@pending("C01 processing delay inflates observation freshness")
 def test_delayed_batch_preserves_receiver_interval(receiver, monkeypatch):
     receiver.process_messages_batch([frame(120)])
     ac = receiver._aircraft[ICAO]
@@ -41,23 +40,17 @@ def test_delayed_batch_preserves_receiver_interval(receiver, monkeypatch):
     monkeypatch.setattr(state.time, "time", lambda: NOW + 4)
     receiver.process_messages_batch([frame(120 + TICKS_PER_S)])
     assert ac.msg_count == 2
-    if ac.last_seen - first != pytest.approx(1):
-        raise KnownDefect(f"One second on receiver became {ac.last_seen - first}s")
+    assert ac.first_seen == first == NOW
+    assert ac.last_seen - first == pytest.approx(1)
 
 
-@pytest.mark.parametrize("timestamp", [
-    pytest.param(99, marks=pending("C02 stale fix bypasses speed check")),
-    pytest.param(100, marks=pending("C02 simultaneous fix bypasses speed check")),
-    101,
-])
+@pytest.mark.parametrize("timestamp", [99, 100, 101])
 def test_reject_impossible_jump(timestamp):
     ac = state.Aircraft(icao=ICAO, lat=51, lon=0, pos_global=True, last_pos_ts=100)
-    if state._accept_adsb_position(ac, 52, 0, True, True, timestamp):
-        raise KnownDefect(f"Accepted a 111 km jump at t={timestamp}")
+    assert not state._accept_adsb_position(ac, 52, 0, True, True, timestamp)
     assert (ac.lat, ac.lon, ac.last_pos_ts) == (51, 0, 100)
 
 
-@pending("C03 identification triggers a position callback at equal batch time")
 def test_identification_does_not_publish_a_fix(receiver, monkeypatch):
     ac = state.Aircraft(icao=ICAO, lat=51, lon=0, pos_global=True, last_pos_ts=NOW,
                         pos_reliable_odd=10, pos_reliable_even=10)
@@ -67,11 +60,9 @@ def test_identification_does_not_publish_a_fix(receiver, monkeypatch):
     monkeypatch.setattr(Second, "position", lambda self, aircraft, ts: calls.append(ts))
     receiver.process_messages_batch([frame(120)])
     assert ac.msg_count == 1
-    if calls:
-        raise KnownDefect(f"Spurious position callback at {calls}")
+    assert not calls
 
 
-@pending("C04 rejected timestamp discontinuity splits rate and timing epochs")
 def test_rejected_discontinuity_keeps_clocks_consistent(receiver):
     start = 50 * TICKS_PER_S
     receiver.process_messages_batch([
@@ -79,8 +70,8 @@ def test_rejected_discontinuity_keeps_clocks_consistent(receiver):
     ])
     assert receiver._aircraft[ICAO].msg_count == 2
     assert sum(receiver.receiver.current.rejected.values()) == 1
-    if receiver._rate_clock.epoch != receiver._beast_clock.epoch:
-        raise KnownDefect("Receiver clocks disagree on the restart")
+    assert receiver._timing_epoch == receiver._beast_clock.epoch == 1
+    assert sum(receiver._sec_counts.values()) == 3
 
 
 @pending("C05 selected MLAT fix qualifies for ADS-B radar export")
@@ -97,13 +88,11 @@ def test_mlat_fix_stays_off_radar_export(receiver, monkeypatch):
         raise KnownDefect("Forwarded a fresh MLAT position")
 
 
-@pending("C06 timing history discards fractional microseconds")
 def test_timing_history_retains_sub_microsecond_spacing(receiver):
     receiver.process_messages_batch([frame(101), frame(112)])
     first, second = receiver._timing_events
-    # Replay identical payloads. Apart from sequence, only arrival time differs.
-    if first[1:] == second[1:]:
-        raise KnownDefect("Eleven ticks collapsed to identical historical observations")
+    assert second[1] - first[1] == 11
+    assert [event[1] for event in receiver.get_timing_events(0)] == [0, 0]
 
 
 @pending("C08 auxiliary and synthetic samples enter local RF history")

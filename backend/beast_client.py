@@ -20,6 +20,8 @@ import time
 from collections import deque
 from typing import Callable, Optional, Tuple, Union
 
+from beast_clock import MLAT_TS_MARKER
+
 try:
     import decode_cffi as _decode_cffi
 except Exception:  # pragma: no cover - native parser is optional at runtime
@@ -51,6 +53,7 @@ class BeastClient:
         self._buf = bytearray()
         self._running = False
         self.connections = 0
+        self._sequence = 0
         self._native_parser = None
         if _decode_cffi is not None:
             try:
@@ -90,10 +93,18 @@ class BeastClient:
                 chunk = await asyncio.wait_for(reader.read(4096), timeout=30)
                 if not chunk:
                     raise ConnectionError("Remote closed the connection")
+                # A split frame is received when its last byte arrives. All
+                # frames completed by this read share the same clock sample.
+                receipt = {
+                    "received_wall": time.time(),
+                    "received_mono": time.monotonic(),
+                    "connection_generation": self.connections,
+                    "source": self._name,
+                }
                 t_parse_start = time.perf_counter()
                 t_parse_cpu_start = time.thread_time()
                 if self._native_parser is not None:
-                    frames_dispatched = self._parse_frames_native(chunk)
+                    frames_dispatched = self._parse_frames_native(chunk, receipt)
                     parser_mode = "native"
                 else:
                     self._buf.extend(chunk)
@@ -101,12 +112,12 @@ class BeastClient:
                         # Buffer overflow — likely connected to a non-Beast endpoint or
                         # a pathological stream. Reconnect rather than exhaust memory.
                         raise ConnectionError("Beast buffer exceeded 64 KB — reconnecting")
-                    frames_dispatched = self._parse_frames()
+                    frames_dispatched = self._parse_frames(receipt)
                     parser_mode = "python"
                 parse_cpu_s = time.thread_time() - t_parse_cpu_start
                 parse_wall_s = time.perf_counter() - t_parse_start
                 _record_chunk_timing({
-                    "ts_s": time.time(),
+                    "ts_s": receipt["received_wall"],
                     "chunk_bytes": len(chunk),
                     "frames": frames_dispatched,
                     "parse_wall_ms": round(parse_wall_s * 1000, 2),
@@ -121,19 +132,17 @@ class BeastClient:
             except Exception:
                 pass
 
-    def _parse_frames_native(self, chunk: bytes) -> int:
+    def _parse_frames_native(self, chunk: bytes, receipt: dict | None = None) -> int:
         global malformed_bytes, mode_ac_skipped
         frames, malformed, skipped = self._native_parser.parse_mode_s_chunk(chunk)
         malformed_bytes += malformed
         mode_ac_skipped += skipped
-        for frame in frames:
-            self._dispatch_frame(frame)
-        return len(frames)
+        return self._dispatch_frames(frames, receipt)
 
-    def _parse_frames(self) -> int:
+    def _parse_frames(self, receipt: dict | None = None) -> int:
         global malformed_bytes, mode_ac_skipped
         buf = self._buf
-        dispatched = 0
+        frames = []
         while len(buf) >= 2:
             # Synchronize on 0x1a
             if buf[0] != 0x1A:
@@ -141,7 +150,7 @@ class BeastClient:
                 if idx == -1:
                     malformed_bytes += len(buf)
                     buf.clear()
-                    return dispatched
+                    break
                 malformed_bytes += idx
                 del buf[:idx]
                 continue
@@ -174,9 +183,13 @@ class BeastClient:
             if msg_type == 0x31:
                 mode_ac_skipped += 1
                 continue
-            self._dispatch(msg_type, data)
-            dispatched += 1
-        return dispatched
+            frames.append({
+                "raw": data[7:],
+                "timestamp": int.from_bytes(data[:6], "big"),
+                "signal": data[6],
+                "type": msg_type,
+            })
+        return self._dispatch_frames(frames, receipt)
 
     def _unescape(self, buf: bytearray, start: int, needed: int) -> Tuple[Union[bytes, bool, None], Optional[int]]:
         """
@@ -208,18 +221,21 @@ class BeastClient:
                 
         return bytes(result), pos
 
-    def _dispatch(self, msg_type: int, data: bytes) -> None:
-        timestamp = int.from_bytes(data[:6], "big")
-        signal = data[6]
-        self._dispatch_frame({
-            "raw": data[7:],
-            "timestamp": timestamp,
-            "signal": signal,
-            "type": msg_type,
-        })
-
-    def _dispatch_frame(self, frame: dict) -> None:
-        try:
-            self._on_message(frame)
-        except Exception as exc:
-            log.error("Error in Beast message handler: %s", exc)
+    def _dispatch_frames(self, frames: list[dict], receipt: dict | None) -> int:
+        if receipt is not None:
+            # Find the read endpoint before the first callback can queue a
+            # frame. The decoder may split this read across several batches.
+            receipt["read_end_ticks"] = next(
+                (f["timestamp"] for f in reversed(frames)
+                 if f["timestamp"] not in (0, MLAT_TS_MARKER)), None,
+            )
+        for frame in frames:
+            if receipt is not None:
+                self._sequence += 1
+                frame.update(receipt)
+                frame["sequence"] = self._sequence
+            try:
+                self._on_message(frame)
+            except Exception as exc:
+                log.error("Error in Beast message handler: %s", exc)
+        return len(frames)

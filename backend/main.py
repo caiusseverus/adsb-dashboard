@@ -667,6 +667,7 @@ async def _beast_runner() -> None:
     def on_message(msg: dict) -> None:
         global _msg_drops
         try:
+            msg["enqueued_mono"] = time.monotonic()
             _msg_queue.put_nowait((msg, None))
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
@@ -683,6 +684,7 @@ async def _mlat_runner(name: str, host: str, port: int) -> None:
     def on_mlat_message(msg: dict) -> None:
         global _msg_drops
         try:
+            msg["enqueued_mono"] = time.monotonic()
             _msg_queue.put_nowait((msg, name))
         except queue.Full:
             _msg_drops += 1  # decoder is behind; count the loss
