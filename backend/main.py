@@ -62,7 +62,7 @@ from mlat import router as mlat_router
 import position_quality as position_quality_module
 from position_quality import router as position_quality_router, PositionQualityChecker, run_position_quality_checker
 
-from benchmark import make_pause_aware_decoder
+from benchmark import make_pause_aware_decoder, resume_decoder_for_shutdown
 from interrogators import router as interrogators_router
 from timing import build_timing_page_events, message_field_batch, router as timing_router
 from radar.code_models import CodeModels
@@ -268,6 +268,8 @@ _radar_queue: queue.Queue = queue.Queue(maxsize=_RADAR_QUEUE_MAX)
 _RADAR_SENTINEL = object()
 _radar_thread: threading.Thread | None = None
 _radar_drops: int = 0
+_radar_input_lock = threading.Lock()
+_radar_input_closed = False
 _radar_queue_depth_samples: _deque[int] = _deque(maxlen=120)
 # Live delivery observability — counts since process start.
 _ws_main_frame_drops: int = 0   # per-client send-queue full (main aircraft WS)
@@ -558,13 +560,21 @@ def _start_msg_processor() -> threading.Thread:
 
 def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> None:
     global _radar_drops
-    try:
-        _radar_queue.put_nowait(radar_event)
-    except queue.Full:
+    with _radar_input_lock:
+        if not _radar_input_closed:
+            try:
+                _radar_queue.put_nowait(radar_event)
+                return
+            except queue.Full:
+                pass
         _radar_drops += 1
 
 
 def _start_radar_processor() -> threading.Thread:
+    global _radar_input_closed
+    with _radar_input_lock:
+        _radar_input_closed = False
+
     def _target_radar_batch_size(current_qsize: int) -> int:
         if current_qsize < _RADAR_BATCH_BACKLOG_THRESHOLD:
             return _RADAR_BATCH_SIZE
@@ -577,6 +587,7 @@ def _start_radar_processor() -> threading.Thread:
             queue_wait_s = time.perf_counter() - t_wait_start
             if item is _RADAR_SENTINEL:
                 return
+            stopping = False
             try:
                 batch = [item]
                 target_batch_size = _target_radar_batch_size(_radar_queue.qsize())
@@ -585,6 +596,7 @@ def _start_radar_processor() -> threading.Thread:
                     try:
                         next_item = _radar_queue.get_nowait()
                         if next_item is _RADAR_SENTINEL:
+                            stopping = True
                             break
                         batch.append(next_item)
                     except queue.Empty:
@@ -593,7 +605,10 @@ def _start_radar_processor() -> threading.Thread:
                 batch_fill_s = time.perf_counter() - t_batch_fill_start
                 t_process_start = time.perf_counter()
                 t_process_cpu_start = time.thread_time()
-                code_models.on_df11_batch(batch)
+                try:
+                    code_models.on_df11_batch(batch)
+                except Exception:
+                    log.exception("radar-worker: could not forward %d replies", len(batch))
                 process_cpu_s = time.thread_time() - t_process_cpu_start
                 process_wall_s = time.perf_counter() - t_process_start
                 try:
@@ -612,6 +627,8 @@ def _start_radar_processor() -> threading.Thread:
                 })
             except Exception:
                 log.exception("radar-worker: unhandled error")
+            if stopping:
+                return
 
     t = threading.Thread(target=_run, daemon=True, name="radar-worker")
     t.start()
@@ -1451,6 +1468,44 @@ async def _seed_startup_state() -> None:
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
 
 
+def _stop_queue_worker(thread, inbox, sentinel, timeout=2.0) -> None:
+    """Producers must already be stopped. Share the deadline across put and join."""
+    if thread is None:
+        return
+    deadline = time.monotonic() + timeout
+    try:
+        inbox.put(sentinel, timeout=timeout)
+    except queue.Full:
+        # A stuck consumer must still see a stop marker if it recovers.
+        discarded = 0
+        while True:
+            try:
+                inbox.get_nowait()
+                discarded += 1
+            except queue.Empty:
+                break
+        log.error("Shutdown: %s discarded %d queued items", thread.name, discarded)
+        inbox.put_nowait(sentinel)
+    thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    if thread.is_alive():
+        log.error("Shutdown: %s still running at deadline, queue depth %d",
+                  thread.name, inbox.qsize())
+
+
+def _stop_ingestion() -> None:
+    global _radar_input_closed
+    resume_decoder_for_shutdown()
+    _stop_queue_worker(_decoder_thread, _msg_queue, _DECODE_SENTINEL)
+    # A decoder recovering after its deadline must never enqueue behind the sentinel.
+    with _radar_input_lock:
+        _radar_input_closed = True
+    _stop_queue_worker(_radar_thread, _radar_queue, _RADAR_SENTINEL)
+    if _radar_core_client is not None:
+        _radar_core_client.stop()
+    if _radar_core_worker is not None:
+        _radar_core_worker.stop()
+
+
 async def _graceful_shutdown(bg_tasks: list) -> None:
     """Cancel background tasks and flush all state to disk."""
     log.info("Shutdown: cancelling background tasks…")
@@ -1458,16 +1513,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         t.cancel()
     await asyncio.gather(*bg_tasks, return_exceptions=True)
 
-    # Stop the decoder thread before the final DB write so it can't be
-    # holding _lock when we call get_snapshot() below.
-    log.info("Shutdown: stopping decoder thread…")
-    _msg_queue.put(_DECODE_SENTINEL)
-    if _decoder_thread is not None:
-        _decoder_thread.join(timeout=2.0)
-    log.info("Shutdown: stopping radar thread…")
-    _radar_queue.put(_RADAR_SENTINEL)
-    if _radar_thread is not None:
-        _radar_thread.join(timeout=2.0)
+    await asyncio.to_thread(_stop_ingestion)
 
     await event_recorder.shutdown()
 
@@ -1711,10 +1757,6 @@ async def lifespan(app: FastAPI):
     yield
 
     # --- Graceful shutdown ---
-    if _radar_core_client is not None:
-        _radar_core_client.stop()
-    if _radar_core_worker is not None:
-        _radar_core_worker.stop()
     _stall_watchdog_stop.set()
     # Cancel background tasks first; the explicit final DB write inside
     # _graceful_shutdown handles persistence — no need for _db_writer to finish.
