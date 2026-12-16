@@ -1,8 +1,4 @@
-"""Pre-fix ingestion probes. Remove each strict xfail when its phase lands.
-
-Only the final contract check can xfail. Broken fixture setup, unexpected
-rejections and other assertions must still fail the suite.
-"""
+"""Regression contracts for ingestion timing, source ownership and position validation."""
 import pytest
 
 import aircraft_state as state
@@ -12,14 +8,6 @@ from receiver_metrics import Second
 ICAO = "4840D6"
 IDENTIFICATION = bytes.fromhex("8D4840D6202CC371C32CE0576098")
 NOW = 1_700_000_000.0
-
-
-class KnownDefect(AssertionError):
-    pass
-
-
-def pending(reason):
-    return pytest.mark.xfail(strict=True, raises=KnownDefect, reason=reason)
 
 
 @pytest.fixture
@@ -74,7 +62,6 @@ def test_rejected_discontinuity_keeps_clocks_consistent(receiver):
     assert sum(receiver._sec_counts.values()) == 3
 
 
-@pending("C05 selected MLAT fix qualifies for ADS-B radar export")
 def test_mlat_fix_stays_off_radar_export(receiver, monkeypatch):
     import main
 
@@ -84,8 +71,8 @@ def test_mlat_fix_stays_off_radar_export(receiver, monkeypatch):
         icao=ICAO, lat=51, lon=0, last_pos_ts=NOW, mlat=True, _pos_source="mlat",
     )
     position, = receiver.get_positions_snapshot()
-    if main._should_forward_radar_core_position(position, NOW):
-        raise KnownDefect("Forwarded a fresh MLAT position")
+    monkeypatch.setattr(main, "_radar_core_ineligible_origins", {})
+    assert not main._should_forward_radar_core_position(position, NOW)
 
 
 def test_timing_history_retains_sub_microsecond_spacing(receiver):
@@ -95,7 +82,6 @@ def test_timing_history_retains_sub_microsecond_spacing(receiver):
     assert [event[1] for event in receiver.get_timing_events(0)] == [0, 0]
 
 
-@pending("C08 auxiliary and synthetic samples enter local RF history")
 def test_local_signal_excludes_forwarded_and_synthetic_frames(receiver):
     receiver.process_messages_batch([
         frame(120), frame(120, 80, "aux"), frame(state._MLAT_TS_MARKER, 90, "aux"),
@@ -103,11 +89,9 @@ def test_local_signal_excludes_forwarded_and_synthetic_frames(receiver):
     second = receiver.receiver.current
     assert (second.local, second.forwarded, second.synthetic) == (1, 1, 1)
     samples = list(receiver._aircraft[ICAO].signal_recent_raws)
-    if samples != [60]:
-        raise KnownDefect(f"Local signal history includes auxiliary samples {samples}")
+    assert samples == [60]
 
 
-@pending("C09 hybrid aircraft counter adds overlapping JSON and Beast inputs")
 def test_hybrid_counts_overlapping_message_once(receiver, monkeypatch):
     monkeypatch.setattr(state.config, "INGEST_MODE", "hybrid")
     receiver.update_from_json([{"hex": ICAO, "messages": 100}], NOW, 100)
@@ -116,5 +100,4 @@ def test_hybrid_counts_overlapping_message_once(receiver, monkeypatch):
     receiver.process_messages_batch([frame(120)])
     assert ac.msg_count == baseline + 1
     receiver.update_from_json([{"hex": ICAO, "messages": 101}], NOW + 1, 101)
-    if ac.msg_count != baseline + 1:
-        raise KnownDefect(f"One reception added {ac.msg_count - baseline} messages")
+    assert ac.msg_count == baseline + 1
