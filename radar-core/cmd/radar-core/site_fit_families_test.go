@@ -433,8 +433,8 @@ func TestBurstsArePlacedOnceAndOutliveTheirFixes(t *testing.T) {
 	if len(bursts) != 2 || !bursts[0].placed || bursts[1].placed {
 		t.Fatalf("want the covered burst placed, the bare one dropped and the recent one waiting: %+v", bursts)
 	}
-	if math.Abs(float64(bursts[0].lat)-50.005) > 1e-5 {
-		t.Fatalf("placed at %v, want 50.005", bursts[0].lat)
+	if lat, _ := bursts[0].settledPosition(); math.Abs(lat-50.005) > 1e-5 {
+		t.Fatalf("placed at %v, want 50.005", lat)
 	}
 	delete(s.fixes, 7) // its fixes have aged out
 	if lat, _, ok := bursts[0].position(s.fixes); !ok || math.Abs(lat-50.005) > 1e-5 {

@@ -51,22 +51,40 @@ coordinates at (0,0). An older sender has no revisions or explicit source
 expiry; the new worker accepts that legacy format until a v1 command takes
 authority on that connection.
 
-Scope: current-position transport only. The existing bounded, wall-time family
-sample store gains provenance for samples it does receive. The periodic source
-scan, policy for supporting position gaps and separate bounded high-resolution
-sample-history transport are follow-ups; do not infer that every native fix
-survives the latest-value position queue.
+## Historical family matching
 
-After a host wall-clock correction, a native update can reproject the same
-measured coordinate into the current wall time for live freshness and expiry.
-Receiver clock/epoch/ticks and the actual read receipt remain unchanged.
-The optional native-only `family_wall_ts` retains the original wall
-coordinate used by historical family sampling. A worker accepts it only
-when finite and positive; an invalid hint excludes the sample from
-historical evidence without changing acceptance of the live fix. An
-identical native fix does not append another historical point.
+Native positions and DF11 burst centroids use the same accepted physical
+receiver source and epoch, in bridged 12 MHz ticks (the centroid is a
+fractional value on that timeline). Native matching, fix age and burst
+retention/settling do not use host wall time. After a host clock correction,
+a native update can reproject live freshness and expiry without changing
+its native history. The original optional `family_wall_ts` remains
+compatible metadata, not an interpolation clock. Invalid hints continue to
+exclude a history sample without affecting the valid live fix. Identical
+or out-of-order samples cannot redate an earlier native run.
 
-This does not retime existing family burst walls or make the legacy wall-time
-association reliable across an NTP step. Older workers ignore this optional
-hint, so use matching dashboard/worker versions if preserving historical
-timestamps during a wall correction matters.
+Legacy untagged fixes, `host_receipt` Beast fixes and readsb
+`seen_pos_estimate` fixes remain weaker wall-time fallbacks, each in a
+separate homogeneous run. A tagged burst can use that fallback in hybrid
+mode if no compatible native run can bracket it. A pair must come from
+one uninterrupted run, within the existing maximum gap. Basis changes
+break the run; already placed bursts and coherent previous brackets are
+retained within the existing caps. Ambiguous overlapping wall brackets
+are withheld. A native bracket on the burst's clock takes precedence.
+
+The worker uses a host receipt mapping revision for wall fallback. When
+the wall-clock elapsed time differs from the host's monotonic elapsed by
+at least one second, earlier and later wall mappings cannot form a single
+bracket. If monotonic time is unavailable, the detector can see only a
+sufficiently backward wall step. A delayed partial whose replies may
+predate a detected cutover cannot use the newer fallback mapping; its
+native association is unaffected. Backlogs and wall estimates still
+introduce uncertainty; fallback is not equivalent to receiver-time
+evidence and can have temporary gaps after a step or a source transition.
+
+Old peers keep their known fallback/expiry behaviour; older workers need
+not implement the native join or the wall mapping fence. The dashboard
+still coalesces latest-value position updates rather than transporting
+every accepted position sample. Bounded native history and a homogeneous
+time domain cannot recover a denied, skipped, or missing bracket and do
+not establish independent radar truth or change model authority.

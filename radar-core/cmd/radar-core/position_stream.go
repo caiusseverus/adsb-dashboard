@@ -169,7 +169,17 @@ func (e *engine) publishPositionLocked(msg protocol.PositionUpdate) {
 			return // do not pollute historical evidence; live position is valid
 		}
 	}
-	e.siteFamilies.observePositionWithProvenance(msg.ICAO, msg.Lat, msg.Lon, familyWall, meta)
+	now := rcclock.Now()
+	e.observeFamilyWall(now)
+	fix := famFix{ts: familyWall, lat: msg.Lat, lon: msg.Lon, provenance: meta, wallRevision: e.familyWall.revision, receiptS: e.familyWall.elapsedS}
+	wallNow := familyWallSeconds(now)
+	// A wall-only sample must belong to the active receipt-wall mapping.
+	// The reprojected live cache remains separate and was already updated.
+	if fix.basis() != nativeFamilyTicks && e.familyWall.revision != 0 &&
+		(familyWall < e.familyWall.floorS || familyWall > wallNow) {
+		return
+	}
+	e.siteFamilies.observeFamilyFix(msg.ICAO, fix, wallNow, e.familyWall.revision)
 }
 
 func validPositionBasis(p *protocol.PositionProvenance) bool {

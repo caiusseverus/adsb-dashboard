@@ -192,6 +192,7 @@ type engine struct {
 	eventHistoryEnabled        bool
 	profileMetricsEnabled      bool
 	burstAnchors               map[uint8]burstTimeAnchor
+	familyWall                 familyWallClock
 	clockGeneration            *protocol.ClockGeneration // immutable once created; guarded by burstMu
 	clockStarted               bool                      // a prior event may still contribute evidence, even after idle expiry
 	pendingNativeSweepAt       float64
@@ -218,8 +219,11 @@ type engine struct {
 const maxLateArrivalUS = 30e6
 
 type burstTimeAnchor struct {
-	arrivalUS float64
-	received  time.Time
+	arrivalUS    float64
+	received     time.Time
+	wallRevision uint64
+	cutoverUS    float64
+	cutoverSet   bool
 }
 
 func newEngine() *engine {
@@ -396,6 +400,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	}()
 
 	e.eventsIn.Add(1)
+	e.observeFamilyWall(received)
 	if !e.acceptClockLocked(msg) {
 		e.profiler.AddCounter("clock_events_rejected_total", 1)
 		return
@@ -424,7 +429,10 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 
 	tGrouping := time.Now()
 	fired := b.OnEvent(msg.ArrivalUS, msg.ICAO, sigPtr, rcconfig.Get().BurstGapUS)
-	e.burstAnchors[msg.IID] = burstTimeAnchor{arrivalUS: msg.ArrivalUS, received: received}
+	e.burstAnchors[msg.IID] = burstTimeAnchor{
+		arrivalUS: msg.ArrivalUS, received: received, wallRevision: e.familyWall.revision,
+		cutoverUS: e.familyWall.cutoverUS, cutoverSet: e.familyWall.cutoverSet,
+	}
 	e.profiler.Observe("burst_grouping", time.Since(tGrouping))
 	if len(fired) == 0 {
 		e.profiler.AddCounter("events_without_burst_close_total", 1)
@@ -506,6 +514,7 @@ func (e *engine) resetTimingLocked(arrivalUS float64) {
 		e.positions.RetireNativeClock("", 0)
 	}
 	clear(e.burstAnchors)
+	e.familyWall.cutoverSet = false // receiver generations have unrelated ticks
 	if s := e.siteFamilies; s != nil {
 		s.mu.Lock()
 		s.clock = e.clockGeneration
@@ -513,7 +522,7 @@ func (e *engine) resetTimingLocked(arrivalUS float64) {
 			s.clearLocked(code)
 		}
 		clear(s.fixes)
-		s.nextSweep = 0
+		s.nextSweep, s.nativeNextSweep, s.nativeLatest = 0, 0, 0
 		s.mu.Unlock()
 	}
 	if e.exports != nil {
@@ -580,7 +589,22 @@ func (e *engine) observeFamilyBurst(f *burst.FiredBurst) {
 		return
 	}
 	if anchor, ok := e.burstAnchors[f.IID]; ok {
-		e.siteFamilies.observeBurst(f.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received, f.ReplyGapsUS)
+		wallRevision := anchor.wallRevision
+		if anchor.cutoverSet {
+			// General path includes canonical summaries that don't
+			// expose FirstReplyUS. Sum of absolute consecutive gaps
+			// bounds the distance from the centroid to the first reply
+			// even when reply arrival order is imperfect.
+			earliest := f.CentroidUS
+			for _, gap := range f.ReplyGapsUS {
+				earliest -= math.Abs(gap)
+			}
+			if math.Nextafter(earliest, math.Inf(-1)) <= anchor.cutoverUS {
+				wallRevision = unavailableFamilyWallRevision
+			}
+		}
+		e.siteFamilies.observeBurstOnClock(f.IID, f.ICAO, f.CentroidUS, anchor.arrivalUS, anchor.received,
+			f.ReplyGapsUS, e.clockGeneration, wallRevision)
 	}
 }
 
