@@ -347,3 +347,61 @@ func TestOnlyUsablePositionCommandsTakeOverLegacyStream(t *testing.T) {
 		})
 	}
 }
+
+func TestReconnectNewSenderRejectsOldEpochAndExpiresStagedPosition(t *testing.T) {
+	const stamp = 1800000000
+	clock := rcclock.NewManual(time.Unix(stamp+2, 0))
+	defer rcclock.Set(clock)()
+	e := newEngine()
+	defer e.writer.Close()
+	h := e.handlers()
+	oldConn, newConn := &captureConn{}, &captureConn{}
+	h.OnConnect(oldConn)
+	h.OnRadarEvent(taggedReply("before", 7, 12_000, 7)) // leave a partial burst
+	h.OnPositionUpdate(nativePosition(8, 7, "before", 125, 50))
+	if e.positions.Get(125) == nil {
+		t.Fatal("initial native position missing")
+	}
+	h.OnDisconnect()
+	if _, ok := e.positions.GetRaw(125); ok {
+		t.Fatal("disconnect retained current position authority")
+	}
+
+	h.OnConnect(newConn)
+	h.OnPositionUpdate(nativePosition(1, 0, "after", 130, 51))
+	clock.Advance(16 * time.Second) // first position expires while the replacement sends no DF11s
+	fresh := nativePosition(2, 0, "after", 125, 52)
+	fresh.TS, fresh.Provenance.ExpiresAt = stamp+18, stamp+33
+	h.OnPositionUpdate(fresh)
+	if _, ok := e.positions.GetRaw(125); ok {
+		t.Fatal("new native position escaped staging before the first event")
+	}
+	h.OnRadarEvent(taggedReply("after", 0, 12_001, 7))
+	if _, ok := e.positions.GetRaw(130); ok {
+		t.Fatal("expired staged fix was promoted on restart")
+	}
+	h.OnRadarEvent(taggedReply("before", 7, 12_002, 7)) // late frame from retired sender
+	h.OnRadarEvent(taggedReply("after", 0, 12_003, 7))
+	trigger := taggedReply("after", 0, 3_612_003, 7)
+	trigger.ICAO = 126
+	h.OnRadarEvent(trigger)
+
+	waitForCompleteFrames(t, newConn, 1)
+	payload, err := protocol.ReadFrame(bytes.NewReader(newConn.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := protocol.Decode(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frames := decoded.(*protocol.BurstFiredBatch).Events
+	if len(frames) != 1 {
+		t.Fatalf("expected one new-connection burst, got %d", len(frames))
+	}
+	f := frames[0]
+	if f.ICAO != 125 || f.NReplies != 2 || f.Clock == nil || f.Clock.Source != "after" || f.Clock.Epoch != 0 ||
+		f.Lat == nil || *f.Lat != 52 {
+		t.Fatalf("new-connection burst incorporated retired state: %+v", f)
+	}
+}

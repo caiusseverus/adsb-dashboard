@@ -33,6 +33,7 @@ def test_worker_load_reports_uptime_and_health_age():
 
 def _run_one_failed_send(client):
     """Run the sender loop until its first write fails."""
+    client._connected.set()
     def fail(_wfile, _payload):
         client._stop_event.set()
         raise OSError("broken pipe")
