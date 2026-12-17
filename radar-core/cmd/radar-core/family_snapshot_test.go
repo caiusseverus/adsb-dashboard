@@ -54,9 +54,11 @@ func TestFamilySnapshotPreservesTrimOrderAndPositionEvidence(t *testing.T) {
 		{icao: 1, centroidUS: 3e6, wall: 1000},   // first fix is not bracketed
 		{icao: 2, centroidUS: 1e6, wall: 1003},
 		{icao: 3, centroidUS: 3e6, wall: 1003}, // missing history
-		{icao: 4, centroidUS: 3e6, wall: 1003, placed: true, lat: -4.25, lon: 17},
-		{icao: 8, centroidUS: 3e6, wall: 1003, placed: true, lat: 12, lon: 18},
+		{icao: 4, centroidUS: 3e6, wall: 1003},
+		{icao: 8, centroidUS: 3e6, wall: 1003},
 	}}
+	s.iids[7].bursts[6].setPosition(-4.25, 17)
+	s.iids[7].bursts[7].setPosition(12, 18)
 	s.iids[8] = &familyIID{bursts: []famBurst{{icao: 5, wall: 1001}}}
 	wantObs, wantKept, wantTotal, wantGen := referenceSnapshotLocked(s, 7, famRx)
 	input := s.captureSnapshotLocked(7, famRx)
@@ -146,8 +148,10 @@ func makeFamilySnapshotFixture(bursts, unplaced, aircraft int) *familyShadow {
 		// Locally disordered receiver timestamps, increasing wall arrival.
 		wall := start + float64(i)*800/float64(bursts)
 		rx := wall + float64(rng.Intn(240)-120)*0.01
-		b := famBurst{icao: uint32(i%aircraft + 1), wall: wall, centroidUS: rx * 1e6,
-			placed: i < bursts-unplaced, lat: 51, lon: 2}
+		b := famBurst{icao: uint32(i%aircraft + 1), wall: wall, centroidUS: rx * 1e6}
+		if i < bursts-unplaced {
+			b.setPosition(51, 2)
+		}
 		state.bursts[i] = b
 	}
 	for a := 1; a <= aircraft; a++ {
