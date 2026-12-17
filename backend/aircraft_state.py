@@ -1677,6 +1677,7 @@ class AircraftState:
         self._sec_counts = {self._cur_sec: 0}
         self._rate_end = self._cur_sec
         self._observation_origin: float | None = None
+        self._receiver_lag_since: float | None = None
         self._last_primary_mono: float | None = None
         self._wall_offset: float | None = None
         self._observation_sources: Counter[str] = Counter()
@@ -1835,7 +1836,7 @@ class AircraftState:
         if timing_ref is None:
             self._observation_sources["receipt" if "received_wall" in msg else "processing"] += 1
             return wall
-        self._observation_sources["receiver"] += 1
+        source = "receiver"
         elapsed = timing_ref[2] / TICKS_PER_S
         # Align wall time once per continuous feed. Subsequent NTP steps must
         # not change the interval between two observations or mimic a restart.
@@ -1853,8 +1854,23 @@ class AircraftState:
         offset = wall - elapsed
         if self._observation_origin is None or gap:
             self._observation_origin = offset
-        else:
-            self._observation_origin = min(self._observation_origin, offset)
+            self._receiver_lag_since = None
+        elif self._timing_anchor == (timing_ref[1], mono):
+            # Only advancing counter samples can discipline the wall mapping.
+            # Allow two seconds for a delayed feed to catch up. If lag persists
+            # across reads, the receiver may be counting samples slower than
+            # real time. Re-anchor at receipt without changing the radar clock.
+            if offset - self._observation_origin <= 2.0:
+                self._observation_origin = min(self._observation_origin, offset)
+                self._receiver_lag_since = None
+            elif "received_mono" in msg and "received_wall" in msg:
+                if self._receiver_lag_since is None:
+                    self._receiver_lag_since = mono
+                elif mono - self._receiver_lag_since >= 2.0:
+                    self._observation_origin = offset
+                    self._receiver_lag_since = None
+                    source = "reanchored"
+        self._observation_sources[source] += 1
         self._last_primary_mono = mono
         return self._observation_origin + elapsed
 
@@ -2845,18 +2861,19 @@ class AircraftState:
         range_nm: float | None,
         iid: int | None,
         position_age_s: float | None = None,
-    ) -> tuple[int, int] | None:
-        """Append a self-contained recent-message timing event for the primary stream."""
+    ) -> float | None:
+        """Record a primary timing event and return its signal for radar delivery."""
         if timing_ref is None:
             return None
-        timing_epoch, arrival_us, ticks = timing_ref
+        ticks = timing_ref[2]
+        signal_dbfs = raw_signal_to_dbfs(signal)
         self._timing_seq += 1
         self._timing_events.append((
             self._timing_seq,
             ticks,
             df,
             raw_len,
-            raw_signal_to_dbfs(signal),
+            signal_dbfs,
             self._classify_timing_source(df),
             icao,
             bearing_deg,
@@ -2864,7 +2881,7 @@ class AircraftState:
             iid,
         ))
         self._timing_position_ages.append(position_age_s)
-        return timing_epoch, arrival_us
+        return signal_dbfs
 
     def _decode(self, raw: bytes, signal: int, now: float, timestamp: int,
                 mlat: bool = False, mlat_source: Optional[str] = None,
@@ -3119,10 +3136,12 @@ class AircraftState:
         else:
             timing_iid = None
         position_age_s = max(0.0, now - ac.last_pos_ts) if _pub_lat is not None and ac.last_pos_ts > 0 else None
-        self._record_timing_event(timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s)
+        signal_dbfs = self._record_timing_event(
+            timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
+        )
 
         if df == 11 and timing_iid not in (None, 0) and timing_ref is not None:
-            return (timing_ref[2], timing_iid, icao, raw_signal_to_dbfs(signal))
+            return (timing_ref[2], timing_iid, icao, signal_dbfs)
         return None
 
     def _apply_acas(self, ac: "Aircraft", result: dict | None, now: float, source: str) -> None:

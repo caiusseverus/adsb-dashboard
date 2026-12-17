@@ -80,3 +80,32 @@ def test_cpr_does_not_pair_across_epoch_or_stream(receiver, secondary):
     assert not receiver._aircraft["40621D"].adsb_position_history
     receiver.process_message(message(2 * TICKS_PER_S, 1002, 102, ODD), secondary)
     assert len(receiver._aircraft["40621D"].adsb_position_history) == 1
+
+
+def test_slow_receiver_cannot_age_active_aircraft_out_of_live_window(receiver, monkeypatch):
+    # The live feed advanced only about 5 s in 17 s of continuous reads.
+    clock = [1000.0]
+    monkeypatch.setattr(state.time, "time", lambda: clock[0])
+    for second in range(150):
+        clock[0] = 1000 + second
+        ticks = (1 + second) * TICKS_PER_S // 3
+        receiver.process_message(message(ticks, clock[0], 100 + second, read_end_ticks=ticks))
+        if second >= 12:
+            snap = receiver.get_snapshot()
+            assert snap["msg_per_sec"] > 0
+            assert snap["receiver"]["last_message_age_s"] <= 5
+    assert receiver._timing_epoch == 0
+    assert receiver._timing_events[-1][1] == 149 * TICKS_PER_S // 3
+    assert receiver.get_beast_decode_stats()["observation_time_sources"]["reanchored"] > 0
+    clock[0] += 15
+    assert receiver.get_snapshot()["msg_per_sec"] == 0
+
+
+def test_delayed_read_catchup_and_late_frame_keep_original_times(receiver):
+    receiver.process_message(message(100 * TICKS_PER_S))
+    for second in (1, 2, 10):
+        receiver.process_message(message((100+second)*TICKS_PER_S, 1010, 110))
+        assert receiver._aircraft["4840D6"].last_seen == 1000 + second
+    for delta in (0, 3, 6):
+        receiver.process_message(message(103 * TICKS_PER_S, 1010+delta, 110+delta))
+    assert receiver._aircraft["4840D6"].last_seen == 1010
