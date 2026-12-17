@@ -72,6 +72,15 @@ break the run; already placed bursts and coherent previous brackets are
 retained within the existing caps. Ambiguous overlapping wall brackets
 are withheld. A native bracket on the burst's clock takes precedence.
 
+For a tagged burst, a snapshot can use a coherent wall bracket immediately
+without fixing it permanently. A wall-clock cutover alone does not end the
+30-second native settling grace; a later compatible native endpoint can
+still improve subsequent snapshots and final settlement. If the native
+watermark has not advanced, a sweep may settle the wall fallback early only
+when one of its selected raw endpoints is about to expire by age. The
+settled burst retains the bracket's source basis without increasing the
+48-byte history record. The existing hard history caps still apply.
+
 The worker uses a host receipt mapping revision for wall fallback. When
 the wall-clock elapsed time differs from the host's monotonic elapsed by
 at least one second, earlier and later wall mappings cannot form a single

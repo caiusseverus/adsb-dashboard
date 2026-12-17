@@ -181,8 +181,8 @@ func TestFamilyCompactBurstPreservesWallKeyAndSettledPosition(t *testing.T) {
 	}
 	wantLat, wantLon := float32(obs[0].Lat), float32(obs[0].Lon)
 	state := s.iids[7]
-	state.settle(s.fixes, 0, t0+30, unavailableFamilyWallRevision, true)
-	if len(state.bursts) != 1 || !state.bursts[0].placed {
+	state.settle(s.fixes, 0, t0+30, familyFixExpiry{wallDue: true, wallRevision: unavailableFamilyWallRevision})
+	if len(state.bursts) != 1 || !state.bursts[0].placed() {
 		t.Fatalf("compact settlement should keep only the placed burst: %+v", state.bursts)
 	}
 	// Change both the available wall mapping and its coordinates. A placed

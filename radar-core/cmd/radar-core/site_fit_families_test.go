@@ -430,7 +430,7 @@ func TestBurstsArePlacedOnceAndOutliveTheirFixes(t *testing.T) {
 	s.observePosition(7, 50.02, 1, 1000+famFixSweepS+10) // the sweep settles before 1040 s
 
 	bursts := s.iids[3].bursts
-	if len(bursts) != 2 || !bursts[0].placed || bursts[1].placed {
+	if len(bursts) != 2 || !bursts[0].placed() || bursts[1].placed() {
 		t.Fatalf("want the covered burst placed, the bare one dropped and the recent one waiting: %+v", bursts)
 	}
 	if lat, _ := bursts[0].settledPosition(); math.Abs(lat-50.005) > 1e-5 {
