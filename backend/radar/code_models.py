@@ -36,6 +36,7 @@ class CodeModels:
         self._lock = threading.Lock()
         self._models: dict[int, RadarIID] = {}
         self.radar_core_event_sink: EventSink | None = None
+        self.radar_core_batch_sink: Callable[[list[tuple[float, int, int, float | None]]], None] | None = None
         self._sink_failures = 0
 
     # -- stored rows --------------------------------------------------------------------------
@@ -106,19 +107,25 @@ class CodeModels:
 
     # -- DF11 replies -------------------------------------------------------------------------
 
-    def on_df11_batch(self, events: list[tuple[int, int, str, float | None]]) -> None:
+    def on_df11_batch(self, events: list[tuple[int, int, str | int, float | None]]) -> None:
         """Pass DF11 events decoded by AircraftState, (ticks, iid, icao, dBFS), on to the worker.
 
         ``ticks`` is BeastClock time and not the receiver's own counter, so it runs on through a
         counter wrap or a receiver restart. iid 0 (no interrogator code) is not passed on.
         """
         sink = self.radar_core_event_sink
-        if sink is None or not events:
+        batch_sink = self.radar_core_batch_sink
+        if not events or (sink is None and batch_sink is None):
             return
         try:
-            for ticks, iid, icao_hex, signal_dbfs in events:
-                if iid != 0:
-                    sink(ticks / TICKS_PER_US, iid, int(icao_hex, 16), signal_dbfs)
+            replies = [(ticks / TICKS_PER_US, iid, int(addr, 16) if isinstance(addr, str) else addr, dbfs)
+                       for ticks, iid, addr, dbfs in events if iid != 0]
+            if batch_sink is not None:
+                if replies:
+                    batch_sink(replies)
+            else:
+                for reply in replies:
+                    sink(*reply)
         except Exception:
             self._sink_failures += 1
             if self._sink_failures == 1 or self._sink_failures % 1000 == 0:  # not once per batch

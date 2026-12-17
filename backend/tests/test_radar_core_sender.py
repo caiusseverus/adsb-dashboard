@@ -201,3 +201,42 @@ def test_stats_and_position_updates_cannot_deadlock():
     for t in threads:
         t.join(timeout=4.0)
     assert not any(t.is_alive() for t in threads), "deadlock"
+
+
+def test_stalled_batch_write_does_not_block_bounded_admission(monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    admitted = threading.Event()
+
+    def stall(message):
+        if message["t"] == P.MSG_RADAR_EVENT_BATCH:
+            entered.set()
+            release.wait(3)
+        return False
+
+    wire = _Wire(stall)
+    link = _Link(monkeypatch, wire, radar_event_batch_wait_s=1)
+    client = link.client
+    client._send_queue = queue.Queue(2)
+    replies = [(float(i), 7, 0xABCDEF, None) for i in range(5)]
+    client.send_radar_events(replies[:2])
+
+    def produce():
+        client.send_radar_events(replies[2:])
+        admitted.set()
+
+    sender = threading.Thread(target=client._sender_loop, daemon=True)
+    producer = threading.Thread(target=produce, daemon=True)
+    sender.start()
+    try:
+        assert entered.wait(1)
+        producer.start()
+        assert admitted.wait(1)
+        assert client._send_queue.full()
+        assert client.stats()["dropped_by_iid"] == {7: 1}
+    finally:
+        release.set()
+        client._stop_event.set()
+        sender.join(2)
+    assert not sender.is_alive()
+    assert _events(wire.messages())[:2] == [0.0, 1.0]

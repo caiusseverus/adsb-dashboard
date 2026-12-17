@@ -1946,7 +1946,8 @@ class AircraftState:
         )
         return radar_event
 
-    def process_messages_batch(self, batch: list[tuple[dict, "Optional[str]"]]) -> list[tuple[int, int, str, float | None]]:
+    def process_messages_batch(self, batch: list[tuple[dict, "Optional[str]"]], *,
+                               integer_icao: bool = False) -> list[tuple[int, int, str | int, float | None]]:
         """Process a batch of decoded Beast messages under a single lock acquisition.
 
         Reduces per-message lock acquire/release overhead and GIL context-switch
@@ -1958,7 +1959,7 @@ class AircraftState:
         now = time.time()
         dequeue_mono = time.monotonic()
         enqueued = batch[0][0].get("enqueued_mono")
-        radar_events: list[tuple[int, int, str, float | None]] = []
+        radar_events: list[tuple[int, int, str | int, float | None]] = []
 
         t0 = time.perf_counter()
         t_cpu0 = time.thread_time()
@@ -1972,6 +1973,10 @@ class AircraftState:
             for (raw, signal, timestamp), (msg, stream), result in zip(inputs, batch, decoded):
                 radar_event = self._apply_beast_message(raw, signal, timestamp, stream, now, result, msg)
                 if radar_event is not None:
+                    if integer_icao:
+                        ticks, iid, icao, dbfs = radar_event
+                        addr = result["addr"] if _NATIVE_DECODE else int(icao, 16)
+                        radar_event = (ticks, iid, addr, dbfs)
                     radar_events.append(radar_event)
             t_applied = time.perf_counter()
             apply_cpu_s = time.thread_time() - t_apply_cpu0
