@@ -249,6 +249,14 @@ func (s *familyShadow) observePosition(icao uint32, lat, lon, ts float64) {
 	s.observePositionWithProvenance(icao, lat, lon, ts, nil)
 }
 
+// Reprojecting a current position after a wall-clock change is not a new
+// physical fix for the historical search.
+func sameNativeFix(a, b *protocol.PositionProvenance) bool {
+	return a != nil && b != nil && a.TimeBasis == "native_beast" && b.TimeBasis == "native_beast" &&
+		a.Clock == b.Clock && a.Epoch != nil && b.Epoch != nil && *a.Epoch == *b.Epoch &&
+		a.Ticks != nil && b.Ticks != nil && *a.Ticks == *b.Ticks
+}
+
 func (s *familyShadow) observePositionWithProvenance(icao uint32, lat, lon, ts float64, meta *protocol.PositionProvenance) {
 	if s == nil {
 		return
@@ -256,8 +264,11 @@ func (s *familyShadow) observePositionWithProvenance(icao uint32, lat, lon, ts f
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := s.fixes[icao]
-	if n := len(list); n > 0 && ts-list[n-1].ts < famFixSpacingS {
-		return
+	if n := len(list); n > 0 {
+		last := list[n-1]
+		if ts-last.ts < famFixSpacingS || sameNativeFix(last.provenance, meta) {
+			return
+		}
 	}
 	list = append(list, famFix{ts, lat, lon, meta})
 	cut := 0

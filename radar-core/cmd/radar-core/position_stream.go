@@ -162,7 +162,14 @@ func (e *engine) publishPositionLocked(msg protocol.PositionUpdate) {
 		altitude = nil
 	}
 	e.positions.UpdateWithProvenance(msg.ICAO, msg.Lat, msg.Lon, altitude, msg.TS, meta)
-	e.siteFamilies.observePositionWithProvenance(msg.ICAO, msg.Lat, msg.Lon, msg.TS, meta)
+	familyWall := msg.TS
+	if meta != nil && meta.TimeBasis == "native_beast" && meta.FamilyWallTS != nil {
+		familyWall = *meta.FamilyWallTS
+		if !finite(familyWall) || familyWall <= 0 {
+			return // do not pollute historical evidence; live position is valid
+		}
+	}
+	e.siteFamilies.observePositionWithProvenance(msg.ICAO, msg.Lat, msg.Lon, familyWall, meta)
 }
 
 func validPositionBasis(p *protocol.PositionProvenance) bool {

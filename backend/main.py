@@ -1349,7 +1349,7 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     if not ac.get("pos_confident"):
         _radar_core_position_skipped += 1
         return False
-    last_pos_ts = ac.get("last_pos_ts")
+    last_pos_ts = ac.get("radar_position_ts", ac.get("last_pos_ts"))
     if not last_pos_ts or now - float(last_pos_ts) > config.POS_FRESH_S:
         _radar_core_position_skipped += 1
         return False
@@ -1368,6 +1368,9 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     prev_lat, prev_lon, prev_alt, prev_sent_ts = previous[:4]
     if len(previous) > 4 and previous[4] != _position_basis(ac.get("radar_position") or {}):
         return True
+    wall_revision = ac.get("radar_position_wall_revision")
+    if wall_revision is not None and (len(previous) < 6 or previous[5] != wall_revision):
+        return True  # current Go position still carries the old wall projection
     if now - prev_sent_ts >= _RADAR_CORE_POSITION_REFRESH_S:
         global _radar_core_position_forced_refresh
         _radar_core_position_forced_refresh += 1
@@ -1404,7 +1407,7 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
             if not 0 < icao_int <= 0xFFFFFF:
                 continue
             meta = ac.get("radar_position")
-            ts = float(ac.get("last_pos_ts") or 0)
+            ts = float(ac.get("radar_position_ts", ac.get("last_pos_ts")) or 0)
             previous = _radar_core_position_last_sent.get(icao)
             should_send = _should_forward_radar_core_position(ac, now)
             if (meta is None or not ac.get("pos_confident") or not math.isfinite(ts)
@@ -1421,7 +1424,7 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
                 # Admission age, not measurement time. New/retried aircraft
                 # outrank ordinary refreshes, then refresh oldest first.
                 last_admission = previous[3] if previous is not None else -math.inf
-                due.append((last_admission, icao, icao_int, lat, lon, alt_ft, ts, meta))
+                due.append((last_admission, icao, icao_int, lat, lon, alt_ft, ts, meta, ac.get("radar_position_wall_revision")))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
@@ -1432,10 +1435,10 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
         _radar_core_position_last_sent.pop(icao, None)
 
     due.sort(key=lambda row: (row[0], row[1]))
-    for _, icao, icao_int, lat, lon, alt_ft, ts, meta in due:
+    for _, icao, icao_int, lat, lon, alt_ft, ts, meta, wall_rev in due:
         if client.send_position_update(icao_int, lat, lon, alt_ft, ts,
                                        provenance={**meta, "expires_at": ts + config.POS_FRESH_S}):
-            _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now, _position_basis(meta))
+            _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now, _position_basis(meta), wall_rev)
             _radar_core_position_sent += 1
 
 

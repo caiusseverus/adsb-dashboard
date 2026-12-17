@@ -68,19 +68,20 @@ type RadarEventBatch struct {
 // PositionProvenance v1 describes the coordinate observation and optional,
 // independently dated barometric altitude. It is absent from legacy messages.
 type PositionProvenance struct {
-	Version   uint8    `codec:"v"`
-	Revision  uint64   `codec:"r"`
-	Source    string   `codec:"source"`
-	TimeBasis string   `codec:"time_basis"`
-	ExpiresAt float64  `codec:"expires_at"`
-	ReceiptTS *float64 `codec:"receipt_ts,omitempty"`
-	Clock     string   `codec:"clock,omitempty"`
-	Epoch     *uint64  `codec:"epoch,omitempty"`
-	Ticks     *uint64  `codec:"ticks,omitempty"`
-	AltBaroTS *float64 `codec:"alt_baro_ts,omitempty"`
-	AltClock  string   `codec:"alt_clock,omitempty"`
-	AltEpoch  *uint64  `codec:"alt_epoch,omitempty"`
-	AltTicks  *uint64  `codec:"alt_ticks,omitempty"`
+	Version      uint8    `codec:"v"`
+	Revision     uint64   `codec:"r"`
+	Source       string   `codec:"source"`
+	TimeBasis    string   `codec:"time_basis"`
+	ExpiresAt    float64  `codec:"expires_at"`
+	ReceiptTS    *float64 `codec:"receipt_ts,omitempty"`
+	FamilyWallTS *float64 `codec:"family_wall_ts,omitempty"` // native historical sample, not live expiry
+	Clock        string   `codec:"clock,omitempty"`
+	Epoch        *uint64  `codec:"epoch,omitempty"`
+	Ticks        *uint64  `codec:"ticks,omitempty"`
+	AltBaroTS    *float64 `codec:"alt_baro_ts,omitempty"`
+	AltClock     string   `codec:"alt_clock,omitempty"`
+	AltEpoch     *uint64  `codec:"alt_epoch,omitempty"`
+	AltTicks     *uint64  `codec:"alt_ticks,omitempty"`
 }
 
 // PositionUpdate carries the latest ADS-B position for one aircraft.

@@ -56,3 +56,17 @@ sample store gains provenance for samples it does receive. The periodic source
 scan, policy for supporting position gaps and separate bounded high-resolution
 sample-history transport are follow-ups; do not infer that every native fix
 survives the latest-value position queue.
+
+After a host wall-clock correction, a native update can reproject the same
+measured coordinate into the current wall time for live freshness and expiry.
+Receiver clock/epoch/ticks and the actual read receipt remain unchanged.
+The optional native-only `family_wall_ts` retains the original wall
+coordinate used by historical family sampling. A worker accepts it only
+when finite and positive; an invalid hint excludes the sample from
+historical evidence without changing acceptance of the live fix. An
+identical native fix does not append another historical point.
+
+This does not retime existing family burst walls or make the legacy wall-time
+association reliable across an NTP step. Older workers ignore this optional
+hint, so use matching dashboard/worker versions if preserving historical
+timestamps during a wall correction matters.
