@@ -142,3 +142,11 @@ func (s *Store) pruneLocked(now time.Time) {
 		return int64(entry.WallTS * float64(time.Second))
 	})
 }
+
+// ResetTiming drops retained timing evidence without changing store limits.
+func (s *Store) ResetTiming() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.track = retainedBuffer[TrackObservation]{}
+	s.evidence = retainedBuffer[EvidenceEvent]{}
+}

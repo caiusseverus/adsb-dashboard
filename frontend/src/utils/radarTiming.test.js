@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { burstPoints, chooseRadar, describeReason, formatDeg, mergeTiming, missHistogram, syncSegments, syncState } from './radarTiming.js'
+import { burstPoints, canMergeTimingDelta, chooseRadar, describeReason, formatDeg, mergeTiming, missHistogram, radarTimingQuery, syncSegments, syncState } from './radarTiming.js'
 
 test('names why a sync is not usable in plain words, unknown reasons readably', () => {
   assert.equal(describeReason('residual_above_limit'), 'Misses too large')
@@ -19,12 +19,28 @@ test('a sync is usable, holding, or not usable with why', () => {
 })
 
 test('new bursts are added to those held, unless the server says to start again', () => {
-  const first = { id: 2, server_ts: 1000, window_s: 900, cursor: { seq: 2, delta: false }, bursts: [{ seq: 1, ts: 90 }, { seq: 2, ts: 990 }] }
-  const delta = { id: 2, server_ts: 1100, window_s: 900, cursor: { seq: 3, delta: true }, bursts: [{ seq: 3, ts: 1095 }] }
+  const first = { id: 2, server_ts: 1000, window_s: 900, cursor: { epoch: "a", seq: 2, delta: false }, bursts: [{ seq: 1, ts: 90 }, { seq: 2, ts: 990 }] }
+  const delta = { id: 2, server_ts: 1100, window_s: 900, cursor: { epoch: "a", seq: 3, delta: true }, bursts: [{ seq: 3, ts: 1095 }] }
   assert.deepEqual(mergeTiming(first, delta).bursts.map(b => b.seq), [2, 3], 'older than the window: dropped')
   const reset = { ...delta, cursor: { seq: 1, delta: false, reset: true }, bursts: [{ seq: 1, ts: 1099 }] }
   assert.deepEqual(mergeTiming(first, reset).bursts.map(b => b.seq), [1])
   assert.equal(mergeTiming(first, { ...delta, id: 3 }).id, 3, 'another radar: replaced')
+})
+
+test('an unscoped, foreign or reset cursor is never merged', () => {
+  const old = { id: 2, cursor: { epoch: 'a', seq: 3 }, bursts: [{ seq: 3, ts: 900 }] }
+  const base = { id: 2, cursor: { epoch: 'a', seq: 5, delta: true }, bursts: [{ seq: 5, ts: 901 }] }
+  assert.equal(radarTimingQuery(2, old), 'since_seq=3&cursor_epoch=a')
+  assert.equal(radarTimingQuery(3, old), 'since_seq=0', 'other radar')
+  for (const cursor of [{ seq: 5, delta: true }, { epoch: 'b', seq: 5, delta: true },
+    { epoch: 'a', seq: 5, delta: true, reset: true }]) {
+    const next = { ...base, cursor }
+    assert.equal(canMergeTimingDelta(old, next), false)
+    assert.deepEqual(mergeTiming(old, next).bursts, next.bursts)
+  }
+  const previousServer = { ...old, cursor: { seq: 3 } }
+  assert.equal(radarTimingQuery(2, previousServer), 'since_seq=0', 'old servers get full requests')
+  assert.equal(canMergeTimingDelta(previousServer, base), false, 'legacy cache is unsafe too')
 })
 
 test('the sync history becomes runs of one state', () => {

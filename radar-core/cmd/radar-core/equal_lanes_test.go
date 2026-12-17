@@ -301,3 +301,143 @@ func TestEachBurstSaysHowItWasRoutedAndItsMissPerLane(t *testing.T) {
 		t.Fatalf("a burst 90° off radar 1's beam: %+v", route)
 	}
 }
+
+func TestPatternRoutePreservesTrackAcrossTiedPeriods(t *testing.T) {
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	e.sorter = newBurstSorter("1")
+	e.radarLists[7] = []listedRadar{{id: 11, periodS: 4, lat: 50}, {id: 22, periodS: 4, lat: 51}}
+	e.reconcileEqualLanes(7)
+	for _, tc := range []struct {
+		track int64
+		how   string
+	}{{11, "sorted"}, {22, "sorted"}, {33, "other"}, {0, "ambiguous"}} {
+		e.sorter.learn(7, []*spacingRadar{{track: tc.track, period: 4, latest: steadyPattern(9.83)}, {track: 44, period: 4, latest: steadyPattern(6.8)}})
+		f := &burst.FiredBurst{ICAO: 123, CentroidUS: 1e9, NReplies: 2, ReplyGapsUS: []float64{9830}}
+		route := e.routeEqual(7, f, 1)
+		if route.how != tc.how || (tc.how == "sorted" && (len(route.lanes) != 1 || route.lanes[0].RadarID != tc.track)) || (tc.how != "sorted" && len(route.lanes) > 0) {
+			t.Fatalf("track %d got %+v", tc.track, route)
+		}
+	}
+	e.equalLanes[7][1].radar.periodS = 4.0001
+	if l, amb := matchingLane(e.equalLanes[7], sorterRadar{period: 4}); l != nil || !amb {
+		t.Fatalf("near tie chose %v", l)
+	}
+}
+
+func TestTiedPatternRecognitionHasNoWinner(t *testing.T) {
+	p := steadyPattern(9.83)
+	st := familyIID{radars: []*spacingRadar{{track: 11, period: 4, latest: p}, {track: 22, period: 4, latest: p}}}
+	if r, ambiguous := st.recognise(4, p); r != nil || !ambiguous {
+		t.Fatalf("assigned tied family: %+v", r)
+	}
+}
+
+func TestEqualLaneAnalysisWhileReconfiguringAndFeeding(t *testing.T) {
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	e.sorter = twoRadars()
+	change := func(i int) {
+		e.burstMu.Lock()
+		defer e.burstMu.Unlock()
+		e.radarLists[7] = []listedRadar{{id: 11, periodS: 4, lat: 50 + float64(i%10)*0.001}}
+		if i%25 == 0 {
+			delete(e.radarLists, 7)
+		}
+		e.reconcileEqualLanes(7)
+	}
+	change(1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 400 {
+			change(i)
+		}
+	}()
+	fed := make(chan struct{})
+	go func() {
+		defer close(fed)
+		for i := range 400 {
+			e.burstMu.Lock()
+			e.routeEqual(7, &burst.FiredBurst{ICAO: 123, CentroidUS: 1e9 + float64(i)*4e6, NReplies: 2, ReplyGapsUS: []float64{9830}}, 1)
+			e.burstMu.Unlock()
+		}
+	}()
+	now := time.Now()
+	for i := range 400 {
+		e.analyseEqualLanes(now.Add(time.Duration(i) * time.Millisecond))
+	}
+	<-done
+	<-fed
+}
+
+func TestAnalysisCannotPublishRemovedOrReopenedLane(t *testing.T) {
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	list := []listedRadar{{id: 11, periodS: 4, lat: 50}}
+	e.radarLists[7] = list
+	e.reconcileEqualLanes(7)
+	old := e.equalLanes[7][0].state
+	delete(e.radarLists, 7)
+	e.reconcileEqualLanes(7)
+	e.radarLists[7] = list
+	e.reconcileEqualLanes(7)
+	if e.publishLane(old, time.Now(), true) != nil {
+		t.Fatal("published a removed state")
+	}
+	if e.publishLane(e.equalLanes[7][0].state, time.Now(), true) == nil {
+		t.Fatal("did not publish new state")
+	}
+}
+
+func TestLaneAdoptsEveryOriginButResetsPhaseOnCumulativeDisplacement(t *testing.T) {
+	e := newEngine()
+	t.Cleanup(e.writer.Close)
+	move := func(m float64, pin bool) *radarLane {
+		e.radarLists[7] = []listedRadar{{id: 11, periodS: 4, lat: 50 + m/111200, lon: 0, pinned: pin}}
+		e.reconcileEqualLanes(7)
+		return e.equalLanes[7][0]
+	}
+	lane := move(0, false)
+	s := lane.state
+	s.UpdateSyncEpoch(1e6, 15, 10, 0)
+	phase := s.Sync
+	if phase == nil {
+		t.Fatal("fixture did not initialise phase")
+	}
+	start := lane.origin
+	for _, meters := range []float64{400, 800} {
+		previous := lane.origin
+		move(meters, false)
+		if lane.origin.Generation <= previous.Generation || lane.origin.Lat != 50+meters/111200 || lane.phaseAnchor != start || s.Sync != phase {
+			t.Fatalf("did not adopt %vm without losing phase: %+v", meters, lane.origin)
+		}
+		if got := s.UseBeamOrigin(lane.origin); got != lane.origin || s.Sync != phase {
+			t.Fatal("burst did not see adopted revision")
+		}
+	}
+	prev := lane.origin
+	move(800, true)
+	origin := lane.syncMessage(time.Now()).Origin
+	if origin.Generation <= prev.Generation || origin.Source != "pin" || origin.Lat != lane.origin.Lat || origin.Lon != 0 || origin.AdoptedAt <= 0 || s.Sync != phase {
+		t.Fatalf("pin change: %+v", origin)
+	}
+	move(800, true)
+	if lane.origin.Generation != origin.Generation || lane.originAt != origin.AdoptedAt {
+		t.Fatal("no-op changed origin")
+	}
+	move(1200, true)
+	if s.Sync != nil || lane.phaseAnchor != lane.origin || s.BasePeriodSnapshot() != 4 {
+		t.Fatal("cumulative displacement did not drop phase only")
+	}
+	s.UpdateSyncEpoch(1e6, 15, 10, 0)
+	move(1600, true)
+	if s.Sync == nil {
+		t.Fatal("phase did not recover at new anchor")
+	}
+	move(4000, false)
+	msg := lane.syncMessage(time.Now())
+	if s.Sync != nil || msg.Origin.Source != "fits" || msg.Present || msg.Usable {
+		t.Fatalf("large move retained stale phase: %+v", msg)
+	}
+}

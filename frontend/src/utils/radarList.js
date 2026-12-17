@@ -1,4 +1,5 @@
 import { codeName } from './codeName.js'
+import { describeReason } from './radarTiming.js'
 
 export function radarLabel(radar) {
   return radar.number == null ? codeName(radar.iid) : `${codeName(radar.iid)}/${radar.number}`
@@ -58,24 +59,36 @@ export function pinRequest(radar, pin) {
     : { path, options: { method: 'DELETE' } }
 }
 
-// What a radar's sync measures from: its pin, which is taken
-// as the truth, unless its fits sit clearly elsewhere (the backend's rule, pin.overridden),
-// and else its fitted place. text completes "measures from ...".
-export function timingReference(radar) {
-  if (!radar.pin) return { source: 'place', text: 'its fitted place, as it has no pin' }
-  if (radar.pin.overridden) {
-    return {
-      source: 'place',
-      overrideKm: radar.pin.distance_km,
-      text: `its fitted place: its fits sit ${formatKm(radar.pin.distance_km)} from its pin, far beyond their spread, so check the pin`,
-    }
-  }
-  return { source: 'pin', text: 'its pin' }
+// A displayed pin or fit may have changed since the worker adopted a site.
+// The sync's own origin is the only position safe to pair with that model.
+function reportedOrigin(sync) {
+  const origin = sync?.origin
+  if (!origin || !['fits', 'pin'].includes(origin.source) || !origin.generation
+    || !Number.isFinite(origin.adopted_at) || !Number.isFinite(new Date(origin.adopted_at * 1000).getTime())
+    || !Number.isFinite(origin.lat) || Math.abs(origin.lat) > 90
+    || !Number.isFinite(origin.lon) || Math.abs(origin.lon) > 180) return null
+  return origin
 }
 
-// The pin editor's note on what the pin is used for. Every radar's sync measures from its place.
+export function timingReference(radar) {
+  const origin = reportedOrigin(radar.sync)
+  if (!origin) return { source: null, text: 'No current timing origin reported by the worker' }
+  const requested = radar.pin ?? radar
+  // The backend sends fitted sites rounded to four decimals, pins at full precision.
+  const tolerance = radar.pin ? 0 : 0.00005 + Number.EPSILON * 180
+  const mismatch = (origin.source === 'pin') !== Boolean(radar.pin)
+    || Math.abs(requested.lat - origin.lat) > tolerance || Math.abs(requested.lon - origin.lon) > tolerance
+  const label = origin.source === 'pin' ? 'pin' : 'fitted place'
+  const at = new Date(origin.adopted_at * 1000).toISOString()
+  const note = mismatch ? '; differs from the current ' + (radar.pin ? 'pin' : 'fitted place') : ''
+  return {
+    source: origin.source, mismatch,
+    text: `Worker timing origin: ${label} at ${formatPosition(origin.lat, origin.lon)}, revision ${origin.generation}, adopted ${at}${note}`,
+  }
+}
+
 export function pinEditorNote(radar) {
-  return `This radar's sync measures from ${timingReference(radar).text}. A pin is used unless the fits sit at least 5 km and more than 3 times their spread from it.`
+  return `${timingReference(radar).text}. A manual pin stays authoritative until edited or removed. Conflicting fits trigger a warning.`
 }
 
 // The sync's frames: those that agreed with its timing, of all it tested.
@@ -108,30 +121,45 @@ export function describeSync(radar) {
     const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''
     return { text: `Locked${jitter}`, tone: 'good', title: details }
   }
-  // Not usable: say how much agreed, so holding on thin evidence (a quiet night) reads as such.
-  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${frameRatio(sync)}`, tone: 'warn', title: details }
-  return { text: 'Searching', tone: 'none', title: details }
+  // Report the worker's reason when available; don't infer a cause from missing
+  // telemetry, frame counts, or the radar's positional quality.
+  const reason = describeReason(sync.not_usable)
+  const extra = reason ? { reason } : {}
+  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${frameRatio(sync)}`, tone: 'warn', title: details, ...extra }
+  return { text: 'Searching', tone: 'none', title: details, ...extra }
 }
 
-// Fixed colours for a code's radars, in their order on the code; never cycled past the last.
+// Keep the original colours for permanent radar numbers 1–6.
 export const RADAR_COLOURS = ['#d29922', '#bc8cff', '#39c5cf', '#f778ba', '#7ee787', '#ffa657']
 
-// The confirmed radars on a code, for the position verification view: each at its place (its pin,
-// or its fits when they override the pin or it has none) with its own beam model if the worker
-// sent one lately. Radars beyond the colours are left out.
+function radarColour(row, index) {
+  const numbered = Number.isInteger(row.number) && row.number > 0
+  if (numbered && row.number <= RADAR_COLOURS.length) return RADAR_COLOURS[row.number - 1]
+  // Stable across changing lists. Spread nearby numbers around the hue wheel
+  // rather than recycling the first six. Text labels also identify radars.
+  const n = numbered ? row.number - RADAR_COLOURS.length - 1
+    : Number.isSafeInteger(row.id) ? row.id : index
+  const hue = (213 + n * 137.507764) % 360
+  return `hsl(${hue.toFixed(4)}, 72%, ${68 + (n % 3) * 4}%)`
+}
+
+// Keep the marker for older workers, but never invent an origin for a beam.
+// Each immutable verification revision carries its model and origin together.
 export function codeRadars(radars, iid) {
   return (radars ?? [])
     .filter(row => row.iid === iid && row.confirmed && row.place)
-    .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity))
-    .slice(0, RADAR_COLOURS.length)
+    .sort((a, b) => ((a.number ?? Infinity) - (b.number ?? Infinity)) || a.id - b.id)
     .map((row, index) => {
       const sync = row.sync
-      const beam = sync && [sync.period_s, sync.phase_epoch_us, sync.phase_offset_deg].every(Number.isFinite) && sync.period_s > 0
+      const origin = reportedOrigin(sync)
+      const place = origin ?? row.place
+      const beam = origin && [sync.period_s, sync.phase_epoch_us, sync.phase_offset_deg].every(Number.isFinite) && sync.period_s > 0
         ? { periodUs: sync.period_s * 1e6, epochUs: sync.phase_epoch_us, offsetDeg: sync.phase_offset_deg, usable: Boolean(sync.usable) }
         : null
       return {
-        id: row.id, label: radarLabel(row), colour: RADAR_COLOURS[index],
-        lat: row.place.lat, lon: row.place.lon, placeSource: row.place.source, periodS: row.period_s, beam,
+        id: row.id, label: radarLabel(row), colour: radarColour(row, index),
+        lat: place.lat, lon: place.lon, placeSource: place.source, periodS: row.period_s, beam,
+        originGeneration: origin?.generation ?? null, originAdoptedAt: origin?.adopted_at ?? null,
       }
     })
 }
@@ -167,6 +195,16 @@ export function fromReceiver(receiver, lat, lon) {
   return { km, deg, text }
 }
 
+// Signed clockwise bearing residual, as the worker reports it: observed
+// minus predicted in (-180, 180]. The opposite beam is always +180°.
+export function signedBearingResidual(observed, predicted) {
+  if (!Number.isFinite(observed) || !Number.isFinite(predicted)) return NaN
+  const offset = (observed - predicted) % 360
+  if (offset <= -180) return offset + 360
+  if (offset > 180) return offset - 360
+  return Object.is(offset, -0) ? 0 : offset
+}
+
 // Which radar's beam pointed at an aircraft when its reply arrived: the radar with a usable beam
 // whose bearing to the aircraft is nearest the beam's, within thresholdDeg. Null when none fits.
 export function attributeReply(radars, aircraft, arrivalUs, thresholdDeg) {
@@ -174,7 +212,8 @@ export function attributeReply(radars, aircraft, arrivalUs, thresholdDeg) {
   radars.forEach((radar, index) => {
     if (!radar.beam?.usable) return
     const beam = beamBearingDeg(radar.beam, arrivalUs)
-    const residualDeg = ((bearingDeg(radar.lat, radar.lon, aircraft.lat, aircraft.lon) - beam + 540) % 360) - 180
+    if (!Number.isFinite(beam)) return
+    const residualDeg = signedBearingResidual(bearingDeg(radar.lat, radar.lon, aircraft.lat, aircraft.lon), beam)
     if (Math.abs(residualDeg) <= thresholdDeg && (best == null || Math.abs(residualDeg) < Math.abs(best.residualDeg))) {
       best = { index, residualDeg }
     }

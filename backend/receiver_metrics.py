@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from math import ceil
 
 import config
+from beast_clock import measurement_interval
 from signal_utils import raw_signal_to_dbfs
 
 
@@ -20,19 +21,27 @@ class Second:
     fallbacks: int = 0
     first_fixes: list[float] = field(default_factory=list)
 
-    def position(self, ac, ts: float) -> None:
-        """Only count publishable positions, once per fix (JSON repeats cached fixes)."""
+    def position(self, ac, ts: float, *, sequence: int | None = None) -> None:
+        """Count accepted Beast fixes by identity; JSON uses its reported position time."""
         previous = ac._last_published_ts
-        if ts <= previous:
-            return
+        ref = None
+        if sequence is None:
+            if ts <= previous:
+                return
+        else:
+            if sequence <= ac._last_published_sequence:
+                return
+            ac._last_published_sequence = sequence
+            ref = ac._position_ref
         if not previous:
             self.first_fixes.append(max(0, ts - ac.first_seen))
         else:
-            if ts - previous > config.POS_FRESH_S:
+            if measurement_interval(ref, ac._last_published_ref, ts - previous) > config.POS_FRESH_S:
                 self.gaps += 1
             if ac.mlat and not ac._last_published_mlat:
                 self.fallbacks += 1
         ac._last_published_ts = ts
+        ac._last_published_ref = ref
         ac._last_published_mlat = ac.mlat
 
 

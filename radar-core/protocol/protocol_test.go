@@ -396,7 +396,9 @@ func TestSiteFitRoundTrip(t *testing.T) {
 }
 
 func TestRadarFingerprintRoundTrip(t *testing.T) {
+	lat, lon := 0.0, -1.2
 	orig := &protocol.RadarFingerprint{
+		FamilyID: 8, RadarID: 33, FitLat: &lat, FitLon: &lon,
 		MsgType: protocol.MsgRadarFingerprint, IID: 1, PeriodS: 4.8259, SpacingMS: 6.45, Excess: 0.87,
 		PeakMS: []float64{6.45, 12.9}, PeakShare: []float64{0.6, 0.2}, Bursts: 2719, Gaps: 9000,
 		Replies: 5, SpanP90MS: 31.2, Long: 812, At: 1_797_000_000.5,
@@ -411,6 +413,7 @@ func TestRadarSyncRoundTrip(t *testing.T) {
 	period, epoch, offset := 3.9309, 1.2e12, 211.5
 	jitter, residual, ref := float32(1.5), float32(0.8), uint32(0x4869C1)
 	orig := &protocol.RadarSync{
+		Origin:  &protocol.RadarOrigin{Lat: 0, Lon: 0, Source: "pin", Generation: 1<<62 | 7, AdoptedAt: 1_797_000_000},
 		MsgType: protocol.MsgRadarSync, IID: 74, RadarID: 33, Present: true, Usable: true,
 		PeriodS: &period, PhaseEpochUS: &epoch, PhaseOffsetDeg: &offset, Quality: 0.9,
 		JitterDeg: &jitter, ResidualEMA: &residual, SyncFrames: 29, RefICAO: &ref,

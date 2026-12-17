@@ -27,14 +27,33 @@ const (
 
 // --- Inbound messages ---
 
+// ReceiverClock v1 identifies one primary 48-bit, 12 MHz Beast source.
+// Raw is the native counter. Ticks is unwrapped and bridged by the sender;
+// ArrivalUS stays on the wire for older workers.
+type ReceiverClock struct {
+	Version uint8  `codec:"v"`
+	Source  string `codec:"src"`
+	Epoch   uint64 `codec:"epoch"`
+	Raw     uint64 `codec:"raw"`
+	Ticks   uint64 `codec:"ticks"`
+}
+
+// ClockGeneration is echoed on each timing-dependent result, including
+// individual entries in burst batches that may straddle a reset.
+type ClockGeneration struct {
+	Source string `codec:"src"`
+	Epoch  uint64 `codec:"epoch"`
+}
+
 // RadarEvent is one decoded DF11 IID reply extracted from a Beast frame.
 // arrival_us is the Beast hardware timestamp in microseconds (unwrapped monotonic).
 type RadarEvent struct {
-	MsgType    uint8    `codec:"t"`
-	ArrivalUS  float64  `codec:"a"`
-	IID        uint8    `codec:"i"`
-	ICAO       uint32   `codec:"c"`
-	SignalDBFS *float32 `codec:"s"`
+	Clock      *ReceiverClock `codec:"clock,omitempty"`
+	MsgType    uint8          `codec:"t"`
+	ArrivalUS  float64        `codec:"a"`
+	IID        uint8          `codec:"i"`
+	ICAO       uint32         `codec:"c"`
+	SignalDBFS *float32       `codec:"s"`
 }
 
 type RadarEventBatch struct {
@@ -46,9 +65,29 @@ type RadarEventBatch struct {
 	LastArrivalUS  *float64     `codec:"la"`
 }
 
+// PositionProvenance v1 describes the coordinate observation and optional,
+// independently dated barometric altitude. It is absent from legacy messages.
+type PositionProvenance struct {
+	Version   uint8    `codec:"v"`
+	Revision  uint64   `codec:"r"`
+	Source    string   `codec:"source"`
+	TimeBasis string   `codec:"time_basis"`
+	ExpiresAt float64  `codec:"expires_at"`
+	ReceiptTS *float64 `codec:"receipt_ts,omitempty"`
+	Clock     string   `codec:"clock,omitempty"`
+	Epoch     *uint64  `codec:"epoch,omitempty"`
+	Ticks     *uint64  `codec:"ticks,omitempty"`
+	AltBaroTS *float64 `codec:"alt_baro_ts,omitempty"`
+	AltClock  string   `codec:"alt_clock,omitempty"`
+	AltEpoch  *uint64  `codec:"alt_epoch,omitempty"`
+	AltTicks  *uint64  `codec:"alt_ticks,omitempty"`
+}
+
 // PositionUpdate carries the latest ADS-B position for one aircraft.
 // ts is the wall-clock epoch when the position was last seen.
 type PositionUpdate struct {
+	Provenance *PositionProvenance `codec:"pos,omitempty"`
+
 	MsgType uint8   `codec:"t"`
 	ICAO    uint32  `codec:"c"`
 	Lat     float64 `codec:"la"`
@@ -78,6 +117,8 @@ type SnapshotReq struct {
 // BurstFired is emitted when a burst window closes and the centroid is computed.
 // Position fields are nil if no ADS-B fix was available within the freshness window.
 type BurstFired struct {
+	Clock *ClockGeneration `codec:"cg,omitempty"`
+
 	MsgType            uint8    `codec:"t"`
 	IID                uint8    `codec:"i"`
 	ICAO               uint32   `codec:"c"`
@@ -154,6 +195,8 @@ type FrameObservation struct {
 // aircraft's ADS-B position fix at the time the frame was opened.  Nil means
 // the age was not available (receivers should not treat nil as "fresh").
 type FrameReady struct {
+	Clock *ClockGeneration `codec:"cg,omitempty"`
+
 	MsgType             uint8              `codec:"t"`
 	IID                 uint8              `codec:"i"`
 	FrameIndex          uint32             `codec:"fi"`
@@ -222,6 +265,8 @@ type Health struct {
 // SiteFit is one usable long-window fit of a radar's site. Several radars can
 // share an IID; each is fitted on its own, told apart by its period.
 type SiteFit struct {
+	Clock *ClockGeneration `codec:"cg,omitempty"`
+
 	MsgType uint8   `codec:"t"`
 	IID     uint8   `codec:"i"`
 	PeriodS float64 `codec:"p"`
@@ -242,6 +287,12 @@ type SiteFit struct {
 // and burst length. Sent after every search for each radar with enough gaps,
 // whether or not its site fit is usable.
 type RadarFingerprint struct {
+	Clock *ClockGeneration `codec:"cg,omitempty"`
+
+	RadarID   int64     `codec:"ri,omitempty"` // permanent backend ID if known
+	FamilyID  int       `codec:"fi,omitempty"` // provisional, scoped to this worker and IID
+	FitLat    *float64  `codec:"la,omitempty"` // matching usable SITE_FIT only
+	FitLon    *float64  `codec:"lo,omitempty"`
 	MsgType   uint8     `codec:"t"`
 	IID       uint8     `codec:"i"`
 	PeriodS   float64   `codec:"p"`
@@ -263,11 +314,23 @@ type RadarFingerprint struct {
 	HistCounts []uint32 `codec:"hc,omitempty"`
 }
 
+// RadarOrigin describes the geometry used by this sync revision.
+type RadarOrigin struct {
+	Lat        float64 `codec:"lat"`
+	Lon        float64 `codec:"lon"`
+	Generation uint64  `codec:"generation"`
+	Source     string  `codec:"source"`
+	AdoptedAt  float64 `codec:"adopted_at"`
+}
+
 // RadarSync is the sync of one radar on an IID, by the backend's radar id: the
 // radar the IID's own state follows (Main), or another listed radar followed in
 // a lane of its own. Sent every few seconds for each listed radar the worker
 // follows. Older backends do not know the type and drop it.
 type RadarSync struct {
+	Clock  *ClockGeneration `codec:"cg,omitempty"`
+	Origin *RadarOrigin     `codec:"or,omitempty"`
+
 	MsgType        uint8    `codec:"t"`
 	IID            uint8    `codec:"i"`
 	RadarID        int64    `codec:"ri"`
@@ -294,6 +357,8 @@ type RadarSync struct {
 // SearchStatus is where the radar search stands on every code it holds bursts
 // for, sent every 30 s. Older backends do not know the type and drop it.
 type SearchStatus struct {
+	Clock *ClockGeneration `codec:"cg,omitempty"`
+
 	MsgType    uint8        `codec:"t"`
 	At         float64      `codec:"ts"` // unix seconds
 	MinBursts  uint32       `codec:"mb"` // bursts a code needs before it is searched

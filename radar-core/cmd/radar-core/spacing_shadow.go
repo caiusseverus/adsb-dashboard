@@ -44,12 +44,13 @@ type savedPattern struct {
 }
 
 type spacingRecord struct {
-	At     time.Time            `json:"at"`
-	Kind   string               `json:"kind"`
-	IID    uint8                `json:"iid"`
-	Bursts int                  `json:"bursts"`
-	Gaps   int                  `json:"with_gaps"` // bursts with at least one usable gap
-	Radars []spacingRadarRecord `json:"radars"`
+	Generation uint64               `json:"search_generation"`
+	At         time.Time            `json:"at"`
+	Kind       string               `json:"kind"`
+	IID        uint8                `json:"iid"`
+	Bursts     int                  `json:"bursts"`
+	Gaps       int                  `json:"with_gaps"` // bursts with at least one usable gap
+	Radars     []spacingRadarRecord `json:"radars"`
 	// The code's radars have patterns too alike to sort bursts by (IIDs 3 and
 	// 72), so no burst was sorted; the radars still differ by period.
 	LookAlike bool    `json:"look_alike,omitempty"`
@@ -57,6 +58,7 @@ type spacingRecord struct {
 }
 
 type spacingRadarRecord struct {
+	Ambiguous bool    `json:"ambiguous,omitempty"`
 	Radar     int     `json:"radar"`
 	New       bool    `json:"new,omitempty"`
 	PeriodS   float64 `json:"period_s"`
@@ -99,11 +101,11 @@ func soleMembers(bursts []sitefit.BurstTime, families []sitefit.Family) [][]int 
 
 // logSpacing learns and checks the patterns of one search's families.
 func (s *familyShadow) logSpacing(
-	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []bool,
+	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []*familyJob,
 	now time.Time,
 ) {
 	started := time.Now()
-	record := spacingRecord{At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
+	record := spacingRecord{Generation: generation, At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
 	gaps := make([]spacing.Gaps, len(kept))
 	for i, b := range kept {
 		gaps[i] = b.gaps
@@ -114,6 +116,7 @@ func (s *familyShadow) logSpacing(
 	var members [][]int
 	var patterns []*spacing.Pattern
 	var prints []*protocol.RadarFingerprint
+	var jobs []*familyJob
 	for i, sole := range soleMembers(bursts, families) {
 		var h spacing.Histogram
 		for _, member := range sole {
@@ -123,8 +126,10 @@ func (s *familyShadow) logSpacing(
 			continue
 		}
 		ms, excess := h.Spacing()
-		if !queued[i] { // a fitted family's fingerprint follows its fit, from its own bursts
-			prints = append(prints, fingerprint(iid, families[i].PeriodS, ms, excess, &h, kept, sole, now))
+		prints = append(prints, nil)
+		jobs = append(jobs, queued[i])
+		if queued[i] == nil { // a fitted family's fingerprint follows its fit, from its own bursts
+			prints[len(prints)-1] = fingerprint(iid, families[i].PeriodS, ms, excess, &h, kept, sole, now)
 		}
 		members = append(members, sole)
 		patterns = append(patterns, h.Pattern())
@@ -150,10 +155,18 @@ func (s *familyShadow) logSpacing(
 	for i, radar := range state.radars {
 		known[i] = radar.latest
 	}
+	// Resolve both directions against a frozen population, before even
+	// the first family's histogram can change the next family's decision.
+	matches := state.associateFamilies(s.known[iid].saved, patterns, record.Radars)
 	own := make([]int, len(patterns))
 	for i, pattern := range patterns {
 		r := &record.Radars[i]
-		radar := state.recognise(r.PeriodS, pattern, now)
+		radar := matches[i]
+		if r.Ambiguous {
+			own[i] = -1
+			prints[i] = nil
+			continue
+		}
 		if radar == nil {
 			radar = state.remember(pattern, now)
 			r.New, own[i] = true, -1
@@ -166,15 +179,27 @@ func (s *familyShadow) logSpacing(
 		}
 		radar.period, radar.latest, radar.latestAt = r.PeriodS, pattern, now
 		r.Radar, r.FirstAt = radar.id, radar.firstAt.UTC()
+		if jobs[i] != nil && radar.track > 0 {
+			// An old in-memory match alone cannot authorise a queued job.
+			if id, unique := savedIdentity(s.known[iid].saved, r.PeriodS, pattern); unique && id == radar.track {
+				jobs[i].attributedTrack = id
+			}
+		}
+		if fp := prints[i]; fp != nil {
+			fp.RadarID, fp.FamilyID = radar.track, radar.id
+		}
 	}
 	record.LookAlike = lookAlike(known)
 	s.sorter.learn(iid, state.radars)
-	s.mu.Unlock()
 	if s.sendPrint != nil {
 		for _, fp := range prints {
-			s.sendPrint(fp)
+			if fp != nil {
+				fp.Clock = s.clock
+				s.sendPrint(fp)
+			}
 		}
 	}
+	s.mu.Unlock()
 
 	for i := range patterns {
 		r := &record.Radars[i]
@@ -229,13 +254,12 @@ func (st *familyIID) seed(saved []savedPattern, now time.Time) {
 			}
 		}
 		if radar == nil {
-			best := spacingSamePattern
-			for _, r := range st.radars {
-				if r.track != 0 || math.Abs(r.period/sp.period-1) > spacingSamePeriod {
-					continue
-				}
-				if match := sp.pattern.Match(r.latest); match >= best {
-					radar, best = r, match
+			// A provisional family must map uniquely in both directions.
+			// Otherwise retain distinct saved identities, without naming it.
+			candidate, ambiguous := st.recognise(sp.period, sp.pattern)
+			if !ambiguous && candidate != nil && candidate.track == 0 {
+				if id, unique := savedIdentity(saved, candidate.period, candidate.latest); unique && id == sp.track {
+					radar = candidate
 				}
 			}
 		}
@@ -251,20 +275,78 @@ func (st *familyIID) seed(saved []savedPattern, now time.Time) {
 	}
 }
 
-// recognise finds the remembered radar with this period and pattern, other than
-// one already seen in this search.
-func (st *familyIID) recognise(period float64, pattern *spacing.Pattern, now time.Time) *spacingRadar {
-	var found *spacingRadar
-	best := spacingSamePattern
-	for _, radar := range st.radars {
-		if radar.latestAt.Equal(now) || math.Abs(radar.period/period-1) > spacingSamePeriod {
-			continue
+// associateFamilies marks both sides of a many-to-one collision. A family
+// matching multiple candidates is also ambiguous. Saved and latest patterns
+// can differ; neither may silently break a conflict in the other's favour.
+func (st *familyIID) associateFamilies(saved []savedPattern, patterns []*spacing.Pattern, rows []spacingRadarRecord) []*spacingRadar {
+	matches := make([]*spacingRadar, len(patterns))
+	claimed := make(map[*spacingRadar]int)
+	named := make(map[int64]int)
+	for i, p := range patterns {
+		for _, r := range st.radars {
+			if !sameFamily(rows[i].PeriodS, p, r.period, r.latest) {
+				continue
+			}
+			if matches[i] != nil {
+				rows[i].Ambiguous = true
+			}
+			matches[i] = r
+			if prev, ok := claimed[r]; ok {
+				rows[i].Ambiguous = true
+				rows[prev].Ambiguous = true
+			}
+			claimed[r] = i
 		}
-		if match := pattern.Match(radar.latest); match >= best {
-			found, best = radar, match
+		for _, sp := range saved {
+			if !sameFamily(rows[i].PeriodS, p, sp.period, sp.pattern) {
+				continue
+			}
+			if matches[i] == nil || matches[i].track != sp.track {
+				rows[i].Ambiguous = true
+			}
+			if prev, ok := named[sp.track]; ok {
+				rows[i].Ambiguous = true
+				rows[prev].Ambiguous = true
+			}
+			named[sp.track] = i
 		}
 	}
-	return found
+	return matches
+}
+
+// A score marginally higher than another matching family does not prove
+// identity. Require exactly one candidate passing both existing gates.
+func sameFamily(period float64, pattern *spacing.Pattern, otherPeriod float64, other *spacing.Pattern) bool {
+	return math.Abs(otherPeriod/period-1) <= spacingSamePeriod && pattern.Match(other) >= spacingSamePattern
+}
+
+// recognise distinguishes no match from a collision. Do not break a tie by
+// excluding a radar already updated during this search.
+func (st *familyIID) recognise(period float64, pattern *spacing.Pattern) (*spacingRadar, bool) {
+	var found *spacingRadar
+	for _, radar := range st.radars {
+		if sameFamily(period, pattern, radar.period, radar.latest) {
+			if found != nil {
+				return nil, true
+			}
+			found = radar
+		}
+	}
+	return found, false
+}
+
+// savedIdentity returns zero without a match and false on a collision.
+func savedIdentity(saved []savedPattern, period float64, pattern *spacing.Pattern) (int64, bool) {
+	var id int64
+	for _, sp := range saved {
+		if sameFamily(period, pattern, sp.period, sp.pattern) {
+			if id != 0 {
+				return 0, false
+			}
+			id = sp.track
+		}
+	}
+	return id, true
 }
 
 // remember adds a radar, replacing the one unseen for longest when full.
@@ -329,9 +411,21 @@ func quantile(values []float64, q float64) float64 {
 	return values[min(max(rank, 0), len(values)-1)]
 }
 
-// jobFingerprint describes a fitted radar from the bursts its fit kept, or
-// nil when they hold too few gaps.
-func jobFingerprint(job familyJob, period float64, own []int, at time.Time) *protocol.RadarFingerprint {
+// A pending fit fingerprint is not approved for publication. Its final
+// histogram is computed outside the generation/configuration lock.
+type pendingFitFingerprint struct {
+	message  *protocol.RadarFingerprint
+	evidence *spacing.Pattern // nil unless this search authorised a named claim
+}
+
+func prepareFitFingerprint(job familyJob, period float64, own []int, at time.Time, result sitefit.Result) *pendingFitFingerprint {
+	attributed := job.attributedTrack
+	if job.split {
+		attributed = 0
+	}
+	if attributed == 0 && !result.Usable {
+		return nil
+	}
 	var h spacing.Histogram
 	for _, i := range own {
 		h.Add(job.kept[i].gaps)
@@ -340,5 +434,35 @@ func jobFingerprint(job familyJob, period float64, own []int, at time.Time) *pro
 		return nil
 	}
 	ms, excess := h.Spacing()
-	return fingerprint(job.iid, period, ms, excess, &h, job.kept, own, at)
+	fp := fingerprint(job.iid, period, ms, excess, &h, job.kept, own, at)
+	fp.RadarID = attributed
+	if result.Usable {
+		fp.FitLat, fp.FitLon = &result.Fit.Lat, &result.Fit.Lon
+	}
+	pending := &pendingFitFingerprint{message: fp}
+	if attributed != 0 {
+		pending.evidence = h.Pattern()
+	}
+	return pending
+}
+
+// forSavedPatterns must be called under the same lock as publication. A
+// track config can have changed since the batch gave us this ID. If the
+// fitted cohort no longer names that exact ID uniquely, retain only usable
+// site evidence. Never give a pending fingerprint a different track ID.
+func (pending *pendingFitFingerprint) forSavedPatterns(saved []savedPattern) *protocol.RadarFingerprint {
+	if pending == nil {
+		return nil
+	}
+	fp := *pending.message
+	if fp.RadarID != 0 {
+		id, unique := savedIdentity(saved, fp.PeriodS, pending.evidence)
+		if !unique || id != fp.RadarID {
+			fp.RadarID = 0
+		}
+	}
+	if fp.RadarID == 0 && (fp.FitLat == nil || fp.FitLon == nil) {
+		return nil
+	}
+	return &fp
 }

@@ -186,12 +186,19 @@ type engine struct {
 	snapshotMu                 sync.Mutex
 	snapshotState              map[string]*snapshotWaiterState
 	snapshotCache              map[string]cachedSnapshot
+	snapshotEpoch              uint64 // write under burstMu + snapshotMu; read under either
 	syncDeepDiagnosticsEnabled bool
 	residualReplayEnabled      bool
 	eventHistoryEnabled        bool
 	profileMetricsEnabled      bool
 	burstAnchors               map[uint8]burstTimeAnchor
-	latestArrivalUS            float64 // over all IIDs; guarded by burstMu
+	clockGeneration            *protocol.ClockGeneration // immutable once created; guarded by burstMu
+	clockStarted               bool                      // a prior event may still contribute evidence, even after idle expiry
+	pendingNativeSweepAt       float64
+	pendingNativePositions     map[uint32]protocol.PositionUpdate // not visible until matching event generation; burstMu
+	positionRevision           uint64                             // highest position-stream revision seen; burstMu
+	clockConnected             bool                               // have accepted an event on this socket
+	latestArrivalUS            float64                            // over all IIDs; guarded by burstMu
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
@@ -352,8 +359,19 @@ func (e *engine) startPprofServer(stop <-chan struct{}) {
 
 func (e *engine) handlers() ingest.Handlers {
 	return ingest.Handlers{
-		OnConnect:        func(conn net.Conn) { e.writer.SetConn(conn) },
-		OnDisconnect:     func() { e.writer.SetConn(nil) },
+		OnConnect: func(conn net.Conn) {
+			e.burstMu.Lock()
+			e.clockConnected = false
+			e.resetPositionConnectionLocked()
+			e.writer.SetConn(conn)
+			e.burstMu.Unlock()
+		},
+		OnDisconnect: func() {
+			e.burstMu.Lock()
+			e.resetPositionConnectionLocked()
+			e.writer.SetConn(nil)
+			e.burstMu.Unlock()
+		},
 		OnRadarEvent:     e.onRadarEvent,
 		OnPositionUpdate: e.onPositionUpdate,
 		OnConfigUpdate:   e.onConfigUpdate,
@@ -378,8 +396,9 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	}()
 
 	e.eventsIn.Add(1)
-	if msg.ArrivalUS < e.latestArrivalUS-maxLateArrivalUS {
-		e.resetTimingLocked(msg.ArrivalUS)
+	if !e.acceptClockLocked(msg) {
+		e.profiler.AddCounter("clock_events_rejected_total", 1)
+		return
 	}
 	e.latestArrivalUS = max(e.latestArrivalUS, msg.ArrivalUS)
 
@@ -415,28 +434,111 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	e.processFiredBursts(msg.IID, b, fired)
 }
 
-// resetTimingLocked drops everything measured on a clock that has stepped back,
+// acceptClockLocked keeps sender generations monotonic. A new sender process
+// may start at epoch zero, but only on a new socket (one sequential listener).
+// Untagged peers retain the old step detector; never infer a restart from a
+// late event inside a tagged generation.
+func (e *engine) acceptClockLocked(msg *protocol.RadarEvent) bool {
+	prev := e.clockGeneration
+	if c := msg.Clock; c != nil {
+		if c.Version != 1 || c.Source == "" || c.Raw >= 1<<48 || c.Raw == 0 || msg.ArrivalUS != float64(c.Ticks)/12 {
+			return false
+		}
+		if prev != nil && c.Source == prev.Source {
+			if c.Epoch < prev.Epoch {
+				return false
+			}
+			if c.Epoch == prev.Epoch {
+				if msg.ArrivalUS < e.latestArrivalUS-maxLateArrivalUS {
+					return false
+				}
+				if !e.clockConnected {
+					e.activateNativePositionsLocked()
+				}
+				e.clockConnected = true
+				return true
+			}
+		} else if e.clockConnected {
+			return false
+		}
+		e.clockGeneration = &protocol.ClockGeneration{Source: c.Source, Epoch: c.Epoch}
+		if e.clockStarted {
+			e.resetTimingLocked(msg.ArrivalUS)
+		} else {
+			e.invalidateSnapshotsLocked()
+			if e.siteFamilies != nil {
+				e.siteFamilies.mu.Lock()
+				e.siteFamilies.clock = e.clockGeneration
+				e.siteFamilies.mu.Unlock()
+			}
+		}
+		e.activateNativePositionsLocked()
+	} else if prev != nil {
+		if e.clockConnected {
+			return false
+		}
+		e.clockGeneration = nil
+		clear(e.pendingNativePositions)
+		e.resetTimingLocked(msg.ArrivalUS)
+	} else {
+		if !e.clockConnected {
+			clear(e.pendingNativePositions)
+		}
+		if msg.ArrivalUS < e.latestArrivalUS-maxLateArrivalUS {
+			e.resetTimingLocked(msg.ArrivalUS)
+		}
+	}
+	e.clockConnected, e.clockStarted = true, true
+	return true
+}
+
+// resetTimingLocked drops everything measured on a clock that has changed,
 // for every IID because they share it. Base periods, verified rates and sites
 // remain. Without this, no frame opens until the clock passes its old value.
 func (e *engine) resetTimingLocked(arrivalUS float64) {
-	slog.Error("radar-core: event time stepped back; timing state reset",
+	slog.Warn("radar-core: receiver clock changed; timing state reset",
 		"step_s", (e.latestArrivalUS-arrivalUS)/1e6)
 	e.profiler.AddCounter("clock_step_resets_total", 1)
 	e.latestArrivalUS = arrivalUS
+	if cg := e.clockGeneration; cg != nil {
+		e.positions.RetireNativeClock(cg.Source, cg.Epoch)
+	} else {
+		e.positions.RetireNativeClock("", 0)
+	}
 	clear(e.burstAnchors)
+	if s := e.siteFamilies; s != nil {
+		s.mu.Lock()
+		s.clock = e.clockGeneration
+		for code := range s.iids {
+			s.clearLocked(code)
+		}
+		clear(s.fixes)
+		s.nextSweep = 0
+		s.mu.Unlock()
+	}
+	if e.exports != nil {
+		e.exports.ResetTiming()
+	}
+	e.invalidateSnapshotsLocked()
 
 	e.mapMu.RLock()
 	defer e.mapMu.RUnlock()
 	for _, b := range e.builders {
 		b.Reset()
 	}
-	// Each radar's lane: until 15 Dec 2026 only the code's own state was reset
-	// here, so a lane kept the old timeline after a step back. The caller holds
-	// burstMu, which guards the lanes.
-	for _, lanes := range e.equalLanes {
-		for _, lane := range lanes {
-			lane.state.ResetTiming()
-			lane.acc.ResetTiming()
+	// Replace state pointers so in-flight analyses cannot repopulate live
+	// lanes. Preserve site metadata, verified rate and cumulative counters,
+	// never phase, smoothing, discipline state or a partial frame.
+	for code, lanes := range e.equalLanes {
+		for i, old := range lanes {
+			delete(e.laneStates, old.state)
+			next := e.newLane(code, old.radar)
+			next.state.RestoreVerifiedRate(old.radar.periodS, old.state.VerifiedRateSnapshot())
+			next.bursts, next.frames, next.gated, next.seeded = old.bursts, old.frames, old.gated, old.seeded
+			c := e.equalCounts[old]
+			e.equalCounts[next] = &equalLaneCounts{sorted: c.sorted, sole: c.sole, offBeam: c.offBeam, unlocated: c.unlocated}
+			delete(e.equalCounts, old)
+			lanes[i] = next
 		}
 	}
 }
@@ -722,6 +824,7 @@ func (e *engine) emitBurstFired(f *burst.FiredBurst, ctx *burstContext) {
 	}
 	dominantFamily := ctx.familyEligibility == iid.FamilyEligible
 	message := &protocol.BurstFired{
+		Clock:             e.clockGeneration,
 		MsgType:           protocol.MsgBurstFired,
 		IID:               f.IID,
 		ICAO:              f.ICAO,
@@ -833,11 +936,6 @@ func burstFamilyEligibility(s *iid.IIDState, icao uint32) iid.FamilyEligibility 
 	return iid.ClassifyFamily(s.FamilySnapshot(), icao)
 }
 
-func (e *engine) onPositionUpdate(msg *protocol.PositionUpdate) {
-	e.positions.Update(msg.ICAO, msg.Lat, msg.Lon, msg.AltFt, msg.TS)
-	e.siteFamilies.observePosition(msg.ICAO, msg.Lat, msg.Lon, msg.TS)
-}
-
 func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 	// Until 15 Dec 2026 (stage 4b-4e) the backend also sent IID_VERIFIED_MODEL,
 	// IID_BASE_PERIOD_S and IID_FIT_ORIGIN to seed each code's own sync, and
@@ -845,6 +943,9 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 	// now syncs on its own lane; those keys are ignored like any unknown one.
 	e.burstMu.Lock()
 	defer e.burstMu.Unlock()
+	if e.applyPositionControlLocked(msg) {
+		return
+	}
 	if strings.HasPrefix(msg.Key, radarListKeyPrefix) {
 		e.setRadarList(msg)
 		return
@@ -1009,7 +1110,7 @@ func (e *engine) processSnapshotRequest(scope string) {
 	state.running = true
 	e.snapshotMu.Unlock()
 
-	payload, generatedAt, cacheHit := e.snapshotPayloadForScope(scope)
+	payload, generatedAt, cacheHit, epoch := e.snapshotPayloadForScope(scope)
 
 	e.snapshotMu.Lock()
 	state = e.snapshotState[scope]
@@ -1030,19 +1131,42 @@ func (e *engine) processSnapshotRequest(scope string) {
 	e.profiler.Observe("snapshot_age", age)
 	e.profiler.AddCounter("snapshot_responses_total", uint64(len(waiters)))
 
+	e.publishSnapshot(scope, responsePayload, waiters, epoch)
+}
+
+// invalidateSnapshotsLocked retires builds and cache hits alike. Called with
+// burstMu held, including when the first tagged clock replaces startup state.
+func (e *engine) invalidateSnapshotsLocked() {
+	e.snapshotMu.Lock()
+	e.snapshotEpoch++
+	clear(e.snapshotCache)
+	e.snapshotMu.Unlock()
+}
+
+// A reset during a build cannot be fixed by evicting the cache alone. Check
+// at enqueue, and echo the originating generation for already queued replies.
+func (e *engine) publishSnapshot(scope string, responsePayload map[string]interface{}, waiters []uint32, epoch uint64) {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	if e.snapshotEpoch != epoch {
+		e.sendSnapshotError(waiters, "clock_changed")
+		return
+	}
+	if e.clockGeneration != nil {
+		responsePayload["cg"] = e.clockGeneration
+	}
 	mode, _ := responsePayload["snapshot_mode"].(string)
 	e.writer.SendSnapshotResponses(scope, mode, responsePayload, waiters)
 }
 
-func (e *engine) snapshotPayloadForScope(scope string) (map[string]interface{}, time.Time, bool) {
-	if cacheMaxAge := snapshotCacheMaxAge(scope); cacheMaxAge > 0 {
-		e.snapshotMu.Lock()
-		cached, ok := e.snapshotCache[scope]
-		e.snapshotMu.Unlock()
-		if ok && time.Since(cached.generatedAt) <= cacheMaxAge {
-			e.profiler.AddCounter("snapshot_cache_hits_total", 1)
-			return cached.payload, cached.generatedAt, true
-		}
+func (e *engine) snapshotPayloadForScope(scope string) (map[string]interface{}, time.Time, bool, uint64) {
+	e.snapshotMu.Lock()
+	epoch := e.snapshotEpoch
+	cached, ok := e.snapshotCache[scope]
+	e.snapshotMu.Unlock()
+	if maxAge := snapshotCacheMaxAge(scope); maxAge > 0 && ok && time.Since(cached.generatedAt) <= maxAge {
+		e.profiler.AddCounter("snapshot_cache_hits_total", 1)
+		return cached.payload, cached.generatedAt, true, epoch
 	}
 
 	payload := e.buildSnapshotPayload(scope)
@@ -1051,9 +1175,11 @@ func (e *engine) snapshotPayloadForScope(scope string) (map[string]interface{}, 
 		generatedAt = time.Now()
 	}
 	e.snapshotMu.Lock()
-	e.snapshotCache[scope] = cachedSnapshot{payload: payload, generatedAt: generatedAt}
+	if e.snapshotEpoch == epoch {
+		e.snapshotCache[scope] = cachedSnapshot{payload: payload, generatedAt: generatedAt}
+	}
 	e.snapshotMu.Unlock()
-	return payload, generatedAt, false
+	return payload, generatedAt, false, epoch
 }
 
 func normalizeSnapshotScope(scope string) (string, bool) {

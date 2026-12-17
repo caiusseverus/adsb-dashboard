@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/sitefit"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
 )
 
 func readSpacingLog(t *testing.T, path string) (out []spacingRecord) {
@@ -276,4 +278,166 @@ func TestLookAlikeRadarsAreNotSortedByPattern(t *testing.T) {
 	if got := sorter.whose(7, []float64{2660, 5320, 7980}); got != 0 {
 		t.Errorf("the sorter matched a look-alike's burst to period %v", got)
 	}
+}
+
+func TestLookAlikeScoresDoNotEstablishAStableTrack(t *testing.T) {
+	p := steadyPattern(9.83)
+	var h spacing.Histogram
+	for range 200 {
+		h.Add(spacing.NewGaps([]float64{9830, 19660}))
+	}
+	h.Add(spacing.NewGaps([]float64{6800}))
+	q := h.Pattern()
+	if p.Match(q) >= p.Match(p) || p.Match(q) < spacingSamePattern {
+		t.Fatalf("fixture: expected unequal near-matches, got %v", p.Match(q))
+	}
+	saved := []savedPattern{{track: 11, period: 4, pattern: p}, {track: 22, period: 4, pattern: q}}
+	for range 2 {
+		provisional := &spacingRadar{id: 1, period: 4, latest: p}
+		st := familyIID{lastRadar: 1, radars: []*spacingRadar{provisional}}
+		st.seed(saved, time.Now())
+		if provisional.track != 0 {
+			t.Fatalf("named provisional as %d", provisional.track)
+		}
+		if r, amb := st.recognise(4, p); r != nil || !amb {
+			t.Fatal("near-tied family got an identity")
+		}
+		s := newFamilyShadow("", "0", newBurstSorter("1"))
+		s.setKnown(7, &knownRadars{saved: saved})
+		job := familyJob{iid: 7, attributedTrack: saved[0].track, kept: make([]famBurst, 100)}
+		for i := range job.kept {
+			job.kept[i].gaps = spacing.NewGaps([]float64{9830, 19660})
+		}
+		makePrint := func(usable bool) *protocol.RadarFingerprint {
+			return prepareFitFingerprint(job, 4, allIndexes(100), time.Now(), sitefit.Result{Usable: usable}).forSavedPatterns(s.known[job.iid].saved)
+		}
+		if fp := makePrint(false); fp != nil {
+			t.Fatal("ambiguous unfitted report could be misassigned by period")
+		}
+		if fp := makePrint(true); fp == nil || fp.RadarID != 0 || fp.FitLat == nil {
+			t.Fatal("expected site evidence only")
+		}
+		s.setKnown(7, &knownRadars{saved: saved[:1]})
+		if fp := makePrint(true); fp == nil || fp.RadarID != saved[0].track {
+			t.Fatal("lost unambiguous saved identity")
+		}
+		saved[0], saved[1] = saved[1], saved[0]
+	}
+}
+
+func TestSpacingBatchRejectsBothClaimantsBeforeLearning(t *testing.T) {
+	first, other := steadyPattern(9.83), steadyPattern(6.8)
+	saved := []savedPattern{{track: 11, period: 4, pattern: first}, {track: 22, period: 5, pattern: other}}
+	for _, order := range []float64{1, -1} {
+		st := familyIID{}
+		st.seed(saved, time.Now())
+		rows := []spacingRadarRecord{{PeriodS: 4 - 0.01*order}, {PeriodS: 5}, {PeriodS: 4 + 0.01*order}}
+		matches := st.associateFamilies(saved, []*spacing.Pattern{first, other, first}, rows)
+		if !rows[0].Ambiguous || !rows[2].Ambiguous || rows[1].Ambiguous || matches[1].track != 22 {
+			t.Fatalf("order %v: %+v", order, rows)
+		}
+		if st.radars[0].latest != first || !st.radars[0].latestAt.IsZero() {
+			t.Fatal("ambiguous search changed prior evidence")
+		}
+	}
+}
+
+func checkedFingerprint(t *testing.T, s *familyShadow, job familyJob, want int64) {
+	t.Helper()
+	now := time.Now()
+	own := allIndexes(len(job.kept))
+	saved := s.known[job.iid].saved
+	rejected := prepareFitFingerprint(job, 4, own, now, sitefit.Result{}).forSavedPatterns(saved)
+	if want == 0 {
+		if rejected != nil {
+			t.Fatalf("unattributed failed fit published %+v", rejected)
+		}
+	} else if rejected == nil || rejected.RadarID != want || rejected.FitLat != nil {
+		t.Fatalf("authorised failed fit should publish its name without site: %+v", rejected)
+	}
+	accepted := prepareFitFingerprint(job, 4, own, now, sitefit.Result{Usable: true, Fit: sitefit.Fit{Lat: 51.2, Lon: -1.23}}).forSavedPatterns(saved)
+	if accepted == nil || accepted.RadarID != want || accepted.FitLat == nil || accepted.FitLon == nil || *accepted.FitLat != 51.2 || *accepted.FitLon != -1.23 {
+		t.Fatalf("usable fit should publish independent site evidence: %+v", accepted)
+	}
+}
+
+func TestQueuedUnassessedAndSplitFamiliesNeedIndependentSite(t *testing.T) {
+	s := newFamilyShadow("", "0", newBurstSorter("1"))
+	s.setKnown(7, &knownRadars{saved: []savedPattern{{track: 11, period: 4, pattern: steadyPattern(9.83)}}})
+	job := familyJob{iid: 7, kept: make([]famBurst, 100)}
+	for i := range job.kept {
+		job.kept[i].gaps = spacing.NewGaps([]float64{9830, 19660})
+	}
+	checkedFingerprint(t, s, job, 0)
+	job.attributedTrack = 11
+	checkedFingerprint(t, s, job, 11)
+	job.split = true
+	checkedFingerprint(t, s, job, 0)
+	job.split = false
+	for i := range job.kept {
+		job.kept[i].gaps = spacing.NewGaps([]float64{6800, 13600})
+	}
+	s.setKnown(7, &knownRadars{saved: []savedPattern{
+		{track: 11, period: 4, pattern: steadyPattern(9.83)}, {track: 22, period: 4, pattern: steadyPattern(6.8)},
+	}})
+	checkedFingerprint(t, s, job, 0) // a refit does not transfer authority to a new radar
+}
+
+func TestLogSpacingDoesNotSendOrLearnFirstOfTwoClaims(t *testing.T) {
+	for _, direction := range []float64{-1, 1} {
+		path := filepath.Join(t.TempDir(), "claims.ndjson")
+		s := newFamilyShadow(path, "1", newBurstSorter("1"))
+		s.iids[7] = &familyIID{}
+		s.setKnown(7, &knownRadars{saved: []savedPattern{{track: 11, period: 4, pattern: steadyPattern(9.83)}}})
+		s.sendPrint = func(fp *protocol.RadarFingerprint) { t.Fatalf("published collided fingerprint: %+v", fp) }
+		var bursts []sitefit.BurstTime
+		var kept []famBurst
+		families := []sitefit.Family{{PeriodS: 4 - 0.02*direction}, {PeriodS: 4 + 0.02*direction}}
+		for i := range families {
+			// Two turns per pair: each interval matches only its own family,
+			// yet both families fit the saved pattern and period.
+			for j := range 60 {
+				families[i].Members = append(families[i].Members, len(bursts))
+				bursts = append(bursts, sitefit.BurstTime{ICAO: uint32(i + 1), T: 2 * float64(j) * families[i].PeriodS})
+				kept = append(kept, famBurst{gaps: spacing.NewGaps([]float64{9830, 19660})})
+			}
+		}
+		job := familyJob{}
+		s.logSpacing(7, 0, bursts, kept, families, []*familyJob{nil, &job}, time.Now())
+		log := readSpacingLog(t, path)
+		if len(log) != 1 || len(log[0].Radars) != 2 || !log[0].Radars[0].Ambiguous || !log[0].Radars[1].Ambiguous || job.attributedTrack != 0 {
+			t.Fatalf("expected two refusals including queued job, got %+v", log)
+		}
+		if r := s.iids[7].radars; len(r) != 1 || r[0].period != 4 || !r[0].latestAt.IsZero() {
+			t.Fatal("learned from competing claims")
+		}
+	}
+}
+
+func TestShortSoleHistogramCannotBypassBatchUsingMoreFitGaps(t *testing.T) {
+	s := newFamilyShadow("", "0", newBurstSorter("1"))
+	s.iids[7] = &familyIID{}
+	s.setKnown(7, &knownRadars{saved: []savedPattern{{track: 11, period: 4, pattern: steadyPattern(9.83)}}})
+	var bursts []sitefit.BurstTime
+	for i := range 80 {
+		bursts = append(bursts, sitefit.BurstTime{ICAO: 1, T: 4 * float64(i)})
+	}
+	kept := make([]famBurst, len(bursts))
+	for i := range kept {
+		kept[i].gaps = spacing.NewGaps([]float64{9830, 19660})
+	}
+	job := familyJob{iid: 7, kept: kept}
+	maxSole := spacingMinGaps/2 - 1
+	family := sitefit.Family{PeriodS: 4, Members: allIndexes(maxSole)}
+	s.logSpacing(7, 0, bursts, kept, []sitefit.Family{family}, []*familyJob{&job}, time.Now())
+	if job.attributedTrack != 0 {
+		t.Fatal("short histogram obtained authority")
+	}
+	checkedFingerprint(t, s, job, 0)
+	family.Members = allIndexes(len(bursts))
+	s.logSpacing(7, 0, bursts, kept, []sitefit.Family{family}, []*familyJob{&job}, time.Now())
+	if job.attributedTrack != 11 {
+		t.Fatal("uniquely matched family did not obtain authority")
+	}
+	checkedFingerprint(t, s, job, 11)
 }

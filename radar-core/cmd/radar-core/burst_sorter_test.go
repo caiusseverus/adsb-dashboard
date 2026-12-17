@@ -121,3 +121,9 @@ func TestTheSearchFitsRadarsWithoutALog(t *testing.T) {
 		t.Fatalf("files written: %v", files)
 	}
 }
+
+// Period-only helper for fixtures predating track attribution.
+func (b *burstSorter) whose(iid uint8, gapsUS []float64) float64 {
+	match, _ := b.match(iid, gapsUS)
+	return match.period
+}

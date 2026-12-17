@@ -35,15 +35,17 @@ import (
 const laneLogInterval = time.Minute
 
 type radarLane struct {
-	iid    uint8
-	radar  listedRadar
-	state  *iid.IIDState
-	acc    *frame.Accumulator
-	origin iid.BeamOrigin
-	bursts uint64 // fed to the lane
-	frames uint64 // frames its accumulator closed
-	gated  uint64 // of bursts, claimed by the lane's phase gate
-	seeded uint64 // of bursts, given to it while not usable, no usable lane claiming them
+	iid         uint8
+	radar       listedRadar
+	state       *iid.IIDState
+	acc         *frame.Accumulator
+	origin      iid.BeamOrigin
+	phaseAnchor iid.BeamOrigin // geometry at the last origin-driven phase reset
+	originAt    float64
+	bursts      uint64 // fed to the lane
+	frames      uint64 // frames its accumulator closed
+	gated       uint64 // of bursts, claimed by the lane's phase gate
+	seeded      uint64 // of bursts, given to it while not usable, no usable lane claiming them
 }
 
 // laneGateDeg is how far from a synced radar's predicted beam a burst may be
@@ -55,17 +57,15 @@ func (e *engine) newLane(iidNum uint8, radar listedRadar) *radarLane {
 	state.SetBasePeriod(radar.periodS)
 	acc := frame.New(iidNum, e.writer, e.positions)
 	acc.SetFrameReadyOutputEnabled(false)
-	e.fitOriginSeq++
-	lane := &radarLane{
-		iid: iidNum, radar: radar, state: state, acc: acc,
-		origin: iid.BeamOrigin{Lat: radar.lat, Lon: radar.lon, Generation: fitOriginGenerationBit | e.fitOriginSeq},
-	}
+	lane := &radarLane{iid: iidNum, state: state, acc: acc}
+	e.adoptLaneOrigin(lane, radar)
 	// A lane's frames go to the backend tagged with its radar, under the same
 	// switch as the code's own (stage 4b-1); its accumulator's own output stays
 	// off, so that untagged copies are never sent.
 	acc.OnFrameEmitted = func(msg *protocol.FrameReady) {
 		lane.frames++
 		if rcconfig.Get().FrameReadyOutputEnabled {
+			msg.Clock = e.clockGeneration
 			msg.RadarID = lane.radar.id
 			e.writer.SendFrameReady(msg)
 		}
@@ -140,6 +140,19 @@ func radarSync(s *iid.IIDState, radarID int64, now time.Time) *protocol.RadarSyn
 		SyncFrames: nFrames, RejectedFrames: nRejected, RefICAO: ref, Bursts: uint64(s.BurstRecordCount()),
 		At: float64(now.UnixNano()) / 1e9,
 	}
+}
+
+// syncMessage pairs the model with its actual origin in the same frame.
+// Generation retains the full worker revision, including its namespace bit.
+func (lane *radarLane) syncMessage(now time.Time) *protocol.RadarSync {
+	msg := radarSync(lane.state, lane.radar.id, now)
+	source := "fits"
+	if lane.radar.pinned {
+		source = "pin"
+	}
+	msg.Origin = &protocol.RadarOrigin{Lat: lane.origin.Lat, Lon: lane.origin.Lon,
+		Generation: lane.origin.Generation, Source: source, AdoptedAt: lane.originAt}
+	return msg
 }
 
 // laneRecord is one lane's sync, logged once a minute. Radar 0 is the code's

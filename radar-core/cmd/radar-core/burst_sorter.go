@@ -17,6 +17,7 @@ import (
 )
 
 type sorterRadar struct {
+	track   int64
 	period  float64
 	pattern *spacing.Pattern
 }
@@ -43,7 +44,7 @@ func (b *burstSorter) learn(iid uint8, known []*spacingRadar) {
 	radars := make([]sorterRadar, len(known))
 	patterns := make([]*spacing.Pattern, len(known))
 	for i, radar := range known {
-		radars[i] = sorterRadar{radar.period, radar.latest}
+		radars[i] = sorterRadar{track: radar.track, period: radar.period, pattern: radar.latest}
 		patterns[i] = radar.latest
 	}
 	if lookAlike(patterns) {

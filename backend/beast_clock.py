@@ -5,6 +5,23 @@ starts again whenever the receiver program does.
 """
 
 import logging
+from typing import TypedDict
+
+
+class RadarClock(TypedDict):
+    """Wire v1: one primary Beast 48-bit, 12 MHz clock, native + bridged ticks."""
+    v: int
+    src: str  # stable across socket reconnects, new for a new clock instance
+    epoch: int
+    raw: int
+    ticks: int
+
+
+RadarReply = (tuple[int, int, str | int, float | None]
+              | tuple[int, int, str | int, float | None, RadarClock])
+WorkerReply = (tuple[float, int, int, float | None]
+               | tuple[float, int, int, float | None, RadarClock])
+
 
 TICKS_PER_US = 12
 TICKS_PER_S = TICKS_PER_US * 1_000_000
@@ -17,6 +34,19 @@ _MAX_LATE_TICKS = MAX_LATE_US * TICKS_PER_US
 # A held-up feed catches up at once, but never overtakes local time. Allow for
 # a backlog at the first message and for the two clocks drifting apart.
 _MAX_LEAD_TICKS = 120 * TICKS_PER_S
+
+# (epoch, whole microseconds, full-resolution ticks) from _timing_arrival_ref.
+# Only full receiver ticks in a common epoch describe a measured interval.
+TimingRef = tuple[int, int, int]
+
+
+def measurement_interval(current: TimingRef | None, previous: TimingRef | None,
+                          fallback_s: float) -> float:
+    if current is not None and previous is not None and current[0] == previous[0]:
+        return (current[2] - previous[2]) / TICKS_PER_S
+    return fallback_s
+
+
 
 log = logging.getLogger(__name__)
 

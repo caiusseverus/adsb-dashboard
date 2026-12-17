@@ -52,6 +52,10 @@ class SearchStatus:
         self._lock = threading.Lock()
         self._latest: dict | None = None
 
+    def reset_timing(self) -> None:
+        with self._lock:
+            self._latest = None
+
     def on_search_status(self, message: dict) -> None:
         """Take a SEARCH_STATUS message from the worker. Raises ValueError if it is impossible."""
         free = float(message.get("fc", -1))

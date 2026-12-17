@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bearingDeg, haversineNm } from '../utils/geo'
 import { advanceFieldClock, MESSAGE_FIELD_RENDER_HOLDBACK_US } from '../utils/messageField'
 import { beamBearingDeg } from '../utils/radarList'
+import { residualTiming } from '../utils/verification'
 import styles from './VerificationField.module.css'
 
 const RAD = Math.PI / 180
 const INITIAL = { x: 0, y: 0, zoom: 1 }
 const SCALES = {
-  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late']],
+  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late'], ['#b0a8b9', 'Opposite (180°)']],
   agreement: [['#5fe1ad', '≤1°'], ['#fee282', '1–3°'], ['#ffab63', '3–6°'], ['#ff716e', '>6°']],
 }
 
@@ -18,7 +19,8 @@ function pointColour(event, mode) {
   const error = event.match?.error
   if (!Number.isFinite(error)) return '#96a2b2'
   const abs = Math.abs(error)
-  const index = mode === 'timing' ? (abs <= 1 ? 1 : error < 0 ? 0 : 2)
+  const direction = residualTiming(error)
+  const index = mode === 'timing' ? (abs <= 1 ? 1 : direction === 'opposite' ? 3 : direction === 'early' ? 0 : 2)
     : abs <= 1 ? 0 : abs <= 3 ? 1 : abs <= 6 ? 2 : 3
   return SCALES[mode][index][0]
 }

@@ -61,7 +61,7 @@ function RotationAlignment({ timing }) {
       <h4 id="radar-alignment-title">Rotation alignment</h4>
       <p className={styles.lead}>
         How far each aircraft was from where this radar&apos;s beam pointed when its burst arrived, judged before the burst
-        updated the sync. Inside the shaded band (±{GATE_DEG}°) a burst is on the beam.
+        updated the sync. The signed residual is observed minus predicted bearing; negative means late for a clockwise beam. Inside the shaded band (±{GATE_DEG}°) a burst is on the beam.
         {heldMin != null && heldMin < windowMin - 1 && ` Its ${timing.bursts.length} most recent bursts go back ${heldMin.toFixed(0)} minutes.`}
       </p>
       <ul className={styles.legend}>

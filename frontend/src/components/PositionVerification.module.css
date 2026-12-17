@@ -49,3 +49,12 @@
   .panel { padding-inline: .6rem; }
 }
 .row span { min-width: 2.8rem; }
+
+.radarLegend {
+  list-style: none;
+  max-height: 14rem;
+  overflow-y: auto;
+  margin: .35rem 0 0;
+  padding: 0 .25rem 0 0;
+}
+.radarLegend li + li { margin-top: .25rem; }

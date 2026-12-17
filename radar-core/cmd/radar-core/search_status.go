@@ -40,12 +40,9 @@ func (l *lastSearch) set(period float64, outcome string) {
 	l.outcomes = append(l.outcomes, outcome)
 }
 
-// enqueue queues a fit, counting it against its code.
-func (s *familyShadow) enqueue(job familyJob) {
+func (s *familyShadow) enqueueLocked(job familyJob) {
 	s.queue = append(s.queue, job)
-	s.mu.Lock()
 	s.pending[job.iid]++
-	s.mu.Unlock()
 }
 
 // working notes the work the loop starts, a search or a fit; done notes it
@@ -62,18 +59,14 @@ func (s *familyShadow) done() {
 	s.mu.Unlock()
 }
 
-// searched records a code's new search and what it did with each period.
-func (s *familyShadow) searched(iid uint8, at time.Time, bursts int, periods []float64, outcomes []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.last[iid] = &lastSearch{at: at, bursts: bursts, periods: periods, outcomes: outcomes}
-}
-
 // fitted records what became of one fit: usable, not usable, same radar or
 // no fit. A fit split off another adds its period to the last search.
 func (s *familyShadow) fitted(job familyJob, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.currentLocked(job) {
+		return
+	}
 	if s.pending[job.iid] > 0 {
 		s.pending[job.iid]--
 	}
@@ -96,7 +89,12 @@ func (s *familyShadow) pace(factor, free float64, known bool) {
 func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.statusLocked(now)
+}
+
+func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 	msg := &protocol.SearchStatus{
+		Clock:   s.clock,
 		MsgType: protocol.MsgSearchStatus, At: float64(now.UnixMilli()) / 1e3,
 		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor,
 	}
@@ -159,7 +157,9 @@ func (s *familyShadow) runStatus(stop <-chan struct{}) {
 			return
 		case now := <-ticker.C:
 			if s.sendStatus != nil {
-				s.sendStatus(s.status(now))
+				s.mu.Lock()
+				s.sendStatus(s.statusLocked(now))
+				s.mu.Unlock()
 			}
 		}
 	}

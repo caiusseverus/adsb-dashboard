@@ -14,6 +14,8 @@ from typing import Optional
 
 import msgpack
 
+from beast_clock import RadarClock, WorkerReply
+
 # ---------------------------------------------------------------------------
 # Message type constants
 # ---------------------------------------------------------------------------
@@ -101,19 +103,20 @@ def radar_event(
     iid: int,
     icao: int,
     signal_dbfs: Optional[float] = None,
+    clock: RadarClock | None = None,
 ) -> bytes:
-    return encode(_radar_event_message(arrival_us, iid, icao, signal_dbfs))
+    return encode(_radar_event_message(arrival_us, iid, icao, signal_dbfs, clock))
 
 
 def radar_event_batch(
-    events: list[tuple[float, int, int, Optional[float]]],
+    events: list[WorkerReply],
     batch_created_ts: Optional[float] = None,
 ) -> bytes:
     first_arrival_us = events[0][0] if events else None
     last_arrival_us = events[-1][0] if events else None
     return encode({
         "t": MSG_RADAR_EVENT_BATCH,
-        "e": [_radar_event_message(arrival_us, iid, icao, signal_dbfs) for arrival_us, iid, icao, signal_dbfs in events],
+        "e": [_radar_event_message(*event) for event in events],
         "n": len(events),
         "bc": batch_created_ts,
         "fa": first_arrival_us,
@@ -127,9 +130,11 @@ def position_update(
     lon: float,
     alt_ft: Optional[int],
     ts: float,
+    provenance: dict | None = None,
 ) -> bytes:
     return encode({
         "t": MSG_POSITION_UPDATE,
+        **({"pos": provenance} if provenance is not None else {}),
         "c": icao,
         "la": lat,
         "lo": lon,
@@ -183,8 +188,10 @@ def _radar_event_message(
     iid: int,
     icao: int,
     signal_dbfs: Optional[float],
+    clock: RadarClock | None = None,
 ) -> dict:
     return {
+        **({"clock": clock} if clock is not None else {}),
         "t": MSG_RADAR_EVENT,
         "a": arrival_us,
         "i": iid,

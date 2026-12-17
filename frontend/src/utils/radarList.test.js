@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, RADAR_COLOURS } from './radarList.js'
+import { fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -76,15 +76,16 @@ test('says how each radar is synced', () => {
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })
 
-const SYNC = { period_s: 4.0, phase_epoch_us: 1_000_000, phase_offset_deg: 90, usable: true }
+const ORIGIN = { lat: 49, lon: 1, generation: '4611686018427387905', adopted_at: 1700000000, source: 'pin' }
+const SYNC = { origin: ORIGIN, period_s: 4.0, phase_epoch_us: 1_000_000, phase_offset_deg: 90, usable: true }
 
 test('lists a code\'s confirmed radars in order, each at its place with its beam', () => {
   const rows = [
-    { id: 7, iid: 14, number: 2, confirmed: true, period_s: 4.0, place: { lat: 51, lon: 3, source: 'fits' }, sync: { ...SYNC, usable: false } },
+    { id: 7, iid: 14, number: 2, confirmed: true, period_s: 4.0, place: { lat: 51, lon: 3, source: 'fits' }, sync: { ...SYNC, origin: { ...ORIGIN, lat: 51, lon: 3, source: 'fits' }, usable: false } },
     { id: 5, iid: 14, number: 1, confirmed: true, period_s: 4.02, place: { lat: 49, lon: 1, source: 'pin' }, sync: SYNC },
     { id: 9, iid: 14, number: null, confirmed: false, place: { lat: 0, lon: 0, source: 'fits' } },
     { id: 3, iid: 15, number: 1, confirmed: true, place: { lat: 0, lon: 0, source: 'fits' } },
-    { id: 8, iid: 14, number: 3, confirmed: true, period_s: 5.0, place: { lat: 50, lon: 2, source: 'fits' }, sync: { ...SYNC, phase_epoch_us: null } },
+    { id: 8, iid: 14, number: 3, confirmed: true, period_s: 5.0, place: { lat: 50, lon: 2, source: 'fits' }, sync: { ...SYNC, origin: { ...ORIGIN, lat: 50, lon: 2, source: 'fits' }, phase_epoch_us: null } },
   ]
   const radars = codeRadars(rows, 14)
   assert.deepEqual(radars.map(r => [r.label, r.colour, r.lat, r.placeSource]), [
@@ -123,17 +124,22 @@ test('writes a place picked on the map as text the pin editor reads back', () =>
   assert.equal(formatPosition(51.5, -181), '51.50000, 179.00000')
 })
 
-test('timing measures from the pin unless the fits overrode it, and the editor says which', () => {
-  const pinned = { iid: 14, number: 1, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1, distance_km: 1.1, overridden: false } }
+test('reported origin is separate from a newly requested pin or place', () => {
+  const pinned = { iid: 14, number: 1, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1 }, sync: SYNC }
   assert.equal(timingReference(pinned).source, 'pin')
-  const overridden = { ...pinned, pin: { ...pinned.pin, distance_km: 7.2, overridden: true } }
-  assert.equal(timingReference(overridden).source, 'place')
-  assert.match(timingReference(overridden).text, /7\.2 km from its pin.*check the pin/)
-  assert.equal(timingReference(overridden).overrideKm, 7.2)
-  assert.equal(timingReference({ ...pinned, pin: null }).source, 'place')
-  // Every radar's sync measures from its place.
-  assert.match(pinEditorNote(pinned), /^This radar's sync measures from its pin\./)
-  assert.match(pinEditorNote(overridden), /measures from its fitted place/)
+  assert.match(timingReference(pinned).text, /49.00000, 1.00000.*4611686018427387905.*2023-11-14.*differs from the current pin/)
+  assert.equal(timingReference({ ...pinned, pin: { lat: 49, lon: 1 } }).mismatch, false)
+  assert.equal(timingReference({ ...pinned, pin: null }).mismatch, true)
+  assert.match(pinEditorNote(pinned), /authoritative until edited/)
+  assert.equal(timingReference({ ...pinned, sync: null }).source, null)
+  const row = { ...pinned, id: 3, confirmed: true, place: { lat: 50, lon: 1, source: 'pin' } }
+  const [first] = codeRadars([row], 14)
+  const [next] = codeRadars([{ ...row, sync: { ...SYNC, origin: { ...ORIGIN, lat: 50, generation: '4611686018427387906' } } }], 14)
+  assert.equal(first.lat, 49)
+  assert.equal(next.lat, 50)
+  assert.notEqual(first.originGeneration, next.originGeneration)
+  assert.equal(codeRadars([{ ...row, sync: { ...SYNC, origin: undefined } }], 14)[0].beam, null)
+  assert.equal(codeRadars([{ ...row, sync: { ...SYNC, origin: { ...ORIGIN, lat: 120 } } }], 14)[0].beam, null)
 })
 
 test('distance and bearing from the receiver', () => {
@@ -143,4 +149,34 @@ test('distance and bearing from the receiver', () => {
   assert.equal(fromReceiver(receiver, 51.5, -0.8).text, '78 km at 225° (SW) from the receiver')
   assert.equal(fromReceiver(null, 53, 0), null)
   assert.equal(fromReceiver(receiver, null, 0), null)
+})
+
+test('reports an existing worker reason without changing the overview sync state', () => {
+  const describe = overrides => describeSync({ confirmed: true, sync: {
+    present: true, usable: false, sync_frames: 4, rejected_frames: 96, ...overrides,
+  } })
+  assert.equal(describe({ not_usable: 'rejects_most_frames' }).reason, 'Rejecting most frames')
+  assert.equal(describe({ not_usable: 'rejects_most_frames' }).text, 'Acquiring · 4/100 frames')
+  assert.equal(describe({ present: false, not_usable: 'no_sync' }).reason, 'No sync yet')
+  assert.equal(describe({ usable: true }).reason, undefined)
+  assert.equal(describe({}).reason, undefined)
+})
+
+test('bearing residual agrees with worker wrapping and the opposition convention', () => {
+  for (const [observed, predicted, expected] of [
+    [359, 1, -2], [1, 359, 2], [180, 0, 180], [0, 180, 180],
+    [180.01, 0, -179.99], [0, 180.01, 179.99], [0, 360, 0],
+  ]) assert.ok(Math.abs(signedBearingResidual(observed, predicted) - expected) < 1e-10)
+  assert.ok(!Object.is(signedBearingResidual(0, 360), -0))
+})
+
+test('all confirmed placed radars keep stable numbered colours beyond the original six', () => {
+  const rows = Array.from({ length: 16 }, (_, i) => ({
+    id: 100 + i, iid: 14, number: i + 1, confirmed: true, place: { lat: 49, lon: 1, source: 'fits' },
+  }))
+  const radars = codeRadars(rows.slice().reverse(), 14)
+  assert.equal(radars.length, 16)
+  assert.deepEqual(radars.slice(0, 6).map(r => r.colour), RADAR_COLOURS)
+  assert.equal(new Set(radars.map(r => r.colour)).size, 16)
+  assert.deepEqual(codeRadars(rows.slice(3), 14).map(r => r.colour), radars.slice(3).map(r => r.colour))
 })
