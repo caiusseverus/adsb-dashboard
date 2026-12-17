@@ -26,6 +26,7 @@ import config
 import enrichment
 from beast_client import BeastClient
 from frame_queue import FrameQueue
+from radar_queue import put_events
 from receiver_metrics import percentile
 from aircraft_state import (
     AircraftState, msg_timings,
@@ -203,7 +204,7 @@ if config.RADAR_CORE_ENABLED:
         return receiver | radar_lists.all()
 
     _radar_core_client.verified_model_configs = _go_startup_configs
-    code_models.radar_core_event_sink = _radar_core_client.send_radar_event
+    code_models.radar_core_batch_sink = _radar_core_client.send_radar_events
 
 # Each connected WebSocket gets its own bounded send queue.
 # _push_updates enqueues the serialised payload and returns immediately;
@@ -554,7 +555,7 @@ def _start_msg_processor() -> threading.Thread:
         _msg_queue,
         state,
         _DECODE_SENTINEL,
-        radar_event_sink=_enqueue_radar_event,
+        radar_batch_sink=_enqueue_radar_events,
     )
     t = threading.Thread(target=_run, daemon=True, name="beast-decoder")
     t.start()
@@ -562,15 +563,16 @@ def _start_msg_processor() -> threading.Thread:
 
 
 def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> None:
+    _enqueue_radar_events([radar_event])
+
+
+def _enqueue_radar_events(events: list[tuple[int, int, int | str, float | None]]) -> None:
     global _radar_drops
     with _radar_input_lock:
+        accepted = 0
         if not _radar_input_closed:
-            try:
-                _radar_queue.put_nowait(radar_event)
-                return
-            except queue.Full:
-                pass
-        _radar_drops += 1
+            _, accepted = put_events(_radar_queue, events)
+        _radar_drops += len(events) - accepted
 
 
 def _start_radar_processor() -> threading.Thread:
@@ -609,15 +611,15 @@ def _start_radar_processor() -> threading.Thread:
                 t_process_start = time.perf_counter()
                 t_process_cpu_start = time.thread_time()
                 try:
+                    code_activity.add(batch)
+                except Exception:
+                    log.warning("radar-worker: could not count replies per code", exc_info=True)
+                try:
                     code_models.on_df11_batch(batch)
                 except Exception:
                     log.exception("radar-worker: could not forward %d replies", len(batch))
                 process_cpu_s = time.thread_time() - t_process_cpu_start
                 process_wall_s = time.perf_counter() - t_process_start
-                try:
-                    code_activity.add(batch)
-                except Exception:
-                    log.warning("radar-worker: could not count replies per code", exc_info=True)
                 _radar_worker_timings.append({
                     "ts_s": time.time(),
                     "queue_wait_ms": round(queue_wait_s * 1000, 2),

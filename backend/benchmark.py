@@ -74,7 +74,7 @@ def _target_decode_batch_size(current_qsize: int, *, base: int, max_size: int, b
     return min(max_size, max(base, current_qsize + 1))
 
 
-def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
+def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None, *, radar_batch_sink=None):
     """Return a _run() function for the decoder thread that honours pause events.
 
     Drains up to DECODE_BATCH_SIZE messages per lock acquisition to reduce
@@ -83,8 +83,10 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
 
     radar_event_sink: optional callback; if provided, receives each predecoded
     DF11 radar event tuple so radar processing can be isolated from the main
-    decoder thread.
+    decoder thread. The live batch sink receives integer ICAOs.
     """
+    if radar_batch_sink is not None and radar_event_sink is not None:
+        raise ValueError("Choose one radar sink")
     import logging
     import queue as _queue
     from frame_queue import FrameQueue
@@ -132,10 +134,15 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
             batch_fill_s = time.perf_counter() - t_batch_fill_start
             t_process_start = time.perf_counter()
             t_process_cpu_start = time.thread_time()
-            radar_events = state.process_messages_batch(batch)
+            if radar_batch_sink is None:
+                radar_events = state.process_messages_batch(batch)
+            else:
+                radar_events = state.process_messages_batch(batch, integer_icao=True)
             process_cpu_s = time.thread_time() - t_process_cpu_start
             process_wall_s = time.perf_counter() - t_process_start
-            if radar_event_sink is not None:
+            if radar_batch_sink is not None and radar_events:
+                radar_batch_sink(radar_events)
+            elif radar_event_sink is not None:
                 for radar_event in radar_events:
                     radar_event_sink(radar_event)
             _record_decoder_batch_sample({

@@ -43,6 +43,8 @@ from typing import Optional, Callable
 
 import msgpack
 
+from radar_queue import put_events
+
 from radar_core import protocol as P
 
 log = logging.getLogger(__name__)
@@ -312,22 +314,30 @@ class RadarCoreClient:
         signal_dbfs: Optional[float],
     ) -> None:
         """Queue one RADAR_EVENT for sending. Non-blocking; drops if queue is full."""
-        enqueue_mono = time.monotonic()
+        self.send_radar_events([(arrival_us, iid, icao, signal_dbfs)])
+
+    def send_radar_events(self, events: list[tuple[float, int, int, float | None]]) -> None:
+        """Admit a worker batch without waiting for socket writes or free slots."""
+        if not events:
+            return
+        stamp = time.monotonic()
+        items = [("radar_event", arrival, iid, addr, dbfs, stamp, "df11")
+                 for arrival, iid, addr, dbfs in events]
         with self._stats_lock:
-            self._radar_events_seen_total += 1
-            if not self._stop_event.is_set():
-                try:
-                    self._send_queue.put_nowait(("radar_event", arrival_us, iid, icao, signal_dbfs, enqueue_mono, "df11"))
-                except queue.Full:
-                    pass
-                else:
-                    self._radar_events_queued_total += 1
-                    self._sample_event_queue_depth_locked()
-                    return
-            self._events_dropped += 1
-            self._radar_events_dropped_total += 1
-            self._record_drop_attribution_locked(iid=iid, df_type="df11")
-            self._sample_event_queue_depth_locked()
+            if self._stop_event.is_set():
+                depth, accepted = self._send_queue.qsize(), 0
+            else:
+                depth, accepted = put_events(self._send_queue, items)
+            dropped = len(items) - accepted
+            self._radar_events_seen_total += len(items)
+            self._radar_events_queued_total += accepted
+            self._events_dropped += dropped
+            self._radar_events_dropped_total += dropped
+            self._event_queue_depth_samples.extend(range(depth + 1, depth + accepted + 1))
+            if dropped:
+                self._event_queue_depth_samples.extend([depth + accepted] * dropped)
+                for item in items[accepted:]:
+                    self._record_drop_attribution_locked(iid=item[2], df_type="df11")
 
     def send_position_update(
         self,
