@@ -64,11 +64,11 @@ func (e *engine) observeFamilyWall(t time.Time) {
 type familyFixBasis uint8
 
 const (
-	legacyFamilyWall familyFixBasis = iota
+	unknownFamilyBasis familyFixBasis = iota // also means a burst has not been settled
+	legacyFamilyWall
 	beastFamilyWall
 	readsbFamilyWall
 	nativeFamilyTicks
-	unknownFamilyBasis
 )
 
 func (f famFix) basis() familyFixBasis {

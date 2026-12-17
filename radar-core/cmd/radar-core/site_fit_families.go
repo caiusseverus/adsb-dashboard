@@ -72,23 +72,25 @@ const (
 const unavailableFamilyWallRevision = ^uint64(0)
 
 type famBurst struct {
-	icao       uint32
-	replies    uint8 // capped at 255; with placed and span10US, fills the padding after icao
-	placed     bool
-	span10US   uint16 // first to last reply, in 10 µs, capped
-	centroidUS float64
-	wall       float64 // host-receipt fallback only; native uses centroidUS
-	gaps       spacing.Gaps
+	icao         uint32
+	replies      uint8          // capped at 255
+	settledBasis familyFixBasis // unknown until placed; then the bracket's actual basis
+	span10US     uint16         // first to last reply, in 10 µs, capped
+	centroidUS   float64
+	wall         float64 // host-receipt fallback only; native uses centroidUS
+	gaps         spacing.Gaps
 	// The ring has a 48-byte per-burst budget. Before settlement this
 	// holds the complete fallback revision; afterward we no longer bracket
 	// the burst, so reuse the slot for its two float32 coordinates.
 	positionOrWallRevision uint64
 }
 
-func (b *famBurst) setPosition(lat, lon float64) {
+func (b famBurst) placed() bool { return b.settledBasis != unknownFamilyBasis }
+
+func (b *famBurst) setPosition(lat, lon float64, basis familyFixBasis) {
 	b.positionOrWallRevision = uint64(math.Float32bits(float32(lat)))<<32 |
 		uint64(math.Float32bits(float32(lon)))
-	b.placed = true
+	b.settledBasis = basis
 }
 
 // settledPosition is only valid when placed. Coordinates retain the same
@@ -335,35 +337,49 @@ func (s *familyShadow) observeFamilyFix(icao uint32, fix famFix, wallNow float64
 			wallBefore = wallNow - famSettleS
 			s.nextSweep = wallNow + famFixSweepS
 		}
+		expiry := familyFixExpiry{
+			nativeDue: nativeDue, wallDue: wallDue, wallRevision: s.wallRevision,
+			nativeNow: s.nativeLatest, wallNow: wallNow, receiptNow: fix.receiptS,
+		}
 		for _, state := range s.iids {
-			state.settle(s.fixes, nativeBefore, wallBefore, s.wallRevision, wallDue)
+			state.settle(s.fixes, nativeBefore, wallBefore, expiry)
 		}
 		for addr, seq := range s.fixes {
-			s.trimFixes(addr, seq, nativeDue, wallDue, wallNow, fix.receiptS)
+			s.trimFixes(addr, seq, expiry)
 		}
 	}
 	if seq := s.fixes[icao]; len(seq) > famFixMax {
-		s.trimFixes(icao, seq, false, false, wallNow, fix.receiptS)
+		s.trimFixes(icao, seq, familyFixExpiry{})
 	}
 }
 
-func (s *familyShadow) trimFixes(icao uint32, fixes []famFix, nativeDue, wallDue bool, wallNow, receiptNow float64) {
+// The same actual expiry predicate qualifies early retention and deletes
+// the raw samples. A changed wall revision is not a timestamp or an age.
+type familyFixExpiry struct {
+	nativeDue, wallDue             bool
+	wallRevision                   uint64
+	nativeNow, wallNow, receiptNow float64
+}
+
+func (x familyFixExpiry) removes(f *famFix) bool {
 	age := famFixAge.Seconds()
+	switch {
+	case f.basis() == nativeFamilyTicks:
+		return x.nativeDue && f.observationS() < x.nativeNow-age
+	case f.wallRevision == x.wallRevision:
+		return x.wallDue && f.ts < x.wallNow-age
+	default:
+		// The old wall coordinate is no longer comparable. Age
+		// that mapping only by monotonic time since receipt.
+		return x.wallDue && f.receiptS < x.receiptNow-age
+	}
+}
+
+func (s *familyShadow) trimFixes(icao uint32, fixes []famFix, expiry familyFixExpiry) {
 	cut := max(0, len(fixes)-famFixMax)
 	out := fixes[:0]
 	for _, f := range fixes[cut:] {
-		expired := false
-		switch {
-		case f.basis() == nativeFamilyTicks:
-			expired = nativeDue && f.observationS() < s.nativeLatest-age
-		case f.wallRevision == s.wallRevision:
-			expired = wallDue && f.ts < wallNow-age
-		default:
-			// The old wall coordinate is no longer comparable. Keep a
-			// bounded past mapping for its already received bursts.
-			expired = wallDue && f.receiptS < receiptNow-age
-		}
-		if expired {
+		if expiry.removes(&f) {
 			continue
 		}
 		if n := len(out); n > 0 && out[n-1].cohort == f.cohort {
@@ -478,28 +494,34 @@ func (st *familyIID) recountOldest() {
 	}
 }
 
-// A native ring has its own settle watermark. A ready wall-only bracket
-// may be materialized on its original mapping before that history prunes
-// even if native traffic is quiet; no wall cutoff discards native bursts.
-func (st *familyIID) settle(fixes map[uint32][]famFix, nativeBefore, wallBefore float64, wallRevision uint64, wallDue bool) {
+// Tagged bursts give native evidence its own settling grace, including
+// through a wall step. The wall fallback can already serve a detached
+// snapshot. Only materialize it early if its raw bracket would age out
+// in this same sweep; otherwise a later native neighbour may replace it.
+func (st *familyIID) settle(fixes map[uint32][]famFix, nativeBefore, wallBefore float64, expiry familyFixExpiry) {
 	out := st.bursts[:0]
 	for _, b := range st.bursts {
-		if b.placed {
+		if b.placed() {
 			out = append(out, b)
 			continue
 		}
 		nativeDue := st.clock != nil && b.centroidUS/1e6 < nativeBefore
 		revision := b.positionOrWallRevision
-		wallReady := wallDue && (revision == wallRevision && b.wall < wallBefore || revision < wallRevision)
+		wallReady := expiry.wallDue &&
+			(revision == expiry.wallRevision && b.wall < wallBefore || revision < expiry.wallRevision)
 		if nativeDue || wallReady {
 			a, z, t, ok := b.positionBracket(fixes[b.icao], st.clock)
 			if !ok {
 				if nativeDue || st.clock == nil {
 					continue
 				}
-			} else if nativeDue || a.basis() != nativeFamilyTicks {
-				lat, lon := interpolateBracket(a.detached(), z.detached(), t)
-				b.setPosition(lat, lon)
+			} else {
+				basis := a.basis()
+				if nativeDue || st.clock == nil ||
+					(basis != nativeFamilyTicks && (expiry.removes(a) || expiry.removes(z))) {
+					lat, lon := interpolateBracket(a.detached(), z.detached(), t)
+					b.setPosition(lat, lon, basis)
+				}
 			}
 		}
 		out = append(out, b)
@@ -514,7 +536,7 @@ func (st *familyIID) settle(fixes map[uint32][]famFix, nativeBefore, wallBefore 
 
 // position is where the burst's aircraft was, placed or from the fixes now.
 func (b famBurst) position(fixes map[uint32][]famFix) (lat, lon float64, ok bool) {
-	if b.placed {
+	if b.placed() {
 		lat, lon = b.settledPosition()
 		return lat, lon, true
 	}
@@ -531,7 +553,7 @@ func (b famBurst) positionOnClock(fixes []famFix, clock *protocol.ClockGeneratio
 }
 
 func (b famBurst) positionBracket(fixes []famFix, clock *protocol.ClockGeneration) (a, z *famFix, observationS float64, ok bool) {
-	if b.placed {
+	if b.placed() {
 		return nil, nil, 0, false
 	}
 	revision := b.positionOrWallRevision
@@ -745,7 +767,7 @@ func (s *familyShadow) captureSnapshotLocked(iid uint8, rx [2]float64) familySna
 	state.trim()
 	input := familySnapshot{found: true, bursts: slices.Clone(state.bursts), generation: state.generation}
 	for i, b := range input.bursts {
-		if b.placed {
+		if b.placed() {
 			continue
 		}
 		if before, after, t, ok := b.positionBracket(s.fixes[b.icao], state.clock); ok {
@@ -770,7 +792,7 @@ func (input familySnapshot) resolve() (obs []sitefit.Obs, kept []famBurst, total
 	next := 0
 	for i, b := range input.bursts {
 		var lat, lon float64
-		if b.placed {
+		if b.placed() {
 			lat, lon = b.settledPosition()
 		} else {
 			if next >= len(input.brackets) || input.brackets[next].index != i {

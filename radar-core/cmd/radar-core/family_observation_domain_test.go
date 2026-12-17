@@ -134,7 +134,7 @@ func TestFamilyNativeBracketsSurviveHostWallStepAtEngineClosure(t *testing.T) {
 				track(132)
 
 				before := f.snapshot()
-				if len(before.bursts) != 1 || before.bursts[0].placed || before.bursts[0].replies != 2 {
+				if len(before.bursts) != 1 || before.bursts[0].placed() || before.bursts[0].replies != 2 {
 					t.Fatalf("fixture didn't close one unplaced two-reply burst: %+v", before.bursts)
 				}
 				obs, _, _, _ := before.resolve()
@@ -145,7 +145,7 @@ func TestFamilyNativeBracketsSurviveHostWallStepAtEngineClosure(t *testing.T) {
 				f.fix(domainTestAircraft+20, 192, 51, -2, "native_beast")
 				f.fix(domainTestAircraft+20, 500, 51, -2, "native_beast")
 				after := f.snapshot()
-				if len(after.bursts) != 1 || !after.bursts[0].placed {
+				if len(after.bursts) != 1 || !after.bursts[0].placed() {
 					t.Errorf("settlement did not retain one positioned burst: %+v", after.bursts)
 				}
 				obs, _, _, _ = after.resolve()
@@ -190,7 +190,7 @@ func TestFamilyBracketsDoNotMixPositionDomains(t *testing.T) {
 			f.fix(domainTestAircraft+20, 75, 51, -2, sweepBasis)
 			f.fix(domainTestAircraft+20, 400, 51, -2, sweepBasis)
 			after := f.snapshot()
-			if c.want && (len(after.bursts) != 1 || !after.bursts[0].placed) {
+			if c.want && (len(after.bursts) != 1 || !after.bursts[0].placed()) {
 				t.Errorf("coherent fallback did not survive settlement: %+v", after.bursts)
 			}
 			for _, phase := range []struct {
@@ -220,7 +220,7 @@ func TestFamilyObservationSourceTransitionRecoversWithCoherentEndpoints(t *testi
 
 	f.fix(domainTestAircraft+20, 75, 51, -2, "native_beast")
 	settled := f.snapshot()
-	if len(settled.bursts) != 1 || !settled.bursts[0].placed {
+	if len(settled.bursts) != 1 || !settled.bursts[0].placed() {
 		t.Errorf("only the coherent new-source burst should survive settlement: %+v", settled.bursts)
 	}
 	obs, _, _, _ := detached.resolve()

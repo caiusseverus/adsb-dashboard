@@ -57,8 +57,8 @@ func TestFamilySnapshotPreservesTrimOrderAndPositionEvidence(t *testing.T) {
 		{icao: 4, centroidUS: 3e6, wall: 1003},
 		{icao: 8, centroidUS: 3e6, wall: 1003},
 	}}
-	s.iids[7].bursts[6].setPosition(-4.25, 17)
-	s.iids[7].bursts[7].setPosition(12, 18)
+	s.iids[7].bursts[6].setPosition(-4.25, 17, legacyFamilyWall)
+	s.iids[7].bursts[7].setPosition(12, 18, legacyFamilyWall)
 	s.iids[8] = &familyIID{bursts: []famBurst{{icao: 5, wall: 1001}}}
 	wantObs, wantKept, wantTotal, wantGen := referenceSnapshotLocked(s, 7, famRx)
 	input := s.captureSnapshotLocked(7, famRx)
@@ -150,7 +150,7 @@ func makeFamilySnapshotFixture(bursts, unplaced, aircraft int) *familyShadow {
 		rx := wall + float64(rng.Intn(240)-120)*0.01
 		b := famBurst{icao: uint32(i%aircraft + 1), wall: wall, centroidUS: rx * 1e6}
 		if i < bursts-unplaced {
-			b.setPosition(51, 2)
+			b.setPosition(51, 2, legacyFamilyWall)
 		}
 		state.bursts[i] = b
 	}
