@@ -64,6 +64,7 @@ func (e *engine) newLane(iidNum uint8, radar listedRadar) *radarLane {
 	// off, so that untagged copies are never sent.
 	acc.OnFrameEmitted = func(msg *protocol.FrameReady) {
 		lane.frames++
+		e.framesEmitted.Add(1) // count completed sweeps even with optional diagnostic output off
 		if rcconfig.Get().FrameReadyOutputEnabled {
 			msg.Clock = e.clockGeneration
 			msg.RadarID = lane.radar.id

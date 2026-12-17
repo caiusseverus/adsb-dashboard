@@ -42,11 +42,21 @@ class _Link:
         self.wires = list(wires) or [_Wire()]
         self.client = RadarCoreClient("/tmp/unused-radar-core.sock", reconnect_delay_s=0.01, **kwargs)
         self.generation = 1
-        monkeypatch.setattr(self.client, "_ensure_connection", lambda: (self.generation, None, self.wires[self.generation - 1]))
+        self.observed_generation = 0
+        monkeypatch.setattr(self.client, "_ensure_connection", self._ensure)
         monkeypatch.setattr(self.client, "_drop_connection", self._drop)
+
+    def _ensure(self):
+        if self.generation != self.observed_generation:
+            if self.generation > 1:
+                self.client._discard_reconnect_backlog()
+            self.observed_generation = self.generation
+            self.client._connected.set()
+        return self.generation, None, self.wires[self.generation - 1]
 
     def _drop(self, generation=None):
         if generation is None or generation == self.generation:
+            self.client._connected.clear()
             self.generation += 1
             if len(self.wires) < self.generation:
                 self.wires.append(_Wire())
@@ -240,3 +250,16 @@ def test_stalled_batch_write_does_not_block_bounded_admission(monkeypatch):
         sender.join(2)
     assert not sender.is_alive()
     assert _events(wire.messages())[:2] == [0.0, 1.0]
+
+
+def test_position_write_failure_does_not_send_radar_batch_on_dead_connection(monkeypatch):
+    dead = _Wire(breaks_on=lambda msg: msg["t"] == P.MSG_POSITION_UPDATE)
+    link = _Link(monkeypatch, dead, _Wire())
+    link.client.send_position_update(0xABCDEF, 51.0, 0, None, 1000.0)
+    link.client.send_radar_event(1.0, 7, 0xABCDEF, None)
+    link.run_until(lambda: link.client.stats()["snapshots_requested"] == 2)
+    assert _events(dead.messages()) == [] and _events(link.wires[1].messages()) == []
+    stats = link.client.stats()
+    assert stats["position_updates_dropped"] == 1
+    assert stats["radar_events_dropped_total"] == 1
+    assert stats["radar_events_write_failed_total"] == 0

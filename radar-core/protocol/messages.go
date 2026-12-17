@@ -235,7 +235,7 @@ type Health struct {
 	UptimeS                          float64 `codec:"up"`
 	EventsIn                         uint64  `codec:"ei"`
 	BurstsFired                      uint64  `codec:"bf"`
-	FramesEmitted                    uint64  `codec:"fe"`
+	FramesEmitted                    uint64  `codec:"fe"` // lifetime completed lane frames, independent of FRAME_READY writes
 	ActiveIIDs                       uint8   `codec:"ai"`
 	SnapshotStatusRequestsReceived   uint64  `codec:"ssrr"`
 	SnapshotStatusRequestsCoalesced  uint64  `codec:"ssrc"`

@@ -202,7 +202,7 @@ type engine struct {
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
-	framesEmitted atomic.Uint64
+	framesEmitted atomic.Uint64 // lifetime completed lane frames, not socket writes
 
 	snapshotStatusRequestsReceived   atomic.Uint64
 	snapshotStatusRequestsCoalesced  atomic.Uint64

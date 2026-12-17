@@ -484,13 +484,16 @@ class RadarCoreClient:
                 del self._pending_control[key]
 
     def _discard_stale_events(self) -> None:
-        """Drop radar events held through a disconnect; the worker needs fresh ones."""
+        """Discard the backlog at a bounded cutover, not concurrent new admissions."""
         discarded = []
-        try:
-            while True:
+        for _ in range(self._send_queue.qsize()):
+            try:
                 discarded.append(self._send_queue.get_nowait())
-        except queue.Empty:
-            pass
+            except queue.Empty:
+                break
+        self._account_stale_events(discarded)
+
+    def _account_stale_events(self, discarded: list[tuple]) -> None:
         if not discarded:
             return
         log.info("RadarCoreClient: discarded %d radar events held while disconnected", len(discarded))
@@ -500,10 +503,10 @@ class RadarCoreClient:
             for item in discarded:
                 self._record_drop_attribution_locked(iid=item[2], df_type=item[6])
 
-    def _drain_pending_positions(self, wfile, generation: int) -> int:
+    def _drain_pending_positions(self, wfile, generation: int) -> int | None:
         """Drain up to _POSITION_DRAIN_BATCH pending positions and send them.
 
-        Returns the number of positions sent.  Called from the sender loop
+        Returns the number sent, or None if the connection failed.  Called from the sender loop
         with priority over radar events, using the sender loop's already-open
         connection.
         """
@@ -525,7 +528,7 @@ class RadarCoreClient:
                 with self._stats_lock:
                     self._position_updates_dropped += len(batch)
                 self._drop_connection(generation)
-                return 0
+                return None
 
         sent = skipped = 0
         for item in batch:
@@ -557,7 +560,7 @@ class RadarCoreClient:
                     self._position_updates_dropped += remaining + 1
                     self._sender_loop_errors += 1
                 self._drop_connection(generation)
-                return sent
+                return None
         return sent
 
     def is_connected(self) -> bool:
@@ -749,7 +752,7 @@ class RadarCoreClient:
     # ------------------------------------------------------------------
 
     def _ensure_connection(self) -> Optional[tuple[int, object, object]]:
-        """Return the shared bidirectional connection, connecting if needed."""
+        """The sender owns connecting; the reader never replaces its socket."""
         with self._conn_lock:
             if self._sock is not None and self._rfile is not None and self._wfile is not None:
                 return self._conn_generation, self._rfile, self._wfile
@@ -776,6 +779,8 @@ class RadarCoreClient:
             # busy Pi waiting to get it back twice per message leaves the reader behind.
             self._rfile = sock.makefile("rb", buffering=_RECEIVE_BUFFER_BYTES)
             self._wfile = sock.makefile("wb", buffering=0)
+            if self._conn_generation:
+                self._discard_reconnect_backlog()
             self._conn_generation += 1
             self._connected.set()
             log.debug("RadarCoreClient: connected to %s", self._socket_path)
@@ -788,6 +793,11 @@ class RadarCoreClient:
                 except OSError:
                     pass
             return False
+
+    def _discard_reconnect_backlog(self) -> None:
+        # Called by the sole connector before publishing the new connection.
+        self._discard_stale_events()
+        self._reset_position_seed()
 
     def _drop_connection(self, generation: Optional[int] = None) -> None:
         """Tear down the shared connection if it is still the observed generation."""
@@ -852,11 +862,6 @@ class RadarCoreClient:
                 continue
             generation, _rfile, wfile = conn
 
-            if generation != snapshot_generation and generation > 1:
-                self._discard_stale_events()
-                self._reset_position_seed()
-            # On a new connection this comes before the restored settings, which
-            # a waiting reset would otherwise wipe.
             if not self._drain_pending_control(wfile, generation):
                 next_snapshot_ts = time.monotonic() + _SNAPSHOT_INTERVAL_S
                 continue
@@ -880,12 +885,18 @@ class RadarCoreClient:
 
             # Always drain pending positions first — they are latest-value and
             # must reach Go promptly to keep the position cache fresh.
-            self._drain_pending_positions(wfile, generation)
+            if self._drain_pending_positions(wfile, generation) is None:
+                continue
 
             send_item = self._next_send_item()
             if send_item is None:
                 continue
             batch_items, batch_wait_ms = self._collect_radar_event_batch(send_item)
+            if not self._connected.is_set():
+                # The reader saw EOF while the sender waited for a batch. It
+                # cannot reconnect independently, so none belongs on this socket.
+                self._account_stale_events(batch_items)
+                continue
             if len(batch_items) > 1:
                 send_item = ("radar_event_batch", batch_items, batch_wait_ms)
             try:
@@ -1004,11 +1015,11 @@ class RadarCoreClient:
     def _receiver_loop(self) -> None:
         """Read BURST_FIRED and other outbound messages from radar-core."""
         while not self._stop_event.is_set():
-            conn = self._ensure_connection()
-            if conn is None:
-                time.sleep(self._reconnect_delay_s)
+            self._connected.wait(self._reconnect_delay_s)
+            with self._conn_lock:
+                generation, rfile = self._conn_generation, self._rfile
+            if rfile is None:
                 continue
-            generation, rfile, _wfile = conn
 
             try:
                 payload = P.read_frame(rfile)
