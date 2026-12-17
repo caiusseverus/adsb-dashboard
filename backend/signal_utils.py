@@ -12,9 +12,13 @@ from collections.abc import Iterable
 
 _READSB_AIRCRAFT_SIGNAL_WINDOW = 8
 _READSB_SIGNAL_EPSILON = 1e-5
+# Match the original floating-point operations exactly, including rounding.
+_BYTE_POWER = tuple((raw / 255.0) * (raw / 255.0) for raw in range(256))
 
 
 def clamp_raw_signal(raw: float | int | None) -> int | None:
+    if type(raw) is int and 0 <= raw <= 255:
+        return raw
     if raw is None:
         return None
     return max(0, min(255, int(round(float(raw)))))
@@ -23,10 +27,7 @@ def clamp_raw_signal(raw: float | int | None) -> int | None:
 def raw_signal_to_power(raw: float | int | None) -> float | None:
     """Convert Beast amplitude byte to readsb-style normalized power."""
     clamped = clamp_raw_signal(raw)
-    if clamped is None:
-        return None
-    amplitude = clamped / 255.0
-    return amplitude * amplitude
+    return None if clamped is None else _BYTE_POWER[clamped]
 
 
 def power_to_dbfs(power: float | None, epsilon: float = 0.0) -> float | None:
@@ -38,9 +39,13 @@ def power_to_dbfs(power: float | None, epsilon: float = 0.0) -> float | None:
     return round(10.0 * math.log10(level), 1)
 
 
+_BYTE_DBFS = tuple(power_to_dbfs(power) for power in _BYTE_POWER)
+
+
 def raw_signal_to_dbfs(raw: float | int | None) -> float | None:
     """Convert a Beast-style raw RSSI byte into display-grade dBFS."""
-    return power_to_dbfs(raw_signal_to_power(raw))
+    clamped = clamp_raw_signal(raw)
+    return None if clamped is None else _BYTE_DBFS[clamped]
 
 
 def average_raw_signals_to_dbfs(raw_values: Iterable[float | int | None]) -> float | None:
