@@ -37,7 +37,7 @@ import queue
 import socket
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from pathlib import Path
 from typing import Optional, Callable
 
@@ -179,7 +179,7 @@ class RadarCoreClient:
         self._stop_event = threading.Event()
         self._connected = threading.Event()
 
-        self._pending_positions: dict[int, tuple[float, float, float, Optional[int], float]] = {}
+        self._pending_positions: OrderedDict[int, tuple[float, float, Optional[int], float, float]] = OrderedDict()
         self._pending_positions_lock = threading.Lock()
         # Settings and resets waiting to be written, in sending order.
         self._pending_control: dict[str, tuple] = {}
@@ -353,24 +353,22 @@ class RadarCoreClient:
         recent position per aircraft is sent.  The sender loop drains pending
         positions with priority over radar events.
         """
-        with self._stats_lock:
-            self._position_updates_seen += 1
-
         with self._pending_positions_lock:
-            old = self._pending_positions.get(icao)
-            if old is not None:
-                with self._stats_lock:
-                    self._position_updates_coalesced += 1
-                if len(self._pending_positions) > _PENDING_POSITIONS_MAX:
-                    stale_icaos = [
-                        k for k, v in self._pending_positions.items()
-                        if v[4] < ts - 60.0
-                    ]
-                    for k in stale_icaos[:max(1, len(stale_icaos) - _PENDING_POSITIONS_MAX + 100)]:
-                        del self._pending_positions[k]
-                        with self._stats_lock:
-                            self._position_updates_dropped += 1
+            # Preserve a coalesced ICAO's place in the drain order. At capacity
+            # evict the oldest pending slot for a *new* ICAO, even if every
+            # position is recent. This also bounds memory during disconnects.
+            coalesced = icao in self._pending_positions
+            evicted = not coalesced and len(self._pending_positions) >= _PENDING_POSITIONS_MAX
+            if evicted:
+                self._pending_positions.popitem(last=False)
             self._pending_positions[icao] = (lat, lon, alt_ft, ts, time.time())
+            with self._stats_lock:
+                self._position_updates_seen += 1
+                self._position_updates_coalesced += int(coalesced)
+                self._position_updates_dropped += int(evicted)
+                self._position_updates_pending_max = max(
+                    self._position_updates_pending_max, len(self._pending_positions)
+                )
 
     def send_config_update(self, key: str, value) -> None:
         """Queue one CONFIG_UPDATE. Latest value per key wins; never blocks."""
@@ -456,14 +454,9 @@ class RadarCoreClient:
             n = min(len(self._pending_positions), _POSITION_DRAIN_BATCH)
             if n == 0:
                 return 0
-            items = list(self._pending_positions.items())[:n]
-            for icao, (lat, lon, alt_ft, pos_ts, _enqueue_ts) in items:
+            for _ in range(n):
+                icao, (lat, lon, alt_ft, pos_ts, _) = self._pending_positions.popitem(last=False)
                 batch.append(("position_update", icao, lat, lon, alt_ft, pos_ts))
-            for icao, _ in items:
-                del self._pending_positions[icao]
-            cur_len = len(self._pending_positions)
-            if cur_len > self._position_updates_pending_max:
-                self._position_updates_pending_max = cur_len
 
         if not batch:
             return 0
