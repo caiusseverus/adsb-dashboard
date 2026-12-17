@@ -167,7 +167,7 @@ def test_sustained_overload_rotates_through_older_admissions_before_refreshing_f
              "last_pos_ts": now, "pos_confident": True, "radar_position": NATIVE}
             for addr in addresses
         ]
-        main._publish_radar_positions(client, entries, now)
+        main._publish_radar_positions(client, entries, now, now_mono=seconds)
         wire = io.BytesIO()
         client._drain_pending_positions(wire, 1)
         rounds.append([msg["c"] for msg in frames(wire)])
@@ -180,7 +180,7 @@ def test_sustained_overload_rotates_through_older_admissions_before_refreshing_f
 
     wire = io.BytesIO()
     entries = [row for row in entries if row["icao"] != "000008"]
-    main._publish_radar_positions(client, entries, NOW + 40)
+    main._publish_radar_positions(client, entries, NOW + 40, now_mono=40)
     client._drain_pending_positions(wire, 1)
     assert list(frames(wire))[0]["k"] == "POSITION_WITHDRAW_V1"
 

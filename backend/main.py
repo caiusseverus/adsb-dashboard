@@ -308,6 +308,7 @@ _RADAR_CORE_POSITION_INTERVAL_S = 2.0
 _RADAR_CORE_POSITION_REFRESH_S = 5.0  # must be < Go's 8s reacquire freshness threshold
 _RADAR_CORE_POSITION_MIN_MOVE_DEG = 0.00005  # ~5 m latitude; cheap flood guard.
 _RADAR_CORE_POSITION_ALT_DELTA_FT = 100
+# lat, lon, altitude, last successful admission (monotonic), source basis, wall revision
 _radar_core_position_last_sent: dict[str, tuple] = {}
 _radar_core_position_seed_generation = 0
 _radar_core_position_sent: int = 0
@@ -1333,8 +1334,8 @@ async def _broadcast_loop() -> None:
             log.exception("_broadcast_loop: unhandled error in broadcast cycle — continuing")
 
 
-def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
-    """Return True when a live position is fresh, confident, and worth sending."""
+def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float | None = None) -> bool:
+    """Use wall time for measurement freshness and elapsed time for refresh."""
     global _radar_core_position_skipped
     if ac.get("lat") is None or ac.get("lon") is None:
         _radar_core_position_skipped += 1
@@ -1365,13 +1366,15 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     previous = _radar_core_position_last_sent.get(icao)
     if previous is None:
         return True
-    prev_lat, prev_lon, prev_alt, prev_sent_ts = previous[:4]
+    prev_lat, prev_lon, prev_alt, prev_sent_mono = previous[:4]
     if len(previous) > 4 and previous[4] != _position_basis(ac.get("radar_position") or {}):
         return True
     wall_revision = ac.get("radar_position_wall_revision")
     if wall_revision is not None and (len(previous) < 6 or previous[5] != wall_revision):
         return True  # current Go position still carries the old wall projection
-    if now - prev_sent_ts >= _RADAR_CORE_POSITION_REFRESH_S:
+    if now_mono is None:
+        now_mono = time.monotonic()
+    if now_mono - prev_sent_mono >= _RADAR_CORE_POSITION_REFRESH_S:
         global _radar_core_position_forced_refresh
         _radar_core_position_forced_refresh += 1
         return True
@@ -1391,8 +1394,12 @@ def _position_basis(meta: dict) -> tuple:
     return tuple(meta.get(k) for k in ("source", "time_basis", "clock", "epoch"))
 
 
-def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
+def _publish_radar_positions(client, positions: list[dict], now: float, *, now_mono: float | None = None) -> None:
     global _radar_core_position_sent, _radar_core_position_seed_generation
+    # Use one elapsed-time sample for every decision and admission in this
+    # scan. Wall time remains the coordinate measurement/expiry domain.
+    if now_mono is None:
+        now_mono = time.monotonic()
     seed = client.position_seed_generation
     if seed != _radar_core_position_seed_generation:
         _radar_core_position_last_sent.clear()
@@ -1409,7 +1416,7 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
             meta = ac.get("radar_position")
             ts = float(ac.get("radar_position_ts", ac.get("last_pos_ts")) or 0)
             previous = _radar_core_position_last_sent.get(icao)
-            should_send = _should_forward_radar_core_position(ac, now)
+            should_send = _should_forward_radar_core_position(ac, now, now_mono=now_mono)
             if (meta is None or not ac.get("pos_confident") or not math.isfinite(ts)
                     or not 0 <= now - ts <= config.POS_FRESH_S):
                 continue
@@ -1421,8 +1428,8 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
             alt_ft = int(alt) if alt is not None else None
             available.add(icao)
             if should_send:
-                # Admission age, not measurement time. New/retried aircraft
-                # outrank ordinary refreshes, then refresh oldest first.
+                # Successful monotonic admissions, not measurement times.
+                # New/retried aircraft outrank refreshes; oldest eligible first.
                 last_admission = previous[3] if previous is not None else -math.inf
                 due.append((last_admission, icao, icao_int, lat, lon, alt_ft, ts, meta, ac.get("radar_position_wall_revision")))
         except (KeyError, TypeError, ValueError, OverflowError):
@@ -1438,7 +1445,7 @@ def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
     for _, icao, icao_int, lat, lon, alt_ft, ts, meta, wall_rev in due:
         if client.send_position_update(icao_int, lat, lon, alt_ft, ts,
                                        provenance={**meta, "expires_at": ts + config.POS_FRESH_S}):
-            _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now, _position_basis(meta), wall_rev)
+            _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now_mono, _position_basis(meta), wall_rev)
             _radar_core_position_sent += 1
 
 
@@ -1451,6 +1458,7 @@ async def _radar_core_position_loop() -> None:
         try:
             _publish_radar_positions(
                 _radar_core_client, state.get_positions_snapshot(for_radar=True), time.time(),
+                now_mono=time.monotonic(),
             )
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
