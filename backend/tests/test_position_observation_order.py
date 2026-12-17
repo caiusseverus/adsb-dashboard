@@ -13,8 +13,10 @@ def test_rejected_fix_preserves_history_confidence_and_source(monkeypatch, when,
     ac = state.Aircraft(icao="ABC123")
     assert state._accept_adsb_position(ac, 51, 0, global_fix, False, 100, 123)
     assert not state._accept_adsb_position(ac, lat, 0, True, True, when, 321)
-    assert not state._record_mlat_fix(ac, "secondary", lat, 0, when)
-    assert not ac.mlat_fixes
+    # A valid late MLAT fix can anchor its own network without changing the display.
+    assert state._record_mlat_fix(ac, "secondary", lat, 0, when)
+    assert ac.mlat_fix_counts == {"secondary": 1}
+    assert list(ac.mlat_fixes["secondary"]) == [state.MlatFix(ts=when, lat=lat, lon=0)]
     assert (ac.lat, ac.lon, ac.last_pos_ts, ac._position_sequence) == (51, 0, 100, 1)
     assert (ac.pos_reliable_even, ac.pos_reliable_odd) == (1, 0)
     assert ac.pos_global == global_fix

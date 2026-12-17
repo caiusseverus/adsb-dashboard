@@ -444,6 +444,11 @@ def _accept_altitude(ac: "Aircraft", alt: int, source: "MsgSource",
     published in snapshots when alt_reliable >= ALT_RELIABLE_PUBLISH (2).
     Mirrors readsb updateAltitude() in track.c.
     """
+    # Check ordering before even an invalid Q-bit can penalise confidence.
+    # Distinct observations can share a host read time; zero age is safe.
+    if now < ac._alt_ts or now < ac.last_alt_ts:
+        return False
+
     # Layer 0: range gate
     if not (_ALT_MIN_FT <= alt <= _ALT_MAX_FT):
         return False
@@ -934,7 +939,7 @@ def _compute_cross_source_residuals(ac: "Aircraft", source: str, lat: float, lon
         if src == source or not buf:
             continue
         other = buf[-1]
-        if now - other.ts > _MLAT_ALIGN_WINDOW:
+        if abs(now - other.ts) > _MLAT_ALIGN_WINDOW:
             continue   # too stale for a meaningful comparison
         residual_nm = _haversine_nm(lat, lon, other.lat, other.lon)
         for s in (source, src):
@@ -1007,8 +1012,6 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
     Return whether the fix can anchor subsequent MLAT CPR decoding.
     A usable fix may still yield to a fresh ADS-B position for display.
     """
-    if ac.last_pos_ts and now <= ac.last_pos_ts:
-        return False
     # Initialise per-source state on first fix from this source
     if source not in ac.mlat_fixes:
         ac.mlat_fixes[source]          = deque(maxlen=_MLAT_FIX_MAXLEN)
@@ -1075,11 +1078,20 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
             if key[0] == s:
                 del ac._cpr_pairs[key]
 
+    # A source can advance its own CPR anchor and diagnostics even when a
+    # different feed has a newer displayed fix. Never rewind fusion or publish
+    # a second observation at the same instant. Kalman may be ahead of the
+    # displayed fix when fresh ADS-B or hybrid JSON owns the position.
+    if ac.last_pos_ts and now <= ac.last_pos_ts:
+        return not is_spike
+
     # Commit the position and its source together, only after fusion accepts it.
     if config.MLAT_FUSION == "kalman":
         if is_spike:
             return False
         ks = ac.kalman_state
+        if ks is not None and now <= ks["ts"]:
+            return True
         if ks is None or (now - ks["ts"]) > 60.0:
             _kalman_init(ac, lat, lon, now)
         else:
@@ -1439,10 +1451,12 @@ def _apply_cpr(ac: Aircraft, df: int, raw: bytes, nd: dict | None, surface: bool
     pair = ac._cpr_pairs.get(key)
     # A late frame must not evict newer parity, a source anchor, or an
     # airborne/surface pair before the position gate can reject it.
-    same_instant = ac.last_pos_ts > 0 and now == ac.last_pos_ts
-    if ac.last_pos_ts and now < ac.last_pos_ts:
+    # MLAT parities belong to their own network. Only publication is
+    # ordered against the selected aircraft position in _record_mlat_fix.
+    same_instant = mlat_source is None and ac.last_pos_ts > 0 and now == ac.last_pos_ts
+    if mlat_source is None and ac.last_pos_ts and now < ac.last_pos_ts:
         return
-    if same_instant and not (pair and pair.surface == surface and mlat_source is None
+    if same_instant and not (pair and pair.surface == surface
                              and ac._pos_source == "local_cpr" and not ac.pos_global
                              and ac._position_sequence == 1):
         return
