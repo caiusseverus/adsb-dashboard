@@ -279,7 +279,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
       )}
       {(() => {
         const evidence = describeFitEvidence(detail)
-        const timing = `Its sync measures from ${timingReference(detail).text}.`
+        const timing = `${timingReference(detail).text}.`
         return (
           <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from the fitted place: half lie within it">
             {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}

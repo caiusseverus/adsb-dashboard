@@ -23,6 +23,7 @@ Nothing here is written to the database: a restart begins again.
 from __future__ import annotations
 
 import math
+import secrets
 import statistics
 import threading
 import time
@@ -48,6 +49,7 @@ class _Radar:
     bursts: deque = field(default_factory=deque)   # tuples, see _BURST
     frames: deque = field(default_factory=lambda: deque(maxlen=MAX_FRAMES))
     seq: int = 0
+    epoch: str = field(default_factory=lambda: secrets.token_hex(16))
     last_seen: float = 0.0
 
 
@@ -61,11 +63,15 @@ def _sync_entry(sync: dict) -> dict:
         "quality", "jitter_deg", "residual_deg", "sync_frames", "rejected_frames", "ref_icao",
         "bursts", "gated", "seeded",
     )
-    return {key: sync.get(key) for key in keys}
+    entry = {key: sync.get(key) for key in keys}
+    if sync.get("origin") is not None:
+        entry["origin"] = dict(sync["origin"])
+    return entry
 
 
 def _same_state(a: dict, b: dict) -> bool:
-    return (a["usable"], a["holdover"], a["not_usable"]) == (b["usable"], b["holdover"], b["not_usable"])
+    # A new site revision must survive sampling even if the lock was retained.
+    return all(a.get(key) == b.get(key) for key in ("usable", "holdover", "not_usable", "origin"))
 
 
 def _mad(values: list[float], centre: float) -> float:
@@ -80,6 +86,16 @@ class RadarTiming:
         self._lock = threading.Lock()
         self._radars: dict[int, _Radar] = {}
         self.counts = {"syncs": 0, "bursts": 0, "burst_lanes": 0, "frames": 0}
+
+    def reset_timing(self) -> None:
+        """Drop histories and invalidate all outstanding per-radar cursors."""
+        with self._lock:
+            for radar in self._radars.values():
+                radar.syncs.clear()
+                radar.bursts.clear()
+                radar.frames.clear()
+                radar.seq += 1
+                radar.epoch = secrets.token_hex(16)
 
     def _radar(self, radar_id: int, now: float) -> _Radar:
         radar = self._radars.get(radar_id)
@@ -175,23 +191,25 @@ class RadarTiming:
 
     # ── what the page reads ─────────────────────────────────────────────
 
-    def timing(self, radar_id: int, *, since_seq: int = 0, history_s: float = HISTORY_S,
-               window_s: float = BURST_WINDOW_S) -> dict:
+    def timing(self, radar_id: int, *, since_seq: int = 0, cursor_epoch: str | None = None,
+               history_s: float = HISTORY_S, window_s: float = BURST_WINDOW_S) -> dict:
         """One radar's timing: its sync history, its bursts after since_seq
-        within window_s, its frames, and the summaries of the window."""
+        within window_s, its frames, and the summaries of the window. A
+        sequence without a matching stream identity is not safe to resume."""
         now = self._clock()
         with self._lock:
             radar = self._radars.get(int(radar_id))
             if radar is None:
-                syncs, bursts, frames, seq = [], [], [], 0
+                syncs, bursts, frames, seq, epoch = [], [], [], 0, None
             else:
-                syncs = [dict(s) for s in radar.syncs if s["ts"] is None or s["ts"] >= now - history_s]
+                syncs = [_sync_entry(s) for s in radar.syncs if s["ts"] is None or s["ts"] >= now - history_s]
                 bursts = [b for b in radar.bursts if b[1] >= now - window_s]
                 frames = [dict(f) for f in radar.frames]
-                seq = radar.seq
+                seq, epoch = radar.seq, radar.epoch
         first_seq = bursts[0][0] if bursts else seq + 1
-        reset = since_seq > seq or (since_seq and since_seq < first_seq - 1)
-        sent = bursts if (reset or not since_seq) else [b for b in bursts if b[0] > since_seq]
+        delta = bool(since_seq) and epoch is not None and cursor_epoch == epoch and first_seq - 1 <= since_seq <= seq
+        reset = bool(since_seq) and not delta
+        sent = [b for b in bursts if b[0] > since_seq] if delta else bursts
         return {
             "id": int(radar_id),
             "server_ts": now,
@@ -200,7 +218,7 @@ class RadarTiming:
             "bursts": [
                 {**dict(zip(_BURST, b)), "icao": f"{b[3]:06X}"} for b in sent
             ],
-            "cursor": {"seq": seq, "delta": bool(since_seq) and not reset, "reset": bool(reset)},
+            "cursor": {"epoch": epoch, "seq": seq, "delta": delta, "reset": reset},
             "routes": self._routes(bursts),
             "population": self._population(bursts),
             "anchor": self._anchor(bursts, syncs[-1]["ref_icao"] if syncs else None),

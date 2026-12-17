@@ -1,9 +1,10 @@
 import asyncio
 import json
 import time
+import math
 import traceback
 import sys
-from collections import deque
+from collections import Counter, deque
 try:
     import orjson as _orjson
     def _json_dumps(obj: dict) -> str:
@@ -16,6 +17,7 @@ import logging
 import queue
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -173,8 +175,16 @@ if config.RADAR_CORE_ENABLED:
             radar_timing.on_radar_sync(int(message["ri"]), radar_sync_record(message))
         return accepted
 
+    def _on_clock_reset() -> None:
+        _radar_core_client.reset_timing()
+        radar_tracks.reset_timing()
+        radar_timing.reset_timing()
+        search_status.reset_timing()
+
     _radar_core_client = RadarCoreClient(
         config.RADAR_CORE_SOCKET,
+        clock_generation=state.radar_clock_generation,
+        publication_lock=state.radar_publication_lock,
         on_burst_fired=_on_burst_fired,
         # A code's own frames (FRAME_READY without a radar) and its IID_STATE and SNAPSHOT_RESP
         # went to the code-level sync until 15 Dec 2026; they are no longer taken.
@@ -193,6 +203,8 @@ if config.RADAR_CORE_ENABLED:
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
         operational_refiner_enabled=config.RADAR_SYNC_GO_REFINER_OPERATIONAL,
     )
+    state.on_radar_clock_reset = _on_clock_reset
+
     def _go_startup_configs() -> dict:
         receiver = {
             key: value
@@ -238,6 +250,8 @@ _DECODE_SENTINEL = object()   # placed on queue to signal the decoder thread to 
 _decoder_thread: threading.Thread | None = None
 # Cumulative count of Beast/MLAT messages dropped due to full queue
 _msg_drops: int = 0
+_decoder_shutdown_drops: int = 0
+_QUEUE_SHUTDOWN_TIMEOUT_S = 2.0
 _receiver_client: BeastClient | None = None
 
 
@@ -252,7 +266,8 @@ def _receiver_runtime() -> dict:
     return {
         "queue_depth": _msg_queue.qsize() if beast else None,
         "queue_capacity": _MSG_QUEUE_MAX if beast else None,
-        "drops_total": _msg_drops if beast else None,
+        "drops_total": _msg_drops + _decoder_shutdown_drops if beast else None,
+        "shutdown_drops_total": _decoder_shutdown_drops if beast else None,
         "reconnects_total": max(0, client.connections - 1) if client else None,
         # Amortised processing time per frame across the most recent decoder batches.
         "decode_p95_ms": percentile([t * 1000 for t in timings], 95),
@@ -270,6 +285,10 @@ _radar_queue: queue.Queue = queue.Queue(maxsize=_RADAR_QUEUE_MAX)
 _RADAR_SENTINEL = object()
 _radar_thread: threading.Thread | None = None
 _radar_drops: int = 0
+_radar_offered_by_iid: Counter[int] = Counter()
+_radar_losses_by_reason: dict[str, Counter[int]] = {
+    reason: Counter() for reason in ("queue_full", "input_closed", "shutdown_discard")
+}
 _radar_input_lock = threading.Lock()
 _radar_input_closed = False
 _radar_queue_depth_samples: _deque[int] = _deque(maxlen=120)
@@ -289,7 +308,8 @@ _RADAR_CORE_POSITION_INTERVAL_S = 2.0
 _RADAR_CORE_POSITION_REFRESH_S = 5.0  # must be < Go's 8s reacquire freshness threshold
 _RADAR_CORE_POSITION_MIN_MOVE_DEG = 0.00005  # ~5 m latitude; cheap flood guard.
 _RADAR_CORE_POSITION_ALT_DELTA_FT = 100
-_radar_core_position_last_sent: dict[str, tuple[float, float, int | None, float]] = {}
+_radar_core_position_last_sent: dict[str, tuple] = {}
+_radar_core_position_seed_generation = 0
 _radar_core_position_sent: int = 0
 _radar_core_position_skipped: int = 0
 _radar_core_ineligible_origins: dict[str, int] = {}
@@ -470,8 +490,10 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "position_updates_dropped": int(client_stats.get("position_updates_dropped", 0)),
         "position_updates_pending": int(client_stats.get("position_updates_pending", 0)),
         "position_updates_pending_max": int(client_stats.get("position_updates_pending_max", 0)),
+        "position_updates_pending_limit": int(client_stats.get("position_updates_pending_limit", 0)),
+        "position_upserts_refused_capacity": int(client_stats.get("position_upserts_refused_capacity", 0)),
         "events_dropped_before_send": int(client_stats.get("events_dropped", 0)),
-        "event_losses": event_losses(_msg_drops, _radar_drops, client_stats),
+        "event_losses": _radar_event_loss_snapshot(client_stats),
         "worker_load": worker_load(client_stats),
         "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
@@ -566,13 +588,43 @@ def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> Non
     _enqueue_radar_events([radar_event])
 
 
-def _enqueue_radar_events(events: list[tuple[int, int, int | str, float | None]]) -> None:
-    global _radar_drops
+def _radar_event_loss_snapshot(client_stats: dict) -> dict:
     with _radar_input_lock:
+        summary = event_losses(_msg_drops + _decoder_shutdown_drops, _radar_drops, client_stats)
+        summary["decoder_shutdown_messages"] = _decoder_shutdown_drops
+        summary["observed_df11_by_iid"] = dict(_radar_offered_by_iid)
+        summary["radar_queue_losses_by_reason_iid"] = {
+            reason: dict(counts) for reason, counts in _radar_losses_by_reason.items()
+        }
+        return summary
+
+
+def _enqueue_radar_events(events: list[tuple[int, int, int | str, float | None]], *, observed_at=None) -> None:
+    global _radar_drops
+    # Activity describes validated observations, not successful delivery to Go.
+    try:
+        code_activity.add(events, observed_at=observed_at)
+    except Exception:
+        log.warning("Could not count observed replies per code", exc_info=True)
+    with _radar_input_lock:
+        _radar_offered_by_iid.update(event[1] for event in events)
         accepted = 0
+        reason = "input_closed" if _radar_input_closed else "queue_full"
         if not _radar_input_closed:
             _, accepted = put_events(_radar_queue, events)
-        _radar_drops += len(events) - accepted
+        lost = len(events) - accepted
+        if lost:
+            _radar_drops += lost
+            _radar_losses_by_reason[reason].update(event[1] for event in events[accepted:])
+
+
+def _discard_radar_on_shutdown(event) -> None:
+    global _radar_drops
+    if event is _RADAR_SENTINEL:
+        return
+    with _radar_input_lock:
+        _radar_drops += 1
+        _radar_losses_by_reason["shutdown_discard"][event[1]] += 1
 
 
 def _start_radar_processor() -> threading.Thread:
@@ -610,10 +662,6 @@ def _start_radar_processor() -> threading.Thread:
                 batch_fill_s = time.perf_counter() - t_batch_fill_start
                 t_process_start = time.perf_counter()
                 t_process_cpu_start = time.thread_time()
-                try:
-                    code_activity.add(batch)
-                except Exception:
-                    log.warning("radar-worker: could not count replies per code", exc_info=True)
                 try:
                     code_models.on_df11_batch(batch)
                 except Exception:
@@ -934,6 +982,19 @@ def _write_receiver_minutes() -> None:
             stats_db.write_readsb_stats(ts, stats)
 
 
+def _coverage_altitude(ac: dict) -> int | None:
+    """Allow readsb-validated cached altitude for coverage, without asserting its age."""
+    position_age = ac.get("last_pos_age")
+    if position_age is None or not 0 <= position_age <= config.POS_FRESH_S:
+        return None
+    altitude_age = ac.get("last_alt_age")
+    if ac.get("altitude_cached_readsb") or (
+        altitude_age is not None and 0 <= altitude_age <= config.ALT_FRESH_S
+    ):
+        return ac.get("altitude")
+    return None
+
+
 async def _db_writer() -> None:
     """Write completed minute stats to SQLite every minute; roll up at day boundary."""
     import time
@@ -978,10 +1039,7 @@ async def _db_writer() -> None:
             now_ts = int(time.time())
             samples = (
                 (now_ts, ac["icao"], ac["bearing_deg"], ac["range_nm"],
-                 (ac.get("altitude")
-                  if ((ac.get("last_pos_age") is not None and ac.get("last_pos_age") <= config.POS_FRESH_S)
-                      and (ac.get("last_alt_age") is not None and ac.get("last_alt_age") <= config.ALT_FRESH_S))
-                  else None),
+                 _coverage_altitude(ac),
                  ac.get("signal_raw"),
                  int(_coverage_is_mlat(ac)))
                 for ac in snapshot.get("aircraft", [])
@@ -1307,7 +1365,9 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     previous = _radar_core_position_last_sent.get(icao)
     if previous is None:
         return True
-    prev_lat, prev_lon, prev_alt, prev_sent_ts = previous
+    prev_lat, prev_lon, prev_alt, prev_sent_ts = previous[:4]
+    if len(previous) > 4 and previous[4] != _position_basis(ac.get("radar_position") or {}):
+        return True
     if now - prev_sent_ts >= _RADAR_CORE_POSITION_REFRESH_S:
         global _radar_core_position_forced_refresh
         _radar_core_position_forced_refresh += 1
@@ -1316,44 +1376,79 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
         return True
     if abs(lon - prev_lon) >= _RADAR_CORE_POSITION_MIN_MOVE_DEG:
         return True
-    if alt_ft is not None and (prev_alt is None or abs(alt_ft - prev_alt) >= _RADAR_CORE_POSITION_ALT_DELTA_FT):
+    if (alt_ft is None) != (prev_alt is None):
+        return True
+    if alt_ft is not None and abs(alt_ft - prev_alt) >= _RADAR_CORE_POSITION_ALT_DELTA_FT:
         return True
     _radar_core_position_skipped += 1
     return False
 
 
+def _position_basis(meta: dict) -> tuple:
+    return tuple(meta.get(k) for k in ("source", "time_basis", "clock", "epoch"))
+
+
+def _publish_radar_positions(client, positions: list[dict], now: float) -> None:
+    global _radar_core_position_sent, _radar_core_position_seed_generation
+    seed = client.position_seed_generation
+    if seed != _radar_core_position_seed_generation:
+        _radar_core_position_last_sent.clear()
+        _radar_core_position_seed_generation = seed
+    previously_sent = set(_radar_core_position_last_sent)
+    available: set[str] = set()
+    due = []
+    for ac in positions:
+        try:
+            icao = str(ac["icao"])
+            icao_int = int(icao, 16)
+            if not 0 < icao_int <= 0xFFFFFF:
+                continue
+            meta = ac.get("radar_position")
+            ts = float(ac.get("last_pos_ts") or 0)
+            previous = _radar_core_position_last_sent.get(icao)
+            should_send = _should_forward_radar_core_position(ac, now)
+            if (meta is None or not ac.get("pos_confident") or not math.isfinite(ts)
+                    or not 0 <= now - ts <= config.POS_FRESH_S):
+                continue
+            lat = float(ac["lat"])
+            lon = float(ac["lon"])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            alt = ac.get("altitude")
+            alt_ft = int(alt) if alt is not None else None
+            available.add(icao)
+            if should_send:
+                # Admission age, not measurement time. New/retried aircraft
+                # outrank ordinary refreshes, then refresh oldest first.
+                last_admission = previous[3] if previous is not None else -math.inf
+                due.append((last_admission, icao, icao_int, lat, lon, alt_ft, ts, meta))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+
+    # Publish lost authority first, including vanished positions. They should
+    # not sit behind a scan full of ordinary refreshes.
+    for icao in sorted(previously_sent - available):
+        client.withdraw_position(int(icao, 16))
+        _radar_core_position_last_sent.pop(icao, None)
+
+    due.sort(key=lambda row: (row[0], row[1]))
+    for _, icao, icao_int, lat, lon, alt_ft, ts, meta in due:
+        if client.send_position_update(icao_int, lat, lon, alt_ft, ts,
+                                       provenance={**meta, "expires_at": ts + config.POS_FRESH_S}):
+            _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now, _position_basis(meta))
+            _radar_core_position_sent += 1
+
+
 async def _radar_core_position_loop() -> None:
-    """Forward fresh confident ADS-B positions to radar-core at a bounded live cadence."""
-    global _radar_core_position_sent
+    """Forward fresh, source-labelled positions and current withdrawals."""
     while True:
         await asyncio.sleep(_RADAR_CORE_POSITION_INTERVAL_S)
         if _radar_core_client is None:
             continue
         try:
-            now = time.time()
-            positions = state.get_positions_snapshot()
-            active_icaos = {str(ac.get("icao")) for ac in positions if ac.get("icao")}
-            for stale_icao in list(_radar_core_position_last_sent):
-                if stale_icao not in active_icaos:
-                    _radar_core_position_last_sent.pop(stale_icao, None)
-
-            for ac in positions:
-                if not _should_forward_radar_core_position(ac, now):
-                    continue
-                try:
-                    icao = str(ac["icao"])
-                    icao_int = int(icao, 16)
-                    lat = float(ac["lat"])
-                    lon = float(ac["lon"])
-                    alt = ac.get("altitude")
-                    alt_ft = int(alt) if alt is not None else None
-                    ts = float(ac.get("last_pos_ts") or now)
-                except (TypeError, ValueError):
-                    continue
-
-                _radar_core_client.send_position_update(icao_int, lat, lon, alt_ft, ts)
-                _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now)
-                _radar_core_position_sent += 1
+            _publish_radar_positions(
+                _radar_core_client, state.get_positions_snapshot(for_radar=True), time.time(),
+            )
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
 
@@ -1371,11 +1466,8 @@ async def _hires_writer() -> None:
         samples = [
             (now_ts, ac["icao"],
              ac["bearing_deg"], ac["range_nm"],
-             # Same freshness gate as _db_writer — suppress stale altitude
-             (ac.get("altitude")
-              if ((ac.get("last_pos_age") is not None and ac.get("last_pos_age") <= config.POS_FRESH_S)
-                  and (ac.get("last_alt_age") is not None and ac.get("last_alt_age") <= config.ALT_FRESH_S))
-              else None),
+             # Same altitude policy as the database coverage writer
+             _coverage_altitude(ac),
              ac.get("military", False), ac.get("interesting", False),
              ac.get("type_code"), ac.get("type_category"), ac.get("operator"),
              _coverage_is_mlat(ac))
@@ -1473,52 +1565,108 @@ async def _seed_startup_state() -> None:
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
 
 
-def _stop_queue_worker(thread, inbox, sentinel, timeout=2.0) -> None:
-    """Producers must already be stopped. Share the deadline across put and join."""
+@dataclass(frozen=True, slots=True)
+class _QueueStopResult:
+    stopped: bool
+    discarded: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _IngestionStopResult:
+    decoder: _QueueStopResult
+    radar: _QueueStopResult
+
+    @property
+    def quiescent(self) -> bool:
+        return self.decoder.stopped and self.radar.stopped
+
+
+def _discard_queue_backlog(inbox, sentinel, on_discard, *, keep_sentinel: bool) -> int:
+    """Atomically discard queued work; retain a stop marker only for a live worker."""
+    with inbox.mutex:
+        previous_depth = inbox._qsize()
+        discarded = []
+        for _ in range(previous_depth):
+            item = inbox._get()
+            if item is not sentinel:
+                discarded.append(item)
+        if keep_sentinel:
+            inbox._put(sentinel)
+            inbox.not_empty.notify()
+        inbox.unfinished_tasks += int(keep_sentinel) - previous_depth
+        if not inbox.unfinished_tasks:
+            inbox.all_tasks_done.notify_all()
+        inbox.not_full.notify_all()
+    if on_discard is not None:
+        for item in discarded:
+            on_discard(item)
+    return len(discarded)
+
+
+def _stop_queue_worker(thread, inbox, sentinel, timeout=2.0, *, on_discard=None) -> _QueueStopResult:
+    """Drain in FIFO order if possible; abort queued work once the deadline expires."""
     if thread is None:
-        return
+        discarded = _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=False)
+        return _QueueStopResult(stopped=True, discarded=discarded)
     deadline = time.monotonic() + timeout
-    try:
-        inbox.put(sentinel, timeout=timeout)
-    except queue.Full:
-        # A stuck consumer must still see a stop marker if it recovers.
-        discarded = 0
-        while True:
-            try:
-                inbox.get_nowait()
-                discarded += 1
-            except queue.Empty:
-                break
-        log.error("Shutdown: %s discarded %d queued items", thread.name, discarded)
-        inbox.put_nowait(sentinel)
-    thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    discarded = 0
     if thread.is_alive():
-        log.error("Shutdown: %s still running at deadline, queue depth %d",
-                  thread.name, inbox.qsize())
+        try:
+            inbox.put(sentinel, timeout=timeout)
+        except queue.Full:
+            discarded += _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=True)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    stopped = not thread.is_alive()
+    # A marker fitting in a partially full queue doesn't prove it drained.
+    # An unexpectedly dead worker can likewise leave orphaned items.
+    discarded += _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=not stopped)
+    if discarded:
+        log.error("Shutdown: %s discarded %d queued items", thread.name, discarded)
+    if not stopped:
+        log.error("Shutdown: %s still running at deadline; in-flight work is not accounted as a queue drop",
+                  thread.name)
+    return _QueueStopResult(stopped=stopped, discarded=discarded)
 
 
-def _stop_ingestion() -> None:
-    global _radar_input_closed
+def _stop_ingestion() -> _IngestionStopResult:
+    global _radar_input_closed, _decoder_shutdown_drops
     resume_decoder_for_shutdown()
-    _stop_queue_worker(_decoder_thread, _msg_queue, _DECODE_SENTINEL)
+    decoder = _stop_queue_worker(_decoder_thread, _msg_queue, _DECODE_SENTINEL, _QUEUE_SHUTDOWN_TIMEOUT_S)
+    _decoder_shutdown_drops += decoder.discarded
     # A decoder recovering after its deadline must never enqueue behind the sentinel.
     with _radar_input_lock:
         _radar_input_closed = True
-    _stop_queue_worker(_radar_thread, _radar_queue, _RADAR_SENTINEL)
+    radar = _stop_queue_worker(_radar_thread, _radar_queue, _RADAR_SENTINEL, _QUEUE_SHUTDOWN_TIMEOUT_S,
+                               on_discard=_discard_radar_on_shutdown)
     if _radar_core_client is not None:
         _radar_core_client.stop()
     if _radar_core_worker is not None:
         _radar_core_worker.stop()
+    return _IngestionStopResult(decoder, radar)
 
 
 async def _graceful_shutdown(bg_tasks: list) -> None:
-    """Cancel background tasks and flush all state to disk."""
+    """Cancel producers and persist final state only if ingestion is quiescent."""
     log.info("Shutdown: cancelling background tasks…")
+    event_recorder.stop_collecting()
     for t in bg_tasks:
         t.cancel()
     await asyncio.gather(*bg_tasks, return_exceptions=True)
 
-    await asyncio.to_thread(_stop_ingestion)
+    stopped = await asyncio.to_thread(_stop_ingestion)
+    if not stopped.quiescent:
+        log.error(
+            "Shutdown incomplete (decoder_stopped=%s, radar_stopped=%s, "
+            "decoder_queued_discarded=%d, radar_queued_discarded=%d); "
+            "skipping final live-state persistence",
+            stopped.decoder.stopped, stopped.radar.stopped,
+            stopped.decoder.discarded, stopped.radar.discarded,
+        )
+        # May finish writes from already collected, detached event records.
+        # Do not drain or snapshot the live state, even if the worker later
+        # recovers during cleanup.
+        await event_recorder.shutdown(drain_state=False)
+        return
 
     await event_recorder.shutdown()
 

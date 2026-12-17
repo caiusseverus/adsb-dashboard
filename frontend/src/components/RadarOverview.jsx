@@ -28,7 +28,7 @@ const TERMS = [
   ['Fitted place', "The median latitude and median longitude of a radar's recent usable fits."],
   ['Spread', 'The median distance of the recent fits from the fitted place: half lie within it.'],
   ['Pin', 'Where the radar was found on satellite imagery, set by hand. It is the reference the fits are checked against.'],
-  ['Timing reference', "The place a radar's sync measures from when it is used: its pin, or its fitted place if it has no pin or its fits sit clearly elsewhere."],
+  ['Timing reference', "The place a radar's sync measures from when it is used: its pin, or its fitted place if it has no pin. Conflicting fits are flagged for review."],
   ['Tentative', 'A radar with only one or two usable fits so far. It is confirmed at its third.'],
   ['Residual', 'The difference between when a reply came and when the timing model expected it. 1 ms is a fraction of a degree of the sweep.'],
   ['ppm', 'Parts per million: 1 ppm of a 4.8 s period is about 5 µs.'],

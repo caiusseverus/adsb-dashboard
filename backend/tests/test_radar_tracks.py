@@ -434,7 +434,7 @@ def test_a_pin_is_preferred_to_the_fits():
     assert (origin["lat"], origin["source"]) == (49.37, "pin")
 
 
-# A pin is the radar's place unless many tightly grouped fits converge clearly elsewhere.
+# A manual pin is authoritative. Strong disagreement is a warning only.
 
 def fitted(tracks, iid, radar, n, *, north_km=lambda i: 0.0):
     for i in range(n):
@@ -444,16 +444,23 @@ def fitted(tracks, iid, radar, n, *, north_km=lambda i: 0.0):
     return track
 
 
-def test_fits_converging_well_away_from_a_pin_are_used_instead():
+@pytest.mark.parametrize("loss, flag", [(0.008, True), (0.9, False), (None, True)])
+def test_disagreement_does_not_replace_a_manual_pin(loss, flag):
     tracks = RadarTracks()
     radar = fitted(tracks, 58, WEST, 10)
+    radar.recent = [f._replace(loss_s=loss) for f in radar.recent]
     radar.pin = Pin(WEST[1] + 7.4 / 111.2, WEST[2], "across the airport")
     origin = tracks.origins({58: 4.023})[58]
-    assert (round(origin["lat"], 3), origin["source"]) == (WEST[1], "fits")
-    assert tracks.radar_lists()[58][0]["source"] == "fits"
+    assert (origin["lat"], origin["source"]) == (radar.pin.lat, "pin")
+    listed = tracks.radar_lists()[58][0]
+    assert (listed["lat"], listed["source"]) == (radar.pin.lat, "pin")
     row = tracks.overview()[0]
-    assert row["pin"]["overridden"] and row["pin"]["fits_elsewhere"]
-    assert row["place"]["source"] == "fits" and round(row["place"]["lat"], 3) == WEST[1]
+    assert not row["pin"]["overridden"] and row["pin"]["fits_elsewhere"] is flag
+    assert row["place"]["source"] == "pin" and row["place"]["lat"] == radar.pin.lat
+    assert tracks.detail(1)["pin"] == row["pin"]
+    assert row["lat"] == WEST[1] and not row["pin"]["agrees"]
+    assert tracks.set_pin(1, None)
+    assert tracks.radar_lists()[58][0]["source"] == "fits"
 
 
 @pytest.mark.parametrize("fits, pin_km, scatter_km", [
@@ -461,7 +468,7 @@ def test_fits_converging_well_away_from_a_pin_are_used_instead():
     (10, 4.9, 0.0),   # too close to the pin
     (12, 6.0, 2.5),   # the fits' own spread is too wide to be sure
 ])
-def test_a_pin_holds_unless_the_fits_are_sure(fits, pin_km, scatter_km):
+def test_a_pin_holds_with_scattered_or_few_fits(fits, pin_km, scatter_km):
     tracks = RadarTracks()
     radar = fitted(tracks, 58, WEST, fits, north_km=lambda i: scatter_km * (1 if i % 2 else -1))
     radar.pin = Pin(WEST[1] + pin_km / 111.2, WEST[2])
@@ -911,3 +918,70 @@ def test_a_table_made_before_patterns_gains_them(db):  # noqa: F811
     assert tracks.on_fingerprint(fingerprint(**HISTOGRAM)) is True
     assert tracks.save(db.save_radar_tracks) == 1
     assert db.load_radar_tracks()[0]["pattern"] == '{"bins": [129, 130, 258], "counts": [700, 300, 200]}'
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("delta", [0.0, 0.0001])
+def test_shared_code_identity_and_ambiguous_periods(reverse, delta):
+    tracks = RadarTracks()
+    sites = [(11, (4.0 - delta, *WEST[1:])), (22, (4.0 + delta, *EAST[1:]))]
+    by_id = {}
+    for rid, site in sites[:: -1 if reverse else 1]:
+        for n in range(3):
+            track = tracks.add(14, fit(site, 1000 + n))
+        track.id = rid
+        by_id[rid] = track
+    assert tracks.origins({14: 4.0}) == {}
+    assert not tracks.on_fingerprint(fingerprint(p=4.0))
+    assert not tracks.on_fingerprint(fingerprint(p=4.0, ri=999))
+    assert not tracks.on_fingerprint(fingerprint(i=13, p=4.0, ri=11))
+    assert not tracks.on_fingerprint(fingerprint(p=4.0, ri=11, la=EAST[1], lo=EAST[2]))
+    assert tracks.on_fingerprint(fingerprint(p=4.0, ri=11, fi=7))
+    assert by_id[11].fingerprint["radar_id"] == 11
+    assert by_id[11].fingerprint["family_id"] == 7
+    assert by_id[22].fingerprint is None
+    assert tracks.on_fingerprint(fingerprint(p=4.0, la=EAST[1], lo=EAST[2], sp=2.66))
+    assert by_id[22].fingerprint["spacing_ms"] == 2.66
+    assert not tracks._held_prints
+
+
+def test_provisional_fit_fingerprint_waits_for_its_site():
+    tracks = RadarTracks()
+    wrong = tracks.add(14, fit((4.0, *WEST[1:]), 1000))
+    assert not tracks.on_fingerprint(fingerprint(p=4.0, la=EAST[1], lo=EAST[2]))
+    right = tracks.add(14, fit((4.0, *EAST[1:]), 2001))
+    assert wrong.fingerprint is None
+    assert right.fingerprint["fit_lat"] == EAST[1]
+    for bad in ({"ri": 0}, {"ri": True}, {"fi": -1}, {"la": 12.0}, {"la": math.nan, "lo": 0.0}):
+        with pytest.raises(ValueError):
+            tracks.on_fingerprint(fingerprint(**bad))
+
+
+def test_sync_origin_roundtrip_and_legacy_worker():
+    tracks = RadarTracks()
+    track = confirmed(tracks, 14, WEST)
+    track.id = 1
+    origin = dict(lat=0.0, lon=0.0, adopted_at=900.0, generation=2**62 + 1, source="pin")
+    msg = radar_sync(1, 1000.0, **{"or": origin})
+    assert tracks.on_radar_sync(P.dispatch(msgpack.packb(msg)))
+    assert track.sync["origin"] == {**origin, "generation": str(2**62 + 1)}
+    for bad in ({"lat": math.nan}, {"lon": 181}, {"generation": 0}, {"source": "other"}, {"adopted_at": None}):
+        with pytest.raises(ValueError):
+            tracks.on_radar_sync({**msg, "or": {**origin, **bad}})
+    assert tracks.on_radar_sync(radar_sync(1, 1005.0))
+    assert "origin" not in track.sync
+
+
+@pytest.mark.parametrize("order", [(1, -1), (-1, 1)])
+def test_equidistant_site_fit_does_not_update_or_duplicate_a_track(order, caplog):
+    tracks = RadarTracks()
+    for sign in order:
+        for n in range(3):
+            tracks.add(7, Fit(1000 + n, 4, sign * 0.08, 0, 500))
+    before = tracks.snapshot()
+    assert tracks.add(7, Fit(1010, 4, 0, 0, 500)) is None
+    assert "Ambiguous site fit on IID 7" in caplog.text
+    assert tracks.snapshot() == before
+    # Keep the existing nearest-site policy when the distances genuinely differ.
+    nearer = tracks.add(7, Fit(1011, 4, 0.001, 0, 500))
+    assert nearer.site[0] > 0 and nearer.fits == 4

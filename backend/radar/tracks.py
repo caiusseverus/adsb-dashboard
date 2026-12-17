@@ -14,6 +14,7 @@ code's displays), it is the pin of the radar the code's timing follows
 from __future__ import annotations
 
 import json
+import logging
 import math
 import threading
 import time
@@ -36,12 +37,6 @@ _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 # sits within 1.15 km of its pin.
 _PIN_ELSEWHERE_KM = 1.5
 _PIN_ELSEWHERE_SPREADS = 2.0
-# A pin is its radar's place unless the fits, many and tightly grouped, converge clearly
-# elsewhere: then the pin marks another radar (IID 58's first pin was across the airport,
-# 7.4 km from 49 fits spread over about 1 km) and the fits are used until it is checked.
-_PIN_OVERRIDE_KM = 5.0
-_PIN_OVERRIDE_FITS = 10
-_PIN_OVERRIDE_SPREADS = 3.0
 # A radar's place and spread come from the fits of the newest fit model once it
 # has this many (the ellipse's minimum too), so that a change to the fitter does
 # not mix old and new fits; until then from all its recent fits.
@@ -92,7 +87,19 @@ def _fingerprint(message: dict) -> dict:
     peaks = [{"ms": float(ms), "share": float(share)} for ms, share in zip(lengths, shares)]
     if not all(math.isfinite(p["ms"]) and p["ms"] > 0 and 0 <= p["share"] <= 1 for p in peaks):
         raise ValueError(f"impossible radar fingerprint peaks {message}")
+    provenance = {}
+    for key, name in (("ri", "radar_id"), ("fi", "family_id")):
+        if key in message:
+            if type(message[key]) is not int or message[key] <= 0:
+                raise ValueError("invalid fingerprint identity")
+            provenance[name] = message[key]
+    if "la" in message or "lo" in message:
+        lat, lon = message.get("la"), message.get("lo")
+        if not (type(lat) in (float, int) and type(lon) in (float, int) and abs(lat) <= 90 and abs(lon) <= 180):
+            raise ValueError("invalid fingerprint fit")
+        provenance.update(fit_lat=lat, fit_lon=lon)
     return {
+        **provenance,
         "ts": float(message["ts"]), "period_s": period, "spacing_ms": spacing,
         # The share of gaps at multiples of the spacing, less what chance would put there.
         "above_chance": float(message["ex"]), "peaks": peaks,
@@ -121,7 +128,20 @@ def _radar_sync(message: dict) -> dict:
     if not math.isfinite(ts) or (period is not None and period <= 0):
         raise ValueError(f"impossible radar sync {message}")
     ref = message.get("rc")
+    origin = message.get("or")
+    if origin is not None:
+        if not isinstance(origin, dict):
+            raise ValueError("invalid sync origin")
+        lat, lon, adopted = origin.get("lat"), origin.get("lon"), origin.get("adopted_at")
+        revision, source = origin.get("generation"), origin.get("source")
+        if not (all(type(v) in (float, int) and math.isfinite(v) for v in (lat, lon, adopted))
+                and abs(lat) <= 90 and abs(lon) <= 180 and source in ("pin", "fits")
+                and type(revision) is int and 0 < revision < 2**64):
+            raise ValueError("invalid sync origin")
+        # Revision includes a namespace bit above JS Number's exact range.
+        origin = {"lat": lat, "lon": lon, "adopted_at": adopted, "generation": str(revision), "source": source}
     return {
+        **({"origin": origin} if origin is not None else {}),
         "ts": ts, "main": bool(message.get("m")), "present": bool(message.get("sp")),
         "usable": bool(message.get("su")), "holdover": bool(message.get("ho")), "period_s": period,
         # Why it is not usable (the worker's laneUnusableReason), when it is not; None from older workers.
@@ -323,20 +343,9 @@ def _json_or_none(text: str | None) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def _pin_overridden(row: dict, distance_km: float) -> bool:
-    """Whether a radar's fits converge so clearly away from its pin that they are used instead."""
-    spread = row["spread_km"]
-    return (
-        row["confirmed"] and row["fits"] >= _PIN_OVERRIDE_FITS and spread is not None
-        and distance_km >= _PIN_OVERRIDE_KM and distance_km > _PIN_OVERRIDE_SPREADS * spread
-    )
-
-
 def _place(row: dict) -> tuple[float, float, str]:
-    """Where a radar is: its pin ("pin"), else the median of its fits ("fits"), also when they override the pin."""
+    """Manual satellite pins remain authoritative until edited or removed."""
     if row["pin_lat"] is None:
-        return row["lat"], row["lon"], "fits"
-    if row["lat"] is not None and _pin_overridden(row, _distance_km(row["pin_lat"], row["pin_lon"], row["lat"], row["lon"])):
         return row["lat"], row["lon"], "fits"
     return row["pin_lat"], row["pin_lon"], "pin"
 
@@ -345,8 +354,8 @@ def _compare(pin: Pin, row: dict) -> dict:
     """The pin and how the radar's fitted place compares with it.
 
     ``fits_elsewhere`` marks a confirmed radar whose fits are good and agree with
-    each other, yet sit clearly away from the pin; ``overridden``, one whose fits are
-    so clearly elsewhere that they are used as its place instead of the pin.
+    each other, yet sit clearly away from the pin. The legacy ``overridden``
+    field remains false for older clients: disagreement only prompts review.
     """
     distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
     loss = row.get("median_loss_s")
@@ -356,7 +365,7 @@ def _compare(pin: Pin, row: dict) -> dict:
         and (loss is None or loss < _GOOD_LOSS_S)
     )
     return {**pin._asdict(), "distance_km": distance, "agrees": distance < _PIN_AGREES_KM, "fits_elsewhere": elsewhere,
-            "overridden": _pin_overridden(row, distance)}
+            "overridden": False}
 
 
 class RadarTracks:
@@ -472,7 +481,7 @@ class RadarTracks:
     def radar_lists(self) -> dict[int, list[dict]]:
         """Every confirmed radar on each code, by id, for the worker's per-radar sync.
 
-        Each is placed by ``_place``: its pin, else the median of its fits. Rounded, so that small
+        Preserve the pin exactly. Round only fit locations, so that very small
         changes in the fits are not sent on every fit.
         """
         lists: dict[int, list[dict]] = {}
@@ -482,9 +491,11 @@ class RadarTracks:
             if not row["confirmed"] or row["id"] is None:
                 continue
             lat, lon, source = _place(row)
+            if source == "fits":
+                lat, lon = round(lat, 4), round(lon, 4)
             lists.setdefault(row["iid"], []).append({
                 "id": row["id"], "period_s": round(row["period_s"], 5),
-                "lat": round(lat, 4), "lon": round(lon, 4), "source": source,
+                "lat": lat, "lon": lon, "source": source,
                 **({"pattern": patterns[row["id"]]} if row["id"] in patterns else {}),
             })
         return lists
@@ -511,13 +522,18 @@ class RadarTracks:
         result = {}
         for iid, period_s in codes.items():
             matches = sorted(
-                (abs(row["period_s"] / period_s - 1), row) for row in rows
-                if row["iid"] == iid and period_s > 0 and abs(row["period_s"] / period_s - 1) < _SAME_PERIOD
+                ((abs(row["period_s"] / period_s - 1), row) for row in rows
+                 if row["iid"] == iid and period_s > 0 and abs(row["period_s"] / period_s - 1) < _SAME_PERIOD),
+                key=lambda pair: pair[0],
             )
             if not matches:
                 continue
             chosen = matches[0][1]
-            rivals = [row for _, row in matches[1:] if abs(row["period_s"] / chosen["period_s"] - 1) < _PERIODS_APART]
+            rivals = [
+                row for error, row in matches[1:]
+                if abs(row["period_s"] / chosen["period_s"] - 1) < _PERIODS_APART
+                or math.isclose(error, matches[0][0], abs_tol=math.ulp(1.0))
+            ]
             if rivals:
                 pinned = [row for row in [chosen, *rivals] if row["pin_lat"] is not None]
                 chosen = pinned[0] if len(pinned) == 1 else _closest_by_sync(period_s, pinned or [chosen, *rivals])
@@ -592,6 +608,13 @@ class RadarTracks:
             raise ValueError(f"impossible site fit {fit}")
         self.add(int(message["i"]), fit)
 
+    def reset_timing(self) -> None:
+        """Keep established sites, pins and fingerprints; drop live evidence."""
+        with self._lock:
+            for track in self._tracks:
+                track.sync = None
+            self._held_prints.clear()
+
     def on_radar_sync(self, message: dict) -> bool:
         """Take a RADAR_SYNC message from the worker. False if it names no radar on its code.
 
@@ -609,14 +632,16 @@ class RadarTracks:
     def on_fingerprint(self, message: dict) -> bool:
         """Take a RADAR_FINGERPRINT message from the worker.
 
-        It goes to the radar on its code with the nearest period, within the
-        same-period tolerance. A report for a radar not listed yet is held until
-        that radar's first fit arrives. False if it is not used now.
+        A known ID never falls back to a different radar. A provisional
+        report may identify a fit or have only period evidence. Hold reports
+        for missing fits, never ones already known to be ambiguous.
         """
         fp = _fingerprint(message)
         iid = int(message["i"])
         with self._lock:
-            track = self._nearest(iid, fp["period_s"])
+            track, reason = self._fingerprint_track(iid, fp)
+            if reason in ("ambiguous", "unknown_id"):
+                return False
             if track is None:
                 held = self._held_prints.setdefault(iid, [])
                 held[:] = [h for h in held if fp["ts"] - h["ts"] < _HOLD_PRINT_S][-_HELD_PRINTS + 1:] + [fp]
@@ -626,16 +651,35 @@ class RadarTracks:
             self._unsaved.add(track)
             return True
 
-    def _nearest(self, iid: int, period: float) -> RadarTrack | None:
-        """The radar on the code whose period is nearest, confirmed first only on a tie."""
-        near = [
-            (abs(period / track.period_s - 1), not track.confirmed, index)
-            for index, track in enumerate(self._tracks)
-            if track.iid == iid and abs(period / track.period_s - 1) < _SAME_PERIOD
-        ]
-        return self._tracks[min(near)[2]] if near else None
+    def _fingerprint_track(self, iid: int, fp: dict) -> tuple[RadarTrack | None, str]:
+        """The family ID is worker-local provenance, never a permanent track ID."""
+        candidates = [t for t in self._tracks if t.iid == iid]
+        if "radar_id" in fp:
+            match = next((t for t in candidates if t.id == fp["radar_id"]), None)
+            if match is None:
+                return None, "unknown_id"
+            if "fit_lat" in fp and _distance_km(*match.site, fp["fit_lat"], fp["fit_lon"]) >= _SAME_SITE_KM:
+                return None, "ambiguous"  # the physical site contradicts the pattern
+            return match, "radar_id"
+        period = fp["period_s"]
+        near = [t for t in candidates if abs(period / t.period_s - 1) < _SAME_PERIOD]
+        if "fit_lat" in fp:
+            near = [t for t in near if _distance_km(*t.site, fp["fit_lat"], fp["fit_lon"]) < _SAME_SITE_KM]
+            if len(near) > 1:
+                return None, "ambiguous"
+        if not near:
+            return None, "waiting"
+        near.sort(key=lambda t: abs(t.period_s - period))
+        if len(near) > 1:
+            best, other = near[:2]
+            if (abs(other.period_s / best.period_s - 1) < _PERIODS_APART
+                    or abs(other.period_s - period) <= abs(best.period_s - period)
+                    or abs(other.period_s - period) < _CLEARLY_CLOSER * abs(best.period_s - period)):
+                return None, "ambiguous"
+        return near[0], "site" if "fit_lat" in fp else "period"
 
-    def add(self, iid: int, fit: Fit) -> RadarTrack:
+    def add(self, iid: int, fit: Fit) -> RadarTrack | None:
+        """Use the closest compatible site, refusing an exact distance tie."""
         with self._lock:
             self._drop_old_tentative(fit.ts)
             near = [
@@ -644,6 +688,11 @@ class RadarTracks:
             ]
             distance, index = min(near, default=(math.inf, -1))
             if distance < _SAME_SITE_KM:
+                if sum(km == distance for km, _ in near) > 1:
+                    logging.getLogger(__name__).warning(
+                        "Ambiguous site fit on IID %s: equally close to multiple tracks; no assignment", iid,
+                    )
+                    return None
                 track = self._tracks[index]
             else:
                 track = RadarTrack(iid)
@@ -663,7 +712,9 @@ class RadarTracks:
         for fp in sorted(held, key=lambda h: h["ts"]):
             if now - fp["ts"] >= _HOLD_PRINT_S:
                 continue
-            track = self._nearest(iid, fp["period_s"])
+            track, reason = self._fingerprint_track(iid, fp)
+            if reason in ("ambiguous", "unknown_id"):
+                continue
             if track is None:
                 waiting.append(fp)
             elif _attach(track, fp):
@@ -768,7 +819,8 @@ def _closest_by_sync(period_s: float, rows: list[dict]) -> dict | None:
 
     ranked = sorted(rows, key=error)
     best = error(ranked[0])
-    if best > _SYNC_PERIOD_MATCH or (len(ranked) > 1 and error(ranked[1]) < _CLEARLY_CLOSER * best):
+    if best > _SYNC_PERIOD_MATCH or (len(ranked) > 1 and (
+            error(ranked[1]) == best or error(ranked[1]) < _CLEARLY_CLOSER * best)):
         return None
     return ranked[0]
 

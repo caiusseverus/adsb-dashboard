@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { MESSAGE_FIELD_RENDER_HOLDBACK_US, selectMessageFieldEvents } from '../utils/messageField'
-import { assessReply, verificationStats, verificationWindow } from '../utils/verification'
+import { assessReply, residualTiming, verificationStats, verificationWindow } from '../utils/verification'
 import VerificationField from './VerificationField'
 import styles from './PositionVerification.module.css'
 
@@ -8,7 +8,12 @@ const SECOND = 1e6
 const LIMIT = 120 * SECOND
 const EMPTY = []
 const NO_MODELS = []
+const REPLY_STATUS = {
+  unique: 'One matching beam', ambiguous: 'Multiple matching beams',
+  miss: 'No matching beam', unassessed: 'Unassessed',
+}
 const degrees = value => Number.isFinite(value) ? value.toFixed(1) + '°' : '—'
+const signedDegrees = value => Number.isFinite(value) && value > 0 ? '+' + degrees(value) : degrees(value)
 
 // Keep model revisions by receiver time, including periods without a usable list.
 // Replaying old replies with today's site or phase would change their attribution.
@@ -46,10 +51,10 @@ function Inspection({ event }) {
   if (!event) return <p>Point at a reply or focus the field and use the arrow keys to inspect it.</p>
   return (
     <div aria-live="polite">
-      <strong>{event.icao || 'Unknown aircraft'} · {event.status}</strong>
+      <strong>{event.icao || 'Unknown aircraft'} · {REPLY_STATUS[event.status]}</strong>
       <p>Receiver time {(event.arrival_us / SECOND).toFixed(4)} s</p>
       {event.comparisons.map(({ radar, predicted, observed, error }) => (
-        <p key={radar.id}>Radar {radar.label} · predicted {degrees(predicted)} · observed {degrees(observed)} · {degrees(Math.abs(error))} {error < 0 ? 'early' : 'late'}</p>
+        <p key={radar.id}>Radar {radar.label} · predicted {degrees(predicted)} · observed {degrees(observed)} · residual {signedDegrees(error)} ({residualTiming(error)})</p>
       ))}
     </div>
   )
@@ -113,7 +118,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
     }
   }, [tolerance])
 
-  const { events, summary, independent } = useMemo(() => {
+  const { events, summary, singleListed } = useMemo(() => {
     const rows = selectMessageFieldEvents({
       events: source.events, renderNowUs: nowUs, persistenceUs: Math.max(60 * SECOND, trailUs),
       trafficFilter: 'df11', iidFilter: iid,
@@ -145,7 +150,16 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
     }
     return result
   }, [summary])
-  const stats = useMemo(() => independent ? verificationStats(summary) : null, [independent, summary])
+  const stats = useMemo(() => singleListed ? verificationStats(summary) : null, [singleListed, summary])
+  const beamCounts = useMemo(() => {
+    const counts = new Map()
+    for (const event of events) {
+      if (event.status !== 'unique') continue
+      const id = event.match.radar.id
+      counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
+    return counts
+  }, [events])
   const count = status => events.filter(event => event.status === status).length
   const aircraft = new Set(events.map(event => event.icao).filter(Boolean)).size
   const drawable = events.filter(e => centred && focus
@@ -156,6 +170,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
   const seconds = Math.min(60, (nowUs - start) / SECOND)
   const gap = revisions.some(item => item.gap && item.start >= start && item.start <= nowUs)
   const isolation = radar && sites.length > 1
+  const showNearestBeam = !singleListed && ((total > 1 && sites.length > 0) || summary.some(event => event.match))
 
   return (
     <div className={styles.panel}>
@@ -207,8 +222,10 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
             {!model?.receiver || !synced ? <p role="status">No comparison available for new replies.</p>
               : synced < total && <p role="status">Partial coverage · only synced beams assessed.</p>}
             {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length} confirmed radars outside this comparison.</p>}
-            {sites.map(r => <p key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
-              {!r.beam?.usable && ' · no usable sync'} · {events.filter(e => e.status === 'unique' && e.match.radar.id === r.id).length} unique</p>)}
+            {sites.length > 0 && <ul className={styles.radarLegend} aria-label="Listed radars" tabIndex={0}>
+              {sites.map(r => <li key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
+                {!r.beam?.usable && ' · no usable sync'} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
+            </ul>}
           </section>
           <section>
             <h4>Trail · {(Math.min(nowUs - start, trailUs) / SECOND).toFixed(1)} s</h4>
@@ -222,23 +239,25 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
           </section>
           <section>
             <h4>Agreement · last 60 s</h4>
-            <p>{seconds.toFixed(1)} s available · {summary.length} replies across all radars</p>
+            <p>{seconds.toFixed(1)} s available · {summary.length} DF11 replies for this code</p>
             {revisions[0]?.backfill && nowUs - revisions[0].backfill < 60 * SECOND &&
               <p>Initial replies use the first available model. Later replies retain the model recorded at arrival.</p>}
+            {singleListed && <p>The models used for these replies listed one confirmed radar. Replies are not independently attributed; other radars may share this code.</p>}
             {stats ? <>
-              <p>{summary.filter(e => e.match).length} assessed, including misses{rotations && ' · ' + (seconds * SECOND / period).toFixed(1) + ' rotations elapsed'}</p>
+              <p>{summary.filter(e => e.match).length} compared to the listed beam, including misses{rotations && ' · ' + (seconds * SECOND / period).toFixed(1) + ' rotations elapsed'}</p>
               {stats.shares.map((share, i) => <div className={styles.row} key={i}>
                 ±{[1, 3, 6][i]}° <meter min={0} max={1} value={share} /> {(100 * share).toFixed(1)}%
               </div>)}
-              <p>Median |error| {degrees(stats.medianAbs)} · p95 {degrees(stats.p95)} · bias {degrees(stats.bias)}</p>
-            </> : total > 1 && sites.length > 0 ? <>
+              <p>Median |error| {degrees(stats.medianAbs)} · p95 {degrees(stats.p95)} · signed bias {signedDegrees(stats.bias)}</p>
+            </> : showNearestBeam ? <>
               <p>Nearest usable beam · absolute error</p>
               {bins.map((n, i) => <div className={styles.row} key={i}>
                 <span>{['≤1°', '1–3°', '3–6°', '>6°'][i]}</span>
                 <meter min={0} max={Math.max(1, ...bins)} value={n} /> {n}
               </div>)}
-              <p>Shared code · these counts cannot establish per-radar accuracy.</p>
-            </> : <p>Waiting for a single radar with assessed replies.</p>}
+              <p>These counts compare replies with the nearest usable listed beam; they cannot establish per-radar accuracy.</p>
+            </> : <p>No replies assessed against a usable beam in this window.</p>}
+            <p>Signed residual: observed minus predicted bearing. Negative means late; positive means early for a clockwise beam (except 180°).</p>
           </section>
           <section><h4>Reply inspection</h4><Inspection event={inspection} /></section>
         </aside>

@@ -16,15 +16,15 @@ const REASONS = {
 }
 
 export function describeReason(reason) {
-  if (!reason) return null
+  if (typeof reason !== 'string' || !reason) return null
   return REASONS[reason] ?? reason.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
 }
 
-// How the code's lanes took a burst: by its pulse pattern, as the code's only radar, by this
+// How the code's lanes took a burst: by its pulse pattern, as the code's only listed radar, by this
 // radar's beam, or while it was starting (no usable radar claimed it).
 export const ROUTES = [
   { key: 'sorted', label: 'Pulse pattern', colour: '#bc8cff' },
-  { key: 'sole', label: 'Only radar on code', colour: '#388bfd' },
+  { key: 'sole', label: 'Only listed radar', colour: '#388bfd' },
   { key: 'gated', label: 'On its beam', colour: '#3fb950' },
   { key: 'seeded', label: 'While starting', colour: '#8b949e' },
 ]
@@ -39,11 +39,25 @@ export function syncState(sync) {
   return { key: 'not_usable', label: 'Not usable', tone: 'bad', reason: describeReason(sync.not_usable) }
 }
 
-// The page polls with the last sequence number it holds and gets only newer bursts, unless the
-// server says to start again (a gap, or a cursor ahead of the server's after a restart).
+// Older servers have no cursor epoch. In that case keep polling whole
+// histories instead of guessing whether an unscoped sequence still belongs.
+export function radarTimingQuery(radarId, held) {
+  const cursor = held?.id === radarId ? held.cursor : null
+  if (typeof cursor?.epoch !== 'string' || !cursor.epoch || !Number.isSafeInteger(cursor.seq) || cursor.seq <= 0) return 'since_seq=0'
+  return new URLSearchParams({ since_seq: cursor.seq, cursor_epoch: cursor.epoch }).toString()
+}
+
+export function canMergeTimingDelta(previous, next) {
+  return Boolean(previous && next && previous.id === next.id && next.cursor?.delta &&
+    !next.cursor.reset && typeof previous.cursor?.epoch === 'string' && previous.cursor.epoch &&
+    previous.cursor.epoch === next.cursor.epoch &&
+    next.cursor.seq >= previous.cursor.seq)
+}
+
+// Replace fully on reset, a new history stream or an older server.
 export function mergeTiming(previous, next) {
   if (!next) return previous
-  if (!previous || previous.id !== next.id || !next.cursor?.delta) return next
+  if (!canMergeTimingDelta(previous, next)) return next
   const oldest = next.server_ts - next.window_s
   const bursts = previous.bursts.filter(b => b.ts >= oldest).concat(next.bursts)
   return { ...next, bursts }

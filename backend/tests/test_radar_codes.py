@@ -137,3 +137,15 @@ def test_the_routes_serve_a_radar_and_the_codes(monkeypatch):
     # A code marked unresolvable is listed with its reason, from its stored model, even if not heard.
     marked = {row["iid"]: row for row in asyncio.run(api.get_codes())["codes"]}
     assert (marked[14]["unresolvable_reason"], marked[52]["unresolvable_reason"]) == (None, "no coherent bursts")
+
+
+def test_activity_buckets_late_observations_without_refreshing_last_heard():
+    clock = Clock(6305.0)
+    activity = CodeActivity(clock)
+    activity.add(replies(14, ["new"]), observed_at=[6300.0])
+    activity.add(replies(14, ["late"]) + replies(7, ["expired"]), observed_at=[6120.0, 5980.0])
+    summary = activity.summary()
+    assert set(summary) == {14}
+    assert (summary[14]["last_heard"], summary[14]["aircraft"]) == (6300.0, 2)
+    clock.t = 6480.0  # delayed observation is now outside the retained minutes
+    assert activity.summary()[14]["aircraft"] == 1

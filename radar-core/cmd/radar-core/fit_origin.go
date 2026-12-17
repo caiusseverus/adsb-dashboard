@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 )
 
@@ -20,8 +21,8 @@ import (
 // configuration epochs, so that a switch between the two drops the phase.
 const fitOriginGenerationBit = uint64(1) << 62
 
-// fitOriginMoveM is how far an origin must move to count as a new one; the
-// beam origin keeps its phase for smaller moves too.
+// fitOriginMoveM is the displacement that invalidates phase. Even smaller
+// moves are adopted immediately and have their own revision.
 const fitOriginMoveM = 1000.0
 
 func distanceM(lat1, lon1, lat2, lon2 float64) float64 {
@@ -37,4 +38,23 @@ func (e *engine) beamOrigin(s *iid.IIDState) iid.BeamOrigin {
 		return lane.origin
 	}
 	return iid.BeamOrigin{}
+}
+
+// adoptLaneOrigin updates geometry and phase together before routing or
+// publishing another burst. The caller holds burstMu.
+func (e *engine) adoptLaneOrigin(lane *radarLane, radar listedRadar) {
+	changed := lane.origin.Generation == 0 || lane.origin.Lat != radar.lat || lane.origin.Lon != radar.lon || lane.radar.pinned != radar.pinned
+	lane.radar = radar
+	if !changed {
+		return
+	}
+	e.fitOriginSeq++
+	lane.origin = iid.BeamOrigin{Lat: radar.lat, Lon: radar.lon, Generation: fitOriginGenerationBit | e.fitOriginSeq}
+	lane.originAt = rcclock.UnixSeconds()
+	anchor := lane.phaseAnchor
+	reset := anchor.Generation == 0 || distanceM(anchor.Lat, anchor.Lon, radar.lat, radar.lon) >= fitOriginMoveM
+	if reset {
+		lane.phaseAnchor = lane.origin
+	}
+	lane.state.AdoptBeamOrigin(lane.origin, reset)
 }

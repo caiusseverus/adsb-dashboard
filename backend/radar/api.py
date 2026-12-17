@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Callable, Optional, TYPE_CHECKING
+from typing import Annotated, Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -106,14 +106,17 @@ async def get_track_timing(
     since_seq: int = Query(0, ge=0),
     window_s: float = Query(900.0, gt=0, le=900.0),
     history_s: float = Query(7200.0, gt=0, le=7200.0),
+    cursor_epoch: Annotated[str | None, Query(max_length=64)] = None,
 ):
     """One radar's own timing: its sync history (2 h), the misses of the bursts
-    placed to it against its own beam (after ``since_seq``, within ``window_s``),
+    placed to it against its own beam (after ``since_seq`` with a matching
+    ``cursor_epoch``, within ``window_s``),
     how they spread, the aircraft they agree best on, and its sweep frames."""
     if _tracks is None or _radar_timing is None or _tracks.detail(track_id) is None:
         raise HTTPException(404, "no such radar")
     return await asyncio.to_thread(
-        _radar_timing.timing, track_id, since_seq=since_seq, window_s=window_s, history_s=history_s,
+        _radar_timing.timing, track_id, since_seq=since_seq, cursor_epoch=cursor_epoch,
+        window_s=window_s, history_s=history_s,
     )
 
 

@@ -71,11 +71,9 @@ func (e *engine) reconcileEqualLanes(iidNum uint8) {
 			lane = e.newLane(iidNum, radar)
 			e.equalCounts[lane] = &equalLaneCounts{}
 			slog.Info("radar-core: equal lane opened", "iid", iidNum, "radar", radar.id, "period_s", radar.periodS)
-		} else if distanceM(lane.radar.lat, lane.radar.lon, radar.lat, radar.lon) >= fitOriginMoveM {
-			e.fitOriginSeq++
-			lane.origin = iid.BeamOrigin{Lat: radar.lat, Lon: radar.lon, Generation: fitOriginGenerationBit | e.fitOriginSeq}
+		} else {
+			e.adoptLaneOrigin(lane, radar)
 		}
-		lane.radar = radar
 		kept = append(kept, lane)
 	}
 	for _, lane := range existing {
@@ -115,8 +113,12 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 		})
 		e.feedLaneBurst(lane, f, activeAircraft)
 	}
-	if periodS := e.sorter.whose(iidNum, f.ReplyGapsUS); periodS > 0 {
-		if lane := nearestLane(lanes, periodS); lane != nil {
+	if match, ok := e.sorter.match(iidNum, f.ReplyGapsUS); ok {
+		lane, ambiguous := matchingLane(lanes, match)
+		if ambiguous {
+			return burstRoute{how: "ambiguous"}
+		}
+		if lane != nil {
 			e.equalCounts[lane].sorted++
 			e.scorePeriods(lane, f)
 			feed(lane, "sorted")
@@ -210,16 +212,33 @@ func (e *engine) onLaneBeam(lane *radarLane, f *burst.FiredBurst) bool {
 	return beamOffDeg(lane.state, bearing, f.CentroidUS) <= laneGateDeg
 }
 
-// nearestLane is the lane of the radar nearest in period to periodS, within 1 %.
-func nearestLane(lanes []*radarLane, periodS float64) *radarLane {
-	var chosen *radarLane
-	nearest := 0.01
+// A known track is authoritative, including when it has no lane. A provisional
+// pattern can name a lane by period only when there is no plausible rival.
+// Keep the period gates in step with RadarTracks._fingerprint_track.
+func matchingLane(lanes []*radarLane, match sorterRadar) (*radarLane, bool) {
+	var chosen, rival *radarLane
+	err := func(l *radarLane) float64 { return math.Abs(l.radar.periodS - match.period) }
 	for _, lane := range lanes {
-		if off := math.Abs(lane.radar.periodS/periodS - 1); off <= nearest {
-			chosen, nearest = lane, off
+		if match.track > 0 {
+			if lane.radar.id == match.track {
+				return lane, false
+			}
+			continue
+		}
+		if math.Abs(match.period/lane.radar.periodS-1) >= 0.01 {
+			continue
+		}
+		if chosen == nil || err(lane) < err(chosen) {
+			chosen, rival = lane, chosen
+		} else if rival == nil || err(lane) < err(rival) {
+			rival = lane
 		}
 	}
-	return chosen
+	if rival != nil && (math.Abs(rival.radar.periodS/chosen.radar.periodS-1) < 0.005 ||
+		err(rival) == err(chosen) || err(rival) < 2*err(chosen)) {
+		return nil, true
+	}
+	return chosen, false
 }
 
 // analyseEqualLanes was analyseAllIIDs for the lanes, and since 15 Dec 2026 is
@@ -238,68 +257,66 @@ func (e *engine) analyseEqualLanes(now time.Time) {
 	if logNow {
 		e.equalLogged = now
 	}
-	type laneCounts struct {
-		sorted, sole, offBeam, unlocated uint64
-		scores                           *periodScores
-		disciplined                      *disciplinedScores
-	}
-	var lanes []*radarLane
-	counts := map[*radarLane]laneCounts{}
+	// Only IIDState is internally synchronised. Never read the surrounding
+	// lane or its counters while the ingestion/configuration lock is released.
+	var states []*iid.IIDState
 	for _, list := range e.equalLanes {
 		for _, lane := range list {
-			lanes = append(lanes, lane)
-			c := e.equalCounts[lane]
-			entry := laneCounts{sorted: c.sorted, sole: c.sole, offBeam: c.offBeam, unlocated: c.unlocated}
-			if logNow {
-				entry.scores = c.smoothing.take()
-				entry.disciplined = c.disciplined.take()
-			}
-			counts[lane] = entry
+			states = append(states, lane.state)
 		}
 	}
 	e.burstMu.Unlock()
-
-	for _, lane := range lanes {
-		s := lane.state
+	for _, s := range states {
 		records := s.TakeIfDirty()
 		s.ExpireVerifiedPhase(float64(now.UnixNano()) / 1e9)
 		if records != nil {
 			s.ApplyRotation(iid.AnalyseBurstRecords(records))
 			s.RefreshReference(records, records[len(records)-1].CentroidUS, e.positions)
 		}
-		c := counts[lane]
-		msg := radarSync(s, lane.radar.id, now)
-		// RADAR_SYNC has two counts: bursts placed (by pattern, as the code's
-		// only lane, or by phase) and bursts given while not usable.
-		msg.Gated, msg.Seeded = c.sorted+c.sole+lane.gated, lane.seeded
-		e.writer.SendRadarSync(msg)
-		if logNow {
-			record := laneSync(s, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames)
-			record.Kind = "equal_lane"
-			record.Gated, record.Seeded = lane.gated, lane.seeded
-			record.Sorted, record.Sole, record.OffBeam = counts[lane].sorted, counts[lane].sole, counts[lane].offBeam
-			record.Unlocated = counts[lane].unlocated
-			record.Periods = counts[lane].scores
-			record.Disciplined = counts[lane].disciplined
-			e.logLane(now, record)
+		if record := e.publishLane(s, now, logNow); record != nil {
+			e.logLane(now, *record)
 		}
 	}
-	// Until 15 Dec 2026 (stage 4b-4e) the code's own sync was logged here
-	// beside its lanes, for comparison while it ran.
 }
 
-// whose is the period of the radar whose pulse pattern a burst on a code
-// matches, or 0 if none does or the code's patterns cannot be told apart.
-// Unlike judgeRadar (until 15 Dec 2026) it never needed the code's own period.
-func (b *burstSorter) whose(iid uint8, gapsUS []float64) float64 {
+// Capture the current lane and counts together, then enqueue while the
+// membership check still holds. Never hold burstMu across analysis or disk IO.
+// Reopening the same radar ID creates a new state; an old result cannot publish.
+func (e *engine) publishLane(s *iid.IIDState, now time.Time, logNow bool) *laneRecord {
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	lane := e.laneStates[s]
+	if lane == nil {
+		return nil
+	}
+	c := e.equalCounts[lane]
+	msg := lane.syncMessage(now)
+	msg.Gated, msg.Seeded = c.sorted+c.sole+lane.gated, lane.seeded
+	msg.Clock = e.clockGeneration
+	e.writer.SendRadarSync(msg)
+	if !logNow {
+		return nil
+	}
+	record := laneSync(s, lane.iid, lane.radar.id, lane.radar.periodS, lane.bursts, lane.frames)
+	record.Kind = "equal_lane"
+	record.Gated, record.Seeded = lane.gated, lane.seeded
+	record.Sorted, record.Sole, record.OffBeam = c.sorted, c.sole, c.offBeam
+	record.Unlocated = c.unlocated
+	record.Periods = c.smoothing.take()
+	record.Disciplined = c.disciplined.take()
+	return &record
+}
+
+// match preserves the track ID even when two radars have identical periods.
+func (b *burstSorter) match(iid uint8, gapsUS []float64) (sorterRadar, bool) {
 	if b == nil || len(gapsUS) == 0 {
-		return 0
+		return sorterRadar{}, false
 	}
 	b.mu.RLock()
 	radars := b.radars[iid]
 	b.mu.RUnlock()
 	if len(radars) == 0 {
-		return 0
+		return sorterRadar{}, false
 	}
 	var buffer [spacingMaxRadars]*spacing.Pattern
 	patterns := buffer[:0]
@@ -307,7 +324,7 @@ func (b *burstSorter) whose(iid uint8, gapsUS []float64) float64 {
 		patterns = append(patterns, radar.pattern)
 	}
 	if match := spacing.Sort(spacing.NewGaps(gapsUS), patterns); match >= 0 {
-		return radars[match].period
+		return radars[match], true
 	}
-	return 0
+	return sorterRadar{}, false
 }

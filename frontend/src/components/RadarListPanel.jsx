@@ -470,8 +470,8 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
           <div className={pageStyles.cardTitle}>Radars</div>
           <div className={pageStyles.sectionLead}>
             Every radar found, including several sharing one code. Places come from the site fit. Each radar has
-            its own sync, which measures from its pin, else its fitted place; the fitted place wins over a pin
-            only when the fits sit clearly elsewhere.
+            its own sync. A manual pin sets the timing reference until edited or removed.
+            Fits that disagree are flagged for review.
             Click a radar for its fits against its pin. On the map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
@@ -615,7 +615,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                   <th>State</th>
                   <th>Period</th>
                   <th title="This radar's own sync">Sync</th>
-                  <th title="The median of its recent fits. Its sync measures from the pin instead, unless the fits override it">Fitted place</th>
+                  <th title="The median of its recent fits. A manual pin stays authoritative even if the fits disagree">Fitted place</th>
                   <th title="Half of the recent fits lie within this distance of the fitted place">Spread</th>
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
@@ -652,7 +652,10 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                         </span>
                       </td>
                       <td className={pageStyles.monoCell}>{radar.period_s.toFixed(3)}s</td>
-                      <td style={{ color: PIN_COLOURS[sync.tone] }} title={sync.title}>{sync.text}</td>
+                      <td style={{ color: PIN_COLOURS[sync.tone] }} title={sync.title}>
+                        {sync.text}
+                        {sync.reason && <small className={styles.syncReason}>{sync.reason}</small>}
+                      </td>
                       <td className={pageStyles.monoCell}>
                         <a
                           className={styles.place}

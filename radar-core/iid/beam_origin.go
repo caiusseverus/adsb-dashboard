@@ -30,6 +30,18 @@ func (s *IIDState) UseBeamOrigin(next BeamOrigin) BeamOrigin {
 	return next
 }
 
+// AdoptBeamOrigin publishes a new lane revision immediately. The lane decides
+// when to invalidate phase by measuring from the last phase reset, not the
+// previous update. Subsequent UseBeamOrigin calls see this exact revision.
+func (s *IIDState) AdoptBeamOrigin(next BeamOrigin, resetPhase bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beamOrigin = next
+	if resetPhase {
+		s.dropPhaseLocked()
+	}
+}
+
 // dropPhaseLocked forgets phase and the fit behind it, but keeps the base
 // period and any verified rate.
 func (s *IIDState) dropPhaseLocked() {
@@ -118,4 +130,15 @@ func (s *IIDState) useRetainedRateWithoutPhaseLocked() {
 		s.EffectivePeriodS = &period
 		s.PeriodSource = "go_refined_retained"
 	}
+}
+
+// VerifiedRateSnapshot returns only period authority that survives a clock
+// reset. An unverified effective period may include old phase corrections.
+func (s *IIDState) VerifiedRateSnapshot() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Sync != nil {
+		return s.Sync.verifiedPeriodS
+	}
+	return s.retainedPeriodS
 }

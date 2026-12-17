@@ -1,5 +1,9 @@
 """Each radar's own timing, kept for the radar page (stage 4b-2)."""
 import asyncio
+import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import msgpack
 import pytest
@@ -68,15 +72,16 @@ def test_the_page_asks_only_for_new_bursts_and_is_told_to_start_again_after_a_ga
     for k in range(3):
         timing.on_burst(burst(k + 1, "sole", (2, float(k), True)))
     first = timing.timing(2)
-    assert first["cursor"] == {"seq": 3, "delta": False, "reset": False}
+    epoch = first["cursor"]["epoch"]
+    assert epoch and first["cursor"] == {"epoch": epoch, "seq": 3, "delta": False, "reset": False}
     timing.on_burst(burst(9, "sole", (2, 0.5, True)))
-    delta = timing.timing(2, since_seq=3)
+    delta = timing.timing(2, since_seq=3, cursor_epoch=epoch)
     assert [b["seq"] for b in delta["bursts"]] == [4] and delta["cursor"]["delta"]
-    assert timing.timing(2, since_seq=9)["cursor"]["reset"], "a cursor ahead of the radar's: start again"
+    assert timing.timing(2, since_seq=9, cursor_epoch=epoch)["cursor"]["reset"], "a cursor ahead of the radar's: start again"
 
     clock.now += BURST_WINDOW_S + 1  # all four fall out of the window
     timing.on_burst(burst(9, "sole", (2, 0.5, True)))
-    gap = timing.timing(2, since_seq=3)
+    gap = timing.timing(2, since_seq=3, cursor_epoch=epoch)
     assert gap["cursor"]["reset"] and [b["seq"] for b in gap["bursts"]] == [5]
 
 
@@ -158,3 +163,79 @@ def test_the_endpoint_serves_a_known_radar_only(monkeypatch):
     assert payload["id"] == 2 and len(payload["bursts"]) == 1
     with pytest.raises(HTTPException):
         asyncio.run(radar_api.get_track_timing(7, since_seq=0, window_s=900.0, history_s=7200.0))
+
+
+def test_origin_changes_survive_sync_sampling_without_relabelling_older_models():
+    clock = Clock()
+    timing = RadarTiming(clock)
+    origin = dict(lat=50.0, lon=1.0, generation=1, source="fits", adopted_at=999.0)
+    for ts, current in (
+        (1000, origin),
+        (1005, origin),
+        (1010, {**origin, "generation": 2}),
+        (1015, {**origin, "generation": 2, "source": "pin"}),
+        (1020, {**origin, "generation": 2, "source": "pin"}),
+        (1025, None),
+        (1030, None),
+    ):
+        clock.now = ts
+        timing.on_radar_sync(2, _radar_sync(radar_sync(2, ts, **{"or": current})))
+    saved = timing.timing(2)["sync_history"]
+    assert [e["ts"] for e in saved] == [1000, 1010, 1015, 1025]
+    assert [e["origin"]["generation"] for e in saved[:3]] == ["1", "2", "2"]
+    assert saved[2]["origin"]["source"] == "pin" and "origin" not in saved[3]
+    saved[0]["origin"]["lat"] = 51.0
+    assert timing.timing(2)["sync_history"][0]["origin"]["lat"] == 50.0
+
+
+def test_cursor_replay_for_backend_restart_legacy_client_and_foreign_radar(monkeypatch):
+    clock = Clock()
+    tracks = RadarTracks()
+    confirmed(tracks, 14, EAST).id = 2
+    monkeypatch.setattr(radar_api, "_tracks", tracks)
+    old = RadarTiming(clock)
+    old.on_burst(burst(1, "sole", (3, 0.0, True)))
+    foreign = old.timing(3)["cursor"]["epoch"]
+    for icao in range(1, 4):
+        old.on_burst(burst(icao, "sole", (2, 0.0, True)))
+    start = old.timing(2)
+    initial = start["cursor"]
+    assert old.timing(2, since_seq=initial["seq"], cursor_epoch=foreign)["cursor"]["reset"]
+    assert len(old.timing(2, since_seq=initial["seq"])["bursts"]) == 3  # old frontend
+
+    clock.now += 1
+    fresh = RadarTiming(clock)
+    for icao in range(11, 16):
+        fresh.on_burst(burst(icao, "sole", (2, 0.0, True)))
+    monkeypatch.setattr(radar_api, "_radar_timing", fresh)
+    replay = asyncio.run(radar_api.get_track_timing(
+        2, since_seq=initial["seq"], cursor_epoch=initial["epoch"], window_s=900.0, history_s=7200.0,
+    ))
+    assert replay["cursor"]["seq"] == 5 and replay["cursor"]["reset"] and not replay["cursor"]["delta"]
+    assert [p["icao"] for p in replay["bursts"]] == ["00000B", "00000C", "00000D", "00000E", "00000F"]
+
+    # Exercise the actual JS merge on the actual two backend payloads.
+    # Python-only installations still run all backend assertions above.
+    node = shutil.which("node")
+    if node is not None:
+        module = (Path(__file__).resolve().parents[2] / "frontend/src/utils/radarTiming.js").as_uri()
+        subprocess.run(
+            [node, "--input-type=module", "-e",
+             f"""import {{ mergeTiming }} from '{module}';
+                 import {{ readFileSync }} from 'node:fs';
+                 import assert from 'node:assert/strict';
+                 const [cached, replay] = JSON.parse(readFileSync(0, 'utf8'));
+                 assert.deepEqual(mergeTiming(cached, replay).bursts, replay.bursts);"""],
+            input=json.dumps([start, replay]), text=True, check=True,
+        )
+
+
+def test_cursor_epoch_also_changes_when_one_radar_is_forgotten():
+    timing = RadarTiming(Clock())
+    timing.on_burst(burst(1, "sole", (2, 0.0, True)))
+    cursor = timing.timing(2)["cursor"]
+    assert timing.prune(keep_ids={3}) == 1
+    timing.on_burst(burst(2, "sole", (2, 0.0, True)))
+    restored = timing.timing(2, since_seq=cursor["seq"], cursor_epoch=cursor["epoch"])
+    assert restored["cursor"]["reset"] and restored["cursor"]["epoch"] != cursor["epoch"]
+    assert [b["icao"] for b in restored["bursts"]] == ["000002"]

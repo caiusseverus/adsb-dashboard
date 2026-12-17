@@ -132,7 +132,7 @@ func TestFamilyShadowDisabled(t *testing.T) {
 }
 
 func TestFamilyInterpolate(t *testing.T) {
-	fixes := []famFix{{10, 50, 10}, {12, 52, 12}, {30, 53, 13}}
+	fixes := []famFix{{ts: 10, lat: 50, lon: 10}, {ts: 12, lat: 52, lon: 12}, {ts: 30, lat: 53, lon: 13}}
 	if lat, lon, ok := interpolate(fixes, 11); !ok || math.Abs(lat-51) > 1e-9 || math.Abs(lon-11) > 1e-9 {
 		t.Fatalf("midpoint %v %v %v", lat, lon, ok)
 	}

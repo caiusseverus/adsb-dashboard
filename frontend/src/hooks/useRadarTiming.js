@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { mergeTiming } from '../utils/radarTiming.js'
+import { canMergeTimingDelta, mergeTiming, radarTimingQuery } from '../utils/radarTiming.js'
 
 export const RADAR_TIMING_POLL_MS = 5_000
 
@@ -24,17 +24,28 @@ export function useRadarTiming(radarId) {
         return
       }
       controller = new AbortController()
-      const since = held.current?.id === radarId ? held.current.cursor?.seq ?? 0 : 0
-      try {
-        const response = await fetch(`/api/radar/tracks/${radarId}/timing?since_seq=${since}`, { signal: controller.signal })
+      const getTiming = async (query) => {
+        const response = await fetch(`/api/radar/tracks/${radarId}/timing?${query}`, { signal: controller.signal })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const next = await response.json()
+        return response.json()
+      }
+      try {
+        let next = await getTiming(radarTimingQuery(radarId, held.current))
+        if (cancelled) return
+        // A server downgraded between polls can ignore cursor_epoch and
+        // send an unscoped delta. Ask again for a full replay before using it.
+        if (next.cursor?.delta && !canMergeTimingDelta(held.current, next)) {
+          held.current = null
+          setState({ data: null, failed: false })
+          next = await getTiming(radarTimingQuery(radarId, null))
+          if (next.cursor?.delta) throw new Error('Expected a full radar timing replay')
+        }
         if (cancelled) return
         held.current = mergeTiming(held.current, next)
         setState({ data: held.current, failed: false })
       } catch (error) {
         if (cancelled || error.name === 'AbortError') return
-        setState(previous => ({ ...previous, failed: true }))
+        setState({ data: held.current, failed: true })
       }
       if (!cancelled) timer = setTimeout(read, RADAR_TIMING_POLL_MS)
     }

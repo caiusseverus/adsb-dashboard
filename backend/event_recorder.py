@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -9,9 +10,13 @@ from collections import deque
 from fastapi import Query
 
 import config
+from beast_clock import TICKS_PER_S
 import notifications
 
 log = logging.getLogger(__name__)
+# Allow a busy decoder to finish its current batch without letting a stalled
+# decoder strand the periodic sampler in the executor or block the event loop.
+_STATE_READ_TIMEOUT_S = 0.1
 
 
 class EventRecorder:
@@ -19,6 +24,7 @@ class EventRecorder:
         self.state = state
         self.db = db
         self.tracks = {}
+        self._track_measurements = {}
         self.track_lock = threading.Lock()
         self.pending = {}
         self.windows = {}
@@ -43,7 +49,7 @@ class EventRecorder:
         while not self.stop.is_set():
             started = time.monotonic()
             try:
-                await asyncio.to_thread(self._sample_positions)
+                await asyncio.to_thread(self._sample_positions, lock_timeout=_STATE_READ_TIMEOUT_S)
             except Exception:
                 log.exception("Event position sampling failed")
             try:
@@ -51,8 +57,44 @@ class EventRecorder:
             except TimeoutError:
                 pass
 
-    def _sample_positions(self):
-        positions = self.state.get_positions_snapshot()
+    @staticmethod
+    def _track_timestamp(ac, track, previous):
+        """Capture each fix once and preserve same-epoch receiver intervals.
+
+        Event/CSV tracks need a stable, strictly ordered UTC axis (also used
+        as a DB key). Anchor each compatible receiver timeline to its first
+        displayed estimate; later clock-fit revisions must not collapse or
+        reverse already sampled fixes. The live snapshot keeps raw estimates.
+        Without a shared clock, use advancing wall estimates.
+        """
+        ts = ac["last_pos_ts"]
+        seq = ac.get("position_sequence")
+        epoch = ac.get("position_receiver_epoch")
+        ticks = ac.get("position_receiver_ticks")
+        current = (ts, seq, epoch, ticks)
+        if not track:
+            return ts, current
+        prev_ts, prev_seq, prev_epoch, prev_ticks = previous or (track[-1][0], None, None, None)
+        if (seq is not None and seq == prev_seq and epoch == prev_epoch and ticks == prev_ticks
+                and (ticks is not None or ts == prev_ts)):
+            return None, previous
+        if ticks is not None and prev_ticks is not None and epoch == prev_epoch:
+            elapsed = (ticks - prev_ticks) / TICKS_PER_S
+            if elapsed <= 0:
+                return None, previous
+            prev_export = track[-1][0]
+            # When the elapsed tick interval is smaller than one UTC float
+            # step, give the DB key the smallest possible ordered increment.
+            return max(prev_export + elapsed, math.nextafter(prev_export, math.inf)), current
+        if ts <= prev_ts:
+            return None, previous
+        return max(ts, track[-1][0] + (ts - prev_ts)), current
+
+    def _sample_positions(self, *, lock_timeout: float | None = None):
+        if self.task is not None and self.stop.is_set():
+            return
+        positions = (self.state.get_positions_snapshot() if lock_timeout is None
+                     else self.state.get_positions_snapshot(lock_timeout=lock_timeout))
         # Five minutes allows a late threat identification to recover pre-RA fixes.
         cutoff = time.time() - 300
         with self.track_lock:
@@ -60,31 +102,40 @@ class EventRecorder:
                 ts = ac["last_pos_ts"]
                 if not ac["pos_confident"] or not ts or ts < cutoff:
                     continue
-                track = self.tracks.setdefault(ac["icao"], deque(maxlen=301))
-                # Preserve fix time. Repeated snapshots are not new observations.
-                if not track or ts > track[-1][0]:
-                    track.append((ts, ac["lat"], ac["lon"], ac["altitude"]))
+                icao = ac["icao"]
+                track = self.tracks.setdefault(icao, deque(maxlen=301))
+                export_ts, measurement = self._track_timestamp(ac, track, self._track_measurements.get(icao))
+                if export_ts is not None:
+                    track.append((export_ts, ac["lat"], ac["lon"], ac["altitude"]))
+                    self._track_measurements[icao] = measurement
             for icao, track in list(self.tracks.items()):
                 while track and track[0][0] < cutoff:
                     track.popleft()
                 if not track:
                     del self.tracks[icao]
+                    self._track_measurements.pop(icao, None)
 
     async def _run(self):
         while not self.stop.is_set():
-            await self.flush()
+            # The decoder may hold its lock while stalled. Periodic event
+            # work must never stop the event loop from entering shutdown.
+            await self.flush(periodic=True)
             try:
                 await asyncio.wait_for(self.stop.wait(), timeout=2)
             except TimeoutError:
                 pass
 
-    async def shutdown(self):
-        # Allow in-flight SQLite work to finish before the final drain.
-        if self.task:
+    def stop_collecting(self):
+        if self.task is not None:
             self.stop.set()
+
+    async def shutdown(self, *, drain_state: bool = True):
+        # Allow in-flight SQLite work to finish before any final drain.
+        self.stop_collecting()
+        if self.task is not None:
             await asyncio.gather(self.task, self.sampler)
         for attempt in range(3):
-            if await self.flush():
+            if await self.flush(drain_state=drain_state):
                 break
             await asyncio.sleep(0.2 * (attempt + 1))
         else:
@@ -107,10 +158,21 @@ class EventRecorder:
     async def summary(self, days: int = Query(30, ge=1, le=365)) -> dict:
         return await asyncio.to_thread(self.db.query_event_summary, days)
 
-    async def flush(self) -> bool:
+    def _periodic_event_drain(self, now):
+        if self.stop.is_set():
+            return []
+        return self.state.drain_event_updates(now, lock_timeout=_STATE_READ_TIMEOUT_S)
+
+    async def flush(self, *, drain_state: bool = True, periodic: bool = False) -> bool:
         now = time.time()
         try:
-            for row in self.state.drain_event_updates(now):
+            if not drain_state:
+                updates = ()
+            elif periodic:
+                updates = await asyncio.to_thread(self._periodic_event_drain, now)
+            else:
+                updates = self.state.drain_event_updates(now)
+            for row in updates:
                 key = row["event_key"]
                 if self.pending.get(key, {}).get("notify"):
                     row["notify"] = True

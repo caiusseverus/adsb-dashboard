@@ -36,7 +36,6 @@ function pinCheck(detail) {
   const pin = detail.pin
   if (!pin) return row('Pin check', 'No pin', 'none', 'nothing to check the fits against; set a pin from satellite imagery')
   const away = `fitted place ${formatKm(pin.distance_km)} from the pin`
-  if (pin.overridden) return row('Pin check', 'Fits override it', 'warn', `${away}, far beyond their spread: timing uses the fitted place`)
   if (pin.fits_elsewhere) return row('Pin check', 'Fits clear of it', 'warn', `${away}, clear of their spread`)
   if (pin.agrees) return row('Pin check', 'Agrees', 'good', `${away}, within 5 km`)
   return row('Pin check', 'More than 5 km off', 'warn', away)
@@ -69,12 +68,11 @@ function freshness(detail, now) {
     : row('Freshness', 'Current', 'good', fit + sync)
 }
 
-// What this radar's own sync measures from: its pin, unless its fits override it, else its fitted
-// place. Until 15 Dec 2026 this row said whether the sync was the one used for its code.
 function measuredFrom(detail) {
   const from = timingReference(detail)
-  if (from.source === 'pin') return row('Measured from', 'Pin', 'good', `its sync measures from ${from.text}`)
-  return row('Measured from', 'Fitted place', from.overrideKm != null ? 'warn' : 'none', `its sync measures from ${from.text}`)
+  if (!from.source) return row('Measured from', 'Unknown', 'none', from.text)
+  const pin = from.source === 'pin'
+  return row('Measured from', pin ? 'Pin' : 'Fitted place', from.mismatch ? 'warn' : pin ? 'good' : 'none', from.text)
 }
 
 export function confidenceRows(detail, now) {

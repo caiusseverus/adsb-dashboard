@@ -6,8 +6,8 @@ const NOW = 2_000_000_000
 const fits = (n, east = () => 0) => Array.from({ length: n }, (_, i) => ({ ts: NOW - (n - i) * 3600, east_km: east(i), north_km: 0, period_s: 4.826 * (1 + (i % 2 ? 2e-6 : -2e-6)) }))
 const detail = extra => ({
   iid: 38, confirmed: true, fits: 40, period_s: 4.826, spread_km: 0.3, last_seen: NOW - 600, timing: true,
-  recent: fits(10), pin: { distance_km: 0.4, agrees: true, fits_elsewhere: false, overridden: false },
-  sync: { present: true, usable: true, holdover: false, jitter_deg: 1.5, sync_frames: 50, rejected_frames: 2, bursts: 300, age_s: 3 },
+  recent: fits(10), pin: { lat: 50, lon: 1, distance_km: 0.4, agrees: true, fits_elsewhere: false, overridden: false },
+  sync: { origin: { lat: 50, lon: 1, generation: '42', adopted_at: NOW - 300, source: 'pin' }, present: true, usable: true, holdover: false, jitter_deg: 1.5, sync_frames: 50, rejected_frames: 2, bursts: 300, age_s: 3 },
   ...extra,
 })
 const byLabel = rows => Object.fromEntries(rows.map(r => [r.label, r]))
@@ -36,8 +36,8 @@ test('position compares newer fits with older, against their spread', () => {
 })
 
 test('pin, tentative, stale and unfollowed cases', () => {
-  const pinOff = byLabel(confidenceRows(detail({ pin: { distance_km: 9.1, agrees: false, fits_elsewhere: true, overridden: true } }), NOW))
-  assert.deepEqual([pinOff['Pin check'].state, pinOff['Pin check'].tone], ['Fits override it', 'warn'])
+  const pinOff = byLabel(confidenceRows(detail({ pin: { distance_km: 9.1, agrees: false, fits_elsewhere: true, overridden: false } }), NOW))
+  assert.deepEqual([pinOff['Pin check'].state, pinOff['Pin check'].tone], ['Fits clear of it', 'warn'])
   assert.equal(byLabel(confidenceRows(detail({ pin: null }), NOW))['Pin check'].state, 'No pin')
   const tentative = byLabel(confidenceRows(detail({ confirmed: false, fits: 2, recent: fits(2), sync: null, timing: false }), NOW))
   assert.deepEqual([tentative.Identity.state, tentative.Identity.evidence, tentative.Period.state, tentative.Phase.state, tentative.Freshness.state],
@@ -46,16 +46,13 @@ test('pin, tentative, stale and unfollowed cases', () => {
   assert.deepEqual([stale.Freshness.state, stale.Phase.state], ['Stale', 'Not followed'])
 })
 
-test('the radar\'s own sync measures from its pin, else its fitted place; never its code', () => {
-  // Until 15 Dec 2026 an "In use" row said whether this radar's sync was the one its code used.
-  for (const timing of [true, false]) {
-    const row = byLabel(confidenceRows(detail({ timing }), NOW))['Measured from']
-    assert.deepEqual([row.state, row.tone, row.evidence], ['Pin', 'good', 'its sync measures from its pin'])
-    assert.doesNotMatch(`${row.state} ${row.evidence}`, /code|II-|SI-|used|chosen/i)
-  }
-  const overridden = byLabel(confidenceRows(detail({ pin: { distance_km: 9.1, agrees: false, fits_elsewhere: true, overridden: true } }), NOW))['Measured from']
-  assert.deepEqual([overridden.state, overridden.tone], ['Fitted place', 'warn'])
-  assert.deepEqual(byLabel(confidenceRows(detail({ pin: null }), NOW))['Measured from'].state, 'Fitted place')
+test('measurement confidence follows the reported origin and flags a pending pin change', () => {
+  const row = byLabel(confidenceRows(detail(), NOW))['Measured from']
+  assert.deepEqual([row.state, row.tone], ['Pin', 'good'])
+  assert.match(row.evidence, /50.00000, 1.00000.*revision 42/)
+  const changed = byLabel(confidenceRows(detail({ pin: null }), NOW))['Measured from']
+  assert.deepEqual([changed.state, changed.tone], ['Pin', 'warn'])
+  assert.equal(byLabel(confidenceRows(detail({ sync: null }), NOW))['Measured from'].state, 'Unknown')
 })
 
 test('a radar with no sync reported says so', () => {

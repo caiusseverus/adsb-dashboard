@@ -38,6 +38,7 @@ import socket
 import threading
 import time
 from collections import Counter, OrderedDict, deque
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional, Callable
 
@@ -79,7 +80,7 @@ _OUTBOUND_TYPE_LABELS = {
 }
 
 
-def _percentile_summary(values: list[float]) -> dict[str, float]:
+def _percentile_summary(values: Sequence[float]) -> dict[str, float]:
     if not values:
         return {"p50": 0.0, "p95": 0.0, "max": 0.0}
     ordered = sorted(values)
@@ -91,7 +92,7 @@ def _percentile_summary(values: list[float]) -> dict[str, float]:
     }
 
 
-def _int_percentile_summary(values: list[int]) -> dict[str, int]:
+def _int_percentile_summary(values: Sequence[int]) -> dict[str, int]:
     if not values:
         return {"p50": 0, "p95": 0, "max": 0}
     ordered = sorted(values)
@@ -150,6 +151,8 @@ class RadarCoreClient:
         radar_event_batch_wait_s: float = _RADAR_EVENT_BATCH_WAIT_S,
         frame_ready_output_enabled: Optional[bool] = None,
         operational_refiner_enabled: Optional[bool] = None,
+        clock_generation: Optional[Callable[[], tuple[str, int]]] = None,
+        publication_lock=None,
     ):
         self._socket_path = socket_path
         self._on_burst_fired = on_burst_fired
@@ -160,6 +163,11 @@ class RadarCoreClient:
         self._on_radar_fingerprint = on_radar_fingerprint
         self._on_radar_sync = on_radar_sync
         self._on_search_status = on_search_status
+        self._clock_generation = clock_generation
+        if clock_generation is not None and publication_lock is None:
+            raise ValueError("clock_generation needs the decoder's publication_lock")
+        self._publication_lock = publication_lock
+        self._tagged_worker = False
         self._connect_timeout_s = connect_timeout_s
         self._reconnect_delay_s = reconnect_delay_s
         self._replay_capture = _ReplayCaptureWriter(replay_capture_path) if replay_capture_path else None
@@ -179,7 +187,10 @@ class RadarCoreClient:
         self._stop_event = threading.Event()
         self._connected = threading.Event()
 
-        self._pending_positions: OrderedDict[int, tuple[float, float, Optional[int], float, float]] = OrderedDict()
+        self._pending_positions: OrderedDict[int, tuple] = OrderedDict()
+        self._position_revision = 0
+        self._position_reset_revision = 0
+        self._position_seed_generation = 0
         self._pending_positions_lock = threading.Lock()
         # Settings and resets waiting to be written, in sending order.
         self._pending_control: dict[str, tuple] = {}
@@ -213,6 +224,7 @@ class RadarCoreClient:
         self._position_updates_sent = 0
         self._position_updates_dropped = 0
         self._position_updates_pending_max = 0
+        self._position_upserts_refused_capacity = 0
         self._events_dropped = 0
         self._event_queue_depth_samples: deque[int] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
         self._event_enqueue_to_send_age_ms_samples: deque[float] = deque(maxlen=_EVENT_DIAGNOSTIC_SAMPLE_MAX)
@@ -316,13 +328,12 @@ class RadarCoreClient:
         """Queue one RADAR_EVENT for sending. Non-blocking; drops if queue is full."""
         self.send_radar_events([(arrival_us, iid, icao, signal_dbfs)])
 
-    def send_radar_events(self, events: list[tuple[float, int, int, float | None]]) -> None:
+    def send_radar_events(self, events: list[P.WorkerReply]) -> None:
         """Admit a worker batch without waiting for socket writes or free slots."""
         if not events:
             return
         stamp = time.monotonic()
-        items = [("radar_event", arrival, iid, addr, dbfs, stamp, "df11")
-                 for arrival, iid, addr, dbfs in events]
+        items = [("radar_event", *event[:4], stamp, "df11", *event[4:]) for event in events]
         with self._stats_lock:
             if self._stop_event.is_set():
                 depth, accepted = self._send_queue.qsize(), 0
@@ -346,29 +357,76 @@ class RadarCoreClient:
         lon: float,
         alt_ft: Optional[int],
         ts: float,
-    ) -> None:
-        """Coalesce a position update for ICAO. Latest value wins; never blocks.
+        *,
+        provenance: dict | None = None,
+    ) -> bool:
+        """Coalesce latest position; return False if a new upsert would overflow."""
+        return self._queue_position(icao, lat, lon, alt_ft, ts, provenance)
 
-        The position is stored in a dict keyed by ICAO so that only the most
-        recent position per aircraft is sent.  The sender loop drains pending
-        positions with priority over radar events.
+    def withdraw_position(self, icao: int) -> None:
+        """Forget current position authority on the worker, not historical fixes."""
+        self._queue_position(icao, None, None, None, 0.0, {})
+
+    @property
+    def position_seed_generation(self) -> int:
+        with self._pending_positions_lock:
+            return self._position_seed_generation
+
+    def _reset_position_seed(self) -> None:
+        """On a fresh socket the receiver starts with no current positions.
+        Discard disconnected backlog; the publisher reseeds from live state.
         """
         with self._pending_positions_lock:
-            # Preserve a coalesced ICAO's place in the drain order. At capacity
-            # evict the oldest pending slot for a *new* ICAO, even if every
-            # position is recent. This also bounds memory during disconnects.
+            pending = self._pending_positions
+            stale = [icao for icao, item in pending.items() if len(item) > 5]
+            for icao in stale:
+                del pending[icao]
+            with self._stats_lock:
+                self._position_updates_dropped += len(stale)
+            self._position_reset_revision = 0
+            self._position_seed_generation += 1
+
+    def _queue_position(self, icao, lat, lon, alt_ft, ts, provenance) -> bool:
+        with self._pending_positions_lock:
             coalesced = icao in self._pending_positions
-            evicted = not coalesced and len(self._pending_positions) >= _PENDING_POSITIONS_MAX
-            if evicted:
-                self._pending_positions.popitem(last=False)
-            self._pending_positions[icao] = (lat, lon, alt_ft, ts, time.time())
+            dropped = 0
+            if not coalesced and len(self._pending_positions) >= _PENDING_POSITIONS_MAX:
+                if provenance is None:
+                    self._pending_positions.popitem(last=False)
+                    dropped = 1  # Legacy callers depend on existing bounded eviction.
+                elif lat is not None:
+                    # New upserts wait for drained slots; continuous overload
+                    # must not trigger an endless whole-cache reset/reseed.
+                    with self._stats_lock:
+                        self._position_updates_seen += 1
+                        self._position_updates_dropped += 1
+                        self._position_upserts_refused_capacity += 1
+                    return False
+                else:
+                    # Never silently drop a withdrawal. Clear the worker's
+                    # current cache before sending survivors, then reseed.
+                    dropped = len(self._pending_positions)
+                    self._pending_positions.clear()
+                    self._position_revision += 1
+                    self._position_reset_revision = self._position_revision
+                    self._position_seed_generation += 1
+
+            item = (lat, lon, alt_ft, ts, time.time())
+            if provenance is not None:
+                self._position_revision += 1
+                item += ({**provenance, "v": 1, "r": self._position_revision},)
+            self._pending_positions[icao] = item
+            if provenance is not None:
+                self._pending_positions.move_to_end(icao)
             with self._stats_lock:
                 self._position_updates_seen += 1
                 self._position_updates_coalesced += int(coalesced)
-                self._position_updates_dropped += int(evicted)
+                self._position_updates_dropped += dropped
                 self._position_updates_pending_max = max(
                     self._position_updates_pending_max, len(self._pending_positions)
                 )
+
+        return True
 
     def send_config_update(self, key: str, value) -> None:
         """Queue one CONFIG_UPDATE. Latest value per key wins; never blocks."""
@@ -451,18 +509,36 @@ class RadarCoreClient:
         """
         batch: list[tuple] = []
         with self._pending_positions_lock:
-            n = min(len(self._pending_positions), _POSITION_DRAIN_BATCH)
-            if n == 0:
+            reset = self._position_reset_revision
+            self._position_reset_revision = 0
+            for _ in range(min(len(self._pending_positions), _POSITION_DRAIN_BATCH)):
+                icao, (lat, lon, alt_ft, pos_ts, _, *meta) = self._pending_positions.popitem(last=False)
+                batch.append(("position_update", icao, lat, lon, alt_ft, pos_ts, *meta))
+
+        if reset:
+            try:
+                with self._send_lock:
+                    P.write_frame(wfile, P.config_update("POSITION_RESET_V1", reset))
+                if self._replay_capture is not None:
+                    self._replay_capture.record(("config_update", "POSITION_RESET_V1", reset, time.monotonic()))
+            except (OSError, ValueError):
+                with self._stats_lock:
+                    self._position_updates_dropped += len(batch)
+                self._drop_connection(generation)
                 return 0
-            for _ in range(n):
-                icao, (lat, lon, alt_ft, pos_ts, _) = self._pending_positions.popitem(last=False)
-                batch.append(("position_update", icao, lat, lon, alt_ft, pos_ts))
 
-        if not batch:
-            return 0
-
-        sent = 0
+        sent = skipped = 0
         for item in batch:
+            if len(item) > 6:
+                with self._pending_positions_lock:
+                    if self._position_reset_revision or item[1] in self._pending_positions:
+                        # A newer command supersedes this drained entry before
+                        # write. If already writing, one TCP sender preserves
+                        # order and Go rejects duplicate/reordered revisions.
+                        with self._stats_lock:
+                            self._position_updates_dropped += 1
+                        skipped += 1
+                        continue
             try:
                 payload = self._encode_item(item)
                 if payload:
@@ -477,7 +553,7 @@ class RadarCoreClient:
                 if not isinstance(e, (OSError, ValueError)):
                     log.exception("RadarCoreClient: could not send a position")
                 with self._stats_lock:
-                    remaining = len(batch) - sent - 1
+                    remaining = len(batch) - sent - skipped - 1
                     self._position_updates_dropped += remaining + 1
                     self._sender_loop_errors += 1
                 self._drop_connection(generation)
@@ -496,34 +572,31 @@ class RadarCoreClient:
         with self._pending_positions_lock:
             pending_count = len(self._pending_positions)
         with self._stats_lock:
-            depth_summary = _int_percentile_summary(list(self._event_queue_depth_samples))
-            age_summary = _percentile_summary(list(self._event_enqueue_to_send_age_ms_samples))
-            batch_size_summary = _int_percentile_summary(list(self._radar_event_batch_size_samples))
-            batch_wait_summary = _percentile_summary(list(self._radar_event_batch_wait_ms_samples))
-            encode_summary = _percentile_summary(list(self._sender_loop_encode_time_us_samples))
-            write_summary = _percentile_summary(list(self._sender_loop_write_time_us_samples))
-            batch_write_summary = _percentile_summary(list(self._radar_event_batch_write_time_us_samples))
-            write_per_event_summary = _percentile_summary(list(self._sender_loop_write_time_per_event_us_samples))
-            burst_batch_handler_summary = _percentile_summary(list(self._burst_fired_batch_handler_ms_samples))
-            burst_event_effective_handler_summary = _percentile_summary(list(self._burst_fired_event_effective_handler_ms_samples))
+            # Admission, socket handlers and status share this lock. Copy the
+            # sample windows here, but never sort or aggregate them under it.
+            depth_samples = tuple(self._event_queue_depth_samples)
+            age_samples = tuple(self._event_enqueue_to_send_age_ms_samples)
+            batch_size_samples = tuple(self._radar_event_batch_size_samples)
+            batch_wait_samples = tuple(self._radar_event_batch_wait_ms_samples)
+            encode_samples = tuple(self._sender_loop_encode_time_us_samples)
+            write_samples = tuple(self._sender_loop_write_time_us_samples)
+            batch_write_samples = tuple(self._radar_event_batch_write_time_us_samples)
+            write_per_event_samples = tuple(self._sender_loop_write_time_per_event_us_samples)
+            burst_batch_handler_samples = tuple(self._burst_fired_batch_handler_ms_samples)
+            burst_event_effective_handler_samples = tuple(self._burst_fired_event_effective_handler_ms_samples)
+            snapshot_rtt_samples = tuple(self._snapshot_rtt_ms_samples)
+            recent_iids = tuple(self._dropped_recent_iids)
+            dropped_by_iid = tuple(self._dropped_by_iid.items())
+            outbound = tuple(
+                (label, frames, self._outbound_bytes_received[label],
+                 tuple(self._outbound_decode_ms_samples.get(label, ())),
+                 tuple(self._outbound_handler_ms_samples.get(label, ())),
+                 self._outbound_last_received_ts[label])
+                for label, frames in self._outbound_frames_received.items()
+            )
             now = time.time()
-            outbound_receive = {}
-            for label in sorted(self._outbound_frames_received):
-                outbound_receive[label] = {
-                    "frames_total": self._outbound_frames_received[label],
-                    "bytes_total": self._outbound_bytes_received[label],
-                    "decode_ms": _percentile_summary(
-                        list(self._outbound_decode_ms_samples.get(label, ()))
-                    ),
-                    "handler_ms": _percentile_summary(
-                        list(self._outbound_handler_ms_samples.get(label, ()))
-                    ),
-                    "last_received_age_s": round(
-                        now - self._outbound_last_received_ts[label], 3
-                    ),
-                }
-            snapshot_rtt_summary = _percentile_summary(list(self._snapshot_rtt_ms_samples))
-            return {
+            queue_depth = self._send_queue.qsize()
+            snapshot = {
                 "events_sent": self._events_sent,
                 "radar_events_seen_total": self._radar_events_seen_total,
                 "radar_events_queued_total": self._radar_events_queued_total,
@@ -544,14 +617,14 @@ class RadarCoreClient:
                 "position_updates_dropped": self._position_updates_dropped,
                 "position_updates_pending": pending_count,
                 "position_updates_pending_max": self._position_updates_pending_max,
+                "position_updates_pending_limit": _PENDING_POSITIONS_MAX,
+                "position_upserts_refused_capacity": self._position_upserts_refused_capacity,
                 "events_dropped": self._events_dropped,
                 "sender_loop_errors": self._sender_loop_errors,
                 "bursts_received": self._bursts_received,
                 "burst_fired_batches_received": self._burst_fired_batches_received,
                 "burst_fired_batch_events_received": self._burst_fired_batch_events_received,
                 "burst_fired_single_received": self._burst_fired_single_received,
-                "burst_fired_batch_handler_ms": burst_batch_handler_summary,
-                "burst_fired_event_effective_handler_ms": burst_event_effective_handler_summary,
                 "frames_received": self._frames_received,
                 "radar_frames_received": self._radar_frames_received,
                 "callback_errors": self._callback_errors,
@@ -560,7 +633,7 @@ class RadarCoreClient:
                 "connection_generation": self._conn_generation,
                 "latest_health": self._latest_health,
                 "latest_health_age_s": (
-                    round(time.time() - self._latest_health_ts, 1)
+                    round(now - self._latest_health_ts, 1)
                     if self._latest_health_ts is not None else None
                 ),
                 "snapshots_requested": self._snapshots_requested,
@@ -572,51 +645,78 @@ class RadarCoreClient:
                 "snapshot_responses_unmatched": self._snapshot_responses_unmatched,
                 "snapshot_status_superseded": self._snapshot_status_superseded,
                 "snapshot_last_req_id_received": self._snapshot_last_req_id_received,
-                "snapshot_rtt_ms": snapshot_rtt_summary,
-                "outbound_receive": outbound_receive,
                 "latest_snapshot": self._latest_snapshot,
                 "latest_snapshot_age_s": (
-                    round(time.time() - self._latest_snapshot_ts, 1)
+                    round(now - self._latest_snapshot_ts, 1)
                     if self._latest_snapshot_ts is not None else None
                 ),
                 "latest_snapshot_scope": self._latest_snapshot_scope,
                 "latest_snapshot_mode": self._latest_snapshot_mode,
                 "latest_full_snapshot_age_s": (
-                    round(time.time() - self._latest_full_snapshot_ts, 1)
+                    round(now - self._latest_full_snapshot_ts, 1)
                     if self._latest_full_snapshot_ts is not None else None
                 ),
-                "send_queue_depth": self._send_queue.qsize(),
-                "event_queue_depth_current": self._send_queue.qsize(),
-                "event_queue_depth_p50": depth_summary["p50"],
-                "event_queue_depth_p95": depth_summary["p95"],
-                "event_queue_depth_max": depth_summary["max"],
-                "event_enqueue_to_send_age_ms_p50": age_summary["p50"],
-                "event_enqueue_to_send_age_ms_p95": age_summary["p95"],
-                "event_enqueue_to_send_age_ms_max": age_summary["max"],
-                "radar_event_batch_size_p50": batch_size_summary["p50"],
-                "radar_event_batch_size_p95": batch_size_summary["p95"],
-                "radar_event_batch_size_max": batch_size_summary["max"],
-                "radar_event_batch_wait_ms_p50": batch_wait_summary["p50"],
-                "radar_event_batch_wait_ms_p95": batch_wait_summary["p95"],
+                "send_queue_depth": queue_depth,
+                "event_queue_depth_current": queue_depth,
                 "event_drop_policy": "drop_newest_on_full",
-                "sender_loop_encode_time_us_p50": encode_summary["p50"],
-                "sender_loop_encode_time_us_p95": encode_summary["p95"],
-                "sender_loop_write_time_us_p50": write_summary["p50"],
-                "sender_loop_write_time_us_p95": write_summary["p95"],
-                "radar_event_batch_write_time_us_p50": batch_write_summary["p50"],
-                "radar_event_batch_write_time_us_p95": batch_write_summary["p95"],
-                "radar_event_batch_write_time_us_max": batch_write_summary["max"],
-                "sender_loop_write_time_per_event_us_p50": write_per_event_summary["p50"],
-                "sender_loop_write_time_per_event_us_p95": write_per_event_summary["p95"],
-                "dropped_by_iid": dict(sorted(self._dropped_by_iid.items())),
                 "dropped_by_df_type": dict(self._dropped_by_df_type),
-                "dropped_recent_iids_top_n": [
-                    {"iid": iid, "drops": count}
-                    for iid, count in Counter(self._dropped_recent_iids).most_common(_DROP_TOP_N)
-                ],
                 "dropped_sample_count": self._dropped_sample_count,
                 "dropped_unknown_iid_count": self._dropped_unknown_iid_count,
             }
+
+        depth_summary = _int_percentile_summary(depth_samples)
+        age_summary = _percentile_summary(age_samples)
+        batch_size_summary = _int_percentile_summary(batch_size_samples)
+        batch_wait_summary = _percentile_summary(batch_wait_samples)
+        encode_summary = _percentile_summary(encode_samples)
+        write_summary = _percentile_summary(write_samples)
+        batch_write_summary = _percentile_summary(batch_write_samples)
+        write_per_event_summary = _percentile_summary(write_per_event_samples)
+        burst_batch_handler_summary = _percentile_summary(burst_batch_handler_samples)
+        burst_event_effective_handler_summary = _percentile_summary(burst_event_effective_handler_samples)
+        snapshot_rtt_summary = _percentile_summary(snapshot_rtt_samples)
+        outbound_receive = {
+            label: {
+                "frames_total": frames,
+                "bytes_total": bytes_total,
+                "decode_ms": _percentile_summary(decode),
+                "handler_ms": _percentile_summary(handler),
+                "last_received_age_s": round(now - last_received, 3),
+            }
+            for label, frames, bytes_total, decode, handler, last_received in sorted(outbound)
+        }
+        snapshot.update({
+            "burst_fired_batch_handler_ms": burst_batch_handler_summary,
+            "burst_fired_event_effective_handler_ms": burst_event_effective_handler_summary,
+            "snapshot_rtt_ms": snapshot_rtt_summary,
+            "outbound_receive": outbound_receive,
+            "event_queue_depth_p50": depth_summary["p50"],
+            "event_queue_depth_p95": depth_summary["p95"],
+            "event_queue_depth_max": depth_summary["max"],
+            "event_enqueue_to_send_age_ms_p50": age_summary["p50"],
+            "event_enqueue_to_send_age_ms_p95": age_summary["p95"],
+            "event_enqueue_to_send_age_ms_max": age_summary["max"],
+            "radar_event_batch_size_p50": batch_size_summary["p50"],
+            "radar_event_batch_size_p95": batch_size_summary["p95"],
+            "radar_event_batch_size_max": batch_size_summary["max"],
+            "radar_event_batch_wait_ms_p50": batch_wait_summary["p50"],
+            "radar_event_batch_wait_ms_p95": batch_wait_summary["p95"],
+            "sender_loop_encode_time_us_p50": encode_summary["p50"],
+            "sender_loop_encode_time_us_p95": encode_summary["p95"],
+            "sender_loop_write_time_us_p50": write_summary["p50"],
+            "sender_loop_write_time_us_p95": write_summary["p95"],
+            "radar_event_batch_write_time_us_p50": batch_write_summary["p50"],
+            "radar_event_batch_write_time_us_p95": batch_write_summary["p95"],
+            "radar_event_batch_write_time_us_max": batch_write_summary["max"],
+            "sender_loop_write_time_per_event_us_p50": write_per_event_summary["p50"],
+            "sender_loop_write_time_per_event_us_p95": write_per_event_summary["p95"],
+            "dropped_by_iid": dict(sorted(dropped_by_iid)),
+            "dropped_recent_iids_top_n": [
+                {"iid": iid, "drops": count}
+                for iid, count in Counter(recent_iids).most_common(_DROP_TOP_N)
+            ],
+        })
+        return snapshot
 
     def latest_snapshot(self) -> dict | None:
         with self._stats_lock:
@@ -754,6 +854,7 @@ class RadarCoreClient:
 
             if generation != snapshot_generation and generation > 1:
                 self._discard_stale_events()
+                self._reset_position_seed()
             # On a new connection this comes before the restored settings, which
             # a waiting reset would otherwise wipe.
             if not self._drain_pending_control(wfile, generation):
@@ -954,8 +1055,40 @@ class RadarCoreClient:
                 )
                 self._drop_connection(generation)
 
+    def reset_timing(self) -> None:
+        """Called by the decoder under the shared publication lock."""
+        with self._stats_lock:
+            self._latest_snapshot = self._latest_snapshot_ts = None
+            self._latest_snapshot_scope = self._latest_snapshot_mode = None
+            self._latest_full_snapshot = self._latest_full_snapshot_ts = None
+
+    def _current_result(self, d: dict) -> bool:
+        """Called under the publication lock. After seeing an epoch-aware
+        worker, fail closed on untagged output, even after socket reconnects.
+        Downgrading to a legacy worker requires restarting this client too.
+        """
+        if self._clock_generation is None:
+            return True
+        tag = d.get("cg")
+        if tag is None:
+            return not self._tagged_worker
+        self._tagged_worker = True
+        return isinstance(tag, dict) and (tag.get("src"), tag.get("epoch")) == self._clock_generation()
+
     def _handle_outbound(self, d: dict) -> None:
+        # The critical section covers the actual in-memory store mutations,
+        # never socket reads, database writes or an aircraft-state lookup.
+        if self._publication_lock is None or d.get("t") == P.MSG_HEALTH:
+            self._dispatch_outbound(d)
+        else:
+            with self._publication_lock:
+                self._dispatch_outbound(d)
+
+    def _dispatch_outbound(self, d: dict) -> None:
         msg_type = d.get("t")
+        if msg_type in (P.MSG_FRAME_READY, P.MSG_SITE_FIT, P.MSG_RADAR_FINGERPRINT,
+                        P.MSG_RADAR_SYNC, P.MSG_SEARCH_STATUS) and not self._current_result(d):
+            return
         if msg_type == P.MSG_BURST_FIRED:
             self._handle_burst_fired_event(d, from_batch=False)
         elif msg_type == P.MSG_BURST_FIRED_BATCH:
@@ -1019,6 +1152,10 @@ class RadarCoreClient:
         elif msg_type == P.MSG_SNAPSHOT_RESP:
             req_id = int(d.get("r") or 0)
             snapshot_payload = dict(d.get("pl") or {})
+            if snapshot_payload.get("snapshot_scope") != "error" and not self._current_result(snapshot_payload):
+                with self._stats_lock:
+                    self._snapshot_pending.pop(req_id, None)
+                return
             snapshot_scope = str(snapshot_payload.get("snapshot_scope") or _FULL_SNAPSHOT_SCOPE)
             snapshot_mode = snapshot_payload.get("snapshot_mode")
             snapshot_ts = time.time()
@@ -1092,6 +1229,8 @@ class RadarCoreClient:
         # Other types silently ignored in shadow mode.
 
     def _handle_burst_fired_event(self, d: dict, *, from_batch: bool) -> None:
+        if not self._current_result(d):
+            return
         with self._stats_lock:
             self._bursts_received += 1
             if not from_batch:
@@ -1108,18 +1247,18 @@ class RadarCoreClient:
     def _encode_item(item: tuple) -> Optional[bytes]:
         kind = item[0]
         if kind == "radar_event":
-            _, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type = item
-            return P.radar_event(arrival_us, iid, icao, signal_dbfs)
+            return P.radar_event(*item[1:5], *item[7:])
         elif kind == "radar_event_batch":
             _, batch_items, _batch_wait_ms = item
-            events = [
-                (arrival_us, iid, icao, signal_dbfs)
-                for _kind, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type in batch_items
-            ]
+            events = [(*event[1:5], *event[7:]) for event in batch_items]
             return P.radar_event_batch(events, batch_created_ts=time.time())
         elif kind == "position_update":
-            _, icao, lat, lon, alt_ft, ts = item
-            return P.position_update(icao, lat, lon, alt_ft, ts)
+            _, icao, lat, lon, alt_ft, ts, *meta = item
+            if lat is None:
+                # A separate operation cannot be misdecoded as (0,0) by an
+                # older worker, which ignores this settings key and uses TTL.
+                return P.config_update("POSITION_WITHDRAW_V1", {"c": icao, "r": meta[0]["r"]})
+            return P.position_update(icao, lat, lon, alt_ft, ts, *meta)
         elif kind == "config_update":
             _, key, value, _enqueue_mono = item
             return P.config_update(key, value)
@@ -1180,7 +1319,7 @@ class RadarCoreClient:
 
     def _has_pending_positions(self) -> bool:
         with self._pending_positions_lock:
-            return bool(self._pending_positions)
+            return bool(self._pending_positions or self._position_reset_revision)
 
 
 class _ReplayCaptureWriter:
@@ -1220,7 +1359,13 @@ class _ReplayCaptureWriter:
         kind = item[0]
         now = time.time()
         if kind == "position_update":
-            _, icao, lat, lon, alt_ft, ts = item
+            _, icao, lat, lon, alt_ft, ts, *meta = item
+            if lat is None:
+                return {
+                    "kind": "config_update", "at_unix_s": now,
+                    "key": "POSITION_WITHDRAW_V1", "value": {"c": icao, "r": meta[0]["r"]},
+                    "capture_source": "python_sender",
+                }
             return {
                 "kind": "position_update",
                 "at_unix_s": now,
@@ -1229,6 +1374,7 @@ class _ReplayCaptureWriter:
                 "lon": float(lon),
                 "alt_ft": alt_ft,
                 "ts": float(ts),
+                **({"provenance": meta[0]} if meta else {}),
                 "capture_source": "python_sender",
             }
         if kind == "config_update":
@@ -1241,7 +1387,7 @@ class _ReplayCaptureWriter:
                 "capture_source": "python_sender",
             }
         if kind == "radar_event":
-            _, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type = item
+            _, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type, *clock = item
             return {
                 "kind": "radar_event",
                 "at_unix_s": now,
@@ -1249,6 +1395,7 @@ class _ReplayCaptureWriter:
                 "icao": int(icao),
                 "arrival_us": float(arrival_us),
                 "signal_dbfs": signal_dbfs,
+                **({"clock": clock[0]} if clock else {}),
                 "capture_source": "python_sender",
             }
         if kind == "radar_event_batch":
@@ -1263,8 +1410,9 @@ class _ReplayCaptureWriter:
                         "icao": int(icao),
                         "arrival_us": float(arrival_us),
                         "signal_dbfs": signal_dbfs,
+                        **({"clock": clock[0]} if clock else {}),
                     }
-                    for _kind, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type in batch_items
+                    for _kind, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type, *clock in batch_items
                 ],
                 "capture_source": "python_sender",
             }
