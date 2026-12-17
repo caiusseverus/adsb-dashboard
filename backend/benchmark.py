@@ -87,6 +87,7 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
     """
     import logging
     import queue as _queue
+    from frame_queue import FrameQueue
     import config
     log = logging.getLogger(__name__)
 
@@ -113,35 +114,20 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
                 backlog_threshold=config.DECODE_BATCH_BACKLOG_THRESHOLD,
             )
             t_batch_fill_start = time.perf_counter()
-            for _ in range(target_batch_size - 1):
-                try:
-                    next_item = msg_queue.get_nowait()
+            stopping = False
+            if isinstance(msg_queue, FrameQueue):
+                msg_queue.take_available(batch, target_batch_size, sentinel)
+            else:
+                # Standalone callers may supply a conventional Queue.
+                for _ in range(target_batch_size - 1):
+                    try:
+                        next_item = msg_queue.get_nowait()
+                    except _queue.Empty:
+                        break
                     if next_item is sentinel:
-                        # Process current batch then exit cleanly
-                        batch_fill_s = time.perf_counter() - t_batch_fill_start
-                        t_process_start = time.perf_counter()
-                        t_process_cpu_start = time.thread_time()
-                        radar_events = state.process_messages_batch(batch)
-                        process_cpu_s = time.thread_time() - t_process_cpu_start
-                        process_wall_s = time.perf_counter() - t_process_start
-                        if radar_event_sink is not None:
-                            for radar_event in radar_events:
-                                radar_event_sink(radar_event)
-                        _record_decoder_batch_sample({
-                            "ts_s": time.time(),
-                            "queue_wait_ms": round(queue_wait_s * 1000, 2),
-                            "batch_fill_ms": round(batch_fill_s * 1000, 2),
-                            "process_wall_ms": round(process_wall_s * 1000, 2),
-                            "process_cpu_ms": round(process_cpu_s * 1000, 2),
-                            "process_offcpu_ms": round(max(0.0, process_wall_s - process_cpu_s) * 1000, 2),
-                            "batch_size": len(batch),
-                            "batch_target": target_batch_size,
-                        })
-                        log.debug("beast-decoder: shutdown sentinel received mid-batch")
-                        return
+                        stopping = True
+                        break
                     batch.append(next_item)
-                except _queue.Empty:
-                    break
 
             batch_fill_s = time.perf_counter() - t_batch_fill_start
             t_process_start = time.perf_counter()
@@ -162,6 +148,8 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None):
                 "batch_size": len(batch),
                 "batch_target": target_batch_size,
             })
+            if stopping:
+                return
 
     return _run
 

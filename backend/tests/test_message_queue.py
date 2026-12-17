@@ -1,7 +1,6 @@
 """The message queue must hold the backlog a paused feed delivers at once."""
 
 import asyncio
-import queue
 
 import main
 
@@ -14,17 +13,17 @@ def _run_with_burst(monkeypatch, runner, count):
     names = []
 
     class BurstClient:
-        def __init__(self, host, port, on_message, name="Beast"):
+        def __init__(self, host, port, on_batch, name="Beast"):
             names.append(name)
-            self._on_message = on_message
+            self._on_batch = on_batch
 
         async def run(self):
-            for n in range(count):
-                self._on_message({"n": n})
+            self._on_batch([{"n": n} for n in range(count)])
 
     monkeypatch.setattr(main, "BeastClient", BurstClient)
-    monkeypatch.setattr(main, "_msg_queue", queue.Queue(maxsize=main._MSG_QUEUE_MAX))
+    monkeypatch.setattr(main, "_msg_queue", main.FrameQueue(maxsize=main._MSG_QUEUE_MAX))
     monkeypatch.setattr(main, "_msg_drops", 0)
+    monkeypatch.setattr(main.state.receiver, "drops", 0)
     asyncio.run(runner())
     return names
 

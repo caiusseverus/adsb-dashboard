@@ -44,8 +44,11 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
     chunk_timings.append(sample)
 
 class BeastClient:
-    def __init__(self, host: str, port: int, on_message: Callable[[dict], None],
-                 name: str = "Beast"):
+    def __init__(self, host: str, port: int, on_message: Callable[[dict], None] | None = None,
+                 name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None):
+        if (on_message is None) == (on_batch is None):
+            raise ValueError("Supply exactly one Beast message or batch handler")
+        self._on_batch = on_batch
         self._name = name  # says in the log which stream a line is about
         self._host = host
         self._port = port
@@ -229,11 +232,15 @@ class BeastClient:
                 (f["timestamp"] for f in reversed(frames)
                  if f["timestamp"] not in (0, MLAT_TS_MARKER)), None,
             )
-        for frame in frames:
-            if receipt is not None:
+            for frame in frames:
                 self._sequence += 1
                 frame.update(receipt)
                 frame["sequence"] = self._sequence
+        if self._on_batch is not None:
+            if frames:
+                self._on_batch(frames)
+            return len(frames)
+        for frame in frames:
             try:
                 self._on_message(frame)
             except Exception as exc:

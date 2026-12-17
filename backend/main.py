@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 import config
 import enrichment
 from beast_client import BeastClient
+from frame_queue import FrameQueue
 from receiver_metrics import percentile
 from aircraft_state import (
     AircraftState, msg_timings,
@@ -231,7 +232,7 @@ _cast_enabled_cache_ts: float = 0.0
 # It stays bounded (about 7 s of busy traffic): if the decoder falls behind for
 # good, drop new arrivals rather than decode stale messages ever later.
 _MSG_QUEUE_MAX = 20_000
-_msg_queue: queue.Queue = queue.Queue(maxsize=_MSG_QUEUE_MAX)
+_msg_queue = FrameQueue(maxsize=_MSG_QUEUE_MAX)
 _DECODE_SENTINEL = object()   # placed on queue to signal the decoder thread to exit
 _decoder_thread: threading.Thread | None = None
 # Cumulative count of Beast/MLAT messages dropped due to full queue
@@ -663,19 +664,18 @@ def _get_cycle_snapshot(mode: str = "full") -> dict:
 # Background tasks
 # ---------------------------------------------------------------------------
 
+def _enqueue_frames(frames: list[dict], stream: str | None = None) -> None:
+    global _msg_drops
+    dropped = _msg_queue.put_frames(frames, stream)
+    if dropped:
+        _msg_drops += dropped
+        state.receiver.drops = _msg_drops
+
+
 async def _beast_runner() -> None:
     global _receiver_client
-
-    def on_message(msg: dict) -> None:
-        global _msg_drops
-        try:
-            msg["enqueued_mono"] = time.monotonic()
-            _msg_queue.put_nowait((msg, None))
-        except queue.Full:
-            _msg_drops += 1  # decoder is behind; count the loss
-            state.receiver.drops = _msg_drops
-
-    _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, on_message, name="receiver")
+    _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, name="receiver",
+                                   on_batch=_enqueue_frames)
     try:
         await _receiver_client.run()
     finally:
@@ -683,16 +683,8 @@ async def _beast_runner() -> None:
 
 
 async def _mlat_runner(name: str, host: str, port: int) -> None:
-    def on_mlat_message(msg: dict) -> None:
-        global _msg_drops
-        try:
-            msg["enqueued_mono"] = time.monotonic()
-            _msg_queue.put_nowait((msg, name))
-        except queue.Full:
-            _msg_drops += 1  # decoder is behind; count the loss
-            state.receiver.drops = _msg_drops
-
-    client = BeastClient(host, port, on_mlat_message, name=f"MLAT {name}")
+    client = BeastClient(host, port, name=f"MLAT {name}",
+                         on_batch=lambda frames: _enqueue_frames(frames, name))
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
     await client.run()
 
