@@ -405,3 +405,66 @@ func TestReconnectNewSenderRejectsOldEpochAndExpiresStagedPosition(t *testing.T)
 		t.Fatalf("new-connection burst incorporated retired state: %+v", f)
 	}
 }
+
+func TestNativeWallReprojectionKeepsCurrentButDoesNotRepeatHistoricalFix(t *testing.T) {
+	for _, step := range []int64{-120, 120} {
+		func() {
+			clk := rcclock.NewManual(time.Unix(1800000002, 0))
+			defer rcclock.Set(clk)()
+			e := newEngine()
+			defer e.writer.Close()
+			e.onRadarEvent(taggedReply("A", 1, 1, 7))
+			first := nativePosition(1, 1, "A", 125, 52)
+			e.onPositionUpdate(first)
+			if e.positions.Get(125) == nil || len(e.siteFamilies.fixes[125]) != 1 {
+				t.Fatal("initial position was not accepted")
+			}
+
+			restoreProjected := rcclock.Set(rcclock.NewManual(time.Unix(1800000002+step, 0)))
+			defer restoreProjected()
+			meta := *first.Provenance
+			meta.FamilyWallTS = &first.TS
+			meta.Revision = 2
+			meta.ExpiresAt += float64(step)
+			projection := *first
+			projection.TS += float64(step)
+			projection.Provenance = &meta // same native sample; new wire revision
+			e.onPositionUpdate(&projection)
+
+			updated := e.positions.Get(125)
+			if updated == nil || updated.TS.Unix() != 1800000000+step ||
+				len(e.siteFamilies.fixes[125]) != 1 || e.siteFamilies.fixes[125][0].ts != 1800000000 {
+				t.Fatalf("step %v: current=%+v historical=%+v", step, updated, e.siteFamilies.fixes[125])
+			}
+
+			// A genuinely newer native fix has a distinct stable family time
+			// even when the new current wall timestamp is behind the old fix.
+			restoreNext := rcclock.Set(rcclock.NewManual(time.Unix(1800000008+step, 0)))
+			defer restoreNext()
+			newSample := nativePosition(3, 1, "A", 125, 53)
+			historyTS := float64(1800000006)
+			ticks := *meta.Ticks + 6*12000000
+			newSample.Provenance.Ticks = &ticks
+			newSample.Provenance.FamilyWallTS = &historyTS
+			newSample.TS += float64(6 + step)
+			newSample.Provenance.ExpiresAt = newSample.TS + 15
+			e.onPositionUpdate(newSample)
+			history := e.siteFamilies.fixes[125]
+			if pos := e.positions.Get(125); pos == nil || pos.Lat != 53 ||
+				len(history) != 2 || history[1].ts != historyTS || history[1].lat != 53 {
+				t.Fatalf("step %v: newer native fix current=%+v historical=%+v", step, pos, history)
+			}
+			bad := *newSample.Provenance
+			invalid := math.Inf(1)
+			bad.Revision++
+			bad.FamilyWallTS = &invalid
+			newSample.Provenance = &bad
+			newSample.Lat = 54
+			e.onPositionUpdate(newSample)
+			if pos := e.positions.Get(125); pos == nil || pos.Lat != 54 ||
+				len(e.siteFamilies.fixes[125]) != 2 {
+				t.Fatal("invalid optional historical coordinate must not affect current authority or history")
+			}
+		}()
+	}
+}

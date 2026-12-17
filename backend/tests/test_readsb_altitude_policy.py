@@ -27,7 +27,9 @@ def receiver(monkeypatch):
     monkeypatch.setattr(state.config, "POS_FRESH_S", 15)
     monkeypatch.setattr(state.config, "ALT_FRESH_S", 20)
     clock = [100.0]
+    # Receipt stamps below share the process monotonic timeline.
     monkeypatch.setattr(state.time, "time", lambda: clock[0])
+    monkeypatch.setattr(state.time, "monotonic", lambda: 400 + clock[0])
     return state.AircraftState(), clock
 
 
@@ -69,7 +71,7 @@ def test_readsb_seen_only_updates_aircraft_timestamp(receiver):
 
 
 def beast(now):
-    return dict(raw=DIRECT, signal=50, timestamp=120, received_wall=now, received_mono=1)
+    return dict(raw=DIRECT, signal=50, timestamp=120, received_wall=now, received_mono=400+now)
 
 
 def test_hybrid_altitude_ownership_and_fallback(receiver, monkeypatch):
