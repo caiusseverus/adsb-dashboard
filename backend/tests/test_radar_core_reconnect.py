@@ -55,6 +55,9 @@ def test_automatic_reconnect_discards_backlog_but_keeps_ready_traffic(monkeypatc
 
     monkeypatch.setattr(socket, "socket", dial)
     client = RadarCoreClient("/unused", reconnect_delay_s=0.01)
+    capacity = 3
+    stale_offered = 5
+    client._send_queue.maxsize = capacity
     set_connected = client._connected.set
 
     def on_connected():
@@ -78,25 +81,48 @@ def test_automatic_reconnect_discards_backlog_but_keeps_ready_traffic(monkeypatc
         read_until(first, lambda m: m["t"] == P.MSG_SNAPSHOT_REQ)
         peer1.shutdown(socket.SHUT_RDWR)
         eventually(lambda: not client.is_connected())
-        client.send_radar_events([native_reply(addr, 0) for addr in (1, 2, 3)])
+        client.send_radar_events([native_reply(addr, 0) for addr in range(1, stale_offered + 1)])
+        offline = client.stats()
+        assert offline["radar_events_seen_total"] == stale_offered
+        assert offline["radar_events_queued_total"] == offline["event_queue_depth_current"] == capacity
+        assert offline["radar_events_dropped_total"] == stale_offered - capacity
+        assert client._outstanding_events() == capacity
         now = time.time()
         client.send_position_update(1, 51, 0, None, now, provenance={
             "source": "readsb_adsb", "time_basis": "seen_pos_estimate", "expires_at": now + 10,
         })
         allow_reconnect.set()
-        read_until(next_reader, lambda m: m["t"] == P.MSG_SNAPSHOT_REQ)
-        position = read_until(next_reader, lambda m: m["t"] == P.MSG_POSITION_UPDATE)
+        event_kinds = (P.MSG_RADAR_EVENT, P.MSG_RADAR_EVENT_BATCH)
+
+        def startup(message):
+            assert message["t"] not in (*event_kinds, P.MSG_POSITION_UPDATE)
+            return message["t"] == P.MSG_SNAPSHOT_REQ
+
+        def reseed(message):
+            assert message["t"] not in event_kinds
+            return message["t"] == P.MSG_POSITION_UPDATE
+
+        read_until(next_reader, startup)
+        position = read_until(next_reader, reseed)
         assert position["c"] == 11
         received = []
         while len(received) < 2:
-            batch = read_until(next_reader, lambda m: m["t"] in (P.MSG_RADAR_EVENT, P.MSG_RADAR_EVENT_BATCH))
+            batch = read_until(next_reader, lambda m: m["t"] in event_kinds)
             received.extend(batch["e"] if batch["t"] == P.MSG_RADAR_EVENT_BATCH else [batch])
         assert [m["c"] for m in received] == [11, 12]
         assert all(m["clock"]["epoch"] == 1 for m in received)
         eventually(lambda: client._outstanding_events() == 0)
         stats = client.stats()
-        assert stats["radar_events_sent_total"] == 2 and stats["radar_events_dropped_total"] == 3
+        assert stats["radar_events_seen_total"] == stale_offered + 2
+        assert stats["radar_events_queued_total"] == capacity + 2
+        assert stats["radar_events_sent_total"] == 2
+        assert stats["radar_events_dropped_total"] - offline["radar_events_dropped_total"] == capacity
+        assert stats["radar_events_dropped_total"] == stale_offered
+        assert stats["radar_events_seen_total"] == stats["radar_events_sent_total"] + stats["radar_events_dropped_total"]
         assert stats["radar_events_write_failed_total"] == 0 and stats["position_updates_dropped"] == 1
+        assert stats["send_queue_depth"] == 0
+        assert stats["event_queue_depth_max"] == capacity
+        assert stats["dropped_by_iid"] == {7: stale_offered}
     finally:
         client.stop()
         first.close()
