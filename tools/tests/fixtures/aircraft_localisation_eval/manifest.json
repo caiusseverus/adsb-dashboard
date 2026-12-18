@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic",
+  "clock": {
+    "receiver_session": "toy-session",
+    "source": "toy-clock",
+    "epoch": 0
+  },
+  "encounters": [
+    {
+      "id": "toy-1",
+      "start_us": 0,
+      "end_us": 8000000
+    },
+    {
+      "id": "toy-2",
+      "start_us": 10000000,
+      "end_us": 18000000
+    },
+    {
+      "id": "toy-3",
+      "start_us": 20000000,
+      "end_us": 28000000
+    },
+    {
+      "id": "toy-no-opportunities",
+      "start_us": 30000000,
+      "end_us": 38000000
+    }
+  ],
+  "opportunities": [
+    {
+      "id": "toy-o1",
+      "encounter": "toy-1",
+      "at_us": 1000000
+    },
+    {
+      "id": "toy-o2",
+      "encounter": "toy-1",
+      "at_us": 3000000
+    },
+    {
+      "id": "toy-o3",
+      "encounter": "toy-1",
+      "at_us": 7000000
+    },
+    {
+      "id": "toy-o4",
+      "encounter": "toy-2",
+      "at_us": 11000000
+    },
+    {
+      "id": "toy-o5",
+      "encounter": "toy-2",
+      "at_us": 13000000
+    },
+    {
+      "id": "toy-o6",
+      "encounter": "toy-2",
+      "at_us": 14000000
+    },
+    {
+      "id": "toy-o7",
+      "encounter": "toy-3",
+      "at_us": 22000000
+    },
+    {
+      "id": "toy-o8",
+      "encounter": "toy-3",
+      "at_us": 26000000
+    }
+  ]
+}
