@@ -911,3 +911,110 @@ def test_a_table_made_before_patterns_gains_them(db):  # noqa: F811
     assert tracks.on_fingerprint(fingerprint(**HISTOGRAM)) is True
     assert tracks.save(db.save_radar_tracks) == 1
     assert db.load_radar_tracks()[0]["pattern"] == '{"bins": [129, 130, 258], "counts": [700, 300, 200]}'
+
+
+def test_rolling_place_records_observed_medians_not_pin_moves_or_raw_fits(db, monkeypatch):
+    clock = [2000.0]
+    monkeypatch.setattr("radar.tracks.time.time", lambda: clock[0])
+    tracks = RadarTracks()
+    for i, north in enumerate((0, 2, 4, 6)):
+        clock[0] = 2000.0 + i
+        track = tracks.add(14, fit(WEST, 1000.0 + i, north_km=north))
+        if i < 2:
+            assert track.place_history == []
+    tracks.save(db.save_radar_tracks)
+    assert "place_history" not in tracks.snapshot()[0]
+    unpinned = tracks.detail(track.id)["rolling_place_history"]
+    assert [p["distance_km"] for p in unpinned] == [None, None]
+    assert [p["north_km"] for p in unpinned] == pytest.approx([-1, 0])
+    assert tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    pinned = tracks.detail(track.id)
+    assert [p["ts"] for p in pinned["rolling_place_history"]] == [2002, 2003]
+    assert [p["new_segment"] for p in pinned["rolling_place_history"]] == [True, False]
+    assert [p["distance_km"] for p in pinned["rolling_place_history"]] == pytest.approx([2, 3], abs=.01)
+    assert tracks.set_pin(track.id, Pin(WEST[1] + 3 / 111.2, WEST[2]))
+    revised = tracks.detail(track.id)["rolling_place_history"]
+    assert [p["ts"] for p in revised] == [2002, 2003]
+    assert [p["distance_km"] for p in revised] == pytest.approx([1, 0], abs=.01)
+    assert [p["north_km"] for p in revised] == pytest.approx([-1, 0])
+    assert [p["east_km"] for p in revised] == [0, 0]
+    tracks.save(db.save_radar_tracks)
+
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+    assert after.detail(track.id)["rolling_place_history"] == revised
+    clock[0] = 2050
+    after.add(14, fit(WEST, 1004.0, north_km=3))
+    # An identical rolling estimate can be directly observed after restart.
+    assert after.detail(track.id)["rolling_place_history"][-1] == {
+        "ts": 2050, "distance_km": pytest.approx(0), "new_segment": True,
+        "north_km": pytest.approx(0), "east_km": 0,
+    }
+    clock[0] = 2040
+    after.add(14, fit(WEST, 1005.0, north_km=3))
+    assert after.detail(track.id)["rolling_place_history"][-1]["new_segment"] is True
+
+
+def test_rolling_place_history_bounded_and_legacy_or_corrupt_data_not_backfilled(db, monkeypatch):
+    clock = [2000.0]
+    monkeypatch.setattr("radar.tracks.time.time", lambda: clock[0])
+    tracks = RadarTracks()
+    for i in range(300):
+        clock[0] = 2000.0 + i
+        track = tracks.add(14, fit(WEST, 1000.0 + i))
+    tracks.save(db.save_radar_tracks)
+    tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    assert len(tracks.detail(track.id)["rolling_place_history"]) == 256
+    assert tracks.detail(track.id)["rolling_place_history"][0]["ts"] == 2044.0
+    tracks.save(db.save_radar_tracks)
+    record = db.load_radar_tracks()[0]
+    del record["place_history"]
+    legacy = RadarTracks()
+    legacy.load([record])
+    assert legacy.detail(track.id)["rolling_place_history"] == []
+    record["place_history"] = '[[' + '9' * 400 + ',0,0,false]]'
+    legacy.load([record])
+    assert legacy.detail(track.id)["rolling_place_history"] == []
+
+
+def test_rolling_place_history_from_real_track_detail_route(db, monkeypatch):
+    import json
+    from fastapi import FastAPI
+    from radar import api
+
+    tracks = RadarTracks()
+    for i in range(3):
+        track = tracks.add(14, fit(WEST, 1000.0 + i))
+    tracks.save(db.save_radar_tracks)
+    monkeypatch.setattr(api, "_tracks", tracks)
+    app = FastAPI()
+    app.include_router(api.router)
+
+    async def get():
+        output = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            output.append(message)
+
+        await app({
+            "type": "http", "method": "GET", "scheme": "http", "path": f"/api/radar/tracks/{track.id}",
+            "query_string": b"", "headers": [], "server": ("test", 80),
+        }, receive, send)
+        assert output[0]["status"] == 200
+        return json.loads(output[1]["body"])
+
+    unpinned = asyncio.run(get())["rolling_place_history"]
+    assert len(unpinned) == 1
+    assert unpinned[0]["distance_km"] is None
+    assert unpinned[0]["east_km"] == unpinned[0]["north_km"] == 0
+    tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    current = asyncio.run(get())
+    rows = current["rolling_place_history"]
+    assert len(rows) == 1
+    assert rows[0]["ts"] > 1002.0
+    assert rows[0]["distance_km"] == 0.0
+    assert rows[0]["new_segment"] is True
+    assert "place_history" not in current

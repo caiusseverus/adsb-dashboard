@@ -9,6 +9,7 @@ import { describeEvent, formatEventTime } from '../utils/radarHistory'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { rollingPlacePoints, rollingPlaceBreaks, rollingPlaceTrail } from '../utils/radarRollingPlace'
 import { radarSignedOffsets } from '../utils/radarSignedOffsets'
 import { confidenceRows } from '../utils/radarConfidence'
 
@@ -88,7 +89,13 @@ function timeLabel(ts, spanS) {
 function FitScatter({ detail, ellipse }) {
   const size = 260
   const pad = 28
-  const half = scatterExtentKm(detail, AGREE_KM, ellipse)
+  const [showTrail, setShowTrail] = useState(false)
+  const trail = rollingPlaceTrail(detail)
+  const shown = showTrail ? trail : []
+  const breaks = rollingPlaceBreaks(shown)
+  const baselineHalf = scatterExtentKm(detail, AGREE_KM, ellipse)
+  const half = Math.max(baselineHalf, ...shown.map(point =>
+    1.15 * Math.max(Math.abs(point.east_km), Math.abs(point.north_km))))
   const scale = (size - 2 * pad) / (2 * half)
   const x = east => size / 2 + east * scale
   const y = north => size / 2 - north * scale
@@ -97,6 +104,10 @@ function FitScatter({ detail, ellipse }) {
   return (
     <figure className={styles.figure}>
       <figcaption>Recent fits, km from the {detail.relative_to === 'pin' ? 'pin' : 'fitted place'}</figcaption>
+      {trail.length > 0 && <label>
+        <input type="checkbox" checked={showTrail} onChange={event => setShowTrail(event.target.checked)} />
+        {' '}Show rolling place trail
+      </label>}
       <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={`${detail.recent.length} recent fits around the ${reference.toLowerCase()}`}>
         {ticks.map(value => (
           <g key={value}>
@@ -124,6 +135,10 @@ function FitScatter({ detail, ellipse }) {
             <title>{`Where about 9 in 10 of these fits land: ${ellipse.inside} of ${ellipse.total} inside.\nShaped by the bulk of the fits, so a stray one doesn't stretch it.\nThe spread of single fits, not how well their middle is known.`}</title>
           </polygon>
         )}
+        {shown.length > 0 && <path
+          d={shown.map((point, index) => `${breaks[index] ? 'M' : 'L'}${x(point.east_km).toFixed(1)},${y(point.north_km).toFixed(1)}`).join(' ')}
+          fill="none" stroke={PLACE} strokeOpacity={0.75} strokeWidth={1.5} strokeDasharray="4 2"
+        />}
         {detail.recent.map(fit => (
           <g key={fit.ts}>
             <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={4} fill={FIT} fillOpacity={0.75} stroke={INK.surface} strokeWidth={2} />
@@ -131,6 +146,11 @@ function FitScatter({ detail, ellipse }) {
               <title>{`${new Date(fit.ts * 1000).toLocaleString()}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts${describeEvidence(fit) ? `\n${describeEvidence(fit)}` : ''}`}</title>
             </circle>
           </g>
+        ))}
+        {shown.map((point, index) => (
+          <circle key={index} cx={x(point.east_km)} cy={y(point.north_km)} r={2.5} fill={PLACE}>
+            <title>{`Rolling fitted place observed ${new Date(point.ts * 1000).toLocaleString()}`}</title>
+          </circle>
         ))}
         <circle cx={x(detail.place_offset.east_km)} cy={y(detail.place_offset.north_km)} r={7} fill="none" stroke={PLACE} strokeWidth={2}>
           <title>Fitted place: the median of the recent fits</title>
@@ -147,6 +167,8 @@ function FitScatter({ detail, ellipse }) {
         <span><i style={{ background: FIT }} /> fit</span>
         <span><i style={{ border: `2px solid ${PLACE}` }} /> fitted place</span>
         {ellipse && <span><i style={{ border: `2px solid ${FIT}`, borderRadius: '50%' }} /> fit spread</span>}
+        {shown.length > 0 && <span><i style={{ borderTop: `2px dashed ${PLACE}` }} /> observed rolling place trail</span>}
+
         {detail.pin && <span><b style={{ color: INK.text }}>+</b> pin{half >= AGREE_KM ? `, dashed circle ${AGREE_KM} km` : ''}</span>}
       </div>
     </figure>
@@ -155,16 +177,18 @@ function FitScatter({ detail, ellipse }) {
 
 // One measure per fit over time. Hover a dot for its value. minSpan is the narrowest value range
 // drawn, so that ticks are never finer than format can label; the line breaks across long gaps.
-function FitHistory({ title, points, format, pointFormat = format, minSpan, zero = false, dotsOnly = false, references = [] }) {
+function FitHistory({ title, points, format, pointFormat = format, minSpan, zero = false, dotsOnly = false, references = [], rolling = [] }) {
   const width = 360
   const height = 150
   const pad = { left: 44, right: 10, top: 10, bottom: 22 }
-  if (points.length < (dotsOnly ? 1 : 2)) return null
-  const t0 = points[0].ts
-  const t1 = points[points.length - 1].ts
+  if (points.length + rolling.length < (dotsOnly ? 1 : 2)) return null
+  const times = [...points, ...rolling].map(point => point.ts)
+  const t0 = Math.min(...times)
+  const t1 = Math.max(...times)
   const values = points.map(point => point.value)
-  const { low, high } = historyScale([...values, ...references.map(line => line.value)], { zero, minSpan })
+  const { low, high } = historyScale([...values, ...rolling.map(point => point.value), ...references.map(line => line.value)], { zero, minSpan })
   const flat = points.length > 1 && values.every(value => value === values[0])
+    && rolling.every(point => point.value === rolling[0].value)
   const ticks = niceTicks(low, high, 3)
   const yMin = ticks[0]
   const yMax = ticks[ticks.length - 1]
@@ -173,6 +197,8 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
   const breaks = historyBreaks(points)
   const path = points.map((point, index) => `${breaks[index] ? 'M' : 'L'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
   const gaps = breaks.filter(Boolean).length - 1
+  const rollingBreaks = rollingPlaceBreaks(rolling)
+  const rollingPath = rolling.map((point, index) => `${rollingBreaks[index] ? 'M' : 'L'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
   return (
     <figure className={styles.figure}>
       <figcaption>
@@ -203,7 +229,25 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
             </circle>
           </g>
         ))}
+        {rolling.length > 0 && <>
+          <path d={rollingPath} fill="none" stroke={PLACE} strokeWidth={2} />
+          {rolling.map((point, index) => (
+            <circle key={index} cx={x(point.ts)} cy={y(point.value)} r={3} fill={PLACE}>
+              <title>{`Rolling fitted place observed at ${new Date(point.ts * 1000).toLocaleString()}: ${pointFormat(point.value)} from the current pin`}</title>
+            </circle>
+          ))}
+        </>}
       </svg>
+      {rolling.length > 0 && <>
+        <div className={styles.legend}>
+          <span><i style={{ background: FIT }} /> Individual fit distance</span>
+          <span><i style={{ background: PLACE }} /> Recorded rolling fitted-place distance</span>
+        </div>
+        <p className={styles.detailMuted}>
+          Both use the current pin. Orange starts when recording began; times are when the centre was observed.
+          Orange lines break across restarts, backward clock steps, changes in the fit models used, and gaps longer than two hours.
+        </p>
+      </>}
       {references.length > 0 && <div className={styles.legend}>{references.map(({ label, value, colour, dash }) => (
         <span key={label}>
           <svg width="14" height="8" aria-hidden="true"><line x1="0" x2="14" y1="4" y2="4" stroke={colour} strokeDasharray={dash} /></svg>
@@ -288,6 +332,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
   const ppmSpread = median(ppm.map(point => Math.abs(point.value)))
   const bursts = median(recent.map(fit => fit.bursts))
   const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
+  const rolling = rollingPlacePoints(detail)
   const pinCheck = detail.pin && describePinCheck(detail.pin)
   // The same spread as the map's and the KML's (from the fitted place), drawn around the pin.
   const spread = radarSpread(detail)
@@ -388,7 +433,8 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
         <FitScatter detail={detail} ellipse={ellipse} />
         <div>
           <FitHistory
-            title={`Each fit's distance from the ${reference}`}
+            title={rolling.length > 0 ? 'Fit and rolling fitted-place distance from the current pin' : `Each fit's distance from the ${reference}`}
+            rolling={rolling}
             points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
             format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
             minSpan={0.03}
