@@ -754,7 +754,8 @@ class StatsDB:
                     pin_lon     REAL,
                     pin_note    TEXT,
                     fingerprint TEXT,
-                    pattern     TEXT
+                    pattern     TEXT,
+                    place_history TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS radar_bearing_calibration (
@@ -800,6 +801,7 @@ class StatsDB:
                 "ALTER TABLE radar_tracks ADD COLUMN pin_note TEXT",
                 "ALTER TABLE radar_tracks ADD COLUMN fingerprint TEXT",
                 "ALTER TABLE radar_tracks ADD COLUMN pattern TEXT",
+                "ALTER TABLE radar_tracks ADD COLUMN place_history TEXT",
             ):
                 try:
                     conn.execute(stmt)
@@ -4363,7 +4365,7 @@ class StatsDB:
 
     _RADAR_TRACK_COLUMNS = (
         "iid", "number", "period_s", "lat", "lon", "spread_km", "fits", "first_seen", "last_seen", "recent_fits",
-        "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern",
+        "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern", "place_history",
     )
 
     def save_radar_tracks(self, rows: list[dict], dropped_ids: list[int]) -> list[int]:
@@ -4376,7 +4378,7 @@ class StatsDB:
             ids = []
             with self._connect() as conn:
                 for row in rows:
-                    values = [row[c] for c in columns]
+                    values = [row.get(c) if c == "place_history" else row[c] for c in columns]
                     if row["id"] is None:
                         ids.append(conn.execute(insert, values).lastrowid)
                     else:
