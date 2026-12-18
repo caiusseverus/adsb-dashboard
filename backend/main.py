@@ -3,7 +3,8 @@ import json
 import time
 import traceback
 import sys
-from collections import deque
+from collections import Counter, deque
+from dataclasses import dataclass
 try:
     import orjson as _orjson
     def _json_dumps(obj: dict) -> str:
@@ -206,7 +207,13 @@ if config.RADAR_CORE_ENABLED:
         }
 
     _radar_core_client.verified_model_configs = _go_startup_configs
-    code_models.radar_core_batch_sink = _radar_core_client.send_radar_events
+    # Keep the deployed worker wire contract until the Python and Go epoch
+    # consumers can change together. The decoder/staging diagnostics retain
+    # the native reference; the legacy worker must not receive a partial upgrade.
+    def _legacy_radar_batch_sink(events):
+        _radar_core_client.send_radar_events([event[:4] for event in events])
+
+    code_models.radar_core_batch_sink = _legacy_radar_batch_sink
 
 # Each connected WebSocket gets its own bounded send queue.
 # _push_updates enqueues the serialised payload and returns immediately;
@@ -240,6 +247,8 @@ _DECODE_SENTINEL = object()   # placed on queue to signal the decoder thread to 
 _decoder_thread: threading.Thread | None = None
 # Cumulative count of Beast/MLAT messages dropped due to full queue
 _msg_drops: int = 0
+_decoder_shutdown_drops: int = 0
+_QUEUE_SHUTDOWN_TIMEOUT_S = 2.0
 _receiver_client: BeastClient | None = None
 
 
@@ -254,7 +263,8 @@ def _receiver_runtime() -> dict:
     return {
         "queue_depth": _msg_queue.qsize() if beast else None,
         "queue_capacity": _MSG_QUEUE_MAX if beast else None,
-        "drops_total": _msg_drops if beast else None,
+        "drops_total": _msg_drops + _decoder_shutdown_drops if beast else None,
+        "shutdown_drops_total": _decoder_shutdown_drops if beast else None,
         "reconnects_total": max(0, client.connections - 1) if client else None,
         # Amortised processing time per frame across the most recent decoder batches.
         "decode_p95_ms": percentile([t * 1000 for t in timings], 95),
@@ -272,6 +282,10 @@ _radar_queue: queue.Queue = queue.Queue(maxsize=_RADAR_QUEUE_MAX)
 _RADAR_SENTINEL = object()
 _radar_thread: threading.Thread | None = None
 _radar_drops: int = 0
+_radar_offered_by_iid: Counter[int] = Counter()
+_radar_losses_by_reason: dict[str, Counter[int]] = {
+    reason: Counter() for reason in ("queue_full", "input_closed", "shutdown_discard")
+}
 _radar_input_lock = threading.Lock()
 _radar_input_closed = False
 _radar_queue_depth_samples: _deque[int] = _deque(maxlen=120)
@@ -473,7 +487,7 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
         "position_updates_pending": int(client_stats.get("position_updates_pending", 0)),
         "position_updates_pending_max": int(client_stats.get("position_updates_pending_max", 0)),
         "events_dropped_before_send": int(client_stats.get("events_dropped", 0)),
-        "event_losses": event_losses(_msg_drops, _radar_drops, client_stats),
+        "event_losses": _radar_event_loss_snapshot(client_stats),
         "worker_load": worker_load(client_stats),
         "sender_loop_errors": int(client_stats.get("sender_loop_errors", 0)),
         "go_frames_emitted": go_frames_emitted,
@@ -568,13 +582,43 @@ def _enqueue_radar_event(radar_event: tuple[int, int, str, float | None]) -> Non
     _enqueue_radar_events([radar_event])
 
 
-def _enqueue_radar_events(events: list[tuple[int, int, int | str, float | None]]) -> None:
-    global _radar_drops
+def _radar_event_loss_snapshot(client_stats: dict) -> dict:
     with _radar_input_lock:
+        summary = event_losses(_msg_drops + _decoder_shutdown_drops, _radar_drops, client_stats)
+        summary["decoder_shutdown_messages"] = _decoder_shutdown_drops
+        summary["observed_df11_by_iid"] = dict(_radar_offered_by_iid)
+        summary["radar_queue_losses_by_reason_iid"] = {
+            reason: dict(counts) for reason, counts in _radar_losses_by_reason.items()
+        }
+        return summary
+
+
+def _enqueue_radar_events(events: list[tuple[int, int, int | str, float | None]], *, observed_at=None) -> None:
+    global _radar_drops
+    # Activity describes validated observations, not successful delivery to Go.
+    try:
+        code_activity.add(events, observed_at=observed_at)
+    except Exception:
+        log.warning("Could not count observed replies per code", exc_info=True)
+    with _radar_input_lock:
+        _radar_offered_by_iid.update(event[1] for event in events)
         accepted = 0
+        reason = "input_closed" if _radar_input_closed else "queue_full"
         if not _radar_input_closed:
             _, accepted = put_events(_radar_queue, events)
-        _radar_drops += len(events) - accepted
+        lost = len(events) - accepted
+        if lost:
+            _radar_drops += lost
+            _radar_losses_by_reason[reason].update(event[1] for event in events[accepted:])
+
+
+def _discard_radar_on_shutdown(event) -> None:
+    global _radar_drops
+    if event is _RADAR_SENTINEL:
+        return
+    with _radar_input_lock:
+        _radar_drops += 1
+        _radar_losses_by_reason["shutdown_discard"][event[1]] += 1
 
 
 def _start_radar_processor() -> threading.Thread:
@@ -612,10 +656,6 @@ def _start_radar_processor() -> threading.Thread:
                 batch_fill_s = time.perf_counter() - t_batch_fill_start
                 t_process_start = time.perf_counter()
                 t_process_cpu_start = time.thread_time()
-                try:
-                    code_activity.add(batch)
-                except Exception:
-                    log.warning("radar-worker: could not count replies per code", exc_info=True)
                 try:
                     code_models.on_df11_batch(batch)
                 except Exception:
@@ -1482,52 +1522,108 @@ async def _seed_startup_state() -> None:
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
 
 
-def _stop_queue_worker(thread, inbox, sentinel, timeout=2.0) -> None:
-    """Producers must already be stopped. Share the deadline across put and join."""
+@dataclass(frozen=True, slots=True)
+class _QueueStopResult:
+    stopped: bool
+    discarded: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _IngestionStopResult:
+    decoder: _QueueStopResult
+    radar: _QueueStopResult
+
+    @property
+    def quiescent(self) -> bool:
+        return self.decoder.stopped and self.radar.stopped
+
+
+def _discard_queue_backlog(inbox, sentinel, on_discard, *, keep_sentinel: bool) -> int:
+    """Atomically discard queued work; retain a stop marker only for a live worker."""
+    with inbox.mutex:
+        previous_depth = inbox._qsize()
+        discarded = []
+        for _ in range(previous_depth):
+            item = inbox._get()
+            if item is not sentinel:
+                discarded.append(item)
+        if keep_sentinel:
+            inbox._put(sentinel)
+            inbox.not_empty.notify()
+        inbox.unfinished_tasks += int(keep_sentinel) - previous_depth
+        if not inbox.unfinished_tasks:
+            inbox.all_tasks_done.notify_all()
+        inbox.not_full.notify_all()
+    if on_discard is not None:
+        for item in discarded:
+            on_discard(item)
+    return len(discarded)
+
+
+def _stop_queue_worker(thread, inbox, sentinel, timeout=2.0, *, on_discard=None) -> _QueueStopResult:
+    """Drain in FIFO order if possible; abort queued work once the deadline expires."""
     if thread is None:
-        return
+        discarded = _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=False)
+        return _QueueStopResult(stopped=True, discarded=discarded)
     deadline = time.monotonic() + timeout
-    try:
-        inbox.put(sentinel, timeout=timeout)
-    except queue.Full:
-        # A stuck consumer must still see a stop marker if it recovers.
-        discarded = 0
-        while True:
-            try:
-                inbox.get_nowait()
-                discarded += 1
-            except queue.Empty:
-                break
-        log.error("Shutdown: %s discarded %d queued items", thread.name, discarded)
-        inbox.put_nowait(sentinel)
-    thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    discarded = 0
     if thread.is_alive():
-        log.error("Shutdown: %s still running at deadline, queue depth %d",
-                  thread.name, inbox.qsize())
+        try:
+            inbox.put(sentinel, timeout=timeout)
+        except queue.Full:
+            discarded += _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=True)
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    stopped = not thread.is_alive()
+    # A marker fitting in a partially full queue doesn't prove it drained.
+    # An unexpectedly dead worker can likewise leave orphaned items.
+    discarded += _discard_queue_backlog(inbox, sentinel, on_discard, keep_sentinel=not stopped)
+    if discarded:
+        log.error("Shutdown: %s discarded %d queued items", thread.name, discarded)
+    if not stopped:
+        log.error("Shutdown: %s still running at deadline; in-flight work is not accounted as a queue drop",
+                  thread.name)
+    return _QueueStopResult(stopped=stopped, discarded=discarded)
 
 
-def _stop_ingestion() -> None:
-    global _radar_input_closed
+def _stop_ingestion() -> _IngestionStopResult:
+    global _radar_input_closed, _decoder_shutdown_drops
     resume_decoder_for_shutdown()
-    _stop_queue_worker(_decoder_thread, _msg_queue, _DECODE_SENTINEL)
+    decoder = _stop_queue_worker(_decoder_thread, _msg_queue, _DECODE_SENTINEL, _QUEUE_SHUTDOWN_TIMEOUT_S)
+    _decoder_shutdown_drops += decoder.discarded
     # A decoder recovering after its deadline must never enqueue behind the sentinel.
     with _radar_input_lock:
         _radar_input_closed = True
-    _stop_queue_worker(_radar_thread, _radar_queue, _RADAR_SENTINEL)
+    radar = _stop_queue_worker(_radar_thread, _radar_queue, _RADAR_SENTINEL, _QUEUE_SHUTDOWN_TIMEOUT_S,
+                               on_discard=_discard_radar_on_shutdown)
     if _radar_core_client is not None:
         _radar_core_client.stop()
     if _radar_core_worker is not None:
         _radar_core_worker.stop()
+    return _IngestionStopResult(decoder, radar)
 
 
 async def _graceful_shutdown(bg_tasks: list) -> None:
-    """Cancel background tasks and flush all state to disk."""
+    """Cancel producers and persist final state only if ingestion is quiescent."""
     log.info("Shutdown: cancelling background tasks…")
+    event_recorder.stop_collecting()
     for t in bg_tasks:
         t.cancel()
     await asyncio.gather(*bg_tasks, return_exceptions=True)
 
-    await asyncio.to_thread(_stop_ingestion)
+    stopped = await asyncio.to_thread(_stop_ingestion)
+    if not stopped.quiescent:
+        log.error(
+            "Shutdown incomplete (decoder_stopped=%s, radar_stopped=%s, "
+            "decoder_queued_discarded=%d, radar_queued_discarded=%d); "
+            "skipping final live-state persistence",
+            stopped.decoder.stopped, stopped.radar.stopped,
+            stopped.decoder.discarded, stopped.radar.discarded,
+        )
+        # May finish writes from already collected, detached event records.
+        # Do not drain or snapshot the live state, even if the worker later
+        # recovers during cleanup.
+        await event_recorder.shutdown(drain_state=False)
+        return
 
     await event_recorder.shutdown()
 

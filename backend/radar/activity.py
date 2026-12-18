@@ -17,53 +17,63 @@ class CodeActivity:
         self._clock = clock
         self._started = clock()
         self._lock = threading.Lock()
-        self._minute = int(clock() // 60)
-        self._counts: dict[int, int] = defaultdict(int)
-        self._aircraft: dict[int, set[int]] = defaultdict(set)
-        self._past: list[tuple[int, dict[int, int], dict[int, set[int]]]] = []  # (minute, counts, aircraft)
-        self._last_heard: dict[int, float] = {}
+        self._buckets: dict[int, tuple[dict, dict, dict]] = {}
 
-    def add(self, events) -> None:
-        """Count a batch of (ticks, iid, icao_hex, signal) DF11 events. Code 0 is not a radar."""
+    def add(self, events, *, observed_at=None) -> None:
+        """Count validated replies independently of delivery; use observation wall time."""
         now = self._clock()
+        minute = int(now // 60)
+        oldest = minute - WINDOW_MIN
+        if observed_at is not None and len(events) != len(observed_at):
+            raise ValueError("DF11 event and observation time counts differ")
         with self._lock:
-            self._roll(int(now // 60))
-            counts, aircraft = self._counts, self._aircraft
-            for _ticks, iid, icao, _signal in events:
-                if iid:
-                    counts[iid] += 1
-                    aircraft[iid].add(icao)
-                    self._last_heard[iid] = now
+            self._prune(minute)
+            for i, event in enumerate(events):
+                iid, icao = event[1], event[2]
+                if not iid:
+                    continue
+                # A mapping estimate can be slightly ahead of wall time.
+                # Do not project future activity; old observations retain
+                # their original minute and cannot make a radar look fresh.
+                ts = min(now, observed_at[i]) if observed_at is not None else now
+                event_minute = int(ts // 60)
+                if event_minute < oldest:
+                    continue
+                self._started = min(self._started, ts)
+                bucket = self._buckets.get(event_minute)
+                if bucket is None:
+                    bucket = self._buckets[event_minute] = (defaultdict(int), defaultdict(set), {})
+                counts, aircraft, heard = bucket
+                counts[iid] += 1
+                aircraft[iid].add(icao)
+                heard[iid] = max(ts, heard.get(iid, ts))
 
-    def _roll(self, minute: int) -> None:
-        if minute == self._minute:
-            return
-        self._past = [entry for entry in self._past if entry[0] > minute - 1 - WINDOW_MIN]
-        if self._minute > minute - 1 - WINDOW_MIN:
-            self._past.append((self._minute, dict(self._counts), dict(self._aircraft)))
-        self._minute = minute
-        self._counts, self._aircraft = defaultdict(int), defaultdict(set)
+    def _prune(self, minute: int) -> None:
+        for key in list(self._buckets):
+            if not minute - WINDOW_MIN <= key <= minute:
+                del self._buckets[key]
 
     def summary(self) -> dict[int, dict]:
-        """Per code: replies per minute and distinct aircraft over the window, and when it was last heard."""
+        """Reply rate, distinct aircraft and most recent observation within the window."""
         now = self._clock()
+        minute = int(now // 60)
         with self._lock:
-            self._roll(int(now // 60))
-            past = [entry for entry in self._past if entry[0] >= self._minute - WINDOW_MIN]
-            # Whole minutes kept, plus the part of this one that has gone; less while just started.
+            self._prune(minute)
+            # Whole minutes kept, plus the part of this one that has gone.
             minutes = min(WINDOW_MIN * 60 + now % 60, now - self._started) / 60
             totals: dict[int, int] = defaultdict(int)
-            heard: dict[int, set] = defaultdict(set)
-            for _minute, counts, aircraft in [*past, (self._minute, self._counts, self._aircraft)]:
+            heard: dict[int, set[int]] = defaultdict(set)
+            latest: dict[int, float] = {}
+            for counts, aircraft, last in self._buckets.values():
                 for iid, n in counts.items():
                     totals[iid] += n
-                for iid, icaos in aircraft.items():
-                    heard[iid] |= icaos
+                    heard[iid] |= aircraft[iid]
+                    latest[iid] = max(last[iid], latest.get(iid, last[iid]))
             return {
                 iid: {
                     "replies_per_min": totals[iid] / minutes if minutes > 0 else None,
                     "aircraft": len(heard[iid]),
-                    "last_heard": self._last_heard.get(iid),
+                    "last_heard": latest[iid],
                 }
                 for iid in totals
             }
