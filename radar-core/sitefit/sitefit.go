@@ -295,6 +295,10 @@ func coarse(sweeps []Sweep) []candidate {
 				candidate{sum[1] / float64(len(sweeps)), lat, lon, -1})
 		}
 	}
+	return coarseStarts(all)
+}
+
+func coarseStarts(all []candidate) []candidate {
 	slices.SortFunc(all, func(a, b candidate) int {
 		switch {
 		case a.value < b.value:
@@ -308,10 +312,74 @@ func coarse(sweeps []Sweep) []candidate {
 	return all[:min(starts, len(all))]
 }
 
+// coarseWithHalves reuses each sweep's candidate-specific phases and medoid
+// scores for the full search and the corresponding chronological half. Sum
+// each group's terms in original sweep order; adding the two half sums would
+// change floating point rounding, tie order and potentially the chosen start.
+func coarseWithHalves(sweeps []Sweep) [3][]candidate {
+	half := len(sweeps) / 2
+	rlat, rlon := sweeps[0].Receiver()
+	if lat, lon := sweeps[half].Receiver(); rlat != lat || rlon != lon {
+		// Do not assume a common grid if a caller violates the input contract.
+		return [3][]candidate{coarse(sweeps), coarse(sweeps[:half]), coarse(sweeps[half:])}
+	}
+	lats := steps(rlat-halfLat, rlat+halfLat, gridKM/111.2)
+	lons := steps(rlon-halfLon, rlon+halfLon, gridKM/(111.2*math.Cos(rlat*math.Pi/180)))
+	counts := [3]float64{float64(len(sweeps)), float64(half), float64(len(sweeps) - half)}
+	var cw, ccw [maxAircraft]float64
+	scores := make([][3][2]float64, 0, len(lats)*len(lons))
+	for _, lat := range lats {
+		for _, lon := range lons {
+			at := newSite(lat, lon)
+			var sum [3][2]float64
+			group := 1
+			for i := range sweeps {
+				if i == half {
+					group = 2
+				}
+				s := &sweeps[i]
+				n := len(s.aircraft)
+				s.phases(at, cw[:n], ccw[:n])
+				_, a := medoid(cw[:n], s.period)
+				_, b := medoid(ccw[:n], s.period)
+				a /= float64(n)
+				b /= float64(n)
+				sum[0][0] += a
+				sum[0][1] += b
+				sum[group][0] += a
+				sum[group][1] += b
+			}
+			scores = append(scores, sum)
+		}
+	}
+
+	// Reuse one ranking buffer while retaining exactly the old insertion,
+	// sort and tie behaviour for every group.
+	ranked := make([]candidate, 0, 2*len(scores))
+	var out [3][]candidate
+	for group, n := range counts {
+		ranked = ranked[:0]
+		i := 0
+		for _, lat := range lats {
+			for _, lon := range lons {
+				s := scores[i][group]
+				ranked = append(ranked, candidate{s[0] / n, lat, lon, 1}, candidate{s[1] / n, lat, lon, -1})
+				i++
+			}
+		}
+		out[group] = slices.Clone(coarseStarts(ranked))
+	}
+	return out
+}
+
 // Solve fits one site to the sweeps: coarse grid, then local refinement.
 func Solve(sweeps []Sweep) Fit {
+	return solveStarts(sweeps, coarse(sweeps))
+}
+
+func solveStarts(sweeps []Sweep, candidates []candidate) Fit {
 	best := Fit{LossS: math.Inf(1)}
-	for _, c := range coarse(sweeps) {
+	for _, c := range candidates {
 		point, value := nelderMead(func(p [2]float64) float64 { return loss(sweeps, p[0], p[1], c.dir) },
 			[3][2]float64{{c.lat, c.lon}, {c.lat + 0.05, c.lon}, {c.lat, c.lon + 0.08}})
 		if value < best.LossS {
@@ -393,7 +461,12 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 		return Result{}, false
 	}
 	half := len(sweeps) / 2
-	r := Result{Fit: Solve(sweeps), FirstHalf: Solve(sweeps[:half]), SecondHalf: Solve(sweeps[half:])}
+	starts := coarseWithHalves(sweeps)
+	r := Result{
+		Fit:        solveStarts(sweeps, starts[0]),
+		FirstHalf:  solveStarts(sweeps[:half], starts[1]),
+		SecondHalf: solveStarts(sweeps[half:], starts[2]),
+	}
 	r.HalvesKM = DistanceKM(r.FirstHalf.Lat, r.FirstHalf.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon)
 	r.TimingShare = timingShare(sweeps, r.Fit)
 	rxLat, rxLon := sweeps[0].Receiver()
