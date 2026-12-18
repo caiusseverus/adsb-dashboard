@@ -1,5 +1,7 @@
 """Small deterministic contracts for configured replay output comparison."""
 import asyncio
+from collections import Counter
+import hashlib
 import json
 from io import BytesIO, StringIO
 from contextlib import redirect_stderr, redirect_stdout
@@ -11,10 +13,11 @@ import unittest
 from unittest.mock import patch
 
 from configured_radar_replay import (
-    ConfiguredSolver, claim_arm_environment, cli, compare_pair, compare_tracks, existing_sender_stream,
+    ConfiguredSolver, SnapshotTimeout, claim_arm_environment, cli, compare_pair, compare_tracks, existing_sender_stream,
     filter_tracks, fresh_arm_environment, require_running_connection, snapshot_is_fresh,
     suite, timestamp_paced_chunks,
 )
+from paired_beast_replay import loss_free_equal, observe_radar_batch
 from radar_replay_metrics import (
     WIRE_KINDS, ReplayPayloadCounts, worker_work, arm_order, compare_host_profiles, compare_settings, effective_settings, perf_summary, process_metrics, wire_observation,
 )
@@ -62,6 +65,8 @@ class ReplaySemanticRegression(unittest.TestCase):
             got = arm["solver"]
             got["effective_settings"].update(radar_diagnostics=diagnostics, frame_ready_enabled=diagnostics)
             got["tracks"] = filter_tracks([track()])
+            got["client_stats"]["radar_events_sent_total"] = 10
+            got["worker_full_snapshot"]["events_in"] = 10
             got["worker_work"] = {"version": 1, "ingress": 10, "accepted": 10, "clock_rejected": 0,
                                   "bursts": 4, "completed_lane_frames": 2}
             got["wire_payload_counts"] = {
@@ -73,6 +78,44 @@ class ReplaySemanticRegression(unittest.TestCase):
         args = SimpleNamespace(require_wire_output=[], pair_site_km=3, pair_period_fraction=.01,
                                diagnostics="on" if diagnostics else "off")
         return args, arms
+
+    def test_symmetric_worker_ingress_disagreement_is_not_certified(self):
+        for expected, reported, sender in ((100, 10, 100), (10, 100, 10), (None, 10, 10),
+                                          (10, 10, None), (10, 10, 11), (True, 1, True),
+                                          (10.0, 10, 10), (10, True, 10)):
+            with self.subTest(expected=expected, reported=reported, sender=sender):
+                args, arms = self.compared_arms()
+                for arm in arms:
+                    solver = arm["solver"]
+                    solver["worker_full_snapshot"]["events_in"] = expected
+                    solver["client_stats"]["radar_events_sent_total"] = sender
+                    solver["worker_work"].update(ingress=reported, accepted=reported)
+                result = compare_pair(arms, args)["semantic_comparability"]
+                self.assertFalse(result["comparable"])
+                self.assertIn("before_worker_ingress_mismatch", result["reasons"])
+                self.assertIn("after_worker_ingress_mismatch", result["reasons"])
+
+    def test_loss_free_joint_gate_requires_both_ordinary_queues_lossless(self):
+        basic = arm_record()
+        self.assertTrue(loss_free_equal([basic, basic]))
+        for name in ("frame_queue_drops", "radar_queue_drops"):
+            with self.subTest(name=name):
+                equal_loss = {**basic, name: 1}
+                self.assertFalse(loss_free_equal([equal_loss, equal_loss]))
+
+    def test_configured_observer_delegates_both_shapes_without_rewriting(self):
+        for batch in ([(100., 8, 123, None)], [(100., 8, 123, None, {"ticks": 1200})]):
+            forwarded = []
+            directed = Counter()
+            tagged = observe_radar_batch(batch, directed, hashlib.sha256(), forwarded.append)
+            self.assertEqual(directed, {"8": 1})
+            self.assertIs(forwarded[0], batch)
+            self.assertEqual(tagged, len(batch[0]) - 4)
+        self.assertEqual(observe_radar_batch(batch, Counter(), hashlib.sha256(), None), 1)
+        with self.assertRaises(ValueError):
+            observe_radar_batch([(100., 8, 123, None, {"ticks": 1199})],
+                                Counter(), hashlib.sha256(), forwarded.append)
+        self.assertEqual(len(forwarded), 1)
 
     def test_equal_serialization_does_not_hide_changed_or_missing_tracks(self):
         for mutate in (lambda b: b["tracks"].clear(), lambda b: b["tracks"][0].update(confirmed=False),
@@ -294,7 +337,7 @@ class MetricsTests(unittest.TestCase):
             args = SimpleNamespace(
                 before=root / "before", after=root / "after", receiver_file=receiver, mode="python",
                 rate=1, chunk=1, batch=1, settle=1, pair_period_fraction=.01, pair_site_km=12,
-                capacity=1, radar_capacity=1, timeout=1, drain_timeout=1,
+                capacity=1, radar_capacity=1, timeout=1, drain_timeout=1, final_snapshot_timeout=2,
                 pacing="receiver-tick", group_ms=10, runs=2, diagnostics="off", require_wire_output=["SITE_FIT"],
                 seed_tracks=seed_file, native_library=None,
             )
@@ -394,7 +437,7 @@ class ConfiguredReplayTests(unittest.TestCase):
 
     def test_fresh_snapshot_waits_for_exact_id_and_retries_the_cached_response(self):
         async def scenario():
-            solver = ConfiguredSolver(SimpleNamespace(drain_timeout=2))
+            solver = ConfiguredSolver(SimpleNamespace(drain_timeout=.01, final_snapshot_timeout=2))
             owner = asyncio.create_task(solver.fresh_full_snapshot())
             async def receive_command():
                 while solver.snapshot_mailbox.empty():
@@ -413,6 +456,25 @@ class ConfiguredReplayTests(unittest.TestCase):
             row, req_id = await owner
             self.assertEqual(req_id, 91)
             self.assertEqual(row["snapshot_generated_at"], 13)
+        asyncio.run(scenario())
+
+    def test_cached_only_responses_report_the_exact_timeout_stage(self):
+        async def scenario():
+            solver = ConfiguredSolver(SimpleNamespace(drain_timeout=.001, final_snapshot_timeout=.5))
+            owner = asyncio.create_task(solver.fresh_full_snapshot())
+            req_id = 1
+            while not owner.done():
+                if not solver.snapshot_mailbox.empty():
+                    request = solver.snapshot_mailbox.get_nowait()
+                    solver.full_by_request[req_id] = {"snapshot_scope": "all", "snapshot_cache_hit": True,
+                                                     "snapshot_stale": False, "snapshot_generated_at": 11}
+                    request.set_result((req_id, 10))
+                    req_id += 1
+                await asyncio.sleep(.005)
+            with self.assertRaises(SnapshotTimeout) as caught:
+                await owner
+            self.assertEqual(caught.exception.stage, "final_uncached")
+            self.assertGreater(req_id, 2)
         asyncio.run(scenario())
 
     def test_freshness_requires_worker_flags_and_generation_after_request(self):

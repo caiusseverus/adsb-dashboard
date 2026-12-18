@@ -36,6 +36,19 @@ class SocketUnavailable(PermissionError):
     """The named production transport cannot be exercised on this host."""
 
 
+_SNAPSHOT_TIMEOUT_STAGES = {
+    "startup", "final_request", "final_response", "final_uncached",
+}
+
+
+class SnapshotTimeout(TimeoutError):
+    def __init__(self, stage):
+        if stage not in _SNAPSHOT_TIMEOUT_STAGES:
+            raise ValueError("invalid snapshot stage")
+        self.stage = stage
+        super().__init__("snapshot deadline expired at " + stage)
+
+
 def wait_predicate(fn, seconds, description):
     async def poll():
         deadline = asyncio.get_running_loop().time() + seconds
@@ -278,9 +291,6 @@ class ConfiguredSolver:
             for chunk in iter(lambda: stream.read(self.args.chunk), b""):
                 yield chunk, None
 
-    def admit(self, events):
-        self.client.send_radar_events(events)
-
     async def start(self, main):
         self.main = main
         self.client = main._radar_core_client
@@ -358,7 +368,10 @@ class ConfiguredSolver:
             if self.process.poll() is not None:
                 raise RuntimeError("isolated Go worker exited before startup snapshot")
             return bool(self.full_by_request)
-        await wait_predicate(ready, self.args.drain_timeout, "no startup full Go snapshot")
+        try:
+            await wait_predicate(ready, self.args.drain_timeout, "no startup full Go snapshot")
+        except TimeoutError as exc:
+            raise SnapshotTimeout("startup") from exc
         self.tasks = [asyncio.create_task(main._radar_core_position_loop()),
                       asyncio.create_task(self.publish_radar_lists())]
 
@@ -404,7 +417,10 @@ class ConfiguredSolver:
         check_tasks()
         full, req_id = await self.fresh_full_snapshot()
         stats = await wait_predicate(drained, self.args.drain_timeout, "socket changed after final snapshot")
-        if full["events_in"] != stats["radar_events_sent_total"]:
+        observed_ingress = full.get("events_in")
+        observed_sent = stats.get("radar_events_sent_total")
+        if (type(observed_ingress) is not int or type(observed_sent) is not int
+                or observed_ingress < 0 or observed_ingress != observed_sent):
             raise RuntimeError("final Go ingress count disagrees with Python sender writes")
         outbound = {name: row["frames_total"] for name, row in stats["outbound_receive"].items()}
         # A missing counter means zero only on versions whose production
@@ -447,19 +463,27 @@ class ConfiguredSolver:
 
     async def fresh_full_snapshot(self):
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.args.drain_timeout
-        while loop.time() < deadline:
-            issued = Future()
-            self.snapshot_mailbox.put_nowait(issued)
-            # Shield the sender-owned future against timeout cancellation.
-            req_id, requested_at = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(issued)),
-                                                           max(0, deadline - loop.time()))
-            row = await wait_predicate(lambda: self.full_by_request.get(req_id),
-                                       max(0, deadline - loop.time()), "no exact full snapshot response")
-            if snapshot_is_fresh(row, requested_at):
-                return row, req_id
-            await asyncio.sleep(.3)
-        raise TimeoutError("worker only returned stale/cached full snapshots")
+        deadline = loop.time() + self.args.final_snapshot_timeout
+        stage = "final_request"
+        saw_unfresh = False
+        try:
+            while loop.time() < deadline:
+                issued = Future()
+                self.snapshot_mailbox.put_nowait(issued)
+                stage = "final_uncached" if saw_unfresh else "final_request"
+                req_id, requested_at = await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(issued)),
+                                                               max(0, deadline - loop.time()))
+                stage = "final_uncached" if saw_unfresh else "final_response"
+                row = await wait_predicate(lambda: self.full_by_request.get(req_id),
+                                           max(0, deadline - loop.time()), "no exact full snapshot response")
+                if snapshot_is_fresh(row, requested_at):
+                    return row, req_id
+                saw_unfresh = True
+                stage = "final_uncached"
+                await asyncio.sleep(min(.3, max(0, deadline - loop.time())))
+        except TimeoutError as exc:
+            raise SnapshotTimeout(stage) from exc
+        raise SnapshotTimeout(stage)
 
     async def close(self):
         for t in self.tasks:
@@ -502,7 +526,7 @@ async def arm(args):
 def snapshot_is_fresh(row, requested_at):
     generated = row.get("snapshot_generated_at")
     return (row.get("snapshot_scope") == "all" and row.get("snapshot_cache_hit") is False
-            and row.get("snapshot_stale") is False and isinstance(generated, (int, float))
+            and row.get("snapshot_stale") is False and type(generated) in (int, float)
             and math.isfinite(generated) and generated >= requested_at)
 
 
@@ -556,8 +580,13 @@ def semantic_comparability(a, b, report, diagnostics):
                     for side in ("before", "after")), "unexpected_diagnostic_frames")
     require(all(payloads[k]["state"] in ("equal", "not_exercised") for k in required_payloads),
             "wire_payload_cardinality")
-    for own in ("before", "after"):
+    for own, arm_data in (("before", a), ("after", b)):
         values = {k: row[own] for k, row in work.items()}
+        actual = arm_data.get("worker_full_snapshot", {}).get("events_in")
+        sent = arm_data.get("client_stats", {}).get("radar_events_sent_total")
+        require(type(actual) is int and type(sent) is int and actual >= 0
+                and values["ingress"] is not None and values["ingress"] == actual == sent,
+                own + "_worker_ingress_mismatch")
         require(values["ingress"] is not None and values["accepted"] is not None
                 and values["clock_rejected"] is not None
                 and values["ingress"] == values["accepted"] + values["clock_rejected"]
@@ -665,7 +694,7 @@ def suite(args):
         "ingestion_harness_sha256": digest_file(path.with_name("paired_beast_replay.py")),
         "metrics_harness_sha256": digest_file(path.with_name("radar_replay_metrics.py")),
         "settings": {key: getattr(args, key) for key in ("mode", "rate", "chunk", "batch", "settle",
-                                                        "pair_period_fraction", "pair_site_km", "capacity", "radar_capacity", "timeout", "drain_timeout",
+                                                        "pair_period_fraction", "pair_site_km", "capacity", "radar_capacity", "timeout", "drain_timeout", "final_snapshot_timeout",
                                                         "pacing", "group_ms", "runs", "diagnostics", "require_wire_output")},
         "seeded": args.seed_tracks is not None,
         "max_range_nm": 300, "diagnostic_radar_frames_enabled": args.diagnostics == "on",
@@ -748,14 +777,17 @@ def configured_arm_process(args, path, temp, checkout, worker, lat, lon, seed):
         env["LIBDECODE_PATH"] = str(args.native_library)
     command = [sys.executable, str(path), "--arm", "--checkout", str(checkout), "--binary", str(binary),
                "--capture", str(args.capture)]
-    for key in ("mode", "rate", "batch", "chunk", "timeout", "settle", "drain_timeout",
+    for key in ("mode", "rate", "batch", "chunk", "timeout", "settle", "drain_timeout", "final_snapshot_timeout",
                 "capacity", "radar_capacity", "pacing", "group_ms", "diagnostics"):
         command += ["--" + key.replace("_", "-"), str(getattr(args, key))]
     if seed:
         command += ["--seed-tracks", str(seed)]
     host_before = host_conditions()
     result = run_arm_subprocess(command, cwd=checkout / "backend", env=env,
-                                timeout=args.timeout + args.settle + 4 * args.drain_timeout + 30)
+                                timeout=args.timeout + args.settle + 3 * args.drain_timeout + args.final_snapshot_timeout + 30)
+    stage = result.get("_snapshot_timeout_stage")
+    if stage in _SNAPSHOT_TIMEOUT_STAGES:
+        raise SnapshotTimeout(stage)
     result.update(worker_sha256=worker_sha256, host_before=host_before, host_after=host_conditions())
     return result
 
@@ -775,6 +807,8 @@ def cli():
     p.add_argument("--radar-capacity", type=int, default=5000)
     p.add_argument("--timeout", type=float, default=1200)
     p.add_argument("--drain-timeout", type=float, default=15)
+    p.add_argument("--final-snapshot-timeout", type=float, default=45,
+                   help="uncached correlated full snapshot deadline, independent of sender drain (default: 45 s)")
     p.add_argument("--settle", type=float, default=12)
     p.add_argument("--runs", type=int, default=1, help="repeat pairs in fresh processes, alternating order")
     p.add_argument("--diagnostics", choices=("on", "off"), default="on",
@@ -792,7 +826,7 @@ def cli():
         p.error("FRAME_READY requires --diagnostics on")
     if not args.capture or min(args.rate, args.batch, args.chunk, args.group_ms, args.capacity, args.radar_capacity, args.runs) <= 0:
         p.error("capture and positive pacing/batch/queue settings required")
-    if not all(math.isfinite(i) and i > 0 for i in (args.timeout, args.drain_timeout)) or not math.isfinite(args.settle) or args.settle < 0:
+    if not all(math.isfinite(i) and i > 0 for i in (args.timeout, args.drain_timeout, args.final_snapshot_timeout)) or not math.isfinite(args.settle) or args.settle < 0:
         p.error("finite timeouts and nonnegative settling delay required")
     if args.arm:
         if not (args.checkout and args.binary):
@@ -805,7 +839,11 @@ def cli():
         # when a caller tries the internal entry manually.
         os.environ["PYTHON_DOTENV_DISABLED"] = "true"
         os.environ.pop("RADAR_CORE_REPLAY_CAPTURE_PATH", None)
-        result = asyncio.run(arm(args))
+        try:
+            result = asyncio.run(arm(args))
+        except SnapshotTimeout as exc:
+            # Only a fixed stage token can cross the private subprocess pipe.
+            result = {"_snapshot_timeout_stage": exc.stage}
     else:
         if not (args.before and args.after and args.receiver_file and
                 all(v is not None and math.isfinite(v) and v > 0 for v in (args.pair_site_km, args.pair_period_fraction))):
@@ -814,6 +852,8 @@ def cli():
             p.error("explicit native library required")
         try:
             result = suite(args)
+        except SnapshotTimeout as exc:
+            p.exit(2, f"Configured solver {exc}; no pair certified.\n")
         except SocketUnavailable:
             p.exit(2, "Configured solver replay requires Unix-socket permission; no run was certified.\n")
         except subprocess.CalledProcessError as exc:

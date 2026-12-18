@@ -72,7 +72,12 @@ does not certify.
   replay-only mailbox consumed by the normal sender thread. The observer
   matches the exact accepted response ID, refuses cached/stale results
   and requires the worker time to be at or after the request time on the
-  same host. The real Go full snapshot primarily provides counters; it is **not** a radar track table.
+  same host. The final capture uses a separate `--final-snapshot-timeout`
+  (45 seconds by default) because a startup request can prime the worker's
+  30-second full-snapshot cache. Sender drain keeps its own timeout.
+  Snapshot failures report the stage (startup, request, matching response,
+  or fresh uncached response) without printing the private path.
+  The real Go full snapshot primarily provides counters; it is **not** a radar track table.
   The complete current track table is assembled separately from the
   backend callbacks, held in a private subprocess pipe only, and matched
   without persisting or printing raw coordinates, aircraft IDs or pins.
