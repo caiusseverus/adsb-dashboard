@@ -1327,8 +1327,8 @@ async def _broadcast_loop() -> None:
             log.exception("_broadcast_loop: unhandled error in broadcast cycle — continuing")
 
 
-def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
-    """Return True when a live position is fresh, confident, and worth sending."""
+def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float | None = None) -> bool:
+    """Use the existing wall freshness policy and elapsed time for refresh."""
     global _radar_core_position_skipped
     if ac.get("lat") is None or ac.get("lon") is None:
         _radar_core_position_skipped += 1
@@ -1359,8 +1359,10 @@ def _should_forward_radar_core_position(ac: dict, now: float) -> bool:
     previous = _radar_core_position_last_sent.get(icao)
     if previous is None:
         return True
-    prev_lat, prev_lon, prev_alt, prev_sent_ts = previous
-    if now - prev_sent_ts >= _RADAR_CORE_POSITION_REFRESH_S:
+    prev_lat, prev_lon, prev_alt, prev_sent_mono = previous
+    if now_mono is None:
+        now_mono = time.monotonic()
+    if now_mono - prev_sent_mono >= _RADAR_CORE_POSITION_REFRESH_S:
         global _radar_core_position_forced_refresh
         _radar_core_position_forced_refresh += 1
         return True
@@ -1382,7 +1384,7 @@ async def _radar_core_position_loop() -> None:
         if _radar_core_client is None:
             continue
         try:
-            now = time.time()
+            now, now_mono = time.time(), time.monotonic()
             positions = state.get_positions_snapshot()
             active_icaos = {str(ac.get("icao")) for ac in positions if ac.get("icao")}
             for stale_icao in list(_radar_core_position_last_sent):
@@ -1390,7 +1392,7 @@ async def _radar_core_position_loop() -> None:
                     _radar_core_position_last_sent.pop(stale_icao, None)
 
             for ac in positions:
-                if not _should_forward_radar_core_position(ac, now):
+                if not _should_forward_radar_core_position(ac, now, now_mono=now_mono):
                     continue
                 try:
                     icao = str(ac["icao"])
@@ -1404,7 +1406,7 @@ async def _radar_core_position_loop() -> None:
                     continue
 
                 _radar_core_client.send_position_update(icao_int, lat, lon, alt_ft, ts)
-                _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now)
+                _radar_core_position_last_sent[icao] = (lat, lon, alt_ft, now_mono)
                 _radar_core_position_sent += 1
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
