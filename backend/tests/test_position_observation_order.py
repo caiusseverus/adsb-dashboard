@@ -31,7 +31,7 @@ def test_late_frame_cannot_evict_newer_unpaired_parity(monkeypatch):
     nd = dict(cpr_lat=10, cpr_lon=20, cpr_odd=0)
     state._apply_cpr(ac, 17, b"even", nd, False, None, 105, 5)
     state._apply_cpr(ac, 17, b"old", dict(nd, cpr_lat=0), True, None, 104, 4)
-    pair = ac._cpr_pairs[None, 17, 0]
+    pair = ac._cpr_pairs[None, 17, 0, False]
     assert not pair.surface
     assert pair.frames == [(10, 20, 105), None]
     assert pair.recent == [(b"even", 0, 105)]
@@ -88,9 +88,9 @@ def test_accepted_history_and_publication_are_batch_independent(monkeypatch):
     original = Second.position
     published = []
 
-    def record(second, ac, ts):
-        published.append((ac._position_sequence, ts))
-        original(second, ac, ts)
+    def record(second, ac, ts, *, sequence=None):
+        published.append((sequence, ts))
+        original(second, ac, ts, sequence=sequence)
 
     monkeypatch.setattr(Second, "position", record)
     for size in (1, 16, 128):
