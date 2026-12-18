@@ -128,10 +128,10 @@ def test_cpr_origin_is_committed_with_the_fix(receiver, cf, stream, origin):
 def test_returning_direct_fix_reseeds_after_origin_change(receiver):
     pos = dict(icao=ICAO, lat=52, lon=4, last_pos_ts=100, pos_confident=True)
     main._radar_core_position_last_sent[ICAO] = (52, 4, None, 100)
-    assert not main._should_forward_radar_core_position(dict(pos, position_origin="adsb"), 101)
-    assert not main._should_forward_radar_core_position(pos, 101)
+    assert not main._should_forward_radar_core_position(dict(pos, position_origin="adsb"), 101, now_mono=101)
+    assert not main._should_forward_radar_core_position(pos, 101, now_mono=101)
     assert main._radar_core_ineligible_origins == {"unknown": 1}
-    assert main._should_forward_radar_core_position(dict(pos, position_origin="adsb"), 102)
+    assert main._should_forward_radar_core_position(dict(pos, position_origin="adsb"), 102, now_mono=102)
     assert not main._should_forward_radar_core_position(
         dict(pos, position_origin="adsb"), 101 + state.config.POS_FRESH_S)
 
