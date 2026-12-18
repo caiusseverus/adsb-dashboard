@@ -61,6 +61,7 @@ class SearchStatus:
             "min_span_s": _number(message.get("ms", 0)),
             "free_cpu": None if not math.isfinite(free) or free < 0 else min(free, 1.0),
             "idle_factor": _number(message.get("if", 0)),
+            "fit_as_soon_as_eligible": message.get("fe") if type(message.get("fe")) is bool else None,
             "codes": {int(code["i"]): _code(code) for code in message.get("c") or []},
         }
         with self._lock:

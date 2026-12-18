@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import RadarFitScheduling from './RadarFitScheduling'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, splitCodes } from '../utils/codesTable'
@@ -18,7 +19,7 @@ function Badge({ tone, title, children }) {
 }
 
 export default function CodesPanel({ selectedIid, onSelectIid }) {
-  const { codes, search, failed } = useRadarCodes()
+  const { codes, search, fitScheduling, failed } = useRadarCodes()
   const { radars } = useRadarTracks()
   const [showFolded, setShowFolded] = useState(false)
   const { shown, folded } = splitCodes(codes, selectedIid)
@@ -37,11 +38,14 @@ export default function CodesPanel({ selectedIid, onSelectIid }) {
           </div>
         </div>
         {codes && (
-          <span className={pageStyles.cardSub} title="The radar search idles between pieces of work in step with how busy the machine is">
+          <span className={pageStyles.cardSub} title={search?.fit_as_soon_as_eligible === true
+            ? 'Worker last reported bypassing fit pacing; it still waits for eligible fresh input'
+            : 'The radar search idles between pieces of work in step with how busy the machine is'}>
             {codes.length} code{codes.length === 1 ? '' : 's'}{pace ? ` · ${pace}` : ''}
           </span>
         )}
       </div>
+      <RadarFitScheduling setting={fitScheduling} search={search} failed={failed} />
       {failed && <div className={pageStyles.empty} role="status">The codes could not be loaded. Trying again every 30 seconds.</div>}
       {codes == null ? (
         !failed && <div className={pageStyles.empty}>Loading…</div>

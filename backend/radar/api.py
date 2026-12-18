@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from threading import Lock
 from typing import Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from .codes import summarise_codes
 from .tracks import Pin
 
@@ -35,6 +36,34 @@ _code_activity: Optional["CodeActivity"] = None
 _search_status: Optional["SearchStatus"] = None
 _on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's copy of its radar's pin
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
+
+_fit_schedule_notify: Optional[Callable[[str, str], None]] = None
+_fit_schedule_lock = Lock()
+
+
+class FitSchedulingPayload(BaseModel):
+    enabled: StrictBool
+
+
+@router.get("/fit-scheduling")
+def get_fit_scheduling():
+    from db import stats_db
+
+    return {"enabled": stats_db.get_radar_fit_as_soon_as_eligible(), "configurable": _fit_schedule_notify is not None}
+
+
+@router.put("/fit-scheduling")
+def set_fit_scheduling(payload: FitSchedulingPayload):
+    from db import stats_db
+
+    if _fit_schedule_notify is None:
+        raise HTTPException(409, "radar worker disabled")
+    # Two concurrent requests must persist and enqueue in the same order.
+    with _fit_schedule_lock:
+        stats_db.set_radar_fit_as_soon_as_eligible(payload.enabled)
+        _fit_schedule_notify("FIT_AS_SOON_AS_ELIGIBLE", "true" if payload.enabled else "false")
+    return {"enabled": payload.enabled, "configurable": True}
+
 
 def register_radar_core_stats_provider(provider: Callable[[], dict]) -> None:
     """Injected by main.py so radar endpoints can include live radar-core stats."""
@@ -144,7 +173,15 @@ async def get_codes():
     search = _search_status.current() if _search_status is not None else None
     codes = (search or {}).get("codes", {})
     overall = None if search is None else {k: v for k, v in search.items() if k != "codes"}
-    return {"codes": summarise_codes(activity, radars, unresolvable, codes), "search": overall}
+    # Refresh every viewer with the shared codes poll; a preference read
+    # failure must not hide otherwise available radar status.
+    try:
+        fit_scheduling = await asyncio.to_thread(get_fit_scheduling)
+    except Exception:
+        log.warning("Radar fit scheduling preference unavailable", exc_info=True)
+        fit_scheduling = None
+    return {"codes": summarise_codes(activity, radars, unresolvable, codes), "search": overall,
+            "fit_scheduling": fit_scheduling}
 
 
 @router.put("/tracks/{track_id}/pin")
