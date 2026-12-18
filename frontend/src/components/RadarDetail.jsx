@@ -9,6 +9,7 @@ import { describeEvent, formatEventTime } from '../utils/radarHistory'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { radarSignedOffsets } from '../utils/radarSignedOffsets'
 import { confidenceRows } from '../utils/radarConfidence'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -154,14 +155,16 @@ function FitScatter({ detail, ellipse }) {
 
 // One measure per fit over time. Hover a dot for its value. minSpan is the narrowest value range
 // drawn, so that ticks are never finer than format can label; the line breaks across long gaps.
-function FitHistory({ title, points, format, pointFormat = format, minSpan, zero = false }) {
+function FitHistory({ title, points, format, pointFormat = format, minSpan, zero = false, dotsOnly = false, references = [] }) {
   const width = 360
   const height = 150
   const pad = { left: 44, right: 10, top: 10, bottom: 22 }
-  if (points.length < 2) return null
+  if (points.length < (dotsOnly ? 1 : 2)) return null
   const t0 = points[0].ts
   const t1 = points[points.length - 1].ts
-  const { low, high, flat } = historyScale(points.map(point => point.value), { zero, minSpan })
+  const values = points.map(point => point.value)
+  const { low, high } = historyScale([...values, ...references.map(line => line.value)], { zero, minSpan })
+  const flat = points.length > 1 && values.every(value => value === values[0])
   const ticks = niceTicks(low, high, 3)
   const yMin = ticks[0]
   const yMax = ticks[ticks.length - 1]
@@ -175,7 +178,7 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
       <figcaption>
         {title}
         {flat && <span className={styles.detailMuted}> · no measurable variation</span>}
-        {gaps > 0 && <span className={styles.detailMuted}>{` · line broken at ${gaps === 1 ? 'a gap' : `${gaps} gaps`} without fits`}</span>}
+        {!dotsOnly && gaps > 0 && <span className={styles.detailMuted}>{` · line broken at ${gaps === 1 ? 'a gap' : `${gaps} gaps`} without fits`}</span>}
       </figcaption>
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ maxWidth: width }} role="img" aria-label={title}>
         {ticks.map(value => (
@@ -186,9 +189,14 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
         ))}
         <text x={pad.left} y={height - 6} fill={INK.muted} fontSize="10">{timeLabel(t0, t1 - t0)}</text>
         <text x={width - pad.right} y={height - 6} fill={INK.muted} fontSize="10" textAnchor="end">{timeLabel(t1, t1 - t0)}</text>
-        <path d={path} fill="none" stroke={FIT} strokeWidth={2} strokeOpacity={0.5} />
-        {points.map(point => (
-          <g key={point.ts}>
+        {references.map(({ label, value, colour, dash }) => (
+          <line key={label} x1={pad.left} x2={width - pad.right} y1={y(value)} y2={y(value)} stroke={colour} strokeDasharray={dash}>
+            <title>{`${label}: ${pointFormat(value)} (snapshot)`}</title>
+          </line>
+        ))}
+        {!dotsOnly && <path d={path} fill="none" stroke={FIT} strokeWidth={2} strokeOpacity={0.5} />}
+        {points.map((point, index) => (
+          <g key={`${point.ts}:${index}`}>
             <circle cx={x(point.ts)} cy={y(point.value)} r={4} fill={FIT} stroke={INK.surface} strokeWidth={2} />
             <circle cx={x(point.ts)} cy={y(point.value)} r={9} fill="transparent">
               <title>{`${new Date(point.ts * 1000).toLocaleString()}\n${pointFormat(point.value)}`}</title>
@@ -196,7 +204,40 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
           </g>
         ))}
       </svg>
+      {references.length > 0 && <div className={styles.legend}>{references.map(({ label, value, colour, dash }) => (
+        <span key={label}>
+          <svg width="14" height="8" aria-hidden="true"><line x1="0" x2="14" y1="4" y2="4" stroke={colour} strokeDasharray={dash} /></svg>
+          {' '}{label}: {pointFormat(value)}
+        </span>
+      ))}</div>}
     </figure>
+  )
+}
+
+export function SignedFitHistory({ detail }) {
+  const series = radarSignedOffsets(detail)
+  if (!series) return null
+  const format = value => {
+    const rounded = Math.round(value * 1000)
+    return `${rounded > 0 ? '+' : ''}${rounded} m`
+  }
+  return (
+    <details>
+      <summary>Signed fit offsets from the pin</summary>
+      <p className={styles.detailMuted}>
+        Zero is the current pin on both charts. Positive means east or north; negative means west or south.
+        Dots are individual fits at their recorded times. Dashed lines show current estimates only.
+      </p>
+      <div className={styles.detailCharts}>
+        {series.map(({ axis, points, references }) => (
+          <div key={axis}>
+            {points.length > 0
+              ? <FitHistory title={`Signed ${axis} offset`} points={points} references={references} format={format} minSpan={0.03} zero dotsOnly />
+              : <p className={styles.detailMuted}>No signed {axis} observations available.</p>}
+          </div>
+        ))}
+      </div>
+    </details>
   )
 }
 
@@ -363,6 +404,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           />
         </div>
       </div>
+      <SignedFitHistory detail={detail} />
       <p className={styles.detailMuted}>
         Only usable fits reach this page. A gap means this radar had none then: no search ran, the search did not
         find it, or its fit was refused; the page cannot tell which. The pulse figures come from the bursts that fit
