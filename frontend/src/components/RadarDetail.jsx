@@ -188,6 +188,7 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
   const values = points.map(point => point.value)
   const { low, high } = historyScale([...values, ...rolling.map(point => point.value), ...references.map(line => line.value)], { zero, minSpan })
   const flat = points.length > 1 && values.every(value => value === values[0])
+    && rolling.every(point => point.value === rolling[0].value)
   const ticks = niceTicks(low, high, 3)
   const yMin = ticks[0]
   const yMax = ticks[ticks.length - 1]
