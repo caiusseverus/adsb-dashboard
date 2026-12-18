@@ -165,6 +165,7 @@ export function describeSearch(code, overall, now) {
 // The search as a whole: how much of the machine is free and how hard it works.
 export function describePace(search) {
   if (!search) return null
+  if (search.fit_as_soon_as_eligible === true) return 'Search last reported: fit pacing bypassed; CPU headroom not sampled'
   const share = 1 / (1 + search.idle_factor)
   const free = search.free_cpu == null ? 'free CPU unknown' : `${Math.round(search.free_cpu * 100)} % CPU free`
   return `Search: ${free}, working ${Math.round(share * 100)} % of the time`

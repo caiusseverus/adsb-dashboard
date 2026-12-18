@@ -3980,6 +3980,15 @@ class StatsDB:
             retain = config.BACKUP_RETAIN
         return path, retain
 
+    def get_radar_fit_as_soon_as_eligible(self) -> bool:
+        """Saved opt-in; a missing or invalid stored preference defaults off."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = ?", ("radar_fit_as_soon_as_eligible",)).fetchone()
+        return row is not None and row["value"] == "true"
+
+    def set_radar_fit_as_soon_as_eligible(self, enabled: bool) -> None:
+        self.set_notify_pref("radar_fit_as_soon_as_eligible", "true" if enabled else "false")
+
     def set_notify_pref(self, key: str, value: str) -> None:
         with self._connect() as conn:
             conn.execute(
