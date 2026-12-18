@@ -40,12 +40,10 @@ func (l *lastSearch) set(period float64, outcome string) {
 	l.outcomes = append(l.outcomes, outcome)
 }
 
-// enqueue queues a fit, counting it against its code.
-func (s *familyShadow) enqueue(job familyJob) {
+// enqueueLocked records work while the search generation is still current.
+func (s *familyShadow) enqueueLocked(job familyJob) {
 	s.queue = append(s.queue, job)
-	s.mu.Lock()
 	s.pending[job.iid]++
-	s.mu.Unlock()
 }
 
 // working notes the work the loop starts, a search or a fit; done notes it
@@ -62,13 +60,6 @@ func (s *familyShadow) done() {
 	s.mu.Unlock()
 }
 
-// searched records a code's new search and what it did with each period.
-func (s *familyShadow) searched(iid uint8, at time.Time, bursts int, periods []float64, outcomes []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.last[iid] = &lastSearch{at: at, bursts: bursts, periods: periods, outcomes: outcomes}
-}
-
 // fitted records what became of one fit: usable, not usable, same radar or
 // no fit. A fit split off another adds its period to the last search.
 func (s *familyShadow) fitted(job familyJob, outcome string) {
@@ -76,6 +67,9 @@ func (s *familyShadow) fitted(job familyJob, outcome string) {
 	defer s.mu.Unlock()
 	if s.pending[job.iid] > 0 {
 		s.pending[job.iid]--
+	}
+	if job.guarded && !s.currentLocked(job) {
+		return
 	}
 	if last := s.last[job.iid]; last != nil {
 		last.set(job.period, outcome)
@@ -86,6 +80,9 @@ func (s *familyShadow) fitted(job familyJob, outcome string) {
 func (s *familyShadow) pace(factor, free float64, known bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fitASAP {
+		return
+	}
 	s.idleFactor, s.freeCPU = factor, free
 	if !known {
 		s.freeCPU = -1
@@ -98,11 +95,11 @@ func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 	defer s.mu.Unlock()
 	msg := &protocol.SearchStatus{
 		MsgType: protocol.MsgSearchStatus, At: float64(now.UnixMilli()) / 1e3,
-		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor,
+		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor, FitASAP: s.fitASAP,
 	}
 	var due []uint8
 	for iid, state := range s.iids {
-		if state.ready(now) && !now.Before(state.nextDue) {
+		if s.dueLocked(state, now) {
 			due = append(due, iid)
 		}
 	}
@@ -121,7 +118,7 @@ func (s *familyShadow) status(now time.Time) *protocol.SearchStatus {
 			IID: iid, Bursts: uint32(len(state.bursts)), Settled: s.settled[iid],
 			Pending: uint16(min(s.pending[iid], math.MaxUint16)), DueS: state.nextDue.Sub(now).Seconds(),
 		}
-		if state.nextDue.IsZero() {
+		if state.nextDue.IsZero() || s.fitASAP {
 			code.DueS = 0
 		}
 		code.SpanS = state.spanS(now)

@@ -201,7 +201,9 @@ if config.RADAR_CORE_ENABLED:
         }
         # Until 15 Dec 2026 each code's verified period (IID_VERIFIED_MODEL, IID_BASE_PERIOD_S) and
         # beam origin (IID_FIT_ORIGIN) were sent too, to seed the worker's code-level sync.
-        return receiver | radar_lists.all()
+        return receiver | radar_lists.all() | {
+            "FIT_AS_SOON_AS_ELIGIBLE": "true" if stats_db.get_radar_fit_as_soon_as_eligible() else "false",
+        }
 
     _radar_core_client.verified_model_configs = _go_startup_configs
     code_models.radar_core_batch_sink = _radar_core_client.send_radar_events
@@ -1800,6 +1802,8 @@ radar_api._tracks = radar_tracks
 radar_api._radar_timing = radar_timing
 radar_api._on_pins_changed = _refresh_code_pins
 radar_api._code_activity = code_activity
+if _radar_core_client is not None:
+    radar_api._fit_schedule_notify = _radar_core_client.send_config_update
 radar_api._search_status = search_status
 radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()

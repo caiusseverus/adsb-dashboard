@@ -99,9 +99,10 @@ func soleMembers(bursts []sitefit.BurstTime, families []sitefit.Family) [][]int 
 
 // logSpacing learns and checks the patterns of one search's families.
 func (s *familyShadow) logSpacing(
-	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []bool,
+	scope familyJob, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []bool,
 	now time.Time,
 ) {
+	iid := scope.iid
 	started := time.Now()
 	record := spacingRecord{At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
 	gaps := make([]spacing.Gaps, len(kept))
@@ -138,7 +139,7 @@ func (s *familyShadow) logSpacing(
 
 	s.mu.Lock()
 	state := s.iids[iid]
-	if state == nil || state.generation != generation {
+	if state == nil || !s.currentLocked(scope) {
 		s.mu.Unlock()
 		return
 	}
@@ -169,11 +170,16 @@ func (s *familyShadow) logSpacing(
 	}
 	record.LookAlike = lookAlike(known)
 	s.sorter.learn(iid, state.radars)
-	s.mu.Unlock()
+	if !scope.guarded {
+		s.mu.Unlock()
+	}
 	if s.sendPrint != nil {
 		for _, fp := range prints {
 			s.sendPrint(fp)
 		}
+	}
+	if scope.guarded {
+		s.mu.Unlock()
 	}
 
 	for i := range patterns {
