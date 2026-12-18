@@ -8,6 +8,7 @@ handles position/EHS data; Beast TCP handles raw frames for MLAT/ACAS.
 
 import asyncio
 import logging
+import math
 import os
 import time
 from typing import TYPE_CHECKING
@@ -101,7 +102,11 @@ async def readsb_poller(state: "AircraftState") -> None:
                 # File-age watchdog using the 'now' field readsb writes
                 file_now = data.get("now")
                 wall_now  = time.time()
-                if file_now is not None:
+                source_timestamp_known = (
+                    isinstance(file_now, (int, float)) and not isinstance(file_now, bool)
+                    and math.isfinite(file_now) and file_now > 0
+                )
+                if source_timestamp_known:
                     staleness = wall_now - file_now
                     if staleness > _STALE_ERROR_S:
                         log.error(
@@ -115,14 +120,15 @@ async def readsb_poller(state: "AircraftState") -> None:
 
                 aircraft_list  = data.get("aircraft", [])
                 total_messages = data.get("messages", 0)
-                now            = file_now if file_now is not None else wall_now
+                now            = file_now if source_timestamp_known else wall_now
 
                 # Pass airspy df_counts if available for live DF type breakdown
                 latest_stats = readsb_stats.get_latest()
                 df_counts = latest_stats.get("airspy_df_counts") or None
 
                 await asyncio.to_thread(
-                    state.update_from_json, aircraft_list, now, total_messages, df_counts
+                    state.update_from_json, aircraft_list, now, total_messages, df_counts,
+                    source_timestamp_known=source_timestamp_known,
                 )
 
         except asyncio.CancelledError:

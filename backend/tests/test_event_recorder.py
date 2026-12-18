@@ -252,7 +252,7 @@ def test_ra_snippet_uses_fix_times_and_late_threat(recorder, monkeypatch):
 async def test_ra_sampler_without_clients(recorder, monkeypatch):
     now = time.time()
     calls = []
-    def snapshot():
+    def snapshot(*, lock_timeout=None):
         calls.append(now + len(calls))
         return [dict(icao="ABCDEF", last_pos_ts=calls[-1], pos_confident=True,
                      lat=51, lon=-1, altitude=5000)]
@@ -280,3 +280,104 @@ def test_readsb_omitted_emergency_clears_live_state(recorder, monkeypatch):
     live = state.get_aircraft_live("ABCDEF")
     assert live["squawk"] == "1200"
     assert live["emergency"] is None
+
+
+
+def clock_frame(state, payload, wall, receiver_second, *, epoch=0, df=17):
+    """Use real Mode-S bytes while controlling the receiver and wall clocks separately."""
+    import pyModeS as pms
+    from beast_clock import TICKS_PER_S
+    header = {17: "8DABCDEF", 21: "A8000000"}[df]
+    msg = header + payload
+    crc = pms.crc(msg + "000000") ^ (0 if df == 17 else 0xABCDEF)
+    state._decode(bytes.fromhex(msg + f"{crc:06X}"), 100, wall, receiver_second * TICKS_PER_S,
+                  timing_ref=(epoch, receiver_second * 1_000_000, receiver_second * TICKS_PER_S))
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_squawk_receiver_order_drives_confirmation_and_protects_live_event(recorder, monkeypatch, native):
+    import aircraft_state
+    if native and not aircraft_state._NATIVE_DECODE:
+        pytest.skip("Native decoder not installed")
+    monkeypatch.setattr(aircraft_state, "_NATIVE_DECODE", native)
+    s = recorder.state
+    emergency = "E12AAA00000000"
+    other_code = "E1008000000000"
+    clock_frame(s, emergency, 100, 10)
+    clock_frame(s, emergency, 99, 11)
+    row, = s.drain_event_updates(100)
+    assert (row["status"], row["observations"]) == ("pending", 2)
+    clock_frame(s, emergency, 99, 13)
+    for wall, tick in [(102, 9), (103, 13)]:
+        clock_frame(s, other_code, wall, tick)  # a late report, then an exact tick conflict
+    row, = s.drain_event_updates(103)
+    assert (row["status"], row["observations"], row["ts_last"]) == ("active", 3, 100)
+    assert s.get_aircraft_live("ABCDEF")["squawk"] == "7700"
+    clock_frame(s, other_code, 98, 14)
+    row, = s.drain_event_updates(104)
+    assert (row["status"], row["code_change_ts"]) == ("cleared", 100)
+    assert s.get_aircraft_live("ABCDEF")["squawk"] != "7700"
+
+
+def test_acas_late_termination_and_stage_change_cannot_replace_newer_advisory(recorder):
+    s = recorder.state
+    clock_frame(s, "E2C20000000000", 100, 10)
+    clock_frame(s, "E2C20000000000", 99, 12)
+    clock_frame(s, "E2E20000000000", 98, 13)
+    clock_frame(s, "E2000020000000", 102, 11)
+    clock_frame(s, "E2C20000000000", 103, 13)  # conflict at the same receiver tick
+    row, = s.drain_event_updates(104)
+    assert (row["status"], row["observations"]) == ("active", 3)
+    assert [stage["ra_description"] for stage in row["stages"]] == ["Climb", "Descend"]
+    clock_frame(s, "E2000020000000", 97, 14)
+    row, = s.drain_event_updates(104)
+    assert (row["status"], row["rat"], row["observations"]) == ("cleared", True, 4)
+    assert all(stage["ts"] == 100 for stage in row["stages"])
+
+
+def test_ap_advisory_reply_survives_remapping_after_confirmed_address(recorder):
+    s = recorder.state
+    clock_frame(s, "E1008000000000", 100, 10)
+    clock_frame(s, "30C20000000000", 98, 11, df=21)
+    clock_frame(s, "30C20000000000", 99, 12, df=21)
+    row, = s.drain_event_updates(100)
+    assert (row["status"], row["observations"], row["source"]) == ("active", 2, "BDS 3,0")
+
+
+
+def test_event_tracks_keep_distinct_receiver_fixes_through_wall_remap(recorder, monkeypatch):
+    import aircraft_state as state
+    from beast_clock import TICKS_PER_S
+
+    monkeypatch.setattr(time, "time", lambda: 1010)
+    receiver = recorder.state
+    ac = state.Aircraft("ABCDEF", pos_reliable_even=3, pos_reliable_odd=3)
+    receiver._aircraft[ac.icao] = ac
+    recorder.windows["remap"] = dict(kind="acas", icao=ac.icao, ts=1000, ts_last=1009)
+    for wall, tick, lat in [(1001, 10, 52.0), (998, 13, 52.001), (1001, 18, 52.002)]:
+        ref = (0, tick * 1_000_000, tick * TICKS_PER_S)
+        assert state._accept_adsb_position(ac, lat, 4, True, True, wall, ref[1], timing_ref=ref)
+        # Repeated recorder polls of the same selected fix must not result in
+        # additional rows. Persist immediately to exercise the per-event cursor.
+        recorder._sample_positions()
+        recorder._sample_positions()
+        recorder._save_tracks(1010)
+    assert [(t, lat) for t, lat, *_ in recorder.tracks[ac.icao]] == [
+        (1001, 52.0), (1004, 52.001), (1009, 52.002)
+    ]
+    with sqlite3.connect(config.DB_PATH) as conn:
+        rows = conn.execute("SELECT ts, lat FROM event_track_points ORDER BY ts").fetchall()
+    assert rows == [(1001, 52.0), (1004, 52.001), (1009, 52.002)]
+
+
+def test_hybrid_cached_squawk_does_not_replace_live_beast_code(recorder, monkeypatch):
+    monkeypatch.setattr(config, "INGEST_MODE", "hybrid")
+    s = recorder.state
+    clock_frame(s, "E12AAA00000000", 100, 10)
+    clock_frame(s, "E12AAA00000000", 99, 13)
+    s.update_from_json([{"hex": "ABCDEF", "squawk": "7000", "seen": 0}], 101, 1)
+    assert s.get_aircraft_live("ABCDEF")["squawk"] == "7700"
+    row, = s.drain_event_updates(101)
+    assert row["status"] == "active"
+    s.update_from_json([{"hex": "ABCDEF", "squawk": "7000", "seen": 0}], 161, 2)
+    assert s.get_aircraft_live("ABCDEF")["squawk"] == "7000"  # display fallback after live expiry

@@ -86,7 +86,7 @@ def test_delayed_network_acquires_cpr_pair_through_beast(receiver, second):
                                      for raw in pair])
     ac = receiver._aircraft["4D228B"]
     assert ac.mlat_fix_counts == {"A": 1, "B": 1}
-    assert ac._cpr_pairs["B", 18, 2].anchor[-1] == 1000 + second
+    assert ac._cpr_pairs["B", 18, 2, False].anchor[-1] == 1000 + second
     assert ac.mlat_source == "A" and ac.last_pos_ts == 1010
     assert ac._position_sequence == 1
 

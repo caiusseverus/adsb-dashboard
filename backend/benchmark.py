@@ -83,7 +83,8 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None, 
 
     radar_event_sink: optional callback; if provided, receives each predecoded
     DF11 radar event tuple so radar processing can be isolated from the main
-    decoder thread. The live batch sink receives integer ICAOs.
+    decoder thread. The live batch sink receives integer ICAOs and the
+    matching mapped observation times as its observed_at keyword.
     """
     if radar_batch_sink is not None and radar_event_sink is not None:
         raise ValueError("Choose one radar sink")
@@ -137,11 +138,14 @@ def make_pause_aware_decoder(msg_queue, state, sentinel, radar_event_sink=None, 
             if radar_batch_sink is None:
                 radar_events = state.process_messages_batch(batch)
             else:
-                radar_events = state.process_messages_batch(batch, integer_icao=True)
+                radar_observation_times = []
+                radar_events = state.process_messages_batch(
+                    batch, integer_icao=True, include_clock=True, radar_observation_times=radar_observation_times
+                )
             process_cpu_s = time.thread_time() - t_process_cpu_start
             process_wall_s = time.perf_counter() - t_process_start
             if radar_batch_sink is not None and radar_events:
-                radar_batch_sink(radar_events)
+                radar_batch_sink(radar_events, observed_at=radar_observation_times)
             elif radar_event_sink is not None:
                 for radar_event in radar_events:
                     radar_event_sink(radar_event)
