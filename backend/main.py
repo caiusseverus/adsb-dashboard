@@ -936,6 +936,19 @@ def _write_receiver_minutes() -> None:
             stats_db.write_readsb_stats(ts, stats)
 
 
+def _coverage_altitude(ac: dict) -> int | None:
+    """Allow readsb-validated cached altitude for coverage, without asserting its age."""
+    position_age = ac.get("last_pos_age")
+    if position_age is None or not 0 <= position_age <= config.POS_FRESH_S:
+        return None
+    altitude_age = ac.get("last_alt_age")
+    if ac.get("altitude_cached_readsb") or (
+        altitude_age is not None and 0 <= altitude_age <= config.ALT_FRESH_S
+    ):
+        return ac.get("altitude")
+    return None
+
+
 async def _db_writer() -> None:
     """Write completed minute stats to SQLite every minute; roll up at day boundary."""
     import time
@@ -980,10 +993,7 @@ async def _db_writer() -> None:
             now_ts = int(time.time())
             samples = (
                 (now_ts, ac["icao"], ac["bearing_deg"], ac["range_nm"],
-                 (ac.get("altitude")
-                  if ((ac.get("last_pos_age") is not None and ac.get("last_pos_age") <= config.POS_FRESH_S)
-                      and (ac.get("last_alt_age") is not None and ac.get("last_alt_age") <= config.ALT_FRESH_S))
-                  else None),
+                 _coverage_altitude(ac),
                  ac.get("signal_raw"),
                  int(_coverage_is_mlat(ac)))
                 for ac in snapshot.get("aircraft", [])
@@ -1373,11 +1383,8 @@ async def _hires_writer() -> None:
         samples = [
             (now_ts, ac["icao"],
              ac["bearing_deg"], ac["range_nm"],
-             # Same freshness gate as _db_writer — suppress stale altitude
-             (ac.get("altitude")
-              if ((ac.get("last_pos_age") is not None and ac.get("last_pos_age") <= config.POS_FRESH_S)
-                  and (ac.get("last_alt_age") is not None and ac.get("last_alt_age") <= config.ALT_FRESH_S))
-              else None),
+             # Same altitude policy as the database coverage writer
+             _coverage_altitude(ac),
              ac.get("military", False), ac.get("interesting", False),
              ac.get("type_code"), ac.get("type_category"), ac.get("operator"),
              _coverage_is_mlat(ac))
