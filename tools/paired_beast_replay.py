@@ -159,16 +159,13 @@ async def replay(args, solver=None):
         offered += len(frames)
         main._enqueue_frames(frames)
 
+    production_sink = main.code_models.radar_core_batch_sink if solver is not None else None
+    if solver is not None and not callable(production_sink):
+        raise RuntimeError("configured replay has no production radar batch sink")
+
     def radar_sink(events):
         nonlocal tagged
-        for arrival, iid, addr, _dbfs, *clock in events:
-            directed[str(iid)] += 1
-            update_reply_digest(reply_digest, arrival, iid, addr)
-            if clock:
-                assert clock[0]["ticks"] / 12 == arrival
-                tagged += 1
-        if solver is not None:
-            solver.admit(events)
+        tagged += observe_radar_batch(events, directed, reply_digest, production_sink)
 
     main.code_models.radar_core_batch_sink = radar_sink
     original_stage = main._enqueue_radar_events
@@ -287,6 +284,29 @@ def identify(checkout):
             "native_source_tree": git(checkout, "rev-parse", "HEAD:backend/native")}
 
 
+def observe_radar_batch(events, directed, reply_digest, production_sink):
+    """Observe either event shape, leaving conversion entirely to the checkout."""
+    tagged = 0
+    for arrival, iid, addr, _dbfs, *clock in events:
+        directed[str(iid)] += 1
+        update_reply_digest(reply_digest, arrival, iid, addr)
+        if clock:
+            if clock[0]["ticks"] / 12 != arrival:
+                raise ValueError("radar event native clock disagrees with the observation time")
+            tagged += 1
+    if production_sink is not None:
+        production_sink(events)
+    return tagged
+
+
+def loss_free_equal(runs):
+    return bool(runs) and all(
+        semantic(row) == semantic(runs[0])
+        and all(type(row.get(k)) is int and row[k] == 0 for k in ("frame_queue_drops", "radar_queue_drops"))
+        for row in runs
+    )
+
+
 def semantic(run):
     return {
         **{k: run[k] for k in (
@@ -384,7 +404,7 @@ def suite(args):
                                          } if overload_metric else None)})
         ordinary = [r for r in report["runs"] if not r["scenario"].startswith("overload")]
         jointly_equal = all(semantic(r) == semantic(ordinary[0]) for r in ordinary)
-        report["loss_free_joint_semantic_parity"] = jointly_equal
+        report["loss_free_joint_semantic_parity"] = loss_free_equal(ordinary)
         if not jointly_equal:
             report["unexpected_observations"].append("selected output differs across modes/pacing")
     return report
