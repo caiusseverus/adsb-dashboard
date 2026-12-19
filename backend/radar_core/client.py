@@ -530,38 +530,40 @@ class RadarCoreClient:
                 self._drop_connection(generation)
                 return None
 
-        sent = skipped = 0
-        for item in batch:
-            if len(item) > 6:
+        if not batch:
+            return 0
+
+        # Keep the same sequence of independently framed commands. One
+        # bounded write avoids up to 256 socket calls before the next DF11 batch.
+        try:
+            framed = [(item, P.frame_bytes(self._encode_item(item))) for item in batch]
+            with self._send_lock:
+                # Commit to the write only after encoding. A newer command
+                # or reset can supersede any tagged entry up to this point.
                 with self._pending_positions_lock:
-                    if self._position_reset_revision or item[1] in self._pending_positions:
-                        # A newer command supersedes this drained entry before
-                        # write. If already writing, one TCP sender preserves
-                        # order and Go rejects duplicate/reordered revisions.
-                        with self._stats_lock:
-                            self._position_updates_dropped += 1
-                        skipped += 1
-                        continue
-            try:
-                payload = self._encode_item(item)
-                if payload:
-                    with self._send_lock:
-                        P.write_frame(wfile, payload)
-                    if self._replay_capture is not None:
-                        self._replay_capture.record(item)
-                    with self._stats_lock:
-                        self._position_updates_sent += 1
-                    sent += 1
-            except Exception as e:
-                if not isinstance(e, (OSError, ValueError)):
-                    log.exception("RadarCoreClient: could not send a position")
-                with self._stats_lock:
-                    remaining = len(batch) - sent - skipped - 1
-                    self._position_updates_dropped += remaining + 1
-                    self._sender_loop_errors += 1
-                self._drop_connection(generation)
-                return None
-        return sent
+                    ready = [
+                        (item, frame) for item, frame in framed
+                        if len(item) == 6 or (
+                            not self._position_reset_revision and item[1] not in self._pending_positions
+                        )
+                    ]
+                P.write_all(wfile, b"".join(frame for _, frame in ready))
+        except Exception as e:
+            if not isinstance(e, (OSError, ValueError)):
+                log.exception("RadarCoreClient: could not send positions")
+            with self._stats_lock:
+                self._position_updates_dropped += len(batch)
+                self._sender_loop_errors += 1
+            self._drop_connection(generation)
+            return None
+
+        with self._stats_lock:
+            self._position_updates_sent += len(ready)
+            self._position_updates_dropped += len(batch) - len(ready)
+        if self._replay_capture is not None:
+            for item, _ in ready:
+                self._replay_capture.record(item)
+        return len(ready)
 
     def is_connected(self) -> bool:
         return self._connected.is_set()

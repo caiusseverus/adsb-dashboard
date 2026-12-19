@@ -241,3 +241,13 @@ class TestDispatchUnknown:
         payload = msgpack.packb({"t": 99, "x": "garbage"}, use_bin_type=True)
         with pytest.raises(ValueError, match="unknown message type 99"):
             P.dispatch(payload)
+
+
+@pytest.mark.parametrize("result", [0, None])
+def test_frame_write_rejects_stalled_stream(result):
+    class StalledStream:
+        def write(self, data):
+            return result
+
+    with pytest.raises(OSError, match="no progress"):
+        P.write_frame(StalledStream(), b"payload")
