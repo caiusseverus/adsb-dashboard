@@ -152,3 +152,10 @@ def test_restored_row_without_producer_epoch_keeps_wall_order(feed):
     poll(1002, 103)
     row, = s.drain_event_updates(1002)
     assert (row["event_key"], row["status"], row["next_squawk"]) == ("old", "cleared", "7000")
+
+
+def test_stale_row_and_duplicate_keep_emergency_label(feed):
+    _, poll = feed
+    poll(1001, 101, "7700", "general")
+    for row in (poll(931, 102, seen=6), poll(931, 102, code=None)):
+        assert (row["squawk"], row["emergency"]) == ("7700", "general")
