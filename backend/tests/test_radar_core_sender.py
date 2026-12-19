@@ -21,8 +21,11 @@ class _Wire(io.BytesIO):
         self._breaks_on = breaks_on
 
     def write(self, data):
-        if self._breaks_on is not None and len(data) > 4 and self._breaks_on(P.dispatch(bytes(data))):
-            raise OSError("broken pipe")
+        if self._breaks_on is not None:
+            wire = io.BytesIO(data)
+            while wire.tell() < len(data):
+                if self._breaks_on(P.dispatch(P.read_frame(wire))):
+                    raise OSError("broken pipe")
         return super().write(data)
 
     def messages(self):

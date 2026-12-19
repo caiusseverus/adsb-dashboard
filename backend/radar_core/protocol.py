@@ -53,12 +53,27 @@ class FrameTooLargeError(Exception):
     pass
 
 
-def write_frame(sock_or_file, payload: bytes) -> None:
-    """Write one length-prefixed frame."""
+def frame_bytes(payload: bytes) -> bytes:
+    """Return a length-prefixed frame, including when joining several writes."""
     if len(payload) > _MAX_FRAME_BYTES:
         raise FrameTooLargeError(f"payload {len(payload)} exceeds max {_MAX_FRAME_BYTES}")
-    sock_or_file.write(struct.pack(">I", len(payload)))
-    sock_or_file.write(payload)
+    return struct.pack(">I", len(payload)) + payload
+
+
+def write_frame(sock_or_file, payload: bytes) -> None:
+    """Write one length-prefixed frame."""
+    write_all(sock_or_file, frame_bytes(payload))
+
+
+def write_all(stream, data: bytes) -> None:
+    """A raw socket file may accept only a prefix of a framed write."""
+    while data:
+        written = stream.write(data)
+        if not written:
+            raise OSError("radar socket write made no progress")
+        if written == len(data):
+            return
+        data = memoryview(data)[written:]
 
 
 def read_frame(sock_or_file) -> bytes:

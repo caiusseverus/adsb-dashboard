@@ -51,17 +51,21 @@ def test_drained_old_position_is_superseded_before_its_write(monkeypatch):
     wire = io.BytesIO()
     send(client, 1)
     send(client, 2)
-    original = P.write_frame
+    original = P.frame_bytes
 
-    def write(wfile, payload):
-        original(wfile, payload)
-        if P.decode(payload).get("c") == 1:
-            client.withdraw_position(2)
+    def frame(payload):
+        # Withdraw even the first command while the last one is being framed.
+        if P.decode(payload).get("c") == 2:
+            client.withdraw_position(1)
+        return original(payload)
 
-    monkeypatch.setattr(P, "write_frame", write)
+    monkeypatch.setattr(P, "frame_bytes", frame)
     assert client._drain_pending_positions(wire, 1) == 1
     assert client._drain_pending_positions(wire, 1) == 1
-    assert [msg.get("k") for msg in frames(wire)] == [None, "POSITION_WITHDRAW_V1"]
+    current, withdrawal = frames(wire)
+    assert current["c"] == 2
+    assert withdrawal["k"] == "POSITION_WITHDRAW_V1"
+    assert withdrawal["v"]["c"] == 1
 
 
 def test_overflow_retires_worker_cache_and_reconnect_discards_old_queue(monkeypatch):
@@ -206,3 +210,54 @@ def test_native_cpr_preserves_ingress_receipt_and_receiver_clock_separately(monk
     receiver._timing_arrival_ref(1, None, 21.0)
     pos, = receiver.get_positions_snapshot(for_radar=True)
     assert pos["radar_position"] is None  # pre-restart coordinates are still a display fact
+
+
+def test_position_drain_combines_writes_and_preserves_frame_order():
+    class Wire(io.BytesIO):
+        writes = 0
+
+        def write(self, data):
+            self.writes += 1
+            return super().write(data)
+
+    client = RadarCoreClient("/unused")
+    wire = Wire()
+    for address in range(1, 128):
+        send(client, address)
+    client.withdraw_position(128)
+    assert client._drain_pending_positions(wire, 1) == 128
+    assert wire.writes == 1
+    messages = list(frames(wire))
+    assert [m["c"] for m in messages[:-1]] == list(range(1, 128))
+    assert messages[-1]["v"] == {"c": 128, "r": 128}
+    assert client.stats()["position_updates_sent"] == 128
+
+
+def test_position_drain_completes_short_writes():
+    class ShortWire(io.BytesIO):
+        def write(self, data):
+            return super().write(data[:19])
+
+    client = RadarCoreClient("/unused")
+    wire = ShortWire()
+    send(client, 1)
+    send(client, 2)
+    assert client._drain_pending_positions(wire, 1) == 2
+    assert [m["c"] for m in frames(wire)] == [1, 2]
+
+
+def test_position_drain_failed_write_accounts_for_entire_batch(monkeypatch):
+    class BrokenWire:
+        def write(self, data):
+            raise BrokenPipeError
+
+    client = RadarCoreClient("/unused")
+    disconnected = []
+    monkeypatch.setattr(client, "_drop_connection", disconnected.append)
+    send(client, 1)
+    send(client, 2)
+    assert client._drain_pending_positions(BrokenWire(), 9) is None
+    assert disconnected == [9]
+    stats = client.stats()
+    assert stats["position_updates_sent"] == 0
+    assert stats["position_updates_dropped"] == 2
