@@ -1,3 +1,4 @@
+import RadarPositionComparison from './RadarPositionComparison'
 import { useEffect, useRef, useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
@@ -450,6 +451,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           />
         </div>
       </div>
+      <RadarPositionComparison radarId={radarId} pin={detail.pin} fits={detail.fits} />
       <SignedFitHistory detail={detail} />
       <p className={styles.detailMuted}>
         Only usable fits reach this page. A gap means this radar had none then: no search ran, the search did not
