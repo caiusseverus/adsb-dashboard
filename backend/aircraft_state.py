@@ -3806,7 +3806,10 @@ class AircraftState:
             # independently timestamped advisories. Hybrid uses Beast for events.
             squawk = ac_data.get("squawk")
             emergency = ac_data.get("emergency")
-            publish_emergency = fresh_json or emergency is not None
+            publish_emergency = (
+                squawk_snapshot and 0 <= now - seen_ts <= 5
+                if config.INGEST_MODE == "readsb" else emergency is not None
+            )
             if fresh_json and 0 <= now - seen_ts <= 5:
                 if squawk and (squawk != ac.squawk or emergency != ac.readsb_emergency):
                     # Only a dated producer snapshot with a fresh aircraft row
