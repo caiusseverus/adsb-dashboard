@@ -168,3 +168,39 @@ async def test_position_loop_uses_elapsed_refresh_with_real_sender(rig, monkeypa
     with pytest.raises(asyncio.CancelledError):
         await main._radar_core_position_loop()
     assert [message["ts"] for message in out] == [BASE - 1, BASE - 116]
+
+
+@pytest.mark.parametrize("expiry", [15, 30])
+@pytest.mark.parametrize("kind", TYPES)
+def test_source_expiry_refresh_and_single_withdrawal(rig, monkeypatch, expiry, kind):
+    """Repeated scans never give an unchanged coordinate a new measurement time."""
+    client, clock = rig
+    monkeypatch.setattr(main.config, "POS_FRESH_S", float(expiry))
+    fix = position(kind, BASE)
+    at_second = {}
+    for age in (0, 5, 15, 16, 30, 31, 32):
+        clock[:] = [BASE + age, 30.0 + age]
+        at_second[age] = publish(client, clock, fix)
+
+    # The boundary is inclusive. With 30 s, no ordinary refresh is due at 16.
+    upserts = (0, 5, 15) if expiry == 15 else (0, 5, 15, 30)
+    for age in upserts:
+        msg, = at_second[age]
+        assert (msg["t"], msg["c"], msg["ts"], msg["pos"]["expires_at"]) == (
+            P.MSG_POSITION_UPDATE, 1, BASE, BASE + expiry
+        )
+    withdraw, = at_second[expiry + 1]
+    assert withdraw["k"] == "POSITION_WITHDRAW_V1"
+    assert withdraw["v"]["c"] == 1
+    assert all(not rows for age, rows in at_second.items()
+               if age not in (*upserts, expiry + 1))
+
+    # An actual new measurement after withdrawal can be admitted immediately.
+    clock[:] = [BASE + 33, 63.0]
+    fresh = position(kind, BASE + 33)
+    if kind == "native":
+        fresh["radar_position"]["ticks"] += 33 * 12_000_000
+    msg, = publish(client, clock, fresh)
+    assert msg["t"] == P.MSG_POSITION_UPDATE
+    assert msg["ts"] == BASE + 33
+    assert msg["pos"]["expires_at"] == BASE + 33 + expiry
