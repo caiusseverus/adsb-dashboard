@@ -119,11 +119,22 @@ class EventState:
             return False
         return True
 
-    def squawk(self, ac, code, now, source, emergency=None, *, timing_ref: TimingRef | None = None):
+    def squawk(self, ac, code, now, source, emergency=None, *,
+               timing_ref: TimingRef | None = None, readsb_epoch: int | None = None) -> bool:
+        """Apply an ordered report and return whether it was accepted."""
         self.last_squawk_ts = max(now, self.last_squawk_ts or now)
         self.counters["squawk_reports"] += 1
-        if not self._is_ordered(ac, "squawk", now, timing_ref):
-            return
+        # Two readsb snapshot walls are comparable only within the same
+        # producer epoch. The ordered intake has already verified the change.
+        # Beast, restored rows and undated JSON retain their usual ordering.
+        prior_epoch = ac._readsb_squawk_epoch
+        if readsb_epoch is not None and prior_epoch is not None and readsb_epoch != prior_epoch:
+            if readsb_epoch < prior_epoch:
+                self.counters["duplicate_reports"] += 1
+                return False
+        elif not self._is_ordered(ac, "squawk", now, timing_ref):
+            return False
+        ac._readsb_squawk_epoch = readsb_epoch
         ac._event_reports["squawk"] = (now, timing_ref)
         previous = ac.squawk
         ac.squawk = code
@@ -134,7 +145,7 @@ class EventState:
             self._close(row, "cleared")
             row = None
         if code not in EMERGENCY:
-            return
+            return True
         self.counters["emergency_reports"] += 1
         row = self._observe(row, "squawk", ac, now, source, timing_ref)
         row["squawk"] = code
@@ -151,6 +162,7 @@ class EventState:
                 first_wall, first_ref = self._timing[row["event_key"]].first
                 if measurement_interval(timing_ref, first_ref, now - first_wall) >= 2:
                     self._confirm(row)
+        return True
 
     def advisory(self, ac, result, now, source, threat, *, timing_ref: TimingRef | None = None):
         self.last_acas_ts = max(now, self.last_acas_ts or now)
