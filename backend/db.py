@@ -22,6 +22,7 @@ from uuid import uuid4
 import config
 import enrichment as _enrichment
 from radar.models import RADAR_OPERATOR_FIELDS
+from radar import fit_comparison
 from signal_utils import raw_signal_to_dbfs
 
 log = logging.getLogger(__name__)
@@ -365,6 +366,7 @@ class StatsDB:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            fit_comparison.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -754,7 +756,8 @@ class StatsDB:
                     pin_lon     REAL,
                     pin_note    TEXT,
                     fingerprint TEXT,
-                    pattern     TEXT
+                    pattern     TEXT,
+                    place_history TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS radar_bearing_calibration (
@@ -800,6 +803,7 @@ class StatsDB:
                 "ALTER TABLE radar_tracks ADD COLUMN pin_note TEXT",
                 "ALTER TABLE radar_tracks ADD COLUMN fingerprint TEXT",
                 "ALTER TABLE radar_tracks ADD COLUMN pattern TEXT",
+                "ALTER TABLE radar_tracks ADD COLUMN place_history TEXT",
             ):
                 try:
                     conn.execute(stmt)
@@ -3978,6 +3982,15 @@ class StatsDB:
             retain = config.BACKUP_RETAIN
         return path, retain
 
+    def get_radar_fit_as_soon_as_eligible(self) -> bool:
+        """Saved opt-in; a missing or invalid stored preference defaults off."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = ?", ("radar_fit_as_soon_as_eligible",)).fetchone()
+        return row is not None and row["value"] == "true"
+
+    def set_radar_fit_as_soon_as_eligible(self, enabled: bool) -> None:
+        self.set_notify_pref("radar_fit_as_soon_as_eligible", "true" if enabled else "false")
+
     def set_notify_pref(self, key: str, value: str) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -4363,7 +4376,7 @@ class StatsDB:
 
     _RADAR_TRACK_COLUMNS = (
         "iid", "number", "period_s", "lat", "lon", "spread_km", "fits", "first_seen", "last_seen", "recent_fits",
-        "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern",
+        "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern", "place_history",
     )
 
     def save_radar_tracks(self, rows: list[dict], dropped_ids: list[int]) -> list[int]:
@@ -4376,15 +4389,27 @@ class StatsDB:
             ids = []
             with self._connect() as conn:
                 for row in rows:
-                    values = [row[c] for c in columns]
+                    values = [row.get(c) if c == "place_history" else row[c] for c in columns]
                     if row["id"] is None:
                         ids.append(conn.execute(insert, values).lastrowid)
                     else:
                         conn.execute(update, [*values, row["id"]])
                         ids.append(row["id"])
+                    fit_comparison.record(conn, ids[-1], row.get("comparison", ()))
                 conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
+                conn.executemany("DELETE FROM radar_fit_comparison WHERE track_id = ?", [(i,) for i in dropped_ids])
             return ids
-        return self._run_with_lock_retry("save_radar_tracks", _write)
+        ids = self._run_with_lock_retry("save_radar_tracks", _write)
+        # The authoritative save is complete. Expensive estimates run outside
+        # the transaction, and unfinished prefixes can resume on the next save.
+        try:
+            fit_comparison.advance(self._connect())
+        except Exception:
+            log.exception("Radar fit comparison deferred until the next save")
+        return ids
+
+    def radar_fit_comparison(self, track_id: int, hours: int, reference: tuple | None) -> dict:
+        return fit_comparison.history(self._connect(), track_id, hours, reference)
 
     def insert_radar_events(self, events: list[dict]) -> None:
         """Store radar change-history events (radar/history.py); detail is kept as JSON."""

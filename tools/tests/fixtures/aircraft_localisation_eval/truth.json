@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "manifest_sha256": "66b93eb8a89dddcde58637e47fc5dee4ec4b38c12c32df8901038b93a4839f76",
+  "clock": {
+    "receiver_session": "toy-session",
+    "source": "toy-clock",
+    "epoch": 0
+  },
+  "source": "independent_synthetic",
+  "rows": [
+    {
+      "opportunity_id": "toy-o1",
+      "at_us": 1000000,
+      "status": "position",
+      "lat": -0.1,
+      "lon": 179.97
+    },
+    {
+      "opportunity_id": "toy-o2",
+      "at_us": 3000000,
+      "status": "position",
+      "lat": 0.0,
+      "lon": 179.999
+    },
+    {
+      "opportunity_id": "toy-o3",
+      "at_us": 7000000,
+      "status": "position",
+      "lat": 0.0,
+      "lon": 179.999
+    },
+    {
+      "opportunity_id": "toy-o4",
+      "at_us": 11000000,
+      "status": "position",
+      "lat": 0.0,
+      "lon": -179.999
+    },
+    {
+      "opportunity_id": "toy-o5",
+      "at_us": 13000000,
+      "status": "unavailable",
+      "reason": "no_exact_sample"
+    },
+    {
+      "opportunity_id": "toy-o7",
+      "at_us": 22000000,
+      "status": "position",
+      "lat": 0.001,
+      "lon": 179.97
+    },
+    {
+      "opportunity_id": "toy-o8",
+      "at_us": 26000000,
+      "status": "unavailable",
+      "reason": "position_unusable"
+    }
+  ]
+}

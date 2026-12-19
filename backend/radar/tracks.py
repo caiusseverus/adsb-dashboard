@@ -237,6 +237,35 @@ class Pin(NamedTuple):
     note: str | None = None
 
 
+_KEPT_PLACE_OBSERVATIONS = 256
+
+
+def _load_place_history(text: str | None) -> list[tuple[float, float, float, bool]]:
+    """Read only bounded genuine observations; old databases start empty."""
+    if not isinstance(text, str) or len(text) > 32768:
+        return []
+    try:
+        rows = json.loads(text)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(rows, list):
+        return []
+    accepted = []
+    new_segment = True
+    for row in rows[-_KEPT_PLACE_OBSERVATIONS:]:
+        if not (
+            isinstance(row, list) and len(row) == 4 and type(row[3]) is bool
+            and all(type(value) in (float, int) for value in row[:3])
+            and 0 < row[0] <= 8.64e12 and abs(row[1]) <= 90 and abs(row[2]) <= 180
+        ):
+            new_segment = True
+            continue
+        ts, lat, lon, start = row
+        accepted.append((ts, lat, lon, new_segment or start))
+        new_segment = False
+    return accepted
+
+
 @dataclass(eq=False)
 class RadarTrack:
     iid: int
@@ -256,6 +285,10 @@ class RadarTrack:
     pattern: dict | None = None
     # Its sync, as the worker last sent it; in memory only, every 5 s.
     sync: dict | None = None
+    place_history: list[tuple[float, float, float, bool]] = field(default_factory=list)
+    _observed_place_models: frozenset[int] | None = field(default=None, init=False, repr=False)
+    # Drained only after a successful save. Never included in page or worker snapshots.
+    _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
 
     def current_sync(self, now: float) -> dict | None:
         """Its sync if the worker sent it lately, with its age."""
@@ -302,8 +335,27 @@ class RadarTrack:
         self.last_seen = fit.ts
         self.fits += 1
         self.recent = [*self.recent, fit][-_KEPT_FITS:]
+        used = self.used
+        if any(item is fit for item in used):
+            self._comparison.append((self.fits, _model(fit), fit.ts, fit.lat, fit.lon,
+                                     median(f.lat for f in used), median(f.lon for f in used)))
 
-    def to_row(self) -> dict:
+    def observe_place(self, now: float) -> None:
+        """Record the actual displayed rolling centre, without using the pin."""
+        if not self.confirmed or not math.isfinite(now) or not 0 < now <= 8.64e12:
+            return
+        lat, lon = self.site
+        if not abs(lat) <= 90 or not abs(lon) <= 180:
+            return
+        models = frozenset(_model(fit) for fit in self.used)
+        history = self.place_history
+        new_segment = (
+            not history or self._observed_place_models != models or now <= history[-1][0]
+        )
+        self.place_history = [*history, (now, lat, lon, new_segment)][-_KEPT_PLACE_OBSERVATIONS:]
+        self._observed_place_models = models
+
+    def to_row(self, *, include_place_history: bool = True) -> dict:
         lat, lon = self.site
         pin = self.pin or Pin(None, None)
         return {
@@ -313,11 +365,12 @@ class RadarTrack:
             "pin_lat": pin.lat, "pin_lon": pin.lon, "pin_note": pin.note,
             "fingerprint": None if self.fingerprint is None else json.dumps(self.fingerprint),
             "pattern": None if self.pattern is None else json.dumps(self.pattern),
+            **({"place_history": json.dumps(self.place_history)} if include_place_history else {}),
         }
 
     def page_row(self) -> dict:
         """``to_row`` without the saved pattern, which only the worker needs."""
-        row = self.to_row()
+        row = self.to_row(include_place_history=False)
         del row["pattern"]
         return row
 
@@ -329,6 +382,7 @@ class RadarTrack:
             pin=None if row["pin_lat"] is None else Pin(row["pin_lat"], row["pin_lon"], row["pin_note"]),
             fingerprint=_json_or_none(row.get("fingerprint")),
             pattern=_json_or_none(row.get("pattern")),
+            place_history=_load_place_history(row.get("place_history")),
         )
 
 
@@ -408,6 +462,7 @@ class RadarTracks:
                 "median_loss_s": track.median_loss_s, "sync": track.current_sync(time.time()),
             }
             recent = track.used
+            place_history = track.place_history
             set_aside = len(track.recent) - len(recent)
         del row["recent_fits"]
         # Recent fits of an older fit model, left out of its place and spread.
@@ -418,6 +473,14 @@ class RadarTracks:
         row["relative_to"] = "pin" if own.lat is not None else "place"
         row["place_offset"] = _offset_km(ref_lat, ref_lon, row["lat"], row["lon"])
         row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], recent)
+        row["rolling_place_history"] = [
+            {
+                "ts": ts, "new_segment": start,
+                "distance_km": None if row["pin"] is None else _distance_km(ref_lat, ref_lon, lat, lon),
+                **_offset_km(ref_lat, ref_lon, lat, lon),
+            }
+            for ts, lat, lon, start in place_history
+        ]
         row["recent"] = [
             {
                 "ts": fit.ts, "period_s": fit.period_s, "lat": fit.lat, "lon": fit.lon, "bursts": fit.bursts,
@@ -698,6 +761,7 @@ class RadarTracks:
                 track = RadarTrack(iid)
                 self._tracks.append(track)
             track.add(fit)
+            track.observe_place(time.time())
             self._take_held_prints(iid, fit.ts)
             if track.confirmed and track.number is None:
                 track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == iid), default=0)
@@ -741,7 +805,7 @@ class RadarTracks:
         with self._lock:
             tracks = [track for track in self._tracks if track in self._unsaved]
             dropped = self._dropped
-            rows = [track.to_row() for track in tracks]
+            rows = [dict(track.to_row(), comparison=track._comparison.copy()) for track in tracks]
             self._unsaved, self._dropped = set(), set()
         if not rows and not dropped:
             return 0
@@ -753,8 +817,9 @@ class RadarTracks:
                 self._dropped |= dropped
             raise
         with self._lock:
-            for track, row_id in zip(tracks, ids, strict=True):
+            for track, row_id, row in zip(tracks, ids, rows, strict=True):
                 track.id = row_id
+                del track._comparison[:len(row["comparison"])]
         return len(rows)
 
 

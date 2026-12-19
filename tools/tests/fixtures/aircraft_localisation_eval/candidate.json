@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "manifest_sha256": "66b93eb8a89dddcde58637e47fc5dee4ec4b38c12c32df8901038b93a4839f76",
+  "clock": {
+    "receiver_session": "toy-session",
+    "source": "toy-clock",
+    "epoch": 0
+  },
+  "target_positions": "withheld",
+  "rows": [
+    {
+      "opportunity_id": "toy-o1",
+      "at_us": 1000000,
+      "status": "no_fix",
+      "reason": "no_burst"
+    },
+    {
+      "opportunity_id": "toy-o2",
+      "at_us": 3000000,
+      "status": "fix",
+      "available_us": 3200000,
+      "lat": 0.0,
+      "lon": -179.999,
+      "physical_sites": [
+        "toy-physical-0",
+        "toy-physical-1"
+      ]
+    },
+    {
+      "opportunity_id": "toy-o3",
+      "at_us": 7000000,
+      "status": "fix",
+      "available_us": 7010000,
+      "lat": 0.001,
+      "lon": 179.999,
+      "physical_sites": [
+        "toy-physical-0",
+        "toy-physical-1",
+        "toy-physical-2"
+      ]
+    },
+    {
+      "opportunity_id": "toy-o4",
+      "at_us": 11000000,
+      "status": "fix",
+      "available_us": 11050000,
+      "lat": 0.0,
+      "lon": 179.999,
+      "physical_sites": [
+        "toy-physical-0",
+        "toy-physical-1"
+      ]
+    },
+    {
+      "opportunity_id": "toy-o5",
+      "at_us": 13000000,
+      "status": "fix",
+      "available_us": 13010000,
+      "lat": 0.0,
+      "lon": 179.96,
+      "physical_sites": [
+        "toy-physical-0",
+        "toy-physical-1",
+        "toy-physical-2"
+      ]
+    },
+    {
+      "opportunity_id": "toy-o6",
+      "at_us": 14000000,
+      "status": "no_fix",
+      "reason": "no_independent_attribution"
+    },
+    {
+      "opportunity_id": "toy-o8",
+      "at_us": 26000000,
+      "status": "no_fix",
+      "reason": "unsafe_sync"
+    }
+  ],
+  "candidate_build": "toy-fixed-synthetics",
+  "candidate_config_sha256": "7ad397589e5be567d40df7c1ce8da7de15d6942b49f455da6efedd5af5bd41e9"
+}

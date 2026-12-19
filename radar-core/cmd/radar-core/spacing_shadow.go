@@ -104,6 +104,11 @@ func (s *familyShadow) logSpacing(
 	iid uint8, generation uint64, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []*familyJob,
 	now time.Time,
 ) {
+	s.logSpacingForSearch(familyJob{iid: iid, generation: generation}, bursts, kept, families, queued, now)
+}
+
+func (s *familyShadow) logSpacingForSearch(scope familyJob, bursts []sitefit.BurstTime, kept []famBurst, families []sitefit.Family, queued []*familyJob, now time.Time) {
+	iid, generation := scope.iid, scope.generation
 	started := time.Now()
 	record := spacingRecord{Generation: generation, At: now.UTC(), Kind: "spacing", IID: iid, Bursts: len(bursts)}
 	gaps := make([]spacing.Gaps, len(kept))
@@ -143,7 +148,7 @@ func (s *familyShadow) logSpacing(
 
 	s.mu.Lock()
 	state := s.iids[iid]
-	if state == nil || state.generation != generation {
+	if !s.currentLocked(scope) {
 		s.mu.Unlock()
 		return
 	}
