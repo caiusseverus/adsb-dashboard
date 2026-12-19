@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime/debug"
 	"testing"
 	"time"
 
@@ -35,11 +36,21 @@ func TestFitASAPRealScheduler(t *testing.T) {
 		default:
 		}
 	}
+	// Race instrumentation slows the real solver. Keep the independent
+	// wake-up bound below identical in both builds.
+	fitTimeout := 45 * time.Second
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "-race" && setting.Value == "true" {
+				fitTimeout = 2 * time.Minute
+			}
+		}
+	}
 	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() { defer close(stopped); s.run(stop) }()
 	select {
 	case <-completed:
-	case <-time.After(45 * time.Second):
+	case <-time.After(fitTimeout):
 		close(stop)
 		<-stopped
 		t.Fatalf("wire toggle did not promptly wake, schedule and complete a real queued fit: %+v", s.last[7])
