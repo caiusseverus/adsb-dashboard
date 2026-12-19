@@ -178,3 +178,13 @@ class PopulationTests(unittest.TestCase):
             with patch.object(app, "loopback_json", side_effect=AssertionError), contextlib.redirect_stdout(out):
                 self.assertEqual(app.main(["--cohort", str(cohort), "--input", str(rows)]), 0)
             self.assertEqual(json.loads(out.getvalue())["all"]["track_seconds"]["holdover"], 5)
+
+
+class GenerationReplayTests(unittest.TestCase):
+    def test_returning_generation_retains_age_bound(self):
+        baseline = app.Baseline([1], 10, 15)
+        for t, gen, ts in [(0, "8", 100), (10, "9", 200), (20, "8", 100), (30, "8", 100)]:
+            baseline.add(poll(t, state(1, "usable", ts, gen=gen)))
+        result = baseline.result()
+        self.assertEqual(result["all"]["track_seconds"]["unknown"], 30)
+        self.assertEqual(result["recovery"]["eligible_track_seconds"], 0)
