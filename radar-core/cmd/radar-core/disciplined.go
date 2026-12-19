@@ -14,13 +14,22 @@ import (
 // work/radar-site-fit/replay/disciplined.py, which this follows).
 //
 // Each equal lane keeps its own model of where its radar's beam points: an
-// angle and a turn rate, a two-state Kalman filter. It starts from the radar's
-// listed period and the first burst, then every burst the lane gets by pulse
-// pattern or as its code's only lane nudges it, by as much as the filter
-// trusts the burst over its prediction, like a clock disciplined by an outside
-// pulse. A burst more than disciplinedGateDeg from the prediction does not
-// move it; disciplinedLose such bursts in a row, with none within the gate for
-// disciplinedLoseS, restart it from the latest.
+// angle and a turn rate, a two-state Kalman filter. Every burst the lane gets
+// by pulse pattern or as its code's only lane nudges it, by as much as the
+// filter trusts the burst over its prediction, like a clock disciplined by an
+// outside pulse. A burst more than disciplinedGateDeg from the prediction does
+// not move it; disciplinedLose such bursts in a row, with none within the gate
+// for disciplinedLoseS, mean the model has lost its radar and must start again.
+//
+// A model starts (and starts again) from the lane's sync when that is usable:
+// its predicted beam and period. Otherwise it waits until the bursts of the
+// last disciplinedSeedS, carried forward to now at the listed period, gather
+// around the newest: at least disciplinedSeedMin of them, and at least
+// disciplinedSeedShare of all waiting, over at least two turns. It never
+// starts from one burst:
+// the burst that loses a model is a miss, most likely another radar's, and a
+// model started from it was lost again within a minute (19 Dec 2026: most
+// restarts in eight replays, .docs/development/disciplined_evidence_2026-12-19.md).
 // Each burst is scored before it updates the model, beside the lane's own sync
 // on the same bursts while that is usable. The minute's scores go into the
 // lane's record. Nothing here changes what a lane does.
@@ -41,6 +50,14 @@ const (
 	disciplinedWarmS = 600  // after a (re)start, not scored
 	disciplinedGapS  = 1800 // a longer silence restarts the model
 	disciplinedBackS = 60   // a burst this far before the last is a new receiver clock: restart
+	// Without a usable sync, a model starts once enough of the bursts waiting
+	// agree with the newest at the listed period (within disciplinedGateDeg).
+	// The share matters on a busy lane: among 40 unrelated bursts, three agree
+	// by chance most of the time, a fifth of them practically never.
+	disciplinedSeedMin   = 3
+	disciplinedSeedShare = 0.4
+	disciplinedSeedS     = 120
+	disciplinedSeedKeep  = 64 // candidate bursts kept while waiting
 )
 
 type disciplinedModel struct {
@@ -51,15 +68,85 @@ type disciplinedModel struct {
 	lastGoodS       float64 // the last burst within the gate
 	missesInRow     int
 	restarts        uint64
+	restartsBy      restartReasons
 	ownPrev         *[3]float64 // the lane's sync model at its last usable burst: period s, epoch µs, offset deg
+	// While a model is waiting to start: true once it has had one (so its
+	// minute records go on), and the bursts it may start from.
+	waiting    bool
+	candidates []seedBurst
 
 	// The minute's scores.
 	own, model, modelJump, ownJump []float64 // |miss| deg on bursts with a usable sync; |change| deg
 	extraNear, modelScored         int       // model within 10 deg while the sync is unusable; all scored
 }
 
+// restartReasons counts a model's restarts since the worker started, by what
+// set them off. Lost counts those where the model had stopped matching its
+// bursts; of them, LostSyncUsable came while the lane's own sync was usable,
+// so the sync still held a radar the model had let go of, and LostWarm came
+// after the model's warm-up, so a model that had been running.
+type restartReasons struct {
+	Gap            uint64 `json:"gap,omitempty"`   // no burst for disciplinedGapS
+	Clock          uint64 `json:"clock,omitempty"` // a burst from before the last: a new receiver clock
+	Lost           uint64 `json:"lost,omitempty"`  // disciplinedLose misses in a row, none within the gate for disciplinedLoseS
+	LostSyncUsable uint64 `json:"lost_sync_usable,omitempty"`
+	LostWarm       uint64 `json:"lost_warm,omitempty"`
+}
+
+// seedBurst is a burst a waiting model may start from: receiver s, deg.
+type seedBurst struct{ tS, bearing float64 }
+
+// syncBeam is where a lane's sync (period s, epoch µs, offset deg) says the
+// beam points at tS.
+func syncBeam(own *[3]float64, tS float64) float64 {
+	return wrapDeg(own[2] + 360*(tS*1e6-own[1])/(own[0]*1e6))
+}
+
+// acquire starts the model at tS if it can: from the lane's sync when that is
+// usable, else from the bursts waiting (see the type's comment), this one the
+// newest. It says whether the model started.
+func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]float64) bool {
+	if own != nil {
+		m.candidates = m.candidates[:0]
+		m.start(tS, syncBeam(own, tS), own[0])
+		return true
+	}
+	keep := m.candidates[:0]
+	for _, c := range m.candidates {
+		if tS-c.tS <= disciplinedSeedS && c.tS <= tS {
+			keep = append(keep, c)
+		}
+	}
+	if len(keep) == disciplinedSeedKeep {
+		keep = append(keep[:0], keep[1:]...)
+	}
+	m.candidates = append(keep, seedBurst{tS, bearing})
+	// Carry each burst forward to tS and gather those near the newest.
+	members, sum, earliest := 0, 0.0, tS
+	for _, c := range m.candidates {
+		off := wrapDeg(c.bearing + 360*(tS-c.tS)/listedPeriodS - bearing)
+		if math.Abs(off) <= disciplinedGateDeg {
+			members++
+			sum += off
+			earliest = math.Min(earliest, c.tS)
+		}
+	}
+	if members < disciplinedSeedMin || float64(members) < disciplinedSeedShare*float64(len(m.candidates)) ||
+		tS-earliest < 2*listedPeriodS {
+		return false
+	}
+	m.candidates = m.candidates[:0]
+	m.start(tS, wrapDeg(bearing+sum/float64(members)), listedPeriodS)
+	return true
+}
+
+// lose ends the model: it waits to start again.
+func (m *disciplinedModel) lose() {
+	m.on, m.waiting = false, true
+}
+
 func (m *disciplinedModel) start(tS, bearing, periodS float64) {
-	m.on, m.angle, m.rate = true, bearing, 360/periodS
+	m.on, m.waiting, m.angle, m.rate = true, false, bearing, 360/periodS
 	m.p = [2][2]float64{{disciplinedR * disciplinedR, 0}, {0, math.Pow(360/periodS*2e-3, 2)}}
 	m.lastS, m.startedS, m.lastGoodS, m.missesInRow = tS, tS, tS, 0
 }
@@ -70,19 +157,25 @@ func (m *disciplinedModel) start(tS, bearing, periodS float64) {
 func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]float64) {
 	var ownPred float64
 	if own != nil {
-		ownPred = own[2] + 360*(tS*1e6-own[1])/(own[0]*1e6)
+		ownPred = syncBeam(own, tS)
 		if m.ownPrev != nil {
-			prev := m.ownPrev
-			m.ownJump = append(m.ownJump, math.Abs(wrapDeg(ownPred-(prev[2]+360*(tS*1e6-prev[1])/(prev[0]*1e6)))))
+			m.ownJump = append(m.ownJump, math.Abs(wrapDeg(ownPred-syncBeam(m.ownPrev, tS))))
 		}
 	}
 	m.ownPrev = own
 
-	if !m.on || tS < m.lastS-disciplinedBackS || tS-m.lastS > disciplinedGapS {
-		if m.on {
-			m.restarts++
+	if m.on && (tS < m.lastS-disciplinedBackS || tS-m.lastS > disciplinedGapS) {
+		m.restarts++
+		if tS < m.lastS-disciplinedBackS {
+			m.restartsBy.Clock++
+			m.candidates = m.candidates[:0] // from the old clock
+		} else {
+			m.restartsBy.Gap++
 		}
-		m.start(tS, bearing, listedPeriodS)
+		m.lose()
+	}
+	if !m.on {
+		m.acquire(tS, bearing, listedPeriodS, own)
 		return
 	}
 	dt := tS - m.lastS // bursts can fire slightly out of order: a small negative step is allowed
@@ -111,7 +204,15 @@ func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]f
 		m.missesInRow++
 		if m.missesInRow >= disciplinedLose && tS-m.lastGoodS >= disciplinedLoseS {
 			m.restarts++
-			m.start(tS, bearing, listedPeriodS)
+			m.restartsBy.Lost++
+			if own != nil {
+				m.restartsBy.LostSyncUsable++
+			}
+			if tS-m.startedS >= disciplinedWarmS {
+				m.restartsBy.LostWarm++
+			}
+			m.lose()
+			m.acquire(tS, bearing, listedPeriodS, own)
 		}
 		return
 	}
@@ -142,6 +243,8 @@ type disciplinedScores struct {
 	OwnJump95   *float64 `json:"own_jump95_deg,omitempty"`
 	PeriodS     float64  `json:"period_s,omitempty"` // the model's current period
 	Restarts    uint64   `json:"restarts,omitempty"` // since the worker started
+	// Restarts by reason, since the worker started; omitted while there are none.
+	RestartReasons *restartReasons `json:"restart_reasons,omitempty"`
 }
 
 func quantileOf(values []float64, q float64) *float64 {
@@ -165,8 +268,8 @@ func countNear(values []float64) int {
 }
 
 func (m *disciplinedModel) take() *disciplinedScores {
-	if !m.on {
-		return nil
+	if !m.on && !m.waiting {
+		return nil // never started
 	}
 	scores := &disciplinedScores{
 		N: len(m.model), OwnDeg: quantileOf(m.own, 0.5), ModelDeg: quantileOf(m.model, 0.5),
@@ -174,7 +277,11 @@ func (m *disciplinedModel) take() *disciplinedScores {
 		ModelJump: quantileOf(m.modelJump, 0.5), ModelJump95: quantileOf(m.modelJump, 0.95),
 		OwnJump: quantileOf(m.ownJump, 0.5), OwnJump95: quantileOf(m.ownJump, 0.95), Restarts: m.restarts,
 	}
-	if m.rate > 0 {
+	if m.restarts > 0 {
+		reasons := m.restartsBy
+		scores.RestartReasons = &reasons
+	}
+	if m.on && m.rate > 0 {
 		scores.PeriodS = 360 / m.rate
 	}
 	m.own, m.model, m.modelJump, m.ownJump = m.own[:0], m.model[:0], m.modelJump[:0], m.ownJump[:0]
