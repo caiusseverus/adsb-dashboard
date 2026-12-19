@@ -857,6 +857,9 @@ class StatsDB:
         now_ts = int(time.time())
         today = date.today().isoformat()
 
+        # The watermark moves only once the transaction has committed: a failed
+        # statement or commit rolls the rows back, and the next call must rewrite them.
+        written_ts = self._last_written_ts
         with self._connect() as conn:
             # Write all newly completed minute buckets (everything except the last,
             # which is the still-accumulating current minute)
@@ -874,7 +877,7 @@ class StatsDB:
                      entry.get("signal_avg"), entry.get("signal_min"), entry.get("signal_max"),
                      entry.get("ac_with_pos"), entry.get("ac_mlat")),
                 )
-                self._last_written_ts = ts
+                written_ts = max(written_ts, ts)
 
             # Write DF counts for completed minutes
             for df_entry in snapshot.get("df_history", [])[:-1]:
@@ -928,6 +931,7 @@ class StatsDB:
             # reaches the DB per flush interval.
             for ac in aircraft:
                 self._registry_dirty[ac["icao"]] = ac
+        self._last_written_ts = written_ts
 
         # Flush buffered registry upserts when the interval has elapsed.
         now = time.time()
