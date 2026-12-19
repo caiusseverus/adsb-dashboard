@@ -97,9 +97,9 @@ class Baseline:
         for key, state in states.items():
             stamp = state.ts, state.origin
             # Legacy observations cannot reset the last known origin's bound.
-            slot = key, state.origin is not None
+            slot = key, state.origin
             anchor = self.sync_age_anchors.get(slot)
-            if anchor is not None and state.origin == anchor[0][1] and state.ts < anchor[0][0]:
+            if anchor is not None and state.ts < anchor[0][0]:
                 continue  # never let a lower timestamp refresh this origin's high-water mark
             if anchor is None or anchor[0] != stamp:
                 anchor = stamp, now, state.age
