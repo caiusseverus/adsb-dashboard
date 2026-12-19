@@ -1433,6 +1433,7 @@ class Aircraft:
     _field_times: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
     _field_receiver_refs: dict[str, _TimingRef] = field(default_factory=dict, repr=False)
     _event_reports: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
+    _readsb_squawk_epoch: int | None = field(default=None, init=False, repr=False)
 
     def _observe_field(self, name: str, ts: float, timing_ref: _TimingRef | None = None) -> bool:
         if timing_ref is not None:
@@ -3771,11 +3772,20 @@ class AircraftState:
             # A JSON snapshot repeats cached values. Only count transitions or
             # independently timestamped advisories. Hybrid uses Beast for events.
             squawk = ac_data.get("squawk")
+            emergency = ac_data.get("emergency")
+            publish_emergency = fresh_json or emergency is not None
             if fresh_json and 0 <= now - seen_ts <= 5:
-                emergency = ac_data.get("emergency")
                 if squawk and (squawk != ac.squawk or emergency != ac.readsb_emergency):
-                    self._events.squawk(ac, squawk, now, "readsb", emergency)
-                    ac.readsb_emergency = emergency
+                    # Only a dated producer snapshot with a fresh aircraft row
+                    # can establish ordering across an accepted clock change.
+                    epoch = (self._readsb_epoch if source_timestamp_known and
+                             isinstance(seen, (int, float)) and not isinstance(seen, bool)
+                             and 0 <= seen <= 5 else None)
+                    if is_new_snapshot and self._events.squawk(
+                            ac, squawk, now, "readsb", emergency, readsb_epoch=epoch):
+                        ac.readsb_emergency = emergency
+                    else:
+                        publish_emergency = False
                 ra = ac_data.get("acas_ra")
                 if isinstance(ra, dict):
                     try:
@@ -3863,8 +3873,8 @@ class AircraftState:
             _maybe("roll",              "roll")
             _maybe("true_heading",      "true_heading")
             _maybe("geom_rate",         "geom_rate",        int)
-            if fresh_json or ac_data.get("emergency") is not None:
-                ac.emergency = ac_data.get("emergency")
+            if publish_emergency:
+                ac.emergency = emergency
             _maybe("nav_qnh",           "nav_qnh")
             _maybe("nav_altitude_fms",  "nav_altitude_fms", int)
             _maybe("nav_heading",       "nav_heading")
