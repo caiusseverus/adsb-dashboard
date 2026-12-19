@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only, aggregate-only observational baseline. See docs/radar-population-baseline.md."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.client import HTTPConnection, HTTPException
 import json
 import math
@@ -34,7 +34,7 @@ class State:
     origin: str | None
 
 
-def project(payload, cohort, fresh):
+def project(payload, cohort):
     """Whitelist only countable fields; never retain the raw track list in the report."""
     if payload is None:
         return {}
@@ -57,7 +57,7 @@ def project(payload, cohort, fresh):
         p, u, h = (s.get(k) for k in ("present", "usable", "holdover"))
         age, ts = s.get("age_s"), s.get("ts")
         if (not all(type(v) is bool for v in (p, u, h)) or not numeric(age)
-                or not 0 <= age < fresh or not numeric(ts)):
+                or age < 0 or not numeric(ts)):
             continue
         if (not p and (u or h)) or (u and h):
             # Private dev's lane gate rejects holdover. Do not silently reinterpret
@@ -87,8 +87,32 @@ class Baseline:
         self.elapsed = 0.0
         self.polls = self.missing = self.interrupted = self.losses = 0
         self.prev = None
+        self.sync_age_anchors = {}
         self.outages = {}
         self.recovered = []
+        self.recovery_eligible_s = self.recovery_unknown_s = 0.0
+
+    def _monotonic_fresh(self, states, now):
+        current = {}
+        for key, state in states.items():
+            stamp = state.ts, state.origin
+            # Legacy observations cannot reset the last known origin's bound.
+            slot = key, state.origin is not None
+            anchor = self.sync_age_anchors.get(slot)
+            if anchor is not None and state.origin == anchor[0][1] and state.ts < anchor[0][0]:
+                continue  # never let a lower timestamp refresh this origin's high-water mark
+            if anchor is None or anchor[0] != stamp:
+                anchor = stamp, now, state.age
+            age = anchor[2] + (now - anchor[1])
+            if state.age > age:
+                # Trust newer evidence that the same update is older, but do
+                # not let replayed/cached age_s extend its lifetime.
+                age = state.age
+                anchor = stamp, now, age
+            self.sync_age_anchors[slot] = anchor
+            if age < self.fresh:
+                current[key] = replace(state, age=age)
+        return current
 
     def add(self, sample):
         if not isinstance(sample, dict) or "tracks_response" not in sample:
@@ -97,7 +121,7 @@ class Baseline:
         if not numeric(now) or now < 0 or (self.prev and now <= self.prev[0]):
             raise ValueError("elapsed_s must strictly increase within a single run")
         raw = sample["tracks_response"]
-        curr = project(raw, self.cohort, self.fresh)
+        curr = self._monotonic_fresh(project(raw, self.cohort), now)
         band = traffic_band(sample.get("aircraft_count"))
         self.polls += 1
         self.missing += raw is None
@@ -121,10 +145,13 @@ class Baseline:
                     bucket[a.state] += valid  # left-hand sample and bounded lifetime
                 bucket["unknown"] += dt - valid
                 if valid < dt or not (a and b and a.origin and b.origin):
+                    self.recovery_unknown_s += dt
                     if key in self.outages:
                         self.interrupted += 1
                         del self.outages[key]
-                elif a.state == "usable" and b.state != "usable":
+                    continue
+                self.recovery_eligible_s += dt
+                if a.state == "usable" and b.state != "usable":
                     self.losses += 1
                     self.outages[key] = now
                 elif b.state == "usable" and key in self.outages:
@@ -143,12 +170,17 @@ class Baseline:
 
     def result(self):
         sums = {k: sum(v[k] for v in self.bands.values()) for k in STATES}
+        recovery_total = self.recovery_eligible_s + self.recovery_unknown_s
         return {"schema": 1, "cohort_size": len(self.cohort), "polls": self.polls,
                 "missing_track_polls": self.missing, "sample_span_s": self.elapsed,
                 "max_gap_s": self.max_gap, "max_sync_age_s": self.fresh,
                 "all": self.totals(sums),
                 "by_dashboard_aircraft_count": {k: self.totals(v) for k, v in self.bands.items()},
-                "recovery": {"observed_losses": self.losses, "completed": len(self.recovered),
+                "recovery": {"eligible_track_seconds": self.recovery_eligible_s,
+                             "unknown_track_seconds": self.recovery_unknown_s,
+                             "eligible_fraction": self.recovery_eligible_s / recovery_total
+                             if recovery_total else None,
+                             "observed_losses": self.losses, "completed": len(self.recovered),
                              "censored_at_gap_or_change": self.interrupted,
                              "censored_at_end": len(self.outages),
                              "median_completed_sampled_s": statistics.median(self.recovered)
@@ -227,6 +259,8 @@ def main(argv=None):
             if not (1 <= args.loopback_port <= 65535 and 2 <= args.samples <= 100_000
                     and 1 <= args.interval <= 600 and 0 < args.max_skew <= args.interval):
                 raise ValueError("invalid live sampling parameters")
+            if args.interval >= args.max_gap:
+                raise ValueError("live --interval must be less than --max-gap to allow polling jitter")
             for row in collect(args.samples, args.interval, args.loopback_port, args.traffic, args.max_skew):
                 run.add(row)
         if run.polls < 2:
