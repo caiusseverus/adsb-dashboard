@@ -31,28 +31,24 @@ speed. Report actual window length and diversity of loads. If no busy
 representative window exists, label capacity there untested. Repeat pairs
 (`--runs 3` alternates order). Do not run two arms in parallel.
 
-Example (bash; replace paths, use a new local directory for each capture):
+Example (replace paths; `OUTPUT_ROOT` must already exist on local storage
+outside both tested worktrees, not on a memory-backed filesystem):
 
 ```bash
-set -e
-: "${TEST_ROOT:?private test checkout}" "${HARNESS:?pinned public checkout}" \
-  "${PY:?absolute path to backend venv python}" "${BEFORE:?baseline checkout}" \
-  "${AFTER:?comparison checkout}" "${CAPTURE:?local capture}" \
-  "${RECEIVER:?local receiver file}" "${NATIVE:?matching native library}"
-umask 077
-out=$(mktemp -d ./pi-capacity.XXXXXX)
-python3 "$TEST_ROOT/tools/pi_capacity_watch.py" \
-  --output "$out/host.jsonl" --duration 28800 --interval 5 &
-watcher=$!
-trap 'kill -TERM "$watcher" 2>/dev/null || :; wait "$watcher" || :' EXIT
-"$PY" "$HARNESS/tools/configured_radar_replay.py" \
-  --before "$BEFORE" --after "$AFTER" --capture "$CAPTURE" \
-  --receiver-file "$RECEIVER" --native-library "$NATIVE" \
+HARNESS=/path/to/pinned-public-checkout PY=/path/to/backend-venv/bin/python \
+  BEFORE=/path/to/first-clean-private-checkout AFTER=/path/to/second-clean-private-checkout \
+  OUTPUT_ROOT=/path/to/private-results WATCH_SECONDS=28800 \
+  bash /path/to/private-test-checkout/tools/run_pi_capacity_check.sh \
+  --capture /path/to/capture --receiver-file /path/to/receiver.json \
+  --native-library /path/to/native-library.so \
   --pacing receiver-tick --group-ms 10 --runs 3 --settle 30 --timeout 4200 \
-  --pair-period-fraction 0.01 --pair-site-km 12 >"$out/replay.json"
-kill -TERM "$watcher" && wait "$watcher"
-trap - EXIT
+  --pair-period-fraction 0.01 --pair-site-km 12
 ```
+
+The run card creates a fresh private directory and prints its path. It waits
+for a real host sample before starting the replay and exits nonzero if the
+replay fails, the sampler stops early or fails, or the output is incomplete.
+It leaves diagnostics on disk even on failure.
 
 The existing paired harness requires the two matching tolerances even for a
 capacity-only run; they are descriptive replay matching settings,
@@ -60,17 +56,17 @@ not pass thresholds. Use identical diagnostics settings and add the appropriate
 `--seed-tracks` and `--require-wire-output` options for the workload chosen as
 described in the harness guide. The example assumes a capture under an hour;
 size the **per-arm timeout** and **whole-job observer duration** for the real
-window × both arms × repeat count plus builds and settling. Check for a valid
-JSON replay report and a final `end/reason: signal` observer row. If the program
-or sidecar failed, timed out, ended early, or samples have substantial gaps,
-say which interval lacks coverage; never fill gaps with zeros.
+window × both arms × repeat count plus builds and settling. Inspect the sample
+timestamps for gaps even after a clean exit. If the replay or sampler failed,
+timed out or left substantial sample gaps, say which interval lacks coverage;
+never fill gaps with zeros.
 
 ## Record and interpret
 
 | Evidence | What to report |
 |---|---|
 | Reproducibility | Pi model/RAM, architecture/kernel, power supply, cooling, governor, background load, harness and both checkout SHAs, build options, native library identity, input hash/duration and pacing, seed status and run order. Keep raw captures/config private. |
-| Configured replay JSON | Check offered → admitted/decoded and sender → Go ingress; verify fresh final snapshots, drops and native errors per stage, reconnects, desired solver outputs and measured sender pacing. Keep per-arm process CPU **seconds** and peak RSS for Python and Go separate. Their individual peaks may occur at different times. |
+| Configured replay JSON | Check offered → admitted/decoded and sender → Go ingress; verify fresh final snapshots, drops and native errors per stage, reconnects, desired solver outputs and measured sender pacing. Keep per-arm process CPU **seconds** and peak RSS for Python and Go separate. Their individual peaks may occur at different times. Replay-arm Python CPU includes the file reader, receiver-tick pacing and sender bookkeeping as well as the decode/ingestion work. Treat it as whole-arm CPU, not production decoder-only CPU or directly available decoder headroom. |
 | FIFO pressure | Input/stage peak depth and dequeued residence p95; sender enqueue-to-write age/depth. Distinguish service queueing from idle consumer waits. Do not add counts across different stages. The paired harness FIFO age sample is bounded; inspect sample count/scope before interpreting a percentile. |
 | Sidecar | Header UTC anchors monotonic elapsed times. Report minimum Linux MemAvailable, swap in/out page-count **deltas**, near-peak temperature, CPU and gaps. CPU is host non-idle percentage across logical CPUs, excludes idle/iowait, and includes unrelated work. First/invalid intervals are null; swap already allocated is not evidence of current paging. Record firmware `vcgencmd get_throttled` before and after when available; distinguish current from since-boot flags and preexisting flags from new ones. Temperature alone cannot prove throttling or undervoltage. |
 | Limits | Sidecar spans builds, arms and settling. A host peak is not an individual arm's result unless separately aligned. It does not collect hostnames, process lists, coordinates or raw network data. Missing sensors/fields are unknown. Peak sampled memory pressure or temperature can miss shorter transients. |
@@ -83,4 +79,4 @@ report descriptively; do not claim speedup. This test omits full production UI,
 other feeds and long-term services. Capacity of a deployed system needs
 separate evidence on that system; an x86 smoke run cannot establish Pi capacity.
 
-Tests: `python3 -m unittest discover -s tools -p test_pi_capacity_watch.py`.
+Tests (Linux, Bash and Git): `python3 -m unittest discover -s tools -p 'test_pi_capacity_*.py'`.
