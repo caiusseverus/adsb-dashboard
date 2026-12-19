@@ -30,6 +30,14 @@ import (
 // the burst that loses a model is a miss, most likely another radar's, and a
 // model started from it was lost again within a minute (19 Dec 2026: most
 // restarts in eight replays, .docs/development/disciplined_evidence_2026-12-19.md).
+//
+// A model can also hold on to the wrong radar: once it sits on another radar's
+// beam, that radar's bursts keep it going and the lost rule never fires. It
+// shows as a loose fit, because the bursts are timed from another place: the
+// median miss of its last disciplinedFitN bursts within laneGateDeg was 0.65-
+// 0.77 deg on good models and 2.5-35 deg on locked ones (routing replay, 19 Dec,
+// same file). usable says whether the model may be trusted; past
+// disciplinedLooseRestartDeg it starts again.
 // Each burst is scored before it updates the model, beside the lane's own sync
 // on the same bursts while that is usable. The minute's scores go into the
 // lane's record. Nothing here changes what a lane does.
@@ -58,6 +66,14 @@ const (
 	disciplinedSeedShare = 0.4
 	disciplinedSeedS     = 120
 	disciplinedSeedKeep  = 64 // candidate bursts kept while waiting
+
+	// The fit test: the median miss of the last disciplinedFitN bursts within
+	// laneGateDeg of the model. At disciplinedLooseDeg it caught 73-100 % of
+	// locked minutes and flagged 0.3-0.6 % of good ones.
+	disciplinedFitN            = 30
+	disciplinedFitMinN         = 10 // fewer: judged by how it started
+	disciplinedLooseDeg        = 1.5
+	disciplinedLooseRestartDeg = 3.0
 )
 
 type disciplinedModel struct {
@@ -74,6 +90,9 @@ type disciplinedModel struct {
 	// minute records go on), and the bursts it may start from.
 	waiting    bool
 	candidates []seedBurst
+	fromSync   bool      // started from a usable sync, so usable before its warm-up
+	fit        []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
+	usableN    int       // the minute's bursts seen while usable
 
 	// The minute's scores.
 	own, model, modelJump, ownJump []float64 // |miss| deg on bursts with a usable sync; |change| deg
@@ -87,6 +106,7 @@ type disciplinedModel struct {
 // after the model's warm-up, so a model that had been running.
 type restartReasons struct {
 	Gap            uint64 `json:"gap,omitempty"`   // no burst for disciplinedGapS
+	Loose          uint64 `json:"loose,omitempty"` // its fit past disciplinedLooseRestartDeg: most likely on another radar
 	Clock          uint64 `json:"clock,omitempty"` // a burst from before the last: a new receiver clock
 	Lost           uint64 `json:"lost,omitempty"`  // disciplinedLose misses in a row, none within the gate for disciplinedLoseS
 	LostSyncUsable uint64 `json:"lost_sync_usable,omitempty"`
@@ -109,6 +129,7 @@ func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]f
 	if own != nil {
 		m.candidates = m.candidates[:0]
 		m.start(tS, syncBeam(own, tS), own[0])
+		m.fromSync = true
 		return true
 	}
 	keep := m.candidates[:0]
@@ -140,13 +161,36 @@ func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]f
 	return true
 }
 
+// fitDeg is the median miss of the model's latest bursts within laneGateDeg,
+// and whether there are enough of them to say.
+func (m *disciplinedModel) fitDeg() (float64, bool) {
+	if len(m.fit) < disciplinedFitMinN {
+		return 0, false
+	}
+	return *quantileOf(m.fit, 0.5), true
+}
+
+// usable says whether the model may be trusted to say where its radar's beam
+// points: running, past its warm-up unless it started from a usable sync, and
+// fitting its latest bursts tightly.
+func (m *disciplinedModel) usable() bool {
+	if !m.on {
+		return false
+	}
+	if fit, ok := m.fitDeg(); ok {
+		return fit <= disciplinedLooseDeg && (m.fromSync || m.lastS-m.startedS >= disciplinedWarmS)
+	}
+	return m.fromSync
+}
+
 // lose ends the model: it waits to start again.
 func (m *disciplinedModel) lose() {
 	m.on, m.waiting = false, true
 }
 
 func (m *disciplinedModel) start(tS, bearing, periodS float64) {
-	m.on, m.waiting, m.angle, m.rate = true, false, bearing, 360/periodS
+	m.on, m.waiting, m.fromSync, m.angle, m.rate = true, false, false, bearing, 360/periodS
+	m.fit = m.fit[:0]
 	m.p = [2][2]float64{{disciplinedR * disciplinedR, 0}, {0, math.Pow(360/periodS*2e-3, 2)}}
 	m.lastS, m.startedS, m.lastGoodS, m.missesInRow = tS, tS, tS, 0
 }
@@ -189,6 +233,23 @@ func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]f
 	}
 	m.lastS = tS
 	y := wrapDeg(bearing - m.angle)
+
+	if math.Abs(y) <= laneGateDeg {
+		if len(m.fit) == disciplinedFitN {
+			m.fit = append(m.fit[:0], m.fit[1:]...)
+		}
+		m.fit = append(m.fit, math.Abs(y))
+		if fit, ok := m.fitDeg(); ok && len(m.fit) == disciplinedFitN && fit > disciplinedLooseRestartDeg {
+			m.restarts++
+			m.restartsBy.Loose++
+			m.lose()
+			m.acquire(tS, bearing, listedPeriodS, own)
+			return
+		}
+	}
+	if m.usable() {
+		m.usableN++
+	}
 
 	scored := tS-m.startedS >= disciplinedWarmS
 	if scored {
@@ -243,6 +304,8 @@ type disciplinedScores struct {
 	OwnJump95   *float64 `json:"own_jump95_deg,omitempty"`
 	PeriodS     float64  `json:"period_s,omitempty"` // the model's current period
 	Restarts    uint64   `json:"restarts,omitempty"` // since the worker started
+	UsableN     int      `json:"usable_n,omitempty"` // bursts seen while the model was usable (fit and warm-up)
+	FitDeg      *float64 `json:"fit_deg,omitempty"`  // the fit test's median miss at the end of the minute
 	// Restarts by reason, since the worker started; omitted while there are none.
 	RestartReasons *restartReasons `json:"restart_reasons,omitempty"`
 }
@@ -285,7 +348,11 @@ func (m *disciplinedModel) take() *disciplinedScores {
 		scores.PeriodS = 360 / m.rate
 	}
 	m.own, m.model, m.modelJump, m.ownJump = m.own[:0], m.model[:0], m.modelJump[:0], m.ownJump[:0]
-	m.extraNear, m.modelScored = 0, 0
+	scores.UsableN = m.usableN
+	if fit, ok := m.fitDeg(); ok && m.on {
+		scores.FitDeg = &fit
+	}
+	m.extraNear, m.modelScored, m.usableN = 0, 0, 0
 	return scores
 }
 
