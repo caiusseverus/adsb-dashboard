@@ -18,6 +18,8 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
 	"log/slog"
 	"math"
 	"os"
@@ -123,15 +125,19 @@ type famFix struct {
 }
 
 type familyIID struct {
-	bursts      []famBurst
-	clock       *protocol.ClockGeneration // one accepted receiver epoch for the whole ring
-	latestS     float64                   // receiver high-water mark, when clock is nonnil
-	oldestS     float64
-	lastReceipt time.Time
-	nextDue     time.Time
-	generation  uint64
-	radars      []*spacingRadar // known by their pulse spacing, see spacing_shadow.go
-	lastRadar   int             // id of the newest of them
+	bursts        []famBurst
+	lastAttempt   time.Time
+	searchedInput bool
+	fitInputs     []fitInput
+	inputEndUS    float64
+	clock         *protocol.ClockGeneration // one accepted receiver epoch for the whole ring
+	latestS       float64                   // receiver high-water mark, when clock is nonnil
+	oldestS       float64
+	lastReceipt   time.Time
+	nextDue       time.Time
+	generation    uint64
+	radars        []*spacingRadar // known by their pulse spacing, see spacing_shadow.go
+	lastRadar     int             // id of the newest of them
 }
 
 type familyJob struct {
@@ -140,17 +146,19 @@ type familyJob struct {
 	// split-off, or ambiguous); a successful site fit can still discover it.
 	attributedTrack int64
 
-	iid        uint8
-	generation uint64
-	period     float64
-	explained  float64
-	bursts     int
-	sweeps     []sitefit.Sweep
-	turns      int           // per sweep; more than one on a quiet code
-	obs        []sitefit.Obs // the family's bursts, in time order
-	kept       []famBurst    // the same bursts, for their reply gaps
-	strict     []int         // of obs, the strict members (sitefit.StrictMembers): the second try
-	rx         [2]float64
+	guarded       bool
+	receiverEpoch uint64
+	iid           uint8
+	generation    uint64
+	period        float64
+	explained     float64
+	bursts        int
+	sweeps        []sitefit.Sweep
+	turns         int           // per sweep; more than one on a quiet code
+	obs           []sitefit.Obs // the family's bursts, in time order
+	kept          []famBurst    // the same bursts, for their reply gaps
+	strict        []int         // of obs, the strict members (sitefit.StrictMembers): the second try
+	rx            [2]float64
 	// split marks a family found among bursts split off a fitted radar; it is
 	// not split again, which bounds the work of one search. parent is where
 	// that radar was placed.
@@ -194,6 +202,7 @@ type familyShadow struct {
 	wallRevision    uint64
 	rx              [2]float64
 	rxSet           bool
+	receiverEpoch   uint64
 	// queue is guarded by mu; reset also discards queued work.
 	queue []familyJob
 	send  func(*protocol.SiteFit) // reports usable fits; nil when nobody listens
@@ -203,7 +212,9 @@ type familyShadow struct {
 	// search_pace.go.
 	known   map[uint8]knownRadars
 	settled map[uint8]bool
-	cpu     hostCPU // touched only by run
+	cpu     hostCPU       // touched only by run
+	fitASAP bool          // guarded by mu
+	fitWake chan struct{} // coalesces work/config notifications
 	// Where the search stands, for the Codes panel; see search_status.go.
 	pending    map[uint8]int // fits queued, by code
 	last       map[uint8]*lastSearch
@@ -267,7 +278,7 @@ func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 	return &familyShadow{
 		path: path, search: search, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
 		known: map[uint8]knownRadars{}, settled: map[uint8]bool{}, cpu: hostCPU{path: "/proc/stat"},
-		pending: map[uint8]int{}, last: map[uint8]*lastSearch{}, idleFactor: siteFitIdleFactor, freeCPU: -1,
+		pending: map[uint8]int{}, last: map[uint8]*lastSearch{}, idleFactor: siteFitIdleFactor, freeCPU: -1, fitWake: make(chan struct{}, 1),
 	}
 }
 
@@ -327,6 +338,9 @@ func (s *familyShadow) observeFamilyFix(icao uint32, fix famFix, wallNow float64
 
 	wallDue, nativeDue := wallNow >= s.nextSweep, s.nativeLatest > 0 && s.nativeLatest >= s.nativeNextSweep
 	if wallDue || nativeDue {
+		if s.fitASAP {
+			s.wakeFit()
+		}
 		// Resolve old bursts while their raw brackets still exist.
 		nativeBefore, wallBefore := math.Inf(-1), math.Inf(-1)
 		if nativeDue {
@@ -437,6 +451,9 @@ func (s *familyShadow) observeBurstOnClock(iid uint8, icao uint32, centroidUS, a
 		state.recountOldest()
 	} else if n%512 == 0 {
 		state.trim()
+	}
+	if s.fitASAP && len(state.bursts) == famMinBursts {
+		s.wakeFit()
 	}
 }
 
@@ -617,6 +634,9 @@ func (s *familyShadow) clearLocked(iid uint8) {
 		state.bursts, state.nextDue, state.radars = nil, time.Time{}, nil
 		state.clock, state.latestS, state.oldestS, state.lastReceipt = nil, 0, 0, time.Time{}
 		state.generation++
+		state.searchedInput = false
+		state.fitInputs = nil
+		state.lastAttempt = time.Time{}
 	}
 	s.sorter.learn(iid, nil)
 }
@@ -674,12 +694,17 @@ func interpolateBracket(a, b detachedFamilyFix, t float64) (lat, lon float64) {
 // due returns the IID with enough bursts that has waited longest, one not
 // settled on its known radars first.
 func (s *familyShadow) due(now time.Time) (uint8, bool) {
+	iid, _, ok := s.dueInMode(now)
+	return iid, ok
+}
+
+func (s *familyShadow) dueInMode(now time.Time) (iid uint8, guarded, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var chosen uint8
 	var found *familyIID
 	for iid, state := range s.iids {
-		if !state.ready(now) || now.Before(state.nextDue) {
+		if !s.dueLocked(state, now) {
 			continue
 		}
 		if found == nil || s.dueBefore(iid, state, chosen, found) {
@@ -687,10 +712,40 @@ func (s *familyShadow) due(now time.Time) (uint8, bool) {
 		}
 	}
 	if found == nil {
-		return 0, false
+		return 0, s.fitASAP, false
 	}
 	found.nextDue = now.Add(famInterval)
-	return chosen, true
+	found.lastAttempt = now
+	return chosen, s.fitASAP, true
+}
+
+// dueLocked preserves the normal cooldown unless the user explicitly opts out.
+func (s *familyShadow) dueLocked(st *familyIID, now time.Time) bool {
+	if !st.ready(now) {
+		return false
+	}
+	if !s.fitASAP {
+		return !now.Before(st.nextDue)
+	}
+	// Count genuinely new positioned bursts still in the retained buffer,
+	// excluding everything through the last positioned input watermark.
+	st.trim()
+	if !st.ready(now) {
+		return false
+	}
+	fresh := 0
+	for _, b := range st.bursts {
+		if st.searchedInput && b.centroidUS <= st.inputEndUS {
+			continue
+		}
+		if _, _, _, ok := b.positionBracket(s.fixes[b.icao], st.clock); b.placed() || ok {
+			fresh++
+			if fresh >= famMinFamilyBursts {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ready says whether a code holds enough bursts, over a long enough time, to
@@ -720,6 +775,12 @@ func (st *familyIID) spanS(now time.Time) float64 {
 // dueBefore says whether code a goes before code b: unsettled first, then the
 // one that has waited longest, then the lower code. The caller holds s.mu.
 func (s *familyShadow) dueBefore(a uint8, sa *familyIID, b uint8, sb *familyIID) bool {
+	if s.fitASAP {
+		if !sa.lastAttempt.Equal(sb.lastAttempt) {
+			return sa.lastAttempt.Before(sb.lastAttempt)
+		}
+		return a < b
+	}
 	if s.settled[a] != s.settled[b] {
 		return !s.settled[a]
 	}
@@ -744,22 +805,77 @@ type indexedFixBracket struct {
 	observationS  float64
 }
 
-func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, kept []famBurst, total int, generation uint64) {
-	s.mu.Lock()
-	input := s.captureSnapshotLocked(iid, rx)
-	s.mu.Unlock()
-	return input.resolve()
-}
-
-// captureSnapshotLocked retains only the two bracketing samples for each
-// unplaced burst on the requested IID. Caller holds s.mu.
-func (s *familyShadow) captureSnapshotLocked(iid uint8, rx [2]float64) familySnapshot {
+func (s *familyShadow) updateReceiverLocked(rx [2]float64) {
 	if s.rxSet && rx != s.rx {
 		for code := range s.iids {
 			s.clearLocked(code)
 		}
 	}
 	s.rx, s.rxSet = rx, true
+}
+
+// Receiver updates and opted-in publications share mu. The socket writer's
+// callbacks queue messages only, and never perform a socket write here.
+func (s *familyShadow) applyReceiverConfig(key string, value interface{}) {
+	s.mu.Lock()
+	before := rcconfig.Get()
+	rcconfig.Apply(key, value)
+	cfg := rcconfig.Get()
+	rx := [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}
+	changed := cfg.HasReceiver && (!before.HasReceiver || rx != [2]float64{before.ReceiverLat, before.ReceiverLon})
+	if changed {
+		s.receiverEpoch++
+	}
+	wake := changed && s.fitASAP
+	if wake && s.rxSet {
+		s.updateReceiverLocked(rx)
+	}
+	s.mu.Unlock()
+	if wake {
+		s.wakeFit()
+	}
+}
+
+// snapshot resolves the IID's recent bursts to positions, in time order. It
+// also returns those bursts, the generation and the number of bursts it
+// started from.
+func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, kept []famBurst, total int, generation uint64) {
+	obs, kept, total, scope := s.snapshotForSearch(iid, rx, false)
+	return obs, kept, total, scope.generation
+}
+
+func (s *familyShadow) snapshotForSearch(iid uint8, rx [2]float64, forceGuard bool) (obs []sitefit.Obs, kept []famBurst, total int, scope familyJob) {
+	s.mu.Lock()
+
+	scope = familyJob{iid: iid, rx: rx, guarded: s.fitASAP || forceGuard, receiverEpoch: s.receiverEpoch}
+	if scope.guarded {
+		cfg := rcconfig.Get()
+		if !cfg.HasReceiver || rx != [2]float64{cfg.ReceiverLat, cfg.ReceiverLon} {
+			s.mu.Unlock()
+			return nil, nil, 0, scope
+		}
+	}
+	input := s.captureSnapshotLocked(iid, rx)
+	s.mu.Unlock()
+	obs, kept, total, scope.generation = input.resolve()
+	if len(kept) > 0 {
+		s.mu.Lock()
+		if s.currentLocked(scope) {
+			state := s.iids[iid]
+			end := kept[len(kept)-1].centroidUS
+			if !state.searchedInput || end > state.inputEndUS {
+				state.inputEndUS = end
+			}
+			state.searchedInput = true
+
+		}
+		s.mu.Unlock()
+	}
+	return
+}
+
+func (s *familyShadow) captureSnapshotLocked(iid uint8, rx [2]float64) familySnapshot {
+	s.updateReceiverLocked(rx)
 	state := s.iids[iid]
 	if state == nil {
 		return familySnapshot{}
@@ -842,8 +958,15 @@ func sortPositionedSnapshot(obs []sitefit.Obs, bursts []famBurst) {
 // prepare searches an IID for periods and queues one fit job for each usable
 // family, plus a discovery record.
 func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
-	obs, kept, total, generation := s.snapshot(iid, rx)
-	record := discoveryRecord{Generation: generation, At: now.UTC(), Kind: "discovery", IID: iid, Bursts: total, Positioned: len(obs)}
+	s.prepareInMode(iid, rx, now, false)
+}
+
+func (s *familyShadow) prepareInMode(iid uint8, rx [2]float64, now time.Time, forceGuard bool) {
+	obs, kept, total, scope := s.snapshotForSearch(iid, rx, forceGuard)
+	if obs == nil && scope.guarded { // e.g. receiver changed since due
+		return
+	}
+	record := discoveryRecord{Generation: scope.generation, At: now.UTC(), Kind: "discovery", IID: iid, Bursts: total, Positioned: len(obs)}
 	bursts := make([]sitefit.BurstTime, len(obs))
 	for i, o := range obs {
 		bursts[i] = sitefit.BurstTime{ICAO: o.ICAO, T: o.T}
@@ -857,16 +980,23 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 	outcomes := make([]string, len(families))
 	// Reserve all slots so the per-family pointers remain valid during arbitration.
 	jobs := make([]familyJob, 0, len(families))
+	qualified := 0
 	for i, family := range families {
 		record.Periods = append(record.Periods, family.PeriodS)
 		outcomes[i] = "found"
 		if !s.search {
 			continue
 		}
-		job, skipped := newFamilyJob(iid, generation, family, sitefit.StrictMembers(bursts, family), obs, kept, rx, false)
+		job, skipped := newFamilyJob(iid, scope.generation, family, sitefit.StrictMembers(bursts, family), obs, kept, rx, false)
 		if skipped != "" {
 			record.Skipped = append(record.Skipped, skipped)
 			outcomes[i] = skipped
+			continue
+		}
+		qualified++
+		job.guarded, job.receiverEpoch = scope.guarded, scope.receiverEpoch
+		if !s.recordFitInput(job) {
+			outcomes[i] = "unchanged fit input"
 			continue
 		}
 		jobs = append(jobs, job)
@@ -874,27 +1004,34 @@ func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
 		outcomes[i] = "queued"
 	}
 	// Resolve all claims before publishing patterns or enqueuing any fit.
-	s.logSpacing(iid, generation, bursts, kept, families, queued, now)
+	s.logSpacingForSearch(scope, bursts, kept, families, queued, now)
 	// A search that could not fit a period it found, on too little data say,
 	// says nothing about whether the code holds only its confirmed radars.
-	s.mu.Lock()
-	if state := s.iids[iid]; state == nil || state.generation != generation {
-		s.mu.Unlock()
+	if !s.commitSearch(scope, now, total, periods, outcomes, qualified == len(families), jobs) {
 		return
 	}
-	if len(jobs) == len(families) {
-		s.settleLocked(iid, periods, now)
-	} else {
-		delete(s.settled, iid)
-	}
-	s.last[iid] = &lastSearch{at: now, bursts: total, periods: periods, outcomes: outcomes}
-	for _, job := range jobs {
-		s.enqueueLocked(job)
-	}
-	s.mu.Unlock()
 	if err := s.log(record); err != nil {
 		slog.Warn("radar-core: site fit family log write failed", "error", err)
 	}
+}
+
+// commitSearch keeps retired discovery work from changing state or queueing jobs.
+func (s *familyShadow) commitSearch(scope familyJob, now time.Time, total int, periods []float64, outcomes []string, canSettle bool, jobs []familyJob) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.currentLocked(scope) {
+		return false
+	}
+	if canSettle {
+		s.settleLocked(scope.iid, periods, now)
+	} else {
+		delete(s.settled, scope.iid)
+	}
+	s.last[scope.iid] = &lastSearch{at: now, bursts: total, periods: periods, outcomes: outcomes}
+	for _, job := range jobs {
+		s.enqueueLocked(job)
+	}
+	return true
 }
 
 // newFamilyJob gathers a family's bursts into a fit job, or says why not.
@@ -972,7 +1109,8 @@ func (s *familyShadow) current(job familyJob) bool {
 
 func (s *familyShadow) currentLocked(job familyJob) bool {
 	state := s.iids[job.iid]
-	return state != nil && state.generation == job.generation
+	return state != nil && state.generation == job.generation &&
+		(!job.guarded || s.receiverEpoch == job.receiverEpoch)
 }
 
 // fit evaluates one job and logs it, unless the IID was cleared meanwhile.
@@ -996,6 +1134,9 @@ func (s *familyShadow) fit(job familyJob) {
 				job, result = second, again
 			}
 		}
+	}
+	if job.guarded && !s.current(job) {
+		return
 	}
 	aircraft := make([]int, len(job.sweeps))
 	for i, sweep := range job.sweeps {
@@ -1134,11 +1275,15 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 		}
 		strict := sitefit.StrictMembers(bursts, family)
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
+			next.guarded, next.receiverEpoch = job.guarded, job.receiverEpoch
 			next.parent = [2]float64{placed.Lat, placed.Lon}
+			if !s.recordFitInput(next) {
+				continue
+			}
 			s.mu.Lock()
-			if !s.currentLocked(job) {
+			if !s.currentLocked(next) {
 				s.mu.Unlock()
-				return nil
+				continue
 			}
 			s.enqueueLocked(next)
 			if last := s.last[job.iid]; last != nil {
@@ -1160,6 +1305,13 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 		job := s.queue[0]
 		s.queue[0] = familyJob{}
 		s.queue = s.queue[1:]
+
+		job.guarded = job.guarded || s.fitASAP
+		if !s.currentLocked(job) {
+			s.mu.Unlock()
+			s.fitted(job, "superseded fit")
+			return time.Since(started)
+		}
 		s.work = searchWork{busy: true, fit: true, iid: job.iid}
 		s.mu.Unlock()
 		defer s.done()
@@ -1171,27 +1323,119 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 	if !cfg.HasReceiver {
 		return 0
 	}
-	iid, ok := s.due(now)
+	iid, forceGuard, ok := s.dueInMode(now)
 	if !ok {
 		return 0
 	}
 	s.working(iid, false)
 	defer s.done()
-	s.prepare(iid, [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}, now)
+	s.prepareInMode(iid, [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}, now, forceGuard)
 	return time.Since(started)
 }
 
-// run works one step at a time and idles in proportion to the work done.
+// Bounded plan history prevents unchanged siblings being refitted merely
+// because another family on their IID brought in enough new positioned bursts.
+const famRememberFitInputs = 32
+
+type fitInput struct {
+	period float64
+	split  bool
+	rows   [32]byte
+}
+
+func (s *familyShadow) recordFitInput(job familyJob) bool {
+	if !s.fitASAPEnabled() {
+		return true
+	}
+	h := sha256.New()
+	var row [12]byte
+	for _, b := range job.kept {
+		binary.LittleEndian.PutUint32(row[:4], b.icao)
+		binary.LittleEndian.PutUint64(row[4:], math.Float64bits(b.centroidUS))
+		h.Write(row[:])
+	}
+	var digest [32]byte
+	h.Sum(digest[:0])
+	input := fitInput{period: job.period, split: job.split, rows: digest}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.fitASAP {
+		return true
+	}
+	state := s.iids[job.iid]
+	if state == nil || !s.currentLocked(job) {
+		return false
+	}
+	for _, prev := range state.fitInputs {
+		if prev.rows == input.rows && prev.split == input.split &&
+			math.Abs(prev.period/input.period-1) < famSplitSamePeriod {
+			return false
+		}
+	}
+	if len(state.fitInputs) == famRememberFitInputs {
+		state.fitInputs = slices.Delete(state.fitInputs, 0, 1)
+	}
+	state.fitInputs = append(state.fitInputs, input)
+	return true
+}
+
+func (s *familyShadow) wakeFit() {
+	select {
+	case s.fitWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *familyShadow) setFitASAP(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.fitASAP != enabled
+	s.fitASAP = enabled
+	if changed && enabled {
+		s.idleFactor, s.freeCPU = 0, -1
+	} else if changed {
+		s.idleFactor, s.freeCPU = siteFitIdleFactor, -1
+	}
+	s.mu.Unlock()
+	if changed && enabled {
+		s.wakeFit()
+	}
+}
+
+func (s *familyShadow) fitASAPEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fitASAP
+}
+
+// run keeps one worker and the existing queue. In ASAP mode it drains eligible
+// work without a CPU sleep; idle polling still handles spans growing with time.
 func (s *familyShadow) run(stop <-chan struct{}) {
 	wait := siteFitPoll
 	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-stop:
+			timer.Stop()
+			return
+		case <-s.fitWake:
+			timer.Stop()
+		case <-timer.C:
+		}
 		select {
 		case <-stop:
 			return
-		case <-time.After(wait):
+		default:
 		}
 		wait = siteFitPoll
 		if took := s.step(time.Now()); took > 0 {
+			if s.fitASAPEnabled() {
+				wait = 0
+				continue
+			}
 			free, known := s.cpu.freeShare()
 			factor := searchIdleFactor(free, known)
 			s.pace(factor, free, known)

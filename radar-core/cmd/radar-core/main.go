@@ -974,6 +974,21 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 		e.setRadarList(msg)
 		return
 	}
+	if msg.Key == "FIT_AS_SOON_AS_ELIGIBLE" {
+		switch v := msg.Value.(type) {
+		case bool:
+			e.siteFamilies.setFitASAP(v)
+		case string:
+			if v == "true" || v == "false" {
+				e.siteFamilies.setFitASAP(v == "true")
+			}
+		}
+		return
+	}
+	if e.siteFamilies != nil && (msg.Key == "RECEIVER_LAT" || msg.Key == "RECEIVER_LON") {
+		e.siteFamilies.applyReceiverConfig(msg.Key, msg.Value)
+		return
+	}
 	rcconfig.Apply(msg.Key, msg.Value)
 	cfg := rcconfig.Get()
 	if msg.Key == "BURST_GAP_US" {

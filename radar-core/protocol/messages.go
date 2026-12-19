@@ -366,6 +366,7 @@ type SearchStatus struct {
 	MinSpanS   float64      `codec:"ms"` // and how far back they must reach
 	FreeCPU    float64      `codec:"fc"` // the machine's idle CPU share; -1 if unknown
 	IdleFactor float64      `codec:"if"` // the search idles this multiple of each piece of work
+	FitASAP    bool         `codec:"fe"`
 	Codes      []CodeSearch `codec:"c"`
 }
 

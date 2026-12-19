@@ -40,6 +40,7 @@ func (l *lastSearch) set(period float64, outcome string) {
 	l.outcomes = append(l.outcomes, outcome)
 }
 
+// enqueueLocked records work while the search generation is still current.
 func (s *familyShadow) enqueueLocked(job familyJob) {
 	s.queue = append(s.queue, job)
 	s.pending[job.iid]++
@@ -64,13 +65,15 @@ func (s *familyShadow) done() {
 func (s *familyShadow) fitted(job familyJob, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.currentLocked(job) {
+	// Clearing an IID discards its pending count. A receiver edit while
+	// ASAP is off retires guarded work but leaves the same queue in place.
+	if state := s.iids[job.iid]; state == nil || state.generation != job.generation {
 		return
 	}
 	if s.pending[job.iid] > 0 {
 		s.pending[job.iid]--
 	}
-	if last := s.last[job.iid]; last != nil {
+	if last := s.last[job.iid]; last != nil && s.currentLocked(job) {
 		last.set(job.period, outcome)
 	}
 }
@@ -79,6 +82,9 @@ func (s *familyShadow) fitted(job familyJob, outcome string) {
 func (s *familyShadow) pace(factor, free float64, known bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fitASAP {
+		return
+	}
 	s.idleFactor, s.freeCPU = factor, free
 	if !known {
 		s.freeCPU = -1
@@ -96,11 +102,11 @@ func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 	msg := &protocol.SearchStatus{
 		Clock:   s.clock,
 		MsgType: protocol.MsgSearchStatus, At: float64(now.UnixMilli()) / 1e3,
-		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor,
+		MinBursts: famMinBursts, MinSpanS: famMinSpan.Seconds(), FreeCPU: s.freeCPU, IdleFactor: s.idleFactor, FitASAP: s.fitASAP,
 	}
 	var due []uint8
 	for iid, state := range s.iids {
-		if state.ready(now) && !now.Before(state.nextDue) {
+		if s.dueLocked(state, now) {
 			due = append(due, iid)
 		}
 	}
@@ -119,7 +125,7 @@ func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 			IID: iid, Bursts: uint32(len(state.bursts)), Settled: s.settled[iid],
 			Pending: uint16(min(s.pending[iid], math.MaxUint16)), DueS: state.nextDue.Sub(now).Seconds(),
 		}
-		if state.nextDue.IsZero() {
+		if state.nextDue.IsZero() || s.fitASAP {
 			code.DueS = 0
 		}
 		code.SpanS = state.spanS(now)

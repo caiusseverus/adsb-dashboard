@@ -67,3 +67,14 @@ def test_each_code_carries_its_search():
     assert rows[74]["search"] == {"state": "fitting"}
     assert rows[99]["search"] == {"state": "gathering"}, "a code only the search knows is still listed"
     assert summarise_codes({5: {}}, [], {})[0]["search"] is None
+
+
+def test_fit_sched_status_distinguishes_legacy_from_explicit_false():
+    status = SearchStatus()
+    for value, expected in ((None, None), (False, False), (True, True), ("false", None)):
+        message = {"ts": 100, "fc": .93, "if": 1.12}
+        if value is not None:
+            message["fe"] = value
+        status.on_search_status(message)
+        assert status.current(now=101)["fit_as_soon_as_eligible"] is expected
+        assert status.current(now=191) is None

@@ -3652,7 +3652,9 @@ class AircraftState:
 
         fresh_json = config.INGEST_MODE == "readsb" and abs(time.time() - now) < 10
         if fresh_json and delta > 0:
-            self._events.last_message_ts = max(now, self._events.last_message_ts or now)
+            # Accepted snapshot order is already checked above. The Events
+            # heartbeat uses current wall time and must follow a correction.
+            self._events.last_message_ts = now
         squawk_snapshot = (
             fresh_json and is_new_snapshot
             and (not source_timestamp_known
@@ -3694,7 +3696,13 @@ class AircraftState:
                 self._today_icaos.add(icao)
 
             ac._readsb_seen_ts = seen_ts if previous_readsb_seen is None else max(previous_readsb_seen, seen_ts)
-            if config.INGEST_MODE == "readsb" and ac._readsb_epoch != self._readsb_epoch:
+            if ac._readsb_epoch != self._readsb_epoch and (
+                config.INGEST_MODE == "readsb"
+                or (config.INGEST_MODE == "hybrid" and ac._last_receipt_mono is None
+                    and not (ac.msg_count or ac.forwarded_msg_count or ac.mlat_msg_count))
+            ):
+                # readsb supplies all recency for a JSON-only aircraft, even
+                # in hybrid mode. Don't carry the earlier wall epoch forward.
                 ac.last_seen = seen_ts
             else:
                 ac.last_seen = max(ac.last_seen, seen_ts)
