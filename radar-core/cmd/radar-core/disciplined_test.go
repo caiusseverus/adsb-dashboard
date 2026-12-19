@@ -163,6 +163,65 @@ func TestAModelWithoutASyncStartsOnARadarAmongStrayBursts(t *testing.T) {
 	}
 }
 
+func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsAfterItsWarmUp(t *testing.T) {
+	rng := rand.New(rand.NewSource(8))
+	var fromSync disciplinedModel
+	own := &[3]float64{4.0, 0, 30}
+	steadyRadar(&fromSync, rng, 0, 20, 4.0, 4.0, 0.5, own)
+	if !fromSync.usable() {
+		t.Fatalf("a model started from a usable sync is not usable at once")
+	}
+	var fromBursts disciplinedModel
+	steadyRadar(&fromBursts, rng, 0, 300, 4.0, 4.0, 0.5, nil)
+	if !fromBursts.on || fromBursts.usable() {
+		t.Fatalf("on %v usable %v: a model started from bursts must wait for its warm-up", fromBursts.on, fromBursts.usable())
+	}
+	steadyRadar(&fromBursts, rng, 300, 900, 4.0, 4.0, 0.5, nil)
+	if !fromBursts.usable() {
+		t.Fatalf("not usable after its warm-up")
+	}
+}
+
+func TestATightModelStaysUsable(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(9))
+	steadyRadar(&m, rng, 0, 700, 4.8, 4.8, 0.7, nil)
+	for tS := 700.0; tS < 3600; tS += 1 + 4*rng.Float64() {
+		m.observe(tS, wrapDeg(30+360*tS/4.8+0.7*rng.NormFloat64()), 4.8, nil)
+		if !m.usable() {
+			t.Fatalf("a model fitting within 0.7 deg turned unusable at %.0f s (fit %v)", tS, m.fit)
+		}
+	}
+	if m.restarts != 0 {
+		t.Fatalf("restarted %d times", m.restarts)
+	}
+}
+
+// A model on another radar's beam, timed from the wrong place: its bursts sit
+// near the beam but spread with each aircraft's geometry, so the lost rule never
+// fires and only the fit shows it.
+func TestAModelOnAnotherRadarsBeamTurnsUnusableThenRestarts(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(10))
+	steadyRadar(&m, rng, 0, 900, 4.0, 4.0, 0.5, nil)
+	if !m.usable() {
+		t.Fatalf("not usable on its own radar")
+	}
+	unusableAt := -1.0
+	for tS := 900.0; tS < 1500 && m.restartsBy.Loose == 0; tS += 1 + 4*rng.Float64() {
+		m.observe(tS, wrapDeg(30+360*tS/4.0+16*(rng.Float64()-0.5)), 4.0, nil)
+		if unusableAt < 0 && !m.usable() {
+			unusableAt = tS
+		}
+	}
+	if unusableAt < 0 || unusableAt > 1000 {
+		t.Fatalf("still usable %v s after its bursts went loose", unusableAt-900)
+	}
+	if m.restartsBy.Loose != 1 || m.restartsBy.Lost != 0 {
+		t.Fatalf("reasons %+v: want one loose restart and no lost one", m.restartsBy)
+	}
+}
+
 func TestEqualLanesRunADisciplinedModelEach(t *testing.T) {
 	e := playTwoRadars(t, 1500, true)
 	for _, lane := range e.equalLanes[7] {
