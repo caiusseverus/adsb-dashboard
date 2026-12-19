@@ -9,7 +9,6 @@ from pathlib import Path
 import platform
 import signal
 import sys
-import threading
 import time
 
 
@@ -101,6 +100,25 @@ def collect(stream, duration, interval, stop, proc=Path("/proc"), sysfs=Path("/s
                   "reason": "signal" if stop.is_set() else "duration"})
 
 
+class SignalStop:
+    # Signal handlers can interrupt wait at any point. Never acquire a lock there.
+    requested = False
+
+    def request(self, signum, frame):
+        self.requested = True
+
+    def is_set(self):
+        return self.requested
+
+    def wait(self, timeout):
+        deadline = time.monotonic() + timeout
+        while not self.requested:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(remaining, 0.1))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", required=True, type=Path, help="new JSONL file; refuses overwrite")
@@ -111,9 +129,9 @@ def main():
         cli.error("Linux procfs is required")
     if not all(map(math.isfinite, (args.duration, args.interval))) or args.duration <= 0 or args.interval < 1:
         cli.error("choose positive finite duration and a finite interval >= 1 second")
-    stop = threading.Event()
+    stop = SignalStop()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, lambda *_: stop.set())
+        signal.signal(sig, stop.request)
     try:
         with open(args.output, "x", encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
