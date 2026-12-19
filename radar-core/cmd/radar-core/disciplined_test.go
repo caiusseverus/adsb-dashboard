@@ -73,12 +73,93 @@ func TestADisciplinedModelRestartsWhenItLosesTheRadarOrTheClock(t *testing.T) {
 	for t := 1100.0; t < 1180; t += 3 { // the beam is now somewhere else entirely
 		m.observe(t, wrapDeg(200+360*t/4.0), 4.0, nil)
 	}
-	if m.restarts != 1 {
-		t.Fatalf("restarts %d after losing the radar for 80 s, want 1", m.restarts)
+	if m.restarts != 1 || m.restartsBy != (restartReasons{Lost: 1, LostWarm: 1}) {
+		t.Fatalf("restarts %d %+v after losing the radar for 80 s, want 1 lost after warm-up", m.restarts, m.restartsBy)
 	}
 	m.observe(5, 0, 4.0, nil) // the receiver clock went back
-	if m.restarts != 2 || m.startedS != 5 {
-		t.Fatalf("restarts %d, started %v after the clock went back", m.restarts, m.startedS)
+	if m.restarts != 2 || m.restartsBy.Clock != 1 || m.on {
+		t.Fatalf("restarts %d %+v, on %v after the clock went back: want waiting", m.restarts, m.restartsBy, m.on)
+	}
+	steadyRadar(&m, rng, 6, 300, 4.0, 4.0, 0.5, nil)
+	if !m.on || m.startedS > 60 {
+		t.Fatalf("not started again within a minute of steady bursts (on %v, started %v)", m.on, m.startedS)
+	}
+	m.observe(300+disciplinedGapS+1, 0, 4.0, nil) // a long silence
+	if m.restarts != 3 || m.restartsBy.Gap != 1 {
+		t.Fatalf("restarts %d %+v after a silence of %d s", m.restarts, m.restartsBy, disciplinedGapS+1)
+	}
+	if scores := m.take(); scores.RestartReasons == nil || *scores.RestartReasons != m.restartsBy {
+		t.Fatalf("the minute's record does not carry the reasons: %+v", scores.RestartReasons)
+	}
+}
+
+func TestALostRestartRecordsWhetherTheSyncStillHeldTheRadar(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(4))
+	own := &[3]float64{4.0, 0, 30}
+	steadyRadar(&m, rng, 0, 300, 4.0, 4.0, 0.5, own) // still in its warm-up
+	for t := 300.0; t < 380; t += 3 {
+		m.observe(t, wrapDeg(200+360*t/4.0), 4.0, own)
+	}
+	if m.restartsBy != (restartReasons{Lost: 1, LostSyncUsable: 1}) {
+		t.Fatalf("reasons %+v, want 1 lost with the sync usable, before warm-up", m.restartsBy)
+	}
+}
+
+// The case behind most restarts in the replays of 19 Dec: the burst that loses
+// a model is another radar's, and a model started from it was lost again.
+func TestALostModelStartsAgainFromTheSyncNotFromTheBurstThatLostIt(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(5))
+	own := &[3]float64{4.0, 0, 30} // the lane's sync, on the beam
+	steadyRadar(&m, rng, 0, 700, 4.0, 4.0, 0.5, own)
+	for tS := 700.0; tS < 780; tS += 3 { // only another radar's bursts for 80 s: the model is lost
+		m.observe(tS, wrapDeg(200+360*tS/4.0), 4.0, own)
+	}
+	if m.restarts != 1 || !m.on {
+		t.Fatalf("restarts %d, on %v: want one restart and a running model", m.restarts, m.on)
+	}
+	if miss := math.Abs(wrapDeg(m.angle - (30 + 360*m.lastS/4.0))); miss > 2 {
+		t.Fatalf("started again %.1f° off the beam", miss)
+	}
+	steadyRadar(&m, rng, 780, 1500, 4.0, 4.0, 0.5, own) // its own radar's bursts again
+	if m.restarts != 1 {
+		t.Fatalf("restarted %d times, want 1", m.restarts)
+	}
+}
+
+func TestAModelWithoutASyncDoesNotStartFromStrayBursts(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(6))
+	for tS := 0.0; tS < 1800; tS += 1 + 4*rng.Float64() { // unrelated bursts, about 40 in any 2 min
+		m.observe(tS, 360*rng.Float64()-180, 4.0, nil)
+		if m.on {
+			t.Fatalf("started at %.0f s on random bursts", tS)
+		}
+	}
+	if scores := m.take(); scores != nil {
+		t.Fatalf("a model that never started reports %+v", scores)
+	}
+}
+
+func TestAModelWithoutASyncStartsOnARadarAmongStrayBursts(t *testing.T) {
+	var m disciplinedModel
+	rng := rand.New(rand.NewSource(7))
+	for t := 0.0; t < 1800; t += 1 + 4*rng.Float64() {
+		if rng.Float64() < 0.5 {
+			m.observe(t, 360*rng.Float64()-180, 4.0, nil) // half are someone else's
+		} else {
+			m.observe(t, wrapDeg(30+360*t/4.0+0.5*rng.NormFloat64()), 4.0, nil)
+		}
+	}
+	if !m.on || m.startedS > 120 {
+		t.Fatalf("on %v, started %v: want started within 2 min", m.on, m.startedS)
+	}
+	if miss := math.Abs(wrapDeg(m.angle - (30 + 360*m.lastS/4.0))); miss > 2 {
+		t.Fatalf("model %.1f° off the beam", miss)
+	}
+	if m.restarts != 0 {
+		t.Fatalf("restarted %d times", m.restarts)
 	}
 }
 
