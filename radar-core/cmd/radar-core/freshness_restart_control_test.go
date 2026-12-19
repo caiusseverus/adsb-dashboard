@@ -15,6 +15,7 @@ import (
 // This is an in-process seeded worker control, independent of site discovery.
 // Wall time is synthetic. Every arm sees the same immutable, tick-ordered replies.
 const controlSeconds = 400
+const controlRepliesPerBurst = 4
 const controlStartTicks uint64 = 12_000_000_000
 const controlHz uint64 = 12_000_000
 
@@ -33,7 +34,7 @@ func makeControlInput() controlInput {
 	}
 	for turn := -1; turn <= controlSeconds/4; turn++ {
 		for i, pt := range in.points {
-			for k := range 4 {
+			for k := range controlRepliesPerBurst {
 				tick := uint64(math.Round((truthCentroid(in.radar, in.rx, pt, turn) + (float64(k)-1.5)*in.radar.gapUS/1e6) * float64(controlHz)))
 				if tick < controlStartTicks || tick >= controlStartTicks+controlSeconds*controlHz {
 					continue
@@ -47,8 +48,8 @@ func makeControlInput() controlInput {
 }
 
 type controlResult struct {
-	ingress, positioned, olderThan15, bursts           uint64
-	fixes, usableS, holdoverS, firstUsableS, recoveryS int
+	ingress, positioned, olderThan15, bursts                  uint64
+	fixesOffered, usableS, holdoverS, firstUsableS, recoveryS int
 }
 
 // Verify all emitted bursts were decoded before discarding a worker instance.
@@ -62,6 +63,9 @@ func collectControlBursts(t *testing.T, e *engine, wire *captureConn, expiry int
 		buf := bytes.NewReader(wire.Bytes())
 		record := func(b *protocol.BurstFired) {
 			count++
+			if b.NReplies != controlRepliesPerBurst {
+				t.Fatalf("synthetic burst has %d replies; want %d", b.NReplies, controlRepliesPerBurst)
+			}
 			if (b.Lat == nil) != (b.Lon == nil) || (b.Lat == nil) != (b.PosAgeS == nil) {
 				t.Fatal("partial burst position")
 			}
@@ -130,15 +134,33 @@ func runFreshnessArm(t *testing.T, in *controlInput, expiry, restartAt int) cont
 		r.olderThan15 += old
 		r.bursts += n
 		r.positioned += p
-		r.ingress += e.eventsIn.Load()
+		ingress := e.eventsIn.Load()
+		// The synthetic burst groups have four replies each and do not
+		// straddle either restart offset or the end of the run.
+		if n*controlRepliesPerBurst != ingress {
+			t.Fatalf("worker segment lost or split a burst: %d emitted bursts for %d replies", n, ingress)
+		}
+		r.ingress += ingress
 		e.writer.Close()
 	}
 	start()
+	// Service the normal idle-expiry poll on the synthetic clock, including
+	// before a restart. Jumping straight to the next event could leave an
+	// already idle burst pending and falsely attribute its loss to restart.
+	nextExpiryPoll := wall.Add(burstExpiryPollInterval)
+	advanceThrough := func(at time.Time) {
+		for !nextExpiryPoll.After(at) {
+			clock.AdvanceTo(nextExpiryPoll)
+			e.expireIdleBurstsAt(nextExpiryPoll)
+			nextExpiryPoll = nextExpiryPoll.Add(burstExpiryPollInterval)
+		}
+		clock.AdvanceTo(at)
+	}
 	pos := 0
 	var rev uint64
 	for s := 0; s < controlSeconds; s++ {
 		at := wall.Add(time.Duration(s) * time.Second)
-		clock.AdvanceTo(at)
+		advanceThrough(at)
 		if s == restartAt {
 			stop()
 			start()
@@ -149,7 +171,7 @@ func runFreshnessArm(t *testing.T, in *controlInput, expiry, restartAt int) cont
 			epoch, tick := truthEpoch, controlStartTicks+uint64(s)*controlHz
 			for i, p := range in.points {
 				rev++
-				r.fixes++
+				r.fixesOffered++
 				ts := float64(at.Unix())
 				e.onPositionUpdate(&protocol.PositionUpdate{MsgType: protocol.MsgPositionUpdate, ICAO: 0xA11000 + uint32(i), Lat: p.lat, Lon: p.lon, TS: ts, Provenance: &protocol.PositionProvenance{Version: 1, Source: "beast_adsb", TimeBasis: "native_beast", Clock: truthClock, Epoch: &epoch, Ticks: &tick, Revision: rev, ExpiresAt: ts + float64(expiry)}})
 			}
@@ -181,16 +203,15 @@ func runFreshnessArm(t *testing.T, in *controlInput, expiry, restartAt int) cont
 			ev := &in.replies[pos]
 			pos++
 			ticks := ev.Clock.Ticks - controlStartTicks
-			clock.AdvanceTo(wall.Add(time.Duration(ticks * 1_000_000_000 / controlHz)))
+			advanceThrough(wall.Add(time.Duration(ticks * 1_000_000_000 / controlHz)))
 			e.burstMu.Lock()
 			e.onRadarEventLocked(ev, clock.Now())
 			e.burstMu.Unlock()
 		}
 	}
-	clock.AdvanceTo(wall.Add(controlSeconds * time.Second))
-	e.expireIdleBurstsAt(clock.Now())
+	advanceThrough(wall.Add(controlSeconds * time.Second))
 	stop()
-	if pos != len(in.replies) || r.ingress != uint64(len(in.replies)) || r.fixes == 0 || r.firstUsableS < 0 || r.positioned == 0 {
+	if pos != len(in.replies) || r.ingress != uint64(len(in.replies)) || r.fixesOffered == 0 || r.firstUsableS < 0 || r.positioned == 0 {
 		t.Fatalf("incomplete fixture: %+v", r)
 	}
 	return r
@@ -205,7 +226,7 @@ func TestPositionFreshnessVersusColdRestart(t *testing.T) {
 		a := runFreshnessArm(t, &in, 15, restart)
 		b := runFreshnessArm(t, &in, 30, restart)
 		t.Logf("restart=%v (seconds; -1 means not observed or not applicable): 15 s %+v ; 30 s %+v", restart, a, b)
-		if a.fixes != b.fixes || a.ingress != b.ingress || a.bursts != b.bursts || a.olderThan15 != 0 || b.olderThan15 == 0 || a.positioned != b.positioned-b.olderThan15 {
+		if a.fixesOffered != b.fixesOffered || a.ingress != b.ingress || a.bursts != b.bursts || a.olderThan15 != 0 || b.olderThan15 == 0 || a.positioned != b.positioned-b.olderThan15 {
 			t.Fatalf("expiry isolation failed: %+v / %+v", a, b)
 		}
 		if restart >= 0 && (a.recoveryS <= 0 || b.recoveryS <= 0) {
