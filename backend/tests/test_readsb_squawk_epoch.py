@@ -11,8 +11,9 @@ def feed(monkeypatch):
     monkeypatch.setattr(aircraft_state.config, "INGEST_MODE", "readsb")
     state = aircraft_state.AircraftState()
 
-    def poll(at, total, code="7000", emergency=None, *, seen=0, present=True, known=True):
-        wall[0] = at
+    def poll(at, total, code="7000", emergency=None, *, seen=0, present=True, known=True,
+             receipt=None):
+        wall[0] = at if receipt is None else receipt
         row = dict(hex="abcdef", messages=20, seen=seen, squawk=code)
         if emergency is not None:
             row["emergency"] = emergency
@@ -101,6 +102,44 @@ def test_same_epoch_timestamp_tie_cannot_consume_corroboration(feed):
     poll(1002, 103, "7700", "general")
     row, = s.drain_event_updates(1002)
     assert (row["status"], row["observations"]) == ("active", 2)
+
+
+def test_unseen_lower_counter_at_same_wall_does_not_clear_emergency(feed):
+    s, poll = feed
+    poll(1000, 99)
+    poll(1001, 101, "7700", "general")
+    before, = s.drain_event_updates(1001)
+    row = poll(1001, 100)
+    assert (row["squawk"], row["emergency"]) == ("7700", "general")
+    assert s.drain_event_updates(1001) == []
+    assert poll(1002, 102)["squawk"] == "7000"
+    closed, = s.drain_event_updates(1002)
+    assert (closed["event_key"], closed["status"]) == (before["event_key"], "cleared")
+
+
+def test_unseen_pre_rollback_snapshots_do_not_clear_emergency(feed):
+    s, poll = feed
+    poll(1001, 101, "7700", "general")
+    before, = s.drain_event_updates(1001)
+    poll(995, 102, "7700", "general")
+    # Both were never seen. The second advances against the rejected old
+    # snapshot, but neither advances against the trusted one after the step.
+    for at, total in [(999, 98), (998, 100)]:
+        row = poll(at, total, receipt=996)
+        assert (row["squawk"], row["emergency"]) == ("7700", "general")
+        assert s.drain_event_updates(996) == []
+    assert poll(996, 103)["squawk"] == "7000"
+    closed, = s.drain_event_updates(996)
+    assert (closed["event_key"], closed["status"]) == (before["event_key"], "cleared")
+
+
+def test_forward_counter_restart_still_uses_ordinary_wall_order(feed):
+    s, poll = feed
+    poll(1001, 101, "7700", "general")
+    before, = s.drain_event_updates(1001)
+    assert poll(1002, 3)["squawk"] == "7000"
+    closed, = s.drain_event_updates(1002)
+    assert (closed["event_key"], closed["status"]) == (before["event_key"], "cleared")
 
 
 def test_restored_row_without_producer_epoch_keeps_wall_order(feed):

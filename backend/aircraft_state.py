@@ -1822,6 +1822,8 @@ class AircraftState:
         self._readsb_recent_snapshots: OrderedDict[tuple[float, int], None] = OrderedDict()
         self._readsb_restart_candidate: tuple[float, int] | None = None
         self._readsb_epoch = 0
+        self._readsb_squawk_snapshot: tuple[float, int, float] | None = None
+        self._readsb_squawk_epoch = 0
         self.receiver = ReceiverMetrics()
         self.receiver_runtime = None
 
@@ -3509,6 +3511,30 @@ class AircraftState:
     # readsb JSON ingest path (INGEST_MODE=readsb or hybrid)
     # ------------------------------------------------------------------
 
+    def _advance_readsb_squawk_snapshot(
+        self, now: float, total: int, confirmed_restart: bool,
+    ) -> bool:
+        """Order dated squawk snapshots without inheriting cache-only epochs."""
+        wall_high = now
+        previous = self._readsb_squawk_snapshot
+        if previous is not None:
+            previous_wall, previous_total, wall_high = previous
+            if now < previous_wall:
+                # A backwards step needs an advancing counter or a large
+                # producer reset corroborated by the two-snapshot check.
+                if total <= previous_total and not (confirmed_restart and total * 4 < previous_total):
+                    return False
+                self._readsb_squawk_epoch += 1
+            elif total < previous_total and now <= wall_high:
+                # During the overlap after a rollback, even an unseen old
+                # file may have a later wall. Neither it nor a tied wall is
+                # enough to reset the trusted counter for the next report.
+                return False
+            # A restart beyond the prior high-water mark can use plain wall
+            # order; it does not need to grant a new squawk epoch.
+        self._readsb_squawk_snapshot = (now, total, max(now, wall_high))
+        return True
+
     def update_from_json(
         self,
         aircraft_list: list[dict],
@@ -3558,6 +3584,7 @@ class AircraftState:
         # wall timestamp. A known prior snapshot cannot confirm a restart.
         if is_new_snapshot and snapshot_id in self._readsb_recent_snapshots:
             return
+        confirmed_restart = False
         if backwards and total_messages <= previous_total:
             # readsb does not publish a producer epoch. A single old file
             # isn't evidence of a simultaneous restart and wall step. Require
@@ -3571,6 +3598,7 @@ class AircraftState:
             max_gap = max(5, 4 * config.READSB_POLL_INTERVAL_S)
             if pending is None or not (0 <= now - pending[0] <= max_gap and total_messages > pending[1]):
                 return
+            confirmed_restart = True
         if is_new_snapshot:
             self._readsb_recent_snapshots[snapshot_id] = None
             if len(self._readsb_recent_snapshots) > 120:
@@ -3625,6 +3653,11 @@ class AircraftState:
         fresh_json = config.INGEST_MODE == "readsb" and abs(time.time() - now) < 10
         if fresh_json and delta > 0:
             self._events.last_message_ts = max(now, self._events.last_message_ts or now)
+        squawk_snapshot = (
+            fresh_json and is_new_snapshot
+            and (not source_timestamp_known
+                 or self._advance_readsb_squawk_snapshot(now, total_messages, confirmed_restart))
+        )
 
         # ── Per-aircraft update ────────────────────────────────────────────
         for ac_data in aircraft_list:
@@ -3778,10 +3811,10 @@ class AircraftState:
                 if squawk and (squawk != ac.squawk or emergency != ac.readsb_emergency):
                     # Only a dated producer snapshot with a fresh aircraft row
                     # can establish ordering across an accepted clock change.
-                    epoch = (self._readsb_epoch if source_timestamp_known and
+                    epoch = (self._readsb_squawk_epoch if source_timestamp_known and
                              isinstance(seen, (int, float)) and not isinstance(seen, bool)
                              and 0 <= seen <= 5 else None)
-                    if is_new_snapshot and self._events.squawk(
+                    if squawk_snapshot and self._events.squawk(
                             ac, squawk, now, "readsb", emergency, readsb_epoch=epoch):
                         ac.readsb_emergency = emergency
                     else:
