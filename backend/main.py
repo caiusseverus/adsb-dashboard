@@ -994,69 +994,145 @@ def _coverage_altitude(ac: dict) -> int | None:
     return None
 
 
-async def _save_locate_checks() -> None:
-    if _aircraft_locator is None:
-        return
+class _DbWriterHealth:
+    """What the minute writer last did, for /api/status.
+
+    Each step of a cycle fails on its own: the rest of the cycle still runs and the
+    failed step is tried again on the next cycle. Completed minutes stay in the
+    rolling rate history (and the watermark does not move) until a write commits.
+    """
+
+    def __init__(self) -> None:
+        self.cycles = 0
+        self.last_cycle_ts: float | None = None
+        self.last_success_ts: dict[str, float] = {}
+        self.failures_total = 0
+        self.consecutive_failures: dict[str, int] = {}
+        self.last_error: str | None = None
+        self.last_error_step: str | None = None
+        self.last_error_ts: float | None = None
+
+    def ok(self, step: str) -> None:
+        self.last_success_ts[step] = time.time()
+        self.consecutive_failures[step] = 0
+
+    def failed(self, step: str, exc: BaseException) -> None:
+        self.failures_total += 1
+        self.consecutive_failures[step] = self.consecutive_failures.get(step, 0) + 1
+        self.last_error = f"{type(exc).__name__}: {exc}"
+        self.last_error_step = step
+        self.last_error_ts = time.time()
+
+    def as_dict(self, running: bool) -> dict:
+        return {
+            "running": running,
+            "cycles": self.cycles,
+            "last_cycle_ts": self.last_cycle_ts,
+            "last_minute_write_ts": self.last_success_ts.get("minute"),
+            "last_success_ts": dict(self.last_success_ts),
+            "failures_total": self.failures_total,
+            "failing_steps": sorted(k for k, v in self.consecutive_failures.items() if v),
+            "consecutive_failures": {k: v for k, v in self.consecutive_failures.items() if v},
+            "last_error": self.last_error,
+            "last_error_step": self.last_error_step,
+            "last_error_ts": self.last_error_ts,
+        }
+
+
+_db_writer_health = _DbWriterHealth()
+_db_writer_task: asyncio.Task | None = None
+
+
+async def _db_step(step: str, fn, *args) -> bool:
+    """Run one blocking database step off the loop; log and record a failure."""
     try:
-        await asyncio.to_thread(_aircraft_locator.save_checks, stats_db.save_locate_checks)
-    except Exception:
-        log.exception("Location checks not saved, retrying next minute")
+        await asyncio.to_thread(fn, *args)
+    except Exception as exc:
+        _db_writer_health.failed(step, exc)
+        log.exception("DB writer: %s failed, retrying next cycle", step)
+        return False
+    _db_writer_health.ok(step)
+    return True
 
 
-async def _db_writer() -> None:
-    """Write completed minute stats to SQLite every minute; roll up at day boundary."""
-    import time
-    last_day = date.today().isoformat()
-    while True:
-        await asyncio.sleep(60)
-        today = date.today().isoformat()
-        if today != last_day:
-            await asyncio.to_thread(stats_db.rollup_yesterday)
-            await asyncio.to_thread(stats_db.prune)
+async def _save_locate_checks() -> None:
+    if _aircraft_locator is not None:
+        await _db_step("locate_checks", _aircraft_locator.save_checks, stats_db.save_locate_checks)
+
+
+async def _db_writer_cycle(last_day: str) -> str:
+    """One minute's persistence. Returns the day whose rollup is done."""
+    global _last_wal_checkpoint
+    today = date.today().isoformat()
+    if today != last_day:
+        # The day is only marked done once its rollup has committed, so a failed
+        # rollup is retried next cycle (rollup_yesterday replaces, so it is safe to repeat).
+        if await _db_step("rollup", stats_db.rollup_yesterday):
+            await _db_step("prune", stats_db.prune)
             notifications.reset_daily()
             last_day = today
-        snapshot = state.get_snapshot()
-        # Filter out ghost aircraft (bogus CRC decodes) before persisting
-        if config.GHOST_FILTER_MSGS > 0:
-            credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
-            snapshot = {**snapshot, "aircraft": credible}
-        await asyncio.to_thread(stats_db.write_minute, snapshot)
+    snapshot = state.get_snapshot()
+    # Filter out ghost aircraft (bogus CRC decodes) before persisting
+    if config.GHOST_FILTER_MSGS > 0:
+        credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
+        snapshot = {**snapshot, "aircraft": credible}
+    await _db_step("minute", stats_db.write_minute, snapshot)
+    await _db_step("receiver_minutes", _write_receiver_minutes)
+    await _save_locate_checks()
+
+    # Periodic WAL checkpoint — keeps the WAL file small between restarts.
+    # PASSIVE mode doesn't block readers or writers.
+    if time.monotonic() - _last_wal_checkpoint >= _WAL_CHECKPOINT_INTERVAL:
+        if await _db_step("wal_checkpoint", _wal_checkpoint_passive):
+            _last_wal_checkpoint = time.monotonic()
+
+    # Refresh in-memory sighting counts from DB so NEW badge stays accurate
+    current_icaos = [ac["icao"] for ac in snapshot.get("aircraft", [])]
+    if current_icaos:
         try:
-            await asyncio.to_thread(_write_receiver_minutes)
-        except Exception:
-            log.exception("Receiver minute write failed, retrying next cycle")
-        await _save_locate_checks()
-
-        # Periodic WAL checkpoint — keeps the WAL file small between restarts.
-        # PASSIVE mode doesn't block readers or writers.
-        import time as _time
-        global _last_wal_checkpoint
-        if _time.monotonic() - _last_wal_checkpoint >= _WAL_CHECKPOINT_INTERVAL:
-            await asyncio.to_thread(_wal_checkpoint_passive)
-            _last_wal_checkpoint = _time.monotonic()
-
-        # Refresh in-memory sighting counts from DB so NEW badge stays accurate
-        current_icaos = [ac["icao"] for ac in snapshot.get("aircraft", [])]
-        if current_icaos:
             fresh_counts = await asyncio.to_thread(
                 stats_db.query_sighting_counts_for_icaos, current_icaos
             )
+        except Exception as exc:
+            _db_writer_health.failed("sighting_counts", exc)
+            log.exception("DB writer: sighting_counts failed, retrying next cycle")
+        else:
+            _db_writer_health.ok("sighting_counts")
             state.update_sighting_counts(fresh_counts)
 
-        # Write coverage samples for aircraft that have a position
-        if config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None:
-            now_ts = int(time.time())
-            samples = (
-                (now_ts, ac["icao"], ac["bearing_deg"], ac["range_nm"],
-                 _coverage_altitude(ac),
-                 ac.get("signal_raw"),
-                 int(_coverage_is_mlat(ac)))
-                for ac in snapshot.get("aircraft", [])
-                if (ac.get("bearing_deg") is not None and ac.get("range_nm") is not None
-                        and ac.get("last_pos_age") is not None
-                        and ac.get("last_pos_age") <= config.POS_FRESH_S)
-            )
-            await asyncio.to_thread(stats_db.write_coverage_tuples, samples)
+    # Write coverage samples for aircraft that have a position
+    if config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None:
+        now_ts = int(time.time())
+        samples = (
+            (now_ts, ac["icao"], ac["bearing_deg"], ac["range_nm"],
+             _coverage_altitude(ac),
+             ac.get("signal_raw"),
+             int(_coverage_is_mlat(ac)))
+            for ac in snapshot.get("aircraft", [])
+            if (ac.get("bearing_deg") is not None and ac.get("range_nm") is not None
+                    and ac.get("last_pos_age") is not None
+                    and ac.get("last_pos_age") <= config.POS_FRESH_S)
+        )
+        await _db_step("coverage", stats_db.write_coverage_tuples, samples)
+    return last_day
+
+
+async def _db_writer() -> None:
+    """Write completed minute stats to SQLite every minute; roll up at day boundary.
+
+    Supervised: no database or snapshot failure ends the loop; each is recorded in
+    _db_writer_health and the work is retried on the next 60 s cycle.
+    """
+    last_day = date.today().isoformat()
+    while True:
+        await asyncio.sleep(60)
+        try:
+            last_day = await _db_writer_cycle(last_day)
+        except Exception as exc:
+            _db_writer_health.failed("cycle", exc)
+            log.exception("DB writer: cycle failed, retrying next cycle")
+        _db_writer_health.cycles += 1
+        _db_writer_health.last_cycle_ts = time.time()
 
 
 async def _route_enricher() -> None:
@@ -1825,6 +1901,7 @@ async def _backfill_receiver_history() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _db_writer_task
     await _seed_startup_state()
     await event_recorder.restore()
 
@@ -1919,7 +1996,7 @@ async def lifespan(app: FastAPI):
     _bg(_housekeeping_loop())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
-    _bg(_db_writer())
+    _db_writer_task = _bg(_db_writer())
     event_recorder.start()
     _bg(_backfill_receiver_history())
     _bg(_db_update_checker())
@@ -1947,6 +2024,8 @@ async def lifespan(app: FastAPI):
         radar_state_stats = code_models.memory_stats()
         return {
             "ws_clients":        len(_clients),
+            "db_writer": _db_writer_health.as_dict(
+                _db_writer_task is not None and not _db_writer_task.done()),
             # route_enrichment_queue: async HTTP lookup queue for adsbdb.com route data.
             # This is NOT the live radar/WebSocket delivery path — drops here mean some
             # visit records won't get origin/dest airports, not that live UI is degraded.
