@@ -129,6 +129,19 @@ async def get_tracks():
     return {"tracks": _tracks.overview()}
 
 
+@router.get("/tracks/{track_id}/comparison")
+async def get_track_comparison(track_id: int, hours: int = Query(24, ge=0, le=87600)):
+    """Score saved shadow positions against today's reference. Zero hours selects all history."""
+    from db import stats_db
+
+    detail = _tracks.detail(track_id) if _tracks is not None else None
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Unknown radar")
+    pin = detail["pin"]
+    reference = (pin["lat"], pin["lon"]) if pin else None
+    return await asyncio.to_thread(stats_db.radar_fit_comparison, track_id, hours, reference)
+
+
 @router.get("/tracks/{track_id}/timing")
 async def get_track_timing(
     track_id: int,

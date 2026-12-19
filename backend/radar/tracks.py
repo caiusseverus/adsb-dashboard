@@ -267,6 +267,8 @@ class RadarTrack:
     sync: dict | None = None
     place_history: list[tuple[float, float, float, bool]] = field(default_factory=list)
     _observed_place_models: frozenset[int] | None = field(default=None, init=False, repr=False)
+    # Drained only after a successful save. Never included in page or worker snapshots.
+    _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
 
     def current_sync(self, now: float) -> dict | None:
         """Its sync if the worker sent it lately, with its age."""
@@ -313,6 +315,10 @@ class RadarTrack:
         self.last_seen = fit.ts
         self.fits += 1
         self.recent = [*self.recent, fit][-_KEPT_FITS:]
+        used = self.used
+        if any(item is fit for item in used):
+            self._comparison.append((self.fits, _model(fit), fit.ts, fit.lat, fit.lon,
+                                     median(f.lat for f in used), median(f.lon for f in used)))
 
     def observe_place(self, now: float) -> None:
         """Record the actual displayed rolling centre, without using the pin."""
@@ -748,7 +754,7 @@ class RadarTracks:
         with self._lock:
             tracks = [track for track in self._tracks if track in self._unsaved]
             dropped = self._dropped
-            rows = [track.to_row() for track in tracks]
+            rows = [dict(track.to_row(), comparison=track._comparison.copy()) for track in tracks]
             self._unsaved, self._dropped = set(), set()
         if not rows and not dropped:
             return 0
@@ -760,8 +766,9 @@ class RadarTracks:
                 self._dropped |= dropped
             raise
         with self._lock:
-            for track, row_id in zip(tracks, ids, strict=True):
+            for track, row_id, row in zip(tracks, ids, rows, strict=True):
                 track.id = row_id
+                del track._comparison[:len(row["comparison"])]
         return len(rows)
 
 
