@@ -90,7 +90,7 @@ type disciplinedModel struct {
 	// minute records go on), and the bursts it may start from.
 	waiting    bool
 	candidates []seedBurst
-	fromSync   bool      // started from a usable sync, so usable before its warm-up
+	fromSync   bool      // started from a usable sync, so usable before its fit window fills
 	fit        []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
 	usableN    int       // the minute's bursts seen while usable
 
@@ -171,14 +171,16 @@ func (m *disciplinedModel) fitDeg() (float64, bool) {
 }
 
 // usable says whether the model may be trusted to say where its radar's beam
-// points: running, past its warm-up unless it started from a usable sync, and
-// fitting its latest bursts tightly.
+// points: running and fitting its latest bursts tightly. One started from a
+// usable sync is trusted from the start; one started from bursts once its fit
+// window is full. (Waiting for the scoring warm-up instead kept models unusable
+// for 6-9 % of the time their sync was usable: routing replay, 19 Dec.)
 func (m *disciplinedModel) usable() bool {
 	if !m.on {
 		return false
 	}
 	if fit, ok := m.fitDeg(); ok {
-		return fit <= disciplinedLooseDeg && (m.fromSync || m.lastS-m.startedS >= disciplinedWarmS)
+		return fit <= disciplinedLooseDeg && (m.fromSync || len(m.fit) == disciplinedFitN)
 	}
 	return m.fromSync
 }
