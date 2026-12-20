@@ -1,0 +1,11 @@
+# Private inputs and local reports
+*/
+*.json
+*.jsonl
+*.csv
+*.html
+*.db*
+*.sqlite*
+*.txt
+*.sha256
+!recipe.sha256
