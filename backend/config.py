@@ -299,6 +299,8 @@ RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED: bool = _bool("RADAR_SYNC_STAGE8_FAMILY_D
 # frames and place, which are being retired now that every radar syncs on its own lane. It is to
 # be rebuilt on each radar's sync; until then STAGE3_ENABLED in .env is read only to say it is
 # ignored, and the localiser's code is kept.
+# Optional, isolated observation diagnostics. Independent of the retired solver.
+LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 STAGE3_REQUESTED: bool = _bool("STAGE3_ENABLED", False)
 STAGE3_ENABLED: bool = False
 STAGE3_OFF_REASON = (

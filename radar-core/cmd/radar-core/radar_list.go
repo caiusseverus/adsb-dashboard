@@ -41,6 +41,11 @@ func (e *engine) setRadarList(msg *protocol.ConfigUpdate) {
 	}
 	iidNum := uint8(number)
 	radars := parseRadarList(msg.Value)
+	if s := e.observations; s != nil {
+		tentative, _ := numericConfigValue(field(msg.Value, "tentative"))
+		s.tentative[iidNum] = int(max(0, tentative))
+		s.reset(false)
+	}
 	if e.siteFamilies != nil {
 		e.siteFamilies.setKnown(iidNum, knownFromList(msg.Value, radars))
 	}

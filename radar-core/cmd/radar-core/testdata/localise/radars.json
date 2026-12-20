@@ -1,0 +1,9 @@
+{
+  "7": {"tentative":0,"radars": [
+    {"id":101,"lat":51.0,"lon":0.0,"period_s":4.0,"source":"pin"},
+    {"id":102,"lat":51.5,"lon":0.5,"period_s":4.0,"source":"pin"}
+  ]},
+  "9": {"tentative":0,"radars": [
+    {"id":103,"lat":51.0,"lon":0.0,"period_s":5.0,"source":"pin"}
+  ]}
+}

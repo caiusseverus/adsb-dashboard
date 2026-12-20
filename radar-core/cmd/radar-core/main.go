@@ -121,6 +121,7 @@ func main() {
 		}
 	}()
 
+	engine.startObservations(stop)
 	go engine.runRotationTicker(stop)
 	go engine.runBurstExpiryTicker(stop)
 	go engine.runHealthTicker(stop)
@@ -165,6 +166,7 @@ func envInt(key string, fallback int) int {
 // hysteresis and fit origins. Each radar's lane (laneStates, equalLanes) holds
 // its sync and frames now.
 type engine struct {
+	observations               *observationStream
 	mapMu                      sync.RWMutex
 	burstMu                    sync.Mutex
 	writer                     *output.Writer
@@ -369,6 +371,9 @@ func (e *engine) handlers() ingest.Handlers {
 			e.burstMu.Lock()
 			e.clockConnected = false
 			e.resetPositionConnectionLocked()
+			if e.observations != nil {
+				e.observations.reset(true)
+			}
 			e.writer.SetConn(conn)
 			e.burstMu.Unlock()
 		},
@@ -415,7 +420,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	b, ok := e.builders[msg.IID]
 	if !ok {
 		b = burst.NewBuilderWithDiagnostics(msg.IID, e.syncDeepDiagnosticsEnabled || e.exports != nil)
-		if e.siteFamilies != nil {
+		if e.siteFamilies != nil || e.observations != nil {
 			b.EnableReplyGaps()
 		}
 		e.builders[msg.IID] = b
@@ -531,6 +536,9 @@ func (e *engine) resetTimingLocked(arrivalUS float64) {
 		e.exports.ResetTiming()
 	}
 	e.invalidateSnapshotsLocked()
+	if e.observations != nil {
+		e.observations.reset(true)
+	}
 
 	e.mapMu.RLock()
 	defer e.mapMu.RUnlock()
@@ -572,6 +580,13 @@ func (e *engine) processFiredBursts(
 		f := &fired[i]
 		tBurst := time.Now()
 		activeAircraft := b.ActiveICAOs()
+		if e.observations != nil {
+			e.observations.capture(e, f)
+			// Preserve the original routing inputs when only observation capture requested gaps.
+			if e.siteFamilies == nil {
+				f.ReplyGapsUS = nil
+			}
+		}
 		e.observeFamilyBurst(f)
 		ctx := e.reportContext(f, activeAircraft)
 		ctx.route = e.routeEqual(iidNum, f, activeAircraft)
