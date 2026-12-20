@@ -266,7 +266,8 @@ type Health struct {
 // SiteFit is one usable long-window fit of a radar's site. Several radars can
 // share an IID; each is fitted on its own, told apart by its period.
 type SiteFit struct {
-	Clock *ClockGeneration `codec:"cg,omitempty"`
+	Clock    *ClockGeneration `codec:"cg,omitempty"`
+	Evidence *FitEvidence     `codec:"ev,omitempty"`
 
 	MsgType uint8   `codec:"t"`
 	IID     uint8   `codec:"i"`

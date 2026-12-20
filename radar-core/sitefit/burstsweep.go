@@ -42,6 +42,12 @@ func BestSweeps(obs []Obs, period, rxLat, rxLon float64) ([]Sweep, int) {
 // modulo the period, so bursts from different turns of a window line up as if
 // heard in one; the period is known far better than the timing tolerance.
 func TurnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64) []Sweep {
+	return turnSweeps(obs, period, turns, rxLat, rxLon, nil)
+}
+
+// An optional trace reuses the actual selection rules for fit diagnostics.
+// Normal searches never allocate a second copy of their raw samples.
+func turnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64, trace *[][]Obs) []Sweep {
 	if !finite(period, rxLat, rxLon) || period <= 0 || turns < 1 {
 		return nil
 	}
@@ -53,6 +59,7 @@ func TurnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64) []Sw
 		start := window * span
 		var all []aircraft
 		var seen []uint32
+		var raw []Obs
 		j := i
 		for ; j < len(obs) && math.Floor(obs[j].T/span) == window; j++ {
 			o := obs[j]
@@ -70,11 +77,17 @@ func TurnSweeps(obs []Obs, period float64, turns int, rxLat, rxLon float64) []Sw
 				continue
 			}
 			seen = append(seen, o.ICAO)
+			if trace != nil {
+				raw = append(raw, o)
+			}
 			pos := unit(o.Lat, o.Lon)
 			all = append(all, aircraft{pos, ellipsoid(o.Lat, o.Lon), (o.T - start) - chordKM(pos, receiver)/lightKMS})
 		}
 		i = j
 		if len(all) >= minWindowAircraft {
+			if trace != nil {
+				*trace = append(*trace, thin(raw))
+			}
 			out = append(out, Sweep{period: period, rxLat: rxLat, rxLon: rxLon, aircraft: thin(all)})
 		}
 	}

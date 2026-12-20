@@ -19,10 +19,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
             ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
             base_lat REAL NOT NULL, base_lon REAL NOT NULL,
-            n INTEGER, result TEXT,
+            n INTEGER, result TEXT, evidence TEXT,
             PRIMARY KEY (track_id, model, seq)
         ) WITHOUT ROWID
     """)
+    if not any(row[1] == "evidence" for row in conn.execute("PRAGMA table_info(radar_fit_comparison)")):
+        # Older prefixes have no recoverable native support. Do not infer it from fit timestamps.
+        conn.execute("ALTER TABLE radar_fit_comparison ADD COLUMN evidence TEXT")
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_pending
                     ON radar_fit_comparison(track_id, model) WHERE result IS NULL""")
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_latest
@@ -33,9 +36,10 @@ def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
     """Append in the same transaction as the track, before releasing the pending buffer."""
     if samples:
         conn.executemany("""
-            INSERT INTO radar_fit_comparison (track_id, seq, model, ts, lat, lon, base_lat, base_lon)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id, model, seq) DO NOTHING
-        """, ((track_id, *sample) for sample in samples))
+            INSERT INTO radar_fit_comparison (track_id, seq, model, ts, lat, lon, base_lat, base_lon, evidence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id, model, seq) DO NOTHING
+        """, ((track_id, *sample[:-1], json.dumps(sample[-1], allow_nan=False, separators=(",", ":")))
+              for sample in samples))
 
 
 def advance(conn: sqlite3.Connection) -> None:
@@ -103,7 +107,7 @@ def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tupl
     model, total = last if last else (None, 0)
     start = time.time() - hours * 3600 if hours else -math.inf
     key = track_id, model, start, total
-    query = """SELECT ts, n, base_lat, base_lon, result, lat, lon FROM radar_fit_comparison
+    query = """SELECT ts, n, base_lat, base_lon, result, lat, lon, evidence FROM radar_fit_comparison
                WHERE track_id=? AND model=? AND ts>=? AND n<=?"""
     if recent:
         # Trail points must stay consecutive even on tracks older than the chart cap.
@@ -115,13 +119,14 @@ def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tupl
         stride = max(1, math.ceil(count / _MAX_POINTS))
         rows = conn.execute(query + " ORDER BY ts, seq", key)
     points = []
-    for i, (ts, n, lat, lon, result, fit_lat, fit_lon) in enumerate(rows):
+    for i, (ts, n, lat, lon, result, fit_lat, fit_lon, evidence) in enumerate(rows):
         if i % stride and i != count - 1:
             continue
         estimates = _positions(lat, lon, result)
         origin = reference or estimates["roll20"]
         distances = {name: 1852 * _haversine_nm_simple(*origin, *estimates[name])
                      for name in ("roll20", "roll100", "geomed", "kalman")}
-        points.append(dict(ts=ts, n=n, positions=estimates, fit=[fit_lat, fit_lon], **distances))
+        points.append(dict(ts=ts, n=n, positions=estimates, fit=[fit_lat, fit_lon],
+                           evidence=json.loads(evidence) if evidence else None, **distances))
     return dict(points=points, total=total, model=model, sampled=stride > 1,
                 reference=reference, pinned=reference is not None)

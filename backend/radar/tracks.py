@@ -24,6 +24,7 @@ from statistics import median
 from typing import NamedTuple
 
 from .geo import _haversine_nm_simple
+from .fit_evidence import worker_evidence
 
 _SAME_PERIOD = 0.01   # relative; one radar's period wanders by up to 0.5 %
 _SAME_SITE_KM = 12.0
@@ -232,6 +233,15 @@ class Fit(NamedTuple):
     model: int | None = None  # the worker's fit model; None (taken as 1) from before versioning
 
 
+class _ObservedFit(Fit):
+    """Carry optional diagnostics through add without extending the saved Fit tuple.
+
+    Equality, model filtering and the legacy recent_fits JSON remain unchanged.
+    Only the separately persisted comparison sample retains these diagnostics.
+    """
+    evidence: dict
+
+
 def _model(fit: Fit) -> int:
     return fit.model or 1
 
@@ -394,8 +404,12 @@ class RadarTrack:
         self.recent = [*self.recent, fit][-_KEPT_FITS:]
         used = self.used
         if any(item is fit for item in used):
+            evidence = dict(period_s=fit.period_s, bursts=fit.bursts, loss_s=fit.loss_s,
+                            halves_km=fit.halves_km, model=_model(fit), clock=None)
+            if isinstance(fit, _ObservedFit):
+                evidence.update(fit.evidence)
             self._comparison.append((self.fits, _model(fit), fit.ts, fit.lat, fit.lon,
-                                     median(f.lat for f in used), median(f.lon for f in used)))
+                                     median(f.lat for f in used), median(f.lon for f in used), evidence))
 
     def observe_place(self, now: float) -> None:
         """Record the actual displayed rolling centre, without using the pin."""
@@ -719,7 +733,7 @@ class RadarTracks:
         def optional(key: str) -> float | None:
             return None if message.get(key) is None else float(message[key])
 
-        fit = Fit(
+        fit = _ObservedFit(
             float(message["ts"]), float(message["p"]), float(message["la"]), float(message["lo"]), int(message["n"]),
             optional("ls"), optional("hk"),  # older workers do not send them
             None if message.get("mv") is None else int(message["mv"]),  # nor this
@@ -727,6 +741,7 @@ class RadarTracks:
         if (not all(math.isfinite(v) for v in fit if v is not None) or fit.period_s <= 0
                 or abs(fit.lat) > 90 or abs(fit.lon) > 180 or any(v is not None and v < 0 for v in fit[5:7]) or (fit.model is not None and fit.model < 1)):
             raise ValueError(f"impossible site fit {fit}")
+        fit.evidence = worker_evidence(message)
         self.add(int(message["i"]), fit)
 
     def reset_timing(self) -> None:

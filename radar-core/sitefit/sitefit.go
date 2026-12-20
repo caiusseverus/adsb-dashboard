@@ -178,11 +178,11 @@ func NewSweep(frame *protocol.FrameReady, rxLat, rxLon float64) (Sweep, bool) {
 
 // thin keeps maxAircraft evenly spaced entries, always including the first
 // and last.
-func thin(all []aircraft) []aircraft {
+func thin[T any](all []T) []T {
 	if len(all) <= maxAircraft {
 		return all
 	}
-	kept := make([]aircraft, maxAircraft)
+	kept := make([]T, maxAircraft)
 	for i := range kept {
 		kept[i] = all[i*(len(all)-1)/(maxAircraft-1)]
 	}

@@ -141,6 +141,9 @@ type familyIID struct {
 }
 
 type familyJob struct {
+	// Inclusive positioned input bounds of the original period search.
+	// Strict and split-off descendants inherit this window.
+	searchWindow *[2]float64
 	// A permanent ID explicitly authorised by this search's batch
 	// arbitration. Zero means no named claim (unassessed, provisional,
 	// split-off, or ambiguous); a successful site fit can still discover it.
@@ -1065,7 +1068,8 @@ func newFamilyJob(
 		}
 	}
 	return familyJob{
-		iid: iid, generation: generation, period: family.PeriodS, explained: family.Explained,
+		searchWindow: centroidWindow(obs),
+		iid:          iid, generation: generation, period: family.PeriodS, explained: family.Explained,
 		bursts: len(family.Members), sweeps: sweeps, turns: turns, obs: members, kept: memberBursts, strict: strictAt,
 		rx: rx, split: split,
 	}, ""
@@ -1157,10 +1161,11 @@ func (s *familyShadow) fit(job familyJob) {
 	// refit on those, at its own period, and search the rest for other radars.
 	// A fit beyond the search area is split only when it is usable there.
 	period, own := job.period, allIndexes(len(job.obs))
+	selected := fitBasis{job.obs, job.sweeps, job.turns}
 	if !result.Fit.AtBound || result.Usable {
 		split, ok := sitefit.SplitByPhase(job.obs, result.Fit, job.period)
 		if ok && split.Share >= sitefit.SplitMinShare {
-			refit, evidence, evaluated := s.refit(job, split)
+			refit, evidence, evaluated, phase := s.refit(job, split)
 			decision := decideFamilyRefit(result.Usable, evaluated, refit.Usable, len(split.On) == len(job.obs))
 			record.Split = &splitRecord{
 				PeriodS: split.PeriodS, Share: split.Share, On: len(split.On), Off: len(split.Off),
@@ -1173,6 +1178,7 @@ func (s *familyShadow) fit(job familyJob) {
 			case usePhaseRefit, refuseBothFits, refuseWithExcludedEvidence:
 				period, own = split.PeriodS, split.On
 				result, record.Result = refit, refit
+				selected = phase
 			}
 			if !job.split && decision == usePhaseRefit {
 				record.Split.Found = s.searchSplitOff(job, split, refit.Fit)
@@ -1195,7 +1201,8 @@ func (s *familyShadow) fit(job familyJob) {
 	var fit *protocol.SiteFit
 	if s.send != nil && result.Usable {
 		fit = &protocol.SiteFit{
-			MsgType: protocol.MsgSiteFit, IID: job.iid, PeriodS: period,
+			Evidence: selected.evidence(job, record),
+			MsgType:  protocol.MsgSiteFit, IID: job.iid, PeriodS: period,
 			Lat: result.Fit.Lat, Lon: result.Fit.Lon,
 			Bursts: uint32(len(own)), At: float64(record.At.UnixMilli()) / 1e3,
 			LossS: result.Fit.LossS, HalvesKM: result.HalvesKM, Model: sitefit.ModelVersion,
@@ -1227,7 +1234,7 @@ func (s *familyShadow) publishFit(job familyJob, fit *protocol.SiteFit, pending 
 }
 
 // refit fits the radar's own bursts at its own period.
-func (s *familyShadow) refit(job familyJob, split sitefit.Split) (sitefit.Result, *familyFitEvidence, bool) {
+func (s *familyShadow) refit(job familyJob, split sitefit.Split) (sitefit.Result, *familyFitEvidence, bool, fitBasis) {
 	own := make([]sitefit.Obs, len(split.On))
 	for i, idx := range split.On {
 		own[i] = job.obs[idx]
@@ -1241,10 +1248,10 @@ func (s *familyShadow) refit(job familyJob, split sitefit.Split) (sitefit.Result
 		evidence = summarizeFamilyFitEvidence(own, sweeps, turns)
 	}
 	if len(sweeps) < famMinSweeps {
-		return sitefit.Result{}, evidence, false
+		return sitefit.Result{}, evidence, false, fitBasis{}
 	}
 	result, evaluated := sitefit.Evaluate(sweeps)
-	return result, evidence, evaluated
+	return result, evidence, evaluated, fitBasis{own, sweeps, turns}
 }
 
 func allIndexes(n int) []int {
@@ -1276,6 +1283,7 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 		strict := sitefit.StrictMembers(bursts, family)
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
 			next.guarded, next.receiverEpoch = job.guarded, job.receiverEpoch
+			next.searchWindow = job.searchWindow
 			next.parent = [2]float64{placed.Lat, placed.Lon}
 			if !s.recordFitInput(next) {
 				continue
