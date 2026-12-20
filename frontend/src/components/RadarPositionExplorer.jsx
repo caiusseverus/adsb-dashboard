@@ -60,6 +60,7 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
   const xy = p => [x(p.east), y(p.north)]
   const colour = SERIES.find(([key]) => key === method)?.[2]
   const selected = hover ?? row
+  const quality = selected.evidence ?? selected.recent
   return (
     <article>
       <div className={styles.bar}>
@@ -112,11 +113,30 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
       <p className={styles.summary}>Fit {selected.n} · {timestamp(selected.ts)}<br />
         <b>{signed(selected.fit.east)} m E · {signed(selected.fit.north)} m N</b> · {Math.round(selected.fit.distance)} m from {origin}<br />
         {coords(selected.raw)}
-        {selected.recent && <> · {selected.recent.bursts} bursts · {selected.recent.period_s.toFixed(6)} s
-          {selected.recent.loss_s != null && <> · {(selected.recent.loss_s * 1000).toFixed(2)} ms loss</>}
-          {selected.recent.halves_km != null && <> · {Math.round(selected.recent.halves_km * 1000)} m between halves</>}</>}
+        {quality && <> · {quality.bursts} bursts · {quality.period_s.toFixed(6)} s
+          {quality.loss_s != null && <> · {(quality.loss_s * 1000).toFixed(2)} ms loss</>}
+          {quality.halves_km != null && <> · {Math.round(quality.halves_km * 1000)} m between halves</>}</>}
       </p>
+      {selected.evidence?.v === 1 && <FitEvidence data={selected.evidence} />}
     </article>
+  )
+}
+
+function FitEvidence({ data: e }) {
+  const windows = [['Search', e.search_s], ['Candidate', e.cohort_s], ['Used', e.support_s]]
+  return (
+    <details className={styles.summary}>
+      <summary>Fit evidence · {e.aircraft} aircraft · {e.sweeps} sweeps</summary>
+      <p>{e.stage.replace('_', ' ')} fit · {e.turns} {e.turns === 1 ? 'turn' : 'turns'} per sweep · {e.occurrences} observations<br />
+        Bearing coverage {e.arc_deg.toFixed(1)}° · median sweep {e.median_arc_deg.toFixed(1)}°<br />
+        Weak / strong sensitivity {e.weak_us_m.toFixed(2)} / {e.strong_us_m.toFixed(2)} µs/m · weak axis {Math.round(e.weak_bearing_deg)}° from north</p>
+      <p>Timing residuals · median {(1000 * e.median_residual_s).toFixed(1)} ms · P90 {(1000 * e.p90_residual_s).toFixed(1)} ms<br />
+        {(100 * e.capped_fraction).toFixed(1)}% capped · {(100 * e.timing_share).toFixed(1)}% within 60 ms of peers</p>
+      <b>Receiver seconds · {e.clock ? `epoch ${e.clock.epoch}` : 'unknown clock'}</b>
+      {windows.map(([label, pair]) => pair && <div key={label}>
+        {label} {pair[0].toFixed(3)} – {pair[1].toFixed(3)} ({(pair[1] - pair[0]).toFixed(1)} s)
+      </div>)}
+    </details>
   )
 }
 
