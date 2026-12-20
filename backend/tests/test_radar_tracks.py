@@ -1184,3 +1184,79 @@ def test_a_joined_radar_takes_fits_within_three_spreads():
     assert track.spread_km == pytest.approx(5.0, abs=0.1) and track.join_km == pytest.approx(15.0, abs=0.3)
     assert tracks.add(14, fit(EAST, 1010.0, north_km=14.0)) is track
     assert tracks.add(14, fit(EAST, 1011.0, north_km=25.0)) is not track
+
+
+# One radar at two speeds (20 Dec 2026): Arleuf on II-7 switches between 7.78 and 7.855 s.
+
+ARLEUF = (7.855, 47.078, 4.024)
+SLOW = 7.782 / 7.855  # its other speed, as a factor of ARLEUF's period
+PRINT = {"spacing_ms": 8.473, "ts": 1.0, "period_s": 7.855}
+
+
+def test_a_radar_s_speeds_come_from_its_recent_fits_newest_first():
+    track = RadarTrack(7, recent=[fit(ARLEUF, 1000.0 + n, period=f) for n, f in enumerate((1, 1.0002, 1, SLOW, SLOW))])
+    assert [round(s, 3) for s in track.speeds] == [7.782, 7.855]
+    one_fit_off = RadarTrack(7, recent=[fit(ARLEUF, 1000.0 + n, period=f) for n, f in enumerate((1, 1, 1.008, 1))])
+    assert [round(s, 3) for s in one_fit_off.speeds] == [7.855]  # a speed needs two fits
+    wandering = RadarTrack(1, recent=[fit((4.782, 50.4, -5.0), 1000.0 + n, period=1 + 0.0011 * n) for n in range(5)])
+    assert len(wandering.speeds) == 1  # 0.44 % of steady wander is one speed
+
+
+def test_a_fit_at_a_radar_s_other_speed_joins_it():
+    tracks = RadarTracks()
+    track = None
+    for n, f in enumerate((1, 1, SLOW, SLOW, 1)):
+        track = tracks.add(7, fit(ARLEUF, 1000.0 + n, period=f))
+    # 1.1 % from its current period (7.855 s), but within 1 % of its other speed: the fit that started a second entry
+    assert tracks.add(7, fit(ARLEUF, 1010.0, period=7.767 / 7.855)) is track
+    assert len(tracks._tracks) == 1
+
+
+def two_speeds(*, prints=(PRINT, PRINT), north_km=4.0):
+    """Arleuf's two entries: 81 at 7.855 s and 157 at 7.782 s, north_km apart."""
+    tracks = RadarTracks()
+    fast, slow = (
+        RadarTrack(7, id=radar_id, number=number, fits=3, first_seen=1000.0, last_seen=1002.0, fingerprint=fp,
+                   recent=[fit(ARLEUF, 1000.0 + n, period=f, north_km=km) for n in range(3)])
+        for radar_id, number, f, km, fp in ((81, 3, 1.0, 0.0, prints[0]), (157, 4, SLOW, north_km, prints[1]))
+    )
+    tracks._tracks = [fast, slow]
+    return tracks, fast, slow
+
+
+def arleuf_minutes(tracks, minutes, start=5000.0, usable=(True, False), offset=0.0):
+    merges = []
+    for m in range(minutes):
+        ts = start + 60.0 * m
+        tracks.on_radar_sync(radar_sync(81, ts, i=7, su=usable[0], p=7.855, po=100.0))
+        tracks.on_radar_sync(radar_sync(157, ts, i=7, su=usable[1], p=7.782, po=100.0 + offset))
+        merges += tracks.merge_splits(ts)
+    return merges
+
+
+def test_one_radar_at_two_speeds_is_joined_after_ten_minutes():
+    tracks, fast, slow = two_speeds()
+    assert arleuf_minutes(tracks, 10) == []
+    [merge] = arleuf_minutes(tracks, 1, start=5600.0)
+    assert (merge["how"], merge["kept"], merge["gone"]) == ("speed", 81, 157)
+    assert tracks._tracks == [fast] and [round(s, 3) for s in fast.speeds] == [7.782, 7.855]  # its newest fit first
+    [radar] = tracks.radar_lists()[7]
+    assert [round(s, 3) for s in radar["speeds_s"]] == [7.782, 7.855]
+    # both on its beam for a moment (the slower entry briefly locked to it) does not keep them apart
+    tracks, *_ = two_speeds()
+    assert len(arleuf_minutes(tracks, 11, usable=(True, True), offset=3.0)) == 1
+
+
+@pytest.mark.parametrize("case", ["apart", "no_print", "other_spacing", "far"])
+def test_two_speeds_are_not_joined_without_one_pattern_one_place_and_one_beam_at_a_time(case):
+    prints = {"no_print": (PRINT, None), "other_spacing": (PRINT, {**PRINT, "spacing_ms": 6.669})}.get(case, (PRINT, PRINT))
+    tracks, *_ = two_speeds(prints=prints, north_km=40.0 if case == "far" else 4.0)
+    sync = {"usable": (True, True), "offset": 90.0} if case == "apart" else {}
+    assert arleuf_minutes(tracks, 3, **sync) == []
+    assert arleuf_minutes(tracks, 30, start=9000.0) == []
+    assert len(tracks._tracks) == 2
+
+
+def test_a_radar_at_one_speed_sends_no_speeds():
+    tracks, *_ = two_speeds()
+    assert all("speeds_s" not in radar for radar in tracks.radar_lists()[7])

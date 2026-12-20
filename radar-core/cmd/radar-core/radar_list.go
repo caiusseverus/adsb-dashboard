@@ -23,6 +23,9 @@ type listedRadar struct {
 	lat, lon float64
 	pinned   bool
 	pattern  *spacing.Pattern // its saved pulse pattern; nil if none or unreadable
+	// The other speeds (periods s) the radar has been seen turning at, from the
+	// list's speeds_s; none for most radars. Its disciplined model may start at any.
+	otherSpeedsS []float64
 	// Until 15 Dec 2026 the list also marked the radar the code's timing followed
 	// ("timing"); only the lane log used it.
 }
@@ -77,8 +80,28 @@ func parseRadarList(value interface{}) []listedRadar {
 		}
 		out = append(out, listedRadar{
 			id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin",
-			pattern: parsePattern(field(entry, "pattern")),
+			pattern: parsePattern(field(entry, "pattern")), otherSpeedsS: parseOtherSpeeds(field(entry, "speeds_s"), period),
 		})
+	}
+	return out
+}
+
+// parseOtherSpeeds reads a radar's speeds_s (periods s, its current one first)
+// and keeps those more than 0.5 % from its listed period, within 2 % of it.
+func parseOtherSpeeds(value interface{}, periodS float64) []float64 {
+	speeds, ok := value.([]interface{})
+	if !ok {
+		return nil
+	}
+	var out []float64
+	for _, v := range speeds {
+		s, ok := numericConfigValue(v)
+		if !ok || math.IsNaN(s) || math.IsInf(s, 0) || s <= 0 {
+			continue
+		}
+		if apart := math.Abs(s/periodS - 1); apart >= 0.005 && apart < 0.02 {
+			out = append(out, s)
+		}
 	}
 	return out
 }
