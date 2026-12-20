@@ -7,7 +7,7 @@ package main
 //   - reference (default): each lane's sync (iid.IIDState), as since 15 Dec. The
 //     disciplined model runs beside it in shadow on pulse-sorted and sole bursts.
 //   - disciplined: each lane's disciplined model (disciplined.go). Routing asks
-//     its usable() and its beam; it learns from every burst its lane is given;
+//     its usableAt() and its beam; it learns from every burst its lane is given;
 //     RADAR_SYNC carries its phase. The lane's sync still runs beside it: the
 //     model can start from it, and the minute scores compare the two.
 //
@@ -60,7 +60,7 @@ func (e *engine) laneUsableNow(lane *radarLane) bool {
 		return laneUsable(lane.state)
 	}
 	m := e.laneModel(lane)
-	return m != nil && m.usable()
+	return m != nil && m.usableAt(e.latestArrivalUS/1e6)
 }
 
 // laneBeamOff is how far an aircraft at bearing from the lane's radar is from
@@ -113,7 +113,7 @@ func (e *engine) fromModel(lane *radarLane, msg *protocol.RadarSync) {
 	if m == nil {
 		return
 	}
-	msg.NotUsable = m.notUsable()
+	msg.NotUsable = m.notUsable(e.latestArrivalUS / 1e6)
 	msg.Usable = msg.NotUsable == ""
 	msg.Present = m.on
 	msg.Holdover = false

@@ -53,8 +53,8 @@ func TestTheDisciplinedModeSyncsBothRadarsOnASharedCodeWithoutPatterns(t *testin
 	nowUS := lastArrivalUS(e) + 30e6 // half a minute after the last burst
 	for i, r := range []laneRadar{laneMain, laneOther} {
 		lane := e.equalLanes[7][i]
-		if !e.laneModel(lane).usable() {
-			t.Fatalf("radar %d: model not usable (%s)", lane.radar.id, e.laneModel(lane).notUsable())
+		if m := e.laneModel(lane); !m.usableAt(m.lastS) {
+			t.Fatalf("radar %d: model not usable (%s)", lane.radar.id, m.notUsable(m.lastS))
 		}
 		msg := lane.syncMessage(rcclock.Now())
 		e.fromModel(lane, msg)
@@ -143,23 +143,23 @@ func TestTheDisciplinedModeRoutesByTheModelNotTheSync(t *testing.T) {
 
 func TestAWaitingModelSaysWhyItIsNotUsable(t *testing.T) {
 	var m disciplinedModel
-	if got := m.notUsable(); got != modelWaiting {
+	if got := m.notUsable(0); got != modelWaiting {
 		t.Fatalf("new model: %q", got)
 	}
 	m.on, m.rate = true, 90
-	if got := m.notUsable(); got != modelFilling {
+	if got := m.notUsable(0); got != modelFilling {
 		t.Fatalf("started from bursts, no fit yet: %q", got)
 	}
 	for range disciplinedFitN {
 		m.fit = append(m.fit, 2.5)
 	}
-	if got := m.notUsable(); got != modelLoose {
+	if got := m.notUsable(0); got != modelLoose {
 		t.Fatalf("loose fit: %q", got)
 	}
 	for i := range m.fit {
 		m.fit[i] = 0.5
 	}
-	if got := m.notUsable(); got != "" {
+	if got := m.notUsable(0); got != "" {
 		t.Fatalf("tight full fit: %q", got)
 	}
 }

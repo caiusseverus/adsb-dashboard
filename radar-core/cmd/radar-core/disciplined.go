@@ -74,6 +74,10 @@ const (
 	disciplinedFitMinN         = 10 // fewer: judged by how it started
 	disciplinedLooseDeg        = 1.5
 	disciplinedLooseRestartDeg = 3.0
+	// A model started from a usable sync is trusted this long (arrival clock)
+	// before it must show a fit of its own: II-1/4 on dev (20 Dec 2026), heard
+	// once every few minutes, stayed "usable" for half an hour on its start alone.
+	disciplinedSyncTrustS = 60.0
 )
 
 type disciplinedModel struct {
@@ -170,34 +174,36 @@ func (m *disciplinedModel) fitDeg() (float64, bool) {
 	return *quantileOf(m.fit, 0.5), true
 }
 
-// usable says whether the model may be trusted to say where its radar's beam
-// points: running and fitting its latest bursts tightly. One started from a
-// usable sync is trusted from the start; one started from bursts once its fit
-// window is full. (Waiting for the scoring warm-up instead kept models unusable
-// for 6-9 % of the time their sync was usable: routing replay, 19 Dec.)
-func (m *disciplinedModel) usable() bool {
+// usableAt says whether the model may be trusted, at nowS on the arrival clock,
+// to say where its radar's beam points: running and fitting its latest bursts
+// tightly. One started from a usable sync is trusted at once, for
+// disciplinedSyncTrustS, and after that once it has disciplinedFitMinN fit
+// bursts; one started from bursts once its fit window is full. (Waiting for the
+// scoring warm-up instead kept models unusable for 6-9 % of the time their sync
+// was usable: routing replay, 19 Dec.)
+func (m *disciplinedModel) usableAt(nowS float64) bool {
 	if !m.on {
 		return false
 	}
 	if fit, ok := m.fitDeg(); ok {
 		return fit <= disciplinedLooseDeg && (m.fromSync || len(m.fit) == disciplinedFitN)
 	}
-	return m.fromSync
+	return m.fromSync && nowS-m.startedS < disciplinedSyncTrustS
 }
 
 // Why a model is not usable, for RADAR_SYNC's NotUsable in the disciplined
 // sync mode; "" when it is.
 const (
 	modelWaiting = "model_waiting" // not running: waiting for a usable sync or agreeing bursts
-	modelFilling = "model_filling" // started from bursts, fit window not yet full
+	modelFilling = "model_filling" // not yet enough fit bursts: window not full, or a sync start's trust ran out
 	modelLoose   = "model_loose"   // its latest bursts fit loosely: most likely not its radar
 )
 
-func (m *disciplinedModel) notUsable() string {
+func (m *disciplinedModel) notUsable(nowS float64) string {
 	switch {
 	case !m.on:
 		return modelWaiting
-	case m.usable():
+	case m.usableAt(nowS):
 		return ""
 	}
 	if fit, ok := m.fitDeg(); ok && fit > disciplinedLooseDeg {
@@ -293,7 +299,7 @@ func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]f
 			return
 		}
 	}
-	if m.usable() {
+	if m.usableAt(tS) {
 		m.usableN++
 	}
 
