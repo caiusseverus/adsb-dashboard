@@ -25,7 +25,10 @@ import (
 // its predicted beam and period. Otherwise it waits until the bursts of the
 // last disciplinedSeedS, carried forward to now at the listed period, gather
 // around the newest: at least disciplinedSeedMin of them, and at least
-// disciplinedSeedShare of all waiting, over at least two turns. It never
+// disciplinedSeedShare of all waiting, over at least two turns. A radar seen
+// turning at more than one speed (Arleuf on II-7: 7.78 and 7.855 s,
+// .docs/development/ii7_arleuf_two_speeds_2026-12-20.md) has the bursts carried
+// forward at each, and the model starts at the speed that gathers most. It never
 // starts from one burst:
 // the burst that loses a model is a miss, most likely another radar's, and a
 // model started from it was lost again within a minute (19 Dec 2026: most
@@ -95,6 +98,9 @@ type disciplinedModel struct {
 	waiting    bool
 	candidates []seedBurst
 	fromSync   bool      // started from a usable sync, so usable before its fit window fills
+	// The radar's other speeds (periods s) besides the listed one, from the radar
+	// list; a start from bursts tries each.
+	otherSpeedsS []float64
 	fit        []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
 	usableN    int       // the minute's bursts seen while usable
 
@@ -128,7 +134,8 @@ func syncBeam(own *[3]float64, tS float64) float64 {
 
 // acquire starts the model at tS if it can: from the lane's sync when that is
 // usable, else from the bursts waiting (see the type's comment), this one the
-// newest. It says whether the model started.
+// newest, at whichever of the radar's speeds gathers most of them. It says
+// whether the model started.
 func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]float64) bool {
 	if own != nil {
 		m.candidates = m.candidates[:0]
@@ -146,23 +153,39 @@ func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]f
 		keep = append(keep[:0], keep[1:]...)
 	}
 	m.candidates = append(keep, seedBurst{tS, bearing})
-	// Carry each burst forward to tS and gather those near the newest.
+	bestN, bestPeriodS, bestOff := 0, 0.0, 0.0
+	for i, periodS := range append([]float64{listedPeriodS}, m.otherSpeedsS...) {
+		if i > 0 && math.Abs(periodS/listedPeriodS-1) < 0.005 {
+			continue // the listed period already
+		}
+		if members, off, ok := m.gather(tS, bearing, periodS); ok && members > bestN {
+			bestN, bestPeriodS, bestOff = members, periodS, off
+		}
+	}
+	if bestN == 0 {
+		return false
+	}
+	m.candidates = m.candidates[:0]
+	m.start(tS, wrapDeg(bearing+bestOff), bestPeriodS)
+	return true
+}
+
+// gather carries each waiting burst forward to tS at periodS and counts those
+// within disciplinedGateDeg of the newest (at bearing): how many, their mean
+// offset, and whether they pass the seed tests.
+func (m *disciplinedModel) gather(tS, bearing, periodS float64) (int, float64, bool) {
 	members, sum, earliest := 0, 0.0, tS
 	for _, c := range m.candidates {
-		off := wrapDeg(c.bearing + 360*(tS-c.tS)/listedPeriodS - bearing)
+		off := wrapDeg(c.bearing + 360*(tS-c.tS)/periodS - bearing)
 		if math.Abs(off) <= disciplinedGateDeg {
 			members++
 			sum += off
 			earliest = math.Min(earliest, c.tS)
 		}
 	}
-	if members < disciplinedSeedMin || float64(members) < disciplinedSeedShare*float64(len(m.candidates)) ||
-		tS-earliest < 2*listedPeriodS {
-		return false
-	}
-	m.candidates = m.candidates[:0]
-	m.start(tS, wrapDeg(bearing+sum/float64(members)), listedPeriodS)
-	return true
+	ok := members >= disciplinedSeedMin && float64(members) >= disciplinedSeedShare*float64(len(m.candidates)) &&
+		tS-earliest >= 2*periodS
+	return members, sum / math.Max(float64(members), 1), ok
 }
 
 // fitDeg is the median miss of the model's latest bursts within laneGateDeg,
@@ -425,5 +448,7 @@ func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst) {
 			own = &[3]float64{periodS, epochUS, offsetDeg}
 		}
 	}
-	e.equalCounts[lane].disciplined.observe(f.CentroidUS/1e6, bearing, lane.radar.periodS, own)
+	model := &e.equalCounts[lane].disciplined
+	model.otherSpeedsS = lane.radar.otherSpeedsS
+	model.observe(f.CentroidUS/1e6, bearing, lane.radar.periodS, own)
 }

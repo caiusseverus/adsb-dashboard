@@ -65,6 +65,10 @@ _SAME_BEAM_SAMPLES = 5    # the beams must agree this many times in a row (once 
 _SAME_BEAM_S = 600.0      # over at least this long
 _SAME_BEAM_KM = 100.0     # and their places at most this far apart
 _APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
+# One radar can turn at more than one speed: Arleuf (II-7) switches between 7.78 and 7.855 s (0.9 %) and was split
+# into two entries (.docs/development/ii7_arleuf_two_speeds_2026-12-20.md). Two entries of one code, one pulse
+# spacing and one place whose periods are this close are one radar at two speeds (the "speed" join).
+_SPEED_APART = 0.02
 
 
 def _pattern(message: dict) -> dict | None:
@@ -312,6 +316,25 @@ def _beams_apart(a: dict | None, b: dict | None) -> tuple[float, bool] | None:
     return apart, abs(a["period_s"] / b["period_s"] - 1) < _SAME_TURN
 
 
+def _speeds(fits: list[Fit]) -> list[float]:
+    """The speeds (periods, s) a radar turned at in these fits, the newest fit's first.
+
+    Periods within _PERIODS_APART of the next are one speed (single linkage); a speed needs two fits,
+    except the newest fit's. A radar at one speed has one.
+    """
+    if not fits:
+        return []
+    groups: list[list[float]] = []
+    for period in sorted(f.period_s for f in fits):
+        if groups and period / groups[-1][-1] - 1 < _PERIODS_APART:
+            groups[-1].append(period)
+        else:
+            groups.append([period])
+    newest = fits[-1].period_s
+    speeds = [median(g) for g in groups if len(g) >= 2 or newest in g]
+    return sorted(speeds, key=lambda s: abs(s - newest))
+
+
 def _spacings_agree(a: RadarTrack, b: RadarTrack) -> bool:
     if a.fingerprint is None or b.fingerprint is None:
         return True
@@ -360,6 +383,15 @@ class RadarTrack:
     @property
     def period_s(self) -> float:
         return self.recent[-1].period_s
+
+    @property
+    def speeds(self) -> list[float]:
+        """The periods its recent fits show it turning at (``_speeds``), its current one first."""
+        return _speeds(self.recent)
+
+    def turns_at(self, period_s: float) -> bool:
+        """Whether a fit at period_s can be this radar's: within _SAME_PERIOD of its period or one of its speeds."""
+        return any(abs(period_s / s - 1) < _SAME_PERIOD for s in (self.period_s, *self.speeds))
 
     @property
     def used(self) -> list[Fit]:
@@ -617,11 +649,13 @@ class RadarTracks:
         """Every confirmed radar on each code, by id, for the worker's per-radar sync.
 
         Preserve the pin exactly. Round only fit locations, so that very small
-        changes in the fits are not sent on every fit.
+        changes in the fits are not sent on every fit. A radar seen at more than one
+        speed also sends ``speeds_s``, its current one first.
         """
         lists: dict[int, list[dict]] = {}
         with self._lock:
             patterns = {track.id: track.pattern for track in self._tracks if track.pattern is not None}
+            speeds = {track.id: track.speeds for track in self._tracks if len(track.speeds) > 1}
         for row in sorted(self.snapshot(), key=lambda row: (row["iid"], row["id"] or 0)):
             if not row["confirmed"] or row["id"] is None:
                 continue
@@ -632,6 +666,7 @@ class RadarTracks:
                 "id": row["id"], "period_s": round(row["period_s"], 5),
                 "lat": lat, "lon": lon, "source": source,
                 **({"pattern": patterns[row["id"]]} if row["id"] in patterns else {}),
+                **({"speeds_s": [round(s, 5) for s in speeds[row["id"]]]} if row["id"] in speeds else {}),
             })
         return lists
 
@@ -798,7 +833,7 @@ class RadarTracks:
                 return None, "ambiguous"  # the physical site contradicts the pattern
             return match, "radar_id"
         period = fp["period_s"]
-        near = [t for t in candidates if abs(period / t.period_s - 1) < _SAME_PERIOD]
+        near = [t for t in candidates if t.turns_at(period)]
         if "fit_lat" in fp:
             near = [t for t in near if _distance_km(*t.site, fp["fit_lat"], fp["fit_lon"]) < _SAME_SITE_KM]
             if len(near) > 1:
@@ -820,7 +855,7 @@ class RadarTracks:
             self._drop_old_tentative(fit.ts)
             near = [
                 (track.distance_km(fit), index) for index, track in enumerate(self._tracks)
-                if track.iid == iid and abs(fit.period_s / track.period_s - 1) < _SAME_PERIOD
+                if track.iid == iid and track.turns_at(fit.period_s)
             ]
             distance, index = min(near, default=(math.inf, -1))
             if distance < (self._tracks[index].join_km if near else _SAME_SITE_KM):
@@ -852,6 +887,8 @@ class RadarTracks:
           their syncs can arrive and veto first), at least one has no usable sync now, and their
           places are within the larger of their join distances (``join_km``).
         A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is never joined.
+        Entries whose periods are _PERIODS_APART to _SPEED_APART apart are one radar at two speeds
+        ("speed", ``_same_radar_two_speeds``) when both have a fingerprint and the spacings agree.
         The pinned entry is kept, else the confirmed one numbered first, else the older; the
         other's fits move to it and it leaves the list. Returns one record per join.
         """
@@ -865,10 +902,15 @@ class RadarTracks:
                 for b in tracks[i + 1:]:
                     if a.id in done or b.id in done or a.iid != b.iid:
                         continue
-                    if (abs(a.fit_period_s / b.fit_period_s - 1) >= _PERIODS_APART
-                            or not _spacings_agree(a, b) or (a.pin is not None and b.pin is not None)):
+                    if not _spacings_agree(a, b) or (a.pin is not None and b.pin is not None):
                         continue
-                    how = self._same_radar(a, b, now)
+                    periods_apart = abs(a.fit_period_s / b.fit_period_s - 1)
+                    if periods_apart < _PERIODS_APART:
+                        how = self._same_radar(a, b, now)
+                    elif periods_apart < _SPEED_APART and a.fingerprint is not None and b.fingerprint is not None:
+                        how = self._same_radar_two_speeds(a, b, now)
+                    else:
+                        continue
                     if how is None:
                         continue
                     keep, gone = sorted((a, b), key=_keep_order)
@@ -896,6 +938,21 @@ class RadarTracks:
         if (beams is None and not pair.differed and now - pair.watched_since >= _SAME_BEAM_S
                 and apart_km < max(a.join_km, b.join_km)):
             return "site"
+        return None
+
+    def _same_radar_two_speeds(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
+        """Two entries with one pulse spacing, periods _PERIODS_APART to _SPEED_APART apart: one radar at two speeds
+        when they have been watched _SAME_BEAM_S, their places are within the larger join distance, and their syncs
+        were not both usable with beams _APART_BEAM_DEG apart _APART_SAMPLES times (two radars turning at once). One
+        radar turns at one speed at a time: the other entry is usable only on its beam, briefly."""
+        pair = self._pairs.setdefault((a.id, b.id), _PairBeams(watched_since=now))
+        beams = _beams_apart(a.current_sync(now), b.current_sync(now))
+        if beams is not None and beams[0] > _APART_BEAM_DEG:
+            pair.apart += 1
+        if pair.apart >= _APART_SAMPLES or now - pair.watched_since < _SAME_BEAM_S:
+            return None
+        if _distance_km(*a.site, *b.site) < max(a.join_km, b.join_km):
+            return "speed"
         return None
 
     def _merge(self, keep: RadarTrack, gone: RadarTrack, how: str, now: float) -> dict:

@@ -275,3 +275,35 @@ func TestASyncStartIsTrustedOnlyUntilTheModelCanShowItsOwnFit(t *testing.T) {
 		}
 	}
 }
+
+// Arleuf (II-7) turns at 7.855 s or 7.782 s and switches between them. A model
+// listed at 7.855 s that knows the other speed starts again at it after the
+// switch and stays usable; one that does not cannot hold the radar.
+func TestAModelThatKnowsItsRadarsOtherSpeedFollowsASwitch(t *testing.T) {
+	usableAfterSwitch := func(otherSpeeds []float64) (float64, uint64) {
+		m := disciplinedModel{otherSpeedsS: otherSpeeds}
+		rng := rand.New(rand.NewSource(11))
+		usable, n := 0, 0
+		for tS := 0.0; tS < 5400; tS += 1 + 4*rng.Float64() {
+			periodS := 7.855
+			if tS >= 1800 {
+				periodS = 7.782
+			}
+			m.observe(tS, wrapDeg(30+360*tS/periodS+0.7*rng.NormFloat64()), 7.855, nil)
+			if tS >= 2400 { // ten minutes after the switch
+				n++
+				if m.usableAt(m.lastS) {
+					usable++
+				}
+			}
+		}
+		return float64(usable) / float64(n), m.restarts
+	}
+	with, restartsWith := usableAfterSwitch([]float64{7.782})
+	without, restartsWithout := usableAfterSwitch(nil)
+	t.Logf("usable after the switch: %.1f %% knowing both speeds (%d restarts), %.1f %% at the listed one (%d)",
+		100*with, restartsWith, 100*without, restartsWithout)
+	if with < 0.95 || without > 0.5 {
+		t.Fatalf("usable %.2f knowing both speeds, %.2f without", with, without)
+	}
+}
