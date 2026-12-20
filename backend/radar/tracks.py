@@ -288,6 +288,7 @@ class _PairBeams:
     agree_since: float | None = None
     apart: int = 0                   # samples beyond _APART_BEAM_DEG or turning differently, ever
     differed: bool = False           # ever compared and not within _SAME_BEAM_DEG
+    watched_since: float | None = None  # first sampled; the place rule waits _SAME_BEAM_S from here
 
 
 def _beams_apart(a: dict | None, b: dict | None) -> tuple[float, bool] | None:
@@ -832,8 +833,9 @@ class RadarTracks:
         _PERIODS_APART, their pulse spacings agree and at most one is pinned, and either
         - "beam": their syncs turn as one and point within _SAME_BEAM_DEG, _SAME_BEAM_SAMPLES
           samples in a row over _SAME_BEAM_S, with places within _SAME_BEAM_KM; or
-        - "site": the two have never pointed apart, at least one has no usable sync now, and
-          their places are within the larger of their join distances (``join_km``).
+        - "site": the two have never pointed apart in _SAME_BEAM_S of watching (so after a restart
+          their syncs can arrive and veto first), at least one has no usable sync now, and their
+          places are within the larger of their join distances (``join_km``).
         A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is never joined.
         The pinned entry is kept, else the confirmed one numbered first, else the older; the
         other's fits move to it and it leaves the list. Returns one record per join.
@@ -860,7 +862,7 @@ class RadarTracks:
         return merges
 
     def _same_radar(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
-        pair = self._pairs.setdefault((a.id, b.id), _PairBeams())
+        pair = self._pairs.setdefault((a.id, b.id), _PairBeams(watched_since=now))
         beams = _beams_apart(a.current_sync(now), b.current_sync(now))
         if beams is not None:
             apart, same_turn = beams
@@ -876,7 +878,7 @@ class RadarTracks:
         apart_km = _distance_km(*a.site, *b.site)
         if pair.agree >= _SAME_BEAM_SAMPLES and now - pair.agree_since >= _SAME_BEAM_S and apart_km < _SAME_BEAM_KM:
             return "beam"
-        if (beams is None and not pair.differed
+        if (beams is None and not pair.differed and now - pair.watched_since >= _SAME_BEAM_S
                 and apart_km < max(a.join_km, b.join_km)):
             return "site"
         return None
