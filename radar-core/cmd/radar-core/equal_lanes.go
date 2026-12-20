@@ -112,7 +112,7 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 			RadarID: lane.radar.id, ResidualDeg: e.laneResidualNow(lane, position, f.CentroidUS), Usable: e.laneUsableNow(lane),
 		})
 		e.feedLaneBurst(lane, f, activeAircraft)
-		e.learnRouted(lane, f)
+		e.learnRouted(lane, f, how == "sorted")
 	}
 	if match, ok := e.sorter.match(iidNum, f.ReplyGapsUS); ok {
 		lane, ambiguous := matchingLane(lanes, match)

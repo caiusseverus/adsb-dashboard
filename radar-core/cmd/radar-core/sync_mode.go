@@ -93,10 +93,11 @@ func (e *engine) laneResidualNow(lane *radarLane, position iid.PositionSnapshot,
 
 // learnRouted gives a burst routed to a lane to its model: in the disciplined
 // mode every one, in the reference mode none here (scorePeriods gives it the
-// sorted and sole ones). The caller holds burstMu.
-func (e *engine) learnRouted(lane *radarLane, f *burst.FiredBurst) {
+// sorted and sole ones). sorted: the burst carries the lane's pulse pattern.
+// The caller holds burstMu.
+func (e *engine) learnRouted(lane *radarLane, f *burst.FiredBurst, sorted bool) {
 	if e.syncMode == syncDisciplined {
-		e.discipline(lane, f)
+		e.discipline(lane, f, sorted)
 	}
 }
 
