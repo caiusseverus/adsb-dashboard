@@ -813,16 +813,22 @@ def test_each_radars_sync_is_kept_and_served_while_fresh():
         "ts": 1000.0, "age_s": 10.0, "main": False, "present": True, "usable": True, "holdover": False,
         "period_s": 4.0011, "phase_epoch_us": 1.2e12, "phase_offset_deg": 211.5, "quality": pytest.approx(0.9), "jitter_deg": 1.5, "residual_deg": pytest.approx(0.8),
         "sync_frames": 29, "rejected_frames": 0, "ref_icao": "4869C1", "bursts": 138, "gated": 500, "seeded": 12,
-        "not_usable": None,
+        "not_usable": None, "sync_model": None,
     }
     assert rows[1]["main"] and not rows[1]["usable"] and rows[1]["jitter_deg"] is None and rows[1]["ref_icao"] is None
     assert rows[1]["not_usable"] == "loose", "why a sync is not usable is kept"
+    assert rows[2]["sync_model"] is None, "older workers do not say which model"
     assert all(row["sync"] is None for row in tracks.snapshot(now=1031.0)), "stale once the worker stops sending"
 
     assert tracks.on_radar_sync(radar_sync(2, 1005.0, p=4.0012))
     assert tracks.snapshot(now=1010.0)[1]["sync"]["period_s"] == 4.0012, "the latest replaces the one before"
     assert not tracks.on_radar_sync(radar_sync(9, 1001.0)), "no such radar"
     assert not tracks.on_radar_sync({**radar_sync(1, 1001.0), "i": 15}), "a radar on another code"
+    assert tracks.on_radar_sync(radar_sync(2, 1006.0, sm="disciplined", su=False, nu="model_filling"))
+    sync = tracks.snapshot(now=1010.0)[1]["sync"]
+    assert sync["sync_model"] == "disciplined" and sync["not_usable"] == "model_filling"
+    assert tracks.on_radar_sync(radar_sync(2, 1007.0, sm="other"))
+    assert tracks.snapshot(now=1010.0)[1]["sync"]["sync_model"] is None, "an unknown model is not passed on"
     for bad in ({"p": -1.0}, {"j": float("nan")}, {"ts": float("inf")}, {"po": float("nan")}):
         with pytest.raises(ValueError):
             tracks.on_radar_sync({**radar_sync(2, 1002.0), **bad})

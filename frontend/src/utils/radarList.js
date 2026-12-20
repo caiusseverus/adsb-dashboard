@@ -106,26 +106,30 @@ function frameRatio(sync) {
 // lane; none is the code's own (stage 3, 15 Dec 2026).
 export function describeSync(radar) {
   const sync = radar.sync
+  // In the disciplined mode the phase and usability are the disciplined model's; frame counts
+  // and jitter stay the lane sync's, so they are not shown as the model's.
+  const model = sync?.sync_model === 'disciplined'
   if (!sync) {
     return { text: radar.confirmed ? 'Not followed' : '—', tone: 'none', title: 'The worker has not reported sync for this radar lately' }
   }
   const details = [
+    model && 'timing from the disciplined model',
     sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
-    sync.residual_deg != null && `residual ${sync.residual_deg.toFixed(1)}°`,
-    frameCount(sync),
+    sync.residual_deg != null && `${model ? 'fit' : 'residual'} ${sync.residual_deg.toFixed(1)}°`,
+    `${model ? 'lane sync: ' : ''}${frameCount(sync)}`,
     sync.bursts != null && `${sync.bursts} bursts held`,
     sync.ref_icao && `reference ${sync.ref_icao}`,
     sync.gated + sync.seeded > 0 && `${sync.gated} bursts placed, ${sync.seeded} while starting`,
   ].filter(Boolean).join(' · ')
   if (sync.usable) {
     const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''
-    return { text: `Locked${jitter}`, tone: 'good', title: details }
+    return { text: model ? 'Locked · model' : `Locked${jitter}`, tone: 'good', title: details }
   }
   // Report the worker's reason when available; don't infer a cause from missing
   // telemetry, frame counts, or the radar's positional quality.
   const reason = describeReason(sync.not_usable)
   const extra = reason ? { reason } : {}
-  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${frameRatio(sync)}`, tone: 'warn', title: details, ...extra }
+  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${model ? '' : frameRatio(sync)}`, tone: 'warn', title: details, ...extra }
   return { text: 'Searching', tone: 'none', title: details, ...extra }
 }
 

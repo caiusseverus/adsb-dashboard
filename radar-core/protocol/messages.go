@@ -353,6 +353,10 @@ type RadarSync struct {
 	Gated          uint64   `codec:"g"` // bursts placed to the lane since it opened: by pattern, as the only lane, or by phase
 	Seeded         uint64   `codec:"sd"`
 	At             float64  `codec:"ts"` // unix seconds
+	// SyncModel names the model the phase and usability come from: "reference"
+	// (the lane's sync) or "disciplined" (its disciplined model). Older backends
+	// ignore it; older workers leave it out.
+	SyncModel string `codec:"sm,omitempty"`
 }
 
 // SearchStatus is where the radar search stands on every code it holds bursts

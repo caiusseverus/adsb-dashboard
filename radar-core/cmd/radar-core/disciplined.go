@@ -185,6 +185,50 @@ func (m *disciplinedModel) usable() bool {
 	return m.fromSync
 }
 
+// Why a model is not usable, for RADAR_SYNC's NotUsable in the disciplined
+// sync mode; "" when it is.
+const (
+	modelWaiting = "model_waiting" // not running: waiting for a usable sync or agreeing bursts
+	modelFilling = "model_filling" // started from bursts, fit window not yet full
+	modelLoose   = "model_loose"   // its latest bursts fit loosely: most likely not its radar
+)
+
+func (m *disciplinedModel) notUsable() string {
+	switch {
+	case !m.on:
+		return modelWaiting
+	case m.usable():
+		return ""
+	}
+	if fit, ok := m.fitDeg(); ok && fit > disciplinedLooseDeg {
+		return modelLoose
+	}
+	return modelFilling
+}
+
+// phase is the model as a sync's beam formula, beam = offset + 360·(t −
+// epoch)/period on the arrival clock: period s, epoch µs (its last burst),
+// offset deg. False while it is not running or has no turn rate.
+func (m *disciplinedModel) phase() (periodS, epochUS, offsetDeg float64, ok bool) {
+	if !m.on || m.rate <= 0 {
+		return 0, 0, 0, false
+	}
+	return 360 / m.rate, m.lastS * 1e6, math.Mod(math.Mod(m.angle, 360)+360, 360), true
+}
+
+// beamOff is how far bearing is from where the model says the beam pointed at
+// arrivalUS, in (-180, 180]; NaN while it is not running.
+func (m *disciplinedModel) beamOff(bearing, arrivalUS float64) float64 {
+	if !m.on {
+		return math.NaN()
+	}
+	r := wrapDeg(bearing - (m.angle + m.rate*(arrivalUS/1e6-m.lastS)))
+	if r == -180 {
+		r = 180
+	}
+	return r
+}
+
 // lose ends the model: it waits to start again.
 func (m *disciplinedModel) lose() {
 	m.on, m.waiting = false, true

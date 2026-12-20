@@ -175,6 +175,7 @@ type laneRecord struct {
 	// backend marked as the one its code's timing followed.
 	Periods        *periodScores      `json:"periods,omitempty"`     // equal lanes: the minute's period smoothing scores
 	Disciplined    *disciplinedScores `json:"disciplined,omitempty"` // equal lanes: the minute's disciplined-model scores
+	Mode           string             `json:"mode,omitempty"`        // equal lanes: "disciplined" when that model routes (sync_mode.go)
 	Records        int                `json:"records"`               // bursts the state holds now
 	Frames         uint64             `json:"frames"`
 	Sync           bool               `json:"sync"`
