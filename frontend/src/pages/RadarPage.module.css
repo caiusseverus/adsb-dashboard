@@ -858,6 +858,25 @@
   cursor: pointer;
 }
 
+.attentionKind {
+  flex: 0 0 auto;
+}
+
+.attentionChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.attentionChips button {
+  padding: 0 0.4rem;
+  font-size: 0.85em;
+}
+
+.recentChanges summary {
+  cursor: pointer;
+}
+
 .attentionList button:hover,
 .attentionList button:focus-visible {
   border-color: #388bfd;

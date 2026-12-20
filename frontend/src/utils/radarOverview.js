@@ -28,7 +28,7 @@ export const SYNC_LABELS = {
   notFollowed: 'not followed',
 }
 
-function hours(seconds) {
+export function hours(seconds) {
   const h = Math.floor(seconds / 3600)
   return h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`
 }
@@ -53,7 +53,7 @@ export function attentionItems(codes, radars, now) {
       const heard = !code?.last_heard ? `code ${codeName(radar.iid)} is not heard now`
         : `code ${codeName(radar.iid)} heard ${code.aircraft} aircraft in the last 5 min`
       items.push({
-        radar, kind: 'stale', rank: 1, order: -quiet,
+        radar, kind: 'stale', rank: 1, order: -quiet, quietS: quiet,
         text: `No usable fit for ${hours(quiet)}; ${heard}. Its radar may have stopped transmitting, or the search no longer finds it.`,
       })
     }
@@ -64,9 +64,10 @@ export function attentionItems(codes, radars, now) {
     if (entry) {
       entry.kinds.push(item.kind)
       entry.texts.push(item.text)
+      entry.quietS ??= item.quietS
     } else {
       const { radar } = item
-      byRadar.set(radar.id, { id: radar.id, iid: radar.iid, label: radarLabel(radar), note: radar.pin?.note ?? null, kinds: [item.kind], texts: [item.text] })
+      byRadar.set(radar.id, { id: radar.id, iid: radar.iid, label: radarLabel(radar), note: radar.pin?.note ?? null, kinds: [item.kind], texts: [item.text], quietS: item.quietS })
     }
   }
   return [...byRadar.values()]

@@ -1739,6 +1739,14 @@ async def _radar_loop() -> None:
                 "skipped_for_backlog": True,
             })
             continue
+        try:
+            merges = radar_tracks.merge_splits(time.time())
+            radar_history.merged(merges)
+            for m in merges:
+                log.info("Radar: radar %s code %s merged into radar %s (%s, %.1f km apart)",
+                         m["gone"], m["iid"], m["kept"], m["how"], m["km"])
+        except Exception:
+            log.exception("Radar: joining split radars failed")
         t_flush = time.perf_counter()
         try:
             await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)

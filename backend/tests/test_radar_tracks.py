@@ -8,7 +8,7 @@ import time
 import msgpack
 import pytest
 
-from radar.tracks import Fit, OriginUpdates, Pin, RadarListUpdates, RadarTracks, code_pin_changes
+from radar.tracks import Fit, OriginUpdates, Pin, RadarListUpdates, RadarTrack, RadarTracks, code_pin_changes
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -1098,3 +1098,81 @@ def test_rolling_place_history_from_real_track_detail_route(db, monkeypatch):
     assert rows[0]["distance_km"] == 0.0
     assert rows[0]["new_segment"] is True
     assert "place_history" not in current
+
+
+# One radar split in two (20 Dec 2026): the halves are joined by RadarTracks.merge_splits.
+
+def halves(north_km=14.0, pin=None):
+    """One radar's fits split into two confirmed entries north_km apart, with ids 1 (south) and 2."""
+    tracks = RadarTracks()
+    south, north = (
+        RadarTrack(14, id=radar_id, number=radar_id, fits=3, first_seen=1000.0, last_seen=1002.0,
+                   recent=[fit(EAST, 1000.0 + n + 0.5 * (radar_id - 1), north_km=km + 0.3 * n) for n in range(3)])
+        for radar_id, km in ((1, 0.0), (2, north_km))
+    )
+    tracks._tracks = [south, north]
+    if pin:
+        tracks.set_pin(north.id, pin)
+    return tracks, south, north
+
+
+def both_synced(tracks, ts, *, offset=0.0, period=1.0, usable=(True, True)):
+    for radar_id, extra, ok in ((1, 0.0, usable[0]), (2, offset, usable[1])):
+        tracks.on_radar_sync(radar_sync(radar_id, ts, i=14, su=ok, p=4.0011 * (period if radar_id == 2 else 1.0),
+                                        po=211.5 + extra))
+
+
+def every_minute(tracks, minutes, start=5000.0, **sync):
+    merges = []
+    for m in range(minutes):
+        ts = start + 60.0 * m
+        both_synced(tracks, ts, **sync)
+        merges += tracks.merge_splits(ts)
+    return merges
+
+
+def test_halves_whose_beams_turn_together_for_ten_minutes_are_joined():
+    tracks, south, north = halves()
+    assert every_minute(tracks, 10, offset=2.0) == []  # nine minutes of agreement are not enough
+    [merge] = every_minute(tracks, 2, start=5600.0, offset=2.0)
+    assert (merge["how"], merge["kept"], merge["gone"], merge["gone_fits"]) == ("beam", 1, 2, 3)
+    assert [t.id for t in tracks._tracks] == [1] and tracks._tracks[0].fits == 6
+    rows, dropped = [], []
+    tracks.save(lambda r, d: (rows.extend(r), dropped.extend(d), [1])[2])
+    assert dropped == [2] and [r["id"] for r in rows] == [1]
+
+
+@pytest.mark.parametrize("sync", [
+    {"offset": 40.0},                  # two beams
+    {"offset": 2.0, "period": 1.0005},  # pointing together now, but turning at different rates
+])
+def test_entries_that_point_or_turn_apart_are_never_joined(sync):
+    tracks, *_ = halves(north_km=8.0)  # close enough for the place rule
+    assert every_minute(tracks, 3, **sync) == []
+    assert every_minute(tracks, 30, start=9000.0, usable=(True, False)) == []  # not even once one goes quiet
+    assert len(tracks._tracks) == 2
+
+
+def test_an_entry_without_a_usable_sync_joins_a_close_one_and_the_pinned_one_is_kept():
+    tracks, south, north = halves(north_km=8.0, pin=Pin(51.2, 3.24, "radar"))
+    [merge] = every_minute(tracks, 1, usable=(True, False))
+    assert (merge["how"], merge["kept"], merge["gone"]) == ("site", north.id, south.id)
+    assert tracks._tracks == [north] and north.fits == 6
+
+
+def test_far_entries_need_their_beams_and_two_pins_are_never_joined():
+    tracks, *_ = halves(north_km=40.0)
+    assert every_minute(tracks, 20, usable=(True, False)) == []
+    tracks, south, north = halves(north_km=8.0, pin=Pin(51.2, 3.24, "radar"))
+    tracks.set_pin(south.id, Pin(51.15, 3.24, "another"))
+    assert every_minute(tracks, 20, offset=1.0) == []
+
+
+def test_a_joined_radar_takes_fits_within_three_spreads():
+    tracks = RadarTracks()
+    track = None
+    for n, north_km in enumerate((0.0, 5.0, -5.0, 5.0, -5.0)):
+        track = tracks.add(14, fit(EAST, 1000.0 + n, north_km=north_km))
+    assert track.spread_km == pytest.approx(5.0, abs=0.1) and track.join_km == pytest.approx(15.0, abs=0.3)
+    assert tracks.add(14, fit(EAST, 1010.0, north_km=14.0)) is track
+    assert tracks.add(14, fit(EAST, 1011.0, north_km=25.0)) is not track

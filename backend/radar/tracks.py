@@ -52,6 +52,18 @@ _HELD_PRINTS = 8         # per code
 _MAX_PEAKS = 4
 _PATTERN_BINS = 1200     # the worker's gap histogram: 50 us bins up to 60 ms (radar-core/spacing)
 _SYNC_FRESH_S = 30.0   # the worker sends each followed radar's sync every 5 s
+# One radar split in two (20 Dec 2026): a radar whose fits spread wider than _SAME_SITE_KM
+# gains a second entry, and each later fit joins the nearer half. On dev ten radars were split:
+# the halves' syncs turned within 0.004 % of each other and pointed within 3.3 deg, while
+# separate radars on one code differed by 0.08 % or more and pointed 16-170 deg apart.
+_JOIN_SPREADS = 3.0       # a fit this many spreads from a radar's place (if beyond _SAME_SITE_KM) still joins it
+_SAME_TURN = 1e-4         # two syncs this close in period turn as one radar
+_SAME_BEAM_DEG = 5.0      # and their beams this close point as one
+_APART_BEAM_DEG = 20.0    # beams this far apart are two radars
+_SAME_BEAM_SAMPLES = 5    # the beams must agree this many times in a row (once a minute)
+_SAME_BEAM_S = 600.0      # over at least this long
+_SAME_BEAM_KM = 100.0     # and their places at most this far apart
+_APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
 
 
 def _pattern(message: dict) -> dict | None:
@@ -269,6 +281,37 @@ def _load_place_history(text: str | None) -> list[tuple[float, float, float, boo
     return accepted
 
 
+@dataclass
+class _PairBeams:
+    """What the syncs of two radars on one code have shown of their beams, sampled once a minute."""
+    agree: int = 0                   # samples in a row within _SAME_BEAM_DEG and turning as one
+    agree_since: float | None = None
+    apart: int = 0                   # samples beyond _APART_BEAM_DEG or turning differently, ever
+    differed: bool = False           # ever compared and not within _SAME_BEAM_DEG
+
+
+def _beams_apart(a: dict | None, b: dict | None) -> tuple[float, bool] | None:
+    """How far apart two current, usable syncs point, and whether they turn at one rate; None if either cannot say."""
+    if not all(s and s["usable"] and s["period_s"] and s["phase_epoch_us"] is not None
+               and s["phase_offset_deg"] is not None for s in (a, b)):
+        return None
+    t = a["phase_epoch_us"]
+    beam_b = 360.0 * (t - b["phase_epoch_us"]) / 1e6 / b["period_s"] + b["phase_offset_deg"]
+    apart = abs((a["phase_offset_deg"] - beam_b + 180.0) % 360.0 - 180.0)
+    return apart, abs(a["period_s"] / b["period_s"] - 1) < _SAME_TURN
+
+
+def _spacings_agree(a: RadarTrack, b: RadarTrack) -> bool:
+    if a.fingerprint is None or b.fingerprint is None:
+        return True
+    return abs(a.fingerprint["spacing_ms"] - b.fingerprint["spacing_ms"]) <= _SAME_SPACING_MS
+
+
+def _keep_order(track: RadarTrack) -> tuple:
+    """Which of two entries of one radar is kept: the pinned, else the confirmed numbered first, else the older."""
+    return (track.pin is None, track.number is None, track.number or 0, track.id)
+
+
 @dataclass(eq=False)
 class RadarTrack:
     iid: int
@@ -332,6 +375,16 @@ class RadarTrack:
 
     def distance_km(self, fit: Fit) -> float:
         return _distance_km(*self.site, fit.lat, fit.lon)
+
+    @property
+    def join_km(self) -> float:
+        """How far from its place a fit, or another entry of the same radar, still belongs to it."""
+        return max(_SAME_SITE_KM, _JOIN_SPREADS * (self.spread_km or 0.0))
+
+    @property
+    def fit_period_s(self) -> float:
+        """The median period of the fits that place it: steadier than the newest fit's."""
+        return median(f.period_s for f in self.used)
 
     def add(self, fit: Fit) -> None:
         self.first_seen = self.first_seen or fit.ts
@@ -435,6 +488,7 @@ class RadarTracks:
         self._unsaved: set[RadarTrack] = set()
         self._dropped: set[int] = set()
         self._held_prints: dict[int, list[dict]] = {}  # by code, for radars not listed yet
+        self._pairs: dict[tuple[int, int], _PairBeams] = {}  # by radar ids, lower first; see merge_splits
 
     def load(self, rows: list[dict]) -> None:
         with self._lock:
@@ -753,7 +807,7 @@ class RadarTracks:
                 if track.iid == iid and abs(fit.period_s / track.period_s - 1) < _SAME_PERIOD
             ]
             distance, index = min(near, default=(math.inf, -1))
-            if distance < _SAME_SITE_KM:
+            if distance < (self._tracks[index].join_km if near else _SAME_SITE_KM):
                 if sum(km == distance for km, _ in near) > 1:
                     logging.getLogger(__name__).warning(
                         "Ambiguous site fit on IID %s: equally close to multiple tracks; no assignment", iid,
@@ -770,6 +824,84 @@ class RadarTracks:
                 track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == iid), default=0)
             self._unsaved.add(track)
             return track
+
+    def merge_splits(self, now: float) -> list[dict]:
+        """Join entries that are one radar split in two; call once a minute.
+
+        Two entries on one code, both saved, are one radar when their fitted periods are within
+        _PERIODS_APART, their pulse spacings agree and at most one is pinned, and either
+        - "beam": their syncs turn as one and point within _SAME_BEAM_DEG, _SAME_BEAM_SAMPLES
+          samples in a row over _SAME_BEAM_S, with places within _SAME_BEAM_KM; or
+        - "site": the two have never pointed apart, at least one has no usable sync now, and
+          their places are within the larger of their join distances (``join_km``).
+        A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is never joined.
+        The pinned entry is kept, else the confirmed one numbered first, else the older; the
+        other's fits move to it and it leaves the list. Returns one record per join.
+        """
+        merges = []
+        with self._lock:
+            done: set[int] = set()
+            live = {t.id for t in self._tracks if t.id is not None}
+            self._pairs = {k: v for k, v in self._pairs.items() if k[0] in live and k[1] in live}
+            tracks = sorted((t for t in self._tracks if t.id is not None), key=lambda t: t.id)
+            for i, a in enumerate(tracks):
+                for b in tracks[i + 1:]:
+                    if a.id in done or b.id in done or a.iid != b.iid:
+                        continue
+                    if (abs(a.fit_period_s / b.fit_period_s - 1) >= _PERIODS_APART
+                            or not _spacings_agree(a, b) or (a.pin is not None and b.pin is not None)):
+                        continue
+                    how = self._same_radar(a, b, now)
+                    if how is None:
+                        continue
+                    keep, gone = sorted((a, b), key=_keep_order)
+                    merges.append(self._merge(keep, gone, how, now))
+                    done.add(gone.id)
+        return merges
+
+    def _same_radar(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
+        pair = self._pairs.setdefault((a.id, b.id), _PairBeams())
+        beams = _beams_apart(a.current_sync(now), b.current_sync(now))
+        if beams is not None:
+            apart, same_turn = beams
+            if apart <= _SAME_BEAM_DEG and same_turn:
+                pair.agree += 1
+                pair.agree_since = pair.agree_since or now
+            else:
+                pair.agree, pair.agree_since, pair.differed = 0, None, True
+                if apart > _APART_BEAM_DEG or not same_turn:
+                    pair.apart += 1
+        if pair.apart >= _APART_SAMPLES:
+            return None
+        apart_km = _distance_km(*a.site, *b.site)
+        if pair.agree >= _SAME_BEAM_SAMPLES and now - pair.agree_since >= _SAME_BEAM_S and apart_km < _SAME_BEAM_KM:
+            return "beam"
+        if (beams is None and not pair.differed
+                and apart_km < max(a.join_km, b.join_km)):
+            return "site"
+        return None
+
+    def _merge(self, keep: RadarTrack, gone: RadarTrack, how: str, now: float) -> dict:
+        record = {
+            "ts": now, "iid": keep.iid, "how": how, "km": _distance_km(*keep.site, *gone.site),
+            "kept": keep.id, "kept_number": keep.number, "gone": gone.id, "gone_number": gone.number,
+            "gone_fits": gone.fits,
+        }
+        keep.recent = sorted([*keep.recent, *gone.recent], key=lambda f: f.ts)[-_KEPT_FITS:]
+        keep.fits += gone.fits
+        keep.first_seen = min((t for t in (keep.first_seen, gone.first_seen) if t), default=0.0)
+        keep.last_seen = max(keep.last_seen, gone.last_seen)
+        keep.pin = keep.pin or gone.pin
+        if gone.fingerprint is not None and (keep.fingerprint is None or gone.fingerprint["ts"] > keep.fingerprint["ts"]):
+            keep.fingerprint, keep.pattern = gone.fingerprint, gone.pattern or keep.pattern
+        if keep.confirmed and keep.number is None:
+            keep.number = gone.number or 1 + max((t.number or 0 for t in self._tracks if t.iid == keep.iid), default=0)
+        keep.observe_place(now)
+        self._tracks.remove(gone)
+        self._unsaved.discard(gone)
+        self._unsaved.add(keep)
+        self._dropped.add(gone.id)
+        return record
 
     def _take_held_prints(self, iid: int, now: float) -> None:
         held = self._held_prints.get(iid)

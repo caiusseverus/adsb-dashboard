@@ -236,3 +236,15 @@ def test_a_real_radar_list_feeds_the_watcher():
     tracks.set_pin(11, Pin(52.0, 0.5, "Somewhere"))
     events = history.observe(tracks.overview(), T0 + 70)
     assert [(e["kind"], e["radar_id"], e["number"]) for e in events] == [("pin", 11, 1)]
+
+
+def test_a_merged_radar_is_recorded_as_merged_not_dropped():
+    history = RadarHistory()
+    rows = [row(1, iid=1, number=2), row(2, iid=1, number=4)]
+    history.observe(rows, 1000.0)
+    history.saved(1)
+    history.merged([{"ts": 1060.0, "iid": 1, "how": "beam", "km": 4.9, "kept": 1, "kept_number": 2,
+                     "gone": 2, "gone_number": 4, "gone_fits": 40}])
+    events = history.observe(rows[:1], 1060.0)
+    assert [(e["kind"], e["radar_id"], e["number"]) for e in events] == [("merged", 2, 4)]
+    assert events[0]["detail"] == {"into": 1, "into_number": 2, "how": "beam", "km": 4.9, "fits": 40}

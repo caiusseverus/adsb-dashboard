@@ -7,6 +7,8 @@ so a week of history reads in a minute:
 
 - ``found``: a radar is confirmed (its third usable fit);
 - ``dropped``: a radar leaves the list;
+- ``merged``: a radar leaves the list because it was one radar with another (``RadarTracks.merge_splits``):
+  which, how it was told (``beam`` or ``site``), how far apart their places were and how many fits moved;
 - ``pin``: its pin is set, moved, renamed or cleared (old and new, and how the fits sit against the new pin);
 - ``fits_left_pin`` / ``fits_back_on_pin``: with the pin unchanged, its fits move clear of the pin, or come back
   within the pin check's distance after being clear. Fits that stop being clear only because their spread
@@ -89,6 +91,7 @@ class RadarHistory:
         self._quiet: set[int] = set()  # ids already reported gone quiet
         self._fits: dict[int, str | None] = {}  # id -> how its fits last settled against its pin ("clear" or "on")
         self._unsaved: list[dict] = []  # events not yet stored by the caller
+        self._merged: set[int] = set()  # ids merged into another radar, so their leaving is not "dropped"
 
     def observe(self, rows: list[dict], now: float) -> list[dict]:
         """Events not yet stored: those left from a failed write, then this snapshot's, oldest rules first.
@@ -97,6 +100,14 @@ class RadarHistory:
         if len(self._unsaved) > UNSAVED_MAX:
             del self._unsaved[:len(self._unsaved) - UNSAVED_MAX]
         return list(self._unsaved)
+
+    def merged(self, merges: list[dict]) -> None:
+        """Record radars merged into another (``RadarTracks.merge_splits``), before the next ``observe``."""
+        for m in merges:
+            self._merged.add(m["gone"])
+            self._unsaved.append(self._event(m["ts"], "merged", m["gone"], m["iid"], m["gone_number"], {
+                "into": m["kept"], "into_number": m["kept_number"], "how": m["how"], "km": m["km"], "fits": m["gone_fits"],
+            }))
 
     def saved(self, count: int) -> None:
         """The first ``count`` events ``observe`` returned are stored."""
@@ -137,7 +148,10 @@ class RadarHistory:
             events += self._quietness(rid, s, before, now)
         for rid, before in self._last.items():
             if rid not in current:
-                events.append(self._event(now, "dropped", rid, before.iid, before.number, {"confirmed": before.confirmed}))
+                if rid in self._merged:
+                    self._merged.discard(rid)
+                else:
+                    events.append(self._event(now, "dropped", rid, before.iid, before.number, {"confirmed": before.confirmed}))
                 self._anchor.pop(rid, None)
                 self._quiet.discard(rid)
                 self._fits.pop(rid, None)
