@@ -163,7 +163,7 @@ func TestAModelWithoutASyncStartsOnARadarAmongStrayBursts(t *testing.T) {
 	}
 }
 
-func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsAfterItsWarmUp(t *testing.T) {
+func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsOnceItsFitIsFull(t *testing.T) {
 	rng := rand.New(rand.NewSource(8))
 	var fromSync disciplinedModel
 	own := &[3]float64{4.0, 0, 30}
@@ -172,13 +172,15 @@ func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsAfterItsWarmUp(t *te
 		t.Fatalf("a model started from a usable sync is not usable at once")
 	}
 	var fromBursts disciplinedModel
-	steadyRadar(&fromBursts, rng, 0, 300, 4.0, 4.0, 0.5, nil)
-	if !fromBursts.on || fromBursts.usable() {
-		t.Fatalf("on %v usable %v: a model started from bursts must wait for its warm-up", fromBursts.on, fromBursts.usable())
+	for tS := 0.0; !fromBursts.on || len(fromBursts.fit) < disciplinedFitN-1; tS += 3 {
+		fromBursts.observe(tS, wrapDeg(30+360*tS/4.0+0.5*rng.NormFloat64()), 4.0, nil)
+		if fromBursts.usable() {
+			t.Fatalf("usable with %d fit bursts: a model started from bursts must fill its window", len(fromBursts.fit))
+		}
 	}
-	steadyRadar(&fromBursts, rng, 300, 900, 4.0, 4.0, 0.5, nil)
-	if !fromBursts.usable() {
-		t.Fatalf("not usable after its warm-up")
+	steadyRadar(&fromBursts, rng, 200, 260, 4.0, 4.0, 0.5, nil)
+	if !fromBursts.usable() || fromBursts.lastS-fromBursts.startedS >= disciplinedWarmS {
+		t.Fatalf("not usable with a full tight window, well before the warm-up ends (fit %d)", len(fromBursts.fit))
 	}
 }
 
