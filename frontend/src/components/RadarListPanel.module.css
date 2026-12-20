@@ -193,8 +193,9 @@
 
 .mapControls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   margin-bottom: 8px;
   font-size: 13px;
   color: #c9d1d9;
@@ -311,3 +312,44 @@
 }
 
 .syncReason { display: block; }
+
+.recentDiagnostics > summary {
+  cursor: pointer;
+  color: #b7cbe0;
+  padding-block: 0.65rem;
+}
+
+.mapControls select, .mapControls > button:not([class]) {
+  background: #161d25;
+  color: #d9e5f0;
+  border: 1px solid #38485b;
+  font: inherit;
+  padding: 5px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.methodMarker {
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  line-height: 1;
+  text-shadow: 0 0 2px black, 0 0 4px black;
+}
+
+.methodKey {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  width: 100%;
+  color: #adbdca;
+}
+
+.methodKey a {
+  color: #d5e4f4;
+  text-decoration: none;
+}
+
+.methodKey a:hover {
+  text-decoration: underline;
+}

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
+import { SERIES } from '../utils/radarPosition'
+import { drawComparison, mapCentres, mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
 import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
@@ -186,7 +188,7 @@ function downloadKml(radars) {
 // open, dashed, since its place rests on one or two fits.
 // receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
 // fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
-function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
+function RadarMap({ radars, shown, method, snapshot, showFits, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const spreadLayerRef = useRef(null)
@@ -271,29 +273,36 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
     const tentative = shown && !shown.confirmed && shown.lat != null ? [shown] : []
     for (const radar of [...radars, ...tentative]) {
       const selected = radar.iid === selectedIid
-      const colour = selected ? SELECTED_COLOUR : RADAR_COLOUR
+      const centres = mapCentres(radar, snapshot.rows)
+      const key = method === 'compare' ? 'roll20' : method
+      const missing = !centres[key]
+      const point = centres[key] ?? centres.roll20
+      const colour = method === 'roll20' ? (selected ? SELECTED_COLOUR : RADAR_COLOUR)
+        : missing ? '#9baab9' : SERIES.find(([id]) => id === key)[2]
       const dashed = !radar.confirmed
-      L.circleMarker([radar.lat, radar.lon], {
+      const open = shown && radar.id === shown.id
+      if (method !== 'roll20') drawComparison(layerRef.current, radar, centres, method, select, showFits, snapshot.history, open)
+      L.circleMarker(point, {
         radius: selected ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: dashed ? 0.1 : 0.35,
         dashArray: dashed ? '3 3' : null,
       })
-        .bindTooltip(dashed ? `${radarLabel(radar)} (tentative)` : radarLabel(radar), {
+        .bindTooltip(radarLabel(radar) + (dashed ? ' (tentative)' : '') + (missing ? ' · R20' : ''), {
           permanent: true, direction: 'right', offset: [6, 0],
           className: selected ? `${styles.label} ${styles.labelSelected}` : styles.label,
         })
         .on('click', () => select(radar))
         .addTo(layerRef.current)
-      if (shown && radar.id === shown.id) {
-        L.circleMarker([radar.lat, radar.lon], {
+      if (open) {
+        L.circleMarker(point, {
           radius: 13, color: PIN_RING, weight: 2, fill: false, interactive: false, dashArray: dashed ? '3 3' : null,
         }).addTo(layerRef.current)
       }
     }
     if (!fittedRef.current && radars.length > 0) {
-      mapRef.current.fitBounds(radars.map(radar => [radar.lat, radar.lon]), { padding: [30, 30], maxZoom: 9 })
+      mapRef.current.fitBounds(radars.flatMap(radar => mapPoints(radar, method, snapshot.rows)), { padding: [30, 30], maxZoom: 9 })
       fittedRef.current = true
     }
-  }, [radars, shown, selectedIid, select])
+  }, [radars, shown, selectedIid, select, method, snapshot, showFits])
 
   // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
   useEffect(() => {
@@ -313,7 +322,7 @@ function RadarMap({ radars, shown, selectedIid, focus, onSelect, showSpreads, sa
   useEffect(() => {
     const points = fitRequest?.points ?? []
     if (points.length === 0) return
-    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: 9 })
+    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: fitRequest.maxZoom ?? 9 })
   }, [fitRequest])
 
   useEffect(() => {
@@ -380,6 +389,12 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
   const [detailId, setDetailId] = useState(null)
+  const [selectedMethod, setMethod] = useState('roll20')
+  const [showFits, setShowFits] = useState(false)
+  const [trails, setTrails] = useState(false)
+  const method = editingId == null ? selectedMethod : 'roll20'
+  const shown = detailId == null ? null : radars?.find(radar => radar.id === detailId)
+  const snapshot = useMapPositions(method, trails && method !== 'roll20' ? shown?.id : null)
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
@@ -411,7 +426,8 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   }, [selectOnMap])
 
   const selectInList = radar => {
-    setFocus({ lat: radar.lat, lon: radar.lon })
+    const [lat, lon] = mapPoints(radar, method, snapshot.rows)[0]
+    setFocus({ lat, lon })
     if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
   }
@@ -472,7 +488,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             Every radar found, including several sharing one code. Places come from the site fit. Each radar has
             its own sync. A manual pin sets the timing reference until edited or removed.
             Fits that disagree are flagged for review.
-            Click a radar for its fits against its pin. On the map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
+            Click a radar for its fits against its pin. On the default map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
         {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
@@ -524,7 +540,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
               // Confirmed radars only: tentative ones are not drawn unless open.
               const confirmed = radars.filter(radar => radar.confirmed)
               const onCode = confirmed.filter(radar => radar.iid === selectedIid)
-              const fit = list => setFitRequest(previous => ({ points: list.map(radar => [radar.lat, radar.lon]), n: (previous?.n ?? 0) + 1 }))
+              const fit = list => setFitRequest(previous => ({ points: list.flatMap(radar => mapPoints(radar, method, snapshot.rows)), n: (previous?.n ?? 0) + 1 }))
               return (
                 <>
                   <button
@@ -573,9 +589,19 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
               viewing={detailId != null && detailId !== editingId ? radarLabel(radars.find(radar => radar.id === detailId) ?? {}) : null}
             />
           )}
+          {!editing && (
+            <PositionControls
+              method={method} setMethod={setMethod} snapshot={snapshot} shown={shown} radars={radars}
+              showFits={showFits} setShowFits={setShowFits} trails={trails} setTrails={setTrails}
+              zoom={points => setFitRequest({ points, maxZoom: 17 })}
+            />
+          )}
           <RadarMap
+            method={method}
+            snapshot={snapshot}
+            showFits={showFits}
             radars={radars.filter(radar => radar.confirmed)}
-            shown={detailId == null ? null : radars.find(radar => radar.id === detailId) ?? null}
+            shown={shown}
             selectedIid={selectedIid}
             focus={focus}
             onSelect={openOnMap}

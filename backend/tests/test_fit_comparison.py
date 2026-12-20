@@ -117,3 +117,62 @@ def test_range_sampling_includes_both_ends(db, monkeypatch):
     data = db.radar_fit_comparison(1, 24, None)
     assert data['sampled'] and data['total'] == 10
     assert [p['n'] for p in data['points']] == [1, 5, 9, 10]
+
+
+def test_position_overlays_are_read_only_and_match_history(db, monkeypatch):
+    import db as module
+
+    tracks = RadarTracks()
+    monkeypatch.setattr(module, "stats_db", db)
+    assert asyncio.run(api.get_estimated_positions()) == {"positions": []}
+    for i in range(30):
+        tracks.add(1, sample(i))
+    tracks.add(2, sample(5))
+    tracks.save(db.save_radar_tracks)
+    tracks.set_pin(1, Pin(51., -2.))
+    tracks.save(db.save_radar_tracks)
+    before = stored(db), tracks.snapshot()
+    rows = asyncio.run(api.get_estimated_positions())["positions"]
+    assert {r["id"] for r in rows} == {1, 2}
+    point = next(r for r in rows if r["id"] == 1)
+    assert point["n"] == 30
+    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman"}
+    assert point["positions"]["roll20"] == [tracks.detail(1)["lat"], tracks.detail(1)["lon"]]
+    assert point["positions"]["roll100"] != point["positions"]["roll20"]
+    for pin in (None, (51., -2.)):
+        history = db.radar_fit_comparison(1, 0, pin)["points"]
+        assert history[-1]["positions"] == point["positions"]
+        assert history[-1]["ts"] == point["ts"]
+        assert [p["fit"] for p in history] == [[sample(i).lat, sample(i).lon] for i in range(30)]
+    assert before == (stored(db), tracks.snapshot())
+
+
+def test_map_returns_last_completed_estimates_across_model_changes(db, monkeypatch):
+    tracks = RadarTracks()
+    tracks.add(1, sample(0))
+    tracks.save(db.save_radar_tracks)
+    first = db.radar_estimated_positions()
+    with monkeypatch.context() as patch:
+        patch.setattr(fit_comparison, "advance", lambda conn: None)
+        tracks.add(1, sample(1, 2))
+        tracks.save(db.save_radar_tracks)
+        assert db.radar_estimated_positions() == first
+    fit_comparison.advance(db._connect())
+    assert db.radar_estimated_positions()[0]["ts"] == sample(1).ts
+    assert db.radar_estimated_positions()[0]["n"] == 1
+    db.save_radar_tracks([], [1])
+    assert db.radar_estimated_positions() == []
+
+
+def test_map_trail_keeps_last_twenty_consecutive_positions_when_sampled(db, monkeypatch):
+    monkeypatch.setattr(fit_comparison, "_MAX_POINTS", 3)
+    tracks = RadarTracks()
+    for i in range(36):
+        tracks.add(1, sample(i))
+    tracks.save(db.save_radar_tracks)
+    assert db.radar_fit_comparison(1, 0, None)["sampled"]
+    trail = db.radar_fit_comparison(1, 0, None, recent=True)
+    assert not trail["sampled"]
+    assert trail["total"] == 36
+    assert [point["n"] for point in trail["points"]] == list(range(17, 37))
+    assert trail["points"][-1]["positions"] == db.radar_estimated_positions()[0]["positions"]

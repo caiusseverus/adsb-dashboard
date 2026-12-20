@@ -1,14 +1,10 @@
+import { SERIES } from '../utils/radarPosition'
+import RadarPositionExplorer from './RadarPositionExplorer'
 import { useEffect, useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import styles from './RadarPositionComparison.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const SERIES = [
-  ['roll20', 'Rolling 20 · default', '#f0883e'],
-  ['roll100', 'Rolling 100', '#56bafa'],
-  ['geomed', 'Cumulative geometric median', '#58d5a3'],
-  ['kalman', 'Adaptive Kalman', '#cf9aff'],
-]
 const distance = value => Number.isFinite(value) ? Math.round(value).toLocaleString() + ' m' : '—'
 
 function useComparison(radarId, hours, pin, fits) {
@@ -73,10 +69,10 @@ function ComparisonPlot({ points, visible, sampled }) {
   )
 }
 
-export default function RadarPositionComparison({ radarId, pin, fits }) {
+export default function RadarPositionComparison({ radarId, detail }) {
   const [hours, setHours] = useState(168)
   const [visible, setVisible] = useState(SERIES.map(([key]) => key))
-  const { data, failed } = useComparison(radarId, hours, pin, fits)
+  const { data, failed } = useComparison(radarId, hours, detail.pin, detail.fits)
   const latest = data?.points.at(-1)
   return (
     <section className={styles.panel} aria-label="Long-term position comparison">
@@ -93,6 +89,8 @@ export default function RadarPositionComparison({ radarId, pin, fits }) {
         : !data ? <p role="status">Loading comparison…</p>
           : !latest ? <p>No comparison samples in this period.</p>
             : <>
+              <RadarPositionExplorer key={hours} data={data} detail={detail} />
+              <h3 className={styles.scores}>Long-term distances</h3>
               <p>{data.pinned
                 ? 'Distance to the current pin. Moving the pin rescores the whole history. An uncertain pin can change the ranking.'
                 : 'No pin. Distances show separation from rolling 20 at each update, not position error.'}</p>

@@ -344,6 +344,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
       <div className={styles.detailHeader}>
         <div>
           <strong>Radar {radarLabel(detail)}</strong>
+          <span className={styles.detailMuted}> · IID {detail.iid} · Track {radarId}</span>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
             {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}
@@ -430,28 +431,31 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
         </dd>
         <Fingerprint fp={detail.fingerprint} now={now} />
       </dl>
-      <div className={styles.detailCharts}>
-        <FitScatter detail={detail} ellipse={ellipse} />
-        <div>
-          <FitHistory
-            title={rolling.length > 0 ? 'Fit and rolling fitted-place distance from the current pin' : `Each fit's distance from the ${reference}`}
-            rolling={rolling}
-            points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
-            format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
-            minSpan={0.03}
-            zero
-          />
-          <FitHistory
-            title="Each fit's period, ppm from the median"
-            points={ppm}
-            format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
-            pointFormat={value => `${value > 0 ? '+' : ''}${value.toFixed(1)} ppm`}
-            minSpan={3}
-            zero
-          />
+      <RadarPositionComparison radarId={radarId} detail={detail} />
+      <details className={styles.recentDiagnostics}>
+        <summary>Recent fits, rolling place and rotation period</summary>
+        <div className={styles.detailCharts}>
+          <FitScatter detail={detail} ellipse={ellipse} />
+          <div>
+            <FitHistory
+              title={rolling.length > 0 ? 'Fit and rolling fitted-place distance from the current pin' : `Each fit's distance from the ${reference}`}
+              rolling={rolling}
+              points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
+              format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
+              minSpan={0.03}
+              zero
+            />
+            <FitHistory
+              title="Each fit's period, ppm from the median"
+              points={ppm}
+              format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
+              pointFormat={value => `${value > 0 ? '+' : ''}${value.toFixed(1)} ppm`}
+              minSpan={3}
+              zero
+            />
+          </div>
         </div>
-      </div>
-      <RadarPositionComparison radarId={radarId} pin={detail.pin} fits={detail.fits} />
+      </details>
       <SignedFitHistory detail={detail} />
       <p className={styles.detailMuted}>
         Only usable fits reach this page. A gap means this radar had none then: no search ran, the search did not
