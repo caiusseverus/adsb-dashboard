@@ -1155,9 +1155,17 @@ def test_entries_that_point_or_turn_apart_are_never_joined(sync):
 
 def test_an_entry_without_a_usable_sync_joins_a_close_one_and_the_pinned_one_is_kept():
     tracks, south, north = halves(north_km=8.0, pin=Pin(51.2, 3.24, "radar"))
-    [merge] = every_minute(tracks, 1, usable=(True, False))
+    assert every_minute(tracks, 10, usable=(True, False)) == []  # watched ten minutes first
+    [merge] = every_minute(tracks, 1, start=5600.0, usable=(True, False))
     assert (merge["how"], merge["kept"], merge["gone"]) == ("site", north.id, south.id)
     assert tracks._tracks == [north] and north.fits == 6
+
+
+def test_after_a_restart_entries_that_point_apart_are_kept_apart_before_the_place_rule_can_join_them():
+    tracks, *_ = halves(north_km=8.0)
+    assert tracks.merge_splits(5000.0) == []  # the first minute: no syncs yet
+    assert every_minute(tracks, 3, start=5060.0, offset=40.0) == []
+    assert every_minute(tracks, 30, start=6000.0, usable=(True, False)) == []
 
 
 def test_far_entries_need_their_beams_and_two_pins_are_never_joined():
