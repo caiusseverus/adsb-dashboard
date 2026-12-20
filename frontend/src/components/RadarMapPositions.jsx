@@ -6,7 +6,7 @@ import { radarLabel } from '../utils/radarList'
 import { radarSpread } from '../utils/radarEllipses'
 import styles from './RadarListPanel.module.css'
 
-const symbols = { roll20: '●', roll100: '◆', geomed: '▲', kalman: '■' }
+const symbols = { roll20: '●', roll100: '◆', geomed: '▲', kalman: '■', hourly: '★' }
 const inactive = { subscribe: () => () => {}, current: () => null }
 const latest = createPollingStore('/api/radar/positions', 60000, data => ({
   rows: new Map(data.positions.map(row => [row.id, row])),

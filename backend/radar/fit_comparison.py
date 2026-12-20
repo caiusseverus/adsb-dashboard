@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 from .fit_estimators import estimate
+from .hourly_medians import HourlyMedians
 from .geo import _haversine_nm_simple
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,29 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                     ON radar_fit_comparison(track_id, model) WHERE result IS NULL""")
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_latest
                     ON radar_fit_comparison(track_id, seq DESC) WHERE result IS NOT NULL""")
+    _backfill_hourly(conn)
+
+
+def _backfill_hourly(conn):
+    """Enrich old checkpoints without replaying or changing the four existing methods."""
+    series = conn.execute("""
+        SELECT DISTINCT track_id, model FROM radar_fit_comparison
+        WHERE result IS NOT NULL AND json_type(result, '$.hourly') IS NULL
+    """).fetchall()
+    for key in series:
+        hourly = HourlyMedians()
+        updates = []
+        for seq, ts, lat, lon, result in conn.execute("""
+                SELECT seq, ts, lat, lon, result FROM radar_fit_comparison
+                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
+                """, tuple(key)):
+            hourly.add(ts, lat, lon)
+            saved = json.loads(result)
+            if 'hourly' not in saved:
+                saved['hourly'] = hourly.position()
+                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
+        conn.executemany("""UPDATE radar_fit_comparison SET result=?
+                            WHERE track_id=? AND model=? AND seq=?""", updates)
 
 
 def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
@@ -60,15 +84,21 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
                            WHERE track_id=? AND model=? AND result IS NOT NULL
                            ORDER BY seq DESC LIMIT 1""", key).fetchone()
     seq, previous = (last[0], json.loads(last[1])) if last else (0, None)
-    points = [(lat, lon) for lat, lon in conn.execute(
-        """SELECT lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq<=?
-           ORDER BY seq""", (*key, seq))]
+    hourly = HourlyMedians()
+    points = []
+    for ts, lat, lon in conn.execute(
+        """SELECT ts, lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq<=?
+           ORDER BY seq""", (*key, seq)):
+        hourly.add(ts, lat, lon)
+        points.append((lat, lon))
     updates = []
-    for number, lat, lon in conn.execute(
-        """SELECT seq, lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq>?
+    for number, ts, lat, lon in conn.execute(
+        """SELECT seq, ts, lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq>?
            ORDER BY seq""", (*key, seq)):
         points.append((lat, lon))
         previous = estimate(points, previous)
+        hourly.add(ts, lat, lon)
+        previous["hourly"] = hourly.position()
         updates.append((len(points), json.dumps(previous, allow_nan=False), *key, number))
     with conn:
         conn.executemany("""UPDATE radar_fit_comparison SET n=?, result=?
@@ -78,7 +108,7 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
 def _positions(lat: float, lon: float, result: str) -> dict:
     """Expose only estimated coordinates, never internal filter state."""
     estimates = json.loads(result)
-    return {"roll20": [lat, lon], **{k: estimates[k] for k in ("roll100", "geomed", "kalman")}}
+    return {"roll20": [lat, lon], **{k: estimates[k] for k in ("roll100", "geomed", "kalman", "hourly")}}
 
 
 def latest_positions(conn: sqlite3.Connection) -> list[dict]:
@@ -125,7 +155,7 @@ def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tupl
         estimates = _positions(lat, lon, result)
         origin = reference or estimates["roll20"]
         distances = {name: 1852 * _haversine_nm_simple(*origin, *estimates[name])
-                     for name in ("roll20", "roll100", "geomed", "kalman")}
+                     for name in estimates}
         points.append(dict(ts=ts, n=n, positions=estimates, fit=[fit_lat, fit_lon],
                            evidence=json.loads(evidence) if evidence else None, **distances))
     return dict(points=points, total=total, model=model, sampled=stride > 1,

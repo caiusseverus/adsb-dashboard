@@ -3,4 +3,5 @@ export const SERIES = [
   ['roll100', 'Rolling 100', '#56bafa'],
   ['geomed', 'Cumulative geometric median', '#58d5a3'],
   ['kalman', 'Adaptive Kalman', '#cf9aff'],
+  ['hourly', 'Hourly geometric medians', '#f4d35e'],
 ]
