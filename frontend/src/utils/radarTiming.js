@@ -24,6 +24,17 @@ export function describeReason(reason) {
   return REASONS[reason] ?? reason.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase())
 }
 
+// Whether a sync record's timing is the disciplined model's (RADAR_CORE_SYNC_MODE=disciplined). Then its
+// phase, period, usability and residual (the model's fit) are the model's, and its jitter, frames, reference
+// aircraft and bursts held are the lane sync's, which still runs beside the model.
+export function fromModel(sync) {
+  return sync?.sync_model === 'disciplined'
+}
+
+export function timingSource(sync) {
+  return fromModel(sync) ? 'Disciplined model' : 'Lane sync'
+}
+
 // How the code's lanes took a burst: by its pulse pattern, as the code's only listed radar, by this
 // radar's beam, or while it was starting (no usable radar claimed it).
 export const ROUTES = [

@@ -224,7 +224,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
             {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length} confirmed radars outside this comparison.</p>}
             {sites.length > 0 && <ul className={styles.radarLegend} aria-label="Listed radars" tabIndex={0}>
               {sites.map(r => <li key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
-                {!r.beam?.usable && ' · no usable sync'} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
+ {r.beam?.model && ' · model'}{!r.beam?.usable && ` · no usable ${r.beam?.model ? 'model' : 'sync'}`} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
             </ul>}
           </section>
           <section>

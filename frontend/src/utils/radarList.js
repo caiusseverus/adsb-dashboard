@@ -117,8 +117,8 @@ export function describeSync(radar) {
     sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
     sync.residual_deg != null && `${model ? 'fit' : 'residual'} ${sync.residual_deg.toFixed(1)}°`,
     `${model ? 'lane sync: ' : ''}${frameCount(sync)}`,
-    sync.bursts != null && `${sync.bursts} bursts held`,
-    sync.ref_icao && `reference ${sync.ref_icao}`,
+    sync.bursts != null && `${model ? 'lane sync ' : ''}${sync.bursts} bursts held`,
+    sync.ref_icao && `${model ? 'lane sync ' : ''}reference ${sync.ref_icao}`,
     sync.gated + sync.seeded > 0 && `${sync.gated} bursts placed, ${sync.seeded} while starting`,
   ].filter(Boolean).join(' · ')
   if (sync.usable) {
@@ -158,7 +158,11 @@ export function codeRadars(radars, iid) {
       const origin = reportedOrigin(sync)
       const place = origin ?? row.place
       const beam = origin && [sync.period_s, sync.phase_epoch_us, sync.phase_offset_deg].every(Number.isFinite) && sync.period_s > 0
-        ? { periodUs: sync.period_s * 1e6, epochUs: sync.phase_epoch_us, offsetDeg: sync.phase_offset_deg, usable: Boolean(sync.usable) }
+        ? {
+          periodUs: sync.period_s * 1e6, epochUs: sync.phase_epoch_us, offsetDeg: sync.phase_offset_deg, usable: Boolean(sync.usable),
+          // the disciplined model's beam, not the lane sync's (RADAR_CORE_SYNC_MODE)
+          ...(sync.sync_model === 'disciplined' ? { model: true } : {}),
+        }
         : null
       return {
         id: row.id, label: radarLabel(row), colour: radarColour(row, index),

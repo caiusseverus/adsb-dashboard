@@ -89,6 +89,13 @@ test('shows each found radar\'s sync; a code with none has nothing to sync to', 
   assert.deepEqual(describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced' }] })).map(b => b.label), ['Synced'])
 })
 
+test('a badge from the disciplined model says so and labels the counts as the lane sync\'s', () => {
+  const [badge] = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced', sync_model: 'disciplined', sync_frames: 9, rejected_frames: 1, bursts: 40 }] }))
+  assert.match(badge.title, /\. Timing from the disciplined model\. Lane sync: 9 of 10 frames agreed, 40 bursts held$/)
+  const [old] = describeRadarSyncs(code({ radar_syncs: [{ id: 8, number: 1, state: 'synced', sync_frames: 9, rejected_frames: 1 }] }))
+  assert.doesNotMatch(old.title, /model|Lane sync/)
+})
+
 test('badges carry the pin name and the evidence behind the state', () => {
   // The counts come with each state in the codes row (review 23.4); the radar list, polled
   // separately, gives only the names and no longer the counts.

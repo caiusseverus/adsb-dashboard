@@ -23,6 +23,8 @@ def _radar_sync(radar: dict) -> dict:
         "id": radar["id"], "number": radar["number"], "state": _timing_state(radar.get("sync")),
         "sync_frames": sync.get("sync_frames"),
         "rejected_frames": sync.get("rejected_frames"), "bursts": sync.get("bursts"),
+        # "disciplined" when the state is the disciplined model's; the counts are always the lane sync's.
+        "sync_model": sync.get("sync_model"),
     }
 
 
