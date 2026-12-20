@@ -168,18 +168,18 @@ func TestAModelStartedFromTheSyncIsUsableAtOnceOneFromBurstsOnceItsFitIsFull(t *
 	var fromSync disciplinedModel
 	own := &[3]float64{4.0, 0, 30}
 	steadyRadar(&fromSync, rng, 0, 20, 4.0, 4.0, 0.5, own)
-	if !fromSync.usable() {
+	if !fromSync.usableAt(fromSync.lastS) {
 		t.Fatalf("a model started from a usable sync is not usable at once")
 	}
 	var fromBursts disciplinedModel
 	for tS := 0.0; !fromBursts.on || len(fromBursts.fit) < disciplinedFitN-1; tS += 3 {
 		fromBursts.observe(tS, wrapDeg(30+360*tS/4.0+0.5*rng.NormFloat64()), 4.0, nil)
-		if fromBursts.usable() {
+		if fromBursts.usableAt(fromBursts.lastS) {
 			t.Fatalf("usable with %d fit bursts: a model started from bursts must fill its window", len(fromBursts.fit))
 		}
 	}
 	steadyRadar(&fromBursts, rng, 200, 260, 4.0, 4.0, 0.5, nil)
-	if !fromBursts.usable() || fromBursts.lastS-fromBursts.startedS >= disciplinedWarmS {
+	if !fromBursts.usableAt(fromBursts.lastS) || fromBursts.lastS-fromBursts.startedS >= disciplinedWarmS {
 		t.Fatalf("not usable with a full tight window, well before the warm-up ends (fit %d)", len(fromBursts.fit))
 	}
 }
@@ -190,7 +190,7 @@ func TestATightModelStaysUsable(t *testing.T) {
 	steadyRadar(&m, rng, 0, 700, 4.8, 4.8, 0.7, nil)
 	for tS := 700.0; tS < 3600; tS += 1 + 4*rng.Float64() {
 		m.observe(tS, wrapDeg(30+360*tS/4.8+0.7*rng.NormFloat64()), 4.8, nil)
-		if !m.usable() {
+		if !m.usableAt(m.lastS) {
 			t.Fatalf("a model fitting within 0.7 deg turned unusable at %.0f s (fit %v)", tS, m.fit)
 		}
 	}
@@ -206,13 +206,13 @@ func TestAModelOnAnotherRadarsBeamTurnsUnusableThenRestarts(t *testing.T) {
 	var m disciplinedModel
 	rng := rand.New(rand.NewSource(10))
 	steadyRadar(&m, rng, 0, 900, 4.0, 4.0, 0.5, nil)
-	if !m.usable() {
+	if !m.usableAt(m.lastS) {
 		t.Fatalf("not usable on its own radar")
 	}
 	unusableAt := -1.0
 	for tS := 900.0; tS < 1500 && m.restartsBy.Loose == 0; tS += 1 + 4*rng.Float64() {
 		m.observe(tS, wrapDeg(30+360*tS/4.0+16*(rng.Float64()-0.5)), 4.0, nil)
-		if unusableAt < 0 && !m.usable() {
+		if unusableAt < 0 && !m.usableAt(m.lastS) {
 			unusableAt = tS
 		}
 	}
@@ -247,4 +247,31 @@ func nanIfNil(v *float64) float64 {
 		return math.NaN()
 	}
 	return *v
+}
+
+func TestASyncStartIsTrustedOnlyUntilTheModelCanShowItsOwnFit(t *testing.T) {
+	// II-1/4 on dev (20 Dec 2026): started from a usable sync, then heard once
+	// every few minutes, it was usable for half an hour with no fit of its own.
+	own := &[3]float64{4.0, 0, 30}
+	var m disciplinedModel
+	m.observe(0, 30, 4.0, own)
+	if !m.on || !m.usableAt(1) {
+		t.Fatal("a model started from a usable sync is usable at once")
+	}
+	if m.usableAt(disciplinedSyncTrustS + 1) {
+		t.Fatalf("still usable %.0f s after a sync start with %d fit bursts", disciplinedSyncTrustS+1, len(m.fit))
+	}
+	if got := m.notUsable(disciplinedSyncTrustS + 1); got != modelFilling {
+		t.Fatalf("reason %q", got)
+	}
+	// A busy radar shows its fit within the trust: usable throughout.
+	var busy disciplinedModel
+	rng := rand.New(rand.NewSource(11))
+	busy.observe(0, 30, 4.0, own)
+	for tS := 1.0; tS < 300; tS += 1 + rng.Float64() {
+		busy.observe(tS, wrapDeg(30+360*tS/4.0+0.5*rng.NormFloat64()), 4.0, nil)
+		if !busy.usableAt(tS) {
+			t.Fatalf("a busy radar started from the sync turned unusable at %.0f s (fit %d)", tS, len(busy.fit))
+		}
+	}
 }
