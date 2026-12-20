@@ -61,7 +61,7 @@ def _sync_entry(sync: dict) -> dict:
     keys = (
         "ts", "usable", "holdover", "not_usable", "period_s", "phase_epoch_us", "phase_offset_deg",
         "quality", "jitter_deg", "residual_deg", "sync_frames", "rejected_frames", "ref_icao",
-        "bursts", "gated", "seeded",
+        "bursts", "gated", "seeded", "sync_model",
     )
     entry = {key: sync.get(key) for key in keys}
     if sync.get("origin") is not None:

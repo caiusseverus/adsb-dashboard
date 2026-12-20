@@ -171,6 +171,7 @@ type engine struct {
 	builders                   map[uint8]*burst.Builder // per IID; mutation guarded by burstMu
 	siteFamilies               *familyShadow
 	sorter                     *burstSorter
+	syncMode                   syncMode                        // which model routes and gives RADAR_SYNC (sync_mode.go); fixed at start
 	fitOriginSeq               uint64                          // lane origin generations; guarded by burstMu
 	radarLists                 map[uint8][]listedRadar         // per code, from the backend; guarded by burstMu
 	laneStates                 map[*iid.IIDState]*radarLane    // every lane by its state; guarded by burstMu
@@ -255,6 +256,7 @@ func newEngine() *engine {
 		equalLanes:                 map[uint8][]*radarLane{},
 		equalCounts:                map[*radarLane]*equalLaneCounts{},
 		sorter:                     sorter,
+		syncMode:                   parseSyncMode(os.Getenv("RADAR_CORE_SYNC_MODE")),
 		positions:                  iid.NewPositionCache(),
 		exports:                    exportStore,
 		profiler:                   profiler,

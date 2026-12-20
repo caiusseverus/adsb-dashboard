@@ -13,6 +13,10 @@ const REASONS = {
   rejects_most_frames: 'Rejecting most frames',
   period_disagrees_with_df: 'Period disagrees with the replies',
   previous_diagnostic: 'Not settled yet',
+  // The disciplined model's (disciplined.go notUsable), when it gives the sync.
+  model_waiting: 'Waiting for a sync or agreeing bursts',
+  model_filling: 'Model still checking its fit',
+  model_loose: 'Model fits its bursts loosely',
 }
 
 export function describeReason(reason) {

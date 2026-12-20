@@ -109,9 +109,10 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 	feed := func(lane *radarLane, how string) {
 		route.how = how
 		route.lanes = append(route.lanes, protocol.BurstLane{
-			RadarID: lane.radar.id, ResidualDeg: laneResidual(lane, position, f.CentroidUS), Usable: laneUsable(lane.state),
+			RadarID: lane.radar.id, ResidualDeg: e.laneResidualNow(lane, position, f.CentroidUS), Usable: e.laneUsableNow(lane),
 		})
 		e.feedLaneBurst(lane, f, activeAircraft)
+		e.learnRouted(lane, f)
 	}
 	if match, ok := e.sorter.match(iidNum, f.ReplyGapsUS); ok {
 		lane, ambiguous := matchingLane(lanes, match)
@@ -127,11 +128,11 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 		return burstRoute{how: "other"} // another radar's, with no lane: none of these
 	}
 	if len(lanes) == 1 {
-		if !located && !laneUsable(lanes[0].state) {
+		if !located && !e.laneUsableNow(lanes[0]) {
 			e.equalCounts[lanes[0]].unlocated++
 			return burstRoute{how: "unlocated"}
 		}
-		if laneUsable(lanes[0].state) && !e.onLaneBeam(lanes[0], f) {
+		if e.laneUsableNow(lanes[0]) && !e.onLaneBeam(lanes[0], f) {
 			// Without this, a code's unlisted radars fed its only lane every
 			// burst: II-11/70 and SI-59/69 were usable far less often than
 			// the old lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
@@ -145,13 +146,13 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 	}
 	var claimed, unsynced []*radarLane
 	for _, lane := range lanes {
-		if !laneUsable(lane.state) {
+		if !e.laneUsableNow(lane) {
 			unsynced = append(unsynced, lane)
 			continue
 		}
 		if located {
 			bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, position.Lat, position.Lon)
-			if beamOffDeg(lane.state, bearing, f.CentroidUS) <= laneGateDeg {
+			if e.laneBeamOff(lane, bearing, f.CentroidUS) <= laneGateDeg {
 				claimed = append(claimed, lane)
 			}
 		}
@@ -199,17 +200,6 @@ func laneResidual(lane *radarLane, position iid.PositionSnapshot, arrivalUS floa
 	}
 	v := float32(r)
 	return &v
-}
-
-// onLaneBeam says whether a burst's aircraft, at a fresh position, is within
-// laneGateDeg of where the lane's usable beam pointed when it arrived.
-func (e *engine) onLaneBeam(lane *radarLane, f *burst.FiredBurst) bool {
-	position := e.positions.SnapshotAt(f.ICAO, rcclock.Now())
-	if !position.Present || !position.Fresh {
-		return false
-	}
-	bearing := bearingDeg(lane.origin.Lat, lane.origin.Lon, position.Lat, position.Lon)
-	return beamOffDeg(lane.state, bearing, f.CentroidUS) <= laneGateDeg
 }
 
 // A known track is authoritative, including when it has no lane. A provisional
@@ -291,6 +281,7 @@ func (e *engine) publishLane(s *iid.IIDState, now time.Time, logNow bool) *laneR
 	}
 	c := e.equalCounts[lane]
 	msg := lane.syncMessage(now)
+	e.fromModel(lane, msg)
 	msg.Gated, msg.Seeded = c.sorted+c.sole+lane.gated, lane.seeded
 	msg.Clock = e.clockGeneration
 	e.writer.SendRadarSync(msg)
@@ -304,6 +295,9 @@ func (e *engine) publishLane(s *iid.IIDState, now time.Time, logNow bool) *laneR
 	record.Unlocated = c.unlocated
 	record.Periods = c.smoothing.take()
 	record.Disciplined = c.disciplined.take()
+	if e.syncMode == syncDisciplined {
+		record.Mode = e.syncMode.String()
+	}
 	return &record
 }
 

@@ -152,6 +152,9 @@ def _radar_sync(message: dict) -> dict:
         "sync_frames": int(message.get("nf") or 0), "rejected_frames": int(message.get("nr") or 0),
         "ref_icao": None if ref is None else f"{int(ref):06X}",
         "bursts": int(message.get("b") or 0), "gated": int(message.get("g") or 0), "seeded": int(message.get("sd") or 0),
+        # Which model the phase and usability come from: the lane's sync ("reference") or its
+        # disciplined model ("disciplined", RADAR_CORE_SYNC_MODE); None from older workers.
+        "sync_model": message.get("sm") if message.get("sm") in ("reference", "disciplined") else None,
     }
 
 

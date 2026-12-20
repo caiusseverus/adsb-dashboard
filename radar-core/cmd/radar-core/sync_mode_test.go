@@ -1,0 +1,165 @@
+package main
+
+import (
+	"math"
+	"testing"
+
+	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
+	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
+)
+
+func TestTheSyncModeIsReferenceUnlessDisciplinedIsAsked(t *testing.T) {
+	for value, want := range map[string]syncMode{
+		"": syncReference, "reference": syncReference, "nonsense": syncReference,
+		"disciplined": syncDisciplined, " Disciplined ": syncDisciplined,
+	} {
+		if got := parseSyncMode(value); got != want {
+			t.Fatalf("%q: %v, want %v", value, got, want)
+		}
+	}
+}
+
+// burstLagUS is how far a playRadars burst's time, the centre of its four
+// replies, comes after the beam crossed the aircraft.
+func burstLagUS(r laneRadar) float64 { return 1.5 * r.gapUS }
+
+// trueBeamDeg is where playRadars' radar r points, as its bursts time it, at
+// arrivalUS: each turn starts at 1000e6 µs pointing north.
+func trueBeamDeg(r laneRadar, arrivalUS float64) float64 {
+	return math.Mod(360*(arrivalUS-burstLagUS(r)-1000e6)/(r.periodS*1e6), 360)
+}
+
+// lastArrivalUS is the arrival clock (not the wall clock) at the last burst
+// the code's lanes saw. The caller holds burstMu.
+func lastArrivalUS(e *engine) float64 {
+	var last float64
+	for _, lane := range e.equalLanes[7] {
+		last = math.Max(last, e.laneModel(lane).lastS*1e6)
+	}
+	return last
+}
+
+func TestTheDisciplinedModeSyncsBothRadarsOnASharedCodeWithoutPatterns(t *testing.T) {
+	// Two radars on one code that pulse sorting cannot tell apart: routing by
+	// each lane's model alone must still give every radar its own beam, and
+	// RADAR_SYNC must carry that model's phase.
+	t.Setenv("RADAR_CORE_SYNC_MODE", "disciplined")
+	e := playRadars(t, 900, true, false)
+	if e.syncMode != syncDisciplined {
+		t.Fatal("mode not read")
+	}
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	nowUS := lastArrivalUS(e) + 30e6 // half a minute after the last burst
+	for i, r := range []laneRadar{laneMain, laneOther} {
+		lane := e.equalLanes[7][i]
+		if !e.laneModel(lane).usable() {
+			t.Fatalf("radar %d: model not usable (%s)", lane.radar.id, e.laneModel(lane).notUsable())
+		}
+		msg := lane.syncMessage(rcclock.Now())
+		e.fromModel(lane, msg)
+		if msg.SyncModel != "disciplined" || !msg.Usable || msg.NotUsable != "" || msg.PeriodS == nil {
+			t.Fatalf("radar %d: %+v", lane.radar.id, msg)
+		}
+		if *msg.PhaseOffsetDeg < 0 || *msg.PhaseOffsetDeg >= 360 {
+			t.Fatalf("radar %d: offset %.1f° not in [0, 360)", lane.radar.id, *msg.PhaseOffsetDeg)
+		}
+		if math.Abs(*msg.PeriodS/r.periodS-1) > 1e-3 {
+			t.Fatalf("radar %d: period %.4f s, want %.4f", lane.radar.id, *msg.PeriodS, r.periodS)
+		}
+		beam := *msg.PhaseOffsetDeg + 360*(nowUS-*msg.PhaseEpochUS)/(*msg.PeriodS*1e6)
+		if off := math.Abs(wrapDeg(beam - trueBeamDeg(r, nowUS))); off > 0.5 {
+			t.Fatalf("radar %d: RADAR_SYNC puts the beam %.1f° off", lane.radar.id, off)
+		}
+	}
+}
+
+func TestTheReferenceModeSendsTheLaneSyncAsBefore(t *testing.T) {
+	e := playRadars(t, 900, true, false)
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	for _, lane := range e.equalLanes[7] {
+		want := radarSync(lane.state, lane.radar.id, rcclock.Now())
+		msg := lane.syncMessage(rcclock.Now())
+		e.fromModel(lane, msg)
+		if msg.SyncModel != "reference" {
+			t.Fatalf("radar %d: names %q", lane.radar.id, msg.SyncModel)
+		}
+		if msg.Usable != want.Usable || msg.NotUsable != want.NotUsable || deref64(msg.PeriodS) != deref64(want.PeriodS) ||
+			deref64(msg.PhaseEpochUS) != deref64(want.PhaseEpochUS) || deref64(msg.PhaseOffsetDeg) != deref64(want.PhaseOffsetDeg) {
+			t.Fatalf("radar %d: %+v, want the lane sync's %+v", lane.radar.id, msg, want)
+		}
+	}
+}
+
+func deref64(v *float64) float64 {
+	if v == nil {
+		return math.NaN()
+	}
+	return *v
+}
+
+func TestTheDisciplinedModeRoutesByTheModelNotTheSync(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "disciplined")
+	e := playRadars(t, 900, true, false)
+	const icao = 0xB00001
+	lat, lon := 51.3, 1.6
+	e.positions.Update(icao, lat, lon, nil, float64(rcclock.Now().UnixNano())/1e9)
+	bearing := bearingDeg(laneMain.lat, laneMain.lon, lat, lon)
+	e.burstMu.Lock()
+	nowUS := lastArrivalUS(e)
+	e.burstMu.Unlock()
+	periodUS := laneMain.periodS * 1e6
+	// The next arrival at which radar 1's beam points at the aircraft.
+	onBeamUS := 1000e6 + (math.Ceil((nowUS-1000e6)/periodUS)+1+bearing/360)*periodUS + burstLagUS(laneMain)
+	route := func(arrivalUS float64) burstRoute {
+		e.burstMu.Lock()
+		defer e.burstMu.Unlock()
+		return e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: arrivalUS, NReplies: 2}, 1)
+	}
+	for _, c := range []struct{ arrivalUS, wantDeg float64 }{{onBeamUS, 0}, {onBeamUS + 4.0/360*periodUS, -4}} {
+		r := route(c.arrivalUS)
+		if r.how != "gated" || len(r.lanes) != 1 || r.lanes[0].RadarID != 1 || !r.lanes[0].Usable {
+			t.Fatalf("want the burst gated to radar 1 alone: %+v", r)
+		}
+		if m := r.lanes[0].ResidualDeg; m == nil || math.Abs(float64(*m)-c.wantDeg) > 0.5 {
+			t.Fatalf("miss %v, want %.0f° from the model", deref(m), c.wantDeg)
+		}
+	}
+	// Radar 1's sync is still usable, but with its model stopped the radar
+	// cannot claim a burst on its beam: routing asks the model.
+	e.burstMu.Lock()
+	lane := e.equalLanes[7][0]
+	if !laneUsable(lane.state) {
+		e.burstMu.Unlock()
+		t.Fatal("radar 1's sync should still be usable")
+	}
+	e.laneModel(lane).lose()
+	e.burstMu.Unlock()
+	if r := route(onBeamUS + 2*periodUS); r.how == "gated" && len(r.lanes) == 1 && r.lanes[0].RadarID == 1 {
+		t.Fatalf("radar 1 claimed a burst with its model stopped: %+v", r)
+	}
+}
+
+func TestAWaitingModelSaysWhyItIsNotUsable(t *testing.T) {
+	var m disciplinedModel
+	if got := m.notUsable(); got != modelWaiting {
+		t.Fatalf("new model: %q", got)
+	}
+	m.on, m.rate = true, 90
+	if got := m.notUsable(); got != modelFilling {
+		t.Fatalf("started from bursts, no fit yet: %q", got)
+	}
+	for range disciplinedFitN {
+		m.fit = append(m.fit, 2.5)
+	}
+	if got := m.notUsable(); got != modelLoose {
+		t.Fatalf("loose fit: %q", got)
+	}
+	for i := range m.fit {
+		m.fit[i] = 0.5
+	}
+	if got := m.notUsable(); got != "" {
+		t.Fatalf("tight full fit: %q", got)
+	}
+}

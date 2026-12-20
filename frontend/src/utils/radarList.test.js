@@ -162,6 +162,19 @@ test('reports an existing worker reason without changing the overview sync state
   assert.equal(describe({}).reason, undefined)
 })
 
+test('a sync from the disciplined model says so and does not show the lane sync frames as its own', () => {
+  const describe = overrides => describeSync({ confirmed: true, sync: {
+    present: true, usable: false, sync_frames: 4, rejected_frames: 96, residual_deg: 0.6, jitter_deg: 3, sync_model: 'disciplined', ...overrides,
+  } })
+  const filling = describe({ not_usable: 'model_filling' })
+  assert.equal(filling.text, 'Acquiring')
+  assert.equal(filling.reason, 'Model still checking its fit')
+  assert.match(filling.title, /^timing from the disciplined model · fit 0\.6° · lane sync: 4 of 100 frames agreed/)
+  assert.equal(describe({ usable: true }).text, 'Locked · model')
+  assert.equal(describe({ present: false, not_usable: 'model_waiting' }).text, 'Searching')
+  assert.equal(describe({ sync_model: 'reference', usable: true }).text, 'Locked ±3.0°')
+})
+
 test('bearing residual agrees with worker wrapping and the opposition convention', () => {
   for (const [observed, predicted, expected] of [
     [359, 1, -2], [1, 359, 2], [180, 0, 180], [0, 180, 180],
