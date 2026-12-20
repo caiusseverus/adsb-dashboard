@@ -1,0 +1,35 @@
+.panel { container-type: inline-size; margin: 1rem 0; color: #e7edf3; font-size: 14px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.layout { display: grid; grid-template-columns: minmax(0, 42fr) minmax(0, 58fr); gap: 14px; margin-top: 12px; }
+.panel article { background: #1d242d; border: 1px solid #313c47; border-radius: 10px; padding: 15px 18px; min-width: 0; }
+.right { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.right article:last-child { flex: 1; }
+.panel h4 { margin: 0; font-size: 16px; }
+.panel p, .panel small, .panel label { color: #a9b8c6; margin: 0; font-size: 13px; }
+.panel b { color: #fff; }
+.panel select, .bar button { border: 1px solid #425062; border-radius: 6px; background: #222e3c; color: inherit; padding: 6px 9px; font-size: 13px; cursor: pointer; }
+.panel svg { display: block; width: 100%; }
+.panel text { fill: #a9b8c6; font-size: 12px; }
+.cloud { max-width: 620px; margin: auto; }
+.cloud circle { cursor: pointer; }
+.series { cursor: crosshair; touch-action: none; margin: 10px 0; }
+.panel input[type=range] { width: 100%; accent-color: #7dd3ed; cursor: pointer; margin: 0 0 12px; }
+.panel table { width: 100%; border-collapse: collapse; margin: 10px 0 6px; font-size: inherit; }
+.panel td, .panel th { text-align: right; padding: 6px 4px; border-top: 1px solid #34404d; white-space: normal; }
+.panel th { border: none; font-size: 12px; font-weight: 500; color: #a9b8c6; }
+.panel td:first-child, .panel th:first-child { text-align: left; }
+.panel tr:hover, .active { background: #293542; }
+.panel td button { display: block; background: transparent; border: none; font: inherit; padding: 0; text-align: left; cursor: pointer; }
+.panel td button:hover { text-decoration: underline; }
+.panel td .copy { color: #a9b8c6; font-size: 12px; }
+.ramp { display: inline-block; width: 62px; height: 7px; border-radius: 7px; background: linear-gradient(90deg,#596984,#89dfed); margin: 0 4px; }
+.panel .summary { background: #202c38; border-radius: 7px; margin-top: 12px; padding: 10px; }
+@container (max-width: 840px) {
+  .layout { grid-template-columns: 100%; }
+}
+@container (max-width: 500px) {
+  .panel article { padding: 12px 9px; }
+  .panel td, .panel th { font-size: 12px; padding-inline: 2px; }
+  .panel text { font-size: 15px; }
+  .panel td .copy { font-size: 11px; }
+}

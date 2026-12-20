@@ -129,9 +129,18 @@ async def get_tracks():
     return {"tracks": _tracks.overview()}
 
 
+@router.get("/positions")
+async def get_estimated_positions():
+    """Latest saved position estimates for map overlays, keyed by radar ID."""
+    from db import stats_db
+
+    return {"positions": await asyncio.to_thread(stats_db.radar_estimated_positions)}
+
+
 @router.get("/tracks/{track_id}/comparison")
-async def get_track_comparison(track_id: int, hours: int = Query(24, ge=0, le=87600)):
-    """Score saved shadow positions against today's reference. Zero hours selects all history."""
+async def get_track_comparison(track_id: int, hours: int = Query(24, ge=0, le=87600),
+                               recent: bool = False):
+    """Zero hours selects all history. Recent restricts the range to its last 20 updates."""
     from db import stats_db
 
     detail = _tracks.detail(track_id) if _tracks is not None else None
@@ -139,7 +148,7 @@ async def get_track_comparison(track_id: int, hours: int = Query(24, ge=0, le=87
         raise HTTPException(status_code=404, detail="Unknown radar")
     pin = detail["pin"]
     reference = (pin["lat"], pin["lon"]) if pin else None
-    return await asyncio.to_thread(stats_db.radar_fit_comparison, track_id, hours, reference)
+    return await asyncio.to_thread(stats_db.radar_fit_comparison, track_id, hours, reference, recent)
 
 
 @router.get("/tracks/{track_id}/timing")

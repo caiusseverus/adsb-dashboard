@@ -25,6 +25,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     """)
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_pending
                     ON radar_fit_comparison(track_id, model) WHERE result IS NULL""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_latest
+                    ON radar_fit_comparison(track_id, seq DESC) WHERE result IS NOT NULL""")
 
 
 def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
@@ -69,7 +71,31 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
                             WHERE track_id=? AND model=? AND seq=? AND result IS NULL""", updates)
 
 
-def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tuple | None) -> dict:
+def _positions(lat: float, lon: float, result: str) -> dict:
+    """Expose only estimated coordinates, never internal filter state."""
+    estimates = json.loads(result)
+    return {"roll20": [lat, lon], **{k: estimates[k] for k in ("roll100", "geomed", "kalman")}}
+
+
+def latest_positions(conn: sqlite3.Connection) -> list[dict]:
+    """One indexed lookup per radar, even for tracks with multiple fit models."""
+    rows = conn.execute("""
+        SELECT c.track_id, c.n, c.ts, c.base_lat, c.base_lon, c.result
+        FROM radar_tracks AS t
+        -- Keep the small catalogue as the outer loop, avoiding a history scan.
+        CROSS JOIN radar_fit_comparison AS c ON c.track_id = t.id
+          AND (c.model, c.seq) = (
+              SELECT model, seq FROM radar_fit_comparison
+              WHERE track_id = t.id AND result IS NOT NULL
+              ORDER BY seq DESC LIMIT 1
+          )
+    """)
+    return [dict(id=track_id, n=n, ts=ts, positions=_positions(lat, lon, result))
+            for track_id, n, ts, lat, lon, result in rows]
+
+
+def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tuple | None,
+            recent: bool = False) -> dict:
     """Score the latest model with one current reference across the whole time range."""
     last = conn.execute("""SELECT model, n FROM radar_fit_comparison
                            WHERE track_id=? AND result IS NOT NULL ORDER BY seq DESC LIMIT 1""",
@@ -77,20 +103,25 @@ def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tupl
     model, total = last if last else (None, 0)
     start = time.time() - hours * 3600 if hours else -math.inf
     key = track_id, model, start, total
-    count = conn.execute("""SELECT count(*) FROM radar_fit_comparison
-                            WHERE track_id=? AND model=? AND ts>=? AND n<=?""", key).fetchone()[0]
-    stride = max(1, math.ceil(count / _MAX_POINTS))
+    query = """SELECT ts, n, base_lat, base_lon, result, lat, lon FROM radar_fit_comparison
+               WHERE track_id=? AND model=? AND ts>=? AND n<=?"""
+    if recent:
+        # Trail points must stay consecutive even on tracks older than the chart cap.
+        rows = reversed(conn.execute(query + " ORDER BY seq DESC LIMIT 20", key).fetchall())
+        count, stride = 20, 1
+    else:
+        count = conn.execute("""SELECT count(*) FROM radar_fit_comparison
+                                WHERE track_id=? AND model=? AND ts>=? AND n<=?""", key).fetchone()[0]
+        stride = max(1, math.ceil(count / _MAX_POINTS))
+        rows = conn.execute(query + " ORDER BY ts, seq", key)
     points = []
-    for i, (ts, n, lat, lon, result) in enumerate(conn.execute(
-        """SELECT ts, n, base_lat, base_lon, result FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND ts>=? AND n<=? ORDER BY ts, seq""", key)):
+    for i, (ts, n, lat, lon, result, fit_lat, fit_lon) in enumerate(rows):
         if i % stride and i != count - 1:
             continue
-        estimates = json.loads(result)
-        estimates["roll20"] = (lat, lon)
+        estimates = _positions(lat, lon, result)
         origin = reference or estimates["roll20"]
         distances = {name: 1852 * _haversine_nm_simple(*origin, *estimates[name])
                      for name in ("roll20", "roll100", "geomed", "kalman")}
-        points.append(dict(ts=ts, n=n, **distances))
+        points.append(dict(ts=ts, n=n, positions=estimates, fit=[fit_lat, fit_lon], **distances))
     return dict(points=points, total=total, model=model, sampled=stride > 1,
                 reference=reference, pinned=reference is not None)

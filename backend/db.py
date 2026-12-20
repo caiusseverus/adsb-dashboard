@@ -4408,8 +4408,12 @@ class StatsDB:
             log.exception("Radar fit comparison deferred until the next save")
         return ids
 
-    def radar_fit_comparison(self, track_id: int, hours: int, reference: tuple | None) -> dict:
-        return fit_comparison.history(self._connect(), track_id, hours, reference)
+    def radar_fit_comparison(self, track_id: int, hours: int, reference: tuple | None,
+                             recent: bool = False) -> dict:
+        return fit_comparison.history(self._connect(), track_id, hours, reference, recent)
+
+    def radar_estimated_positions(self) -> list[dict]:
+        return fit_comparison.latest_positions(self._connect())
 
     def insert_radar_events(self, events: list[dict]) -> None:
         """Store radar change-history events (radar/history.py); detail is kept as JSON."""
