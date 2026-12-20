@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarEvents } from '../hooks/useRadarEvents'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { SYNC_LABELS, summariseOverview } from '../utils/radarOverview'
+import { SYNC_LABELS, hours, summariseOverview } from '../utils/radarOverview'
 import { describeEvent, eventSubject, formatEventTime, recentEvents } from '../utils/radarHistory'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -45,11 +45,11 @@ function RecentChanges({ radars, onOpenRadar }) {
   const listed = new Set((radars ?? []).map(radar => radar.id))
   const shown = all ? recent : recent.slice(0, RECENT_SHOWN)
   return (
-    <div className={pageStyles.recentChanges}>
-      <div className={pageStyles.overviewLabel}>
-        Recent changes, last 7 days
+    <details className={pageStyles.recentChanges}>
+      <summary className={pageStyles.overviewLabel}>
+        {`Recent changes, last 7 days${events ? ` (${recent.length})` : ''}`}
         {failed && <span className={pageStyles.overviewNotice}>{' · could not be read just now'}</span>}
-      </div>
+      </summary>
       {events && recent.length === 0 && <div className={pageStyles.overviewDetail}>None recorded in the last 7 days.</div>}
       {shown.length > 0 && (
         <ul className={pageStyles.attentionList}>
@@ -72,7 +72,39 @@ function RecentChanges({ radars, onOpenRadar }) {
           {all ? 'Show the latest 10' : `Show all ${recent.length}`}
         </button>
       )}
-    </div>
+    </details>
+  )
+}
+
+// What needs a look: pins the fits disagree with get a row each; radars only gone quiet share one
+// line of small buttons, longest quiet first, each with its full reason on hover.
+function Attention({ items, onOpenRadar }) {
+  const rows = items.filter(item => item.kinds.includes('pin'))
+  const quiet = items.filter(item => !item.kinds.includes('pin'))
+  if (items.length === 0) return null
+  return (
+    <ul className={pageStyles.attentionList}>
+      {rows.map(item => (
+        <li key={item.id}>
+          <button type="button" onClick={() => onOpenRadar(item)} title={`Open radar ${item.label}${item.note ? ` (${item.note})` : ''} in the Radars panel`}>
+            <strong>{item.label}</strong>{item.note && <span>{` ${item.note}`}</span>}
+          </button>
+          <span>{item.texts.join(' ')}</span>
+        </li>
+      ))}
+      {quiet.length > 0 && (
+        <li>
+          <span className={pageStyles.attentionKind}>{`No usable fit for a day (${quiet.length}):`}</span>
+          <span className={pageStyles.attentionChips}>
+            {quiet.map(item => (
+              <button key={item.id} type="button" onClick={() => onOpenRadar(item)} title={`${item.label}${item.note ? ` (${item.note})` : ''}: ${item.texts.join(' ')}`}>
+                <strong>{item.label}</strong>{` ${hours(item.quietS)}`}
+              </button>
+            ))}
+          </span>
+        </li>
+      )}
+    </ul>
   )
 }
 
@@ -119,18 +151,7 @@ export default function RadarOverview({ onOpenRadar }) {
           Pins the fits disagree with, and radars without a usable fit for a day. Sync is not listed: it follows traffic.
         </Stat>
       </div>
-      {summary.attention.length > 0 && (
-        <ul className={pageStyles.attentionList}>
-          {summary.attention.map(item => (
-            <li key={item.id}>
-              <button type="button" onClick={() => onOpenRadar(item)} title={`Open radar ${item.label}${item.note ? ` (${item.note})` : ''} in the Radars panel`}>
-                <strong>{item.label}</strong>{item.note && <span>{` ${item.note}`}</span>}
-              </button>
-              <span>{item.texts.join(' ')}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Attention items={summary.attention} onOpenRadar={onOpenRadar} />
       <RecentChanges radars={radars} onOpenRadar={onOpenRadar} />
       <details className={pageStyles.overviewTerms}>
         <summary>Terms used on this page</summary>

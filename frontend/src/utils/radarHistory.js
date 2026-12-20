@@ -54,6 +54,8 @@ export function describeEvent(event) {
       return 'Confirmed: its third usable fit.'
     case 'dropped':
       return d.confirmed ? 'Left the list of radars.' : 'Tentative radar dropped: no further fits.'
+    case 'merged':
+      return `Joined into ${d.into_number != null ? radarLabel({ iid: event.iid, number: d.into_number }) : 'another radar'}: the same radar, listed twice (${d.how === 'beam' ? 'beams turned together' : 'places overlap'}, ${formatKm(d.km)} apart).`
     case 'pin':
       return describePin(d)
     case 'fits_left_pin':

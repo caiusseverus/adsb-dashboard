@@ -9,6 +9,8 @@ test('each kind of event in words', () => {
   assert.equal(describeEvent(event('found')), 'Confirmed: its third usable fit.')
   assert.equal(describeEvent(event('dropped', { confirmed: false })), 'Tentative radar dropped: no further fits.')
   assert.equal(describeEvent(event('dropped', { confirmed: true })), 'Left the list of radars.')
+  assert.equal(describeEvent({ ...event('merged', { into_number: 2, how: 'beam', km: 5.5 }), iid: 1 }),
+    'Joined into II-1/2: the same radar, listed twice (beams turned together, 5.5 km apart).')
   assert.equal(describeEvent(event('fits_left_pin', { distance_km: 4.7, spread_km: 0.8 })), 'Fits moved clear of the pin: fitted place 4.7 km from it, spread 800 m.')
   assert.equal(describeEvent(event('fits_back_on_pin', { distance_km: 0.3 })), 'Fits back around the pin: fitted place 300 m from it.')
   assert.equal(
