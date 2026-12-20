@@ -1826,6 +1826,13 @@ async def lifespan(app: FastAPI):
         _bg_tasks.append(t)
         return t
 
+    observations = None
+    if _radar_core_client is not None and config.LOCALISE_OBSERVATION_SOCKET:
+        from radar.observation_transport import ObservationReceiver
+        observations = ObservationReceiver(config.LOCALISE_OBSERVATION_SOCKET, state)
+        observations.start()
+    app.state.localise_observations = observations
+
     # The dashboard runs without radar if the worker will not start: the
     # supervisor keeps trying, the client keeps reconnecting and resends its
     # settings on connecting, and the radar page says why radar is off.
@@ -1934,7 +1941,11 @@ async def lifespan(app: FastAPI):
     _stall_watchdog_stop.set()
     # Cancel background tasks first; the explicit final DB write inside
     # _graceful_shutdown handles persistence — no need for _db_writer to finish.
-    await _graceful_shutdown(_bg_tasks)
+    try:
+        await _graceful_shutdown(_bg_tasks)
+    finally:
+        if observations is not None:
+            observations.stop()
 
 
 app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan)
