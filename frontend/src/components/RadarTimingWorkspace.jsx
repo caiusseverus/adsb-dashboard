@@ -5,7 +5,7 @@ import {
 } from 'recharts'
 import { useRadarTiming } from '../hooks/useRadarTiming.js'
 import {
-  GATE_DEG, ROUTES, burstPoints, formatDeg, missHistogram, syncSegments, syncState,
+  GATE_DEG, ROUTES, burstPoints, formatDeg, fromModel, missHistogram, syncSegments, syncState, timingSource,
 } from '../utils/radarTiming.js'
 import styles from './RadarTimingWorkspace.module.css'
 
@@ -61,7 +61,7 @@ function RotationAlignment({ timing }) {
       <h4 id="radar-alignment-title">Rotation alignment</h4>
       <p className={styles.lead}>
         How far each aircraft was from where this radar&apos;s beam pointed when its burst arrived, judged before the burst
-        updated the sync. The signed residual is observed minus predicted bearing; negative means late for a clockwise beam. Inside the shaded band (±{GATE_DEG}°) a burst is on the beam.
+        updated its timing ({timingSource(timing.sync_history?.at(-1)).toLowerCase()}). The signed residual is observed minus predicted bearing; negative means late for a clockwise beam. Inside the shaded band (±{GATE_DEG}°) a burst is on the beam.
         {heldMin != null && heldMin < windowMin - 1 && ` Its ${timing.bursts.length} most recent bursts go back ${heldMin.toFixed(0)} minutes.`}
       </p>
       <ul className={styles.legend}>
@@ -115,16 +115,22 @@ function SyncStatus({ timing }) {
   }, [history, timing.server_ts])
   const historyMin = Math.max(1, span / 60)
   const state = syncState(latest)
+  // In the disciplined mode the residual is the model's fit; jitter, frames and reference are the lane sync's.
+  const model = fromModel(latest)
+  const lane = label => model ? `Lane sync ${label.toLowerCase()}` : label
   return (
     <section className={styles.group} aria-labelledby="radar-sync-title">
       <h4 id="radar-sync-title">Sync status and residuals</h4>
       <div className={styles.stats}>
+        <Stat label="Timing from" value={timingSource(latest)}
+          title={model ? 'The disciplined model gives this radar\'s beam; the lane sync runs beside it' : 'This radar\'s lane sync gives its beam'} />
         <Stat label="Now" value={state.label} title={state.reason ?? undefined} />
         <Stat label="Period" value={Number.isFinite(latest?.period_s) ? `${latest.period_s.toFixed(4)} s` : '—'} />
-        <Stat label="Residual" value={formatDeg(latest?.residual_deg)} title="Average miss of the frames the sync accepted" />
-        <Stat label="Jitter" value={formatDeg(latest?.jitter_deg)} />
-        <Stat label="Frames" value={latest ? `${latest.sync_frames} kept · ${latest.rejected_frames} rejected` : '—'} />
-        <Stat label="Reference" value={latest?.ref_icao ?? '—'} title="The aircraft the sync measures its phase from" />
+        <Stat label={model ? 'Fit' : 'Residual'} value={formatDeg(latest?.residual_deg)}
+          title={model ? 'Median miss of the latest bursts within the gate, against the model\'s beam' : 'Average miss of the frames the sync accepted'} />
+        <Stat label={lane('Jitter')} value={formatDeg(latest?.jitter_deg)} />
+        <Stat label={lane('Frames')} value={latest ? `${latest.sync_frames} kept · ${latest.rejected_frames} rejected` : '—'} />
+        <Stat label={lane('Reference')} value={latest?.ref_icao ?? '—'} title="The aircraft the lane sync measures its phase from" />
       </div>
       {state.reason && <p className={styles.reason} role="status">{state.reason}</p>}
       <div className={styles.strip} aria-label="Sync state over time">
@@ -146,20 +152,20 @@ function SyncStatus({ timing }) {
       {series.length > 1 && (
         <div className={styles.pair}>
           <figure>
-            <figcaption>Residual and jitter (degrees)</figcaption>
+            <figcaption>{model ? 'Model fit and lane sync jitter (degrees)' : 'Residual and jitter (degrees)'}</figcaption>
             <ResponsiveContainer width="100%" height={170}>
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
                 <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`} />
                 <YAxis tick={AXIS} width={36} />
                 <Tooltip contentStyle={TOOLTIP} labelFormatter={v => `${Math.abs(v).toFixed(1)} min ago`} formatter={v => formatDeg(v, 2)} />
-                <Line dataKey="residual" name="residual" stroke="#388bfd" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
-                <Line dataKey="jitter" name="jitter" stroke="#bc8cff" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                <Line dataKey="residual" name={model ? 'fit' : 'residual'} stroke="#388bfd" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                <Line dataKey="jitter" name={model ? 'lane sync jitter' : 'jitter'} stroke="#bc8cff" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
               </LineChart>
             </ResponsiveContainer>
             <ul className={styles.legend}>
-              <li><span className={styles.swatch} style={{ background: '#388bfd' }} aria-hidden="true" />Residual</li>
-              <li><span className={styles.swatch} style={{ background: '#bc8cff' }} aria-hidden="true" />Jitter</li>
+              <li><span className={styles.swatch} style={{ background: '#388bfd' }} aria-hidden="true" />{model ? 'Model fit' : 'Residual'}</li>
+              <li><span className={styles.swatch} style={{ background: '#bc8cff' }} aria-hidden="true" />{model ? 'Lane sync jitter' : 'Jitter'}</li>
             </ul>
           </figure>
           <figure>
@@ -212,7 +218,7 @@ function PhaseAnchor({ timing }) {
         </figure>
         <figure>
           <figcaption>
-            Aircraft the misses agree best on · {anchor.aircraft ?? 0} heard · reference {anchor.ref_icao ?? '—'}
+            Aircraft the misses agree best on · {anchor.aircraft ?? 0} heard · {fromModel(timing.sync_history?.at(-1)) ? 'lane sync ' : ''}reference {anchor.ref_icao ?? '—'}
           </figcaption>
           {anchor.candidates.length === 0 ? (
             <p className={styles.empty}>No aircraft with enough bursts yet.</p>
@@ -248,6 +254,7 @@ function Debug({ timing }) {
       </p>
       {frames.length > 0 && (
         <table className={styles.table}>
+          <caption>Frames of the lane sync{fromModel(timing.sync_history?.at(-1)) ? ', which runs beside the disciplined model' : ''}</caption>
           <thead><tr><th>Frame</th><th>Age</th><th>Period</th><th>Reference</th><th>Quality</th><th>Aircraft</th></tr></thead>
           <tbody>
             {frames.map(f => (

@@ -264,6 +264,7 @@ const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
 function VerificationHeader({ iid, radars, loaded, failed }) {
   const usable = radars.filter(r => r.beam?.usable).length
+  const model = radars.some(r => r.beam?.model)
   return (
     <header className={styles.verificationHeader} data-view="operator-workspace">
       <div className={styles.verificationLine}>
@@ -271,7 +272,7 @@ function VerificationHeader({ iid, radars, loaded, failed }) {
         <span>
           {!loaded ? (failed ? 'The list of radars could not be read' : 'Reading the list of radars…')
             : radars.length === 0 ? `No confirmed radar on code ${codeName(iid)} yet`
-              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${usable} with a usable sync`}
+              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${usable} with a usable ${model ? 'beam · beams from the disciplined model' : 'sync'}`}
         </span>
       </div>
     </header>

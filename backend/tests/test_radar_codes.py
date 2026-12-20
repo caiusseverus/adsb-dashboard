@@ -57,7 +57,7 @@ def test_each_code_summarises_its_radars_and_their_syncs():
     radars = [
         radar(14, 1, id=1, pin={"agrees": True}, last_seen=900.0, spacing=6.45, sync={"present": True, "usable": False, "holdover": True}),
         radar(14, 2, id=2, pin={"agrees": False}, last_seen=1200.0,
-              sync={"present": True, "usable": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0}),
+              sync={"present": True, "usable": True, "sync_frames": 0, "rejected_frames": 0, "bursts": 0, "sync_model": None}),
         radar(14, None, confirmed=False, last_seen=1300.0, spacing=2.66),
         radar(20, 1, id=3),
     ]
@@ -72,14 +72,14 @@ def test_each_code_summarises_its_radars_and_their_syncs():
         "radars": 2, "tentative": 1, "pinned": 2, "pin_checked": 1, "last_fit": 1300.0,
         "unresolvable_reason": None, "search": None,
         "radar_syncs": [
-            {"id": 1, "number": 1, "state": "holdover", "sync_frames": None, "rejected_frames": None, "bursts": None},
+            {"id": 1, "number": 1, "state": "holdover", "sync_frames": None, "rejected_frames": None, "bursts": None, "sync_model": None},
             # Review 23.4: the counts come with the state from one report, here a reset just after it locked.
-            {"id": 2, "number": 2, "state": "synced", "sync_frames": 0, "rejected_frames": 0, "bursts": 0},
+            {"id": 2, "number": 2, "state": "synced", "sync_frames": 0, "rejected_frames": 0, "bursts": 0, "sync_model": None},
         ],
         "spacings": [{"id": 1, "number": 1, "spacing_ms": 6.45}],
     }
     assert rows[20]["radar_syncs"] == [  # no sync from the worker
-        {"id": 3, "number": 1, "state": "none", "sync_frames": None, "rejected_frames": None, "bursts": None},
+        {"id": 3, "number": 1, "state": "none", "sync_frames": None, "rejected_frames": None, "bursts": None, "sync_model": None},
     ]
     # A code has no sync of its own.
     assert "timing" not in rows[20] and "timing_follows" not in rows[20] and rows[20]["replies_per_min"] is None

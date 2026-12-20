@@ -70,9 +70,11 @@ export function describeRadarSyncs(code, radars = []) {
     const radar = byId.get(sync.id)
     const pinName = shortName(radar?.pin?.note)
     // The counts come with the state, from the same report.
-    const evidence = sync.sync_frames != null && sync.rejected_frames != null
-      ? `. ${sync.sync_frames} of ${sync.sync_frames + sync.rejected_frames} frames agreed${sync.bursts != null ? `, ${sync.bursts} bursts held` : ''}`
-      : ''
+    // In the disciplined mode the state is the model's; the counts are the lane sync's, which runs beside it.
+    const model = sync.sync_model === 'disciplined'
+    const evidence = (model ? '. Timing from the disciplined model' : '') + (sync.sync_frames != null && sync.rejected_frames != null
+      ? `. ${model ? 'Lane sync: ' : ''}${sync.sync_frames} of ${sync.sync_frames + sync.rejected_frames} frames agreed${sync.bursts != null ? `, ${sync.bursts} bursts held` : ''}`
+      : '')
     return {
       key: sync.id,
       tone: state.tone,

@@ -94,6 +94,8 @@ test('lists a code\'s confirmed radars in order, each at its place with its beam
   assert.deepEqual(radars[0].beam, { periodUs: 4e6, epochUs: 1e6, offsetDeg: 90, usable: true })
   assert.equal(radars[1].beam.usable, false)
   assert.equal(radars[2].beam, null, 'no phase: no beam')
+  const fromTheModel = codeRadars([{ ...rows[0], sync: { ...rows[0].sync, sync_model: 'disciplined' } }], rows[0].iid)[0]
+  assert.equal(fromTheModel.beam.model, true, 'a beam from the disciplined model says so')
   assert.deepEqual(codeRadars(null, 14), [])
 })
 
@@ -170,6 +172,7 @@ test('a sync from the disciplined model says so and does not show the lane sync 
   assert.equal(filling.text, 'Acquiring')
   assert.equal(filling.reason, 'Model still checking its fit')
   assert.match(filling.title, /^timing from the disciplined model · fit 0\.6° · lane sync: 4 of 100 frames agreed/)
+  assert.match(describe({ bursts: 12, ref_icao: 'ABC123' }).title, /lane sync 12 bursts held · lane sync reference ABC123/)
   assert.equal(describe({ usable: true }).text, 'Locked · model')
   assert.equal(describe({ present: false, not_usable: 'model_waiting' }).text, 'Searching')
   assert.equal(describe({ sync_model: 'reference', usable: true }).text, 'Locked ±3.0°')
