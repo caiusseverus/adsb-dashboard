@@ -49,11 +49,24 @@ const (
 	// The turn rate is held nearly fixed and the angle takes up the noise: a
 	// radar's turn barely changes, and on the replays this predicts as well as a
 	// looser rate (0.547/0.591 deg against 0.548/0.590) with a steady period.
-	disciplinedQRate   = 1e-8 // turn-rate random walk, (deg/s)^2 per s
-	disciplinedQPhase  = 1e-2 // angle random walk, deg^2 per s
-	disciplinedR       = 1.0  // a burst's bearing noise, deg (sd)
-	disciplinedGateDeg = 4.0
-	disciplinedLose    = 8
+	disciplinedQRate = 1e-8 // turn-rate random walk, (deg/s)^2 per s
+	// Some radars change speed for tens of seconds at a time: Newquay (II-1)
+	// runs 0.25-0.4 deg/s fast or slow and its bursts, its own included, all miss
+	// one way until the fit test restarts it (cap3, 20 Dec 2026). When nearly
+	// all of the last disciplinedBoostN misses of bursts with its own pulse
+	// pattern share a sign and their mean (each clipped to disciplinedGateDeg)
+	// passes disciplinedBoostDeg, the rate may move freely for
+	// disciplinedBoostS. On the cap3 replay this took Newquay from 8 restarts in
+	// two hours to 1 and left Lakenheath as it was.
+	disciplinedQRateBoost = 3e-4
+	disciplinedBoostS     = 15.0
+	disciplinedBoostN     = 8
+	disciplinedBoostSame  = 7
+	disciplinedBoostDeg   = 1.0
+	disciplinedQPhase     = 1e-2 // angle random walk, deg^2 per s
+	disciplinedR          = 1.0  // a burst's bearing noise, deg (sd)
+	disciplinedGateDeg    = 4.0
+	disciplinedLose       = 8
 	// ...and no burst within the gate for this long. Without it, short runs of
 	// other radars' bursts on a shared code restarted models that were fine:
 	// 4,500-7,200 restarts an hour on the replays, 87-90 with it.
@@ -97,12 +110,14 @@ type disciplinedModel struct {
 	// minute records go on), and the bursts it may start from.
 	waiting    bool
 	candidates []seedBurst
-	fromSync   bool      // started from a usable sync, so usable before its fit window fills
+	fromSync   bool // started from a usable sync, so usable before its fit window fills
 	// The radar's other speeds (periods s) besides the listed one, from the radar
 	// list; a start from bursts tries each.
 	otherSpeedsS []float64
-	fit        []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
-	usableN    int       // the minute's bursts seen while usable
+	fit          []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
+	signed       []float64 // the latest disciplinedBoostN of those misses, signed and clipped
+	boostUntil   float64   // receiver s: the rate may move freely until then
+	usableN      int       // the minute's bursts seen while usable
 
 	// The minute's scores.
 	own, model, modelJump, ownJump []float64 // |miss| deg on bursts with a usable sync; |change| deg
@@ -265,15 +280,46 @@ func (m *disciplinedModel) lose() {
 
 func (m *disciplinedModel) start(tS, bearing, periodS float64) {
 	m.on, m.waiting, m.fromSync, m.angle, m.rate = true, false, false, bearing, 360/periodS
-	m.fit = m.fit[:0]
+	m.fit, m.signed, m.boostUntil = m.fit[:0], m.signed[:0], 0
 	m.p = [2][2]float64{{disciplinedR * disciplinedR, 0}, {0, math.Pow(360/periodS*2e-3, 2)}}
 	m.lastS, m.startedS, m.lastGoodS, m.missesInRow = tS, tS, tS, 0
+}
+
+// noteSign keeps a burst's signed miss y (deg) and lets the rate move freely
+// for a while when the latest misses lean one way.
+func (m *disciplinedModel) noteSign(tS, y float64) {
+	if len(m.signed) == disciplinedBoostN {
+		m.signed = append(m.signed[:0], m.signed[1:]...)
+	}
+	m.signed = append(m.signed, math.Max(-disciplinedGateDeg, math.Min(y, disciplinedGateDeg)))
+	if len(m.signed) < disciplinedBoostN {
+		return
+	}
+	sum, above := 0.0, 0
+	for _, v := range m.signed {
+		sum += v
+		if v > 0 {
+			above++
+		}
+	}
+	same := max(above, disciplinedBoostN-above)
+	if same >= disciplinedBoostSame && math.Abs(sum) > disciplinedBoostDeg*disciplinedBoostN {
+		m.boostUntil = tS + disciplinedBoostS
+	}
 }
 
 // observe scores a burst at tS (receiver seconds) whose aircraft lies at
 // bearing from the radar, then lets it nudge the model. own is the lane's
 // sync model (period s, epoch µs, offset deg) when usable, else nil.
 func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]float64) {
+	m.observeBurst(tS, bearing, listedPeriodS, own, false)
+}
+
+// observeBurst is observe for a burst that may carry the radar's own pulse
+// pattern (sorted). Only those may free the rate: on a shared code another
+// radar's bursts can lean one way for a while too, and letting them move the
+// rate cost II-11, II-18 and II-38 radars restarts on the cap3 replay.
+func (m *disciplinedModel) observeBurst(tS, bearing, listedPeriodS float64, own *[3]float64, sorted bool) {
 	var ownPred float64
 	if own != nil {
 		ownPred = syncBeam(own, tS)
@@ -299,12 +345,16 @@ func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]f
 	}
 	dt := tS - m.lastS // bursts can fire slightly out of order: a small negative step is allowed
 	adt := math.Abs(dt)
+	qRate := disciplinedQRate
+	if tS < m.boostUntil {
+		qRate = disciplinedQRateBoost
+	}
 	m.angle += m.rate * dt
 	p := m.p
 	m.p = [2][2]float64{
-		{p[0][0] + dt*(p[1][0]+p[0][1]) + dt*dt*p[1][1] + disciplinedQPhase*adt + disciplinedQRate*adt*adt*adt/3,
-			p[0][1] + dt*p[1][1] + disciplinedQRate*dt*adt/2},
-		{p[1][0] + dt*p[1][1] + disciplinedQRate*dt*adt/2, p[1][1] + disciplinedQRate*adt},
+		{p[0][0] + dt*(p[1][0]+p[0][1]) + dt*dt*p[1][1] + disciplinedQPhase*adt + qRate*adt*adt*adt/3,
+			p[0][1] + dt*p[1][1] + qRate*dt*adt/2},
+		{p[1][0] + dt*p[1][1] + qRate*dt*adt/2, p[1][1] + qRate*adt},
 	}
 	m.lastS = tS
 	y := wrapDeg(bearing - m.angle)
@@ -320,6 +370,9 @@ func (m *disciplinedModel) observe(tS, bearing, listedPeriodS float64, own *[3]f
 			m.lose()
 			m.acquire(tS, bearing, listedPeriodS, own)
 			return
+		}
+		if sorted {
+			m.noteSign(tS, y)
 		}
 	}
 	if m.usableAt(tS) {
@@ -433,7 +486,7 @@ func (m *disciplinedModel) take() *disciplinedScores {
 
 // discipline gives a burst routed to an equal lane by pulse pattern or as its
 // code's only lane to the lane's disciplined model. The caller holds burstMu.
-func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst) {
+func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst, sorted bool) {
 	if lane.radar.periodS <= 0 {
 		return
 	}
@@ -450,5 +503,5 @@ func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst) {
 	}
 	model := &e.equalCounts[lane].disciplined
 	model.otherSpeedsS = lane.radar.otherSpeedsS
-	model.observe(f.CentroidUS/1e6, bearing, lane.radar.periodS, own)
+	model.observeBurst(f.CentroidUS/1e6, bearing, lane.radar.periodS, own, sorted)
 }

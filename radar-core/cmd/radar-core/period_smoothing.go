@@ -76,7 +76,7 @@ func (e *engine) scorePeriods(lane *radarLane, f *burst.FiredBurst) {
 		e.tapBurst(lane, f)
 	}
 	if e.syncMode != syncDisciplined {
-		e.discipline(lane, f) // in the disciplined mode every routed burst reaches it (learnRouted)
+		e.discipline(lane, f, false) // in the disciplined mode every routed burst reaches it (learnRouted)
 	}
 	if p.short <= 0 || p.long <= 0 || !laneUsable(lane.state) {
 		p.skipped++

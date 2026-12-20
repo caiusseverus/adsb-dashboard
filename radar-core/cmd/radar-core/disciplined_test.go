@@ -307,3 +307,42 @@ func TestAModelThatKnowsItsRadarsOtherSpeedFollowsASwitch(t *testing.T) {
 		t.Fatalf("usable %.2f knowing both speeds, %.2f without", with, without)
 	}
 }
+
+// A radar that runs 0.25 deg/s fast for a minute and a half, as Newquay
+// (II-1) does, heard a few times a second: with its
+// own bursts (sorted) the model frees its rate and follows; with bursts that
+// may be another radar's it keeps the rate fixed.
+func TestARadarThatSpeedsUpForAWhileFreesTheRateOnlyOnItsOwnBursts(t *testing.T) {
+	run := func(sorted bool) (disciplinedModel, bool, float64) {
+		var m disciplinedModel
+		rng := rand.New(rand.NewSource(3))
+		rate, angle, last := 360/4.8, 30.0, 0.0
+		boosted, worst := false, 0.0
+		for tS := 0.0; tS < 1800; tS += 0.1 + 0.6*rng.Float64() {
+			r := rate
+			if tS >= 900 && tS < 990 {
+				r += 0.25
+			}
+			angle += r * (tS - last)
+			last = tS
+			m.observeBurst(tS, wrapDeg(angle+0.7*rng.NormFloat64()), 4.8, nil, sorted)
+			boosted = boosted || m.boostUntil > tS
+			if fit, ok := m.fitDeg(); ok {
+				worst = math.Max(worst, fit)
+			}
+		}
+		return m, boosted, worst
+	}
+	own, boosted, ownWorst := run(true)
+	if !boosted || own.restarts != 0 {
+		t.Fatalf("own bursts: boosted %v, restarts %d (%+v)", boosted, own.restarts, own.restartsBy)
+	}
+	other, boosted, otherWorst := run(false)
+	if boosted {
+		t.Fatal("bursts that may be another radar's freed the rate")
+	}
+	if ownWorst >= otherWorst {
+		t.Fatalf("worst fit %.2f deg with the rate freed, %.2f without", ownWorst, otherWorst)
+	}
+	t.Logf("worst fit %.2f deg freed, %.2f fixed (%d restarts)", ownWorst, otherWorst, other.restarts)
+}
