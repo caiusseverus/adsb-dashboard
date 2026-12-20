@@ -136,7 +136,7 @@ def test_position_overlays_are_read_only_and_match_history(db, monkeypatch):
     assert {r["id"] for r in rows} == {1, 2}
     point = next(r for r in rows if r["id"] == 1)
     assert point["n"] == 30
-    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman"}
+    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman", "hourly"}
     assert point["positions"]["roll20"] == [tracks.detail(1)["lat"], tracks.detail(1)["lon"]]
     assert point["positions"]["roll100"] != point["positions"]["roll20"]
     for pin in (None, (51., -2.)):
@@ -176,3 +176,53 @@ def test_map_trail_keeps_last_twenty_consecutive_positions_when_sampled(db, monk
     assert trail["total"] == 36
     assert [point["n"] for point in trail["points"]] == list(range(17, 37))
     assert trail["points"][-1]["positions"] == db.radar_estimated_positions()[0]["positions"]
+
+
+def test_hourly_backfill_and_incremental_match_with_partial_hours(db):
+    # A busy first hour, one observation at the exact boundary, then a gap.
+    # Restart with a partial second hour and revisit it after a clock step.
+    conn = db._connect()
+    points = [(101, 0), (101, 1), (3700, 2), (3701, 6), (3702, 8),
+              (3703, 10), (10901, 1), (3704, 9)]
+
+    def add(index):
+        ts, offset = points[index]
+        fit_comparison.record(conn, 1, [(index+1, 2, ts, 50 + offset*.001, 1., 50., 1., {})])
+
+    for i in range(4):
+        add(i)
+    fit_comparison.advance(conn)
+    prior = stored(db)
+    conn.execute("UPDATE radar_fit_comparison SET result=json_remove(result, '$.hourly')")
+    add(4)  # legacy pending record is still pending after migration
+    fit_comparison.ensure_schema(conn)
+    assert stored(db)[:4] == prior
+    assert stored(db)[-1][-1] is None
+    fit_comparison.advance(conn)
+    for i in range(5, len(points)):
+        add(i)
+        fit_comparison.advance(conn)
+    before = stored(db)
+    fit_comparison.ensure_schema(conn)
+    assert stored(db) == before
+    # First bucket median 1. Second bucket 6, 7, 8, then 8.5. Empty hours
+    # have no vote. The last arrival updates the old bucket in sequence.
+    for row, offset in zip(before, [0, .5, 1, 3.5, 4, 4.5, 1, 1], strict=True):
+        assert json.loads(row[3])['hourly'] == pytest.approx([50 + offset*.001, 1.], abs=1e-9)
+    unpinned = fit_comparison.history(conn, 1, 0, None)['points']
+    pinned = fit_comparison.history(conn, 1, 0, (51., 1.))['points']
+    assert [p['positions'] for p in unpinned] == [p['positions'] for p in pinned]
+    assert pinned[0]['hourly'] > unpinned[0]['hourly']
+
+
+def test_hourly_uses_spatial_medians_and_wraps_longitude():
+    from radar.hourly_medians import HourlyMedians
+
+    series = HourlyMedians()
+    for i, point in enumerate([(0., 0.), (.01, 0.), (0., .01)]):
+        series.add(3600*i, *point)
+    assert series.position() == pytest.approx([.01 * (3 - 3 ** .5) / 6] * 2, abs=1e-7)
+    wrapped = HourlyMedians()
+    wrapped.add(0, 0, 179.99)
+    wrapped.add(3600, 0, -179.99)
+    assert abs(wrapped.position()[1]) == pytest.approx(180)

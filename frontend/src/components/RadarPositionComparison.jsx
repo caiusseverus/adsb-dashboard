@@ -108,6 +108,8 @@ export default function RadarPositionComparison({ radarId, detail }) {
                 {latest.n < 100 && ' · Rolling 100 is warming up'}
                 {data.sampled && " · Sampled history · Gaps may be hidden"}
                 · History starts with recorded fits for the current fit model.</p>
+              <p>Hourly geometric medians give each hour with fits one vote, including the current partial hour.
+                Hours start at the first recorded fit for this model.</p>
               <p>Experimental Kalman estimates noise from successive fits. Per-fit covariance is unavailable.</p>
             </>}
     </section>
