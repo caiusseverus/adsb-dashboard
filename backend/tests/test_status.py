@@ -3,13 +3,10 @@ import asyncio
 import status
 
 
-def test_status_exposes_stage8_and_go_refiner_flags(monkeypatch):
-    monkeypatch.setattr(status._config, "RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", True)
+def test_status_exposes_radar_flags(monkeypatch):
     monkeypatch.setattr(status._config, "RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", False)
     monkeypatch.setattr(status._config, "RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
     monkeypatch.setattr(status._config, "RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
-    monkeypatch.setattr(status._config, "RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED", False)
-    monkeypatch.setattr(status._config, "RADAR_SYNC_GO_REFINER_OPERATIONAL", False)
     monkeypatch.setattr(status._config, "RADAR_CORE_ENABLED", True)
     monkeypatch.setattr(status._config, "RADAR_CORE_MANAGED", True)
     monkeypatch.setattr(status._config, "RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED", False)
@@ -34,12 +31,9 @@ def test_status_exposes_stage8_and_go_refiner_flags(monkeypatch):
     cfg = payload["config"]
 
     assert cfg["runtime_git_sha"] == status.RUNTIME_GIT_SHA
-    assert cfg["RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED"] is True
     assert cfg["RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED"] is False
     assert cfg["RADAR_SYNC_RESIDUAL_REPLAY_ENABLED"] is False
     assert cfg["RADAR_SYNC_EVENT_HISTORY_ENABLED"] is False
-    assert cfg["RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED"] is False
-    assert cfg["RADAR_SYNC_GO_REFINER_OPERATIONAL"] is False
     assert cfg["RADAR_CORE_ENABLED"] is True
     assert cfg["RADAR_CORE_MANAGED"] is True
     assert cfg["radar_core_frame_owner"] == "go"

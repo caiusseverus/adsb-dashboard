@@ -150,7 +150,6 @@ class RadarCoreClient:
         radar_event_batch_max: int = _RADAR_EVENT_BATCH_MAX,
         radar_event_batch_wait_s: float = _RADAR_EVENT_BATCH_WAIT_S,
         frame_ready_output_enabled: Optional[bool] = None,
-        operational_refiner_enabled: Optional[bool] = None,
         clock_generation: Optional[Callable[[], tuple[str, int]]] = None,
         publication_lock=None,
     ):
@@ -177,11 +176,6 @@ class RadarCoreClient:
             None
             if frame_ready_output_enabled is None
             else bool(frame_ready_output_enabled)
-        )
-        self._operational_refiner_enabled = (
-            None
-            if operational_refiner_enabled is None
-            else bool(operational_refiner_enabled)
         )
         self._send_queue: queue.Queue = queue.Queue(maxsize=_SEND_QUEUE_MAX)
         self._stop_event = threading.Event()
@@ -218,7 +212,6 @@ class RadarCoreClient:
         self._config_updates_dropped_total = 0
         self._config_updates_write_failed_total = 0
         self._frame_ready_output_configs_sent_total = 0
-        self._operational_refiner_configs_sent_total = 0
         self._position_updates_seen = 0
         self._position_updates_coalesced = 0
         self._position_updates_sent = 0
@@ -615,7 +608,6 @@ class RadarCoreClient:
                 "config_updates_dropped_total": self._config_updates_dropped_total,
                 "config_updates_write_failed_total": self._config_updates_write_failed_total,
                 "frame_ready_output_configs_sent_total": self._frame_ready_output_configs_sent_total,
-                "operational_refiner_configs_sent_total": self._operational_refiner_configs_sent_total,
                 "position_updates_seen": self._position_updates_seen,
                 "position_updates_coalesced": self._position_updates_coalesced,
                 "position_updates_sent": self._position_updates_sent,
@@ -949,12 +941,6 @@ class RadarCoreClient:
                 "_frame_ready_output_configs_sent_total",
             ),
         ]
-        if include_operational:
-            configs.append((
-                "OPERATIONAL_REFINER_ENABLED",
-                self._operational_refiner_enabled,
-                "_operational_refiner_configs_sent_total",
-            ))
         try:
             for key, enabled, counter_name in configs:
                 if enabled is None:
