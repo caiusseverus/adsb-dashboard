@@ -1204,12 +1204,31 @@ def test_after_a_restart_entries_that_point_apart_are_kept_apart_before_the_plac
     assert every_minute(tracks, 30, start=6000.0, usable=(True, False)) == []
 
 
-def test_far_entries_need_their_beams_and_two_pins_are_never_joined():
+def test_far_entries_need_their_beams_and_two_places_pinned_are_never_joined():
     tracks, *_ = halves(north_km=40.0)
     assert every_minute(tracks, 20, usable=(True, False)) == []
     tracks, south, north = halves(north_km=8.0, pin=Pin(51.2, 3.24, "radar"))
     tracks.set_pin(south.id, Pin(51.15, 3.24, "another"))
     assert every_minute(tracks, 20, offset=1.0) == []
+
+
+@pytest.mark.parametrize("sync, how", [
+    ({"offset": 1.0}, "beam"),
+    ({"usable": (True, False)}, "site"),
+])
+def test_entries_pinned_at_one_place_are_joined(sync, how):
+    # SI-36 (21 Dec 2026): one radar, two entries, the same pin copied to both 2 m apart.
+    tracks, south, north = halves(north_km=8.0, pin=Pin(51.15, 3.24, "radar"))
+    tracks.set_pin(south.id, Pin(51.15002, 3.24, "radar"))
+    [merge] = every_minute(tracks, 12, **sync)
+    assert (merge["how"], merge["kept"], merge["gone"]) == (how, 1, 2)
+    assert [t.pin for t in tracks._tracks] == [Pin(51.15002, 3.24, "radar")]
+
+
+def test_one_shared_pin_does_not_join_entries_that_point_apart():
+    tracks, south, north = halves(north_km=8.0, pin=Pin(51.15, 3.24, "radar"))
+    tracks.set_pin(south.id, Pin(51.15, 3.24, "radar"))
+    assert every_minute(tracks, 20, offset=40.0) == []
 
 
 def test_a_joined_radar_takes_fits_within_three_spreads():

@@ -75,6 +75,9 @@ _SAME_BEAM_SAMPLES = 5    # the beams must agree this many times in a row (once 
 _SAME_BEAM_S = 600.0      # over at least this long
 _SAME_BEAM_KM = 100.0     # and their places at most this far apart
 _APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
+# Pins this close mark one place, so they do not keep two entries apart. SI-36's Brizlee Wood radar was
+# listed twice, its pins 2 m apart (21 Dec 2026). Pins further apart are the operator's word for two radars.
+_SAME_PIN_KM = 0.1
 # One radar can turn at more than one speed: Arleuf (II-7) switches between 7.78 and 7.855 s (0.9 %) and was split
 # into two entries (.docs/development/ii7_arleuf_two_speeds_2026-12-20.md). Two entries of one code, one pulse
 # spacing and one place whose periods are this close are one radar at two speeds (the "speed" join).
@@ -349,6 +352,12 @@ def _spacings_agree(a: RadarTrack, b: RadarTrack) -> bool:
     if a.fingerprint is None or b.fingerprint is None:
         return True
     return abs(a.fingerprint["spacing_ms"] - b.fingerprint["spacing_ms"]) <= _SAME_SPACING_MS
+
+
+def _pins_differ(a: RadarTrack, b: RadarTrack) -> bool:
+    """Whether both are pinned, at different places: the operator says they are two radars."""
+    return (a.pin is not None and b.pin is not None
+            and _distance_km(a.pin.lat, a.pin.lon, b.pin.lat, b.pin.lon) > _SAME_PIN_KM)
 
 
 def _keep_order(track: RadarTrack) -> tuple:
@@ -929,7 +938,7 @@ class RadarTracks:
         """Join entries that are one radar split in two; call once a minute.
 
         Two entries on one code, both saved, are one radar when their fitted periods are within
-        _PERIODS_APART, their pulse spacings agree and at most one is pinned, and either
+        _PERIODS_APART, their pulse spacings agree and their pins, if both have one, mark one place, and either
         - "beam": their syncs turn as one and point within _SAME_BEAM_DEG, _SAME_BEAM_SAMPLES
           samples in a row over _SAME_BEAM_S, with places within _SAME_BEAM_KM; or
         - "site": the two have never pointed apart in _SAME_BEAM_S of watching (so after a restart
@@ -951,7 +960,7 @@ class RadarTracks:
                 for b in tracks[i + 1:]:
                     if a.id in done or b.id in done or a.iid != b.iid:
                         continue
-                    if not _spacings_agree(a, b) or (a.pin is not None and b.pin is not None):
+                    if not _spacings_agree(a, b) or _pins_differ(a, b):
                         continue
                     periods_apart = abs(a.fit_period_s / b.fit_period_s - 1)
                     if periods_apart < _PERIODS_APART:
