@@ -83,18 +83,6 @@
 .btn:hover { border-color: #388bfd; color: #c9d1d9; }
 
 /* Empty / loading */
-.empty {
-  color: #484f58;
-  font-size: 0.85rem;
-  text-align: center;
-  padding: 2rem 0;
-}
-
-.iidTableWrap {
-  margin-top: 0.85rem;
-  overflow-x: auto;
-}
-
 .iidTable {
   width: 100%;
   border-collapse: collapse;

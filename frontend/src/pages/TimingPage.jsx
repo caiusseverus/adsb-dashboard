@@ -1599,7 +1599,6 @@ export default function TimingPage({ onSelectIcao, receiver }) {
         <InterrogatorCodes
           periods={periods}
           streamData={interrogators}
-          managedStream
           windowS={interrogatorWindowS}
           excludeZero={excludeZero}
           highlight={highlight}

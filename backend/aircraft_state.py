@@ -1875,8 +1875,7 @@ class AircraftState:
 
         # DF11 interrogator identifier events:
         # (wall_ts, timing_epoch, arrival_us, iid, icao)
-        # wall_ts is used for long-window counts/last-seen; timing_epoch+arrival_us
-        # are used for the high-frequency timing-lane view.
+        # timing_epoch+arrival_us are used for the high-frequency timing-lane view.
         self._iid_events: deque[tuple[float, int, int | None, int, str]] = deque(maxlen=50_000)
 
         # IID recency cache for DF4/5 attribution: icao → (iid, arrival_us).
@@ -2306,31 +2305,6 @@ class AircraftState:
             del lane["latest_us"]
             lane["arrivals_us"].sort()
         return now_us, timeline
-
-    def get_iid_activity(self, window_s: float = 600.0) -> dict[int, dict]:
-        """Return per-IID activity within the last window_s seconds.
-
-        Shape: {iid: {"count": int, "last_seen": float, "latest_icao": str}}.
-        Snapshot under the state lock so concurrent decoder-thread appends do not
-        mutate the deque during iteration.
-        """
-        cutoff = time.time() - window_s
-        with self._lock:
-            iid_events = tuple(self._iid_events)
-        activity: dict[int, dict] = {}
-        for ts, _epoch, _arrival_us, iid, icao in iid_events:
-            if ts < cutoff:
-                continue
-            entry = activity.get(iid)
-            if entry is None:
-                activity[iid] = {"count": 1, "last_seen": ts, "latest_icao": icao or ""}
-                continue
-            entry["count"] += 1
-            if ts >= entry["last_seen"]:
-                entry["last_seen"] = ts
-                if icao:
-                    entry["latest_icao"] = icao
-        return activity
 
     # ── MLAT diagnostic helpers (used by mlat.py endpoints) ─────────────────
 
