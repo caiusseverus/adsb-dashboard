@@ -201,7 +201,6 @@ if config.RADAR_CORE_ENABLED:
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
         replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
-        operational_refiner_enabled=config.RADAR_SYNC_GO_REFINER_OPERATIONAL,
     )
     state.on_radar_clock_reset = _on_clock_reset
 

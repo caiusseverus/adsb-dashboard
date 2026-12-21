@@ -36,7 +36,6 @@ type Config struct {
 	ReceiverLonSet            bool
 	HasReceiver               bool
 	FrameReadyOutputEnabled   bool
-	OperationalRefinerEnabled bool
 }
 
 // global is the live config; accessed via Get/Apply.
@@ -63,7 +62,6 @@ func Defaults() *Config {
 		ReceiverLonSet:            lonOK,
 		HasReceiver:               latOK && lonOK,
 		FrameReadyOutputEnabled:   true,
-		OperationalRefinerEnabled: false,
 	}
 }
 
@@ -126,10 +124,6 @@ func Apply(key string, value interface{}) {
 	case "FRAME_READY_OUTPUT_ENABLED":
 		if v, ok := value.(bool); ok {
 			next.FrameReadyOutputEnabled = v
-		}
-	case "OPERATIONAL_REFINER_ENABLED":
-		if v, ok := value.(bool); ok {
-			next.OperationalRefinerEnabled = v
 		}
 	}
 	global.Store(&next)

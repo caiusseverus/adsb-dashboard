@@ -66,7 +66,6 @@ services:
       # - RADAR_CORE_MANAGED=true
       # - RADAR_CORE_BINARY=/usr/local/bin/radar-core
       # - RADAR_CORE_SOCKET=/run/adsb/radar-core.sock
-      # - RADAR_SYNC_GO_REFINER_OPERATIONAL=true
 
     volumes:
       # Named volume keeps the SQLite database and SRTM terrain tiles across restarts.

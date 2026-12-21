@@ -227,8 +227,6 @@ SNAPSHOT_MODE_OVERRIDE: str = os.getenv("SNAPSHOT_MODE_OVERRIDE", "").lower()
 DECODE_BATCH_SIZE: int = int(os.getenv("DECODE_BATCH_SIZE", "16"))
 DECODE_BATCH_SIZE_MAX: int = int(os.getenv("DECODE_BATCH_SIZE_MAX", "128"))
 DECODE_BATCH_BACKLOG_THRESHOLD: int = int(os.getenv("DECODE_BATCH_BACKLOG_THRESHOLD", "64"))
-RADAR_UPDATE_MAX_IIDS: int = int(os.getenv("RADAR_UPDATE_MAX_IIDS", "8"))
-RADAR_UPDATE_BUDGET_MS: float = float(os.getenv("RADAR_UPDATE_BUDGET_MS", "750"))
 RADAR_IID_WS_REBUILD_INTERVAL_S: float = float(os.getenv("RADAR_IID_WS_REBUILD_INTERVAL_S", "5.0"))
 
 # Chart-history payload budgets — limit the number of residual points returned
@@ -248,49 +246,10 @@ TIMING_WS_MAX_SENT_EVENTS: int = int(os.getenv("TIMING_WS_MAX_SENT_EVENTS", "100
 # Set to True (or "1") on development/server deployments for full diagnostics.
 RADAR_DIAGNOSTICS: bool = _bool("RADAR_DIAGNOSTICS", False)
 
-# Live radar sync refinement feature flags.
-# period refinement: derive a small correction to period_s from the residual
-# slope of recent multi-aircraft burst observations, on top of the aggregate
-# estimator's base period.
-RADAR_SYNC_PERIOD_REFINE_ENABLED: bool = _bool("RADAR_SYNC_PERIOD_REFINE_ENABLED", True)
-# propagation delay: subtract aircraft-to-receiver (and, where available,
-# radar-to-aircraft) light-time from observation arrival timestamps before
-# using them in the sync model.
-RADAR_SYNC_PROP_DELAY_ENABLED: bool = _bool("RADAR_SYNC_PROP_DELAY_ENABLED", True)
-# aircraft motion compensation: subtract the first-order beam-crossing shift
-# caused by aircraft angular motion relative to the radar.  Phase prediction
-# and period fitting are separately gated so diagnostics can keep comparing
-# both paths even if one side is disabled.
-RADAR_SYNC_MOTION_COMP_PHASE_ENABLED: bool = _bool("RADAR_SYNC_MOTION_COMP_PHASE_ENABLED", True)
-RADAR_SYNC_MOTION_COMP_FIT_ENABLED: bool = _bool("RADAR_SYNC_MOTION_COMP_FIT_ENABLED", True)
-# When True (default), Go becomes the operational period refinement authority when
-# handoff readiness gates pass (GO_REFINED_READY). Python continues to own the
-# DF/base period and runs its own refinement as a shadow diagnostic. When False,
-# Python refinement is operational and the Go refiner is diagnostic/shadow only.
-# False costs the backend about three times the processor time per burst, more
-# than a Raspberry Pi has in busy traffic.
-RADAR_SYNC_GO_REFINER_OPERATIONAL: bool = _bool("RADAR_SYNC_GO_REFINER_OPERATIONAL", True)
-# The worker's refined beam model measures bearings from the radar list's position (a pin, or the
-# site fits' median) for the radar its period belongs to; its own solved site is the fallback.
-RADAR_BEAM_ORIGIN_FROM_LIST: bool = _bool("RADAR_BEAM_ORIGIN_FROM_LIST", True)
-# Population residual monitor: when True (default), per-sweep population
-# validation can demote a phase anchor when the non-anchor population strongly
-# disagrees.  Set to False for immediate rollback without code revert.
-# Default True: the demotion path was already wired before this flag existed,
-# so True preserves existing runtime behaviour and adds hysteresis + typed state.
-RADAR_SYNC_POPULATION_MONITOR_ENABLED: bool = _bool("RADAR_SYNC_POPULATION_MONITOR_ENABLED", True)
-# Phase-family contamination detection: when True, contamination blocks operational Go
-# authority (sync_authority=go_runtime) and phase authority from a contaminated family.
-# Default True (Stage 8 active). Roll back immediately with
-# RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED=false.
-RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED: bool = _bool("RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED", True)
-# Compatibility alias for the remediation plan's family-detection name. The
-# contamination flag above is canonical; this alias is not independently read.
-RADAR_SYNC_FAMILY_DETECTION_ENABLED: bool = RADAR_SYNC_CONTAMINATION_DETECTION_ENABLED
+# Extra worker diagnostics, all off by default; each also turns on FRAME_READY output (below).
 RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", False)
 RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
 RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
-RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED: bool = _bool("RADAR_SYNC_STAGE8_FAMILY_DEBUG_ENABLED", False)
 
 # ---------------------------------------------------------------------------
 # Stage 3 — aircraft localisation from known radar bearings
