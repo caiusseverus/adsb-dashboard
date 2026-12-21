@@ -169,6 +169,7 @@ func knownFromList(value interface{}, radars []listedRadar) *knownRadars {
 	known := &knownRadars{tentative: int(max(0, tentative))}
 	for _, radar := range radars {
 		known.periods = append(known.periods, radar.periodS)
+		known.listed = append(known.listed, radar.id)
 		if radar.pattern != nil {
 			known.saved = append(known.saved, savedPattern{track: radar.id, period: radar.periodS, pattern: radar.pattern})
 		}
