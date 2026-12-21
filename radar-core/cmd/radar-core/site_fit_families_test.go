@@ -36,6 +36,12 @@ type famRadar struct {
 // feedSharedCode feeds one IID with bursts from radars sharing its code, and
 // fixes for the static aircraft every 2 s, on a common wall clock.
 func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float64, base time.Time) {
+	feedSharedCodeHeard(s, iid, radars, nil, seconds, base)
+}
+
+// feedSharedCodeHeard is feedSharedCode with each radar's share of sweeps
+// heard per aircraft (0.7 where heard is nil).
+func feedSharedCodeHeard(s *familyShadow, iid uint8, radars []famRadar, heard []float64, seconds float64, base time.Time) {
 	rng := rand.New(rand.NewSource(7))
 	type plane struct {
 		icao     uint32
@@ -57,7 +63,11 @@ func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float
 		gaps []float64
 	}
 	var bursts []burst
-	for _, r := range radars {
+	for k, r := range radars {
+		keep := 0.7
+		if heard != nil {
+			keep = heard[k]
+		}
 		gaps := make([]float64, len(r.gapsMS))
 		for i, ms := range r.gapsMS {
 			gaps[i] = ms * 1000
@@ -66,7 +76,7 @@ func feedSharedCode(s *familyShadow, iid uint8, radars []famRadar, seconds float
 		for _, p := range planes {
 			delay := (sitefit.DistanceKM(r.lat, r.lon, p.lat, p.lon) + sitefit.DistanceKM(p.lat, p.lon, famRx[0], famRx[1])) / 299792.458
 			for n := 0; float64(n)*r.period < seconds; n++ {
-				if rng.Float64() > 0.7 {
+				if rng.Float64() > keep {
 					continue
 				}
 				bursts = append(bursts, burst{p.icao, float64(n)*r.period + phase + r.period*famTurn(r.lat, r.lon, p.lat, p.lon) + delay, gaps})
@@ -405,16 +415,75 @@ func TestFamilyShadowSeparatesRadarsTurningAtNearlyOneRate(t *testing.T) {
 	}
 }
 
+func TestARadarHiddenInTheLeftoversOfALeftoverRadarIsPlaced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("about a minute of fits")
+	}
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	// As on code 7: within one window the three are one family. The first fit
+	// places one radar, its leftovers the second, and only the second's
+	// leftovers hold the third, whose period is within famSplitSamePeriod of
+	// the second's.
+	radars := []famRadar{{51.3, 11.7, 4.0035, nil}, {49.2, 8.4, 4.0090, nil}, {52.1, 8.9, 4.0100, nil}}
+	feedSharedCodeHeard(s, 7, radars, []float64{0.9, 0.5, 0.35}, 1800, base)
+	var sent []*protocol.SiteFit
+	s.send = func(msg *protocol.SiteFit) { sent = append(sent, msg) }
+	s.prepare(7, famRx, base)
+	for len(s.queue) > 0 {
+		s.step(base)
+	}
+	_, families := readFamilyLog(t, path)
+	for _, want := range radars {
+		placed := false
+		for _, m := range sent {
+			placed = placed || sitefit.DistanceKM(m.Lat, m.Lon, want.lat, want.lon) < 2
+		}
+		if !placed {
+			t.Errorf("radar at %.1f, %.1f (%.4f s) not placed; sent %+v", want.lat, want.lon, want.period, sent)
+		}
+	}
+	deep := 0
+	for _, f := range families {
+		if f.SplitDepth == famMaxSplitDepth && f.Usable && !f.SameAsParent {
+			deep++
+			if sitefit.DistanceKM(f.Fit.Lat, f.Fit.Lon, radars[2].lat, radars[2].lon) > 2 {
+				t.Errorf("a fit two splits deep landed away from the hidden radar: %+v", f.Fit)
+			}
+		}
+		if f.SplitDepth > famMaxSplitDepth {
+			t.Errorf("searched deeper than %d: %+v", famMaxSplitDepth, f)
+		}
+	}
+	if deep == 0 {
+		t.Errorf("the hidden radar was not found two splits deep: %d family records", len(families))
+	}
+}
+
 func TestAFitSplitOffARadarThatLandsOnItIsThatRadar(t *testing.T) {
-	split := familyJob{split: true, parent: [2]float64{51.40, -3.365}}
+	split := familyJob{split: true, depth: 1, ancestors: [][2]float64{{51.40, -3.365}}}
 	if !sameAsParent(split, sitefit.Fit{Lat: 51.419, Lon: -3.366}) {
 		t.Fatal("a split-off fit 2 km from its parent is the parent, its rate having wandered")
 	}
 	if sameAsParent(split, sitefit.Fit{Lat: 53.76, Lon: -3.007}) {
 		t.Fatal("a split-off fit far from its parent is another radar")
 	}
-	if sameAsParent(familyJob{parent: split.parent}, sitefit.Fit{Lat: 51.40, Lon: -3.365}) {
+	if sameAsParent(familyJob{ancestors: split.ancestors}, sitefit.Fit{Lat: 51.40, Lon: -3.365}) {
 		t.Fatal("only fits of split-off bursts are compared with a parent")
+	}
+}
+
+func TestAFitSplitOffTwiceThatLandsOnTheFirstRadarIsThatRadar(t *testing.T) {
+	twice := familyJob{split: true, depth: 2, ancestors: [][2]float64{{51.40, -3.365}, {52.30, -1.20}}}
+	if !sameAsParent(twice, sitefit.Fit{Lat: 51.41, Lon: -3.37}) {
+		t.Fatal("a fit of the second leftovers that lands on the first radar is that radar")
+	}
+	if !sameAsParent(twice, sitefit.Fit{Lat: 52.30, Lon: -1.21}) {
+		t.Fatal("a fit of the second leftovers that lands on its parent is the parent")
+	}
+	if sameAsParent(twice, sitefit.Fit{Lat: 53.0, Lon: -2.0}) {
+		t.Fatal("a fit far from both is another radar")
 	}
 }
 
