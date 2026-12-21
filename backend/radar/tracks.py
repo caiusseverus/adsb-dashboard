@@ -38,6 +38,16 @@ _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 # sits within 1.15 km of its pin.
 _PIN_ELSEWHERE_KM = 1.5
 _PIN_ELSEWHERE_SPREADS = 2.0
+# A DF11 reply's code is the low 7 bits of its parity, which a listener cannot check: a bit error
+# there moves the reply to a code one bit away, still timed by the first code's radar. Every
+# station sampled shows it (about 0.5-1 % of a code's replies per neighbour code, more counting
+# copies whose original was missed), so a quiet code can show a busy neighbour's radar again.
+# Such a copy is taken to be one when its source has more fits and is pinned, or has this many
+# times its fits. A pin shows a place, not which of two codes is the radar's own.
+_GHOST_FIT_RATIO = 3.0
+# A copy carries its source's timing: copies found in our list agree within 0.03 % in period, while
+# _SAME_PERIOD (1 %) would also take in another head at the same airfield.
+_GHOST_PERIOD = 0.002
 # A radar's place and spread come from the fits of the newest fit model once it
 # has this many (the ellipse's minimum too), so that a change to the fitter does
 # not mix old and new fits; until then from all its recent fits.
@@ -507,6 +517,33 @@ def _place(row: dict) -> tuple[float, float, str]:
     return row["pin_lat"], row["pin_lon"], "pin"
 
 
+def _ghosts(rows: list[dict]) -> dict[int, dict]:
+    """Confirmed radars that are copies of a radar on a code one bit away (see ``_GHOST_FIT_RATIO``),
+    by id, each with the row of the radar it copies. A pinned radar is never a copy, and a copy is
+    never a source: sources are taken pinned first, then by most fits."""
+    confirmed = [row for row in rows if row["confirmed"] and row["id"] is not None]
+    order = sorted(confirmed, key=lambda row: (row["pin_lat"] is None, -row["fits"]))
+    ghosts: dict[int, dict] = {}
+    # Most fits first: a radar's possible sources have more fits, so are decided before it.
+    for row in sorted(confirmed, key=lambda row: -row["fits"]):
+        if row["pin_lat"] is not None:
+            continue
+        lat, lon, _ = _place(row)
+        for source in order:
+            if (
+                source["id"] in ghosts or bin(source["iid"] ^ row["iid"]).count("1") != 1
+                or source["fits"] <= row["fits"]
+                or not (source["pin_lat"] is not None or source["fits"] >= _GHOST_FIT_RATIO * row["fits"])
+                or abs(source["period_s"] / row["period_s"] - 1) >= _GHOST_PERIOD
+            ):
+                continue
+            source_lat, source_lon, _ = _place(source)
+            if _distance_km(lat, lon, source_lat, source_lon) < _SAME_SITE_KM:
+                ghosts[row["id"]] = source
+                break
+    return ghosts
+
+
 def _compare(pin: Pin, row: dict) -> dict:
     """The pin and how the radar's fitted place compares with it.
 
@@ -627,11 +664,17 @@ class RadarTracks:
         ``also_on`` lists other codes with a confirmed radar of the same period and place;
         ``place`` is where the radar is taken to be (``_place``: its pin, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
-        (``lat``, ``lon``), oldest first, so the page can draw where the fits land.
+        (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
+        ``ghost_of`` names the radar on a code one bit away it copies (``_ghosts``), else None.
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
+        ghosts = _ghosts(rows)
         for row in rows:
+            source = ghosts.get(row["id"])
+            row["ghost_of"] = None if source is None else {
+                "id": source["id"], "iid": source["iid"], "number": source["number"],
+            }
             row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], _used([Fit(*f) for f in json.loads(row.pop("recent_fits"))]))
             lat, lon, source = _place(row)
             row["place"] = {"lat": lat, "lon": lon, "source": source}
@@ -650,14 +693,17 @@ class RadarTracks:
 
         Preserve the pin exactly. Round only fit locations, so that very small
         changes in the fits are not sent on every fit. A radar seen at more than one
-        speed also sends ``speeds_s``, its current one first.
+        speed also sends ``speeds_s``, its current one first. Copies of a radar on a
+        code one bit away (``_ghosts``) are left out: their bursts are that radar's.
         """
         lists: dict[int, list[dict]] = {}
         with self._lock:
             patterns = {track.id: track.pattern for track in self._tracks if track.pattern is not None}
             speeds = {track.id: track.speeds for track in self._tracks if len(track.speeds) > 1}
-        for row in sorted(self.snapshot(), key=lambda row: (row["iid"], row["id"] or 0)):
-            if not row["confirmed"] or row["id"] is None:
+        rows = self.snapshot()
+        ghosts = _ghosts(rows)
+        for row in sorted(rows, key=lambda row: (row["iid"], row["id"] or 0)):
+            if not row["confirmed"] or row["id"] is None or row["id"] in ghosts:
                 continue
             lat, lon, source = _place(row)
             if source == "fits":
@@ -687,8 +733,11 @@ class RadarTracks:
         with a pin is chosen; if none or several have one, the one whose sync period (else fit period)
         is clearly closest to the code's (see ``_closest_by_sync``), and if none is, there is none.
         Its position is given by ``_place``: its pin, else the median of its fits.
+        Copies of a radar on a code one bit away (``_ghosts``) are never chosen.
         """
-        rows = [row for row in self.snapshot() if row["confirmed"]]
+        snapshot = self.snapshot()
+        ghosts = _ghosts(snapshot)
+        rows = [row for row in snapshot if row["confirmed"] and row["id"] not in ghosts]
         result = {}
         for iid, period_s in codes.items():
             matches = sorted(

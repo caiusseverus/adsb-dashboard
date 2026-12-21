@@ -260,6 +260,42 @@ def test_the_overview_compares_radars_with_pins_and_other_codes():
     assert "recent_fits" not in rows[0]
 
 
+def test_a_radar_copied_onto_a_code_one_bit_away_is_marked_and_left_out_of_the_worker():
+    tracks = RadarTracks()
+    heard(tracks, 61, EAST, times=9)   # SI-45, the busy source
+    heard(tracks, 63, EAST, times=3)   # SI-47, one bit away: a copy
+    heard(tracks, 62, EAST, times=3)   # SI-46, two bits away: not a copy
+    heard(tracks, 57, WEST, times=3)   # one bit away but elsewhere: not a copy
+    heard(tracks, 60, (4.033, EAST[1], EAST[2]), times=3)  # one bit away, same place, 0.8 % slower: another head
+    for n, track in enumerate(tracks._tracks, 1):
+        track.id = n
+
+    ghosts = {r["iid"]: r["ghost_of"] for r in tracks.overview()}
+    source_id = next(t.id for t in tracks._tracks if t.iid == 61)
+
+    assert ghosts == {61: None, 63: {"id": source_id, "iid": 61, "number": 1}, 62: None, 57: None, 60: None}
+    assert sorted(tracks.radar_lists()) == [57, 60, 61, 62]
+    assert tracks.origins({63: EAST[0]}) == {}
+    assert tracks.origins({61: EAST[0]})[61]["track_id"] == source_id
+
+
+def test_a_copy_needs_a_pinned_or_much_busier_source_and_is_never_pinned_itself():
+    tracks = RadarTracks()
+    heard(tracks, 61, EAST, times=4)
+    heard(tracks, 63, EAST, times=3)   # comparable fits: both may be real
+    heard(tracks, 13, WEST, times=4)
+    heard(tracks, 15, WEST, times=3)   # one bit from 13, which is pinned below and busier
+    heard(tracks, 29, WEST, times=9)   # one bit from 13 and busier: 13 is pinned, so neither is a copy
+    for n, track in enumerate(tracks._tracks, 1):
+        track.id = n
+        if track.iid == 13:
+            track.pin = Pin(WEST[1], WEST[2], "pin 13")
+
+    ghosts = {r["iid"]: r["ghost_of"] and r["ghost_of"]["iid"] for r in tracks.overview()}
+
+    assert ghosts == {13: None, 15: 13, 29: None, 61: None, 63: None}
+
+
 def test_the_overview_places_each_recent_fit_from_the_fitted_place():
     tracks = RadarTracks()
     heard(tracks, 46, WEST)
