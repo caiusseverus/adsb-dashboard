@@ -38,6 +38,18 @@ import (
 //     166 seeded bursts a minute against 0 on the old lanes; replay of both
 //     captures: no single-radar code worse than the old lanes with this
 //     rule, against 1 and 2).
+//     In the disciplined mode, a lane whose model still holds its beam
+//     (holdsBeam: full fit window, a burst within its gate in the last
+//     disciplinedLoseS) though not usable is seeded only with bursts within
+//     laneSeedGateDeg of its own predicted beam. Fed every unclaimed burst,
+//     such a lane took other radars' bursts until it restarted (replay of
+//     cap1-cap4, 21 Dec 2026: 335 of 350 loose restarts ended a spell like
+//     that, 61 % of its bursts more than 45 degrees off the beam). With the
+//     gate the same replays went from 86.1 to 87.7 % usable and 1282 to 1247
+//     restarts. Any other lane is seeded with every burst as before: one
+//     still filling its fit window (gating those too nearly doubled the
+//     restarts), and one that has lost its beam, which must still restart
+//     (gating those left SI-56/50 89.5 % usable -> 68 %).
 //
 // Each lane's sync goes to the backend as RADAR_SYNC on every analysis. Lanes
 // are logged once a minute as kind "equal_lane". Until 15 Dec 2026 the code's
@@ -51,6 +63,7 @@ type equalLaneCounts struct {
 	sole        uint64 // as the code's only lane
 	offBeam     uint64 // not given to the code's only lane: off its usable beam
 	unlocated   uint64 // not seeded, nor given to an unusable only lane: no fresh position
+	seedOffBeam uint64 // not seeded: off the predicted beam of its running model
 	smoothing   periodSmoothing
 	disciplined disciplinedModel
 }
@@ -173,11 +186,37 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 		return burstRoute{how: "unclaimed"} // every lane usable, none lit it
 	default:
 		for _, lane := range unsynced {
+			if e.seedOffBeam(lane, position.Lat, position.Lon, f.CentroidUS) {
+				e.equalCounts[lane].seedOffBeam++
+				continue
+			}
 			lane.seeded++
 			feed(lane, "seeded")
 		}
+		if route.how == "" {
+			return burstRoute{how: "unclaimed"} // off every running beam
+		}
 	}
 	return route
+}
+
+// laneSeedGateDeg is how far off a running model's predicted beam a burst may
+// be and still seed its lane.
+const laneSeedGateDeg = 20.0
+
+// seedOffBeam says whether a burst at lat, lon is too far off a lane's
+// predicted beam to seed it. Only a disciplined model that still holds its
+// radar's beam (holdsBeam) refuses one; any other lane takes every seeded
+// burst, so that a model gone wrong still restarts.
+func (e *engine) seedOffBeam(lane *radarLane, lat, lon, arrivalUS float64) bool {
+	if e.syncMode != syncDisciplined {
+		return false
+	}
+	m := e.laneModel(lane)
+	if m == nil || !m.holdsBeam(arrivalUS/1e6) {
+		return false
+	}
+	return math.Abs(m.beamOff(bearingDeg(lane.origin.Lat, lane.origin.Lon, lat, lon), arrivalUS)) > laneSeedGateDeg
 }
 
 // laneResidual is how far an aircraft at a fresh position was from where a
@@ -292,7 +331,7 @@ func (e *engine) publishLane(s *iid.IIDState, now time.Time, logNow bool) *laneR
 	record.Kind = "equal_lane"
 	record.Gated, record.Seeded = lane.gated, lane.seeded
 	record.Sorted, record.Sole, record.OffBeam = c.sorted, c.sole, c.offBeam
-	record.Unlocated = c.unlocated
+	record.Unlocated, record.SeedOffBeam = c.unlocated, c.seedOffBeam
 	record.Periods = c.smoothing.take()
 	record.Disciplined = c.disciplined.take()
 	if e.syncMode == syncDisciplined {
