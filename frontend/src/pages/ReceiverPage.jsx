@@ -33,44 +33,11 @@ function Card({ title, children, controls }) {
   )
 }
 
-function Empty({ loading }) {
-  return (
-    <div className={styles.empty}>
-      {loading ? 'Loading…' : 'No data yet — stats accumulate after a few minutes of operation.'}
-    </div>
-  )
-}
-
 // Interrogator codes panel
 // ---------------------------------------------------------------------------
 const MAX_IID = 79
 
-export function InterrogatorCodes({ streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false, excludeZero = false, highlight, onHighlight, periods }) {
-  const [windowSLocal, setWindowSLocal] = useState(600)
-  const windowS = windowSProp ?? windowSLocal
-  const handleWindowChange = (v) => { setWindowSLocal(v); onWindowSChange?.(v) }
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-
-  const fetchData = useCallback((showLoading = false) => {
-    if (showLoading) setLoading(true)
-    fetch(`${API_BASE}/api/interrogators?window_s=${windowS}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        if (d) setData(d)
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [windowS])
-
-  useEffect(() => {
-    if (managedStream || streamData !== null) return
-    setData(null)
-    fetchData(true)
-    const id = setInterval(() => fetchData(false), 1000)
-    return () => clearInterval(id)
-  }, [fetchData, managedStream, streamData])
-
+export function InterrogatorCodes({ streamData = null, windowS, excludeZero = false, highlight, onHighlight, periods }) {
   const sortedCodes = useMemo(() => {
     const codes = streamData ? streamData.lanes
       .filter(lane => lane.arrivals_us.length > 0)
@@ -79,108 +46,77 @@ export function InterrogatorCodes({ streamData = null, windowS: windowSProp = un
         count: arrivals_us.length,
         age: (streamData.now_us - arrivals_us.at(-1)) / 1e6,
         path: activityPath(arrivals_us, streamData.now_us, streamData.window_s),
-      })) : data?.codes ?? []
+      })) : []
     return codes.filter(c => c.iid >= (excludeZero ? 1 : 0) && c.iid <= MAX_IID)
       .sort((a, b) => a.iid - b.iid)
-  }, [streamData, data, excludeZero])
-  const waiting = !streamData && loading
+  }, [streamData, excludeZero])
   const total = sortedCodes.reduce((sum, code) => sum + code.count, 0)
-  const now = Date.now() / 1000
 
   return (
-    <Card
-      title="DF11 Interrogator Codes (II/SI)"
-      controls={!managedStream && (
-        <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
-          {managedStream || streamData !== null ? (
-            <>
-              <option value={5}>5 s</option>
-              <option value={10}>10 s</option>
-              <option value={20}>20 s</option>
-              <option value={30}>30 s</option>
-              <option value={60}>60 s</option>
-            </>
-          ) : (
-            <>
-              <option value={60}>1 min</option>
-              <option value={300}>5 min</option>
-              <option value={600}>10 min</option>
-              <option value={1800}>30 min</option>
-              <option value={3600}>1 hr</option>
-            </>
-          )}
-        </select>
-      )}
-    >
-      {!managedStream && waiting && <Empty loading />}
-      {!managedStream && !waiting && sortedCodes.length === 0 && <Empty />}
-      {(managedStream || (!waiting && sortedCodes.length > 0)) && (
-        <>
-          <p className={styles.iidNote}>
-            {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · II-0 excluded'}
-          </p>
-          <p className={styles.iidNote}>
-            II-0 includes spontaneous aircraft broadcasts and can include all-call replies.
-            A code alone cannot identify a radar.
-          </p>
-          {(managedStream || streamData) && <p className={styles.iidNote}>
-            Select a code to highlight its lane and fold arrivals by rotation. Periods are each found radar's on the code: its sync's when usable, else its fits'. Activity uses 250 ms bins scaled to each row’s peak.
-          </p>}
-          <div className={managedStream ? styles.liveTableWrap : styles.iidTableWrap}>
-            <table className={styles.iidTable}>
-              <thead>
-                <tr>
-                  <th>Code</th>
-                  <th title="The code's value as received in DF11">Raw</th>
-                  <th>Messages</th>
-                  <th>Msg/s</th>
-                  {managedStream && <th>Period</th>}
-                  <th>Share</th>
-                  {(managedStream || streamData) && <th>Activity · {streamData?.window_s ?? windowS} s</th>}
-                  <th>Last seen</th>
-                  <th>Latest ICAO</th>
-                </tr>
-              </thead>
-              <tbody>
-                {managedStream && !sortedCodes.length && (
-                  <tr><td colSpan={9}>{waiting ? 'Loading…' : 'No matching DF11 messages in this window'}</td></tr>
-                )}
-                {sortedCodes.map(code => (
-                  <tr key={code.iid} className={highlight === code.iid ? styles.highlight : undefined}>
-                    <td>
-                      <button type="button" disabled={!onHighlight} aria-pressed={highlight === code.iid} onClick={() => onHighlight?.(code.iid)}
-                        className={styles.iidCode}
-                        style={{ color: code.iid === 0 ? '#3fb950' : '#58a6ff' }}
-                        title={codeTitle(code.iid)}
-                      >
-                        {codeName(code.iid)}
-                      </button>
-                    </td>
-                    <td className={styles.iidNum}>{code.iid}</td>
-                    <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
-                    <td className={styles.iidNum}>{(code.count / (streamData?.window_s ?? data?.window_s ?? windowS)).toFixed(1)}</td>
-                    {managedStream && <td className={styles.iidNum}>
-                      {periods?.has(code.iid)
-                        ? <span title={periods.get(code.iid).map(radar => `${radar.number != null ? `Radar ${radar.number}` : `Radar ${radar.id}`}: ${radar.period_s.toFixed(4)} s, from its ${radar.period_source === 'sync' ? 'sync' : 'fits'}`).join('\n')}>
-                            {`${periods.get(code.iid).map(radar => radar.period_s.toFixed(4)).join(' · ')} s`}
-                          </span>
-                        : '—'}
-                    </td>}
-                    <td className={styles.iidNum}>{(100 * code.count / total).toFixed(1)}%</td>
-                    {streamData && <td>
-                      <svg className={styles.activity} viewBox={`-0.5 0 ${streamData.window_s * 4 + 1} 22`} preserveAspectRatio="none" aria-hidden="true">
-                        <path d={code.path} stroke={code.iid === 0 ? '#3fb950' : '#58a6ff'} strokeWidth="0.85" />
-                      </svg>
-                    </td>}
-                    <td>{formatAgeShort(code.age ?? now - Number(code.last_seen ?? 0))}</td>
-                    <td className={styles.iidCode}>{code.latest_icao || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
+    <Card title="DF11 Interrogator Codes (II/SI)">
+      <p className={styles.iidNote}>
+        {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · II-0 excluded'}
+      </p>
+      <p className={styles.iidNote}>
+        II-0 includes spontaneous aircraft broadcasts and can include all-call replies.
+        A code alone cannot identify a radar.
+      </p>
+      <p className={styles.iidNote}>
+        Select a code to highlight its lane and fold arrivals by rotation. Periods are each found radar's on the code: its sync's when usable, else its fits'. Activity uses 250 ms bins scaled to each row’s peak.
+      </p>
+      <div className={styles.liveTableWrap}>
+        <table className={styles.iidTable}>
+          <thead>
+            <tr>
+              <th>Code</th>
+              <th title="The code's value as received in DF11">Raw</th>
+              <th>Messages</th>
+              <th>Msg/s</th>
+              <th>Period</th>
+              <th>Share</th>
+              <th>Activity · {streamData?.window_s ?? windowS} s</th>
+              <th>Last seen</th>
+              <th>Latest ICAO</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!sortedCodes.length && (
+              <tr><td colSpan={9}>{!streamData ? 'Loading…' : 'No matching DF11 messages in this window'}</td></tr>
+            )}
+            {sortedCodes.map(code => (
+              <tr key={code.iid} className={highlight === code.iid ? styles.highlight : undefined}>
+                <td>
+                  <button type="button" disabled={!onHighlight} aria-pressed={highlight === code.iid} onClick={() => onHighlight?.(code.iid)}
+                    className={styles.iidCode}
+                    style={{ color: code.iid === 0 ? '#3fb950' : '#58a6ff' }}
+                    title={codeTitle(code.iid)}
+                  >
+                    {codeName(code.iid)}
+                  </button>
+                </td>
+                <td className={styles.iidNum}>{code.iid}</td>
+                <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
+                <td className={styles.iidNum}>{(code.count / streamData.window_s).toFixed(1)}</td>
+                <td className={styles.iidNum}>
+                  {periods?.has(code.iid)
+                    ? <span title={periods.get(code.iid).map(radar => `${radar.number != null ? `Radar ${radar.number}` : `Radar ${radar.id}`}: ${radar.period_s.toFixed(4)} s, from its ${radar.period_source === 'sync' ? 'sync' : 'fits'}`).join('\n')}>
+                        {`${periods.get(code.iid).map(radar => radar.period_s.toFixed(4)).join(' · ')} s`}
+                      </span>
+                    : '—'}
+                </td>
+                <td className={styles.iidNum}>{(100 * code.count / total).toFixed(1)}%</td>
+                <td>
+                  <svg className={styles.activity} viewBox={`-0.5 0 ${streamData.window_s * 4 + 1} 22`} preserveAspectRatio="none" aria-hidden="true">
+                    <path d={code.path} stroke={code.iid === 0 ? '#3fb950' : '#58a6ff'} strokeWidth="0.85" />
+                  </svg>
+                </td>
+                <td>{formatAgeShort(code.age)}</td>
+                <td className={styles.iidCode}>{code.latest_icao || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   )
 }
