@@ -1,0 +1,29 @@
+.quality {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  margin-top: 14px;
+  border-top: 1px solid #34404d;
+  font-size: 13px;
+}
+.title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: space-between;
+  font-size: 15px;
+}
+.title b { color: #ff91b2; font-size: 18px; }
+.metric {
+  display: grid;
+  grid-template-columns: 110px 1fr 30px;
+  align-items: center;
+}
+.metric span, .metric i {
+  height: 6px;
+  background: #354455;
+  border-radius: 4px;
+  display: block;
+}
+.metric b { text-align: right; }

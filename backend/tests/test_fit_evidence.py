@@ -112,4 +112,6 @@ def test_clock_only_and_native_payload_have_identical_assignment_and_position(db
         legacy = b.pop("evidence")
         assert evidence["clock"] == legacy["clock"] == dict(src="example", epoch=0, hz=12_000_000)
         assert "support_s" not in legacy
+        assert a.pop("quality")["status"] == "warming"
+        assert b.pop("quality")["status"] == "unavailable"
         assert a == b
