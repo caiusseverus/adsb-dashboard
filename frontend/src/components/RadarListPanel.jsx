@@ -646,7 +646,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>
-                  <th title="Other codes with a radar of the same period and place">Also on</th>
+                  <th title="Other codes with a radar of the same period and place, or the radar this one copies">Also on</th>
                 </tr>
               </thead>
               <tbody>
@@ -714,7 +714,11 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                           {radar.pin ? 'Edit' : 'Set pin'}
                         </button>
                       </td>
-                      <td className={pageStyles.monoCell}>{radar.also_on.join(', ') || '—'}</td>
+                      <td className={pageStyles.monoCell}>
+                        {radar.ghost_of
+                          ? <span title="Its replies look like a radar one bit away whose code was damaged in reception; the worker leaves it out">copy of {radarLabel(radar.ghost_of)}</span>
+                          : radar.also_on.join(', ') || '—'}
+                      </td>
                     </tr>
                   )
                 })}
