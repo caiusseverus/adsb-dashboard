@@ -90,6 +90,19 @@ const (
 	disciplinedFitMinN         = 10 // fewer: judged by how it started
 	disciplinedLooseDeg        = 1.5
 	disciplinedLooseRestartDeg = 3.0
+	// A wide beam scatters a radar's own bursts: a burst of one or two replies
+	// can come from anywhere in it. II-14/48 (10.4 deg, one reply a burst) missed
+	// by 2.1 deg on its own beam, so it was never usable and restarted 300 times
+	// an hour; in a day's logs every radar with a fit looser than 1.5 deg had a
+	// beam over 7 deg (21 Dec 2026). So past disciplinedWideBeamDeg both limits
+	// grow with the beam, up to disciplinedWideMax times and, for the restart,
+	// disciplinedWideRestartDeg. On cap1-cap4 those radars went from 68 to 75 %
+	// usable with half the restarts. The same looser limits for every radar did
+	// better still but accepted radars listed 30 km from their place twice as
+	// often (.docs/development/wide_beam_limits_2026-12-21.md).
+	disciplinedWideBeamDeg    = 6.0
+	disciplinedWideMax        = 5.0 / 3
+	disciplinedWideRestartDeg = 4.0
 	// A model started from a usable sync is trusted this long (arrival clock)
 	// before it must show a fit of its own: II-1/4 on dev (20 Dec 2026), heard
 	// once every few minutes, stayed "usable" for half an hour on its start alone.
@@ -114,6 +127,7 @@ type disciplinedModel struct {
 	// The radar's other speeds (periods s) besides the listed one, from the radar
 	// list; a start from bursts tries each.
 	otherSpeedsS []float64
+	beamDeg      float64   // the radar's beam width, from the radar list; 0 if not known
 	fit          []float64 // |miss| of the latest bursts within laneGateDeg, oldest first
 	signed       []float64 // the latest disciplinedBoostN of those misses, signed and clipped
 	boostUntil   float64   // receiver s: the rate may move freely until then
@@ -212,6 +226,19 @@ func (m *disciplinedModel) fitDeg() (float64, bool) {
 	return *quantileOf(m.fit, 0.5), true
 }
 
+// wide is how many times the usual fit limits the radar's beam width allows.
+func (m *disciplinedModel) wide() float64 {
+	return min(disciplinedWideMax, max(1, m.beamDeg/disciplinedWideBeamDeg))
+}
+
+// looseDeg is the loosest fit at which the model is usable, deg.
+func (m *disciplinedModel) looseDeg() float64 { return disciplinedLooseDeg * m.wide() }
+
+// looseRestartDeg is the fit past which the model starts again, deg.
+func (m *disciplinedModel) looseRestartDeg() float64 {
+	return min(disciplinedWideRestartDeg, disciplinedLooseRestartDeg*m.wide())
+}
+
 // usableAt says whether the model may be trusted, at nowS on the arrival clock,
 // to say where its radar's beam points: running and fitting its latest bursts
 // tightly. One started from a usable sync is trusted at once, for
@@ -224,7 +251,7 @@ func (m *disciplinedModel) usableAt(nowS float64) bool {
 		return false
 	}
 	if fit, ok := m.fitDeg(); ok {
-		return fit <= disciplinedLooseDeg && (m.fromSync || len(m.fit) == disciplinedFitN)
+		return fit <= m.looseDeg() && (m.fromSync || len(m.fit) == disciplinedFitN)
 	}
 	return m.fromSync && nowS-m.startedS < disciplinedSyncTrustS
 }
@@ -244,7 +271,7 @@ func (m *disciplinedModel) notUsable(nowS float64) string {
 	case m.usableAt(nowS):
 		return ""
 	}
-	if fit, ok := m.fitDeg(); ok && fit > disciplinedLooseDeg {
+	if fit, ok := m.fitDeg(); ok && fit > m.looseDeg() {
 		return modelLoose
 	}
 	return modelFilling
@@ -372,7 +399,7 @@ func (m *disciplinedModel) observeBurst(tS, bearing, listedPeriodS float64, own 
 			m.fit = append(m.fit[:0], m.fit[1:]...)
 		}
 		m.fit = append(m.fit, math.Abs(y))
-		if fit, ok := m.fitDeg(); ok && len(m.fit) == disciplinedFitN && fit > disciplinedLooseRestartDeg {
+		if fit, ok := m.fitDeg(); ok && len(m.fit) == disciplinedFitN && fit > m.looseRestartDeg() {
 			m.restarts++
 			m.restartsBy.Loose++
 			m.lose()
@@ -510,6 +537,6 @@ func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst, sorted bool) {
 		}
 	}
 	model := &e.equalCounts[lane].disciplined
-	model.otherSpeedsS = lane.radar.otherSpeedsS
+	model.otherSpeedsS, model.beamDeg = lane.radar.otherSpeedsS, lane.radar.beamDeg
 	model.observeBurst(f.CentroidUS/1e6, bearing, lane.radar.periodS, own, sorted)
 }

@@ -346,3 +346,42 @@ func TestARadarThatSpeedsUpForAWhileFreesTheRateOnlyOnItsOwnBursts(t *testing.T)
 	}
 	t.Logf("worst fit %.2f deg freed, %.2f fixed (%d restarts)", ownWorst, otherWorst, other.restarts)
 }
+
+// A 10 deg beam with a reply or two a burst: its own bursts miss by about 2 deg
+// (II-14/48, 21 Dec 2026: a typical minute's fit was 2.15 deg). Knowing the
+// beam, the model may be used and holds.
+func TestAWideBeamedRadarsOwnScatterDoesNotMakeItsModelUnusable(t *testing.T) {
+	run := func(beamDeg float64) (usable, seen int, m disciplinedModel) {
+		rng := rand.New(rand.NewSource(3))
+		m.beamDeg = beamDeg
+		for tS := 0.0; tS < 1800; tS += 0.5 + 2*rng.Float64() {
+			angle := 360 * tS / 4.0
+			m.observeBurst(tS, wrapDeg(angle+8*(rng.Float64()-0.5)), 4.0, nil, true)
+			if tS > 300 {
+				seen++
+				if m.usableAt(tS) {
+					usable++
+				}
+			}
+		}
+		return usable, seen, m
+	}
+	if usable, seen, _ := run(0); usable > seen/5 {
+		t.Fatalf("beam unknown: usable %d of %d, want the usual limit", usable, seen)
+	}
+	usable, seen, m := run(10.4)
+	if usable < seen*2/3 || m.restarts > 1 { // 75-87 % and 0 or 1 over eight seeds
+		t.Fatalf("beam known: usable %d of %d with %d restarts", usable, seen, m.restarts)
+	}
+}
+
+func TestTheFitLimitsGrowWithAWideBeamUpToACap(t *testing.T) {
+	for _, c := range []struct{ beam, loose, restart float64 }{
+		{0, 1.5, 3}, {4, 1.5, 3}, {6, 1.5, 3}, {7.2, 1.8, 3.6}, {10, 2.5, 4}, {40, 2.5, 4},
+	} {
+		m := disciplinedModel{beamDeg: c.beam}
+		if math.Abs(m.looseDeg()-c.loose) > 1e-9 || math.Abs(m.looseRestartDeg()-c.restart) > 1e-9 {
+			t.Errorf("beam %v: limits %v and %v, want %v and %v", c.beam, m.looseDeg(), m.looseRestartDeg(), c.loose, c.restart)
+		}
+	}
+}

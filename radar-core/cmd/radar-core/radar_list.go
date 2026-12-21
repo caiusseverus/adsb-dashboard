@@ -26,6 +26,7 @@ type listedRadar struct {
 	// The other speeds (periods s) the radar has been seen turning at, from the
 	// list's speeds_s; none for most radars. Its disciplined model may start at any.
 	otherSpeedsS []float64
+	beamDeg      float64 // its beam width, from the list's beam_deg; 0 if not known
 	// Until 15 Dec 2026 the list also marked the radar the code's timing followed
 	// ("timing"); only the lane log used it.
 }
@@ -86,9 +87,19 @@ func parseRadarList(value interface{}) []listedRadar {
 		out = append(out, listedRadar{
 			id: int64(id), periodS: period, lat: lat, lon: lon, pinned: source == "pin",
 			pattern: parsePattern(field(entry, "pattern")), otherSpeedsS: parseOtherSpeeds(field(entry, "speeds_s"), period),
+			beamDeg: parseBeam(field(entry, "beam_deg")),
 		})
 	}
 	return out
+}
+
+// parseBeam reads a radar's beam width, deg; 0 when absent or impossible.
+func parseBeam(value interface{}) float64 {
+	beam, ok := numericConfigValue(value)
+	if !ok || !(beam > 0 && beam <= 360) {
+		return 0
+	}
+	return beam
 }
 
 // parseOtherSpeeds reads a radar's speeds_s (periods s, its current one first)
