@@ -8,6 +8,7 @@ import time
 
 from .fit_estimators import estimate
 from .hourly_medians import HourlyMedians
+from .quality_kalman import BLOCK_SECONDS, LOOKBACK, QualityHistory, quality_estimate
 from .geo import _haversine_nm_simple
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,33 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_latest
                     ON radar_fit_comparison(track_id, seq DESC) WHERE result IS NOT NULL""")
     _backfill_hourly(conn)
+    _backfill_quality(conn)
+
+
+def _backfill_quality(conn):
+    """Upgrade completed prefixes once. Preserve earlier estimators and pending work."""
+    series = conn.execute("""
+        SELECT DISTINCT track_id, model FROM radar_fit_comparison
+        WHERE result IS NOT NULL AND json_type(result, '$.quality_state') IS NULL
+    """).fetchall()
+    for key in series:
+        history = QualityHistory()
+        points = []
+        previous = None
+        updates = []
+        for seq, ts, lat, lon, evidence, result in conn.execute("""
+                SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
+                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
+                """, tuple(key)):
+            points.append((lat, lon))
+            score = history.score(ts, json.loads(evidence) if evidence else None)
+            saved = json.loads(result)
+            if "quality_state" not in saved:
+                saved.update(quality_estimate(points, score, previous))
+                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
+            previous = saved
+        conn.executemany("""UPDATE radar_fit_comparison SET result=?
+                            WHERE track_id=? AND model=? AND seq=?""", updates)
 
 
 def _backfill_hourly(conn):
@@ -85,18 +113,30 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
                            ORDER BY seq DESC LIMIT 1""", key).fetchone()
     seq, previous = (last[0], json.loads(last[1])) if last else (0, None)
     hourly = HourlyMedians()
+    quality = QualityHistory()
+    pending = conn.execute(
+        """SELECT seq, ts, lat, lon, evidence FROM radar_fit_comparison
+           WHERE track_id=? AND model=? AND seq>? ORDER BY seq""", (*key, seq)).fetchall()
+    if not pending:
+        return
+    # Only fetch diagnostics within reach of pending fits. A clock step can
+    # put the earliest timestamp anywhere in this batch.
+    since = (min(row[1] for row in pending) // BLOCK_SECONDS - LOOKBACK) * BLOCK_SECONDS
     points = []
-    for ts, lat, lon in conn.execute(
-        """SELECT ts, lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq<=?
-           ORDER BY seq""", (*key, seq)):
+    for ts, lat, lon, evidence in conn.execute(
+        """SELECT ts, lat, lon, CASE WHEN ts>=? THEN evidence END FROM radar_fit_comparison
+           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (since, *key, seq)):
         hourly.add(ts, lat, lon)
+        if evidence:
+            quality.add(ts, json.loads(evidence))
         points.append((lat, lon))
     updates = []
-    for number, ts, lat, lon in conn.execute(
-        """SELECT seq, ts, lat, lon FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq>?
-           ORDER BY seq""", (*key, seq)):
+    for number, ts, lat, lon, evidence in pending:
         points.append((lat, lon))
+        score = quality.score(ts, json.loads(evidence) if evidence else None)
+        extra = quality_estimate(points, score, previous)
         previous = estimate(points, previous)
+        previous.update(extra)
         hourly.add(ts, lat, lon)
         previous["hourly"] = hourly.position()
         updates.append((len(points), json.dumps(previous, allow_nan=False), *key, number))
@@ -105,10 +145,10 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
                             WHERE track_id=? AND model=? AND seq=? AND result IS NULL""", updates)
 
 
-def _positions(lat: float, lon: float, result: str) -> dict:
+def _positions(lat: float, lon: float, estimates: dict) -> dict:
     """Expose only estimated coordinates, never internal filter state."""
-    estimates = json.loads(result)
-    return {"roll20": [lat, lon], **{k: estimates[k] for k in ("roll100", "geomed", "kalman", "hourly")}}
+    methods = ("roll100", "geomed", "kalman", "hourly", "qualityKalman")
+    return {"roll20": [lat, lon], **{k: estimates[k] for k in methods}}
 
 
 def latest_positions(conn: sqlite3.Connection) -> list[dict]:
@@ -124,7 +164,7 @@ def latest_positions(conn: sqlite3.Connection) -> list[dict]:
               ORDER BY seq DESC LIMIT 1
           )
     """)
-    return [dict(id=track_id, n=n, ts=ts, positions=_positions(lat, lon, result))
+    return [dict(id=track_id, n=n, ts=ts, positions=_positions(lat, lon, json.loads(result)))
             for track_id, n, ts, lat, lon, result in rows]
 
 
@@ -152,11 +192,13 @@ def history(conn: sqlite3.Connection, track_id: int, hours: int, reference: tupl
     for i, (ts, n, lat, lon, result, fit_lat, fit_lon, evidence) in enumerate(rows):
         if i % stride and i != count - 1:
             continue
-        estimates = _positions(lat, lon, result)
+        saved = json.loads(result)
+        estimates = _positions(lat, lon, saved)
         origin = reference or estimates["roll20"]
         distances = {name: 1852 * _haversine_nm_simple(*origin, *estimates[name])
                      for name in estimates}
         points.append(dict(ts=ts, n=n, positions=estimates, fit=[fit_lat, fit_lon],
-                           evidence=json.loads(evidence) if evidence else None, **distances))
+                           quality=saved["quality"], evidence=json.loads(evidence) if evidence else None,
+                           **distances))
     return dict(points=points, total=total, model=model, sampled=stride > 1,
                 reference=reference, pinned=reference is not None)
