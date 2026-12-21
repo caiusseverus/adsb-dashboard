@@ -62,6 +62,11 @@ _HOLD_PRINT_S = 3600.0   # a fingerprint waits this long for its radar's first f
 _HELD_PRINTS = 8         # per code
 _MAX_PEAKS = 4
 _PATTERN_BINS = 1200     # the worker's gap histogram: 50 us bins up to 60 ms (radar-core/spacing)
+# A radar's beam width sets how tightly the worker expects its bursts to fit. One search's reading is not
+# steady (II-7/2 read 8.3, 9.5 and 15.6 deg in one evening), so the median of the last few is used.
+_BEAM_LONG_BURSTS = 30   # a reading needs this many long bursts
+_BEAM_READINGS = 9       # kept per radar
+_BEAM_MIN_READINGS = 3   # fewer: not sent, and the worker uses its usual limits
 _SYNC_FRESH_S = 30.0   # the worker sends each followed radar's sync every 5 s
 # One radar split in two (20 Dec 2026): a radar whose fits spread wider than _SAME_SITE_KM
 # gains a second entry, and each later fit joins the nearer half. On dev ten radars were split:
@@ -188,6 +193,13 @@ def _radar_sync(message: dict) -> dict:
     }
 
 
+def _beam_reading(fp: dict) -> list[float]:
+    """This fingerprint's beam width as a list of one; empty when too few long bursts measured it."""
+    if fp.get("beam_deg") and (fp.get("long_bursts") or 0) >= _BEAM_LONG_BURSTS:
+        return [round(fp["beam_deg"], 2)]
+    return []
+
+
 def _attach(track: RadarTrack, fp: dict) -> bool:
     """Give a radar a newer fingerprint, compared with the one from the search before.
 
@@ -204,12 +216,14 @@ def _attach(track: RadarTrack, fp: dict) -> bool:
             if abs(fp["period_s"] / track.period_s - 1) >= abs(current["period_s"] / track.period_s - 1):
                 return False
             before = current["previous_spacing_ms"]
+            beams = current.get("earlier_beams", [])
         else:
             before = current["spacing_ms"]
+            beams = [*current.get("earlier_beams", []), *_beam_reading(current)][-_BEAM_READINGS + 1:]
     else:
-        before = None
+        before, beams = None, []
     track.fingerprint = {
-        **fp, "previous_spacing_ms": before,
+        **fp, "previous_spacing_ms": before, "earlier_beams": beams,
         "steady": None if before is None else abs(before - fp["spacing_ms"]) < _SAME_SPACING_MS,
     }
     if pattern is not None:
@@ -407,6 +421,14 @@ class RadarTrack:
     def speeds(self) -> list[float]:
         """The periods its recent fits show it turning at (``_speeds``), its current one first."""
         return _speeds(self.recent)
+
+    @property
+    def beam_deg(self) -> float | None:
+        """Its beam width: the median of its last readings; None with fewer than _BEAM_MIN_READINGS."""
+        if self.fingerprint is None:
+            return None
+        readings = [*self.fingerprint.get("earlier_beams", []), *_beam_reading(self.fingerprint)]
+        return median(readings) if len(readings) >= _BEAM_MIN_READINGS else None
 
     def turns_at(self, period_s: float) -> bool:
         """Whether a fit at period_s can be this radar's: within _SAME_PERIOD of its period or one of its speeds."""
@@ -702,13 +724,15 @@ class RadarTracks:
 
         Preserve the pin exactly. Round only fit locations, so that very small
         changes in the fits are not sent on every fit. A radar seen at more than one
-        speed also sends ``speeds_s``, its current one first. Copies of a radar on a
+        speed also sends ``speeds_s``, its current one first; one whose beam width is
+        known sends ``beam_deg``. Copies of a radar on a
         code one bit away (``_ghosts``) are left out: their bursts are that radar's.
         """
         lists: dict[int, list[dict]] = {}
         with self._lock:
             patterns = {track.id: track.pattern for track in self._tracks if track.pattern is not None}
             speeds = {track.id: track.speeds for track in self._tracks if len(track.speeds) > 1}
+            beams = {track.id: beam for track in self._tracks if (beam := track.beam_deg) is not None}
         rows = self.snapshot()
         ghosts = _ghosts(rows)
         for row in sorted(rows, key=lambda row: (row["iid"], row["id"] or 0)):
@@ -722,6 +746,7 @@ class RadarTracks:
                 "lat": lat, "lon": lon, "source": source,
                 **({"pattern": patterns[row["id"]]} if row["id"] in patterns else {}),
                 **({"speeds_s": [round(s, 5) for s in speeds[row["id"]]]} if row["id"] in speeds else {}),
+                **({"beam_deg": round(beams[row["id"]], 1)} if row["id"] in beams else {}),
             })
         return lists
 

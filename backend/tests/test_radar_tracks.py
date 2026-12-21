@@ -918,6 +918,32 @@ def test_a_radars_pulse_pattern_is_saved_and_sent_back_to_the_worker(db):  # noq
     assert after.radar_lists()[14][0]["pattern"] == radar["pattern"]
 
 
+def test_a_radars_beam_width_sent_to_the_worker_is_the_median_of_its_last_readings(db):  # noqa: F811
+    tracks = RadarTracks()
+    for n in range(3):
+        tracks.add(14, fit(WEST, 1000.0 + n))
+    tracks.save(db.save_radar_tracks)
+    degree = 4.0235 / 360 * 1000  # ms the beam takes to turn 1 deg
+    ts = iter(range(2000, 20000, 600))
+
+    def read(beam, **changes):
+        assert tracks.on_fingerprint(fingerprint(du=beam * degree, ts=float(next(ts)), **changes))
+        return tracks.radar_lists()[14][0].get("beam_deg")
+
+    assert read(8.0) is None and read(15.6) is None, "one or two readings are not enough"
+    assert read(40.0, nl=29) is None, "nor is one from too few long bursts"
+    assert read(9.0) == 9.0
+    assert read(3.0) == pytest.approx(8.5)  # one odd reading hardly moves it
+
+    tracks.save(db.save_radar_tracks)
+    tracks = RadarTracks()
+    tracks.load(db.load_radar_tracks())
+    assert tracks.radar_lists()[14][0]["beam_deg"] == pytest.approx(8.5), "kept over a restart"
+    for _ in range(9):
+        beam = read(4.0)
+    assert beam == 4.0 and len(tracks._tracks[0].fingerprint["earlier_beams"]) == 8
+
+
 def test_a_radar_without_a_pattern_is_listed_without_one():
     tracks = RadarTracks()
     for n in range(3):
