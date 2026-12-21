@@ -136,7 +136,7 @@ def test_position_overlays_are_read_only_and_match_history(db, monkeypatch):
     assert {r["id"] for r in rows} == {1, 2}
     point = next(r for r in rows if r["id"] == 1)
     assert point["n"] == 30
-    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman", "hourly"}
+    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman", "hourly", "qualityKalman"}
     assert point["positions"]["roll20"] == [tracks.detail(1)["lat"], tracks.detail(1)["lon"]]
     assert point["positions"]["roll100"] != point["positions"]["roll20"]
     for pin in (None, (51., -2.)):

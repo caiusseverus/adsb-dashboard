@@ -1,9 +1,10 @@
 import { useId, useMemo, useState } from 'react'
 import { fitEllipse, niceTicks } from '../utils/radarDetail'
 import { SERIES } from '../utils/radarPosition'
+import RadarFitQuality from './RadarFitQuality'
 import styles from './RadarPositionExplorer.module.css'
 
-const shapes = ['●', '◆', '▲', '■', '★']
+const shapes = ['●', '◆', '▲', '■', '★', '⬟']
 const signed = n => (Math.round(n) > 0 ? '+' : '') + Math.round(n)
 const coords = point => point.map(v => v.toFixed(6)).join(', ')
 const timestamp = ts => new Date(ts * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
@@ -26,7 +27,8 @@ function project([lat, lon], [a, b]) {
 
 function trail(rows, key, position, sampled) {
   return rows.map((row, i) => {
-    const gap = !i || row.new_segment || (!sampled && row.ts - rows[i - 1].ts > 7200)
+    if (!row[key]) return ''
+    const gap = !i || !rows[i - 1][key] || row.new_segment || (!sampled && row.ts - rows[i - 1].ts > 7200)
     return (gap ? 'M' : 'L') + position(row, row[key])
   }).join(' ')
 }
@@ -38,7 +40,7 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
   const [hover, setHover] = useState(null)
   const row = rows[index]
   const block = rows.slice(mode === 'all' ? 0 : Math.max(0, index - 19), index + 1)
-  const centres = SERIES.map(([key]) => row[key])
+  const centres = SERIES.map(([key]) => row[key]).filter(Boolean)
   const zoom = mode === 'zoom'
   const points = zoom ? [] : block
   const ellipse = showSpread && !zoom && fitEllipse(points.map(({ fit }) => ({
@@ -95,11 +97,12 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
               <title>Fit {r.n} · {timestamp(r.ts)} · {coords(r.raw)}</title>
             </circle>
           })}
-          {SERIES.map(([key, name, color], k) => (
+          {SERIES.map(([key, name, color], k) => row[key] && (
             <g key={key} transform={`translate(${xy(row[key])})`} fill={color} stroke="#141a21" strokeWidth="1.5" opacity={!method || key === method ? 1 : 0.55}>
               <title>{name} · {coords(row.positions[key])}</title>
               {[<circle key="c" r="7" />, <path key="d" d="M0 -8L8 0L0 8L-8 0Z" />, <path key="t" d="M0 -8L8 6L-8 6Z" />, <rect key="s" x="-6" y="-6" width="12" height="12" />,
-                <path key="star" d="M0 -9L2.6 -3L9 -3L4 1L6 8L0 4L-6 8L-4 1L-9 -3L-2.6 -3Z" />][k]}
+                <path key="star" d="M0 -9L2.6 -3L9 -3L4 1L6 8L0 4L-6 8L-4 1L-9 -3L-2.6 -3Z" />,
+                <path key="pentagon" d="M0 -8L8 -2L5 7L-5 7L-8 -2Z" />][k]}
             </g>
           ))}
           <path d={`M${x(0)-8} ${y(0)}h16M${x(0)} ${y(0)-8}v16`} stroke="white" strokeWidth="2" pointerEvents="none" />
@@ -118,6 +121,7 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
           {quality.loss_s != null && <> · {(quality.loss_s * 1000).toFixed(2)} ms loss</>}
           {quality.halves_km != null && <> · {Math.round(quality.halves_km * 1000)} m between halves</>}</>}
       </p>
+      <RadarFitQuality point={selected} />
       {selected.evidence?.v === 1 && <FitEvidence data={selected.evidence} />}
     </article>
   )
@@ -155,6 +159,7 @@ function Centres({ row, method, setMethod, origin }) {
   let pair = ''
   SERIES.forEach(([key, name], i) => {
     for (const [other, label] of SERIES.slice(i + 1)) {
+      if (!row[key] || !row[other]) continue
       const { distance } = project(row.positions[key], row.positions[other])
       if (distance > gap) {
         gap = distance
@@ -168,6 +173,7 @@ function Centres({ row, method, setMethod, origin }) {
       <table>
         <thead><tr><th>Method</th><th>East</th><th>North</th><th>To {origin}</th></tr></thead>
         <tbody>{SERIES.map(([key, name, color], i) => {
+          if (!row[key]) return null
           const value = coords(row.positions[key])
           return <tr key={key} className={key === method ? styles.active : undefined}>
             <td>
@@ -193,7 +199,7 @@ function PositionHistory({ rows, index, method, onSelect, origin, sampled }) {
   const start = rows[0].ts
   const duration = rows.at(-1).ts - start
   const x = row => duration ? 54 + 535 * (row.ts - start) / duration : 320
-  const values = rows.flatMap(row => [row.fit[axis], ...SERIES.map(([key]) => row[key][axis])])
+  const values = rows.flatMap(row => [row.fit[axis], ...SERIES.map(([key]) => row[key]?.[axis]).filter(Number.isFinite)])
   const marks = niceTicks(Math.min(0, ...values), Math.max(10, ...values))
   const y = v => 167 - 142 * (v - marks[0]) / (marks.at(-1) - marks[0])
   const select = event => {
@@ -226,7 +232,7 @@ function PositionHistory({ rows, index, method, onSelect, origin, sampled }) {
         {rows.map(row => <circle key={row.n} cx={x(row)} cy={y(row.fit[axis])} r="2.6" fill="#98bad4" opacity=".75" />)}
         {SERIES.map(([key,, color]) => <g key={key}>
           <path d={trail(rows, key, (r, p) => [x(r), y(p[axis])], sampled)} stroke={color} strokeWidth={key === method ? 3 : 1.8} fill="none" />
-          <circle cx={x(rows[index])} cy={y(rows[index][key][axis])} r="3" fill={color} />
+          {rows[index][key] && <circle cx={x(rows[index])} cy={y(rows[index][key][axis])} r="3" fill={color} />}
         </g>)}
         <line x1={x(rows[index])} x2={x(rows[index])} y1="13" y2="170" stroke="#c7e7fc" />
         <text x={x(rows[index])} y="11" textAnchor="middle">▼</text>
@@ -248,7 +254,7 @@ export default function RadarPositionExplorer({ data, detail }) {
     const centre = data.reference ?? data.points.at(-1).positions.roll20
     const recent = new Map(detail.recent.map(fit => [fit.ts, fit]))
     return data.points.map(p => {
-      const offsets = Object.fromEntries(SERIES.map(([key]) => [key, project(p.positions[key], centre)]))
+      const offsets = Object.fromEntries(SERIES.filter(([key]) => p.positions[key]).map(([key]) => [key, project(p.positions[key], centre)]))
       return { ...p, ...offsets, raw: p.fit, fit: project(p.fit, centre), recent: recent.get(p.ts) }
     })
   }, [data, detail.recent])
