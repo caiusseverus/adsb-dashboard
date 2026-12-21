@@ -6,7 +6,7 @@ import { radarLabel } from '../utils/radarList'
 import { radarSpread } from '../utils/radarEllipses'
 import styles from './RadarListPanel.module.css'
 
-const symbols = { roll20: '●', roll100: '◆', geomed: '▲', kalman: '■', hourly: '★' }
+const symbols = { roll20: '●', roll100: '◆', geomed: '▲', kalman: '■', hourly: '★', qualityKalman: '⬟' }
 const inactive = { subscribe: () => () => {}, current: () => null }
 const latest = createPollingStore('/api/radar/positions', 60000, data => ({
   rows: new Map(data.positions.map(row => [row.id, row])),
@@ -54,6 +54,10 @@ export function drawComparison(layer, radar, centres, method, select, showFits, 
       const segments = []
       let last
       for (const sample of history?.points ?? []) {
+        if (!sample.positions?.[key]) {
+          last = null
+          continue
+        }
         if (!last || sample.n !== last.n + 1 || sample.ts - last.ts > 7200) segments.push([])
         segments.at(-1).push(sample.positions[key])
         last = sample

@@ -4,7 +4,25 @@ Open **Fit evidence** below the selected fit in the position explorer. Scrub thr
 
 The worker adds optional version 1 diagnostics (`ev`) to a usable site fit after selection. Each fit entering the position comparison keeps its own evidence in SQLite, in the nullable JSON column `radar_fit_comparison.evidence` keyed by track ID, model and sequence. The comparison endpoint returns this as `points[].evidence`. Large chart requests may sample points. Use an offline database copy for complete sequences. The existing model and track retirement rules still apply, including deletion of retired tracks' comparison rows.
 
-The four estimators and track assignment ignore the diagnostics. Rolling 20 remains the default. A pin changes distance scores only. There is no new rejection threshold, per-fit covariance, aircraft identifier list or archive of discarded candidates.
+Rolling 20 remains the default. Only the experimental Quality Kalman uses the diagnostics. The five earlier position methods and track assignment are unchanged. A pin changes distance scores only. There is no new rejection threshold, per-fit covariance, aircraft identifier list or archive of discarded candidates.
+
+## Local quality and Quality Kalman
+
+Scrub the position explorer to see the selected fit's conditions and applied gain. The quality history below the long-term distances shares its time axis and period selector. Both work without a pin. On the map, selecting Quality Kalman changes the displayed estimate only.
+
+Each track and fit model has its own baseline. Each measurement is ranked against the medians of occupied, completed UTC half-hours in the previous 24 hours. Each interval gets one vote, and ties count half. The score is the mean of three subscores.
+
+| Subscore | Higher scores favour |
+| --- | --- |
+| Aircraft support | More distinct aircraft and more observations per sweep |
+| Geometry | Wider median sweep arc, greater weak-axis sensitivity and more balanced weak and strong sensitivities |
+| Fit consistency | Less separation between fit halves and smaller P90 timing residuals |
+
+50 means typical recent conditions for this radar. Even a high score can accompany a persistent position bias. Six completed intervals with usable evidence are required. During warmup or when diagnostics are missing, the filter continues without quality adjustments and the score is unavailable.
+
+Quality Kalman estimates noise from up to five batches of 20 successive position changes. Its nominal response span rises from 20 to 100 fits and can extend to 200 when two groups of 20 agree. Below a score of 50, the multiplier on the process variance increment and update gain is `0.1 + 0.9 × (score / 50)²`. No fit is discarded. A recovery boost can increase responsiveness when both groups indicate a persistent displacement. When quality is available, the current score and the median of up to 20 consecutive scores must both be at least 50 to allow the boost.
+
+The comparison endpoint exposes `points[].quality`, `points[].positions.qualityKalman` and the corresponding distance in `points[].qualityKalman`. On first startup, the dashboard replays stored comparison fits in sequence to populate the new fields. It preserves the original estimates and leaves gaps where evidence cannot be recovered.
 
 ## Reading the windows
 
