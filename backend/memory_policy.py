@@ -225,12 +225,6 @@ def report_queue_depth(depth: int) -> None:
             _queue_pending_idx = new_idx
 
 
-def get_level() -> str:
-    """Return effective pressure level name (most severe of memory and queue)."""
-    with _lock:
-        return _LEVELS[max(_current_level_idx, _queue_level_idx)][0]
-
-
 def get_policy() -> dict:
     """Return active policy values for consumers.
 

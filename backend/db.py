@@ -21,7 +21,6 @@ from uuid import uuid4
 
 import config
 import enrichment as _enrichment
-from radar.models import RADAR_OPERATOR_FIELDS
 from radar import fit_comparison
 from radar.survey_accounting import ensure_survey_schema
 from signal_utils import raw_signal_to_dbfs
@@ -2671,12 +2670,6 @@ class StatsDB:
             row["type_flights_count"] = counts.get(row["type_code"], 0)
         return rows, total
 
-    def query_unique_sightings(self, limit: int = 100, offset: int = 0,
-                               days: int | None = None, type_code: str | None = None,
-                               sort_col: str | None = None, sort_dir: str = "desc",
-                               ) -> tuple[list[dict], int]:
-        return self.query_notable("unique_sighting", limit, offset, days, type_code, sort_col, sort_dir)
-
     def query_notable_options(self) -> dict:
         with self._connect() as conn:
             types = [row[0] for row in conn.execute("""
@@ -3043,46 +3036,6 @@ class StatsDB:
                     (country, foreign_mil, icao),
                 )
         log.info("DB: corrected country/foreign_military for %d military aircraft", len(corrections))
-
-    def get_aircraft_registry_entry(self, icao: str) -> dict | None:
-        """Return raw aircraft_registry row as a dict, or None if not found."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM aircraft_registry WHERE icao = ?", (icao.upper(),)
-            ).fetchone()
-            return dict(row) if row else None
-
-    # Fields that may be overwritten via the debug override endpoint.
-    # Validated here (db layer) as defence-in-depth; the router also checks.
-    _OVERRIDEABLE_FIELDS = frozenset({
-        "country", "registration", "type_code", "operator",
-        "military", "manufacturer", "year",
-    })
-
-    def update_aircraft_field(self, icao: str, field: str, value) -> None:
-        """Overwrite a single field in aircraft_registry.
-        When country or military changes, foreign_military is recalculated immediately."""
-        if field not in self._OVERRIDEABLE_FIELDS:
-            raise ValueError(f"Field {field!r} is not overrideable")
-        icao = icao.upper()
-        with self._connect() as conn:
-            conn.execute(
-                f"UPDATE aircraft_registry SET {field} = ? WHERE icao = ?",
-                (value, icao),
-            )
-            # Recalculate foreign_military whenever country or military changes
-            if field in ("country", "military"):
-                home = (config.HOME_COUNTRY or "").lower()
-                conn.execute("""
-                    UPDATE aircraft_registry
-                    SET foreign_military = CASE
-                        WHEN military = 1
-                             AND ? != ''
-                             AND country IS NOT NULL
-                             AND LOWER(country) != ?
-                        THEN 1 ELSE 0 END
-                    WHERE icao = ?
-                """, (home, home, icao))
 
     def update_aircraft_enrichment(
         self, icao: str,
@@ -4215,82 +4168,6 @@ class StatsDB:
     # Radar IID persistence
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _radar_iid_values(model) -> tuple:
-        return (
-            model.iid, model.resolution_mode, model.status, model.period_s, model.secondary_period_s, model.period_std_s, model.rpm,
-            model.last_updated, int(model.multi_radar_flag),
-            model.primary_support_count, model.secondary_support_count,
-            model.fm_lat, model.fm_lon, model.fm_cep_m, model.fm_source,
-            model.fm_updated_ts, int(model.fm_valid), model.fm_quality,
-            json.dumps(model.fm_provenance or {}, separators=(",", ":"), sort_keys=True),
-            model.fm_config_epoch, model.fm_retired_config_epoch,
-            model.fm_solve_epoch, model.position_config_epoch,
-            model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts,
-            model.unresolvable_reason, model.unresolvable_updated_ts, model.verified_period_s,
-        )
-
-    def upsert_radar_iid(self, model) -> None:
-        """Write or update a RadarIID model row."""
-        self.upsert_radar_iids([model])
-
-    def upsert_radar_iids(self, models) -> None:
-        """Write or update multiple RadarIID model rows in one transaction."""
-        if not models:
-            return
-        def _write() -> None:
-            with self._connect() as conn:
-                sql = """
-                INSERT INTO radar_iids
-                    (iid, resolution_mode, status, period_s, secondary_period_s, period_std_s, rpm,
-                     last_updated, multi_radar_flag,
-                     primary_support_count, secondary_support_count,
-                     fm_lat, fm_lon, fm_cep_m, fm_source,
-                     fm_updated_ts, fm_valid, fm_quality, fm_provenance,
-                     fm_config_epoch, fm_retired_config_epoch,
-                     fm_solve_epoch, position_config_epoch,
-                     manual_lat, manual_lon, manual_note, manual_updated_ts,
-                     unresolvable_reason, unresolvable_updated_ts, verified_period_s)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(iid) DO UPDATE SET
-                    resolution_mode  = excluded.resolution_mode,
-                    status           = excluded.status,
-                    period_s         = excluded.period_s,
-                    secondary_period_s = excluded.secondary_period_s,
-                    period_std_s     = excluded.period_std_s,
-                    rpm              = excluded.rpm,
-                    last_updated     = excluded.last_updated,
-                    multi_radar_flag = excluded.multi_radar_flag,
-                    primary_support_count = excluded.primary_support_count,
-                    secondary_support_count = excluded.secondary_support_count,
-                    fm_lat           = excluded.fm_lat,
-                    fm_lon           = excluded.fm_lon,
-                    fm_cep_m         = excluded.fm_cep_m,
-                    fm_source        = excluded.fm_source,
-                    fm_updated_ts    = excluded.fm_updated_ts,
-                    fm_valid         = excluded.fm_valid,
-                    fm_quality       = excluded.fm_quality,
-                    fm_provenance    = excluded.fm_provenance,
-                    fm_config_epoch  = excluded.fm_config_epoch,
-                    fm_retired_config_epoch = excluded.fm_retired_config_epoch,
-                    fm_solve_epoch   = excluded.fm_solve_epoch,
-                    position_config_epoch = excluded.position_config_epoch,
-                    manual_lat       = excluded.manual_lat,
-                    manual_lon       = excluded.manual_lon,
-                    manual_note      = excluded.manual_note,
-                    manual_updated_ts = excluded.manual_updated_ts,
-                    unresolvable_reason = excluded.unresolvable_reason,
-                    unresolvable_updated_ts = excluded.unresolvable_updated_ts,
-                    verified_period_s = excluded.verified_period_s
-                """
-                values = [self._radar_iid_values(model) for model in models]
-                if len(values) == 1:
-                    conn.execute(sql, values[0])
-                else:
-                    conn.executemany(sql, values)
-
-        self._run_with_lock_retry("upsert_radar_iids", _write)
-
     def set_radar_iid_unresolvable(self, iid: int, reason: str | None, updated_ts: float | None) -> None:
         """Mark a code unresolvable (reason not None) or clear the mark, touching only those columns, so
         whatever else its row holds stays as stored. Since 15 Dec 2026 (stage 4b-4d) nothing else writes
@@ -4339,34 +4216,6 @@ class StatsDB:
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM radar_iids").fetchall()
         return [dict(r) for r in rows]
-
-    @staticmethod
-    def _delete_radar_models(conn: sqlite3.Connection, iid: int | None = None) -> int:
-        """Delete learned models for one IID or all, keeping what the operator entered."""
-        where, args = ("WHERE iid = ?", (iid,)) if iid is not None else ("", ())
-        columns = ("iid", *RADAR_OPERATOR_FIELDS)
-        kept = [
-            tuple(row)
-            for row in conn.execute(f"SELECT {', '.join(columns)} FROM radar_iids {where}", args)
-            if row["resolution_mode"] != "auto" or row["manual_lat"] is not None
-        ]
-        deleted = conn.execute(f"DELETE FROM radar_iids {where}", args).rowcount
-        conn.executemany(
-            f"INSERT INTO radar_iids ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", kept,
-        )
-        return int(deleted)
-
-    def delete_radar_iid_learning(self, iid: int) -> dict[str, int]:
-        """Delete everything learned about one IID. Manual positions and marks stay."""
-        with self._connect() as conn:
-            model_deleted = self._delete_radar_models(conn, iid)
-            frame_positions_deleted = conn.execute(
-                "DELETE FROM radar_frame_positions WHERE iid = ?", (iid,)
-            ).rowcount
-        return {
-            "radar_iids_deleted": int(model_deleted),
-            "frame_positions_deleted": int(frame_positions_deleted),
-        }
 
     # ------------------------------------------------------------------
     # Stage 3 — radar bearing calibration
@@ -4492,83 +4341,6 @@ class StatsDB:
             ).fetchone()[0]
             conn.execute("DELETE FROM radar_bearing_calibration")
         return int(n)
-
-    def clear_radar_learning(self) -> dict:
-        """Delete all learned passive-radar state. Manual positions and marks stay."""
-        with self._connect() as conn:
-            frame_positions_deleted = conn.execute("SELECT COUNT(*) FROM radar_frame_positions").fetchone()[0]
-            radar_iids_deleted = self._delete_radar_models(conn)
-            conn.execute("DELETE FROM radar_frame_positions")
-        return {
-            "radar_iids_deleted": int(radar_iids_deleted),
-            "frame_positions_deleted": int(frame_positions_deleted),
-        }
-
-    # ------------------------------------------------------------------
-    # Per-frame position estimates
-    # ------------------------------------------------------------------
-
-    def insert_frame_position(self, iid: int, estimate) -> None:
-        """Persist one FramePositionEstimate. Uses (iid, sweep_start_us) as PK."""
-        with self._connect() as conn:
-            conn.execute("""
-                INSERT OR REPLACE INTO radar_frame_positions
-                    (iid, frame_index, sweep_start_us, lat, lon, cep_km,
-                     n_contributing_arcs, azimuth_spread_deg, weight,
-                     cluster_dominance_ratio, interpolated_position_fraction)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-            """, (
-                iid, estimate.frame_index, estimate.sweep_start_us,
-                estimate.lat, estimate.lon, estimate.cep_km,
-                estimate.n_contributing_arcs, estimate.azimuth_spread_deg,
-                estimate.weight,
-                estimate.cluster_dominance_ratio,
-                estimate.interpolated_position_fraction,
-            ))
-
-    def load_frame_positions(self, iid: int, limit: int = 5000) -> list[dict]:
-        """Load the most recent frame position estimates for one IID."""
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT frame_index, sweep_start_us, lat, lon, cep_km,
-                       n_contributing_arcs, azimuth_spread_deg, weight,
-                       cluster_dominance_ratio, interpolated_position_fraction
-                FROM (
-                    SELECT * FROM radar_frame_positions
-                    WHERE iid = ?
-                    ORDER BY sweep_start_us DESC
-                    LIMIT ?
-                )
-                ORDER BY sweep_start_us ASC
-            """, (iid, limit)).fetchall()
-        return [dict(r) for r in rows]
-
-    def delete_frame_position(self, iid: int, sweep_start_us: float) -> None:
-        """Delete a single estimate identified by (iid, sweep_start_us)."""
-        with self._connect() as conn:
-            conn.execute("""
-                DELETE FROM radar_frame_positions
-                WHERE iid = ? AND sweep_start_us = ?
-            """, (iid, sweep_start_us))
-
-    def delete_frame_positions_bulk(self, iid: int, sweep_start_us_list: list[float]) -> int:
-        """Delete multiple estimates in one transaction. Returns count deleted."""
-        if not sweep_start_us_list:
-            return 0
-        with self._connect() as conn:
-            placeholders = ','.join('?' * len(sweep_start_us_list))
-            result = conn.execute(
-                f"DELETE FROM radar_frame_positions WHERE iid = ? AND sweep_start_us IN ({placeholders})",
-                [iid, *sweep_start_us_list],
-            )
-            return result.rowcount
-
-    def clear_frame_positions(self, iid: int) -> None:
-        """Delete all estimates for one IID."""
-        with self._connect() as conn:
-            conn.execute(
-                "DELETE FROM radar_frame_positions WHERE iid = ?", (iid,)
-            )
 
 
 # Module-level singleton

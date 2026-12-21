@@ -1,6 +1,6 @@
 // Package burst implements burst assembly and centroid computation.
-// The centroid algorithm is a direct port of finalize_pending_burst() in
-// backend/native/radar_burst.c so that Go and Python produce identical results.
+// The centroid algorithm is a direct port of the finalize_pending_burst() of the
+// backend's former C burst processor (backend/native/radar_burst.c, removed Dec 2026).
 package burst
 
 import "math"

@@ -9,7 +9,6 @@ Field names use short keys (matching the codec tags) to minimise wire size.
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
 from typing import Optional
 
 import msgpack
@@ -169,19 +168,6 @@ def snapshot_req(req_id: int, scope: str) -> bytes:
 # ---------------------------------------------------------------------------
 # Message decoders — outbound (radar-core → Python)
 # ---------------------------------------------------------------------------
-
-def decode_burst_fired(d: dict) -> dict:
-    """Return the dict as-is; field access uses short keys."""
-    return d
-
-
-def decode_frame_ready(d: dict) -> dict:
-    return d
-
-
-def decode_health(d: dict) -> dict:
-    return d
-
 
 def dispatch(payload: bytes) -> dict:
     """Decode a raw payload and return as a dict.  Raises KeyError on unknown type."""
