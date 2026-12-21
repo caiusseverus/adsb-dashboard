@@ -67,8 +67,18 @@ const (
 	// close to it: a radar whose rate wanders splits by time into two periods.
 	famSplitSamePeriod = 0.001
 	famSplitSameSiteKM = 12.0
-	famFixSweepS       = 60.0 // how often silent aircraft are dropped
-	famMaxFixGapS      = 10.0 // fixes further apart than this are not interpolated
+	// A radar found among split-off bursts has its own leftovers searched
+	// once more. Within one search window II-7's 4.0035, 4.0090 and 4.0100 s
+	// radars are one family: the first fit places r22, its leftovers r60, and
+	// only r60's leftovers hold the third, 98 km from r60 (cap1-cap4, 20 Dec
+	// 2026). Their period is within famSplitSamePeriod of r60's, so at this
+	// depth only famSplitSameSiteKM tells a radar from its parent. Searching
+	// all codes of four captures this way added no fit at a new place but
+	// that radar; dropping the period test at depth 1 too added one far from
+	// any radar.
+	famMaxSplitDepth = 2
+	famFixSweepS     = 60.0 // how often silent aircraft are dropped
+	famMaxFixGapS    = 10.0 // fixes further apart than this are not interpolated
 )
 
 const unavailableFamilyWallRevision = ^uint64(0)
@@ -162,11 +172,14 @@ type familyJob struct {
 	kept          []famBurst    // the same bursts, for their reply gaps
 	strict        []int         // of obs, the strict members (sitefit.StrictMembers): the second try
 	rx            [2]float64
-	// split marks a family found among bursts split off a fitted radar; it is
-	// not split again, which bounds the work of one search. parent is where
-	// that radar was placed.
-	split  bool
-	parent [2]float64
+	// split marks a family found among bursts split off a fitted radar.
+	// depth counts the splits it came through (1 or 2): one found that way is
+	// split again only below famMaxSplitDepth, which bounds the work of one
+	// search. ancestors are where the radars it was split from were placed,
+	// the nearest last.
+	split     bool
+	depth     int
+	ancestors [][2]float64
 }
 
 // splitRecord says how a fitted family divided by phase at its site.
@@ -185,9 +198,18 @@ type splitRecord struct {
 	Found    []float64           `json:"found_periods_s,omitempty"` // families queued from the bursts split off
 }
 
-// sameAsParent reports a fit of bursts split off a radar that lands on that radar.
+// sameAsParent reports a fit of bursts split off a radar that lands on that
+// radar, or on a radar that one was split from.
 func sameAsParent(job familyJob, fit sitefit.Fit) bool {
-	return job.split && sitefit.DistanceKM(job.parent[0], job.parent[1], fit.Lat, fit.Lon) < famSplitSameSiteKM
+	if !job.split {
+		return false
+	}
+	for _, at := range job.ancestors {
+		if sitefit.DistanceKM(at[0], at[1], fit.Lat, fit.Lon) < famSplitSameSiteKM {
+			return true
+		}
+	}
+	return false
 }
 
 type familyShadow struct {
@@ -240,6 +262,7 @@ type familyRecord struct {
 	MedianAircraft int                `json:"median_aircraft"`
 	Seconds        float64            `json:"fit_seconds"`
 	FromSplit      bool               `json:"from_split,omitempty"`
+	SplitDepth     int                `json:"split_depth,omitempty"`
 	SameAsParent   bool               `json:"same_as_parent,omitempty"`
 	Split          *splitRecord       `json:"split,omitempty"`
 	Strict         *strictRecord      `json:"strict,omitempty"`
@@ -1151,7 +1174,7 @@ func (s *familyShadow) fit(job familyJob) {
 		Generation: job.generation,
 		At:         time.Now().UTC(), Kind: "family", IID: job.iid, PeriodS: job.period, Explained: job.explained,
 		Bursts: job.bursts, Sweeps: len(job.sweeps), SweepTurns: job.turns, MedianAircraft: aircraft[len(aircraft)/2],
-		FromSplit: job.split, Strict: strict, Result: result,
+		FromSplit: job.split, SplitDepth: job.depth, Strict: strict, Result: result,
 	}
 	if s.path != "" {
 		record.Evidence = summarizeFamilyFitEvidence(job.obs, job.sweeps, job.turns)
@@ -1180,7 +1203,7 @@ func (s *familyShadow) fit(job familyJob) {
 				result, record.Result = refit, refit
 				selected = phase
 			}
-			if !job.split && decision == usePhaseRefit {
+			if job.depth < famMaxSplitDepth && decision == usePhaseRefit {
 				record.Split.Found = s.searchSplitOff(job, split, refit.Fit)
 			}
 		}
@@ -1277,14 +1300,15 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 	}
 	var found []float64
 	for _, family := range sitefit.FindFamilies(bursts, famMaxFamilies) {
-		if math.Abs(family.PeriodS/split.PeriodS-1) < famSplitSamePeriod {
+		if job.depth == 0 && math.Abs(family.PeriodS/split.PeriodS-1) < famSplitSamePeriod {
 			continue // the placed radar again, from bursts near the edge of its phase
 		}
 		strict := sitefit.StrictMembers(bursts, family)
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
 			next.guarded, next.receiverEpoch = job.guarded, job.receiverEpoch
 			next.searchWindow = job.searchWindow
-			next.parent = [2]float64{placed.Lat, placed.Lon}
+			next.depth = job.depth + 1
+			next.ancestors = append(slices.Clone(job.ancestors), [2]float64{placed.Lat, placed.Lon})
 			if !s.recordFitInput(next) {
 				continue
 			}
