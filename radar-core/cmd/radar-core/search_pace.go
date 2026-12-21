@@ -33,14 +33,25 @@ const (
 // periods and how many tentative radars it has.
 type knownRadars struct {
 	periods   []float64
+	listed    []int64 // the listed radars' ids
 	tentative int
 	saved     []savedPattern // the listed radars' saved pulse patterns, for the spacing learner
 }
 
-// setKnown records the backend's radars on a code; nil forgets them.
+// setKnown records the backend's radars on a code; nil forgets them. A radar no
+// longer among them, such as one merged into another, loses its remembered pattern.
 func (s *familyShadow) setKnown(iid uint8, known *knownRadars) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if state := s.iids[iid]; state != nil {
+		var listed []int64
+		if known != nil {
+			listed = known.listed
+		}
+		if state.forgetUnlisted(listed) {
+			s.sorter.learn(iid, state.radars)
+		}
+	}
 	if known == nil {
 		delete(s.known, iid)
 		delete(s.settled, iid)

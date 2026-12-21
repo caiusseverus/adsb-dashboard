@@ -247,6 +247,82 @@ func TestARestartedWorkerKnowsItsRadarsFromTheirSavedPatterns(t *testing.T) {
 	}
 }
 
+// The backend merges two entries of one radar: the entry that goes must take its
+// pattern with it, or the two look alike and the code's bursts are never sorted.
+func TestARadarThatLeavesTheListTakesItsPatternWithIt(t *testing.T) {
+	radars := []famRadar{
+		{51.3, 11.7, 4.0, []float64{9.83, 19.66}},
+		{49.2, 8.4, 5.3, []float64{6.63, 6.82}},
+	}
+	base := time.Unix(1_800_000_000, 0)
+	var prints []*protocol.RadarFingerprint
+	before := newFamilyShadow("", "0", newBurstSorter("1"))
+	before.sendPrint = func(fp *protocol.RadarFingerprint) { prints = append(prints, fp) }
+	search(before, radars, base)
+	if len(prints) != 2 {
+		t.Fatalf("fixture: want two fingerprints, got %d", len(prints))
+	}
+
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	sorter := newBurstSorter("1")
+	s := newFamilyShadow(path, "1", sorter)
+	list := func(prints ...*protocol.RadarFingerprint) {
+		value := listWithPatterns(prints)
+		s.setKnown(7, knownFromList(value, parseRadarList(value)))
+	}
+	list(prints[0], prints[1], prints[0]) // the first radar is listed twice, as 100 and 102
+	search(s, radars, base.Add(time.Hour))
+	if got, ok := sorter.match(7, []float64{6630}); ok {
+		t.Fatalf("fixture: two entries of one radar must stop the sorting, matched %+v", got)
+	}
+
+	// Merged. The sorting comes back at once, not at the next search: a settled
+	// code's can be three hours away.
+	list(prints[0], prints[1])
+	sorted := func(when string) {
+		t.Helper()
+		for i, fp := range prints {
+			// Each radar's own gap: 9.83 ms or 6.63 ms, by its period.
+			gap := 9830.0
+			if math.Abs(fp.PeriodS-5.3) < 0.1 {
+				gap = 6630
+			}
+			if got, ok := sorter.match(7, []float64{gap}); !ok || got.track != int64(100+i) {
+				t.Errorf("%s: a burst of radar %d went to %+v", when, 100+i, got)
+			}
+		}
+	}
+	sorted("after the merge")
+	search(s, radars, base.Add(2*time.Hour))
+	sorted("after the next search")
+	log := readSpacingLog(t, path)
+	last := log[len(log)-1]
+	if last.LookAlike || len(last.Radars) != 2 || last.Radars[0].Ambiguous || last.Radars[1].Ambiguous {
+		t.Errorf("the merged entry is still remembered: %+v", last)
+	}
+}
+
+func TestOnlyNamedRadarsThatLeftTheListAreForgotten(t *testing.T) {
+	s := newFamilyShadow("", "0", newBurstSorter("1"))
+	unnamed := &spacingRadar{id: 1, period: 4, latest: steadyPattern(9.83)}
+	listed := &spacingRadar{id: 2, track: 11, period: 5, latest: steadyPattern(6.8)}
+	gone := &spacingRadar{id: 3, track: 22, period: 6, latest: steadyPattern(3.3)}
+	s.iids[7] = &familyIID{lastRadar: 3, radars: []*spacingRadar{unnamed, listed, gone}}
+
+	// 11 is listed without a readable pattern, and is still that radar.
+	value := map[string]interface{}{"radars": []interface{}{
+		map[string]interface{}{"id": int64(11), "period_s": 5.0, "lat": 50.0, "lon": 2.0, "source": "fits"},
+	}, "tentative": 0}
+	s.setKnown(7, knownFromList(value, parseRadarList(value)))
+	if got := s.iids[7].radars; len(got) != 2 || got[0] != unnamed || got[1] != listed {
+		t.Fatalf("want the unnamed and the listed radar kept, got %+v", got)
+	}
+	s.setKnown(7, nil)
+	if got := s.iids[7].radars; len(got) != 1 || got[0] != unnamed {
+		t.Fatalf("a cleared list names no radar, got %+v", got)
+	}
+}
+
 func TestLookAlikeRadarsAreNotSortedByPattern(t *testing.T) {
 	// Two radars of one make (IIDs 3 and 72): their patterns match about 0.82,
 	// alike enough to be the same radar, yet different enough for the bursts

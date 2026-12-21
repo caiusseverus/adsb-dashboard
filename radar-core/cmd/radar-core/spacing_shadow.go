@@ -280,6 +280,18 @@ func (st *familyIID) seed(saved []savedPattern, now time.Time) {
 	}
 }
 
+// forgetUnlisted drops the radars named after a backend radar that is not listed
+// any more, and says whether there were any. Kept, the pattern of an entry merged
+// into another would look like that one's and stop the code's bursts being sorted.
+// A radar still heard is remembered again, unnamed, by the next search.
+func (st *familyIID) forgetUnlisted(listed []int64) bool {
+	before := len(st.radars)
+	st.radars = slices.DeleteFunc(st.radars, func(r *spacingRadar) bool {
+		return r.track != 0 && !slices.Contains(listed, r.track)
+	})
+	return len(st.radars) < before
+}
+
 // associateFamilies marks both sides of a many-to-one collision. A family
 // matching multiple candidates is also ambiguous. Saved and latest patterns
 // can differ; neither may silently break a conflict in the other's favour.
