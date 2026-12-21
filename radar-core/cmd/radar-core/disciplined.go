@@ -273,6 +273,14 @@ func (m *disciplinedModel) beamOff(bearing, arrivalUS float64) float64 {
 	return r
 }
 
+// holdsBeam says whether a running model still holds its radar's beam though
+// it may not be usable: its fit window is full, and a burst came within
+// disciplinedGateDeg of it in the last disciplinedLoseS. Routing seeds such a
+// model only near its beam (seedOffBeam).
+func (m *disciplinedModel) holdsBeam(nowS float64) bool {
+	return m.on && len(m.fit) == disciplinedFitN && nowS-m.lastGoodS < disciplinedLoseS
+}
+
 // lose ends the model: it waits to start again.
 func (m *disciplinedModel) lose() {
 	m.on, m.waiting = false, true

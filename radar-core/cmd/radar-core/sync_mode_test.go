@@ -163,3 +163,72 @@ func TestAWaitingModelSaysWhyItIsNotUsable(t *testing.T) {
 		t.Fatalf("tight full fit: %q", got)
 	}
 }
+
+// A lane whose model still runs but is not usable is seeded only near its own
+// predicted beam; once its model has stopped it is seeded with every burst
+// again (cap1-cap4, 21 Dec 2026: such lanes were fed other radars' bursts
+// until they restarted).
+func TestARunningModelIsSeededOnlyNearItsBeam(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "disciplined")
+	e := playRadars(t, 900, true, false)
+	const icao = 0xB00002
+	lat, lon := 51.3, 1.6
+	e.positions.Update(icao, lat, lon, nil, float64(rcclock.Now().UnixNano())/1e9)
+	bearing := bearingDeg(laneMain.lat, laneMain.lon, lat, lon)
+	e.burstMu.Lock()
+	nowUS := lastArrivalUS(e)
+	lanes := e.equalLanes[7]
+	for _, lane := range lanes {
+		m := e.laneModel(lane)
+		if !m.on {
+			e.burstMu.Unlock()
+			t.Fatalf("radar %d: model should be running", lane.radar.id)
+		}
+		for i := range m.fit {
+			m.fit[i] = 2.5 // loose: running, not usable, not yet restarted
+		}
+	}
+	main := lanes[0]
+	if main.radar.id != 1 || e.laneUsableNow(main) {
+		e.burstMu.Unlock()
+		t.Fatalf("radar 1 should be first and not usable")
+	}
+	e.burstMu.Unlock()
+	periodUS := laneMain.periodS * 1e6
+	onBeamUS := 1000e6 + (math.Ceil((nowUS-1000e6)/periodUS)+1+bearing/360)*periodUS + burstLagUS(laneMain)
+	route := func(arrivalUS float64) burstRoute {
+		e.burstMu.Lock()
+		defer e.burstMu.Unlock()
+		return e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: icao, CentroidUS: arrivalUS, NReplies: 2}, 1)
+	}
+	fed := func(r burstRoute) bool {
+		for _, l := range r.lanes {
+			if l.RadarID == 1 {
+				return true
+			}
+		}
+		return false
+	}
+	if r := route(onBeamUS); r.how != "seeded" || !fed(r) {
+		t.Fatalf("a burst on radar 1's running beam should seed it: %+v", r)
+	}
+	if r := route(onBeamUS + periodUS + 90.0/360*periodUS); fed(r) {
+		t.Fatalf("a burst 90° off radar 1's running beam seeded it: %+v", r)
+	}
+	e.burstMu.Lock()
+	if e.equalCounts[main].seedOffBeam == 0 {
+		e.burstMu.Unlock()
+		t.Fatal("the refused burst is not counted")
+	}
+	e.laneModel(main).lastGoodS -= disciplinedLoseS
+	e.burstMu.Unlock()
+	if r := route(onBeamUS + 2*periodUS + 90.0/360*periodUS); r.how != "seeded" || !fed(r) {
+		t.Fatalf("with no burst near its beam for disciplinedLoseS, radar 1 should be seeded with every burst: %+v", r)
+	}
+	e.burstMu.Lock()
+	e.laneModel(main).lose()
+	e.burstMu.Unlock()
+	if r := route(onBeamUS + 3*periodUS + 90.0/360*periodUS); r.how != "seeded" || !fed(r) {
+		t.Fatalf("with its model stopped, radar 1 should be seeded with every burst: %+v", r)
+	}
+}
