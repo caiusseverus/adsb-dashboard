@@ -342,18 +342,6 @@ def _tar1090_path(filename: str):
     return _tar1090_dir() / filename
 
 
-def _tar1090_age(filename: str) -> float:
-    path = _tar1090_path(filename)
-    return time.time() - path.stat().st_mtime if path.exists() else float("inf")
-
-
-def _clean(value: object) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
-
-
 _SOURCE_LETTER = {"adsbx": "a", "tar1090": "t", "hexdb": "h", "callsign": "c", "hexdb_flag": "h"}
 
 

@@ -42,10 +42,9 @@ def test_a_failing_worker_queue_is_counted_not_raised():
 
 def test_the_mark_and_pin_copy_are_written_column_by_column(db):
     """Everything else the code-level model left in a row stays as stored."""
-    from radar.models import RadarIID
-
-    db.upsert_radar_iid(RadarIID(iid=44, period_s=4.8, fm_lat=51.2, fm_lon=-0.3, manual_lat=50.0,
-                                 manual_lon=1.0, manual_note="old"))
+    with db._connect() as conn:
+        conn.execute("""INSERT INTO radar_iids (iid, period_s, fm_lat, fm_lon, manual_lat, manual_lon, manual_note)
+                        VALUES (44, 4.8, 51.2, -0.3, 50.0, 1.0, 'old')""")
     db.set_radar_iid_unresolvable(44, "two radars overlap", 1000.0)
     db.set_radar_iid_pin(44, 50.5, 1.5, "moved", 1001.0)
     db.set_radar_iid_pin(45, 49.0, 2.0, "new", 1002.0)  # a code with no stored row yet

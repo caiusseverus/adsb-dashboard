@@ -121,7 +121,7 @@ func NewBuilderWithDiagnostics(iid uint8, captureDiagnostics bool) *Builder {
 // OnEvent processes one reply. It returns any bursts that fired as a result of
 // the gap check triggered by this arrival.
 //
-// Algorithm mirrors radar_burst_processor_process() in radar_burst.c:
+// Algorithm mirrors the former backend/native/radar_burst.c (removed Dec 2026):
 //  1. Fire active bursts whose deadline is before the new arrival.
 //  2. Append the new reply to the pending burst for this ICAO.
 func (b *Builder) OnEvent(arrivalUS float64, icao uint32, signalDBFS *float64, burstGapUS float64) []FiredBurst {

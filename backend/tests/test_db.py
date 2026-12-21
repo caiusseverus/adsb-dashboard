@@ -148,26 +148,6 @@ class TestCoalesceUpdate:
         assert row["type_code"] == "B738"
 
 
-class TestRadarLearningReset:
-    def test_clear_radar_learning_deletes_models(self, db):
-        with db._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO radar_iids
-                    (iid, status, period_s, last_updated, primary_support_count, secondary_support_count)
-                VALUES (?,?,?,?,?,?)
-                """,
-                (7, "SINGLE_RADAR", 4.0, datetime.now(timezone.utc).timestamp(), 8, 0),
-            )
-
-        deleted = db.clear_radar_learning()
-
-        assert deleted == {"radar_iids_deleted": 1, "frame_positions_deleted": 0}
-        with db._connect() as conn:
-            assert conn.execute("SELECT COUNT(*) FROM radar_iids").fetchone()[0] == 0
-            assert conn.execute("SELECT COUNT(*) FROM radar_frame_positions").fetchone()[0] == 0
-
-
 # ---------------------------------------------------------------------------
 # Ghost purge
 # ---------------------------------------------------------------------------
@@ -231,20 +211,6 @@ class TestPositionDecodeRate:
         assert round(row["adsb_pct"] + row["mlat_pct"] + row["no_pos_pct"], 1) == 100.0
 
 
-class TestForwardModelFields:
-    """Verify FM fields persist through DB upsert and reload cycle."""
-
-
-    def test_delete_radar_iid_learning_prevents_reload(self, db):
-        from radar.models import RadarIID
-
-        db.upsert_radar_iid(RadarIID(iid=44, fm_lat=51.2, fm_lon=-0.3))
-        deleted = db.delete_radar_iid_learning(44)
-
-        assert deleted["radar_iids_deleted"] == 1
-        assert db.load_radar_iids() == []
-
-
 class TestLockRetry:
     def test_write_visits_retries_transient_database_lock(self, db, monkeypatch):
         real_connect = db._connect
@@ -275,9 +241,7 @@ class TestLockRetry:
         rows = db.query_visits("AABBCC")
         assert len(rows) == 1
 
-    def test_upsert_radar_iid_retries_transient_database_lock(self, db, monkeypatch):
-        from radar.models import RadarIID
-
+    def test_radar_pin_write_retries_transient_database_lock(self, db, monkeypatch):
         real_connect = db._connect
         calls = {"count": 0}
 
@@ -296,19 +260,13 @@ class TestLockRetry:
 
         monkeypatch.setattr(db, "_connect", lambda: _LockingConnection() if calls["count"] == 0 else real_connect())
 
-        model = RadarIID(
-            iid=7,
-            status="SINGLE_RADAR",
-            period_s=4.0,
-            rpm=15.0,
-            last_updated=1000.0,
-        )
-        db.upsert_radar_iid(model)
+        db.set_radar_iid_pin(7, 50.5, 1.5, "pin", 1000.0)
 
         assert calls["count"] == 1
         rows = db.load_radar_iids()
         assert len(rows) == 1
         assert rows[0]["iid"] == 7
+
 
 class TestSignalSemantics:
     def test_query_scatter_returns_canonical_dbfs(self, db):
