@@ -1,6 +1,7 @@
 """The live locator and its routes, fed the worker's batches for a made-up sky."""
 import json
 import math
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -166,3 +167,36 @@ def test_routes(locator, monkeypatch):
     assert refused(get_localised_aircraft, "402000") == 404
     assert refused(get_localised_aircraft, "zz") == 422
     assert set_localise_mode(Mode(enabled=False), request)["state"] == "paused"
+
+
+def new_list(core, moved=None):
+    """A radar list update: the worker counts it in generation, then reports every beam again."""
+    beams = [{**asdict(b), "lat": b.lat + (0.1 if i == moved else 0)}
+             for i, (*_, b) in core.store.beams().items()]
+    core.store.ingest_batch({"version": 2, "receiver": "local", "session": "a", "epoch": 1, "generation": 2,
+                             "dropped": 0, "events": [], "beams_at_us": core.newest_us + 1, "beams": beams})
+
+
+def test_a_new_radar_list_keeps_the_evidence(locator):
+    before = locator.core.locate(HIDDEN, HEIGHT)
+    new_list(locator.core)
+    after = locator.core.locate(HIDDEN, HEIGHT)
+    assert (after.grade, after.lat, after.lon, after.range_radars) == ("good", before.lat, before.lon, 3)
+
+
+def test_a_moved_radar_loses_only_its_own_evidence(locator):
+    moved = next(iter(RADARS))
+    locator.core.locate(HIDDEN, HEIGHT)
+    new_list(locator.core, moved)
+    fix = locator.core.locate(HIDDEN, HEIGHT)
+    assert fix.range_radars == 2 and moved not in {e["radar_id"] for e in fix.evidence}
+    assert km((fix.lat, fix.lon), SKY[HIDDEN]) < 0.1
+
+
+def test_reports_a_little_out_of_order_keep_the_beam_history(locator):
+    store = locator.core.store
+    before = store.beams()
+    (*_, last) = before[1]
+    batch = {"version": 2, "receiver": "local", "session": "a", "epoch": 1, "generation": 1, "dropped": 0, "events": []}
+    store.ingest_batch({**batch, "beams_at_us": last.at_us - 9000, "beams": [asdict(last)]})
+    assert len(before[1]) == 40 and store.beams()[1] == before[1]

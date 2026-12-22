@@ -96,7 +96,7 @@ class LocatorCore:
 
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True) -> Fix:
         """The aircraft's place LAG_US ago. use_paths False leaves the ranges out, to compare."""
-        beams = self.store.beams()
+        beams, moved = self.store.beams(), self.store.moved()
         until = self._newest_us - LAG_US
         since = until - WINDOW_US
         with self._lock:
@@ -114,7 +114,7 @@ class LocatorCore:
                 while paths and paths[0].us < since:
                     paths.popleft()
                 self._paths[icao] = (until, paths)
-            paths = list(paths)
+            bearings, paths = ([e for e in kind if e.us >= moved.get(e.radar_id, 0)] for kind in (bearings, paths))
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
         return solve(bearings, paths, radars, self.receiver, height_km)
 
