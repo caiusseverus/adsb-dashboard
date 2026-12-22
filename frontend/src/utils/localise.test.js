@@ -1,0 +1,63 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  countGrades, describeMiss, describeReason, describeSources, describeState, errorEllipse, formatAge, formatError,
+  headingDeg, radarEvidence, sortAircraft, speedKt,
+} from './localise.js'
+
+const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
+
+test('placed aircraft come first, best first, then the most heard', () => {
+  const rows = [row('C', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2)]
+  assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'A', 'B', 'D', 'C'])
+  assert.deepEqual(countGrades(rows), { placed: 3, good: 2, trying: 2 })
+})
+
+test('states say what to do', () => {
+  assert.match(describeState({ state: 'unavailable', reason: 'not_configured' }), /LOCALISE_OBSERVATION_SOCKET/)
+  assert.equal(describeState({ state: 'running' }), null)
+  assert.equal(describeState(undefined), null)
+  assert.equal(describeReason('one_radar'), 'Direction from one radar only')
+})
+
+test('numbers keep to what they can support', () => {
+  assert.equal(formatError(0.04), 'under 100 m')
+  assert.equal(formatError(0.44), '400 m')
+  assert.equal(formatError(0.97), '1.0 km')
+  assert.equal(formatError(3.26), '3.3 km')
+  assert.equal(formatError(null), '—')
+  assert.equal(formatAge(12.4), '12 s')
+  assert.equal(formatAge(130), '2 min')
+  assert.equal(describeSources({ range_radars: 2, bearing_radars: 3 }), 'range from 2, bearing from 3')
+  assert.equal(describeSources({ range_radars: 0, bearing_radars: 0 }), '—')
+})
+
+test('the error ellipse points along its bearing', () => {
+  const points = errorEllipse({ lat: 0, lon: 0, error_km: 10, minor_km: 1, major_deg: 90 })
+  assert.ok(Math.abs(points[0][0]) < 1e-9 && Math.abs(points[0][1] * 111.195 - 10) < 1e-6)
+  assert.ok(Math.max(...points.map(p => p[0])) * 111.195 < 1.001)
+})
+
+test('motion', () => {
+  const place = { east_m_s: -100, north_m_s: 0 }
+  assert.equal(headingDeg(place), 270)
+  assert.equal(Math.round(speedKt(place)), 194)
+})
+
+test('evidence is one row per radar with its latest measurements', () => {
+  const detail = {
+    radars: [{ id: 1, code: 7 }, { id: 2, code: 4 }],
+    evidence: [
+      { kind: 'bearing', radar_id: 2, value: 10, miss: 1, agrees: true },
+      { kind: 'bearing', radar_id: 1, value: 20, miss: 2, agrees: true },
+      { kind: 'path', radar_id: 1, value: 200, miss: 0.04, agrees: true },
+      { kind: 'bearing', radar_id: 2, value: 11, miss: -3, agrees: false },
+    ],
+  }
+  const rows = radarEvidence(detail, radar => `II-${radar.code}`)
+  assert.deepEqual(rows.map(r => [r.name, r.passes, r.bearing.value]), [['II-7', 1, 20], ['II-4', 2, 11]])
+  assert.equal(describeMiss(rows[0].path, 'km'), '40 m off')
+  assert.equal(describeMiss(rows[1].bearing, 'deg'), '3.0° off')
+  assert.equal(describeMiss(rows[1].path, 'km'), '—')
+  assert.equal(describeMiss({ value: -10 }, 'deg'), '350°')
+})
