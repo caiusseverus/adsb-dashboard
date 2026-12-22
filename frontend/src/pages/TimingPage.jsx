@@ -1589,8 +1589,6 @@ export default function TimingPage({ onSelectIcao, receiver }) {
         <InterrogatorTimeline
           onHighlight={toggleIid}
           streamData={interrogators}
-          managedStream
-          windowS={interrogatorWindowS}
           paused={paused}
           excludeZero={excludeZero}
           highlight={highlight}
