@@ -1,19 +1,19 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import { createPollingStore } from '../hooks/pollingStore'
-import { SERIES } from '../utils/radarPosition'
+import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
 import { radarLabel } from '../utils/radarList'
 import { radarSpread } from '../utils/radarEllipses'
 import styles from './RadarListPanel.module.css'
 
-const symbols = { roll20: '●', roll100: '◆', geomed: '▲', kalman: '■', hourly: '★', qualityKalman: '⬟' }
+const symbols = { infoWeighted: '⬢', roll20: '●', roll100: '◆', geomed: '▲', kalman: '■', hourly: '★', qualityKalman: '⬟' }
 const inactive = { subscribe: () => () => {}, current: () => null }
 const latest = createPollingStore('/api/radar/positions', 60000, data => ({
   rows: new Map(data.positions.map(row => [row.id, row])),
 }), {})
 
 export function useMapPositions(method, trailId) {
-  const store = method === 'roll20' ? inactive : latest
+  const store = method === DEFAULT_METHOD ? inactive : latest
   const snapshot = useSyncExternalStore(store.subscribe, store.current)
   const trail = useMemo(() => trailId == null ? inactive : createPollingStore(
     `/api/radar/tracks/${trailId}/comparison?hours=0&recent=true`, 60000,
@@ -23,15 +23,9 @@ export function useMapPositions(method, trailId) {
   return useMemo(() => ({ ...snapshot, history }), [snapshot, history])
 }
 
-// Keep the live baseline even between database saves. A missing shadow
-// estimate must not move a marker to a pin or make that radar disappear.
-export function mapCentres(radar, rows) {
-  return { ...rows?.get(radar.id)?.positions, roll20: [radar.lat, radar.lon] }
-}
-
 export function mapPoints(radar, method, rows) {
   const centres = mapCentres(radar, rows)
-  return method === 'compare' ? Object.values(centres) : [centres[method] ?? centres.roll20]
+  return method === 'compare' ? Object.values(centres) : [methodPoint(radar, method, centres)]
 }
 
 export function drawComparison(layer, radar, centres, method, select, showFits, history, shown) {
@@ -64,7 +58,7 @@ export function drawComparison(layer, radar, centres, method, select, showFits, 
       }
       if (segments.length) L.polyline(segments, { color, weight: 2, interactive: false }).addTo(layer)
     }
-    if (key === 'roll20' || !compare) continue
+    if (key === DEFAULT_METHOD || !compare) continue
     const marker = L.marker(centres[key], {
       icon: L.divIcon({
         className: styles.methodMarker,
@@ -91,10 +85,10 @@ export function PositionControls({ method, setMethod, snapshot, shown, radars, s
         </select>
       </label>
       <span>Display only · pins and timing unchanged</span>
-      {method !== 'roll20' && <>
-        {snapshot.failed ? <span role="status">Estimates unavailable · {snapshot.rows ? 'showing last download' : 'using rolling 20'}</span>
+      {method !== DEFAULT_METHOD && <>
+        {snapshot.failed ? <span role="status">Estimates unavailable · {snapshot.rows ? 'showing last download' : 'showing the default place'}</span>
           : !snapshot.rows ? <span role="status">Loading estimates…</span>
-            : missing > 0 && <span>{missing} confirmed without estimates · rolling 20 only</span>}
+            : missing > 0 && <span>{missing} confirmed without estimates · recent fits only</span>}
         {shown && <button type="button" onClick={() => zoom([...mapPoints(shown, method, snapshot.rows),
           ...(shown.pin ? [[shown.pin.lat, shown.pin.lon]] : [])])}>Zoom to estimates</button>}
         {shown && <label><input type="checkbox" checked={showFits} onChange={e => setShowFits(e.target.checked)} /> Recent fits</label>}
@@ -112,7 +106,7 @@ export function PositionControls({ method, setMethod, snapshot, shown, radars, s
           <span>○ Pin</span>
           {shown ? <span>{radarLabel(shown)} · IID {shown.iid} · track {shown.id} · {row
             ? `${row.n} recorded fits · ${new Date(row.ts * 1000).toLocaleString()}`
-            : 'rolling 20 only'}</span> : <span>Select a radar for details</span>}
+            : 'recent fits only'}</span> : <span>Select a radar for details</span>}
         </div>
       </>}
     </div>

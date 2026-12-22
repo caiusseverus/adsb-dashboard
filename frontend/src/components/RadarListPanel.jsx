@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
-import { SERIES } from '../utils/radarPosition'
-import { drawComparison, mapCentres, mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
+import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
+import { drawComparison, mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
 import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
@@ -274,14 +274,14 @@ function RadarMap({ radars, shown, method, snapshot, showFits, selectedIid, focu
     for (const radar of [...radars, ...tentative]) {
       const selected = radar.iid === selectedIid
       const centres = mapCentres(radar, snapshot.rows)
-      const key = method === 'compare' ? 'roll20' : method
+      const key = method === 'compare' ? DEFAULT_METHOD : method
       const missing = !centres[key]
-      const point = centres[key] ?? centres.roll20
-      const colour = method === 'roll20' ? (selected ? SELECTED_COLOUR : RADAR_COLOUR)
+      const point = methodPoint(radar, key, centres)
+      const colour = method === DEFAULT_METHOD ? (selected ? SELECTED_COLOUR : RADAR_COLOUR)
         : missing ? '#9baab9' : SERIES.find(([id]) => id === key)[2]
       const dashed = !radar.confirmed
       const open = shown && radar.id === shown.id
-      if (method !== 'roll20') drawComparison(layerRef.current, radar, centres, method, select, showFits, snapshot.history, open)
+      if (method !== DEFAULT_METHOD) drawComparison(layerRef.current, radar, centres, method, select, showFits, snapshot.history, open)
       L.circleMarker(point, {
         radius: selected ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: dashed ? 0.1 : 0.35,
         dashArray: dashed ? '3 3' : null,
@@ -389,12 +389,12 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
   const [detailId, setDetailId] = useState(null)
-  const [selectedMethod, setMethod] = useState('roll20')
+  const [selectedMethod, setMethod] = useState(DEFAULT_METHOD)
   const [showFits, setShowFits] = useState(false)
   const [trails, setTrails] = useState(false)
-  const method = editingId == null ? selectedMethod : 'roll20'
+  const method = editingId == null ? selectedMethod : DEFAULT_METHOD
   const shown = detailId == null ? null : radars?.find(radar => radar.id === detailId)
-  const snapshot = useMapPositions(method, trails && method !== 'roll20' ? shown?.id : null)
+  const snapshot = useMapPositions(method, trails && method !== DEFAULT_METHOD ? shown?.id : null)
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
@@ -641,8 +641,8 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                   <th>State</th>
                   <th>Period</th>
                   <th title="This radar's own sync">Sync</th>
-                  <th title="The median of its recent fits. A manual pin stays authoritative even if the fits disagree">Fitted place</th>
-                  <th title="Half of the recent fits lie within this distance of the fitted place">Spread</th>
+                  <th title="The centre of all its fits, each weighted by how well it resolves the place. A radar with too few recorded fits shows the median of its recent ones. A manual pin stays authoritative even if the fits disagree">Fitted place</th>
+                  <th title="Half of the recent fits lie within this distance of their own median">Spread</th>
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>

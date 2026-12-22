@@ -276,6 +276,13 @@ TERRAIN_ENABLED: bool = os.getenv("TERRAIN_ENABLED", "true").lower() not in ("fa
 # ---------------------------------------------------------------------------
 # radar-core Go service integration
 # ---------------------------------------------------------------------------
+# RADAR_PLACE_METHOD: where a radar's fits put it, on the page and, without a pin, for the worker.
+# "all_fits" is the information-weighted centre of all its fits; "recent_fits" the median of its
+# newest 20, used until December 2026.
+RADAR_PLACE_METHOD: str = os.getenv("RADAR_PLACE_METHOD", "all_fits").strip().lower()
+if RADAR_PLACE_METHOD not in ("all_fits", "recent_fits"):
+    raise ValueError(f"RADAR_PLACE_METHOD must be all_fits or recent_fits, not {RADAR_PLACE_METHOD!r}")
+
 # RADAR_CORE_ENABLED: enable the production radar frame/localisation service.
 # radar-core is the sole live frame/FM owner; disabling it leaves radar
 # localisation unavailable rather than activating a Python fallback.
