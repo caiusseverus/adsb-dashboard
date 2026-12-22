@@ -2,8 +2,8 @@
 
 This scores recorded candidate decisions against independent synthetic truth
 or consented civilian ADS-B. It has no network, receiver, database, worker
-control, live UI, estimator, or deployment path. The existing Stage 3
-localiser stays off. The checked-in fixture uses hand-constructed candidate
+control, live UI, estimator, or deployment path. The old Stage 3
+localiser has been removed. The checked-in fixture uses hand-constructed candidate
 answers; it tests the scoring contract, not candidate accuracy, radar
 coverage, or Pi performance.
 
@@ -121,9 +121,9 @@ path just by deleting a position column. At base `cc3d1ff`:
   (`sorted`) may provide a coordinate-free attribution candidate; ambiguous
   or missing candidates must stay in the denominator. An observed assignment
   from a normal all-position replay is not a valid blind assignment.
-- The legacy `backend/radar/aircraft_localiser.py` uses truth position for
+- The old Stage 3 localiser (removed; see git history) used truth position for
   propagation correction, target motion for bearing adjustment, position age
-  for weights, and code-level/training calibration. Leave those paths off.
+  for weights, and code-level/training calibration. Do not bring those paths back.
   `BURST_FIRED`, `FRAME_READY`, and Python timing events can already contain
   position, range/bearing, or attribution derived from it; RadarTiming
   excludes unassigned bursts. Do not use that output as the raw blind

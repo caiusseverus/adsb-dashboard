@@ -760,6 +760,8 @@ class StatsDB:
                     place_history TEXT
                 );
 
+                -- Kept for its stored rows; nothing reads or writes it since the old aircraft
+                -- localiser was removed (22 Dec 2026).
                 CREATE TABLE IF NOT EXISTS radar_bearing_calibration (
                     iid                 INTEGER PRIMARY KEY,
                     bearing_offset_deg  REAL    NOT NULL,
@@ -4217,14 +4219,6 @@ class StatsDB:
             rows = conn.execute("SELECT * FROM radar_iids").fetchall()
         return [dict(r) for r in rows]
 
-    # ------------------------------------------------------------------
-    # Stage 3 — radar bearing calibration
-    # ------------------------------------------------------------------
-
-    def upsert_radar_bearing_calibration(self, cal) -> None:
-        """Write or update one RadarBearingCalibration row."""
-        self.upsert_radar_bearing_calibrations([cal])
-
     _RADAR_TRACK_COLUMNS = (
         "iid", "number", "period_s", "lat", "lon", "spread_km", "fits", "first_seen", "last_seen", "recent_fits",
         "pin_lat", "pin_lon", "pin_note", "fingerprint", "pattern", "place_history",
@@ -4299,48 +4293,6 @@ class StatsDB:
     def load_radar_tracks(self) -> list[dict]:
         with self._connect() as conn:
             return [dict(row) for row in conn.execute("SELECT * FROM radar_tracks ORDER BY id")]
-
-    def upsert_radar_bearing_calibrations(self, cals) -> None:
-        """Write or update multiple RadarBearingCalibration rows in one transaction."""
-        if not cals:
-            return
-        def _write() -> None:
-            with self._connect() as conn:
-                conn.executemany("""
-                    INSERT INTO radar_bearing_calibration
-                        (iid, bearing_offset_deg, effective_delay_us,
-                         bearing_sigma_deg, n_samples, quality, last_calibrated_ts)
-                    VALUES (?,?,?,?,?,?,?)
-                    ON CONFLICT(iid) DO UPDATE SET
-                        bearing_offset_deg = excluded.bearing_offset_deg,
-                        effective_delay_us = excluded.effective_delay_us,
-                        bearing_sigma_deg  = excluded.bearing_sigma_deg,
-                        n_samples          = excluded.n_samples,
-                        quality            = excluded.quality,
-                        last_calibrated_ts = excluded.last_calibrated_ts
-                """, [
-                    (c.iid, c.bearing_offset_deg, c.effective_delay_us,
-                     c.bearing_sigma_deg, c.n_samples, c.quality, c.last_calibrated_ts)
-                    for c in cals
-                ])
-        self._run_with_lock_retry("upsert_radar_bearing_calibrations", _write)
-
-    def load_radar_bearing_calibrations(self) -> list[dict]:
-        """Load all persisted Stage 3 radar bearing calibration rows."""
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM radar_bearing_calibration"
-            ).fetchall()
-        return [dict(r) for r in rows]
-
-    def clear_radar_bearing_calibrations(self) -> int:
-        """Delete all Stage 3 bearing calibration rows. Returns deleted count."""
-        with self._connect() as conn:
-            n = conn.execute(
-                "SELECT COUNT(*) FROM radar_bearing_calibration"
-            ).fetchone()[0]
-            conn.execute("DELETE FROM radar_bearing_calibration")
-        return int(n)
 
 
 # Module-level singleton
