@@ -22,7 +22,6 @@ from uuid import uuid4
 import config
 import enrichment as _enrichment
 from radar import fit_comparison
-from radar.survey_accounting import ensure_survey_schema
 from signal_utils import raw_signal_to_dbfs
 
 log = logging.getLogger(__name__)
@@ -845,7 +844,6 @@ class StatsDB:
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS radar_events_ts ON radar_events(ts)")
             conn.execute("CREATE INDEX IF NOT EXISTS radar_events_radar ON radar_events(radar_id, ts)")
-            ensure_survey_schema(conn)
 
     # ------------------------------------------------------------------
     # Write path (called every minute via asyncio.to_thread)
