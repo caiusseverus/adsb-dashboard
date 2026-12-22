@@ -18,6 +18,7 @@ import logging
 import math
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from statistics import median
@@ -87,6 +88,15 @@ _SAME_PIN_KM = 0.1
 # into two entries (.docs/development/ii7_arleuf_two_speeds_2026-12-20.md). Two entries of one code, one pulse
 # spacing and one place whose periods are this close are one radar at two speeds (the "speed" join).
 _SPEED_APART = 0.02
+# A radar can change its code: Ulm went from SI-54 to SI-23 in the Ferrara recording (21 Dec 2026), its
+# turn, beam and pulse spacing (9.036 and 9.038 ms) unbroken. See RadarTracks.follow_code_changes. The beam
+# itself is not compared: the new code's radar takes most of an hour to be found, and a beam projected
+# 30 min ahead is typically 6-16 deg out, 60 min 17-33 deg. One pair in 30 of radars on different codes
+# agrees in pulse spacing by chance, so it counts only with the place, the period and the hand-over.
+_CODE_PERIOD = 0.002          # fitted periods this close are one radar's
+_CODE_OVERLAP_S = 1800.0      # the old code's last fit can be this much after the new one's first: fits use the last 30 min
+_CODE_QUIET_S = 3600.0        # the old code has had no fit for this long
+_CODE_QUIET_GAPS = 6.0        # and for this many of its usual gaps between fits
 
 
 def _pattern(message: dict) -> dict | None:
@@ -604,6 +614,7 @@ class RadarTracks:
         self._dropped: set[int] = set()
         self._held_prints: dict[int, list[dict]] = {}  # by code, for radars not listed yet
         self._pairs: dict[tuple[int, int], _PairBeams] = {}  # by radar ids, lower first; see merge_splits
+        self._no_sync_since: dict[int, float] = {}  # by radar id, while it has no usable sync; see follow_code_changes
 
     def load(self, rows: list[dict]) -> None:
         with self._lock:
@@ -1037,6 +1048,70 @@ class RadarTracks:
         if _distance_km(*a.site, *b.site) < max(a.join_km, b.join_km):
             return "speed"
         return None
+
+    def follow_code_changes(self, now: float) -> list[dict]:
+        """Move a radar to the code it has changed to; call once a minute.
+
+        A confirmed radar on one code (old) and one on another (new) are one radar that changed code when
+        - their places are within _SAME_SITE_KM, their periods within _CODE_PERIOD, both have a pulse
+          spacing and the two agree, and their pins, if both have one, mark one place;
+        - the new one's first fit came as the old one's fits ended (_CODE_OVERLAP_S) or later;
+        - the old one is silent (``_silent``): a radar whose replies are only copied to another code,
+          or that uses two codes at once, is not.
+        Nothing moves if either could pair with another radar as well, or is a copy (``_ghosts``): two
+        copies of one radar, one after the other, look like a change. The new one may look like a copy
+        of the old one, as it does on a code one bit away; the old one's silence shows it is not.
+        The old entry is kept, with its id, pin and history, and takes the new one's code, number and
+        fits; the new entry leaves the list. A change back is followed the same way.
+        Returns one record per change.
+        """
+        with self._lock:
+            tracks = [t for t in self._tracks if t.id is not None and t.confirmed]
+            self._no_sync_since = {
+                t.id: self._no_sync_since.get(t.id, now) for t in tracks
+                if not (sync := t.current_sync(now)) or not sync["usable"]
+            }
+            known = [(t, t.site, t.fit_period_s) for t in tracks if t.fingerprint is not None]
+            pairs = [
+                (old, new)
+                for old, old_site, old_period in known if self._silent(old, now)
+                for new, new_site, new_period in known
+                if old.iid != new.iid and new.first_seen >= old.last_seen - _CODE_OVERLAP_S
+                and new.last_seen > old.last_seen
+                and abs(old_period / new_period - 1) < _CODE_PERIOD
+                and _spacings_agree(old, new) and not _pins_differ(old, new)
+                and _distance_km(*old_site, *new_site) < _SAME_SITE_KM
+            ]
+            if not pairs:
+                return []
+            ghosts = _ghosts([{**t.to_row(include_place_history=False), "confirmed": True} for t in tracks])
+            pairs = [
+                (old, new) for old, new in pairs
+                if old.id not in ghosts and (new.id not in ghosts or ghosts[new.id]["id"] == old.id)
+            ]
+            seen = Counter(t.id for pair in pairs for t in pair)
+            return [self._change_code(old, new, now) for old, new in pairs if seen[old.id] == seen[new.id] == 1]
+
+    def _silent(self, track: RadarTrack, now: float) -> bool:
+        """No fit for _CODE_QUIET_S and _CODE_QUIET_GAPS of its usual gaps, and no usable sync for _SAME_BEAM_S."""
+        since = self._no_sync_since.get(track.id)
+        if since is None or now - since < _SAME_BEAM_S:
+            return False
+        gaps = [b.ts - a.ts for a, b in zip(track.recent, track.recent[1:])]
+        usual = median(gaps) if gaps else 0.0
+        return now - track.last_seen >= max(_CODE_QUIET_S, _CODE_QUIET_GAPS * usual)
+
+    def _change_code(self, old: RadarTrack, new: RadarTrack, now: float) -> dict:
+        record = {
+            "ts": now, "radar": old.id, "from_iid": old.iid, "from_number": old.number, "last_fit_before": old.last_seen,
+            "iid": new.iid, "number": new.number, "first_fit": new.first_seen,
+            "gone": new.id, "gone_fits": new.fits, "km": _distance_km(*old.site, *new.site),
+        }
+        self._merge(old, new, "code", now)
+        old.iid, old.number, old.sync = new.iid, new.number, None
+        # What was seen of its beam against others was on the old code.
+        self._pairs = {k: v for k, v in self._pairs.items() if old.id not in k}
+        return record
 
     def _merge(self, keep: RadarTrack, gone: RadarTrack, how: str, now: float) -> dict:
         record = {

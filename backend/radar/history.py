@@ -9,6 +9,8 @@ so a week of history reads in a minute:
 - ``dropped``: a radar leaves the list;
 - ``merged``: a radar leaves the list because it was one radar with another (``RadarTracks.merge_splits``):
   which, how it was told (``beam`` or ``site``), how far apart their places were and how many fits moved;
+- ``code_changed``: a radar changed the code it uses (``RadarTracks.follow_code_changes``): the code and number
+  it had, its last fit there and its first on the new code. The entry the new code had for it leaves the list;
 - ``pin``: its pin is set, moved, renamed or cleared (old and new, and how the fits sit against the new pin);
 - ``fits_left_pin`` / ``fits_back_on_pin``: with the pin unchanged, its fits move clear of the pin, or come back
   within the pin check's distance after being clear. Fits that stop being clear only because their spread
@@ -107,6 +109,15 @@ class RadarHistory:
             self._merged.add(m["gone"])
             self._unsaved.append(self._event(m["ts"], "merged", m["gone"], m["iid"], m["gone_number"], {
                 "into": m["kept"], "into_number": m["kept_number"], "how": m["how"], "km": m["km"], "fits": m["gone_fits"],
+            }))
+
+    def code_changed(self, changes: list[dict]) -> None:
+        """Record radars that changed code (``RadarTracks.follow_code_changes``), before the next ``observe``."""
+        for c in changes:
+            self._merged.add(c["gone"])
+            self._unsaved.append(self._event(c["ts"], "code_changed", c["radar"], c["iid"], c["number"], {
+                "from_iid": c["from_iid"], "from_number": c["from_number"], "km": c["km"],
+                "last_fit_before": c["last_fit_before"], "first_fit": c["first_fit"], "joined": c["gone"], "fits": c["gone_fits"],
             }))
 
     def saved(self, count: int) -> None:
