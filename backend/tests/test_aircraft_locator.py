@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 import config
-from radar.aircraft_locator import FORGET_S, AircraftLocator
+from radar.aircraft_locator import FORGET_S, MLAT_LATE_S, AircraftLocator
 from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
 from radar.locate_api import Mode, get_localise, get_localised_aircraft, set_localise_mode
 
@@ -126,7 +126,7 @@ def test_a_place_is_compared_with_mlat_once_mlat_has_passed_it(locator, monkeypa
     ago = clock[0] - row["place"]["ts"]
     locator.cycle()
     known = locator.aircraft()[0]["trail"][0]["known"]
-    assert known["lat"] == pytest.approx(lat - 0.01 + 0.04 * (12 - ago) / 12, abs=1e-6)
+    assert known["lat"] == pytest.approx(lat - 0.01 + 0.04 * (12 + MLAT_LATE_S - ago) / 12, abs=1e-6)
     assert known["source"] == "mlat" and known["off_km"] == pytest.approx(
         km((row["place"]["lat"], row["place"]["lon"]), (known["lat"], known["lon"])))
     locator.cycle()
