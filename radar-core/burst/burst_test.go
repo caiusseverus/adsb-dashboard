@@ -313,3 +313,22 @@ func TestReplyGapsOnlyWhenEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestBuilderFirstArrivalComesWithTheGaps(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		b := burst.NewBuilderWithDiagnostics(4, false)
+		if on {
+			b.EnableReplyGaps()
+		}
+		b.OnEvent(10, 0xAA, nil, burstGapUS)
+		b.OnEvent(5010, 0xAA, nil, burstGapUS)
+		fired := b.ExpireThrough(1e9)
+		want := 0.0
+		if on {
+			want = 10
+		}
+		if len(fired) != 1 || fired[0].FirstArrivalUS != want || (len(fired[0].ReplyGapsUS) == 1) != on {
+			t.Fatalf("gaps %v: %+v", on, fired)
+		}
+	}
+}

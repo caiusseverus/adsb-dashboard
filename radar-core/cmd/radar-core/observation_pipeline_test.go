@@ -100,6 +100,9 @@ func TestObservationSnapshotAndReset(t *testing.T) {
 	if !reflect.DeepEqual(before, *sync) {
 		t.Fatal("observation mutated sync")
 	}
+	if beams := (<-stream.queue).beams; len(beams) != 1 || beams[0].RadarID != 9 {
+		t.Fatalf("beams: %+v", beams)
+	}
 	got := (<-stream.queue).event
 	if got.Reason != "used" || got.Bearing == nil || math.Abs(*got.Bearing-80) > 1e-6 {
 		t.Fatalf("%+v", got)
@@ -168,7 +171,73 @@ func TestObservationSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b observationBatch
-	if err := json.Unmarshal(buf[:n], &b); err != nil || b.Version != 1 || len(b.Events) != 1 || b.Events[0].Reason != "unlisted" {
+	if err := json.Unmarshal(buf[:n], &b); err != nil || b.Version != observationVersion || len(b.Events) != 1 || b.Events[0].Reason != "unlisted" {
 		t.Fatalf("bad batch %s", buf[:n])
+	}
+}
+
+// In the disciplined mode the stream reads the model that routes, not the
+// lane's sync, and says where every usable radar's beam is.
+func TestObservationsFollowTheRoutingModel(t *testing.T) {
+	t.Setenv("RADAR_CORE_SYNC_MODE", "disciplined")
+	e := newEngine()
+	defer e.writer.Close()
+	stream := newObservationStream()
+	e.observations = stream
+	e.radarLists[7] = []listedRadar{
+		{id: 9, periodS: 4, lat: 52, lon: 1, pinned: true, beamDeg: 3.5, pattern: steadyPattern(9.83)},
+		{id: 11, periodS: 5, lat: 51, lon: 2, pattern: steadyPattern(6.8)},
+	}
+	e.reconcileEqualLanes(7)
+	lane := e.equalLanes[7][0]
+	f := observationBurstAt(2)
+	f.FirstArrivalUS = f.CentroidUS - 9830
+	if got := stream.decide(e, observationBurstAt(1)); got.Usable || got.Reason != modelWaiting {
+		t.Fatalf("no model yet: %+v", got)
+	}
+	m := e.laneModel(lane)
+	m.start(1, 350, 4)
+	m.fromSync = true
+	e.latestArrivalUS = 2e6
+	stream.capture(e, f)
+	report := <-stream.queue
+	if len(report.beams) != 1 || report.beamsAtUS != f.CentroidUS {
+		t.Fatalf("beams: %+v", report)
+	}
+	b := report.beams[0]
+	if b.RadarID != 9 || b.Code != 7 || !b.Pinned || b.PeriodS != 4 || b.EpochUS != 1e6 || b.Offset != 350 || b.BeamDeg != 3.5 {
+		t.Fatalf("beam: %+v", b)
+	}
+	got := (<-stream.queue).event
+	if !got.Usable || got.PhaseSource != "disciplined" || got.Bearing == nil || math.Abs(*got.Bearing-80) > 1e-6 || got.First != f.FirstArrivalUS {
+		t.Fatalf("event: %+v", got)
+	}
+	stream.capture(e, observationBurstAt(2.5))
+	if len(stream.queue) != 1 {
+		t.Fatal("beams went out twice within a second")
+	}
+}
+
+func TestObservationBeamsShareTheWire(t *testing.T) {
+	s := newObservationStream()
+	s.queue <- queuedObservation{epoch: 1, generation: 1, event: observationEvent{Seq: 1}}
+	s.queue <- queuedObservation{epoch: 1, generation: 1, beams: []observationBeam{{RadarID: 9}}, beamsAtUS: 5}
+	s.queue <- queuedObservation{epoch: 1, generation: 1, event: observationEvent{Seq: 2}}
+	var got []observationBatch
+	stop := make(chan struct{})
+	s.deliver(stop, func(data []byte) error {
+		var b observationBatch
+		if err := json.Unmarshal(data, &b); err != nil {
+			return err
+		}
+		got = append(got, b)
+		if len(got) == 3 {
+			close(stop)
+		}
+		return nil
+	})
+	if len(got) != 3 || len(got[0].Events) != 1 || len(got[1].Events) != 0 || got[1].Beams[0].RadarID != 9 || got[1].BeamsAt != 5 ||
+		len(got[2].Events) != 1 || len(got[2].Beams) != 0 {
+		t.Fatalf("%+v", got)
 	}
 }

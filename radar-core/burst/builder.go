@@ -24,6 +24,7 @@ type FiredBurst struct {
 	PeakAmplitude      *float64
 	FiredAt            time.Time
 	ReplyGapsUS        []float64 `json:"-"` // only when EnableReplyGaps is set
+	FirstArrivalUS     float64   `json:"-"` // the first reply's arrival, which ReplyGapsUS counts from; set with it
 }
 
 // pendingBurst tracks in-flight replies for one (IID, ICAO) pair.
@@ -80,7 +81,8 @@ type Builder struct {
 	captureReplyGaps   bool
 }
 
-// EnableReplyGaps puts the time between successive replies on fired bursts.
+// EnableReplyGaps puts the first reply's arrival and the time between
+// successive replies on fired bursts.
 // Configure it before feeding the builder.
 func (b *Builder) EnableReplyGaps() { b.captureReplyGaps = true }
 
@@ -186,6 +188,9 @@ func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
 		SpanUS:             summary.SpanUS,
 		PeakAmplitude:      summary.PeakAmplitude,
 		FiredAt:            firedAt,
+	}
+	if b.captureReplyGaps {
+		result.FirstArrivalUS = pb.replies[0].ArrivalUS
 	}
 	if b.captureReplyGaps && len(pb.replies) > 1 {
 		result.ReplyGapsUS = make([]float64, len(pb.replies)-1)
