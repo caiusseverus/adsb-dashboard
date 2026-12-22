@@ -22,9 +22,9 @@ const REASONS = {
 
 const WHY = {
   never_positioned: 'Has sent no position',
-  stale_adsb: 'Stopped sending its position',
-  intermittent_mlat: 'MLAT position lost',
-  position_unavailable: 'Position not trusted',
+  stale_adsb: 'Stopped sending its position over 5 minutes ago',
+  mlat: 'Sends no position; MLAT has one',
+  intermittent_mlat: 'Sends no position; MLAT lost it',
 }
 
 const UNAVAILABLE = {

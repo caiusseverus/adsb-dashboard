@@ -20,7 +20,7 @@ from statistics import quantiles
 
 from .aircraft_ranging import PositionLog, ReplyLog, beam_at, ecef, path_lengths
 from .aircraft_solver import BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Fix, Hint, Radar, path_outline, ray, solve
-from .localise_observations import ObservationStore
+from .localise_observations import Freshness, ObservationStore
 
 log = logging.getLogger(__name__)
 
@@ -125,16 +125,17 @@ class LocatorCore:
 
 
 EVERY_S = 5.0
-MAX_TARGETS, MAX_CHECKS = 20, 5
+MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
 FORGET_S = 120            # an aircraft unheard this long leaves the list
 TRAIL = 60
 CHECKS_KEPT_S = 3600
+ADSB_S = Freshness().adsb_s
 FT_KM = 0.3048e-3
 
 
 class AircraftLocator:
-    """Every EVERY_S, places aircraft without a position, and a few that send one to see how far off it is."""
+    """Every EVERY_S, places aircraft without ADS-B, and one that sends it to see how far off the place is."""
 
     def __init__(self, aircraft, receiver: tuple[float, float]):
         self.core = LocatorCore(receiver)
@@ -143,6 +144,7 @@ class AircraftLocator:
         self._rows: dict[int, dict] = {}
         self._checks = deque()            # (monotonic, icao, grade, error km or None, estimate km or None)
         self._checked: dict[int, float] = {}
+        self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self._cycle = {}
         self._enabled = True
         self._stop = threading.Event()
@@ -198,6 +200,7 @@ class AircraftLocator:
             while self._checks and now - self._checks[0][0] > CHECKS_KEPT_S:
                 self._checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
+            self._adsb = {i: t for i, t in self._adsb.items() if now - t < ADSB_S}
 
     def _solve_all(self, began: float, now: float) -> None:
         heard = self.core.heard()
@@ -205,15 +208,18 @@ class AircraftLocator:
         targets, checks = [], []
         for icao in heard:
             if self.core.position(icao, at) is not None:
+                self._adsb[icao] = now
                 checks.append(icao)
                 continue
             aircraft = self._aircraft.get_aircraft_live(f"{icao:06X}")
             what = self.core.store.target(icao, aircraft)
-            if what.eligible:
+            if what.reason == "fresh_adsb":
+                self._adsb[icao] = now - (aircraft.get("last_pos_age") or 0)
+            if what.eligible and now - self._adsb.get(icao, -math.inf) >= ADSB_S:
                 targets.append((icao, aircraft, what))
             else:
                 with self._lock:
-                    self._rows.pop(icao, None)  # it has a position after all
+                    self._rows.pop(icao, None)  # it sends ADS-B after all
         # Longest unsolved first, so all get a turn when there are too many.
         targets.sort(key=lambda t: self._rows.get(t[0], {}).get("solved", -math.inf))
         checks.sort(key=lambda i: self._checked.get(i, -math.inf))

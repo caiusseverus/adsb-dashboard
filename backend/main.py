@@ -1388,7 +1388,7 @@ def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float
     return False
 
 
-_aircraft_locator = None  # places aircraft without a position; None unless LOCALISE_OBSERVATION_SOCKET is set
+_aircraft_locator = None  # places aircraft without ADS-B; None unless LOCALISE_OBSERVATION_SOCKET is set
 
 
 def _position_basis(meta: dict) -> tuple:
