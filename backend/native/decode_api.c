@@ -99,6 +99,7 @@ void decode_init(void) {
     next_rotation = 0;
     modesChecksumInit(1);   /* build CRC tables; 1 = include 1-bit-fix table */
     icaoFilterInit();
+    modeACInit();           /* altitudes in 100 ft (Gillham) code; without it they all read 0 ft */
 }
 
 void decode_cleanup(void) {
