@@ -261,3 +261,14 @@ def test_a_code_change_is_recorded_on_the_radar_kept_and_the_other_entry_is_not_
     assert [(e["kind"], e["radar_id"], e["iid"], e["number"]) for e in events] == [("code_changed", 1, 3, 4)]
     assert events[0]["detail"] == {"from_iid": 9, "from_number": 3, "km": 1.2, "last_fit_before": 500.0,
                                    "first_fit": 900.0, "joined": 2, "fits": 5}
+
+
+def test_a_code_change_takes_the_quiet_state_of_the_entry_it_joins():
+    """A radar long quiet on its old code was heard on the new one: it did not start fitting again."""
+    old, fresh, stale = T0 - 8 * QUIET_S, T0 - 600, T0 - 2 * QUIET_S
+    change = {"ts": T0 + 60, "radar": 1, "from_iid": 9, "from_number": 3, "last_fit_before": old,
+              "iid": 3, "number": 4, "first_fit": old + 3600, "gone": 2, "gone_fits": 5, "km": 1.2}
+    for joined_last_seen in (fresh, stale):  # the new code's entry still fits, or has gone quiet as well
+        history, _ = started([row(1, iid=9, number=3, last_seen=old), row(2, iid=3, number=4, last_seen=joined_last_seen)])
+        history.code_changed([change])
+        assert kinds(history.observe([row(1, iid=3, number=4, last_seen=joined_last_seen)], T0 + 60)) == ["code_changed"]
