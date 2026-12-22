@@ -164,8 +164,8 @@ class ObservationStore:
 
     def __init__(self, *, max_events=40_000, max_bytes=12 * 1024 * 1024,
                  history_s=120, lateness_s=2, clock=time.monotonic, on_event=None, on_clear=None):
-        """on_event(event) gets each admitted event and on_clear() every loss of the evidence so far
-        (a new receiver clock, worker or radar list). Both are called with the lock held."""
+        """on_event(event) gets each admitted event and on_clear() every loss of all evidence so far (a new
+        receiver clock or worker). A new radar list is not one: moved() then says which radars it moved. Both are called with the lock held."""
         if max_events < 1 or max_bytes < 1 or not 0 <= lateness_s <= history_s or history_s <= 0:
             raise ValueError("invalid observation bounds")
         self._max_events, self._max_bytes = max_events, max_bytes
@@ -182,7 +182,7 @@ class ObservationStore:
         self._epoch = self._generation = 0
         self._clear()
 
-    def _clear(self):
+    def _clear(self, radar_list_only=False):
         self._heap = []
         self._ids = set()
         self._bytes = 0
@@ -190,8 +190,11 @@ class ObservationStore:
         self._versions = {}
         self._origins = {}
         self._groups = None
-        self._beams = {}  # radar id: its Beam reports, oldest first
         self._site_revision += 1
+        if radar_list_only:
+            return
+        self._beams = {}  # radar id: its Beam reports, oldest first
+        self._moved = {}  # radar id: when it last changed place or code
         if self._on_clear:
             self._on_clear()
 
@@ -241,7 +244,7 @@ class ObservationStore:
                 self._counts["old_stream"] += 1
                 return 0
             if (epoch, generation) != (self._epoch, self._generation):
-                self._clear()
+                self._clear(radar_list_only=epoch == self._epoch)
                 self._epoch, self._generation = epoch, generation
                 self._counts["invalidations"] += 1
             if dropped > self._dropped:
@@ -273,8 +276,15 @@ class ObservationStore:
                 self._counts["invalid_beams"] += 1
                 continue
             reports = self._beams.setdefault(beam.radar_id, deque())
-            if reports and (at < reports[-1].at_us or (reports[-1].lat, reports[-1].lon) != (beam.lat, beam.lon)):
-                reports.clear()  # the radar moved: its old bearings are from another place
+            if reports:
+                last = reports[-1]
+                if (last.lat, last.lon, last.code) != (beam.lat, beam.lon, beam.code):
+                    reports.clear()
+                    self._moved[beam.radar_id] = at
+                elif at < last.at_us - self._late_us:
+                    reports.clear()
+                elif at <= last.at_us:
+                    continue  # bursts close a few ms out of order, and a report is timed by its burst
             reports.append(beam)
         self._counts["beam_reports"] += 1
         for radar_id in [r for r, reports in self._beams.items() if reports[-1].at_us < at - self._history_us]:
@@ -287,6 +297,11 @@ class ObservationStore:
         """Each radar's beam reports of the last history_s, oldest first."""
         with self._lock:
             return {radar_id: list(reports) for radar_id, reports in self._beams.items()}
+
+    def moved(self) -> dict[int, float]:
+        """When (receiver µs) a radar last changed place or code: what it said before is about another place."""
+        with self._lock:
+            return dict(self._moved)
 
     def _admit(self, event, now, max_gaps):
         if not isinstance(event, dict) or not _uint(event.get("seq")):
