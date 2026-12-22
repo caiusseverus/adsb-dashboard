@@ -27,7 +27,9 @@ export function setCoveragePreset(ref, name) {
   const bounds = new THREE.Box3().expandByPoint(new THREE.Vector3())
   if (name === 'Fit') {
     const point = new THREE.Vector3()
-    for (const obj of [pointsObj, pathsObj, liveDotsObj, replayDotsObj]) {
+    // Wide lines keep one shared shape in `position`; their box covers the real ends.
+    if (pathsObj?.visible) bounds.union(pathsObj.geometry.boundingBox)
+    for (const obj of [pointsObj, liveDotsObj, replayDotsObj]) {
       if (!obj?.visible) continue
       const { attributes: { position }, drawRange } = obj.geometry
       const end = Math.min(position.count, drawRange.start + drawRange.count)

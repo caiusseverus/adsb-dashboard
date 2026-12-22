@@ -9,7 +9,8 @@ import { haversineNm } from '../utils/geo'
 import CoverageFilters from '../components/CoverageFilters'
 import CoverageAnalysis from '../components/CoverageAnalysis'
 import useCoverageScene from '../hooks/useCoverageScene'
-import { cellKey, groundDensity, lineAlpha, pathSegments, shadowCells, topNames } from '../utils/coverageTracks'
+import { cellKey, groundDensity, lineAlpha, pathSegments, pathWindows, shadowCells, topNames } from '../utils/coverageTracks'
+import { fadingLines } from '../utils/fadingLines'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
@@ -193,29 +194,25 @@ function buildPaths(paths, density, colorMode, operators, typeCodes, altScale, c
   const total = paths.reduce((n, p) => n + p.segments.length, 0)
   if (!total) return null
   const positions = new Float32Array(total * 6)
-  const colors    = new Float32Array(total * 8)   // RGBA
-  let v = 0
+  const colors    = new Float32Array(total * 6)
+  const alphas    = [new Float32Array(total), new Float32Array(total)]   // line starts, line ends
+  let line = 0
   for (const { track, segments } of paths) {
     for (const segment of segments) {
-      for (const [, bearing, range, alt, source] of segment) {
+      for (let end = 0; end < 2; end++) {
+        const [, bearing, range, alt, source] = segment[end]
         const mlat = source ?? track.mlat
         const col = colorMode === 'altitude' ? altColor(alt)
           : sampleColor(track, colorMode, mlat, operators, typeCodes)
-        positions.set(toWorld(bearing, range, alt, altScale, curveMode), v * 3)
-        const c = v * 4
-        colors[c] = col.r; colors[c + 1] = col.g; colors[c + 2] = col.b
-        colors[c + 3] = lineAlpha(density.get(cellKey(bearing, range, DENSITY_CELL_NM)) ?? 1)
-        v++
+        const v = (line * 2 + end) * 3
+        positions.set(toWorld(bearing, range, alt, altScale, curveMode), v)
+        colors[v] = col.r; colors[v + 1] = col.g; colors[v + 2] = col.b
+        alphas[end][line] = lineAlpha(density.get(cellKey(bearing, range, DENSITY_CELL_NM)) ?? 1)
       }
+      line++
     }
   }
-  const geo = makeGeo(positions)
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 4))
-  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
-    vertexColors: true,
-    transparent:  true,
-    depthWrite:   false,
-  }))
+  return fadingLines(positions, colors, ...alphas)
 }
 
 // Ground shadow: brighter cells were crossed by more flights (log scale).
@@ -231,7 +228,7 @@ function buildShadow(density, altScale, curveMode) {
       const east = (col + dx) * DENSITY_CELL_NM, north = (row + dy) * DENSITY_CELL_NM
       const bearing = Math.atan2(east, north) * 180 / Math.PI
       positions.set(toWorld(bearing, Math.hypot(east, north), 20, altScale, curveMode), v * 3)
-      colors.set([0.2, 0.4, 0.8, 0.45 * levels[corner] ** 2], v * 4)
+      colors.set([0.12, 0.2, 0.35, 0.45 * levels[corner] ** 2], v * 4)
       v++
     }
   }
@@ -610,6 +607,8 @@ function CoverageLegend({ mode, operators, typeCodes, altScale, curveMode, onSel
   </div>
 }
 
+const PATH_PERIODS     = [{ label: '1h', hours: 1 }, { label: '3h', hours: 3 }, { label: '6h', hours: 6 }, { label: '12h', hours: 12 },
+  { label: '24h', hours: 24 }, { label: '3d', hours: 72 }, { label: '7d', hours: 168 }]
 const DAY_OPTIONS      = [{ label: '24h', value: 1 }, { label: '7d', value: 7 }, { label: '30d', value: 30 }, { label: '90d', value: 90 }]
 const MAX_POINT_OPTIONS = [50000, 100000, 200000, 500000]
 const DEFAULT_MAX_POINTS = 50000
@@ -627,7 +626,9 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const [envelope, setEnvelope] = useState([])
   const [historyStyle, setHistoryStyle] = useState('paths')   // 'paths' | 'dots'
   const [showShadow, setShowShadow] = useState(true)
-  const [pathData, setPathData] = useState({})   // { data, loading, error }
+  const [pathHours, setPathHours] = useState(24)
+  const [lineWidth, setLineWidth] = useState(2)
+  const [pathData, setPathData] = useState({})   // { tracks, loading, error }; loading is the progress text
   const [filters, setFilters] = useState({...emptyFilters, icao:initialIcao})
   const [options, setOptions] = useState({})
   const [stale, setStale] = useState(false)
@@ -1481,27 +1482,33 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     ref.invalidate()
   }, [history, colorMode, needsPoints, sceneVersion, opacity, pointSize])
 
-  // Flight paths: every position from the last 24 h. Filters apply in the browser.
+  // Flight paths: every position in the period. Filters apply in the browser.
+  // Long periods load a day at a time, so no single request is large.
   useEffect(() => {
     setPathData({})
     if (!needsPaths) return
     const controller = new AbortController()
-    const end = Math.floor(Date.now() / 1000)
-    setPathData({ loading: true })
-    fetch(`/api/coverage/timelapse?start_ts=${end - 86400}&end_ts=${end}`, { signal: controller.signal })
-      .then(r => { if (!r.ok) throw new Error('Flight paths failed (' + r.status + ')'); return r.json() })
-      .then(raw => {
-        if (controller.signal.aborted) return
-        const data = replayWindow(raw)
-        setOperators(topNames(data?.tracks ?? [], 'operator'))
-        setTypeCodes(topNames(data?.tracks ?? [], 'type_code'))
-        setPathData({ data: data ?? { tracks: [] } })
-      })
-      .catch(e => { if (!controller.signal.aborted) setPathData({ error: e.message }) })
+    const { signal } = controller
+    const windows = pathWindows(Math.floor(Date.now() / 1000), pathHours)
+    async function load() {
+      const tracks = []
+      for (const [i, [start, end]] of windows.entries()) {
+        setPathData({ loading: 'Fetching flight paths…' + (windows.length > 1 ? ` day ${i + 1} of ${windows.length}` : '') })
+        const response = await fetch(`/api/coverage/timelapse?start_ts=${start}&end_ts=${end}`, { signal })
+        if (!response.ok) throw new Error('Flight paths failed (' + response.status + ')')
+        const data = replayWindow(await response.json())
+        if (signal.aborted) return
+        for (const track of data?.tracks ?? []) tracks.push(track)
+      }
+      setOperators(topNames(tracks, 'operator'))
+      setTypeCodes(topNames(tracks, 'type_code'))
+      setPathData({ tracks })
+    }
+    load().catch(e => { if (!signal.aborted) setPathData({ error: e.message }) })
     return () => controller.abort()
-  }, [needsPaths, refresh])
+  }, [needsPaths, pathHours, refresh])
 
-  const paths = useMemo(() => pathData.data ? pathSegments(pathData.data.tracks, filters) : [], [pathData, filters])
+  const paths = useMemo(() => pathData.tracks ? pathSegments(pathData.tracks, filters) : [], [pathData, filters])
   const density = useMemo(() => groundDensity(paths, DENSITY_CELL_NM), [paths])
   const pathAircraft = useMemo(() => new Set(paths.map(p => p.track.icao)).size, [paths])
 
@@ -1531,8 +1538,9 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     const ref = sceneRef.current
     if (!ref?.pathsObj) return
     ref.pathsObj.material.opacity = opacity
+    ref.pathsObj.material.linewidth = lineWidth
     ref.invalidate()
-  }, [paths, density, colorMode, operators, typeCodes, sceneVersion, opacity])
+  }, [paths, density, colorMode, operators, typeCodes, sceneVersion, opacity, lineWidth])
 
   useEffect(() => {
     if (!analysis || !history) setEnvelope([])
@@ -1745,7 +1753,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     if (showMode === 'live') setShowMode('both')
   }
 
-  const loadingMsg = loadingPhase ? 'Fetching positions…' : pathData.loading ? 'Fetching flight paths…' : null
+  const loadingMsg = loadingPhase ? 'Fetching positions…' : pathData.loading
   const historyError = error || pathData.error
 
   return (
@@ -1762,7 +1770,10 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         </select>}
         {needsHistory && <select aria-label="History style" value={historyStyle}
           onChange={e => { setHistoryStyle(e.target.value); if (e.target.value === 'paths') setAnalysis('') }}>
-          <option value="paths">Flight paths (24h)</option><option value="dots">Dots</option>
+          <option value="paths">Flight paths</option><option value="dots">Dots</option>
+        </select>}
+        {needsPaths && <select aria-label="Flight path period" value={pathHours} onChange={e => setPathHours(+e.target.value)}>
+          {PATH_PERIODS.map(p => <option key={p.hours} value={p.hours}>{p.label}</option>)}
         </select>}
         {needsPoints && <>
           <select aria-label="History period" value={days} onChange={e => setDays(+e.target.value)}>
@@ -1848,6 +1859,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         {needsHistory && <>
           {needsPaths && <button className={showShadow ? styles.btnActive : styles.btn}
             onClick={() => setShowShadow(v => !v)}>Ground shadow</button>}
+          {needsPaths && <label>Line width <input type="range" min="1" max="5" step="0.5" value={lineWidth} onChange={e => setLineWidth(+e.target.value)}/></label>}
           {needsPoints && <label>Points {pointSize || 'auto'} <input type="range" min="0" max="8" value={pointSize} onChange={e => setPointSize(+e.target.value)}/></label>}
           <label>Opacity <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={e => setOpacity(+e.target.value)}/></label>
         </>}
@@ -1896,8 +1908,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
 
       <div className={styles.meta} role="status">
         {tlActive ? <>{replayLabel} <span ref={replayCount}/></> : <>
-          {needsPaths && pathData.data && <span>{paths.length
-            ? `${pathAircraft.toLocaleString()} aircraft · ${paths.length.toLocaleString()} track pieces · last 24h`
+          {needsPaths && pathData.tracks && <span>{paths.length
+            ? `${pathAircraft.toLocaleString()} aircraft · ${paths.length.toLocaleString()} track pieces · last ${PATH_PERIODS.find(p => p.hours === pathHours).label}`
             : 'No matching flight paths'}</span>}
           {needsPoints && history && <span>{history.points.length.toLocaleString()} of {(history.total ?? history.points.length).toLocaleString()} positions
             {history.total > history.points.length && ' · sampled'}
