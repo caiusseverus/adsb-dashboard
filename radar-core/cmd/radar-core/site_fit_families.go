@@ -62,21 +62,22 @@ const (
 	famInterval        = 30 * time.Minute // per IID
 	famMaxSweeps       = 256
 	famMinSweeps       = 32
-	// A family found again among bursts split off a fitted radar is the same
-	// radar if its period is this close (relative), or if it is placed this
-	// close to it: a radar whose rate wanders splits by time into two periods.
-	famSplitSamePeriod = 0.001
+	// ASAP mode takes a fit input as unchanged if its bursts are the same and
+	// its period is this close (relative).
+	famSameInputPeriod = 0.001
+	// A family found among bursts split off a fitted radar is that radar again
+	// if it is placed this close to it. Its period cannot tell: approach radars
+	// in North America nearly all turn at 4.61-4.63 s, and one code can hold
+	// several within 0.02 % of each other. Until 22 Dec 2026 a period within
+	// 0.1 % of the placed radar's was dropped unfitted, which lost Cincinnati,
+	// O'Hare and six more of 28 radars on one station's 4 h sample.
 	famSplitSameSiteKM = 12.0
 	// A radar found among split-off bursts has its own leftovers searched
 	// once more. Within one search window II-7's 4.0035, 4.0090 and 4.0100 s
 	// radars are one family: the first fit places r22, its leftovers r60, and
 	// only r60's leftovers hold the third, 98 km from r60 (cap1-cap4, 20 Dec
-	// 2026). Their period is within famSplitSamePeriod of r60's, so at this
-	// depth only famSplitSameSiteKM tells a radar from its parent. Searching
-	// all codes of four captures this way added no fit at a new place but
-	// that radar; dropping the period test at depth 1 too added one far from
-	// any radar.
-	famMaxSplitDepth = 2
+	// 2026). A third level finds Baltimore behind three others on II-3.
+	famMaxSplitDepth = 3
 	famFixSweepS     = 60.0 // how often silent aircraft are dropped
 	famMaxFixGapS    = 10.0 // fixes further apart than this are not interpolated
 )
@@ -173,13 +174,16 @@ type familyJob struct {
 	strict        []int         // of obs, the strict members (sitefit.StrictMembers): the second try
 	rx            [2]float64
 	// split marks a family found among bursts split off a fitted radar.
-	// depth counts the splits it came through (1 or 2): one found that way is
+	// depth counts the splits it came through: one found that way is
 	// split again only below famMaxSplitDepth, which bounds the work of one
 	// search. ancestors are where the radars it was split from were placed,
 	// the nearest last.
 	split     bool
 	depth     int
 	ancestors [][2]float64
+	// outcome is the family's row in its code's lastSearch, where the fit's
+	// result goes. Periods cannot find it: two radars may share one.
+	outcome int
 }
 
 // splitRecord says how a fitted family divided by phase at its site.
@@ -1021,6 +1025,7 @@ func (s *familyShadow) prepareInMode(iid uint8, rx [2]float64, now time.Time, fo
 		}
 		qualified++
 		job.guarded, job.receiverEpoch = scope.guarded, scope.receiverEpoch
+		job.outcome = i
 		if !s.recordFitInput(job) {
 			outcomes[i] = "unchanged fit input"
 			continue
@@ -1300,9 +1305,6 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 	}
 	var found []float64
 	for _, family := range sitefit.FindFamilies(bursts, famMaxFamilies) {
-		if job.depth == 0 && math.Abs(family.PeriodS/split.PeriodS-1) < famSplitSamePeriod {
-			continue // the placed radar again, from bursts near the edge of its phase
-		}
 		strict := sitefit.StrictMembers(bursts, family)
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
 			next.guarded, next.receiverEpoch = job.guarded, job.receiverEpoch
@@ -1317,10 +1319,10 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 				s.mu.Unlock()
 				continue
 			}
-			s.enqueueLocked(next)
 			if last := s.last[job.iid]; last != nil {
-				last.set(next.period, "queued")
+				next.outcome = last.add(next.period, "queued")
 			}
+			s.enqueueLocked(next)
 			s.mu.Unlock()
 			found = append(found, family.PeriodS)
 		}
@@ -1401,7 +1403,7 @@ func (s *familyShadow) recordFitInput(job familyJob) bool {
 	}
 	for _, prev := range state.fitInputs {
 		if prev.rows == input.rows && prev.split == input.split &&
-			math.Abs(prev.period/input.period-1) < famSplitSamePeriod {
+			math.Abs(prev.period/input.period-1) < famSameInputPeriod {
 			return false
 		}
 	}

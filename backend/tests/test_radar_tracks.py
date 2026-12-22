@@ -1215,6 +1215,20 @@ def test_entries_that_point_or_turn_apart_are_never_joined(sync):
     assert len(tracks._tracks) == 2
 
 
+@pytest.mark.parametrize("sync", [
+    {"offset": 0.0},                    # beams together, turning as one, for as long as watched
+    {"offset": 0.0, "period": 1.0002},
+    {"usable": (True, False)},
+])
+def test_two_far_radars_of_nearly_one_period_stay_two(sync):
+    # Approach radars in North America: Cleveland and Cincinnati share II-3, 0.02 % apart in period.
+    tracks, south, north = halves(north_km=150.0)
+    assert every_minute(tracks, 30, **sync) == []
+    assert tracks.add(14, fit(EAST, 9000.0, north_km=149.0, period=1.0002)) is north
+    assert tracks.add(14, fit(EAST, 9001.0, north_km=1.0, period=1.0002)) is south
+    assert len(tracks._tracks) == 2
+
+
 def test_an_entry_without_a_usable_sync_joins_a_close_one_and_the_pinned_one_is_kept():
     tracks, south, north = halves(north_km=8.0, pin=Pin(51.2, 3.24, "radar"))
     assert every_minute(tracks, 10, usable=(True, False)) == []  # watched ten minutes first

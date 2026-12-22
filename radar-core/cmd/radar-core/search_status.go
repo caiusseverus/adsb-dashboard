@@ -29,15 +29,11 @@ type lastSearch struct {
 	outcomes []string
 }
 
-func (l *lastSearch) set(period float64, outcome string) {
-	for i, p := range l.periods {
-		if math.Abs(p/period-1) < famSplitSamePeriod {
-			l.outcomes[i] = outcome
-			return
-		}
-	}
+// add appends a period found among split-off bursts and returns its row.
+func (l *lastSearch) add(period float64, outcome string) int {
 	l.periods = append(l.periods, period)
 	l.outcomes = append(l.outcomes, outcome)
+	return len(l.outcomes) - 1
 }
 
 // enqueueLocked records work while the search generation is still current.
@@ -61,7 +57,7 @@ func (s *familyShadow) done() {
 }
 
 // fitted records what became of one fit: usable, not usable, same radar or
-// no fit. A fit split off another adds its period to the last search.
+// no fit, on the row its family has in the last search.
 func (s *familyShadow) fitted(job familyJob, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,8 +69,8 @@ func (s *familyShadow) fitted(job familyJob, outcome string) {
 	if s.pending[job.iid] > 0 {
 		s.pending[job.iid]--
 	}
-	if last := s.last[job.iid]; last != nil && s.currentLocked(job) {
-		last.set(job.period, outcome)
+	if last := s.last[job.iid]; last != nil && job.outcome < len(last.outcomes) && s.currentLocked(job) {
+		last.outcomes[job.outcome] = outcome
 	}
 }
 
