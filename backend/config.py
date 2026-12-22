@@ -251,7 +251,7 @@ RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_E
 RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
 RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
 
-# Optional, isolated observation diagnostics for the aircraft localiser being rebuilt (off unless set).
+# The worker's observations for the Localise page, which is off unless this is set.
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.

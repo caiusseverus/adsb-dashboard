@@ -76,6 +76,7 @@ from radar.tracks import Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a radar keeps it
 from radar.radar_timing import RadarTiming
 from radar import api as radar_api
+from radar.locate_api import router as locate_router
 from radar_core.client import RadarCoreClient
 from radar_core.losses import event_losses, worker_load
 from radar_core.writer_metrics import project_writer_profile
@@ -1387,6 +1388,9 @@ def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float
     return False
 
 
+_aircraft_locator = None  # places aircraft without a position; None unless LOCALISE_OBSERVATION_SOCKET is set
+
+
 def _position_basis(meta: dict) -> tuple:
     return tuple(meta.get(k) for k in ("source", "time_basis", "clock", "epoch"))
 
@@ -1453,10 +1457,10 @@ async def _radar_core_position_loop() -> None:
         if _radar_core_client is None:
             continue
         try:
-            _publish_radar_positions(
-                _radar_core_client, state.get_positions_snapshot(for_radar=True), time.time(),
-                now_mono=time.monotonic(),
-            )
+            positions = state.get_positions_snapshot(for_radar=True)
+            _publish_radar_positions(_radar_core_client, positions, time.time(), now_mono=time.monotonic())
+            if _aircraft_locator is not None:
+                _aircraft_locator.add_positions(positions)
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
 
@@ -1816,12 +1820,21 @@ async def lifespan(app: FastAPI):
         _bg_tasks.append(t)
         return t
 
+    global _aircraft_locator
     observations = None
     if _radar_core_client is not None and config.LOCALISE_OBSERVATION_SOCKET:
         from radar.observation_transport import ObservationReceiver
-        observations = ObservationReceiver(config.LOCALISE_OBSERVATION_SOCKET, state)
+        store = None
+        if config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None:
+            from radar.aircraft_locator import AircraftLocator
+            _aircraft_locator = AircraftLocator(state, (config.RECEIVER_LAT, config.RECEIVER_LON))
+            store = _aircraft_locator.core.store
+        observations = ObservationReceiver(config.LOCALISE_OBSERVATION_SOCKET, state, store=store)
         observations.start()
+        if _aircraft_locator is not None:
+            _aircraft_locator.start()
     app.state.localise_observations = observations
+    app.state.aircraft_locator = _aircraft_locator
 
     # The dashboard runs without radar if the worker will not start: the
     # supervisor keeps trying, the client keeps reconnecting and resends its
@@ -1934,6 +1947,8 @@ async def lifespan(app: FastAPI):
     finally:
         if observations is not None:
             observations.stop()
+        if _aircraft_locator is not None:
+            _aircraft_locator.stop()
 
 
 app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan)
@@ -1973,6 +1988,7 @@ radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
 app.include_router(radar_api.router)
+app.include_router(locate_router)
 if config.DEBUG_ENRICHMENT:
     log.info("Debug router mounted (DEBUG_ENRICHMENT=%s)", config.DEBUG_ENRICHMENT)
 

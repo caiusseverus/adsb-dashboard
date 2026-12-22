@@ -1,0 +1,168 @@
+"""The live locator and its routes, fed the worker's batches for a made-up sky."""
+import json
+import math
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+import config
+from radar.aircraft_locator import FORGET_S, AircraftLocator
+from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
+from radar.locate_api import Mode, get_localise, get_localised_aircraft, set_localise_mode
+
+RX = (51.5, 0.2)
+RADARS = {1: (52.4, 0.6), 2: (51.0, -1.5), 3: (50.6, 2.4)}
+FEET, HEIGHT = 30000, 30000 * 0.3048e-3
+SKY = {0x401ABC: (51.9, -0.9), 0x402000: (51.93, -0.92), 0x403000: (51.87, -0.93)}
+HIDDEN = 0x401ABC
+START = 1e9  # µs since the receiver started
+
+
+class Aircraft:
+    """AircraftState as the locator sees it."""
+
+    def __init__(self):
+        self.age = 1.0
+
+    def get_aircraft_live(self, icao):
+        known = int(icao, 16) != HIDDEN
+        return {"icao": icao, "age": self.age, "msg_count": 50, "altitude": FEET, "last_alt_age": 1.0,
+                "pos_confident": known, "last_pos_age": 1.0 if known else None, "pos_source": "adsb" if known else None,
+                "callsign": "TEST", "type_code": "B738", "military": False}
+
+
+def path_km(radar, place):
+    p = ecef(*place, HEIGHT)
+    return math.dist(p, ecef(*radar, 0.05)) + math.dist(p, ecef(*RX, 0.05))
+
+
+def batches(seconds):
+    """Each second: every radar's beam, then the bursts of the aircraft its beam passed."""
+    seq = 0
+    for s in range(seconds):
+        now = START + s * 1e6
+        base = {"version": 2, "receiver": "local", "session": "a", "epoch": 1, "generation": 1, "dropped": 0}
+        yield {**base, "events": [], "beams_at_us": now, "beams": [
+            {"radar_id": i, "code": i, "lat": lat, "lon": lon, "pinned": True, "period_s": 4.0, "epoch_us": START,
+             "offset_deg": 0.0, "fit_deg": 0.3, "beam_deg": 3.0} for i, (lat, lon) in RADARS.items()]}
+        events = []
+        for i, radar in RADARS.items():
+            lead = float(azimuth(*radar, *SKY[HIDDEN])) % 360
+            sent = START + lead / 360 * 4e6 + (s // 4) * 4e6
+            if s % 4 != int(lead / 90):
+                continue
+            for icao, place in SKY.items():
+                seq += 1
+                first = sent + 128 + path_km(radar, place) / C_KM_PER_US
+                events.append({"seq": seq, "burst_id": seq, "icao": icao, "code": i, "centroid_us": first,
+                               "duration_us": 0, "replies": 2, "first_us": first, "gaps_us": [5000.0],
+                               "reason": "used", "radar_id": i, "period_s": 4.0, "lat": radar[0], "lon": radar[1],
+                               "origin_generation": 1, "model_generation": 1, "usable": True, "candidates": [],
+                               "bearing_deg": float(azimuth(*radar, *place)) % 360})
+        yield {**base, "events": sorted(events, key=lambda e: e["seq"])}
+
+
+def positions(us):
+    return [{"icao": f"{icao:06X}", "lat": lat, "lon": lon, "altitude": FEET, "pos_confident": True,
+             "radar_position": {"time_basis": "native_beast", "ticks": us * 12, "epoch": 1}}
+            for icao, (lat, lon) in SKY.items() if icao != HIDDEN]
+
+
+@pytest.fixture
+def locator():
+    locator = AircraftLocator(Aircraft(), RX)
+    for i, b in enumerate(batches(40)):
+        locator.core.store.ingest_batch(b)
+        if i % 4 == 1:
+            locator.add_positions(positions(START + i / 2 * 1e6))
+    return locator
+
+
+def km(a, b):
+    return math.dist(ecef(*a, 0), ecef(*b, 0))
+
+
+def test_places_the_hidden_one_and_checks_itself_on_the_others(locator):
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert (row["icao"], row["grade"], row["why"], row["range_radars"]) == ("401ABC", "good", "never_positioned", 3)
+    assert km((row["place"]["lat"], row["place"]["lon"]), SKY[HIDDEN]) < 0.1
+    assert len(row["trail"]) == 1
+    status = locator.status()
+    assert status["state"] == "running" and status["radars"] == 3
+    assert status["cycle"]["solved"] == 1 and status["cycle"]["skipped"] == 0
+    check = status["self_check"]
+    assert check["aircraft"] == 2 and check["good"]["n"] == 2 and check["good"]["p90_km"] < 0.1
+    assert check["good"]["within_estimate"] == 2
+
+
+def test_detail_has_lines_to_draw(locator):
+    locator.cycle()
+    detail = locator.detail(HIDDEN)
+    assert {r["code"] for r in detail["radars"]} == {1, 2, 3}
+    lines = [e for e in detail["evidence"] if e.get("line")]
+    assert sorted(e["kind"] for e in lines) == ["bearing"] * 3 + ["path"] * 3
+    for e in lines:
+        assert min(km(p, SKY[HIDDEN]) for p in e["line"]) < 25
+        if e["kind"] == "path":
+            for lat, lon in e["line"][::9]:
+                assert path_km(RADARS[e["radar_id"]], (lat, lon)) == pytest.approx(e["value"], abs=0.1)
+    assert locator.detail(0x402000) is None
+
+
+def test_positions_from_another_clock_are_left_out(locator):
+    before = locator.core.position(0x402000, START + 60e6)
+    locator.add_positions(positions(START + 9e9))
+    assert before is None and locator.core.position(0x402000, START + 9e9) is None
+
+
+def test_too_many_take_turns_and_are_counted(locator, monkeypatch):
+    monkeypatch.setattr("radar.aircraft_locator.MAX_TARGETS", 0)
+    locator.cycle()
+    assert locator.aircraft() == []
+    assert locator.status()["cycle"]["skipped"] == 1
+
+
+def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypatch):
+    locator.cycle()
+    locator.core.store.ingest_batch({"version": 2, "receiver": "local", "session": "a", "epoch": 2,
+                                     "generation": 1, "dropped": 0, "events": []})
+    assert locator.core.newest_us == 0 and locator.status()["state"] == "waiting"
+    assert len(locator.aircraft()) == 1
+    import time
+    later = time.monotonic() + FORGET_S + 5
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: later)
+    locator.cycle()
+    assert locator.aircraft() == []
+
+
+def test_paused_keeps_nothing(locator):
+    locator.set_enabled(False)
+    for b in batches(8):
+        b["session"] = "b"
+        locator.core.store.ingest_batch(b)
+    assert locator.core.newest_us == 0 and locator.status()["state"] == "paused"
+    locator.set_enabled(True)
+    assert locator.status()["state"] == "waiting"
+
+
+def test_routes(locator, monkeypatch):
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(aircraft_locator=None)))
+
+    def refused(call, *args):
+        with pytest.raises(HTTPException) as error:
+            call(*args, request)
+        return error.value.status_code
+
+    monkeypatch.setattr(config, "LOCALISE_OBSERVATION_SOCKET", "")
+    assert get_localise(request)["status"] == {"state": "unavailable", "enabled": False, "reason": "not_configured"}
+    assert refused(set_localise_mode, Mode(enabled=True)) == 409
+    locator.cycle()
+    request.app.state.aircraft_locator = locator
+    body = json.loads(json.dumps(get_localise(request), allow_nan=False))
+    assert body["status"]["state"] == "running" and body["aircraft"][0]["icao"] == "401ABC"
+    assert json.loads(json.dumps(get_localised_aircraft("401abc", request), allow_nan=False))["evidence"]
+    assert refused(get_localised_aircraft, "402000") == 404
+    assert refused(get_localised_aircraft, "zz") == 422
+    assert set_localise_mode(Mode(enabled=False), request)["state"] == "paused"
