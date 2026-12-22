@@ -109,7 +109,7 @@ def replay(args):
             fed += 1
         for icao in sorted(a for a, us in last_heard.items() if at - LAG_US - STEP_US <= us):
             began = time.perf_counter()
-            fix = core.locate(icao, height_at(height.get(icao), at - LAG_US), not args.bearings)
+            fix = core.locate(icao, height_at(height.get(icao), at - LAG_US), not args.bearings, not args.no_hints)
             spent += time.perf_counter() - began
             place = truth.at(icao, fix.us) if fix.lat is not None else None
             error = math.dist(ecef(fix.lat, fix.lon, 0), ecef(place[0], place[1], 0)) if place else None
@@ -158,6 +158,7 @@ def main():
     parser.add_argument("--from", dest="start", type=float, default=0)
     parser.add_argument("--to", dest="end", type=float, default=1e9)
     parser.add_argument("--bearings", action="store_true", help="leave path lengths out, to compare")
+    parser.add_argument("--no-hints", action="store_true", help="leave bursts of an unknown radar out, to compare")
     parser.add_argument("--receiver", type=float, nargs=2, metavar=("LAT", "LON"))
     args = parser.parse_args()
     targets, results, spent = replay(args)

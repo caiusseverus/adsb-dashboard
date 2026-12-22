@@ -18,8 +18,8 @@ import time
 from collections import deque
 from statistics import quantiles
 
-from .aircraft_ranging import PositionLog, ReplyLog, ecef, path_lengths
-from .aircraft_solver import WINDOW_US, Bearing, Fix, Radar, path_outline, ray, solve
+from .aircraft_ranging import PositionLog, ReplyLog, beam_at, ecef, path_lengths
+from .aircraft_solver import BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Fix, Hint, Radar, path_outline, ray, solve
 from .localise_observations import ObservationStore
 
 log = logging.getLogger(__name__)
@@ -94,20 +94,25 @@ class LocatorCore:
         with self._lock:
             return self._positions.at(icao, us)
 
-    def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True) -> Fix:
-        """The aircraft's place LAG_US ago. use_paths False leaves the ranges out, to compare."""
+    def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True) -> Fix:
+        """The aircraft's place LAG_US ago. use_paths and use_hints False leave those out, to compare."""
         beams, moved = self.store.beams(), self.store.moved()
         until = self._newest_us - LAG_US
         since = until - WINDOW_US
         with self._lock:
             done_us, paths = self._paths.pop(icao, (since, deque()))
-            bearings = []
+            bearings, hints = [], []
             for event in self._bursts.get(icao, ()):
                 us = event["centroid_us"]
                 if not since <= us <= until:
                     continue
                 if event.get("usable"):
                     bearings.append(Bearing(us, event["radar_id"], event["bearing_deg"]))
+                elif use_hints:
+                    options = tuple((i, beam.azimuth(us)) for i, r in beams.items() if r and r[-1].code == event["code"]
+                                    and us >= moved.get(i, 0) and (beam := beam_at(r, us)))
+                    if options:
+                        hints.append(Hint(us, options, BEARING_DEG if event["replies"] > 1 else BEAM_ONLY_DEG))
                 if use_paths and us > done_us:
                     paths.extend(path_lengths(event, self._replies, beams, self._positions, self._receiver_xyz))
             if use_paths:
@@ -116,7 +121,7 @@ class LocatorCore:
                 self._paths[icao] = (until, paths)
             bearings, paths = ([e for e in kind if e.us >= moved.get(e.radar_id, 0)] for kind in (bearings, paths))
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
-        return solve(bearings, paths, radars, self.receiver, height_km)
+        return solve(bearings, paths, radars, self.receiver, height_km, hints)
 
 
 EVERY_S = 5.0

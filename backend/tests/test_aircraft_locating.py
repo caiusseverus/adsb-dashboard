@@ -6,7 +6,7 @@ import pytest
 
 from radar.aircraft_ranging import (C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
                                     path_lengths)
-from radar.aircraft_solver import Bearing, Radar, solve
+from radar.aircraft_solver import Bearing, Hint, Radar, solve
 from radar.localise_observations import Beam
 
 RX = (51.5, 0.2)
@@ -106,6 +106,50 @@ def test_height_is_found_when_not_reported():
     assert not fix.height_reported
     assert apart_km(fix, *moving(fix.us)) < 1.5
     assert solve(b, p, RADARS, RX, HEIGHT).height_reported
+
+
+# Radars 11-16 each share a code with one of 21-26, which point somewhere else.
+SHARED = {11: Radar(52.4, 0.6), 12: Radar(51.0, -1.5), 13: Radar(50.6, 2.4), 14: Radar(53.2, -2.5), 15: Radar(51.4, 1.6),
+          16: Radar(50.4, -3.0), 21: Radar(49.0, 2.0), 22: Radar(54.0, 0.0), 23: Radar(52.0, 4.5), 24: Radar(50.0, 0.5),
+          25: Radar(53.5, 2.5), 26: Radar(48.8, -1.0)}
+
+
+def hints(ids, turns=2):
+    out = []
+    for i in ids:
+        for k in range(turns):
+            us = 30e6 - k * 8e6 - i * 1e5
+            out.append(Hint(us, ((i, bearing(SHARED[i], *moving(us)) + (1 if k else -1)), (i + 10, (i * 67 + k * 131) % 360))))
+    return out
+
+
+def test_bursts_of_unknown_radars_make_a_place_only_when_enough_radars_agree():
+    fix = solve([], [], SHARED, RX, HEIGHT, hints(range(11, 17)))
+    assert fix.grade == "rough" and fix.bearing_radars >= 5
+    assert apart_km(fix, *moving(fix.us)) < fix.error_km < 12
+    assert {e["radar_id"] for e in fix.evidence if e["agrees"]} <= set(range(11, 17))
+    few = solve([], [], SHARED, RX, HEIGHT, hints((11, 12, 13), turns=4))
+    assert (few.grade, few.lat) == ("none", None)
+
+
+def test_bursts_of_unknown_radars_refine_a_rough_place_and_leave_a_good_one():
+    radars = {**RADARS, **SHARED}
+    b, p = sky(ids=(1,), bearing_error=1.0)
+    rough = solve(b, p, radars, RX, HEIGHT)
+    better = solve(b, p, radars, RX, HEIGHT, hints(range(12, 17)))
+    assert better.error_km < rough.error_km
+    assert apart_km(better, *moving(better.us)) < apart_km(rough, *moving(rough.us))
+    b, p = sky()
+    good = solve(b, p, radars, RX, HEIGHT)
+    assert good.grade == "good" and solve(b, p, radars, RX, HEIGHT, hints(range(12, 17))) == good
+
+
+def test_bursts_pointing_nowhere_near_change_nothing():
+    b, p = sky(ids=(1,))
+    stray = [Hint(30e6 - k * 1e6, ((21, (k * 97 + 40) % 360),)) for k in range(8)]
+    with_stray, without = solve(b, p, {**RADARS, **SHARED}, RX, HEIGHT, stray), solve(b, p, RADARS, RX, HEIGHT)
+    assert apart_km(with_stray, without.lat, without.lon) < 3
+    assert solve([], [], SHARED, RX, HEIGHT, stray).lat is None
 
 
 def test_nothing_or_nonsense_gives_a_reason():
