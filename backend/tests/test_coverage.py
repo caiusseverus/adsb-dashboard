@@ -135,3 +135,28 @@ def test_coverage_writers_use_fix_source():
     assert not _coverage_is_mlat({"pos_source": "global_cpr", "mlat": True})
     assert not _coverage_is_mlat({"pos_source": "local_cpr", "mlat": True})
     assert _coverage_is_mlat({"mlat": True})
+
+
+def test_timelapse_response_keeps_track_order_metadata_and_shape(database, monkeypatch):
+    import asyncio
+    import json
+    import coverage
+    with database._connect() as conn:
+        conn.execute("DELETE FROM aircraft_registry")
+        conn.execute("INSERT INTO aircraft_registry (icao, first_seen, last_seen, military, operator, type_code) "
+                     "VALUES ('AB0001', 1, 1, 1, 'Fleet', 'A320')")
+    database.write_coverage_tuples([
+        (1000, 'AB0002', 10.04, 20.06, 3000, None, 0), (1060, 'AB0002', 11, 21, 3100, None, 1),
+        (1000, 'AB0001', 30, 40, 5000, None, 1), (1060, 'AB0001', 31, 41, 5100, None, 0),
+        (1000, 'AB0003', 30, 40, 5000, None, 0),
+    ])
+    monkeypatch.setattr(coverage, 'stats_db', database)
+    response = asyncio.run(coverage.coverage_timelapse(900, 1300))
+    data = json.loads(response.body)
+    assert response.media_type == 'application/json'
+    assert data['max_range_nm'] == coverage.config.MAX_RANGE_NM
+    first, second = data['tracks']   # one position is not a track
+    assert (first['icao'], first['military'], first['operator'], first['type_code'], first['mlat']) == \
+        ('AB0001', True, 'Fleet', 'A320', True)
+    assert (second['icao'], second['military'], second['operator'], second['tg_idx']) == ('AB0002', False, None, 8)
+    assert second['points'] == [[100, 10.0, 20.1, 3000, 0], [160, 11.0, 21.0, 3100, 1]]

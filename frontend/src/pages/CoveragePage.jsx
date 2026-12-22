@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import styles from './CoveragePage.module.css'
@@ -9,6 +9,7 @@ import { haversineNm } from '../utils/geo'
 import CoverageFilters from '../components/CoverageFilters'
 import CoverageAnalysis from '../components/CoverageAnalysis'
 import useCoverageScene from '../hooks/useCoverageScene'
+import { cellKey, groundDensity, lineAlpha, pathSegments, shadowCells, topNames } from '../utils/coverageTracks'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
@@ -183,6 +184,64 @@ function buildPoints(points, colorMode, altScale, curveMode) {
     transparent:     true,
     opacity:         0.8,
   }))
+}
+
+const DENSITY_CELL_NM = 4
+
+// Faint lines, dimmed where traffic is dense so that routes stay readable.
+function buildPaths(paths, density, colorMode, operators, typeCodes, altScale, curveMode) {
+  const total = paths.reduce((n, p) => n + p.segments.length, 0)
+  if (!total) return null
+  const positions = new Float32Array(total * 6)
+  const colors    = new Float32Array(total * 8)   // RGBA
+  let v = 0
+  for (const { track, segments } of paths) {
+    for (const segment of segments) {
+      for (const [, bearing, range, alt, source] of segment) {
+        const mlat = source ?? track.mlat
+        const col = colorMode === 'altitude' ? altColor(alt)
+          : sampleColor(track, colorMode, mlat, operators, typeCodes)
+        positions.set(toWorld(bearing, range, alt, altScale, curveMode), v * 3)
+        const c = v * 4
+        colors[c] = col.r; colors[c + 1] = col.g; colors[c + 2] = col.b
+        colors[c + 3] = lineAlpha(density.get(cellKey(bearing, range, DENSITY_CELL_NM)) ?? 1)
+        v++
+      }
+    }
+  }
+  const geo = makeGeo(positions)
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 4))
+  return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent:  true,
+    depthWrite:   false,
+  }))
+}
+
+// Ground shadow: brighter cells were crossed by more flights (log scale).
+function buildShadow(density, altScale, curveMode) {
+  const cells = shadowCells(density)
+  if (!cells.length) return null
+  const positions = new Float32Array(cells.length * 18)
+  const colors    = new Float32Array(cells.length * 24)
+  const corners = [[0, 0, 0], [1, 0, 1], [1, 1, 2], [0, 0, 0], [1, 1, 2], [0, 1, 3]]   // anticlockwise from above
+  let v = 0
+  for (const [col, row, ...levels] of cells) {
+    for (const [dx, dy, corner] of corners) {
+      const east = (col + dx) * DENSITY_CELL_NM, north = (row + dy) * DENSITY_CELL_NM
+      const bearing = Math.atan2(east, north) * 180 / Math.PI
+      positions.set(toWorld(bearing, Math.hypot(east, north), 20, altScale, curveMode), v * 3)
+      colors.set([0.2, 0.4, 0.8, 0.45 * levels[corner] ** 2], v * 4)
+      v++
+    }
+  }
+  const geo = makeGeo(positions)
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 4))
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false,
+  }))
+  mesh.renderOrder = -1
+  return mesh
 }
 
 // Colour for a live trail/dot based on colorMode.
@@ -566,6 +625,9 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const [layerWarnings, setLayerWarnings] = useState({})
   const [terrainError, setTerrainError] = useState('')
   const [envelope, setEnvelope] = useState([])
+  const [historyStyle, setHistoryStyle] = useState('paths')   // 'paths' | 'dots'
+  const [showShadow, setShowShadow] = useState(true)
+  const [pathData, setPathData] = useState({})   // { data, loading, error }
   const [filters, setFilters] = useState({...emptyFilters, icao:initialIcao})
   const [options, setOptions] = useState({})
   const [stale, setStale] = useState(false)
@@ -645,6 +707,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const tlOperatorsRef  = useRef([])   // top-10 operators from loaded timelapse window
   const tlTypeCodesRef  = useRef([])   // top-10 type codes from loaded timelapse window
   const needsHistory = !tlActive && showMode !== 'live'
+  const needsPoints = needsHistory && historyStyle === 'dots'
+  const needsPaths = needsHistory && historyStyle === 'paths'
   const compare = analysis === 'Compare'
   const needsLive = !tlActive && showMode !== 'history'
 
@@ -791,9 +855,11 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [showCoastline, showAirportsLarge, showAirportsMedium, terrainWire, receiverView, tlActive, sceneVersion])
 
   useEffect(() => {
-    fetch('/api/coverage/coastline')
+    const controller = new AbortController()
+    fetch('/api/coverage/coastline', { signal: controller.signal })
       .then(r => r.ok ? r.json() : null)
       .then(data => {
+        if (controller.signal.aborted) return
         if (!data?.segments?.length) throw new Error()
         coastlineDataRef.current = data.segments   // store for rebuilds
         const ref = sceneRef.current
@@ -804,15 +870,18 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         ref.scene.add(obj)
         ref.coastlineObj = obj
       })
-      .catch(() => setLayerWarnings(w => ({...w, coast:true})))
+      .catch(() => { if (!controller.signal.aborted) setLayerWarnings(w => ({...w, coast:true})) })
+    return () => controller.abort()
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Fetch and render airports (large + medium fetched separately) ────
   useEffect(() => {
+    const controller = new AbortController()
     function fetchLayer(types, refKey, dataRef, visibleRef) {
-      fetch(`/api/coverage/airports?types=${types}`)
+      fetch(`/api/coverage/airports?types=${types}`, { signal: controller.signal })
         .then(r => r.ok ? r.json() : null)
         .then(data => {
+          if (controller.signal.aborted) return
           if (!data?.airports?.length) throw new Error()
           dataRef.current = data.airports   // store for rebuild on mode change
           const ref = sceneRef.current
@@ -823,10 +892,11 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
           ref.scene.add(obj)
           ref[refKey] = obj
         })
-        .catch(() => setLayerWarnings(w => ({...w, [types]:true})))
+        .catch(() => { if (!controller.signal.aborted) setLayerWarnings(w => ({...w, [types]:true})) })
     }
     fetchLayer('large_airport',  'airportsLargeObj',  airportsLargeDataRef,  showAirportsLargeRef)
     fetchLayer('medium_airport', 'airportsMediumObj', airportsMediumDataRef, showAirportsMediumRef)
+    return () => controller.abort()
   }, [])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Keep colorModeRef + filter refs in sync for the timelapse RAF loop ─
@@ -1351,7 +1421,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     setPrevious(null)
     setError(null)
     setLoadingPhase(null)
-    if (!needsHistory) return
+    if (!needsPoints) return
     const controller = new AbortController()
     const { signal } = controller
     const params = coverageParams(filters, days, maxPoints)
@@ -1384,13 +1454,13 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       }
     }, 250)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [needsHistory, compare, filters, days, maxPoints, refresh, periodEnd])
+  }, [needsPoints, compare, filters, days, maxPoints, refresh, periodEnd])
 
   useEffect(() => {
     const ref = sceneRef.current
     if (!ref) return
     ref.historyPoints = history?.points
-    if (!history?.points.length || !needsHistory) return
+    if (!history?.points.length || !needsPoints) return
     const obj = buildPoints(history.points, colorMode, altScaleRef.current, curveModeRef.current)
     ref.pointsObj = obj
     ref.scene.add(obj)
@@ -1400,7 +1470,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       obj.material.dispose()
       ref.pointsObj = null
     }
-  }, [history, colorMode, needsHistory, sceneVersion])
+  }, [history, colorMode, needsPoints, sceneVersion])
 
   useEffect(() => {
     const ref = sceneRef.current
@@ -1409,7 +1479,60 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     ref.pointsObj.material.opacity = opacity
     ref.pointsObj.material.size = pointSize || (n < 500 ? 4 : n < 3000 ? 2.5 : 1.5)
     ref.invalidate()
-  }, [history, colorMode, needsHistory, sceneVersion, opacity, pointSize])
+  }, [history, colorMode, needsPoints, sceneVersion, opacity, pointSize])
+
+  // Flight paths: every position from the last 24 h. Filters apply in the browser.
+  useEffect(() => {
+    setPathData({})
+    if (!needsPaths) return
+    const controller = new AbortController()
+    const end = Math.floor(Date.now() / 1000)
+    setPathData({ loading: true })
+    fetch(`/api/coverage/timelapse?start_ts=${end - 86400}&end_ts=${end}`, { signal: controller.signal })
+      .then(r => { if (!r.ok) throw new Error('Flight paths failed (' + r.status + ')'); return r.json() })
+      .then(raw => {
+        if (controller.signal.aborted) return
+        const data = replayWindow(raw)
+        setOperators(topNames(data?.tracks ?? [], 'operator'))
+        setTypeCodes(topNames(data?.tracks ?? [], 'type_code'))
+        setPathData({ data: data ?? { tracks: [] } })
+      })
+      .catch(e => { if (!controller.signal.aborted) setPathData({ error: e.message }) })
+    return () => controller.abort()
+  }, [needsPaths, refresh])
+
+  const paths = useMemo(() => pathData.data ? pathSegments(pathData.data.tracks, filters) : [], [pathData, filters])
+  const density = useMemo(() => groundDensity(paths, DENSITY_CELL_NM), [paths])
+  const pathAircraft = useMemo(() => new Set(paths.map(p => p.track.icao)).size, [paths])
+
+  // Add an object to the scene for as long as the effect that built it is current.
+  const mountObject = useCallback((key, obj) => {
+    const ref = sceneRef.current
+    if (!ref || !obj) return
+    ref[key] = obj
+    ref.scene.add(obj)
+    return () => {
+      ref.scene.remove(obj)
+      obj.geometry.dispose()
+      obj.material.dispose()
+      ref[key] = null
+    }
+  }, [])
+
+  useEffect(() => mountObject('pathsObj',
+    buildPaths(paths, density, colorMode, operators, typeCodes, altScaleRef.current, curveModeRef.current)),
+  [paths, density, colorMode, operators, typeCodes, sceneVersion, mountObject])
+
+  useEffect(() => mountObject('shadowObj',
+    showShadow ? buildShadow(density, altScaleRef.current, curveModeRef.current) : null),
+  [density, showShadow, sceneVersion, mountObject])
+
+  useEffect(() => {
+    const ref = sceneRef.current
+    if (!ref?.pathsObj) return
+    ref.pathsObj.material.opacity = opacity
+    ref.invalidate()
+  }, [paths, density, colorMode, operators, typeCodes, sceneVersion, opacity])
 
   useEffect(() => {
     if (!analysis || !history) setEnvelope([])
@@ -1618,10 +1741,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const openAnalysis = name => {
     setAnalysis(analysis === name ? '' : name)
     setTlActive(false)
+    setHistoryStyle('dots')
     if (showMode === 'live') setShowMode('both')
   }
 
-  const loadingMsg = loadingPhase ? 'Fetching positions…' : null
+  const loadingMsg = loadingPhase ? 'Fetching positions…' : pathData.loading ? 'Fetching flight paths…' : null
+  const historyError = error || pathData.error
 
   return (
     <section className={styles.page}>
@@ -1635,7 +1760,11 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
           onChange={e => { setShowMode(e.target.value); if (e.target.value === 'live') setAnalysis('') }}>
           <option value="both">Both</option><option value="history">History</option><option value="live">Live</option>
         </select>}
-        {needsHistory && <>
+        {needsHistory && <select aria-label="History style" value={historyStyle}
+          onChange={e => { setHistoryStyle(e.target.value); if (e.target.value === 'paths') setAnalysis('') }}>
+          <option value="paths">Flight paths (24h)</option><option value="dots">Dots</option>
+        </select>}
+        {needsPoints && <>
           <select aria-label="History period" value={days} onChange={e => setDays(+e.target.value)}>
             {DAY_OPTIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
           </select>
@@ -1645,8 +1774,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
           {compare && <label>End UTC <input type="date" className={styles.tlDate}
             max={new Date().toISOString().slice(0,10)} value={periodEnd}
             onChange={e => setPeriodEnd(e.target.value)}/></label>}
-          <button className={styles.btn} onClick={() => setRefresh(v => v+1)}>Refresh</button>
         </>}
+        {needsHistory && <button className={styles.btn} onClick={() => setRefresh(v => v+1)}>Refresh</button>}
         <select aria-label="Colour" value={colorMode} onChange={e => setColorMode(e.target.value)}>
           <option value="type_group">By type</option><option value="type_code">By type code</option>
           <option value="altitude">By altitude</option><option value="operator">By operator</option><option value="tag">By tag</option><option value="source">By source</option>
@@ -1717,7 +1846,9 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
 
         </>}
         {needsHistory && <>
-          <label>Points {pointSize || 'auto'} <input type="range" min="0" max="8" value={pointSize} onChange={e => setPointSize(+e.target.value)}/></label>
+          {needsPaths && <button className={showShadow ? styles.btnActive : styles.btn}
+            onClick={() => setShowShadow(v => !v)}>Ground shadow</button>}
+          {needsPoints && <label>Points {pointSize || 'auto'} <input type="range" min="0" max="8" value={pointSize} onChange={e => setPointSize(+e.target.value)}/></label>}
           <label>Opacity <input type="range" min="0.1" max="1" step="0.1" value={opacity} onChange={e => setOpacity(+e.target.value)}/></label>
         </>}
         {needsLive && <label>Live dots <input type="range" min="2" max="12" value={dotSize} onChange={e => setDotSize(+e.target.value)}/></label>}
@@ -1765,7 +1896,10 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
 
       <div className={styles.meta} role="status">
         {tlActive ? <>{replayLabel} <span ref={replayCount}/></> : <>
-          {needsHistory && history && <span>{history.points.length.toLocaleString()} of {(history.total ?? history.points.length).toLocaleString()} positions
+          {needsPaths && pathData.data && <span>{paths.length
+            ? `${pathAircraft.toLocaleString()} aircraft · ${paths.length.toLocaleString()} track pieces · last 24h`
+            : 'No matching flight paths'}</span>}
+          {needsPoints && history && <span>{history.points.length.toLocaleString()} of {(history.total ?? history.points.length).toLocaleString()} positions
             {history.total > history.points.length && ' · sampled'}
             {!history.points.length && ' · no matching history'}</span>}
           {needsLive && <span>{!connected ? 'Live feed disconnected' : stale ? 'Live feed stale · positions hidden' : liveStats}</span>}
@@ -1780,9 +1914,9 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       <div className={styles.workspace}>
       <div className={styles.canvasWrap} ref={mountRef}>
         {hover && !tlActive && <div className={styles.hover}>{hover}</div>}
-        {(loadingMsg || error) && (
+        {(loadingMsg || historyError) && (
           <div className={styles.overlay}>
-            {error ? `Error: ${error}` : (
+            {historyError ? `Error: ${historyError}` : (
               <div className={styles.loadingBox}>
                 <div className={styles.spinner} />
                 <span>{loadingMsg}</span>
