@@ -132,6 +132,7 @@ TRAIL = 60
 CHECKS_KEPT_S = 3600
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
+MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
 ADSB_S = Freshness().adsb_s
 FT_KM = 0.3048e-3
 
@@ -242,7 +243,7 @@ class AircraftLocator:
         for icao, aircraft, _ in targets:
             lat, lon, age = (aircraft.get(k) for k in ("lat", "lon", "last_pos_age"))
             if aircraft.get("pos_source") == "mlat" and None not in (lat, lon, age):
-                self._mlat.add(icao, (time.time() - age) * 1e6, lat, lon, 0.0)
+                self._mlat.add(icao, (time.time() - age - MLAT_LATE_S) * 1e6, lat, lon, 0.0)
         solved = checked = 0
         for icao, aircraft, what in targets[:MAX_TARGETS]:
             if solved and time.perf_counter() - began > BUDGET_S:
