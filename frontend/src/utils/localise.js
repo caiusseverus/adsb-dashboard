@@ -84,6 +84,41 @@ export function lastCompared(row) {
 
 const RANK = { good: 0, rough: 1 }
 
+// Steps of the accuracy map, one hue, brighter for better. Checked against the dark map for lightness and contrast.
+const STEPS = ['#1a5aad', '#2f7fdc', '#5fa4ef', '#93c2f5', '#d3e6fc']
+export const MIN_CHECKS = 10 // fewer say too little to be coloured
+
+export const MEASURES = {
+  error: {
+    label: 'Typical error', of: figures => figures.compared >= MIN_CHECKS ? -figures.median_km : null,
+    steps: [[-Infinity, 'over 3 km'], [-3, '1 to 3 km'], [-1, '300 m to 1 km'], [-0.3, '100 to 300 m'], [-0.1, 'under 100 m']],
+  },
+  placed: {
+    label: 'Share placed', of: figures => figures.tried >= MIN_CHECKS ? shareOf(figures) : null,
+    steps: [[0, 'under 25 %'], [0.25, '25 to 50 %'], [0.5, '50 to 75 %'], [0.75, '75 to 90 %'], [0.9, 'over 90 %']],
+  },
+}
+
+export const shareOf = figures => figures.tried ? figures.placed / figures.tried : null
+export const formatShare = share => share == null ? '—' : `${Math.round(share * 100)} %`
+
+// The colour of a square, or null when it has too few checks for one.
+export function stepColor(measure, figures) {
+  const value = MEASURES[measure].of(figures)
+  return value == null ? null : STEPS[MEASURES[measure].steps.findLastIndex(([from]) => value >= from)]
+}
+
+export const legend = measure => MEASURES[measure].steps.map(([, label], i) => ({ label, color: STEPS[i] })).reverse()
+
+// One line on a square, or on everything.
+export function describeFigures(figures) {
+  const parts = [`${figures.placed} of ${figures.tried} checks placed`]
+  if (figures.compared) {
+    parts.push(`typical error ${formatKnown(figures.median_km)}`, `${formatKnown(figures.p90_km)} at 90 %`)
+  }
+  return parts.join(', ')
+}
+
 // Placed aircraft first, best first; then those being tried, most heard first.
 export function sortAircraft(rows) {
   const rank = row => RANK[row.grade] ?? 2

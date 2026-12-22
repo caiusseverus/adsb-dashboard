@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeMiss, describeReason, describeSources, describeState, errorEllipse, formatAge, formatError, formatKnown,
-  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt,
+  countGrades, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  formatShare, headingDeg, lastCompared, legend, radarEvidence, shareOf, sortAircraft, speedKt, stepColor,
 } from './localise.js'
 
 const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
@@ -46,6 +46,21 @@ test('the known error is of the newest place that could be compared, unless it i
   assert.equal(lastCompared({ place: { ts: 200 }, trail }), null)
   assert.equal(lastCompared({ place: { ts: 115 }, trail: [at(115, null)] }), null)
   assert.equal(lastCompared({ place: null, trail: [] }), null)
+})
+
+test('squares are coloured only with enough checks, brighter for better', () => {
+  const figures = (tried, placed, median_km, compared = placed) => ({ tried, placed, compared, median_km, p90_km: 2 })
+  const [best, , , , worst] = legend('error')
+  assert.equal(best.label, 'under 100 m')
+  assert.equal(stepColor('error', figures(20, 20, 0.05)), best.color)
+  assert.equal(stepColor('error', figures(20, 20, 4)), worst.color)
+  assert.equal(stepColor('error', figures(20, 9, 0.05)), null)
+  assert.equal(stepColor('placed', figures(20, 9, 0.05)), legend('placed')[3].color)
+  assert.equal(stepColor('placed', figures(20, 0, null)), legend('placed')[4].color)
+  assert.equal(stepColor('placed', figures(9, 9, 0.05)), null)
+  assert.equal(formatShare(shareOf(figures(0, 0, null))), '—')
+  assert.equal(describeFigures(figures(20, 15, 0.25)), '15 of 20 checks placed, typical error 250 m, 2.0 km at 90 %')
+  assert.equal(describeFigures(figures(3, 0, null)), '0 of 3 checks placed')
 })
 
 test('motion', () => {
