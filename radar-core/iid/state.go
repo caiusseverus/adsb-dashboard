@@ -432,9 +432,6 @@ var (
 		includeBurstSummaries: true,
 		includeDiagnosticMaps: true,
 	}
-	statusDebugSnapshotOptions = debugSnapshotOptions{
-		includeBurstSummaries: true,
-	}
 	emissionDebugSnapshotOptions = debugSnapshotOptions{}
 )
 
@@ -604,35 +601,6 @@ func (s *IIDState) ApplyRotation(model *RotationModel) {
 			"df_base_s", s.BasePeriodS, "family_status", model.Status,
 			"family_direct_aircraft", model.PrimaryDirectCount)
 	}
-}
-
-// Reset clears all burst records and reinforced state for this IID.
-func (s *IIDState) Reset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.records = s.records[:0]
-	s.dirty = false
-	s.PeriodS = nil
-	s.PrimarySupport = 0
-	s.RPM = nil
-	s.Status = "UNKNOWN"
-	s.MultiRadarFlag = false
-	s.LastRotationModel = nil
-	s.RefICAO = nil
-	s.Sync = nil
-	s.beamOrigin = BeamOrigin{}
-	s.retainedPeriodS = 0
-	s.sparsePhase = sparsePhaseFit{}
-	s.BasePeriodS = nil
-	s.PeriodDeltaS = 0
-	s.EffectivePeriodS = nil
-	s.PeriodSource = ""
-	s.PeriodAgreesWithDF = false
-	s.PeriodRejectReason = ""
-	s.CompactPeriodAgreesWithDF = false
-	s.CompactPeriodDiagnosticReason = ""
-	s.CompactPeriodDisagreementS = 0
-	s.CompactPeriodDisagreementPPM = 0
 }
 
 // SetBasePeriod stores the Python DF-alignment-derived period used by
@@ -1224,20 +1192,6 @@ func (s *IIDState) DebugStateSnapshot() DebugSnapshot {
 // construction. All embedded state is copied during one IIDState lock.
 func (s *IIDState) EmissionSnapshot() EmissionSnapshot {
 	return s.debugStateSnapshot(emissionDebugSnapshotOptions)
-}
-
-// DebugStateSnapshotForEmission returns the subset of snapshot-derived fields
-// needed for IID_STATE emission without rebuilding retained-history summaries
-// that are only consumed by broader observability snapshots.
-func (s *IIDState) DebugStateSnapshotForEmission() DebugSnapshot {
-	return s.EmissionSnapshot()
-}
-
-// DebugStateSnapshotForStatus returns the subset of snapshot-derived fields
-// needed by routine operational status polling while preserving retained-state
-// summaries expected by pipeline/debug status views.
-func (s *IIDState) DebugStateSnapshotForStatus() DebugSnapshot {
-	return s.debugStateSnapshot(statusDebugSnapshotOptions)
 }
 
 func (s *IIDState) debugStateSnapshot(opts debugSnapshotOptions) DebugSnapshot {

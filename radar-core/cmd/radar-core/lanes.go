@@ -85,7 +85,7 @@ func (e *engine) feedLaneBurst(lane *radarLane, f *burst.FiredBurst, activeAircr
 	e.maybeObserveDF11Verification(s, f, &ctx)
 	e.maybeUpdateSync(s, f, &ctx, lane.acc)
 	e.maybeObserveRefinementResidual(s, f, &ctx)
-	lane.acc.OnBurstContext(f.ICAO, f.CentroidUS, f.NReplies, f.SignalDBFS, s.FrameStateSnapshot(f.ICAO), ctx.position, nil)
+	lane.acc.OnBurstContext(f.ICAO, f.CentroidUS, f.NReplies, f.SignalDBFS, s.FrameStateSnapshot(f.ICAO), ctx.position)
 }
 
 // beamOffDeg is how far an aircraft at bearingDeg from a state's radar is from

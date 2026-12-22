@@ -27,7 +27,6 @@ func roundTrip(t *testing.T, msg interface{}) interface{} {
 
 func pf32(v float32) *float32 { return &v }
 func pf64(v float64) *float64 { return &v }
-func pu32(v uint32) *uint32   { return &v }
 func pi32(v int32) *int32     { return &v }
 
 func TestRadarEventRoundTrip(t *testing.T) {

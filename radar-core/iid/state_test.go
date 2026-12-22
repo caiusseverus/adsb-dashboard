@@ -1323,11 +1323,11 @@ func makeDebugSnapshotBenchmarkState() *IIDState {
 	return s
 }
 
-func TestDebugStateSnapshotForEmissionMatchesFullForIIDStateFields(t *testing.T) {
+func TestEmissionSnapshotMatchesFullForIIDStateFields(t *testing.T) {
 	s := makeDebugSnapshotBenchmarkState()
 
 	full := s.DebugStateSnapshot()
-	emission := s.DebugStateSnapshotForEmission()
+	emission := s.EmissionSnapshot()
 
 	full.BurstRecordsICAOs = 0
 	full.BurstRecordsPerICAOMin = 0
@@ -1485,7 +1485,7 @@ func TestEmissionSnapshotIsDetachedFromStatePointers(t *testing.T) {
 	*s.RefICAO = 0x111111
 	s.Sync.SyncQuality = 0.25
 	s.Sync.PhaseEpochUS = 99_000_000
-	s.Reset()
+	s.Sync = nil
 
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emission snapshot changed after source mutation:\ngot  %+v\nwant %+v", got, want)
@@ -1598,16 +1598,6 @@ func BenchmarkDebugStateSnapshotHotPath(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = s.DebugStateSnapshot()
-	}
-}
-
-func BenchmarkDebugStateSnapshotForEmissionHotPath(b *testing.B) {
-	s := makeDebugSnapshotBenchmarkState()
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		_ = s.DebugStateSnapshotForEmission()
 	}
 }
 

@@ -389,9 +389,6 @@ func (w *Writer) SendRadarSync(msg *protocol.RadarSync) { w.Send(msg) }
 // SendSearchStatus writes a SearchStatus message (no-op if not connected).
 func (w *Writer) SendSearchStatus(msg *protocol.SearchStatus) { w.Send(msg) }
 
-// SendSnapshotResp is a typed convenience wrapper.
-func (w *Writer) SendSnapshotResp(msg *protocol.SnapshotResp) { w.Send(msg) }
-
 // StatsSnapshot returns bounded queue and write metrics for observability.
 func (w *Writer) StatsSnapshot() map[string]interface{} {
 	w.mu.Lock()

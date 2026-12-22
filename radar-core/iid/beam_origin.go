@@ -56,16 +56,6 @@ func (s *IIDState) dropPhaseLocked() {
 	s.useRetainedRateWithoutPhaseLocked()
 }
 
-// ResetTiming drops bursts and phase measured before the event clock stepped
-// back. The reference aircraft and period family remain until the next analysis.
-func (s *IIDState) ResetTiming() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.records = s.records[:0]
-	s.dirty = false
-	s.dropPhaseLocked()
-}
-
 // BasePeriodSnapshot returns the established DF-alignment period, if any.
 func (s *IIDState) BasePeriodSnapshot() float64 {
 	s.mu.Lock()

@@ -50,7 +50,6 @@ type liveFrame struct {
 	observations        []protocol.FrameObservation
 	seenICAOs           map[uint32]struct{}
 	timing              iid.FrameTiming
-	shadowTiming        iid.FrameTiming
 }
 
 // endsAt reports whether a burst belongs to a later sweep than this frame.
@@ -110,8 +109,6 @@ type Accumulator struct {
 	lastGateReason         string
 	lastGateICAO           uint32
 	ObserveStage           func(stage string, dur time.Duration)
-	familyTrace            []FamilyTraceEntry
-	familyTraceNext        int
 }
 
 // New returns an Accumulator for the given IID.
@@ -132,37 +129,6 @@ func (a *Accumulator) SetFrameReadyOutputEnabled(enabled bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.emitFrameReady = enabled
-}
-
-// Reset clears all frame state (called on RESET_IID).
-func (a *Accumulator) Reset() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	a.resetTimingLocked()
-	a.centroidHistoryCapHits = 0
-	a.centroidAppends = 0
-	a.gateCounts = make(map[string]uint64)
-	a.lastGateReason = ""
-	a.lastGateICAO = 0
-	if a.familyTrace != nil {
-		a.familyTrace = a.familyTrace[:0]
-		a.familyTraceNext = 0
-	}
-}
-
-// ResetTiming drops the open frame and burst history when the event clock steps
-// back. Counters continue.
-func (a *Accumulator) ResetTiming() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.resetTimingLocked()
-}
-
-func (a *Accumulator) resetTimingLocked() {
-	a.frame = nil
-	a.lastFrameStartUS = 0
-	clear(a.centroidHistory)
 }
 
 // OnBurst processes one fired burst. state provides the current period,
@@ -193,7 +159,6 @@ func (a *Accumulator) OnBurstContext(
 	sigPtr *float64,
 	state iid.FrameStateSnapshot,
 	position iid.PositionSnapshot,
-	trace ...*BurstTraceContext,
 ) {
 	var emitted *protocol.FrameReady
 	var stages [maxStageObservationsPerBurst]stageObservation
@@ -201,10 +166,6 @@ func (a *Accumulator) OnBurstContext(
 	var observer func(stage string, dur time.Duration)
 	var onFrameEmitted func(*protocol.FrameReady)
 	var emitFrameReady bool
-	var burstTrace *BurstTraceContext
-	if len(trace) > 0 {
-		burstTrace = trace[0]
-	}
 
 	func() {
 		a.mu.Lock()
@@ -220,7 +181,6 @@ func (a *Accumulator) OnBurstContext(
 			sigPtr,
 			state,
 			position,
-			burstTrace,
 			&emitted,
 			&stages,
 			&stageCount,
@@ -249,7 +209,6 @@ func (a *Accumulator) onBurstLocked(
 	sigPtr *float64,
 	state iid.FrameStateSnapshot,
 	position iid.PositionSnapshot,
-	trace *BurstTraceContext,
 	emitted **protocol.FrameReady,
 	stages *[maxStageObservationsPerBurst]stageObservation,
 	stageCount *int,
@@ -319,15 +278,6 @@ func (a *Accumulator) onBurstLocked(
 		if state.Timing.ResidualDeg(centroidUS, position.Lat, position.Lon) <= burstPreferenceMaxErrorDeg {
 			a.frame.timing = state.Timing
 		}
-		if a.familyTrace != nil && trace != nil {
-			// The opening burst may have updated sync since the trace snapshot.
-			// Freeze the earlier model only if the origin and rate still agree.
-			if trace.Before.PeriodS == periodS && trace.Before.Origin == state.Timing.Origin &&
-				trace.Before.PeriodS == state.Timing.PeriodS {
-				a.frame.shadowTiming = trace.Before
-			}
-			a.recordFamilyTrace("reference_opened", icao, centroidUS, nReplies, state.FamilyEligibility, position, false, trace)
-		}
 		appendStageObservation(stages, stageCount, "frame_mutation", tMutation)
 		a.lastFrameStartUS = centroidUS
 		return
@@ -359,9 +309,6 @@ func (a *Accumulator) onBurstLocked(
 		}
 		if replacement < 0 {
 			a.recordGate("duplicate_icao", icao)
-			if a.familyTrace != nil {
-				a.recordFamilyTrace("duplicate_icao", icao, centroidUS, nReplies, state.FamilyEligibility, position, false, trace)
-			}
 			return
 		}
 	}
@@ -370,9 +317,6 @@ func (a *Accumulator) onBurstLocked(
 	appendStageObservation(stages, stageCount, "dominant_check", tDominant)
 	if !matchesDominant {
 		a.recordGate("obs_not_dominant", icao)
-		if a.familyTrace != nil {
-			a.recordFamilyTrace("obs_not_dominant", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
-		}
 		return
 	}
 	tPhase := time.Now()
@@ -380,17 +324,11 @@ func (a *Accumulator) onBurstLocked(
 	appendStageObservation(stages, stageCount, "phase_check", tPhase)
 	if !matchesPhase {
 		a.recordGate("phase_mismatch", icao)
-		if a.familyTrace != nil {
-			a.recordFamilyTrace("phase_mismatch", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
-		}
 		return
 	}
 	if !position.Fresh {
 		a.recordGate("missing_obs_position", icao)
 		return // no position for this aircraft
-	}
-	if a.familyTrace != nil {
-		a.recordFamilyTrace("observation_admitted", icao, centroidUS, nReplies, state.FamilyEligibility, position, replacement >= 0, trace)
 	}
 
 	posAgeS := float32(position.AgeS)
@@ -528,12 +466,6 @@ func (a *Accumulator) centroidHistoryCapPerICAO() int {
 		return centroidHistoryHardMaxPerICAO
 	}
 	return cfgCap
-}
-
-// matchesDominant checks whether an ICAO belongs to the dominant period family.
-// Falls back to burst-history-based check when family snapshot is not yet available.
-func (a *Accumulator) matchesDominant(icao uint32, periodS float64, family *iid.ICAOFamily) bool {
-	return a.matchesDominantEligibility(icao, periodS, iid.ClassifyFamily(family, icao))
 }
 
 func (a *Accumulator) matchesDominantEligibility(

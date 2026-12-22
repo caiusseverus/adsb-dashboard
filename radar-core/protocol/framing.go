@@ -56,10 +56,7 @@ func NewFramer(conn net.Conn) *Framer {
 	return &Framer{conn: conn}
 }
 
-func (f *Framer) Read() ([]byte, error)      { return ReadFrame(f.conn) }
-func (f *Framer) Write(payload []byte) error { return WriteFrame(f.conn, payload) }
-func (f *Framer) Close() error               { return f.conn.Close() }
-
+func (f *Framer) Read() ([]byte, error) { return ReadFrame(f.conn) }
 func writeAll(w io.Writer, data []byte) error {
 	for len(data) > 0 {
 		n, err := w.Write(data)
