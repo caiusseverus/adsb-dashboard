@@ -76,7 +76,6 @@ from radar.tracks import Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a radar keeps it
 from radar.radar_timing import RadarTiming
 from radar import api as radar_api
-from radar import aircraft_api as radar_aircraft_api
 from radar_core.client import RadarCoreClient
 from radar_core.losses import event_losses, worker_load
 from radar_core.writer_metrics import project_writer_profile
@@ -145,8 +144,6 @@ async def _adopt_code_pins() -> None:
 # Each code's stored row: the operator's unresolvable mark and a copy of its radar's pin. Until
 # 15 Dec 2026 (stage 4b-4d) this was radar/sweep.py's RadarState, the code-level sync and model.
 code_models = CodeModels()
-# The aircraft localiser (radar/aircraft_localiser.py) read that code-level sync. It is switched
-# off (config.STAGE3_OFF_REASON) and no longer built here; it is to be rebuilt on each radar's sync.
 
 # radar-core IPC client. Go is the sole production frame/FM owner. External
 # FRAME_READY is retained only for diagnostic sweep-frame projections.
@@ -1781,11 +1778,6 @@ async def _radar_loop() -> None:
         })
 
 
-# Until 15 Dec 2026 (stage 4b-4d) _aircraft_bearing_calibration_loop and _aircraft_localisation_loop
-# ran the aircraft localiser here on the code-level sync. It is off (config.STAGE3_OFF_REASON) and is
-# to be rebuilt on each radar's own sync; the localiser itself is kept in radar/aircraft_localiser.py.
-
-
 async def _backfill_receiver_history() -> None:
     """Build historical receiver summaries in separate day-sized transactions."""
     await asyncio.sleep(1)
@@ -1903,8 +1895,6 @@ async def lifespan(app: FastAPI):
     _bg(_radar_loop())
     if _radar_core_client is not None:
         _bg(_radar_core_position_loop())
-    if config.STAGE3_REQUESTED:
-        log.warning("Aircraft localiser: STAGE3_ENABLED is set but ignored. %s", config.STAGE3_OFF_REASON)
     health_module.register_context(_msg_queue, _clients, radar_state=code_models)
 
     def _runtime_stats_payload() -> dict:
@@ -1983,9 +1973,6 @@ radar_api.register_radar_core_stats_provider(
     lambda: _radar_core_runtime_stats()
 )
 app.include_router(radar_api.router)
-# radar_aircraft_api._localiser stays None: the localiser is off and no longer built (stage 4b-4d).
-radar_aircraft_api._msg_queue = _msg_queue  # type: ignore[attr-defined]
-app.include_router(radar_aircraft_api.router)
 if config.DEBUG_ENRICHMENT:
     log.info("Debug router mounted (DEBUG_ENRICHMENT=%s)", config.DEBUG_ENRICHMENT)
 

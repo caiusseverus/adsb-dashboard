@@ -251,36 +251,8 @@ RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_E
 RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
 RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
 
-# ---------------------------------------------------------------------------
-# Stage 3 — aircraft localisation from known radar bearings
-# ---------------------------------------------------------------------------
-# Switched off in code on 15 Dec 2026 (owner decision): the localiser reads each code's own sync,
-# frames and place, which are being retired now that every radar syncs on its own lane. It is to
-# be rebuilt on each radar's sync; until then STAGE3_ENABLED in .env is read only to say it is
-# ignored, and the localiser's code is kept.
-# Optional, isolated observation diagnostics. Independent of the retired solver.
+# Optional, isolated observation diagnostics for the aircraft localiser being rebuilt (off unless set).
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
-STAGE3_REQUESTED: bool = _bool("STAGE3_ENABLED", False)
-STAGE3_ENABLED: bool = False
-STAGE3_OFF_REASON = (
-    "Switched off while the code-level sync it reads is retired; "
-    "it is to be rebuilt on each radar's own sync."
-)
-STAGE3_MIN_CALIBRATION_SAMPLES: int = int(os.getenv("STAGE3_MIN_CALIBRATION_SAMPLES", "10"))
-STAGE3_MIN_RADARS_FOR_FIX: int = int(os.getenv("STAGE3_MIN_RADARS_FOR_FIX", "2"))
-STAGE3_MAX_CEP_M: float = float(os.getenv("STAGE3_MAX_CEP_M", "50000"))
-STAGE3_CALIBRATION_INTERVAL_S: float = float(os.getenv("STAGE3_CALIBRATION_INTERVAL_S", "60"))
-STAGE3_LOCALISATION_INTERVAL_S: float = float(os.getenv("STAGE3_LOCALISATION_INTERVAL_S", "10"))
-STAGE3_STABLE_CALIBRATION_SAMPLES: int = int(os.getenv("STAGE3_STABLE_CALIBRATION_SAMPLES", "50"))
-# Live-path operational settings
-STAGE3_MAX_TARGETS_PER_CYCLE: int = int(os.getenv("STAGE3_MAX_TARGETS_PER_CYCLE", "20"))
-STAGE3_MAX_RAYS_PER_TARGET: int = int(os.getenv("STAGE3_MAX_RAYS_PER_TARGET", "6"))
-STAGE3_MAX_PAIRWISE_INTERSECTIONS: int = int(os.getenv("STAGE3_MAX_PAIRWISE_INTERSECTIONS", "50"))
-STAGE3_MAX_SOLVER_ITERS: int = int(os.getenv("STAGE3_MAX_SOLVER_ITERS", "10"))
-STAGE3_RAY_RETENTION_S: float = float(os.getenv("STAGE3_RAY_RETENTION_S", "30"))
-STAGE3_LIVE_DETECTION_RETENTION_S: float = float(os.getenv("STAGE3_LIVE_DETECTION_RETENTION_S", "30"))
-STAGE3_MIN_SYNC_QUALITY: float = float(os.getenv("STAGE3_MIN_SYNC_QUALITY", "0.3"))
-STAGE3_USE_DF11: bool = _bool("STAGE3_USE_DF11", True)
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.
 # When the median queue depth over a 6-cycle window exceeds a threshold the
