@@ -115,6 +115,11 @@ class RadarHistory:
         """Record radars that changed code (``RadarTracks.follow_code_changes``), before the next ``observe``."""
         for c in changes:
             self._merged.add(c["gone"])
+            # Quiet on the code it left says nothing now: it is as quiet as the entry whose fits it took.
+            if c["gone"] in self._quiet:
+                self._quiet.add(c["radar"])
+            else:
+                self._quiet.discard(c["radar"])
             self._unsaved.append(self._event(c["ts"], "code_changed", c["radar"], c["iid"], c["number"], {
                 "from_iid": c["from_iid"], "from_number": c["from_number"], "km": c["km"],
                 "last_fit_before": c["last_fit_before"], "first_fit": c["first_fit"], "joined": c["gone"], "fits": c["gone_fits"],
