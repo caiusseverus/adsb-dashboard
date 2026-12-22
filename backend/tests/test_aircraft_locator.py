@@ -93,7 +93,9 @@ def test_places_the_hidden_one_and_checks_itself_on_the_others(locator):
     status = locator.status()
     assert status["state"] == "running" and status["radars"] == 3
     assert status["cycle"]["solved"] == 1 and status["cycle"]["skipped"] == 0
-    check = status["self_check"]
+    assert status["cycle"]["checked"] == 1
+    locator.cycle()  # the other one's turn
+    check = locator.status()["self_check"]
     assert check["aircraft"] == 2 and check["good"]["n"] == 2 and check["good"]["p90_km"] < 0.1
     assert check["good"]["within_estimate"] == 2
 
@@ -123,6 +125,21 @@ def test_too_many_take_turns_and_are_counted(locator, monkeypatch):
     locator.cycle()
     assert locator.aircraft() == []
     assert locator.status()["cycle"]["skipped"] == 1
+
+
+def test_an_aircraft_with_adsb_stays_out_when_mlat_takes_over(locator, monkeypatch):
+    live = locator._aircraft.get_aircraft_live
+    say = {}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
+    say.update(pos_source="mlat", mlat=True, pos_confident=True, last_pos_age=2.0)
+    locator.cycle()
+    assert [r["why"] for r in locator.aircraft()] == ["mlat"]
+    say.update(pos_source="adsb", mlat=False)
+    locator.cycle()
+    assert locator.aircraft() == []
+    say.update(pos_source="mlat", mlat=True)
+    locator.cycle()
+    assert locator.aircraft() == [] and locator.status()["cycle"]["targets"] == 0
 
 
 def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypatch):

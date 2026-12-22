@@ -1,4 +1,4 @@
-// Aircraft that send no position, placed from their replies to radars. The answers stay on this page.
+// Aircraft that send no ADS-B position, with or without MLAT, placed from their replies to radars. The answers stay on this page.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
@@ -256,7 +256,7 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          <strong>{counts.placed} placed</strong> of {rows.length} aircraft without a position, using {status.radars} radars
+          <strong>{counts.placed} placed</strong> of {rows.length} aircraft without ADS-B, using {status.radars} radars
           {status.cycle.skipped > 0 && `. ${status.cycle.skipped} waiting their turn`}
         </p>
         <button type="button" disabled={busy} onClick={() => setMode(!status.enabled)}>
@@ -293,7 +293,7 @@ export default function LocalisePage({ onSelectIcao }) {
                 )
               })}
               {!rows.length && <tr><td colSpan={4} className={styles.empty}>
-                Every aircraft heard now sends its position.
+                Every aircraft heard now sends ADS-B.
               </td></tr>}
             </tbody>
           </table>

@@ -49,12 +49,12 @@ class Beam:
         return (self.offset_deg + 360 * (us - self.epoch_us) / (self.period_s * 1e6)) % 360
 
 
-# The receiver cache uses 30 s for ADS-B. The other limits are initial policy
-# choices, deliberately independent of the retired Stage 3 configuration.
+# 98 % of ADS-B gaps over 30 s end within 5 minutes (two recordings), so an aircraft
+# counts as one that sends it for adsb_s after its last position.
 @dataclass(frozen=True, slots=True)
 class Freshness:
     heard_s: float = 30
-    adsb_s: float = 30
+    adsb_s: float = 300
     mlat_s: float = 15
     altitude_s: float = 15
 
@@ -84,6 +84,9 @@ def target_eligibility(icao: int, aircraft: dict | None,
                        policy: Freshness = Freshness()) -> TargetEligibility:
     """Classify a live aircraft snapshot without forwarding its coordinates.
 
+    Those that send no ADS-B position are eligible, with or without MLAT. One
+    ADS-B position is enough to be left out, trusted yet or not.
+
     get_aircraft_live already masks unreliable barometric altitudes. Optional
     per-source ages are independently accepted fixes. The ordinary snapshot
     has just the latest fix, so use its source and age together.
@@ -111,7 +114,7 @@ def target_eligibility(icao: int, aircraft: dict | None,
     mlat = source == "mlat" or (not source and aircraft.get("mlat"))
     last = aircraft.get("last_pos_age")
     adsb_age, mlat_age = aircraft.get("adsb_age_s"), aircraft.get("mlat_age_s")
-    if aircraft.get("pos_confident"):
+    if last is not None or aircraft.get("pos_confident"):
         if not _finite(last) or last < 0:
             return TargetEligibility(False, "unknown_position_age")
         if mlat:
@@ -121,13 +124,11 @@ def target_eligibility(icao: int, aircraft: dict | None,
     if _fresh(adsb_age, policy.adsb_s):
         return TargetEligibility(False, "fresh_adsb")
     if _fresh(mlat_age, policy.mlat_s):
-        return TargetEligibility(False, "fresh_mlat")
-    if mlat or mlat_age is not None:
+        reason = "mlat"
+    elif mlat or mlat_age is not None:
         reason = "intermittent_mlat"
     elif adsb_age is not None:
         reason = "stale_adsb"
-    elif last is not None:
-        reason = "position_unavailable"
     else:
         reason = "never_positioned"
     # readsb exposes its "ground" altitude as zero in AircraftState, but a low
