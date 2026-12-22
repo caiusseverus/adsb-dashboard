@@ -28,6 +28,7 @@ const SettingsPage       = lazy(() => import('./pages/SettingsPage'))
 const SkyView            = lazy(() => import('./pages/SkyView'))
 const PositionQualityPage = lazy(() => import('./pages/PositionQualityPage'))
 const RadarPage           = lazy(() => import('./pages/RadarPage'))
+const LocalisePage        = lazy(() => import('./pages/LocalisePage'))
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -273,6 +274,10 @@ export default function App() {
             onClick={() => setTab('radar')}
           >Radar</button>
           <button
+            className={tab === 'localise' ? styles.tabActive : styles.tab}
+            onClick={() => setTab('localise')}
+          >Localise</button>
+          <button
             className={tab === 'settings' ? styles.tabActive : styles.tab}
             onClick={() => setTab('settings')}
           >Settings</button>
@@ -337,6 +342,7 @@ export default function App() {
         {tab === 'sky' && !replay && <SkyView onReplay={() => openReplay(null, 'sky')} snapshot={snapshot} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />}
         {tab === 'positionqa' && debugMode && <PositionQualityPage />}
         {tab === 'radar' && <RadarPage debugMode={debugMode} />}
+        {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
         {tab === 'settings' && <SettingsPage />}
       </Suspense>

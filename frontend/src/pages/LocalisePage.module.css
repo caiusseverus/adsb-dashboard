@@ -1,0 +1,305 @@
+.main {
+  flex: 1;
+  width: 100%;
+  max-width: 1700px;
+  margin: 0 auto;
+  padding: 1.25rem 1.5rem;
+  color: #c9d1d9;
+  font-size: 0.875rem;
+}
+
+.main p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.main strong {
+  color: #e6edf3;
+}
+
+.main button {
+  padding: 0.3rem 0.75rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  background: transparent;
+  color: #58a6ff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.main button:hover:enabled,
+.main button:focus-visible {
+  border-color: #388bfd;
+}
+
+.main button:disabled {
+  color: #6e7681;
+  cursor: default;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+
+.main .notice {
+  margin-bottom: 0.85rem;
+  padding: 0.6rem 0.9rem;
+  border-left: 3px solid #d29922;
+  background: #161b22;
+}
+
+.work {
+  display: grid;
+  grid-template-columns: minmax(23rem, 2fr) minmax(0, 3fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+
+/* The list */
+.list {
+  max-height: max(32rem, calc(100vh - 12rem));
+  overflow: auto;
+}
+
+.list table,
+.evidence {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.list th,
+.list td,
+.evidence th,
+.evidence td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid #21262d;
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.list thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #0b0c10;
+  color: #9da7b3;
+}
+
+.list td:nth-child(n + 3),
+.list thead th:nth-child(n + 3) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.list small {
+  display: block;
+  color: #9da7b3;
+  font-size: 0.78rem;
+}
+
+.list th button {
+  padding: 0;
+  border: 0;
+  color: #e6edf3;
+  font-weight: 600;
+}
+
+.list th button:hover:enabled,
+.list th button:focus-visible {
+  color: #58a6ff;
+  text-decoration: underline;
+}
+
+.list .selected > * {
+  background: #161b22;
+}
+
+.good,
+.rough,
+.unplaced {
+  white-space: nowrap;
+}
+
+.good::before,
+.rough::before {
+  content: '';
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.4rem;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+
+.good {
+  color: #3fb950;
+}
+
+.good::before {
+  background: currentColor;
+}
+
+.rough {
+  color: #d29922;
+}
+
+.unplaced {
+  color: #9da7b3;
+}
+
+.list .empty {
+  padding: 1.5rem 0.6rem;
+  text-align: left;
+  white-space: normal;
+}
+
+/* The map and what is behind the chosen aircraft */
+.side {
+  min-width: 0;
+}
+
+.map {
+  isolation: isolate; /* keeps Leaflet's layers below the page header */
+  height: clamp(320px, 56vh, 720px);
+  border: 1px solid #21262d;
+  border-radius: 8px;
+  background: #0d131a;
+}
+
+.radarLabel {
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(13, 19, 26, 0.8);
+  box-shadow: none;
+  color: #e6edf3;
+  font-size: 0.72rem;
+}
+
+.radarLabel::before {
+  display: none;
+}
+
+.main .hint {
+  margin-top: 0.75rem;
+  color: #9da7b3;
+}
+
+.detail {
+  margin-top: 0.85rem;
+}
+
+.detail header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.detail h2 {
+  margin: 0 auto 0 0;
+  color: #e6edf3;
+  font-size: 1.05rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.5rem 1.25rem;
+  margin: 0.75rem 0;
+}
+
+.facts dt {
+  color: #9da7b3;
+  font-size: 0.78rem;
+}
+
+.facts dd,
+.checkGrade dd {
+  margin: 0;
+}
+
+.main .reason {
+  margin-bottom: 0.6rem;
+  color: #d29922;
+}
+
+.evidence caption {
+  padding-bottom: 0.35rem;
+  color: #9da7b3;
+  text-align: left;
+}
+
+.evidence thead th {
+  color: #9da7b3;
+}
+
+.evidence tbody th {
+  color: #e6edf3;
+}
+
+.evidence i {
+  display: inline-block;
+  width: 1rem;
+  height: 2px;
+  margin-right: 0.4rem;
+  vertical-align: middle;
+}
+
+.off {
+  color: #8b949e;
+}
+
+/* How far off it is on aircraft whose position is known */
+.check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 2.5rem;
+  align-items: baseline;
+  margin-top: 1.25rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #21262d;
+}
+
+.check p {
+  max-width: 62ch;
+}
+
+.check dl {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+}
+
+.checkGrade {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.checkGrade dt {
+  width: 3.5rem;
+  color: #9da7b3;
+}
+
+@media (max-width: 1000px) {
+  .main {
+    padding: 0.85rem;
+  }
+
+  .work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .side {
+    order: -1;
+  }
+
+  .list {
+    max-height: none;
+  }
+}
