@@ -9,9 +9,6 @@ const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const TIMING_WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/timing`
   : 'ws://localhost:8000/ws/timing'
-const INTERROGATOR_WS_URL = import.meta.env.PROD
-  ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/interrogators`
-  : 'ws://localhost:8000/ws/interrogators'
 
 function formatAgeShort(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—'
@@ -132,7 +129,7 @@ const TICK_W    = 2    // px tick width
 const TICK_H    = LANE_H - LANE_PAD * 2  // tick height
 const LIVE_RENDER_HOLDBACK_US = 650_000
 
-export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: windowSProp = undefined, onWindowSChange = undefined, managedStream = false, excludeZero = false, paused = false, highlight, rotation }) {
+export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZero = false, paused = false, highlight, rotation }) {
   const canvasRef  = useRef(null)
   const lanesRef   = useRef(Array.from({ length: MAX_IID + 1 }, (_, iid) => ({
     iid,
@@ -142,16 +139,12 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: 
   const nowUsRef   = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const rafRef     = useRef(null)
-  const [windowSLocal, setWindowSLocal] = useState(10)
-  const windowS = windowSProp ?? windowSLocal
-  const handleWindowChange = (v) => { setWindowSLocal(v); onWindowSChange?.(v) }
   const [data,    setData]    = useState(null)
-  const retryRef  = useRef(null)
 
   const ingestInterrogatorPacket = useCallback((d) => {
     const nextNowUs = Number(d?.now_us ?? nowUsRef.current)
     advanceMonotonicNowUs(nowUsRef, nowUsWallRef, nextNowUs)
-    const winUs = Number(d?.window_s ?? windowS) * 1_000_000
+    const winUs = d.window_s * 1_000_000
     const cutoffUs = nextNowUs - winUs - LIVE_RENDER_HOLDBACK_US - 500_000
     const nextByIid = new Map((d?.lanes ?? []).map(lane => [lane.iid, lane]))
     lanesRef.current = lanesRef.current.map(prev => {
@@ -174,44 +167,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: 
       }
     })
     setData(d)
-  }, [windowS])
-
-  useEffect(() => {
-    if (managedStream || streamData) return
-    let ws
-    let closed = false
-
-    const connect = () => {
-      if (closed) return
-      ws = new WebSocket(INTERROGATOR_WS_URL)
-
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ window_s: windowS }))
-      }
-
-      ws.onmessage = (event) => {
-        try {
-          ingestInterrogatorPacket(JSON.parse(event.data))
-        } catch {
-          // ignore malformed frames
-        }
-      }
-
-      ws.onclose = () => {
-        if (closed) return
-        retryRef.current = setTimeout(connect, 1000)
-      }
-
-      ws.onerror = () => {}
-    }
-
-    connect()
-    return () => {
-      closed = true
-      clearTimeout(retryRef.current)
-      ws?.close()
-    }
-  }, [ingestInterrogatorPacket, managedStream, streamData, windowS])
+  }, [])
 
   useEffect(() => {
     if (!streamData) return
@@ -299,25 +255,14 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, windowS: 
   const canvasH = Math.max(LANE_H * visibleLanes.length, LANE_H)
 
   return (
-    <Card
-      title="Interrogator Timing Lanes"
-      controls={!managedStream && (
-        <select className={styles.select} value={windowS} onChange={e => handleWindowChange(Number(e.target.value))}>
-          <option value={5}>5 s</option>
-          <option value={10}>10 s</option>
-          <option value={20}>20 s</option>
-          <option value={30}>30 s</option>
-          <option value={60}>60 s</option>
-        </select>
-      )}
-    >
+    <Card title="Interrogator Timing Lanes">
       <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
         One tick per DF11 message · 1 s grid. Click a lane to select its code. Click again to clear it.
       </p>
       <label className={styles.iidNote}>
         <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show all codes ({excludeZero ? 1 : 0}–79)
       </label>
-      <div className={managedStream ? styles.liveLaneWrap : undefined}>
+      <div className={styles.liveLaneWrap}>
         {!data || !visibleLanes.length ? (
           <p className={styles.iidNote}>{data ? 'No matching DF11 messages in this window' : 'Loading…'}</p>
         ) : (

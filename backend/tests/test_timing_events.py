@@ -163,11 +163,8 @@ def test_timing_page_epoch_change_returns_retained_events_even_when_sequence_cat
 
 
 def test_timing_page_http_fallback_supplies_events_and_requested_interrogator_window(monkeypatch):
-    from interrogators import router as interrogators_router
-
     state = AircraftState()
     monkeypatch.setattr(router, "_state", state, raising=False)
-    monkeypatch.setattr(interrogators_router, "_state", state, raising=False)
     ref = state._timing_arrival_ref(12_000_000, None)
     state._record_timing_event(ref, 11, 7, 37, "ABC123", None, None, 7)
     state._iid_events.append((0, ref[0], ref[1], 7, "ABC123"))

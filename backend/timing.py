@@ -17,7 +17,6 @@ Response:
 from uuid import uuid4
 
 from fastapi import APIRouter, Query
-from interrogators import get_timeline
 
 router = APIRouter(prefix="/api/timing")
 
@@ -57,6 +56,14 @@ def build_timing_page_events(state, window_s: float, since_seq: int, epoch: str 
     }
 
 
+def build_interrogator_lanes(state, window_s: float) -> dict:
+    """Each active code's DF11 reply times over the last window_s seconds, in code order."""
+    now_us, timeline = state.get_iid_timeline(window_s)
+    lanes = [{"iid": iid, "arrivals_us": entry["arrivals_us"], "latest_icao": entry.get("latest_icao", "")}
+             for iid, entry in sorted(timeline.items())]
+    return {"now_us": now_us, "window_s": window_s, "lanes": lanes}
+
+
 @router.get("/page")
 async def timing_page_snapshot(
     timing_window_s: float = Query(5.0, ge=2, le=10),
@@ -68,7 +75,7 @@ async def timing_page_snapshot(
     return {
         "type": "timing_page",
         "timing": build_timing_page_events(router._state, timing_window_s, since_seq, epoch),
-        "interrogators": await get_timeline(interrogator_window_s),
+        "interrogators": build_interrogator_lanes(router._state, interrogator_window_s),
     }
 
 

@@ -88,9 +88,7 @@
   grid-template-areas:
     "notice notice"
     "verification verification"
-    "alignment alignment"
-    "sweeps sweeps"
-    "diagnostics diagnostics";
+    "alignment alignment";
   gap: 1.25rem;
   align-items: start;
 }
@@ -101,8 +99,6 @@
 
 .workspaceGrid > [data-slot='position-verification'] { grid-area: verification; }
 .workspaceGrid > [data-slot='rotation-alignment'] { grid-area: alignment; }
-.workspaceGrid > [data-slot='sweep-frames'] { grid-area: sweeps; }
-.workspaceGrid > [data-slot='diagnostics'] { grid-area: diagnostics; }
 
 .workspaceGrid > .eventLossNotice { grid-area: notice; }
 .workspaceGrid > [data-slot="position-verification"] { padding: 0; }
@@ -165,48 +161,6 @@
   max-width: 58rem;
 }
 
-.metricRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.workspaceControls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-
-.workspaceTabs {
-  display: inline-flex;
-  padding: 0.2rem;
-  border: 1px solid #30363d;
-  border-radius: 8px;
-  background: #0f141b;
-}
-
-.workspaceTab {
-  appearance: none;
-  border: 0;
-  border-radius: 6px;
-  padding: 0.42rem 0.75rem;
-  color: #8b949e;
-  background: transparent;
-  font-size: var(--radar-control-text);
-  cursor: pointer;
-}
-
-.workspaceTab:hover {
-  color: #c9d1d9;
-}
-
-.workspaceTabActive {
-  color: #d2e4ff;
-  background: #1f6feb33;
-  box-shadow: inset 0 0 0 1px #388bfd66;
-}
-
 .metricPill {
   display: inline-flex;
   gap: 0.45rem;
@@ -235,57 +189,6 @@
   gap: .25rem 1rem;
 }
 .verificationLine h3 { margin: 0 auto 0 0; }
-
-.operatorSummaryValue {
-  overflow-wrap: anywhere;
-  color: #e6edf3;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 1rem;
-  font-weight: 600;
-}
-
-.operatorSummaryValue[data-status='operational'] { color: #3fb950; }
-.operatorSummaryValue[data-status='holdover'] { color: #d29922; }
-.operatorSummaryValue[data-status='unavailable'] { color: #ff7b72; }
-.operatorSummaryValue[data-status='waiting'] { color: var(--radar-text-secondary); }
-
-.operatorChartContext {
-  margin-bottom: 0.75rem;
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-}
-
-.legendChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid #30363d;
-  border-radius: 999px;
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-  background: var(--radar-surface-inset);
-}
-
-.resetButton {
-  appearance: none;
-  border: 1px solid #5a1e24;
-  background: #2a1115;
-  color: #ffb3ba;
-  border-radius: 999px;
-  padding: 0.42rem 0.75rem;
-  font-size: var(--radar-control-text);
-  cursor: pointer;
-}
-
-.resetButton:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.resetButton:hover:not(:disabled) {
-  background: #351419;
-}
 
 .actionButton {
   appearance: none;
@@ -424,22 +327,11 @@
   font-size: 0.95rem;
 }
 
-.actionFormGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
-}
-
-.actionFormGrid label,
 .actionInlineForm label {
   display: grid;
   gap: 0.35rem;
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
-}
-
-.actionFormWide {
-  grid-column: 1 / -1;
 }
 
 .actionInlineForm {
@@ -454,11 +346,6 @@
   font-size: var(--radar-control-text);
 }
 
-.actionStatus {
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-}
-
 .controlInput {
   width: 100%;
   background: #0f141b;
@@ -468,29 +355,6 @@
   padding: 0.55rem 0.7rem;
   font-size: var(--radar-control-text);
 }
-
-.diagnosticSelect {
-  margin-left: 0.25rem;
-  padding: 0.2rem 0.35rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 4px;
-  color: #c9d1d9;
-  background: transparent;
-  font-size: var(--radar-control-text);
-}
-
-.legendDotPrimary,
-.legendDotHarmonic,
-.legendDotResidual {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 999px;
-  display: inline-block;
-}
-
-.legendDotPrimary { background: #58a6ff; }
-.legendDotHarmonic { background: #3fb950; }
-.legendDotResidual { background: #ff7b72; }
 
 .metricValue {
   color: #e6edf3;
@@ -561,157 +425,11 @@
   white-space: nowrap;
 }
 
-.alignmentWrap {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid #21262d;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #0d131a 0%, #101820 100%);
-}
-
-.alignmentSvg {
-  display: block;
-  width: 100%;
-  max-width: 100%;
-}
-
-.chartLayer {
-  position: relative;
-  width: 100%;
-  min-width: 0;
-}
-
-.chartGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
-  margin-top: 0.8rem;
-}
-
-.chartCanvas {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.chartAxes {
-  position: relative;
-  z-index: 1;
-  pointer-events: none;
-}
-
-.axisLabel {
-  font-size: 11px;
-  fill: #6e7681;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-}
-
-.alignmentLabel {
-  font-size: 11px;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  cursor: pointer;
-}
-
-.rowIndex {
-  font-size: 10px;
-  fill: #6e7681;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-}
-
-.mapFrame {
-  height: 380px;
-  width: 100%;
-  border-top: 1px solid #21262d;
-}
-
 .empty {
   color: var(--radar-text-secondary);
   font-size: 0.9rem;
   text-align: center;
   padding: 2rem 0;
-}
-
-.evidenceLegend {
-  position: absolute;
-  right: 0.9rem;
-  bottom: 0.9rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  padding: 0.75rem 0.85rem;
-  border: 1px solid #30363d;
-  border-radius: 10px;
-  background: rgba(15, 20, 27, 0.92);
-  backdrop-filter: blur(8px);
-  color: #c9d1d9;
-  font-size: var(--radar-control-text);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
-}
-
-.evidenceLegendItem {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  white-space: nowrap;
-}
-
-.evidenceLegendCross,
-.evidenceLegendSquare,
-.evidenceLegendRing,
-.evidenceLegendDot {
-  display: inline-block;
-  flex: 0 0 auto;
-}
-
-.evidenceLegendCross {
-  position: relative;
-  width: 0.95rem;
-  height: 0.95rem;
-}
-
-.evidenceLegendCross::before,
-.evidenceLegendCross::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  background: #ffffff;
-  transform: translate(-50%, -50%);
-}
-
-.evidenceLegendCross::before {
-  width: 0.95rem;
-  height: 2px;
-}
-
-.evidenceLegendCross::after {
-  width: 2px;
-  height: 0.95rem;
-}
-
-.evidenceLegendSquare {
-  width: 0.7rem;
-  height: 0.7rem;
-  border-radius: 2px;
-  background: #58a6ff;
-  box-shadow: 0 0 0 1px #0d131a inset;
-}
-
-.evidenceLegendRing {
-  width: 0.9rem;
-  height: 0.9rem;
-  border-radius: 999px;
-  border: 2px dashed rgba(255, 255, 255, 0.85);
-}
-
-.evidenceLegendDot {
-  width: 0.55rem;
-  height: 0.55rem;
-  border-radius: 999px;
-  background: #d29922;
 }
 
 @media (max-width: 900px) {
@@ -734,14 +452,7 @@
     grid-template-areas:
       "notice"
       "verification"
-      "alignment"
-      "sweeps"
-      "diagnostics";
-  }
-
-  .evidenceLegend {
-    position: static;
-    margin: 0.75rem;
+      "alignment";
   }
 }
 
@@ -763,31 +474,9 @@
     border-radius: 12px 12px 0 0;
   }
 
-  .actionFormGrid,
   .actionInlineForm {
     grid-template-columns: 1fr;
   }
-
-  .actionFormWide {
-    grid-column: auto;
-  }
-}
-
-/* Leaflet ICAO labels on the Frame FM Geometry map */
-:global(.frame-geom-icao-label) {
-  background: rgba(22, 27, 34, 0.88);
-  border: 1px solid #30363d;
-  border-radius: 3px;
-  color: #c9d1d9;
-  font-size: 0.68rem;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  padding: 1px 4px;
-  white-space: nowrap;
-  pointer-events: none;
-  box-shadow: none;
-}
-:global(.frame-geom-icao-label::before) {
-  display: none;
 }
 
 /* The page overview: four figures and the radars that need a look. */

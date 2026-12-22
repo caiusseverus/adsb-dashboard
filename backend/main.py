@@ -67,8 +67,7 @@ import position_quality as position_quality_module
 from position_quality import router as position_quality_router, PositionQualityChecker, run_position_quality_checker
 
 from benchmark import make_pause_aware_decoder, resume_decoder_for_shutdown
-from interrogators import router as interrogators_router
-from timing import build_timing_page_events, message_field_batch, router as timing_router
+from timing import build_interrogator_lanes, build_timing_page_events, message_field_batch, router as timing_router
 from radar.code_models import CodeModels
 from radar.activity import CodeActivity
 from radar.history import RadarHistory
@@ -1970,8 +1969,6 @@ position_quality_module._state = state
 position_quality_module._checker = PositionQualityChecker(state)
 app.include_router(position_quality_router)
 app.include_router(health_router)
-interrogators_router._state = state  # type: ignore[attr-defined]
-app.include_router(interrogators_router)
 timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
 radar_api._state = code_models  # type: ignore[attr-defined]
@@ -2171,16 +2168,6 @@ def _build_highfreq_payload(window_s: float, burst_bin_ms: int, cadence_bin_ms: 
     }
 
 
-def _build_interrogator_payload(window_s: float) -> dict:
-    now_us, timeline = state.get_iid_timeline(window_s)
-    lanes = sorted(
-        [{"iid": iid, "arrivals_us": entry["arrivals_us"], "latest_icao": entry.get("latest_icao", "")}
-         for iid, entry in timeline.items()],
-        key=lambda x: x["iid"],
-    )
-    return {"now_us": now_us, "window_s": window_s, "lanes": lanes}
-
-
 @app.websocket("/ws/timing")
 async def timing_websocket_endpoint(ws: WebSocket) -> None:
     """Dedicated timing-event stream for the receiver timing plot."""
@@ -2298,48 +2285,6 @@ async def highfreq_websocket_endpoint(ws: WebSocket) -> None:
         log.debug("High-frequency WebSocket error: %s", exc)
 
 
-@app.websocket("/ws/interrogators")
-async def interrogator_timing_websocket_endpoint(ws: WebSocket) -> None:
-    """Dedicated interrogator timing stream for the high-frequency timing page."""
-    await ws.accept()
-    window_s = 10.0
-    last_payload = None
-    last_heartbeat = 0.0
-    last_rebuild = 0.0
-    try:
-        while True:
-            try:
-                msg = await asyncio.wait_for(ws.receive_text(), timeout=0.2)
-                try:
-                    payload = json.loads(msg)
-                    req_window = float(payload.get("window_s", window_s))
-                    if 2 <= req_window <= 60:
-                        window_s = req_window
-                except Exception:
-                    pass
-            except asyncio.TimeoutError:
-                pass
-
-            now = time.time()
-            payload = last_payload
-            should_rebuild = payload is None or (now - last_rebuild) >= _AGGREGATE_REBUILD_INTERVAL_S
-            if should_rebuild:
-                payload = _build_interrogator_payload(window_s)
-                last_rebuild = now
-            if payload != last_payload:
-                await ws.send_text(_json_dumps(payload))
-                last_payload = payload
-                last_heartbeat = now
-            elif now - last_heartbeat >= 1.0:
-                await ws.send_text(_json_dumps(payload))
-                last_heartbeat = now
-            await asyncio.sleep(0.1)
-    except WebSocketDisconnect:
-        pass
-    except Exception as exc:
-        log.debug("Interrogator WebSocket error: %s", exc)
-
-
 @app.websocket("/ws/timing-page")
 async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
     """Multiplexed Timing-page stream carrying recent messages and interrogator lanes."""
@@ -2380,7 +2325,7 @@ async def timing_page_websocket_endpoint(ws: WebSocket) -> None:
 
             interrogator_payload = last_interrogators
             if epoch_changed or interrogator_payload is None or (now - last_interrogator_rebuild) >= _AGGREGATE_REBUILD_INTERVAL_S:
-                interrogator_payload = _build_interrogator_payload(interrogator_window_s)
+                interrogator_payload = build_interrogator_lanes(state, interrogator_window_s)
                 last_interrogator_rebuild = now
 
             has_interrogator_change = interrogator_payload != last_interrogators
