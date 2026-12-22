@@ -666,21 +666,6 @@ func (s *SyncState) publishDF11VerificationIncrementalLocked() {
 	)
 }
 
-func df11VerificationScore(residuals []float64) (score, spread float64) {
-	if len(residuals) == 0 {
-		return 0, 0
-	}
-	absVals := make([]float64, 0, len(residuals))
-	for _, residual := range residuals {
-		absVals = append(absVals, math.Abs(residual))
-	}
-	sort.Float64s(absVals)
-	p50 := percentileSorted(absVals, 0.50)
-	p95 := percentileSorted(absVals, 0.95)
-	spread = circularSpreadDeg(residuals)
-	return p50 + p95 + spread, spread
-}
-
 func percentileSorted(sortedVals []float64, q float64) float64 {
 	if len(sortedVals) == 0 {
 		return 0
@@ -702,26 +687,6 @@ func percentileSorted(sortedVals []float64, q float64) float64 {
 	}
 	frac := pos - float64(lo)
 	return sortedVals[lo] + (sortedVals[hi]-sortedVals[lo])*frac
-}
-
-func circularSpreadDeg(vals []float64) float64 {
-	if len(vals) == 0 {
-		return 0
-	}
-	var sumSin, sumCos float64
-	for _, deg := range vals {
-		rad := deg * math.Pi / 180.0
-		sumSin += math.Sin(rad)
-		sumCos += math.Cos(rad)
-	}
-	r := math.Sqrt(sumSin*sumSin+sumCos*sumCos) / float64(len(vals))
-	if r <= 0 {
-		return 180.0
-	}
-	if r > 1 {
-		r = 1
-	}
-	return math.Sqrt(-2.0*math.Log(r)) * 180.0 / math.Pi
 }
 
 func (s *SyncState) refreshDF11VerificationSummaryLocked() {

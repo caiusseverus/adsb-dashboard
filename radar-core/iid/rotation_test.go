@@ -184,20 +184,6 @@ func TestIIDState_AddAndTake(t *testing.T) {
 	}
 }
 
-// TestIIDState_Reset verifies that Reset clears records and status.
-func TestIIDState_Reset(t *testing.T) {
-	s := NewIIDState(5)
-	s.AddBurst(0xAA, 0, 2, 1)
-	s.Reset()
-
-	if s.TakeIfDirty() != nil {
-		t.Error("expected nil records after Reset")
-	}
-	if s.Status != "UNKNOWN" {
-		t.Errorf("status = %s, want UNKNOWN after Reset", s.Status)
-	}
-}
-
 // TestReinforce_PeriodConverges verifies that repeated Apply calls converge status.
 func TestReinforce_PeriodConverges(t *testing.T) {
 	s := NewIIDState(7)

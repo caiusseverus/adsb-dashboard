@@ -182,9 +182,3 @@ func Centroid(replies []Reply) (centroidUS float64, signalDBFS *float64, nReplie
 	summary := Summarize(replies)
 	return summary.CentroidUS, summary.SignalDBFS, summary.NReplies
 }
-
-// ComputeDiagnostics mirrors Python's refine_burst_center() and
-// _compute_burst_timestamp_candidates() helpers for one burst.
-func ComputeDiagnostics(replies []Reply) Diagnostics {
-	return Summarize(replies).Diagnostics
-}

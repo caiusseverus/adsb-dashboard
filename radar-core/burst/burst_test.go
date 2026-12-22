@@ -10,8 +10,6 @@ import (
 
 const burstGapUS = 200_000.0
 
-func pf64(v float64) *float64 { return &v }
-
 // --- Centroid tests ---
 
 func TestCentroidSingleReplyNoSignal(t *testing.T) {

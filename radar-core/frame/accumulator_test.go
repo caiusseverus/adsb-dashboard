@@ -22,20 +22,6 @@ func newTestAccumulator() (*Accumulator, *output.Writer, *iid.PositionCache) {
 	return acc, w, pos
 }
 
-func makeIIDState(iidNum uint8, periodS float64, status string, refICAO uint32) *iid.IIDState {
-	s := iid.NewIIDState(iidNum)
-	s.PeriodS = &periodS
-	s.Status = status
-	// Inject a known ref ICAO into the sync snapshot by bootstrapping sync.
-	// We call UpdateSyncEpoch which sets RefICAO.
-	// First set RefICAO directly via RefreshReference simulation:
-	// Simplest approach: inject period + ref via ApplyRotation then RefreshReference.
-	// Actually IIDState.RefICAO is unexported but accessible via SyncSnapshot.
-	// We need to use public API. For tests, build a burst record set and call
-	// RefreshReference to select the right ICAO.
-	return s
-}
-
 // injectRef builds burst records for the given ICAO with a uniform period
 // and calls RefreshReference so that ICAO is selected as reference.
 func injectRef(s *iid.IIDState, refICAO uint32, periodS float64, count int) {
@@ -248,23 +234,6 @@ func TestAccumulator_DuplicateICAOPerFrame(t *testing.T) {
 	}
 }
 
-// TestAccumulator_Reset clears all state.
-func TestAccumulator_Reset(t *testing.T) {
-	acc, _, pos := newTestAccumulator()
-	pos.Update(0xAA, 51.5, -0.1, nil, float64(time.Now().Unix()))
-	acc.appendCentroid(0xAA, 0.0)
-	acc.lastFrameStartUS = 1000.0
-
-	acc.Reset()
-
-	if acc.lastFrameStartUS != 0 {
-		t.Error("lastFrameStartUS not reset")
-	}
-	if len(acc.centroidHistory) != 0 {
-		t.Error("centroidHistory not cleared")
-	}
-}
-
 // TestMatchesDominant_FallbackHistoryCheck tests the history fallback.
 func TestMatchesDominant_FallbackHistoryCheck(t *testing.T) {
 	acc, _, _ := newTestAccumulator()
@@ -273,14 +242,14 @@ func TestMatchesDominant_FallbackHistoryCheck(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		acc.appendCentroid(0xAA, float64(i)*4_000_000.0)
 	}
-	if !acc.matchesDominant(0xAA, 4.0, nil) {
+	if !acc.matchesDominantEligibility(0xAA, 4.0, iid.FamilyUnknown) {
 		t.Error("expected dominant match for uniform 4s period")
 	}
 	// ICAO with a 7s period — should not match 4s family.
 	for i := 0; i < 6; i++ {
 		acc.appendCentroid(0xBB, float64(i)*7_000_000.0)
 	}
-	if acc.matchesDominant(0xBB, 4.0, nil) {
+	if acc.matchesDominantEligibility(0xBB, 4.0, iid.FamilyUnknown) {
 		t.Error("expected no dominant match for 7s ICAO against 4s family")
 	}
 }
@@ -360,7 +329,7 @@ func TestAccumulator_ConcurrentOnBurstAndDiagnostics(t *testing.T) {
 
 	start := make(chan struct{})
 	var workers sync.WaitGroup
-	workers.Add(3)
+	workers.Add(2)
 
 	go func() {
 		defer workers.Done()
@@ -384,13 +353,6 @@ func TestAccumulator_ConcurrentOnBurstAndDiagnostics(t *testing.T) {
 				t.Error("diagnostics returned a nil gate-count snapshot")
 				return
 			}
-		}
-	}()
-	go func() {
-		defer workers.Done()
-		<-start
-		for i := 0; i < 500; i++ {
-			acc.Reset()
 		}
 	}()
 
