@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import LocaliseAccuracy from '../components/LocaliseAccuracy'
 import { createPollingStore } from '../hooks/pollingStore'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { darkTiles } from '../utils/mapTiles'
@@ -262,6 +263,7 @@ export default function LocalisePage({ onSelectIcao }) {
   const { status, aircraft, checks, failed, loadedAt } = useSyncExternalStore(store.subscribe, store.current)
   const { radars } = useRadarTracks()
   const [selected, setSelected] = useState(null)
+  const [view, setView] = useState('live')
   const [busy, setBusy] = useState(false)
   const [modeFailed, setModeFailed] = useState(false)
   const detail = useDetail(selected)?.data ?? null
@@ -310,6 +312,10 @@ export default function LocalisePage({ onSelectIcao }) {
           <strong>{counts.placed} placed</strong> of {rows.length} aircraft without ADS-B, using {status.radars} radars
           {status.cycle.skipped > 0 && `. ${status.cycle.skipped} waiting their turn`}
         </p>
+        <div className={styles.views} role="group" aria-label="View">
+          {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
+            <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
+        </div>
         <button type="button" disabled={busy} onClick={() => setMode(!status.enabled)}>
           {status.enabled ? 'Pause' : 'Resume'}
         </button>
@@ -318,6 +324,7 @@ export default function LocalisePage({ onSelectIcao }) {
         {failed ? `No update since ${new Date(loadedAt).toLocaleTimeString()}. Trying again every 5 seconds.`
           : modeFailed ? 'The change was not accepted. Try again.' : notice}
       </p>}
+      {view === 'accuracy' ? <LocaliseAccuracy receiver={status.receiver} /> : <>
       <div className={styles.work}>
         <div className={styles.list}>
           <table>
@@ -358,6 +365,7 @@ export default function LocalisePage({ onSelectIcao }) {
           ? `From ${status.mlat_check.aircraft} aircraft. MLAT has an error of its own.`
           : 'None compared yet.'}
       </MeasuredErrors>
+      </>}
     </main>
   )
 }

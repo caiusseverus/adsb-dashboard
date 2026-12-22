@@ -1,0 +1,131 @@
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.25rem;
+  margin-bottom: 0.85rem;
+}
+
+.filters label {
+  color: #9da7b3;
+}
+
+.filters select {
+  margin-left: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  background: #0d131a;
+  color: #e6edf3;
+  font: inherit;
+}
+
+.filters select:focus-visible {
+  border-color: #388bfd;
+  outline: none;
+}
+
+.loading {
+  opacity: 0.55;
+}
+
+.total {
+  max-width: 100ch;
+}
+
+.work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+  margin-top: 0.85rem;
+}
+
+.figure {
+  margin: 0;
+}
+
+.map {
+  isolation: isolate; /* keeps Leaflet's layers below the page header */
+  height: clamp(320px, 62vh, 760px);
+  border: 1px solid #21262d;
+  border-radius: 8px;
+  background: #0d131a;
+}
+
+.figure figcaption {
+  margin-top: 0.5rem;
+  color: #c9d1d9;
+}
+
+.figure ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  color: #9da7b3;
+  list-style: none;
+}
+
+.figure i {
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.4rem;
+  border: 1px solid transparent;
+  vertical-align: -0.1rem;
+}
+
+.figure .few {
+  border-color: #6e7681;
+}
+
+.tables {
+  overflow-x: auto;
+}
+
+.figures {
+  width: 100%;
+  margin-bottom: 1.25rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.figures caption {
+  padding-bottom: 0.25rem;
+  color: #e6edf3;
+  text-align: left;
+}
+
+.figures th,
+.figures td {
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid #21262d;
+  font-weight: 400;
+  text-align: right;
+}
+
+.figures th:first-child {
+  padding-left: 0;
+  text-align: left;
+}
+
+.figures thead th {
+  color: #9da7b3;
+  vertical-align: bottom;
+}
+
+.figures .thin > * {
+  color: #7d8590;
+}
+
+@media (max-width: 1000px) {
+  .work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .figures th,
+  .figures td {
+    padding: 0.25rem 0.3rem;
+  }
+}

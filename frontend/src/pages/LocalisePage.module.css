@@ -45,6 +45,32 @@
   margin-bottom: 0.85rem;
 }
 
+.bar p {
+  margin-right: auto;
+}
+
+.views {
+  display: flex;
+}
+
+.views button {
+  border-radius: 0;
+}
+
+.views button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.views button:last-child {
+  margin-left: -1px;
+  border-radius: 0 4px 4px 0;
+}
+
+.views button[aria-pressed='true'] {
+  background: #1f2a38;
+  color: #e6edf3;
+}
+
 .main .notice {
   margin-bottom: 0.85rem;
   padding: 0.6rem 0.9rem;
@@ -294,6 +320,10 @@
 @media (max-width: 1000px) {
   .main {
     padding: 0.85rem;
+  }
+
+  .bar {
+    flex-wrap: wrap;
   }
 
   .work {
