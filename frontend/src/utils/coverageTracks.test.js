@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groundDensity, lineAlpha, pathSegments, shadowCells, topNames } from './coverageTracks.js'
+import { groundDensity, lineAlpha, pathSegments, pathWindows, shadowCells, topNames } from './coverageTracks.js'
 import { emptyFilters } from './coverageFilters.js'
 
 const track = (icao, points, extra = {}) => ({ icao, points, ...extra })
@@ -36,4 +36,11 @@ test('names rank by aircraft, not by the number of path pieces', () => {
   const tracks = [track('A', [], { operator: 'X' }), track('A', [], { operator: 'X' }),
     track('B', [], { operator: 'Y' }), track('C', [], { operator: 'Y' }), track('D', [])]
   assert.deepEqual(topNames(tracks, 'operator'), ['Y','X'])
+})
+
+test('path periods split into daily requests that overlap by one sample', () => {
+  assert.deepEqual(pathWindows(1e6, 1), [[1e6 - 3600, 1e6]])
+  assert.deepEqual(pathWindows(1e6, 24), [[1e6 - 86400, 1e6]])
+  assert.deepEqual(pathWindows(1e6, 72), [
+    [1e6 - 259200, 1e6 - 172800], [1e6 - 172860, 1e6 - 86400], [1e6 - 86460, 1e6]])
 })

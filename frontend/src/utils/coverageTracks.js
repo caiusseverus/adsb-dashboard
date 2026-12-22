@@ -3,6 +3,20 @@ import { replayPosition } from './coverageReplay.js'
 
 const DEG = Math.PI / 180
 
+const DAY_S = 86400
+const SAMPLE_S = 60
+
+// Requests of at most a day covering the last `hours`, oldest first. Each
+// later one starts a sample early so that lines cross the joins unbroken.
+export function pathWindows(end, hours) {
+  const start = end - hours * 3600
+  const windows = []
+  for (let from = start; from < end; from += DAY_S) {
+    windows.push([from === start ? from : from - SAMPLE_S, Math.min(from + DAY_S, end)])
+  }
+  return windows
+}
+
 // Most frequent names first, counting each aircraft once.
 export function topNames(tracks, key, limit = 10) {
   const seen = new Map()
@@ -43,7 +57,7 @@ export function cellKey(bearing, range, cellNm) {
 // grows with the logarithm of traffic, so lone flights stay visible and busy
 // routes do not merge into a solid block.
 export function lineAlpha(count) {
-  return Math.max(0.012, 0.5 * Math.log1p(count) / count)
+  return Math.max(0.012, 0.8 * Math.log1p(count) / count)
 }
 
 // Number of flight paths crossing each ground cell. A path counts once per
