@@ -994,6 +994,15 @@ def _coverage_altitude(ac: dict) -> int | None:
     return None
 
 
+async def _save_locate_checks() -> None:
+    if _aircraft_locator is None:
+        return
+    try:
+        await asyncio.to_thread(_aircraft_locator.save_checks, stats_db.save_locate_checks)
+    except Exception:
+        log.exception("Location checks not saved, retrying next minute")
+
+
 async def _db_writer() -> None:
     """Write completed minute stats to SQLite every minute; roll up at day boundary."""
     import time
@@ -1016,6 +1025,7 @@ async def _db_writer() -> None:
             await asyncio.to_thread(_write_receiver_minutes)
         except Exception:
             log.exception("Receiver minute write failed, retrying next cycle")
+        await _save_locate_checks()
 
         # Periodic WAL checkpoint — keeps the WAL file small between restarts.
         # PASSIVE mode doesn't block readers or writers.
@@ -1696,6 +1706,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         # write_minute() may not flush the registry buffer if the interval hasn't
         # elapsed — force a final flush so no aircraft data is lost on clean shutdown.
         await asyncio.to_thread(stats_db.flush_registry_now)
+        await _save_locate_checks()
     except Exception:
         log.exception("Shutdown: final DB write failed")
 

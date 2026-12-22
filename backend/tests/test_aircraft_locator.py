@@ -143,6 +143,77 @@ def test_no_comparison_across_a_long_mlat_gap(locator, monkeypatch):
     assert locator.aircraft()[0]["trail"][0]["known"] is None
 
 
+@pytest.fixture
+def minutes(monkeypatch):
+    """A wall clock that is a minute on at each cycle."""
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr("radar.aircraft_locator.time.time", lambda: clock[0])
+    return clock
+
+
+def saved(locator):
+    rows = []
+    locator.save_checks(rows.extend)
+    return rows
+
+
+def test_each_check_goes_to_the_record_without_an_address(locator, minutes):
+    locator.cycle()
+    (check,) = saved(locator)  # the aircraft without a position only just appeared
+    assert check["source"] == "adsb" and check["grade"] == "good" and check["error_km"] < 0.1
+    assert (check["lat"], check["lon"]) in [pytest.approx(p) for i, p in SKY.items() if i != HIDDEN]
+    assert check["altitude_ft"] == FEET and "icao" not in check and "callsign" not in check
+    minutes[0] += 60
+    locator.cycle()
+    locator.cycle()
+    rows = [r for r in saved(locator) if r["source"] != "adsb"]
+    assert [(r["source"], r["grade"], r["lat"], r["error_km"]) for r in rows] == [("none", "good", None, None)]
+    assert saved(locator) == []
+
+
+def test_a_place_with_mlat_is_recorded_once_mlat_has_passed_it(locator, minutes, monkeypatch):
+    live, (lat, lon) = locator._aircraft.get_aircraft_live, SKY[HIDDEN]
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **live(icao), "pos_source": "mlat", "mlat": True, "pos_confident": True, "lat": lat, "lon": lon, "last_pos_age": age})
+    age = 1.0
+    locator.cycle()
+    minutes[0] += 60
+    locator._rows[HIDDEN]["trail"].clear()  # as if found just now
+    age = 12.0
+    locator.cycle()
+    assert "mlat" not in {r["source"] for r in saved(locator)}
+    age = 0.0
+    locator.cycle()
+    (row,) = [r for r in saved(locator) if r["source"] == "mlat"]
+    assert row["lat"] == pytest.approx(lat) and row["error_km"] < 0.1
+
+
+def test_a_place_mlat_never_passes_is_recorded_without_an_error(locator, minutes, monkeypatch):
+    live, (lat, lon) = locator._aircraft.get_aircraft_live, SKY[HIDDEN]
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **live(icao), "pos_source": "mlat", "mlat": True, "pos_confident": True, "lat": lat, "lon": lon, "last_pos_age": 14.0})
+    locator.cycle()
+    minutes[0] += 60
+    locator._rows[HIDDEN]["trail"].clear()
+    locator.cycle()
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", live)
+    minutes[0] += 100
+    locator.cycle()
+    (row,) = [r for r in saved(locator) if r["source"] == "mlat"]
+    assert row["grade"] == "good" and row["error_km"] is None
+
+
+def test_checks_wait_when_they_cannot_be_saved(locator):
+    locator.cycle()
+
+    def fail(rows):
+        raise OSError("database is locked")
+
+    with pytest.raises(OSError):
+        locator.save_checks(fail)
+    assert len(saved(locator)) == 1
+
+
 def test_detail_has_lines_to_draw(locator):
     locator.cycle()
     detail = locator.detail(HIDDEN)
