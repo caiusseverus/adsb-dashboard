@@ -30,8 +30,9 @@ def _locator(request: Request):
 def get_localise(request: Request):
     locator = getattr(request.app.state, "aircraft_locator", None)
     if locator is None:
-        return {"status": {"state": "unavailable", "enabled": False, "reason": _unavailable()}, "aircraft": []}
-    return {"status": locator.status(), "aircraft": locator.aircraft()}
+        return {"status": {"state": "unavailable", "enabled": False, "reason": _unavailable()}, "aircraft": [],
+                "checks": []}
+    return {"status": locator.status(), "aircraft": locator.aircraft(), "checks": locator.checks()}
 
 
 @router.get("/aircraft/{icao}")

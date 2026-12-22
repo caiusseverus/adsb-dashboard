@@ -130,19 +130,31 @@ BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter wi
 FORGET_S = 120            # an aircraft unheard this long leaves the list
 TRAIL = 60
 CHECKS_KEPT_S = 3600
+MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
+MLAT_KEPT_US = 90e6
 ADSB_S = Freshness().adsb_s
 FT_KM = 0.3048e-3
 
 
+def off_km(place, known) -> float:
+    return math.dist(ecef(*place, 0), ecef(*known, 0))
+
+
 class AircraftLocator:
-    """Every EVERY_S, places aircraft without ADS-B, and one that sends it to see how far off the place is."""
+    """Every EVERY_S, places aircraft without ADS-B, and one that sends it to see how far off the place is.
+
+    Places of aircraft that MLAT has are compared with it afterwards; MLAT plays no part in finding them.
+    """
 
     def __init__(self, aircraft, receiver: tuple[float, float]):
         self.core = LocatorCore(receiver)
         self._aircraft = aircraft
         self._lock = threading.Lock()
         self._rows: dict[int, dict] = {}
+        self._check_rows: dict[int, dict] = {}  # the latest checks, as rows
         self._checks = deque()            # (monotonic, icao, grade, error km or None, estimate km or None)
+        self._mlat_checks = deque()       # the same, for places compared with MLAT
+        self._mlat = PositionLog(MLAT_GAP_US)  # by wall clock: MLAT has no receiver time
         self._checked: dict[int, float] = {}
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self._cycle = {}
@@ -197,8 +209,12 @@ class AircraftLocator:
         with self._lock:
             for icao in [i for i, row in self._rows.items() if now - row["heard"] > FORGET_S]:
                 del self._rows[icao]
-            while self._checks and now - self._checks[0][0] > CHECKS_KEPT_S:
-                self._checks.popleft()
+            for icao in [i for i, row in self._check_rows.items() if now - row["solved"] > FORGET_S]:
+                del self._check_rows[icao]
+            self._compare_with_mlat(now)
+            for checks in (self._checks, self._mlat_checks):
+                while checks and now - checks[0][0] > CHECKS_KEPT_S:
+                    checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
             self._adsb = {i: t for i, t in self._adsb.items() if now - t < ADSB_S}
 
@@ -223,6 +239,10 @@ class AircraftLocator:
         # Longest unsolved first, so all get a turn when there are too many.
         targets.sort(key=lambda t: self._rows.get(t[0], {}).get("solved", -math.inf))
         checks.sort(key=lambda i: self._checked.get(i, -math.inf))
+        for icao, aircraft, _ in targets:
+            lat, lon, age = (aircraft.get(k) for k in ("lat", "lon", "last_pos_age"))
+            if aircraft.get("pos_source") == "mlat" and None not in (lat, lon, age):
+                self._mlat.add(icao, (time.time() - age) * 1e6, lat, lon, 0.0)
         solved = checked = 0
         for icao, aircraft, what in targets[:MAX_TARGETS]:
             if solved and time.perf_counter() - began > BUDGET_S:
@@ -233,7 +253,7 @@ class AircraftLocator:
         for icao in checks[:MAX_CHECKS]:
             if time.perf_counter() - began > BUDGET_S:
                 break
-            self._check(icao, at, now)
+            self._check(icao, heard[icao], at, now)
             checked += 1
         with self._lock:
             self._cycle = {"at": time.time(), "ms": round((time.perf_counter() - began) * 1000),
@@ -243,32 +263,63 @@ class AircraftLocator:
     def _record(self, icao, aircraft, what, fix: Fix, bursts: int, now: float) -> None:
         with self._lock:
             row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None})
-            row.update(icao=f"{icao:06X}", solved=now, heard=now - (aircraft.get("age") or 0),
-                       callsign=aircraft.get("callsign"), type_code=aircraft.get("type_code"),
-                       military=bool(aircraft.get("military")), altitude_ft=what.altitude_ft,
-                       maybe_ground=what.maybe_ground, why=what.reason, bursts=bursts, fix=fix)
-            if fix.lat is None:
-                return
-            ts = time.time() - (self.core.newest_us - fix.us) / 1e6
-            if not row["trail"] or ts - row["trail"][-1]["ts"] > 1:
-                row["place"] = {"ts": ts, "lat": fix.lat, "lon": fix.lon, "grade": fix.grade,
-                                "error_km": fix.error_km, "minor_km": fix.minor_km, "major_deg": fix.major_deg,
-                                "east_m_s": fix.east_m_s, "north_m_s": fix.north_m_s}
-                row["trail"].append({k: row["place"][k] for k in ("ts", "lat", "lon", "grade")})
+            row.update(self._facts(icao, aircraft, bursts, fix, now), altitude_ft=what.altitude_ft,
+                       maybe_ground=what.maybe_ground, why=what.reason)
+            place = self._place(fix)
+            if place and (not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1):
+                row["place"] = place
+                row["trail"].append(self._step(place))
 
-    def _check(self, icao: int, at: float, now: float) -> None:
+    @staticmethod
+    def _facts(icao, aircraft, bursts: int, fix: Fix, now: float) -> dict:
+        return {"icao": f"{icao:06X}", "solved": now, "heard": now - (aircraft.get("age") or 0),
+                "callsign": aircraft.get("callsign"), "type_code": aircraft.get("type_code"),
+                "military": bool(aircraft.get("military")), "bursts": bursts, "fix": fix}
+
+    def _place(self, fix: Fix) -> dict | None:
+        if fix.lat is None:
+            return None
+        return {"ts": time.time() - (self.core.newest_us - fix.us) / 1e6, "lat": fix.lat, "lon": fix.lon,
+                "grade": fix.grade, "error_km": fix.error_km, "minor_km": fix.minor_km, "major_deg": fix.major_deg,
+                "east_m_s": fix.east_m_s, "north_m_s": fix.north_m_s}
+
+    @staticmethod
+    def _step(place: dict, known: dict | None = None) -> dict:
+        """One point of a trail; known is where ADS-B or MLAT had the aircraft then, and how far off that is."""
+        return {**{k: place[k] for k in ("ts", "lat", "lon", "grade", "error_km")}, "known": known}
+
+    def _compare_with_mlat(self, now: float) -> None:
+        """A place waits for the MLAT position after it: none is extrapolated."""
+        wall_us = time.time() * 1e6
+        self._mlat.prune(wall_us - MLAT_KEPT_US)
+        for icao, row in self._rows.items():
+            for step in reversed(row["trail"]):
+                if step["known"] or step["ts"] * 1e6 < wall_us - MLAT_KEPT_US:
+                    break
+                found = self._mlat.at(icao, step["ts"] * 1e6)
+                if found:
+                    off = off_km((step["lat"], step["lon"]), found[:2])
+                    step["known"] = {"source": "mlat", "lat": found[0], "lon": found[1], "off_km": off}
+                    self._mlat_checks.append((now, icao, step["grade"], off, step["error_km"]))
+
+    def _check(self, icao: int, bursts: int, at: float, now: float) -> None:
         known = self.core.position(icao, at)
         if known is None:
             return
         fix = self.core.locate(icao, known[2])
         self._checked[icao] = now
-        error = None
+        error = where = None
         if fix.lat is not None:
             truth = self.core.position(icao, fix.us)
             if truth is None:
                 return
-            error = math.dist(ecef(fix.lat, fix.lon, 0), ecef(truth[0], truth[1], 0))
+            error = off_km((fix.lat, fix.lon), truth[:2])
+            where = {"source": "adsb", "lat": truth[0], "lon": truth[1], "off_km": error}
+        aircraft, place = self._aircraft.get_aircraft_live(f"{icao:06X}") or {}, self._place(fix)
         with self._lock:
+            self._check_rows[icao] = {**self._facts(icao, aircraft, bursts, fix, now), "why": "check",
+                                      "altitude_ft": round(known[2] / FT_KM), "maybe_ground": False, "place": place,
+                                      "trail": [self._step(place, where)] if place else []}
             self._checks.append((now, icao, fix.grade, error, fix.error_km))
 
     # -- answers
@@ -280,15 +331,17 @@ class AircraftLocator:
                      else "running")
             return {"state": state, "enabled": self._enabled, "radars": len(beams), "cycle": dict(self._cycle),
                     "receiver": {"lat": self.core.receiver[0], "lon": self.core.receiver[1]},
-                    "self_check": self._self_check(), "observations": self.core.store.stats()}
+                    "self_check": self._measured(self._checks), "mlat_check": self._measured(self._mlat_checks),
+                    "observations": self.core.store.stats()}
 
-    def _self_check(self) -> dict:
+    @staticmethod
+    def _measured(checks) -> dict:
         def summary(rows):
             errors = sorted(r[3] for r in rows if r[3] is not None)
             cuts = quantiles(errors, n=10, method="inclusive") if len(errors) > 1 else errors * 9
             return {"n": len(errors), "median_km": cuts[4] if cuts else None, "p90_km": cuts[8] if cuts else None,
                     "within_estimate": sum(r[3] <= r[4] for r in rows if r[3] is not None)}
-        rows = list(self._checks)
+        rows = list(checks)
         return {"tried": len(rows), "aircraft": len({r[1] for r in rows}), "all": summary(rows),
                 **{g: summary([r for r in rows if r[2] == g]) for g in ("good", "rough")}}
 
@@ -299,17 +352,23 @@ class AircraftLocator:
                                        "why", "bursts", "place")},
                 "grade": fix.grade, "reason": fix.reason, "height_km": fix.height_km,
                 "range_radars": fix.range_radars, "bearing_radars": fix.bearing_radars,
-                "heard_s": round(time.monotonic() - row["heard"], 1), "trail": list(row["trail"])}
+                "heard_s": round(time.monotonic() - row["heard"], 1),
+                "solved_s": round(time.monotonic() - row["solved"], 1), "trail": [dict(p) for p in row["trail"]]}
 
     def aircraft(self) -> list[dict]:
         with self._lock:
             return [self._summary(row) for row in self._rows.values()]
 
+    def checks(self) -> list[dict]:
+        """The latest aircraft with ADS-B placed as if they had none, newest first."""
+        with self._lock:
+            return [self._summary(row) for row in sorted(self._check_rows.values(), key=lambda r: -r["solved"])]
+
     def detail(self, icao: int) -> dict | None:
         """One aircraft with what its answer rests on, ready to draw."""
         beams = self.core.store.beams()
         with self._lock:
-            row = self._rows.get(icao)
+            row = self._rows.get(icao) or self._check_rows.get(icao)
             if row is None:
                 return None
             out, fix = self._summary(row), row["fix"]

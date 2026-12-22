@@ -54,7 +54,7 @@
 
 .work {
   display: grid;
-  grid-template-columns: minmax(23rem, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(28rem, 2fr) minmax(0, 3fr);
   gap: 1.25rem;
   align-items: start;
 }
@@ -150,6 +150,11 @@
 }
 
 .unplaced {
+  color: #9da7b3;
+}
+
+.list .group {
+  padding-top: 1.25rem;
   color: #9da7b3;
 }
 
@@ -255,7 +260,7 @@
   color: #8b949e;
 }
 
-/* How far off it is on aircraft whose position is known */
+/* How far off places are where the position is known */
 .check {
   display: flex;
   flex-wrap: wrap;
@@ -301,5 +306,14 @@
 
   .list {
     max-height: none;
+  }
+
+  .list thead th:nth-child(n + 3) {
+    white-space: normal;
+  }
+
+  .list th,
+  .list td {
+    padding: 0.4rem 0.35rem;
   }
 }

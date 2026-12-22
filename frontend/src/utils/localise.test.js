@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeMiss, describeReason, describeSources, describeState, errorEllipse, formatAge, formatError,
-  headingDeg, radarEvidence, sortAircraft, speedKt,
+  countGrades, describeMiss, describeReason, describeSources, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt,
 } from './localise.js'
 
 const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
@@ -26,6 +26,7 @@ test('numbers keep to what they can support', () => {
   assert.equal(formatError(0.97), '1.0 km')
   assert.equal(formatError(3.26), '3.3 km')
   assert.equal(formatError(null), '—')
+  assert.deepEqual([0.004, 0.043, 0.99, 0.997, 2.34, null].map(formatKnown), ['under 10 m', '40 m', '990 m', '1.0 km', '2.3 km', '—'])
   assert.equal(formatAge(12.4), '12 s')
   assert.equal(formatAge(130), '2 min')
   assert.equal(describeSources({ range_radars: 2, bearing_radars: 3 }), 'range from 2, bearing from 3')
@@ -36,6 +37,15 @@ test('the error ellipse points along its bearing', () => {
   const points = errorEllipse({ lat: 0, lon: 0, error_km: 10, minor_km: 1, major_deg: 90 })
   assert.ok(Math.abs(points[0][0]) < 1e-9 && Math.abs(points[0][1] * 111.195 - 10) < 1e-6)
   assert.ok(Math.max(...points.map(p => p[0])) * 111.195 < 1.001)
+})
+
+test('the known error is of the newest place that could be compared, unless it is old', () => {
+  const at = (ts, off) => ({ ts, known: off == null ? null : { source: 'mlat', off_km: off } })
+  const trail = [at(100, 3), at(110, 0.2), at(115, null)]
+  assert.equal(lastCompared({ place: { ts: 115 }, trail }).known.off_km, 0.2)
+  assert.equal(lastCompared({ place: { ts: 200 }, trail }), null)
+  assert.equal(lastCompared({ place: { ts: 115 }, trail: [at(115, null)] }), null)
+  assert.equal(lastCompared({ place: null, trail: [] }), null)
 })
 
 test('motion', () => {
