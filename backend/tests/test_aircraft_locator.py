@@ -200,3 +200,19 @@ def test_reports_a_little_out_of_order_keep_the_beam_history(locator):
     batch = {"version": 2, "receiver": "local", "session": "a", "epoch": 1, "generation": 1, "dropped": 0, "events": []}
     store.ingest_batch({**batch, "beams_at_us": last.at_us - 9000, "beams": [asdict(last)]})
     assert len(before[1]) == 40 and store.beams()[1] == before[1]
+
+
+def test_bursts_the_worker_could_not_sort_reach_the_solver_as_hints(locator, monkeypatch):
+    for bursts in locator.core._bursts.values():
+        for b in bursts:
+            b.update(usable=False, reason="no_spacing")
+    seen = []
+    monkeypatch.setattr("radar.aircraft_locator.solve", lambda bearings, paths, *_: seen.append((bearings, _[-1])))
+    locator.core.locate(HIDDEN, HEIGHT)
+    (bearings, hints), = seen
+    assert bearings == [] and {h.options[0][0] for h in hints} == set(RADARS)
+    for h in hints:
+        (i, deg), = h.options
+        assert abs(deg - float(azimuth(*RADARS[i], *SKY[HIDDEN])) % 360) < 1
+    locator.core.locate(HIDDEN, HEIGHT, use_hints=False)
+    assert seen[1][1] == []
