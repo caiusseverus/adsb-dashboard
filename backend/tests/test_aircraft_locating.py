@@ -1,0 +1,211 @@
+"""Path lengths and the position solver, on a made-up sky with exact answers."""
+import math
+
+import numpy as np
+import pytest
+
+from radar.aircraft_ranging import (C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
+                                    path_lengths)
+from radar.aircraft_solver import Bearing, Radar, solve
+from radar.localise_observations import Beam
+
+RX = (51.5, 0.2)
+RADARS = {1: Radar(52.4, 0.6), 2: Radar(51.0, -1.5), 3: Radar(50.6, 2.4)}
+HEIGHT = 9.0
+RX_XYZ = ecef(*RX, 0.05)
+
+
+def path_km(radar, lat, lon, height=HEIGHT):
+    p = ecef(lat, lon, height)
+    return math.dist(p, ecef(radar.lat, radar.lon, 0.05)) + math.dist(p, RX_XYZ)
+
+
+def bearing(radar, lat, lon):
+    return float(azimuth(radar.lat, radar.lon, lat, lon))
+
+
+def apart_km(fix, lat, lon):
+    return math.dist(ecef(fix.lat, fix.lon, 0), ecef(lat, lon, 0))
+
+
+def moving(us, lat=51.9, lon=-0.9, east=0.2, north=-0.1):
+    """Where it is at us, for a place at 30 s and km/s."""
+    dt = (us - 30e6) / 1e6
+    return lat + north * dt / 111.195, lon + east * dt / (111.195 * math.cos(math.radians(lat)))
+
+
+def sky(turns=6, ids=(1, 2, 3), paths=True, bearing_error=0.0):
+    b, p = [], []
+    for i in ids:
+        for k in range(turns):
+            us = 30e6 - k * 4e6 - i * 1e5
+            at = moving(us)
+            deg = bearing(RADARS[i], *at) + bearing_error
+            b.append(Bearing(us, i, deg))
+            if paths:
+                p.append(Path(us, i, path_km(RADARS[i], *at), deg, 1))
+    return b, p
+
+
+def test_moving_aircraft_is_placed_with_its_velocity():
+    b, p = sky()
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert fix.grade == "good" and fix.range_radars == 3
+    assert apart_km(fix, *moving(fix.us)) < 0.2
+    assert fix.east_m_s == pytest.approx(200, abs=25) and fix.north_m_s == pytest.approx(-100, abs=25)
+    assert all(row["agrees"] for row in fix.evidence)
+
+
+def test_one_radar_with_range_is_enough():
+    b, p = sky(ids=(1,), bearing_error=0.5)
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert fix.grade == "rough" and fix.range_radars == 1
+    # Half a degree across the beam at this range is about a km; along it the range holds.
+    assert apart_km(fix, *moving(fix.us)) < 3 * fix.error_km
+    assert fix.error_km < 5
+    # Its bearing alone gives a direction only.
+    alone = solve(b, [], RADARS, RX, HEIGHT)
+    assert (alone.grade, alone.reason, alone.lat) == ("direction", "one_radar", None)
+
+
+def test_bearings_alone_still_cross_but_are_never_good():
+    b, _ = sky(paths=False)
+    fix = solve(b, [], RADARS, RX)
+    assert fix.grade == "rough" and fix.range_radars == 0
+    assert apart_km(fix, *moving(fix.us)) < fix.error_km < 5
+
+
+def test_a_wrong_radars_measurements_lose_their_weight():
+    b, p = sky()
+    b[0] = Bearing(b[0].us, 1, b[0].deg + 120)
+    p[1] = Path(p[1].us, 1, p[1].km + 90, p[1].beam_deg, 1)
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert fix.grade == "good" and apart_km(fix, *moving(fix.us)) < 0.3
+    assert sum(not row["agrees"] for row in fix.evidence) == 2
+
+
+def test_one_turn_or_a_range_from_elsewhere_is_no_place():
+    b, p = sky(turns=1, ids=(1,))
+    assert solve(b, p, RADARS, RX, HEIGHT).reason == "too_few_turns"
+    # Radar 2's range holds on its ellipse, but radar 2 was not pointing there.
+    b, p = sky(turns=2, ids=(1, 2))
+    b = [Bearing(x.us, x.radar_id, x.deg + (60 if x.radar_id == 2 else 0)) for x in b]
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert (fix.lat, fix.reason) == (None, "measurements_disagree")
+
+
+def test_bearing_picks_between_the_places_two_ellipses_share():
+    b, p = sky(ids=(1, 2))
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert apart_km(fix, *moving(fix.us)) < 0.5
+
+
+def test_height_is_found_when_not_reported():
+    b, p = sky()
+    fix = solve(b, p, RADARS, RX, None)
+    assert not fix.height_reported
+    assert apart_km(fix, *moving(fix.us)) < 1.5
+    assert solve(b, p, RADARS, RX, HEIGHT).height_reported
+
+
+def test_nothing_or_nonsense_gives_a_reason():
+    assert solve([], [], RADARS, RX).reason == "no_measurement"
+    assert solve([Bearing(0, 99, 10)], [], RADARS, RX).reason == "no_measurement"
+    rng = np.random.default_rng(1)
+    b = [Bearing(30e6 - i * 1e6, 1 + i % 3, float(rng.uniform(0, 360))) for i in range(15)]
+    fix = solve(b, [], RADARS, RX)
+    assert fix.lat is None and fix.reason
+
+
+def test_only_the_latest_window_counts():
+    b, p = sky(turns=2)
+    old = [Bearing(-60e6, 2, 10.0)]
+    assert len(solve(b + old, p, RADARS, RX, HEIGHT).evidence) == len(b) + len(p)
+
+
+def beam(radar_id, at_us=0.0, deg=0.0, code=7, period=4.0):
+    """A radar pointing at deg at at_us."""
+    r = RADARS[radar_id]
+    return Beam(at_us, radar_id, code, r.lat, r.lon, True, period, at_us, deg, 0.4, 3.0)
+
+
+def pulse(radar_id, sent_us, *aircraft):
+    """The replies of aircraft (icao, lat, lon) to one pulse."""
+    return [dict(icao=icao, code=7, gaps_us=[],
+                 first_us=sent_us + 128 + path_km(RADARS[radar_id], lat, lon) / C_KM_PER_US)
+            for icao, lat, lon in aircraft]
+
+
+def ranging(beams, events, places):
+    replies, positions = ReplyLog(), PositionLog()
+    for e in events:
+        replies.add(e)
+    for icao, lat, lon in places:
+        for us in (0, 2e6, 4e6):
+            positions.add(icao, us, lat, lon, HEIGHT)
+    return lambda event: path_lengths(event, replies, beams, positions, RX_XYZ)
+
+
+PARTNER = (100, 51.8, -0.2)
+TARGET = (200, 51.2, -0.9)
+
+
+def test_replies_to_one_pulse_give_the_path_length():
+    deg = bearing(RADARS[1], *PARTNER[1:])
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    measure = ranging({1: [beam(1, 1e6, deg)]}, events, [PARTNER, TARGET])
+    (path,) = measure(events[1])
+    assert path.radar_id == 1 and path.km == pytest.approx(path_km(RADARS[1], *TARGET[1:]), abs=1e-3)
+    assert path.beam_deg == pytest.approx(deg % 360, abs=0.5)
+    # The aircraft's own position is never used.
+    assert ranging({1: [beam(1, 1e6, deg)]}, events, [TARGET])(events[1]) == []
+
+
+def test_partner_must_be_in_the_beam_and_known_at_the_time():
+    deg = bearing(RADARS[1], *PARTNER[1:])
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    assert ranging({1: [beam(1, 1e6, deg + 10)]}, events, [PARTNER])(events[1]) == []
+    assert ranging({1: [beam(1, 30e6, deg)]}, events, [PARTNER])(events[1]) == []
+    assert ranging({1: [beam(1, 1e6, deg, code=8)]}, events, [PARTNER])(events[1]) == []
+    assert ranging({1: [beam(1, 1e6, deg)]}, events, [])(events[1]) == []
+    late = pulse(1, 5e6, PARTNER, TARGET)  # after its last report
+    assert ranging({1: [beam(1, 5e6, deg)]}, late, [PARTNER])(late[1]) == []
+
+
+def test_a_pulse_that_fits_two_radars_is_dropped():
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    both = {i: [beam(i, 1e6, bearing(RADARS[i], *PARTNER[1:]))] for i in (1, 2)}
+    assert ranging(both, events, [PARTNER])(events[1]) == []
+
+
+def test_later_replies_of_a_burst_are_paired_too():
+    deg = bearing(RADARS[1], *PARTNER[1:])
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    first = dict(events[1], first_us=events[1]["first_us"] - 9830.0, gaps_us=[9830.0])
+    paths = ranging({1: [beam(1, 1e6, deg)]}, [events[0], first], [PARTNER])(first)
+    assert [round(p.km, 2) for p in paths] == [round(path_km(RADARS[1], *TARGET[1:]), 2)]
+
+
+def test_logs_keep_order_and_forget():
+    log = PositionLog()
+    for us, lat in ((4e6, 52.0), (0, 50.0), (2e6, 51.0), (2e6, 99.0), (20e6, 53.0)):
+        log.add(5, us, lat, 179.9 if lat < 51 else -179.9, 10)
+    assert log.at(5, 1e6)[0] == pytest.approx(50.5) and abs(log.at(5, 1e6)[1]) == pytest.approx(180)
+    assert log.at(5, 2e6)[0] == 51.0
+    assert log.at(5, 10e6) is None and log.at(5, -1) is None and log.at(5, 21e6) is None
+    log.prune(30e6)
+    assert len(log) == 0
+    replies = ReplyLog()
+    replies.add(dict(icao=1, code=7, first_us=10.0, gaps_us=[5000.0]))
+    replies.add(dict(icao=2, code=7, first_us=20.0, gaps_us=[]))
+    replies.add(dict(icao=3, code=7, gaps_us=[]))
+    assert [i for _, i in replies.near(7, 15.0)] == [1, 2] and replies.near(8, 15.0) == []
+    replies.prune(100.0)
+    assert [i for _, i in replies.near(7, 5000.0)] == [1]
+
+
+def test_beam_report_in_force():
+    reports = [beam(1, 10e6), beam(1, 12e6)]
+    assert beam_at(reports, 11e6).at_us == 10e6 and beam_at(reports, 13e6).at_us == 12e6
+    assert beam_at(reports, 9e6).at_us == 10e6
+    assert beam_at(reports, 40e6) is None and beam_at([], 1) is None

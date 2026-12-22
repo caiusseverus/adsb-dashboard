@@ -1,0 +1,305 @@
+"""One aircraft's position from the bearings and path lengths of the last WINDOW_US.
+
+A bearing comes from when a radar's turning beam was on the aircraft; a path length (aircraft_ranging.py) puts
+the aircraft on an ellipse with that radar and our receiver at its foci. One radar giving both is enough for a
+place. The fit solves position and velocity together, so half a minute of measurements can be used, and height
+where the aircraft reports none.
+
+Every answer says how far wrong it is likely to be instead of passing or failing. No radar is treated
+specially, and a measurement that disagrees with the rest loses its weight whoever it came from.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass, field
+from itertools import combinations
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from .aircraft_ranging import Path, azimuth, ecef, wrap
+
+WINDOW_US = 30e6
+KM_PER_DEG = 111.195
+
+# How far measurements usually miss. A radar's own repeat with much the same error (its place, its sync), so
+# repeats count for less than independent ones would.
+BEARING_DEG = 1.5         # a burst's centre
+BEAM_ONLY_DEG = 2.5       # one reply somewhere in the beam
+PATH_KM = 0.15
+PATH_FITTED_KM = 0.4      # from a radar placed by our own fit, not a pin
+REPEAT_SHARE = 0.5
+SPEED_KM_S = 0.25
+HEIGHT_KNOWN_KM, HEIGHT_USUAL_KM, HEIGHT_SPREAD_KM = 0.1, 7.0, 3.5
+
+GOOD_KM, ROUGH_KM = 2.0, 15.0
+MAX_MISS_BEARING, MAX_MISS_PATH = 3.0, 4.0   # in usual misses: past this a measurement disagrees
+MIN_AGREE, MIN_TURNS = 0.65, 2               # share, and number, of radar turns that must agree
+RIVAL_KM, RIVAL_COST = 10.0, 1.5             # a second place this far off fitting nearly as well
+MIN_CROSSING_DEG = 15.0
+MAX_RANGE_KM = 700.0
+_SEEDS, _REFINED = 12, 3
+_STEP = np.array([1e-3, 1e-3, 1e-5, 1e-5, 1e-3])
+
+
+@dataclass(frozen=True, slots=True)
+class Bearing:
+    us: float
+    radar_id: int
+    deg: float
+    usual_deg: float = BEARING_DEG
+
+
+@dataclass(frozen=True, slots=True)
+class Radar:
+    lat: float
+    lon: float
+    pinned: bool = True
+    period_s: float = 4.0
+
+
+@dataclass(slots=True)
+class Fix:
+    grade: str                    # good, rough, direction, none
+    reason: str = ""
+    us: float | None = None       # the time the place is for: the newest measurement's
+    lat: float | None = None
+    lon: float | None = None
+    height_km: float | None = None
+    height_reported: bool = False
+    east_m_s: float | None = None
+    north_m_s: float | None = None
+    error_km: float | None = None  # the ellipse's half-length: in replays about nine in ten are within it
+    minor_km: float | None = None
+    major_deg: float | None = None
+    range_radars: int = 0
+    bearing_radars: int = 0
+    evidence: list[dict] = field(default_factory=list)
+
+
+def _travel(lat, lon, deg, km):
+    a, l, b, k = math.radians(lat), math.radians(lon), math.radians(deg), km / 6371.0
+    p = math.asin(math.sin(a) * math.cos(k) + math.cos(a) * math.sin(k) * math.cos(b))
+    q = l + math.atan2(math.sin(b) * math.sin(k) * math.cos(a), math.cos(k) - math.sin(a) * math.sin(p))
+    return math.degrees(p), (math.degrees(q) + 180) % 360 - 180
+
+
+def _on_path(radar: Radar, receiver, deg, km):
+    """Where the ray from the radar meets the ellipse."""
+    base = math.dist(ecef(radar.lat, radar.lon, 0.05), ecef(*receiver, 0.05))
+    angle = math.radians(deg - float(azimuth(radar.lat, radar.lon, *receiver)))
+    return _travel(radar.lat, radar.lon, deg, (km * km - base * base) / (2 * (km - base * math.cos(angle))))
+
+
+def _crossing(a: Radar, deg_a, b: Radar, deg_b):
+    """Where two bearings cross ahead of both radars, or None if they run too nearly alike."""
+    def plane(r, deg):
+        la, lo, t = map(math.radians, (r.lat, r.lon, deg))
+        up = np.array([math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la)])
+        east = np.array([-math.sin(lo), math.cos(lo), 0.0])
+        ahead = np.cross(up, east) * math.cos(t) + east * math.sin(t)
+        return up, ahead, np.cross(up, ahead)
+    (ua, aa, na), (ub, ab, nb) = plane(a, deg_a), plane(b, deg_b)
+    line = np.cross(na, nb)
+    size = np.linalg.norm(line)
+    if size < math.sin(math.radians(MIN_CROSSING_DEG)):
+        return None
+    p = line / size
+    if p @ ua < 0:
+        p = -p
+    if p @ ub <= 0 or p @ aa <= 0 or p @ ab <= 0:
+        return None
+    return math.degrees(math.asin(p[2])), math.degrees(math.atan2(p[1], p[0]))
+
+
+def _per_turn(paths, radars):
+    """One path length per radar and turn: a burst's replies all measure the same thing."""
+    turns = defaultdict(list)
+    for p in sorted(paths, key=lambda p: p.us):
+        group = turns[p.radar_id]
+        if group and p.us - group[-1][-1].us < radars[p.radar_id].period_s * 0.5e6:
+            group[-1].append(p)
+        else:
+            group.append([p])
+    out = []
+    for groups in turns.values():
+        for g in groups:
+            mid = sorted(g, key=lambda p: p.km)[len(g) // 2]
+            out.append(Path(mid.us, mid.radar_id, mid.km, mid.beam_deg, sum(p.partners for p in g)))
+    return sorted(out, key=lambda p: p.us)
+
+
+def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float | None = None) -> Fix:
+    """receiver: (lat, lon). Measurements older than WINDOW_US before the newest are ignored."""
+    bearings = [b for b in bearings if b.radar_id in radars]
+    paths = [p for p in paths if p.radar_id in radars]
+    if not bearings and not paths:
+        return Fix("none", "no_measurement")
+    newest = max(m.us for m in (*bearings, *paths))
+    bearings = sorted((b for b in bearings if newest - b.us <= WINDOW_US), key=lambda b: b.us)
+    paths = _per_turn([p for p in paths if newest - p.us <= WINDOW_US], radars)
+
+    # A path also says roughly where the beam was, if no burst of that turn gave a better bearing.
+    taken = defaultdict(list)
+    for b in bearings:
+        taken[b.radar_id].append(b.us)
+    for p in paths:
+        if all(abs(p.us - us) > radars[p.radar_id].period_s * 0.5e6 for us in taken[p.radar_id]):
+            bearings.append(Bearing(p.us, p.radar_id, p.beam_deg, BEAM_ONLY_DEG))
+
+    seeds = [_on_path(radars[p.radar_id], receiver, p.beam_deg, p.km) for p in paths[-_SEEDS:]]
+    latest = {b.radar_id: b for b in sorted(bearings, key=lambda b: b.us)}
+    for a, b in combinations(sorted(latest.values(), key=lambda b: -b.us)[:6], 2):
+        place = _crossing(radars[a.radar_id], a.deg, radars[b.radar_id], b.deg)
+        if place is not None:
+            seeds.append(place)
+    if not seeds:
+        reason = "one_radar" if len(latest) == 1 else "no_crossing"
+        return Fix("direction", reason, us=newest, bearing_radars=len(latest),
+                   evidence=_evidence(bearings, paths, None, None, radars))
+
+    known = height_km is not None
+    height = height_km if known else HEIGHT_USUAL_KM
+    rx = ecef(*receiver, 0.05)
+    bt = np.array([(b.us - newest) / 1e6 for b in bearings])
+    bdeg = np.array([b.deg for b in bearings])
+    usual_b = np.array([b.usual_deg for b in bearings]) * _repeats([b.radar_id for b in bearings])
+    blat = np.array([radars[b.radar_id].lat for b in bearings])
+    blon = np.array([radars[b.radar_id].lon for b in bearings])
+    if paths:
+        pt = np.array([(p.us - newest) / 1e6 for p in paths])
+        pkm = np.array([p.km for p in paths])
+        usual_p = (np.array([PATH_KM if radars[p.radar_id].pinned else PATH_FITTED_KM for p in paths])
+                   * _repeats([p.radar_id for p in paths]))
+        sites = np.array([ecef(radars[p.radar_id].lat, radars[p.radar_id].lon, 0.05) for p in paths])
+
+    def misses(x, at):
+        """Degrees and km, for x = east, north km from at; east, north km/s; height km above the start.
+        x may hold columns of several tries: a row of misses each."""
+        per_lon = KM_PER_DEG * math.cos(math.radians(at[0]))
+        b = wrap(bdeg - azimuth(blat, blon, at[0] + (x[1] + x[3] * bt) / KM_PER_DEG, at[1] + (x[0] + x[2] * bt) / per_lon))
+        if not paths:
+            return b, b[..., :0]
+        xyz = ecef(at[0] + (x[1] + x[3] * pt) / KM_PER_DEG, at[1] + (x[0] + x[2] * pt) / per_lon, height + x[4])
+        return b, np.sqrt(((xyz - sites) ** 2).sum(-1)) + np.sqrt(((xyz - rx) ** 2).sum(-1)) - pkm
+
+    height_spread = HEIGHT_KNOWN_KM if known else HEIGHT_SPREAD_KM
+
+    def residuals(x, at):
+        b, p = misses(x, at)
+        return np.concatenate([b / usual_b, p / usual_p if paths else p,
+                               np.stack([x[2] / SPEED_KM_S, x[3] / SPEED_KM_S, x[4] / height_spread], -1)
+                               .reshape(*b.shape[:-1], 3)], -1)
+
+    def slopes(x, at):
+        tries = (x[:, None] + np.diag(_STEP))[..., None]
+        return ((residuals(tries, at) - residuals(x, at)) / _STEP[:, None]).T
+
+    def support(at):
+        b, p = misses(np.zeros(5), at)
+        score = np.maximum(0, 1 - (b / 6) ** 2).sum()
+        if paths:
+            score += 2 * np.maximum(0, 1 - (p / (6 - 0.25 * pt)) ** 2).sum()
+        return score
+
+    starts = []
+    for at in sorted(seeds, key=support, reverse=True):
+        if all(_apart(at, other) > 5 for other in starts):
+            starts.append(at)
+        if len(starts) == _REFINED:
+            break
+    fits = []
+    for at in starts:
+        fit = least_squares(residuals, np.zeros(5), slopes, args=(at,), loss="cauchy", f_scale=1.5, max_nfev=30)
+        if np.isfinite(fit.x).all():
+            fits.append((fit.cost, at, fit))
+    if not fits:
+        return Fix("none", "no_convergence", us=newest)
+    fits.sort(key=lambda f: f[0])
+    cost, at, fit = fits[0]
+    lat, lon = _place(at, fit.x)
+    miss_b, miss_p = misses(fit.x, at)
+    ok_b = np.abs(miss_b) <= MAX_MISS_BEARING * np.array([b.usual_deg for b in bearings])
+    ok_p = (np.abs(miss_p) <= MAX_MISS_PATH * usual_p) if paths else np.empty(0, bool)
+    turns = _turns(bearings, ok_b, paths, ok_p, radars)
+    ranges = {radar_id for radar_id, ok, ranged in turns if ok and ranged}
+    pointing = {radar_id for radar_id, ok, _ in turns if ok}
+    result = Fix("rough", us=newest, lat=lat, lon=lon, height_km=float(height + fit.x[4]), height_reported=known,
+                 east_m_s=float(fit.x[2] * 1000), north_m_s=float(fit.x[3] * 1000),
+                 range_radars=len(ranges), bearing_radars=len(pointing),
+                 evidence=_evidence(bearings, paths, (miss_b, ok_b), (miss_p, ok_p), radars))
+
+    def refuse(reason):
+        result.grade, result.reason = "direction", reason
+        result.lat = result.lon = result.height_km = result.east_m_s = result.north_m_s = None
+        return result
+
+    agree = sum(ok for _, ok, _ in turns)
+    if agree < MIN_TURNS:
+        return refuse("too_few_turns")
+    if agree < MIN_AGREE * len(turns) or (not ranges and len(pointing) < 2):
+        return refuse("measurements_disagree")
+    if _apart((lat, lon), receiver) > MAX_RANGE_KM:
+        return refuse("out_of_range")
+    if any(c - cost < RIVAL_COST and _apart(_place(a, f.x), (lat, lon)) > RIVAL_KM for c, a, f in fits[1:]):
+        return refuse("two_places_fit")
+    try:
+        spread = np.linalg.inv(fit.jac.T @ fit.jac)[:2, :2]
+        sizes, axes = np.linalg.eigh(spread)
+    except np.linalg.LinAlgError:
+        return refuse("unbounded")
+    if not np.isfinite(sizes).all() or sizes[0] <= 0:
+        return refuse("unbounded")
+    result.minor_km, result.error_km = map(float, np.sqrt(sizes))
+    result.major_deg = math.degrees(math.atan2(axes[0, 1], axes[1, 1])) % 180
+    if result.error_km > ROUGH_KM:
+        return refuse("too_uncertain")
+    if len(ranges) >= 2 and result.error_km <= GOOD_KM:
+        result.grade = "good"
+    return result
+
+
+def _place(at, x):
+    return (at[0] + float(x[1]) / KM_PER_DEG,
+            float(wrap(at[1] + float(x[0]) / (KM_PER_DEG * math.cos(math.radians(at[0]))))))
+
+
+def _apart(a, b):
+    return math.dist(ecef(*a, 0.0), ecef(*b, 0.0))
+
+
+def _repeats(ids):
+    """How much wider to take each measurement when its radar gave several."""
+    count = defaultdict(int)
+    for i in ids:
+        count[i] += 1
+    return np.array([math.sqrt(1 + (count[i] - 1) * REPEAT_SHARE) for i in ids])
+
+
+def _turns(bearings, ok_b, paths, ok_p, radars):
+    """(radar, agrees, gave a range) for each turn of each radar. A turn agrees when all it measured does: a
+    path length whose radar was pointing elsewhere is some other radar's."""
+    turns = []
+    rows = [(b.radar_id, b.us, ok, False) for b, ok in zip(bearings, ok_b)]
+    rows += [(p.radar_id, p.us, ok, True) for p, ok in zip(paths, ok_p)]
+    last = None
+    for radar_id, us, ok, ranged in sorted(rows, key=lambda r: r[:2]):
+        if last and last[0] == radar_id and us - last[1] < radars[radar_id].period_s * 0.5e6:
+            turns[-1] = radar_id, turns[-1][1] and bool(ok), turns[-1][2] or ranged
+        else:
+            turns.append((radar_id, bool(ok), ranged))
+        last = radar_id, us
+    return turns
+
+
+def _evidence(bearings, paths, miss_b, miss_p, radars):
+    rows = []
+    for kind, items, found in (("bearing", bearings, miss_b), ("path", paths, miss_p)):
+        for i, m in enumerate(items):
+            row = {"kind": kind, "us": m.us, "radar_id": m.radar_id,
+                   "value": m.deg if kind == "bearing" else m.km}
+            if found is not None:
+                row["miss"], row["agrees"] = float(found[0][i]), bool(found[1][i])
+            rows.append(row)
+    return sorted(rows, key=lambda r: r["us"])
