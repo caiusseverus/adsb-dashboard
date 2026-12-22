@@ -5,11 +5,6 @@ import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monoton
 import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
 import styles from './ReceiverPage.module.css'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const TIMING_WS_URL = import.meta.env.PROD
-  ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/timing`
-  : 'ws://localhost:8000/ws/timing'
-
 function formatAgeShort(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—'
   if (seconds < 1) return 'just now'
@@ -305,123 +300,28 @@ const DF_SHORT = {
   21:'DF21 Comm-B', 0:'DF0 ACAS',  16:'DF16 ACAS', 24:'DF24 Comm-D',
 }
 const DEFAULT_DF_LANES = Object.keys(DF_SHORT).map(Number).sort((a, b) => a - b)
-const PLOT_WIN_US  = 5_000_000
 const TLANE_H      = 52    // px per DF lane — sized for 12-level stacking at 3px slot height
 const TLABEL_W     = 88    // px label column
-const MAX_BUF      = 60_000 // client-side event cap — matches TimingPage buffer
-const TIMING_POLL_FALLBACK_MS = 250
 const STACK_LEVELS = 12
 
-export function MessageTimingPlot({ streamPacket = null, timingView, windowUs = PLOT_WIN_US, controls }) {
-  const pausedNow = timingView?.paused ? timingView.nowUs : null
+export function MessageTimingPlot({ timingView, windowUs, controls }) {
+  const pausedNow = timingView.paused ? timingView.nowUs : null
   const canvasRef  = useRef(null)
-  const bufRef     = useRef([])     // [{seq, arrival_us, df, msg_len}] rolling buffer
+  const bufRef     = useRef([])     // the events in view
   const rafRef     = useRef(null)
   const activeRef  = useRef(true)   // Page Visibility guard
-  const retryRef   = useRef(null)
-  const pollRef    = useRef(null)
-  const lastEventWallRef = useRef(0)
-  const sinceSeqRef = useRef(0)
   const nowUsRef   = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const [laneOrder, setLaneOrder] = useState(DEFAULT_DF_LANES)
 
-  const hasTimingView = timingView != null
-
-  // Polling — only when tab is visible
+  // Draw only while the tab is visible
   useEffect(() => {
     const onVisibility = () => { activeRef.current = !document.hidden }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [])
 
-  const ingestTimingPacket = useCallback((d) => {
-    const nextNowUs = Number(d?.now_us ?? nowUsRef.current)
-    advanceMonotonicNowUs(nowUsRef, nowUsWallRef, nextNowUs)
-    const cutoff = nowUsRef.current - PLOT_WIN_US - LIVE_RENDER_HOLDBACK_US - 500_000
-    const newEvents = (d?.events ?? []).map(ev => {
-      const [seq, arrival_us, df, msg_len] = ev
-      return { seq, arrival_us, df, msg_len: msg_len ?? null }
-    })
-    if (newEvents.length) {
-      sinceSeqRef.current = Math.max(sinceSeqRef.current, newEvents[newEvents.length - 1].seq)
-      lastEventWallRef.current = performance.now()
-    }
-    const mergedMap = new Map()
-    for (const ev of bufRef.current) {
-      if (ev.arrival_us > cutoff) mergedMap.set(ev.seq, ev)
-    }
-    for (const ev of newEvents) {
-      if (ev.arrival_us > cutoff) mergedMap.set(ev.seq, ev)
-    }
-    const merged = [...mergedMap.values()].sort((a, b) => a.seq - b.seq)
-    if (merged.length > MAX_BUF) merged.splice(0, merged.length - MAX_BUF)
-    bufRef.current = merged
-
-    const observed = new Set(DEFAULT_DF_LANES)
-    for (const e of merged) observed.add(e.df)
-    setLaneOrder([...observed].sort((a, b) => a - b))
-  }, [])
-
   useEffect(() => {
-    if (hasTimingView || streamPacket) return
-    let ws
-    let closed = false
-
-    const pollOnce = () => {
-      if (closed || !activeRef.current) return
-      fetch(`${API_BASE}/api/timing/events?since_seq=${sinceSeqRef.current}`)
-        .then(r => r.ok ? r.json() : null)
-        .then(d => { if (d) ingestTimingPacket(d) })
-        .catch(() => {})
-    }
-
-    pollOnce()
-    pollRef.current = setInterval(() => {
-      if (closed) return
-      if (performance.now() - lastEventWallRef.current > 1500) {
-        pollOnce()
-      }
-    }, TIMING_POLL_FALLBACK_MS)
-
-    const connect = () => {
-      if (closed) return
-      ws = new WebSocket(TIMING_WS_URL)
-
-      ws.onmessage = (event) => {
-        let d = null
-        try {
-          d = JSON.parse(event.data)
-        } catch {
-          return
-        }
-        ingestTimingPacket(d)
-      }
-
-      ws.onclose = () => {
-        if (closed) return
-        retryRef.current = setTimeout(connect, 1000)
-      }
-
-      ws.onerror = () => {}
-    }
-
-    connect()
-    return () => {
-      closed = true
-      clearTimeout(retryRef.current)
-      clearInterval(pollRef.current)
-      ws?.close()
-    }
-  }, [hasTimingView, ingestTimingPacket, streamPacket])
-
-  useEffect(() => {
-    if (!streamPacket) return
-    ingestTimingPacket(streamPacket)
-  }, [ingestTimingPacket, streamPacket])
-
-  useEffect(() => {
-    if (timingView == null) return
     advanceMonotonicNowUs(nowUsRef, nowUsWallRef, timingView.nowUs)
     const cutoff = timingView.nowUs - windowUs - LIVE_RENDER_HOLDBACK_US - 500_000
     bufRef.current = timingView.events.filter(event => event.arrival_us >= cutoff)
