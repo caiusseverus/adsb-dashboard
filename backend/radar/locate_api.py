@@ -1,8 +1,14 @@
 """Routes of the Localise page: aircraft that send no position, placed from their radar replies."""
-from fastapi import APIRouter, HTTPException, Request
+import asyncio
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 import config
+from db import stats_db
+
+from .locate_record import RECORD_DAYS
 
 router = APIRouter(prefix="/api/localise", tags=["localise"])
 
@@ -33,6 +39,13 @@ def get_localise(request: Request):
         return {"status": {"state": "unavailable", "enabled": False, "reason": _unavailable()}, "aircraft": [],
                 "checks": []}
     return {"status": locator.status(), "aircraft": locator.aircraft(), "checks": locator.checks()}
+
+
+@router.get("/accuracy")
+async def get_accuracy(source: Literal["adsb", "mlat"] = "adsb", hours: int = Query(24, ge=1, le=RECORD_DAYS * 24),
+                       height: Literal["low", "middle", "high"] | None = None, latest_version: bool = False):
+    """How far off places were, from the record. It can be read with aircraft location off."""
+    return await asyncio.to_thread(stats_db.locate_accuracy, source, hours, height, latest_version)
 
 
 @router.get("/aircraft/{icao}")

@@ -21,7 +21,7 @@ from uuid import uuid4
 
 import config
 import enrichment as _enrichment
-from radar import fit_comparison
+from radar import fit_comparison, locate_record
 from signal_utils import raw_signal_to_dbfs
 
 log = logging.getLogger(__name__)
@@ -366,6 +366,7 @@ class StatsDB:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             fit_comparison.ensure_schema(conn)
+            locate_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -1403,6 +1404,7 @@ class StatsDB:
                 event_cutoff = int(time.time()) - config.EVENT_RETENTION_DAYS * 86400
                 for table in ("acas_events", "squawk_events", "event_track_points"):
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
+            locate_record.prune(conn)
         log.info("DB: pruned data older than %s", cutoff_date)
 
     # ------------------------------------------------------------------
@@ -4237,6 +4239,13 @@ class StatsDB:
         except Exception:
             log.exception("Radar fit comparison deferred until the next save")
         return ids
+
+    def save_locate_checks(self, rows: list[dict]) -> None:
+        with self._connect() as conn:
+            locate_record.save(conn, rows)
+
+    def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
+        return locate_record.accuracy(self._connect(), source, hours, height, latest_version)
 
     def radar_fit_comparison(self, track_id: int, hours: int, reference: tuple | None,
                              recent: bool = False) -> dict:

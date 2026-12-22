@@ -20,6 +20,7 @@ from statistics import quantiles
 
 from .aircraft_ranging import PositionLog, ReplyLog, beam_at, ecef, path_lengths
 from .aircraft_solver import BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Fix, Hint, Radar, path_outline, ray, solve
+from .locate_record import method_version
 from .localise_observations import Freshness, ObservationStore
 
 log = logging.getLogger(__name__)
@@ -130,6 +131,7 @@ BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter wi
 FORGET_S = 120            # an aircraft unheard this long leaves the list
 TRAIL = 60
 CHECKS_KEPT_S = 3600
+RECORD_WAITING = 20_000    # most checks held for the database: about half a day
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
 MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
@@ -158,6 +160,9 @@ class AircraftLocator:
         self._mlat = PositionLog(MLAT_GAP_US)  # by wall clock: MLAT has no receiver time
         self._checked: dict[int, float] = {}
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
+        self._record = deque(maxlen=RECORD_WAITING)  # checks for the database, see locate_record
+        self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
+        self._version = method_version()
         self._cycle = {}
         self._enabled = True
         self._stop = threading.Event()
@@ -249,7 +254,7 @@ class AircraftLocator:
             if solved and time.perf_counter() - began > BUDGET_S:
                 break
             height = what.altitude_ft * FT_KM if what.altitude_ft is not None else None
-            self._record(icao, aircraft, what, self.core.locate(icao, height), heard[icao], now)
+            self._show(icao, aircraft, what, self.core.locate(icao, height), heard[icao], now)
             solved += 1
         for icao in checks[:MAX_CHECKS]:
             if time.perf_counter() - began > BUDGET_S:
@@ -261,15 +266,46 @@ class AircraftLocator:
                            "targets": len(targets), "solved": solved, "skipped": len(targets) - solved,
                            "checked": checked}
 
-    def _record(self, icao, aircraft, what, fix: Fix, bursts: int, now: float) -> None:
+    def _show(self, icao, aircraft, what, fix: Fix, bursts: int, now: float) -> None:
+        minute = int(time.time() // 60)
         with self._lock:
-            row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None})
+            row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None, "noted": minute})
             row.update(self._facts(icao, aircraft, bursts, fix, now), altitude_ft=what.altitude_ft,
                        maybe_ground=what.maybe_ground, why=what.reason)
             place = self._place(fix)
             if place and (not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1):
                 row["place"] = place
                 row["trail"].append(self._step(place))
+            if row["noted"] != minute:  # one check a minute; none as it appears, before it had a chance
+                row["noted"] = minute
+                self._note(what.reason, aircraft, what.altitude_ft, fix, row["trail"][-1] if place else None)
+
+    def _note(self, why: str, aircraft: dict, altitude_ft, fix: Fix, step: dict | None) -> None:
+        """A check for the record of an aircraft without ADS-B."""
+        lat, lon = aircraft.get("lat"), aircraft.get("lon")
+        source = "mlat" if why == "mlat" and None not in (lat, lon) else "none"
+        check = self._outcome(source, lat, lon, altitude_ft, fix)
+        if source == "mlat" and step:
+            self._unmatched.append((step, check))
+        else:
+            self._record.append(check)
+
+    def _outcome(self, source: str, lat, lon, altitude_ft, fix: Fix, error=None) -> dict:
+        known = source != "none"
+        return {"ts": int(time.time()), "source": source, "lat": lat if known else None, "lon": lon if known else None,
+                "altitude_ft": altitude_ft, "grade": fix.grade, "reason": fix.reason, "range_radars": fix.range_radars,
+                "bearing_radars": fix.bearing_radars, "error_km": error, "expected_km": fix.error_km,
+                "version": self._version}
+
+    def save_checks(self, save) -> None:
+        """Hand the checks waiting to save(rows). They are kept for the next time if it fails."""
+        with self._lock:
+            rows = list(self._record)
+        if rows:
+            save(rows)
+            with self._lock:
+                for _ in range(min(len(rows), len(self._record))):
+                    self._record.popleft()
 
     @staticmethod
     def _facts(icao, aircraft, bursts: int, fix: Fix, now: float) -> dict:
@@ -302,6 +338,15 @@ class AircraftLocator:
                     off = off_km((step["lat"], step["lon"]), found[:2])
                     step["known"] = {"source": "mlat", "lat": found[0], "lon": found[1], "off_km": off}
                     self._mlat_checks.append((now, icao, step["grade"], off, step["error_km"]))
+        waiting = []
+        for step, check in self._unmatched:
+            if known := step["known"]:
+                check.update(lat=known["lat"], lon=known["lon"], error_km=known["off_km"])
+            elif step["ts"] * 1e6 >= wall_us - MLAT_KEPT_US:
+                waiting.append((step, check))
+                continue
+            self._record.append(check)
+        self._unmatched = waiting
 
     def _check(self, icao: int, bursts: int, at: float, now: float) -> None:
         known = self.core.position(icao, at)
@@ -322,6 +367,8 @@ class AircraftLocator:
                                       "altitude_ft": round(known[2] / FT_KM), "maybe_ground": False, "place": place,
                                       "trail": [self._step(place, where)] if place else []}
             self._checks.append((now, icao, fix.grade, error, fix.error_km))
+            there = truth if where else known
+            self._record.append(self._outcome("adsb", there[0], there[1], round(there[2] / FT_KM), fix, error))
 
     # -- answers
 

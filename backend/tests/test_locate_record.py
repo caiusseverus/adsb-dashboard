@@ -1,0 +1,105 @@
+"""The accuracy record: what is kept, for how long, and the figures made from it."""
+import asyncio
+import json
+import math
+import sqlite3
+import time
+
+import pytest
+
+from radar.locate_record import RECORD_DAYS, accuracy, ensure_schema, method_version, prune, save
+
+NOW = int(time.time())
+
+
+@pytest.fixture
+def conn():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    ensure_schema(conn)
+    ensure_schema(conn)
+    return conn
+
+
+def check(error=None, *, ago=60, source="adsb", lat=51.0, lon=0.1, feet=30000, grade="good", ranges=3, expected=0.5,
+          version="a"):
+    known = source != "none"
+    return {"ts": NOW - ago, "source": source, "lat": lat if known else None, "lon": lon if known else None,
+            "altitude_ft": feet, "grade": grade, "reason": "", "range_radars": ranges, "bearing_radars": 4,
+            "error_km": error, "expected_km": expected, "version": version}
+
+
+def test_an_empty_record_has_no_figures(conn):
+    found = accuracy(conn, "adsb", 24)
+    assert found["all"] == {"tried": 0, "placed": 0, "compared": 0, "median_km": None, "p90_km": None, "within_expected": 0}
+    assert found["cells"] == [] and found["first"] is None and found["unknown"] == []
+
+
+def test_figures(conn):
+    save(conn, [check(e / 10) for e in range(1, 12)]          # 0.1 to 1.1 km, expected 0.5
+         + [check(grade="none", ranges=0), check(grade="rough", expected=5.0)]  # not placed; placed but not compared
+         + [check(9.0, source="mlat")])
+    found = accuracy(conn, "adsb", 24)["all"]
+    assert found == {"tried": 13, "placed": 12, "compared": 11, "median_km": 0.6, "p90_km": 1.0, "within_expected": 5}
+    assert accuracy(conn, "mlat", 24)["all"]["median_km"] == 9.0
+
+
+def test_groups_and_filters(conn):
+    hours_ago = lambda h: h * 3600
+    save(conn, [check(0.1, feet=5000, ranges=1), check(0.2, feet=10000, ranges=4), check(0.3, feet=25000, ranges=7),
+                check(0.4, feet=None, ranges=0), check(0.5, ago=hours_ago(5)), check(0.6, ago=hours_ago(30))])
+    found = accuracy(conn, "adsb", 24)
+    by = lambda rows, name: {r[name]: r["median_km"] for r in rows if r["tried"]}
+    assert by(found["heights"], "height") == {"low": 0.1, "middle": 0.2, "high": 0.4, "unknown": 0.4}
+    assert by(found["ranges"], "radars") == {"0": 0.4, "1": 0.1, "3-4": 0.35, "5+": 0.3}
+    assert by(found["hours"], "hour")[(NOW - hours_ago(5)) // 3600 % 24] == 0.5
+    assert len(found["hours"]) == 24 and found["all"]["tried"] == 5
+    assert accuracy(conn, "adsb", 48)["all"]["tried"] == 6
+    assert accuracy(conn, "adsb", 24, "low")["all"]["tried"] == 1
+
+
+def test_cells_are_squares_that_hold_their_checks(conn):
+    places = [(51.02, 0.12), (51.03, 0.13), (56.0, -4.2), (56.01, 9.3)]
+    save(conn, [check(0.1, lat=lat, lon=lon) for lat, lon in places])
+    cells = accuracy(conn, "adsb", 24)["cells"]
+    assert sorted(c["tried"] for c in cells) == [1, 1, 2]
+    for lat, lon in places:
+        (cell,) = [c for c in cells if c["south"] <= lat < c["north"] and c["west"] <= lon < c["east"]]
+    for c in cells:
+        width = (c["east"] - c["west"]) * math.cos(math.radians((c["south"] + c["north"]) / 2))
+        assert width == pytest.approx(c["north"] - c["south"], abs=1e-3)
+
+
+def test_aircraft_nothing_else_can_place_count_by_hour_only(conn):
+    save(conn, [check(source="none"), check(source="none", grade="none"), check(0.2)])
+    found = accuracy(conn, "adsb", 24)
+    assert found["all"]["tried"] == 1
+    assert [(r["tried"], r["placed"]) for r in found["unknown"]] == [(2, 1)]
+
+
+def test_since_the_last_change(conn):
+    save(conn, [check(3.0, ago=9000, version="old"), check(0.1, version="new")])
+    found = accuracy(conn, "adsb", 720, latest_version=True)
+    assert found["all"]["median_km"] == 0.1 and found["first"] == NOW - 60
+    save(conn, [check(0.7, ago=0, version="old")])  # back on the old release
+    assert accuracy(conn, "adsb", 720, latest_version=True)["all"]["tried"] == 2
+
+
+def test_old_checks_go(conn):
+    save(conn, [check(0.1), check(0.2, ago=RECORD_DAYS * 86400 + 60)])
+    prune(conn)
+    assert conn.execute("SELECT COUNT(*) FROM locate_checks").fetchone()[0] == 1
+
+
+def test_the_version_is_steady():
+    assert method_version() == method_version() and len(method_version()) == 8
+
+
+def test_route_reads_what_the_dashboard_saved():
+    from radar.locate_api import get_accuracy, stats_db
+
+    stats_db.save_locate_checks([check(0.2), check(0.4), check(source="none")])
+    found = asyncio.run(get_accuracy("adsb", 24, "high", False))
+    assert found["all"]["median_km"] == 0.3 and found["unknown"][0]["tried"] == 1
+    assert asyncio.run(get_accuracy("mlat", 24, None, True))["all"]["tried"] == 0
+    json.dumps(found, allow_nan=False)
