@@ -49,8 +49,9 @@ def wrap(deg):
 class PositionLog:
     """Recent positions of the aircraft that send them."""
 
-    def __init__(self):
+    def __init__(self, gap_us: float = POSITION_GAP_US):
         self._tracks: dict[int, list[tuple]] = {}
+        self._gap_us = gap_us
 
     def add(self, icao: int, us: float, lat: float, lon: float, height_km: float) -> None:
         track = self._tracks.setdefault(icao, [])
@@ -70,7 +71,7 @@ class PositionLog:
         if not 0 < i < len(track):
             return None
         a, b = track[i - 1], track[i]
-        if b[0] - a[0] > POSITION_GAP_US:
+        if b[0] - a[0] > self._gap_us:
             return None
         f = (us - a[0]) / (b[0] - a[0])
         return a[1] + f * (b[1] - a[1]), a[2] + f * wrap(b[2] - a[2]), a[3] + f * (b[3] - a[3])

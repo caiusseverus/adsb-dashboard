@@ -100,6 +100,49 @@ def test_places_the_hidden_one_and_checks_itself_on_the_others(locator):
     assert check["good"]["within_estimate"] == 2
 
 
+def test_a_check_shows_where_the_aircraft_really_was(locator):
+    locator.cycle()
+    (check,) = locator.checks()
+    icao = int(check["icao"], 16)
+    (step,), true = check["trail"], SKY[icao]
+    assert check["why"] == "check" and check["altitude_ft"] == FEET and step["known"]["source"] == "adsb"
+    assert (step["known"]["lat"], step["known"]["lon"]) == pytest.approx(true)
+    assert step["known"]["off_km"] == pytest.approx(km((step["lat"], step["lon"]), true)) and step["known"]["off_km"] < 0.1
+    assert locator.detail(icao)["evidence"]
+    assert [r["icao"] for r in locator.aircraft()] == ["401ABC"]
+
+
+def test_a_place_is_compared_with_mlat_once_mlat_has_passed_it(locator, monkeypatch):
+    live, clock, say = locator._aircraft.get_aircraft_live, [1e9], {}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
+    monkeypatch.setattr("radar.aircraft_locator.time.time", lambda: clock[0])
+    lat, lon = SKY[HIDDEN]
+    say.update(pos_source="mlat", mlat=True, pos_confident=True, lat=lat - 0.01, lon=lon, last_pos_age=12.0)
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["place"] and row["trail"][0]["known"] is None  # MLAT's newest position is older than the place
+    assert locator.status()["mlat_check"]["all"]["n"] == 0
+    say.update(lat=lat + 0.03, last_pos_age=0.0)
+    ago = clock[0] - row["place"]["ts"]
+    locator.cycle()
+    known = locator.aircraft()[0]["trail"][0]["known"]
+    assert known["lat"] == pytest.approx(lat - 0.01 + 0.04 * (12 - ago) / 12, abs=1e-6)
+    assert known["source"] == "mlat" and known["off_km"] == pytest.approx(
+        km((row["place"]["lat"], row["place"]["lon"]), (known["lat"], known["lon"])))
+    locator.cycle()
+    assert locator.status()["mlat_check"]["all"]["n"] == 1  # each place once
+
+
+def test_no_comparison_across_a_long_mlat_gap(locator, monkeypatch):
+    live, say = locator._aircraft.get_aircraft_live, {}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
+    lat, lon = SKY[HIDDEN]
+    for age in (30.0, 0.0):
+        say.update(pos_source="mlat", mlat=True, pos_confident=True, lat=lat, lon=lon, last_pos_age=age)
+        locator.cycle()
+    assert locator.aircraft()[0]["trail"][0]["known"] is None
+
+
 def test_detail_has_lines_to_draw(locator):
     locator.cycle()
     detail = locator.detail(HIDDEN)
@@ -111,7 +154,7 @@ def test_detail_has_lines_to_draw(locator):
         if e["kind"] == "path":
             for lat, lon in e["line"][::9]:
                 assert path_km(RADARS[e["radar_id"]], (lat, lon)) == pytest.approx(e["value"], abs=0.1)
-    assert locator.detail(0x402000) is None
+    assert locator.detail(0x404000) is None
 
 
 def test_positions_from_another_clock_are_left_out(locator):
@@ -152,7 +195,7 @@ def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypa
     later = time.monotonic() + FORGET_S + 5
     monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: later)
     locator.cycle()
-    assert locator.aircraft() == []
+    assert locator.aircraft() == [] and locator.checks() == []
 
 
 def test_paused_keeps_nothing(locator):
@@ -180,8 +223,9 @@ def test_routes(locator, monkeypatch):
     request.app.state.aircraft_locator = locator
     body = json.loads(json.dumps(get_localise(request), allow_nan=False))
     assert body["status"]["state"] == "running" and body["aircraft"][0]["icao"] == "401ABC"
+    assert len(body["checks"]) == 1
     assert json.loads(json.dumps(get_localised_aircraft("401abc", request), allow_nan=False))["evidence"]
-    assert refused(get_localised_aircraft, "402000") == 404
+    assert refused(get_localised_aircraft, "404000") == 404
     assert refused(get_localised_aircraft, "zz") == 422
     assert set_localise_mode(Mode(enabled=False), request)["state"] == "paused"
 

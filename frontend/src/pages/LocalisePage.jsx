@@ -8,16 +8,18 @@ import { darkTiles } from '../utils/mapTiles'
 import { codeName } from '../utils/codeName'
 import { radarLabel } from '../utils/radarList'
 import {
-  GRADES, countGrades, describeMiss, describeReason, describeSources, describeState, describeWhy, errorEllipse,
-  formatAge, formatError, headingDeg, radarEvidence, sortAircraft, speedKt,
+  GRADES, countGrades, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy, errorEllipse,
+  formatAge, formatError, formatKnown,
+  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const POLL_MS = 5000
-const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681' }
+const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681', known: '#e6edf3' }
+const CHECKS_SHOWN = 10
 
-const store = createPollingStore('/api/localise', POLL_MS, data => data, { status: null, aircraft: null })
+const store = createPollingStore('/api/localise', POLL_MS, data => data, { status: null, aircraft: null, checks: null })
 const idle = { subscribe: () => () => {}, current: () => null }
 
 function useDetail(icao) {
@@ -42,6 +44,13 @@ function markerIcon(place, grade, selected, old) {
         stroke-width="${grade === 'good' ? 1 : 2}" stroke-linejoin="round">${shape}</g></svg>`,
   })
 }
+
+// Where ADS-B or MLAT had the aircraft: a square, so it cannot be taken for a place worked out here.
+const KNOWN_ICON = L.divIcon({
+  className: '', iconSize: [16, 16], iconAnchor: [8, 8],
+  html: `<svg viewBox="-8 -8 16 16" width="16" height="16"><rect x="-4.5" y="-4.5" width="9" height="9"
+    fill="#0d131a" stroke="${COLOR.known}" stroke-width="2"/></svg>`,
+})
 
 const name = row => row.callsign || row.icao
 
@@ -81,8 +90,22 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
       L.polygon(errorEllipse(place), {
         color: COLOR[place.grade], weight: 1, opacity: chosen ? 0.9 : 0.35, fillOpacity: chosen ? 0.12 : 0.04, interactive: false,
       }).addTo(aircraft)
+      const compared = chosen ? lastCompared(row) : null
+      if (compared) {
+        const { known } = compared
+        const track = row.trail.filter(p => p.known).map(p => [p.known.lat, p.known.lon])
+        if (track.length > 1) {
+          L.polyline(track, { color: COLOR.known, weight: 1, opacity: 0.6, interactive: false }).addTo(aircraft)
+        }
+        L.polyline([[compared.lat, compared.lon], [known.lat, known.lon]], {
+          color: COLOR.known, weight: 1.5, dashArray: '2 4', interactive: false,
+        }).addTo(aircraft)
+        L.marker([known.lat, known.lon], { icon: KNOWN_ICON, zIndexOffset: 400, keyboard: false, alt: '' })
+          .bindTooltip(`${describeSource(known)} position, ${formatKnown(known.off_km)} away`, { direction: 'right', offset: [8, 0] })
+          .addTo(aircraft)
+      }
       const label = document.createElement('span')
-      label.textContent = `${name(row)}, ${formatError(place.error_km)}`
+      label.textContent = `${name(row)}, expected error ${formatError(place.error_km)}`
       L.marker(at, {
         icon: markerIcon(place, place.grade, chosen, now - place.ts > 30), title: name(row), alt: name(row),
         zIndexOffset: chosen ? 500 : 0,
@@ -129,26 +152,21 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
   return <div ref={container} className={styles.map} role="region" aria-label="Map of placed aircraft" />
 }
 
-function SelfCheck({ check }) {
+function MeasuredErrors({ label, check, children }) {
   const grade = key => {
     const row = check[key]
     return (
       <div className={styles.checkGrade}>
         <dt>{GRADES[key].label}</dt>
         <dd>{row.n
-          ? <><strong>{formatError(row.median_km)}</strong> typical, {formatError(row.p90_km)} at 90 %, from {row.n}</>
+          ? <><strong>{formatKnown(row.median_km)}</strong> typical, {formatKnown(row.p90_km)} at 90 %, from {row.n}</>
           : 'none yet'}</dd>
       </div>
     )
   }
   return (
-    <section className={styles.check} aria-label="Self-check">
-      <p>
-        <strong>Self-check, last hour.</strong> Aircraft that do send a position are placed as if they did not, and
-        compared. {check.tried
-          ? `${check.all.n} of ${check.tried} tries gave a place.`
-          : 'No tries yet.'}
-      </p>
+    <section className={styles.check} aria-label={label}>
+      <p><strong>{label}, last hour.</strong> {children}</p>
       <dl>{grade('good')}{grade('rough')}</dl>
     </section>
   )
@@ -157,6 +175,7 @@ function SelfCheck({ check }) {
 function Detail({ row, detail, radarName, onOpen, onClose, now }) {
   const { place } = row
   const current = row.grade in { good: 1, rough: 1 }
+  const compared = lastCompared(row)
   const evidence = detail ? radarEvidence(detail, radarName) : []
   return (
     <section className={styles.detail} aria-label={`Evidence for ${name(row)}`}>
@@ -173,6 +192,12 @@ function Detail({ row, detail, radarName, onOpen, onClose, now }) {
           <dd>{place ? `${place.lat.toFixed(3)}, ${place.lon.toFixed(3)}, ${formatAge(now - place.ts)} ago` : 'None yet'}</dd>
         </div>
         <div><dt>Expected error</dt><dd>{place ? formatError(place.error_km) : '—'}</dd></div>
+        <div>
+          <dt>Known error</dt>
+          <dd>{compared
+            ? `${formatKnown(compared.known.off_km)} from ${describeSource(compared.known)}, ${formatAge(now - compared.ts)} ago`
+            : place && row.why === 'mlat' ? 'Waiting for the next MLAT position' : 'No other position to compare'}</dd>
+        </div>
         <div>
           <dt>Altitude</dt>
           <dd>{row.altitude_ft != null
@@ -211,8 +236,30 @@ function Detail({ row, detail, radarName, onOpen, onClose, now }) {
   )
 }
 
+function Row({ row, selected, onSelect }) {
+  const placed = row.grade === 'good' || row.grade === 'rough'
+  const compared = placed ? lastCompared(row) : null
+  const about = [row.type_code, row.military && 'military',
+    row.why === 'check' ? `checked ${formatAge(row.solved_s)} ago` : row.heard_s > 15 && `heard ${formatAge(row.heard_s)} ago`]
+  return (
+    <tr className={selected ? styles.selected : undefined}>
+      <th scope="row">
+        <button type="button" aria-pressed={selected} onClick={() => onSelect(selected ? null : row.icao)}>{name(row)}</button>
+        <small>{about.filter(Boolean).join(', ')}</small>
+      </th>
+      <td title={GRADES[row.grade].meaning}>
+        <span className={placed ? styles[row.grade] : styles.unplaced}>{GRADES[row.grade].label}</span>
+        <small>{placed ? describeSources(row) : describeReason(row.reason)}</small>
+      </td>
+      <td>{placed ? formatError(row.place.error_km) : '—'}</td>
+      <td>{compared ? <>{formatKnown(compared.known.off_km)}<small>from {describeSource(compared.known)}</small></> : '—'}</td>
+      <td>{row.altitude_ft != null ? `${row.altitude_ft.toLocaleString()} ft` : '—'}</td>
+    </tr>
+  )
+}
+
 export default function LocalisePage({ onSelectIcao }) {
-  const { status, aircraft, failed, loadedAt } = useSyncExternalStore(store.subscribe, store.current)
+  const { status, aircraft, checks, failed, loadedAt } = useSyncExternalStore(store.subscribe, store.current)
   const { radars } = useRadarTracks()
   const [selected, setSelected] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -224,7 +271,11 @@ export default function LocalisePage({ onSelectIcao }) {
     return radar => known.get(radar.id) ?? codeName(radar.code)
   }, [radars])
   const rows = useMemo(() => sortAircraft(aircraft ?? []), [aircraft])
-  const row = rows.find(r => r.icao === selected)
+  const listed = rows.find(r => r.icao === selected)
+  // A check leaves the list after two minutes; what was read of it stays until it is closed.
+  const row = listed ?? checks?.find(r => r.icao === selected)
+    ?? (detail?.icao === selected && detail.why === 'check' ? detail : undefined)
+  const onMap = useMemo(() => row && !listed ? [...rows, row] : rows, [rows, row, listed])
   const now = (loadedAt ?? 0) / 1000
 
   async function setMode(enabled) {
@@ -271,42 +322,42 @@ export default function LocalisePage({ onSelectIcao }) {
         <div className={styles.list}>
           <table>
             <thead><tr>
-              <th scope="col">Aircraft</th><th scope="col">Place</th><th scope="col">Expected error</th><th scope="col">Altitude</th>
+              <th scope="col">Aircraft</th><th scope="col">Place</th><th scope="col">Expected error</th>
+              <th scope="col">Known error</th><th scope="col">Altitude</th>
             </tr></thead>
             <tbody>
-              {rows.map(r => {
-                const placed = r.grade === 'good' || r.grade === 'rough'
-                return (
-                  <tr key={r.icao} className={r.icao === selected ? styles.selected : undefined}>
-                    <th scope="row">
-                      <button type="button" aria-pressed={r.icao === selected}
-                        onClick={() => setSelected(r.icao === selected ? null : r.icao)}>{name(r)}</button>
-                      <small>{[r.type_code, r.military && 'military', r.heard_s > 15 && `heard ${formatAge(r.heard_s)} ago`].filter(Boolean).join(', ')}</small>
-                    </th>
-                    <td title={GRADES[r.grade].meaning}>
-                      <span className={placed ? styles[r.grade] : styles.unplaced}>{GRADES[r.grade].label}</span>
-                      <small>{placed ? describeSources(r) : describeReason(r.reason)}</small>
-                    </td>
-                    <td>{placed ? formatError(r.place.error_km) : '—'}</td>
-                    <td>{r.altitude_ft != null ? `${r.altitude_ft.toLocaleString()} ft` : '—'}</td>
-                  </tr>
-                )
-              })}
-              {!rows.length && <tr><td colSpan={4} className={styles.empty}>
+              {rows.map(r => <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={setSelected} />)}
+              {!rows.length && <tr><td colSpan={5} className={styles.empty}>
                 Every aircraft heard now sends ADS-B.
               </td></tr>}
             </tbody>
+            {checks?.length > 0 && <tbody>
+              <tr><th scope="rowgroup" colSpan={5} className={styles.group}>
+                Latest checks: aircraft with ADS-B, placed without it
+              </th></tr>
+              {checks.slice(0, CHECKS_SHOWN).map(r =>
+                <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={setSelected} />)}
+            </tbody>}
           </table>
         </div>
         <div className={styles.side}>
-          <LocaliseMap receiver={status.receiver} rows={rows} selected={selected} detail={row ? detail : null}
+          <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={row ? detail : null}
             radarName={radarName} onSelect={setSelected} now={now} />
           {row
             ? <Detail row={row} detail={detail} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
             : <p className={styles.hint}>Choose an aircraft to see the bearings and ranges behind its place.</p>}
         </div>
       </div>
-      <SelfCheck check={status.self_check} />
+      <MeasuredErrors label="Known error against ADS-B" check={status.self_check}>
+        Aircraft that do send a position are placed as if they did not, and compared. {status.self_check.tried
+          ? `${status.self_check.all.n} of ${status.self_check.tried} tries gave a place.`
+          : 'No tries yet.'}
+      </MeasuredErrors>
+      <MeasuredErrors label="Known error against MLAT" check={status.mlat_check}>
+        Places of aircraft without ADS-B, compared with MLAT at the same moment. {status.mlat_check.all.n
+          ? `From ${status.mlat_check.aircraft} aircraft. MLAT has an error of its own.`
+          : 'None compared yet.'}
+      </MeasuredErrors>
     </main>
   )
 }

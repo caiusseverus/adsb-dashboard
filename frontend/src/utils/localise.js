@@ -25,6 +25,7 @@ const WHY = {
   stale_adsb: 'Stopped sending its position over 5 minutes ago',
   mlat: 'Sends no position; MLAT has one',
   intermittent_mlat: 'Sends no position; MLAT lost it',
+  check: 'A check: it sends its position, but was placed without it',
 }
 
 const UNAVAILABLE = {
@@ -50,6 +51,13 @@ export function formatError(km) {
   return km < 0.95 ? `${Math.round(km * 10) * 100} m` : `${km.toFixed(1)} km`
 }
 
+// A measured error bears a finer figure than an expected one.
+export function formatKnown(km) {
+  if (km == null) return '—'
+  if (km < 0.01) return 'under 10 m'
+  return km < 0.995 ? `${Math.round(km * 100) * 10} m` : `${km.toFixed(1)} km`
+}
+
 export function formatAge(seconds) {
   if (seconds == null) return '—'
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
@@ -60,6 +68,18 @@ export function describeSources(row) {
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
   if (row.bearing_radars) parts.push(`bearing from ${row.bearing_radars}`)
   return parts.length ? parts.join(', ') : '—'
+}
+
+const SOURCES = { adsb: 'ADS-B', mlat: 'MLAT' }
+export const describeSource = known => SOURCES[known.source] ?? known.source
+
+const COMPARED_WITHIN_S = 30
+
+// The newest place of the aircraft that could be compared with a position from ADS-B or MLAT, as a trail
+// point with known set. Null if that is not about the place shown: MLAT may have lost it since.
+export function lastCompared(row) {
+  const point = row.trail.findLast(p => p.known)
+  return point && row.place.ts - point.ts <= COMPARED_WITHIN_S ? point : null
 }
 
 const RANK = { good: 0, rough: 1 }
