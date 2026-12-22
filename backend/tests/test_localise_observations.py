@@ -54,7 +54,7 @@ def test_rejections_without_phase_are_retained_and_nested_fields_are_detached():
 
 def test_bad_batch_and_malformed_used_observations_do_not_reach_solver():
     store = ObservationStore()
-    assert store.ingest_batch(batch(event(1), version=2)) == 0
+    assert store.ingest_batch(batch(event(1), version=3)) == 0
     assert store.ingest_batch(batch(event(1), epoch=None)) == 0
     assert store.ingest_batch(batch(event(1, bearing_deg=None), event(2, usable=False),
                                     event(3, centroid_us=float("nan")), event(4, lat=91),
@@ -174,7 +174,7 @@ def test_eligibility_live_restore_and_intermittent_mlat():
 
 
 @pytest.mark.parametrize("fields", [
-    {"on_ground": True}, {"altitude": 0}, {"altitude": "ground"}, {"alt_baro": "ground"},
+    {"on_ground": True}, {"altitude": "ground"}, {"alt_baro": "ground"},
     {"age": -1}, {"age": 32}, {"address_conflict": True}, {"icao": "BADBAD"},
     {"msg_count": 1}, {"last_pos_age": -1, "pos_confident": True},
 ])
@@ -189,3 +189,32 @@ def test_ground_bad_addresses_and_stale_contacts_are_not_eligible(fields):
 def test_missing_or_untrusted_altitude_does_not_block_bearings(fields):
     result = target_eligibility(0x401ABC, aircraft(**fields))
     assert result.eligible and result.altitude_ft is None and result.altitude_source is None
+
+
+def test_zero_altitude_is_a_warning_not_a_refusal():
+    low = target_eligibility(0x401ABC, dict(aircraft(), altitude=0))
+    assert low.eligible and low.maybe_ground and low.altitude_ft == 0
+    assert not target_eligibility(0x401ABC, dict(aircraft(), altitude=0, on_ground=False)).maybe_ground
+    assert not target_eligibility(0x401ABC, aircraft()).maybe_ground
+
+
+def beam(**changes):
+    return {"radar_id": 101, "code": 7, "lat": 51.0, "lon": -0.1, "pinned": True, "period_s": 4.0,
+            "epoch_us": 1e6, "offset_deg": 350.0, "fit_deg": 0.4, "beam_deg": 3.0, **changes}
+
+
+def test_version_two_carries_arrivals_and_beams():
+    store = ObservationStore(history_s=5, clock=lambda: 0)
+    assert store.ingest_batch(batch(event(1, first_us=995_085.0, gaps_us=[1000.0] * 16), version=2)) == 1
+    assert store.snapshot()[0]["first_us"] == 995_085.0
+    assert store.ingest_batch(batch(event(2, gaps_us=[1000.0] * 17), version=2)) == 0
+    for at in (1e6, 2e6, 8e6):
+        assert store.ingest_batch(batch(version=2, beams_at_us=at, beams=[beam(), beam(radar_id=102, period_s=0)])) == 0
+    reports = store.beams()
+    assert list(reports) == [101] and [b.at_us for b in reports[101]] == [8e6]
+    assert reports[101][0].azimuth(2e6) == pytest.approx(80)
+    assert store.stats()["invalid_beams"] == 3
+    store.ingest_batch(batch(version=2, beams_at_us=9e6, beams=[beam(lat=52.0)]))
+    assert [b.lat for b in store.beams()[101]] == [52.0]  # a moved radar's old beams go
+    store.ingest_batch(batch(version=2, epoch=2))
+    assert store.beams() == {}

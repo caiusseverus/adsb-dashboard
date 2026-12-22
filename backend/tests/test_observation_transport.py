@@ -20,7 +20,7 @@ def test_transport_errors_and_unavailable_socket(tmp_path):
     assert not reader.stats()["running"]
     assert reader.accept(b"[") == 0
     assert reader.accept(b" " * (MAX_DATAGRAM + 1)) == 0
-    assert reader.accept(b'{"version": 2}') == 0
+    assert reader.accept(b'{"version": 3}') == 0
     assert reader.stats()["transport_errors"] == 3
     assert reader.stats()["version_mismatch"] == 1
     reader.stop()

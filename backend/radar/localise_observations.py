@@ -18,14 +18,35 @@ import msgpack
 from .geo import _haversine_nm_simple
 
 
-# Only the v1 radar fields cross the retention boundary. In particular, future
+# Only the listed radar fields cross the retention boundary. In particular, future
 # debugging metadata (e.g. an external position) cannot silently enter a replay.
 _FIELDS = frozenset("""
-    seq burst_id icao code centroid_us duration_us replies received_s gaps_us
+    seq burst_id icao code centroid_us duration_us replies received_s first_us gaps_us
     reason method candidates radar_id period_s recurrences tentative lat lon
     origin_source origin_generation model_generation phase_source phase_epoch_us
     phase_offset_deg effective_period_s sync_age_s usable bearing_deg jitter_deg
 """.split())
+
+_VERSIONS = {1: 8, 2: 16}  # contract version: the most reply gaps an event may carry
+
+
+@dataclass(frozen=True, slots=True)
+class Beam:
+    """Where a radar pointed: offset + 360 (t - epoch) / period, on the receiver clock (µs)."""
+    at_us: float
+    radar_id: int
+    code: int
+    lat: float
+    lon: float
+    pinned: bool
+    period_s: float
+    epoch_us: float
+    offset_deg: float
+    fit_deg: float
+    beam_deg: float
+
+    def azimuth(self, us: float) -> float:
+        return (self.offset_deg + 360 * (us - self.epoch_us) / (self.period_s * 1e6)) % 360
 
 
 # The receiver cache uses 30 s for ADS-B. The other limits are initial policy
@@ -44,6 +65,7 @@ class TargetEligibility:
     reason: str
     altitude_ft: int | None = None
     altitude_source: str | None = None
+    maybe_ground: bool = False
 
 
 def _finite(value):
@@ -82,9 +104,6 @@ def target_eligibility(icao: int, aircraft: dict | None,
     if not (_finite(altitude) and _fresh(aircraft.get("last_alt_age"), policy.altitude_s)
             and aircraft.get("altitude_reliable", True)):
         altitude = None
-    elif altitude == 0 and aircraft.get("on_ground") is not False:
-        # readsb exposes its "ground" altitude as zero in AircraftState.
-        return TargetEligibility(False, "possible_ground")
     else:
         altitude = int(altitude)
 
@@ -111,7 +130,10 @@ def target_eligibility(icao: int, aircraft: dict | None,
         reason = "position_unavailable"
     else:
         reason = "never_positioned"
-    return TargetEligibility(True, reason, altitude, "barometric" if altitude is not None else None)
+    # readsb exposes its "ground" altitude as zero in AircraftState, but a low
+    # aircraft in high pressure reports 0 ft too, so zero is only a warning.
+    return TargetEligibility(True, reason, altitude, "barometric" if altitude is not None else None,
+                             altitude == 0 and aircraft.get("on_ground") is not False)
 
 
 def _group_sites(origins, overrides):
@@ -141,12 +163,15 @@ class ObservationStore:
     """
 
     def __init__(self, *, max_events=40_000, max_bytes=12 * 1024 * 1024,
-                 history_s=120, lateness_s=2, clock=time.monotonic):
+                 history_s=120, lateness_s=2, clock=time.monotonic, on_event=None, on_clear=None):
+        """on_event(event) gets each admitted event and on_clear() every loss of the evidence so far
+        (a new receiver clock, worker or radar list). Both are called with the lock held."""
         if max_events < 1 or max_bytes < 1 or not 0 <= lateness_s <= history_s or history_s <= 0:
             raise ValueError("invalid observation bounds")
         self._max_events, self._max_bytes = max_events, max_bytes
         self._history_us, self._late_us = history_s * 1e6, lateness_s * 1e6
         self._clock = clock
+        self._on_event, self._on_clear = on_event, on_clear
         self._lock = threading.Lock()
         self._counts = Counter()
         self._stream = None
@@ -165,7 +190,10 @@ class ObservationStore:
         self._versions = {}
         self._origins = {}
         self._groups = None
+        self._beams = {}  # radar id: its Beam reports, oldest first
         self._site_revision += 1
+        if self._on_clear:
+            self._on_clear()
 
     def reconnect(self):
         """Force a cold start even on reconnection to the same worker."""
@@ -188,7 +216,7 @@ class ObservationStore:
         """Return the number admitted, including no-fix evidence."""
         with self._lock:
             if (not isinstance(batch, dict) or type(batch.get("version")) is not int
-                    or batch["version"] != 1):
+                    or batch["version"] not in _VERSIONS):
                 self._counts["version_mismatch"] += 1
                 return 0
             stream = batch.get("receiver"), batch.get("session")
@@ -221,9 +249,46 @@ class ObservationStore:
                 self._dropped = dropped
             now = self._clock()
             self._evict(now)
-            return sum(self._admit(event, now) for event in events)
+            self._admit_beams(batch, now)
+            return sum(self._admit(event, now, _VERSIONS[batch["version"]]) for event in events)
 
-    def _admit(self, event, now):
+    def _admit_beams(self, batch, now):
+        beams, at = batch.get("beams"), batch.get("beams_at_us")
+        if not beams:
+            return
+        if not isinstance(beams, list) or len(beams) > 256 or not _finite(at) or at < 0:
+            self._counts["invalid_beams"] += 1
+            return
+        for row in beams:
+            try:
+                beam = Beam(at, row["radar_id"], row["code"], row["lat"], row["lon"], bool(row["pinned"]),
+                            row["period_s"], row["epoch_us"], row["offset_deg"], row["fit_deg"], row["beam_deg"])
+            except (KeyError, TypeError):
+                self._counts["invalid_beams"] += 1
+                continue
+            if (not _uint(beam.radar_id) or not beam.radar_id or not _uint(beam.code)
+                    or not all(map(_finite, (beam.lat, beam.lon, beam.period_s, beam.epoch_us,
+                                             beam.offset_deg, beam.fit_deg, beam.beam_deg)))
+                    or not -90 <= beam.lat <= 90 or not -180 <= beam.lon <= 180 or beam.period_s <= 0):
+                self._counts["invalid_beams"] += 1
+                continue
+            reports = self._beams.setdefault(beam.radar_id, deque())
+            if reports and (at < reports[-1].at_us or (reports[-1].lat, reports[-1].lon) != (beam.lat, beam.lon)):
+                reports.clear()  # the radar moved: its old bearings are from another place
+            reports.append(beam)
+        self._counts["beam_reports"] += 1
+        for radar_id in [r for r, reports in self._beams.items() if reports[-1].at_us < at - self._history_us]:
+            del self._beams[radar_id]
+        for reports in self._beams.values():
+            while reports[0].at_us < at - self._history_us:
+                reports.popleft()
+
+    def beams(self) -> dict[int, list[Beam]]:
+        """Each radar's beam reports of the last history_s, oldest first."""
+        with self._lock:
+            return {radar_id: list(reports) for radar_id, reports in self._beams.items()}
+
+    def _admit(self, event, now, max_gaps):
         if not isinstance(event, dict) or not _uint(event.get("seq")):
             self._counts["invalid"] += 1
             return False
@@ -242,8 +307,9 @@ class ObservationStore:
                 or not _finite(us) or us < 0 or not _uint(radar)
                 or not isinstance(candidates, list) or len(candidates) > 32
                 or not all(map(_uint, candidates))
-                or not isinstance(gaps, list) or len(gaps) > 8 or not all(map(_finite, gaps))
-                or not isinstance(reason, str) or not reason):
+                or not isinstance(gaps, list) or len(gaps) > max_gaps or not all(map(_finite, gaps))
+                or not isinstance(reason, str) or not reason
+                or not _finite(event.get("first_us", 0))):
             self._counts["invalid"] += 1
             return False
         if burst_id in self._ids:
@@ -295,6 +361,8 @@ class ObservationStore:
         heapq.heappush(self._heap, (us, burst_id, icao, radar, version, payload))
         self._evict(now)
         self._counts["admitted"] += 1
+        if self._on_event:
+            self._on_event(event)
         return True
 
     def set_site_overrides(self, overrides: dict[int, int]):

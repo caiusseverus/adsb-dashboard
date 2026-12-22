@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -8,12 +9,13 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"sync/atomic"
 	"time"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
-	"github.com/caiusseverus/adsb-dashboard/radar-core/spacing"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 )
 
 // A distinct, optional, lossy socket keeps a slow survey consumer out of the
@@ -23,6 +25,15 @@ const (
 	observationBatchSize     = 32
 	maxObservationCandidates = 32
 	maxObservationBytes      = 60 * 1024
+	// Contract 2 (22 Dec 2026) adds each burst's first arrival, more of its gaps
+	// and the beams of the radars.
+	observationVersion = 2
+	maxObservationGaps = 16
+	// Each lane's beam goes out once a second of receiver time, whether or not a
+	// burst was given to it: the localiser measures against beams that were on an
+	// aircraft no pattern could place.
+	observationBeamEveryUS = 1e6
+	observationBeamBatch   = 128
 )
 
 type observationEvent struct {
@@ -34,6 +45,7 @@ type observationEvent struct {
 	Duration         float64   `json:"duration_us"`
 	Replies          int       `json:"replies"`
 	Received         float64   `json:"received_s"`
+	First            float64   `json:"first_us"` // arrival of the first reply; gaps_us count from it
 	Gaps             []float64 `json:"gaps_us"`
 	Reason           string    `json:"reason"`
 	Method           string    `json:"method"`
@@ -56,6 +68,21 @@ type observationEvent struct {
 	Bearing          *float64  `json:"bearing_deg,omitempty"`
 	Jitter           *float64  `json:"jitter_deg,omitempty"`
 }
+
+// observationBeam is where a radar's beam points: offset + 360·(t − epoch)/period
+// on the arrival clock, from the model the worker routes by.
+type observationBeam struct {
+	RadarID int64   `json:"radar_id"`
+	Code    uint8   `json:"code"`
+	Lat     float64 `json:"lat"`
+	Lon     float64 `json:"lon"`
+	Pinned  bool    `json:"pinned"`
+	PeriodS float64 `json:"period_s"`
+	EpochUS float64 `json:"epoch_us"`
+	Offset  float64 `json:"offset_deg"`
+	FitDeg  float64 `json:"fit_deg"`  // the model's own spread
+	BeamDeg float64 `json:"beam_deg"` // the radar's beam width; 0 if not known
+}
 type observationBatch struct {
 	Version    int                `json:"version"`
 	Receiver   string             `json:"receiver"`
@@ -64,10 +91,14 @@ type observationBatch struct {
 	Generation uint64             `json:"generation"`
 	Dropped    uint64             `json:"dropped"`
 	Events     []observationEvent `json:"events"`
+	BeamsAt    float64            `json:"beams_at_us,omitempty"`
+	Beams      []observationBeam  `json:"beams,omitempty"`
 }
 type queuedObservation struct {
 	epoch, generation uint64
 	event             observationEvent
+	beams             []observationBeam // a report of beams instead of an event
+	beamsAtUS         float64
 }
 type observationModel struct {
 	fit, revision uint64
@@ -84,6 +115,7 @@ type observationStream struct {
 	identity               observationIdentity
 	queue                  chan queuedObservation
 	lost                   atomic.Uint64
+	beamsAtUS              float64 // when beams last went out; guarded by engine.burstMu
 }
 
 func newObservationStream() *observationStream {
@@ -103,10 +135,12 @@ func (s *observationStream) reset(clock bool) {
 		s.generation++
 	}
 	s.identity = observationIdentity{}
+	s.beamsAtUS = 0
 	clear(s.models)
 }
 
 func (s *observationStream) capture(e *engine, f *burst.FiredBurst) {
+	s.captureBeams(e, f.CentroidUS)
 	s.seq++
 	// Advance sequence even on loss. Never wait for encoding, disk or a reader.
 	if len(s.queue) == cap(s.queue) {
@@ -119,18 +153,78 @@ func (s *observationStream) capture(e *engine, f *burst.FiredBurst) {
 		return
 	}
 	select {
-	case s.queue <- queuedObservation{s.epoch, s.generation, event}:
+	case s.queue <- queuedObservation{epoch: s.epoch, generation: s.generation, event: event}:
 	default:
 		s.lost.Add(1)
 	}
 }
 
+// captureBeams queues every usable lane's beam, once each observationBeamEveryUS.
+// A full queue skips a report: the next is a second away. The caller holds burstMu.
+func (s *observationStream) captureBeams(e *engine, nowUS float64) {
+	if s.beamsAtUS != 0 && nowUS >= s.beamsAtUS && nowUS-s.beamsAtUS < observationBeamEveryUS {
+		return
+	}
+	s.beamsAtUS = nowUS
+	var beams []observationBeam
+	for code, lanes := range e.equalLanes {
+		for _, lane := range lanes {
+			p := e.observedPhase(lane)
+			if p.Reason != "" {
+				continue
+			}
+			beams = append(beams, observationBeam{RadarID: lane.radar.id, Code: code, Lat: lane.origin.Lat, Lon: lane.origin.Lon,
+				Pinned: lane.radar.pinned, PeriodS: p.Timing.PeriodS, EpochUS: p.Timing.EpochUS, Offset: p.Timing.Phase,
+				FitDeg: p.JitterDeg, BeamDeg: lane.radar.beamDeg})
+		}
+	}
+	slices.SortFunc(beams, func(a, b observationBeam) int { return cmp.Compare(a.RadarID, b.RadarID) })
+	for part := range slices.Chunk(beams, observationBeamBatch) {
+		select {
+		case s.queue <- queuedObservation{epoch: s.epoch, generation: s.generation, beams: part, beamsAtUS: nowUS}:
+		default:
+			return
+		}
+	}
+}
+
+// observedPhase is the lane's beam from the model the worker routes by (see
+// sync_mode.go), with Reason set when that may not be used. The caller holds
+// burstMu.
+func (e *engine) observedPhase(lane *radarLane) iid.ObservationPhase {
+	if e.syncMode != syncDisciplined {
+		p := lane.state.ObservationPhase()
+		if p.Reason == "" && p.RejectShare > laneMaxRejectShare {
+			p.Reason = "rejects_most_frames"
+		} else if p.Reason == "" && p.Timing.Origin != lane.origin {
+			p.Reason = "origin_changed"
+		}
+		return p
+	}
+	p := iid.ObservationPhase{Source: "disciplined"}
+	m := e.laneModel(lane)
+	if m == nil {
+		p.Reason = "no_sync"
+		return p
+	}
+	nowS := e.latestArrivalUS / 1e6
+	p.Reason, p.AgeS, p.FitEpoch = m.notUsable(nowS), nowS-m.lastS, uint64(max(0, m.startedS*1e6))
+	p.JitterDeg, _ = m.fitDeg()
+	periodS, epochUS, offsetDeg, ok := m.phase()
+	if !ok {
+		p.Reason = modelWaiting
+		return p
+	}
+	p.Timing = iid.FrameTiming{Origin: lane.origin, PeriodS: periodS, EpochUS: epochUS, Phase: offsetDeg}
+	return p
+}
+
 func (s *observationStream) decide(e *engine, f *burst.FiredBurst) observationEvent {
-	out := observationEvent{Seq: s.seq, BurstID: s.seq, ICAO: f.ICAO, Code: f.IID, Centroid: f.CentroidUS, Replies: f.NReplies, Received: rcclock.UnixSeconds(), Tentative: s.tentative[f.IID], Candidates: []int64{}}
+	out := observationEvent{Seq: s.seq, BurstID: s.seq, ICAO: f.ICAO, Code: f.IID, Centroid: f.CentroidUS, First: f.FirstArrivalUS, Replies: f.NReplies, Received: rcclock.UnixSeconds(), Tentative: s.tentative[f.IID], Candidates: []int64{}}
 	for _, gap := range f.ReplyGapsUS {
 		out.Duration += gap
 	}
-	out.Gaps = append([]float64{}, f.ReplyGapsUS[:min(spacing.MaxGaps, len(f.ReplyGapsUS))]...)
+	out.Gaps = append([]float64{}, f.ReplyGapsUS[:min(maxObservationGaps, len(f.ReplyGapsUS))]...)
 	list := e.radarLists[f.IID]
 	if len(list) > maxObservationCandidates {
 		out.Reason = "candidate_limit"
@@ -155,7 +249,7 @@ func (s *observationStream) decide(e *engine, f *burst.FiredBurst) observationEv
 			out.OriginSource = "pin"
 		}
 		out.OriginGeneration = origin.Generation
-		p := lane.state.ObservationPhase()
+		p := e.observedPhase(lane)
 		// Fit IDs can restart at zero on reacquisition. Keep a monotonic
 		// per-lane revision even across losses or a switch of phase basis.
 		if s.models == nil {
@@ -172,14 +266,6 @@ func (s *observationStream) decide(e *engine, f *burst.FiredBurst) observationEv
 			out.Reason = p.Reason
 			return out
 		}
-		if p.RejectShare > laneMaxRejectShare {
-			out.Reason = "rejects_most_frames"
-			return out
-		}
-		if p.Timing.Origin != origin {
-			out.Reason = "origin_changed"
-			return out
-		}
 		out.PhaseSource, out.PhaseEpoch, out.Offset, out.EffectivePeriod = p.Source, p.Timing.EpochUS, p.Timing.Phase, p.Timing.PeriodS
 		theta := out.Offset + 360*(out.Centroid-out.PhaseEpoch)/(out.EffectivePeriod*1e6)
 		bearing := math.Mod(math.Mod(theta, 360)+360, 360)
@@ -194,9 +280,9 @@ func (s *observationStream) decide(e *engine, f *burst.FiredBurst) observationEv
 func (s *observationStream) deliver(stop <-chan struct{}, send func([]byte) error) {
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
-	batch := observationBatch{Version: 1, Receiver: s.receiver, Session: s.session, Events: make([]observationEvent, 0, observationBatchSize)}
+	batch := observationBatch{Version: observationVersion, Receiver: s.receiver, Session: s.session, Events: make([]observationEvent, 0, observationBatchSize)}
 	flush := func() {
-		if len(batch.Events) == 0 {
+		if len(batch.Events) == 0 && len(batch.Beams) == 0 {
 			return
 		}
 		batch.Dropped = s.lost.Load()
@@ -205,6 +291,7 @@ func (s *observationStream) deliver(stop <-chan struct{}, send func([]byte) erro
 			s.lost.Add(uint64(len(batch.Events)))
 		}
 		batch.Events = batch.Events[:0]
+		batch.Beams, batch.BeamsAt = nil, 0
 	}
 	for {
 		select {
@@ -218,6 +305,12 @@ func (s *observationStream) deliver(stop <-chan struct{}, send func([]byte) erro
 				flush()
 			}
 			batch.Epoch, batch.Generation = next.epoch, next.generation
+			if next.beams != nil {
+				flush()
+				batch.Beams, batch.BeamsAt = next.beams, next.beamsAtUS
+				flush()
+				continue
+			}
 			batch.Events = append(batch.Events, next.event)
 			if len(batch.Events) == observationBatchSize {
 				flush()
