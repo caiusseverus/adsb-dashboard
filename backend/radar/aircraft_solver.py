@@ -79,10 +79,29 @@ class Fix:
 
 
 def _travel(lat, lon, deg, km):
-    a, l, b, k = math.radians(lat), math.radians(lon), math.radians(deg), km / 6371.0
-    p = math.asin(math.sin(a) * math.cos(k) + math.cos(a) * math.sin(k) * math.cos(b))
-    q = l + math.atan2(math.sin(b) * math.sin(k) * math.cos(a), math.cos(k) - math.sin(a) * math.sin(p))
-    return math.degrees(p), (math.degrees(q) + 180) % 360 - 180
+    """The place km along a bearing. Takes numbers or arrays."""
+    a, b, k = math.radians(lat), np.radians(deg), km / 6371.0
+    p = np.arcsin(math.sin(a) * np.cos(k) + math.cos(a) * np.sin(k) * np.cos(b))
+    q = np.arctan2(np.sin(b) * np.sin(k) * math.cos(a), np.cos(k) - math.sin(a) * np.sin(p))
+    return np.degrees(p), wrap(lon + np.degrees(q))
+
+
+def ray(radar: Radar, deg: float, km: float, steps: int = 8):
+    """Points along a bearing, for a map."""
+    return np.stack(_travel(radar.lat, radar.lon, deg, np.linspace(0, km, steps + 1)), -1).tolist()
+
+
+def path_outline(radar: Radar, receiver, km: float, height_km: float, points: int = 72):
+    """The places at a height whose path length is km: a closed line round radar and receiver, for a map."""
+    site, rx = ecef(radar.lat, radar.lon, 0.05), ecef(*receiver, 0.05)
+    deg = np.linspace(0, 360, points + 1)
+    near, far = np.zeros(points + 1), np.full(points + 1, km)
+    for _ in range(18):
+        mid = (near + far) / 2
+        xyz = ecef(*_travel(radar.lat, radar.lon, deg, mid), height_km)
+        short = np.linalg.norm(xyz - site, axis=1) + np.linalg.norm(xyz - rx, axis=1) < km
+        near, far = np.where(short, mid, near), np.where(short, far, mid)
+    return np.stack(_travel(radar.lat, radar.lon, deg, near), -1).tolist()
 
 
 def _on_path(radar: Radar, receiver, deg, km):
@@ -225,7 +244,7 @@ def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float 
     turns = _turns(bearings, ok_b, paths, ok_p, radars)
     ranges = {radar_id for radar_id, ok, ranged in turns if ok and ranged}
     pointing = {radar_id for radar_id, ok, _ in turns if ok}
-    result = Fix("rough", us=newest, lat=lat, lon=lon, height_km=float(height + fit.x[4]), height_reported=known,
+    result = Fix("rough", us=newest, lat=float(lat), lon=float(lon), height_km=float(height + fit.x[4]), height_reported=known,
                  east_m_s=float(fit.x[2] * 1000), north_m_s=float(fit.x[3] * 1000),
                  range_radars=len(ranges), bearing_radars=len(pointing),
                  evidence=_evidence(bearings, paths, (miss_b, ok_b), (miss_p, ok_p), radars))
