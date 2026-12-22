@@ -136,7 +136,8 @@ def test_position_overlays_are_read_only_and_match_history(db, monkeypatch):
     assert {r["id"] for r in rows} == {1, 2}
     point = next(r for r in rows if r["id"] == 1)
     assert point["n"] == 30
-    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman", "hourly", "qualityKalman"}
+    assert set(point["positions"]) == {"roll20", "roll100", "geomed", "kalman", "hourly", "qualityKalman",
+                                       "infoWeighted"}
     assert point["positions"]["roll20"] == [tracks.detail(1)["lat"], tracks.detail(1)["lon"]]
     assert point["positions"]["roll100"] != point["positions"]["roll20"]
     for pin in (None, (51., -2.)):
@@ -226,3 +227,26 @@ def test_hourly_uses_spatial_medians_and_wraps_longitude():
     wrapped.add(0, 0, 179.99)
     wrapped.add(3600, 0, -179.99)
     assert abs(wrapped.position()[1]) == pytest.approx(180)
+
+
+def test_info_centre_backfill_and_incremental_match(db):
+    conn = db._connect()
+    evidence = dict(v=1, weak_us_m=.01, strong_us_m=.05, occurrences=40, median_residual_s=.005)
+
+    def add(i):
+        ev = {**evidence, "weak_bearing_deg": 40 * i % 180, "aircraft": 5} if i % 4 else {}
+        fit_comparison.record(conn, 1, [(i + 1, 2, 100. + i, 50 + (i * 7 % 5) * .001, 1 + (i * 3 % 4) * .001, 50., 1., ev)])
+
+    for i in range(12):
+        add(i)
+        if i in (0, 5, 6):  # saved in pieces, as after restarts
+            fit_comparison.advance(conn)
+    fit_comparison.advance(conn)
+    before = [json.loads(row[3]) for row in stored(db)]
+    assert all("infoWeighted" in row for row in before)
+    conn.execute("UPDATE radar_fit_comparison SET result=json_remove(result, '$.infoWeighted')")
+    fit_comparison.ensure_schema(conn)
+    assert [json.loads(row[3]) for row in stored(db)] == before
+    again = stored(db)
+    fit_comparison.ensure_schema(conn)
+    assert stored(db) == again

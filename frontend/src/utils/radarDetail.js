@@ -22,7 +22,7 @@ export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
 // The evidence for a radar's place, in a line: how many fits over how long, how tightly they
 // agree, how far the fitted place is from the pin, and whether the newer fits moved away from the
 // older ones. The two halves' medians are compared and their separation given, and said to be
-// within or beyond the spread (the median distance of the fits from the fitted place) by that
+// within or beyond the spread (the median distance of the fits from their own median) by that
 // spread alone; with no spread there is no comparison. Under SHIFT_FLOOR_KM the separation is
 // below what is worth reporting, and the line says so in those words.
 export const SHIFT_MIN_FITS = 6
@@ -42,7 +42,7 @@ export function describeFitEvidence(detail) {
   const fits = [...detail.recent].sort((a, b) => a.ts - b.ts)
   if (fits.length === 0) return []
   const parts = [fits.length === 1 ? '1 recent fit' : `${fits.length} recent fits over ${spanText(fits[fits.length - 1].ts - fits[0].ts)}`]
-  if (detail.spread_km != null && fits.length > 1) parts.push(`half within ${formatKmShort(detail.spread_km)} of the fitted place`)
+  if (detail.spread_km != null && fits.length > 1) parts.push(`half within ${formatKmShort(detail.spread_km)} of their median`)
   if (detail.pin) parts.push(`fitted place ${formatKmShort(detail.pin.distance_km)} from the pin`)
   const moved = halvesShift(fits)
   if (moved) {

@@ -8,6 +8,7 @@ import time
 
 from .fit_estimators import estimate
 from .hourly_medians import HourlyMedians
+from .info_centre import InfoCentre
 from .quality_kalman import BLOCK_SECONDS, LOOKBACK, QualityHistory, quality_estimate
 from .geo import _haversine_nm_simple
 
@@ -34,6 +35,29 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                     ON radar_fit_comparison(track_id, seq DESC) WHERE result IS NOT NULL""")
     _backfill_hourly(conn)
     _backfill_quality(conn)
+    _backfill_info(conn)
+
+
+def _backfill_info(conn):
+    """Add the information-weighted centre to old checkpoints once. Preserve the other estimators."""
+    series = conn.execute("""
+        SELECT DISTINCT track_id, model FROM radar_fit_comparison
+        WHERE result IS NOT NULL AND json_type(result, '$.infoWeighted') IS NULL
+    """).fetchall()
+    for key in series:
+        info = InfoCentre()
+        updates = []
+        for seq, lat, lon, evidence, result in conn.execute("""
+                SELECT seq, lat, lon, evidence, result FROM radar_fit_comparison
+                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
+                """, tuple(key)):
+            info.add(lat, lon, json.loads(evidence) if evidence else None)
+            saved = json.loads(result)
+            if "infoWeighted" not in saved:
+                saved["infoWeighted"] = info.position()
+                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
+        conn.executemany("""UPDATE radar_fit_comparison SET result=?
+                            WHERE track_id=? AND model=? AND seq=?""", updates)
 
 
 def _backfill_quality(conn):
@@ -114,29 +138,35 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
     seq, previous = (last[0], json.loads(last[1])) if last else (0, None)
     hourly = HourlyMedians()
     quality = QualityHistory()
+    info = InfoCentre()
     pending = conn.execute(
         """SELECT seq, ts, lat, lon, evidence FROM radar_fit_comparison
            WHERE track_id=? AND model=? AND seq>? ORDER BY seq""", (*key, seq)).fetchall()
     if not pending:
         return
-    # Only fetch diagnostics within reach of pending fits. A clock step can
-    # put the earliest timestamp anywhere in this batch.
+    # Only the fits within reach of the pending ones count for quality. A clock
+    # step can put the earliest timestamp anywhere in this batch.
     since = (min(row[1] for row in pending) // BLOCK_SECONDS - LOOKBACK) * BLOCK_SECONDS
     points = []
     for ts, lat, lon, evidence in conn.execute(
-        """SELECT ts, lat, lon, CASE WHEN ts>=? THEN evidence END FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (since, *key, seq)):
+        """SELECT ts, lat, lon, evidence FROM radar_fit_comparison
+           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, seq)):
         hourly.add(ts, lat, lon)
-        if evidence:
-            quality.add(ts, json.loads(evidence))
+        evidence = json.loads(evidence) if evidence else None
+        info.add(lat, lon, evidence)
+        if evidence and ts >= since:
+            quality.add(ts, evidence)
         points.append((lat, lon))
     updates = []
     for number, ts, lat, lon, evidence in pending:
         points.append((lat, lon))
-        score = quality.score(ts, json.loads(evidence) if evidence else None)
+        evidence = json.loads(evidence) if evidence else None
+        score = quality.score(ts, evidence)
         extra = quality_estimate(points, score, previous)
         previous = estimate(points, previous)
         previous.update(extra)
+        info.add(lat, lon, evidence)
+        previous["infoWeighted"] = info.position()
         hourly.add(ts, lat, lon)
         previous["hourly"] = hourly.position()
         updates.append((len(points), json.dumps(previous, allow_nan=False), *key, number))
@@ -147,7 +177,7 @@ def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None
 
 def _positions(lat: float, lon: float, estimates: dict) -> dict:
     """Expose only estimated coordinates, never internal filter state."""
-    methods = ("roll100", "geomed", "kalman", "hourly", "qualityKalman")
+    methods = ("roll100", "geomed", "kalman", "hourly", "qualityKalman", "infoWeighted")
     return {"roll20": [lat, lon], **{k: estimates[k] for k in methods}}
 
 

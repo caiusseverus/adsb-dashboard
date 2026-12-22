@@ -29,7 +29,8 @@ from .fit_evidence import worker_evidence
 
 _SAME_PERIOD = 0.01   # relative; one radar's period wanders by up to 0.5 %
 _SAME_SITE_KM = 12.0
-_KEPT_FITS = 20       # the site is the median of these
+_KEPT_FITS = 20       # the recent site is the median of these
+_CENTRE_MIN_FITS = 3  # all-fits centres of fewer are not used; the recent site is
 _CONFIRMED_FITS = 3
 _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
@@ -409,7 +410,9 @@ class RadarTrack:
     # Its sync, as the worker last sent it; in memory only, every 5 s.
     sync: dict | None = None
     place_history: list[tuple[float, float, float, bool]] = field(default_factory=list)
-    _observed_place_models: frozenset[int] | None = field(default=None, init=False, repr=False)
+    _observed_place_models: tuple[frozenset[int], bool] | None = field(default=None, init=False, repr=False)
+    # The information-weighted centre of all its fits (``use_centres``); None until worked out.
+    centre: tuple[float, float] | None = None
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
 
@@ -450,7 +453,14 @@ class RadarTrack:
         return _used(self.recent)
 
     @property
+    def place(self) -> tuple[float, float]:
+        """Where its fits put it, for display and the worker: the centre of all its fits, else ``site``."""
+        return self.centre or self.site
+
+    @property
     def site(self) -> tuple[float, float]:
+        """The median of its recent fits. It follows new fits quickly, so it decides which fits
+        and entries belong together; ``place`` is the better estimate of where the radar is."""
         used = self.used
         return median(f.lat for f in used), median(f.lon for f in used)
 
@@ -495,13 +505,13 @@ class RadarTrack:
                                      median(f.lat for f in used), median(f.lon for f in used), evidence))
 
     def observe_place(self, now: float) -> None:
-        """Record the actual displayed rolling centre, without using the pin."""
+        """Record the actual displayed place, without using the pin."""
         if not self.confirmed or not math.isfinite(now) or not 0 < now <= 8.64e12:
             return
-        lat, lon = self.site
+        lat, lon = self.place
         if not abs(lat) <= 90 or not abs(lon) <= 180:
             return
-        models = frozenset(_model(fit) for fit in self.used)
+        models = frozenset(_model(fit) for fit in self.used), self.centre is not None
         history = self.place_history
         new_segment = (
             not history or self._observed_place_models != models or now <= history[-1][0]
@@ -510,7 +520,7 @@ class RadarTrack:
         self._observed_place_models = models
 
     def to_row(self, *, include_place_history: bool = True) -> dict:
-        lat, lon = self.site
+        lat, lon = self.place
         pin = self.pin or Pin(None, None)
         return {
             "id": self.id, "iid": self.iid, "number": self.number, "period_s": self.period_s, "lat": lat, "lon": lon,
@@ -523,9 +533,11 @@ class RadarTrack:
         }
 
     def page_row(self) -> dict:
-        """``to_row`` without the saved pattern, which only the worker needs."""
+        """``to_row`` without the saved pattern, which only the worker needs, and with what
+        ``lat``, ``lon`` come from: ``all_fits`` (``centre``) or ``recent_fits`` (``site``)."""
         row = self.to_row(include_place_history=False)
         del row["pattern"]
+        row["fitted_by"] = "recent_fits" if self.centre is None else "all_fits"
         return row
 
     @classmethod
@@ -620,6 +632,25 @@ class RadarTracks:
         with self._lock:
             self._tracks = [RadarTrack.from_row(row) for row in rows]
 
+    def use_centres(self, positions: list[dict], now: float | None = None) -> None:
+        """Take each radar's place from the stored estimates (``fit_comparison.latest_positions``).
+
+        Call after loading and after each save, which works the estimates out. With ``now``, places
+        that changed are recorded in the radars' place history. A radar without an estimate, or with
+        fewer than _CENTRE_MIN_FITS fits of its newest fit model, keeps the median of its recent fits.
+        """
+        centres = {row["id"]: tuple(row["positions"]["infoWeighted"])
+                   for row in positions if row["n"] >= _CENTRE_MIN_FITS}
+        with self._lock:
+            for track in self._tracks:
+                centre = centres.get(track.id)
+                if centre == track.centre:
+                    continue
+                track.centre = centre
+                if now is not None:
+                    track.observe_place(now)
+                    self._unsaved.add(track)
+
     def snapshot(self, now: float | None = None) -> list[dict]:
         now = time.time() if now is None else now
         with self._lock:
@@ -707,6 +738,7 @@ class RadarTracks:
         ``place`` is where the radar is taken to be (``_place``: its pin, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
         (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
+        ``fitted_by`` says which fits that place comes from (``page_row``);
         ``ghost_of`` names the radar on a code one bit away it copies (``_ghosts``), else None.
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
@@ -777,7 +809,7 @@ class RadarTracks:
         within 1 %. If others are too close in period to tell apart by their fits, the one of them
         with a pin is chosen; if none or several have one, the one whose sync period (else fit period)
         is clearly closest to the code's (see ``_closest_by_sync``), and if none is, there is none.
-        Its position is given by ``_place``: its pin, else the median of its fits.
+        Its position is given by ``_place``: its pin, else where its fits put it.
         Copies of a radar on a code one bit away (``_ghosts``) are never chosen.
         """
         snapshot = self.snapshot()
@@ -963,7 +995,8 @@ class RadarTracks:
                 track = RadarTrack(iid)
                 self._tracks.append(track)
             track.add(fit)
-            track.observe_place(time.time())
+            if track.centre is None:  # else once the save has worked out its new centre
+                track.observe_place(time.time())
             self._take_held_prints(iid, fit.ts)
             if track.confirmed and track.number is None:
                 track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == iid), default=0)

@@ -1720,6 +1720,12 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         log.exception("Shutdown: WAL checkpoint failed")
 
 
+def _refresh_radar_places(now: float | None = None) -> None:
+    """Take each radar's place from the estimates the last save worked out."""
+    if config.RADAR_PLACE_METHOD == "all_fits":
+        radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
+
+
 async def _radar_loop() -> None:
     """Background task: every 60 s save the radar list, send changed radar lists to the worker,
     refresh the codes' pin copies and record the radar history.
@@ -1759,6 +1765,10 @@ async def _radar_loop() -> None:
             await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
         except Exception:
             log.exception("Radar: saving the list of radars failed")
+        try:
+            await asyncio.to_thread(_refresh_radar_places, time.time())
+        except Exception:
+            log.exception("Radar: updating the radars' places failed")
         flush_ms = (time.perf_counter() - t_flush) * 1000
         if _radar_core_client is not None:
             try:
@@ -1817,6 +1827,10 @@ async def lifespan(app: FastAPI):
     except Exception:
         log.exception("Radar: failed to load the list of radars; code pins stay as they are")
     else:
+        try:
+            await asyncio.to_thread(_refresh_radar_places)
+        except Exception:
+            log.exception("Radar: failed to load the radars' places; using their recent fits until the next save")
         try:
             await _adopt_code_pins()
         except Exception:

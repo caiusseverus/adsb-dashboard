@@ -4,7 +4,9 @@ Open **Fit evidence** below the selected fit in the position explorer. Scrub thr
 
 The worker adds optional version 1 diagnostics (`ev`) to a usable site fit after selection. Each fit entering the position comparison keeps its own evidence in SQLite, in the nullable JSON column `radar_fit_comparison.evidence` keyed by track ID, model and sequence. The comparison endpoint returns this as `points[].evidence`. Large chart requests may sample points. Use an offline database copy for complete sequences. The existing model and track retirement rules still apply, including deletion of retired tracks' comparison rows.
 
-Rolling 20 remains the default. Only the experimental Quality Kalman uses the diagnostics. The five earlier position methods and track assignment are unchanged. A pin changes distance scores only. There is no new rejection threshold, per-fit covariance, aircraft identifier list or archive of discarded candidates.
+A radar's shown place is the information-weighted centre of all its fits for the current fit model. The diagnostics give each fit a weight in every direction: aircraft timing resolves the place well along some directions and poorly along others, and a fit far from the rest counts for less. Fits without diagnostics count equally in all directions. With fewer than three recorded fits, or with `RADAR_PLACE_METHOD=recent_fits`, the shown place is the median of the newest 20 fits. That median (Rolling 20) still decides which radar a fit belongs to, and a manual pin still sets the timing reference.
+
+The experimental Quality Kalman also uses the diagnostics. The other position methods and track assignment do not. A pin changes distance scores only. There is no new rejection threshold, per-fit covariance, aircraft identifier list or archive of discarded candidates.
 
 ## Local quality and Quality Kalman
 

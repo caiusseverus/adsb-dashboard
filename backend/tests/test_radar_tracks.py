@@ -1496,3 +1496,114 @@ def test_a_copy_of_the_radar_on_its_new_code_does_not_hide_the_change():
     copy = on_code(tracks, 3, 39 ^ 1, CHANGE + 900.0, fits=3)
     assert len(follow(tracks, start=CHANGE + 8000.0)) == 1
     assert old.iid == 39 and tracks._tracks == [old, copy]
+
+
+# The place from all of a radar's fits (``use_centres``); joining still goes by its recent fits.
+
+def _centre(track_id, lat, lon, n=30):
+    return {"id": track_id, "n": n, "ts": 1.0, "positions": {"infoWeighted": [lat, lon], "roll20": [0.0, 0.0]}}
+
+
+def _saved_radar(db, fits=4, code=14, radar=WEST):  # noqa: F811
+    tracks = RadarTracks()
+    for n in range(fits):
+        track = tracks.add(code, fit(radar, 1000.0 + n))
+    tracks.save(db.save_radar_tracks)
+    return tracks, track
+
+
+def test_the_place_comes_from_all_fits_once_there_are_enough(db):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    assert tracks.overview()[0]["fitted_by"] == "recent_fits"
+    tracks.use_centres([_centre(track.id, 49.37, 1.18)])
+    row = tracks.overview()[0]
+    assert (row["lat"], row["lon"], row["fitted_by"]) == (49.37, 1.18, "all_fits")
+    assert (row["place"]["lat"], row["place"]["source"]) == (49.37, "fits")
+    assert row["fit_offsets_km"][0][1] == pytest.approx(-1.112, abs=.01)  # from the shown place
+    assert tracks.radar_lists()[14][0]["lat"] == 49.37
+    assert tracks.origins({14: WEST[0]})[14]["lat"] == 49.37
+    for none in ([_centre(track.id, 49.37, 1.18, n=2)], []):
+        tracks.use_centres(none)
+        assert tracks.overview()[0]["fitted_by"] == "recent_fits"
+        assert tracks.detail(track.id)["lat"] == pytest.approx(WEST[1])
+
+
+def test_a_pin_still_goes_first_and_is_compared_with_the_new_place(db):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    tracks.use_centres([_centre(track.id, WEST[1] + 2 / 111.2, WEST[2])])
+    tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    row = tracks.overview()[0]
+    assert row["place"] == {"lat": WEST[1], "lon": WEST[2], "source": "pin"}
+    assert row["pin"]["distance_km"] == pytest.approx(2, abs=.01)
+    assert tracks.radar_lists()[14][0]["lat"] == WEST[1]
+
+
+def test_joining_fits_and_spread_ignore_the_new_place(db):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    spread, join = track.spread_km, track.join_km
+    tracks.use_centres([_centre(track.id, WEST[1] + 1, WEST[2])])  # 111 km off
+    assert (track.spread_km, track.join_km) == (spread, join)
+    assert tracks.add(14, fit(WEST, 2000.0, north_km=5)) is track
+    assert tracks.add(14, fit(WEST, 2001.0, north_km=111)) is not track
+
+
+def test_place_history_records_the_new_place_and_starts_a_segment(db):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    before = len(track.place_history)
+    tracks.use_centres([_centre(track.id, 49.37, 1.18)])  # at startup: nothing new was observed
+    assert len(track.place_history) == before
+    tracks.add(14, fit(WEST, 1010.0))
+    assert len(track.place_history) == before  # waits for the save
+    later = track.place_history[-1][0] + 60
+    tracks.use_centres([_centre(track.id, 49.38, 1.18)], later)
+    tracks.use_centres([_centre(track.id, 49.38, 1.18)], later + 60)  # unchanged
+    tracks.use_centres([_centre(track.id, 49.39, 1.18)], later + 120)
+    assert track.place_history[before:] == [(later, 49.38, 1.18, True), (later + 120, 49.39, 1.18, False)]
+
+
+def test_places_from_the_database_survive_a_restart_without_moved_events(db):  # noqa: F811
+    from radar.history import MOVE_EVERY_S, RadarHistory
+
+    tracks = RadarTracks()
+    evidence = dict(v=1, weak_bearing_deg=0., strong_us_m=.05, weak_us_m=.01, occurrences=40, median_residual_s=.004)
+    for n in range(40):
+        track = tracks.add(14, fit(WEST, 1000.0 + n, north_km=0 if n < 20 else 5))
+        track._comparison[-1][-1].update(evidence)
+    tracks.save(db.save_radar_tracks)
+    assert track.site[0] == pytest.approx(WEST[1] + 5 / 111.2)
+
+    after = RadarTracks()
+    after.load(db.load_radar_tracks())
+    after.use_centres(db.radar_estimated_positions())
+    row = after.overview()[0]
+    assert row["fitted_by"] == "all_fits" and WEST[1] + 1 / 111.2 < row["lat"] < WEST[1] + 4 / 111.2
+    history = RadarHistory()
+    now = 2_000_000_000.0
+    assert [e["kind"] for e in history.observe([{**row, "last_seen": now}], now)] == ["restarted"]
+    history.saved(1)
+    later = now + MOVE_EVERY_S + 60
+    assert history.observe([{**after.overview()[0], "last_seen": later}], later) == []
+
+
+def test_a_merge_keeps_the_kept_radars_place(db):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    other = RadarTrack(14, id=99)
+    other.add(fit(WEST, 5000.0, north_km=3))
+    tracks._tracks.append(other)
+    tracks.use_centres([_centre(track.id, 49.37, 1.18), _centre(99, 49.5, 1.2)])
+    tracks._merge(track, other, "site", 5001.0)
+    assert track.place == (49.37, 1.18)
+
+
+def test_place_method_setting(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track = _saved_radar(db)
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main.config, "RADAR_PLACE_METHOD", "recent_fits")
+    main._refresh_radar_places()
+    assert track.centre is None
+    monkeypatch.setattr(main.config, "RADAR_PLACE_METHOD", "all_fits")
+    main._refresh_radar_places()
+    assert track.centre == pytest.approx(WEST[1:], abs=1e-6)

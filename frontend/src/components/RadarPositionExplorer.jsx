@@ -4,7 +4,7 @@ import { SERIES } from '../utils/radarPosition'
 import RadarFitQuality from './RadarFitQuality'
 import styles from './RadarPositionExplorer.module.css'
 
-const shapes = ['●', '◆', '▲', '■', '★', '⬟']
+const shapes = ['⬢', '●', '◆', '▲', '■', '★', '⬟']
 const signed = n => (Math.round(n) > 0 ? '+' : '') + Math.round(n)
 const coords = point => point.map(v => v.toFixed(6)).join(', ')
 const timestamp = ts => new Date(ts * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
@@ -100,7 +100,7 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
           {SERIES.map(([key, name, color], k) => row[key] && (
             <g key={key} transform={`translate(${xy(row[key])})`} fill={color} stroke="#141a21" strokeWidth="1.5" opacity={!method || key === method ? 1 : 0.55}>
               <title>{name} · {coords(row.positions[key])}</title>
-              {[<circle key="c" r="7" />, <path key="d" d="M0 -8L8 0L0 8L-8 0Z" />, <path key="t" d="M0 -8L8 6L-8 6Z" />, <rect key="s" x="-6" y="-6" width="12" height="12" />,
+              {[<path key="hexagon" d="M-4 -7L4 -7L8 0L4 7L-4 7L-8 0Z" />, <circle key="c" r="7" />, <path key="d" d="M0 -8L8 0L0 8L-8 0Z" />, <path key="t" d="M0 -8L8 6L-8 6Z" />, <rect key="s" x="-6" y="-6" width="12" height="12" />,
                 <path key="star" d="M0 -9L2.6 -3L9 -3L4 1L6 8L0 4L-6 8L-4 1L-9 -3L-2.6 -3Z" />,
                 <path key="pentagon" d="M0 -8L8 -2L5 7L-5 7L-8 -2Z" />][k]}
             </g>

@@ -114,4 +114,8 @@ def test_clock_only_and_native_payload_have_identical_assignment_and_position(db
         assert "support_s" not in legacy
         assert a.pop("quality")["status"] == "warming"
         assert b.pop("quality")["status"] == "unavailable"
+        # The information-weighted centre uses the evidence, so it may differ in the last digits.
+        for point in (a, b):
+            point.pop("infoWeighted")
+        assert a["positions"].pop("infoWeighted") == pytest.approx(b["positions"].pop("infoWeighted"), abs=1e-8)
         assert a == b

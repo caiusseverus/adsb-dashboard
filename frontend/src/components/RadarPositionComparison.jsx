@@ -39,7 +39,7 @@ function useComparison(radarId, hours, pin, fits) {
 function ComparisonPlot({ points, visible, sampled, syncId, quality = false }) {
   const series = quality ? QUALITY_SERIES : SERIES
   const format = quality ? Math.round : distance
-  // Match the gap rule on the rolling place trail. Keep isolated samples visible.
+  // Match the gap rule on the fitted place trail. Keep isolated samples visible.
   const rows = useMemo(() => points.flatMap((point, index) => {
     const previous = points[index - 1]
     return previous && !sampled && (point.new_segment || point.ts - previous.ts > 7200)
@@ -130,6 +130,8 @@ export default function RadarPositionComparison({ radarId, detail }) {
                 {latest.n < 100 && ' · Rolling 100 is warming up'}
                 {data.sampled && " · Sampled history · Gaps may be hidden"}
                 · History starts with recorded fits for the current fit model.</p>
+              <p>The information-weighted centre uses every fit, counting each for more in the directions its aircraft timing resolves well
+                and for less when it falls far from the rest. It is the fitted place shown elsewhere.</p>
               <p>Hourly geometric medians give each hour with fits one vote, including the current partial hour.
                 Hours start at the first recorded fit for this model.</p>
               <p>Quality Kalman slows updates in poor local conditions and limits recovery boosts. Both experimental Kalman methods estimate noise from successive fits.</p>
