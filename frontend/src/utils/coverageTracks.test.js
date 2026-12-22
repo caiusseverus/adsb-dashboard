@@ -1,0 +1,39 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { groundDensity, lineAlpha, pathSegments, shadowCells, topNames } from './coverageTracks.js'
+import { emptyFilters } from './coverageFilters.js'
+
+const track = (icao, points, extra = {}) => ({ icao, points, ...extra })
+
+test('a filtered position breaks the path instead of being bridged', () => {
+  const points = [[0,90,10,5000,0],[60,90,15,5000,0],[120,90,20,9000,0],[180,90,25,5000,0],[240,90,30,5000,0]]
+  const [path] = pathSegments([track('A', points)], { ...emptyFilters, max_alt: '6000' })
+  assert.deepEqual(path.segments.map(([a, b]) => [a[0], b[0]]), [[0,60],[180,240]])
+  assert.equal(pathSegments([track('A', points)], { ...emptyFilters, icao: 'B' }).length, 0)
+})
+
+test('density fills cells between samples and counts a circling path once', () => {
+  const line = pathSegments([track('A', [[0,90,1,5000,0],[60,90,19,5000,0]])], emptyFilters)
+  assert.deepEqual([...groundDensity(line, 4).keys()].map(k => +k.split(',')[0]).sort(), [0,1,2,3,4])
+  const hold = pathSegments([track('B', Array.from({ length: 40 }, (_, i) => [i * 60, 45, 2 + i % 2, 5000, 0]))], emptyFilters)
+  assert.deepEqual([...groundDensity(hold, 4)], [['0,0',1]])
+  assert.equal(groundDensity([...hold, ...hold], 4).get('0,0'), 2)
+})
+
+test('busy cells fade each line but still look busier in total', () => {
+  assert.ok(lineAlpha(1) > lineAlpha(20))
+  assert.ok(20 * lineAlpha(20) > lineAlpha(1))
+  assert.ok(lineAlpha(1e6) >= 0.012)
+})
+
+test('adjacent shadow cells agree at their shared edge', () => {
+  const [a, b] = shadowCells(new Map([['0,0', 10], ['1,0', 3]]))
+  assert.equal(a[3], b[2])
+  assert.equal(a[4], b[5])
+})
+
+test('names rank by aircraft, not by the number of path pieces', () => {
+  const tracks = [track('A', [], { operator: 'X' }), track('A', [], { operator: 'X' }),
+    track('B', [], { operator: 'Y' }), track('C', [], { operator: 'Y' }), track('D', [])]
+  assert.deepEqual(topNames(tracks, 'operator'), ['Y','X'])
+})

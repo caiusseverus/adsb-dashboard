@@ -17,7 +17,7 @@ export function coverageViewCamera(camera, controls, top) {
 }
 
 export function setCoveragePreset(ref, name) {
-  const { camera, controls, pointsObj, liveDotsObj, replayDotsObj } = ref
+  const { camera, controls, pointsObj, pathsObj, liveDotsObj, replayDotsObj } = ref
   const direction = new THREE.Vector3()
   camera.getWorldDirection(direction).negate()
   if (name === 'Top') direction.set(0, 1, 0.00001)
@@ -27,7 +27,7 @@ export function setCoveragePreset(ref, name) {
   const bounds = new THREE.Box3().expandByPoint(new THREE.Vector3())
   if (name === 'Fit') {
     const point = new THREE.Vector3()
-    for (const obj of [pointsObj, liveDotsObj, replayDotsObj]) {
+    for (const obj of [pointsObj, pathsObj, liveDotsObj, replayDotsObj]) {
       if (!obj?.visible) continue
       const { attributes: { position }, drawRange } = obj.geometry
       const end = Math.min(position.count, drawRange.start + drawRange.count)

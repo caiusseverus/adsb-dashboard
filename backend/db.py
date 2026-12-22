@@ -3330,55 +3330,42 @@ class StatsDB:
                  points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
         dt_s is seconds since start_ts.  Only tracks with >= 2 points are included.
         """
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT cs.ts,
-                       cs.icao,
-                       cs.bearing_deg,
-                       cs.range_nm,
-                       cs.altitude,
-                       COALESCE(ar.military,    0) AS military,
-                       COALESCE(ar.interesting, 0) AS interesting,
-                       ar.type_code,
-                       ar.type_category,
-                       ar.operator,
-                       COALESCE(cs.mlat, 0) AS mlat
-                FROM coverage_samples cs
-                LEFT JOIN aircraft_registry ar ON cs.icao = ar.icao
-                WHERE cs.ts >= ? AND cs.ts <= ?
-                  AND cs.altitude  IS NOT NULL
-                  AND cs.range_nm  > 0
-                  AND cs.altitude  > 0
-                ORDER BY cs.icao, cs.ts
-            """, (start_ts, end_ts)).fetchall()
-
         from collections import defaultdict
         raw: dict[str, list] = defaultdict(list)
-        meta: dict[str, dict] = {}
-        for r in rows:
-            icao = r["icao"]
-            raw[icao].append([
-                r["ts"] - start_ts,           # dt seconds
-                round(r["bearing_deg"], 1),
-                round(r["range_nm"],   1),
-                int(r["altitude"]),
-                int(r["mlat"]),
-            ])
-            if icao not in meta:
-                meta[icao] = {
-                    "military":    bool(r["military"]),
-                    "interesting": bool(r["interesting"]),
-                    "tg_idx":      self._get_type_group_idx(r["type_code"], r["type_category"]),
-                    "type_code":   r["type_code"],
-                    "operator":    r["operator"],
-                    "mlat":        bool(r["mlat"]),
-                }
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.row_factory = None   # plain tuples: a day is ~200k rows
+            # Time order follows the primary key, so each track needs no sort.
+            for ts, icao, bearing, range_nm, altitude, mlat in cursor.execute("""
+                SELECT ts, icao, bearing_deg, range_nm, altitude, COALESCE(mlat, 0)
+                FROM coverage_samples
+                WHERE ts >= ? AND ts <= ? AND range_nm > 0 AND altitude > 0
+                ORDER BY ts
+            """, (start_ts, end_ts)):
+                raw[icao].append([ts - start_ts, round(bearing, 1), round(range_nm, 1),
+                                  int(altitude), int(mlat)])
+            # Look up each aircraft once, not once per position.
+            registry = {row[0]: row[1:] for row in cursor.execute("""
+                SELECT icao, military, interesting, type_code, type_category, operator
+                FROM aircraft_registry WHERE icao IN (SELECT value FROM json_each(?))
+            """, (json.dumps(list(raw)),))}
 
-        tracks = [
-            {"icao": icao, **meta[icao], "points": pts}
-            for icao, pts in raw.items()
-            if len(pts) >= 2
-        ]
+        tracks = []
+        for icao in sorted(raw):
+            points = raw[icao]
+            if len(points) < 2:
+                continue
+            military, interesting, type_code, type_category, operator = registry.get(icao, (0, 0, None, None, None))
+            tracks.append({
+                "icao":        icao,
+                "military":    bool(military),
+                "interesting": bool(interesting),
+                "tg_idx":      self._get_type_group_idx(type_code, type_category),
+                "type_code":   type_code,
+                "operator":    operator,
+                "mlat":        bool(points[0][4]),
+                "points":      points,
+            })
         return {"start_ts": start_ts, "end_ts": end_ts, "tracks": tracks}
 
     def query_coverage_range_trend(

@@ -10,6 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import orjson
 from fastapi import APIRouter, HTTPException, Query, Response
 from db import stats_db
 import config
@@ -240,13 +241,19 @@ async def coverage_timelapse_hires(
 async def coverage_timelapse(
     start_ts: int = Query(..., description="Unix timestamp — window start"),
     end_ts:   int = Query(..., description="Unix timestamp — window end"),
-) -> dict:
-    """Per-aircraft position tracks for the timelapse player.
+) -> Response:
+    """Per-aircraft position tracks for the timelapse player and flight paths.
     Maximum window: 25 hours.  Minimum: 5 minutes."""
     if end_ts - start_ts > 90_000:
         raise HTTPException(status_code=400, detail="Window exceeds 25 hours")
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
-    result = await asyncio.to_thread(stats_db.query_timelapse_tracks, start_ts, end_ts)
-    result["max_range_nm"] = config.MAX_RANGE_NM
-    return result
+
+    def build() -> bytes:
+        result = stats_db.query_timelapse_tracks(start_ts, end_ts)
+        result["max_range_nm"] = config.MAX_RANGE_NM
+        return orjson.dumps(result)
+
+    # A day holds about a million values. Encode them in the worker thread:
+    # FastAPI's own conversion runs on the event loop and stalls live updates.
+    return Response(await asyncio.to_thread(build), media_type="application/json")
