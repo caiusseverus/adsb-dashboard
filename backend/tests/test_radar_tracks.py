@@ -1355,3 +1355,144 @@ def test_two_speeds_are_not_joined_without_one_pattern_one_place_and_one_beam_at
 def test_a_radar_at_one_speed_sends_no_speeds():
     tracks, *_ = two_speeds()
     assert all("speeds_s" not in radar for radar in tracks.radar_lists()[7])
+
+
+# A radar that changes code (Ferrara recording, 21 Dec 2026): Ulm went from SI-54 (raw 70) to SI-23 (raw 39).
+
+ULM = (4.9988, 48.2153, 9.9105)
+ULM_PRINT = {"spacing_ms": 9.036, "ts": 1.0, "period_s": 4.9988}
+CHANGE = 20000.0
+
+
+def on_code(tracks, radar_id, iid, first, fits=8, *, gap=600.0, spacing=9.038, number=1, **where):
+    """A saved radar at Ulm on a code, fitted every ``gap`` seconds from ``first``."""
+    track = RadarTrack(iid, id=radar_id, number=number,
+                       fingerprint=None if spacing is None else {**ULM_PRINT, "spacing_ms": spacing})
+    for n in range(fits):
+        track.add(fit(ULM, first + gap * n, **where))
+    tracks._tracks.append(track)
+    return track
+
+
+def changed(**new):
+    """Ulm on code 70 until CHANGE, then on 39 from 10 min later."""
+    tracks = RadarTracks()
+    old = on_code(tracks, 1, 70, CHANGE - 4200.0, spacing=9.036, number=2)
+    new = on_code(tracks, 2, 39, CHANGE + 600.0, **{"number": 5, "north_km": 1.0, **new})
+    return tracks, old, new
+
+
+def follow(tracks, start=CHANGE + 5400.0, minutes=12, usable=()):
+    changes = []
+    for m in range(minutes):
+        for track in list(tracks._tracks):
+            if track.id in usable:
+                tracks.on_radar_sync(radar_sync(track.id, start + 60.0 * m, i=track.iid, p=4.9988))
+        changes += tracks.follow_code_changes(start + 60.0 * m)
+    return changes
+
+
+def test_a_radar_that_changes_code_keeps_its_id_pin_and_history(db):
+    tracks, old, new = changed()
+    tracks.set_pin(1, Pin(48.2153, 9.9105, "Ulm"))
+    tracks._unsaved.update(tracks._tracks)
+    for track in tracks._tracks:
+        track.id = None
+    tracks.save(db.save_radar_tracks)
+    assert (old.id, new.id) == (1, 2)
+    updates = RadarListUpdates(tracks)
+    assert set(updates.all()) == {"IID_RADARS:39", "IID_RADARS:70"}
+
+    [change] = follow(tracks, usable=(2,))
+    assert (change["radar"], change["from_iid"], change["from_number"], change["iid"], change["number"],
+            change["gone"]) == (1, 70, 2, 39, 5, 2)
+    assert tracks._tracks == [old]
+    assert (old.iid, old.number, old.fits, old.pin.note, old.first_seen) == (39, 5, 16, "Ulm", CHANGE - 4200.0)
+    assert old.sync is None  # the worker's lane on the old code
+    sent = updates.changed()
+    assert sent["IID_RADARS:70"] is None and [r["id"] for r in sent["IID_RADARS:39"]["radars"]] == [1]
+    assert set(tracks.code_pins({})) == {39}
+    # later fits and syncs on the new code are this radar's
+    assert tracks.add(39, fit(ULM, CHANGE + 9000.0)) is old
+    assert tracks.on_radar_sync(radar_sync(1, CHANGE + 9000.0, i=39)) and not tracks.on_radar_sync(radar_sync(1, CHANGE, i=70))
+    tracks.save(db.save_radar_tracks)
+    assert [(r["id"], r["iid"], r["number"], r["pin_note"]) for r in db.load_radar_tracks()] == [(1, 39, 5, "Ulm")]
+
+
+def test_a_radar_that_changes_back_is_still_the_same_entry():
+    tracks, old, _ = changed()
+    assert len(follow(tracks)) == 1
+    on_code(tracks, 3, 70, CHANGE + 20000.0)
+    [change] = follow(tracks, start=CHANGE + 26000.0)
+    assert (change["radar"], change["from_iid"], change["iid"]) == (1, 39, 70) and tracks._tracks == [old]
+
+
+def test_a_change_to_a_code_one_bit_away_is_followed_though_it_looks_like_a_copy():
+    tracks = RadarTracks()
+    old = on_code(tracks, 1, 70, CHANGE - 11400.0, fits=20)
+    on_code(tracks, 2, 71, CHANGE + 600.0, fits=4)
+    assert next(r for r in tracks.overview() if r["id"] == 2)["ghost_of"]["id"] == 1
+    assert len(follow(tracks)) == 1 and old.iid == 71
+
+
+@pytest.mark.parametrize("new", [
+    {"spacing": 9.2}, {"spacing": None},        # another pulse spacing, or none known yet
+    {"north_km": 15.0}, {"period": 1.003},      # another place, another turn rate
+    {"fits": 2},                                # not confirmed
+])
+def test_a_different_or_unproven_radar_on_another_code_is_not_a_change(new):
+    tracks, *_ = changed(**new)
+    assert follow(tracks) == [] and len(tracks._tracks) == 2
+
+
+def test_a_radar_still_heard_on_its_old_code_has_not_changed():
+    tracks, *_ = changed()
+    assert follow(tracks, usable=(1, 2)) == []            # its sync is still good
+    tracks, *_ = changed()
+    assert follow(tracks, start=CHANGE + 2000.0) == []    # silent for too short a time
+    tracks, old, _ = changed()
+    old.add(fit(ULM, CHANGE + 3600.0))                    # both codes at once, or a copy: they overlap
+    assert follow(tracks, start=CHANGE + 30000.0) == []
+
+
+def test_a_rarely_fitted_radar_must_be_silent_longer():
+    tracks = RadarTracks()
+    old = on_code(tracks, 1, 70, 1000.0, fits=4, gap=7200.0)
+    on_code(tracks, 2, 39, old.last_seen + 600.0)
+    assert follow(tracks, start=old.last_seen + 5 * 7200.0) == []
+    assert len(follow(tracks, start=old.last_seen + 6 * 7200.0)) == 1
+
+
+def test_after_a_restart_a_change_waits_ten_minutes_for_syncs():
+    tracks, *_ = changed()
+    assert follow(tracks, minutes=10) == []
+    assert len(follow(tracks, start=CHANGE + 6000.0, minutes=1)) == 1
+
+
+def test_pins_at_two_places_are_two_radars():
+    tracks, *_ = changed()
+    tracks.set_pin(1, Pin(48.2153, 9.9105))
+    tracks.set_pin(2, Pin(48.2253, 9.9105))
+    assert follow(tracks) == []
+
+
+def test_two_copies_of_one_radar_one_after_the_other_are_not_a_change():
+    # II-15/1 then II-12/1 on our own list: both copies of II-14/3.
+    tracks = RadarTracks()
+    on_code(tracks, 1, 14, 1000.0, fits=20, gap=1800.0)
+    on_code(tracks, 2, 15, 9000.0, fits=4)
+    on_code(tracks, 3, 12, 14000.0, fits=3)
+    assert follow(tracks, start=60000.0) == [] and len(tracks._tracks) == 3
+
+
+def test_nothing_moves_when_two_radars_could_be_the_one():
+    tracks, *_ = changed()
+    on_code(tracks, 3, 41, CHANGE + 900.0)
+    assert follow(tracks) == [] and len(tracks._tracks) == 3
+
+
+def test_a_copy_of_the_radar_on_its_new_code_does_not_hide_the_change():
+    tracks, old, _ = changed(fits=12)
+    copy = on_code(tracks, 3, 39 ^ 1, CHANGE + 900.0, fits=3)
+    assert len(follow(tracks, start=CHANGE + 8000.0)) == 1
+    assert old.iid == 39 and tracks._tracks == [old, copy]

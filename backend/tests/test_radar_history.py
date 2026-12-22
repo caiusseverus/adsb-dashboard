@@ -248,3 +248,16 @@ def test_a_merged_radar_is_recorded_as_merged_not_dropped():
     events = history.observe(rows[:1], 1060.0)
     assert [(e["kind"], e["radar_id"], e["number"]) for e in events] == [("merged", 2, 4)]
     assert events[0]["detail"] == {"into": 1, "into_number": 2, "how": "beam", "km": 4.9, "fits": 40}
+
+
+def test_a_code_change_is_recorded_on_the_radar_kept_and_the_other_entry_is_not_dropped():
+    history = RadarHistory()
+    rows = [row(1, iid=9, number=3), row(2, iid=3, number=4)]
+    history.observe(rows, 1000.0)
+    history.saved(1)
+    history.code_changed([{"ts": 1060.0, "radar": 1, "from_iid": 9, "from_number": 3, "last_fit_before": 500.0,
+                           "iid": 3, "number": 4, "first_fit": 900.0, "gone": 2, "gone_fits": 5, "km": 1.2}])
+    events = history.observe([row(1, iid=3, number=4)], 1060.0)
+    assert [(e["kind"], e["radar_id"], e["iid"], e["number"]) for e in events] == [("code_changed", 1, 3, 4)]
+    assert events[0]["detail"] == {"from_iid": 9, "from_number": 3, "km": 1.2, "last_fit_before": 500.0,
+                                   "first_fit": 900.0, "joined": 2, "fits": 5}

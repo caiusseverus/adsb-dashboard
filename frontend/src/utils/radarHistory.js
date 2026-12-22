@@ -56,6 +56,8 @@ export function describeEvent(event) {
       return d.confirmed ? 'Left the list of radars.' : 'Tentative radar dropped: no further fits.'
     case 'merged':
       return `Joined into ${d.into_number != null ? radarLabel({ iid: event.iid, number: d.into_number }) : 'another radar'}: the same radar, listed twice (${d.how === 'beam' ? 'beams turned together' : d.how === 'speed' ? 'one pulse pattern at one place, turning at two speeds' : 'places overlap'}, ${formatKm(d.km)} apart).`
+    case 'code_changed':
+      return `Changed code: it was ${d.from_number != null ? radarLabel({ iid: d.from_iid, number: d.from_number }) : codeName(d.from_iid)}. Same place, turn period and pulse spacing, and it fell silent on the old code (places ${formatKm(d.km)} apart).`
     case 'pin':
       return describePin(d)
     case 'fits_left_pin':

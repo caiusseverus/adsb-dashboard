@@ -1746,6 +1746,14 @@ async def _radar_loop() -> None:
                          m["gone"], m["iid"], m["kept"], m["how"], m["km"])
         except Exception:
             log.exception("Radar: joining split radars failed")
+        try:
+            changes = radar_tracks.follow_code_changes(time.time())
+            radar_history.code_changed(changes)
+            for c in changes:
+                log.info("Radar: radar %s changed code %s -> %s (took over radar %s, %.1f km apart)",
+                         c["radar"], c["from_iid"], c["iid"], c["gone"], c["km"])
+        except Exception:
+            log.exception("Radar: following code changes failed")
         t_flush = time.perf_counter()
         try:
             await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)
