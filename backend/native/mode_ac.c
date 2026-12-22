@@ -60,7 +60,7 @@ static int modeAToCTable[4096];
 static unsigned modeCToATable[4096];
 static int internalModeAToModeC(unsigned int ModeA);
 
-void modeACInit() {
+void modeACInit(void) {
     for (unsigned i = 0; i < 4096; ++i) {
         unsigned modeA = indexToModeA(i);
         int modeC = internalModeAToModeC(modeA);
@@ -68,7 +68,7 @@ void modeACInit() {
 
         modeC += 13;
         if (modeC >= 0 && modeC < 4096) {
-            assert(modeCToATable[modeC] == 0);
+            assert(modeCToATable[modeC] == 0 || modeCToATable[modeC] == modeA);
             modeCToATable[modeC] = modeA;
         }
     }

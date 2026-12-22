@@ -119,6 +119,7 @@ static inline unsigned indexToModeA(unsigned index) {
 }
 
 /* Converts Mode-A squawk to altitude (feet); defined in mode_ac.c */
+void modeACInit(void);
 int modeAToModeC(unsigned int modeA);
 
 /* Stub declarations for displayModesMessage() — we never call it */
