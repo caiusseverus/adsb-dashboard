@@ -314,7 +314,7 @@ main() {
         timeout "$((minutes * 60))" cat <"/dev/tcp/$host/$port" &
         echo $! >"$work/reader"
         wait $!
-    } | gzip -6 >"$work/beast.gz" &
+    } | (trap '' INT TERM HUP; exec gzip -6) >"$work/beast.gz" &  # stopped only by its input ending, so the file is whole
     recorder=$!
     reported=0
     while kill -0 "$recorder" 2>/dev/null; do
@@ -326,7 +326,8 @@ main() {
         fi
     done
     wait "$recorder" 2>/dev/null
-    trap - INT TERM HUP
+    trap - INT TERM
+    trap '' HUP  # a dropped session can send a second hang-up; packaging and upload must still finish
     end=$(date +%s.%N)
 
     local size short
