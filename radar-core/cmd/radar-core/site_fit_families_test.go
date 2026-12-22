@@ -415,6 +415,53 @@ func TestFamilyShadowSeparatesRadarsTurningAtNearlyOneRate(t *testing.T) {
 	}
 }
 
+// Approach radars in North America nearly all turn at 4.61-4.63 s, and two on
+// one code can be closer in period than a radar is to its own leftovers: only
+// where a fit lands tells the second radar from the first again.
+func TestTwoRadarsCloserInPeriodThanLeftoversAreBothPlaced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("about a minute of fits")
+	}
+	path := filepath.Join(t.TempDir(), "fit.ndjson")
+	s := newFamilyShadow(path, "1", nil)
+	base := time.Unix(1_800_000_000, 0)
+	radars := []famRadar{{51.3, 11.7, 4.0040, nil}, {49.2, 8.4, 4.0060, nil}} // 0.05 % apart
+	feedSharedCodeHeard(s, 7, radars, []float64{0.9, 0.5}, 1800, base)
+	var sent []*protocol.SiteFit
+	s.send = func(msg *protocol.SiteFit) { sent = append(sent, msg) }
+	s.prepare(7, famRx, base)
+	for len(s.queue) > 0 {
+		s.step(base)
+	}
+	for _, want := range radars {
+		placed := 0
+		for _, m := range sent {
+			if sitefit.DistanceKM(m.Lat, m.Lon, want.lat, want.lon) < 2 {
+				placed++
+			}
+		}
+		if placed != 1 {
+			t.Errorf("radar at %.1f, %.1f (%.4f s) sent %d times, want once; sent %+v", want.lat, want.lon, want.period, placed, sent)
+		}
+	}
+	if len(sent) != len(radars) {
+		t.Errorf("sent %d fits for %d radars: %+v", len(sent), len(radars), sent)
+	}
+	// Each fit has its own row in the Codes panel, near periods or not.
+	usable := 0
+	for i, outcome := range s.last[7].outcomes {
+		switch outcome {
+		case "usable":
+			usable++
+		case "queued", "found":
+			t.Errorf("period %.4f left %q after its fit", s.last[7].periods[i], outcome)
+		}
+	}
+	if usable != len(radars) {
+		t.Errorf("%d usable outcomes for %d radars: %v %v", usable, len(radars), s.last[7].periods, s.last[7].outcomes)
+	}
+}
+
 func TestARadarHiddenInTheLeftoversOfALeftoverRadarIsPlaced(t *testing.T) {
 	if testing.Short() {
 		t.Skip("about a minute of fits")
@@ -424,8 +471,7 @@ func TestARadarHiddenInTheLeftoversOfALeftoverRadarIsPlaced(t *testing.T) {
 	base := time.Unix(1_800_000_000, 0)
 	// As on code 7: within one window the three are one family. The first fit
 	// places one radar, its leftovers the second, and only the second's
-	// leftovers hold the third, whose period is within famSplitSamePeriod of
-	// the second's.
+	// leftovers hold the third, 0.02 % from the second's period.
 	radars := []famRadar{{51.3, 11.7, 4.0035, nil}, {49.2, 8.4, 4.0090, nil}, {52.1, 8.9, 4.0100, nil}}
 	feedSharedCodeHeard(s, 7, radars, []float64{0.9, 0.5, 0.35}, 1800, base)
 	var sent []*protocol.SiteFit
@@ -446,7 +492,7 @@ func TestARadarHiddenInTheLeftoversOfALeftoverRadarIsPlaced(t *testing.T) {
 	}
 	deep := 0
 	for _, f := range families {
-		if f.SplitDepth == famMaxSplitDepth && f.Usable && !f.SameAsParent {
+		if f.SplitDepth == 2 && f.Usable && !f.SameAsParent {
 			deep++
 			if sitefit.DistanceKM(f.Fit.Lat, f.Fit.Lon, radars[2].lat, radars[2].lon) > 2 {
 				t.Errorf("a fit two splits deep landed away from the hidden radar: %+v", f.Fit)
