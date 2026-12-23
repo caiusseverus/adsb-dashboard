@@ -162,8 +162,12 @@ class LocatorCore:
             # From before the oldest measurement in this fit, so the two share none.
             earlier = next((e for e in reversed(past) if newest and e.confirmed and e.us <= newest - WINDOW_US), None)
             joined = follow(*measured, earlier, height_km, hints) if earlier else fix
-            if earlier and joined.lat is not None:
+            if earlier and joined.lat is not None and earlier.agrees(joined):
                 fix, confirmed, radars = joined, True, earlier.radars
+            elif earlier and fix.lat is not None and not earlier.agrees(fix):
+                # Few measurements can agree on a wrong place, so the known track counts for more.
+                fix = Fix("direction", "off_track", us=fix.us, bearing_radars=fix.bearing_radars,
+                          range_radars=fix.range_radars, evidence=fix.evidence)
             elif fix.lat is not None:
                 apart = next((e for e in reversed(past) if e.us <= fix.us - WINDOW_US), None)
                 confirmed = apart is not None and apart.agrees(fix)

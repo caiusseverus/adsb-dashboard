@@ -4,10 +4,12 @@ import math
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from fastapi import HTTPException
 
 import config
+from radar import aircraft_locator
 from radar.aircraft_locator import AGAIN_S, FORGET_S, MLAT_LATE_S, AircraftLocator
 from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
 from radar.aircraft_solver import Fix
@@ -232,6 +234,33 @@ def test_a_confirmed_place_is_carried_on_and_then_dropped(locator):
     assert core.locate(HIDDEN, HEIGHT).lat is None
     core.prune()
     assert core.followed() == []
+
+
+def far_place(core):
+    """A rough place 200 km off the track, as a few wrong measurements can make it."""
+    lat, lon = SKY[HIDDEN]
+    return Fix("rough", us=core.newest_us - 5e6, lat=lat - 1.8, lon=lon, east_m_s=0.0, north_m_s=0.0, error_km=8.0,
+               minor_km=4.0, major_deg=0.0, spread=np.diag([16.0, 64.0, 0.01, 0.01]))
+
+
+def test_a_rough_place_far_off_a_confirmed_track_is_not_believed(locator, monkeypatch):
+    core = locator.core
+    core.locate(HIDDEN, HEIGHT)
+    quiet(locator, 60)
+    monkeypatch.setattr(aircraft_locator, "solve", lambda *a: far_place(core))
+    monkeypatch.setattr(aircraft_locator, "follow", lambda *a: Fix("direction", "measurements_disagree"))
+    monkeypatch.setattr(core, "_bursts", {HIDDEN: [{"centroid_us": core.newest_us - 5e6, "usable": True,
+                                                    "radar_id": 1, "bearing_deg": 0.0}]})
+    monkeypatch.setattr(aircraft_locator, "path_lengths", lambda *a: [])
+    fix = core.locate(HIDDEN, HEIGHT)
+    assert fix.basis == "carried" and km((fix.lat, fix.lon), SKY[HIDDEN]) < fix.error_km
+    # Nor when the track joined the fit but was outvoted.
+    monkeypatch.setattr(aircraft_locator, "follow", lambda *a: replace(far_place(core), basis="followed"))
+    fix = core.locate(HIDDEN, HEIGHT)
+    assert fix.basis == "carried" and all(km((e.lat, e.lon), SKY[HIDDEN]) < 1 for e in core._past[HIDDEN])
+    # With no confirmed track there is nothing to hold against it.
+    core._past.clear()
+    assert core.locate(HIDDEN, HEIGHT).grade == "rough"
 
 
 def test_an_unconfirmed_place_is_not_carried(locator):

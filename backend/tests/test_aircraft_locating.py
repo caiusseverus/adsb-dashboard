@@ -202,6 +202,19 @@ def test_measurements_beat_an_earlier_place_that_is_wrong():
     assert not wrong.agrees(solve(b, p, RADARS, RX, HEIGHT))
 
 
+def test_a_low_aircraft_is_not_placed_where_it_could_not_be_heard():
+    b, p = [], []
+    for turn in range(4):
+        for i in RADARS:
+            at = moving(-turn * 4e6 - i * 1e5, 52.6, -2.6)  # about 230 km from the receiver
+            b.append(Bearing(-turn * 4e6 - i * 1e5, i, bearing(RADARS[i], *at)))
+            p.append(Path(b[-1].us, i, path_km(RADARS[i], *at, height=0.67), b[-1].deg, 1))
+    fix = solve(b, p, RADARS, RX, 0.67)
+    assert (fix.lat, fix.reason) == (None, "out_of_range")
+    # Without a height it may be high enough.
+    assert solve(b, p, RADARS, RX).lat is not None
+
+
 def test_a_carried_place_is_less_sure_the_longer_it_is_carried():
     earlier = Earlier.of(solve(*sky(), RADARS, RX, HEIGHT), True)
     fixes = [carry(earlier, earlier.us + s * 1e6) for s in (10, 30, 60, 120)]
