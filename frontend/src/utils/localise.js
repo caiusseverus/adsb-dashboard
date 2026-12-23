@@ -63,11 +63,27 @@ export function formatAge(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
+export const BASES = { measured: 'Measured', followed: 'Followed, with its earlier track', carried: 'Carried on, nothing new' }
+
+// What the place of a row rests on.
 export function describeSources(row) {
+  if (row.place?.basis === 'carried') return `carried on for ${formatAge(row.place.carried_s)}, nothing new`
   const parts = []
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
   if (row.bearing_radars) parts.push(`bearing from ${row.bearing_radars}`)
+  if (row.place?.basis === 'followed') parts.push('its earlier track')
   return parts.length ? parts.join(', ') : '—'
+}
+
+// A trail in pieces, those carried on apart from the rest. Each starts where the one before ends.
+export function splitTrail(trail) {
+  const pieces = []
+  trail.forEach((point, i) => {
+    const carried = point.basis === 'carried'
+    if (i && pieces.at(-1)?.carried === carried) pieces.at(-1).points.push(point)
+    else if (i) pieces.push({ carried, points: [trail[i - 1], point] })
+  })
+  return pieces
 }
 
 const SOURCES = { adsb: 'ADS-B', mlat: 'MLAT' }
@@ -129,7 +145,7 @@ export function sortAircraft(rows) {
 
 export function countGrades(rows) {
   const placed = rows.filter(row => row.grade in RANK).length
-  return { placed, good: rows.filter(row => row.grade === 'good').length, trying: rows.length - placed }
+  return { placed, carried: rows.filter(row => row.grade in RANK && row.place.basis === 'carried').length, good: rows.filter(row => row.grade === 'good').length, trying: rows.length - placed }
 }
 
 // The expected-error ellipse as a closed line. major_deg is clockwise from north.
