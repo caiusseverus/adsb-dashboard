@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   countGrades, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
-  formatShare, headingDeg, lastCompared, legend, radarEvidence, shareOf, sortAircraft, speedKt, stepColor,
+  formatShare, headingDeg, lastCompared, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
 } from './localise.js'
 
 const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
@@ -10,7 +10,9 @@ const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: e
 test('placed aircraft come first, best first, then the most heard', () => {
   const rows = [row('C', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2)]
   assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'A', 'B', 'D', 'C'])
-  assert.deepEqual(countGrades(rows), { placed: 3, good: 2, trying: 2 })
+  assert.deepEqual(countGrades(rows), { placed: 3, carried: 0, good: 2, trying: 2 })
+  rows[2].place.basis = 'carried'
+  assert.equal(countGrades(rows).carried, 1)
 })
 
 test('states say what to do', () => {
@@ -31,6 +33,19 @@ test('numbers keep to what they can support', () => {
   assert.equal(formatAge(130), '2 min')
   assert.equal(describeSources({ range_radars: 2, bearing_radars: 3 }), 'range from 2, bearing from 3')
   assert.equal(describeSources({ range_radars: 0, bearing_radars: 0 }), '—')
+})
+
+test('a place says what it rests on', () => {
+  const on = place => describeSources({ range_radars: 1, bearing_radars: 2, place })
+  assert.equal(on({ basis: 'measured' }), 'range from 1, bearing from 2')
+  assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, its earlier track')
+  assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'carried on for 41 s, nothing new')
+})
+
+test('a trail is split where it is carried on, without gaps', () => {
+  const trail = ['measured', 'followed', 'carried', 'carried', 'measured'].map((basis, ts) => ({ basis, ts }))
+  assert.deepEqual(splitTrail(trail).map(p => [p.carried, p.points.map(q => q.ts)]), [[false, [0, 1]], [true, [1, 2, 3]], [false, [3, 4]]])
+  assert.deepEqual(splitTrail(trail.slice(0, 1)), [])
 })
 
 test('the error ellipse points along its bearing', () => {

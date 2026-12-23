@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
-import { MEASURES, MIN_CHECKS, describeFigures, formatKnown, formatShare, legend, shareOf, stepColor } from '../utils/localise'
+import { BASES, MEASURES, MIN_CHECKS, describeFigures, formatKnown, formatShare, legend, shareOf, stepColor } from '../utils/localise'
 import { useHistoryData } from './useHistoryData'
 import styles from './LocaliseAccuracy.module.css'
 
@@ -63,7 +63,8 @@ function AccuracyMap({ receiver, cells, measure }) {
   )
 }
 
-function Figures({ caption, first, rows, extra }) {
+// total: the checks to take the share placed of, where the rows hold placed ones only.
+function Figures({ caption, first, rows, extra, total }) {
   return (
     <table className={styles.figures}>
       <caption>{caption}</caption>
@@ -76,7 +77,7 @@ function Figures({ caption, first, rows, extra }) {
           <tr key={row.name} className={row.tried < MIN_CHECKS ? styles.thin : undefined}>
             <th scope="row">{row.name}</th>
             <td>{row.tried.toLocaleString()}</td>
-            <td>{formatShare(shareOf(row))}</td>
+            <td>{formatShare(total ? row.placed / total : shareOf(row))}</td>
             <td>{formatKnown(row.median_km)}</td>
             <td>{formatKnown(row.p90_km)}</td>
             <td>{formatShare(row.compared ? row.within_expected / row.compared : null)}</td>
@@ -141,6 +142,8 @@ export default function LocaliseAccuracy({ receiver }) {
           <AccuracyMap receiver={receiver} cells={data.cells} measure={measure} />
           <div className={styles.tables}>
             <Figures caption="By radars giving range" first="Radars" rows={data.ranges.map(row => ({ ...row, name: row.radars }))} />
+            <Figures caption="By what the place rests on" first="Place" total={data.all.tried}
+              rows={data.bases.map(row => ({ ...row, name: BASES[row.basis] }))} />
             <Figures caption="By height" first="Height"
               rows={data.heights.filter(row => row.tried).map(row => ({ ...row, name: HEIGHTS[row.height] }))} />
             <Figures caption="By hour, UTC. The last column is aircraft with neither ADS-B nor MLAT, whose error nobody knows."

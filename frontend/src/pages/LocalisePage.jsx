@@ -11,7 +11,7 @@ import { radarLabel } from '../utils/radarList'
 import {
   GRADES, countGrades, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy, errorEllipse,
   formatAge, formatError, formatKnown,
-  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt,
+  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt, splitTrail,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
 
@@ -30,7 +30,7 @@ function useDetail(icao) {
   return useSyncExternalStore(detail.subscribe, detail.current)
 }
 
-// Shape carries the grade as well as colour: filled for good, open for rough.
+// Shape carries the grade as well as colour: filled for good, open for rough, broken for one only carried on.
 function markerIcon(place, grade, selected, old) {
   const color = COLOR[grade]
   const turn = speedKt(place) > 40 ? headingDeg(place) : null
@@ -42,7 +42,7 @@ function markerIcon(place, grade, selected, old) {
     html: `<svg viewBox="-14 -14 28 28" width="28" height="28" opacity="${old ? 0.45 : 1}">
       ${selected ? '<circle r="12.5" fill="none" stroke="#e6edf3" stroke-width="1.5"/>' : ''}
       <g fill="${grade === 'good' ? color : '#0d131a'}" stroke="${grade === 'good' ? '#0b0c10' : color}"
-        stroke-width="${grade === 'good' ? 1 : 2}" stroke-linejoin="round">${shape}</g></svg>`,
+        stroke-width="${grade === 'good' ? 1 : 2}" ${place.basis === 'carried' ? 'stroke-dasharray="3 2.5"' : ''} stroke-linejoin="round">${shape}</g></svg>`,
   })
 }
 
@@ -83,12 +83,14 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
       const { place } = row
       const chosen = row.icao === selected
       const at = [place.lat, place.lon]
-      if (row.trail.length > 1) {
-        L.polyline(row.trail.map(p => [p.lat, p.lon]), {
-          color: COLOR[place.grade], weight: chosen ? 2 : 1, opacity: chosen ? 0.9 : 0.4, interactive: false,
+      for (const { carried, points } of splitTrail(row.trail)) {
+        L.polyline(points.map(p => [p.lat, p.lon]), {
+          color: COLOR[place.grade], weight: chosen ? 2 : 1, opacity: (chosen ? 0.9 : 0.4) * (carried ? 0.6 : 1),
+          dashArray: carried ? '3 5' : null, interactive: false,
         }).addTo(aircraft)
       }
       L.polygon(errorEllipse(place), {
+        dashArray: place.basis === 'carried' ? '3 5' : null,
         color: COLOR[place.grade], weight: 1, opacity: chosen ? 0.9 : 0.35, fillOpacity: chosen ? 0.12 : 0.04, interactive: false,
       }).addTo(aircraft)
       const compared = chosen ? lastCompared(row) : null
@@ -207,6 +209,12 @@ function Detail({ row, detail, radarName, onOpen, onClose, now }) {
         </div>
         <div><dt>Motion</dt><dd>{place ? `${Math.round(speedKt(place))} kt towards ${Math.round(headingDeg(place))}°` : '—'}</dd></div>
       </dl>
+      {current && place.basis === 'carried' && <p className={styles.reason}>
+        Nothing new has placed it for {formatAge(place.carried_s)}. It is carried on along its last course.
+      </p>}
+      {current && place.basis === 'followed' && <p>
+        Placed with its earlier track as well as the radars below.
+      </p>}
       {!current && <p className={styles.reason}>{describeReason(row.reason)}{place ? '. The place shown is the last one found.' : '.'}</p>}
       <table className={styles.evidence}>
         <caption>
@@ -309,7 +317,7 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          <strong>{counts.placed} placed</strong> of {rows.length} aircraft without ADS-B, using {status.radars} radars
+          <strong>{counts.placed} placed</strong>{counts.carried > 0 && ` (${counts.carried} carried on)`} of {rows.length} aircraft without ADS-B, using {status.radars} radars
           {status.cycle.skipped > 0 && `. ${status.cycle.skipped} waiting their turn`}
         </p>
         <div className={styles.views} role="group" aria-label="View">
