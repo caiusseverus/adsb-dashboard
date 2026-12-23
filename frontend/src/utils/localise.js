@@ -15,7 +15,8 @@ const REASONS = {
   measurements_disagree: 'Radars disagree',
   two_places_fit: 'Two places fit',
   too_uncertain: 'Error over 15 km',
-  out_of_range: 'Worked out too far away',
+  out_of_range: 'Worked out too far away to be heard',
+  off_track: 'Does not fit its earlier track',
   unbounded: 'Error cannot be judged',
   no_convergence: 'No answer found',
 }

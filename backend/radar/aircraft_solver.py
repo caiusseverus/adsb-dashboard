@@ -45,6 +45,7 @@ MIN_AGREE, MIN_TURNS = 0.65, 2               # share, and number, of radar turns
 RIVAL_KM, RIVAL_COST = 10.0, 1.5             # a second place this far off fitting nearly as well
 MIN_CROSSING_DEG = 15.0
 MAX_RANGE_KM = 700.0
+BEYOND_HORIZON_KM = 50.0  # for the antenna's own height and bending; 3 in 100,000 ADS-B positions lie over 32 km beyond
 _SEEDS, _REFINED = 12, 3
 # Bursts whose radar is not known (Hint).
 HINT_FIRST_DEG, HINT_DEG = 8.0, 5.0          # how far off a radar may point, before and after a first fit
@@ -143,6 +144,13 @@ class Earlier:
         here = self.at(fix.us)
         off = np.array([wrap(fix.lon - here.lon) * math.cos(math.radians(fix.lat)), fix.lat - here.lat]) * KM_PER_DEG
         return bool(off @ np.linalg.solve(here.spread[:2, :2] + fix.spread[:2, :2], off) < AGREE_SQ)
+
+
+def _hearing_km(height_km: float | None) -> float:
+    """How far off an aircraft at this height can be heard: radio reaches a little past the horizon."""
+    if height_km is None:
+        return MAX_RANGE_KM
+    return min(MAX_RANGE_KM, 4.12 * math.sqrt(max(height_km, 0.0) * 1000) + BEYOND_HORIZON_KM)
 
 
 def _travel(lat, lon, deg, km):
@@ -509,7 +517,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
         return refuse("too_few_turns")
     if agree < MIN_AGREE * len(turns) or (earlier is None and not ranges and len(pointing) < 2):
         return refuse("measurements_disagree")
-    if _apart((lat, lon), receiver) > MAX_RANGE_KM:
+    if _apart((lat, lon), receiver) > _hearing_km(height_km):
         return refuse("out_of_range")
     if any(c - cost < RIVAL_COST and _apart(_place(a, f.x), (lat, lon)) > RIVAL_KM for c, a, f in fits[1:]):
         return refuse("two_places_fit")
