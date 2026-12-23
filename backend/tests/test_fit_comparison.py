@@ -247,6 +247,11 @@ def test_info_centre_backfill_and_incremental_match(db):
     conn.execute("UPDATE radar_fit_comparison SET result=json_remove(result, '$.infoWeighted')")
     fit_comparison.ensure_schema(conn)
     assert [json.loads(row[3]) for row in stored(db)] == before
+    # Places that follow an earlier rule are redone, once.
+    conn.execute("UPDATE radar_fit_comparison SET result=json_set(json_remove(result, '$.info_rule'), "
+                 "'$.infoWeighted', json('[0,0]'))")
+    fit_comparison.ensure_schema(conn)
+    assert [json.loads(row[3]) for row in stored(db)] == before
     again = stored(db)
     fit_comparison.ensure_schema(conn)
     assert stored(db) == again

@@ -8,7 +8,7 @@ import time
 
 from .fit_estimators import estimate
 from .hourly_medians import HourlyMedians
-from .info_centre import InfoCentre
+from .info_centre import RULE, InfoCentre
 from .quality_kalman import BLOCK_SECONDS, LOOKBACK, QualityHistory, quality_estimate
 from .geo import _haversine_nm_simple
 
@@ -16,8 +16,9 @@ log = logging.getLogger(__name__)
 _MAX_POINTS = 3000
 
 
-# What the next fit's filters start from. Only a series' newest completed row needs it.
-_STATE = ("site_m", "kalman_p", "quality_state")
+# What the next fit's filters start from, and the rule its infoWeighted places follow. Only a series'
+# newest completed row needs it.
+_STATE = ("site_m", "kalman_p", "quality_state", "info_rule")
 
 _COLUMNS = """
     track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -84,7 +85,8 @@ def _newest(conn: sqlite3.Connection, key: tuple) -> tuple[int, dict] | None:
 
 
 def _backfill(conn: sqlite3.Connection) -> None:
-    """Add estimators to rows completed before they existed. Preserve the others and pending work.
+    """Add estimators to rows completed before they existed, and redo infoWeighted places that follow
+    an earlier rule. Preserve the others and pending work.
 
     A series is always filled in one go, so its newest completed row tells whether anything is missing.
     """
@@ -94,6 +96,8 @@ def _backfill(conn: sqlite3.Connection) -> None:
         if newest is None:
             continue
         missing = {"hourly", "infoWeighted", "quality", "qualityKalman", "quality_state"} - newest[1].keys()
+        if newest[1].get("info_rule") != RULE:
+            missing.add("infoWeighted")
         if missing:
             _backfill_series(conn, key, newest[0], missing)
 
@@ -115,8 +119,7 @@ def _backfill_series(conn: sqlite3.Connection, key: tuple, last: int, missing: s
                 found["hourly"] = hourly.position()
         if "infoWeighted" in missing:
             info.add(lat, lon, evidence)
-            if "infoWeighted" not in saved:
-                found["infoWeighted"] = info.position()
+            found.update(infoWeighted=info.position(), info_rule=RULE)
         if missing & {"quality", "qualityKalman", "quality_state"}:
             # Each step needs the state left by the one before, which rows do not keep.
             points.append((lat, lon))
@@ -167,7 +170,7 @@ class _Series:
         result = estimate(self.points, self.previous)
         result.update(extra)
         self.info.add(lat, lon, evidence)
-        result["infoWeighted"] = self.info.position()
+        result.update(infoWeighted=self.info.position(), info_rule=RULE)
         self.hourly.add(ts, lat, lon)
         result["hourly"] = self.hourly.position()
         self.seq, self.previous = seq, result

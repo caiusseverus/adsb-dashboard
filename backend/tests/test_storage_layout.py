@@ -10,7 +10,7 @@ import db as db_module
 from radar import fit_comparison
 from tests.test_quality_kalman import diagnostics
 
-STATE = ("site_m", "kalman_p", "quality_state")
+STATE = ("site_m", "kalman_p", "quality_state", "info_rule")
 OLD_TABLES = """
     CREATE TABLE minute_df_counts (ts INTEGER NOT NULL, df INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (ts, df));
     CREATE TABLE minute_type_counts (ts INTEGER NOT NULL, type_code TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (ts, type_code));

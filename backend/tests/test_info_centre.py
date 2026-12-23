@@ -45,6 +45,14 @@ def test_far_fit_cannot_pull_the_place_away():
     assert metres(place(fits), place([*fits, (51., 2., evidence())])) < 60
 
 
+def test_one_fit_that_looks_far_too_exact_cannot_take_over():
+    # II-3/2, 23 Dec 2026: strong_us_m was 520 where its neighbours had 0.9, and moved the place 4 km.
+    rng = np.random.default_rng(3)
+    fits = [(50 + a, 1 + b, evidence(rng.uniform(0, 180))) for a, b in rng.normal(0, .002, (40, 2))]
+    for odd in (dict(strong=50.), dict(weak=50., strong=50.), dict(residual=1e-6)):
+        assert metres(place(fits), place([*fits, (50.04, 1.04, evidence(**odd))])) < 60
+
+
 @pytest.mark.parametrize("bad", [None, {}, {"v": 2}, evidence(weak=0), evidence(residual=0),
                                  evidence(bearing=math.nan), {"v": 1, "weak_us_m": "x"}])
 def test_fit_without_usable_evidence_still_counts(bad):
