@@ -146,7 +146,9 @@ export default function App() {
         if (wsRef.current !== ws) return
         const data = JSON.parse(e.data)
         if (!Array.isArray(data?.aircraft) || !Array.isArray(data.rate_history)) return
-        setFrame({ data, received: Date.now() })
+        const received = Date.now()
+        setFrame({ data, received })
+        setNow(received)
         setAwaiting(false)
       } catch {
         // ignore malformed frames
@@ -190,11 +192,19 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (tab !== 'live') return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
+    if (tab === 'live') setNow(Date.now())
   }, [tab])
+
+  useEffect(() => {
+    if (tab !== 'live') return
+    // Every update sets the time itself. This only counts the seconds when none comes, a little
+    // late so that it does not draw the page again just before the next one.
+    let timer = setTimeout(function count() {
+      setNow(Date.now())
+      timer = setTimeout(count, 1000)
+    }, 1250)
+    return () => clearTimeout(timer)
+  }, [tab, frame])
 
   const elapsed = frame ? Math.max(0, Math.floor((now - frame.received) / 1000)) : 0
   const receiverAge = snapshot?.receiver?.last_message_age_s

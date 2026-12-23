@@ -3,6 +3,7 @@ import { activityPath } from '../utils/timingActivity'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
 import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
+import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
 
 function formatAgeShort(seconds) {
@@ -133,7 +134,6 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
   })))
   const nowUsRef   = useRef(0)
   const nowUsWallRef = useRef(performance.now())
-  const rafRef     = useRef(null)
   const [data,    setData]    = useState(null)
 
   const ingestInterrogatorPacket = useCallback((d) => {
@@ -177,7 +177,6 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
   // Draw canvas
   useEffect(() => {
     const draw = () => {
-      if (!paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       if (!canvas || !data?.lanes) return
 
@@ -243,8 +242,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
       ctx.stroke()
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, paused)
   }, [data, visibleLanes, paused, highlight, rotation])
 
   const canvasH = Math.max(LANE_H * visibleLanes.length, LANE_H)
@@ -308,7 +306,6 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
   const pausedNow = timingView.paused ? timingView.nowUs : null
   const canvasRef  = useRef(null)
   const bufRef     = useRef([])     // the events in view
-  const rafRef     = useRef(null)
   const activeRef  = useRef(true)   // Page Visibility guard
   const nowUsRef   = useRef(0)
   const nowUsWallRef = useRef(performance.now())
@@ -335,7 +332,6 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
   // rAF-driven canvas draw
   useEffect(() => {
     const draw = () => {
-      if (pausedNow == null) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       if (!canvas || !activeRef.current || laneOrder.length === 0) return
 
@@ -419,8 +415,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
         ctx.stroke()
       }
     }
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, pausedNow != null)
   }, [laneOrder, windowUs, pausedNow])
 
   const canvasH = Math.max(TLANE_H * laneOrder.length, TLANE_H)

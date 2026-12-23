@@ -116,6 +116,14 @@
   transition: width 0.5s ease;
 }
 
+/* The space of the rows further down, which are drawn on scrolling to them. */
+.table .rest td, .table .rest:hover td {
+  padding: 0;
+  border: none;
+  background: none;
+}
+.table .rest td::before { content: none; }
+
 .empty {
   text-align: center;
   color: #a8b2bf;

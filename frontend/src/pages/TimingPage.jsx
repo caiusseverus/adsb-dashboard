@@ -17,6 +17,7 @@ import {
 import { signalBucketIndex, signalColour } from '../utils/signal'
 import { buildDfWaterfallRows, WATERFALL_DF_BUCKETS } from '../utils/timingWaterfall'
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
+import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -656,9 +657,7 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
   }, [nowUs])
 
   useEffect(() => {
-    let frame
     const draw = () => {
-      if (!paused) frame = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       if (!canvas) return
       const view = viewRef.current
@@ -702,13 +701,7 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
         ctx.fillRect(left + (event.arrival_us - start) * plotW / timingWindowUs - 1, bottom - height * plotH - 1, 2, 2)
       }
     }
-    const resize = new ResizeObserver(() => { if (paused) draw() })
-    resize.observe(canvasRef.current)
-    frame = requestAnimationFrame(draw)
-    return () => {
-      cancelAnimationFrame(frame)
-      resize.disconnect()
-    }
+    return runChart(canvasRef, draw, paused)
   }, [paused, timingWindowUs, gaps])
 
   return (
@@ -728,7 +721,6 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
 
 function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
   const canvasRef = useRef(null)
-  const rafRef = useRef(null)
   const nowUsRef = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const timingViewRef = useRef(timingView)
@@ -740,7 +732,6 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
 
   useEffect(() => {
     const draw = () => {
-      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -818,8 +809,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
       ctx.fillText(`${Math.round(timingWindowUs / 1_000_000)} s window`, w - 8, h - 6)
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, timingView.paused)
   }, [timingWindowUs, timingView.paused])
 
   return (
@@ -837,7 +827,6 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
 
 function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
   const canvasRef = useRef(null)
-  const rafRef = useRef(null)
   const nowUsRef = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const timingViewRef = useRef(timingView)
@@ -849,7 +838,6 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
   useEffect(() => {
     const draw = () => {
-      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -935,8 +923,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
       ctx.fillText(`${Math.round(timingWindowUs / 1_000_000)} s window`, w - 8, h - 6)
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, timingView.paused)
   }, [timingWindowUs, timingView.paused])
 
   return (
@@ -963,7 +950,6 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinnedIcao, onPin }) {
   const rowIds = useRef([])
   const canvasRef = useRef(null)
-  const rafRef = useRef(null)
   const nowUsRef = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const timingViewRef = useRef(timingView)
@@ -982,7 +968,6 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
 
   useEffect(() => {
     const draw = () => {
-      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas) return
@@ -1066,8 +1051,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
       )
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, timingView.paused)
   }, [timingWindowUs, timingView.paused, pinnedIcao])
 
   const hasIdentityEvents = (timingView?.events ?? []).some(ev => ev.icao)
@@ -1106,7 +1090,6 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
 
 function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timingWindowUs }) {
   const canvasRef = useRef(null)
-  const rafRef = useRef(null)
   const nowUsRef = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const timingViewRef = useRef(timingView)
@@ -1118,7 +1101,6 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
 
   useEffect(() => {
     const draw = () => {
-      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -1186,8 +1168,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
       ctx.fillText(`${burstBinMs} ms bins`, w - 8, h - 6)
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, timingView.paused)
   }, [burstBinMs, timingWindowUs, timingView.paused])
 
   return (
@@ -1214,7 +1195,6 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
 
 function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timingWindowUs, controls }) {
   const canvasRef = useRef(null)
-  const rafRef = useRef(null)
   const nowUsRef = useRef(0)
   const nowUsWallRef = useRef(performance.now())
   const timingViewRef = useRef(timingView)
@@ -1236,7 +1216,6 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
     const labelW = 92
 
     const draw = () => {
-      if (!timingView.paused) rafRef.current = requestAnimationFrame(draw)
       const canvas = canvasRef.current
       const tv = timingViewRef.current
       if (!canvas || !(tv?.events?.length)) return
@@ -1317,8 +1296,7 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
       })
     }
 
-    rafRef.current = requestAnimationFrame(draw)
-    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current) }
+    return runChart(canvasRef, draw, timingView.paused)
   }, [cadenceBinMs, timingWindowUs, timingView.paused])
 
   return (
@@ -1393,12 +1371,7 @@ function RotationPoints({ replies, packet, iid, periodUs, paused }) {
   useEffect(() => {
     const canvas = canvasRef.current
     const ctx = canvas.getContext('2d')
-    let frame
-    let last = -Infinity
-    const draw = timestamp => {
-      if (!paused) frame = requestAnimationFrame(draw)
-      if (timestamp - last < 30) return
-      last = timestamp
+    const draw = () => {
       const w = canvas.clientWidth
       const h = canvas.clientHeight
       const scale = window.devicePixelRatio || 1
@@ -1433,13 +1406,7 @@ function RotationPoints({ replies, packet, iid, periodUs, paused }) {
         ctx.fill()
       }
     }
-    const resize = new ResizeObserver(() => { if (paused) draw(performance.now() + 32) })
-    resize.observe(canvas)
-    frame = requestAnimationFrame(draw)
-    return () => {
-      cancelAnimationFrame(frame)
-      resize.disconnect()
-    }
+    return runChart(canvasRef, draw, paused)
   }, [packet.window_s, paused])
   return <canvas ref={canvasRef} aria-label="DF11 arrivals by rotation phase"
     style={{ width: '100%', height: 110, display: 'block', borderRadius: 4 }} />
