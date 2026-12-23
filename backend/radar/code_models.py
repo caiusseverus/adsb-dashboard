@@ -73,12 +73,12 @@ class CodeModels:
             self._models[iid] = model
         return model
 
-    def mark_unresolvable(self, iid: int, reason: str | None = None) -> RadarIID:
+    def mark_unresolvable(self, iid: int, reason: str, updated_ts: float) -> RadarIID:
         with self._lock:
             model = self._model_locked(iid)
             model.resolution_mode = "locked_unresolvable"
             model.unresolvable_reason = reason
-            model.unresolvable_updated_ts = time.time()
+            model.unresolvable_updated_ts = updated_ts
             return model
 
     def clear_unresolvable(self, iid: int) -> tuple[bool, RadarIID | None]:

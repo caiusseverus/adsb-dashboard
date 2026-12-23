@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from threading import Lock
 from typing import Annotated, Callable, Optional, TYPE_CHECKING
 
@@ -95,12 +96,16 @@ def _control_payload(model) -> dict:
     }
 
 
-async def _persist_unresolvable(model) -> None:
+async def _persist_unresolvable(iid: int, reason: str | None, updated_ts: float | None) -> None:
+    """Save a code's mark, or its clearing. The caller changes the state only after this, so that a
+    failure (503) leaves the code as it was."""
     from db import stats_db
 
-    await asyncio.to_thread(
-        stats_db.set_radar_iid_unresolvable, model.iid, model.unresolvable_reason, model.unresolvable_updated_ts,
-    )
+    try:
+        await asyncio.to_thread(stats_db.set_radar_iid_unresolvable, iid, reason, updated_ts)
+    except Exception as exc:
+        log.exception("unresolvable mark: failed to save IID %d", iid)
+        raise HTTPException(status_code=503, detail="not saved") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -246,35 +251,24 @@ async def _set_track_pin(track_id: int, pin: Pin | None) -> dict:
 async def mark_iid_unresolvable(iid: int, payload: UnresolvablePayload):
     """Mark an IID as operator-locked unresolvable."""
     if _state is None:
-        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
-
-    model = _state.mark_unresolvable(iid, payload.reason)
-    try:
-        await _persist_unresolvable(model)
-    except Exception:
-        log.exception("mark-unresolvable: failed to persist IID %d", iid)
-        return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
-
-    return {"iid": iid, "updated": True, "persisted": True, **_control_payload(model)}
+        raise HTTPException(status_code=503, detail="radar module not initialised")
+    # The codes list shows the mark by its reason, so it always has one.
+    reason = (payload.reason or "").strip() or "No reason given"
+    updated_ts = time.time()
+    await _persist_unresolvable(iid, reason, updated_ts)
+    return {"iid": iid, **_control_payload(_state.mark_unresolvable(iid, reason, updated_ts))}
 
 
 @router.post("/iids/{iid}/clear-unresolvable")
 async def clear_iid_unresolvable(iid: int):
     """Clear operator unresolvable lock and return to auto mode."""
     if _state is None:
-        return {"iid": iid, "updated": False, "reason": "radar module not initialised"}
-
-    ok, model = _state.clear_unresolvable(iid)
-    if not ok:
-        return {"iid": iid, "updated": False, "reason": "IID not seen"}
-
-    try:
-        await _persist_unresolvable(model)
-    except Exception:
-        log.exception("clear-unresolvable: failed to persist IID %d", iid)
-        return {"iid": iid, "updated": True, "persisted": False, **_control_payload(model)}
-
-    return {"iid": iid, "updated": True, "persisted": True, **_control_payload(model)}
+        raise HTTPException(status_code=503, detail="radar module not initialised")
+    if iid not in _state.all():
+        raise HTTPException(status_code=404, detail="IID not seen")
+    await _persist_unresolvable(iid, None, None)
+    _, model = _state.clear_unresolvable(iid)
+    return {"iid": iid, **_control_payload(model)}
 
 
 # ---------------------------------------------------------------------------
