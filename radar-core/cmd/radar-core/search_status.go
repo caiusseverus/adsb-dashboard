@@ -143,6 +143,7 @@ func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 			code.Periods = slices.Clone(last.periods)
 			code.Outcomes = slices.Clone(last.outcomes)
 		}
+		state.addLongOutcomes(&code)
 		msg.Codes = append(msg.Codes, code)
 	}
 	slices.SortFunc(msg.Codes, func(a, b protocol.CodeSearch) int { return int(a.IID) - int(b.IID) })
