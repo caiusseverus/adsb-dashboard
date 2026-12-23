@@ -3,7 +3,9 @@
 A fit resolves its place well along the bearing where aircraft timing is sensitive and badly across
 it, better with more observations and smaller timing residuals. Its evidence gives that as a 2x2
 information matrix in metres. The centre is the weighted mean under those matrices, with a cap on
-fits far from it (Huber), so a bad fit cannot pull it away. No pin enters here.
+fits far from it (Huber), so a bad fit cannot pull it away. An aircraft close to a trial place can
+make a fit look thousands of times more exact than it is, so no fit counts for much more than the
+radar's typical one. No pin enters here.
 """
 
 import math
@@ -13,12 +15,15 @@ import numpy as np
 _M_PER_DEG_LAT = 110_540.0
 _M_PER_DEG_LON = 111_320.0  # at the equator
 _CAP = 1.5                  # times the median information distance; fits beyond it count for less
+_LIMIT = 3.0                # times the median information along a fit's weak and strong axes
+RULE = 2                    # raise when the same fits would give another place, so stored ones are redone
 _ROUNDS = 100
 _STEP_M = 0.001
 
 
-def _information(evidence: dict | None) -> tuple[float, float, float] | None:
-    """(east-east, north-north, east-north) information of a fit, or None without usable evidence."""
+def _information(evidence: dict | None) -> tuple[float, float, float, float] | None:
+    """Information along a fit's weak and strong axes, and the weak axis's (east, north); None without
+    usable evidence."""
     if not evidence or evidence.get("v") != 1:
         return None
     try:
@@ -31,10 +36,8 @@ def _information(evidence: dict | None) -> tuple[float, float, float] | None:
         return None
     if min(weak, strong, count, residual_us) <= 0:
         return None
-    east, north = math.sin(bearing), math.cos(bearing)
     scale = count / residual_us ** 2
-    a, b = weak ** 2 * scale, strong ** 2 * scale
-    return a * east ** 2 + b * north ** 2, a * north ** 2 + b * east ** 2, (a - b) * east * north
+    return weak ** 2 * scale, strong ** 2 * scale, math.sin(bearing), math.cos(bearing)
 
 
 class InfoCentre:
@@ -43,7 +46,7 @@ class InfoCentre:
     def __init__(self) -> None:
         self._origin: tuple[float, float] | None = None
         self._points: list[tuple[float, float]] = []
-        self._info: list[tuple[float, float, float] | None] = []
+        self._info: list[tuple[float, float, float, float] | None] = []
 
     def add(self, lat: float, lon: float, evidence: dict | None) -> None:
         if self._origin is None:
@@ -54,10 +57,20 @@ class InfoCentre:
         self._info.append(_information(evidence))
 
     def _matrices(self) -> np.ndarray:
-        """Fits without evidence count the same in every direction, with the median fit's weight."""
-        known = [i[0] + i[1] for i in self._info if i is not None]
-        half = float(np.median(known)) / 2 if known else 0.5
-        return np.array([(half, half, 0.0) if i is None else i for i in self._info])
+        """(east-east, north-north, east-north) information of each fit, within the limit.
+
+        Fits without evidence count the same in every direction, with the median fit's weight."""
+        known = np.array([i is not None for i in self._info])
+        matrices = np.tile((0.5, 0.5, 0.0), (len(known), 1))
+        if known.any():
+            weak, strong, east, north = np.array([i for i in self._info if i is not None]).T
+            weak = np.minimum(weak, _LIMIT * np.median(weak))
+            strong = np.minimum(strong, _LIMIT * np.median(strong))
+            matrices[:, :2] = np.median(weak + strong) / 2
+            matrices[known] = np.column_stack((weak * east ** 2 + strong * north ** 2,
+                                               weak * north ** 2 + strong * east ** 2,
+                                               (weak - strong) * east * north))
+        return matrices
 
     def position(self) -> list[float]:
         x = np.array(self._points)
