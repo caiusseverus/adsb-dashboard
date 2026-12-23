@@ -12,6 +12,7 @@ import useCoverageScene from '../hooks/useCoverageScene'
 import { cellKey, groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames } from '../utils/coverageTracks'
 import { fadingLines } from '../utils/fadingLines'
 import { responseError } from '../utils/serverError'
+import { RequestState } from '../components/RequestState'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
@@ -1507,7 +1508,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       for (const [i, [start, end]] of windows.entries()) {
         setPathData({ loading: 'Fetching flight paths…' + (windows.length > 1 ? ` day ${i + 1} of ${windows.length}` : '') })
         const response = await fetch(`/api/coverage/timelapse?start_ts=${start}&end_ts=${end}`, { signal })
-        if (!response.ok) throw new Error('Flight paths failed (' + response.status + ')')
+        if (!response.ok) throw new Error(await responseError(response))
         const data = replayWindow(await response.json())
         if (signal.aborted) return
         for (const track of data?.tracks ?? []) tracks.push(track)
@@ -1950,7 +1951,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         {hover && !tlActive && <div className={styles.hover}>{hover}</div>}
         {(loadingMsg || historyError) && (
           <div className={styles.overlay}>
-            {historyError ? `Error: ${historyError}` : (
+            {historyError ? <RequestState resource={{ error: historyError, retry: () => setRefresh(v => v + 1) }} name="coverage" /> : (
               <div className={styles.loadingBox}>
                 <div className={styles.spinner} />
                 <span>{loadingMsg}</span>

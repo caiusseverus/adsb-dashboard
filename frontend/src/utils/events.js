@@ -1,3 +1,4 @@
+import { requestJson } from './serverError.js'
 import { DAY, utcDay } from './trafficProfile.js'
 
 export const isCandidate = event => ['pending', 'unconfirmed'].includes(event.status)
@@ -24,9 +25,7 @@ export async function fetchEvents(url, signal) {
   const rows = new Map()
   const limit = 500
   for (let offset = 0; ; offset += limit) {
-    const response = await fetch(url + '&limit=' + limit + '&offset=' + offset, { signal })
-    if (!response.ok) throw new Error('HTTP ' + response.status)
-    const page = await response.json()
+    const page = await requestJson(url + '&limit=' + limit + '&offset=' + offset, 'GET', undefined, signal)
     if (!Array.isArray(page)) throw new Error('Invalid event list')
     const before = rows.size
     for (const row of page) rows.set(row.id, row)

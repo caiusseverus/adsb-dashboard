@@ -1,5 +1,6 @@
 .wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
   padding: 0.6rem 0.8rem;
@@ -7,9 +8,8 @@
   font-size: 0.8rem;
 }
 
-.msg {
-  color: var(--text-muted);
-}
+.failed { color: #ff7b72; }
+.stale { color: var(--warn); }
 
 @keyframes spin {
   to { transform: rotate(360deg); }

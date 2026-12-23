@@ -1,40 +1,14 @@
 import { SERIES } from '../utils/radarPosition'
 import { QUALITY_SERIES } from './RadarFitQuality'
 import RadarPositionExplorer from './RadarPositionExplorer'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { useResource } from '../utils/useResource'
+import { RequestState } from './RequestState'
 import styles from './RadarPositionComparison.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const distance = value => Number.isFinite(value) ? Math.round(value).toLocaleString() + ' m' : '—'
-
-function useComparison(radarId, hours, pin, fits) {
-  const [state, setState] = useState({})
-  const key = [radarId, hours, pin?.lat, pin?.lon].join('/')
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer
-    async function load() {
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/tracks/${radarId}/comparison?hours=${hours}`, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
-        })
-        if (!response.ok) throw new Error()
-        const data = await response.json()
-        if (!controller.signal.aborted) setState({ key, data })
-      } catch {
-        if (!controller.signal.aborted) setState({ key, failed: true })
-      }
-      if (!controller.signal.aborted) timer = setTimeout(load, 60000)
-    }
-    load()
-    return () => {
-      controller.abort()
-      clearTimeout(timer)
-    }
-  }, [key, radarId, hours, fits])
-  return state.key === key ? state : {}
-}
 
 function ComparisonPlot({ points, visible, sampled, syncId, quality = false }) {
   const series = quality ? QUALITY_SERIES : SERIES
@@ -78,7 +52,12 @@ export default function RadarPositionComparison({ radarId, detail }) {
   const syncId = useId()
   const [hours, setHours] = useState(168)
   const [visible, setVisible] = useState(SERIES.map(([key]) => key))
-  const { data, failed } = useComparison(radarId, hours, detail.pin, detail.fits)
+  const url = `${API_BASE}/api/radar/tracks/${radarId}/comparison?hours=${hours}`
+  // Every distance is measured from the pin, so one that moved makes the old answer wrong.
+  const comparison = useResource(url, {
+    key: [url, detail.pin?.lat, detail.pin?.lon].join('|'), refresh: detail.fits, pollMs: 60_000, timeoutMs: 20_000,
+  })
+  const { data } = comparison
   const latest = data?.points.at(-1)
   const hasScores = data?.points.some(p => Number.isFinite(p.quality?.score))
   const [qualityVisible, setQualityVisible] = useState(QUALITY_SERIES.map(([key]) => key))
@@ -93,8 +72,8 @@ export default function RadarPositionComparison({ radarId, detail }) {
           <option value={0}>All history</option>
         </select>
       </header>
-      {failed ? <p role="status">Comparison unavailable. Retrying in one minute.</p>
-        : !data ? <p role="status">Loading comparison…</p>
+      <RequestState resource={comparison} name="the comparison" />
+      {!data ? null
           : !latest ? <p>No comparison samples in this period.</p>
             : <>
               <RadarPositionExplorer key={hours} data={data} detail={detail} />

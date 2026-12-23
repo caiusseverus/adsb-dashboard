@@ -3,6 +3,8 @@ import styles from './StatusPage.module.css'
 import BenchmarkPanel from './BenchmarkPanel'
 import { fmtBytes } from '../utils/format'
 import { responseError } from '../utils/serverError'
+import { useResource } from '../utils/useResource'
+import { RequestState } from '../components/RequestState'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -42,43 +44,17 @@ function RetentionBadge({ expires, retainDays }) {
 }
 
 export default function StatusPage() {
-  // Fast fetch — config, pi_health, notifications (renders immediately)
-  const [status, setStatus]         = useState(null)
-  // Slow fetch — table row counts, sizes, backup (fills in lazily)
-  const [tableData, setTableData]   = useState(null)
-  const [tablesLoading, setTablesLoading] = useState(true)
+  // The settings answer at once; the table counts take longer and fill in behind them.
+  const [preparing, setPreparing] = useState(false)
+  const settings = useResource(`${API_BASE}/api/status`, { pollMs: preparing ? 5000 : 0 })
+  const storage  = useResource(`${API_BASE}/api/status/tables`)
+  const status = settings.data
+  // Follow the first terrain download until it ends.
+  useEffect(() => setPreparing(!!status?.terrain_progress), [status])
 
-  useEffect(() => {
-    let timer, stopped = false
-    const load = () => fetch(`${API_BASE}/api/status`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        if (stopped) return
-        setStatus(d)
-        // Follow the first terrain download until it ends.
-        if (d?.terrain_progress) timer = setTimeout(load, 5000)
-      })
-      .catch(() => { if (!stopped) setStatus(old => old ?? {}) })
-    load()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetch(`${API_BASE}/api/status/tables`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { setTableData(d); setTablesLoading(false) })
-      .catch(() => setTablesLoading(false))
-  }, [])
-
-  // Render the shell immediately once config arrives; tables fill in behind it
-  if (!status) return <main className={styles.main}><div className={styles.empty}>Loading…</div></main>
-
-  const cfg    = status.config ?? {}
-  const tables = tableData?.tables ?? []
-  const db_size_bytes = tableData?.db_size_bytes ?? null
+  const cfg    = status?.config
+  const tables = storage.data?.tables ?? []
+  const rowsOf = name => storage.loading ? '…' : fmtRows(tables.find(t => t.table === name)?.rows)
 
   return (
     <main className={styles.main}>
@@ -86,29 +62,29 @@ export default function StatusPage() {
       <div className={styles.summaryRow}>
         <div className={styles.summaryCard}>
           <div className={styles.summaryLabel}>Database size</div>
-          <div className={styles.summaryValue}>{tablesLoading ? '…' : fmtBytes(db_size_bytes)}</div>
+          <div className={styles.summaryValue}>{storage.loading ? '…' : fmtBytes(storage.data?.db_size_bytes)}</div>
         </div>
         <div className={styles.summaryCard}>
           <div className={styles.summaryLabel}>Total aircraft</div>
           <div className={styles.summaryValue}>
-            {tablesLoading ? '…' : fmtRows(tables.find(t => t.table === 'aircraft_registry')?.rows)}
+            {rowsOf('aircraft_registry')}
           </div>
         </div>
         <div className={styles.summaryCard}>
           <div className={styles.summaryLabel}>ACAS events</div>
           <div className={styles.summaryValue}>
-            {tablesLoading ? '…' : fmtRows(tables.find(t => t.table === 'acas_events')?.rows)}
+            {rowsOf('acas_events')}
           </div>
         </div>
         <div className={styles.summaryCard}>
           <div className={styles.summaryLabel}>Coverage samples</div>
           <div className={styles.summaryValue}>
-            {tablesLoading ? '…' : fmtRows(tables.find(t => t.table === 'coverage_samples')?.rows)}
+            {rowsOf('coverage_samples')}
           </div>
         </div>
       </div>
 
-      {cfg.native_decoder === false && (
+      {cfg?.native_decoder === false && (
         <div className={styles.debugError} role="alert">
           The fast message decoder is not available, so messages are decoded by the slower Python one.
           Build it with <code>make -C backend/native</code> and restart.
@@ -116,7 +92,7 @@ export default function StatusPage() {
         </div>
       )}
 
-      {status.terrain_progress && (
+      {status?.terrain_progress && (
         <p className={styles.progressNote}>
           Preparing terrain: map tile {status.terrain_progress.tile} of {status.terrain_progress.total}.
           Each missing tile is downloaded once, 0.7 MB or more. The rest of the dashboard works meanwhile.
@@ -128,9 +104,8 @@ export default function StatusPage() {
         <div className={styles.cardHeader}>
           <span className={styles.cardTitle}>Storage breakdown by table</span>
         </div>
-        {tablesLoading ? (
-          <div className={styles.empty}>Loading table stats…</div>
-        ) : (
+        <RequestState resource={storage} name="the table sizes" />
+        {storage.data && (
           <>
             <table className={styles.table}>
               <thead>
@@ -169,7 +144,7 @@ export default function StatusPage() {
       </div>
 
       {/* Developer tools: the server serves their routes only with DEBUG_TOOLS */}
-      {cfg.debug && <>
+      {cfg?.debug && <>
         <AircraftDebug />
         <TypeManufacturerDebug />
         <BenchmarkPanel />
@@ -209,13 +184,14 @@ export default function StatusPage() {
         <div className={styles.cardHeader}>
           <span className={styles.cardTitle}>Active configuration</span>
         </div>
-        <div className={styles.configGrid}>
+        <RequestState resource={settings} name="the configuration" />
+        {cfg && <div className={styles.configGrid}>
           <ConfigRow label="Minute stats retention"  value={`${cfg.minute_stats_retention_days} days`} />
           <ConfigRow label="Coverage retention"      value={`${cfg.coverage_retention_days} days`} />
           <ConfigRow label="ACAS events retention"   value={`${cfg.acas_retention_days} days`} />
           <ConfigRow label="Ghost filter threshold"  value={cfg.ghost_filter_msgs > 0 ? `${cfg.ghost_filter_msgs} messages` : 'Disabled'} />
           <ConfigRow label="Rare type threshold"     value={`≤ ${cfg.rare_threshold} aircraft of type`} />
-        </div>
+        </div>}
       </div>
     </main>
   )

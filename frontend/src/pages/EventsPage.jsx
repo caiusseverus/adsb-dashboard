@@ -7,6 +7,8 @@ import {
   duration, eventCsv, eventStatus, eventTimeline, fetchEvents, fmtDuration,
   isCandidate, selectEvents, timestamp, utcClock,
 } from '../utils/events'
+import { RequestState } from '../components/RequestState'
+import { useResource } from '../utils/useResource'
 import EventTracks from './EventTracks'
 import styles from './EventsPage.module.css'
 
@@ -17,48 +19,12 @@ const ADVISORIES = { confirmed: 'ACAS total', corrective: 'Corrective', preventi
 const COLORS = { '7700': '#ff918c', '7600': '#ecc46b', '7500': '#cda9ff',
   confirmed: '#79c0ff', corrective: '#ff918c', preventive: '#cda9ff' }
 
-async function fetchJson(url, signal) {
-  const response = await fetch(url, { signal })
-  if (!response.ok) throw new Error('HTTP ' + response.status)
-  return response.json()
-}
-
-// Each panel retries independently. Never render an old period under a new date label.
-function useResource(url, refresh, load = fetchJson) {
-  const [result, setResult] = useState({})
-  const [retry, setRetry] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort('timeout'), 12000)
-    load(url, controller.signal).then(data => {
-      if (!controller.signal.aborted) setResult({ url, data, at: Date.now() / 1000 })
-    }).catch(error => {
-      if (!controller.signal.aborted || controller.signal.reason === 'timeout') {
-        setResult({ url, error: controller.signal.aborted ? 'Timed out' : error.message })
-      }
-    }).finally(() => clearTimeout(timeout))
-    return () => {
-      clearTimeout(timeout)
-      controller.abort()
-    }
-  }, [url, refresh, retry, load])
-  return { ...(result.url === url ? result : {}), retry: () => setRetry(n => n + 1) }
-}
-
-function RequestState({ resource, name }) {
-  if (!resource.error) return <div className={styles.empty} role="status">Loading {name}…</div>
-  return <div className={styles.error} role="alert">
-    Couldn’t load {name} ({resource.error}).
-    <button onClick={resource.retry}>Retry</button>
-  </div>
-}
-
 function Health({ resource }) {
   const { data } = resource
   if (!data) return <RequestState resource={resource} name="recorder diagnostics" />
   const ok = data.running && !data.last_error
   const silent = !data.last_message_ts || Date.now() / 1000 - data.last_message_ts > 60
-  return <details className={styles.health}>
+  return <><RequestState resource={resource} name="recorder diagnostics" /><details className={styles.health}>
     <summary>
       <span className={ok ? styles.good : styles.warning}>
         ● Recorder {ok ? 'running' : data.running ? 'write error' : 'stopped'}
@@ -86,7 +52,7 @@ function Health({ resource }) {
       Squawks require two reports at least two seconds apart, or matching emergency status in readsb JSON.
       Advisories require two matching reports within 12 seconds. After 60 seconds without fresh evidence,
       an active record is marked lost. A lost signal does not establish clearance. Legacy rows predate the new decoder and may lack confirmation evidence.</p>
-  </details>
+  </details></>
 }
 
 function Summary({ rows, options, filter, onFilter }) {
@@ -163,7 +129,7 @@ function ActiveEvents({ rows, onSelectIcao }) {
 function EventDetail({ event, refresh }) {
   const kind = event.squawk ? 'squawks' : 'acas'
   const recent = event.status === 'active' || Date.now() / 1000 - (event.code_change_ts || event.ts_last || event.ts) < 150
-  const context = useResource('/api/' + kind + '/context/' + event.id, recent ? refresh : 0)
+  const context = useResource('/api/' + kind + '/context/' + event.id, { refresh: recent ? refresh : 0, timeoutMs: 12000 })
   const facts = {
     'First received': timestamp(event.ts), 'Last received': timestamp(event.ts_last),
     Source: event.source, Observations: event.observations, 'Aircraft type': event.type_code,
@@ -188,8 +154,8 @@ function EventDetail({ event, refresh }) {
     {!!event.stages?.length && <><strong>Advisories for {event.icao}</strong><ol className={styles.stages}>
       {event.stages.map((stage, i) => <li key={i}><time>{utcClock(stage.ts)}</time> {stage.ra_description}</li>)}
     </ol></>}
-    {context.data ? <EventTracks event={event} tracks={context.data.tracks || []} />
-      : <RequestState resource={context} name="track data" />}
+    <RequestState resource={context} name="track data" />
+    {context.data && <EventTracks event={event} tracks={context.data.tracks || []} />}
   </div>
 }
 
@@ -242,7 +208,8 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
     </div>
     {candidates > 0 && filter !== 'unconfirmed' && <button className={styles.candidates}
       onClick={() => onFilter('unconfirmed')}>View {candidates} pending or unconfirmed</button>}
-    {!rows ? <RequestState resource={resource} name={title} /> : !matches.length ?
+    <RequestState resource={resource} name={title.toLowerCase().replace('acas', 'ACAS')} />
+    {!rows ? null : !matches.length ?
       <div className={styles.empty}>
         {!rows.length ? 'No records in this interval.' : <>No matches.
           <button onClick={() => { setQuery(''); onFilter('confirmed') }}>Reset filters</button></>}
@@ -315,16 +282,16 @@ export default function EventsPage({ onSelectIcao }) {
   const end = custom ? Math.min(now + 1, Date.parse(to) / 1000 + DAY) : now + 1
   const valid = end > start && start >= now - 365 * DAY && (!custom || to <= utcDay(now))
   const days = custom ? 365 : period
-  const health = useResource('/api/events/health', refresh)
-  const sq = useResource('/api/squawks/events?days=' + days, refresh, fetchEvents)
-  const ac = useResource('/api/acas/events?days=' + days, refresh, fetchEvents)
+  const health = useResource('/api/events/health', { refresh, timeoutMs: 12000 })
+  const sq = useResource('/api/squawks/events?days=' + days, { refresh, timeoutMs: 30000, load: fetchEvents })
+  const ac = useResource('/api/acas/events?days=' + days, { refresh, timeoutMs: 30000, load: fetchEvents })
   const bins = useMemo(() => valid && sq.data && ac.data
     ? eventTimeline(sq.data, ac.data, start, end) : null, [sq.data, ac.data, start, end, valid])
   const interval = selected && bins?.find(bin => bin.start === selected.start)
   const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
   const squawks = windowRows(sq.data)
   const acas = windowRows(ac.data)
-  const updated = Math.min(sq.at, ac.at)
+  const updated = Math.min(sq.at, ac.at) / 1000
   return <main className={styles.page}>
     <div className={styles.toolbar}>
       <h1>Events <small>UTC</small></h1>

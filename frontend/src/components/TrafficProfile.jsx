@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { DAY, compareWindow, utcDay, utcTime, weekdayProfile, unusualHours } from '../utils/trafficProfile'
+import { requestJson } from '../utils/serverError'
+import { useResource } from '../utils/useResource'
+import { RequestState } from './RequestState'
 import styles from '../pages/HistoryPage.module.css'
 
 const metrics = [
@@ -8,27 +11,20 @@ const metrics = [
 ]
 const format = n => n == null ? '—' : n.toLocaleString(undefined, { maximumFractionDigits: 1 })
 
+async function readProfile(url, signal) {
+  const rows = await requestJson(url, 'GET', undefined, signal)
+  if (!Array.isArray(rows)) throw new Error('the answer is not a day of traffic')
+  return rows
+}
+
 export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
   const [mode, setMode] = useState('typical')
-  const [result, setResult] = useState(null)
-  const [retry, setRetry] = useState(0)
   const { start, duration } = selection
   const day = utcDay(start)
   const midnight = Math.floor(start / DAY) * DAY
   const refresh = day === utcDay(now) ? Math.floor(now / 300) : 0
-  useEffect(() => {
-    const controller = new AbortController()
-    fetch('/api/history/profile?day=' + day, { signal: controller.signal })
-      .then(r => r.ok ? r.json() : Promise.reject())
-      .then(rows => {
-        if (!Array.isArray(rows)) throw new Error()
-        if (!controller.signal.aborted) setResult({ day, rows })
-      })
-      .catch(() => { if (!controller.signal.aborted) setResult({ day, error: true }) })
-    return () => controller.abort()
-  }, [day, refresh, retry])
-
-  const rows = result?.day === day ? result.rows : null
+  const profile = useResource('/api/history/profile?day=' + day, { refresh, load: readProfile })
+  const rows = profile.data
   const { actual, baseline, count } = compareWindow(rows ?? [], start, duration, mode)
   const hours = useMemo(() => Array.from({length: 24}, (_, i) =>
     compareWindow(rows ?? [], midnight + i * 3600, 3600, mode)), [rows, midnight, mode])
@@ -52,6 +48,7 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
       </select>
       <button className={styles.primary} disabled={start >= now} onClick={() => onReplay(selection)}>Replay on map</button>
     </div>
+    <RequestState resource={profile} name="the traffic comparison" />
     {rows ? <>
       <div className={styles.metrics}>
         {metrics.map(([key, name]) => {
@@ -93,9 +90,7 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
           </button>)}
       </div>}
       <Weekdays rows={rows} midnight={midnight} />
-    </> : result?.day === day && result.error
-      ? <p>Comparison unavailable. <button onClick={() => { setResult(null); setRetry(n => n + 1) }}>Retry</button></p>
-      : <p>Loading traffic…</p>}
+    </> : null}
   </section>
 }
 

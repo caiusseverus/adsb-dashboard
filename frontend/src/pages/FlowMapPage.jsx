@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { streetTiles } from '../utils/mapTiles'
+import { requestJson } from '../utils/serverError'
+import { useResource } from '../utils/useResource'
+import { RequestState } from '../components/RequestState'
 import styles from './FlowMapPage.module.css'
 
+async function readFlow(url, signal) {
+  const data = await requestJson(url, 'GET', undefined, signal)
+  if (data.error) throw new Error(data.error)
+  return data
+}
 
 const DAY_OPTIONS = [1, 3, 7, 14, 30]
 const DEFAULT_DAYS = 1
@@ -35,14 +43,10 @@ function trafficColor(t) {
 export default function FlowMapPage() {
   const mapRef      = useRef(null)   // leaflet Map instance
   const mountRef    = useRef(null)   // DOM div
-  const layerRef    = useRef(null)   // current cell layer group
-  const markerRef   = useRef(null)   // receiver marker
 
   const [days,      setDays]     = useState(DEFAULT_DAYS)
-  const [loading,   setLoading]  = useState(true)
-  const [error,     setError]    = useState(null)
-  const [cellCount, setCellCount] = useState(0)
-  const [maxCount,  setMaxCount]  = useState(0)
+  const flow = useResource(`/api/coverage/flow?days=${days}`, { load: readFlow })
+  const { data } = flow
 
   // ── Initialise Leaflet map (once) ─────────────────────────────────────
   useEffect(() => {
@@ -66,85 +70,45 @@ export default function FlowMapPage() {
     }
   }, [])
 
-  // ── Fetch and render cells when days changes ──────────────────────────
-  const fetchAndRender = useCallback(() => {
-    const map = mapRef.current
-    if (!map) return
-
-    setLoading(true)
-    setError(null)
-
-    fetch(`/api/coverage/flow?days=${days}`)
-      .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() })
-      .then(data => {
-        if (data.error) throw new Error(data.error)
-
-        // Remove previous cell layer
-        if (layerRef.current) {
-          layerRef.current.remove()
-          layerRef.current = null
-        }
-        if (markerRef.current) {
-          markerRef.current.remove()
-          markerRef.current = null
-        }
-
-        const { cells, max_count, grid_deg, receiver_lat, receiver_lon } = data
-        setMaxCount(max_count)
-        setCellCount(cells.length)
-
-        // Centre map on receiver if it hasn't been panned yet
-        if (receiver_lat != null && receiver_lon != null) {
-          if (!map._flowCentred) {
-            map.setView([receiver_lat, receiver_lon], 8)
-            map._flowCentred = true
-          }
-
-          // Receiver marker (small circle)
-          markerRef.current = L.circleMarker([receiver_lat, receiver_lon], {
-            radius: 6, color: '#388bfd', fillColor: '#388bfd',
-            fillOpacity: 1, weight: 2,
-          }).bindTooltip('Receiver').addTo(map)
-        }
-
-        if (!cells.length) { setLoading(false); return }
-
-        // Use log scale so low-density corridors are still visible
-        const logMax = Math.log1p(max_count)
-        const g = grid_deg
-
-        // Build cells as canvas-renderer rectangles for performance
-        const renderer = L.canvas()
-        const layer = L.layerGroup()
-        for (const [lat, lon, count] of cells) {
-          const t = Math.log1p(count) / logMax
-          const opacity = 0.15 + t * 0.65   // 0.15–0.80
-          L.rectangle(
-            [[lat, lon], [lat + g, lon + g]],
-            {
-              renderer,
-              stroke: false,
-              fillColor:   trafficColor(t),
-              fillOpacity: opacity,
-            }
-          ).addTo(layer)
-        }
-        layer.addTo(map)
-        layerRef.current = layer
-        setLoading(false)
-      })
-      .catch(e => {
-        setLoading(false)
-        setError(e.message)
-      })
-  }, [days])
-
-  // Re-fetch when days changes (also fires on initial mount after map init)
+  // ── Draw the cells of the chosen period ──────────────────────────────
   useEffect(() => {
-    // Small delay to ensure map is initialised
-    const id = setTimeout(fetchAndRender, 50)
-    return () => clearTimeout(id)
-  }, [fetchAndRender])
+    const map = mapRef.current
+    if (!map || !data) return
+    const { cells, max_count, grid_deg: g, receiver_lat, receiver_lon } = data
+
+    // Centre map on receiver if it hasn't been panned yet
+    let marker = null
+    if (receiver_lat != null && receiver_lon != null) {
+      if (!map._flowCentred) {
+        map.setView([receiver_lat, receiver_lon], 8)
+        map._flowCentred = true
+      }
+      marker = L.circleMarker([receiver_lat, receiver_lon], {
+        radius: 6, color: '#388bfd', fillColor: '#388bfd',
+        fillOpacity: 1, weight: 2,
+      }).bindTooltip('Receiver').addTo(map)
+    }
+
+    // Use log scale so low-density corridors are still visible
+    const logMax = Math.log1p(max_count)
+    // Build cells as canvas-renderer rectangles for performance
+    const renderer = L.canvas()
+    const layer = L.layerGroup()
+    for (const [lat, lon, count] of cells) {
+      const t = Math.log1p(count) / logMax
+      L.rectangle([[lat, lon], [lat + g, lon + g]], {
+        renderer,
+        stroke: false,
+        fillColor:   trafficColor(t),
+        fillOpacity: 0.15 + t * 0.65,   // 0.15–0.80
+      }).addTo(layer)
+    }
+    layer.addTo(map)
+    return () => {
+      layer.remove()
+      marker?.remove()
+    }
+  }, [data])
 
   return (
     <div className={styles.page}>
@@ -161,13 +125,14 @@ export default function FlowMapPage() {
           ))}
         </div>
 
-        {!loading && !error && (
-          <span className={styles.meta}>
-            {cellCount.toLocaleString()} cells · peak {maxCount.toLocaleString()} samples
+        <RequestState resource={flow} name="traffic" />
+        {data && (
+          <span className={styles.meta} role="status">
+            {data.cells.length
+              ? `${data.cells.length.toLocaleString()} cells · peak ${data.max_count.toLocaleString()} samples`
+              : 'No positions recorded in this period.'}
           </span>
         )}
-        {loading && <span className={styles.meta}>Loading…</span>}
-        {error   && <span className={styles.metaError}>Error: {error}</span>}
       </div>
 
       <div className={styles.mapWrap} ref={mountRef} />

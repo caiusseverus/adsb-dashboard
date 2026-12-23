@@ -53,6 +53,7 @@
   pointer-events: none;
   z-index: 10;
 }
+.overlay button { pointer-events: auto; }
 
 .loadingBox {
   display: flex;

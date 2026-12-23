@@ -175,7 +175,7 @@ function MeasuredErrors({ label, check, children }) {
   )
 }
 
-function Detail({ row, detail, radarName, onOpen, onClose, now }) {
+function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
   const { place } = row
   const current = row.grade in { good: 1, rough: 1 }
   const compared = lastCompared(row)
@@ -187,6 +187,7 @@ function Detail({ row, detail, radarName, onOpen, onClose, now }) {
         <button type="button" onClick={() => onOpen(row.icao)}>Aircraft details</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
+      {failed && detail && <p className={styles.notice} role="status">This evidence is not being updated. Trying again every 5 seconds.</p>}
       <dl className={styles.facts}>
         <div><dt>Address</dt><dd>{row.icao}</dd></div>
         <div><dt>Why it is here</dt><dd>{describeWhy(row.why)}</dd></div>
@@ -238,7 +239,8 @@ function Detail({ row, detail, radarName, onOpen, onClose, now }) {
               ))}
             </tr>
           ))}
-          {!evidence.length && <tr><td colSpan={4}>{detail ? 'No reply matched to a radar in the last half minute' : 'Loading…'}</td></tr>}
+          {!evidence.length && <tr><td colSpan={4}>{detail ? 'No reply matched to a radar in the last half minute'
+            : failed ? 'Could not load the evidence. Trying again every 5 seconds.' : 'Loading…'}</td></tr>}
         </tbody>
       </table>
     </section>
@@ -274,7 +276,8 @@ export default function LocalisePage({ onSelectIcao }) {
   const [view, setView] = useState('live')
   const [busy, setBusy] = useState(false)
   const [modeFailed, setModeFailed] = useState(false)
-  const detail = useDetail(selected)?.data ?? null
+  const read = useDetail(selected)
+  const detail = read?.data ?? null
 
   const radarName = useMemo(() => {
     const known = new Map((radars ?? []).map(radar => [radar.id, radarLabel(radar)]))
@@ -359,7 +362,7 @@ export default function LocalisePage({ onSelectIcao }) {
           <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={row ? detail : null}
             radarName={radarName} onSelect={setSelected} now={now} />
           {row
-            ? <Detail row={row} detail={detail} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
+            ? <Detail row={row} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
             : <p className={styles.hint}>Choose an aircraft to see the bearings and ranges behind its place.</p>}
         </div>
       </div>

@@ -10,7 +10,7 @@ import styles from './App.module.css'
 import { useWatchlist } from './hooks/useWatchlist'
 import LiveActivity from './components/LiveActivity'
 import ErrorBoundary from './components/ErrorBoundary'
-import { LoadingState } from './components/LoadingState'
+import { RequestState } from './components/RequestState'
 import SetupNotice from './components/SetupNotice'
 import { setupNotice } from './utils/setupNotice'
 
@@ -396,7 +396,7 @@ export default function App() {
         </main>
       )}
 
-      {!setup?.replacesPage && <Suspense fallback={<LoadingState status="loading" />}>
+      {!setup?.replacesPage && <Suspense fallback={<RequestState resource={{}} name="the page" />}>
         {(tab === 'map' || tab === 'sky') && replay && <ReplayMap sky={tab === 'sky'} onView={setTab} window={replay} receiver={receiverPos}
           onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
         {tab === 'map' && !replay && <MapPage old={notice} onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos}>{aircraftPanel}</MapPage>}

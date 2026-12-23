@@ -18,6 +18,8 @@ import { signalBucketIndex, signalColour } from '../utils/signal'
 import { buildDfWaterfallRows, WATERFALL_DF_BUCKETS } from '../utils/timingWaterfall'
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
 import { runChart } from '../utils/chartLoop'
+import { useResource } from '../utils/useResource'
+import { RequestState } from '../components/RequestState'
 import styles from './ReceiverPage.module.css'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 
@@ -1323,36 +1325,10 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
 }
 
 
-function useFoldTracks(enabled, paused) {
-  const [tracks, setTracks] = useState([])
-  useEffect(() => {
-    if (!enabled || (paused && tracks.length)) return
-    let stopped = false
-    let timer
-    let controller
-    const load = async () => {
-      controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), 5000)
-      try {
-        const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
-        if (!response.ok) throw new Error('Radar tracks unavailable')
-        const data = await response.json()
-        if (!stopped) setTracks(splitCopies(data.tracks ?? []).radars)
-      } catch {
-        if (!stopped) setTracks([])
-      } finally {
-        clearTimeout(timeout)
-        if (!stopped && !paused) timer = setTimeout(load, 30000)
-      }
-    }
-    load()
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [enabled, paused])
-  return tracks
+function useFoldTracks(paused) {
+  const resource = useResource(`${API_BASE}/api/radar/tracks`, { pollMs: paused ? 0 : 30000, timeoutMs: 20000 })
+  const tracks = useMemo(() => splitCopies(resource.data?.tracks ?? []).radars, [resource.data])
+  return { tracks, resource }
 }
 
 function RotationPoints({ replies, packet, iid, periodUs, paused }) {
@@ -1413,7 +1389,7 @@ function RotationPoints({ replies, packet, iid, periodUs, paused }) {
     style={{ width: '100%', height: 110, display: 'block', borderRadius: 4 }} />
 }
 
-function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks, trackId, onTrack }) {
+function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks, trackList, trackId, onTrack }) {
   const { periodUs, reference } = rotation
   const next = reference && reference.time + (Math.floor((packet.now_us - reference.time) / periodUs) + 1) * periodUs
   const panel = useRef(null)
@@ -1433,7 +1409,8 @@ function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks,
             ))}
           </select>
         </label>}
-        {!periodUs ? <p className={styles.iidNote}>
+        {iid !== 0 && <RequestState resource={trackList} name="the radar list" />}
+        {!periodUs ? (iid === 0 || trackList.data) && <p className={styles.iidNote}>
           {iid === 0 ? 'II-0 mixes spontaneous transmissions and replies.' : 'No radar period available for this code.'}
         </p> : <>
           <p className={styles.iidNote}>
@@ -1497,7 +1474,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   }
   // Every code's found radars, for the codes table's periods and the highlighted code's fold;
   // held while paused.
-  const tracks = useFoldTracks(true, paused)
+  const { tracks, resource: trackList } = useFoldTracks(paused)
   const periods = useMemo(() => codePeriods(tracks), [tracks])
   const choices = useMemo(() => radarChoices(tracks, highlight), [tracks, highlight])
   const chosen = choices.find(track => String(track.id) === trackChoice)
@@ -1546,7 +1523,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
       <Fragment key={timing.epoch}>
         {highlight != null && interrogators && <RotationFold replies={timing.replies} key={highlight} iid={highlight}
           packet={interrogators} rotation={rotation} tracks={choices}
-          trackId={String(selected?.id ?? '')} onTrack={setTrackChoice}
+          trackList={trackList} trackId={String(selected?.id ?? '')} onTrack={setTrackChoice}
           paused={paused} onClose={() => setHighlight(null)} />}
         {highlight > 0 && highlight !== 16 && <BurstPlot key={`bursts-${highlight}`} iid={highlight} timing={timing}
           beamStore={beamStore} liveTiming={live.timing} persistence={persistence} onPersistence={setPersistence}

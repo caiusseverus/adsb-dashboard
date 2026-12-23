@@ -1,5 +1,6 @@
 import { navigateHeatmap } from './heatmapNavigation'
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useState, useRef, useMemo } from 'react'
 import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
@@ -65,7 +66,8 @@ export default function HourlyHeatmap({ onSelectTime }) {
   } else {
     url = `/api/history/heatmap?metric=${metric}&days=${DAYS}&bucket=${bucketMins}`
   }
-  const { data = [], today, loading, error, retry } = useHistoryData(url)
+  const chart = useHistoryData(url)
+  const { data = [], today } = chart
 
   const allDays = useMemo(() => buildDayList(today), [today])
   const dayLabels = useMemo(() => allDays.map((d, i) => {
@@ -214,11 +216,8 @@ export default function HourlyHeatmap({ onSelectTime }) {
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
+      <RequestState resource={chart} name="the chart" />
+      {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
         /* Fixed-height heatmap: cells resize to fill the space */

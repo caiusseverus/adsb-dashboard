@@ -44,11 +44,6 @@
   color: var(--text-muted);
 }
 
-.metaError {
-  font-size: 0.72rem;
-  color: #f85149;
-}
-
 .mapWrap {
   flex: 1;
   border-radius: 8px;

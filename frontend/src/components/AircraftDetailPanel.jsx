@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useCallback, useRef } from 'react'
+import { Fragment, useState, useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
@@ -8,6 +8,9 @@ import { EMERGENCY_SQUAWKS } from '../utils/squawks'
 import { fmtAlt } from '../utils/format'
 import { formatSignalDbfs } from '../utils/signal'
 import { SourceBadge, posSourceType } from './SourceBadge'
+import { requestJson } from '../utils/serverError'
+import { useResource } from '../utils/useResource'
+import { RequestState } from './RequestState'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -67,6 +70,8 @@ function Field({ label, value, href }) {
 function MiniMap({ icao, visitId }) {
   const containerRef = useRef(null)
   const mapRef = useRef(null)
+  const track = useResource(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`)
+  const pts = track.data
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -90,25 +95,18 @@ function MiniMap({ icao, visitId }) {
     // Clear previous layers
     map.eachLayer(l => { if (l instanceof L.Polyline || l instanceof L.CircleMarker) map.removeLayer(l) })
 
-    const controller = new AbortController()
-    fetchJson(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`, controller.signal)
-      .then(pts => {
-        if (!pts.length) return
-        const latlngs = pts.map(p => [p.lat, p.lon])
-        L.polyline(latlngs, { color: '#388bfd', weight: 2, opacity: 0.8 }).addTo(map)
-        // Start/end markers
-        L.circleMarker(latlngs[0], { radius: 5, color: '#3fb950', fillColor: '#3fb950', fillOpacity: 1, weight: 0 }).addTo(map)
-        L.circleMarker(latlngs[latlngs.length - 1], { radius: 5, color: '#f85149', fillColor: '#f85149', fillOpacity: 1, weight: 0 }).addTo(map)
-        // Re-measure again before fitting bounds in case the table row expansion
-        // changed layout after the initial invalidateSize call above.
-        map.invalidateSize()
-        map.fitBounds(L.polyline(latlngs).getBounds(), { padding: [16, 16] })
-      })
-      .catch(() => {})
-
-    // Keep map instance alive across visitId changes — don't destroy
-    return () => controller.abort()
-  }, [icao, visitId])
+    if (!pts?.length) return
+    const latlngs = pts.map(p => [p.lat, p.lon])
+    L.polyline(latlngs, { color: '#388bfd', weight: 2, opacity: 0.8 }).addTo(map)
+    // Start/end markers
+    L.circleMarker(latlngs[0], { radius: 5, color: '#3fb950', fillColor: '#3fb950', fillOpacity: 1, weight: 0 }).addTo(map)
+    L.circleMarker(latlngs[latlngs.length - 1], { radius: 5, color: '#f85149', fillColor: '#f85149', fillOpacity: 1, weight: 0 }).addTo(map)
+    // Re-measure again before fitting bounds in case the table row expansion
+    // changed layout after the initial invalidateSize call above.
+    map.invalidateSize()
+    map.fitBounds(L.polyline(latlngs).getBounds(), { padding: [16, 16] })
+    // The map is kept across visits: only what is drawn on it changes.
+  }, [pts])
 
   // Destroy on unmount
   useEffect(() => {
@@ -120,42 +118,53 @@ function MiniMap({ icao, visitId }) {
     }
   }, [])
 
-  return <div ref={containerRef} className={styles.miniMap} />
+  return <>
+    <RequestState resource={track} name="the track" />
+    {pts?.length === 0 && <p className={styles.noData}>No positions recorded for this visit.</p>}
+    <div ref={containerRef} className={styles.miniMap} hidden={!pts?.length} />
+  </>
 }
 
+
+const NONE = []
 
 // Mount with key={icao}: every state below starts empty for a new aircraft, and leaving
 // one cancels its requests so that a late reply cannot be shown for another.
 export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal', liveWarning = null }) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
+  const details = useResource(`${API_BASE}/api/aircraft/${icao}`)
+  const visitList = useResource(`${API_BASE}/api/aircraft/${icao}/visits`)
+  const advisories = useResource(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`)
+  const watch = useResource(`${API_BASE}/api/notify/watchlist/${icao}`)
+  const [refreshed, setRefreshed] = useState(null)   // the answer to the last refresh
   const [refreshing, setRefreshing] = useState(false)
-  const [acasEvents, setAcasEvents] = useState([])
-  const [watched, setWatched] = useState(false)
-  const [visits, setVisits] = useState([])
+  const [toggled, setToggled] = useState(null)       // the watch state after a change made here
+  const [watchBusy, setWatchBusy] = useState(false)
+  const [failure, setFailure] = useState(null)
   const [activeVisitId, setActiveVisitId] = useState(null)
   const [photo, setPhoto] = useState(null)
   const [route, setRoute] = useState(null)
 
-  const refresh = useCallback(() => {
-    if (refreshing) return
-    setRefreshing(true)
-    fetch(`${API_BASE}/api/aircraft/${icao}/refresh`, { method: 'POST' })
-      .then(r => r.ok ? r.json() : Promise.reject(r.status))
-      .then(d => { setData(d); setRefreshing(false); onRefreshed?.() })
-      .catch(() => setRefreshing(false))
-  }, [icao, refreshing, onRefreshed])
+  const data = refreshed ?? details.data
+  const visits = visitList.data ?? NONE
+  const acasEvents = advisories.data ?? NONE
+  // Unknown until read. Adding an aircraft already listed would erase its label and range.
+  const watched = toggled ?? watch.data?.watched
+
+  const refresh = async () => {
+    setRefreshing(true); setFailure(null)
+    try {
+      setRefreshed(await requestJson(`${API_BASE}/api/aircraft/${icao}/refresh`, 'POST'))
+      onRefreshed?.()
+    } catch (e) {
+      setFailure(`Aircraft details not refreshed: ${e.message}`)
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    fetchJson(`${API_BASE}/api/aircraft/${icao}`, signal)
-      .then(d => { setData(d); setLoading(false) })
-      .catch(() => { if (!signal.aborted) { setError(true); setLoading(false) } })
-    fetchJson(`${API_BASE}/api/aircraft/${icao}/visits`, signal).then(setVisits).catch(() => {})
-    fetchJson(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`, signal).then(setAcasEvents).catch(() => {})
-    fetchJson(`${API_BASE}/api/notify/watchlist/${icao}`, signal).then(d => setWatched(d.watched)).catch(() => {})
     fetchJson(`https://api.planespotters.net/pub/photos/hex/${icao}`, signal)
       .then(d => {
         const p = d?.photos?.[0]
@@ -179,13 +188,16 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
   }, [icao, liveCallsign, visits])
 
   const toggleWatch = async () => {
-    const method = watched ? 'DELETE' : 'POST'
-    const r = await fetch(`${API_BASE}/api/notify/watchlist/${icao}`, {
-      method,
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
-      body: method === 'POST' ? JSON.stringify({ max_range_nm: null }) : undefined,
-    })
-    if (r.ok) setWatched(w => !w)
+    setWatchBusy(true); setFailure(null)
+    try {
+      await requestJson(`${API_BASE}/api/notify/watchlist/${icao}`, watched ? 'DELETE' : 'POST',
+        watched ? undefined : { max_range_nm: null })
+      setToggled(!watched)
+    } catch (e) {
+      setFailure(`Watchlist not changed: ${e.message}`)
+    } finally {
+      setWatchBusy(false)
+    }
   }
 
   // Close on Escape or backdrop click
@@ -230,7 +242,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
           <div className={styles.headerActions}>
             <button
               className={`${styles.watchBtn}${watched ? ' ' + styles.watching : ''}`}
-              onClick={toggleWatch}
+              onClick={toggleWatch} disabled={watched === undefined || watchBusy}
             >{watched ? '★ Watching' : '☆ Watch'}</button>
             {onOpenCoverage && (
               <button className={styles.iconBtn} onClick={() => onOpenCoverage(icao)} title="View on 3D coverage map">
@@ -244,10 +256,11 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
           </div>
         </div>
 
-        {loading && <div className={styles.loading}>Loading…</div>}
-        {error && <div className={styles.errorMsg}>Failed to load aircraft data.</div>}
+        {failure && <div className={styles.failure} role="alert">{failure}</div>}
+        {watch.error && watched === undefined && <RequestState resource={watch} name="the watchlist" />}
+        {!data && <RequestState resource={details} name="the aircraft" />}
 
-        {data && !loading && (
+        {data && (
           <div className={styles.body}>
 
             {/* Photo */}
@@ -369,6 +382,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             </div>
 
             {/* Visits table */}
+            <RequestState resource={visitList} name="visits" />
+            {visitList.data?.length === 0 && <p className={styles.noData}>No visits recorded.</p>}
             {visits.length > 0 && (
               <div className={styles.visitsSection}>
                 <div className={styles.sectionTitle}>Visit History ({visits.length})</div>
@@ -422,6 +437,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             )}
 
             {/* ACAS events */}
+            {advisories.error && <RequestState resource={advisories} name="ACAS events" />}
             {acasEvents.length > 0 && (
               <div className={styles.acasSection}>
                 <div className={styles.sectionTitle}>ACAS Events</div>

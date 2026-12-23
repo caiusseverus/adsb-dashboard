@@ -1,4 +1,5 @@
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useEffect, useRef, useState } from 'react'
 import styles from './AltHeatmap.module.css'
 import { useOnceVisible } from '../hooks/useOnceVisible'
@@ -122,8 +123,9 @@ export default function AltHeatmap() {
 
   const [hours, setHours] = useState(24)
   const [extended, setExtended] = useState(false)
-  const { data, loading, error, retry } = useHistoryData(
+  const chart = useHistoryData(
     visible ? `/api/history/alt_heatmap?hours=${hours}` : null, true)
+  const { data } = chart
   const max = data?.max_alt_observed ?? 0
   const extendedCeil = Math.max(50000, Math.ceil((max + 100) / 5000) * 5000)
   const ceilFt = extended ? extendedCeil : NORMAL_CEIL_FT
@@ -163,8 +165,7 @@ export default function AltHeatmap() {
           ` · ceiling ${(extendedCeil / 1000).toFixed(0)}k ft`}
       </p>
 
-      {error   && <div className={styles.status}>Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>}
-      {visible && loading && !error && <div className={styles.status}>Loading…</div>}
+      {visible && <RequestState resource={chart} name="the chart" />}
 
       {data?.cells.length === 0 && <div className={styles.status}>No observations in this interval.</div>}
       <div className={styles.chartWrap} style={{ display: data?.cells.length ? undefined : 'none' }}>
