@@ -165,7 +165,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
   const drawable = events.filter(e => centred && focus
     ? Number.isFinite(e.latitude) && Number.isFinite(e.longitude)
     : Number.isFinite(e.range_nm) && Number.isFinite(e.bearing_deg)).length
-  const synced = sites.filter(r => r.beam?.usable).length
+  const locked = sites.filter(r => r.beam?.usable).length
   const retained = (end - start) / SECOND
   const seconds = Math.min(60, (nowUs - start) / SECOND)
   const gap = revisions.some(item => item.gap && item.start >= start && item.start <= nowUs)
@@ -216,21 +216,21 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
         <aside>
           <section>
             <h4>{paused ? 'Replay · header stays live' : stale ? 'Feed stalled' : !end ? 'Connecting' : 'Live DF11'}</h4>
-            <p>{retained.toFixed(1)} s retained · {sites === NO_MODELS ? 'Radar data unavailable' : !total ? 'No confirmed radars' : synced + ' of ' + total + ' radars synced'}</p>
+            <p>{retained.toFixed(1)} s retained · {sites === NO_MODELS ? 'Radar data unavailable' : !total ? 'No confirmed radars' : locked + ' of ' + total + ' radars locked'}</p>
             {source.events.length >= capacity && <p role="status">Buffer full · oldest replies removed</p>}
             {gap && <p role="status">Some replies were skipped or sampled.</p>}
-            {!model?.receiver || !synced ? <p role="status">No comparison available for new replies.</p>
-              : synced < total && <p role="status">Partial coverage · only synced beams assessed.</p>}
+            {!model?.receiver || !locked ? <p role="status">No comparison available for new replies.</p>
+              : locked < total && <p role="status">Partial coverage · only locked beams assessed.</p>}
             {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length} confirmed radars outside this comparison.</p>}
             {sites.length > 0 && <ul className={styles.radarLegend} aria-label="Listed radars" tabIndex={0}>
               {sites.map(r => <li key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
- {r.beam?.model && ' · model'}{!r.beam?.usable && ` · no usable ${r.beam?.model ? 'model' : 'sync'}`} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
+ · {r.sync.label} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
             </ul>}
           </section>
           <section>
             <h4>Trail · {(Math.min(nowUs - start, trailUs) / SECOND).toFixed(1)} s</h4>
             <p>{events.length} replies · {aircraft} aircraft</p>
-            {sites.length > 1 && mode !== 'radar' && <p>Colour uses the nearest usable beam. Multiple matches stay marked.</p>}
+            {sites.length > 1 && mode !== 'radar' && <p>Colour uses the nearest locked beam. Multiple matches stay marked.</p>}
             {isolation && <p>Only replies within tolerance of Radar {radar.label}. Ambiguous replies retain all candidates.</p>}
             {drawable < events.length && <p>{events.length - drawable} without a position</p>}
             {['unique', 'ambiguous', 'miss', 'unassessed'].map((key, i) => <div className={styles.row} key={key}>
@@ -250,13 +250,13 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
               </div>)}
               <p>Median |error| {degrees(stats.medianAbs)} · p95 {degrees(stats.p95)} · signed bias {signedDegrees(stats.bias)}</p>
             </> : showNearestBeam ? <>
-              <p>Nearest usable beam · absolute error</p>
+              <p>Nearest locked beam · absolute error</p>
               {bins.map((n, i) => <div className={styles.row} key={i}>
                 <span>{['≤1°', '1–3°', '3–6°', '>6°'][i]}</span>
                 <meter min={0} max={Math.max(1, ...bins)} value={n} /> {n}
               </div>)}
-              <p>These counts compare replies with the nearest usable listed beam; they cannot establish per-radar accuracy.</p>
-            </> : <p>No replies assessed against a usable beam in this window.</p>}
+              <p>These counts compare replies with the nearest locked beam; they cannot establish per-radar accuracy.</p>
+            </> : <p>No replies assessed against a locked beam in this window.</p>}
             <p>Signed residual: observed minus predicted bearing. Negative means late; positive means early for a clockwise beam (except 180°).</p>
           </section>
           <section><h4>Reply inspection</h4><Inspection event={inspection} /></section>

@@ -3,7 +3,7 @@
 // backend's fit_offsets_km, each recent fit in km east and north of the fitted
 // place (sent the same way in the radar list and in one radar's detail).
 import { describeEllipse, describeNoSpread, describePinAgainstEllipse, fitSpread } from './radarDetail.js'
-import { radarLabel } from './radarList.js'
+import { describePlace, radarLabel } from './radarList.js'
 
 // The backend's flat km grid (tracks.py _offset_km); fine over the tens of km an ellipse spans.
 const KM_PER_DEG_LAT = 111.2
@@ -101,7 +101,7 @@ function radarFolder(radar, spread, generated) {
     )
   }
   parts.push(point(`${label} fitted place`, 'place', { lat: radar.lat, lon: radar.lon },
-    `Median of the recent fits, ${radar.period_s?.toFixed(4) ?? '?'} s${spread.noSpread ? `. ${spread.noSpread}.` : ''}`))
+    `Fitted place: ${describePlace(radar)}. Period ${radar.period_s?.toFixed(4) ?? '?'} s${spread.noSpread ? `. ${spread.noSpread}.` : ''}`))
   if (radar.pin) parts.push(point(`${label} pin`, 'pin', radar.pin, radar.pin.note ?? ''))
   if (spread.fits.length) {
     parts.push(`<Folder><name>Fits</name><visibility>0</visibility>${spread.fits.map((fit, i) => point('', 'fit', fit, `${label} fit ${i + 1} of ${spread.fits.length}`)).join('')}</Folder>`)

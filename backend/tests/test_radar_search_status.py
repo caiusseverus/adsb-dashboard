@@ -63,10 +63,10 @@ def test_an_impossible_code_is_refused_and_the_last_status_kept(bad):
 
 def test_each_code_carries_its_search():
     search = {74: {"state": "fitting"}, 99: {"state": "gathering"}}
-    rows = {row["iid"]: row for row in summarise_codes({74: {"replies_per_min": 5}}, [], {}, search)}
+    rows = {row["iid"]: row for row in summarise_codes({74: {"replies_per_min": 5}}, [], search)}
     assert rows[74]["search"] == {"state": "fitting"}
     assert rows[99]["search"] == {"state": "gathering"}, "a code only the search knows is still listed"
-    assert summarise_codes({5: {}}, [], {})[0]["search"] is None
+    assert summarise_codes({5: {}}, [])[0]["search"] is None
 
 
 def test_fit_sched_status_distinguishes_legacy_from_explicit_false():

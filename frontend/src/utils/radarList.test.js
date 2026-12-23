@@ -63,15 +63,15 @@ test("sends every pin change to the radar itself", () => {
 })
 
 test('says how each radar is synced', () => {
-  assert.deepEqual(describeSync({ confirmed: true, sync: null }).text, 'Not followed')
+  assert.deepEqual(describeSync({ confirmed: true, sync: null }).text, 'No data')
   assert.deepEqual(describeSync({ confirmed: false, sync: null }).text, '—')
   const lane = {
     present: true, usable: true, holdover: false, period_s: 3.93092, jitter_deg: 1.5, residual_deg: 1.04,
     sync_frames: 57, ref_icao: '4070E9', gated: 1820, seeded: 280,
   }
   assert.deepEqual(describeSync({ confirmed: true, sync: lane }), {
-    text: 'Locked ±1.5°', tone: 'good',
-    title: 'period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts placed, 280 while starting',
+    text: 'Locked', tone: 'good',
+    title: 'jitter ±1.5° · period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts placed, 280 while starting',
   })
   const own = { ...lane, usable: false, jitter_deg: null, ref_icao: null, gated: 0, seeded: 0 }
   assert.deepEqual(describeSync({ confirmed: true, sync: own }), {
@@ -80,7 +80,7 @@ test('says how each radar is synced', () => {
   assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
   const thin = { ...own, holdover: true, sync_frames: 4, rejected_frames: 96, bursts: 201 }
   assert.deepEqual(describeSync({ confirmed: true, sync: thin }), {
-    text: 'Holding · 4/100 frames', tone: 'warn',
+    text: 'Holding', tone: 'warn',
     title: 'period 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held',
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
@@ -168,7 +168,7 @@ test('reports an existing worker reason without changing the overview sync state
     present: true, usable: false, sync_frames: 4, rejected_frames: 96, ...overrides,
   } })
   assert.equal(describe({ not_usable: 'rejects_most_frames' }).reason, 'Rejecting most frames')
-  assert.equal(describe({ not_usable: 'rejects_most_frames' }).text, 'Acquiring · 4/100 frames')
+  assert.equal(describe({ not_usable: 'rejects_most_frames' }).text, 'Acquiring')
   assert.equal(describe({ present: false, not_usable: 'no_sync' }).reason, 'No sync yet')
   assert.equal(describe({ usable: true }).reason, undefined)
   assert.equal(describe({}).reason, undefined)
@@ -183,9 +183,9 @@ test('a sync from the disciplined model says so and does not show the lane sync 
   assert.equal(filling.reason, 'Model still checking its fit')
   assert.match(filling.title, /^timing from the disciplined model · fit 0\.6° · lane sync: 4 of 100 frames agreed/)
   assert.match(describe({ bursts: 12, ref_icao: 'ABC123' }).title, /lane sync 12 bursts held · lane sync reference ABC123/)
-  assert.equal(describe({ usable: true }).text, 'Locked · model')
+  assert.equal(describe({ usable: true }).text, 'Locked')
   assert.equal(describe({ present: false, not_usable: 'model_waiting' }).text, 'Searching')
-  assert.equal(describe({ sync_model: 'reference', usable: true }).text, 'Locked ±3.0°')
+  assert.match(describe({ sync_model: 'reference', usable: true }).title, /^jitter ±3\.0°/)
 })
 
 test('bearing residual agrees with worker wrapping and the opposition convention', () => {
@@ -212,7 +212,7 @@ test('a copy without a sync is called a copy, not a radar the worker has lost', 
   assert.deepEqual(describeSync(copy), {
     text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(copy.ghost_of)}, so the worker does not follow it`,
   })
-  assert.equal(describeSync({ ...copy, ghost_of: null }).text, 'Not followed')
+  assert.equal(describeSync({ ...copy, ghost_of: null }).text, 'No data')
 })
 
 // The map keeps the view from before the editor opened and goes back to it when picking ends, so

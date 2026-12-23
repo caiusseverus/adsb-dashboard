@@ -1,4 +1,5 @@
 import { formatKm, radarLabel } from './radarList.js'
+import { SYNC_STATES, syncState } from './radarTiming.js'
 import { codeName } from './codeName.js'
 
 // The radar page's overview: what is heard, what is found, how it is tracked, and what needs a
@@ -10,23 +11,6 @@ import { codeName } from './codeName.js'
 // 02:40, a "5 aircraft heard" test would have flagged 47 of 68 radars).
 
 export const STALE_FIT_S = 24 * 3600 // a confirmed radar without a usable fit for this long is listed
-
-// A radar's own sync in one word, as describeSync in radarList.js reads it.
-export function syncState(radar) {
-  const sync = radar.sync
-  if (!sync) return 'notFollowed'
-  if (sync.usable) return 'locked'
-  if (sync.present) return sync.holdover ? 'holding' : 'acquiring'
-  return 'searching'
-}
-
-export const SYNC_LABELS = {
-  locked: 'locked',
-  holding: 'holding',
-  acquiring: 'acquiring',
-  searching: 'searching',
-  notFollowed: 'not followed',
-}
 
 export function hours(seconds) {
   const h = Math.floor(seconds / 3600)
@@ -105,8 +89,8 @@ export function summariseOverview(codes, radars, now) {
       pinsWithin: pinned.filter(radar => radar.pin.agrees).length,
       pinsClear: pinned.filter(radar => radar.pin.fits_elsewhere || radar.pin.overridden).length,
     }
-    const sync = { locked: 0, holding: 0, acquiring: 0, searching: 0, notFollowed: 0 }
-    for (const radar of confirmed) sync[syncState(radar)] += 1
+    const sync = Object.fromEntries(Object.keys(SYNC_STATES).map(state => [state, 0]))
+    for (const radar of confirmed) sync[syncState(radar.sync).key] += 1
     summary.sync = sync
   }
   if (codes && radars) {

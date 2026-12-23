@@ -143,7 +143,7 @@ async def _adopt_code_pins() -> None:
     _code_pins_kept = set(refused)
     _code_pins_ready = True
     await asyncio.to_thread(_refresh_code_pins)
-# Each code's stored row: the operator's unresolvable mark and a copy of its radar's pin. Until
+# Each code's stored row: a copy of its radar's pin. Until
 # 15 Dec 2026 (stage 4b-4d) this was radar/sweep.py's RadarState, the code-level sync and model.
 code_models = CodeModels()
 

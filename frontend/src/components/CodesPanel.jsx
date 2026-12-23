@@ -7,7 +7,7 @@ import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import { codeName, codeTitle } from '../utils/codeName'
 
-const TONES = { good: '#3fb950', warn: '#d29922', bad: '#ff7b72', none: '#8b949e' }
+const TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
 
 function Badge({ tone, title, children }) {
   const colour = TONES[tone]
@@ -34,7 +34,7 @@ export default function CodesPanel({ selectedIid, onSelectIid }) {
           <div className={pageStyles.sectionLead}>
             What each interrogator code is hearing and how much of it is understood. A code has no place of its own:
             its radars, listed below, do. Click a code to inspect its timing. Codes with no radar yet are folded
-            below the table unless selected, marked or being searched.
+            below the table unless selected or being searched.
           </div>
         </div>
         {codes && (
@@ -65,13 +65,12 @@ export default function CodesPanel({ selectedIid, onSelectIid }) {
                 <th title="Each found radar's sync, by its number; a code with no found radar has nothing to sync to">Sync</th>
                 <th title="Where the radar search stands on this code. Hover a cell for its bursts and last search">Search</th>
                 <th title="The latest usable site fit of any radar on this code">Last fit</th>
-                <th>Mark</th>
               </tr>
             </thead>
             <tbody>
               {rows.map(code => {
                 const pins = describePins(code)
-                const syncs = describeRadarSyncs(code, radars ?? [])
+                const syncs = describeRadarSyncs(code, radars)
                 const searchState = describeSearch(code, search, now)
                 // Every code can be chosen. Until 15 Dec 2026 a code without a live timing state of
                 // its own was greyed out here.
@@ -102,9 +101,6 @@ export default function CodesPanel({ selectedIid, onSelectIid }) {
                     <td title={searchState.title} style={{ color: TONES[searchState.tone], whiteSpace: 'nowrap' }}>{searchState.text}</td>
                     <td title={code.last_fit ? new Date(code.last_fit * 1000).toLocaleString() : undefined}>
                       {code.last_fit ? formatAgo(code.last_fit, now) : '—'}
-                    </td>
-                    <td style={{ color: code.unresolvable_reason ? TONES.bad : TONES.none }}>
-                      {code.unresolvable_reason ? `Unresolvable: ${code.unresolvable_reason}` : '—'}
                     </td>
                   </tr>
                 )

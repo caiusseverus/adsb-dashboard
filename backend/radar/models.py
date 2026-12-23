@@ -112,9 +112,6 @@ class PinnedPeriod:
 class RadarIID:
     """Persistent model for one interrogator identifier (IID)."""
     iid: int
-    # Localisation control state: auto search, operator-locked position, or
-    # operator-locked unresolvable.
-    resolution_mode: str = "auto"
     # Reinforced long-term classification: UNKNOWN, INSUFFICIENT_DATA, SINGLE_RADAR,
     # LIKELY_SINGLE, MULTI_RADAR, CHECK_MULTI
     status: str = "UNKNOWN"
@@ -161,10 +158,6 @@ class RadarIID:
     manual_lon: Optional[float] = None
     manual_note: Optional[str] = None
     manual_updated_ts: Optional[float] = None
-
-    # Operator-supplied reason for suppressing localisation attempts.
-    unresolvable_reason: Optional[str] = None
-    unresolvable_updated_ts: Optional[float] = None
 
     # All accumulated SweepFrames for this IID (runtime only, rebuilt each FM pass)
     sweep_frames: list["SweepFrame"] = field(default_factory=list)
