@@ -218,6 +218,10 @@ _MLAT_PEER_WINDOW     = 4.0   # max age difference (s) of another network's fix 
 _MLAT_PEER_MIN        = 2     # other networks needed: with one, a difference has no clear owner
 _MLAT_PEER_TRACK_S    = (4.0, 20.0)  # fix spacing (s) used for another network's own velocity
 _MLAT_PEER_MIN_SPEED  = 50 / 3600  # nm/s; below this the direction of travel is unclear
+_MLAT_DELAY_OFFSETS   = 10    # comparisons on one aircraft before its delay counts for the network
+_MLAT_DELAY_AIRCRAFT  = (3, 30)  # aircraft needed to know a network's delay, and the most recent ones kept
+_MLAT_DELAY_RANGE_S   = (2.0, 15.0)  # smaller delays are noise and are left; no more than the larger is taken off
+_MLAT_DELAY_KEEP_S    = 1.0   # a delay already corrected stays so down to this, rather than come and go
 _MLAT_FUSION_WINDOW   = 4.0   # max fix age (s) for inclusion in weighted fusion
 
 # ADS-B position reliability constants (mirrors readsb track.c pos_reliable)
@@ -695,6 +699,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
                 "spike_detail": dict(ac.mlat_spike_counts.get(src, {})),
                 # Against the other networks, this one left out.
                 **dict(zip(("delay_s", "median_residual"), _peer_score(ac.mlat_peer_offsets.get(src, ())))),
+                "delay_removed_s": round(ac.mlat_fix_delays.get(src, 0.0), 2),
             }
             for src, buf in ac.mlat_fixes.items()
         }
@@ -1006,7 +1011,8 @@ def _compute_cross_source_residuals(ac: "Aircraft", source: str, lat: float, lon
     for src, buf in ac.mlat_fixes.items():
         if src == source or not buf:
             continue
-        other = buf[-1]
+        # A late network's fix belongs beside what the others had then, not their latest.
+        other = min(buf, key=lambda fix: abs(now - fix.ts))
         if abs(now - other.ts) > _MLAT_ALIGN_WINDOW:
             continue   # too stale for a meaningful comparison
         residual_nm = _haversine_nm(lat, lon, other.lat, other.lon)
@@ -1041,11 +1047,14 @@ def _record_peer_residual(ac: "Aircraft", source: str, lat: float, lon: float, n
     """Compare one network's fix with the others, leaving itself out.
 
     The reference is the median of the other networks' tracks at the time of
-    this fix. Only the network that made the fix is charged with the offset,
-    kept as (nm ahead, nm to the right, speed in nm/s) of the others' track.
+    this fix. All times here are arrivals, so the whole delay is measured and
+    not what is left once it is corrected. Only the network that made the fix
+    is charged with the offset, kept as (nm ahead, nm to the right, speed in
+    nm/s) of the others' track.
     """
     peers = [track for src, buf in ac.mlat_fixes.items()
-             if src != source and buf and (track := _track_at(buf, now)) is not None]
+             if src != source and buf
+             and (track := _track_at(buf, now - ac.mlat_fix_delays.get(src, 0.0))) is not None]
     if len(peers) < _MLAT_PEER_MIN:
         return
     nm_lon = 60 * math.cos(math.radians(lat))
@@ -1067,7 +1076,7 @@ def _record_peer_residual(ac: "Aircraft", source: str, lat: float, lon: float, n
 def _peer_score(offsets) -> tuple[float | None, float | None]:
     """Split a network's offsets into (delay in s, remaining distance in nm).
 
-    Fixes carry no measurement time, only their arrival. A network that
+    Offsets are taken by arrival, as fixes carry no measurement time. A network that
     delivers late therefore trails the others by a steady number of seconds.
     That lag is its delay; what is left after removing it is position error.
     """
@@ -1077,6 +1086,39 @@ def _peer_score(offsets) -> tuple[float | None, float | None]:
     delay = statistics.median(-ahead / speed for ahead, _, speed in offsets)
     distance = statistics.median(math.hypot(ahead + delay * speed, right) for ahead, right, speed in offsets)
     return round(delay, 2), round(distance, 3)
+
+
+class _MlatDelays:
+    """How far each network's fixes arrive behind the others', learned from the aircraft they share."""
+
+    def __init__(self):
+        self._seen: dict[str, OrderedDict[str, float]] = {}
+        self._delay: dict[str, float] = {}
+
+    def learn(self, source: str, icao: str, delay: float) -> None:
+        seen = self._seen.setdefault(source, OrderedDict())
+        seen[icao] = delay
+        seen.move_to_end(icao)
+        fewest, most = _MLAT_DELAY_AIRCRAFT
+        if len(seen) > most:
+            seen.popitem(last=False)
+        if len(seen) >= fewest:
+            least, largest = _MLAT_DELAY_RANGE_S
+            if self.of(source):
+                least = _MLAT_DELAY_KEEP_S
+            middle = statistics.median(seen.values())
+            self._delay[source] = min(middle, largest) if middle >= least else 0.0
+
+    def of(self, source: str) -> float:
+        """Seconds to take off the arrival time of this network's fixes."""
+        return self._delay.get(source, 0.0)
+
+    def clear(self) -> None:
+        self._seen.clear()
+        self._delay.clear()
+
+
+_mlat_delays = _MlatDelays()
 
 
 def _update_quality_score(ac: "Aircraft", source: str) -> None:
@@ -1137,8 +1179,24 @@ def _select_output_position(
     return None
 
 
-def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: float) -> bool:
+def _retime_mlat_source(ac: "Aircraft", source: str, delay: float) -> None:
+    """Move a network's earlier fixes along when what is known of its delay changes."""
+    shift = ac.mlat_fix_delays.get(source, 0.0) - delay
+    ac.mlat_fix_delays[source] = delay
+    if not shift or source not in ac.mlat_last_fix_ts:
+        return
+    buf = ac.mlat_fixes[source]
+    ac.mlat_fixes[source] = deque((fix._replace(ts=fix.ts + shift) for fix in buf), maxlen=buf.maxlen)
+    ac.mlat_last_fix_ts[source] += shift
+    if ac.mlat_source == source and abs(shift) >= _MLAT_DELAY_KEEP_S:
+        ac.kalman_state = None   # it followed this network in the old time
+
+
+def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, arrived: float) -> bool:
     """Buffer an MLAT fix, run spike detection, and write position.
+
+    The fix is taken to be from its arrival less the network's known delay, so
+    one that comes late neither pulls the position back nor passes for fresh.
 
     Return whether the fix can anchor subsequent MLAT CPR decoding.
     A usable fix may still yield to a fresh ADS-B position for display.
@@ -1150,9 +1208,13 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
         ac.mlat_fix_counts[source]     = 0
         ac.mlat_quality_scores[source] = 1.0
 
+    delay    = _mlat_delays.of(source)
+    _retime_mlat_source(ac, source, delay)
     buf      = ac.mlat_fixes[source]
     prev_ts  = ac.mlat_last_fix_ts.get(source)
-    if now == prev_ts:
+    now      = arrived - delay
+    # Not exactly equal: the earlier time may have been moved with the delay.
+    if prev_ts is not None and abs(now - prev_ts) < 0.001:
         return False
     is_spike = False
 
@@ -1194,7 +1256,10 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
     # leave-one-out offset feeds the scorecard. Both run in every fusion mode.
     if not is_spike:
         _compute_cross_source_residuals(ac, source, lat, lon, now)
-        _record_peer_residual(ac, source, lat, lon, now)
+        _record_peer_residual(ac, source, lat, lon, arrived)
+        offsets = ac.mlat_peer_offsets.get(source, ())
+        if len(offsets) >= _MLAT_DELAY_OFFSETS:
+            _mlat_delays.learn(source, ac.icao, _peer_score(offsets)[0])
     _update_quality_score(ac, source)
 
     # Evict sources that have been silent for too long to prevent dict growth
@@ -1206,6 +1271,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
         ac.mlat_fix_counts.pop(s, None)
         ac.mlat_quality_scores.pop(s, None)
         ac.mlat_last_fix_ts.pop(s, None)
+        ac.mlat_fix_delays.pop(s, None)
         ac.mlat_residuals.pop(s, None)
         ac.mlat_peer_offsets.pop(s, None)
         for key in list(ac._cpr_pairs):
@@ -1477,6 +1543,7 @@ class Aircraft:
     mlat_quality_scores: dict = field(default_factory=dict)
     # source → float — timestamp of most recent fix (for stale eviction)
     mlat_last_fix_ts:    dict = field(default_factory=dict)
+    mlat_fix_delays:     dict = field(default_factory=dict)  # seconds taken off the arrival of that fix
     # source → deque[float] — rolling inter-network position residuals in nm (Phase B)
     mlat_residuals:      dict = field(default_factory=dict)
     # source → deque[(ahead nm, right nm, speed nm/s)] — offset from the other networks' median track
