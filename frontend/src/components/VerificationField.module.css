@@ -57,3 +57,8 @@
   margin-top: 0.45rem;
   text-align: center;
 }
+
+.layers[data-simple] canvas {
+  touch-action: auto;
+  cursor: default;
+}

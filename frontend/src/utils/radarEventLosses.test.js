@@ -27,7 +27,7 @@ test('the radar page polls status once, above the per-IID workspace', () => {
   const root = page.slice(page.indexOf('export default function RadarPage('))
   assert.match(root, /useRadarStatus\(\)/)
   assert.match(root, /<EventLossNotice losses=\{eventLosses\} \/>/)
-  assert.match(root, /receiverPosition=\{receiverPosition\}/)
+  assert.match(root, /receiver=\{receiverPosition\}/)
 })
 
 test('says why radar is off, and nothing while it is on', () => {

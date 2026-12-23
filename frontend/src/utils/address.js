@@ -71,7 +71,23 @@ function show(next) {
   for (const listener of listeners) listener()
 }
 
+let question = null
+
+/** Asks this before the page is left, while something on it is unsaved. Returns a function that stops asking. */
+export function askBeforeLeaving(text) {
+  const hold = event => event.preventDefault()
+  question = text
+  window.addEventListener('beforeunload', hold)
+  return () => {
+    question = null
+    window.removeEventListener('beforeunload', hold)
+  }
+}
+
+const mayGo = next => !question || next.page === address().page || window.confirm(question)
+
 function write(next, step) {
+  if (!mayGo(next)) return
   const from = formatAddress(address())
   const hash = formatAddress(next)
   if (hash === from) return
@@ -84,7 +100,9 @@ function write(next, step) {
 
 function follow() {
   const next = parseAddress(window.location.hash)
-  if (formatAddress(next) !== formatAddress(address())) show(next)
+  if (formatAddress(next) === formatAddress(address())) return
+  if (mayGo(next)) show(next)
+  else window.history.pushState(null, '', formatAddress(address()))
 }
 
 export function subscribe(listener) {
@@ -134,9 +152,18 @@ export function openAircraft(icao, visit = null) {
   changeAddress({ icao, visit }, !address().params.has('icao'))
 }
 
-export function closeAircraft() {
+export const closeAircraft = () => close({ icao: null, visit: null })
+
+/** Opens a radar on the radar page, showing every code if `anyCode`. */
+export function openRadar(id, anyCode = false) {
+  changeAddress({ radar: id, timing: null, ...(anyCode && { code: null }) }, !address().params.has('radar'))
+}
+
+export const closeRadar = () => close({ radar: null, timing: null })
+
+function close(changes) {
   const { page, params } = address()
-  const next = { page, params: withChanges(params, { icao: null, visit: null }) }
+  const next = { page, params: withChanges(params, changes) }
   // Opened from this same view: go back to it, so that Back does not need a second press.
   if (window.history.state?.from === formatAddress(next)) window.history.back()
   else write(next, false)

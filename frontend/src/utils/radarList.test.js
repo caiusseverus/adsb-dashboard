@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
+import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -16,24 +16,15 @@ test('formats distances and ages', () => {
 })
 
 test('says whether a pin agrees, disagrees or is missing', () => {
-  assert.deepEqual(describePin({ pin: null }), { text: 'No pin', tone: 'none', note: null, measure: 'No pin' })
-  assert.deepEqual(
-    describePin({ pin: { note: 'Rouen', distance_km: 0.2, agrees: true } }),
-    { text: 'Rouen, 200 m from pin', tone: 'good', note: 'Rouen', measure: '200 m from pin' },
-  )
-  assert.deepEqual(
-    describePin({ pin: { note: null, distance_km: 7.4, agrees: false } }),
-    { text: '7.4 km from pin', tone: 'warn', note: null, measure: '7.4 km from pin' },
-  )
-  assert.deepEqual(
-    describePin({ pin: { note: null, distance_km: 1.9, agrees: true, fits_elsewhere: true } }),
-    { text: '1.9 km from pin, fits sit elsewhere', tone: 'warn', note: null, measure: '1.9 km from pin, fits sit elsewhere' },
-  )
+  assert.deepEqual(describePin({ pin: null }), { text: 'None', tone: 'none' })
+  assert.deepEqual(describePin({ pin: { distance_km: 0.2, agrees: true } }), { text: '200 m away', tone: 'good' })
+  assert.deepEqual(describePin({ pin: { distance_km: 7.4, agrees: false } }), { text: '7.4 km away · check', tone: 'warn' })
+  assert.deepEqual(describePin({ pin: { distance_km: 1.9, agrees: true, fits_elsewhere: true } }), { text: '1.9 km away · check', tone: 'warn' })
 })
 
-test('counts radars and the codes they share', () => {
-  const radars = [{ iid: 14, confirmed: true }, { iid: 14, confirmed: true }, { iid: 9, confirmed: false }]
-  assert.equal(countRadars(radars), '2 confirmed on 1 code · 1 tentative')
+test('counts located and possible radars', () => {
+  assert.equal(countRadars([{ confirmed: true }, { confirmed: true }, { confirmed: false }]), '2 radars, 1 possible')
+  assert.equal(countRadars([{ confirmed: true }]), '1 radar')
 })
 
 test('copies of another radar are kept out of the list and counted', () => {
@@ -41,8 +32,8 @@ test('copies of another radar are kept out of the list and counted', () => {
   const copy = { id: 69, iid: 75, number: 1, ghost_of: { id: 12, iid: 74, number: 1 } }
   const { radars, copies } = splitCopies([real, copy])
   assert.deepEqual([radars, copies], [[real], [copy]])
-  assert.equal(countCopies(copies), '1 copy hidden')
-  assert.equal(countCopies([copy, copy]), '2 copies hidden')
+  assert.equal(countCopies(copies), '1 false radar hidden')
+  assert.equal(countCopies([copy, copy]), '2 false radars hidden')
 })
 
 test('reads a position as copied from a map', () => {
@@ -142,7 +133,6 @@ test('reported origin is separate from a newly requested pin or place', () => {
   assert.match(timingReference(pinned).text, /49.00000, 1.00000.*4611686018427387905.*2023-11-14.*differs from the current pin/)
   assert.equal(timingReference({ ...pinned, pin: { lat: 49, lon: 1 } }).mismatch, false)
   assert.equal(timingReference({ ...pinned, pin: null }).mismatch, true)
-  assert.match(pinEditorNote(pinned), /authoritative until edited/)
   assert.equal(timingReference({ ...pinned, sync: null }).source, null)
   const row = { ...pinned, id: 3, confirmed: true, place: { lat: 50, lon: 1, source: 'pin' } }
   const [first] = codeRadars([row], 14)
@@ -156,9 +146,9 @@ test('reported origin is separate from a newly requested pin or place', () => {
 
 test('distance and bearing from the receiver', () => {
   const receiver = { lat: 52, lon: 0 }
-  assert.equal(fromReceiver(receiver, 53, 0).text, '111 km at 0° (N) from the receiver')
-  assert.equal(fromReceiver(receiver, 52, 0.1).text, '6.8 km at 90° (E) from the receiver')
-  assert.equal(fromReceiver(receiver, 51.5, -0.8).text, '78 km at 225° (SW) from the receiver')
+  assert.equal(fromReceiver(receiver, 53, 0).short, '111 km N')
+  assert.equal(fromReceiver(receiver, 52, 0.1).short, '6.8 km E')
+  assert.equal(fromReceiver(receiver, 51.5, -0.8).short, '78 km SW')
   assert.equal(fromReceiver(null, 53, 0), null)
   assert.equal(fromReceiver(receiver, null, 0), null)
 })

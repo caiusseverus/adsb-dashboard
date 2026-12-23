@@ -21,7 +21,7 @@ test('a radar has one of five sync states, with why it is not locked', () => {
 
 test('no part of the radar page has words of its own for the sync state', () => {
   for (const file of ['codesTable.js', 'radarOverview.js', 'radarList.js', 'radarConfidence.js', '../components/CodesPanel.jsx', '../components/PositionVerification.jsx',
-    '../components/RadarTimingWorkspace.jsx', '../components/RadarDetail.jsx', '../pages/RadarPage.jsx']) {
+    '../components/RadarTimingWorkspace.jsx', '../components/RadarDiagnostics.jsx', '../components/RadarPanel.jsx', '../components/RadarTable.jsx', '../pages/RadarPage.jsx']) {
     const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '')
     assert.doesNotMatch(code, /'(Synced|Holdover|Not synced|Usable|Not usable|Tracking|Not followed)'|not usable'|radars synced|usable model/, file)
   }

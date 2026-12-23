@@ -1,13 +1,12 @@
 import RadarPositionComparison from './RadarPositionComparison'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
 import { describePlace, describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import { describeRotation } from '../utils/rotation'
-import { describeEvent, formatEventTime } from '../utils/radarHistory'
-import { useRadarHistory } from '../hooks/useRadarEvents'
+import { useRadarDetail } from '../hooks/useRadarDetail'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
@@ -15,70 +14,12 @@ import { rollingPlacePoints, rollingPlaceBreaks, rollingPlaceTrail } from '../ut
 import { radarSignedOffsets } from '../utils/radarSignedOffsets'
 import { confidenceRows } from '../utils/radarConfidence'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const AGREE_KM = 5
 const INK = { text: '#c9d1d9', muted: '#8b949e', grid: '#21262d', axis: '#30363d', surface: '#0d131a' }
 const FIT = '#bc8cff'
 const PLACE = '#f0883e'
-const READ_TIMEOUT_MS = 20_000 // a stalled read fails, so the next poll can try again
-
-// Reads one radar's detail, and again whenever refreshKey changes (each list poll). A refresh
-// never cancels a read still under way, or a slow read would never finish: it is skipped. Only
-// another radar or closing the panel cancels.
-function useRadarDetail(radarId, refreshKey) {
-  // loadedAt: when the detail shown was read, so a failed refresh can say how old it is.
-  const [state, setState] = useState({ detail: null, failed: false, loadedAt: null })
-  const controllerRef = useRef(null)
-  const inflightRef = useRef(false)
-  useEffect(() => {
-    const controller = new AbortController()
-    controllerRef.current = controller
-    inflightRef.current = false
-    return () => controller.abort()
-  }, [radarId])
-  useEffect(() => {
-    const controller = controllerRef.current
-    if (!controller || controller.signal.aborted || inflightRef.current) return
-    inflightRef.current = true
-    fetch(`${API_BASE}/api/radar/tracks/${radarId}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(READ_TIMEOUT_MS)]) })
-      .then(response => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.json()
-      })
-      .then(detail => setState({ detail, failed: false, loadedAt: Date.now() }))
-      .catch(() => {
-        if (!controller.signal.aborted) setState(previous => ({ ...previous, failed: true }))
-      })
-      .finally(() => {
-        if (controllerRef.current === controller) inflightRef.current = false
-      })
-  }, [radarId, refreshKey])
-  return state
-}
 
 const CONFIDENCE_TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
-
-// This radar's own entries in the change history, newest first.
-function RadarHistoryList({ radarId }) {
-  const { events, failed } = useRadarHistory(radarId)
-  const now = Date.now() / 1000
-  return (
-    <div className={styles.history}>
-      <strong>History</strong>
-      {failed && !events && <span className={styles.detailMuted}> · could not be read</span>}
-      {events && events.length === 0 && <span className={styles.detailMuted}> · no changes recorded for this radar yet</span>}
-      {events && events.length > 0 && (
-        <ul>
-          {events.map(event => (
-            <li key={event.id}>
-              <span className={styles.detailMuted}>{formatEventTime(event.ts, now)}</span> {describeEvent(event)}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
 
 function timeLabel(ts, spanS) {
   const date = new Date(ts * 1000)
@@ -321,11 +262,12 @@ function Fingerprint({ fp, now }) {
   )
 }
 
-// from: its distance and bearing from the receiver (fromReceiver), or null.
-export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, from = null }) {
-  const { detail: read, failed, loadedAt } = useRadarDetail(radarId, refreshKey)
+/** The figures behind one radar's place and timing, for debug mode. RadarPanel is what everyone sees. */
+export default function RadarDiagnostics({ radarId }) {
+  const { radars } = useRadarTracks()
+  const { detail: read, failed, loadedAt } = useRadarDetail(radarId, radars)
   // The detail is read a little after the list; its sync comes from the list, so that both show one state.
-  const listed = useRadarTracks().radars?.find(radar => radar.id === radarId)
+  const listed = radars?.find(radar => radar.id === radarId)
   const detail = read && listed ? { ...read, sync: listed.sync } : read
   if (failed && !detail) {
     return <div className={styles.error} role="status">This radar's detail could not be loaded. It is tried again when the list of radars next refreshes.</div>
@@ -352,16 +294,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
             {' '}· {detail.ghost_of ? `copy of ${radarLabel(detail.ghost_of)}` : detail.confirmed ? 'confirmed' : 'tentative'}
-            {from ? ` · ${from.text}` : ''}
           </span>
-        </div>
-        <div className={styles.editorButtons}>
-          {onEditPin && (
-            <button type="button" className={pageStyles.actionButton} onClick={onEditPin} title="Place the pin on the satellite map">
-              {detail.pin ? 'Edit pin' : 'Set pin'}
-            </button>
-          )}
-          <button type="button" className={pageStyles.actionButton} onClick={onClose}>Close</button>
         </div>
       </div>
       {failed && (
@@ -466,7 +399,6 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
         find it, or its fit was refused; the page cannot tell which. The pulse figures come from the bursts that fit
         this radar's period and no other, in the latest search.
       </p>
-      <RadarHistoryList radarId={radarId} />
     </section>
   )
 }

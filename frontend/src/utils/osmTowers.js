@@ -100,18 +100,18 @@ export function countFeatures(features) {
 // The line beside the button when there is nothing to list by kind, or a note
 // that the answer was cut short; empty when the key says it all.
 export function summariseFeatures(features, truncated) {
-  if (features.length === 0) return 'No towers or radar tags in view'
-  return truncated ? `First ${MAX_FEATURES} only; zoom in for all` : ''
+  if (features.length === 0) return 'None found here'
+  return truncated ? `First ${MAX_FEATURES} shown. Zoom in for more.` : ''
 }
 
 // Each kind's mark, as SVG: outlined so it shows on imagery and on the dark map.
 // The same shapes are drawn in the key beside the button.
 const OUTLINE = '#0d131a'
 export const OSM_MARKS = {
-  radar: { label: 'radar-tagged', size: 14, svg: `<path d="M7 0.8 13.2 7 7 13.2 0.8 7Z" fill="#f0b429" stroke="${OUTLINE}" stroke-width="1.5"/>` },
-  tower: { label: 'other towers', size: 14, svg: `<path d="M7 1 13.2 12.6H0.8Z" fill="#ffffff" stroke="${OUTLINE}" stroke-width="1.5"/>` },
+  radar: { label: 'radars', size: 14, svg: `<path d="M7 0.8 13.2 7 7 13.2 0.8 7Z" fill="#f0b429" stroke="${OUTLINE}" stroke-width="1.5"/>` },
+  tower: { label: 'towers', size: 14, svg: `<path d="M7 1 13.2 12.6H0.8Z" fill="#ffffff" stroke="${OUTLINE}" stroke-width="1.5"/>` },
   named: {
-    label: 'named radar only', size: 16,
+    label: 'named "radar"', size: 16,
     svg: `<circle cx="8" cy="8" r="5.5" fill="none" stroke="${OUTLINE}" stroke-width="4.5"/><circle cx="8" cy="8" r="5.5" fill="none" stroke="#ff5fd2" stroke-width="2.5"/>`,
   },
 }

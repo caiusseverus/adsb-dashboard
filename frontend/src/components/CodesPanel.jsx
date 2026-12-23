@@ -2,12 +2,12 @@ import { useState } from 'react'
 import RadarFitScheduling from './RadarFitScheduling'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, splitCodes } from '../utils/codesTable'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, searchWord, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
-import { codeName, codeTitle } from '../utils/codeName'
-
-const TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
+import styles from './CodesPanel.module.css'
+import { TONES } from './RadarTable'
+import { codeName } from '../utils/codeName'
 
 function Badge({ tone, title, children }) {
   const colour = TONES[tone]
@@ -18,90 +18,63 @@ function Badge({ tone, title, children }) {
   )
 }
 
-export default function CodesPanel({ selectedIid, onSelectIid }) {
+/** The codes heard. Choosing one shows only its radars in the list and on the map. */
+export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false }) {
   const { codes, search, fitScheduling, failed } = useRadarCodes()
   const { radars } = useRadarTracks()
   const [showFolded, setShowFolded] = useState(false)
   const { shown, folded } = splitCodes(codes, selectedIid)
   const rows = showFolded ? codes : shown
-  const pace = describePace(search)
+  const pace = debugMode && describePace(search)
   const now = Date.now() / 1000
   return (
-    <section className={pageStyles.card} data-panel="codes">
+    <section className={pageStyles.card} data-panel="codes" aria-labelledby="radar-codes-title">
       <div className={pageStyles.cardHeader}>
-        <div>
-          <div className={pageStyles.cardTitle}>Codes</div>
-          <div className={pageStyles.sectionLead}>
-            What each interrogator code is hearing and how much of it is understood. A code has no place of its own:
-            its radars, listed below, do. Click a code to inspect its timing. Codes with no radar yet are folded
-            below the table unless selected or being searched.
-          </div>
-        </div>
-        {codes && (
-          <span className={pageStyles.cardSub} title={search?.fit_as_soon_as_eligible === true
-            ? 'Worker last reported bypassing fit pacing; it still waits for eligible fresh input'
-            : 'The radar search idles between pieces of work in step with how busy the machine is'}>
-            {codes.length} code{codes.length === 1 ? '' : 's'}{pace ? ` · ${pace}` : ''}
-          </span>
-        )}
+        <h2 id="radar-codes-title" className={pageStyles.cardTitle}>Codes</h2>
+        {codes && <span className={pageStyles.cardSub}>{codes.length} code{codes.length === 1 ? '' : 's'}{pace ? ` · ${pace}` : ''}</span>}
       </div>
       <RadarFitScheduling setting={fitScheduling} search={search} failed={failed} />
-      {failed && <div className={pageStyles.empty} role="status">The codes could not be loaded. Trying again every 30 seconds.</div>}
+      {failed && <div className={pageStyles.empty} role="status">Could not load codes. Retrying.</div>}
       {codes == null ? (
         !failed && <div className={pageStyles.empty}>Loading…</div>
       ) : codes.length === 0 ? (
-        <div className={pageStyles.empty}>Accumulating DF11 data…</div>
+        <div className={pageStyles.empty}>No codes heard yet.</div>
       ) : (
-        <div className={pageStyles.tableWrap}>
+        <div className={styles.wrap} data-debug={debugMode || undefined}>
           <table className={pageStyles.table}>
             <thead>
               <tr>
                 <th>Code</th>
-                <th title="DF11 replies per minute, over the last 5 minutes">Replies/min</th>
-                <th title="Aircraft that replied to this code in the last 5 minutes">Aircraft</th>
-                <th title="Radars on this code: found means confirmed by three or more site fits">Radars</th>
-                <th title="Each found radar's time between interrogations, from the latest period search">Pulse spacing</th>
-                <th title="Radars whose pin is within 5 km of their fitted place">Pins agree</th>
-                <th title="Each found radar's sync, by its number; a code with no found radar has nothing to sync to">Sync</th>
-                <th title="Where the radar search stands on this code. Hover a cell for its bursts and last search">Search</th>
-                <th title="The latest usable site fit of any radar on this code">Last fit</th>
+                <th className={styles.rate}>Replies/min</th>
+                <th>Aircraft</th>
+                <th>Radars</th>
+                <th>Sync</th>
+                <th className={styles.search}>Search</th>
+                <th className={styles.located}>Last located</th>
+                {debugMode && <><th>Pulse spacing</th><th>Pins agree</th></>}
               </tr>
             </thead>
             <tbody>
               {rows.map(code => {
                 const pins = describePins(code)
-                const syncs = describeRadarSyncs(code, radars)
                 const searchState = describeSearch(code, search, now)
-                // Every code can be chosen. Until 15 Dec 2026 a code without a live timing state of
-                // its own was greyed out here.
+                const chosen = code.iid === selectedIid
+                // The whole row can be clicked; its button does the same for the keyboard.
                 return (
-                  <tr
-                    key={code.iid}
-                    className={code.iid === selectedIid ? pageStyles.rowSelected : pageStyles.row}
-                    onClick={() => onSelectIid(code.iid)}
-                    tabIndex={0}
-                    aria-current={code.iid === selectedIid ? 'true' : undefined}
-                    onKeyDown={event => {
-                      if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-                      event.preventDefault()
-                      onSelectIid(code.iid)
-                    }}
-                  >
-                    <td className={pageStyles.monoCell} title={codeTitle(code.iid)}>{codeName(code.iid)}</td>
-                    <td className={pageStyles.monoCell}>{formatRate(code.replies_per_min)}</td>
-                    <td className={pageStyles.monoCell}>{code.aircraft}</td>
+                  <tr key={code.iid} className={chosen ? pageStyles.rowSelected : pageStyles.row} onClick={() => onSelectIid(code.iid)}>
+                    <td><button type="button" className={pageStyles.rowButton} aria-current={chosen ? 'true' : undefined}
+                      aria-label={`Show the radars on code ${codeName(code.iid)}`}>{codeName(code.iid)}</button></td>
+                    <td className={styles.rate}>{formatRate(code.replies_per_min)}</td>
+                    <td>{code.aircraft}</td>
                     <td>{describeRadars(code)}</td>
-                    <td className={pageStyles.monoCell}>{describeSpacings(code)}</td>
-                    <td style={{ color: TONES[pins.tone] }}>{pins.text}</td>
-                    <td>
-                      <span style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
-                        {syncs.map(sync => <Badge key={sync.key} tone={sync.tone} title={sync.title}>{sync.label}</Badge>)}
+                    <td className={styles.syncs}>
+                      <span>
+                        {describeRadarSyncs(code, radars).map(sync => <Badge key={sync.key} tone={sync.tone} title={debugMode ? sync.title : undefined}>{sync.label}</Badge>)}
                       </span>
                     </td>
-                    <td title={searchState.title} style={{ color: TONES[searchState.tone], whiteSpace: 'nowrap' }}>{searchState.text}</td>
-                    <td title={code.last_fit ? new Date(code.last_fit * 1000).toLocaleString() : undefined}>
-                      {code.last_fit ? formatAgo(code.last_fit, now) : '—'}
-                    </td>
+                    <td className={styles.search} title={debugMode ? searchState.title : undefined}>{debugMode ? searchState.text : searchWord(code)}</td>
+                    <td className={styles.located}>{code.last_fit ? formatAgo(code.last_fit, now) : '—'}</td>
+                    {debugMode && <><td>{describeSpacings(code)}</td><td style={{ color: TONES[pins.tone] }}>{pins.text}</td></>}
                   </tr>
                 )
               })}

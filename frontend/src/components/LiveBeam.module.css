@@ -1,0 +1,142 @@
+.live {
+  margin: 0.75rem 0 1rem;
+}
+
+.verdict {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.bar {
+  display: flex;
+  gap: 3px;
+}
+
+.bar i {
+  width: 1.4rem;
+  height: 0.45rem;
+  border-radius: 2px;
+  background: var(--border-control);
+}
+
+.bar i[data-on] {
+  background: currentColor;
+}
+
+/* The details below stay in reach on a low screen. */
+.field {
+  position: relative;
+  max-width: min(100%, 60vh);
+  margin: 0 auto;
+}
+
+.problem {
+  position: absolute;
+  inset: auto 0 12%;
+  margin: 0 auto;
+  width: fit-content;
+  max-width: 80%;
+  padding: 0.4rem 0.75rem;
+  border-radius: 6px;
+  background: #0b0f15e6;
+  color: var(--radar-text);
+  text-align: center;
+}
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.2rem 1rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+  color: var(--radar-text-secondary);
+  font-size: 0.8rem;
+}
+
+.key i {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.15rem;
+  border-radius: 50%;
+  background: #a3b0c0;
+}
+
+.key .receiver {
+  background: #58a6ff;
+}
+
+.key .other {
+  background: #a3b0c0;
+}
+
+.checks {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checks li {
+  display: grid;
+  grid-template-columns: 1rem 4.5rem minmax(0, 1fr);
+  gap: 0.4rem;
+}
+
+.checks li > span:last-child {
+  color: var(--radar-text-secondary);
+}
+
+.note {
+  margin: 0 0 0.9rem;
+  color: var(--radar-text-secondary);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.key .beyond {
+  border: 2px solid var(--radar-text-secondary);
+  background: none;
+}
+
+.radars {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.radars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5.5rem 5.5rem;
+  gap: 0.5rem;
+  align-items: center;
+  border-top: 1px solid var(--radar-border);
+}
+
+.radars button {
+  padding: 0.6rem 0;
+  border: 0;
+  background: none;
+  color: var(--radar-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.radars button strong {
+  color: var(--accent);
+}
+
+.radars i {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  margin-right: 0.25rem;
+  border-radius: 50%;
+}

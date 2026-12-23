@@ -94,3 +94,41 @@ export function verificationWindow({ rows, revisions, start, nowUs, trailUs, foc
   }
   return { events, summary, singleListed: singleListed && summary.length > 0 }
 }
+
+// Whether a reply is taken for this radar's: its beam is the nearest one, and near enough.
+export function answersTo(reply, radarId) {
+  return reply.candidates[0]?.radar.id === radarId
+}
+
+// One radar's share of assessed replies: how many aircraft answered it, and how much of the traffic.
+export function liveCounts(replies, radarId) {
+  const compared = replies.filter(reply => reply.status !== 'unassessed')
+  const mine = compared.filter(reply => answersTo(reply, radarId))
+  return {
+    aircraft: new Set(mine.map(reply => reply.icao).filter(Boolean)).size,
+    others: replies.length - mine.length,
+    compared: compared.length,
+    share: compared.length ? mine.length / compared.length : null,
+  }
+}
+
+// How many aircraft answered each radar, by id, and how many answered more than one.
+// Twice at least: a single reply to something else can fall in a beam by chance.
+export function aircraftByRadar(replies) {
+  const answered = new Map()
+  for (const { icao, candidates } of replies) {
+    const id = candidates[0]?.radar.id
+    if (!icao || id == null) continue
+    if (!answered.has(icao)) answered.set(icao, new Map())
+    const times = answered.get(icao)
+    times.set(id, (times.get(id) ?? 0) + 1)
+  }
+  const aircraft = new Map()
+  let several = 0
+  for (const times of answered.values()) {
+    const ids = [...times.keys()].filter(id => times.get(id) > 1)
+    for (const id of ids) aircraft.set(id, (aircraft.get(id) ?? 0) + 1)
+    if (ids.length > 1) several++
+  }
+  return { aircraft, several }
+}
