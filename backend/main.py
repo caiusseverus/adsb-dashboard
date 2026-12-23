@@ -18,7 +18,7 @@ import queue
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,6 +41,7 @@ import readsb_stats
 from collections import deque as _deque
 from db import stats_db
 from track_store import TrackStore
+from utils import utc_today
 from event_recorder import EventRecorder
 from history import router as history_router
 from aircraft import router as aircraft_router
@@ -1063,20 +1064,22 @@ async def _save_locate_checks() -> None:
 async def _db_writer_cycle(last_day: str) -> str:
     """One minute's persistence. Returns the day whose rollup is done."""
     global _last_wal_checkpoint
-    today = date.today().isoformat()
-    if today != last_day:
-        # The day is only marked done once its rollup has committed, so a failed
-        # rollup is retried next cycle (rollup_yesterday replaces, so it is safe to repeat).
-        if await _db_step("rollup", stats_db.rollup_yesterday):
-            await _db_step("prune", stats_db.prune)
-            notifications.reset_daily()
-            last_day = today
+    # Read before the snapshot: once the UTC day has changed, the snapshot is sure to
+    # hold the last minute of the day before.
+    today = utc_today().isoformat()
     snapshot = state.get_snapshot()
     # Filter out ghost aircraft (bogus CRC decodes) before persisting
     if config.GHOST_FILTER_MSGS > 0:
         credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
         snapshot = {**snapshot, "aircraft": credible}
-    await _db_step("minute", stats_db.write_minute, snapshot)
+    minute_saved = await _db_step("minute", stats_db.write_minute, snapshot)
+    if today != last_day and minute_saved:
+        # A day is rolled up only after its last minute is saved, and marked done only
+        # once the rollup has committed; until then every cycle tries again.
+        if await _db_step("rollup", stats_db.rollup_missed_days):
+            await _db_step("prune", stats_db.prune)
+            notifications.reset_daily()
+            last_day = today
     await _db_step("receiver_minutes", _write_receiver_minutes)
     await _save_locate_checks()
 
@@ -1123,7 +1126,7 @@ async def _db_writer() -> None:
     Supervised: no database or snapshot failure ends the loop; each is recorded in
     _db_writer_health and the work is retried on the next 60 s cycle.
     """
-    last_day = date.today().isoformat()
+    last_day = utc_today().isoformat()
     while True:
         await asyncio.sleep(60)
         try:
@@ -1618,7 +1621,8 @@ async def _memory_guard() -> None:
 async def _seed_startup_state() -> None:
     """Run DB rollups and seed in-memory state from the database at startup."""
     await asyncio.to_thread(enrichment.db.load_or_download)
-    await asyncio.to_thread(stats_db.rollup_missed_days)
+    # A day that cannot be rolled up is logged and tried again later; it must not stop the start.
+    await _db_step("rollup", stats_db.rollup_missed_days)
     await asyncio.to_thread(stats_db.prune)
     await asyncio.to_thread(stats_db.backfill_daily_coverage)
     await asyncio.to_thread(stats_db.backfill_us_mil_years)
@@ -1632,7 +1636,7 @@ async def _seed_startup_state() -> None:
         log.info("Startup visit merge: consolidated %d split visit(s)", merged)
 
     # Seed today's unique-aircraft sets from DB so counts survive restarts
-    today = date.today().isoformat()
+    today = utc_today().isoformat()
     today_data = await asyncio.to_thread(stats_db.query_today_icaos, today)
     state.init_today(today_data["all"], today_data["military"])
 
