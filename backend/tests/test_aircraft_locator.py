@@ -1,15 +1,16 @@
 """The live locator and its routes, fed the worker's batches for a made-up sky."""
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 import config
-from radar.aircraft_locator import FORGET_S, MLAT_LATE_S, AircraftLocator
+from radar.aircraft_locator import AGAIN_S, FORGET_S, MLAT_LATE_S, AircraftLocator
 from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
+from radar.aircraft_solver import Fix
 from radar.locate_api import Mode, get_localise, get_localised_aircraft, set_localise_mode
 
 RX = (51.5, 0.2)
@@ -214,6 +215,85 @@ def test_checks_wait_when_they_cannot_be_saved(locator):
     assert len(saved(locator)) == 1
 
 
+def quiet(locator, seconds):
+    """Nothing more is heard of the aircraft for so long; others are."""
+    locator.core._newest_us += seconds * 1e6
+
+
+def test_a_confirmed_place_is_carried_on_and_then_dropped(locator):
+    core = locator.core
+    assert core.locate(HIDDEN, HEIGHT).basis == "measured"
+    quiet(locator, 60)
+    fix = core.locate(HIDDEN, HEIGHT)
+    assert fix.basis == "carried" and fix.grade == "rough" and 55 < fix.carried_s < 65
+    assert km((fix.lat, fix.lon), SKY[HIDDEN]) < fix.error_km
+    assert core.locate(HIDDEN, HEIGHT, use_past=False).lat is None
+    quiet(locator, 70)
+    assert core.locate(HIDDEN, HEIGHT).lat is None
+    core.prune()
+    assert core.followed() == []
+
+
+def test_an_unconfirmed_place_is_not_carried(locator):
+    core = locator.core
+    core.locate(HIDDEN, HEIGHT)
+    core._past[HIDDEN][-1] = replace(core._past[HIDDEN][-1], confirmed=False)
+    quiet(locator, 60)
+    assert core.locate(HIDDEN, HEIGHT).lat is None
+
+
+def test_a_place_that_rests_on_a_radar_since_moved_is_forgotten(locator, monkeypatch):
+    core = locator.core
+    core.locate(HIDDEN, HEIGHT)
+    quiet(locator, 60)
+    monkeypatch.setattr(core.store, "moved", lambda: {2: core.newest_us})
+    assert core.locate(HIDDEN, HEIGHT).lat is None
+
+
+def test_clearing_and_pausing_forget_earlier_places(locator):
+    locator.cycle()
+    assert HIDDEN in locator.core.followed()
+    locator.set_enabled(False)
+    assert locator.core.followed() == []
+
+
+def test_an_aircraft_gone_quiet_stays_listed_while_carried_on(locator, minutes):
+    locator.cycle()
+    quiet(locator, 60)
+    minutes[0] += 60
+    locator.core.prune()
+    assert HIDDEN not in locator.core.heard()
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["place"]["basis"] == "carried" and row["trail"][-1]["basis"] == "carried"
+    assert [r["reason"] for r in saved(locator) if r["source"] == "none"] == ["carried"]
+
+
+def test_following_ends_when_adsb_starts(locator, monkeypatch):
+    locator.cycle()
+    live = locator._aircraft.get_aircraft_live
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **live(icao), "pos_source": "adsb", "pos_confident": True, "last_pos_age": 1.0})
+    locator.cycle()
+    assert locator.aircraft() == [] and HIDDEN not in locator.core.followed()
+
+
+def test_a_checked_aircraft_is_looked_at_once_more(locator, monkeypatch):
+    import time
+    clock, looked = [time.monotonic()], []
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("radar.aircraft_locator.random.uniform", lambda low, high: low)
+    monkeypatch.setattr(locator, "_check", lambda icao, *_: looked.append(icao))
+    for _ in range(3):
+        locator.cycle()
+        clock[0] += 1
+    assert len(looked) == len(set(looked)) == 2  # each once, then none until its time
+    clock[0] += AGAIN_S[0]
+    locator.cycle()
+    locator.cycle()
+    assert looked[2:] == looked[:2]
+
+
 def test_detail_has_lines_to_draw(locator):
     locator.cycle()
     detail = locator.detail(HIDDEN)
@@ -339,7 +419,7 @@ def test_bursts_the_worker_could_not_sort_reach_the_solver_as_hints(locator, mon
         for b in bursts:
             b.update(usable=False, reason="no_spacing")
     seen = []
-    monkeypatch.setattr("radar.aircraft_locator.solve", lambda bearings, paths, *_: seen.append((bearings, _[-1])))
+    monkeypatch.setattr("radar.aircraft_locator.solve", lambda bearings, paths, *_: seen.append((bearings, _[-1])) or Fix("none"))
     locator.core.locate(HIDDEN, HEIGHT)
     (bearings, hints), = seen
     assert bearings == [] and {h.options[0][0] for h in hints} == set(RADARS)

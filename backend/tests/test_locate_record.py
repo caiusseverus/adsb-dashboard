@@ -22,10 +22,10 @@ def conn():
 
 
 def check(error=None, *, ago=60, source="adsb", lat=51.0, lon=0.1, feet=30000, grade="good", ranges=3, expected=0.5,
-          version="a"):
+          version="a", reason=""):
     known = source != "none"
     return {"ts": NOW - ago, "source": source, "lat": lat if known else None, "lon": lon if known else None,
-            "altitude_ft": feet, "grade": grade, "reason": "", "range_radars": ranges, "bearing_radars": 4,
+            "altitude_ft": feet, "grade": grade, "reason": reason, "range_radars": ranges, "bearing_radars": 4,
             "error_km": error, "expected_km": expected, "version": version}
 
 
@@ -56,6 +56,13 @@ def test_groups_and_filters(conn):
     assert len(found["hours"]) == 24 and found["all"]["tried"] == 5
     assert accuracy(conn, "adsb", 48)["all"]["tried"] == 6
     assert accuracy(conn, "adsb", 24, "low")["all"]["tried"] == 1
+
+
+def test_what_a_place_rests_on(conn):
+    save(conn, [check(0.1), check(0.2, reason="followed"), check(0.4, reason="followed"), check(2.0, reason="carried"),
+                check(grade="none", reason="no_measurement")])
+    found = {r["basis"]: (r["tried"], r["median_km"]) for r in accuracy(conn, "adsb", 24)["bases"]}
+    assert found == {"measured": (1, 0.1), "followed": (2, 0.3), "carried": (1, 2.0)}
 
 
 def test_cells_are_squares_that_hold_their_checks(conn):
