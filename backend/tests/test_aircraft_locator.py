@@ -8,12 +8,11 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
-import config
 from radar import aircraft_locator
 from radar.aircraft_locator import AGAIN_S, FORGET_S, MLAT_LATE_S, AircraftLocator
 from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
 from radar.aircraft_solver import Fix
-from radar.locate_api import Mode, get_localise, get_localised_aircraft, set_localise_mode
+from radar.locate_api import get_localise, get_localised_aircraft
 
 RX = (51.5, 0.2)
 RADARS = {1: (52.4, 0.6), 2: (51.0, -1.5), 3: (50.6, 2.4)}
@@ -279,10 +278,10 @@ def test_a_place_that_rests_on_a_radar_since_moved_is_forgotten(locator, monkeyp
     assert core.locate(HIDDEN, HEIGHT).lat is None
 
 
-def test_clearing_and_pausing_forget_earlier_places(locator):
+def test_clearing_forgets_earlier_places(locator):
     locator.cycle()
     assert HIDDEN in locator.core.followed()
-    locator.set_enabled(False)
+    locator.core.clear()
     assert locator.core.followed() == []
 
 
@@ -378,36 +377,25 @@ def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypa
     assert locator.aircraft() == [] and locator.checks() == []
 
 
-def test_paused_keeps_nothing(locator):
-    locator.set_enabled(False)
-    for b in batches(8):
-        b["session"] = "b"
-        locator.core.store.ingest_batch(b)
-    assert locator.core.newest_us == 0 and locator.status()["state"] == "paused"
-    locator.set_enabled(True)
-    assert locator.status()["state"] == "waiting"
-
-
-def test_routes(locator, monkeypatch):
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(aircraft_locator=None)))
+def test_routes(locator):
+    service = SimpleNamespace(locator=None, enabled=False, reason=lambda: "off")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(locate_service=service)))
 
     def refused(call, *args):
         with pytest.raises(HTTPException) as error:
             call(*args, request)
         return error.value.status_code
 
-    monkeypatch.setattr(config, "LOCALISE_OBSERVATION_SOCKET", "")
-    assert get_localise(request)["status"] == {"state": "unavailable", "enabled": False, "reason": "not_configured"}
-    assert refused(set_localise_mode, Mode(enabled=True)) == 409
+    assert get_localise(request)["status"] == {"state": "unavailable", "reason": "off"}
+    assert refused(get_localised_aircraft, "401abc") == 409
     locator.cycle()
-    request.app.state.aircraft_locator = locator
+    service.locator = locator
     body = json.loads(json.dumps(get_localise(request), allow_nan=False))
     assert body["status"]["state"] == "running" and body["aircraft"][0]["icao"] == "401ABC"
     assert len(body["checks"]) == 1
     assert json.loads(json.dumps(get_localised_aircraft("401abc", request), allow_nan=False))["evidence"]
     assert refused(get_localised_aircraft, "404000") == 404
     assert refused(get_localised_aircraft, "zz") == 422
-    assert set_localise_mode(Mode(enabled=False), request)["state"] == "paused"
 
 
 def new_list(core, moved=None):

@@ -1,0 +1,57 @@
+.groups, .views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.groups {
+  padding: 3px;
+  background: var(--bg);
+  border-radius: 6px;
+}
+
+/* A row of its own under the tabs. */
+.views {
+  order: 4;
+  width: 100%;
+  justify-content: center;
+  margin-bottom: -.35rem;
+}
+
+.groups button, .views button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: .85rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.groups button {
+  padding: .3rem .9rem;
+  border-radius: 4px;
+  font-weight: 500;
+}
+
+.views button {
+  padding: .3rem .8rem;
+  border-bottom: 2px solid transparent;
+}
+
+.groups button:hover, .views button:hover { color: var(--text); }
+.groups button:hover { background: #21262d; }
+.groups button[aria-current], .views button[aria-current] { color: var(--text); }
+.groups button[aria-current] { background: var(--surface); }
+.views button[aria-current] { border-bottom-color: var(--accent); }
+.groups button:focus-visible, .views button:focus-visible { outline-offset: -2px; }
+
+@media (max-width: 900px) {
+  .groups button { padding-inline: .4rem; }
+}
+@media (max-width: 760px) {
+  .groups { order: 3; width: 100%; gap: 0; }
+  .groups button { flex: 1 0 auto; padding: .55rem .15rem; font-size: .76rem; }
+  .views { margin-top: -.25rem; }
+  .views button { padding: .4rem .7rem; }
+}

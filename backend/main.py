@@ -159,6 +159,7 @@ if config.RADAR_CORE_ENABLED:
         startup_timeout_s=config.RADAR_CORE_STARTUP_TIMEOUT_S,
         debug_logging=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
+        observation_socket=config.localise_socket(),
     )
     def _on_burst_fired(event: dict) -> None:
         # Each radar's misses. Until 15 Dec 2026 the burst also went to the code-level sync.
@@ -1067,8 +1068,12 @@ async def _db_step(step: str, fn, *args) -> bool:
 
 
 async def _save_locate_checks() -> None:
-    if _aircraft_locator is not None:
-        await _db_step("locate_checks", _aircraft_locator.save_checks, stats_db.save_locate_checks)
+    if _locate_service is None:
+        return
+    await _db_step("locate_switch", _locate_service.apply)
+    locator = _locate_service.locator
+    if locator is not None:
+        await _db_step("locate_checks", locator.save_checks, stats_db.save_locate_checks)
 
 
 async def _db_writer_cycle(last_day: str) -> str:
@@ -1488,7 +1493,7 @@ def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float
     return False
 
 
-_aircraft_locator = None  # places aircraft without ADS-B; None unless LOCALISE_OBSERVATION_SOCKET is set
+_locate_service = None  # places aircraft without ADS-B while its switch in Settings is on
 
 
 def _position_basis(meta: dict) -> tuple:
@@ -1559,8 +1564,9 @@ async def _radar_core_position_loop() -> None:
         try:
             positions = state.get_positions_snapshot(for_radar=True)
             _publish_radar_positions(_radar_core_client, positions, time.time(), now_mono=time.monotonic())
-            if _aircraft_locator is not None:
-                _aircraft_locator.add_positions(positions)
+            locator = _locate_service.locator if _locate_service is not None else None
+            if locator is not None:
+                locator.add_positions(positions)
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
 
@@ -1950,21 +1956,13 @@ async def lifespan(app: FastAPI):
         _bg_tasks.append(t)
         return t
 
-    global _aircraft_locator
-    observations = None
-    if _radar_core_client is not None and config.LOCALISE_OBSERVATION_SOCKET:
-        from radar.observation_transport import ObservationReceiver
-        store = None
-        if config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None:
-            from radar.aircraft_locator import AircraftLocator
-            _aircraft_locator = AircraftLocator(state, (config.RECEIVER_LAT, config.RECEIVER_LON))
-            store = _aircraft_locator.core.store
-        observations = ObservationReceiver(config.LOCALISE_OBSERVATION_SOCKET, state, store=store)
-        observations.start()
-        if _aircraft_locator is not None:
-            _aircraft_locator.start()
-    app.state.localise_observations = observations
-    app.state.aircraft_locator = _aircraft_locator
+    global _locate_service
+    from radar.locate_service import LocateService
+    _locate_service = app.state.locate_service = LocateService(state, has_worker=_radar_core_client is not None)
+    try:
+        await asyncio.to_thread(_locate_service.load)
+    except Exception:
+        log.exception("Aircraft location did not start")
 
     # The dashboard runs without radar if the worker will not start: the
     # supervisor keeps trying, the client keeps reconnecting and resends its
@@ -2078,10 +2076,7 @@ async def lifespan(app: FastAPI):
     try:
         await _graceful_shutdown(_bg_tasks)
     finally:
-        if observations is not None:
-            observations.stop()
-        if _aircraft_locator is not None:
-            _aircraft_locator.stop()
+        _locate_service.close()
 
 
 def _docs_urls(debug_tools: bool) -> dict:

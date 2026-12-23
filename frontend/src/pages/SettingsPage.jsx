@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { describeUnavailable } from '../utils/localise'
 import styles from './SettingsPage.module.css'
 import { fmtBytes } from '../utils/format'
 import { requestJson } from '../utils/serverError'
@@ -745,12 +746,57 @@ function CastSection() {
 // ---------------------------------------------------------------------------
 // Page root
 // ---------------------------------------------------------------------------
-export default function SettingsPage() {
+// ---------------------------------------------------------------------------
+// Aircraft location
+// ---------------------------------------------------------------------------
+function LocationSection({ onChange }) {
+  const { data: mode, setData, error, load } = useSettings('/api/localise/mode')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+
+  const toggle = async () => {
+    if (busy) return
+    setBusy(true); setMsg(null)
+    try {
+      const saved = await requestJson(`${API_BASE}/api/localise/mode`, 'PUT', { enabled: !mode.enabled })
+      setData(saved)
+      onChange(saved.enabled)
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}><h2 className={styles.cardTitle}>Aircraft location</h2></div>
+      <p className={styles.hint}>
+        Estimates where aircraft without ADS-B are, from their replies to radars. Uses more processor time.
+        The results are under Radar, Located aircraft.
+      </p>
+      {!mode ? <NotLoaded what="the aircraft location setting" error={error} retry={load} /> : <>
+        <div className={styles.triggerRow}>
+          <label className={styles.toggle}>
+            <input type="checkbox" checked={mode.enabled} aria-busy={busy} onChange={toggle} />
+            <span className={styles.toggleLabel}>Locate aircraft without ADS-B</span>
+          </label>
+          <Message msg={msg} />
+        </div>
+        {mode.enabled && mode.reason && <p className={styles.hint} role="status">{describeUnavailable(mode.reason)}</p>}
+      </>}
+    </section>
+  )
+}
+
+export default function SettingsPage({ onLocalise }) {
   return (
     <main className={styles.main}>
       <AlertsSection />
       <WatchlistSection />
       <CastSection />
+      <LocationSection onChange={onLocalise} />
       <BackupSection />
       <MergeSection />
     </main>

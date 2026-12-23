@@ -276,8 +276,6 @@ export default function LocalisePage({ onSelectIcao }) {
   const { radars } = useRadarTracks()
   const [selected, setSelected] = useUrlState('aircraft', null, icaoAddress)
   const [view, setView] = useUrlState('view', 'live', ['live', 'accuracy'])
-  const [busy, setBusy] = useState(false)
-  const [modeFailed, setModeFailed] = useState(false)
   const read = useDetail(selected)
   const detail = read?.data ?? null
 
@@ -292,21 +290,6 @@ export default function LocalisePage({ onSelectIcao }) {
     ?? (detail?.icao === selected && detail.why === 'check' ? detail : undefined)
   const onMap = useMemo(() => row && !listed ? [...rows, row] : rows, [rows, row, listed])
   const now = (loadedAt ?? 0) / 1000
-
-  async function setMode(enabled) {
-    setBusy(true)
-    try {
-      const response = await fetch(`${API_BASE}/api/localise/mode`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
-      })
-      setModeFailed(!response.ok)
-      await store.reload()
-    } catch {
-      setModeFailed(true)
-    } finally {
-      setBusy(false)
-    }
-  }
 
   if (!status) {
     return <main className={styles.main}><p className={styles.notice} role="status">
@@ -329,13 +312,9 @@ export default function LocalisePage({ onSelectIcao }) {
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
             <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}>{label}</button>)}
         </div>
-        <button type="button" disabled={busy} onClick={() => setMode(!status.enabled)}>
-          {status.enabled ? 'Pause' : 'Resume'}
-        </button>
       </div>
-      {(notice || failed || modeFailed) && <p className={styles.notice} role="status">
-        {failed ? `No update since ${new Date(loadedAt).toLocaleTimeString()}. Trying again every 5 seconds.`
-          : modeFailed ? 'The change was not accepted. Try again.' : notice}
+      {(notice || failed) && <p className={styles.notice} role="status">
+        {failed ? `No update since ${new Date(loadedAt).toLocaleTimeString()}. Trying again every 5 seconds.` : notice}
       </p>}
       {view === 'accuracy' ? <LocaliseAccuracy receiver={status.receiver} /> : <>
       <div className={styles.work}>

@@ -36,7 +36,7 @@ test('the code-level panels and their polling stay removed', () => {
 })
 
 test('debug-only detail requires explicit debug mode', () => {
-  assert.match(app, /<RadarPage debugMode=\{debugMode\}/)
+  assert.match(app, /<RadarPage debugMode=\{!!debugMode\}/)
   assert.match(controller, /<RadarTimingWorkspace[\s\S]*debugMode=\{debugMode\}/)
   assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
 })

@@ -1,7 +1,7 @@
 /**
  * BenchmarkPanel.jsx
  *
- * Pipeline benchmark panel for the Status page.
+ * Pipeline benchmark panel for the Debug tools page.
  * Calls POST /api/debug/benchmark to run, GET on the same path to fetch the last result, and
  * GET /api/debug/benchmark/status to poll while a run is in progress.
  *
@@ -345,7 +345,7 @@ export default function BenchmarkPanel() {
 
 function btnStyle(primary = false, disabled = false) {
   return {
-    background:    primary ? (disabled ? '#21262d' : '#1f6feb') : '#21262d',
+    background:    primary ? (disabled ? '#21262d' : '#1158c7') : '#21262d',
     border:        primary ? '1px solid #388bfd' : '1px solid #30363d',
     borderRadius:  6,
     color:         '#e6edf3',
