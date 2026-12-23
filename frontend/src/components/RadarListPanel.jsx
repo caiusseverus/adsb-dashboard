@@ -8,7 +8,7 @@ import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, describeCopies, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
@@ -381,7 +381,8 @@ function RadarMap({ radars, shown, method, snapshot, showFits, selectedIid, focu
 // openRequest ({ id }, a new object each time) opens that radar as a click on its row would,
 // and brings the panel into view: the overview's links use it.
 export default function RadarListPanel({ selectedIid, onSelectIid, openRequest = null, receiverPosition = null }) {
-  const { radars, failed, reload } = useRadars()
+  const { radars, copies, failed, reload } = useRadars()
+  const hidden = describeCopies(copies)
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
   const [fitRequest, setFitRequest] = useState(null)
@@ -491,7 +492,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             Click a radar for its fits against its pin. On the default map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
-        {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}</span>}
+        {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}{hidden && <span title={hidden.title}> · {hidden.text}</span>}</span>}
       </div>
       {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every 10 seconds.</div>}
       {unshownPin && (
@@ -646,7 +647,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                   <th>Fits</th>
                   <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
                   <th>Pin</th>
-                  <th title="Other codes with a radar of the same period and place, or the radar this one copies">Also on</th>
+                  <th title="Other codes with a radar of the same period and place">Also on</th>
                 </tr>
               </thead>
               <tbody>
@@ -715,9 +716,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
                         </button>
                       </td>
                       <td className={pageStyles.monoCell}>
-                        {radar.ghost_of
-                          ? <span title="Its replies look like a radar one bit away whose code was damaged in reception; the worker leaves it out">copy of {radarLabel(radar.ghost_of)}</span>
-                          : radar.also_on.join(', ') || '—'}
+                        {radar.also_on.join(', ') || '—'}
                       </td>
                     </tr>
                   )

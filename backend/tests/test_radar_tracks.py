@@ -275,6 +275,7 @@ def test_a_radar_copied_onto_a_code_one_bit_away_is_marked_and_left_out_of_the_w
 
     assert ghosts == {61: None, 63: {"id": source_id, "iid": 61, "number": 1}, 62: None, 57: None, 60: None}
     assert sorted(tracks.radar_lists()) == [57, 60, 61, 62]
+    assert next(r for r in tracks.overview() if r["iid"] == 61)["also_on"] == [60, 62]  # not 63, the copy
     assert tracks.origins({63: EAST[0]}) == {}
     assert tracks.origins({61: EAST[0]})[61]["track_id"] == source_id
 
