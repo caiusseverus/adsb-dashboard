@@ -189,7 +189,8 @@ async def get_codes():
     """
     if _state is None:
         return {"codes": [], "search": None}
-    radars = (await get_tracks())["tracks"]
+    # A copy of another code's radar is not one of this code's radars.
+    radars = [radar for radar in (await get_tracks())["tracks"] if not radar["ghost_of"]]
     activity = _code_activity.summary() if _code_activity is not None else {}
     unresolvable = {
         iid: model.unresolvable_reason

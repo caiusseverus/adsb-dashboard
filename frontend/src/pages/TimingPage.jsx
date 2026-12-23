@@ -1,6 +1,6 @@
 import { retainReplies } from '../utils/timingBursts'
 import { codeName } from '../utils/codeName'
-import { radarLabel } from '../utils/radarList'
+import { radarLabel, splitCopies } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
 import BeamProfile from '../components/BeamProfile'
 import BurstPlot from '../components/BurstPlot'
@@ -1358,7 +1358,7 @@ function useFoldTracks(enabled, paused) {
         const response = await fetch(`${API_BASE}/api/radar/tracks`, { signal: controller.signal })
         if (!response.ok) throw new Error('Radar tracks unavailable')
         const data = await response.json()
-        if (!stopped) setTracks(data.tracks ?? [])
+        if (!stopped) setTracks(splitCopies(data.tracks ?? []).radars)
       } catch {
         if (!stopped) setTracks([])
       } finally {

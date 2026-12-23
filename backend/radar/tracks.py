@@ -761,7 +761,7 @@ class RadarTracks:
     def overview(self) -> list[dict]:
         """Every radar for display, by code.
 
-        ``also_on`` lists other codes with a confirmed radar of the same period and place;
+        ``also_on`` lists other codes with a confirmed radar of the same period and place, copies left out;
         ``place`` is where the radar is taken to be (``_place``: its pin, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
         (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
@@ -783,7 +783,7 @@ class RadarTracks:
             row["pin"] = None if own.lat is None else _compare(own, row)
             row["also_on"] = sorted({
                 other["iid"] for other in confirmed
-                if other["iid"] != row["iid"]
+                if other["iid"] != row["iid"] and other["id"] not in ghosts
                 and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
                 and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
             })
