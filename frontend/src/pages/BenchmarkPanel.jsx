@@ -2,7 +2,7 @@
  * BenchmarkPanel.jsx
  *
  * Pipeline benchmark panel for the Status page.
- * Calls GET /api/debug/benchmark to run/fetch results and
+ * Calls POST /api/debug/benchmark to run, GET on the same path to fetch the last result, and
  * GET /api/debug/benchmark/status to poll while a run is in progress.
  *
  * Usage in StatusPage.jsx:
@@ -186,13 +186,17 @@ export default function BenchmarkPanel() {
     return stopPolling
   }, [startPolling, stopPolling])
 
-  const handleRun = useCallback(async (fresh = true) => {
+  const handleRun = useCallback(async () => {
     setError(null)
     try {
       // Fire the request — it will block on the server side while the decoder
       // is paused and the benchmark runs (~5–30s).  We poll status separately
       // so the UI stays responsive and shows progress.
-      fetch(`${API_BASE}/api/debug/benchmark?fresh=${fresh}&n=5000`)
+      fetch(`${API_BASE}/api/debug/benchmark`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ n: 5000 }),
+      })
         .then(r => {
           if (r.status === 409) throw new Error('Benchmark already running — wait and retry')
           if (!r.ok) throw new Error(`HTTP ${r.status}`)
@@ -243,7 +247,7 @@ export default function BenchmarkPanel() {
             </span>
           )}
           <button
-            onClick={() => handleRun(true)}
+            onClick={handleRun}
             disabled={running}
             style={btnStyle(true, running)}
           >

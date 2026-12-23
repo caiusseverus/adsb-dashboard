@@ -53,13 +53,14 @@ All settings are in `backend/.env` (copy from `backend/.env.example`).
 | `BEAST_PORT` | `30005` | Beast TCP port |
 | `RECEIVER_LAT` | — | Receiver latitude (enables range/bearing/polar chart) |
 | `RECEIVER_LON` | — | Receiver longitude |
-| `HOME_COUNTRY` | — | Your country — aircraft from other countries are flagged "foreign military" |
+| `HOME_COUNTRY` | — | Your country in English, e.g. `United Kingdom`. Tells home and foreign military aircraft apart |
 | `AIRCRAFT_TIMEOUT` | `60` | Seconds before removing an aircraft from the live table |
 | `RARE_THRESHOLD` | `5` | Sighting count below which an aircraft type is flagged "rare" |
 | `GHOST_FILTER_MSGS` | `5` | Min messages before writing an aircraft to the registry (filters CRC errors) |
 | `MINUTE_STATS_RETENTION_DAYS` | `30` | Days of per-minute data to keep (daily rollups kept forever) |
 | `DB_PATH` | `data/adsb.db` | SQLite database path (relative to `backend/`) |
 | `DEBUG_ENRICHMENT` | — | Set `true` for verbose hexdb/ADSBExchange lookup logging |
+| `DEBUG_TOOLS` | `false` | Set `true` to show the developer tools. Anyone on your network can then use them |
 
 `RECEIVER_LAT` and `RECEIVER_LON` are optional but strongly recommended — without them the polar coverage chart, range statistics, and azimuth/elevation plot are unavailable.
 

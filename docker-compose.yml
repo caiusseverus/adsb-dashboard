@@ -23,7 +23,8 @@ services:
       # -----------------------------------------------------------------------
       # General settings
       # -----------------------------------------------------------------------
-      - HOME_COUNTRY=United Kingdom
+      # In English, e.g. United Kingdom. Tells home and foreign military aircraft apart.
+      - HOME_COUNTRY=
       - AIRCRAFT_TIMEOUT=60
       - RARE_THRESHOLD=5
       - MINUTE_STATS_RETENTION_DAYS=30
@@ -61,6 +62,7 @@ services:
       # - HIRES_MAX_POINTS=500000
       # - MLAT_FUSION=none
       # - DEBUG_LOG=false
+      # - DEBUG_TOOLS=false        # developer tools, open to anyone on the network when true
       # - DEBUG_ENRICHMENT=false
       # - RADAR_CORE_ENABLED=true
       # - RADAR_CORE_MANAGED=true

@@ -65,7 +65,8 @@ function SummaryRow({ since, explore }) {
     ['Total aircraft', data.total, 'all_aircraft'],
     ['Reg resolved', coverage, 'registered', missing.toLocaleString() + ' missing'],
     ['Military', data.military, 'military'],
-    ['Foreign military', data.foreign_military, 'foreign_military'],
+    // Null without a home country, when a count of 0 would be wrong.
+    ...(data.foreign_military == null ? [] : [['Foreign military', data.foreign_military, 'foreign_military']]),
     ['Interesting', data.interesting, 'interesting'],
     ['Rare', data.rare, 'rare'],
     ['Seen once', data.first_seen, 'unique_sighting', 'One lifetime session'],

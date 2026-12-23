@@ -1,0 +1,37 @@
+.wrap, .floating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .75rem;
+  padding: 1rem 1.5rem;
+  color: #e6edf3;
+  font-size: .9rem;
+}
+
+.wrap { margin-top: 4rem; }
+
+.floating {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  z-index: 2000;
+  max-width: 28rem;
+  margin-left: auto;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+}
+
+.wrap button, .floating button {
+  padding: .35rem .8rem;
+  color: #e6edf3;
+  font: inherit;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.wrap button:hover, .floating button:hover { border-color: #58a6ff; }

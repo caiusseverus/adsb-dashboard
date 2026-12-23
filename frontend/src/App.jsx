@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
-import { liveStatus } from './utils/liveStatus'
+import { liveReason, liveStatus } from './utils/liveStatus'
 import { useLivePreference } from './hooks/useLivePreference'
 import StatsBar from './components/StatsBar'
 import MlatScorecard from './components/MlatScorecard'
@@ -9,6 +9,10 @@ import AircraftDetailPanel from './components/AircraftDetailPanel'
 import styles from './App.module.css'
 import { useWatchlist } from './hooks/useWatchlist'
 import LiveActivity from './components/LiveActivity'
+import ErrorBoundary from './components/ErrorBoundary'
+import { LoadingState } from './components/LoadingState'
+import SetupNotice from './components/SetupNotice'
+import { setupNotice } from './utils/setupNotice'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
 // Recharts) are only fetched when the user first visits that tab.
@@ -36,6 +40,9 @@ const WS_URL = import.meta.env.PROD
   ? `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`
   : 'ws://localhost:8000/ws'
 
+// The pages that show what is being received now, where old data needs a warning.
+const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagefield', 'coverage', 'radar', 'localise'])
+
 function LiveDiagnostic({ name, title, children }) {
   const [open, toggle] = useLivePreference(name)
   return (
@@ -54,18 +61,29 @@ export default function App() {
   const [awaiting, setAwaiting] = useState(true)
   const [now, setNow] = useState(Date.now)
   const [connected, setConnected] = useState(false)
-  const [tab, setTab] = useState('live')
+  const [lost, setLost] = useState(false)
+  const [tab, showTab] = useState('live')
+  const [selectedIcao, setSelectedIcao] = useState(null)
+  const [selectedVisitTs, setSelectedVisitTs] = useState(null)
   const [historyWindow, setHistoryWindow] = useState(null)
   const [replay, setReplay] = useState(null)
 
-  const openReplay = useCallback((period, view = 'map') => {
+  const closeAircraft = useCallback(() => {
     setSelectedIcao(null)
     setSelectedVisitTs(null)
-    setReplay(period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 })
-    setTab(view)
   }, [])
 
-  const [selectedIcao, setSelectedIcao] = useState(null)
+  // The aircraft panel belongs to the page it was opened on.
+  const setTab = useCallback(next => {
+    closeAircraft()
+    showTab(next)
+  }, [closeAircraft])
+
+  const openReplay = useCallback((period, view = 'map') => {
+    setReplay(period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 })
+    setTab(view)
+  }, [setTab])
+
   const [exploreFilters, setExploreFilters] = useState(null)
   const watch = useWatchlist(tab, !!selectedIcao)
   const tabsRef = useRef(null)
@@ -103,10 +121,12 @@ export default function App() {
     return () => observer.disconnect()
   }, [tab])
 
-  const [selectedVisitTs, setSelectedVisitTs] = useState(null)
   const [coverageIcao, setCoverageIcao] = useState('')
   const [notableRefreshKey, setNotableRefreshKey] = useState(0)
   const [receiverPos, setReceiverPos] = useState(null)
+  const [homeCountry, setHomeCountry] = useState(null)
+  const [settingsRead, setSettingsRead] = useState(false)
+  const [receiverSource, setReceiverSource] = useState(null)
   const [debugMode, setDebugMode] = useState(false)
   const wsRef = useRef(null)
   const retryRef = useRef(null)
@@ -115,8 +135,6 @@ export default function App() {
   function handleOpenCoverage(icao) {
     setCoverageIcao(icao)
     setTab('coverage')
-    setSelectedIcao(null)
-    setSelectedVisitTs(null)
   }
 
   // Accept either a plain icao string or { icao, visitTs } from pages that
@@ -139,6 +157,7 @@ export default function App() {
       if (wsRef.current !== ws) return
       setAwaiting(true)
       setConnected(true)
+      setLost(false)
       clearTimeout(retryRef.current)
     }
     ws.onmessage = (e) => {
@@ -157,6 +176,7 @@ export default function App() {
     ws.onclose = () => {
       if (wsRef.current !== ws) return
       setConnected(false)
+      setLost(true)
       // Skip reconnect if this close was triggered by our own cleanup
       if (!closingRef.current && wsRef.current === ws) {
         retryRef.current = setTimeout(connect, 3000)
@@ -177,26 +197,40 @@ export default function App() {
     }
   }, [connect])
 
-  // Fetch receiver position once at app start so MapPage can set its initial
-  // view synchronously rather than re-zooming after an async status fetch
+  // Fetch the receiver position before MapPage is opened so that it can set its
+  // initial view synchronously rather than re-zooming after an async status fetch.
+  // Read again on each connection: the server may have been down, or restarted with new settings.
   useEffect(() => {
-    fetch(`${API_BASE}/api/status`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        const lat = d?.config?.receiver_lat
-        const lon = d?.config?.receiver_lon
-        if (lat != null && lon != null) setReceiverPos([lat, lon])
-        if (d?.config?.debug) setDebugMode(true)
-      })
-      .catch(() => {})
-  }, [])
+    if (!connected) return
+    const controller = new AbortController()
+    let timer
+    async function read() {
+      let config
+      try {
+        const response = await fetch(`${API_BASE}/api/status`, { signal: controller.signal })
+        if (response.ok) config = (await response.json()).config
+      } catch { /* tried again below */ }
+      if (controller.signal.aborted) return
+      const { receiver_lat: lat, receiver_lon: lon } = config ?? {}
+      const placed = lat != null && lon != null
+      if (config) {
+        setReceiverPos(old => !placed ? null : old?.[0] === lat && old?.[1] === lon ? old : [lat, lon])
+        setHomeCountry(config.home_country ?? null)
+        setReceiverSource(config.receiver_source ?? null)
+        setDebugMode(!!config.debug)
+        setSettingsRead(true)
+      }
+      // readsb can give the server its location a little after the start.
+      if (!placed) timer = setTimeout(read, config ? 60_000 : 5_000)
+    }
+    read()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [connected])
 
   useEffect(() => {
-    if (tab === 'live') setNow(Date.now())
-  }, [tab])
-
-  useEffect(() => {
-    if (tab !== 'live') return
     // Every update sets the time itself. This only counts the seconds when none comes, a little
     // late so that it does not draw the page again just before the next one.
     let timer = setTimeout(function count() {
@@ -204,14 +238,38 @@ export default function App() {
       timer = setTimeout(count, 1000)
     }, 1250)
     return () => clearTimeout(timer)
-  }, [tab, frame])
+  }, [frame])
 
   const elapsed = frame ? Math.max(0, Math.floor((now - frame.received) / 1000)) : 0
   const receiverAge = snapshot?.receiver?.last_message_age_s
-  const status = tab === 'live'
-    ? liveStatus(connected, awaiting, elapsed, receiverAge)
-    : connected ? 'Live' : 'Reconnecting…'
+  const status = liveStatus({ connected, lost, awaiting, elapsed, receiverAge })
   const warning = status !== 'Live'
+  const replaying = (tab === 'map' || tab === 'sky') && !!replay
+  // Short delays show in the header only, so that the page does not jump for each one.
+  const passing = status === 'Delayed' || status === 'Connecting…' || status === 'Waiting for data'
+  // With nothing received yet, the Live page says so itself.
+  const notice = warning && !passing && !replaying && LIVE_TABS.has(tab) && (!!frame || tab !== 'live')
+  const reason = liveReason(status, { elapsed, receiverAge, source: receiverSource })
+
+  const setup = setupNotice(replaying ? 'replay' : tab, settingsRead ? { receiver: receiverPos, homeCountry } : null)
+
+  // The live map holds the panel beside the map. Elsewhere it is drawn over the page.
+  const panelInMap = tab === 'map' && !replay
+  // The key starts the panel afresh, so nothing of one aircraft is left when another is chosen.
+  const aircraftPanel = selectedIcao && (
+    <ErrorBoundary key={selectedIcao} message="Aircraft details could not be shown." onClose={closeAircraft}>
+      <AircraftDetailPanel
+        icao={selectedIcao}
+        initialVisitTs={selectedVisitTs}
+        snapshot={snapshot}
+        onClose={closeAircraft}
+        onRefreshed={() => setNotableRefreshKey(k => k + 1)}
+        onOpenCoverage={handleOpenCoverage}
+        mode={panelInMap ? 'drawer' : 'modal'}
+        liveWarning={warning && !passing ? status : null}
+      />
+    </ErrorBoundary>
+  )
 
   return (
     <div className={tab === 'fleet' || tab === 'sightings' ? styles.reportLayout : styles.layout}>
@@ -292,26 +350,32 @@ export default function App() {
             onClick={() => setTab('settings')}
           >Settings</button>
         </nav>
-        <span className={!warning ? styles.live : status === 'Delayed' ? styles.delayed : styles.offline}>
-          {(tab === 'map' || tab === 'sky') && replay ? 'Replay' : warning ? '○ ' + status : '● Live'}
+        <span className={!warning ? styles.live : passing ? styles.delayed : styles.offline}>
+          {replaying ? 'Replay' : warning ? '○ ' + status : '● Live'}
         </span>
       </header>
-      <LiveActivity entries={watch.entries} frame={frame} live={tab === 'live'}
-        connected={connected && !awaiting} warning={warning} now={now}
-        onSelect={handleSelectIcao} />
+      {notice && (
+        <div className={styles.notice}>
+          {/* Only the state is announced: the times beside it change every second. */}
+          <strong role="status">{status}</strong>
+          {reason && ` · ${reason}`}
+          {frame && ` · Updated ${new Date(frame.received).toISOString().slice(11, 19)} UTC`}
+        </div>
+      )}
+      <ErrorBoundary resetKey={tab} message="Live activity could not be shown.">
+        <LiveActivity entries={watch.entries} frame={frame} live={tab === 'live'}
+          connected={connected && !awaiting} warning={warning} now={now}
+          onSelect={handleSelectIcao} />
+      </ErrorBoundary>
 
+      {setup && <SetupNotice notice={setup} />}
+
+      {/* resetKey, not key: the replay keeps its place when it moves between Map and Sky. */}
+      <ErrorBoundary resetKey={`${tab} ${!!replay}`}>
       {tab === 'live' && (
-        <main className={styles.main}>
+        <main className={notice ? `${styles.main} ${styles.old}` : styles.main}>
           {snapshot ? (
             <>
-              {warning && (
-                <div className={styles.notice} role="status">
-                  <strong>{status}</strong>
-                  {status === 'Feed silent' && ` · Last receiver message ${Math.floor(receiverAge + elapsed)}s ago`}
-                  {status === 'Awaiting receiver' && ' · No receiver timestamp available'}
-                  {' · Last dashboard update '}{new Date(frame.received).toISOString().slice(11, 19)} UTC ({elapsed}s ago)
-                </div>
-              )}
               <StatsBar snapshot={snapshot} />
               <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} queueSize={snapshot.hexdb_queue_size ?? 0} />
               <LiveDiagnostic name="rates" title="Traffic and message rate · UTC">
@@ -325,16 +389,17 @@ export default function App() {
             </>
           ) : (
             <div className={styles.waiting}>
-              {connected ? 'Waiting for data…' : 'Connecting to backend…'}
+              {connected ? 'Waiting for data…' : lost ? 'Cannot reach the dashboard server. Retrying.'
+                : 'Connecting to the dashboard server…'}
             </div>
           )}
         </main>
       )}
 
-      <Suspense fallback={null}>
+      {!setup?.replacesPage && <Suspense fallback={<LoadingState status="loading" />}>
         {(tab === 'map' || tab === 'sky') && replay && <ReplayMap sky={tab === 'sky'} onView={setTab} window={replay} receiver={receiverPos}
           onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
-        {tab === 'map' && !replay && <MapPage onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos} />}
+        {tab === 'map' && !replay && <MapPage old={notice} onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos}>{aircraftPanel}</MapPage>}
         {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           exploreFilters={exploreFilters} watch={watch} onSettings={() => setTab('settings')} />}
@@ -355,19 +420,10 @@ export default function App() {
         {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
         {tab === 'settings' && <SettingsPage />}
-      </Suspense>
+      </Suspense>}
+      </ErrorBoundary>
 
-      {selectedIcao && (
-        <AircraftDetailPanel
-          icao={selectedIcao}
-          initialVisitTs={selectedVisitTs}
-          snapshot={snapshot}
-          onClose={() => { setSelectedIcao(null); setSelectedVisitTs(null) }}
-          onRefreshed={() => setNotableRefreshKey(k => k + 1)}
-          onOpenCoverage={handleOpenCoverage}
-          mode={tab === 'map' ? 'drawer' : 'modal'}
-        />
-      )}
+      {!panelInMap && aircraftPanel}
     </div>
   )
 }

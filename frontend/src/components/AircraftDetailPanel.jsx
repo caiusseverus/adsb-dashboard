@@ -11,6 +11,10 @@ import { SourceBadge, posSourceType } from './SourceBadge'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
+function fetchJson(url, signal) {
+  return fetch(url, { signal }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
+}
+
 function fmtDateTime(unix) {
   if (!unix) return '—'
   const d = new Date(unix * 1000)
@@ -86,8 +90,8 @@ function MiniMap({ icao, visitId }) {
     // Clear previous layers
     map.eachLayer(l => { if (l instanceof L.Polyline || l instanceof L.CircleMarker) map.removeLayer(l) })
 
-    fetch(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`)
-      .then(r => r.ok ? r.json() : [])
+    const controller = new AbortController()
+    fetchJson(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`, controller.signal)
       .then(pts => {
         if (!pts.length) return
         const latlngs = pts.map(p => [p.lat, p.lon])
@@ -102,9 +106,8 @@ function MiniMap({ icao, visitId }) {
       })
       .catch(() => {})
 
-    return () => {
-      // Keep map instance alive across visitId changes — don't destroy
-    }
+    // Keep map instance alive across visitId changes — don't destroy
+    return () => controller.abort()
   }, [icao, visitId])
 
   // Destroy on unmount
@@ -121,7 +124,9 @@ function MiniMap({ icao, visitId }) {
 }
 
 
-export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal' }) {
+// Mount with key={icao}: every state below starts empty for a new aircraft, and leaving
+// one cancels its requests so that a late reply cannot be shown for another.
+export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal', liveWarning = null }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
@@ -130,21 +135,11 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
   const [watched, setWatched] = useState(false)
   const [visits, setVisits] = useState([])
   const [activeVisitId, setActiveVisitId] = useState(null)
-  const [photo, setPhoto] = useState(undefined) // undefined=loading, null=none, obj=loaded
+  const [photo, setPhoto] = useState(null)
   const [route, setRoute] = useState(null)
 
-  const load = useCallback(() => {
-    if (!icao) return
-    setLoading(true)
-    setError(false)
-    fetch(`${API_BASE}/api/aircraft/${icao}`)
-      .then(r => r.ok ? r.json() : Promise.reject(r.status))
-      .then(d => { setData(d); setLoading(false) })
-      .catch(() => { setError(true); setLoading(false) })
-  }, [icao])
-
   const refresh = useCallback(() => {
-    if (!icao || refreshing) return
+    if (refreshing) return
     setRefreshing(true)
     fetch(`${API_BASE}/api/aircraft/${icao}/refresh`, { method: 'POST' })
       .then(r => r.ok ? r.json() : Promise.reject(r.status))
@@ -152,56 +147,36 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
       .catch(() => setRefreshing(false))
   }, [icao, refreshing, onRefreshed])
 
-  useEffect(() => { load() }, [load])
-
   useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/aircraft/${icao}/visits`)
-      .then(r => r.ok ? r.json() : [])
-      .then(setVisits)
-      .catch(() => setVisits([]))
+    const controller = new AbortController()
+    const { signal } = controller
+    fetchJson(`${API_BASE}/api/aircraft/${icao}`, signal)
+      .then(d => { setData(d); setLoading(false) })
+      .catch(() => { if (!signal.aborted) { setError(true); setLoading(false) } })
+    fetchJson(`${API_BASE}/api/aircraft/${icao}/visits`, signal).then(setVisits).catch(() => {})
+    fetchJson(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`, signal).then(setAcasEvents).catch(() => {})
+    fetchJson(`${API_BASE}/api/notify/watchlist/${icao}`, signal).then(d => setWatched(d.watched)).catch(() => {})
+    fetchJson(`https://api.planespotters.net/pub/photos/hex/${icao}`, signal)
+      .then(d => {
+        const p = d?.photos?.[0]
+        if (p) setPhoto({ src: p.thumbnail_large?.src || p.thumbnail?.src, link: p.link, photographer: p.photographer })
+      })
+      .catch(() => {})
+    return () => controller.abort()
   }, [icao])
 
   // Fetch route (airport names) — requires a callsign; prefer live callsign, fall back to visit
   const liveCallsign = snapshot?.aircraft?.find(a => a.icao === icao)?.callsign
   useEffect(() => {
-    if (!icao) return
     setRoute(null)
     const callsign = liveCallsign || visits[0]?.callsign
     if (!callsign) return
-    fetch(`${API_BASE}/api/aircraft/${icao}/route?callsign=${encodeURIComponent(callsign)}`)
-      .then(r => r.ok ? r.json() : null)
+    const controller = new AbortController()
+    fetchJson(`${API_BASE}/api/aircraft/${icao}/route?callsign=${encodeURIComponent(callsign)}`, controller.signal)
       .then(d => { if (d?.origin?.icao || d?.destination?.icao) setRoute(d) })
       .catch(() => {})
+    return () => controller.abort()
   }, [icao, liveCallsign, visits])
-
-  useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`)
-      .then(r => r.ok ? r.json() : [])
-      .then(setAcasEvents)
-      .catch(() => setAcasEvents([]))
-  }, [icao])
-
-  useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/notify/watchlist/${icao}`)
-      .then(r => r.ok ? r.json() : { watched: false })
-      .then(d => setWatched(d.watched))
-      .catch(() => setWatched(false))
-  }, [icao])
-
-  useEffect(() => {
-    if (!icao) return
-    setPhoto(undefined)
-    fetch(`https://api.planespotters.net/pub/photos/hex/${icao}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        const p = d?.photos?.[0]
-        setPhoto(p ? { src: p.thumbnail_large?.src || p.thumbnail?.src, link: p.link, photographer: p.photographer } : null)
-      })
-      .catch(() => setPhoto(null))
-  }, [icao])
 
   const toggleWatch = async () => {
     const method = watched ? 'DELETE' : 'POST'
@@ -326,6 +301,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                 <div className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   Now
                   {liveData && <SourceBadge type={posSourceType(liveData)} />}
+                  {liveData && liveWarning && <span className={styles.liveWarning}>{liveWarning}</span>}
                   {!liveData && <span style={{ color: '#484f58', fontWeight: 400 }}>· not in range</span>}
                 </div>
                 {liveData ? (

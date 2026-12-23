@@ -28,7 +28,7 @@ The installer will:
 
 1. Install required packages (`git`, `nodejs`, `npm`, `uv`) and ensure a compatible Go toolchain is present
 2. Clone the repository to `/opt/adsb-dashboard`
-3. Walk you through every configuration option interactively — you will be asked for things like your receiver's hostname and your coordinates. Required fields will not accept empty input.
+3. Ask for the main settings: your receiver's hostname, your coordinates, your home country and a few limits. Press Enter to accept a default, or to skip your coordinates or home country and set them later. With coordinates, the first start downloads terrain for the area around you: up to about 330 files of 0.7 MB or more.
 4. Build the frontend, install Python dependencies, and compile/install `radar-core` at `/usr/local/bin/radar-core`
 5. Create an `adsb` system user and install a systemd service that starts the dashboard automatically on boot
 

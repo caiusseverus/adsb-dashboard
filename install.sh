@@ -144,6 +144,9 @@ ENV_FILE="$INSTALL_DIR/backend/.env"
 if [[ -f "$ENV_FILE" ]]; then
     echo "  $ENV_FILE already exists — skipping interactive setup."
     echo "  To reconfigure, delete $ENV_FILE and re-run this installer."
+    if ! grep -qE '^RECEIVER_LAT=.+' "$ENV_FILE" || ! grep -qE '^RECEIVER_LON=.+' "$ENV_FILE"; then
+        _bold "  Receiver location not set. Add RECEIVER_LAT and RECEIVER_LON to $ENV_FILE to get range, Sky, Coverage, Flow and Radar."
+    fi
 
     # On update: check for keys in .env.example that are absent from .env.
     # New config options added since the last install are appended commented-out
@@ -240,6 +243,31 @@ else
         current_comment=""
     done < "$ENV_EXAMPLE"
 
+    # These may be left empty: the dashboard runs without them and says what is missing.
+    for key in RECEIVER_LAT RECEIVER_LON HOME_COUNTRY; do
+        ENV_REQUIRED["$key"]="no"
+    done
+
+    # Say what is wrong with an answer, or nothing when it is fine.
+    _answer_problem() {
+        local limit=90
+        case "$1" in
+            RECEIVER_LAT|RECEIVER_LON)
+                [[ "$1" == RECEIVER_LON ]] && limit=180
+                if [[ -z "$2" ]]; then
+                    [[ "$1" == RECEIVER_LAT ]] || echo "Enter the longitude too: a latitude alone is not enough."
+                elif ! [[ "$2" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] \
+                    || ! awk -v v="$2" -v m="$limit" 'BEGIN { exit !(v >= -m && v <= m) }'; then
+                    echo "Enter decimal degrees between -$limit and $limit, such as -0.1."
+                fi ;;
+            HOME_COUNTRY)
+                # Aircraft countries come from this list, so another spelling would never match.
+                if [[ -n "$2" ]] && ! grep -qiF "\"$2\")," "$INSTALL_DIR/backend/enrichment.py"; then
+                    echo "No country is listed as \"$2\". Use its English name, such as United Kingdom, or press Enter to skip."
+                fi ;;
+        esac
+    }
+
     # Collect values interactively
     declare -A COLLECTED=()
 
@@ -247,6 +275,9 @@ else
         comment="${ENV_COMMENTS[$key]:-}"
         default="${ENV_DEFAULTS[$key]:-}"
         required="${ENV_REQUIRED[$key]:-no}"
+
+        # No latitude: do not ask for the longitude.
+        [[ "$key" == RECEIVER_LON && -z "${COLLECTED[RECEIVER_LAT]:-}" ]] && continue
 
         echo "---"
         [[ -n "$comment" ]] && echo "$comment"
@@ -288,6 +319,12 @@ else
                 value="$default"
             fi
         fi
+
+        while problem="$(_answer_problem "$key" "$value")"; [[ -n "$problem" ]]; do
+            _red "  $problem"
+            printf '%s: ' "$key"
+            read -r value <&3
+        done
 
         COLLECTED["$key"]="$value"
     done

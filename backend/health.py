@@ -1,8 +1,9 @@
 """
 Health / hardware telemetry API — Pi 4 operational metrics.
 
-GET  /api/health   — CPU temp, CPU%, throttle flags, event-loop lag,
-                     decode queue depth, WebSocket client count
+GET  /api/health   — that the server is up. With DEBUG_TOOLS, also CPU temp, CPU%,
+                     throttle flags, event-loop lag, decode queue depth and
+                     WebSocket client count
 """
 
 import asyncio
@@ -13,6 +14,8 @@ import traceback
 from pathlib import Path
 
 from fastapi import APIRouter
+
+import config
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/health")
@@ -108,6 +111,9 @@ def register_context(msg_queue, clients: list, radar_state=None) -> None:
 
 @router.get("")
 async def get_health() -> dict:
+    """Up, and with DEBUG_TOOLS the telemetry."""
+    if not config.DEBUG_TOOLS:
+        return {"status": "ok"}
     radar_lock_runtime = None
     radar_lock_type = None
     radar_lock_snapshot_error = None
@@ -122,6 +128,7 @@ async def get_health() -> dict:
             radar_lock_snapshot_error = traceback.format_exc(limit=1)
             radar_lock_runtime = None
     return {
+        "status": "ok",
         "cpu_temp_c":    read_pi_temp(),
         "cpu_percent":   read_cpu_percent(),
         "loop_lag_ms":   _loop_lag_ms,

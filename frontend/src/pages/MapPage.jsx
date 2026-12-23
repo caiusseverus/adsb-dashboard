@@ -179,7 +179,8 @@ function makeLabelContent(ac) {
 }
 
 
-export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedIcao, onReplay }) {
+// `children` is the aircraft panel, drawn beside the map. `old` fades aircraft that are no longer updated.
+export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedIcao, onReplay, old, children }) {
   const mapRef            = useRef(null)
   const mountRef          = useRef(null)
   const markersRef        = useRef(new Map())   // icao → L.Marker
@@ -274,7 +275,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     }
   }, [])
 
-  // ── Place receiver marker (uses prop if available, else fetches status) ──
+  // ── Place receiver marker (App passes the location once it knows it) ──
   useEffect(() => {
     const placeMarker = (lat, lon) => {
       const map = mapRef.current
@@ -293,18 +294,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       }
     }
 
-    if (receiverPos) {
-      placeMarker(receiverPos[0], receiverPos[1])
-    } else {
-      fetch('/api/status')
-        .then(r => r.ok ? r.json() : null)
-        .then(d => {
-          const lat = d?.config?.receiver_lat
-          const lon = d?.config?.receiver_lon
-          if (lat != null && lon != null) placeMarker(lat, lon)
-        })
-        .catch(() => {})
-    }
+    if (receiverPos) placeMarker(receiverPos[0], receiverPos[1])
   }, [receiverPos])
 
   // Share a single set of layers for the selected aircraft and bulk trails.
@@ -603,8 +593,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       </div>
 
       <div className={styles.mapArea}>
-        <div className={styles.mapWrap} ref={mountRef} />
-        {selectedIcao && <div className={styles.drawerSpacer} />}
+        <div className={old ? styles.mapOld : styles.mapWrap}><div className={styles.map} ref={mountRef} /></div>
+        {children}
       </div>
 
       <div className={styles.legend}>

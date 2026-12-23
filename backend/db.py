@@ -2238,6 +2238,8 @@ class StatsDB:
                 FROM visits v JOIN aircraft_registry r ON r.icao = v.icao
                 WHERE v.start_ts >= ?
             """
+            if not params["home"]:
+                summary["foreign_military"] = None  # not known, rather than none
             summary.update(conn.execute(visits, (since_ts or 0,)).fetchone())
             summary["previous"] = None
             if since_ts is not None:
@@ -3910,15 +3912,15 @@ class StatsDB:
         return {r["icao"]: r["sighting_count"] for r in rows}
 
     def query_status_notifications(self) -> dict:
-        """Notification prefs and watchlist count — fast, no table scans."""
+        """Which alert channels are set up — fast, no table scans.
+
+        Never their addresses: anyone who knows an ntfy topic can read and send its alerts.
+        """
         with self._connect() as conn:
             wl_count = conn.execute("SELECT COUNT(*) FROM notify_watchlist").fetchone()[0]
         return {
             "ntfy_enabled":    bool(config.NTFY_URL),
-            "ntfy_url":        config.NTFY_URL or None,
             "email_enabled":   bool(config.NOTIFY_EMAIL_TO),
-            "email_to":        config.NOTIFY_EMAIL_TO or None,
-            "prefs":           self.get_notify_prefs(),
             "watchlist_count": wl_count,
         }
 

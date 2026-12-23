@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import styles from './StatusPage.module.css'
 import BenchmarkPanel from './BenchmarkPanel'
 import { fmtBytes } from '../utils/format'
+import { responseError } from '../utils/serverError'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -48,10 +49,21 @@ export default function StatusPage() {
   const [tablesLoading, setTablesLoading] = useState(true)
 
   useEffect(() => {
-    fetch(`${API_BASE}/api/status`)
+    let timer, stopped = false
+    const load = () => fetch(`${API_BASE}/api/status`)
       .then(r => r.ok ? r.json() : null)
-      .then(d => setStatus(d))
-      .catch(() => setStatus({}))
+      .then(d => {
+        if (stopped) return
+        setStatus(d)
+        // Follow the first terrain download until it ends.
+        if (d?.terrain_progress) timer = setTimeout(load, 5000)
+      })
+      .catch(() => { if (!stopped) setStatus(old => old ?? {}) })
+    load()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
   }, [])
 
   useEffect(() => {
@@ -99,8 +111,16 @@ export default function StatusPage() {
       {cfg.native_decoder === false && (
         <div className={styles.debugError} role="alert">
           The fast message decoder is not available, so messages are decoded by the slower Python one.
-          Build it with <code>make -C backend/native</code> and restart. Reason: {cfg.native_decoder_error}
+          Build it with <code>make -C backend/native</code> and restart.
+          {cfg.native_decoder_error && ` Reason: ${cfg.native_decoder_error}`}
         </div>
+      )}
+
+      {status.terrain_progress && (
+        <p className={styles.progressNote}>
+          Preparing terrain: map tile {status.terrain_progress.tile} of {status.terrain_progress.total}.
+          Each missing tile is downloaded once, 0.7 MB or more. The rest of the dashboard works meanwhile.
+        </p>
       )}
 
       {/* Table breakdown */}
@@ -148,13 +168,12 @@ export default function StatusPage() {
         )}
       </div>
 
-      {/* Aircraft debug lookup */}
-      <AircraftDebug />
-
-      {/* Type code manufacturer assignment */}
-      <TypeManufacturerDebug />
-
-      <BenchmarkPanel />
+      {/* Developer tools: the server serves their routes only with DEBUG_TOOLS */}
+      {cfg.debug && <>
+        <AircraftDebug />
+        <TypeManufacturerDebug />
+        <BenchmarkPanel />
+      </>}
 
       {/* Acknowledgements */}
       <div className={styles.card}>
@@ -306,20 +325,23 @@ function AircraftDebug() {
 
   const applyOverride = useCallback(async (field, value) => {
     if (!result) return
+    const { label } = DEBUG_FIELDS.find(f => f.key === field)
+    const current = extractField(result.registry, 'registry', field)
+    if (!window.confirm(`Change the stored ${label.toLowerCase()} of ${result.icao}?\n\nNow: ${current ?? 'none'}\nNew: ${value}\n\nThis cannot be undone.`)) return
     setOverride({ field, value, status: 'saving' })
     try {
       const r = await fetch(`${API_BASE}/api/debug/aircraft/${result.icao}/override`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ field, value }),
+        body: JSON.stringify({ field, value: String(value) }),
       })
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      if (!r.ok) throw new Error(await responseError(r))
       setOverride({ field, value, status: 'ok' })
       // Refresh registry row
       const fresh = await fetch(`${API_BASE}/api/debug/aircraft/${result.icao}`)
       if (fresh.ok) setResult(await fresh.json())
     } catch (e) {
-      setOverride({ field, value, status: 'error', msg: String(e) })
+      setOverride({ field, value, status: 'error', msg: e.message })
     }
   }, [result])
 
@@ -396,18 +418,19 @@ function AircraftDebug() {
                   {SOURCES.map(src => {
                     const val = extractField(result[src.key], src.key, key)
                     const isRegistry = src.key === 'registry'
-                    const canOverride = src.overrideable && val && !isRegistry
+                    const canOverride = src.overrideable && val && key !== 'military'
                     return (
                       <td key={src.key}
                         className={`${styles.debugCell} ${isRegistry ? styles.debugRegistry : ''}`}
-                        title={canOverride ? `Click to apply "${val}" to registry` : undefined}
-                        style={{ cursor: canOverride ? 'pointer' : 'default' }}
-                        onClick={canOverride ? () => applyOverride(key, val) : undefined}
                       >
                         {val != null
-                          ? <span className={canOverride ? styles.debugApplyable : undefined}>{String(val)}</span>
+                          ? String(val)
                           : <span className={styles.debugMissing}>—</span>
                         }
+                        {canOverride && <button type="button" className={styles.useBtn}
+                          aria-label={`Use ${val} from ${src.label} as the ${label.toLowerCase()}`}
+                          disabled={!result.registry || override?.status === 'saving'}
+                          onClick={() => applyOverride(key, val)}>Use</button>}
                       </td>
                     )
                   })}
@@ -416,7 +439,7 @@ function AircraftDebug() {
             </tbody>
           </table>
           <div style={{ marginTop: '0.6rem', fontSize: '0.72rem', color: '#484f58' }}>
-            Click a value in any source column to write it to the registry.
+            Use writes that value to the registry.
           </div>
         </div>
       )}

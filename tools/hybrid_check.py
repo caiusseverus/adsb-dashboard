@@ -134,7 +134,7 @@ def check_mlat_fixes(fixes: dict | None, results: dict) -> None:
 def check_perf(perf: dict | None, results: dict) -> None:
     """Check /api/debug/perf for hybrid-mode-specific invariants."""
     if perf is None:
-        results["warns"].append("/api/debug/perf: endpoint unreachable")
+        results["warns"].append("/api/debug/perf: endpoint unreachable (it needs DEBUG_TOOLS=true)")
         return
 
     # In hybrid mode the Beast queue depth should be 0 (D3 fix: queue not used)

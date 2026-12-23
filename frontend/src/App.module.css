@@ -113,10 +113,10 @@
   color: #ffda88;
   background: #302618;
   border-left: 3px solid #e3b341;
-  border-radius: 4px;
   font-size: 0.85rem;
+  flex-shrink: 0;
 }
-.notice ~ * { opacity: 0.76; }
+.old > * { opacity: 0.76; }
 
 .diagnostic {
   min-width: 0;

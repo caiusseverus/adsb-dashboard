@@ -1,6 +1,15 @@
 import asyncio
+import json
+
+import pytest
 
 import status
+
+
+@pytest.fixture(autouse=True)
+def debug_tools(monkeypatch):
+    """Most of these tests are about the internals, which only developers get."""
+    monkeypatch.setattr(status._config, "DEBUG_TOOLS", True)
 
 
 def test_status_exposes_radar_flags(monkeypatch):
@@ -192,3 +201,31 @@ def test_status_handler_profile_zero_values_preserved():
     assert handler_profile["timings"]["radar_event_handler_total"]["p99_ms"] == 0.0
     assert handler_profile["counters"]["burst_close_events"] == 0
     assert handler_profile["rates_per_s"]["radar_event_handler_calls"] == 0.0
+
+
+def test_status_without_debug_tools_has_only_what_the_pages_need(monkeypatch):
+    monkeypatch.setattr(status._config, "DEBUG_TOOLS", False)
+    monkeypatch.setattr(status._config, "RADAR_CORE_SOCKET", "/private/radar.sock")
+    status.register_runtime_stats(lambda: {"ws_clients": 3, "radar_core": {
+        "available": False, "unavailable_reason": "stopped", "event_losses": {"radar_events_total": 2},
+        "radar_core_pid": 1234, "socket_path": "/private/radar.sock"}})
+    payload = asyncio.run(status.get_status())
+    assert set(payload) == {"config", "notifications", "radar_core", "terrain_progress"}
+    assert payload["config"]["debug"] is False
+    assert {"receiver_lat", "receiver_lon", "terrain_enabled", "native_decoder"} <= set(payload["config"])
+    assert payload["radar_core"] == {
+        "available": False, "unavailable_reason": "stopped", "event_losses": {"radar_events_total": 2}}
+    assert "/private" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_status_never_shows_where_alerts_are_sent(monkeypatch, tools):
+    monkeypatch.setattr(status._config, "DEBUG_TOOLS", tools)
+    monkeypatch.setattr(status._config, "NTFY_URL", "https://ntfy.example/secret-topic")
+    monkeypatch.setattr(status._config, "NOTIFY_EMAIL_TO", "owner@example.com")
+    status.register_runtime_stats(lambda: {})
+    payload = asyncio.run(status.get_status())
+    assert payload["notifications"]["ntfy_enabled"] is True
+    assert payload["notifications"]["email_enabled"] is True
+    text = json.dumps(payload)
+    assert "secret-topic" not in text and "owner@example.com" not in text
