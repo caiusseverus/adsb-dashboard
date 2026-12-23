@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useLivePreference } from '../hooks/useLivePreference'
 import { useMessageRates } from '../hooks/useMessageRates'
+import { useRowsInView } from '../hooks/useRowsInView'
 import { direction, rangeBearing, verticalSpeed } from '../utils/liveTraffic'
 import styles from './AircraftTable.module.css'
 import { formatOperator } from '../utils/formatOperator'
@@ -146,6 +147,8 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
     ? filtered.map(ac => ({ ...ac, recentRate: rates.get(ac.icao) }))
     : filtered
   const sorted = sortAircraft(sortable, sortCol, sortAsc, frozen ? retainOrder(order, aircraft) : null)
+  const { wrapRef, bodyRef, drawn, rest } = useRowsInView(sorted.length, full)
+  const columnCount = COLUMNS.filter(c => visible(c.key)).length
   const limited = active.length || range !== '' || altitude !== '' || query
   const unavailable = key => (key === 'watched' && !watchlist) ||
     (key === 'new' && aircraft.length > 0 && aircraft.every(ac => ac.tracked_s == null))
@@ -211,8 +214,8 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
           <span className={styles.queueHint}>{queueSize} lookup{queueSize !== 1 ? 's' : ''} pending</span>
         )}
       </div>
-      <div className={styles.scrollWrap}>
-        <table className={full ? styles.table : styles.table + " " + styles.compact}>
+      <div ref={wrapRef} className={styles.scrollWrap}>
+        <table aria-rowcount={sorted.length + 1} className={full ? styles.table : styles.table + " " + styles.compact}>
           <thead>
             <tr>
               {COLUMNS.filter(c => visible(c.key)).map(({ key, label, title }) => (
@@ -233,8 +236,8 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
               ))}
             </tr>
           </thead>
-          <tbody>
-            {sorted.map(ac => {
+          <tbody ref={bodyRef}>
+            {sorted.slice(0, drawn).map(ac => {
               const { label, fresh, stale } = ac.age == null ? { label: '—' } : fmtAge(measurementAge(ac.age, elapsed))
               const source = positionLabel(ac)
               const emergency = emergencyLabel(ac)
@@ -299,14 +302,15 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                 </tr>
               )
             })}
+            {rest > 0 && <tr aria-hidden="true" className={styles.rest}><td colSpan={columnCount} style={{ height: rest }} /></tr>}
             {aircraft.length === 0 && (
               <tr>
-                <td colSpan={COLUMNS.filter(c => visible(c.key)).length} className={styles.empty}>No aircraft tracked yet</td>
+                <td colSpan={columnCount} className={styles.empty}>No aircraft tracked yet</td>
               </tr>
             )}
             {aircraft.length > 0 && filtered.length === 0 && (
               <tr>
-                <td colSpan={COLUMNS.filter(c => visible(c.key)).length} className={styles.empty}>No aircraft match this filter</td>
+                <td colSpan={columnCount} className={styles.empty}>No aircraft match this filter</td>
               </tr>
             )}
           </tbody>
