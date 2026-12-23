@@ -5,6 +5,7 @@ Preferences are read from the DB at each trigger call so UI changes take effect 
 Env vars (config.py) serve as fallback when DB has no override.
 """
 
+import base64
 import json
 import logging
 import smtplib
@@ -98,12 +99,18 @@ def _pref_range(prefs: dict, key: str) -> float | None:
 
 
 def _in_range(max_nm: float | None, aircraft_range_nm: float | None) -> bool:
-    """True if no range limit set, or aircraft is within the limit."""
+    """True if no range limit set, or aircraft is known to be within the limit.
+    An aircraft is usually heard before its first position: the caller asks again."""
     if max_nm is None:
         return True
-    if aircraft_range_nm is None:
-        return True   # no position data — let it through
-    return aircraft_range_nm <= max_nm
+    return aircraft_range_nm is not None and aircraft_range_nm <= max_nm
+
+
+def _header_text(text: str) -> str:
+    """A header can carry only ASCII; ntfy decodes RFC 2047 for the rest."""
+    if text.isascii():
+        return text
+    return f"=?UTF-8?B?{base64.b64encode(text.encode()).decode()}?="
 
 
 def _fetch_planespotters_thumb(icao: str) -> str | None:
@@ -128,7 +135,7 @@ def _ntfy(title: str, body: str, priority: str = "default",
         return
     try:
         headers = {
-            "Title":    title,
+            "Title":    _header_text(title),
             "Priority": priority,
             "Tags":     tags,
         }
@@ -227,14 +234,17 @@ def notify_acas(icao: str, description: str, corrective: bool,
     prefs = _get_prefs()
     if not _pref_bool(prefs, "notify_acas", config.NOTIFY_ACAS):
         return
+    # An advisory is reported once, so there is no later look at one without a position.
     max_nm = _pref_range(prefs, "acas_max_range_nm")
-    if not _in_range(max_nm, range_nm):
+    if range_nm is not None and not _in_range(max_nm, range_nm):
         return
     _mark_notified(key)
 
     ident = registration or icao
     kind  = "Corrective" if corrective else "Preventive"
     lines = [f"ACAS/TCAS RA ({kind}): {description}", f"Aircraft: {ident}"]
+    if max_nm is not None:
+        lines.append(f"Range: {range_nm:.1f} nm" if range_nm is not None else "Range: not known")
     if altitude:
         lines.append(f"Altitude: {altitude:,} ft")
     if operator:

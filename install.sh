@@ -183,6 +183,11 @@ if [[ -f "$ENV_FILE" ]]; then
         fi
     fi
 else
+    # With "curl ... | bash" standard input is this script itself, so the answers
+    # must come from the terminal.
+    { exec 3</dev/tty; } 2>/dev/null \
+        || _die "No terminal to ask for the settings. Create $ENV_FILE from $ENV_EXAMPLE, then run this installer again."
+
     echo "  You will be prompted for each configuration value."
     echo "  Press Enter to accept the default shown in [brackets]."
     echo
@@ -255,10 +260,10 @@ else
         # Secret / password fields: hidden input with confirmation
         if [[ "$key" =~ (PASS|SECRET|PASSWORD) ]]; then
             while true; do
-                read -rs value1
+                read -rs value1 <&3
                 echo
                 printf 'Confirm %s: ' "$key"
-                read -rs value2
+                read -rs value2 <&3
                 echo
                 if [[ "$value1" == "$value2" ]]; then
                     break
@@ -268,7 +273,7 @@ else
             done
             value="$value1"
         else
-            read -r value
+            read -r value <&3
         fi
 
         # Use default for empty optional; re-prompt for empty required
@@ -277,7 +282,7 @@ else
                 while [[ -z "$value" ]]; do
                     _red "  $key is required — please enter a value."
                     printf '%s: ' "$key"
-                    read -r value
+                    read -r value <&3
                 done
             else
                 value="$default"
@@ -286,6 +291,7 @@ else
 
         COLLECTED["$key"]="$value"
     done
+    exec 3<&-
 
     # Write .env
     {

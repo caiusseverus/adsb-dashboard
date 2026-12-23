@@ -40,7 +40,7 @@ import readsb_stats
 from collections import deque as _deque
 from db import stats_db
 from track_store import TrackStore
-from utils import utc_today
+from utils import country_from_registration, utc_today
 from event_recorder import EventRecorder
 from history import router as history_router
 from aircraft import router as aircraft_router
@@ -776,10 +776,10 @@ async def _backup_runner() -> None:
         next_midnight = datetime(now.year, now.month, now.day) + timedelta(days=1)
         await asyncio.sleep((next_midnight - now).total_seconds())
         try:
-            backup_path, _ = await asyncio.to_thread(stats_db.get_effective_backup_config)
+            backup_path, retain = await asyncio.to_thread(stats_db.get_effective_backup_config)
             if backup_path:
                 backup_path.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(stats_db.backup, backup_path)
+                await asyncio.to_thread(stats_db.backup, backup_path, retain)
         except Exception:
             log.exception("Nightly backup failed")
 
@@ -1224,8 +1224,9 @@ async def _close_expired_visits(expired: list) -> None:
 
 
 def _record_track_point(ac: dict, now: float) -> None:
-    """Record a track point if the aircraft has a reliable position."""
+    """Record a track point if the aircraft has a reliable position that is not an old one."""
     if (
+        (ac.get("last_pos_age") or 0) <= config.POS_FRESH_S and
         ac.get("bearing_deg") is not None
         and ac.get("range_nm") is not None
         and ac.get("lat") is not None
@@ -1674,6 +1675,9 @@ async def _seed_startup_state() -> None:
         if enrichment.db.get_country_by_icao(icao)
     }
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
+    await asyncio.to_thread(stats_db.fix_emitter_categories, enrichment.db.get_type_info)
+    await asyncio.to_thread(stats_db.fix_registration_countries, lambda icao, registration: (
+        country_from_registration(registration) or enrichment.db.get_country_by_icao(icao)))
 
 
 @dataclass(frozen=True, slots=True)

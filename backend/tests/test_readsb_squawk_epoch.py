@@ -41,7 +41,8 @@ def test_current_readsb_clear_survives_backward_step_and_replay(feed):
         before["event_key"], "7000", "cleared")
     # No fake measured seconds; existing UTC persistence policy stays intact.
     assert closed["ts"] == closed["ts_last"] == closed["code_change_ts"] == 1001
-    assert poll(1001, 101, "7700", "general")["squawk"] == "7000"  # old snapshot replayed
+    poll(1001, 101, "7700", "general")  # old snapshot replayed
+    assert s._aircraft["ABCDEF"].squawk == "7000"
     assert s.drain_event_updates(932) == []
 
 

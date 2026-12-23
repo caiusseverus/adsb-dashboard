@@ -25,7 +25,8 @@ import config
 import enrichment as _enrichment
 from radar import fit_comparison, locate_record
 from signal_utils import raw_signal_to_dbfs
-from utils import utc_today
+from utils import ONE_LETTER_COUNTRIES, utc_today
+from utils_geo import EARTH_RADIUS_NM
 
 log = logging.getLogger(__name__)
 
@@ -3146,6 +3147,36 @@ class StatsDB:
                 )
         log.info("DB: corrected country/foreign_military for %d military aircraft", len(corrections))
 
+    def fix_emitter_categories(self, type_info) -> int:
+        """Replace ADS-B emitter categories (A3), once stored in readsb and hybrid modes, with the
+        ICAO type description (L2J) from type_info(type_code), or nothing if the type is unknown."""
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT icao, type_code FROM aircraft_registry WHERE type_category GLOB '[A-D][0-7]'
+            """).fetchall()
+            conn.executemany(
+                "UPDATE aircraft_registry SET type_category = ? WHERE icao = ?",
+                [((type_info(row["type_code"]) or {}).get("desc") or None, row["icao"]) for row in rows])
+        if rows:
+            log.info("DB: corrected the type category of %d aircraft", len(rows))
+        return len(rows)
+
+    def fix_registration_countries(self, country_of) -> int:
+        """Correct countries once taken from the first letter of a longer registration prefix
+        (CN-ROH, Morocco, was stored as Canada). country_of(icao, registration) gives the right one."""
+        with self._connect() as conn:
+            rows = conn.execute(f"""
+                SELECT icao, registration, country FROM aircraft_registry
+                WHERE military = 0 AND registration LIKE '__-%'
+                  AND country IN ({",".join("?" * len(ONE_LETTER_COUNTRIES))})
+            """, ONE_LETTER_COUNTRIES).fetchall()
+            wrong = [(country, row["icao"]) for row in rows
+                     if (country := country_of(row["icao"], row["registration"])) and country != row["country"]]
+            conn.executemany("UPDATE aircraft_registry SET country = ? WHERE icao = ?", wrong)
+        if wrong:
+            log.info("DB: corrected the country of %d civil aircraft", len(wrong))
+        return len(wrong)
+
     def update_aircraft_enrichment(
         self, icao: str,
         registration: str | None,
@@ -3476,7 +3507,7 @@ class StatsDB:
         cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
         rlat = config.RECEIVER_LAT
         rlon = config.RECEIVER_LON
-        cos_rlat = math.cos(math.radians(rlat))
+        sin_rlat, cos_rlat = math.sin(math.radians(rlat)), math.cos(math.radians(rlat))
 
         # A month is millions of samples: take them a block at a time and keep only the
         # count per cell. A cell is one number, its row times _FLOW_COLUMNS plus its column.
@@ -3491,9 +3522,12 @@ class StatsDB:
             """, (cutoff,))
             while block := cursor.fetchmany(_FLOW_BLOCK_ROWS):
                 bearing, r_nm = np.array(block, dtype=float).T
-                b_rad = np.radians(bearing)
-                lat = rlat + r_nm * np.cos(b_rad) / 60.0
-                lon = rlon + r_nm * np.sin(b_rad) / (60.0 * cos_rlat)
+                # utils_geo.destination_point, for a whole block at once.
+                b_rad, angle = np.radians(bearing), r_nm / EARTH_RADIUS_NM
+                sin_lat = sin_rlat * np.cos(angle) + cos_rlat * np.sin(angle) * np.cos(b_rad)
+                lat = np.degrees(np.arcsin(sin_lat))
+                lon = rlon + np.degrees(np.arctan2(np.sin(b_rad) * np.sin(angle) * cos_rlat,
+                                                   np.cos(angle) - sin_rlat * sin_lat))
                 cell = (np.floor(lat / grid_deg).astype(np.int64) * _FLOW_COLUMNS
                         + np.floor(lon / grid_deg).astype(np.int64) + _FLOW_COLUMNS // 2)
                 key, count = np.unique(cell, return_counts=True)
@@ -3803,12 +3837,12 @@ class StatsDB:
             "receiver_alt_ft": config.RECEIVER_ALT_FT,
         }
 
-    def backup(self, dest_dir: "Path") -> "Path":
+    def backup(self, dest_dir: "Path", retain: int) -> "Path":
         """Hot-backup the database to dest_dir/adsb_backup_YYYY-MM-DD.db.
 
         Uses SQLite's native backup API — safe while the DB is live.
         Returns the path of the written file.
-        Prunes old backups beyond config.BACKUP_RETAIN.
+        Prunes all but the newest `retain` backups; 0 keeps every one.
         """
         import sqlite3 as _sqlite3
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -3824,7 +3858,7 @@ class StatsDB:
 
         # Prune: keep only the N most-recent backup files
         backups = sorted(dest_dir.glob("adsb_backup_*.db"))
-        for old in backups[: -config.BACKUP_RETAIN]:
+        for old in backups[:-retain] if retain > 0 else []:
             try:
                 old.unlink()
             except OSError:

@@ -90,7 +90,8 @@ function TriggersSection() {
         {saving && <span className={styles.saving}>Saving…</span>}
       </div>
       <p className={styles.hint}>
-        Leave range blank to notify regardless of distance.
+        Leave range blank to notify regardless of distance. With a range set, an aircraft
+        that sends no position is not reported, except for an ACAS advisory.
         Requires ntfy and/or email to be configured in <code>.env</code>.
       </p>
       <div className={styles.triggerList}>

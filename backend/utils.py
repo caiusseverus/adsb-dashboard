@@ -33,12 +33,14 @@ _REG_PREFIXES: dict[str, str] = {
     'TG': 'Guatemala',      'YS': 'El Salvador',
     'XA': 'Mexico',         'XB': 'Mexico',         'XC': 'Mexico',
     '4X': 'Israel',         '5B': 'Cyprus',         '9H': 'Malta',
-    'MM': 'Mexico',         'VP': None,             'VQ': None,
+    'MM': 'Italy',          'VP': None,             'VQ': None,
     # 1-char (checked only when 2-char not matched)
     'G':  'United Kingdom', 'D':  'Germany',        'F':  'France',
     'I':  'Italy',          'B':  'China',          'C':  'Canada',
     'M':  'Isle of Man',
 }
+
+ONE_LETTER_COUNTRIES = tuple(country for prefix, country in _REG_PREFIXES.items() if len(prefix) == 1)
 
 
 def country_from_registration(reg: str | None) -> str | None:
@@ -56,7 +58,8 @@ def country_from_registration(reg: str | None) -> str | None:
         # suffix — e.g. G-CIMB is valid UK, but G-781 is not a real British registration.
         if len(prefix) == 1 and not suffix.isalpha():
             return None
-        return _REG_PREFIXES.get(prefix) or _REG_PREFIXES.get(prefix[:1])
+        # The prefix is known exactly: CN- is Morocco, not a kind of C- (Canada).
+        return _REG_PREFIXES.get(prefix)
     # No hyphen — try first 2 chars, then 1 char
     prefix = reg[:2]
     return _REG_PREFIXES.get(prefix) or _REG_PREFIXES.get(prefix[:1])

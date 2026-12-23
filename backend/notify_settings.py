@@ -71,8 +71,8 @@ async def remove_watch(icao: str) -> dict:
 
 @router.post("/backup")
 async def trigger_backup() -> dict:
-    backup_path, _ = await asyncio.to_thread(stats_db.get_effective_backup_config)
+    backup_path, retain = await asyncio.to_thread(stats_db.get_effective_backup_config)
     if not backup_path:
         raise HTTPException(400, "Backup path not configured")
-    path = await asyncio.to_thread(stats_db.backup, backup_path)
+    path = await asyncio.to_thread(stats_db.backup, backup_path, retain)
     return {"ok": True, "path": str(path)}
