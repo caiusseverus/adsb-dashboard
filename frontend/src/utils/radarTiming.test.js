@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { burstPoints, canMergeTimingDelta, chooseRadar, describeReason, formatDeg, mergeTiming, missHistogram, radarTimingQuery, syncSegments, syncState } from './radarTiming.js'
 
@@ -9,13 +10,21 @@ test('names why a sync is not usable in plain words, unknown reasons readably', 
   assert.equal(describeReason(null), null)
 })
 
-test('a sync is usable, holding, or not usable with why', () => {
-  assert.deepEqual(syncState({ usable: true }), { key: 'usable', label: 'Usable', tone: 'good' })
-  assert.equal(syncState({ usable: false, holdover: true }).key, 'holdover')
-  assert.deepEqual(syncState({ usable: false, not_usable: 'strict_gate_failed' }), {
-    key: 'not_usable', label: 'Not usable', tone: 'bad', reason: 'Failed the strict check',
-  })
-  assert.equal(syncState(null).key, 'none')
+test('a radar has one of five sync states, with why it is not locked', () => {
+  const of = sync => { const { label, tone, reason } = syncState(sync); return [label, tone, reason] }
+  assert.deepEqual(of({ present: true, usable: true }), ['Locked', 'good', undefined])
+  assert.deepEqual(of({ present: true, usable: false, holdover: true, not_usable: 'holdover' }), ['Holding', 'warn', 'Holding on its last good timing'])
+  assert.deepEqual(of({ present: true, usable: false, not_usable: 'strict_gate_failed' }), ['Acquiring', 'warn', 'Failed the strict check'])
+  assert.deepEqual(of({ present: false, usable: false, not_usable: 'model_waiting' }), ['Searching', 'none', 'Waiting for a sync or agreeing bursts'])
+  assert.deepEqual(of(null), ['No data', 'none', undefined])
+})
+
+test('no part of the radar page has words of its own for the sync state', () => {
+  for (const file of ['codesTable.js', 'radarOverview.js', 'radarList.js', 'radarConfidence.js', '../components/CodesPanel.jsx', '../components/PositionVerification.jsx',
+    '../components/RadarTimingWorkspace.jsx', '../components/RadarDetail.jsx', '../pages/RadarPage.jsx']) {
+    const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '')
+    assert.doesNotMatch(code, /'(Synced|Holdover|Not synced|Usable|Not usable|Tracking|Not followed)'|not usable'|radars synced|usable model/, file)
+  }
 })
 
 test('new bursts are added to those held, unless the server says to start again', () => {
@@ -45,14 +54,14 @@ test('an unscoped, foreign or reset cursor is never merged', () => {
 
 test('the sync history becomes runs of one state', () => {
   const history = [
-    { ts: 0, usable: false, not_usable: 'no_sync' },
-    { ts: 15, usable: false, not_usable: 'no_sync' },
+    { ts: 0, present: false, usable: false, not_usable: 'no_sync' },
+    { ts: 15, present: false, usable: false, not_usable: 'no_sync' },
     { ts: 30, usable: true },
     { ts: 45, usable: true },
     { ts: 60, usable: false, holdover: true, not_usable: 'holdover' },
   ]
   assert.deepEqual(syncSegments(history, 100).map(s => [s.key, s.from, s.to, s.reason]), [
-    ['not_usable', 0, 30, 'No sync yet'], ['usable', 30, 60, null], ['holdover', 60, 100, 'Holding on its last good timing'],
+    ['searching', 0, 30, 'No sync yet'], ['locked', 30, 60, null], ['holding', 60, 100, 'Holding on its last good timing'],
   ])
 })
 

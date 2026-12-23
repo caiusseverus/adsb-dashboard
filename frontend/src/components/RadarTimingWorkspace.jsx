@@ -5,7 +5,7 @@ import {
 } from 'recharts'
 import { useRadarTiming } from '../hooks/useRadarTiming.js'
 import {
-  GATE_DEG, ROUTES, burstPoints, formatDeg, fromModel, missHistogram, syncSegments, syncState, timingSource,
+  GATE_DEG, ROUTES, burstPoints, formatDeg, fromModel, missHistogram, syncSegments, timingSource,
 } from '../utils/radarTiming.js'
 import styles from './RadarTimingWorkspace.module.css'
 
@@ -16,7 +16,7 @@ import styles from './RadarTimingWorkspace.module.css'
 const AXIS = { fill: '#b1bccb', fontSize: 11 }
 const GRID = '#303b48'
 const TOOLTIP = { background: '#161b22', border: '1px solid #30363d', fontSize: 12, color: '#c9d1d9' }
-const TONE_COLOUR = { good: '#3fb950', warn: '#d29922', bad: '#f85149', none: '#6e7681' }
+const TONE_COLOUR = { good: '#3fb950', warn: '#d29922', none: '#6e7681' }
 
 function Stat({ label, value, title }) {
   return (
@@ -42,7 +42,7 @@ function RadarChooser({ radars, chosenId, onChoose }) {
         >
           <span className={styles.swatch} style={{ background: radar.colour }} aria-hidden="true" />
           {radar.label}
-          <span className={styles.chooserState}>{radar.beam?.usable ? 'usable' : 'not usable'}</span>
+          <span className={styles.chooserState}>{radar.sync.label}</span>
         </button>
       ))}
     </div>
@@ -98,7 +98,7 @@ function RotationAlignment({ timing }) {
   )
 }
 
-function SyncStatus({ timing }) {
+function SyncStatus({ timing, state }) {
   const history = timing.sync_history ?? []
   const latest = history[history.length - 1] ?? null
   const segments = useMemo(() => syncSegments(history, timing.server_ts), [history, timing.server_ts])
@@ -114,7 +114,6 @@ function SyncStatus({ timing }) {
     }))
   }, [history, timing.server_ts])
   const historyMin = Math.max(1, span / 60)
-  const state = syncState(latest)
   // In the disciplined mode the residual is the model's fit; jitter, frames and reference are the lane sync's.
   const model = fromModel(latest)
   const lane = label => model ? `Lane sync ${label.toLowerCase()}` : label
@@ -144,7 +143,7 @@ function SyncStatus({ timing }) {
         ))}
       </div>
       <ul className={styles.legend}>
-        {[['good', 'Usable'], ['warn', 'Holding'], ['bad', 'Not usable']].map(([tone, label]) => (
+        {[['good', 'Locked'], ['warn', 'Holding or acquiring'], ['none', 'Searching or no data']].map(([tone, label]) => (
           <li key={tone}><span className={styles.swatch} style={{ background: TONE_COLOUR[tone] }} aria-hidden="true" />{label}</li>
         ))}
         <li className={styles.muted}>last {historyMin < 90 ? `${historyMin.toFixed(0)} minutes` : `${(historyMin / 60).toFixed(1)} hours`}</li>
@@ -196,7 +195,7 @@ function PhaseAnchor({ timing }) {
     <section className={styles.group} aria-labelledby="radar-anchor-title">
       <h4 id="radar-anchor-title">Phase anchor and population</h4>
       <div className={styles.stats}>
-        <Stat label="Bursts while usable" value={usable?.n ?? 0} />
+        <Stat label="Bursts while locked" value={usable?.n ?? 0} />
         <Stat label="Median miss" value={formatDeg(usable?.median_deg, 2)} title="Near 0° when the radar's phase is right" />
         <Stat label="Spread" value={formatDeg(usable?.mad_deg, 2)} title="Median absolute deviation about the median" />
         <Stat label="90 % within" value={formatDeg(usable?.p90_abs_deg)} />
@@ -205,7 +204,7 @@ function PhaseAnchor({ timing }) {
       </div>
       <div className={styles.pair}>
         <figure>
-          <figcaption>Misses while usable (1° bins; beyond ±20° in the end bins)</figcaption>
+          <figcaption>Misses while locked (1° bins; beyond ±20° in the end bins)</figcaption>
           <ResponsiveContainer width="100%" height={170}>
             <BarChart data={bins} margin={{ top: 6, right: 12, bottom: 4, left: 0 }} barCategoryGap={1}>
               <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
@@ -282,20 +281,16 @@ function RadarTimingWorkspace({ radars, chosenId, onChoose, debugMode = false })
     <section className={styles.card} data-view="radar-timing">
       <header className={styles.header}>
         <h3>{radar ? `Radar ${radar.label} timing` : 'Radar timing'}</h3>
-        {current && (
-          <span className={styles.state} data-tone={syncState(current.sync_history.at(-1)).tone}>
-            {syncState(current.sync_history.at(-1)).label}
-          </span>
-        )}
+        {radar && <span className={styles.state} data-tone={radar.sync.tone}>{radar.sync.label}</span>}
         {failed && <span className={styles.muted} role="status">Could not read this radar&apos;s timing; showing the last read.</span>}
       </header>
       <RadarChooser radars={radars} chosenId={chosenId} onChoose={onChoose} />
       {radars.length === 0 && <p className={styles.empty}>No confirmed radar on this code yet, so there is no radar timing to show.</p>}
       {radars.length > 0 && !current && !failed && <p className={styles.empty}>Reading this radar&apos;s timing…</p>}
-      {current && (
+      {current && radar && (
         <>
           <RotationAlignment timing={current} />
-          <SyncStatus timing={current} />
+          <SyncStatus timing={current} state={radar.sync} />
           <PhaseAnchor timing={current} />
           {debugMode && <Debug timing={current} />}
         </>

@@ -1,18 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { STALE_FIT_S, attentionItems, summariseOverview, syncState } from './radarOverview.js'
+import { STALE_FIT_S, attentionItems, summariseOverview } from './radarOverview.js'
 
 const NOW = 2_000_000_000
 const radar = (iid, number, extra = {}) => ({ id: iid * 10 + number, iid, number, confirmed: true, last_seen: NOW - 600, pin: null, sync: null, ...extra })
 const pin = (extra = {}) => ({ note: null, distance_km: 0.2, agrees: true, fits_elsewhere: false, overridden: false, ...extra })
-
-test('a radar sync reads as one state', () => {
-  assert.equal(syncState(radar(1, 1)), 'notFollowed')
-  assert.equal(syncState(radar(1, 1, { sync: { usable: true, present: true } })), 'locked')
-  assert.equal(syncState(radar(1, 1, { sync: { usable: false, present: true, holdover: true } })), 'holding')
-  assert.equal(syncState(radar(1, 1, { sync: { usable: false, present: true, holdover: false } })), 'acquiring')
-  assert.equal(syncState(radar(1, 1, { sync: { usable: false, present: false } })), 'searching')
-})
 
 test('only pin disagreements and long-quiet radars need a look, pins first', () => {
   const codes = [{ iid: 8, aircraft: 11, last_heard: NOW - 2 }, { iid: 42, aircraft: 3, last_heard: NOW - 5 }, { iid: 14, aircraft: 0, last_heard: null }]
@@ -58,7 +50,7 @@ test('the overview counts codes, radars and their sync, with the traffic on foun
   assert.deepEqual(summary.codes, { heard: 4, withRadars: 2, tentativeOnly: 1, background: 1, silent: 1 })
   // Within 5 km counts as the Codes table does; fits clear of the pin are counted apart.
   assert.deepEqual(summary.radars, { confirmed: 4, tentative: 1, pinned: 3, pinsWithin: 3, pinsClear: 2 })
-  assert.deepEqual(summary.sync, { locked: 1, holding: 1, acquiring: 0, searching: 0, notFollowed: 2 })
+  assert.deepEqual(summary.sync, { locked: 1, holding: 1, acquiring: 0, searching: 0, noData: 2 })
   assert.deepEqual(summary.traffic, { least: 0, median: 7, most: 11 })
   assert.deepEqual(summary.attention.map(item => [item.label, item.kinds]), [['II-5/1', ['pin', 'stale']], ['II-1/2', ['pin']]], 'a silent code\'s radar is still checked')
 })

@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarEvents } from '../hooks/useRadarEvents'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { SYNC_LABELS, hours, summariseOverview } from '../utils/radarOverview'
+import { hours, summariseOverview } from '../utils/radarOverview'
+import { SYNC_STATES } from '../utils/radarTiming'
 import { describeEvent, eventSubject, formatEventTime, recentEvents } from '../utils/radarHistory'
 import pageStyles from '../pages/RadarPage.module.css'
 
@@ -23,7 +24,7 @@ const TERMS = [
   ['Burst', "A run of one aircraft's replies close together: the radar's beam passing over it."],
   ['Period', 'The time a radar takes for one full turn, in seconds.'],
   ['Phase', 'Where in its turn a radar is: which way its beam points at a given moment.'],
-  ['Sync', "A radar's timing model: its period and phase, checked against the replies it draws. Locked: recent replies agree. Holding: no fresh agreement, so the last good model carries on. Acquiring: a model that does not yet agree."],
+  ['Sync', "Whether the dashboard knows where a radar's beam points now. Locked: recent replies confirm it. Holding: too few recent replies, so it carries on from the last good timing. Acquiring: it has a timing that replies do not confirm yet. Searching: no timing yet. No data: nothing reported lately."],
   ['Fit', "One estimate of a radar's place and period from the site search, made from bursts collected over a span of time."],
   ['Fitted place', "The centre of all a radar's usable fits, each weighted by how well it resolves the place, so that a stray fit counts for little. With too few recorded fits it is the median of the recent ones."],
   ['Spread', 'The median distance of the recent fits from their own median: how far one fit tends to fall from the rest.'],
@@ -139,8 +140,8 @@ export default function RadarOverview({ onOpenRadar }) {
         <Stat value={summary.radars?.confirmed} label="confirmed radars">
           {summary.radars && `plus ${summary.radars.tentative} tentative · ${summary.radars.pinned} pinned, ${summary.radars.pinsWithin} of them within 5 km of their fitted place${summary.radars.pinsClear ? ` · ${summary.radars.pinsClear} with fits sitting clear of the pin` : ''}`}
         </Stat>
-        <Stat value={sync?.locked} label="radars locked to their sweep">
-          {sync && Object.entries(sync).filter(([state]) => state !== 'locked').map(([state, n]) => `${n} ${SYNC_LABELS[state]}`).join(' · ')}
+        <Stat value={sync?.locked} label="radars locked">
+          {sync && Object.entries(sync).filter(([state, n]) => state !== 'locked' && n > 0).map(([state, n]) => `${n} ${SYNC_STATES[state].label.toLowerCase()}`).join(' · ')}
           {traffic && (
             <div title="Sync follows traffic: with few aircraft a radar's sweep is seen too rarely to stay locked, so at night most radars hold or drop out for hours. That is expected, not a fault.">
               {`Their codes hear ${traffic.least}–${traffic.most} aircraft each (median ${traffic.median}).`}

@@ -20,8 +20,6 @@ const sourceOf = (start, end) => {
   assert.notEqual(to, -1, `missing ${end}`)
   return radarPage.slice(from, to)
 }
-const unresolvableActions = sourceOf('function UnresolvableActions(', 'function RadarActionsModal(')
-const actionsModal = sourceOf('function RadarActionsModal(', "// Jumps between the page's sections")
 const controller = sourceOf('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
 
 test('the code-level panels and their polling stay removed', () => {
@@ -41,21 +39,13 @@ test('debug-only detail requires explicit debug mode', () => {
   assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
 })
 
-test('expert controls live in one accessible actions modal', () => {
-  assert.match(radarPage, /function SelectionBar[\s\S]*className=\{styles\.actionsButton\}[\s\S]*Actions/)
-  assert.match(actionsModal, /role="dialog"/)
-  assert.match(actionsModal, /aria-modal="true"/)
-  assert.match(actionsModal, /event\.key === 'Escape'/)
-  assert.match(actionsModal, /event\.target === event\.currentTarget/)
-  assert.match(actionsModal, /<UnresolvableActions iid=\{iid\} reason=\{unresolvableReason\} \/>/)
+test('controls that did nothing or are gone stay gone', () => {
+  assert.doesNotMatch(radarPage + codesPanel, /unresolvable|aria-haspopup="dialog"/i)
   // Pins are set per radar in the Radars list; the code-level lock and geographic calibration are gone.
   assert.doesNotMatch(radarPage, /manual-position|lock-position|geographic_phase_calibration|GeographicCalibrationActions/)
-  assert.match(unresolvableActions, /\/mark-unresolvable/)
-  assert.match(unresolvableActions, /\/clear-unresolvable/)
   assert.doesNotMatch(radarPage, /set-reference-aircraft/)
-  assert.doesNotMatch(codesPanel, /Purge Radar Learning/)
   // Reset and Purge were removed (2026-12-14): nothing showed them outside debug mode.
-  assert.doesNotMatch(radarPage, /Reset IID|Purge Radar Learning|\/api\/radar\/reset|\/reset`/)
+  assert.doesNotMatch(radarPage + codesPanel, /Reset IID|Purge Radar Learning|\/api\/radar\/reset|\/reset`/)
 })
 
 test('the workspace shows Position Verification headed by its radars, then the chosen radar', () => {

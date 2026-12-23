@@ -1,5 +1,5 @@
 import { codeName } from './codeName.js'
-import { describeReason } from './radarTiming.js'
+import { syncState } from './radarTiming.js'
 
 export function radarLabel(radar) {
   return radar.number == null ? codeName(radar.iid) : `${codeName(radar.iid)}/${radar.number}`
@@ -97,6 +97,12 @@ export function timingReference(radar) {
   }
 }
 
+// What a radar's fitted place is the centre of.
+export function describePlace(radar) {
+  return radar.fitted_by === 'recent_fits' ? 'the median of its recent fits, as it has too few recorded ones'
+    : 'the centre of all its fits, each weighted by how well it resolves the place'
+}
+
 export function pinEditorNote(radar) {
   return `${timingReference(radar).text}. A manual pin stays authoritative until edited or removed. Conflicting fits trigger a warning.`
 }
@@ -105,11 +111,6 @@ export function pinEditorNote(radar) {
 function frameCount(sync) {
   if (sync.rejected_frames == null) return `${sync.sync_frames} sync frames`
   return `${sync.sync_frames} of ${sync.sync_frames + sync.rejected_frames} frames agreed`
-}
-
-function frameRatio(sync) {
-  if (sync.rejected_frames == null || sync.sync_frames == null) return ''
-  return ` · ${sync.sync_frames}/${sync.sync_frames + sync.rejected_frames} frames`
 }
 
 // A radar's own sync, as the worker last reported it. Every confirmed radar is followed by its own
@@ -122,11 +123,13 @@ export function describeSync(radar) {
   if (!sync && radar.ghost_of) {
     return { text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(radar.ghost_of)}, so the worker does not follow it` }
   }
+  const { label, tone, reason } = syncState(sync)
   if (!sync) {
-    return { text: radar.confirmed ? 'Not followed' : '—', tone: 'none', title: 'The worker has not reported sync for this radar lately' }
+    return { text: radar.confirmed ? label : '—', tone, title: 'The worker has not reported sync for this radar lately' }
   }
   const details = [
     model && 'timing from the disciplined model',
+    sync.usable && sync.jitter_deg != null && `${model ? 'lane sync ' : ''}jitter ±${sync.jitter_deg.toFixed(1)}°`,
     sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
     sync.residual_deg != null && `${model ? 'fit' : 'residual'} ${sync.residual_deg.toFixed(1)}°`,
     `${model ? 'lane sync: ' : ''}${frameCount(sync)}`,
@@ -134,16 +137,7 @@ export function describeSync(radar) {
     sync.ref_icao && `${model ? 'lane sync ' : ''}reference ${sync.ref_icao}`,
     sync.gated + sync.seeded > 0 && `${sync.gated} bursts placed, ${sync.seeded} while starting`,
   ].filter(Boolean).join(' · ')
-  if (sync.usable) {
-    const jitter = sync.jitter_deg != null ? ` ±${sync.jitter_deg.toFixed(1)}°` : ''
-    return { text: model ? 'Locked · model' : `Locked${jitter}`, tone: 'good', title: details }
-  }
-  // Report the worker's reason when available; don't infer a cause from missing
-  // telemetry, frame counts, or the radar's positional quality.
-  const reason = describeReason(sync.not_usable)
-  const extra = reason ? { reason } : {}
-  if (sync.present) return { text: `${sync.holdover ? 'Holding' : 'Acquiring'}${model ? '' : frameRatio(sync)}`, tone: 'warn', title: details, ...extra }
-  return { text: 'Searching', tone: 'none', title: details, ...extra }
+  return { text: label, tone, title: details, ...(reason && { reason }) }
 }
 
 // Keep the original colours for permanent radar numbers 1–6.
@@ -179,7 +173,7 @@ export function codeRadars(radars, iid) {
         : null
       return {
         id: row.id, label: radarLabel(row), colour: radarColour(row, index),
-        lat: place.lat, lon: place.lon, placeSource: place.source, periodS: row.period_s, beam,
+        lat: place.lat, lon: place.lon, placeSource: place.source, periodS: row.period_s, beam, sync: syncState(sync),
         originGeneration: origin?.generation ?? null, originAdoptedAt: origin?.adopted_at ?? null,
       }
     })

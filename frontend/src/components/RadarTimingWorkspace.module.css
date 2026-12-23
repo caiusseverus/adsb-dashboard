@@ -22,7 +22,6 @@
 }
 .state[data-tone='good'] { border-color: #3fb950; color: var(--good); }
 .state[data-tone='warn'] { border-color: #d29922; color: var(--warn); }
-.state[data-tone='bad'] { border-color: #f85149; color: #f85149; }
 
 .chooser { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .chooserButton {

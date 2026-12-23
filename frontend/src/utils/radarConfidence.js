@@ -53,9 +53,7 @@ function period(detail) {
 // The sweep's current timing, from this radar's own sync.
 function phase(detail) {
   const sync = describeSync(detail)
-  if (!detail.sync && !detail.ghost_of) return row('Phase', detail.confirmed ? 'Not followed' : 'None', 'none', 'no sync reported for this radar lately')
-  const word = sync.text.startsWith('Locked') ? 'Tracking' : sync.text.split(' · ')[0]
-  return row('Phase', word, sync.tone, sync.text.startsWith('Locked') ? `${sync.text}; ${sync.title}` : sync.title)
+  return row('Phase', sync.text === '—' ? 'None' : sync.text, sync.tone, sync.reason ? `${sync.reason}; ${sync.title}` : sync.title)
 }
 
 function freshness(detail, now) {

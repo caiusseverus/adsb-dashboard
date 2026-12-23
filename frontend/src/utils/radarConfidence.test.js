@@ -16,7 +16,7 @@ test('a well-found radar: every judged row good, the period left neutral', () =>
   const rows = byLabel(confidenceRows(detail(), NOW))
   assert.deepEqual(Object.keys(rows), ['Identity', 'Position', 'Pin check', 'Period', 'Phase', 'Freshness', 'Measured from'])
   assert.deepEqual(Object.values(rows).map(r => [r.state, r.tone]), [
-    ['Confirmed', 'good'], ['Steady', 'good'], ['Agrees', 'good'], ['Repeated', 'none'], ['Tracking', 'good'], ['Current', 'good'], ['Pin', 'good'],
+    ['Confirmed', 'good'], ['Steady', 'good'], ['Agrees', 'good'], ['Repeated', 'none'], ['Locked', 'good'], ['Current', 'good'], ['Pin', 'good'],
   ])
   assert.equal(rows.Period.evidence, '4.8260 s; 10 recent fits vary by a median 2 ppm (0.010 ms a turn)')
   assert.equal(rows.Freshness.evidence, 'last usable fit 10 min ago; sync reported 3 s ago')
@@ -43,7 +43,7 @@ test('pin, tentative, stale and unfollowed cases', () => {
   assert.deepEqual([tentative.Identity.state, tentative.Identity.evidence, tentative.Period.state, tentative.Phase.state, tentative.Freshness.state],
     ['Tentative', '2 of the 3 usable fits that confirm a radar', 'Few fits', 'None', 'Tentative'])
   const stale = byLabel(confidenceRows(detail({ last_seen: NOW - 3 * 86400, sync: null }), NOW))
-  assert.deepEqual([stale.Freshness.state, stale.Phase.state], ['Stale', 'Not followed'])
+  assert.deepEqual([stale.Freshness.state, stale.Phase.state], ['Stale', 'No data'])
 })
 
 test('measurement confidence follows the reported origin and flags a pending pin change', () => {
@@ -57,7 +57,7 @@ test('measurement confidence follows the reported origin and flags a pending pin
 
 test('a radar with no sync reported says so', () => {
   const rows = byLabel(confidenceRows(detail({ sync: null }), NOW))
-  assert.equal(rows.Phase.state, 'Not followed', 'no sync reported, and the panel says so in both rows')
+  assert.equal(rows.Phase.state, 'No data', 'no sync reported, and the panel says so in both rows')
 })
 
 test('a copy is named as one, not as a radar that is not followed', () => {

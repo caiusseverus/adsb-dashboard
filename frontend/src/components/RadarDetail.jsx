@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import {
   beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
-import { describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
+import { describePlace, describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
 import { describeRotation } from '../utils/rotation'
 import { describeEvent, formatEventTime } from '../utils/radarHistory'
 import { useRadarHistory } from '../hooks/useRadarEvents'
+import { useRadarTracks } from '../hooks/useRadarTracks'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { rollingPlacePoints, rollingPlaceBreaks, rollingPlaceTrail } from '../utils/radarRollingPlace'
@@ -154,7 +155,7 @@ function FitScatter({ detail, ellipse }) {
           </circle>
         ))}
         <circle cx={x(detail.place_offset.east_km)} cy={y(detail.place_offset.north_km)} r={7} fill="none" stroke={PLACE} strokeWidth={2}>
-          <title>Fitted place: the median of the recent fits</title>
+          <title>{`Fitted place: ${describePlace(detail)}`}</title>
         </circle>
         {detail.pin && (
           <g stroke={INK.text} strokeWidth={2}>
@@ -322,7 +323,10 @@ function Fingerprint({ fp, now }) {
 
 // from: its distance and bearing from the receiver (fromReceiver), or null.
 export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, from = null }) {
-  const { detail, failed, loadedAt } = useRadarDetail(radarId, refreshKey)
+  const { detail: read, failed, loadedAt } = useRadarDetail(radarId, refreshKey)
+  // The detail is read a little after the list; its sync comes from the list, so that both show one state.
+  const listed = useRadarTracks().radars?.find(radar => radar.id === radarId)
+  const detail = read && listed ? { ...read, sync: listed.sync } : read
   if (failed && !detail) {
     return <div className={styles.error} role="status">This radar's detail could not be loaded. It is tried again when the list of radars next refreshes.</div>
   }

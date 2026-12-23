@@ -4353,28 +4353,6 @@ class StatsDB:
     # Radar IID persistence
     # ------------------------------------------------------------------
 
-    def set_radar_iid_unresolvable(self, iid: int, reason: str | None, updated_ts: float | None) -> None:
-        """Mark a code unresolvable (reason not None) or clear the mark, touching only those columns, so
-        whatever else its row holds stays as stored. Since 15 Dec 2026 (stage 4b-4d) nothing else writes
-        radar_iids rows: each radar syncs on its own lane and the code-level model is no longer kept."""
-        mode = "auto" if reason is None and updated_ts is None else "locked_unresolvable"
-
-        def _write() -> None:
-            with self._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO radar_iids (iid, resolution_mode, unresolvable_reason, unresolvable_updated_ts)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(iid) DO UPDATE SET
-                        resolution_mode = excluded.resolution_mode,
-                        unresolvable_reason = excluded.unresolvable_reason,
-                        unresolvable_updated_ts = excluded.unresolvable_updated_ts
-                    """,
-                    (iid, mode, reason, updated_ts),
-                )
-
-        self._run_with_lock_retry("set_radar_iid_unresolvable", _write)
-
     def set_radar_iid_pin(self, iid: int, lat: float | None, lon: float | None, note: str | None,
                           updated_ts: float | None) -> None:
         """Set or clear (lat None) a code's copy of its radar's pin, touching only those columns. The

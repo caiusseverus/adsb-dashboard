@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from threading import Lock
 from typing import Annotated, Callable, Optional, TYPE_CHECKING
 
@@ -30,7 +29,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/radar", tags=["radar"])
 
 # Populated by main.py after instantiation
-_state: Optional["CodeModels"] = None  # each code's stored row (unresolvable mark, pin copy)
+_state: Optional["CodeModels"] = None  # each code's stored row (a copy of its radar's pin)
 _tracks: Optional["RadarTracks"] = None
 _radar_timing: Optional["RadarTiming"] = None  # each radar's own sync history, misses and frames
 _code_activity: Optional["CodeActivity"] = None
@@ -76,36 +75,6 @@ class ManualPositionPayload(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lon: float = Field(..., ge=-180.0, le=180.0)
     note: Optional[str] = Field(default=None, max_length=500)
-
-
-class UnresolvablePayload(BaseModel):
-    reason: Optional[str] = Field(default=None, max_length=500)
-
-
-def _control_payload(model) -> dict:
-    """A code's operator state. Until 15 Dec 2026 this also gave the code's displayed place
-    (``display_*``); a code no longer has a place, its radars do."""
-    return {
-        "resolution_mode": model.resolution_mode if model is not None else "auto",
-        "manual_lat": model.manual_lat if model is not None else None,
-        "manual_lon": model.manual_lon if model is not None else None,
-        "manual_note": model.manual_note if model is not None else None,
-        "manual_updated_ts": model.manual_updated_ts if model is not None else None,
-        "unresolvable_reason": model.unresolvable_reason if model is not None else None,
-        "unresolvable_updated_ts": model.unresolvable_updated_ts if model is not None else None,
-    }
-
-
-async def _persist_unresolvable(iid: int, reason: str | None, updated_ts: float | None) -> None:
-    """Save a code's mark, or its clearing. The caller changes the state only after this, so that a
-    failure (503) leaves the code as it was."""
-    from db import stats_db
-
-    try:
-        await asyncio.to_thread(stats_db.set_radar_iid_unresolvable, iid, reason, updated_ts)
-    except Exception as exc:
-        log.exception("unresolvable mark: failed to save IID %d", iid)
-        raise HTTPException(status_code=503, detail="not saved") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +156,7 @@ async def get_track(track_id: int):
 
 @router.get("/codes")
 async def get_codes():
-    """One row per code: what it hears, its radars and their syncs, and its radar search. Polled slowly.
+    """One row per code: what it hears, its radars, and its radar search. Polled slowly.
 
     ``search`` is the worker's search as a whole (its pace and the bursts a code needs), or None if
     the worker has not reported it lately.
@@ -197,10 +166,6 @@ async def get_codes():
     # A copy of another code's radar is not one of this code's radars.
     radars = [radar for radar in (await get_tracks())["tracks"] if not radar["ghost_of"]]
     activity = _code_activity.summary() if _code_activity is not None else {}
-    unresolvable = {
-        iid: model.unresolvable_reason
-        for iid, model in _state.all().items() if model.unresolvable_reason
-    }
     search = _search_status.current() if _search_status is not None else None
     codes = (search or {}).get("codes", {})
     overall = None if search is None else {k: v for k, v in search.items() if k != "codes"}
@@ -211,7 +176,7 @@ async def get_codes():
     except Exception:
         log.warning("Radar fit scheduling preference unavailable", exc_info=True)
         fit_scheduling = None
-    return {"codes": summarise_codes(activity, radars, unresolvable, codes), "search": overall,
+    return {"codes": summarise_codes(activity, radars, codes), "search": overall,
             "fit_scheduling": fit_scheduling}
 
 
@@ -243,32 +208,6 @@ async def _set_track_pin(track_id: int, pin: Pin | None) -> dict:
         log.exception("radar pin: failed to save radar %d; the next regular save will retry", track_id)
         return {"id": track_id, "persisted": False}
     return {"id": track_id, "persisted": True}
-
-
-
-
-@router.post("/iids/{iid}/mark-unresolvable")
-async def mark_iid_unresolvable(iid: int, payload: UnresolvablePayload):
-    """Mark an IID as operator-locked unresolvable."""
-    if _state is None:
-        raise HTTPException(status_code=503, detail="radar module not initialised")
-    # The codes list shows the mark by its reason, so it always has one.
-    reason = (payload.reason or "").strip() or "No reason given"
-    updated_ts = time.time()
-    await _persist_unresolvable(iid, reason, updated_ts)
-    return {"iid": iid, **_control_payload(_state.mark_unresolvable(iid, reason, updated_ts))}
-
-
-@router.post("/iids/{iid}/clear-unresolvable")
-async def clear_iid_unresolvable(iid: int):
-    """Clear operator unresolvable lock and return to auto mode."""
-    if _state is None:
-        raise HTTPException(status_code=503, detail="radar module not initialised")
-    if iid not in _state.all():
-        raise HTTPException(status_code=404, detail="IID not seen")
-    await _persist_unresolvable(iid, None, None)
-    _, model = _state.clear_unresolvable(iid)
-    return {"iid": iid, **_control_payload(model)}
 
 
 # ---------------------------------------------------------------------------
