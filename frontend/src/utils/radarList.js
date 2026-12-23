@@ -18,15 +18,10 @@ export function formatAgo(ts, now) {
   return `${Math.floor(minutes / 1440)} days ago`
 }
 
-// text is the whole description; note and measure are its two parts, so a table can shorten
-// a long pin name without losing the distance.
 export function describePin(radar) {
-  if (!radar.pin) return { text: 'No pin', tone: 'none', note: null, measure: 'No pin' }
-  const name = radar.pin.note ? `${radar.pin.note}, ` : ''
-  const tone = radar.pin.agrees && !radar.pin.fits_elsewhere ? 'good' : 'warn'
-  const elsewhere = radar.pin.fits_elsewhere ? ', fits sit elsewhere' : ''
-  const measure = `${formatKm(radar.pin.distance_km)} from pin${elsewhere}`
-  return { text: `${name}${measure}`, tone, note: radar.pin.note || null, measure }
+  if (!radar.pin) return { text: 'None', tone: 'none' }
+  const good = radar.pin.agrees && !radar.pin.fits_elsewhere
+  return { text: `${formatKm(radar.pin.distance_km)} away${good ? '' : ' · check'}`, tone: good ? 'good' : 'warn' }
 }
 
 // The radars worth showing, apart from the copies: a busy radar's replies, damaged in reception,
@@ -36,13 +31,13 @@ export function splitCopies(tracks) {
 }
 
 export function countCopies(copies) {
-  return `${copies.length} ${copies.length === 1 ? 'copy' : 'copies'} hidden`
+  return `${copies.length} false radar${copies.length === 1 ? '' : 's'} hidden`
 }
 
 export function countRadars(radars) {
-  const confirmed = radars.filter(radar => radar.confirmed)
-  const codes = new Set(confirmed.map(radar => radar.iid)).size
-  return `${confirmed.length} confirmed on ${codes} code${codes === 1 ? '' : 's'} · ${radars.length - confirmed.length} tentative`
+  const located = radars.filter(radar => radar.confirmed).length
+  const possible = radars.length - located
+  return `${located} radar${located === 1 ? '' : 's'}${possible ? `, ${possible} possible` : ''}`
 }
 
 // Takes "52.3316, 4.7178", as copied from a map. Returns null if it is not a position.
@@ -101,10 +96,6 @@ export function timingReference(radar) {
 export function describePlace(radar) {
   return radar.fitted_by === 'recent_fits' ? 'the median of its recent fits, as it has too few recorded ones'
     : 'the centre of all its fits, each weighted by how well it resolves the place'
-}
-
-export function pinEditorNote(radar) {
-  return `${timingReference(radar).text}. A manual pin stays authoritative until edited or removed. Conflicting fits trigger a warning.`
 }
 
 // The sync's frames: those that agreed with its timing, of all it tested.
@@ -197,7 +188,7 @@ export function bearingDeg(lat1, lon1, lat2, lon2) {
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
-// How far a place is from the receiver and which way: "312 km at 128° (SE) from the receiver".
+// How far a place is from the receiver and which way: "312 km SE".
 // Null without a receiver position or a place.
 export function fromReceiver(receiver, lat, lon) {
   if (!receiver || ![receiver.lat, receiver.lon, lat, lon].every(Number.isFinite)) return null
@@ -206,8 +197,7 @@ export function fromReceiver(receiver, lat, lon) {
   const a = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((lon - receiver.lon) * Math.PI / 360) ** 2
   const km = 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(a)))
   const deg = bearingDeg(receiver.lat, receiver.lon, lat, lon)
-  const text = `${km < 10 ? km.toFixed(1) : Math.round(km)} km at ${Math.round(deg) % 360}° (${COMPASS[Math.round(deg / 45) % 8]}) from the receiver`
-  return { km, deg, text }
+  return { km, deg, short: `${km < 10 ? km.toFixed(1) : Math.round(km)} km ${COMPASS[Math.round(deg / 45) % 8]}` }
 }
 
 // Signed clockwise bearing residual, as the worker reports it: observed

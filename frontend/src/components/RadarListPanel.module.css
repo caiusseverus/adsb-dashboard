@@ -53,7 +53,7 @@
   line-height: 1.6;
 }
 
-.pinButton {
+.textButton {
   margin-left: 0.5rem;
   padding: 0;
   border: 0;
@@ -63,7 +63,7 @@
   cursor: pointer;
 }
 
-.pinButton:disabled {
+.textButton:disabled {
   color: var(--text-muted);
   cursor: default;
 }
@@ -113,12 +113,6 @@
 
 .draftLabel {
   color: #39d0d8;
-}
-
-.editorTitle span {
-  margin-left: 0.6rem;
-  color: var(--text-muted);
-  font-size: 0.84rem;
 }
 
 .editorButtons {
@@ -224,10 +218,6 @@
   cursor: pointer;
 }
 
-.mapControls button:last-child {
-  margin-left: auto;
-}
-
 
 .osmMark {
   display: inline-flex;
@@ -260,37 +250,12 @@
   color: var(--warn);
 }
 
-/* A long pin name is cut short in the radar table; the whole name shows on hover. */
-.pinNote {
-  display: inline-block;
-  max-width: 10rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
-  white-space: nowrap;
-}
-
 /* One line of evidence above a radar's facts. */
 .evidence {
   margin: 0.4rem 0 0.6rem;
   color: var(--radar-text);
   font-size: var(--radar-control-text);
   line-height: 1.45;
-}
-
-/* A radar's own change history, below its charts. */
-.history {
-  margin-top: 0.6rem;
-  font-size: var(--radar-control-text);
-}
-
-.history ul {
-  margin: 0.3rem 0 0;
-  padding-left: 1.1rem;
-}
-
-.history li {
-  margin: 0.15rem 0;
 }
 
 /* A radar's confidence, one cell per thing it is in (utils/radarConfidence.js). */
@@ -326,8 +291,6 @@
   font-size: 0.78rem;
   line-height: 1.3;
 }
-
-.syncReason { display: block; }
 
 .recentDiagnostics > summary {
   cursor: pointer;
@@ -368,4 +331,33 @@
 
 .methodKey a:hover {
   text-decoration: underline;
+}
+
+.mapLegend,
+.listControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1.1rem;
+  margin-bottom: 0.75rem;
+  color: var(--text-soft);
+  font-size: 0.8rem;
+}
+
+.mapLegend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 0.3rem;
+  border-radius: 50%;
+  vertical-align: -1px;
+}
+
+.listControls {
+  margin-top: 1rem;
+  font-size: var(--radar-control-text);
+}
+
+.listControls input[type='search'] {
+  width: min(18rem, 100%);
 }

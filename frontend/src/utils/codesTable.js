@@ -9,9 +9,8 @@ export function formatRate(perMin) {
 }
 
 export function describeRadars(code) {
-  if (code.radars === 0 && code.tentative === 0) return 'None found'
-  const found = `${code.radars} found`
-  return code.tentative > 0 ? `${found} · ${code.tentative} tentative` : found
+  if (code.tentative > 0) return `${code.radars} · ${code.tentative} possible`
+  return code.radars > 0 ? String(code.radars) : 'None'
 }
 
 // Pins are checked against the fits: a pin within 5 km of its radar's fitted place agrees.
@@ -89,6 +88,13 @@ function duration(seconds) {
   if (m < 60) return `${m} min`
   const h = Math.floor(m / 60)
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
+}
+
+// Where the search stands on a code, in a few words; describeSearch has the detail.
+export function searchWord(code) {
+  if (!code.search) return '—'
+  if (code.search.state === 'gathering') return 'Waiting for traffic'
+  return BUSY.has(code.search.state) ? 'Searching' : 'Up to date'
 }
 
 // Where the radar search stands on a code: gathering bursts, queued, searching,

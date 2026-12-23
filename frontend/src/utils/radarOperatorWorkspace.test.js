@@ -11,6 +11,7 @@ const radarPage = readFileSync(new URL('../pages/RadarPage.jsx', import.meta.url
 const radarCss = readFileSync(new URL('../pages/RadarPage.module.css', import.meta.url), 'utf8')
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
 const codesPanel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
+const listPanel = readFileSync(new URL('../components/RadarListPanel.jsx', import.meta.url), 'utf8')
 const radarTiming = readFileSync(new URL('../components/RadarTimingWorkspace.jsx', import.meta.url), 'utf8')
 
 const sourceOf = (start, end) => {
@@ -33,10 +34,23 @@ test('the code-level panels and their polling stay removed', () => {
   assert.doesNotMatch(radarPage, /SweepResidualPanel|AlignmentEvidence|BurstIntervalHistogram/)
 })
 
-test('debug-only detail requires explicit debug mode', () => {
+test("what the search and the sync work from is shown in debug mode only, and loaded when opened", () => {
+  const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
   assert.match(app, /<RadarPage debugMode=\{!!debugMode\}/)
-  assert.match(controller, /<RadarTimingWorkspace[\s\S]*debugMode=\{debugMode\}/)
+  assert.match(root, /\{debugMode && debugIid != null && \(\s*<MemoSelectedIidWorkspace/)
+  assert.match(radarPage, /\{open && children\}/)
+  assert.equal(controller.match(/<Fold /g).length, 3)
+  for (const name of ['RadarDiagnostics', 'RadarTimingWorkspace', 'MemoRadarTimingPanels']) {
+    assert.match(controller, new RegExp(`<Fold [^\\n]*>\\s*<${name}\\b`), name)
+    assert.doesNotMatch(root, new RegExp(`<${name}\\b`), name)
+  }
+  assert.match(listPanel, /\{debugMode && !editing && \(\s*<PositionControls/)
   assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
+})
+
+test('the map and the list come first, then what changed, then the codes', () => {
+  const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
+  assert.deepEqual([...root.matchAll(/data-slot="([\w-]+)">/g)].map(m => m[1]), ['radar-list', 'changes', 'codes'])
 })
 
 test('controls that did nothing or are gone stay gone', () => {
@@ -48,20 +62,10 @@ test('controls that did nothing or are gone stay gone', () => {
   assert.doesNotMatch(radarPage + codesPanel, /Reset IID|Purge Radar Learning|\/api\/radar\/reset|\/reset`/)
 })
 
-test('the workspace shows Position Verification headed by its radars, then the chosen radar', () => {
-  assert.match(controller, /className=\{styles\.workspaceGrid\}/)
-  assert.match(controller, /header=\{<VerificationHeader /)
-  assert.match(radarPage, /data-slot="position-verification"[\s\S]*\{header\}[\s\S]*<PositionVerification/)
-  assert.match(controller, /data-slot="rotation-alignment"[\s\S]*<RadarTimingWorkspace/)
-  assert.match(controller, /chooseRadar\(codeRadarList, selectedRadarId\)/)
-  assert.match(radarCss, /"verification verification"/)
-  assert.match(radarCss, /"alignment alignment"/)
-  assert.match(radarCss, /@media \(max-width: 900px\)[\s\S]*grid-template-columns: minmax\(0, 1fr\)/)
-})
-
 test('cards adapt without nested scroll regions', () => {
-  const cardCss = radarCss.slice(radarCss.indexOf('.card {'), radarCss.indexOf('.cardMap {'))
-  assert.doesNotMatch(cardCss, /overflow:\s*auto/)
+  const cardCss = radarCss.slice(radarCss.indexOf('.card {'), radarCss.indexOf('.cardHeader {'))
+  assert.doesNotMatch(cardCss, /overflow:\s*(auto|hidden)/)
+  assert.doesNotMatch(radarCss, /max-height/)
   assert.match(radarCss, /--radar-control-text: 0\.875rem/)
   assert.match(radarCss, /\.cardTitle \{[\s\S]*font-size: 1rem;[\s\S]*font-weight: 650/)
 })
@@ -71,9 +75,4 @@ test('the frame-solver panels and their position polling are gone', () => {
     assert.doesNotMatch(radarPage, new RegExp(`function ${name}\\(`))
   }
   assert.doesNotMatch(radarPage, /\/(?:control|solution-comparison|position-accumulation|fm-location|fm-geometry)\b/)
-})
-
-test('the selection bar and workspace have distinct stable keys on live updates', () => {
-  assert.match(radarPage, /<SelectionBar key=\{`selection-\$\{selectedIid\}`\}/)
-  assert.match(radarPage, /<MemoSelectedIidWorkspace\s+key=\{`workspace-\$\{selectedIid\}`\}/)
 })

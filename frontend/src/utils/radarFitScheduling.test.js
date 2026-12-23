@@ -5,11 +5,11 @@ import { confirmSavedFitScheduling, describeFitScheduling } from './radarFitSche
 
 test('requested policy and worker observation are independent, with legacy and stale unknown', () => {
   const pref = { configurable: true, enabled: true }
-  assert.match(describeFitScheduling(pref, null), /Saved: on.*unconfirmed/)
-  assert.match(describeFitScheduling(pref, { free_cpu: .93, idle_factor: 1.12 }), /unconfirmed/)
-  assert.match(describeFitScheduling(pref, { fit_as_soon_as_eligible: false }), /last reported off/)
-  assert.match(describeFitScheduling(pref, { fit_as_soon_as_eligible: true }), /last reported fit as soon as eligible/)
-  assert.match(describeFitScheduling({ ...pref, configurable: false }, null), /worker disabled/)
+  assert.match(describeFitScheduling(pref, null), /^On, not yet applied/)
+  assert.match(describeFitScheduling(pref, { free_cpu: .93, idle_factor: 1.12 }), /not yet applied/)
+  assert.match(describeFitScheduling(pref, { fit_as_soon_as_eligible: false }), /not yet applied/)
+  assert.equal(describeFitScheduling(pref, { fit_as_soon_as_eligible: true }), '')
+  assert.match(describeFitScheduling({ ...pref, configurable: false }, null), /Radar is off/)
 })
 
 

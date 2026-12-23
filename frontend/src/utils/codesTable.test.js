@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, shortName, splitCodes } from './codesTable.js'
+import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, searchWord, shortName, splitCodes } from './codesTable.js'
 
 const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, ...fields })
 
-test('counts radars found and tentative', () => {
-  assert.equal(describeRadars(code({ radars: 0 })), 'None found')
-  assert.equal(describeRadars(code()), '2 found')
-  assert.equal(describeRadars(code({ radars: 0, tentative: 1 })), '0 found · 1 tentative')
+test('counts radars located and possible', () => {
+  assert.equal(describeRadars(code({ radars: 0 })), 'None')
+  assert.equal(describeRadars(code()), '2')
+  assert.equal(describeRadars(code({ radars: 0, tentative: 1 })), '0 · 1 possible')
 })
 
 test('says how many pins agree with their radars and flags those that do not', () => {
@@ -66,6 +66,12 @@ test('says where the radar search stands on a code', () => {
   const title = describeSearch(search({ last }), overall, now).title
   assert.match(title, /2200 bursts held, over the last 30 min/)
   assert.match(title, /Last search 5 min ago on 2190 bursts: 3.931 s \(usable\), 5.008 s \(not usable\)/)
+})
+
+test('says in plain words where the search stands', () => {
+  const word = state => searchWord(code({ search: { state } }))
+  assert.deepEqual(['gathering', 'due', 'searching', 'fitting', 'waiting'].map(word), ['Waiting for traffic', 'Searching', 'Searching', 'Searching', 'Up to date'])
+  assert.equal(searchWord(code()), '—')
 })
 
 test('says how hard the search works for the free CPU', () => {
