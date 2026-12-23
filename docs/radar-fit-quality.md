@@ -69,8 +69,7 @@ ties a code's bursts together over about 40 turns instead:
   `RADAR_CORE_SITE_FIT_PATH` log, but reports no radar.
 - `1`: on.
 
-It runs only when no ordinary search or fit is waiting, at most once an hour a
-code, on codes with under 2,000 bursts in 30 minutes, an hour of listening and
+It runs ahead of the next ordinary search, at most once an hour a code, on codes with under 2,000 bursts in 30 minutes, an hour of listening and
 150 bursts of two or more replies. A fit is usable when at least 85% of the
 bursts follow the place and three of its four parts (first and second half of
 the time, two halves of the bursts by aircraft) land within 15 km of it. A

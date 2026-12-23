@@ -1365,15 +1365,17 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 		return 0
 	}
 	rx := [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}
-	iid, forceGuard, ok := s.dueInMode(now)
-	if !ok {
-		if iid, ok = s.longDue(now); !ok {
-			return 0
-		}
+	// Before the ordinary search, which in ASAP mode always has a code waiting. A
+	// long search takes a few seconds, and a code gets one an hour at most.
+	if iid, ok := s.longDue(now); ok {
 		s.working(iid, true)
 		defer s.done()
 		s.searchLong(iid, rx, now)
 		return time.Since(started)
+	}
+	iid, forceGuard, ok := s.dueInMode(now)
+	if !ok {
+		return 0
 	}
 	s.working(iid, false)
 	defer s.done()

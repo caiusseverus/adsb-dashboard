@@ -13,7 +13,7 @@ import (
 // The second search of quiet codes. The site fit needs several aircraft within
 // a few turns of the radar, which a quiet code may never give, above all where
 // radars tell aircraft to stop answering the all-call. sitefit.EvaluateLong
-// does without. It runs when no ordinary search or fit is waiting, on quiet
+// does without. It runs ahead of the next ordinary search, on quiet
 // codes only, and reports only radars the ordinary fits have not placed lately.
 //
 // RADAR_CORE_SITE_FIT_LONG: "1" on, "log" fits and logs but reports nothing,
