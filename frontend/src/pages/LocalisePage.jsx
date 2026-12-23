@@ -14,6 +14,8 @@ import {
   headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt, splitTrail,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
+import { icaoAddress } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const POLL_MS = 5000
@@ -272,8 +274,8 @@ function Row({ row, selected, onSelect }) {
 export default function LocalisePage({ onSelectIcao }) {
   const { status, aircraft, checks, failed, loadedAt } = useSyncExternalStore(store.subscribe, store.current)
   const { radars } = useRadarTracks()
-  const [selected, setSelected] = useState(null)
-  const [view, setView] = useState('live')
+  const [selected, setSelected] = useUrlState('aircraft', null, icaoAddress)
+  const [view, setView] = useUrlState('view', 'live', ['live', 'accuracy'])
   const [busy, setBusy] = useState(false)
   const [modeFailed, setModeFailed] = useState(false)
   const read = useDetail(selected)

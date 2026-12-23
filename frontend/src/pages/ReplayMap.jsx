@@ -7,9 +7,11 @@ import SkyView from './SkyView'
 import { replayFix, skyReplayFrame } from '../utils/mapReplay'
 import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
 
 export default function ReplayMap({ window: period, receiver, onLive, onHistory, sky, onView }) {
-  const [hour, setHour] = useState(0)
+  const [hour, setHour] = useUrlState('replay-hour', 0, text => wholeNumber(text) * 3600 < period.duration ? Number(text) : undefined)
   const [retry, setRetry] = useState(0)
   const [speed, setSpeed] = useState(30)
   const [playing, setPlaying] = useState(false)

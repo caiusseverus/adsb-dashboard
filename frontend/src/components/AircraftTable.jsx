@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { useLivePreference } from '../hooks/useLivePreference'
+import { usePreference } from '../hooks/usePreference'
 import { useMessageRates } from '../hooks/useMessageRates'
 import { useRowsInView } from '../hooks/useRowsInView'
 import { direction, rangeBearing, verticalSpeed } from '../utils/liveTraffic'
@@ -9,6 +9,7 @@ import { formatSignalDbfs, signalColour, signalStrengthPercent } from '../utils/
 import { useTableSettings, clearFilters } from '../hooks/useTableSettings'
 import { emergencyLabel, filters, retainOrder, selectTraffic, toggleFilter } from '../utils/liveFilters'
 import { measurementAge, positionLabel } from '../utils/liveStatus'
+import { useUrlState } from '../hooks/useUrlState'
 
 const WTC_CLASS = { L: styles.wtcL, M: styles.wtcM, H: styles.wtcH, J: styles.wtcJ }
 
@@ -106,10 +107,11 @@ function Measurement({ value, age, elapsed, name }) {
 }
 
 export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSelectIcao, queueSize = 0 }) {
-  const [full, toggleFull] = useLivePreference('fullTable')
+  const [full, setFull] = usePreference('live.fullTable', false)
+  const toggleFull = () => setFull(!full)
   const [settings, update] = useTableSettings(COLUMNS)
   const { sortCol, sortAsc, hidden, active, range, altitude } = settings
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useUrlState('q', '')
   const [panel, setPanel] = useState('')
   const [order, setOrder] = useState(null)
   const search = useRef(null)

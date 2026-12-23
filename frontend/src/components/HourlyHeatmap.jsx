@@ -6,6 +6,7 @@ import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
 import { cellColor } from '../utils/format'
 import { loadHeatmapOptions } from '../utils/heatmapOptions'
+import { useUrlState } from '../hooks/useUrlState'
 
 const DAYS = 30
 const GRID_HEIGHT = 480  // px — fixed regardless of bucket size
@@ -33,13 +34,14 @@ function buildDayList(today) {
 }
 
 export default function HourlyHeatmap({ onSelectTime }) {
-  const [metric, setMetric]         = useState('ac_total')
-  const [bucketMins, setBucketMins] = useState(15)
-  const [group, setGroup]           = useState(null)
-  const [typeCode, setTypeCode]     = useState('')
-  const [operator, setOperator]     = useState('')
-  const [typeInput, setTypeInput]   = useState('')
-  const [opInput, setOpInput]       = useState('')
+  const [metric, setMetric] = useUrlState('hourly', 'ac_total', METRICS.map(m => m.value))
+  const [bucketMins, setBucketMins] = useUrlState('hourly-step', 15, BUCKETS.map(b => b.value))
+  const [groupName, setGroup] = useUrlState('hourly-group', '')
+  const group = GROUPS.find(g => g.value === groupName) ?? null
+  const [typeCode, setTypeCode] = useUrlState('hourly-type', '')
+  const [operator, setOperator] = useUrlState('hourly-operator', '')
+  const [typeInput, setTypeInput] = useState(typeCode)
+  const [opInput, setOpInput] = useState(operator)
   const [options, setOptions]       = useState({ types: [], operators: [] })
   const [tooltip, setTooltip]       = useState(null)
   const containerRef = useRef(null)
@@ -107,7 +109,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
     setTypeCode(v)
     setOperator('')
     setOpInput('')
-    setGroup(null)
+    setGroup('')
   }
 
   function applyOperator(val) {
@@ -115,13 +117,13 @@ export default function HourlyHeatmap({ onSelectTime }) {
     setOperator(v)
     setTypeCode('')
     setTypeInput('')
-    setGroup(null)
+    setGroup('')
   }
 
   function clearFilters() {
     setTypeCode(''); setTypeInput('')
     setOperator(''); setOpInput('')
-    setGroup(null)
+    setGroup('')
   }
 
   return (
@@ -153,7 +155,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
               value={group?.value ?? ''}
               onChange={e => {
                 const val = e.target.value
-                setGroup(val ? GROUPS.find(g => g.value === val) : null)
+                setGroup(val)
               }}
             >
               <option value="">— Type group —</option>

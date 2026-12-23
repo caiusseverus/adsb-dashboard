@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatOperator } from '../utils/formatOperator'
 import { useResource } from '../utils/useResource'
 import { RequestState, Updated } from './RequestState'
@@ -6,10 +6,10 @@ import {
   DEFAULT_SIGHTINGS, FLEET_FILTERS, sightingBadges, sightingsCsv, sightingsQuery,
 } from '../utils/sightings'
 import s from './NotableSightings.module.css'
+import { useUrlValues } from '../hooks/useUrlState'
 
 const API_BASE = '/api/history/notable'
 const PAGE_SIZE = 50
-const STORAGE_KEY = 'sightings.filters.v1'
 
 const FLAGS = {
   all: 'All notable', all_aircraft: 'All aircraft', watchlist: 'Watchlist',
@@ -27,13 +27,12 @@ const COLUMNS = {
   last_seen: 'Last seen', sighting_count: 'Sessions', absence_seconds: 'Gap',
 }
 
-function initialFilters(exploreFilters) {
-  if (exploreFilters) return { ...DEFAULT_SIGHTINGS, flag: 'all_aircraft', days: null, ...exploreFilters }
-  try {
-    return { ...DEFAULT_SIGHTINGS, ...JSON.parse(sessionStorage.getItem(STORAGE_KEY)) }
-  } catch {
-    return DEFAULT_SIGHTINGS
-  }
+// Named in the address as here, which is how Fleet opens this page with its filters. Those that
+// only Fleet sets are text, and absent unless set.
+const DEFAULTS = { ...DEFAULT_SIGHTINGS, ...Object.fromEntries(Object.keys(FLEET_FILTERS).map(key => [key, null])), page: 0 }
+const CHOICES = {
+  flag: Object.keys(FLAGS), days: TIMEFRAMES.map(([days]) => days),
+  sort_col: Object.keys(COLUMNS), sort_dir: ['asc', 'desc'],
 }
 
 function fmtTime(ts) {
@@ -185,32 +184,25 @@ function ExportButton({ query, days, disabled }) {
 }
 
 export default function NotableSightings({
-  onSelectIcao, refreshKey, exploreFilters, watchlist, watchBusy, onToggleWatch,
+  onSelectIcao, refreshKey, watchlist, watchBusy, onToggleWatch,
 }) {
-  const [filters, setFilters] = useState(() => initialFilters(exploreFilters))
-  const [page, setPage] = useState(0)
+  const [filters, setFilters] = useUrlValues(DEFAULTS, CHOICES)
   const [refresh, setRefresh] = useState(0)
   const lists = useResource(API_BASE + '/options')
   const options = lists.data
-  const { flag, days, search, type_code, sort_col, sort_dir } = filters
+  const { flag, days, search, type_code, sort_col, sort_dir, page } = filters
+  const setPage = useCallback(next => setFilters({ page: next }), [setFilters])
   const query = sightingsQuery(filters)
   const watchKey = flag === 'watchlist' ? watchlist?.join(',') : ''
   const request = API_BASE + '?' + query + '&limit=' + PAGE_SIZE + '&offset=' + page * PAGE_SIZE
-
-  useEffect(() => {
-    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(filters)) } catch { /* storage unavailable */ }
-  }, [filters])
 
   // Coalesce keystrokes. The request changes immediately, including when an input is cleared.
   const result = useResource(request, { delayMs: 180, refresh: [refresh, refreshKey, watchKey].join('|') })
   // The page asked for can lie past the end once aircraft leave the selection.
   const pastEnd = page > 0 && page * PAGE_SIZE >= result.data?.total
-  useEffect(() => { if (pastEnd) setPage(0) }, [pastEnd])
+  useEffect(() => { if (pastEnd) setPage(0) }, [pastEnd, setPage])
 
-  function update(patch) {
-    setFilters(current => ({ ...current, ...patch }))
-    setPage(0)
-  }
+  const update = patch => setFilters({ ...patch, page: 0 })
 
   function handleSort(key) {
     const ascending = key === sort_col ? sort_dir === 'desc' : !['last_seen', 'sighting_count', 'absence_seconds'].includes(key)
@@ -224,7 +216,7 @@ export default function NotableSightings({
         <h2>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h2>
         <div className={s.actions}>
           <Updated at={result.at} onRefresh={() => setRefresh(n => n + 1)} />
-          <button onClick={() => { setFilters(DEFAULT_SIGHTINGS); setPage(0) }}>Reset filters</button>
+          <button onClick={() => setFilters(DEFAULTS)}>Reset filters</button>
           <ExportButton key={query} query={query} days={days} disabled={!total} />
         </div>
       </header>

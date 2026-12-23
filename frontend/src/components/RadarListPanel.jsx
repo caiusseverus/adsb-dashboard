@@ -13,6 +13,8 @@ import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_COLOUR = '#bc8cff'
@@ -390,7 +392,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
-  const [detailId, setDetailId] = useState(null)
+  const [detailId, setDetailId] = useUrlState('radar', null, wholeNumber)
   const [selectedMethod, setMethod] = useState(DEFAULT_METHOD)
   const [showFits, setShowFits] = useState(false)
   const [trails, setTrails] = useState(false)
@@ -433,7 +435,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const openOnMap = useCallback(radar => {
     if (radar.id != null) setDetailId(radar.id)
     selectOnMap(radar)
-  }, [selectOnMap])
+  }, [selectOnMap, setDetailId])
 
   const selectInList = radar => {
     const [lat, lon] = mapPoints(radar, method, snapshot.rows)[0]

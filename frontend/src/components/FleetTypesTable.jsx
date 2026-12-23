@@ -1,7 +1,7 @@
-import { Fragment, useState, useEffect } from 'react'
+import { Fragment, useState } from 'react'
 import { useFleetData } from '../hooks/useFleetData'
 import { RequestState } from './RequestState'
-import { useFleetFilters } from '../hooks/useFleetFilters'
+import { useUrlValues } from '../hooks/useUrlState'
 import s from './FleetTypesTable.module.css'
 
 const PAGE_SIZE = 15
@@ -43,11 +43,15 @@ function Pagination({ page, total, onPage, label }) {
   )
 }
 
+const EXPLORER = { sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false, page: 0 }
+const EXPLORER_CHOICES = { sortCol: ['type_code', 'airframes', 'flights', 'last_seen'], sortDir: ['asc', 'desc'], milFilter: ['all', 'military', 'civil'] }
+const EXPLORER_NAMES = { sortCol: 'sort', sortDir: 'order', milFilter: 'types', groupByMfr: 'by-maker' }
+
 function useTableData(endpoint, page, since, milFilter, fields) {
   return useFleetData(endpoint, since, {
     limit: PAGE_SIZE, offset: page * PAGE_SIZE, ...fields,
     ...(milFilter !== 'all' && { military: milFilter === 'civil' ? 0 : 1 }),
-  })
+  }, 180)   // coalesces keystrokes
 }
 
 function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore }) {
@@ -121,23 +125,10 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
 }
 
 export default function FleetTypesTable({ since, onSelectIcao, explore }) {
-  const [filters, setFilters] = useFleetFilters('explorer', {
-    sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false,
-  })
-  const { sortCol, sortDir, milFilter, search, groupByMfr } = filters
-  const [page, setPage] = useState(0)
+  const [filters, setFilters] = useUrlValues(EXPLORER, EXPLORER_CHOICES, EXPLORER_NAMES)
+  const { sortCol, sortDir, milFilter, search, groupByMfr, page } = filters
+  const setPage = next => setFilters({ page: next })
   const [expandedRow, setExpandedRow] = useState(null)
-  const [searchInput, setSearchInput] = useState(search)
-
-  useEffect(() => {
-    if (search === searchInput) return
-    const timer = setTimeout(() => {
-      setFilters(prev => ({ ...prev, search: searchInput }))
-      setPage(0)
-      setExpandedRow(null)
-    }, 300)
-    return () => clearTimeout(timer)
-  }, [searchInput, search, setFilters])
 
   const fields = { sort_col: sortCol, sort_dir: sortDir }
   if (search) fields.search = search
@@ -147,8 +138,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
   const total = data?.total ?? 0
 
   function changeFilters(changes) {
-    setFilters({ ...filters, ...changes })
-    setPage(0)
+    setFilters({ ...changes, page: 0 })
     setExpandedRow(null)
   }
 
@@ -177,7 +167,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
         </h3>
         <div className={s.controls}>
           <input className={s.searchInput} type="search" maxLength={50} aria-label="Search type or manufacturer"
-            placeholder="Type or manufacturer…" value={searchInput} onChange={e => setSearchInput(e.target.value)} />
+            placeholder="Type or manufacturer…" value={search} onChange={e => changeFilters({ search: e.target.value })} />
           {['all', 'civil', 'military'].map(f => (
             <button key={f} className={s.btn} aria-pressed={milFilter === f} onClick={() => changeFilters({ milFilter: f })}>
               {f.charAt(0).toUpperCase() + f.slice(1)}

@@ -1,4 +1,4 @@
-import { retainReplies } from '../utils/timingBursts'
+import { persistenceOptions, retainReplies } from '../utils/timingBursts'
 import { codeName } from '../utils/codeName'
 import { radarLabel, splitCopies } from '../utils/radarList'
 import { createBeamStore } from '../utils/beamProfile'
@@ -22,6 +22,8 @@ import { useResource } from '../utils/useResource'
 import { RequestState } from '../components/RequestState'
 import styles from './ReceiverPage.module.css'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const TIMING_PAGE_WS_URL = import.meta.env.PROD
@@ -1429,20 +1431,23 @@ function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks,
   )
 }
 
+// 0 to 15 are II codes, 16 to 79 stand for the SI codes.
+const codeNumber = text => wholeNumber(text) < 80 ? Number(text) : undefined
+
 export default function TimingPage({ onSelectIcao, receiver }) {
-  const [persistence, setPersistence] = useState(30)
-  const [burstBinMs, setBurstBinMs] = useState(20)
-  const [cadenceBinMs, setCadenceBinMs] = useState(50)
-  const [interrogatorWindowS, setInterrogatorWindowS] = useState(10)
-  const [timingWindowS, setTimingWindowS] = useState(5)
+  const [persistence, setPersistence] = useUrlState('persistence', 30, persistenceOptions)
+  const [burstBinMs, setBurstBinMs] = useUrlState('burst-bin', 20, [10, 20, 50])
+  const [cadenceBinMs, setCadenceBinMs] = useUrlState('cadence-bin', 50, [20, 50])
+  const [interrogatorWindowS, setInterrogatorWindowS] = useUrlState('df11-window', 10, [5, 10, 20, 30, 60])
+  const [timingWindowS, setTimingWindowS] = useUrlState('window', 5, [2, 5, 10])
   const timingWindowUs = timingWindowS * 1_000_000
   const live = useTimingPageStream({ interrogatorWindowS, timingWindowS })
   const [snapshot, setSnapshot] = useState(null)
-  const [excludeZero, setExcludeZero] = useState(false)
-  const [highlight, setHighlight] = useState(null)
+  const [excludeZero, setExcludeZero] = useUrlState('no-ii0', false)
+  const [highlight, setHighlight] = useUrlState('code', null, codeNumber)
   const [pinnedIcao, setPinnedIcao] = useState(null)
-  const [dfMode, setDfMode] = useState('events')
-  const [signalMode, setSignalMode] = useState('points')
+  const [dfMode, setDfMode] = useUrlState('messages', 'events', ['events', 'density'])
+  const [signalMode, setSignalMode] = useUrlState('signal', 'points', ['points', 'density'])
   const dfControls = (
     <select aria-label="Message timing view" className={styles.select} value={dfMode} onChange={e => setDfMode(e.target.value)}>
       <option value="events">Events</option>
@@ -1455,7 +1460,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
       <option value="density">Density</option>
     </select>
   )
-  const [source, setSource] = useState('')
+  const [source, setSource] = useUrlState('source', '', ['', ...SOURCE_ORDER.map(String)])
   const paused = snapshot !== null
   const pageStream = snapshot ?? live
   const timing = pageStream?.timing ?? EMPTY_TIMING_VIEW
@@ -1467,7 +1472,7 @@ export default function TimingPage({ onSelectIcao, receiver }) {
       (SOURCE_LABELS[event.source_class] ? event.source_class : 0) === Number(source)),
   }), [timing, paused, source])
   const interrogators = pageStream?.interrogators ?? null
-  const [trackChoice, setTrackChoice] = useState('')
+  const [trackChoice, setTrackChoice] = useUrlState('radar', '')
   const toggleIid = iid => {
     setTrackChoice('')
     setHighlight(current => current === iid ? null : iid)
@@ -1525,10 +1530,10 @@ export default function TimingPage({ onSelectIcao, receiver }) {
           packet={interrogators} rotation={rotation} tracks={choices}
           trackList={trackList} trackId={String(selected?.id ?? '')} onTrack={setTrackChoice}
           paused={paused} onClose={() => setHighlight(null)} />}
-        {highlight > 0 && highlight !== 16 && <BurstPlot key={`bursts-${highlight}`} iid={highlight} timing={timing}
-          beamStore={beamStore} liveTiming={live.timing} persistence={persistence} onPersistence={setPersistence}
+        {highlight > 0 && highlight !== 16 && interrogators && <BurstPlot key={`bursts-${highlight}`} iid={highlight} timing={timing}
+          beamStore={beamStore} liveTiming={live?.timing ?? timing} persistence={persistence} onPersistence={setPersistence}
           tracks={choices} selected={selected} paused={paused} />}
-        {highlight > 0 && highlight !== 16 && <BeamProfile key={`beam-${highlight}`} store={beamStore}
+        {highlight > 0 && highlight !== 16 && interrogators && <BeamProfile key={`beam-${highlight}`} store={beamStore}
           iid={highlight} timing={timing} receiver={receiver} tracks={choices}
           selected={selected} paused={paused} />}
         <InterrogatorTimeline

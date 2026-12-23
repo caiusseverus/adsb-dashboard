@@ -1,5 +1,5 @@
 // How far off places have been, from the 30-day record: by area, hour, height and radars giving range.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
@@ -8,6 +8,7 @@ import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
 import styles from './LocaliseAccuracy.module.css'
 import { NEUTRAL } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
 
 const PERIODS = { day: ['Last 24 hours', 'hours=24'], week: ['Last 7 days', 'hours=168'], month: ['Last 30 days', 'hours=720'],
   change: ['Since the last change', 'hours=720&latest_version=true'] }
@@ -102,10 +103,10 @@ function Choice({ label, value, onChange, options }) {
 }
 
 export default function LocaliseAccuracy({ receiver }) {
-  const [source, setSource] = useState('adsb')
-  const [period, setPeriod] = useState('day')
-  const [height, setHeight] = useState('all')
-  const [measure, setMeasure] = useState('error')
+  const [source, setSource] = useUrlState('source', 'adsb', Object.keys(SOURCES))
+  const [period, setPeriod] = useUrlState('period', 'day', Object.keys(PERIODS))
+  const [height, setHeight] = useUrlState('height', 'all', ['all', 'low', 'middle', 'high'])
+  const [measure, setMeasure] = useUrlState('measure', 'error', ['error', 'placed'])
   const record = useHistoryData(
     `/api/localise/accuracy?source=${source}&${PERIODS[period][1]}${height === 'all' ? '' : `&height=${height}`}`, true)
   const { data: latest, loading, error } = record

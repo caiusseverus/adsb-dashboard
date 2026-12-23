@@ -1,9 +1,10 @@
-import { memo, useState } from 'react'
+import { memo } from 'react'
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
 import { Guard, Panel, Days, useHistory, tick, palette, tip, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
 import SignalHeatmap from '../SignalHeatmap'
 import s from './Receiver.module.css'
+import { useUrlState } from '../../hooks/useUrlState'
 
 const groups = {
   traffic: [
@@ -27,8 +28,8 @@ const groups = {
 const dateTime = ts => new Date(ts * 1000).toISOString().slice(5, 16).replace('T', ' ')
 
 export function Timeline() {
-  const [hours, setHours] = useState(24)
-  const [mode, setMode] = useState('traffic')
+  const [hours, setHours] = useUrlState('timeline-hours', 24, [1, 6, 24, 168, 720])
+  const [mode, setMode] = useUrlState('timeline', 'traffic', Object.keys(groups))
   const resource = useHistory('/api/history/receiver/timeline?hours=' + hours)
   const { points = [], minutes, step } = resource.data || {}
   return <Panel title="Performance over time" resource={resource}
@@ -62,7 +63,7 @@ export function Timeline() {
 }
 
 function CalendarChart({ kind }) {
-  const [days, set] = useState(kind === 'position' ? 30 : 90)
+  const [days, set] = useUrlState(kind + '-days', kind === 'position' ? 30 : 90, [30, 90, 365])
   const range = kind === 'range'
   const availability = kind === 'availability'
   const path = range ? '/api/coverage/range_trend' : '/api/history/receiver/' + (availability ? 'completeness' : 'position_decode_rate')

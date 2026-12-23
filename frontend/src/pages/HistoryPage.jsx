@@ -7,8 +7,16 @@ import RangeHeatmap from '../components/RangeHeatmap'
 import TrafficProfile from '../components/TrafficProfile'
 import { DAY } from '../utils/trafficProfile'
 import styles from './HistoryPage.module.css'
+import { useUrlValues } from '../hooks/useUrlState'
+import { periodOf, wholeNumber } from '../utils/address'
 
-function HistoryPage({ selection, onSelect, onReplay }) {
+const NO_PERIOD = { start: null, length: null }
+const READ = { start: wholeNumber, length: wholeNumber }
+
+function HistoryPage({ onReplay }) {
+  const [chosen, setChosen] = useUrlValues(NO_PERIOD, READ)
+  const selection = periodOf(chosen.start, chosen.length)
+  const onSelect = ({ start, duration }) => setChosen({ start, length: duration })
   const top = useRef(null)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   useEffect(() => {

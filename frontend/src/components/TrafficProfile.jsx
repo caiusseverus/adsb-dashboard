@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { DAY, compareWindow, utcDay, utcTime, weekdayProfile, unusualHours } from '../utils/trafficProfile'
 import { requestJson } from '../utils/serverError'
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import styles from '../pages/HistoryPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 const metrics = [
   ['mean', 'Avg aircraft'], ['peak', 'Peak aircraft'], ['military', 'Avg military'],
@@ -18,7 +19,7 @@ async function readProfile(url, signal) {
 }
 
 export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
-  const [mode, setMode] = useState('typical')
+  const [mode, setMode] = useUrlState('against', 'typical', ['typical', '1', '7'])
   const { start, duration } = selection
   const day = utcDay(start)
   const midnight = Math.floor(start / DAY) * DAY
@@ -95,7 +96,7 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
 }
 
 function Weekdays({ rows, midnight }) {
-  const [metric, setMetric] = useState('mean')
+  const [metric, setMetric] = useUrlState('weekday', 'mean', metrics.slice(0, -1).map(([key]) => key))
   const cells = useMemo(() => weekdayProfile(rows, midnight, metric), [rows, midnight, metric])
   const max = Math.max(1, ...cells.map(cell => cell.value ?? 0))
   const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']

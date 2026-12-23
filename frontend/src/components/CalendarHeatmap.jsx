@@ -4,6 +4,7 @@ import { RequestState } from './RequestState'
 import { useState, useMemo, useRef } from 'react'
 import styles from './CalendarHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
+import { useUrlState } from '../hooks/useUrlState'
 
 
 const METRICS = [
@@ -84,9 +85,10 @@ function buildGroupUrl(group, months) {
 }
 
 export default function CalendarHeatmap({ onSelectTime }) {
-  const [metric, setMetric] = useState('ac_peak')
-  const [group, setGroup] = useState(null)
-  const [months, setMonths] = useState(12)
+  const [metric, setMetric] = useUrlState('calendar', 'ac_peak', METRICS.map(m => m.value))
+  const [groupName, setGroup] = useUrlState('calendar-group', '')
+  const group = GROUPS.find(g => g.value === groupName) ?? null
+  const [months, setMonths] = useUrlState('calendar-months', 12, MONTH_OPTIONS)
   const [tooltip, setTooltip] = useState(null)
   const containerRef = useRef(null)
   const [focused, setFocused] = useState(null)
@@ -136,10 +138,10 @@ export default function CalendarHeatmap({ onSelectTime }) {
             onChange={e => {
               const val = e.target.value
               if (val.startsWith('group:')) {
-                setGroup(GROUPS.find(g => g.value === val.slice(6)))
+                setGroup(val.slice(6))
               } else {
                 setMetric(val)
-                setGroup(null)
+                setGroup('')
               }
             }}
           >

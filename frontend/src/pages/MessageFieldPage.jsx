@@ -13,6 +13,8 @@ import {
 } from '../utils/messageField'
 import { formatSignalDbfs } from '../utils/signal'
 import { NEUTRAL } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { icaoAddress } from '../utils/address'
 
 const PERSISTENCE_OPTIONS_S = [1, 3, 5, 10, 30]
 const MESSAGE_FIELD_BUFFER_MAX = 240_000
@@ -424,7 +426,7 @@ export default function MessageFieldPage() {
   const [settings, setSettings] = useState(loadSettings)
   const [paused, setPaused] = useState(null)
   const [expanded, setExpanded] = useState(false)
-  const [highlight, setHighlight] = useState('')
+  const [highlight, setHighlight] = useUrlState('aircraft', '', icaoAddress)
   const custom = LIMIT_KEYS.some(key => settings[key] !== DEFAULTS[key])
   const [limits, setLimits] = useState(custom)
   const packet = useTimingEventStream({ messageField: true })

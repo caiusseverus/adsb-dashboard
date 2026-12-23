@@ -6,6 +6,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import styles from './RadarPositionComparison.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const distance = value => Number.isFinite(value) ? Math.round(value).toLocaleString() + ' m' : '—'
@@ -50,7 +51,7 @@ function ComparisonPlot({ points, visible, sampled, syncId, quality = false }) {
 
 export default function RadarPositionComparison({ radarId, detail }) {
   const syncId = useId()
-  const [hours, setHours] = useState(168)
+  const [hours, setHours] = useUrlState('compared', 168, [24, 168, 720, 0])
   const [visible, setVisible] = useState(SERIES.map(([key]) => key))
   const url = `${API_BASE}/api/radar/tracks/${radarId}/comparison?hours=${hours}`
   // Every distance is measured from the pin, so one that moved makes the old answer wrong.

@@ -1,9 +1,10 @@
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import styles from './AltHeatmap.module.css'
 import { useOnceVisible } from '../hooks/useOnceVisible'
 import { TEXT_MUTED } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
 
 const NORMAL_CEIL_FT = 45000
 const TIME_AXIS_H    = 22     // px below heatmap for hour labels
@@ -121,8 +122,8 @@ export default function AltHeatmap() {
   const yAxisRef   = useRef(null)
   const heatmapRef = useRef(null)
 
-  const [hours, setHours] = useState(24)
-  const [extended, setExtended] = useState(false)
+  const [hours, setHours] = useUrlState('altitude', 24, [6, 12, 24, 48])
+  const [extended, setExtended] = useUrlState('altitude-extended', false)
   const chart = useHistoryData(
     visible ? `/api/history/alt_heatmap?hours=${hours}` : null, true)
   const { data } = chart

@@ -23,6 +23,8 @@ import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
 import { codeName, codeTitle } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_SCHEMA_VERSION = 1
@@ -478,8 +480,8 @@ function SelectionBar({ iid, heard, reason }) {
 export default function RadarPage({ debugMode = false }) {
   const { codes } = useRadarCodes()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
-  const [selectedIid, setSelectedIid] = useState(null)
-  const [selectedRadarId, setSelectedRadarId] = useState(null) // the radar whose timing the workspace shows
+  const [selectedIid, setSelectedIid] = useUrlState('code', null, wholeNumber)
+  const [selectedRadarId, setSelectedRadarId] = useUrlState('timing', null, wholeNumber) // the radar whose timing the workspace shows
   const selectedCode = codes?.find(code => code.iid === selectedIid) ?? null
   const heard = isHeard(selectedCode, Date.now() / 1000)
 
@@ -490,14 +492,14 @@ export default function RadarPage({ debugMode = false }) {
   useEffect(() => {
     if (!codes?.length || selectedIid != null) return
     setSelectedIid((codes.find(code => code.radars > 0) ?? codes[0]).iid)
-  }, [codes, selectedIid])
+  }, [codes, selectedIid, setSelectedIid])
 
   // A code chosen in the Codes table shows its first usable radar; a radar chosen in the Radars
   // panel shows that radar.
   const handleSelectIid = useCallback((iid, radarId = null) => {
     setSelectedIid(iid)
     setSelectedRadarId(radarId)
-  }, [])
+  }, [setSelectedIid, setSelectedRadarId])
 
   // A radar opened from the overview: the Radars panel shows it, as a click on its row would.
   const [openRequest, setOpenRequest] = useState(null)

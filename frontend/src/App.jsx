@@ -1,6 +1,8 @@
-import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react'
 import { liveReason, liveStatus } from './utils/liveStatus'
-import { useLivePreference } from './hooks/useLivePreference'
+import { usePreference } from './hooks/usePreference'
+import { useAddressPage, useAddressText } from './hooks/useUrlState'
+import { address, changeAddress, closeAircraft, icaoAddress, openAircraft, openPage, openPageWith, periodOf, wholeNumber } from './utils/address'
 import StatsBar from './components/StatsBar'
 import MlatScorecard from './components/MlatScorecard'
 import MessageRateChart from './components/MessageRateChart'
@@ -43,11 +45,29 @@ const WS_URL = import.meta.env.PROD
 // The pages that show what is being received now, where old data needs a warning.
 const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagefield', 'coverage', 'radar', 'localise'])
 
+const PAGES = new Set(['live', 'sky', 'map', 'history', 'receiver', 'timing', 'messagefield', 'coverage', 'flow', 'fleet',
+  'sightings', 'events', 'positionqa', 'status', 'radar', 'localise', 'settings'])
+
+function openReplay(period, view = 'map') {
+  const { start, duration } = period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 }
+  openPage(view, { replay: start, 'replay-length': duration })
+}
+
+const endReplay = () => changeAddress({ replay: null, 'replay-length': null, 'replay-hour': null }, true)
+
+// Pages give an ICAO address, or { icao, visitTs } to choose one visit in the panel.
+function handleSelectIcao(value) {
+  if (value && typeof value === 'object') openAircraft(value.icao, value.visitTs)
+  else openAircraft(value)
+}
+
+const handleOpenCoverage = icao => openPage('coverage', { focus: icao })
+
 function LiveDiagnostic({ name, title, children }) {
-  const [open, toggle] = useLivePreference(name)
+  const [open, setOpen] = usePreference('live.' + name, false)
   return (
     <section className={styles.diagnostic}>
-      <button type="button" aria-expanded={open} onClick={toggle}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span aria-hidden="true">{open ? '▾' : '▸'}</span> {title}
       </button>
       {open && children}
@@ -62,29 +82,15 @@ export default function App() {
   const [now, setNow] = useState(Date.now)
   const [connected, setConnected] = useState(false)
   const [lost, setLost] = useState(false)
-  const [tab, showTab] = useState('live')
-  const [selectedIcao, setSelectedIcao] = useState(null)
-  const [selectedVisitTs, setSelectedVisitTs] = useState(null)
-  const [historyWindow, setHistoryWindow] = useState(null)
-  const [replay, setReplay] = useState(null)
-
-  const closeAircraft = useCallback(() => {
-    setSelectedIcao(null)
-    setSelectedVisitTs(null)
-  }, [])
-
-  // The aircraft panel belongs to the page it was opened on.
-  const setTab = useCallback(next => {
-    closeAircraft()
-    showTab(next)
-  }, [closeAircraft])
-
-  const openReplay = useCallback((period, view = 'map') => {
-    setReplay(period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 })
-    setTab(view)
-  }, [setTab])
-
-  const [exploreFilters, setExploreFilters] = useState(null)
+  const [debugMode, setDebugMode] = useState(false)
+  const [settingsRead, setSettingsRead] = useState(false)
+  const page = useAddressPage()
+  const tab = !PAGES.has(page) || (page === 'positionqa' && settingsRead && !debugMode) ? 'live' : page
+  const selectedIcao = icaoAddress(useAddressText('icao') ?? '') ?? null
+  const selectedVisitTs = wholeNumber(useAddressText('visit') ?? '') ?? null
+  const replayStart = useAddressText('replay')
+  const replayLength = useAddressText('replay-length')
+  const replay = useMemo(() => periodOf(replayStart, replayLength), [replayStart, replayLength])
   const watch = useWatchlist(tab, !!selectedIcao)
   const tabsRef = useRef(null)
   const headerRef = useRef(null)
@@ -110,7 +116,6 @@ export default function App() {
   }, [tab])
 
   useEffect(() => {
-    if (tab !== 'sightings') setExploreFilters(null)
     const nav = tabsRef.current
     const active = nav.querySelector('.' + styles.tabActive)
     if (!active) return
@@ -121,33 +126,13 @@ export default function App() {
     return () => observer.disconnect()
   }, [tab])
 
-  const [coverageIcao, setCoverageIcao] = useState('')
   const [notableRefreshKey, setNotableRefreshKey] = useState(0)
   const [receiverPos, setReceiverPos] = useState(null)
   const [homeCountry, setHomeCountry] = useState(null)
-  const [settingsRead, setSettingsRead] = useState(false)
   const [receiverSource, setReceiverSource] = useState(null)
-  const [debugMode, setDebugMode] = useState(false)
   const wsRef = useRef(null)
   const retryRef = useRef(null)
   const closingRef = useRef(false)
-
-  function handleOpenCoverage(icao) {
-    setCoverageIcao(icao)
-    setTab('coverage')
-  }
-
-  // Accept either a plain icao string or { icao, visitTs } from pages that
-  // want to pre-select a specific visit in the detail panel.
-  function handleSelectIcao(value) {
-    if (value && typeof value === 'object') {
-      setSelectedIcao(value.icao)
-      setSelectedVisitTs(value.visitTs ?? null)
-    } else {
-      setSelectedIcao(value)
-      setSelectedVisitTs(null)
-    }
-  }
 
   const connect = useCallback(() => {
     const ws = new WebSocket(WS_URL)
@@ -281,73 +266,73 @@ export default function App() {
         <nav ref={tabsRef} className={styles.tabs} aria-label="Dashboard pages">
           <button
             className={tab === 'live' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('live')}
+            onClick={() => openPage('live')}
           >Live</button>
           <button
             className={tab === 'sky' ? styles.tabActive : styles.tab}
-            onClick={() => { setReplay(null); setTab('sky') }}
+            onClick={() => openPage('sky')}
           >Sky</button>
           <button
             className={tab === 'map' ? styles.tabActive : styles.tab}
-            onClick={() => { setReplay(null); setTab('map') }}
+            onClick={() => openPage('map')}
           >Map</button>
           <button
             className={tab === 'history' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('history')}
+            onClick={() => openPage('history')}
           >History</button>
           <button
             className={tab === 'receiver' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('receiver')}
+            onClick={() => openPage('receiver')}
           >Receiver</button>
           <button
             className={tab === 'timing' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('timing')}
+            onClick={() => openPage('timing')}
           >Timing</button>
           <button
             className={tab === 'messagefield' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('messagefield')}
+            onClick={() => openPage('messagefield')}
           >Message Field</button>
           <button
             className={tab === 'coverage' ? styles.tabActive : styles.tab}
-            onClick={() => { setCoverageIcao(''); setTab('coverage') }}
+            onClick={() => openPage('coverage')}
           >Coverage</button>
           <button
             className={tab === 'flow' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('flow')}
+            onClick={() => openPage('flow')}
           >Flow</button>
           <button
             className={tab === 'fleet' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('fleet')}
+            onClick={() => openPage('fleet')}
           >Fleet</button>
           <button
             className={tab === 'sightings' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('sightings')}
+            onClick={() => openPage('sightings')}
           >Sightings</button>
           <button
             className={tab === 'events' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('events')}
+            onClick={() => openPage('events')}
           >Events</button>
           {debugMode && (
             <button
               className={tab === 'positionqa' ? styles.tabActive : styles.tab}
-              onClick={() => setTab('positionqa')}
+              onClick={() => openPage('positionqa')}
             >Position QA</button>
           )}
           <button
             className={tab === 'status' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('status')}
+            onClick={() => openPage('status')}
           >Status</button>
           <button
             className={tab === 'radar' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('radar')}
+            onClick={() => openPage('radar')}
           >Radar</button>
           <button
             className={tab === 'localise' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('localise')}
+            onClick={() => openPage('localise')}
           >Localise</button>
           <button
             className={tab === 'settings' ? styles.tabActive : styles.tab}
-            onClick={() => setTab('settings')}
+            onClick={() => openPage('settings')}
           >Settings</button>
         </nav>
         <span className={!warning ? styles.live : passing ? styles.delayed : styles.offline}>
@@ -397,20 +382,19 @@ export default function App() {
       )}
 
       {!setup?.replacesPage && <Suspense fallback={<RequestState resource={{}} name="the page" />}>
-        {(tab === 'map' || tab === 'sky') && replay && <ReplayMap sky={tab === 'sky'} onView={setTab} window={replay} receiver={receiverPos}
-          onLive={() => setReplay(null)} onHistory={() => setTab('history')} />}
+        {(tab === 'map' || tab === 'sky') && replay && <ReplayMap sky={tab === 'sky'} onView={view => openPage(view, { replay: replay.start, 'replay-length': replay.duration, 'replay-hour': address().params.get('replay-hour') })} window={replay} receiver={receiverPos}
+          onLive={endReplay} onHistory={() => openPage('history')} />}
         {tab === 'map' && !replay && <MapPage old={notice} onReplay={openReplay} snapshot={snapshot} onSelectIcao={handleSelectIcao} selectedIcao={selectedIcao} receiverPos={receiverPos}>{aircraftPanel}</MapPage>}
-        {tab === 'history' && <HistoryPage selection={historyWindow} onSelect={setHistoryWindow} onReplay={openReplay} />}
+        {tab === 'history' && <HistoryPage onReplay={openReplay} />}
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
-          exploreFilters={exploreFilters} watch={watch} onSettings={() => setTab('settings')} />}
+          watch={watch} onSettings={() => openPage('settings')} />}
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
         {tab === 'messagefield' && <MessageFieldPage />}
-        {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} initialIcao={coverageIcao} />}
+        {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} onExplore={filters => {
-          setExploreFilters(filters)
-          setTab('sightings')
+          openPageWith('sightings', { ...filters, days: filters.days ?? 'all' })
           window.scrollTo(0, 0)
         }} />}
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}

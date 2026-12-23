@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { streetTiles } from '../utils/mapTiles'
@@ -6,6 +6,7 @@ import { requestJson } from '../utils/serverError'
 import { useResource } from '../utils/useResource'
 import { RequestState } from '../components/RequestState'
 import styles from './FlowMapPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 async function readFlow(url, signal) {
   const data = await requestJson(url, 'GET', undefined, signal)
@@ -44,7 +45,7 @@ export default function FlowMapPage() {
   const mapRef      = useRef(null)   // leaflet Map instance
   const mountRef    = useRef(null)   // DOM div
 
-  const [days,      setDays]     = useState(DEFAULT_DAYS)
+  const [days, setDays] = useUrlState('days', DEFAULT_DAYS, DAY_OPTIONS)
   const flow = useResource(`/api/coverage/flow?days=${days}`, { load: readFlow })
   const { data } = flow
 
