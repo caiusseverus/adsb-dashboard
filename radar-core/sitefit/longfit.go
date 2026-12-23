@@ -283,7 +283,8 @@ func longSolve(bursts []longBurst, period, rxLat, rxLon float64, count int, near
 	for _, c := range starts {
 		point, value := nelderMead(score, [3][2]float64{c, {c[0] + 0.05, c[1]}, {c[0], c[1] + 0.07}})
 		if value < out.fit.LossS {
-			out.fit.Lat, out.fit.Lon, out.fit.LossS = point[0], point[1], value
+			out.fit.Lat, out.fit.Lon = onGlobe(point[0], point[1])
+			out.fit.LossS = value
 		}
 	}
 	out.fit.AtBound = math.Abs(out.fit.Lat-rxLat) > halfLat || math.Abs(out.fit.Lon-rxLon) > halfLon
@@ -300,6 +301,16 @@ func longSolve(bursts []longBurst, period, rxLat, rxLon float64, count int, near
 	out.period = (found[(len(found)-1)/2] + found[len(found)/2]) / 2
 	out.follow = float64(follow) / float64(used)
 	return out, true
+}
+
+// onGlobe is the same place in ordinary coordinates: a search may walk over a
+// pole, or past 180 degrees.
+func onGlobe(lat, lon float64) (float64, float64) {
+	lat = math.Remainder(lat, 360)
+	if math.Abs(lat) > 90 {
+		lat, lon = math.Copysign(180, lat)-lat, lon+180
+	}
+	return lat, math.Remainder(lon, 360)
 }
 
 // EvaluateLong fits one radar to a quiet code's bursts at a period found among
