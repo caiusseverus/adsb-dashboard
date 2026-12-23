@@ -3,6 +3,9 @@ import os
 import sys
 from types import SimpleNamespace
 
+import pytest
+from fastapi import HTTPException
+
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -44,7 +47,8 @@ def test_mark_unresolvable_writes_only_the_mark_and_can_clear():
             )
         )
         cleared = asyncio.run(radar_api.clear_iid_unresolvable(45))
-        unseen = asyncio.run(radar_api.clear_iid_unresolvable(46))
+        with pytest.raises(HTTPException) as unseen:
+            asyncio.run(radar_api.clear_iid_unresolvable(46))
     finally:
         radar_api._state = prior_state
         if prior_db_module is not None:
@@ -52,14 +56,55 @@ def test_mark_unresolvable_writes_only_the_mark_and_can_clear():
         else:
             del sys.modules["db"]
 
-    assert marked["updated"] is True and marked["persisted"] is True
     assert marked["resolution_mode"] == "locked_unresolvable"
     assert marked["unresolvable_reason"] == "Insufficient coherent pulse family"
     assert "display_source" not in marked
-    assert cleared["updated"] is True and cleared["persisted"] is True
     assert cleared["resolution_mode"] == "auto"
-    assert unseen["updated"] is False
+    assert unseen.value.status_code == 404
     assert writes == [(45, "Insufficient coherent pulse family", True), (45, None, False)]
+
+
+def _unresolvable(monkeypatch, rows, write):
+    from radar.code_models import CodeModels
+
+    state = CodeModels()
+    state.load(rows)
+    monkeypatch.setattr(radar_api, "_state", state)
+    monkeypatch.setitem(sys.modules, "db", SimpleNamespace(stats_db=SimpleNamespace(set_radar_iid_unresolvable=write)))
+    return state
+
+
+def test_a_mark_that_could_not_be_saved_fails_and_changes_nothing(monkeypatch):
+    """Both answered 200 whatever happened, and the page, which reads the status, said it had worked."""
+    def write(*_):
+        raise OSError("disk full")
+
+    state = _unresolvable(monkeypatch, [{"iid": 46, "resolution_mode": "locked_unresolvable",
+                                         "unresolvable_reason": "noise", "unresolvable_updated_ts": 5.0}], write)
+    for call in (radar_api.mark_iid_unresolvable(45, radar_api.UnresolvablePayload(reason="noise")),
+                 radar_api.clear_iid_unresolvable(46)):
+        with pytest.raises(HTTPException) as failed:
+            asyncio.run(call)
+        assert failed.value.status_code == 503
+    assert {iid: model.unresolvable_reason for iid, model in state.all().items() if model.unresolvable_reason} == {46: "noise"}
+
+
+def test_a_mark_before_the_radar_module_is_ready_fails(monkeypatch):
+    monkeypatch.setattr(radar_api, "_state", None)
+    for call in (radar_api.mark_iid_unresolvable(45, radar_api.UnresolvablePayload(reason="noise")),
+                 radar_api.clear_iid_unresolvable(45)):
+        with pytest.raises(HTTPException) as failed:
+            asyncio.run(call)
+        assert failed.value.status_code == 503
+
+
+@pytest.mark.parametrize("reason", [None, "", "  "])
+def test_a_mark_without_a_reason_still_shows(monkeypatch, reason):
+    """The codes list shows a code as marked by its reason, so one without a reason never showed."""
+    writes = []
+    state = _unresolvable(monkeypatch, [], lambda *args: writes.append(args))
+    asyncio.run(radar_api.mark_iid_unresolvable(45, radar_api.UnresolvablePayload(reason=reason)))
+    assert state.all()[45].unresolvable_reason == "No reason given" and writes[0][:2] == (45, "No reason given")
 
 
 def test_fit_schedule_http_persists_and_sends_only_explicit_boolean(monkeypatch, tmp_path):
