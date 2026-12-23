@@ -2,6 +2,7 @@ import { useHistoryData } from './useHistoryData'
 import { useEffect, useRef, useState } from 'react'
 import styles from './RangeHeatmap.module.css'
 import { useOnceVisible } from '../hooks/useOnceVisible'
+import { TEXT_MUTED } from '../utils/theme'
 
 const NORMAL_CEIL_NM = 250
 const PX_PER_NM      = 2      // canvas rows per 1 nm bucket — scales chart to ~500px
@@ -41,7 +42,7 @@ function drawYAxis(canvas, ceilNm) {
   ctx.fillStyle = '#0b0c10'
   ctx.fillRect(0, 0, YAXIS_W, H)
 
-  ctx.fillStyle = '#484f58'
+  ctx.fillStyle = TEXT_MUTED
   ctx.font = '10px monospace'
   ctx.textAlign = 'right'
   ctx.textBaseline = 'middle'
@@ -52,7 +53,7 @@ function drawYAxis(canvas, ceilNm) {
     ctx.fillText(`${r}`, YAXIS_W - 12, y)
     ctx.fillStyle = '#30363d'
     ctx.fillRect(YAXIS_W - 10, y, 8, 1)
-    ctx.fillStyle = '#484f58'
+    ctx.fillStyle = TEXT_MUTED
   }
 }
 
@@ -101,7 +102,7 @@ function drawHeatmap(canvas, data, ceilNm) {
   // Time axis
   ctx.fillStyle = '#30363d'
   ctx.fillRect(0, H, W, 1)
-  ctx.fillStyle = '#484f58'
+  ctx.fillStyle = TEXT_MUTED
   ctx.font = '9px monospace'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'top'
@@ -113,7 +114,7 @@ function drawHeatmap(canvas, data, ceilNm) {
     const label = new Date(ts * 1000).toISOString().slice(11, 16)
     ctx.fillStyle = '#30363d'
     ctx.fillRect(m, H, 1, 4)
-    ctx.fillStyle = '#484f58'
+    ctx.fillStyle = TEXT_MUTED
     ctx.fillText(label, m, H + 5)
   }
 }

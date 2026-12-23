@@ -12,6 +12,7 @@ import { countRadars, countCopies, describePin, describeSync, formatAgo, formatK
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
+import { glideTo } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_COLOUR = '#bc8cff'
@@ -450,7 +451,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
     const radar = radarsRef.current?.find(item => item.id === openRequest.id)
     if (!radar) return
     selectInListRef.current(radar)
-    document.querySelector('[data-slot="radar-list"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    glideTo(document.querySelector('[data-slot="radar-list"]'))
   }, [openRequest])
 
   // Opens the pin editor on satellite imagery. The map goes to the radar's pin, else its

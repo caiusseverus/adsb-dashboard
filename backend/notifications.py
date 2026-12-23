@@ -10,6 +10,7 @@ import json
 import logging
 import smtplib
 import time
+import urllib.error
 import urllib.request
 from collections import OrderedDict
 from email.message import EmailMessage
@@ -129,58 +130,105 @@ def _fetch_planespotters_thumb(icao: str) -> str | None:
     return None
 
 
+def _post_ntfy(title: str, body: str, priority: str = "default",
+               tags: str = "", photo_url: str | None = None) -> None:
+    headers = {
+        "Title":    _header_text(title),
+        "Priority": priority,
+        "Tags":     tags,
+    }
+    if photo_url:
+        headers["Attach"] = photo_url
+    req = urllib.request.Request(
+        config.NTFY_URL,
+        data=body.encode(),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10):
+        pass
+
+
 def _ntfy(title: str, body: str, priority: str = "default",
           tags: str = "", photo_url: str | None = None) -> None:
     if not config.NTFY_URL:
         return
     try:
-        headers = {
-            "Title":    _header_text(title),
-            "Priority": priority,
-            "Tags":     tags,
-        }
-        if photo_url:
-            headers["Attach"] = photo_url
-        req = urllib.request.Request(
-            config.NTFY_URL,
-            data=body.encode(),
-            headers=headers,
-            method="POST",
-        )
-        urllib.request.urlopen(req, timeout=10)
+        _post_ntfy(title, body, priority, tags, photo_url)
         log.debug("ntfy sent: %s", title)
     except Exception as exc:
         log.warning("ntfy send failed: %s", exc)
+
+
+def _post_email(subject: str, body: str, photo_url: str | None = None) -> None:
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"]    = config.NOTIFY_EMAIL_FROM or config.NOTIFY_EMAIL_TO
+    msg["To"]      = config.NOTIFY_EMAIL_TO
+    full_body = body
+    if photo_url:
+        full_body += f"\n\nPhoto: {photo_url}"
+    msg.set_content(full_body)
+
+    if config.NOTIFY_SMTP_PORT == 465:
+        smtp = smtplib.SMTP_SSL(config.NOTIFY_SMTP_HOST, config.NOTIFY_SMTP_PORT, timeout=15)
+    else:
+        smtp = smtplib.SMTP(config.NOTIFY_SMTP_HOST, config.NOTIFY_SMTP_PORT, timeout=15)
+
+    with smtp:
+        if config.NOTIFY_SMTP_PORT != 465:
+            smtp.ehlo()
+            smtp.starttls()
+            smtp.ehlo()
+        if config.NOTIFY_SMTP_USER:
+            smtp.login(config.NOTIFY_SMTP_USER, config.NOTIFY_SMTP_PASS)
+        smtp.send_message(msg)
 
 
 def _email(subject: str, body: str, photo_url: str | None = None) -> None:
     if not config.NOTIFY_EMAIL_TO:
         return
     try:
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"]    = config.NOTIFY_EMAIL_FROM or config.NOTIFY_EMAIL_TO
-        msg["To"]      = config.NOTIFY_EMAIL_TO
-        full_body = body
-        if photo_url:
-            full_body += f"\n\nPhoto: {photo_url}"
-        msg.set_content(full_body)
-
-        if config.NOTIFY_SMTP_PORT == 465:
-            smtp = smtplib.SMTP_SSL(config.NOTIFY_SMTP_HOST, config.NOTIFY_SMTP_PORT, timeout=15)
-        else:
-            smtp = smtplib.SMTP(config.NOTIFY_SMTP_HOST, config.NOTIFY_SMTP_PORT, timeout=15)
-            smtp.ehlo()
-            smtp.starttls()
-            smtp.ehlo()
-
-        with smtp:
-            if config.NOTIFY_SMTP_USER:
-                smtp.login(config.NOTIFY_SMTP_USER, config.NOTIFY_SMTP_PASS)
-            smtp.send_message(msg)
+        _post_email(subject, body, photo_url)
         log.debug("Email sent: %s", subject)
     except Exception as exc:
         log.warning("Email send failed: %s", exc)
+
+
+def _why_not_sent(exc: Exception) -> str:
+    """The reason for the page. Never the exception's own text, which can hold an address."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"the ntfy server refused it (error {exc.code})"
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return "the mail server refused the user name or password"
+    if isinstance(exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused)):
+        return "the mail server refused the sender or recipient address"
+    if isinstance(exc, smtplib.SMTPNotSupportedError):
+        return "the mail server does not offer what is needed (encryption or login)"
+    if isinstance(exc, smtplib.SMTPException):
+        return "the mail server refused it"
+    if isinstance(exc, ValueError):
+        return "its settings are not valid"
+    if isinstance(exc, OSError):
+        return "its server could not be reached"
+    return "it failed; see the server log"
+
+
+def send_test() -> list[dict]:
+    """Send a test over each channel that is set up. error is None when it was accepted."""
+    title, body = "ADS-B Dashboard test", "Alerts from your ADS-B dashboard arrive here."
+    results = []
+    for channel, address, post in (("ntfy", config.NTFY_URL, _post_ntfy), ("email", config.NOTIFY_EMAIL_TO, _post_email)):
+        if not address:
+            continue
+        error = None
+        try:
+            post(title, body)
+        except Exception as exc:
+            log.warning("Test alert by %s failed: %s", channel, exc)
+            error = _why_not_sent(exc)
+        results.append({"channel": channel, "error": error})
+    return results
 
 
 def _send(title: str, body: str, priority: str = "default",

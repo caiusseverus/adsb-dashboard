@@ -606,7 +606,7 @@ function CoverageLegend({ mode, operators, typeCodes, altScale, curveMode, onSel
             : mode === 'operator' ? {operator:label} : {type:label,group:''})}>{content}</button>
     })}
     {(named || mode === 'type_group') && <span className={styles.legendItem}>
-      <span className={styles.dot} style={{background:named ? '#484f58' : TYPE_GROUP_OTHER_COLOR}}/>Other</span>}
+      <span className={styles.dot} style={{background:TYPE_GROUP_OTHER_COLOR}}/>Other</span>}
     <span>50 nm rings · vertical ×{altScale}{curveMode && ' · curved'}</span>
   </div>
 }

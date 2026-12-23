@@ -1,7 +1,7 @@
 .card {
   overflow-x: auto;
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-top: 3px solid #388bfd;
   border-radius: 8px;
   padding: 1rem 1.25rem;
@@ -12,17 +12,17 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 0.82rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .table th {
-  color: #a8b2bf;
+  color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   padding: 0 0.5rem 0.5rem;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
@@ -38,7 +38,7 @@
 
 .name {
   font-weight: 600;
-  color: #e6edf3;
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -54,12 +54,12 @@
 }
 
 .spikeCount {
-  color: #6e7681;
+  color: var(--text-muted);
 }
 
 .residualRange {
   font-size: 0.68rem;
-  color: #a8b2bf;
+  color: var(--text-muted);
   margin-top: 1px;
 }
 
@@ -90,4 +90,4 @@
   padding-left: 0.4rem;
   font-variant-numeric: tabular-nums;
 }
-.note { margin: .5rem .75rem; font-size: 0.8rem; color: #a8b2bf; margin-bottom: 0.6rem; }
+.note { margin: .5rem .75rem; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem; }

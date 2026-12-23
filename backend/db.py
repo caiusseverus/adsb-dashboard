@@ -10,6 +10,7 @@ import json
 import logging
 import math
 import sqlite3
+import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
@@ -334,10 +335,15 @@ def _collect_visit_merges(
     return updates, deletes
 
 
+class BackupError(Exception):
+    """Why a backup failed or its folder was refused, in words for the Settings page."""
+
+
 class StatsDB:
     def __init__(self) -> None:
         self._last_written_ts: int = 0
         self._local = threading.local()  # thread-local connection storage
+        self._backup_lock = threading.Lock()
         self._coverage_heatmap_cache: dict[str, dict[int, tuple[int, list[sqlite3.Row]]]] = {}
         # Rarity is time-gated — the rare flag changes only when a new type
         # appears, so a full-table UPDATE every minute is wasteful on Pi SD.
@@ -3843,31 +3849,78 @@ class StatsDB:
         """Hot-backup the database to dest_dir/adsb_backup_YYYY-MM-DD.db.
 
         Uses SQLite's native backup API — safe while the DB is live.
+        Written beside its place and then moved, so a failure leaves the last good file alone.
         Returns the path of the written file.
         Prunes all but the newest `retain` backups; 0 keeps every one.
         """
-        import sqlite3 as _sqlite3
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / f"adsb_backup_{date.today().isoformat()}.db"
-
-        src  = _sqlite3.connect(str(config.DB_PATH))
-        dest = _sqlite3.connect(str(dest_path))
-        try:
-            src.backup(dest)
-        finally:
-            dest.close()
-            src.close()
-
-        # Prune: keep only the N most-recent backup files
-        backups = sorted(dest_dir.glob("adsb_backup_*.db"))
-        for old in backups[:-retain] if retain > 0 else []:
+        with self._backup_lock:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            for left in dest_dir.glob("adsb_backup_*.db.part*"):
+                left.unlink()  # from a backup that was cut short
+            dest_path = dest_dir / f"adsb_backup_{date.today().isoformat()}.db"
+            part = dest_path.with_name(dest_path.name + ".part")
             try:
-                old.unlink()
-            except OSError:
-                pass
+                src  = sqlite3.connect(str(config.DB_PATH))
+                try:
+                    dest = sqlite3.connect(str(part))
+                    try:
+                        src.backup(dest)
+                    finally:
+                        dest.close()
+                finally:
+                    src.close()
+                part.replace(dest_path)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
+
+            # Prune: keep only the N most-recent backup files
+            backups = sorted(dest_dir.glob("adsb_backup_*.db"))
+            for old in backups[:-retain] if retain > 0 else []:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
 
         log.info("DB backup written to %s", dest_path)
         return dest_path
+
+    def run_backup(self) -> "Path | None":
+        """Back up as set in Settings, and note a failure for the Settings page. None when off."""
+        dest_dir, retain = self.get_effective_backup_config()
+        if dest_dir is None:
+            return None
+        try:
+            written = self.backup(dest_dir, retain)
+        except (OSError, sqlite3.Error) as exc:
+            reason = f"Cannot write to {dest_dir}: {getattr(exc, 'strerror', None) or exc}"
+            self.set_notify_pref("backup_error", json.dumps({"ts": int(time.time()), "reason": reason}))
+            raise BackupError(reason) from exc
+        self.set_notify_pref("backup_error", "")
+        return written
+
+    def set_backup_config(self, path: str, retain: int) -> None:
+        """Save where backups go, once the folder has been shown to take a file. Blank turns them off."""
+        path = path.strip()
+        if path:
+            folder = Path(path)
+            if not folder.is_absolute():
+                raise BackupError("Enter the full path of the folder, starting with /")
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=folder):
+                    pass
+            except (FileExistsError, NotADirectoryError) as exc:
+                raise BackupError(f"{path} is not a folder") from exc
+            except OSError as exc:
+                raise BackupError(f"Cannot write to {path}: {exc.strerror or exc}") from exc
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO notify_prefs (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                # A failure noted for the old folder says nothing about this one.
+                [("backup_path", path), ("backup_retain", str(retain)), ("backup_error", "")],
+            )
 
     def query_needs_enrichment(self, limit: int = 500) -> list[str]:
         """ICAOs with missing operator/registration/type, ordered by most recently seen."""
@@ -3996,23 +4049,27 @@ class StatsDB:
         }
 
     def query_backup_status(self) -> dict:
-        """List backups using the effective backup configuration."""
+        """The backup settings in use, the backups there, and the last failure if none has worked since."""
         backup_path, backup_retain = self.get_effective_backup_config()
         if not backup_path:
-            return {"enabled": False, "path": None, "files": []}
+            return {"enabled": False, "path": None, "retain": backup_retain, "files": [], "last_error": None}
 
         files = []
         for backup in sorted(backup_path.glob("adsb_backup_*.db"), reverse=True):
             try:
-                size_bytes = backup.stat().st_size
-            except FileNotFoundError:
+                info = backup.stat()
+            except OSError:
                 continue  # A concurrent backup can prune the file.
             files.append({
                 "name": backup.name,
-                "size_bytes": size_bytes,
+                "size_bytes": info.st_size,
                 "date": backup.name[12:22],  # YYYY-MM-DD from filename
+                "ts": int(info.st_mtime),
             })
-        return {"enabled": True, "path": str(backup_path), "retain": backup_retain, "files": files}
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = 'backup_error'").fetchone()
+        return {"enabled": True, "path": str(backup_path), "retain": backup_retain, "files": files,
+                "last_error": json.loads(row["value"]) if row and row["value"] else None}
 
     # ------------------------------------------------------------------
     # Notification prefs and watchlist
@@ -4023,11 +4080,15 @@ class StatsDB:
         with self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM notify_prefs").fetchall()
         prefs = {r["key"]: r["value"] for r in rows}
+        # Until a switch is saved in Settings, the server's settings file decides.
+        switches = {
+            "notify_emergency":   config.NOTIFY_EMERGENCY,
+            "notify_acas":        config.NOTIFY_ACAS,
+            "notify_military":    config.NOTIFY_MILITARY,
+            "notify_interesting": config.NOTIFY_INTERESTING,
+        }
         return {
-            "notify_emergency":   prefs.get("notify_emergency",   "true"),
-            "notify_acas":        prefs.get("notify_acas",        "false"),
-            "notify_military":    prefs.get("notify_military",    "false"),
-            "notify_interesting": prefs.get("notify_interesting", "false"),
+            **{key: prefs.get(key, "true" if on else "false") for key, on in switches.items()},
             "military_max_range_nm":    prefs.get("military_max_range_nm",    ""),
             "interesting_max_range_nm": prefs.get("interesting_max_range_nm", ""),
             "acas_max_range_nm":        prefs.get("acas_max_range_nm",        ""),
@@ -4037,12 +4098,12 @@ class StatsDB:
         }
 
     def get_effective_backup_config(self) -> "tuple[Path | None, int]":
-        """Return (backup_path, retain_days) preferring DB prefs over env vars."""
-        from pathlib import Path as _Path
+        """Return (folder, number to keep). What is saved in Settings goes before the env vars,
+        so a blank folder saved there turns backups off."""
         prefs = self.get_notify_prefs()
         path_str = prefs.get("backup_path", "").strip()
         retain_str = prefs.get("backup_retain", "").strip()
-        path = _Path(path_str) if path_str else config.BACKUP_PATH
+        path = Path(path_str) if path_str else None
         try:
             retain = int(retain_str) if retain_str else config.BACKUP_RETAIN
         except ValueError:

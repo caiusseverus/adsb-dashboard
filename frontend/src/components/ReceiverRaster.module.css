@@ -5,8 +5,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  color: #a9b8cb;
-  background: #161b22;
+  color: var(--text-muted);
+  background: var(--surface);
   border: 1px solid #29323e;
   border-radius: 8px;
   font-size: 12px;
@@ -16,7 +16,7 @@
 .card h2 {
   font-size: 14px;
   font-weight: 600;
-  color: #e6edf3;
+  color: var(--text);
 }
 
 .bar, .group, .card label, .event {
@@ -41,7 +41,7 @@
 .card button:hover, .card select:hover { border-color: #479cf5; }
 .card button:disabled { opacity: 0.5; cursor: default; }
 .card input[type="number"] { width: 66px; }
-.card input::placeholder { color: #b2c1d3; }
+.card input::placeholder { color: var(--text-muted); }
 .card [role="alert"] { color: #ffa496; }
 .card i {
   display: inline-block;
@@ -115,7 +115,7 @@
   justify-content: space-between;
 }
 .empty { padding: 36px 0; text-align: center; }
-.note { font-size: 11px; color: #9dabbc; }
+.note { font-size: 11px; color: var(--text-muted); }
 .note:empty { display: none; }
 .events { padding-top: 9px; border-top: 1px solid #2a3442; }
 .events summary { color: #b9c9dd; }

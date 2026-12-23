@@ -1,3 +1,5 @@
+import { NEUTRAL } from './theme.js'
+
 export const MESSAGE_FIELD_RENDER_HOLDBACK_US = 650_000
 export const MESSAGE_FIELD_SIGNAL_MIN_DBFS = -45
 
@@ -84,29 +86,29 @@ export const DF_COLOURS = {
   21: '#d2a8ff',
   0: '#f85149',
   16: '#ff6b6b',
-  24: '#6e7681',
+  24: NEUTRAL,
 }
 const SOURCE_COLOURS = {
   6: '#58a6ff',
   5: '#3fb950',
   4: '#d29922',
   3: '#f78166',
-  0: '#6e7681',
+  0: NEUTRAL,
 }
 
 export function messageFieldPointColour(ev, colourMode) {
   if (colourMode === 'df') {
-    return DF_COLOURS[ev.df] ?? '#6e7681'
+    return DF_COLOURS[ev.df] ?? NEUTRAL
   }
   if (colourMode === 'source') {
     return SOURCE_COLOURS[ev.source_class] ?? SOURCE_COLOURS[0]
   }
   if (colourMode === 'iid') {
-    if (!Number.isInteger(ev.iid)) return '#6e7681'
+    if (!Number.isInteger(ev.iid)) return NEUTRAL
     return IID_COLOURS[ev.iid] ?? `hsl(${(ev.iid * 137.508) % 360}, 76%, 66%)`
   }
   const signalDbfs = clampMessageFieldSignal(ev.signal_dbfs)
-  if (signalDbfs == null) return '#6e7681'
+  if (signalDbfs == null) return NEUTRAL
   const normalized = (signalDbfs - MESSAGE_FIELD_SIGNAL_MIN_DBFS) / Math.abs(MESSAGE_FIELD_SIGNAL_MIN_DBFS)
   const hue = 8 + normalized * 120
   const lightness = 48 + normalized * 16

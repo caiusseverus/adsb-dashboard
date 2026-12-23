@@ -3,7 +3,7 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: #0b0c10;
+  background: var(--bg);
 }
 
 .toolbar {
@@ -12,14 +12,14 @@
   gap: 0.45rem;
   flex-wrap: wrap;
   padding: 0.6rem 1rem;
-  background: #161b22;
-  border-bottom: 1px solid #21262d;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .count {
   font-size: 0.78rem;
-  color: #8b949e;
+  color: var(--text-muted);
   min-width: 80px;
 }
 
@@ -31,21 +31,21 @@
 
 .btn {
   background: #21262d;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 5px;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.78rem;
   padding: 0.25rem 0.65rem;
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s;
 }
-.btn:hover { border-color: #388bfd; color: #c9d1d9; }
+.btn:hover { border-color: #388bfd; color: var(--text-soft); }
 
 .btnActive {
   composes: btn;
   background: #388bfd1a;
   border-color: #388bfd;
-  color: #388bfd;
+  color: var(--accent);
 }
 
 .mapArea {
@@ -67,16 +67,16 @@
 
 .mapOld { composes: mapWrap; }
 .mapOld :global(.leaflet-marker-pane),
-.mapOld :global(.leaflet-tooltip-pane) { opacity: 0.45; }
+.mapOld :global(.leaflet-tooltip-pane) { opacity: 0.8; }
 
 /* Override Leaflet's default font/attribution colour for dark theme */
 .mapWrap :global(.leaflet-control-attribution) {
   background: rgba(11, 12, 16, 0.75);
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 0.65rem;
 }
 .mapWrap :global(.leaflet-control-attribution a) {
-  color: #388bfd;
+  color: var(--accent);
 }
 
 .legend {
@@ -84,8 +84,8 @@
   align-items: center;
   gap: 1rem;
   padding: 0.45rem 1rem;
-  background: #161b22;
-  border-top: 1px solid #21262d;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
   flex-shrink: 0;
   overflow-x: auto;
   flex-wrap: wrap;
@@ -96,23 +96,23 @@
   align-items: center;
   gap: 0.35rem;
   font-size: 0.75rem;
-  color: #8b949e;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .legendSep {
   margin-left: auto;
   font-size: 0.72rem;
-  color: #8b949e;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 /* Permanent aircraft labels — dark theme override for Leaflet tooltip */
 .mapWrap :global(.ac-label) {
   background: rgba(22, 27, 34, 0.88);
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 3px;
-  color: #c9d1d9;
+  color: var(--text-soft);
   font-size: 0.68rem;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   padding: 1px 5px;
@@ -124,14 +124,14 @@
   display: none;
 }
 .mapWrap :global(.ac-label .ac-label-sub) {
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.63rem;
 }
 
 .search {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  color: #c9d1d9;
+  background: var(--bg);
+  border: 1px solid var(--border-control);
+  color: var(--text-soft);
   padding: 0.3rem 0.5rem;
   border-radius: 5px;
   width: 9.5rem;

@@ -13,13 +13,13 @@
 .title {
   margin: 0 0 0.25rem;
   font-size: 1.1rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .subtitle {
   margin: 0;
   font-size: 0.78rem;
-  color: #484f58;
+  color: var(--text-muted);
 }
 
 /* ── Filter bar ─────────────────────────────────────────────────────── */
@@ -39,22 +39,21 @@
 }
 
 .select {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  color: #8b949e;
+  background: var(--bg);
+  border: 1px solid var(--border-control);
+  color: var(--text-muted);
   font-size: 0.76rem;
   padding: 0.2rem 0.4rem;
   border-radius: 4px;
   cursor: pointer;
 }
-.select:focus { outline: none; border-color: #388bfd; }
 
 .btn {
   padding: 0.2rem 0.65rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   background: transparent;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.76rem;
   cursor: pointer;
   transition: border-color 0.15s, color 0.15s;
@@ -62,7 +61,7 @@
 
 .btn:hover {
   border-color: #8b949e;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .btnActive {
@@ -70,17 +69,17 @@
   border: 1px solid #388bfd;
   border-radius: 4px;
   background: rgba(56, 139, 253, 0.1);
-  color: #388bfd;
+  color: var(--accent);
   font-size: 0.76rem;
   cursor: pointer;
 }
 
 .btnSmall {
   padding: 0.15rem 0.5rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   background: transparent;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.72rem;
   cursor: pointer;
   white-space: nowrap;
@@ -89,7 +88,7 @@
 
 .btnSmall:hover {
   border-color: #8b949e;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 /* ── Canvas wrappers ─────────────────────────────────────────────────── */
@@ -145,12 +144,12 @@
 .tooltip {
   position: absolute;
   pointer-events: none;
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   padding: 0.4rem 0.65rem;
   font-size: 0.78rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   white-space: nowrap;
   z-index: 10;
   line-height: 1.6;
@@ -158,17 +157,17 @@
 
 .tooltipIcao {
   font-weight: 600;
-  color: #388bfd;
+  color: var(--accent);
   font-family: monospace;
 }
 
 .tooltipMeta {
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.74rem;
 }
 
 .tooltipHint {
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 0.72rem;
   margin-top: 2px;
 }
@@ -201,16 +200,16 @@
 .plots .canvasWrap { max-width: 100%; min-width: 0; justify-self: center; }
 .plots .horizonSection { min-width: 0; justify-self: center; }
 .horizonHeader { font-size: .78rem; gap: .5rem; }
-.subtitle, .tooltipHint { color: #9aa9ba; }
+.subtitle, .tooltipHint { color: var(--text-muted); }
 .analysis {
   width: 100%;
   max-width: 1150px;
   padding: 1rem 1.25rem;
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
   font-size: .8rem;
-  color: #b5c2d2;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 .summary {
@@ -220,14 +219,14 @@
   gap: .4rem 1rem;
   margin-bottom: .6rem;
 }
-.analysis strong, .analysis h3 { font-size: .88rem; color: #e6edf3; }
+.analysis strong, .analysis h3 { font-size: .88rem; color: var(--text); }
 .analysis h3 { margin: .5rem 0; }
 .ramp { width: 145px; height: 8px; border-radius: 4px; }
 .breakdown {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 2rem;
-  border-top: 1px solid #30363d;
+  border-top: 1px solid var(--border-control);
   margin-bottom: .8rem;
 }
 .barRow, .sector {
@@ -241,7 +240,7 @@
 .sector { grid-template-columns: 2rem 1rem 1fr 1fr; min-height: 1.6rem; }
 .sector span:first-of-type { height: .75rem; border-radius: 2px; }
 .barRow span:last-child, .sector span:last-child { text-align: right; }
-.analysis p { color: #9daec0; font-size: .76rem; }
+.analysis p { color: var(--text-muted); font-size: .76rem; }
 @media (max-width: 1050px) {
   .plots { grid-template-columns: minmax(0, 1fr); }
 }

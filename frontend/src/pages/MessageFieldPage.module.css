@@ -14,7 +14,7 @@
   font-size: 0.68rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #9aa7b5;
+  color: var(--text-muted);
 }
 
 .meta {
@@ -23,7 +23,7 @@
   gap: 0.8rem;
   margin-top: 0.9rem;
   font-size: 0.74rem;
-  color: #9aa7b5;
+  color: var(--text-muted);
 }
 
 .canvasWrap {
@@ -35,7 +35,7 @@
   height: clamp(320px, 100dvh - 340px, 1100px);
   display: block;
   border-radius: 8px;
-  background: #0b0c10;
+  background: var(--bg);
 }
 
 .legend {
@@ -44,7 +44,7 @@
   gap: 0.75rem;
   margin-top: 0.85rem;
   font-size: 0.72rem;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .legendItem {
@@ -84,7 +84,7 @@
   position: fixed;
   inset: 0;
   overflow: auto;
-  background: #0b0c10;
+  background: var(--bg);
   z-index: 2000;
 }
 .expanded .canvas { height: max(320px, 100dvh - 240px); }
@@ -96,23 +96,23 @@
   gap: 0.75rem;
   padding: 0.7rem 0;
   font-size: 0.8rem;
-  color: #a6b3c3;
+  color: var(--text-muted);
 }
 .limits input:not([type=checkbox]) {
   width: 5.5rem;
-  color: #c9d1d9;
-  background: #0b0c10;
-  border: 1px solid #30363d;
+  color: var(--text-soft);
+  background: var(--bg);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 0.25rem;
 }
 .meta, .status, .inspect { font-variant-numeric: tabular-nums; }
 .status, .inspect, .empty {
   font-size: 0.76rem;
-  color: #9aa7b5;
+  color: var(--text-muted);
   margin: 0.5rem 0;
 }
-.meta strong { color: #79c0ff; }
+.meta strong { color: var(--accent); }
 .empty { color: #e3b341; }
 .heat {
   background: linear-gradient(to right, #348ef4, cyan, lime, yellow, red);

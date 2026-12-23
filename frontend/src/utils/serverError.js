@@ -23,3 +23,17 @@ export function errorText(body, status) {
 export async function responseError(response) {
   return errorText(await response.json().catch(() => null), response.status)
 }
+
+/** Send JSON and return the JSON answer. Any failure throws an Error whose message can be shown. */
+export async function requestJson(url, method = 'GET', body = undefined) {
+  let response
+  try {
+    response = await fetch(url, body === undefined ? { method } : {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  } catch {
+    throw new Error('Cannot reach the dashboard server')
+  }
+  if (!response.ok) throw new Error(await responseError(response))
+  return response.json()
+}

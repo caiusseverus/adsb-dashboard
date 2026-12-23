@@ -1,6 +1,6 @@
 .container {
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1rem;
 }
@@ -16,7 +16,7 @@
   overflow-wrap: anywhere;
 }
 .heading, .table th {
-  color: #adb8c4;
+  color: var(--text-muted);
   font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -25,7 +25,7 @@
 .count {
   margin-left: 0.5rem;
   background: #21262d;
-  color: #c9d1d9;
+  color: var(--text-soft);
   border-radius: 10px;
   padding: 0.1rem 0.5rem;
 }
@@ -35,12 +35,12 @@
   font-size: 0.78rem;
   border: 1px solid #3e4651;
   background: transparent;
-  color: #b8c2ce;
+  color: var(--text-muted);
 }
-.btn:hover, .pagination button:hover:not(:disabled) { border-color: #657181; color: #e6edf3; }
-.btn[aria-pressed=true] { background: #388bfd22; color: #79c0ff; border-color: #388bfd; }
+.btn:hover, .pagination button:hover:not(:disabled) { border-color: #657181; color: var(--text); }
+.btn[aria-pressed=true] { background: #388bfd22; color: var(--accent); border-color: #388bfd; }
 .searchInput { background: #0d1117; width: 190px; }
-.searchInput::placeholder { color: #a1acb7; }
+.searchInput::placeholder { color: var(--text-muted); }
 
 .table, .subTable {
   width: 100%;
@@ -53,7 +53,7 @@
   border-bottom: 1px solid #272e36;
   overflow-wrap: anywhere;
 }
-.table td { color: #b9c3cd; font-size: 0.84rem; }
+.table td { color: var(--text-muted); font-size: 0.84rem; }
 .table > thead > tr > th:nth-child(2) { width: 33%; }
 .typeRow { cursor: pointer; }
 .typeRow:hover, .subTable tbody tr:hover { background: #212a36; }
@@ -68,7 +68,7 @@
 }
 .typeCode, .icao {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  color: #79c0ff;
+  color: var(--accent);
   font-weight: 600;
 }
 .sortable:hover, .typeCode:hover, .icao:hover { color: #fff; }
@@ -81,7 +81,7 @@
 .subTable th:nth-child(2) { width: 25%; }
 .subTable th:last-child { width: 22%; }
 .subTable small { display: block; margin-top: 3px; }
-.more { color: #79c0ff; cursor: pointer; }
+.more { color: var(--accent); cursor: pointer; }
 .facts { display: flex; gap: 0.5rem 1rem; flex-wrap: wrap; font-size: 0.78rem; }
 .num { font-variant-numeric: tabular-nums; font-weight: 600; }
 
@@ -93,22 +93,22 @@
   font-weight: 600;
   text-transform: uppercase;
 }
-.wtcL { background: rgba(63,185,80,0.15); color: #3fb950; }
-.wtcM { background: rgba(56,139,253,0.15); color: #79c0ff; }
-.wtcH { background: rgba(210,153,34,0.15); color: #d29922; }
+.wtcL { background: rgba(63,185,80,0.15); color: var(--good); }
+.wtcM { background: rgba(56,139,253,0.15); color: var(--accent); }
+.wtcH { background: rgba(210,153,34,0.15); color: var(--warn); }
 .wtcJ, .milBadge { background: rgba(188,140,255,0.15); color: #bc8cff; }
 .milBadge { margin-left: 0.3rem; }
 .pagination {
   justify-content: center;
   margin-top: 0.75rem;
-  color: #a6b1bd;
+  color: var(--text-muted);
   font-size: 0.78rem;
   font-variant-numeric: tabular-nums;
 }
 .pagination button { min-width: 32px; }
 .pagination button:disabled { opacity: 0.4; cursor: default; }
 .empty {
-  color: #a6b1bd;
+  color: var(--text-muted);
   font-size: 0.85rem;
   padding: 2rem 0;
   text-align: center;

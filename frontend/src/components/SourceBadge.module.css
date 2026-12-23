@@ -11,17 +11,17 @@
 /* ADS-B: green — confirmed ADS-B position */
 .adsb {
   background: rgba(63, 185, 80, 0.18);
-  color: #3fb950;
+  color: var(--good);
 }
 
 /* MLAT: blue — multilateration position */
 .mlat {
   background: rgba(56, 139, 253, 0.18);
-  color: #388bfd;
+  color: var(--accent);
 }
 
 /* EST: gray — no reliable position fix */
 .est {
   background: rgba(139, 148, 158, 0.18);
-  color: #8b949e;
+  color: var(--text-muted);
 }

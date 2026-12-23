@@ -22,9 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/in
 ```bash
 mkdir adsb-dashboard && cd adsb-dashboard
 curl -fsSL https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/backend/.env.example -o backend/.env.example
-mkdir -p backend && cp backend/.env.example backend/.env
-# Edit backend/.env — set BEAST_HOST, RECEIVER_LAT, RECEIVER_LON, HOME_COUNTRY at minimum
+# Edit docker-compose.yml — set BEAST_HOST, RECEIVER_LAT, RECEIVER_LON, HOME_COUNTRY at minimum
 docker compose pull && docker compose up -d
 ```
 
@@ -45,7 +43,7 @@ Open **http://localhost:8000** in your browser.
 
 ## Configuration
 
-All settings are in `backend/.env` (copy from `backend/.env.example`).
+Settings are in `backend/.env` (copy from `backend/.env.example`). With Docker, set them under `environment:` in `docker-compose.yml` instead.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -56,7 +54,7 @@ All settings are in `backend/.env` (copy from `backend/.env.example`).
 | `HOME_COUNTRY` | — | Your country in English, e.g. `United Kingdom`. Tells home and foreign military aircraft apart |
 | `AIRCRAFT_TIMEOUT` | `60` | Seconds before removing an aircraft from the live table |
 | `RARE_THRESHOLD` | `5` | Sighting count below which an aircraft type is flagged "rare" |
-| `GHOST_FILTER_MSGS` | `5` | Min messages before writing an aircraft to the registry (filters CRC errors) |
+| `GHOST_FILTER_MSGS` | `2` | Min messages before writing an aircraft to the registry (filters CRC errors) |
 | `MINUTE_STATS_RETENTION_DAYS` | `30` | Days of per-minute data to keep (daily rollups kept forever) |
 | `DB_PATH` | `data/adsb.db` | SQLite database path (relative to `backend/`) |
 | `DEBUG_ENRICHMENT` | — | Set `true` for verbose hexdb/ADSBExchange lookup logging |

@@ -4,9 +4,9 @@
   width: 100%;
   margin: 0 auto;
 }
-.note { margin: .75rem 0; font-size: .84rem; color: #aab8c7; }
+.note { margin: .75rem 0; font-size: .84rem; color: var(--text-muted); }
 .note button, .main > [role="alert"] button {
-  color: #79c0ff;
+  color: var(--accent);
   font: inherit;
   background: none;
   border: none;

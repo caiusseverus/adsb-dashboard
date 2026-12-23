@@ -8,16 +8,16 @@
   gap: 1rem;
   font-size: .85rem;
   font-variant-numeric: tabular-nums;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
-.page h1, .page h2 { font-size: 1rem; font-weight: 600; color: #f0f6fc; }
+.page h1, .page h2 { font-size: 1rem; font-weight: 600; color: var(--text); }
 .page h1 { font-size: 1.35rem; }
-.page small, .page h2 span, .page p, .ends, .toolbar > span, .health { color: #a5b3c2; font-size: .78rem; }
+.page small, .page h2 span, .page p, .ends, .toolbar > span, .health { color: var(--text-muted); font-size: .78rem; }
 .page h2 span { margin-left: .5rem; }
 .page button, .page select, .page input {
   font: inherit;
   font-size: .8rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   background: #111820;
   border: 1px solid #394655;
   border-radius: 6px;
@@ -32,7 +32,6 @@
   background: #1a3049;
   color: #90caff;
 }
-.page :focus-visible { outline: 2px solid #79c0ff; outline-offset: 2px; }
 .page button:disabled { cursor: default; opacity: .6; }
 .toolbar, .pager, .active, .health summary, .periods, .ends {
   display: flex;
@@ -42,15 +41,15 @@
 }
 .periods { margin-left: auto; gap: .25rem; }
 .history, .health, .timeline, .active {
-  background: #151b22;
+  background: var(--surface);
   border-radius: 9px;
   border: 1px solid #283442;
   padding: 1rem;
 }
 .health { padding: .8rem 1rem; }
 .health summary { gap: .5rem 1.3rem; }
-.health summary strong { color: #e6edf3; margin-left: .25rem; }
-.link { margin-left: auto; color: #79c0ff; }
+.health summary strong { color: var(--text); margin-left: .25rem; }
+.link { margin-left: auto; color: var(--accent); }
 .link::after { content: ' +'; }
 .health[open] .link::after { content: ' −'; }
 .good, .health .good { color: #70d996; }
@@ -65,7 +64,7 @@
   flex-direction: column;
   justify-content: space-between;
   padding: .8rem 1rem;
-  background: #151b22;
+  background: var(--surface);
   border-color: #283442;
   border-top: 2px solid var(--accent);
 }
@@ -76,16 +75,16 @@
 .bars { display: flex; gap: 3px; height: 65px; margin: .65rem 0 .25rem; }
 .bars button { flex: 1; padding: 0; border-radius: 3px; border: 1px solid transparent; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; }
 .bars button span { width: 100%; }
-.bars button[aria-pressed=true] { outline: 2px solid #dce9ff; }
+.bars button[aria-pressed=true]:not(:focus-visible) { outline: 2px solid #dce9ff; }
 .ends { justify-content: space-between; }
 .toolbar h2 { margin-right: auto; }
 .history table { margin-top: 1rem; width: 100%; border-collapse: collapse; font-size: .82rem; text-align: left; }
 .history td, .history th { padding: .55rem .4rem; border-top: 1px solid #29333e; }
-.history th { font-size: .76rem; color: #a5b3c2; font-weight: 500; }
+.history th { font-size: .76rem; color: var(--text-muted); font-weight: 500; }
 .history th button, .history .aircraft, .page .candidates {
   background: transparent; border: none; padding: .2rem 0; color: inherit; text-align: left;
 }
-.history .aircraft, .page .candidates { color: #79c0ff; }
+.history .aircraft, .page .candidates { color: var(--accent); }
 .history .aircraft { font: 600 .86rem monospace; }
 .history small { display: block; font: normal .75rem system-ui; margin-top: .16rem; }
 .entry { cursor: pointer; }
@@ -97,8 +96,8 @@
 .error button, .empty button { margin-left: .6rem; }
 .detail { background: #0e141c; border-radius: 6px; padding: .6rem 1rem; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0,1fr) minmax(0,1.4fr)); gap: .45rem; margin: 1rem 0; overflow-wrap: anywhere; }
-.facts dt { color: #9babbd; }
-.facts dd { color: #e6edf3; }
+.facts dt { color: var(--text-muted); }
+.facts dd { color: var(--text); }
 .stages { margin: .8rem 1.3rem; }
 .stages time { color: #ecc46b; margin-right: .4rem; }
 .charts { display: flex; gap: .5rem; align-items: center; }
@@ -118,7 +117,7 @@
   .history th, .history thead { display: none; }
   .history tr.entry { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .55rem; padding: .8rem 0; border-top: 1px solid #394655; }
   .history td { border: none; padding: 0; overflow-wrap: anywhere; }
-  .history td[data-label]::before { content: attr(data-label); color: #9babbd; display: block; font-size: .72rem; }
+  .history td[data-label]::before { content: attr(data-label); color: var(--text-muted); display: block; font-size: .72rem; }
   .toolbar h2 { width: 100%; }
   .periods { margin-left: 0; }
   .charts { flex-direction: column; }

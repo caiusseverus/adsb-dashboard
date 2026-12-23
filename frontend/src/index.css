@@ -1,3 +1,19 @@
+/* One place for the colours. Text colours read at 4.5:1 or better on --bg, --surface and --border
+   (checked in utils/theme.test.js). Canvas drawings take theirs from utils/theme.js. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0c10;
+  --surface: #161b22;
+  --border: #21262d;
+  --border-control: #30363d;
+  --text: #e6edf3;
+  --text-soft: #c9d1d9;
+  --text-muted: #9da7b3;
+  --accent: #58a6ff;
+  --good: #3fb950;
+  --warn: #d29922;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -5,13 +21,28 @@
 }
 
 body {
-  background: #0b0c10;
-  color: #c9d1d9;
+  background: var(--bg);
+  color: var(--text-soft);
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-size: 14px;
   line-height: 1.5;
 }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: #0b0c10; }
+::-webkit-scrollbar-track { background: var(--bg); }
 ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+
+::placeholder { color: var(--text-muted); opacity: 1; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Recharts writes each name in its line's colour, which may be too dark; the mark beside it keeps the colour. */
+.recharts-legend-item-text { color: var(--text-soft) !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

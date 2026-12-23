@@ -5,7 +5,7 @@
   justify-content: center;
   gap: .75rem;
   padding: 1rem 1.5rem;
-  color: #e6edf3;
+  color: var(--text);
   font-size: .9rem;
 }
 
@@ -19,17 +19,17 @@
   z-index: 2000;
   max-width: 28rem;
   margin-left: auto;
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
 }
 
 .wrap button, .floating button {
   padding: .35rem .8rem;
-  color: #e6edf3;
+  color: var(--text);
   font: inherit;
   background: #21262d;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   cursor: pointer;
 }

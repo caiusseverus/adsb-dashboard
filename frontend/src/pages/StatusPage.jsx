@@ -438,7 +438,7 @@ function AircraftDebug() {
               ))}
             </tbody>
           </table>
-          <div style={{ marginTop: '0.6rem', fontSize: '0.72rem', color: '#484f58' }}>
+          <div style={{ marginTop: '0.6rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
             Use writes that value to the registry.
           </div>
         </div>

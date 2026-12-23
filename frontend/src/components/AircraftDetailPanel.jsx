@@ -302,7 +302,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                   Now
                   {liveData && <SourceBadge type={posSourceType(liveData)} />}
                   {liveData && liveWarning && <span className={styles.liveWarning}>{liveWarning}</span>}
-                  {!liveData && <span style={{ color: '#484f58', fontWeight: 400 }}>· not in range</span>}
+                  {!liveData && <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· not in range</span>}
                 </div>
                 {liveData ? (
                   <>

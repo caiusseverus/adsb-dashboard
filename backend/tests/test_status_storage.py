@@ -1,4 +1,5 @@
 import asyncio
+import os
 
 import pytest
 
@@ -50,12 +51,15 @@ def test_status_consolidates_dbstat_with_table_and_index_sizes(storage):
 
 def test_backup_route_reads_files_without_table_statistics(storage, tmp_path, monkeypatch):
     monkeypatch.setattr(status, "stats_db", storage)
-    assert asyncio.run(status.get_backup_status()) == {"enabled": False, "path": None, "files": []}
+    assert asyncio.run(status.get_backup_status()) == {
+        "enabled": False, "path": None, "retain": config.BACKUP_RETAIN, "files": [], "last_error": None}
 
     folder = tmp_path / "backups"
     folder.mkdir()
     (folder / "adsb_backup_2026-12-08.db").write_bytes(b"old")
     (folder / "adsb_backup_2026-12-09.db").write_bytes(b"newer")
+    for file in folder.iterdir():
+        os.utime(file, (1766000000, 1766000000))
     (folder / "unrelated.db").touch()
     storage.set_notify_pref("backup_path", str(folder))
     storage.set_notify_pref("backup_retain", "2")
@@ -70,9 +74,10 @@ def test_backup_route_reads_files_without_table_statistics(storage, tmp_path, mo
         "enabled": True,
         "path": str(folder),
         "retain": 2,
+        "last_error": None,
         "files": [
-            {"name": "adsb_backup_2026-12-09.db", "size_bytes": 5, "date": "2026-12-09"},
-            {"name": "adsb_backup_2026-12-08.db", "size_bytes": 3, "date": "2026-12-08"},
+            {"name": "adsb_backup_2026-12-09.db", "size_bytes": 5, "date": "2026-12-09", "ts": 1766000000},
+            {"name": "adsb_backup_2026-12-08.db", "size_bytes": 3, "date": "2026-12-08", "ts": 1766000000},
         ],
     }
 
