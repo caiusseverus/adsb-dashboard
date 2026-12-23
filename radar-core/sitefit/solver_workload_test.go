@@ -184,3 +184,31 @@ func TestSolverWorkloadMixedReceiverLegacyParity(t *testing.T) {
 	s[len(s)/2].rxLon += 0.5
 	compareCoarseStarts(t, s)
 }
+
+// The quicker search for the middle phase must give the very value the plain
+// one gives, ties included, or fits would move.
+func TestMedoidMatchesEveryPair(t *testing.T) {
+	r := rand.New(rand.NewSource(3))
+	for range 200000 {
+		period := 0.05 + r.Float64()*13
+		phases := make([]float64, r.Intn(maxAircraft+3))
+		base := r.Float64() * period
+		for i := range phases {
+			switch r.Intn(4) {
+			case 0:
+				phases[i] = wrap(r.Float64()*period, period)
+			case 1:
+				phases[i] = wrap(base+r.NormFloat64()*0.05, period)
+			case 2:
+				phases[i] = wrap(base+float64(r.Intn(5))*capS, period)
+			default:
+				phases[i] = phases[r.Intn(i+1)]
+			}
+		}
+		at, sum := medoid(phases, period)
+		wantAt, wantSum := medoidOf(phases, phases, period)
+		if math.Float64bits(at) != math.Float64bits(wantAt) || math.Float64bits(sum) != math.Float64bits(wantSum) {
+			t.Fatalf("period %v, phases %v: %v, %v; want %v, %v", period, phases, at, sum, wantAt, wantSum)
+		}
+	}
+}
