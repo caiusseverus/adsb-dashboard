@@ -8,6 +8,7 @@ package sitefit
 
 import (
 	"math"
+	"math/bits"
 	"slices"
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
@@ -208,9 +209,67 @@ func (s *Sweep) phases(at site, cw, ccw []float64) {
 // medoid returns the phase with the smallest capped circular distance to the
 // others, and that summed distance. Phases must be within [0, period), which
 // keeps this inner loop free of a general remainder.
+//
+// Phases further apart than capS all count the same, so each is first scored
+// against those near it only, found by sorting them into bins. The full sum, in
+// the order given, is then taken only for those whose score is the best or
+// within rounding of it.
 func medoid(r []float64, period float64) (float64, float64) {
+	const (
+		few      = 8 // below this, comparing every pair is quicker
+		maxBins  = 64
+		rounding = 1e-9 // far above the error of any sum here, far below a real difference
+	)
+	bins := min(int(period/capS), maxBins)
+	if len(r) < few || len(r) > maxAircraft || bins < 3 {
+		return medoidOf(r, r, period)
+	}
+	var members [maxBins]uint32 // which phases are in each bin
+	var bin [maxAircraft]int
+	scale := float64(bins) / period
+	for i, v := range r {
+		bin[i] = min(int(v*scale), bins-1)
+		members[bin[i]] |= 1 << i
+	}
+	var score [maxAircraft]float64 // how much nearer than capS the others are, summed
+	best := 0.0
+	for i, c := range r {
+		before, after := bin[i]-1, bin[i]+1
+		if before < 0 {
+			before = bins - 1
+		}
+		if after == bins {
+			after = 0
+		}
+		// Each pair is measured once and counts for both.
+		for near := (members[before] | members[bin[i]] | members[after]) >> (i + 1) << (i + 1); near != 0; near &= near - 1 {
+			j := bits.TrailingZeros32(near)
+			d := math.Abs(r[j] - c)
+			if d > period/2 {
+				d = period - d
+			}
+			if d < capS {
+				score[i] += capS - d
+				score[j] += capS - d
+			}
+		}
+		best = max(best, score[i])
+	}
+	var likely [maxAircraft]float64
+	n := 0
+	for i, c := range r {
+		if score[i] >= best-rounding {
+			likely[n] = c
+			n++
+		}
+	}
+	return medoidOf(likely[:n], r, period)
+}
+
+// medoidOf is medoid with the choice limited to some of the phases.
+func medoidOf(choice, r []float64, period float64) (float64, float64) {
 	best, bestSum := 0.0, math.Inf(1)
-	for _, c := range r {
+	for _, c := range choice {
 		sum := 0.0
 		for _, v := range r {
 			d := math.Abs(v - c)
@@ -238,9 +297,11 @@ func loss(sweeps []Sweep, lat, lon float64, dir int) float64 {
 		s := &sweeps[i]
 		n := len(s.aircraft)
 		r := cw[:n]
-		s.phases(at, cw[:n], ccw[:n])
 		if dir < 0 {
+			s.phases(at, cw[:n], ccw[:n])
 			r = ccw[:n]
+		} else {
+			s.phases(at, r, nil)
 		}
 		_, sum := medoid(r, s.period)
 		total += sum / float64(n)
