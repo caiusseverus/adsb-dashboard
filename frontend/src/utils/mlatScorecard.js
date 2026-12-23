@@ -8,18 +8,20 @@ function median(values) {
 /**
  * Total each network's per-aircraft samples, best agreement first.
  * median_residual is the network's distance from the other networks, itself
- * left out and its delay removed; delay_s is how far it runs behind them. A network never compared with two others has no quality.
+ * left out and its delay removed; delay_s is how far it runs behind them, and
+ * delay_removed_s how much of that is taken off its fixes. A network never compared with two others has no quality.
  */
 export function aggregateSources(aircraft) {
   const totals = {}
   for (const ac of aircraft) {
     for (const [source, stats] of Object.entries(ac.mlat_sources ?? {})) {
-      const t = totals[source] ??= { fixes: 0, spikes: 0, residuals: [], delays: [], aircraft_count: 0 }
+      const t = totals[source] ??= { fixes: 0, spikes: 0, residuals: [], delays: [], corrected: false, aircraft_count: 0 }
       t.fixes  += stats.fixes  ?? 0
       t.spikes += stats.spikes ?? 0
       t.aircraft_count += 1
       if (stats.median_residual != null) t.residuals.push(stats.median_residual)
       if (stats.delay_s != null) t.delays.push(stats.delay_s)
+      if (stats.delay_removed_s > 0) t.corrected = true
     }
   }
 

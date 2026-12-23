@@ -53,7 +53,8 @@
   min-width: 120px;
 }
 
-.spikeCount {
+.spikeCount,
+.delayCorrected {
   color: #6e7681;
 }
 
