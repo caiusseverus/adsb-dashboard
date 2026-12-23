@@ -8,7 +8,7 @@ import RadarDetail from './RadarDetail'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, describeCopies, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, countCopies, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { codeName } from '../utils/codeName'
@@ -382,7 +382,7 @@ function RadarMap({ radars, shown, method, snapshot, showFits, selectedIid, focu
 // and brings the panel into view: the overview's links use it.
 export default function RadarListPanel({ selectedIid, onSelectIid, openRequest = null, receiverPosition = null }) {
   const { radars, copies, failed, reload } = useRadars()
-  const hidden = describeCopies(copies)
+  const [showCopies, setShowCopies] = useState(false)
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
   const [fitRequest, setFitRequest] = useState(null)
@@ -393,13 +393,15 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const [selectedMethod, setMethod] = useState(DEFAULT_METHOD)
   const [showFits, setShowFits] = useState(false)
   const [trails, setTrails] = useState(false)
+  // The radars listed, and any copy open for a look or a pin: that one is drawn like the rest meanwhile.
+  const known = radars && [...radars, ...(copies ?? []).filter(copy => copy.id != null && (copy.id === detailId || copy.id === editingId))]
   const method = editingId == null ? selectedMethod : DEFAULT_METHOD
-  const shown = detailId == null ? null : radars?.find(radar => radar.id === detailId)
+  const shown = detailId == null ? null : known?.find(radar => radar.id === detailId)
   const snapshot = useMapPositions(method, trails && method !== DEFAULT_METHOD ? shown?.id : null)
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
-  const listed = editingId == null ? null : radars?.find(radar => radar.id === editingId)
+  const listed = editingId == null ? null : known?.find(radar => radar.id === editingId)
   const editing = editingId == null ? null : listed ?? editTarget
   const [saving, setSaving] = useState(false)
   const draft = editing ? parsePosition(pinText) : null
@@ -492,8 +494,36 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             Click a radar for its fits against its pin. On the default map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
           </div>
         </div>
-        {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}{hidden && <span title={hidden.title}> · {hidden.text}</span>}</span>}
+        {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}{copies?.length > 0 && (
+          <button type="button" className={styles.pinButton} aria-expanded={showCopies} onClick={() => setShowCopies(open => !open)}>
+            {countCopies(copies)}
+          </button>
+        )}</span>}
       </div>
+      {showCopies && copies?.length > 0 && (
+        <div className={styles.copies} role="region" aria-label="Hidden copies">
+          <p>
+            Damaged replies of a radar one code bit away, not radars of their own.
+            If one is a real radar, pin it: a pinned radar is never taken for a copy.
+          </p>
+          <ul>
+            {copies.map(copy => (
+              <li key={copy.id}>
+                {radarLabel(copy)} copies {radarLabel(copy.ghost_of)} · {copy.fits} fits · placed at {copy.lat.toFixed(3)}, {copy.lon.toFixed(3)}
+                <button
+                  type="button"
+                  className={styles.pinButton}
+                  disabled={saving}
+                  aria-label={`Set the pin of radar ${radarLabel(copy)}`}
+                  onClick={() => editPin(copy)}
+                >
+                  Set pin
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every 10 seconds.</div>}
       {unshownPin && (
         <div className={styles.error} role="status">
@@ -587,7 +617,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
               dirtyRef={dirtyRef}
               onBusy={setSaving}
               missing={!listed}
-              viewing={detailId != null && detailId !== editingId ? radarLabel(radars.find(radar => radar.id === detailId) ?? {}) : null}
+              viewing={detailId != null && detailId !== editingId ? radarLabel(known.find(radar => radar.id === detailId) ?? {}) : null}
             />
           )}
           {!editing && (
@@ -601,7 +631,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             method={method}
             snapshot={snapshot}
             showFits={showFits}
-            radars={radars.filter(radar => radar.confirmed)}
+            radars={known.filter(radar => radar.confirmed)}
             shown={shown}
             selectedIid={selectedIid}
             focus={focus}
@@ -618,18 +648,18 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             receiver={receiverPosition}
             fitRequest={fitRequest}
           />
-          {detailId != null && radars.some(radar => radar.id === detailId) && (
+          {detailId != null && known.some(radar => radar.id === detailId) && (
             <RadarDetail
               key={`detail-${detailId}`}
               radarId={detailId}
               refreshKey={radars}
               from={(() => {
-                const radar = radars.find(item => item.id === detailId)
+                const radar = known.find(item => item.id === detailId)
                 return radar ? fromReceiver(receiverPosition, radar.place?.lat ?? radar.lat, radar.place?.lon ?? radar.lon) : null
               })()}
               onClose={() => setDetailId(null)}
               onEditPin={editingId === detailId || saving ? null : () => {
-                const radar = radars.find(item => item.id === detailId)
+                const radar = known.find(item => item.id === detailId)
                 if (radar) editPin(radar)
               }}
             />

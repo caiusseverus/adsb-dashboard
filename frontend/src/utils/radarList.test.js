@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { splitCopies, describeCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
+import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -35,15 +35,13 @@ test('counts radars and the codes they share', () => {
   assert.equal(countRadars(radars), '2 confirmed on 1 code · 1 tentative')
 })
 
-test('copies of another radar are kept out of the list and named', () => {
+test('copies of another radar are kept out of the list and counted', () => {
   const real = { id: 12, iid: 74, number: 1, ghost_of: null }
   const copy = { id: 69, iid: 75, number: 1, ghost_of: { id: 12, iid: 74, number: 1 } }
   const { radars, copies } = splitCopies([real, copy])
   assert.deepEqual([radars, copies], [[real], [copy]])
-  assert.equal(describeCopies(copies).text, '1 copy hidden')
-  assert.match(describeCopies(copies).title, /SI-59\/1 copies SI-58\/1$/)
-  assert.equal(describeCopies([]), null)
-  assert.equal(describeCopies(null), null)
+  assert.equal(countCopies(copies), '1 copy hidden')
+  assert.equal(countCopies([copy, copy]), '2 copies hidden')
 })
 
 test('reads a position as copied from a map', () => {

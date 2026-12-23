@@ -35,13 +35,8 @@ export function splitCopies(tracks) {
   return { radars: tracks.filter(radar => !radar.ghost_of), copies: tracks.filter(radar => radar.ghost_of) }
 }
 
-// What was left out, for the header: a count, and each copy with its source as the tooltip.
-export function describeCopies(copies) {
-  if (!copies?.length) return null
-  return {
-    text: `${copies.length} ${copies.length === 1 ? 'copy' : 'copies'} hidden`,
-    title: `Damaged replies of a radar one code bit away, not radars of their own: ${copies.map(copy => `${radarLabel(copy)} copies ${radarLabel(copy.ghost_of)}`).join(', ')}`,
-  }
+export function countCopies(copies) {
+  return `${copies.length} ${copies.length === 1 ? 'copy' : 'copies'} hidden`
 }
 
 export function countRadars(radars) {

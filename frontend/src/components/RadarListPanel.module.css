@@ -37,6 +37,22 @@
   font-size: 0.84rem;
 }
 
+.copies {
+  margin-bottom: 0.75rem;
+  color: #8b949e;
+  font-size: 0.84rem;
+}
+
+.copies p {
+  margin: 0 0 0.35rem;
+}
+
+.copies ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  line-height: 1.6;
+}
+
 .pinButton {
   margin-left: 0.5rem;
   padding: 0;
