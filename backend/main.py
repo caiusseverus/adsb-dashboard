@@ -1847,6 +1847,12 @@ async def _radar_loop() -> None:
                          c["radar"], c["from_iid"], c["iid"], c["gone"], c["km"])
         except Exception:
             log.exception("Radar: following code changes failed")
+        try:
+            for c in radar_tracks.watch_copies(time.time()):
+                log.info("Radar: radar %s code %s is a copy of radar %s code %s by its beam (%s of %s samples, %.1f km apart)",
+                         c["radar"], c["iid"], c["source"], c["source_iid"], c["agree"], c["samples"], c["km"])
+        except Exception:
+            log.exception("Radar: looking for copies by beam failed")
         t_flush = time.perf_counter()
         try:
             await asyncio.to_thread(radar_tracks.save, stats_db.save_radar_tracks)

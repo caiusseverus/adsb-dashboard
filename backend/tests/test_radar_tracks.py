@@ -1607,3 +1607,68 @@ def test_place_method_setting(db, monkeypatch):  # noqa: F811
     monkeypatch.setattr(main.config, "RADAR_PLACE_METHOD", "all_fits")
     main._refresh_radar_places()
     assert track.centre == pytest.approx(WEST[1:], abs=1e-6)
+
+
+# A copy placed away from its source (SI-59/2, 23 Dec 2026) is known by its beam: RadarTracks.watch_copies.
+
+def misplaced_copy(north_km=17.5, copy_iid=75):
+    """A busy radar on code 74 (id 1) and a quiet one north_km away (id 2)."""
+    tracks = RadarTracks()
+    heard(tracks, 74, EAST, times=12)
+    heard(tracks, copy_iid, EAST, north_km=north_km)
+    for n, track in enumerate(tracks._tracks, 1):
+        track.id = n
+    return tracks
+
+
+def watched(tracks, minutes, *, start=5000.0, copy_iid=75, gap=lambda m: 2.0, usable=False, new_burst=lambda m: True):
+    found, burst = [], None
+    for m in range(minutes):
+        ts = start + 60.0 * m
+        source = radar_sync(1, ts, i=74, su=True, p=4.0011, po=211.5)
+        if burst is None or new_burst(m):
+            burst = {"pe": source["pe"] + m, "po": 211.5 + gap(m)}
+        tracks.on_radar_sync(source)
+        tracks.on_radar_sync(radar_sync(2, ts, i=copy_iid, su=usable, p=4.0011, **burst))
+        found += tracks.watch_copies(ts)
+    return found
+
+
+def ghost_ids(tracks):
+    return {r["id"]: r["ghost_of"]["id"] for r in tracks.overview() if r["ghost_of"]}
+
+
+def test_a_misplaced_copy_is_found_by_its_beam_and_stays_out_of_the_worker():
+    tracks = misplaced_copy()
+    assert watched(tracks, 45) == [] and ghost_ids(tracks) == {}  # 44 minutes are not enough
+    [copy] = watched(tracks, 1, start=5000.0 + 45 * 60.0)
+    assert (copy["radar"], copy["source"], round(copy["km"], 1)) == (2, 1, 17.5)
+    assert ghost_ids(tracks) == {2: 1} and sorted(tracks.radar_lists()) == [74]
+    # Its sync has ended, as the worker no longer follows it.
+    assert tracks.watch_copies(90000.0) == [] and ghost_ids(tracks) == {2: 1}
+    tracks.set_pin(2, Pin(51.3, 3.24, "a real radar"))
+    assert ghost_ids(tracks) == {} and sorted(tracks.radar_lists()) == [74, 75]
+
+
+def test_a_copy_may_point_elsewhere_now_and_then():
+    assert len(watched(misplaced_copy(), 46, gap=lambda m: 107.0 if m in (18, 19) else 2.0)) == 1
+
+
+@pytest.mark.parametrize("place, sync", [
+    ({"north_km": 46.0}, {}),                                    # two real radars turning in step
+    ({}, {"usable": True}),                                      # it keeps a sync of its own
+    ({}, {"gap": lambda m: 0.2 * abs(m - 60)}),                  # drifting past: within 5 deg for 50 minutes
+    ({}, {"gap": lambda m: 40.0}),
+    ({}, {"new_burst": lambda m: m % 10 == 0}),                  # too few bursts heard
+    ({"copy_iid": 73}, {"copy_iid": 73}),                        # two bits away
+])
+def test_a_radar_is_not_taken_for_a_copy(place, sync):
+    tracks = misplaced_copy(**place)
+    assert watched(tracks, 120, **sync) == [] and ghost_ids(tracks) == {}
+
+
+def test_a_usable_sync_starts_the_watch_for_a_copy_again():
+    tracks = misplaced_copy()
+    assert watched(tracks, 40) == []
+    assert watched(tracks, 1, start=5000.0 + 40 * 60.0, usable=True) == []
+    assert watched(tracks, 40, start=5000.0 + 41 * 60.0) == []

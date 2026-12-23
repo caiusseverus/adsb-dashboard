@@ -50,6 +50,16 @@ _GHOST_FIT_RATIO = 3.0
 # A copy carries its source's timing: copies found in our list agree within 0.03 % in period, while
 # _SAME_PERIOD (1 %) would also take in another head at the same airfield.
 _GHOST_PERIOD = 0.002
+# A copy's few, damaged bursts can also place it further off: SI-59/2 stood 17.5 km from SI-58/1 (Jersey),
+# its beam a median 1.7 deg from it for two hours (23 Dec 2026). Such a copy is known by its beam
+# (RadarTracks.watch_copies). The beam alone is not proof: real radars can turn in step (SI-10/1 and SI-20/1,
+# 46 km apart, within 1 deg for two hours) or drift past each other (within 5 deg for 25 min). So the copy must
+# also be this near, be watched this long, and never have a usable sync, as a real radar would.
+_COPY_KM = 30.0
+_COPY_WATCH_S = 3600.0    # samples are kept this long
+_COPY_SPAN_S = 2700.0     # and must cover at least this much of it
+_COPY_SAMPLES = 15        # each from a new burst of the copy, at most one a minute
+_COPY_AGREE = 0.9         # this share of them within _SAME_BEAM_DEG
 # A radar's place and spread come from the fits of the newest fit model once it
 # has this many (the ellipse's minimum too), so that a change to the fitter does
 # not mix old and new fits; until then from all its recent fits.
@@ -345,13 +355,19 @@ class _PairBeams:
 
 def _beams_apart(a: dict | None, b: dict | None) -> tuple[float, bool] | None:
     """How far apart two current, usable syncs point, and whether they turn at one rate; None if either cannot say."""
-    if not all(s and s["usable"] and s["period_s"] and s["phase_epoch_us"] is not None
-               and s["phase_offset_deg"] is not None for s in (a, b)):
+    if not (_has_beam(a) and _has_beam(b) and a["usable"] and b["usable"]):
         return None
-    t = a["phase_epoch_us"]
-    beam_b = 360.0 * (t - b["phase_epoch_us"]) / 1e6 / b["period_s"] + b["phase_offset_deg"]
-    apart = abs((a["phase_offset_deg"] - beam_b + 180.0) % 360.0 - 180.0)
-    return apart, abs(a["period_s"] / b["period_s"] - 1) < _SAME_TURN
+    return _beam_gap(a, b), abs(a["period_s"] / b["period_s"] - 1) < _SAME_TURN
+
+
+def _has_beam(sync: dict | None) -> bool:
+    return bool(sync and sync["period_s"] and sync["phase_epoch_us"] is not None and sync["phase_offset_deg"] is not None)
+
+
+def _beam_gap(a: dict, b: dict) -> float:
+    """Degrees between two syncs' beams at the moment of ``a``'s phase, by ``b``'s period."""
+    beam_b = 360.0 * (a["phase_epoch_us"] - b["phase_epoch_us"]) / 1e6 / b["period_s"] + b["phase_offset_deg"]
+    return abs((a["phase_offset_deg"] - beam_b + 180.0) % 360.0 - 180.0)
 
 
 def _speeds(fits: list[Fit]) -> list[float]:
@@ -570,28 +586,35 @@ def _place(row: dict) -> tuple[float, float, str]:
     return row["pin_lat"], row["pin_lon"], "pin"
 
 
-def _ghosts(rows: list[dict]) -> dict[int, dict]:
+def _may_copy(row: dict, source: dict) -> bool:
+    """Whether a confirmed radar could be a copy of another, by all but where they are and point."""
+    return (
+        row["pin_lat"] is None and bin(source["iid"] ^ row["iid"]).count("1") == 1
+        and source["fits"] > row["fits"]
+        and (source["pin_lat"] is not None or source["fits"] >= _GHOST_FIT_RATIO * row["fits"])
+        and abs(source["period_s"] / row["period_s"] - 1) < _GHOST_PERIOD
+    )
+
+
+def _places_apart_km(a: dict, b: dict) -> float:
+    return _distance_km(*_place(a)[:2], *_place(b)[:2])
+
+
+def _ghosts(rows: list[dict], by_beam: dict[int, int]) -> dict[int, dict]:
     """Confirmed radars that are copies of a radar on a code one bit away (see ``_GHOST_FIT_RATIO``),
-    by id, each with the row of the radar it copies. A pinned radar is never a copy, and a copy is
-    never a source: sources are taken pinned first, then by most fits."""
+    by id, each with the row of the radar it copies. A copy stands where its source does, or was seen
+    to point with it: ``by_beam`` gives those, source id by copy id (``RadarTracks.watch_copies``).
+    A pinned radar is never a copy, and a copy is never a source: sources are taken pinned first,
+    then by most fits."""
     confirmed = [row for row in rows if row["confirmed"] and row["id"] is not None]
     order = sorted(confirmed, key=lambda row: (row["pin_lat"] is None, -row["fits"]))
     ghosts: dict[int, dict] = {}
     # Most fits first: a radar's possible sources have more fits, so are decided before it.
     for row in sorted(confirmed, key=lambda row: -row["fits"]):
-        if row["pin_lat"] is not None:
-            continue
-        lat, lon, _ = _place(row)
         for source in order:
-            if (
-                source["id"] in ghosts or bin(source["iid"] ^ row["iid"]).count("1") != 1
-                or source["fits"] <= row["fits"]
-                or not (source["pin_lat"] is not None or source["fits"] >= _GHOST_FIT_RATIO * row["fits"])
-                or abs(source["period_s"] / row["period_s"] - 1) >= _GHOST_PERIOD
-            ):
+            if source["id"] in ghosts or not _may_copy(row, source):
                 continue
-            source_lat, source_lon, _ = _place(source)
-            if _distance_km(lat, lon, source_lat, source_lon) < _SAME_SITE_KM:
+            if by_beam.get(row["id"]) == source["id"] or _places_apart_km(row, source) < _SAME_SITE_KM:
                 ghosts[row["id"]] = source
                 break
     return ghosts
@@ -626,6 +649,10 @@ class RadarTracks:
         self._dropped: set[int] = set()
         self._held_prints: dict[int, list[dict]] = {}  # by code, for radars not listed yet
         self._pairs: dict[tuple[int, int], _PairBeams] = {}  # by radar ids, lower first; see merge_splits
+        # Copies known by their beam (watch_copies): what was seen of each pair, by (copy, source) id, as
+        # (when, the copy's phase epoch, degrees apart); and the copies found, source id by copy id.
+        self._copy_beams: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
+        self._copies: dict[int, int] = {}
         self._no_sync_since: dict[int, float] = {}  # by radar id, while it has no usable sync; see follow_code_changes
 
     def load(self, rows: list[dict]) -> None:
@@ -743,7 +770,7 @@ class RadarTracks:
         """
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
-        ghosts = _ghosts(rows)
+        ghosts = _ghosts(rows, self._copies)
         for row in rows:
             source = ghosts.get(row["id"])
             row["ghost_of"] = None if source is None else {
@@ -777,7 +804,7 @@ class RadarTracks:
             speeds = {track.id: track.speeds for track in self._tracks if len(track.speeds) > 1}
             beams = {track.id: beam for track in self._tracks if (beam := track.beam_deg) is not None}
         rows = self.snapshot()
-        ghosts = _ghosts(rows)
+        ghosts = _ghosts(rows, self._copies)
         for row in sorted(rows, key=lambda row: (row["iid"], row["id"] or 0)):
             if not row["confirmed"] or row["id"] is None or row["id"] in ghosts:
                 continue
@@ -813,7 +840,7 @@ class RadarTracks:
         Copies of a radar on a code one bit away (``_ghosts``) are never chosen.
         """
         snapshot = self.snapshot()
-        ghosts = _ghosts(snapshot)
+        ghosts = _ghosts(snapshot, self._copies)
         rows = [row for row in snapshot if row["confirmed"] and row["id"] not in ghosts]
         result = {}
         for iid, period_s in codes.items():
@@ -1082,6 +1109,51 @@ class RadarTracks:
             return "speed"
         return None
 
+    def watch_copies(self, now: float) -> list[dict]:
+        """Find copies placed away from their source by their beam; call once a minute.
+
+        A radar that may copy another (``_may_copy``) and stands within _COPY_KM of it is its copy when
+        _COPY_AGREE of at least _COPY_SAMPLES samples of their beams, over _COPY_SPAN_S or more of the
+        last _COPY_WATCH_S, are within _SAME_BEAM_DEG. The source's sync must be usable; a usable sync
+        of the suspect's own starts the watch again.
+        A copy leaves the worker's list, so its sync ends and cannot be compared again: it stays a copy
+        until it is pinned, no longer fits ``_may_copy``, or the backend restarts (then it is watched afresh).
+        Returns one record per copy found.
+        """
+        rows = [row for row in self.snapshot(now) if row["confirmed"] and row["id"] is not None]
+        ghosts = _ghosts(rows, self._copies)
+        found = []
+        watched: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
+        for row in rows:
+            if row["id"] in ghosts:
+                continue
+            for source in rows:
+                if source["id"] in ghosts or not _may_copy(row, source):
+                    continue
+                km = _places_apart_km(row, source)
+                sync, source_sync = row["sync"], source["sync"]
+                if km >= _COPY_KM or (sync and sync["usable"]):
+                    continue
+                key = (row["id"], source["id"])
+                seen = [s for s in self._copy_beams.get(key, []) if now - s[0] <= _COPY_WATCH_S]
+                watched[key] = seen
+                if (_has_beam(sync) and _has_beam(source_sync) and source_sync["usable"]
+                        and not (seen and seen[-1][1] == sync["phase_epoch_us"])):
+                    seen.append((now, sync["phase_epoch_us"], _beam_gap(sync, source_sync)))
+                agree = sum(gap <= _SAME_BEAM_DEG for _, _, gap in seen)
+                if (len(seen) >= _COPY_SAMPLES and seen[-1][0] - seen[0][0] >= _COPY_SPAN_S
+                        and agree >= _COPY_AGREE * len(seen)):
+                    found.append({"ts": now, "radar": row["id"], "iid": row["iid"], "source": source["id"],
+                                  "source_iid": source["iid"], "km": km, "samples": len(seen), "agree": agree})
+                    break
+        self._copy_beams = watched
+        live = {row["id"] for row in rows}
+        self._copies = {
+            **{copy: source for copy, source in self._copies.items() if copy in live and source in live},
+            **{f["radar"]: f["source"] for f in found},
+        }
+        return found
+
     def follow_code_changes(self, now: float) -> list[dict]:
         """Move a radar to the code it has changed to; call once a minute.
 
@@ -1117,7 +1189,7 @@ class RadarTracks:
             ]
             if not pairs:
                 return []
-            ghosts = _ghosts([{**t.to_row(include_place_history=False), "confirmed": True} for t in tracks])
+            ghosts = _ghosts([{**t.to_row(include_place_history=False), "confirmed": True} for t in tracks], self._copies)
             pairs = [
                 (old, new) for old, new in pairs
                 if old.id not in ghosts and (new.id not in ghosts or ghosts[new.id]["id"] == old.id)
