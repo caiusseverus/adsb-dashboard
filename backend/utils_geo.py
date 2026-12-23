@@ -2,7 +2,7 @@
 
 import math
 
-_R_NM = 3440.065  # Earth radius in nautical miles
+EARTH_RADIUS_NM = _R_NM = 3440.065
 
 
 def haversine_nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

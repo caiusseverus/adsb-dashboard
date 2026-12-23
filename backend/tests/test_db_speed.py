@@ -12,6 +12,7 @@ import config
 import db as db_module
 import main
 from db import StatsDB
+from utils_geo import destination_point
 
 NOW = int(time.time())
 
@@ -88,13 +89,24 @@ def test_flow_counts_every_sample_once_in_its_cell(db, monkeypatch, place, grid)
                                         (NOW - 9 * 86400, "OLD", 10, 10, None, None, 0)])
     expected = Counter()
     for _, _, bearing, r, *_ in samples:
-        b = math.radians(bearing)
-        expected[(round(math.floor((lat0 + r * math.cos(b) / 60) / grid) * grid, 5),
-                  round(math.floor((lon0 + r * math.sin(b) / (60 * math.cos(math.radians(lat0)))) / grid) * grid, 5))] += 1
+        lat, lon = destination_point(lat0, lon0, bearing, r)
+        expected[(round(math.floor(lat / grid) * grid, 5), round(math.floor(lon / grid) * grid, 5))] += 1
     result = db.query_coverage_flow(7, grid)
     assert {(lat, lon): n for lat, lon, n in result["cells"]} == expected
     assert result["max_count"] == max(expected.values())
     assert all(type(n) is int for _, _, n in result["cells"])
+
+
+def test_flow_places_distant_traffic_on_the_globe(db, monkeypatch):
+    # On the equator a quarter turn east stays on it; from 60 N, 90 degrees of arc due east
+    # ends on the equator, 90 degrees round: both by hand.
+    quarter = math.pi / 2 * 3440.065
+    db.write_coverage_tuples([(NOW - 60, "ABC123", 90, quarter - 1, None, None, 0)])
+    for lat0 in (0.0, 60.0):
+        monkeypatch.setattr(config, "RECEIVER_LAT", lat0)
+        monkeypatch.setattr(config, "RECEIVER_LON", 0.0)
+        (lat, lon, _), = db.query_coverage_flow(7, 0.5)["cells"]
+        assert (lat, lon) == (0.0, 89.5)
 
 
 def test_flow_without_samples_is_empty(db, monkeypatch):

@@ -300,6 +300,7 @@ def test_squawk_receiver_order_drives_confirmation_and_protects_live_event(recor
     if native and not aircraft_state._NATIVE_DECODE:
         pytest.skip("Native decoder not installed")
     monkeypatch.setattr(aircraft_state, "_NATIVE_DECODE", native)
+    monkeypatch.setattr(aircraft_state.time, "time", lambda: 104)
     s = recorder.state
     emergency = "E12AAA00000000"
     other_code = "E1008000000000"
@@ -371,7 +372,9 @@ def test_event_tracks_keep_distinct_receiver_fixes_through_wall_remap(recorder, 
 
 
 def test_hybrid_cached_squawk_does_not_replace_live_beast_code(recorder, monkeypatch):
+    import aircraft_state
     monkeypatch.setattr(config, "INGEST_MODE", "hybrid")
+    monkeypatch.setattr(aircraft_state.time, "time", lambda: 105)
     s = recorder.state
     clock_frame(s, "E12AAA00000000", 100, 10)
     clock_frame(s, "E12AAA00000000", 99, 13)

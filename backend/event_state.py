@@ -138,6 +138,8 @@ class EventState:
         ac._event_reports["squawk"] = (now, timing_ref)
         previous = ac.squawk
         ac.squawk = code
+        ac._field_times["squawk"] = (now, timing_ref)
+        ac._field_receipts["squawk"] = ac._last_receipt_mono
         row = self._current("squawk", ac.icao, now, timing_ref)
         if row and row["squawk"] != code:
             row["next_squawk"] = code

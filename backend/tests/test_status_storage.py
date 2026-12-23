@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 import config
+import notify_settings
 import status
 from db import StatsDB
 
@@ -74,3 +75,19 @@ def test_backup_route_reads_files_without_table_statistics(storage, tmp_path, mo
             {"name": "adsb_backup_2026-12-08.db", "size_bytes": 3, "date": "2026-12-08"},
         ],
     }
+
+
+@pytest.mark.parametrize("retain, kept", [("2", 2), ("30", 9), ("0", 9)])
+def test_a_backup_keeps_the_number_saved_in_settings(storage, tmp_path, monkeypatch, retain, kept):
+    monkeypatch.setattr(notify_settings, "stats_db", storage)
+    monkeypatch.setattr(config, "BACKUP_RETAIN", 7)
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    for day in range(1, 9):
+        (folder / f"adsb_backup_2020-01-0{day}.db").touch()
+    storage.set_notify_pref("backup_path", str(folder))
+    storage.set_notify_pref("backup_retain", retain)
+    written = asyncio.run(notify_settings.trigger_backup())["path"]
+    names = sorted(p.name for p in folder.iterdir())
+    assert len(names) == kept
+    assert str(folder / names[-1]) == written
