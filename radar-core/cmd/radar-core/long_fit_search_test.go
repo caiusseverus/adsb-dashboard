@@ -120,6 +120,29 @@ func TestALongFitPlacesARadarOnAQuietCode(t *testing.T) {
 	}
 }
 
+func TestALongFitGetsItsTurnWhileOrdinarySearchesWait(t *testing.T) {
+	for _, asap := range []bool{false, true} {
+		b := newLongBench(t, "1")
+		b.setFitASAP(asap)
+		b.hold(7, quietBursts(1, longLat, longLon, b.base, 7200, 4))
+		busy := quietBursts(2, 50, 9, b.base, 7200, 4)
+		for i := range famBusyBursts {
+			x := newFamBurst(1, (8100+float64(i)/20)*1e6, float64(b.base.Unix())+7100+float64(i)/20, []float64{5000})
+			x.setPosition(50, 10, legacyFamilyWall)
+			busy = append(busy, x)
+		}
+		b.hold(9, busy)
+		now := b.base.Add(2 * time.Hour)
+		b.step(now)
+		if len(b.sent) != 1 || b.sent[0].IID != 7 {
+			t.Fatalf("asap %v: the long fit did not run first: %+v", asap, b.sent)
+		}
+		if b.step(now); !b.iids[9].searchedInput {
+			t.Fatalf("asap %v: the ordinary search did not follow", asap)
+		}
+	}
+}
+
 func TestLongFitsOnOneCodeAreSpacedOut(t *testing.T) {
 	b := newLongBench(t, "1")
 	b.hold(7, quietBursts(1, longLat, longLon, b.base, 7200, 4))
