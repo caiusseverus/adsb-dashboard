@@ -110,3 +110,14 @@ func TestTheLongFitLeavesASecondRadarsBursts(t *testing.T) {
 		t.Errorf("%d bursts left over, want about the 200 of the other radar", len(rest))
 	}
 }
+
+func TestPlacesFoundOverAPoleAreWrittenInOrdinaryCoordinates(t *testing.T) {
+	for _, c := range [][4]float64{
+		{51, -0.1, 51, -0.1}, {122.323, 178.020, 57.677, -1.980}, {-122, 10, -58, -170}, {38, 190, 38, -170}, {-37, -190, -37, 170},
+	} {
+		lat, lon := onGlobe(c[0], c[1])
+		if math.Abs(lat-c[2]) > 1e-9 || math.Abs(lon-c[3]) > 1e-9 || DistanceKM(c[0], c[1], lat, lon) > 1e-3 {
+			t.Errorf("%v became %v, %v", c[:2], lat, lon)
+		}
+	}
+}
