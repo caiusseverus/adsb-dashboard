@@ -23,6 +23,7 @@ import config
 import enrichment as _enrichment
 from radar import fit_comparison, locate_record
 from signal_utils import raw_signal_to_dbfs
+from utils import utc_today
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ _LOCK_RETRY_ATTEMPTS = 5
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
+_COVERAGE_RETENTION_DAYS = 90
 RECEIVER_METRICS = (
     "msgs", "aircraft", "per_aircraft", "signal", "position", "mlat",
     "df17", "df11", "df4", "df5", "df18", "df20", "df21", "df0", "df16", "df24",
@@ -74,6 +76,16 @@ def _event_record(kind: str, row: sqlite3.Row) -> dict:
     if kind == "acas":
         event["stages"] = json.loads(event["stages"])
     return event
+
+
+def _day_bounds(day: str) -> tuple[int, int]:
+    """First second of a UTC day, and of the day after it."""
+    start = calendar.timegm(date.fromisoformat(day).timetuple())
+    return start, start + 86400
+
+
+def _utc_day(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
 
 
 def _calendar_cutoff(months: int) -> str:
@@ -314,7 +326,7 @@ class StatsDB:
         # Registry write buffer — collects per-aircraft upserts from write_minute()
         # and flushes them as a batch every REGISTRY_FLUSH_SECONDS.  This reduces
         # aircraft_registry SD writes from ~100/minute to ~100 every 5 minutes.
-        self._registry_dirty: dict[str, dict] = {}
+        self._registry_dirty: dict[str, tuple[dict, int, int]] = {}  # (aircraft, first heard, last heard)
         self._last_registry_flush: float = 0.0
         self._registry_flush_interval: float = config.REGISTRY_FLUSH_SECONDS
         self._init_schema()
@@ -854,8 +866,8 @@ class StatsDB:
         """Persist completed minute stats and current aircraft state."""
         history = snapshot.get("rate_history", [])
         aircraft = snapshot.get("aircraft", [])
-        now_ts = int(time.time())
-        today = date.today().isoformat()
+        now = time.time()
+        today = utc_today().isoformat()
 
         # The watermark moves only once the transaction has committed: a failed
         # statement or commit rolls the rows back, and the next call must rewrite them.
@@ -879,14 +891,16 @@ class StatsDB:
                 )
                 written_ts = max(written_ts, ts)
 
-            # Write DF counts for completed minutes
-            for df_entry in snapshot.get("df_history", [])[:-1]:
-                ts = df_entry["minute"] * 60
-                for df_type, count in df_entry["counts"].items():
-                    conn.execute(
-                        "INSERT OR REPLACE INTO minute_df_counts VALUES (?,?,?)",
-                        (ts, int(df_type), count),
-                    )
+            # Write DF counts for newly completed minutes (same watermark as above)
+            conn.executemany(
+                "INSERT OR REPLACE INTO minute_df_counts VALUES (?,?,?)",
+                (
+                    (entry["minute"] * 60, int(df_type), count)
+                    for entry in snapshot.get("df_history", [])[:-1]
+                    if entry["minute"] * 60 > self._last_written_ts
+                    for df_type, count in entry["counts"].items()
+                ),
+            )
 
             # Write type and operator counts for the current snapshot
             if history:
@@ -906,7 +920,14 @@ class StatsDB:
                     ((cur_ts, op, cnt) for op, cnt in operator_counts.items()),
                 )
 
-            # Daily aircraft seen (deduped by date + icao)
+            # When each aircraft was first and last heard in this stretch of tracking.
+            heard = {}
+            for ac in aircraft:
+                last = int(now - max(0, ac.get("age") or 0))
+                heard[ac["icao"]] = (min(last, int(now - (ac.get("tracked_s") or 0))), last)
+            days_heard = {icao: _utc_day(last) for icao, (_, last) in heard.items()}
+
+            # Daily aircraft seen (deduped by UTC date + icao)
             # mlat=1 if ever seen via MLAT; had_pos=1 if ever had a decoded position
             conn.executemany(
                 """INSERT INTO daily_aircraft_seen (date, icao, mlat, had_pos) VALUES (?,?,?,?)
@@ -914,29 +935,31 @@ class StatsDB:
                        mlat    = MAX(mlat,    excluded.mlat),
                        had_pos = MAX(had_pos, excluded.had_pos)""",
                 (
-                    (today, ac["icao"],
+                    (days_heard[ac["icao"]], ac["icao"],
                      1 if ac.get("mlat") else 0,
                      1 if ac.get("lat") is not None else 0)
                     for ac in aircraft
                 ),
             )
-            if aircraft:
-                conn.execute(
-                    "DELETE FROM receiver_daily_history WHERE date = ? AND date < date('now')",
-                    (today,),
-                )
+            conn.executemany(
+                "DELETE FROM receiver_daily_history WHERE date = ?",
+                ((day,) for day in set(days_heard.values()) if day < today),
+            )
 
             # Buffer registry upserts — the latest snapshot value for each ICAO
             # overwrites any earlier buffered entry, so only one upsert per aircraft
             # reaches the DB per flush interval.
             for ac in aircraft:
-                self._registry_dirty[ac["icao"]] = ac
+                first, last = heard[ac["icao"]]
+                if ac["icao"] in self._registry_dirty:
+                    first = min(first, self._registry_dirty[ac["icao"]][1])
+                self._registry_dirty[ac["icao"]] = (ac, first, last)
         self._last_written_ts = written_ts
 
         # Flush buffered registry upserts when the interval has elapsed.
         now = time.time()
         if self._registry_dirty and now - self._last_registry_flush >= self._registry_flush_interval:
-            self._flush_registry(now_ts)
+            self._flush_registry()
 
         # Recalculate type-based rarity flags outside the main write transaction,
         # but only when the interval has elapsed — the rare flag changes at most
@@ -990,23 +1013,26 @@ class StatsDB:
                 ),
             )
 
-    def _flush_registry(self, now_ts: int) -> None:
+    def _flush_registry(self) -> None:
         """Write all buffered dirty aircraft to the registry in a single transaction."""
         if not self._registry_dirty:
             return
         count = len(self._registry_dirty)
         with self._connect() as conn:
-            for ac in self._registry_dirty.values():
-                self._upsert_aircraft(conn, ac, now_ts)
+            for ac, first_ts, last_ts in self._registry_dirty.values():
+                self._upsert_aircraft(conn, ac, last_ts, first_ts)
         self._registry_dirty.clear()
         self._last_registry_flush = time.time()
         log.debug("DB: flushed %d registry entries", count)
 
     def flush_registry_now(self) -> None:
         """Force an immediate registry flush regardless of the interval — call on shutdown."""
-        self._flush_registry(int(time.time()))
+        self._flush_registry()
 
-    def _upsert_aircraft(self, conn: sqlite3.Connection, ac: dict, now_ts: int) -> None:
+    def _upsert_aircraft(self, conn: sqlite3.Connection, ac: dict, last_ts: int,
+                         first_ts: int | None = None) -> None:
+        """Save one aircraft with the times it was heard, not the time of saving.
+        first_ts starts this stretch of tracking; a gap of over an hour before it is a new sighting."""
         home = (config.HOME_COUNTRY or "").lower()
         foreign_mil = bool(
             ac.get("military") and home and ac.get("country")
@@ -1015,11 +1041,9 @@ class StatsDB:
         interesting = bool(
             ac.get("type_code") and ac["type_code"].upper() in INTERESTING_TYPE_CODES
         )
-        # On UPDATE, country is kept from registry for military aircraft (their serials
-        # don't follow civil prefix rules, so a stale live-state value must not overwrite
-        # a manually corrected entry).  foreign_military is recomputed from whichever
-        # country value will actually be stored, so a stale live-state country cannot
-        # flip it back to the wrong value.
+        # The live country wins when there is one: for military aircraft it comes from the
+        # ICAO address block, as does the startup repair (fix_military_countries).
+        # foreign_military is recomputed from whichever country will actually be stored.
         conn.execute("""
             INSERT INTO aircraft_registry
                 (icao, first_seen, last_seen, sighting_count,
@@ -1028,9 +1052,9 @@ class StatsDB:
                  lat, lon, operator, manufacturer, year)
             VALUES (?,?,?,1, ?,?,?, ?,?,?,?,1, 1, ?,?, ?,?,?)
             ON CONFLICT(icao) DO UPDATE SET
-                last_seen        = excluded.last_seen,
+                last_seen        = MAX(last_seen, excluded.last_seen),
                 sighting_count   = sighting_count +
-                    CASE WHEN excluded.last_seen - last_seen > 3600 THEN 1 ELSE 0 END,
+                    CASE WHEN excluded.first_seen - last_seen > 3600 THEN 1 ELSE 0 END,
                 registration     = COALESCE(excluded.registration, registration),
                 type_code        = COALESCE(excluded.type_code, type_code),
                 type_category    = COALESCE(excluded.type_category, type_category),
@@ -1050,7 +1074,7 @@ class StatsDB:
                 manufacturer     = COALESCE(excluded.manufacturer, manufacturer),
                 year             = COALESCE(excluded.year, year)
         """, (
-            ac["icao"], now_ts, now_ts,
+            ac["icao"], last_ts if first_ts is None else first_ts, last_ts,
             ac.get("registration"), ac.get("type_code"), ac.get("type_category"),
             int(bool(ac.get("military"))), ac.get("country"),
             int(foreign_mil), int(interesting),
@@ -1065,41 +1089,33 @@ class StatsDB:
     # ------------------------------------------------------------------
 
     def rollup_missed_days(self) -> None:
-        """On startup: roll up any completed days not yet in day_stats."""
+        """Roll up every completed UTC day that has minute data but no day_stats row.
+
+        Called at startup and once a day has ended. A day without any minute data gets
+        no row: nothing was measured, which is not the same as no traffic. Each day
+        commits on its own, so one that fails neither blocks the others nor is
+        forgotten; the first failure is raised once the rest are done.
+        """
         with self._connect() as conn:
-            row = conn.execute("SELECT MAX(date) FROM day_stats").fetchone()
-            last_rolled = row[0] if row[0] else None
-
-            if last_rolled is None:
-                row = conn.execute(
-                    "SELECT MIN(date(ts, 'unixepoch')) FROM minute_stats"
-                ).fetchone()
-                if not row[0]:
-                    return
-                start = date.fromisoformat(row[0])
-            else:
-                start = date.fromisoformat(last_rolled) + timedelta(days=1)
-
-            yesterday = date.today() - timedelta(days=1)
-            if start > yesterday:
-                return
-
-            current = start
-            while current <= yesterday:
-                self._rollup_day(conn, current.isoformat())
-                current += timedelta(days=1)
-
-            log.info("DB: rolled up %d day(s) (%s → %s)",
-                     (yesterday - start).days + 1, start, yesterday)
-
-    def rollup_yesterday(self) -> None:
-        """Roll up yesterday's data; called at day boundary."""
-        yesterday = (date.today() - timedelta(days=1)).isoformat()
-        with self._connect() as conn:
-            self._rollup_day(conn, yesterday)
-        log.info("DB: rolled up %s", yesterday)
+            days = [r[0] for r in conn.execute("""
+                SELECT day FROM (
+                    SELECT DISTINCT date(ts, 'unixepoch') AS day FROM minute_stats WHERE ts < ?
+                ) WHERE day NOT IN (SELECT date FROM day_stats) ORDER BY day
+            """, (_day_bounds(utc_today().isoformat())[0],))]
+        failure: Exception | None = None
+        for day in days:
+            try:
+                with self._connect() as conn:
+                    self._rollup_day(conn, day)
+                log.info("DB: rolled up %s", day)
+            except sqlite3.Error as exc:
+                log.exception("DB: rollup of %s failed", day)
+                failure = failure or exc
+        if failure is not None:
+            raise failure
 
     def _rollup_day(self, conn: sqlite3.Connection, date_str: str) -> None:
+        start, end = _day_bounds(date_str)
         conn.execute("""
             INSERT OR REPLACE INTO day_stats
                 (date, msg_total, msg_max, ac_peak, ac_civil_peak, ac_military_peak, unique_aircraft)
@@ -1113,28 +1129,29 @@ class StatsDB:
                            ROW_NUMBER() OVER (ORDER BY msg_mean) AS rn,
                            COUNT(*) OVER () AS n
                     FROM minute_stats
-                    WHERE date(ts, 'unixepoch') = ?
-                ) WHERE rn * 100 <= n * 95),
+                    WHERE ts >= ? AND ts < ?
+                ) WHERE rn * 100 <= n * 95 OR rn = 1),
                 MAX(ac_total),
                 MAX(ac_civil),
                 MAX(ac_military),
                 (SELECT COUNT(*) FROM daily_aircraft_seen WHERE date = ?)
             FROM minute_stats
-            WHERE date(ts, 'unixepoch') = ?
-        """, (date_str, date_str, date_str, date_str))
+            WHERE ts >= ? AND ts < ?
+        """, (date_str, start, end, date_str, start, end))
 
         conn.execute("""
             INSERT OR REPLACE INTO day_type_counts (date, type_code, count)
-            SELECT date(ts, 'unixepoch'), type_code, MAX(count)
+            SELECT ?, type_code, MAX(count)
             FROM minute_type_counts
-            WHERE date(ts, 'unixepoch') = ?
+            WHERE ts >= ? AND ts < ?
             GROUP BY type_code
-        """, (date_str,))
+        """, (date_str, start, end))
 
         self._rollup_day_coverage(conn, date_str)
 
     def _rollup_day_coverage(self, conn: sqlite3.Connection, date_str: str) -> None:
         """Pre-aggregate coverage_samples for one calendar day into fast-query tables."""
+        start, end = _day_bounds(date_str)
         # 32-sector polar bins (11.25° × 25 nm cells)
         conn.execute("DELETE FROM coverage_daily_polar WHERE date = ?", (date_str,))
         conn.execute("""
@@ -1144,11 +1161,11 @@ class StatsDB:
                    CAST(range_nm    / 25.0  AS INTEGER),
                    COUNT(*)
             FROM coverage_samples
-            WHERE date(ts, 'unixepoch') = ?
+            WHERE ts >= ? AND ts < ?
               AND bearing_deg IS NOT NULL AND range_nm IS NOT NULL
             GROUP BY CAST(bearing_deg / 11.25 AS INTEGER),
                      CAST(range_nm    / 25.0  AS INTEGER)
-        """, (date_str, date_str))
+        """, (date_str, start, end))
 
         # 36-sector range histogram (10° × 5 nm buckets) for percentile queries
         conn.execute("DELETE FROM coverage_daily_range_hist WHERE date = ?", (date_str,))
@@ -1159,11 +1176,11 @@ class StatsDB:
                    CAST(range_nm    /  5.0 AS INTEGER),
                    COUNT(*)
             FROM coverage_samples
-            WHERE date(ts, 'unixepoch') = ?
+            WHERE ts >= ? AND ts < ?
               AND bearing_deg IS NOT NULL AND range_nm > 0
             GROUP BY CAST(bearing_deg / 10.0 AS INTEGER),
                      CAST(range_nm    /  5.0 AS INTEGER)
-        """, (date_str, date_str))
+        """, (date_str, start, end))
 
     @staticmethod
     def _missing_receiver_days(
@@ -1237,8 +1254,8 @@ class StatsDB:
 
     def backfill_receiver_history_day(self) -> bool:
         """Summarize at most one completed UTC day, newest first."""
-        today = datetime.now(timezone.utc).date()
-        cutoff = (date.today() - timedelta(days=365)).isoformat()
+        today = utc_today()
+        cutoff = (today - timedelta(days=365)).isoformat()
         token = uuid4().hex
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1269,13 +1286,8 @@ class StatsDB:
         return True
 
     def _receiver_history_rows(self, days: int, *, ranges: bool) -> tuple[list[sqlite3.Row], bool]:
-        today = datetime.now(timezone.utc).date()
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
-        live_days = [today.isoformat()]
-        local_day = date.today().isoformat()
-        if not ranges and local_day > live_days[0]:
-            # The existing sighting writer uses local dates.
-            live_days.append(local_day)
+        today = utc_today()
+        cutoff = (today - timedelta(days=days)).isoformat()
         calculate = self._receiver_range_for_day if ranges else self._receiver_positions_for_day
         field = "max_nm" if ranges else "total"
         ready = "AND range_count IS NOT NULL" if ranges else ""
@@ -1290,7 +1302,7 @@ class StatsDB:
             )
             # Keep requests bounded while legacy data warms. One missing day is
             # served in full, including a day just invalidated by retention.
-            for day in (*missing[:1], *live_days):
+            for day in (*missing[:1], today.isoformat()):
                 if day >= cutoff:
                     row = calculate(conn, day)
                     if row[field] is not None:
@@ -1331,17 +1343,19 @@ class StatsDB:
 
         # Backfill polar/range_hist tables for any past dates not already aggregated
         with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT DISTINCT date(ts, 'unixepoch') AS day
-                FROM coverage_samples
-                WHERE date(ts, 'unixepoch') < date('now')
-                  AND date(ts, 'unixepoch') NOT IN (
-                      SELECT DISTINCT date FROM coverage_daily_polar
-                  )
-                ORDER BY day
-            """).fetchall()
-        for row in rows:
-            day = row["day"]
+            first = conn.execute("SELECT MIN(ts) FROM coverage_samples").fetchone()[0]
+            if first is None:
+                return
+            done = {r[0] for r in conn.execute("SELECT DISTINCT date FROM coverage_daily_polar")}
+            midnight = _day_bounds(utc_today().isoformat())[0]
+            days = [
+                day for start in range(first // 86400 * 86400, midnight, 86400)
+                if (day := _utc_day(start)) not in done and conn.execute(
+                    "SELECT 1 FROM coverage_samples WHERE ts >= ? AND ts < ? LIMIT 1",
+                    (start, start + 86400),
+                ).fetchone()
+            ]
+        for day in days:
             with self._connect() as conn:
                 self._rollup_day_coverage(conn, day)
             log.info("DB: backfilled coverage stats for %s", day)
@@ -1359,12 +1373,12 @@ class StatsDB:
         # The per-day aircraft list, and the receiver history built from it, outlive
         # the per-minute tables.
         cutoff_date = (
-            date.today() - timedelta(days=max(
+            utc_today() - timedelta(days=max(
                 config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS, config.MINUTE_STATS_RETENTION_DAYS,
             ))
         ).isoformat()
         coverage_cutoff_ts = int(
-            (datetime.now(timezone.utc) - timedelta(days=90)).timestamp()
+            (datetime.now(timezone.utc) - timedelta(days=_COVERAGE_RETENTION_DAYS)).timestamp()
         )
         coverage_cutoff_date = datetime.fromtimestamp(coverage_cutoff_ts, timezone.utc).date().isoformat()
         with self._connect() as conn:
@@ -1461,13 +1475,19 @@ class StatsDB:
             ON CONFLICT(hour_ts) DO UPDATE SET revision = revision + 1
         """, ((hour,) for hour in hours))
 
-    @staticmethod
-    def _invalidate_late_coverage(conn: sqlite3.Connection, timestamps: set[int]) -> None:
-        today = datetime.now(timezone.utc).date()
-        midnight = int(datetime(today.year, today.month, today.day, tzinfo=timezone.utc).timestamp())
-        conn.executemany("""
-            DELETE FROM receiver_daily_history WHERE date = date(?, 'unixepoch')
-        """, ((ts,) for ts in timestamps if ts < midnight))
+    def _invalidate_late_coverage(self, conn: sqlite3.Connection, timestamps: set[int]) -> None:
+        """Samples for a finished day arrived: bring what was summarised from that day up to date."""
+        today = utc_today()
+        # Pruning may already have taken some samples of an older day than this.
+        whole = (today - timedelta(days=_COVERAGE_RETENTION_DAYS)).isoformat()
+        for day in {_utc_day(ts) for ts in timestamps}:
+            if day >= today.isoformat():
+                continue
+            conn.execute("DELETE FROM receiver_daily_history WHERE date = ?", (day,))
+            if day > whole and conn.execute(
+                "SELECT 1 FROM coverage_daily_polar WHERE date = ? LIMIT 1", (day,)
+            ).fetchone():
+                self._rollup_day_coverage(conn, day)
 
     def query_polar(self, days: int, max_points: int = 8000) -> list[dict]:
         """Coverage samples for the last N days, downsampled to max_points for polar scatter plot."""
@@ -1903,15 +1923,15 @@ class StatsDB:
 
     def query_df_breakdown(self, days: int) -> list[dict]:
         """Daily DF type message counts over the last N days."""
-        cutoff_date = (date.today() - timedelta(days=days)).isoformat()
+        cutoff = _day_bounds((utc_today() - timedelta(days=days)).isoformat())[0]
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT date(ts, 'unixepoch') AS day, df, SUM(count) AS total
                 FROM minute_df_counts
-                WHERE date(ts, 'unixepoch') >= ?
+                WHERE ts >= ?
                 GROUP BY day, df
                 ORDER BY day, df
-            """, (cutoff_date,)).fetchall()
+            """, (cutoff,)).fetchall()
         # Pivot into {day: {df: count}} then flatten to list
         by_day: dict[str, dict] = {}
         for r in rows:
@@ -2859,7 +2879,7 @@ class StatsDB:
         Range uses pre-aggregated daily histograms for speed."""
         now = int(datetime.now(timezone.utc).timestamp())
         cutoffs = {"1d": now - 86400, "7d": now - 7 * 86400, "30d": now - 30 * 86400, "365d": now - 365 * 86400}
-        today = date.today().isoformat()
+        today = utc_today().isoformat()
 
         def percentiles(values: list[float]) -> dict | None:
             n = len(values)
@@ -2943,7 +2963,7 @@ class StatsDB:
 
     def query_unique_aircraft_per_day(self, days: int) -> list[dict]:
         """Daily count of unique aircraft seen, from day_stats."""
-        cutoff = (date.today() - timedelta(days=days)).isoformat()
+        cutoff = (utc_today() - timedelta(days=days)).isoformat()
         with self._connect() as conn:
             rows = conn.execute("""
                 SELECT date, unique_aircraft

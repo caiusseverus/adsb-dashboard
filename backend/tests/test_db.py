@@ -302,12 +302,7 @@ def test_range_distribution_uses_only_samples_within_selected_utc_day(db, monkey
     from datetime import date
     import db as db_module
 
-    class FixedDate(date):
-        @classmethod
-        def today(cls):
-            return cls(2026, 3, 29)
-
-    monkeypatch.setattr(db_module, "date", FixedDate)
+    monkeypatch.setattr(db_module, "utc_today", lambda: date(2026, 3, 29))
     start = int(datetime(2026, 3, 29, tzinfo=timezone.utc).timestamp())
     with db._connect() as conn:
         conn.executemany(
@@ -337,12 +332,7 @@ def test_range_distribution_reads_today_once_across_windows(db, monkeypatch):
         )
 
     import db as db_module
-    class FixedDate(db_module.date):
-        @classmethod
-        def today(cls):
-            return today
-
-    monkeypatch.setattr(db_module, "date", FixedDate)
+    monkeypatch.setattr(db_module, "utc_today", lambda: today)
     statements = []
     conn.set_trace_callback(statements.append)
     monkeypatch.setattr(db, "_connect", lambda: conn)

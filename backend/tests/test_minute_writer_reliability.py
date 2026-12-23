@@ -2,7 +2,6 @@
 
 import asyncio
 import sqlite3
-from datetime import date
 from unittest.mock import Mock
 
 import pytest
@@ -10,6 +9,7 @@ import pytest
 import config
 import main
 from db import StatsDB
+from utils import utc_today
 
 
 def _minute(m: int) -> dict:
@@ -97,7 +97,7 @@ def writer(monkeypatch):
 
 
 def test_failed_minute_write_does_not_stop_the_rest_of_the_cycle(writer):
-    today = date.today().isoformat()
+    today = utc_today().isoformat()
     writer.write_minute.side_effect = sqlite3.OperationalError("database is locked")
 
     assert asyncio.run(main._db_writer_cycle(today)) == today
@@ -117,7 +117,7 @@ def test_failed_minute_write_does_not_stop_the_rest_of_the_cycle(writer):
 
 
 def test_location_checks_survive_a_failed_minute_and_do_not_stop_the_cycle(writer, monkeypatch):
-    today = date.today().isoformat()
+    today = utc_today().isoformat()
     locator = Mock()
     monkeypatch.setattr(main, "_aircraft_locator", locator)
     writer.write_minute.side_effect = sqlite3.OperationalError("database is locked")
@@ -134,14 +134,14 @@ def test_location_checks_survive_a_failed_minute_and_do_not_stop_the_cycle(write
 
 def test_failed_rollup_is_retried_next_cycle(writer):
     yesterday = "2000-01-01"
-    writer.rollup_yesterday.side_effect = sqlite3.OperationalError("disk I/O error")
+    writer.rollup_missed_days.side_effect = sqlite3.OperationalError("disk I/O error")
 
     assert asyncio.run(main._db_writer_cycle(yesterday)) == yesterday
     writer.prune.assert_not_called()
     writer.write_minute.assert_called_once()
 
-    writer.rollup_yesterday.side_effect = None
-    assert asyncio.run(main._db_writer_cycle(yesterday)) == date.today().isoformat()
+    writer.rollup_missed_days.side_effect = None
+    assert asyncio.run(main._db_writer_cycle(yesterday)) == utc_today().isoformat()
     writer.prune.assert_called_once()
 
 

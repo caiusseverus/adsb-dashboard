@@ -12,7 +12,6 @@ import re
 from collections import Counter, deque, OrderedDict
 from itertools import repeat
 from dataclasses import dataclass, field
-from datetime import date
 from enum import IntEnum
 from typing import NamedTuple, Optional
 
@@ -1924,8 +1923,7 @@ class AircraftState:
         self._events = EventState()
 
         # Unique aircraft seen today (resets at midnight; seeded from DB on startup)
-        self._today_date: str = date.today().isoformat()
-        self._today_ordinal: int = date.today().toordinal()
+        self._today_day: int = int(time.time() // 86400)  # UTC day number
         self._today_icaos: set[str] = set()
         self._today_mil_icaos: set[str] = set()
 
@@ -3052,6 +3050,14 @@ class AircraftState:
             self.receiver.current = Second()
             self._snapshot_history_cache = None
 
+    def _roll_today(self) -> None:
+        """Start the unique-aircraft sets again at UTC midnight, as the stored days do."""
+        day = int(time.time() // 86400)
+        if day != self._today_day:
+            self._today_day = day
+            self._today_icaos.clear()
+            self._today_mil_icaos.clear()
+
     def _roll_sec_if_needed(self, now: float) -> None:
         """Rotate the current-second bucket if the wall-clock second has advanced."""
         sec = int(now)
@@ -3378,14 +3384,8 @@ class AircraftState:
                 ac.mlat = False
                 ac.mlat_source = None
 
-        # Track unique aircraft seen today; reset sets at midnight.
-        # Use ordinal day to avoid constructing an ISO date string on every message.
-        today_ordinal = date.today().toordinal()
-        if today_ordinal != self._today_ordinal:
-            self._today_ordinal = today_ordinal
-            self._today_date = date.fromordinal(today_ordinal).isoformat()
-            self._today_icaos.clear()
-            self._today_mil_icaos.clear()
+        # Track unique aircraft seen today.
+        self._roll_today()
         if icao not in self._today_icaos:
             self._today_icaos.add(icao)
             if ac.military:
@@ -3697,12 +3697,7 @@ class AircraftState:
                         assigned = through
                 self.receiver.last_message = now
 
-        # Midnight rollover (mirrors process_message path)
-        today = date.today().isoformat()
-        if today != self._today_date:
-            self._today_date = today
-            self._today_icaos.clear()
-            self._today_mil_icaos.clear()
+        self._roll_today()
 
         fresh_json = config.INGEST_MODE == "readsb" and abs(time.time() - now) < 10
         if fresh_json and delta > 0:

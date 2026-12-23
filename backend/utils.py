@@ -1,5 +1,13 @@
 """Shared utilities."""
 
+from datetime import date, datetime, timezone
+
+
+def utc_today() -> date:
+    """The current UTC day. Every stored day is a UTC day, whatever the host's own time zone."""
+    return datetime.now(timezone.utc).date()
+
+
 # Registration prefix → country.  Two-char prefixes checked before one-char.
 # Ordered: longer prefixes first so we try VH before V, etc.
 _REG_PREFIXES: dict[str, str] = {

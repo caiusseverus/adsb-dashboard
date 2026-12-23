@@ -1,4 +1,4 @@
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
@@ -114,7 +114,7 @@ def test_late_sample_and_ghost_purge_invalidate_existing_rows(db):
 
 
 def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
-    today = date.today()
+    today = _day(0)
     boundary = today - timedelta(days=90)
     expired = boundary - timedelta(days=1)
 
