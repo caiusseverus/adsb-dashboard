@@ -17,6 +17,9 @@ _M_PER_DEG_LON = 111_320.0  # at the equator
 _CAP = 1.5                  # times the median information distance; fits beyond it count for less
 _LIMIT = 3.0                # times the median information along a fit's weak and strong axes
 RULE = 2                    # raise when the same fits would give another place, so stored ones are redone
+# What _information reads. Fits over 90 days old keep only these (fit_comparison.thin), so a field
+# added here is missing from them.
+EVIDENCE_FIELDS = ("v", "weak_bearing_deg", "weak_us_m", "strong_us_m", "occurrences", "median_residual_s")
 _ROUNDS = 100
 _STEP_M = 0.001
 

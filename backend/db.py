@@ -1479,6 +1479,7 @@ class StatsDB:
                 for table in ("acas_events", "squawk_events", "event_track_points"):
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
+            fit_comparison.thin(conn)
         log.info("DB: pruned data older than %s", cutoff_date)
 
     # ------------------------------------------------------------------
@@ -4318,7 +4319,7 @@ class StatsDB:
                         ids.append(row["id"])
                     fit_comparison.record(conn, ids[-1], row.get("comparison", ()))
                 conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
-                conn.executemany("DELETE FROM radar_fit_comparison WHERE track_id = ?", [(i,) for i in dropped_ids])
+                fit_comparison.drop(conn, dropped_ids)
             return ids
         ids = self._run_with_lock_retry("save_radar_tracks", _write)
         # The authoritative save is complete. Expensive estimates run outside
