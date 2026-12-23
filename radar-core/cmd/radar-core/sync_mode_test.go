@@ -6,6 +6,7 @@ import (
 
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
+	"github.com/caiusseverus/adsb-dashboard/radar-core/protocol"
 )
 
 func TestTheSyncModeIsReferenceUnlessDisciplinedIsAsked(t *testing.T) {
@@ -230,5 +231,57 @@ func TestARunningModelIsSeededOnlyNearItsBeam(t *testing.T) {
 	e.burstMu.Unlock()
 	if r := route(onBeamUS + 3*periodUS + 90.0/360*periodUS); r.how != "seeded" || !fed(r) {
 		t.Fatalf("with its model stopped, radar 1 should be seeded with every burst: %+v", r)
+	}
+}
+
+func TestAMovedRadarsModelStartsAgain(t *testing.T) {
+	// The model's angle is measured from the radar's place: after a move of 1 km
+	// or more it must not go on publishing the old angle from the new place.
+	t.Setenv("RADAR_CORE_SYNC_MODE", "disciplined")
+	e := playRadars(t, 900, true, false)
+	e.burstMu.Lock()
+	defer e.burstMu.Unlock()
+	lane, other := e.equalLanes[7][0], e.equalLanes[7][1]
+	model := e.laneModel(lane)
+	nowUS := lastArrivalUS(e)
+	e.latestArrivalUS = nowUS
+	message := func(lane *radarLane) *protocol.RadarSync {
+		msg := lane.syncMessage(rcclock.Now())
+		e.fromModel(lane, msg)
+		return msg
+	}
+	if !message(lane).Usable || !message(other).Usable {
+		t.Fatal("fixture: a model is not usable")
+	}
+	model.candidates = append(model.candidates, seedBurst{nowUS / 1e6, 10}) // measured from the old place
+	move := func(km float64) {
+		list := append([]listedRadar(nil), e.radarLists[7]...)
+		for i := range list {
+			if list[i].id == lane.radar.id {
+				list[i].lat += km / 111.2
+			}
+		}
+		e.radarLists[7] = list
+		e.reconcileEqualLanes(7)
+	}
+	restarts := model.restarts
+	move(0.4)
+	if !model.on || model.restarts != restarts {
+		t.Fatal("a 400 m move restarted the model")
+	}
+	move(33)
+	msg := message(lane)
+	if msg.Usable || msg.Present || msg.PhaseOffsetDeg != nil || msg.NotUsable != modelWaiting {
+		t.Fatalf("the old phase is still published from the new place: %+v", msg)
+	}
+	if len(model.candidates) != 0 || model.ownPrev != nil || model.restarts != restarts+1 || model.restartsBy.Moved != 1 {
+		t.Fatalf("not started afresh: %d candidates, %d restarts %+v", len(model.candidates), model.restarts, model.restartsBy)
+	}
+	if !message(other).Usable {
+		t.Fatal("the radar that did not move lost its model")
+	}
+	move(33) // still waiting: nothing more to lose
+	if model.restarts != restarts+1 {
+		t.Fatal("a waiting model counted another restart")
 	}
 }

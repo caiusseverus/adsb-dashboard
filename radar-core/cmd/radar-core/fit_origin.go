@@ -55,6 +55,9 @@ func (e *engine) adoptLaneOrigin(lane *radarLane, radar listedRadar) {
 	reset := anchor.Generation == 0 || distanceM(anchor.Lat, anchor.Lon, radar.lat, radar.lon) >= fitOriginMoveM
 	if reset {
 		lane.phaseAnchor = lane.origin
+		if m := e.laneModel(lane); m != nil {
+			m.forgetPlace()
+		}
 	}
 	lane.state.AdoptBeamOrigin(lane.origin, reset)
 }

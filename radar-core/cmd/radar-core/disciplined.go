@@ -150,6 +150,7 @@ type restartReasons struct {
 	Lost           uint64 `json:"lost,omitempty"`  // disciplinedLose misses in a row, none within the gate for disciplinedLoseS
 	LostSyncUsable uint64 `json:"lost_sync_usable,omitempty"`
 	LostWarm       uint64 `json:"lost_warm,omitempty"`
+	Moved          uint64 `json:"moved,omitempty"` // its radar's place moved by fitOriginMoveM or more
 }
 
 // seedBurst is a burst a waiting model may start from: receiver s, deg.
@@ -311,6 +312,17 @@ func (m *disciplinedModel) holdsBeam(nowS float64) bool {
 // lose ends the model: it waits to start again.
 func (m *disciplinedModel) lose() {
 	m.on, m.waiting = false, true
+}
+
+// forgetPlace drops all that was measured from the radar's old place, when it
+// has moved too far for its angles to hold: a running model waits to start again.
+func (m *disciplinedModel) forgetPlace() {
+	m.candidates, m.ownPrev = m.candidates[:0], nil
+	if m.on {
+		m.restarts++
+		m.restartsBy.Moved++
+		m.lose()
+	}
 }
 
 func (m *disciplinedModel) start(tS, bearing, periodS float64) {
