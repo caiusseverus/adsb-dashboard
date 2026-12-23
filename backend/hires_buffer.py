@@ -16,6 +16,7 @@ Memory controls (both configurable via .env):
                       (or set to 0) to rely solely on age-based eviction.
 """
 
+import heapq
 import logging
 import time
 import threading
@@ -35,7 +36,7 @@ _tracks:      dict[str, deque] = {}   # icao → deque of (ts, bearing, range, a
 _meta:        dict[str, dict]  = {}   # icao → {military, interesting, type_code, type_category, operator}
 _last_ts:     dict[str, int]   = {}   # icao → last recorded ts (rate-limiter)
 _total_points: int = 0                # running total across all deques
-_cap_logged:   bool = False           # warn only once per cap episode
+_cap_logged:   bool = False           # warn once, until well below the cap again
 
 
 def record(samples: list[tuple]) -> None:
@@ -51,45 +52,26 @@ def record(samples: list[tuple]) -> None:
     globally oldest point is evicted to make room — the buffer behaves like
     a ring buffer, always retaining the most recent data.
     """
-    global _total_points, _cap_logged
+    global _total_points
 
     with _lock:
         cutoff = int(time.time()) - HIRES_MAX_AGE_S
         _prune_locked(cutoff)
 
-        for ts, icao, bearing, range_nm, alt, military, interesting, tc, tcat, operator, mlat in samples:
+        accepted = []
+        for sample in samples:
+            ts, icao = sample[:2]
             if ts < cutoff or ts - _last_ts.get(icao, 0) < HIRES_INTERVAL_S:
                 continue
             _last_ts[icao] = ts
+            accepted.append(sample)
 
-            dq = _tracks.get(icao)
-            if dq is None:
-                dq = deque()
-                _tracks[icao] = dq
+        if HIRES_MAX_POINTS is not None:
+            _make_room_locked(len(accepted))
+            accepted = accepted[-HIRES_MAX_POINTS:]
 
-            # Hard cap: evict the globally oldest point to make room rather than
-            # dropping the incoming sample.  This keeps the buffer acting like a
-            # ring buffer — recent data is always retained.
-            if HIRES_MAX_POINTS is not None and _total_points >= HIRES_MAX_POINTS:
-                if not _cap_logged:
-                    log.warning(
-                        "hires_buffer: global cap of %d points reached — "
-                        "evicting oldest points to retain recent data",
-                        HIRES_MAX_POINTS,
-                    )
-                    _cap_logged = True
-                oldest_icao = min(
-                    (k for k, v in _tracks.items() if v),
-                    key=lambda k: _tracks[k][0][0],
-                    default=None,
-                )
-                if oldest_icao is None:
-                    continue  # nothing to evict; skip this sample
-                _tracks[oldest_icao].popleft()
-                _total_points -= 1
-
-            _cap_logged = False  # reset warning once we're below the cap again
-            dq.append((ts, bearing, range_nm, alt, int(bool(mlat))))
+        for ts, icao, bearing, range_nm, alt, military, interesting, tc, tcat, operator, mlat in accepted:
+            _tracks.setdefault(icao, deque()).append((ts, bearing, range_nm, alt, int(bool(mlat))))
             _total_points += 1
             _meta[icao] = {
                 "military":      bool(military),
@@ -104,6 +86,34 @@ def record(samples: list[tuple]) -> None:
             _remove_empty_locked()
 
 
+def _make_room_locked(incoming: int) -> None:
+    """Drop the oldest points of all, so that ``incoming`` more stay within the cap."""
+    global _total_points, _cap_logged
+    excess = min(_total_points, _total_points + incoming - HIRES_MAX_POINTS)
+    if excess <= 0:
+        if _total_points + incoming < 0.9 * HIRES_MAX_POINTS:
+            _cap_logged = False  # well clear of the cap: warn again if it is reached again
+        return
+    if not _cap_logged:
+        log.warning(
+            "hires_buffer: global cap of %d points reached — "
+            "evicting oldest points to retain recent data",
+            HIRES_MAX_POINTS,
+        )
+        _cap_logged = True
+    # One pass over the aircraft per batch, then only the ones that lose a point.
+    oldest = [(dq[0][0], n, dq) for n, dq in enumerate(_tracks.values()) if dq]
+    heapq.heapify(oldest)
+    for _ in range(excess):
+        _, n, dq = oldest[0]
+        dq.popleft()
+        if dq:
+            heapq.heapreplace(oldest, (dq[0][0], n, dq))
+        else:
+            heapq.heappop(oldest)
+    _total_points -= excess
+
+
 def _remove_empty_locked() -> None:
     for icao in [key for key, dq in _tracks.items() if not dq]:
         del _tracks[icao]
@@ -112,7 +122,7 @@ def _remove_empty_locked() -> None:
 
 
 def _prune_locked(cutoff: int) -> int:
-    global _total_points, _cap_logged
+    global _total_points
     before = _total_points
     for dq in _tracks.values():
         while dq and dq[0][0] < cutoff:
@@ -120,7 +130,6 @@ def _prune_locked(cutoff: int) -> int:
             _total_points -= 1
     if before != _total_points:
         _remove_empty_locked()
-        _cap_logged = False
     return before - _total_points
 
 

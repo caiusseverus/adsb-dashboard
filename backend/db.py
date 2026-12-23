@@ -34,6 +34,9 @@ _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
 _COVERAGE_RETENTION_DAYS = 90
+_HEATMAP_OPTIONS_MAX_AGE_S = 3600
+# One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
+_COVERAGE_BY_AIRCRAFT = "CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts ON coverage_samples(icao, ts)"
 _FLOW_BLOCK_ROWS = 50_000
 _FLOW_COLUMNS = 1 << 20  # more than the cells in a full circle of longitude at any grid size offered
 RECEIVER_METRICS = (
@@ -250,6 +253,14 @@ INTERESTING_TYPE_CODES: frozenset[str] = frozenset({
 })
 
 
+def _bucket_picks(total: int, picks: int) -> Iterator[int]:
+    """One place in each of ``picks`` equal parts of ``total`` rows, in order. Each part's offset
+    differs, so a repeating order of aircraft cannot line up with a fixed step."""
+    for bucket in range(picks):
+        lo, hi = (bucket * total + picks - 1) // picks, ((bucket + 1) * total + picks - 1) // picks
+        yield lo + ((bucket * 2654435761) >> 16) % (hi - lo)
+
+
 def _build_coverage_top10_indices(rows) -> tuple[list, list, dict, dict]:
     """Count operators and type codes across coverage rows and return top-10 index maps.
 
@@ -333,6 +344,10 @@ class StatsDB:
         self._registry_dirty: dict[str, tuple[dict, int, int]] = {}  # (aircraft, first heard, last heard)
         self._last_registry_flush: float = 0.0
         self._registry_flush_interval: float = config.REGISTRY_FLUSH_SECONDS
+        self._fit_series: dict = {}  # kept for fit_comparison.advance
+        # The filter lists read every stored minute, up to 20 s on a Pi, and hardly change.
+        self._heatmap_options: tuple[float, dict] | None = None  # (monotonic time read, lists)
+        self._heatmap_options_lock = threading.Lock()
         self._init_schema()
 
     # ------------------------------------------------------------------
@@ -412,21 +427,21 @@ class StatsDB:
                     df    INTEGER NOT NULL,
                     count INTEGER NOT NULL,
                     PRIMARY KEY (ts, df)
-                );
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS minute_type_counts (
                     ts        INTEGER NOT NULL,
                     type_code TEXT    NOT NULL,
                     count     INTEGER NOT NULL,
                     PRIMARY KEY (ts, type_code)
-                );
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS minute_operator_counts (
                     ts       INTEGER NOT NULL,
                     operator TEXT    NOT NULL,
                     count    INTEGER NOT NULL,
                     PRIMARY KEY (ts, operator)
-                );
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS daily_aircraft_seen (
                     date    TEXT NOT NULL,
@@ -489,12 +504,7 @@ class StatsDB:
                     signal      INTEGER,
                     mlat        INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (ts, icao)
-                );
-                CREATE INDEX IF NOT EXISTS coverage_samples_ts
-                    ON coverage_samples(ts);
-                -- One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
-                CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts
-                    ON coverage_samples(icao, ts);
+                ) WITHOUT ROWID;  -- kept in time order, so a period is read in one go
 
                 CREATE TABLE IF NOT EXISTS coverage_heatmap_revisions (
                     hour_ts INTEGER PRIMARY KEY,
@@ -539,7 +549,51 @@ class StatsDB:
                 CREATE INDEX IF NOT EXISTS aircraft_by_type ON aircraft_registry(type_code, icao);
             """)
         self._run_migrations()
+        self._upgrade_layout()
         log.info("DB: schema ready at %s", config.DB_PATH)
+
+    def _upgrade_layout(self) -> None:
+        """Work on existing data that is needed once. PRAGMA user_version tells what is done.
+
+        All in one transaction: after a power cut the old tables are still there. The space
+        freed stays in the file and is used for new data.
+        """
+        conn = self._connect()
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        started = time.monotonic()
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            # Tables found by their key alone, now stored in key order without a second copy of it.
+            for table, columns in {
+                "minute_df_counts": "ts INTEGER NOT NULL, df INTEGER NOT NULL, count INTEGER NOT NULL",
+                "minute_type_counts": "ts INTEGER NOT NULL, type_code TEXT NOT NULL, count INTEGER NOT NULL",
+                "minute_operator_counts": "ts INTEGER NOT NULL, operator TEXT NOT NULL, count INTEGER NOT NULL",
+                "coverage_samples": """ts INTEGER NOT NULL, icao TEXT NOT NULL, bearing_deg REAL NOT NULL,
+                    range_nm REAL NOT NULL, altitude INTEGER, signal INTEGER, mlat INTEGER NOT NULL DEFAULT 0""",
+            }.items():
+                sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+                if "WITHOUT ROWID" in sql.upper():
+                    continue
+                names = ", ".join(column.split()[0] for column in columns.split(","))
+                key = ", ".join(names.split(", ")[:2])
+                conn.execute(f"CREATE TABLE {table}_new ({columns}, PRIMARY KEY ({key})) WITHOUT ROWID")
+                conn.execute(f"INSERT INTO {table}_new SELECT {names} FROM {table} ORDER BY {key}")
+                conn.execute(f"DROP TABLE {table}")  # its indexes go with it
+                conn.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+            conn.execute(_COVERAGE_BY_AIRCRAFT)
+            fit_comparison.compact(conn)
+            conn.execute("DROP INDEX IF EXISTS visits_icao")  # replaced by visits_by_aircraft_time
+            # Days recorded before daily_aircraft_seen had the column.
+            conn.execute("""
+                UPDATE daily_aircraft_seen SET had_pos = 1
+                WHERE had_pos = 0
+                  AND (date, icao) IN (
+                      SELECT DISTINCT date(ts, 'unixepoch'), icao FROM coverage_samples
+                  )
+            """)
+            conn.execute("PRAGMA user_version = 1")
+        log.warning("DB: storage layout upgraded in %.1f s", time.monotonic() - started)
 
     def _run_migrations(self) -> None:
         """Apply incremental ALTER TABLE and CREATE TABLE migrations.
@@ -1339,19 +1393,7 @@ class StatsDB:
         log.info("DB: backfilled year for %d US military aircraft from serial numbers", len(updates))
 
     def backfill_daily_coverage(self) -> None:
-        """Populate coverage_daily_polar/range_hist for past dates not yet aggregated,
-        and backfill had_pos in daily_aircraft_seen from coverage_samples."""
-        # Backfill had_pos for existing rows that predate the column
-        with self._connect() as conn:
-            conn.execute("""
-                UPDATE daily_aircraft_seen SET had_pos = 1
-                WHERE had_pos = 0
-                  AND (date, icao) IN (
-                      SELECT DISTINCT date(ts, 'unixepoch'), icao FROM coverage_samples
-                  )
-            """)
-
-        # Backfill polar/range_hist tables for any past dates not already aggregated
+        """Populate coverage_daily_polar/range_hist for past dates not yet aggregated."""
         with self._connect() as conn:
             first = conn.execute("SELECT MIN(ts) FROM coverage_samples").fetchone()[0]
             if first is None:
@@ -1509,9 +1551,10 @@ class StatsDB:
             stride = max(1, -(-total // max_points))  # ceiling division → result ≤ max_points
             rows = conn.execute("""
                 SELECT bearing_deg, range_nm, altitude, signal
-                FROM coverage_samples
-                WHERE ts >= ? AND (rowid % ?) = 0
-                ORDER BY ts
+                FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY ts, icao) AS n
+                      FROM coverage_samples WHERE ts >= ?)
+                WHERE n % ? = 0
+                ORDER BY n
             """, (cutoff, stride)).fetchall()
         return [{"bearing": round(r["bearing_deg"], 1),
                  "range":   round(r["range_nm"], 1),
@@ -1851,6 +1894,31 @@ class StatsDB:
         return [{"date": r["date"], "total": r["total"],
                  "civil": r["civil"], "military": r["military"], "mlat": r["mlat"]}
                 for r in rows]
+
+    def heatmap_options(self) -> dict:
+        """``query_heatmap_options``, from memory. Lists over an hour old are still returned at
+        once while one thread reads new ones."""
+        cached = self._heatmap_options
+        if cached is None:
+            with self._heatmap_options_lock:  # callers arriving together share one read
+                if self._heatmap_options is None:
+                    self._heatmap_options = time.monotonic(), self.query_heatmap_options()
+                return self._heatmap_options[1]
+        if time.monotonic() - cached[0] > _HEATMAP_OPTIONS_MAX_AGE_S and self._heatmap_options_lock.acquire(blocking=False):
+            threading.Thread(target=self._refresh_heatmap_options, name="heatmap-options", daemon=True).start()
+        return cached[1]
+
+    def _refresh_heatmap_options(self) -> None:
+        """Runs in its own thread and releases the lock its caller took."""
+        try:
+            self._heatmap_options = time.monotonic(), self.query_heatmap_options()
+        except Exception:
+            log.exception("DB: could not refresh the heatmap filter lists; keeping the old ones")
+        finally:
+            self._heatmap_options_lock.release()
+            conn = getattr(self._local, "conn", None)
+            if conn is not None:
+                conn.close()
 
     def query_heatmap_options(self) -> dict:
         """Return distinct type codes and operators seen, ordered by frequency."""
@@ -3182,9 +3250,10 @@ class StatsDB:
             stride = max(1, -(-total // max_points))  # ceiling division → result ≤ max_points
             rows = conn.execute("""
                 SELECT bearing_deg, range_nm, altitude
-                FROM coverage_samples
-                WHERE ts >= ? AND range_nm > 0 AND altitude IS NOT NULL AND altitude > 0
-                  AND (rowid % ?) = 0
+                FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY ts, icao) AS n
+                      FROM coverage_samples
+                      WHERE ts >= ? AND range_nm > 0 AND altitude IS NOT NULL AND altitude > 0)
+                WHERE n % ? = 0
             """, (cutoff, stride)).fetchall()
         result = []
         for r in rows:
@@ -3306,17 +3375,17 @@ class StatsDB:
                 source = f"""
                     FROM (
                         WITH ranked AS (
-                            SELECT cs.rowid AS id, ROW_NUMBER() OVER (ORDER BY cs.ts) - 1 AS n
+                            SELECT cs.ts, cs.icao, ROW_NUMBER() OVER (ORDER BY cs.ts, cs.icao) - 1 AS n
                             {matches}
                         ), buckets AS (
-                            SELECT id, n, n * ? / ? AS bucket FROM ranked
+                            SELECT ts, icao, n, n * ? / ? AS bucket FROM ranked
                         )
-                        SELECT id, n, bucket,
+                        SELECT ts, icao, n, bucket,
                                (bucket * ? + ? - 1) / ? AS lo,
                                ((bucket + 1) * ? + ? - 1) / ? AS hi
                         FROM buckets
                     ) sample
-                    JOIN coverage_samples cs ON cs.rowid = sample.id
+                    JOIN coverage_samples cs ON cs.ts = sample.ts AND cs.icao = sample.icao
                     {registry}
                     WHERE n = lo + ((bucket * 2654435761) >> 16) % (hi - lo)
                 """
@@ -3724,21 +3793,23 @@ class StatsDB:
                         f"SELECT {fields} {eligible} ORDER BY ts DESC", (first, last)
                     ))
                     continue
-                # Keep both time boundaries. Hash the remaining row IDs for a
+                # Keep both time boundaries. Hash the place of the rest in time for a
                 # repeatable sample that avoids favouring the same aircraft in
                 # repeated bulk writes. LIMIT bounds the sort heap to one quota.
                 newest = conn.execute(
-                    f"SELECT rowid, {fields} {eligible} ORDER BY ts DESC, rowid DESC LIMIT 1", (first, last)
+                    f"SELECT {fields} {eligible} ORDER BY ts DESC, icao DESC LIMIT 1", (first, last)
                 ).fetchone()
                 oldest = conn.execute(
-                    f"SELECT rowid, {fields} {eligible} ORDER BY ts, rowid LIMIT 1", (first, last)
+                    f"SELECT {fields} {eligible} ORDER BY ts, icao LIMIT 1", (first, last)
                 ).fetchone()
                 rows.append(newest)
                 rows.extend(conn.execute(f"""
-                    SELECT {fields} {eligible} AND rowid NOT IN (?, ?)
-                    ORDER BY (rowid * 1103515245) & 2147483647
+                    SELECT {fields}
+                    FROM (SELECT {fields}, ROW_NUMBER() OVER (ORDER BY ts, icao) AS n {eligible})
+                    WHERE n NOT IN (1, ?)
+                    ORDER BY (n * 1103515245) & 2147483647
                     LIMIT ?
-                """, (first, last, newest[0], oldest[0], quota - 2)))
+                """, (first, last, count, quota - 2)))
                 rows.append(oldest)
         points = [[
             round(float(r["bearing_deg"]), 1),
@@ -4277,7 +4348,9 @@ class StatsDB:
         # The authoritative save is complete. Expensive estimates run outside
         # the transaction, and unfinished prefixes can resume on the next save.
         try:
-            fit_comparison.advance(self._connect())
+            for key in [key for key in self._fit_series if key[0] in dropped_ids]:
+                del self._fit_series[key]
+            fit_comparison.advance(self._connect(), self._fit_series)
         except Exception:
             log.exception("Radar fit comparison deferred until the next save")
         return ids

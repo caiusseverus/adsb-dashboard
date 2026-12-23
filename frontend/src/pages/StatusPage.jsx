@@ -96,6 +96,13 @@ export default function StatusPage() {
         </div>
       </div>
 
+      {cfg.native_decoder === false && (
+        <div className={styles.debugError} role="alert">
+          The fast message decoder is not available, so messages are decoded by the slower Python one.
+          Build it with <code>make -C backend/native</code> and restart. Reason: {cfg.native_decoder_error}
+        </div>
+      )}
+
       {/* Table breakdown */}
       <div className={styles.card}>
         <div className={styles.cardHeader}>

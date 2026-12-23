@@ -16,96 +16,117 @@ log = logging.getLogger(__name__)
 _MAX_POINTS = 3000
 
 
+# What the next fit's filters start from. Only a series' newest completed row needs it.
+_STATE = ("site_m", "kalman_p", "quality_state")
+
+_COLUMNS = """
+    track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
+    ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
+    base_lat REAL NOT NULL, base_lon REAL NOT NULL,
+    n INTEGER, result TEXT, evidence TEXT,
+    PRIMARY KEY (track_id, model, seq)
+"""
+
+
+def _dumps(value: dict) -> str:
+    return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+
+def _without_state(result: dict) -> dict:
+    return {k: v for k, v in result.items() if k not in _STATE}
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS radar_fit_comparison (
-            track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
-            ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL,
-            base_lat REAL NOT NULL, base_lon REAL NOT NULL,
-            n INTEGER, result TEXT, evidence TEXT,
-            PRIMARY KEY (track_id, model, seq)
-        ) WITHOUT ROWID
-    """)
+    # An ordinary table: rows of over 1 kB in a WITHOUT ROWID one left half of every page empty.
+    conn.execute(f"CREATE TABLE IF NOT EXISTS radar_fit_comparison ({_COLUMNS})")
     if not any(row[1] == "evidence" for row in conn.execute("PRAGMA table_info(radar_fit_comparison)")):
         # Older prefixes have no recoverable native support. Do not infer it from fit timestamps.
         conn.execute("ALTER TABLE radar_fit_comparison ADD COLUMN evidence TEXT")
+    _ensure_indexes(conn)
+    _backfill(conn)
+
+
+def _ensure_indexes(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_pending
                     ON radar_fit_comparison(track_id, model) WHERE result IS NULL""")
     conn.execute("""CREATE INDEX IF NOT EXISTS radar_comparison_latest
                     ON radar_fit_comparison(track_id, seq DESC) WHERE result IS NOT NULL""")
-    _backfill_hourly(conn)
-    _backfill_quality(conn)
-    _backfill_info(conn)
 
 
-def _backfill_info(conn):
-    """Add the information-weighted centre to old checkpoints once. Preserve the other estimators."""
-    series = conn.execute("""
-        SELECT DISTINCT track_id, model FROM radar_fit_comparison
-        WHERE result IS NOT NULL AND json_type(result, '$.infoWeighted') IS NULL
-    """).fetchall()
-    for key in series:
-        info = InfoCentre()
-        updates = []
-        for seq, lat, lon, evidence, result in conn.execute("""
-                SELECT seq, lat, lon, evidence, result FROM radar_fit_comparison
-                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
-                """, tuple(key)):
-            info.add(lat, lon, json.loads(evidence) if evidence else None)
-            saved = json.loads(result)
-            if "infoWeighted" not in saved:
-                saved["infoWeighted"] = info.position()
-                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
-        conn.executemany("""UPDATE radar_fit_comparison SET result=?
-                            WHERE track_id=? AND model=? AND seq=?""", updates)
+def compact(conn: sqlite3.Connection) -> None:
+    """Rebuild a table written before the filter state was kept on the newest row only."""
+    conn.execute(f"CREATE TABLE radar_fit_comparison_new ({_COLUMNS})")
+    paths = ", ".join(f"'$.{key}'" for key in _STATE)
+    conn.execute(f"""
+        INSERT INTO radar_fit_comparison_new
+        SELECT track_id, model, seq, ts, lat, lon, base_lat, base_lon, n,
+               CASE WHEN result IS NULL THEN NULL
+                    WHEN seq = newest THEN json(result)
+                    ELSE json_remove(result, {paths}) END,
+               evidence
+        FROM radar_fit_comparison JOIN (
+            SELECT track_id, model, MAX(CASE WHEN result IS NOT NULL THEN seq END) AS newest
+            FROM radar_fit_comparison GROUP BY track_id, model
+        ) USING (track_id, model)
+        ORDER BY track_id, model, seq
+    """)
+    conn.execute("DROP TABLE radar_fit_comparison")
+    conn.execute("ALTER TABLE radar_fit_comparison_new RENAME TO radar_fit_comparison")
+    _ensure_indexes(conn)
 
 
-def _backfill_quality(conn):
-    """Upgrade completed prefixes once. Preserve earlier estimators and pending work."""
-    series = conn.execute("""
-        SELECT DISTINCT track_id, model FROM radar_fit_comparison
-        WHERE result IS NOT NULL AND json_type(result, '$.quality_state') IS NULL
-    """).fetchall()
-    for key in series:
-        history = QualityHistory()
-        points = []
-        previous = None
-        updates = []
-        for seq, ts, lat, lon, evidence, result in conn.execute("""
-                SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
-                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
-                """, tuple(key)):
-            points.append((lat, lon))
-            score = history.score(ts, json.loads(evidence) if evidence else None)
-            saved = json.loads(result)
-            if "quality_state" not in saved:
-                saved.update(quality_estimate(points, score, previous))
-                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
-            previous = saved
-        conn.executemany("""UPDATE radar_fit_comparison SET result=?
-                            WHERE track_id=? AND model=? AND seq=?""", updates)
+def _newest(conn: sqlite3.Connection, key: tuple) -> tuple[int, dict] | None:
+    """(seq, result) of a series' newest completed row."""
+    row = conn.execute("""SELECT seq, result FROM radar_fit_comparison
+                          WHERE track_id=? AND model=? AND result IS NOT NULL
+                          ORDER BY seq DESC LIMIT 1""", key).fetchone()
+    return (row[0], json.loads(row[1])) if row else None
 
 
-def _backfill_hourly(conn):
-    """Enrich old checkpoints without replaying or changing the four existing methods."""
-    series = conn.execute("""
-        SELECT DISTINCT track_id, model FROM radar_fit_comparison
-        WHERE result IS NOT NULL AND json_type(result, '$.hourly') IS NULL
-    """).fetchall()
-    for key in series:
-        hourly = HourlyMedians()
-        updates = []
-        for seq, ts, lat, lon, result in conn.execute("""
-                SELECT seq, ts, lat, lon, result FROM radar_fit_comparison
-                WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq
-                """, tuple(key)):
+def _backfill(conn: sqlite3.Connection) -> None:
+    """Add estimators to rows completed before they existed. Preserve the others and pending work.
+
+    A series is always filled in one go, so its newest completed row tells whether anything is missing.
+    """
+    keys = [tuple(row) for row in conn.execute("SELECT DISTINCT track_id, model FROM radar_fit_comparison")]
+    for key in keys:
+        newest = _newest(conn, key)
+        if newest is None:
+            continue
+        missing = {"hourly", "infoWeighted", "quality", "qualityKalman", "quality_state"} - newest[1].keys()
+        if missing:
+            _backfill_series(conn, key, newest[0], missing)
+
+
+def _backfill_series(conn: sqlite3.Connection, key: tuple, last: int, missing: set) -> None:
+    hourly, history, info = HourlyMedians(), QualityHistory(), InfoCentre()
+    points = []
+    previous = None
+    updates = []
+    for seq, ts, lat, lon, evidence, result in conn.execute("""
+            SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
+            WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq""", key):
+        evidence = json.loads(evidence) if evidence else None
+        saved = json.loads(result)
+        found = {}
+        if "hourly" in missing:
             hourly.add(ts, lat, lon)
-            saved = json.loads(result)
-            if 'hourly' not in saved:
-                saved['hourly'] = hourly.position()
-                updates.append((json.dumps(saved, allow_nan=False), *key, seq))
-        conn.executemany("""UPDATE radar_fit_comparison SET result=?
-                            WHERE track_id=? AND model=? AND seq=?""", updates)
+            if "hourly" not in saved:
+                found["hourly"] = hourly.position()
+        if "infoWeighted" in missing:
+            info.add(lat, lon, evidence)
+            if "infoWeighted" not in saved:
+                found["infoWeighted"] = info.position()
+        if missing & {"quality", "qualityKalman", "quality_state"}:
+            # Each step needs the state left by the one before, which rows do not keep.
+            points.append((lat, lon))
+            previous = quality_estimate(points, history.score(ts, evidence), previous)
+            found.update((k, v) for k, v in previous.items() if k not in saved)
+        if found:
+            saved.update(found)
+            updates.append((_dumps(saved if seq == last else _without_state(saved)), *key, seq))
+    conn.executemany("""UPDATE radar_fit_comparison SET result=?
+                        WHERE track_id=? AND model=? AND seq=?""", updates)
 
 
 def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
@@ -114,65 +135,87 @@ def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
         conn.executemany("""
             INSERT INTO radar_fit_comparison (track_id, seq, model, ts, lat, lon, base_lat, base_lon, evidence)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_id, model, seq) DO NOTHING
-        """, ((track_id, *sample[:-1], json.dumps(sample[-1], allow_nan=False, separators=(",", ":")))
+        """, ((track_id, *sample[:-1], _dumps(sample[-1]))
               for sample in samples))
 
 
-def advance(conn: sqlite3.Connection) -> None:
+class _Series:
+    """One radar's completed fits of one model, as the estimators need them for the next fit."""
+
+    def __init__(self, conn: sqlite3.Connection, key: tuple, seq: int, previous: dict | None, since: float) -> None:
+        self.seq = seq            # newest completed fit
+        self.previous = previous  # its result
+        self.since = since        # fits heard before this are left out of the quality history
+        self.points: list[tuple[float, float]] = []
+        self.hourly = HourlyMedians()
+        self.quality = QualityHistory()
+        self.info = InfoCentre()
+        for ts, lat, lon, evidence in conn.execute(
+                """SELECT ts, lat, lon, evidence FROM radar_fit_comparison
+                   WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, seq)):
+            evidence = json.loads(evidence) if evidence else None
+            self.hourly.add(ts, lat, lon)
+            self.info.add(lat, lon, evidence)
+            if evidence and ts >= since:
+                self.quality.add(ts, evidence)
+            self.points.append((lat, lon))
+
+    def add(self, seq: int, ts: float, lat: float, lon: float, evidence: str | None) -> dict:
+        evidence = json.loads(evidence) if evidence else None
+        self.points.append((lat, lon))
+        extra = quality_estimate(self.points, self.quality.score(ts, evidence), self.previous)
+        result = estimate(self.points, self.previous)
+        result.update(extra)
+        self.info.add(lat, lon, evidence)
+        result["infoWeighted"] = self.info.position()
+        self.hourly.add(ts, lat, lon)
+        result["hourly"] = self.hourly.position()
+        self.seq, self.previous = seq, result
+        return result
+
+
+def advance(conn: sqlite3.Connection, running: dict | None = None) -> None:
+    """Complete the pending fits. ``running`` keeps each series between calls, so that a new fit
+    does not read back all the earlier ones; pass the same dict every time, for one database."""
+    running = {} if running is None else running
     pending = conn.execute("""SELECT DISTINCT track_id, model FROM radar_fit_comparison
                               WHERE result IS NULL""").fetchall()
     for track_id, model in pending:
         try:
-            _advance_series(conn, track_id, model)
+            _advance_series(conn, (track_id, model), running)
         except Exception:
             log.exception("Comparison for radar %s model %s deferred", track_id, model)
 
 
-def _advance_series(conn: sqlite3.Connection, track_id: int, model: int) -> None:
-    # Keep only the latest checkpoint in memory. The geometric median needs
-    # every position, but previous iterations and Kalman updates need no replay.
-    key = track_id, model
-    last = conn.execute("""SELECT seq, result FROM radar_fit_comparison
-                           WHERE track_id=? AND model=? AND result IS NOT NULL
-                           ORDER BY seq DESC LIMIT 1""", key).fetchone()
-    seq, previous = (last[0], json.loads(last[1])) if last else (0, None)
-    hourly = HourlyMedians()
-    quality = QualityHistory()
-    info = InfoCentre()
+def _advance_series(conn: sqlite3.Connection, key: tuple, running: dict) -> None:
+    # Out of the dict until its results are saved: a failure part way must start from the table.
+    series = running.pop(key, None)
+    newest = conn.execute("""SELECT MAX(seq) FROM radar_fit_comparison
+                             WHERE track_id=? AND model=? AND result IS NOT NULL""", key).fetchone()[0] or 0
     pending = conn.execute(
         """SELECT seq, ts, lat, lon, evidence FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND seq>? ORDER BY seq""", (*key, seq)).fetchall()
+           WHERE track_id=? AND model=? AND seq>? ORDER BY seq""", (*key, newest)).fetchall()
     if not pending:
         return
     # Only the fits within reach of the pending ones count for quality. A clock
     # step can put the earliest timestamp anywhere in this batch.
     since = (min(row[1] for row in pending) // BLOCK_SECONDS - LOOKBACK) * BLOCK_SECONDS
-    points = []
-    for ts, lat, lon, evidence in conn.execute(
-        """SELECT ts, lat, lon, evidence FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, seq)):
-        hourly.add(ts, lat, lon)
-        evidence = json.loads(evidence) if evidence else None
-        info.add(lat, lon, evidence)
-        if evidence and ts >= since:
-            quality.add(ts, evidence)
-        points.append((lat, lon))
+    if series is None or series.seq != newest or since < series.since:
+        series = _Series(conn, key, *(_newest(conn, key) or (0, None)), since)
+    before = series.seq, series.previous
     updates = []
     for number, ts, lat, lon, evidence in pending:
-        points.append((lat, lon))
-        evidence = json.loads(evidence) if evidence else None
-        score = quality.score(ts, evidence)
-        extra = quality_estimate(points, score, previous)
-        previous = estimate(points, previous)
-        previous.update(extra)
-        info.add(lat, lon, evidence)
-        previous["infoWeighted"] = info.position()
-        hourly.add(ts, lat, lon)
-        previous["hourly"] = hourly.position()
-        updates.append((len(points), json.dumps(previous, allow_nan=False), *key, number))
+        result = series.add(number, ts, lat, lon, evidence)
+        updates.append((len(series.points), result, *key, number))
     with conn:
         conn.executemany("""UPDATE radar_fit_comparison SET n=?, result=?
-                            WHERE track_id=? AND model=? AND seq=? AND result IS NULL""", updates)
+                            WHERE track_id=? AND model=? AND seq=? AND result IS NULL""",
+                         ((n, _dumps(result if number == series.seq else _without_state(result)), *key, number)
+                          for n, result, *_, number in updates))
+        if before[1] is not None:
+            conn.execute("UPDATE radar_fit_comparison SET result=? WHERE track_id=? AND model=? AND seq=?",
+                         (_dumps(_without_state(before[1])), *key, before[0]))
+    running[key] = series
 
 
 def _positions(lat: float, lon: float, estimates: dict) -> dict:

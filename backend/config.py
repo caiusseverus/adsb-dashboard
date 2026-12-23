@@ -199,8 +199,8 @@ MAX_RANGE_NM: float = float(os.getenv("MAX_RANGE_NM", "300"))
 # How long to retain in-memory position samples.  12 h is the default
 # (down from the original 24 h) to halve worst-case RAM usage.
 HIRES_MAX_AGE_S: int = int(os.getenv("HIRES_MAX_AGE_S", "43200"))
-# Hard cap on total points across all ICAOs.  When hit, new samples are
-# dropped until old data ages out.  500 k points ≈ 100–200 MB Python RSS
+# Hard cap on total points across all ICAOs.  When hit, the oldest
+# points are dropped to make room for new ones.  500 k points ≈ 100–200 MB Python RSS
 # depending on GC pressure; reduce if running on a constrained device.
 # Set to 0 or leave unset to disable the cap and rely solely on age-based eviction.
 _hmp = os.getenv("HIRES_MAX_POINTS", "")

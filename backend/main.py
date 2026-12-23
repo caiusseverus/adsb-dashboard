@@ -22,7 +22,6 @@ from datetime import datetime, timedelta
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 import config
 import enrichment
@@ -65,6 +64,7 @@ from tracks import router as tracks_router
 import mlat as mlat_module
 from mlat import router as mlat_router
 import position_quality as position_quality_module
+from static_files import PageFiles
 from position_quality import router as position_quality_router, PositionQualityChecker, run_position_quality_checker
 
 from benchmark import make_pause_aware_decoder, resume_decoder_for_shutdown
@@ -743,13 +743,22 @@ async def _db_update_checker() -> None:
     await asyncio.sleep(10)
     mirror_completed = await asyncio.to_thread(enrichment.db.check_for_updates)
     if mirror_completed:
-        # Cold-start: tar1090 mirror just finished.  Re-enqueue every live aircraft
-        # so _hexdb_task gives them a tar1090 lookup now that the shards are on disk.
+        # Cold start: the lookup data has just arrived. Look every live aircraft up again.
+        state.seed_adsbx_queue(list(state.get_icaos()))
         state.seed_hexdb_queue(list(state.get_icaos()))
-        log.info("tar1090 mirror cold-start complete — re-enqueued %d aircraft", len(state.get_icaos()))
+        log.info("Enrichment data downloaded — re-enqueued %d aircraft", len(state.get_icaos()))
     while True:
         await asyncio.sleep(86400)
         await asyncio.to_thread(enrichment.db.check_for_updates)
+
+
+async def _prewarm_heatmap_options() -> None:
+    """Read the filter lists once the start has settled, so no page has to wait for them."""
+    await asyncio.sleep(60)
+    try:
+        await asyncio.to_thread(stats_db.heatmap_options)
+    except Exception:
+        log.exception("Could not read the heatmap filter lists; the first page to ask will")
 
 
 async def _hexdb_cache_flusher() -> None:
@@ -1071,7 +1080,7 @@ async def _db_writer_cycle(last_day: str) -> str:
     # Read before the snapshot: once the UTC day has changed, the snapshot is sure to
     # hold the last minute of the day before.
     today = utc_today().isoformat()
-    snapshot = state.get_snapshot()
+    snapshot = await asyncio.to_thread(state.get_snapshot)
     # Filter out ghost aircraft (bogus CRC decodes) before persisting
     if config.GHOST_FILTER_MSGS > 0:
         credible = [ac for ac in snapshot.get("aircraft", []) if _ghost_credible(ac)]
@@ -1566,7 +1575,7 @@ async def _hires_writer() -> None:
         await asyncio.sleep(hires_buffer.HIRES_INTERVAL_S)
         if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
             continue
-        snapshot = state.get_snapshot()
+        snapshot = await asyncio.to_thread(state.get_snapshot)
         now_ts = int(_time.time())
         samples = [
             (now_ts, ac["icao"],
@@ -2014,6 +2023,7 @@ async def lifespan(app: FastAPI):
     event_recorder.start()
     _bg(_backfill_receiver_history())
     _bg(_db_update_checker())
+    _bg(_prewarm_heatmap_options())
     _bg(_hexdb_cache_flusher())
     _bg(_adsbx_task())
     _bg(_hexdb_task())
@@ -2196,11 +2206,13 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 ws.send_text(payload), timeout=config.WS_SEND_TIMEOUT_S
             )
 
-    sender_task = asyncio.create_task(_sender())
+    sender_task: asyncio.Task | None = None
     receive_task: asyncio.Task | None = None
     try:
-        # Send the current snapshot immediately on connect
-        await ws.send_text(_json_dumps(state.get_snapshot()))
+        # Send the current snapshot immediately on connect. Updates queue until it has gone,
+        # so none can arrive before it and be undone by it.
+        await ws.send_text(await asyncio.to_thread(lambda: _json_dumps(state.get_snapshot())))
+        sender_task = asyncio.create_task(_sender())
         # Receive loop — keeps the connection alive; client messages are ignored
         while True:
             if receive_task is None:
@@ -2229,11 +2241,12 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 await receive_task
             except (asyncio.CancelledError, Exception):
                 pass
-        sender_task.cancel()
-        try:
-            await sender_task
-        except (asyncio.CancelledError, Exception):
-            pass
+        if sender_task is not None:
+            sender_task.cancel()
+            try:
+                await sender_task
+            except (asyncio.CancelledError, Exception):
+                pass
         log.info("WebSocket client disconnected (total: %d)", len(_clients))
 
 
@@ -2489,6 +2502,6 @@ async def get_stats() -> dict:
 # Serve the built frontend (production)
 # ---------------------------------------------------------------------------
 try:
-    app.mount("/", StaticFiles(directory="../frontend/dist", html=True), name="static")
+    app.mount("/", PageFiles(directory="../frontend/dist", html=True), name="static")
 except RuntimeError:
     pass  # frontend not built yet – dev mode uses the Vite dev server

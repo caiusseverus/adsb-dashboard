@@ -7,6 +7,7 @@ GET /api/coverage/coastline           — coastlines + borders projected to bear
 """
 
 import asyncio
+import functools
 import json
 from pathlib import Path
 
@@ -54,6 +55,12 @@ def _project_coastline(range_nm: float) -> dict:
     return {"segments": segments}
 
 
+@functools.lru_cache(maxsize=8)
+def _coastline_body(receiver: tuple, range_nm: float) -> bytes:
+    """The finished response. It depends only on these arguments and takes seconds on a Pi."""
+    return orjson.dumps(_project_coastline(range_nm))
+
+
 # ── Airport helpers ──────────────────────────────────────────────────────────
 
 _AIRPORTS_PATH = Path(__file__).parent / "data" / "airports.json"
@@ -93,6 +100,15 @@ def _project_airports(range_nm: float, types: str) -> dict:
             "type":     ap["type"],
         })
     return {"airports": result}
+
+
+@functools.lru_cache(maxsize=16)
+def _airports_body(receiver: tuple, range_nm: float, types: str) -> bytes:
+    return orjson.dumps(_project_airports(range_nm, types))
+
+
+def _receiver() -> tuple:
+    return config.RECEIVER_LAT, config.RECEIVER_LON
 
 
 router = APIRouter(prefix="/api/coverage")
@@ -202,21 +218,23 @@ async def coverage_points(
 @router.get("/coastline")
 async def coverage_coastline(
     range_nm: float = Query(default=400, ge=100, le=1000),
-) -> dict:
+) -> Response:
     """Coastline + country borders projected to bearing/range from receiver.
     Returns {segments: [[bearing1, range1, bearing2, range2], ...]}
     Returns empty segments if receiver location is not configured or data file is missing."""
-    return await asyncio.to_thread(_project_coastline, range_nm)
+    body = await asyncio.to_thread(_coastline_body, _receiver(), range_nm)
+    return Response(body, media_type="application/json")
 
 
 @router.get("/airports")
 async def coverage_airports(
     range_nm: float = Query(default=400, ge=50,  le=1000),
     types:    str   = Query(default="large_airport"),
-) -> dict:
+) -> Response:
     """Airports projected to bearing/range from receiver.
     types: comma-separated — large_airport and/or medium_airport"""
-    return await asyncio.to_thread(_project_airports, range_nm, types)
+    body = await asyncio.to_thread(_airports_body, _receiver(), range_nm, types)
+    return Response(body, media_type="application/json")
 
 
 @router.get("/timelapse_hires")

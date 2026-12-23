@@ -130,7 +130,7 @@ async def trend(
 
 @router.get("/heatmap/options")
 async def heatmap_options() -> dict:
-    return await asyncio.to_thread(stats_db.query_heatmap_options)
+    return await asyncio.to_thread(stats_db.heatmap_options)
 
 
 @router.get("/heatmap/df")

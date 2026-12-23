@@ -23,6 +23,10 @@ log = logging.getLogger(__name__)
 _state = None
 _checker = None
 
+# The comparison is only for the page, so it runs while the page asks for it and for as long
+# afterwards as its history reaches back.
+_ACTIVE_S = 300
+
 
 class PositionQualityChecker:
     def __init__(self, state: Any):
@@ -31,6 +35,7 @@ class PositionQualityChecker:
         self._rows: dict[str, dict] = {}
         self._history: dict[str, deque] = {}
         self._last_update: float | None = None
+        self._requested: float | None = None  # monotonic time of the last page request
 
     def _read_readsb_json(self) -> dict[str, Any] | None:
         payload: bytes | None = None
@@ -104,6 +109,17 @@ class PositionQualityChecker:
             "updated_at": now,
         }
 
+    def request(self) -> None:
+        self._requested = time.monotonic()
+
+    def active(self) -> bool:
+        return self._requested is not None and time.monotonic() - self._requested < _ACTIVE_S
+
+    def clear(self) -> None:
+        """Forget the last comparison, so a page opened later never shows it as current."""
+        with self._lock:
+            self._rows, self._history, self._last_update = {}, {}, None
+
     def tick(self) -> None:
         readsb_payload = self._read_readsb_json()
         if readsb_payload is None:
@@ -176,8 +192,14 @@ class PositionQualityChecker:
 
 
 async def run_position_quality_checker(checker: PositionQualityChecker) -> None:
+    running = False
     while True:
-        await asyncio.to_thread(checker.tick)
+        if checker.active():
+            running = True
+            await asyncio.to_thread(checker.tick)
+        elif running:
+            running = False
+            checker.clear()
         await asyncio.sleep(1)
 
 
@@ -185,6 +207,7 @@ async def run_position_quality_checker(checker: PositionQualityChecker) -> None:
 async def list_position_quality() -> dict[str, Any]:
     if _checker is None:
         return {"updated_at": None, "aircraft": []}
+    _checker.request()
     return await asyncio.to_thread(_checker.list_rows)
 
 
@@ -192,6 +215,7 @@ async def list_position_quality() -> dict[str, Any]:
 async def position_quality_detail(icao: str) -> dict[str, Any]:
     if _checker is None:
         raise HTTPException(status_code=503, detail="position quality checker unavailable")
+    _checker.request()
     try:
         return await asyncio.to_thread(_checker.detail, icao)
     except KeyError:
