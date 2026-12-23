@@ -306,3 +306,23 @@
 .ackDesc {
   color: #8b949e;
 }
+
+.useBtn {
+  margin-left: .5rem;
+  padding: .1rem .45rem;
+  color: #79c0ff;
+  font: inherit;
+  font-size: .72rem;
+  background: transparent;
+  border: 1px solid #30363d;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.useBtn:hover:enabled { border-color: #388bfd; }
+.useBtn:disabled { opacity: .5; cursor: default; }
+
+.progressNote {
+  margin: 0;
+  font-size: .85rem;
+  color: #a5b1be;
+}

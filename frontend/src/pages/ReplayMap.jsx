@@ -124,7 +124,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       onSelectIcao={icao => setSelected(icao === selected ? null : icao)} />
       : <div className={styles.mapWrap} ref={mount} />}
     <div className={styles.toolbar}>
-      {!sky && !receiver ? 'Replay requires configured receiver coordinates.' : runs === null ? 'Loading tracks…'
+      {!sky && !receiver ? 'Waiting for the receiver location…' : runs === null ? 'Loading tracks…'
         : runs === false ? <button className={styles.btn} onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
         : !runs.length ? 'No usable recorded tracks in this window.'
         : sky ? 'Recorded positions · Interpolated between fixes · Click an aircraft to highlight its pass'

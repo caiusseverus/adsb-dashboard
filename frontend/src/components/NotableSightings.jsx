@@ -15,8 +15,10 @@ const FLAGS = {
   new: 'First ever', returning: 'Returning', visited: 'Recorded visits',
   interesting: 'Interesting', rare: 'Rare', unique_sighting: 'Seen once',
   military: 'Military', foreign_military: 'Foreign military', home_military: 'Home military',
-  unknown_military: 'Unknown military origin', registered: 'Registered', unregistered: 'Unregistered',
+  unknown_military: 'Military, country unknown', registered: 'Registered', unregistered: 'Unregistered',
 }
+// These need the home country.
+const ORIGIN_FLAGS = new Set(['foreign_military', 'home_military', 'unknown_military'])
 const TIMEFRAMES = [[1, '24h'], [7, '7d'], [30, '30d'], [90, '90d'], [null, 'All time']]
 const COLUMNS = {
   icao: 'ICAO', registration: 'Reg', type_code: 'Type', operator: 'Operator / owner',
@@ -242,7 +244,9 @@ export default function NotableSightings({
       </header>
       <div className={s.controls}>
         <select aria-label="Aircraft filter" value={flag} onChange={e => update({ flag: e.target.value })}>
-          {Object.entries(FLAGS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+          {Object.entries(FLAGS)
+            .filter(([key]) => key === flag || !options || options.home_country || !ORIGIN_FLAGS.has(key))
+            .map(([key, label]) => <option value={key} key={key}>{label}</option>)}
         </select>
         <input type="search" value={search} maxLength={150} placeholder="ICAO, registration or operator"
           aria-label="Search ICAO, registration or operator" onChange={e => update({ search: e.target.value })} />
@@ -274,8 +278,9 @@ export default function NotableSightings({
             Interesting types come from a curated list.
             {options && ' Rare types have fewer than ' + options.rare_threshold + ' aircraft in the registry.'}
             {' '}Seen once means one lifetime session in the aircraft registry. A gap over one hour between sightings starts a new session.</p>
-          <p>Military origin compares the aircraft country with the configured home country
-            {options?.home_country && ' (' + options.home_country + ')'}. If either is missing, the origin is unknown.</p>
+          {options && <p>{options.home_country
+            ? 'Home military aircraft are registered in ' + options.home_country + ', and foreign ones elsewhere. Plain Military means the aircraft’s country is not known.'
+            : 'Set your home country to tell home and foreign military apart.'}</p>}
           <p>The receiver records a visit when a track ends. One session can include several visits. Returning means a gap over one hour between the latest two recorded visits. Sort Gap to find the longest absences before the latest visit.
             Expand a row for all recorded visits. Select the ICAO to open aircraft details. Use the star to manage your watchlist.</p>
         </details>

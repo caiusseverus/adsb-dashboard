@@ -59,18 +59,15 @@
   min-width: 0;
   flex: 1;
   min-height: 0;
+  /* Keeps Leaflet's own z-indexes below the aircraft panel. */
+  isolation: isolate;
 }
 
-.drawerSpacer {
-  width: 500px;
-  flex-shrink: 0;
-}
+.map { height: 100%; }
 
-@media (max-width: 600px) {
-  .drawerSpacer {
-    display: none;
-  }
-}
+.mapOld { composes: mapWrap; }
+.mapOld :global(.leaflet-marker-pane),
+.mapOld :global(.leaflet-tooltip-pane) { opacity: 0.45; }
 
 /* Override Leaflet's default font/attribution colour for dark theme */
 .mapWrap :global(.leaflet-control-attribution) {

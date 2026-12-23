@@ -2087,7 +2087,12 @@ async def lifespan(app: FastAPI):
             _aircraft_locator.stop()
 
 
-app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan)
+def _docs_urls(debug_tools: bool) -> dict:
+    """The API docs list every route, so they are served only with the developer tools."""
+    return {} if debug_tools else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan, **_docs_urls(config.DEBUG_TOOLS))
 tracks_module._track_store = track_store
 app.include_router(tracks_router)
 app.include_router(history_router)
@@ -2105,10 +2110,12 @@ app.add_api_route("/api/events/summary", event_recorder.summary, methods=["GET"]
 app.include_router(status_router)
 app.include_router(notify_settings_router)
 app.include_router(cast_router)
-app.include_router(debug_router)
 position_quality_module._state = state
 position_quality_module._checker = PositionQualityChecker(state)
-app.include_router(position_quality_router)
+if config.DEBUG_TOOLS:
+    app.include_router(debug_router)
+    app.include_router(position_quality_router)
+    log.warning("Developer tools are on (DEBUG_TOOLS): anyone who can open the dashboard can use them")
 app.include_router(health_router)
 timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
@@ -2125,13 +2132,12 @@ radar_api.register_radar_core_stats_provider(
 )
 app.include_router(radar_api.router)
 app.include_router(locate_router)
-if config.DEBUG_ENRICHMENT:
-    log.info("Debug router mounted (DEBUG_ENRICHMENT=%s)", config.DEBUG_ENRICHMENT)
 
 # Security note: no authentication is enforced on any endpoint.
 # This is intentional for a LAN-only deployment (behind a home router/firewall).
 # If this service is ever exposed to the internet, add token auth or an API key
-# before all destructive endpoints (debug overrides, cast rules, history cleanup).
+# before all destructive endpoints (cast rules, history cleanup, and debug overrides
+# when DEBUG_TOOLS is on).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,

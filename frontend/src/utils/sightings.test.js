@@ -17,7 +17,7 @@ test('Fleet civil handoff preserves zero and supports all time and empty type', 
 test('Seen once follows lifetime sessions even when an older flag disagrees', () => {
   assert.deepEqual(sightingBadges({ first_seen_flag: 1, sighting_count: 2 }), [])
   const aircraft = { military: 1, military_origin: 'unknown', sighting_count: 1 }
-  assert.deepEqual(sightingBadges(aircraft).map(([label]) => label), ['Unknown military', 'Seen once'])
+  assert.deepEqual(sightingBadges(aircraft).map(([label]) => label), ['Military', 'Seen once'])
 })
 
 test('CSV escapes spreadsheet syntax and covers the entire filtered result', () => {

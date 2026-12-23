@@ -136,6 +136,9 @@ NOTIFY_MILITARY:     bool = _bool("NOTIFY_MILITARY",     False)
 NOTIFY_INTERESTING:  bool = _bool("NOTIFY_INTERESTING",  False)
 
 DEBUG_LOG: bool = _bool("DEBUG_LOG", False)  # set true to enable verbose logging
+# Developer tools: their routes, the API docs and their panels in the UI. A server setting, not one
+# in the UI: the dashboard has no login, so anyone on the network could switch it on there.
+DEBUG_TOOLS: bool = _bool("DEBUG_TOOLS", False)
 
 # ---------------------------------------------------------------------------
 # SQLite / Pi tuning

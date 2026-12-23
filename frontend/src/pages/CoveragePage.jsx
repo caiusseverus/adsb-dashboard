@@ -11,6 +11,7 @@ import CoverageAnalysis from '../components/CoverageAnalysis'
 import useCoverageScene from '../hooks/useCoverageScene'
 import { cellKey, groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames } from '../utils/coverageTracks'
 import { fadingLines } from '../utils/fadingLines'
+import { responseError } from '../utils/serverError'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
@@ -767,7 +768,15 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     const camera = new THREE.PerspectiveCamera(50, W / H, 0.1, 5000)
     camera.position.set(0, 90, 260)
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true })
+    let renderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true })
+    } catch (error) {
+      // Nothing on this page works without it. The page's ErrorBoundary shows this message.
+      error.userMessage = '3D Coverage needs WebGL, which is missing or turned off in this browser. '
+        + 'Turn on hardware acceleration in the browser settings, then reload.'
+      throw error
+    }
     renderer.setPixelRatio(window.devicePixelRatio)
     renderer.setSize(W, H)
     container.appendChild(renderer.domElement)
@@ -1438,10 +1447,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     async function readWindow(offset) {
       params.set('offset_days', offset)
       const response = await fetch('/api/coverage/points?' + params, {signal})
-      if (!response.ok) {
-        const detail = (await response.json().catch(() => ({}))).detail
-        throw new Error(typeof detail === 'string' ? detail : 'Coverage request failed (' + response.status + ')')
-      }
+      if (!response.ok) throw new Error(await responseError(response))
       return response.json()
     }
     setLoadingPhase('fetching')

@@ -19,8 +19,9 @@ export function sightingsQuery(filters) {
 export function sightingBadges(ac) {
   const flags = []
   if (ac.military) {
-    const origin = { foreign: 'Foreign', home: 'Home' }[ac.military_origin] || 'Unknown'
-    flags.push([origin + ' military', '#ff938c'])
+    // Without a country for the aircraft or for home, plain Military says all that is known.
+    const label = { foreign: 'Foreign military', home: 'Home military' }[ac.military_origin] || 'Military'
+    flags.push([label, '#ff938c'])
   }
   if (ac.interesting) flags.push(['Interesting', '#f6c369'])
   if (ac.rare) flags.push(['Rare', '#cea6ff'])

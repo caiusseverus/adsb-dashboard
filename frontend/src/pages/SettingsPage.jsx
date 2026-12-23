@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import styles from './SettingsPage.module.css'
 import { fmtBytes } from '../utils/format'
 import { useReloadableFetch } from '../utils/useFetch'
+import { responseError } from '../utils/serverError'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -316,12 +317,12 @@ function BackupSection() {
     setRunning(true); setMsg(null)
     try {
       const r = await fetch(`${API_BASE}/api/notify/backup`, { method: 'POST' })
-      const d = await r.json()
       if (r.ok) {
+        const d = await r.json()
         setMsg({ ok: true, text: `Backup written: ${d.path}` })
         loadFiles()
       } else {
-        setMsg({ ok: false, text: d.detail ?? 'Backup failed' })
+        setMsg({ ok: false, text: await responseError(r) })
       }
     } catch (e) {
       setMsg({ ok: false, text: String(e) })
@@ -505,8 +506,7 @@ function CastRulesManager({ inputSt, selectSt }) {
         }),
       })
       if (!r.ok) {
-        const d = await r.json().catch(() => ({}))
-        setRulesErr(d.detail || `Error ${r.status}`)
+        setRulesErr(await responseError(r))
       } else {
         setNewRule({ match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' })
         loadRules()
@@ -655,8 +655,7 @@ function CastSection() {
         }),
       })
       if (!r.ok) {
-        const d = await r.json().catch(() => ({}))
-        setCfgMsg({ ok: false, text: d.detail || `Error ${r.status}` })
+        setCfgMsg({ ok: false, text: await responseError(r) })
       } else {
         setCfgMsg({ ok: true, text: 'Saved' })
         setTimeout(() => setCfgMsg(null), 2000)

@@ -28,8 +28,8 @@ const Trend = memo(function Trend({ points, metric }) {
 function Summary({ r, reference, connected, snapshot }) {
   const age = r.last_message_age_s
   const stale = !connected || age == null || age > 10
-  const state = !connected ? 'Dashboard disconnected' : !r.mode ? 'Awaiting telemetry'
-    : age == null ? 'Waiting for data' : stale ? 'Feed silent' : 'Receiving'
+  const state = !connected ? 'Cannot reach the dashboard server' : !r.mode ? 'Waiting for data'
+    : age == null ? 'No receiver data' : stale ? 'Receiver silent' : 'Receiving'
   const rate = r.local_input != null && r.window_s ? r.local_input / r.window_s : null
   const values = {
     msgs: rate, aircraft: r.tracked ?? snapshot?.aircraft_count,
@@ -74,7 +74,7 @@ function Facts({ entries }) {
   return <dl className={s.facts}>{entries.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
 }
 
-function Health({ r }) {
+function Health({ r, connected }) {
   const stats = r.stats?.age_s > 120 ? {} : r.stats || {}
   const rate = n => n != null && r.window_s ? fmt(n / r.window_s, 1, '/s') : '—'
   const fresh = r.fresh_adsb + r.fresh_mlat
@@ -90,7 +90,8 @@ function Health({ r }) {
         ['Noise floor', signal(stats.noise_dbfs)], ['Airspy SNR', fmt(stats.airspy_snr?.median, 1, ' dB')],
         ['Gain', fmt(stats.gain_db ?? stats.airspy_gain, 1)], ['SDR blocks dropped', fmt(stats.blocks_dropped)],
       ]}/>
-      <p>{!r.stats_enabled ? 'Hardware statistics disabled. Enable READSB_STATS_ENABLED with a stats source.'
+      <p>{!connected ? 'Cannot reach the dashboard server' : !r.mode ? 'Waiting for data'
+        : !r.stats_enabled ? 'Hardware statistics disabled. Enable READSB_STATS_ENABLED with a stats source.'
         : r.stats?.age_s > 120 ? 'Hardware sample stale · ' + seconds(r.stats.age_s) : stats.age_s == null ? 'Waiting for receiver statistics' : 'Hardware sample age ' + seconds(stats.age_s)}</p>
     </Panel>
     <Panel title="Decoder & transport" subtitle="Local rates exclude network and forwarded frames">
@@ -138,7 +139,7 @@ export default function ReceiverDashboard({ snapshot, connected, onSelectIcao })
   return <main className={s.main}>
     <Guard name="receiver summary"><Summary r={r} connected={connected} snapshot={snapshot} reference={reference} /></Guard>
     <Guard name="activity raster"><ReceiverRaster /></Guard>
-    <Guard name="receiver diagnostics"><Health r={r} /></Guard>
+    <Guard name="receiver diagnostics"><Health r={r} connected={connected} /></Guard>
     <History />
     <Deferred>
       <Guard name="directional coverage"><Coverage /></Guard>

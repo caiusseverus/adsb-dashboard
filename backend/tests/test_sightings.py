@@ -66,6 +66,7 @@ def test_military_unknown_and_fallback_operator(registry, monkeypatch):
     monkeypatch.setattr(config, "HOME_COUNTRY", "")
     assert len(aircraft(registry, "unknown_military")) == 3
     assert aircraft(registry, "home_military") == []
+    assert registry.query_fleet_summary()["foreign_military"] is None
 
 
 def test_summary_drilldowns_and_periods(registry):

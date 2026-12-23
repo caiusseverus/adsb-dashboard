@@ -31,7 +31,7 @@ const WHY = {
 
 const UNAVAILABLE = {
   not_configured: 'Aircraft location is off. Set LOCALISE_OBSERVATION_SOCKET in backend/.env and restart the backend to turn it on.',
-  no_receiver_position: 'Aircraft location needs RECEIVER_LAT and RECEIVER_LON in backend/.env.',
+  no_receiver_position: 'Set your receiver location to locate aircraft.',
   no_radar_worker: 'Aircraft location needs the radar worker, which is not running.',
 }
 

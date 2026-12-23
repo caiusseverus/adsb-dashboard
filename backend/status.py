@@ -2,7 +2,7 @@
 Status API — database size, table row counts, retention info, Pi health.
 
 Endpoints:
-  GET /api/status        — fast: config, Pi health, notification prefs (no table scans)
+  GET /api/status        — fast: settings the pages need; Pi health and internals with DEBUG_TOOLS
   GET /api/status/tables — per-table row counts, sizes, and backup info
   GET /api/status/backup — backup configuration and files
 """
@@ -17,6 +17,7 @@ import aircraft_state
 import config as _config
 import hires_buffer
 import memory_policy
+import terrain
 from db import stats_db
 
 # Callable registered by main.py at startup to avoid a circular import.
@@ -91,19 +92,19 @@ def _pi_health() -> dict:
     return result
 
 
-@router.get("")
-async def get_status() -> dict:
-    """Fast — config, Pi health, notification prefs, memory pressure. No table scans."""
-    pi_health, notifications, mem_status, hires_stats = await asyncio.gather(
+# What the Radar page reads: whether radar is on, and lost events.
+_RADAR_CORE_PUBLIC = ("available", "unavailable_reason", "event_losses")
+
+
+async def _internals(runtime: dict) -> dict:
+    """Paths, process details and queue figures, for developers only."""
+    pi_health, mem_status, hires_stats = await asyncio.gather(
         asyncio.to_thread(_pi_health),
-        asyncio.to_thread(stats_db.query_status_notifications),
         asyncio.to_thread(memory_policy.get_status),
         asyncio.to_thread(hires_buffer.stats),
     )
-    runtime = await asyncio.to_thread(_runtime_stats_fn) if _runtime_stats_fn else {}
     return {
         "config": {
-            "runtime_git_sha":            RUNTIME_GIT_SHA,
             "RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED": _config.RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED,
             "RADAR_SYNC_RESIDUAL_REPLAY_ENABLED": _config.RADAR_SYNC_RESIDUAL_REPLAY_ENABLED,
             "RADAR_SYNC_EVENT_HISTORY_ENABLED": _config.RADAR_SYNC_EVENT_HISTORY_ENABLED,
@@ -111,19 +112,7 @@ async def get_status() -> dict:
             "RADAR_CORE_MANAGED": _config.RADAR_CORE_MANAGED,
             "RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED": _config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED,
             "RADAR_CORE_PROFILE_METRICS_ENABLED": _config.RADAR_CORE_PROFILE_METRICS_ENABLED,
-            "minute_stats_retention_days": _config.MINUTE_STATS_RETENTION_DAYS,
-            "daily_aircraft_seen_retention_days": _config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS,
-            "coverage_retention_days":     90,
-            "acas_retention_days":         90,
-            "ghost_filter_msgs":           _config.GHOST_FILTER_MSGS,
-            "rare_threshold":              _config.RARE_THRESHOLD,
-            "receiver_lat":                _config.RECEIVER_LAT,
-            "receiver_lon":                _config.RECEIVER_LON,
-            "debug":                       _config.DEBUG_LOG,
-            # None when readsb does the decoding.
-            "native_decoder":              None if _config.INGEST_MODE == "readsb" else aircraft_state._NATIVE_DECODE,
             "native_decoder_error":        aircraft_state._NATIVE_DECODE_ERROR,
-            "terrain_enabled":             _config.TERRAIN_ENABLED,
             "radar_core_enabled":          _config.RADAR_CORE_ENABLED,
             "radar_core_frame_owner":      "go",
             "radar_core_managed":          _config.RADAR_CORE_MANAGED,
@@ -131,7 +120,6 @@ async def get_status() -> dict:
             "radar_core_binary":           _config.RADAR_CORE_BINARY,
         },
         "pi_health":       pi_health,
-        "notifications":   notifications,
         "memory_pressure": mem_status,
         "hires_buffer":    hires_stats,
         "ws_clients":      runtime.get("ws_clients", 0),
@@ -151,7 +139,6 @@ async def get_status() -> dict:
         },
         # Minute writer: failing steps are retried every 60 s; see main._DbWriterHealth.
         "db_writer": runtime.get("db_writer", {}),
-        "radar_core": runtime.get("radar_core", {}),
         "runtime": {
             "radar_core_pid": runtime.get("radar_core", {}).get("radar_core_pid"),
             "radar_core_running": runtime.get("radar_core", {}).get("radar_core_running"),
@@ -161,6 +148,7 @@ async def get_status() -> dict:
             "radar_core_connected": runtime.get("radar_core", {}).get("radar_core_connected"),
             "radar_core_last_error": runtime.get("radar_core", {}).get("radar_core_last_error"),
         },
+        "radar_core": runtime.get("radar_core", {}),
         "in_memory_state": {
             "aircraft_state": runtime.get("aircraft_state", {}),
             "cast":           runtime.get("cast", {}),
@@ -168,6 +156,43 @@ async def get_status() -> dict:
             "radar_state":    runtime.get("radar_state", {}),
         },
     }
+
+
+@router.get("")
+async def get_status() -> dict:
+    """Fast — what the pages need. No table scans. The internals are added with DEBUG_TOOLS."""
+    notifications = await asyncio.to_thread(stats_db.query_status_notifications)
+    runtime = await asyncio.to_thread(_runtime_stats_fn) if _runtime_stats_fn else {}
+    radar_core = runtime.get("radar_core", {})
+    payload = {
+        "config": {
+            "runtime_git_sha":            RUNTIME_GIT_SHA,
+            "minute_stats_retention_days": _config.MINUTE_STATS_RETENTION_DAYS,
+            "daily_aircraft_seen_retention_days": _config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS,
+            "coverage_retention_days":     90,
+            "acas_retention_days":         90,
+            "ghost_filter_msgs":           _config.GHOST_FILTER_MSGS,
+            "rare_threshold":              _config.RARE_THRESHOLD,
+            "receiver_lat":                _config.RECEIVER_LAT,
+            "receiver_lon":                _config.RECEIVER_LON,
+            "home_country":                _config.HOME_COUNTRY.strip() or None,
+            "debug":                       _config.DEBUG_TOOLS,
+            # Where messages come from. None when readsb does the decoding.
+            "receiver_source":             None if _config.INGEST_MODE == "readsb" else f"{_config.BEAST_HOST}:{_config.BEAST_PORT}",
+            # None when readsb does the decoding.
+            "native_decoder":              None if _config.INGEST_MODE == "readsb" else aircraft_state._NATIVE_DECODE,
+            "terrain_enabled":             _config.TERRAIN_ENABLED,
+        },
+        "notifications": notifications,
+        # Set only while the terrain grid is built, which first downloads its tiles.
+        "terrain_progress": terrain.progress,
+        "radar_core": {key: radar_core[key] for key in _RADAR_CORE_PUBLIC if key in radar_core},
+    }
+    if _config.DEBUG_TOOLS:
+        internals = await _internals(runtime)
+        payload["config"].update(internals.pop("config"))
+        payload.update(internals)
+    return payload
 
 
 @router.get("/tables")
