@@ -10,12 +10,15 @@ radars was pointing at the place; enough of them agreeing from enough radars can
 
 Every answer says how far wrong it is likely to be instead of passing or failing. No radar is treated
 specially, and a measurement that disagrees with the rest loses its weight whoever it came from.
+
+A place found before (Earlier) can stand in for what the last WINDOW_US lacks: follow() takes it as one more
+measurement, carry() moves it on with nothing new.
 """
 from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 
 import numpy as np
@@ -50,6 +53,11 @@ HINT_TURNS, HINT_SHARE = 5, 0.4              # hints that must agree, and their 
 HINT_SITES = 5                               # and from this many places, unless there is a range as well
 HINT_LEAD, HINT_PLACES = 2, 4                # and by how many hints they must beat a place elsewhere
 FASTEST_M_S = 400.0
+# Earlier places. True tracks carried straight on for 30, 60 and 120 s were 0.3, 1.3 and 5 km off at 90 %: as if
+# speeding up, or turning, this much all the time.
+TURN_KM_S2 = 0.33e-3
+DOUBT = 2.0               # how much more to doubt an earlier place (variance): a radar's errors last, so it shares some
+AGREE_SQ = 9.0            # two places agree within three of their joint spreads
 _STEP = np.array([1e-3, 1e-3, 1e-5, 1e-5, 1e-3])
 
 
@@ -95,6 +103,46 @@ class Fix:
     range_radars: int = 0
     bearing_radars: int = 0
     evidence: list[dict] = field(default_factory=list)
+    basis: str = "measured"        # or followed, with an earlier place, or carried on from one
+    carried_s: float | None = None
+    spread: np.ndarray | None = field(default=None, repr=False, compare=False)  # covariance of east, north km and km/s
+
+
+@dataclass(frozen=True, slots=True)
+class Earlier:
+    """A place found before, to go on from."""
+    us: float
+    lat: float
+    lon: float
+    east: float               # km/s
+    north: float
+    spread: np.ndarray
+    confirmed: bool = False   # good, or an independent place agreed: only then may others build on it
+    radars: frozenset = frozenset()
+
+    @classmethod
+    def of(cls, fix: Fix, confirmed: bool, radars=frozenset()) -> Earlier:
+        return cls(fix.us, fix.lat, fix.lon, fix.east_m_s / 1000, fix.north_m_s / 1000, fix.spread, confirmed, radars)
+
+    def at(self, us: float) -> Earlier:
+        """Where it would be by then, and how far that is to be trusted."""
+        s = (us - self.us) / 1e6
+        move, turn = np.eye(4), np.zeros((4, 4))
+        for i in (0, 1):
+            move[i, i + 2] = s
+            gain = np.zeros(4)
+            gain[[i, i + 2]] = TURN_KM_S2 * s * s / 2, TURN_KM_S2 * s
+            turn += np.outer(gain, gain)
+        lat = self.lat + self.north * s / KM_PER_DEG
+        lon = float(wrap(self.lon + self.east * s / (KM_PER_DEG * math.cos(math.radians(self.lat)))))
+        spread = move @ (DOUBT * self.spread) @ move.T + turn + 1e-10 * np.eye(4)
+        return replace(self, us=us, lat=lat, lon=lon, spread=spread)
+
+    def agrees(self, fix: Fix) -> bool:
+        """Whether a place found without this one is where this one leads."""
+        here = self.at(fix.us)
+        off = np.array([wrap(fix.lon - here.lon) * math.cos(math.radians(fix.lat)), fix.lat - here.lat]) * KM_PER_DEG
+        return bool(off @ np.linalg.solve(here.spread[:2, :2] + fix.spread[:2, :2], off) < AGREE_SQ)
 
 
 def _travel(lat, lon, deg, km):
@@ -214,6 +262,43 @@ def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float 
     return best
 
 
+def follow(bearings, paths, radars, receiver, earlier: Earlier, height_km: float | None = None, hints=()) -> Fix:
+    """The place with an earlier one as one more measurement: one radar turn is then enough.
+
+    Only what was measured after the earlier place counts, so nothing is used twice.
+    """
+    bearings, paths, hints = ([m for m in kind if m.us > earlier.us] for kind in (bearings, paths, hints))
+    fix = _solve(bearings, paths, radars, receiver, height_km, earlier=earlier)
+    if fix.lat is None:
+        return fix
+    hints = [h for h in _new_hints(hints, bearings, paths, radars) if 0 <= fix.us - h.us <= WINDOW_US]
+    if hints:
+        better = _with_hints(fix, hints, bearings, paths, radars, receiver, height_km, earlier=earlier)
+        if better is not None and better.lat is not None:
+            fix = better
+    fix.basis = "followed"
+    return fix
+
+
+def carry(earlier: Earlier, us: float) -> Fix | None:
+    """The earlier place moved on with nothing new, or None once that says too little."""
+    here = earlier.at(us)
+    minor, major, deg = _ellipse(here.spread)
+    if major > ROUGH_KM:
+        return None
+    return Fix("rough", us=us, lat=here.lat, lon=here.lon, east_m_s=here.east * 1000, north_m_s=here.north * 1000,
+               error_km=major, minor_km=minor, major_deg=deg, basis="carried", carried_s=(us - earlier.us) / 1e6)
+
+
+def _ellipse(spread):
+    """Half-width, half-length in km, and which way it is long, of a place's spread."""
+    sizes, axes = np.linalg.eigh(spread[:2, :2])
+    if not np.isfinite(sizes).all() or sizes[0] <= 0:
+        raise np.linalg.LinAlgError("unbounded")
+    minor, major = map(float, np.sqrt(sizes))
+    return minor, major, math.degrees(math.atan2(axes[0, 1], axes[1, 1])) % 180
+
+
 def _new_hints(hints, bearings, paths, radars):
     """The hints of turns nothing else was measured in, one per code and turn."""
     known = defaultdict(list)
@@ -231,7 +316,7 @@ def _new_hints(hints, bearings, paths, radars):
     return out
 
 
-def _with_hints(fix, hints, bearings, paths, radars, receiver, height_km, reach=None):
+def _with_hints(fix, hints, bearings, paths, radars, receiver, height_km, reach=None, earlier=None):
     """Solve again from fix, with each hint that has a radar pointing within reach of it. None if no hint has."""
     per_lon = KM_PER_DEG * math.cos(math.radians(fix.lat))
     rows = [(n, h.us, i, deg) for n, h in enumerate(hints) for i, deg in h.options]
@@ -247,7 +332,7 @@ def _with_hints(fix, hints, bearings, paths, radars, receiver, height_km, reach=
     chosen = [bearing for _, bearing in nearest.values()]
     if not chosen:
         return None
-    return _solve([*bearings, *chosen], paths, radars, receiver, height_km, (fix.lat, fix.lon))
+    return _solve([*bearings, *chosen], paths, radars, receiver, height_km, (fix.lat, fix.lon), earlier)
 
 
 def _hint_turns(fix):
@@ -296,8 +381,8 @@ def _proposals(bearings, paths, hints, radars, receiver):
     return out
 
 
-def _solve(bearings, paths, radars, receiver, height_km, start=None) -> Fix:
-    """start: the place to refine, instead of looking for one."""
+def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Earlier | None = None) -> Fix:
+    """start: the place to refine, instead of looking for one. earlier: a place from before all of these."""
     bearings = [b for b in bearings if b.radar_id in radars]
     paths = [p for p in paths if p.radar_id in radars]
     if not bearings and not paths:
@@ -323,6 +408,10 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None) -> Fix:
             place = _crossing(radars[a.radar_id], a.deg, radars[b.radar_id], b.deg)
             if place is not None:
                 seeds.append(place)
+    if earlier is not None:
+        earlier = earlier.at(newest)
+        whiten = np.linalg.cholesky(np.linalg.inv(earlier.spread))
+        seeds.append((earlier.lat, earlier.lon))
     if not seeds:
         reason = "one_radar" if len(latest) == 1 else "no_crossing"
         return Fix("direction", reason, us=newest, bearing_radars=len(latest),
@@ -355,11 +444,19 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None) -> Fix:
 
     height_spread = HEIGHT_KNOWN_KM if known else HEIGHT_SPREAD_KM
 
+    def usual(x, at):
+        """What is known before measuring: the usual speeds, or where the earlier place leads."""
+        if earlier is None:
+            return np.stack([x[2] / SPEED_KM_S, x[3] / SPEED_KM_S], -1)
+        per_lon = KM_PER_DEG * math.cos(math.radians(at[0]))
+        return np.stack([x[0] - wrap(earlier.lon - at[1]) * per_lon, x[1] - (earlier.lat - at[0]) * KM_PER_DEG,
+                         x[2] - earlier.east, x[3] - earlier.north], -1) @ whiten
+
     def residuals(x, at):
         b, p = misses(x, at)
+        known_before = np.concatenate([usual(x, at), (x[4] / height_spread)[..., None]], -1)
         return np.concatenate([b / usual_b, p / usual_p if paths else p,
-                               np.stack([x[2] / SPEED_KM_S, x[3] / SPEED_KM_S, x[4] / height_spread], -1)
-                               .reshape(*b.shape[:-1], 3)], -1)
+                               known_before.reshape(*b.shape[:-1], known_before.shape[-1])], -1)
 
     def slopes(x, at):
         tries = (x[:, None] + np.diag(_STEP))[..., None]
@@ -408,23 +505,19 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None) -> Fix:
         return result
 
     agree = sum(ok for _, ok, _ in turns)
-    if agree + hint_turns < MIN_TURNS:
+    if agree + hint_turns < (MIN_TURNS if earlier is None else 1):
         return refuse("too_few_turns")
-    if agree < MIN_AGREE * len(turns) or (not ranges and len(pointing) < 2):
+    if agree < MIN_AGREE * len(turns) or (earlier is None and not ranges and len(pointing) < 2):
         return refuse("measurements_disagree")
     if _apart((lat, lon), receiver) > MAX_RANGE_KM:
         return refuse("out_of_range")
     if any(c - cost < RIVAL_COST and _apart(_place(a, f.x), (lat, lon)) > RIVAL_KM for c, a, f in fits[1:]):
         return refuse("two_places_fit")
     try:
-        spread = np.linalg.inv(fit.jac.T @ fit.jac)[:2, :2]
-        sizes, axes = np.linalg.eigh(spread)
+        result.spread = np.linalg.inv(fit.jac.T @ fit.jac)[:4, :4]
+        result.minor_km, result.error_km, result.major_deg = _ellipse(result.spread)
     except np.linalg.LinAlgError:
         return refuse("unbounded")
-    if not np.isfinite(sizes).all() or sizes[0] <= 0:
-        return refuse("unbounded")
-    result.minor_km, result.error_km = map(float, np.sqrt(sizes))
-    result.major_deg = math.degrees(math.atan2(axes[0, 1], axes[1, 1])) % 180
     if result.error_km > ROUGH_KM:
         return refuse("too_uncertain")
     if len(ranges) >= 2 and result.error_km <= GOOD_KM:

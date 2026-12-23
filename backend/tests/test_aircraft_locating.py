@@ -6,7 +6,7 @@ import pytest
 
 from radar.aircraft_ranging import (C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
                                     path_lengths)
-from radar.aircraft_solver import Bearing, Hint, Radar, solve
+from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, carry, follow, solve
 from radar.localise_observations import Beam
 
 RX = (51.5, 0.2)
@@ -165,6 +165,51 @@ def test_only_the_latest_window_counts():
     b, p = sky(turns=2)
     old = [Bearing(-60e6, 2, 10.0)]
     assert len(solve(b + old, p, RADARS, RX, HEIGHT).evidence) == len(b) + len(p)
+
+
+def later(us, ids=(2,), paths=False):
+    """One turn of each radar, long after sky()."""
+    b, p = [], []
+    for i in ids:
+        at, t = moving(us - i * 1e5), us - i * 1e5
+        b.append(Bearing(t, i, bearing(RADARS[i], *at)))
+        if paths:
+            p.append(Path(t, i, path_km(RADARS[i], *at), b[-1].deg, 1))
+    return b, p
+
+
+def test_with_an_earlier_place_one_radar_turn_is_enough():
+    earlier = Earlier.of(solve(*sky(), RADARS, RX, HEIGHT), True)
+    b, p = later(90e6)
+    assert solve(b, p, RADARS, RX, HEIGHT).lat is None
+    fix = follow(b, p, RADARS, RX, earlier, HEIGHT)
+    alone = carry(earlier, fix.us)
+    assert fix.basis == "followed" and apart_km(fix, *moving(fix.us)) < min(1.5, fix.error_km)
+    assert fix.minor_km < alone.minor_km
+
+
+def test_follow_uses_nothing_from_before_the_earlier_place():
+    b, p = sky()
+    earlier = Earlier.of(solve(b, p, RADARS, RX, HEIGHT), True)
+    assert follow(b, p, RADARS, RX, earlier, HEIGHT).reason == "no_measurement"
+
+
+def test_measurements_beat_an_earlier_place_that_is_wrong():
+    b, p = sky(ids=(1, 2))
+    wrong = Earlier(-10e6, 52.6, 1.4, 0.0, 0.0, np.diag([0.1, 0.1, 1e-3, 1e-3]), True)
+    fix = follow(b, p, RADARS, RX, wrong, HEIGHT)
+    assert fix.lat is None or apart_km(fix, *moving(fix.us)) < 1
+    assert not wrong.agrees(solve(b, p, RADARS, RX, HEIGHT))
+
+
+def test_a_carried_place_is_less_sure_the_longer_it_is_carried():
+    earlier = Earlier.of(solve(*sky(), RADARS, RX, HEIGHT), True)
+    fixes = [carry(earlier, earlier.us + s * 1e6) for s in (10, 30, 60, 120)]
+    errors = [f.error_km for f in fixes]
+    assert errors == sorted(errors) and errors[0] < 1 < errors[-1]
+    assert all(f.grade == "rough" and f.basis == "carried" and f.range_radars == 0 for f in fixes)
+    assert fixes[2].carried_s == 60 and apart_km(fixes[2], *moving(fixes[2].us)) < errors[2]
+    assert carry(earlier, earlier.us + 600e6) is None
 
 
 def beam(radar_id, at_us=0.0, deg=0.0, code=7, period=4.0):
