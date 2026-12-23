@@ -66,6 +66,7 @@ class RadarCoreWorker:
         startup_timeout_s: float = 15.0,
         debug_logging: bool = False,
         env_debug_flag: bool = False,
+        observation_socket: str = "",
         clock=time.monotonic,
     ) -> None:
         self._binary_path = binary_path
@@ -74,6 +75,7 @@ class RadarCoreWorker:
         self._startup_timeout_s = float(startup_timeout_s)
         self._debug_logging = bool(debug_logging)
         self._env_debug_flag = bool(env_debug_flag)
+        self._observation_socket = observation_socket
 
         self._process: subprocess.Popen | None = None
         self._started_by_backend = False
@@ -332,6 +334,8 @@ class RadarCoreWorker:
 
         env = os.environ.copy()
         env["RADAR_CORE_DEBUG"] = "1" if self._env_debug_flag else "0"
+        if self._observation_socket:
+            env["LOCALISE_OBSERVATION_SOCKET"] = self._observation_socket
 
         try:
             process = subprocess.Popen(

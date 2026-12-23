@@ -12,7 +12,7 @@ const WITHOUT_LOCATION = {
 
 const NEEDS_LOCATION = {
   sky: 'Sky needs it to place aircraft around you.',
-  flow: 'Flow needs it to draw traffic.',
+  flow: 'Traffic flow needs it to draw traffic.',
   coverage: 'Coverage needs it to draw flight paths.',
   replay: 'Replay needs it to place aircraft.',
 }

@@ -16,7 +16,7 @@ test('placed aircraft come first, best first, then the most heard', () => {
 })
 
 test('states say what to do', () => {
-  assert.match(describeState({ state: 'unavailable', reason: 'not_configured' }), /LOCALISE_OBSERVATION_SOCKET/)
+  assert.match(describeState({ state: 'unavailable', reason: 'off' }), /Turn it on in Settings/)
   assert.equal(describeState({ state: 'running' }), null)
   assert.equal(describeState(undefined), null)
   assert.equal(describeReason('one_radar'), 'Direction from one radar only')

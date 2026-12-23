@@ -254,7 +254,8 @@ RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_E
 RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
 RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
 
-# The worker's observations for the Localise page, which is off unless this is set.
+# The worker's observations for aircraft location. Its switch is in Settings; until that is used,
+# setting this turns it on. Left empty, the socket goes beside the worker's own (below).
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.
@@ -292,6 +293,12 @@ if RADAR_PLACE_METHOD not in ("all_fits", "recent_fits"):
 RADAR_CORE_ENABLED: bool = _bool("RADAR_CORE_ENABLED", True)
 # Unix-domain socket used by radar-core and the Python client.
 RADAR_CORE_SOCKET: str = os.getenv("RADAR_CORE_SOCKET", "/run/adsb/radar-core.sock")
+
+
+def localise_socket() -> str:
+    return LOCALISE_OBSERVATION_SOCKET or os.path.join(os.path.dirname(RADAR_CORE_SOCKET), "observations.sock")
+
+
 def radar_core_frame_ready_output_enabled(
     *,
     radar_diagnostics: bool,

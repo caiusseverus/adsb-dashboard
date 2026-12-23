@@ -46,7 +46,6 @@ class LocatorCore:
         self._paths: dict[int, tuple[float, deque]] = {}  # per aircraft: measured up to, its paths
         self._past: dict[int, deque[Earlier]] = {}        # per aircraft: the places measured lately
         self._newest_us = 0.0
-        self._listening = True
         # Events are kept here, so the store needs only its checks and its beams.
         self.store = ObservationStore(max_events=500, on_event=self._observe, on_clear=self.clear)
 
@@ -59,15 +58,8 @@ class LocatorCore:
             self._past = {}               # a new one: a solve under way keeps the old
             self._newest_us = 0.0
 
-    def listen(self, listening: bool) -> None:
-        """Off, nothing is kept."""
-        self._listening = listening
-        self.clear()
-
     def _observe(self, event: dict) -> None:
         with self._lock:
-            if not self._listening:
-                return
             self._newest_us = max(self._newest_us, event["centroid_us"])
             self._replies.add(event)
             self._bursts.setdefault(event["icao"], deque()).append(event)
@@ -224,7 +216,6 @@ class AircraftLocator:
         self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
         self._version = method_version()
         self._cycle = {}
-        self._enabled = True
         self._stop = threading.Event()
         self._thread = None
 
@@ -233,7 +224,7 @@ class AircraftLocator:
     def add_positions(self, positions: list[dict]) -> None:
         """The dashboard's positions for the radar worker (get_positions_snapshot(for_radar=True))."""
         newest = self.core.newest_us
-        if not self._enabled or not newest:
+        if not newest:
             return
         for ac in positions:
             meta, feet = ac.get("radar_position"), ac.get("altitude")
@@ -243,11 +234,6 @@ class AircraftLocator:
             # A clock restart reaches the worker and the decoder at different moments.
             if abs(us - newest) <= KEEP_US:
                 self.core.add_position(int(ac["icao"], 16), us, ac["lat"], ac["lon"], feet * FT_KM)
-
-    def set_enabled(self, enabled: bool) -> None:
-        if enabled != self._enabled:
-            self._enabled = enabled
-            self.core.listen(enabled)
 
     # -- solving
 
@@ -269,7 +255,7 @@ class AircraftLocator:
 
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
-        if self._enabled and self.core.newest_us:
+        if self.core.newest_us:
             self.core.prune()
             self._solve_all(began, now)
         with self._lock:
@@ -451,9 +437,8 @@ class AircraftLocator:
     def status(self) -> dict:
         beams = self.core.store.beams()
         with self._lock:
-            state = ("paused" if not self._enabled else "waiting" if not beams or not self.core.newest_us
-                     else "running")
-            return {"state": state, "enabled": self._enabled, "radars": len(beams), "cycle": dict(self._cycle),
+            state = "waiting" if not beams or not self.core.newest_us else "running"
+            return {"state": state, "radars": len(beams), "cycle": dict(self._cycle),
                     "receiver": {"lat": self.core.receiver[0], "lon": self.core.receiver[1]},
                     "self_check": self._measured(self._checks), "mlat_check": self._measured(self._mlat_checks),
                     "observations": self.core.store.stats()}

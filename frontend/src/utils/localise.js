@@ -30,7 +30,9 @@ const WHY = {
 }
 
 const UNAVAILABLE = {
-  not_configured: 'Aircraft location is off. Set LOCALISE_OBSERVATION_SOCKET in backend/.env and restart the backend to turn it on.',
+  off: 'Aircraft location is off. Turn it on in Settings.',
+  starting: 'Aircraft location is starting.',
+  failed: 'Aircraft location could not start. The server log says why.',
   no_receiver_position: 'Set your receiver location to locate aircraft.',
   no_radar_worker: 'Aircraft location needs the radar worker, which is not running.',
 }
@@ -38,10 +40,11 @@ const UNAVAILABLE = {
 export const describeReason = reason => REASONS[reason] ?? reason
 export const describeWhy = why => WHY[why] ?? why
 
+export const describeUnavailable = reason => UNAVAILABLE[reason] ?? 'Aircraft location is not available.'
+
 export function describeState(status) {
   if (!status) return null
-  if (status.state === 'unavailable') return UNAVAILABLE[status.reason] ?? 'Aircraft location is not available.'
-  if (status.state === 'paused') return 'Paused. Resume to start placing aircraft again.'
+  if (status.state === 'unavailable') return describeUnavailable(status.reason)
   if (status.state === 'waiting') return 'Waiting for the radar worker to say where each radar is pointing.'
   return null
 }

@@ -4,10 +4,12 @@ A real-time web dashboard for monitoring ADS-B receiver performance. Connects to
 
 ## Features
 
-- **Live tab** — real-time aircraft table with signal strength, altitude, speed, heading, callsign, and message rates
-- **History tab** — traffic heatmaps by hour of day, calendar heatmap, message type analysis, notable sightings (military, rare, unique)
-- **Receiver tab** — polar coverage chart, azimuth/elevation scatter, range percentiles, signal statistics
-- **Fleet tab** — aircraft registry analysis: types, operators, countries, manufacture years, most-seen individual aircraft
+- **Live** — aircraft heard now, with signal, altitude, speed, heading, callsign and message rate
+- **Map** — live map, sky view, coverage and traffic flow
+- **Aircraft** — the fleet seen, notable sightings, and emergency and ACAS events
+- **Receiver** — range, signal and reception now, and traffic history
+- **Radar** — the radars heard, and aircraft without ADS-B located from them (switch it on in Settings)
+- **Settings** — alerts, watchlist, Chromecast, aircraft location, backups and system status
 
 ## Install
 
@@ -58,7 +60,7 @@ Settings are in `backend/.env` (copy from `backend/.env.example`). With Docker, 
 | `MINUTE_STATS_RETENTION_DAYS` | `30` | Days of per-minute data to keep (daily rollups kept forever) |
 | `DB_PATH` | `data/adsb.db` | SQLite database path (relative to `backend/`) |
 | `DEBUG_ENRICHMENT` | — | Set `true` for verbose hexdb/ADSBExchange lookup logging |
-| `DEBUG_TOOLS` | `false` | Set `true` to show the developer tools. Anyone on your network can then use them |
+| `DEBUG_TOOLS` | `false` | Set `true` to show the Debug tab. Anyone on your network can then use them |
 
 `RECEIVER_LAT` and `RECEIVER_LON` are optional but strongly recommended — without them the polar coverage chart, range statistics, and azimuth/elevation plot are unavailable.
 

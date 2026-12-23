@@ -142,7 +142,7 @@ def cycle(db, clock, monkeypatch):
     monkeypatch.setattr(main, "stats_db", db)
     monkeypatch.setattr(main, "state", receiver)
     monkeypatch.setattr(main, "_write_receiver_minutes", Mock())
-    monkeypatch.setattr(main, "_aircraft_locator", None)
+    monkeypatch.setattr(main, "_locate_service", None)
     monkeypatch.setattr(main, "_db_writer_health", main._DbWriterHealth())
     monkeypatch.setattr(main.notifications, "reset_daily", Mock())
     monkeypatch.setattr(config, "GHOST_FILTER_MSGS", 0)

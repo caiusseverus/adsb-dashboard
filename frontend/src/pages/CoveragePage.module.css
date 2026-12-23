@@ -1,7 +1,8 @@
 .page {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 52px);
+  flex: 1;
+  min-height: 0;
   gap: 9px;
   padding: 12px 18px;
   overflow: auto;

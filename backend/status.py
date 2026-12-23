@@ -162,6 +162,7 @@ async def _internals(runtime: dict) -> dict:
 async def get_status() -> dict:
     """Fast — what the pages need. No table scans. The internals are added with DEBUG_TOOLS."""
     notifications = await asyncio.to_thread(stats_db.query_status_notifications)
+    localise = await asyncio.to_thread(stats_db.get_localise_enabled)
     runtime = await asyncio.to_thread(_runtime_stats_fn) if _runtime_stats_fn else {}
     radar_core = runtime.get("radar_core", {})
     payload = {
@@ -182,6 +183,7 @@ async def get_status() -> dict:
             # None when readsb does the decoding.
             "native_decoder":              None if _config.INGEST_MODE == "readsb" else aircraft_state._NATIVE_DECODE,
             "terrain_enabled":             _config.TERRAIN_ENABLED,
+            "localise":                    localise,
         },
         "notifications": notifications,
         # Set only while the terrain grid is built, which first downloads its tiles.

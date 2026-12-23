@@ -119,7 +119,7 @@ def test_failed_minute_write_does_not_stop_the_rest_of_the_cycle(writer):
 def test_location_checks_survive_a_failed_minute_and_do_not_stop_the_cycle(writer, monkeypatch):
     today = utc_today().isoformat()
     locator = Mock()
-    monkeypatch.setattr(main, "_aircraft_locator", locator)
+    monkeypatch.setattr(main, "_locate_service", Mock(locator=locator))
     writer.write_minute.side_effect = sqlite3.OperationalError("database is locked")
     asyncio.run(main._db_writer_cycle(today))
     locator.save_checks.assert_called_once_with(writer.save_locate_checks)

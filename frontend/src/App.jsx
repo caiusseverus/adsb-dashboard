@@ -14,6 +14,8 @@ import LiveActivity from './components/LiveActivity'
 import ErrorBoundary from './components/ErrorBoundary'
 import { RequestState } from './components/RequestState'
 import SetupNotice from './components/SetupNotice'
+import Navigation from './components/Navigation'
+import { isDebugPage, pageFor } from './utils/navigation'
 import { setupNotice } from './utils/setupNotice'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
@@ -35,6 +37,7 @@ const SkyView            = lazy(() => import('./pages/SkyView'))
 const PositionQualityPage = lazy(() => import('./pages/PositionQualityPage'))
 const RadarPage           = lazy(() => import('./pages/RadarPage'))
 const LocalisePage        = lazy(() => import('./pages/LocalisePage'))
+const DebugToolsPage      = lazy(() => import('./pages/DebugToolsPage'))
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -45,8 +48,8 @@ const WS_URL = import.meta.env.PROD
 // The pages that show what is being received now, where old data needs a warning.
 const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagefield', 'coverage', 'radar', 'localise'])
 
-const PAGES = new Set(['live', 'sky', 'map', 'history', 'receiver', 'timing', 'messagefield', 'coverage', 'flow', 'fleet',
-  'sightings', 'events', 'positionqa', 'status', 'radar', 'localise', 'settings'])
+// These fill the window below the header. The others scroll under it.
+const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow'])
 
 function openReplay(period, view = 'map') {
   const { start, duration } = period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 }
@@ -82,17 +85,16 @@ export default function App() {
   const [now, setNow] = useState(Date.now)
   const [connected, setConnected] = useState(false)
   const [lost, setLost] = useState(false)
-  const [debugMode, setDebugMode] = useState(false)
+  const [debugMode, setDebugMode] = useState(null)   // null until the server has said
+  const [localiseOn, setLocaliseOn] = useState(false)
   const [settingsRead, setSettingsRead] = useState(false)
-  const page = useAddressPage()
-  const tab = !PAGES.has(page) || (page === 'positionqa' && settingsRead && !debugMode) ? 'live' : page
+  const tab = pageFor(useAddressPage(), debugMode)
   const selectedIcao = icaoAddress(useAddressText('icao') ?? '') ?? null
   const selectedVisitTs = wholeNumber(useAddressText('visit') ?? '') ?? null
   const replayStart = useAddressText('replay')
   const replayLength = useAddressText('replay-length')
   const replay = useMemo(() => periodOf(replayStart, replayLength), [replayStart, replayLength])
   const watch = useWatchlist(tab, !!selectedIcao)
-  const tabsRef = useRef(null)
   const headerRef = useRef(null)
   useEffect(() => {
     if (tab !== 'radar') return
@@ -113,17 +115,6 @@ export default function App() {
       observer.disconnect()
       layout.style.removeProperty('--app-header-height')
     }
-  }, [tab])
-
-  useEffect(() => {
-    const nav = tabsRef.current
-    const active = nav.querySelector('.' + styles.tabActive)
-    if (!active) return
-    const observer = new ResizeObserver(() => {
-      nav.scrollLeft = active.offsetLeft - (nav.clientWidth - active.offsetWidth) / 2
-    })
-    observer.observe(nav)
-    return () => observer.disconnect()
   }, [tab])
 
   const [notableRefreshKey, setNotableRefreshKey] = useState(0)
@@ -203,6 +194,7 @@ export default function App() {
         setHomeCountry(config.home_country ?? null)
         setReceiverSource(config.receiver_source ?? null)
         setDebugMode(!!config.debug)
+        setLocaliseOn(!!config.localise)
         setSettingsRead(true)
       }
       // readsb can give the server its location a little after the start.
@@ -257,84 +249,13 @@ export default function App() {
   )
 
   return (
-    <div className={tab === 'fleet' || tab === 'sightings' ? styles.reportLayout : styles.layout}>
+    <div className={FULL_HEIGHT.has(tab) ? styles.fullHeight : styles.layout}>
       <header ref={headerRef} className={styles.header}>
         <div className={styles.title}>
           <span className={styles.titleIcon}>📡</span>
           ADS-B Dashboard
         </div>
-        <nav ref={tabsRef} className={styles.tabs} aria-label="Dashboard pages">
-          <button
-            className={tab === 'live' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('live')}
-          >Live</button>
-          <button
-            className={tab === 'sky' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('sky')}
-          >Sky</button>
-          <button
-            className={tab === 'map' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('map')}
-          >Map</button>
-          <button
-            className={tab === 'history' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('history')}
-          >History</button>
-          <button
-            className={tab === 'receiver' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('receiver')}
-          >Receiver</button>
-          <button
-            className={tab === 'timing' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('timing')}
-          >Timing</button>
-          <button
-            className={tab === 'messagefield' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('messagefield')}
-          >Message Field</button>
-          <button
-            className={tab === 'coverage' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('coverage')}
-          >Coverage</button>
-          <button
-            className={tab === 'flow' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('flow')}
-          >Flow</button>
-          <button
-            className={tab === 'fleet' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('fleet')}
-          >Fleet</button>
-          <button
-            className={tab === 'sightings' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('sightings')}
-          >Sightings</button>
-          <button
-            className={tab === 'events' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('events')}
-          >Events</button>
-          {debugMode && (
-            <button
-              className={tab === 'positionqa' ? styles.tabActive : styles.tab}
-              onClick={() => openPage('positionqa')}
-            >Position QA</button>
-          )}
-          <button
-            className={tab === 'status' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('status')}
-          >Status</button>
-          <button
-            className={tab === 'radar' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('radar')}
-          >Radar</button>
-          <button
-            className={tab === 'localise' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('localise')}
-          >Localise</button>
-          <button
-            className={tab === 'settings' ? styles.tabActive : styles.tab}
-            onClick={() => openPage('settings')}
-          >Settings</button>
-        </nav>
+        <Navigation page={tab} debug={!!debugMode} localise={localiseOn} />
         <span className={!warning ? styles.live : passing ? styles.delayed : styles.offline}>
           {replaying ? 'Replay' : warning ? '○ ' + status : '● Live'}
         </span>
@@ -389,8 +310,6 @@ export default function App() {
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           watch={watch} onSettings={() => openPage('settings')} />}
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
-        {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
-        {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} onExplore={filters => {
@@ -399,11 +318,17 @@ export default function App() {
         }} />}
         {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}
         {tab === 'sky' && !replay && <SkyView onReplay={() => openReplay(null, 'sky')} snapshot={snapshot} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />}
-        {tab === 'positionqa' && debugMode && <PositionQualityPage />}
-        {tab === 'radar' && <RadarPage debugMode={debugMode} />}
+        {isDebugPage(tab) && !debugMode && <RequestState resource={{}} name="the page" />}
+        {debugMode && <>
+          {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
+          {tab === 'messagefield' && <MessageFieldPage />}
+          {tab === 'positionqa' && <PositionQualityPage />}
+          {tab === 'tools' && <DebugToolsPage />}
+        </>}
+        {tab === 'radar' && <RadarPage debugMode={!!debugMode} />}
         {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
-        {tab === 'settings' && <SettingsPage />}
+        {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} />}
       </Suspense>}
       </ErrorBoundary>
 

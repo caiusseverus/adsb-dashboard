@@ -4119,6 +4119,15 @@ class StatsDB:
     def set_radar_fit_as_soon_as_eligible(self, enabled: bool) -> None:
         self.set_notify_pref("radar_fit_as_soon_as_eligible", "true" if enabled else "false")
 
+    def get_localise_enabled(self) -> bool:
+        """The switch in Settings. Until it is used, aircraft location is on only where its socket is set."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = 'localise_enabled'").fetchone()
+        return row["value"] == "true" if row else bool(config.LOCALISE_OBSERVATION_SOCKET)
+
+    def set_localise_enabled(self, enabled: bool) -> None:
+        self.set_notify_pref("localise_enabled", "true" if enabled else "false")
+
     def set_notify_pref(self, key: str, value: str) -> None:
         with self._connect() as conn:
             conn.execute(

@@ -35,14 +35,15 @@ export default function LiveActivity({ frame, entries, live, connected, warning,
   }, [connected, frame, entries, live])
 
   if (!activity) return null
-  if (!live) return <WatchReturns arrivals={activity.arrivals} onSelect={onSelect} />
-
   const active = [...activity.active.values()].sort((a, b) =>
     Number(a.kind === 'ACAS') - Number(b.kind === 'ACAS') || b.time - a.time)
-  const recent = activity.recent.filter(e => e.time > dismissed && now - e.time < recentMs)
-  if (!active.length && !recent.length) return null
+  // Emergencies and ACAS advisories show on every page; what has passed, on Live only.
+  const recent = !live ? [] : activity.recent.filter(e => e.time > dismissed && now - e.time < recentMs)
+  const returns = !live && <WatchReturns arrivals={activity.arrivals} onSelect={onSelect} />
+  if (!active.length && !recent.length) return returns || null
 
-  return (
+  return <>
+    {returns}
     <aside aria-label="Live activity" className={styles.activity}>
       <div role="status" className={styles.active}>
         {active.map(event => <ActivityRow key={event.key} event={event}
@@ -66,5 +67,5 @@ export default function LiveActivity({ frame, entries, live, connected, warning,
         </>
       )}
     </aside>
-  )
+  </>
 }
