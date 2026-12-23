@@ -20,6 +20,7 @@ COLUMNS = ("ts", "source", "lat", "lon", "altitude_ft", "grade", "reason", "rang
            "error_km", "expected_km", "version")
 HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_000, math.inf)}  # ft, lower edge in
 RANGES = {"0": (0, 0), "1": (1, 1), "2": (2, 2), "3-4": (3, 4), "5+": (5, 99)}  # radars giving range
+BASES = "measured", "followed", "carried"  # a placed check's reason; none is measured
 CELL_DEG = 0.45  # of latitude, 50 km
 
 
@@ -60,7 +61,8 @@ def _figures(placed, error, expected) -> dict:
 
 def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | None = None,
              latest_version: bool = False) -> dict:
-    """How places compared with source ('adsb', 'mlat') turned out: in all, by hour, height, radars and area."""
+    """How places compared with source ('adsb', 'mlat') turned out: in all, by hour, height, radars, area and
+    what the place rests on."""
     since = int(time.time()) - hours * 3600
     where, args = "ts >= ?", [since]
     if latest_version:
@@ -73,11 +75,12 @@ def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | No
     # Missing numbers come as infinity: the array is then filled without a step in Python for each one.
     rows = cursor.execute(f"""
         SELECT ts, lat, lon, IFNULL(altitude_ft, 9e999), grade IN ('good', 'rough'), range_radars,
-               IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999)
+               IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999),
+               CASE reason WHEN 'followed' THEN 1 WHEN 'carried' THEN 2 ELSE 0 END
         FROM locate_checks WHERE source = ? AND {where}""", [source, *args])
-    table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 8)
+    table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 9)
     table[np.isinf(table)] = np.nan
-    ts, lat, lon, feet, placed, ranges, error, expected = table.T
+    ts, lat, lon, feet, placed, ranges, error, expected, basis = table.T
     placed = placed.astype(bool)
     hour = ts // 3600 % 24
 
@@ -102,6 +105,7 @@ def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | No
         "heights": [{"height": name, **of((feet >= low) & (feet < high))} for name, (low, high) in HEIGHTS.items()]
         + [{"height": "unknown", **of(np.isnan(feet))}],
         "ranges": [{"radars": name, **of((ranges >= low) & (ranges <= high))} for name, (low, high) in RANGES.items()],
+        "bases": [{"basis": name, **of(placed & (basis == i))} for i, name in enumerate(BASES)],
         "cells": cells,
         "unknown": [{"hour": h, "tried": n, "placed": p} for h, n, p in unknown],
     }
