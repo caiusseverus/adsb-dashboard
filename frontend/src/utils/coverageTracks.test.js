@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groundDensity, lineAlpha, pathSegments, pathWindows, shadowCells, topNames } from './coverageTracks.js'
+import { groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames } from './coverageTracks.js'
 import { emptyFilters } from './coverageFilters.js'
 
 const track = (icao, points, extra = {}) => ({ icao, points, ...extra })
@@ -36,6 +36,19 @@ test('names rank by aircraft, not by the number of path pieces', () => {
   const tracks = [track('A', [], { operator: 'X' }), track('A', [], { operator: 'X' }),
     track('B', [], { operator: 'Y' }), track('C', [], { operator: 'Y' }), track('D', [])]
   assert.deepEqual(topNames(tracks, 'operator'), ['Y','X'])
+})
+
+test('colour names rank only what the filters leave visible', () => {
+  const low = [[0,90,10,5000,0]], high = [[0,90,10,35000,0]]
+  const tracks = [
+    ...Array.from({ length: 11 }, (_, i) => [0, 1].map(n =>
+      track(`C${i}-${n}`, high, { type_code: 'AIRLINER' + i, military: false }))).flat(),
+    track('M1', low, { type_code: 'HAWK', military: true }),
+    track('M2', high, { type_code: 'A400', military: true })]
+  const names = filters => topNames(matchingTracks(tracks, { ...emptyFilters, ...filters }), 'type_code')
+  assert.ok(!names({}).includes('HAWK'))
+  assert.deepEqual(names({ military: true }), ['HAWK','A400'])
+  assert.deepEqual(names({ military: true, max_alt: '6000' }), ['HAWK'])
 })
 
 test('path periods split into daily requests that overlap by one sample', () => {
