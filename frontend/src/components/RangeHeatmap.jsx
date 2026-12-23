@@ -1,9 +1,10 @@
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import styles from './RangeHeatmap.module.css'
 import { useOnceVisible } from '../hooks/useOnceVisible'
 import { TEXT_MUTED } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
 
 const NORMAL_CEIL_NM = 250
 const PX_PER_NM      = 2      // canvas rows per 1 nm bucket — scales chart to ~500px
@@ -125,8 +126,8 @@ export default function RangeHeatmap() {
   const yAxisRef   = useRef(null)
   const heatmapRef = useRef(null)
 
-  const [hours, setHours] = useState(24)
-  const [extended, setExtended] = useState(false)
+  const [hours, setHours] = useUrlState('range', 24, [6, 12, 24, 48])
+  const [extended, setExtended] = useUrlState('range-extended', false)
   const chart = useHistoryData(
     visible ? `/api/history/range_heatmap?hours=${hours}` : null, true)
   const { data } = chart

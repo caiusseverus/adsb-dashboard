@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { mergeRaster } from '../utils/receiverRasterData'
 import styles from './ReceiverRaster.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 const API = '/api/history/receiver'
 const METRICS = {
@@ -397,10 +398,10 @@ function RasterField({ days, metric, bucket, mode }) {
 }
 
 export default memo(function ReceiverRaster() {
-  const [metric, setMetric] = useState('msgs')
-  const [days, setDays] = useState(90)
-  const [bucket, setBucket] = useState(1)
-  const [mode, setMode] = useState('Absolute')
+  const [metric, setMetric] = useUrlState('raster', 'msgs', Object.keys(METRICS))
+  const [days, setDays] = useUrlState('raster-days', 90, [7, 30, 90, 180, 365])
+  const [bucket, setBucket] = useUrlState('raster-step', 1, [1, 2, 5, 10, 15])
+  const [mode, setMode] = useUrlState('raster-scale', 'Absolute', ['Absolute', 'Auto', 'Deviation'])
   return (
     <section className={styles.card} aria-label="Receiver activity raster">
       <div className={styles.bar}>

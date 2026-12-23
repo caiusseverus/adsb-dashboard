@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, useRef } from 'react'
 import { EMERGENCY_SQUAWKS } from '../utils/squawks'
 import { DAY, utcDay } from '../utils/trafficProfile'
 import { formatOperator } from '../utils/formatOperator'
@@ -11,6 +11,8 @@ import { RequestState } from '../components/RequestState'
 import { useResource } from '../utils/useResource'
 import EventTracks from './EventTracks'
 import styles from './EventsPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
 
 const PERIODS = { 1: '24h', 7: '7d', 30: '30d', 90: '90d', 365: '1y', custom: 'Custom' }
 const PAGE_SIZE = 20
@@ -167,17 +169,21 @@ function exportEvents(rows, kind) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 
+const SQUAWK_COLUMNS = { ts: 'First seen', squawk: 'Code', icao: 'Aircraft', callsign: 'Callsign',
+  altitude: 'Altitude', duration: 'Duration', status: 'Status' }
+const ACAS_COLUMNS = { ts: 'First seen', ra_description: 'Advisory', icao: 'Aircraft', callsign: 'Callsign', threat_icao: 'Threat',
+  altitude: 'Altitude', duration: 'Duration', status: 'Status' }
+const isoDate = text => /^\d{4}-\d\d-\d\d$/.test(text) && Date.parse(text) ? text : undefined
+
 function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh }) {
   const squawks = kind === 'squawks'
   const title = squawks ? 'Emergency squawks' : 'ACAS encounters'
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState(0)
-  const [expanded, setExpanded] = useState(null)
-  const [sort, setSort] = useState('ts')
-  const [ascending, setAscending] = useState(false)
-  const columns = { ts: 'First seen', ...(squawks ? { squawk: 'Code' } : { ra_description: 'Advisory' }),
-    icao: 'Aircraft', callsign: 'Callsign', ...(!squawks && { threat_icao: 'Threat' }),
-    altitude: 'Altitude', duration: 'Duration', status: 'Status' }
+  const [query, setQuery] = useUrlState(kind + '-search', '')
+  const [page, setPage] = useUrlState(kind + '-page', 0)
+  const [expanded, setExpanded] = useUrlState(kind + '-open', null, wholeNumber)
+  const [sort, setSort] = useUrlState(kind + '-sort', 'ts', Object.keys(squawks ? SQUAWK_COLUMNS : ACAS_COLUMNS))
+  const [ascending, setAscending] = useUrlState(kind + '-ascending', false)
+  const columns = squawks ? SQUAWK_COLUMNS : ACAS_COLUMNS
   const matches = useMemo(() => selectEvents(rows || [], filter, query, sort, ascending), [rows, filter, query, sort, ascending])
   const start = Math.max(0, Math.min(page, Math.ceil(matches.length / PAGE_SIZE) - 1)) * PAGE_SIZE
   const candidates = rows?.filter(isCandidate).length
@@ -186,7 +192,15 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
     setSort(key)
     setPage(0)
   }
-  useEffect(() => { setPage(0); setExpanded(null) }, [query, filter])
+  // A new search or filter starts from the first page.
+  const shown = filter + ' ' + query
+  const before = useRef(shown)
+  useEffect(() => {
+    if (before.current === shown) return
+    before.current = shown
+    setPage(0)
+    setExpanded(null)
+  }, [shown, setPage, setExpanded])
   return <section id={kind} className={styles.history}>
     <div className={styles.toolbar}>
       <h2>{title} <span>{rows ? matches.length : '—'}</span></h2>
@@ -256,13 +270,16 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
 }
 
 export default function EventsPage({ onSelectIcao }) {
-  const [period, setPeriod] = useState('30')
+  const [period, setPeriod] = useUrlState('period', '30', Object.keys(PERIODS))
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-  const [from, setFrom] = useState(utcDay(now - 7 * DAY))
-  const [to, setTo] = useState(utcDay(now))
-  const [selected, setSelected] = useState(null)
-  const [code, setCode] = useState('confirmed')
-  const [ra, setRa] = useState('confirmed')
+  const [fromChosen, setFrom] = useUrlState('from', '', isoDate)
+  const from = fromChosen || utcDay(now - 7 * DAY)
+  const [toChosen, setTo] = useUrlState('to', '', isoDate)
+  const to = toChosen || utcDay(now)
+  const [selected, chooseInterval] = useUrlState('at', null, wholeNumber)
+  const setSelected = bin => chooseInterval(bin?.start ?? null)
+  const [code, setCode] = useUrlState('squawks', 'confirmed', ['confirmed', 'active', 'unconfirmed', ...Object.keys(EMERGENCY_SQUAWKS)])
+  const [ra, setRa] = useUrlState('acas', 'confirmed', ['confirmed', 'active', 'unconfirmed', 'corrective', 'preventive'])
   const [refresh, setRefresh] = useState(0)
   const reload = () => {
     setNow(Math.floor(Date.now() / 1000))
@@ -287,7 +304,7 @@ export default function EventsPage({ onSelectIcao }) {
   const ac = useResource('/api/acas/events?days=' + days, { refresh, timeoutMs: 30000, load: fetchEvents })
   const bins = useMemo(() => valid && sq.data && ac.data
     ? eventTimeline(sq.data, ac.data, start, end) : null, [sq.data, ac.data, start, end, valid])
-  const interval = selected && bins?.find(bin => bin.start === selected.start)
+  const interval = selected && bins?.find(bin => bin.start === selected)
   const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
   const squawks = windowRows(sq.data)
   const acas = windowRows(ac.data)

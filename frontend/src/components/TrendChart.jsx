@@ -1,6 +1,6 @@
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
-import { useState, useId } from 'react'
+import { useId } from 'react'
 import {
   ComposedChart,
   Area,
@@ -12,6 +12,7 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import styles from './TrendChart.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 const DAY_OPTIONS = [30, 90, 180, 365]
 
@@ -40,7 +41,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 export default function TrendChart() {
   const uid = useId()
   const gradId = `totalGrad-${uid}`
-  const [days, setDays] = useState(90)
+  const [days, setDays] = useUrlState('trend', 90, DAY_OPTIONS)
   const chart = useHistoryData(`/api/history/trend?days=${days}`)
   const { data: rows = [], today } = chart
   // Leave gaps where the receiver supplied no daily record.

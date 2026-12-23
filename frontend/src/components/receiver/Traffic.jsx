@@ -2,6 +2,7 @@ import { memo, useRef, useEffect, useState, useMemo } from 'react'
 import { Days, Panel, useHistory, fmt } from './Panels'
 import { signalColour } from './Coverage'
 import s from './Receiver.module.css'
+import { useUrlState } from '../../hooks/useUrlState'
 
 const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
   const ref = useRef(null)
@@ -55,9 +56,9 @@ const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
 })
 
 export function TrafficScatter({ receiver }) {
-  const [days, set] = useState(1)
-  const [legacy, useCombined] = useState(false)
-  const [age, byAge] = useState(false)
+  const [days, set] = useUrlState('scatter-days', 1, [1, 3, 7, 14, 30])
+  const [legacy, useCombined] = useUrlState('scatter-combined', false)
+  const [age, byAge] = useUrlState('scatter-age', false)
   const q = useHistory('/api/history/receiver/' + (legacy ? 'scatter' : 'traffic') + '?days=' + days)
   const points = useMemo(() => (q.data || []).map(p => ({...p, msgs: p.msgs / (legacy ? 60 : 1)})), [q.data,legacy])
   const [xMax,yMax] = useMemo(() => points.reduce(([x,y],p) =>

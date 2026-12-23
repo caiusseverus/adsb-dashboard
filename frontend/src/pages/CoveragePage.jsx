@@ -14,6 +14,8 @@ import { fadingLines } from '../utils/fadingLines'
 import { responseError } from '../utils/serverError'
 import { RequestState } from '../components/RequestState'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
+import { useUrlState, useUrlValues } from '../hooks/useUrlState'
+import { usePreference } from '../hooks/usePreference'
 
 // Rendering parameters — altScale and curveMode — are owned by useRef inside the
 // component and passed explicitly to all builder functions below.
@@ -617,24 +619,28 @@ const PATH_PERIODS     = [{ label: '1h', hours: 1 }, { label: '3h', hours: 3 }, 
 const DAY_OPTIONS      = [{ label: '24h', value: 1 }, { label: '7d', value: 7 }, { label: '30d', value: 30 }, { label: '90d', value: 90 }]
 const MAX_POINT_OPTIONS = [50000, 100000, 200000, 500000]
 const DEFAULT_MAX_POINTS = 50000
+const COLOUR_MODES = ['type_group', 'type_code', 'altitude', 'operator', 'tag', 'source']
+const FILTER_CHOICES = { source: ['', 'direct', 'mlat'], group: ['', ...TYPE_GROUPS.map(g => g.value)] }
+// "icao" in the address is the aircraft whose panel is open.
+const FILTER_NAMES = { icao: 'focus' }
 
-export default function CoveragePage({ aircraft = [], initialIcao = '', connected = true }) {
+export default function CoveragePage({ aircraft = [], connected = true }) {
   const mountRef    = useRef(null)
   const sceneRef    = useRef(null)   // { scene, camera, renderer, controls, pointsObj, trailsObj, liveDotsObj }
   const [history, setHistory] = useState(null)
   const [previous, setPrevious] = useState(null)
-  const [analysis, setAnalysis] = useState('')
+  const [analysis, setAnalysis] = useUrlState('analysis', '', ['', 'Analyse', 'Compare'])
   const [drawer, setDrawer] = useState('')
   const [terrain, setTerrain] = useState(null)
   const [layerWarnings, setLayerWarnings] = useState({})
   const [terrainError, setTerrainError] = useState('')
   const [envelope, setEnvelope] = useState([])
-  const [historyStyle, setHistoryStyle] = useState('paths')   // 'paths' | 'dots'
-  const [showShadow, setShowShadow] = useState(true)
-  const [pathHours, setPathHours] = useState(24)
-  const [lineWidth, setLineWidth] = useState(2)
+  const [historyStyle, setHistoryStyle] = useUrlState('style', 'paths', ['paths', 'dots'])   // 'paths' | 'dots'
+  const [showShadow, setShowShadow] = usePreference('coverage.shadow', true)
+  const [pathHours, setPathHours] = useUrlState('hours', 24, PATH_PERIODS.map(p => p.hours))
+  const [lineWidth, setLineWidth] = usePreference('coverage.lineWidth', 2)
   const [pathData, setPathData] = useState({})   // { tracks, loading, error }; loading is the progress text
-  const [filters, setFilters] = useState({...emptyFilters, icao:initialIcao})
+  const [filters, setFilters] = useUrlValues(emptyFilters, FILTER_CHOICES, FILTER_NAMES)
   const [options, setOptions] = useState({})
   const [stale, setStale] = useState(false)
   useEffect(() => {
@@ -645,13 +651,13 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const [liveStats, setLiveStats] = useState('')
   const [replayLabel, setReplayLabel] = useState('')
   const [replayTracks, setReplayTracks] = useState(null)
-  const [dotSize, setDotSize] = useState(5)
-  const [opacity, setOpacity] = useState(0.8)
-  const [pointSize, setPointSize] = useState(0)
-  const [periodEnd, setPeriodEnd] = useState('')
+  const [dotSize, setDotSize] = usePreference('coverage.dotSize', 5)
+  const [opacity, setOpacity] = usePreference('coverage.opacity', 0.8)
+  const [pointSize, setPointSize] = usePreference('coverage.pointSize', 0)
+  const [periodEnd, setPeriodEnd] = useUrlState('end', '')
   const [refresh, setRefresh] = useState(0)
   const [backfill, setBackfill] = useState(0)
-  const selectIcao = useCallback(icao => setFilters(f => ({...f,icao})), [])
+  const selectIcao = useCallback(icao => setFilters({ icao }), [setFilters])
   const replayCount = useRef(null)
   const restartRef = useRef(null)
   const requestRef = useRef(null)
@@ -668,10 +674,10 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [])
   const compassRef  = useRef(null)   // ref to inner compass ring div (rotated via JS, not React state)
 
-  const [days,         setDays]         = useState(1)
-  const [maxPoints,    setMaxPoints]    = useState(DEFAULT_MAX_POINTS)
-  const [colorMode,    setColorMode]    = useState('type_group')
-  const [showMode,     setShowMode]     = useState('both')  // 'both' | 'live' | 'history'
+  const [days, setDays] = useUrlState('days', 1, DAY_OPTIONS.map(d => d.value))
+  const [maxPoints, setMaxPoints] = useUrlState('points', DEFAULT_MAX_POINTS, MAX_POINT_OPTIONS)
+  const [colorMode, setColorMode] = useUrlState('colour', 'type_group', COLOUR_MODES)
+  const [showMode, setShowMode] = useUrlState('show', 'both', ['both', 'history', 'live'])  // 'both' | 'live' | 'history'
   const [loadingPhase, setLoadingPhase] = useState(null)
   const [error,        setError]        = useState(null)
 
@@ -679,12 +685,12 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const [typeCodes,    setTypeCodes]    = useState([])
 
 
-  const [showCoastline, setShowCoastline] = useState(true)
-  const showCoastlineRef = useRef(true)  // avoids stale closure in fetch callback
-  const [showAirportsLarge,  setShowAirportsLarge]  = useState(true)
-  const [showAirportsMedium, setShowAirportsMedium] = useState(false)
-  const showAirportsLargeRef  = useRef(true)
-  const showAirportsMediumRef = useRef(false)
+  const [showCoastline, setShowCoastline] = usePreference('coverage.coastline', true)
+  const showCoastlineRef = useRef(showCoastline)  // avoids stale closure in fetch callback
+  const [showAirportsLarge, setShowAirportsLarge] = usePreference('coverage.largeAirports', true)
+  const [showAirportsMedium, setShowAirportsMedium] = usePreference('coverage.mediumAirports', false)
+  const showAirportsLargeRef  = useRef(showAirportsLarge)
+  const showAirportsMediumRef = useRef(showAirportsMedium)
   const airportsLargeDataRef  = useRef(null)   // raw airport arrays for rebuild on mode change
   const airportsMediumDataRef = useRef(null)
 
@@ -743,10 +749,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
 
   // Trail length in points — user-adjustable, persisted in localStorage
   const TRAIL_OPTS = [{ label: '1 min', pts: 60 }, { label: '3 min', pts: 180 }, { label: '5 min', pts: 300 }, { label: '10 min', pts: 600 }]
-  const [maxTrailPts, setMaxTrailPts] = useState(() => {
-    const saved = parseInt(localStorage.getItem('coverage_trail_pts'), 10)
-    return Number.isFinite(saved) ? saved : 180
-  })
+  const [maxTrailPts, setMaxTrailPts] = usePreference('coverage_trail_pts', 180)
   const maxTrailPtsRef = useRef(maxTrailPts)
   // sceneVersion bumps to force a full redraw when coordinate params change
   const [sceneVersion, setSceneVersion] = useState(0)
@@ -1873,7 +1876,6 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
           const v = parseInt(e.target.value, 10)
           setMaxTrailPts(v)
           maxTrailPtsRef.current = v
-          localStorage.setItem('coverage_trail_pts', String(v))
         }}>
           {TRAIL_OPTS.map(o => <option key={o.pts} value={o.pts}>{o.label}</option>)}
         </select>
@@ -1987,7 +1989,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       </aside>}
       </div>
       <CoverageLegend mode={colorMode} operators={operators} typeCodes={typeCodes}
-        altScale={altScale} curveMode={curveMode} onSelect={changes => setFilters(f => ({...f,...changes}))}/>
+        altScale={altScale} curveMode={curveMode} onSelect={changes => setFilters(changes)}/>
     </section>
   )
 }

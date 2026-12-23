@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import styles from './SkyView.module.css'
 import { EMERGENCY_SQUAWKS } from '../utils/squawks'
-import { useAircraftFilter } from '../hooks/useAircraftFilter'
+import { AIRCRAFT_FILTERS, aircraftPassesFilter } from '../utils/aircraftFilter'
 import { plausibleMotion } from '../utils/coverageReplay'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { elevDeg as elevation } from '../utils/skyGeometry'
@@ -11,6 +11,8 @@ import SkyCursor from '../components/SkyCursor'
 import { SkyAnalysis } from '../components/SkyAnalysis'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
 import { TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { usePreferences } from '../hooks/usePreference'
 
 const CANVAS_SIZE      = 600
 const MARGIN           = 44    // pixels around the polar disc for labels
@@ -70,11 +72,10 @@ function acColor(ac, colorMode, operatorMap) {
 
 const LIMITS = [5, 10, 15, 30, 60, 90]
 const TRAIL_MINUTES = [0, 1, 5, 15, 30]
+const HIST_HOURS = [6, 12, 24, 48, 72]
+const LAYERS = ['density', 'median', 'dots']
 const SKY_PREFS = 'sky.display.v1'
 
-function readDisplay() {
-  try { return JSON.parse(localStorage.getItem(SKY_PREFS)) ?? {} } catch { return {} }
-}
 
 // Both plots use the filtered live aircraft for colour and classification.
 // The track payload only contains position samples and a subset of flags.
@@ -118,8 +119,8 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   const horizonCanvasRef  = useRef(null)
 
   // ── Track / hit data ────────────────────────────────────────────────
-  const [prefs] = useState(readDisplay)
-  const [trailMinutes, setTrailMinutes] = useState(TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30)
+  const [prefs, setPrefs] = usePreferences(SKY_PREFS)
+  const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
   const liveTracks = useLiveTracks(!replay && trailMinutes ? '' : null)
   const tracks = replay ? snapshot.tracks : liveTracks
   const hoverRef           = useRef(null)
@@ -129,25 +130,19 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
 
   // ── Component state ─────────────────────────────────────────────────
   const [hoverIcao, setHoverIcao] = useState(null)
-  const [query, setQuery] = useState('')
-  const { filter, setFilter, passesFilter } = useAircraftFilter('all')
-  const [colorMode,      setColorMode]      = useState(COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'classification')
-  const [typeGroup,      setTypeGroup]      = useState('all')
-  const [typeCode,       setTypeCode]       = useState('all')
-  const [maxElev,        setMaxElev]        = useState(LIMITS.includes(prefs.maxElev) ? prefs.maxElev : 30)
-  const [horizonScale,   setHorizonScale]   = useState(SCALE_OPTIONS.some(m => m.value === prefs.horizonScale) ? prefs.horizonScale : 'sqrt')
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SKY_PREFS, JSON.stringify({ colorMode, maxElev, horizonScale, trailMinutes }))
-    } catch { /* Storage may be disabled. */ }
-  }, [colorMode, maxElev, horizonScale, trailMinutes])
+  const [query, setQuery] = useUrlState('q', '')
+  const [filter, setFilter] = useUrlState('filter', 'all', AIRCRAFT_FILTERS)
+  const colorMode = COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'classification'
+  const [typeGroup, setTypeGroup] = useUrlState('group', 'all')
+  const [typeCode, setTypeCode] = useUrlState('type', 'all')
+  const maxElev = LIMITS.includes(prefs.maxElev) ? prefs.maxElev : 30
+  const horizonScale = SCALE_OPTIONS.some(m => m.value === prefs.horizonScale) ? prefs.horizonScale : 'sqrt'
 
   const [showTerrain, setShowTerrain] = useState(true)
-  const [histMode, setHistMode] = useState(false)
-  const [histHours, setHistHours] = useState(24)
-  const [mode, setMode] = useState('density')
-  const [relative, setRelative] = useState(false)
+  const [histMode, setHistMode] = useUrlState('history', false)
+  const [histHours, setHistHours] = useUrlState('hours', 24, HIST_HOURS)
+  const [mode, setMode] = useUrlState('layer', 'density', LAYERS)
+  const [relative, setRelative] = useUrlState('relative', false)
   const terrain = useSkyData('/api/terrain/ranges')
   const terrainRanges = showTerrain ? terrain.data : null
   const history = useSkyData(histMode ? '/api/history/skyview/points?hours=' + histHours : null, true)
@@ -165,7 +160,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   const aircraft = useMemo(() => {
     const term = query.trim().toLowerCase()
     return baseAircraft.filter(ac =>
-      passesFilter(ac) &&
+      aircraftPassesFilter(ac, filter) &&
       (typeGroup === 'all' || getTypeGroup(ac.type_code, ac.type_category)?.value === typeGroup) &&
       (typeCode === 'all' || ac.type_code === typeCode) &&
       (!term || [ac.icao, ac.callsign, ac.registration, ac.operator, ac.type_code]
@@ -528,7 +523,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
           <input className={styles.select} type="search" aria-label={replay ? 'Search replay' : 'Search live aircraft'}
             placeholder={replay ? 'Search replay' : 'Search live aircraft'} value={query} onChange={e => setQuery(e.target.value)} />
           <select className={styles.select} value={trailMinutes} aria-label="Trail duration"
-            onChange={e => setTrailMinutes(Number(e.target.value))}>
+            onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
             {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails · ${n}m` : 'Trails off'}</option>)}
           </select>
           {onReplay && <button className={styles.btn} onClick={onReplay}>Replay 30m</button>}
@@ -536,7 +531,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
             <button
               key={m.value} aria-pressed={colorMode === m.value}
               className={colorMode === m.value ? styles.btnActive : styles.btn}
-              onClick={() => setColorMode(m.value)}
+              onClick={() => setPrefs({ colorMode: m.value })}
             >{m.label}</button>
           ))}
         </div>
@@ -589,12 +584,12 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
                 <button
                   key={s.value} aria-pressed={horizonScale === s.value}
                   className={horizonScale === s.value ? styles.btnActive : styles.btnSmall}
-                  onClick={() => setHorizonScale(s.value)}
+                  onClick={() => setPrefs({ horizonScale: s.value })}
                 >{s.label}</button>
               ))}
             </div>
             <select className={styles.select} value={maxElev} aria-label="Maximum elevation"
-              onChange={e => setMaxElev(Number(e.target.value))}>
+              onChange={e => setPrefs({ maxElev: Number(e.target.value) })}>
               {LIMITS.map(limit => <option key={limit} value={limit}>0–{limit}°</option>)}
             </select>
             {terrain.data && <button className={showTerrain ? styles.btnActive : styles.btnSmall}
@@ -608,7 +603,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
             {histMode && (
               <div className={styles.filterRow}>
                 <select className={styles.select} aria-label="History duration" value={histHours} onChange={e => setHistHours(Number(e.target.value))}>
-                  {[6, 12, 24, 48, 72].map(h => <option key={h} value={h}>{h}h</option>)}
+                  {HIST_HOURS.map(h => <option key={h} value={h}>{h}h</option>)}
                 </select>
                 <select className={styles.select} aria-label="History layer" value={mode} onChange={e => setMode(e.target.value)}>
                   <option value="density">Sample density</option>

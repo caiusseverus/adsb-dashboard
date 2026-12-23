@@ -2,6 +2,7 @@ import { memo, useState } from 'react'
 import { ResponsiveContainer, ComposedChart, CartesianGrid, XAxis, YAxis, Line, Scatter, Cell, Tooltip, Legend } from 'recharts'
 import { Days, Panel, fmt, palette, tick, tip, useHistory } from './Panels'
 import s from './Receiver.module.css'
+import { useUrlState } from '../../hooks/useUrlState'
 
 export function signalColour(level) {
   return level == null ? '#718093' : 'hsl(' + Math.min(165, Math.max(0, (level + 40) * 4.7)) + ',78%,62%)'
@@ -17,8 +18,8 @@ function pointColour(ac, mode) {
 }
 
 export function Aircraft({ aircraft = [], fresh = 15, onSelect, antenna = 0 }) {
-  const [mode, setMode] = useState('signal')
-  const [mlat, include] = useState(false)
+  const [mode, setMode] = useUrlState('fixes', 'signal', ['signal', 'age', 'rate', 'source', 'wtc'])
+  const [mlat, include] = useUrlState('fixes-mlat', false)
   const points = aircraft.filter(a => a.range_nm != null && a.altitude != null && (mlat || !a.mlat)
     && a.last_pos_age != null && a.last_pos_age <= fresh && a.last_alt_age != null && a.last_alt_age <= fresh)
   const distance = Math.max(50, ...points.map(a => a.range_nm))
@@ -75,9 +76,9 @@ function Polar({ cells, max, label }) {
 }
 
 export const Coverage = memo(function Coverage() {
-  const [mode, setMode] = useState('change')
-  const [band, setBand] = useState('all')
-  const [days, setDays] = useState(30)
+  const [mode, setMode] = useUrlState('directions', 'change', ['change', 'reach', 'density', 'bearings'])
+  const [band, setBand] = useUrlState('directions-band', 'all', ['all', 'low', 'high'])
+  const [days, setDays] = useUrlState('directions-days', 30, [7, 14, 30, 90])
   const density = mode === 'density'
   const bearings = mode === 'bearings'
   const historical = density || bearings

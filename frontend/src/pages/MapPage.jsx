@@ -6,10 +6,12 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap } from '../utils/typeGroups'
-import { aircraftPassesFilter } from '../hooks/useAircraftFilter'
+import { AIRCRAFT_FILTERS, aircraftPassesFilter } from '../utils/aircraftFilter'
 import { haversineNm } from '../utils/geo'
 import { MAX_TRAIL_IMPLIED_SPEED_KT } from '../utils/coverageReplay'
 import styles from './MapPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
+import { usePreferences } from '../hooks/usePreference'
 
 // ── Altitude colour gradient — matches polar/coverage charts ──────────────
 const ALT_STOPS = [
@@ -156,10 +158,6 @@ function residualColor(nm) {
 
 const TRAIL_MINUTES = [1, 5, 10, 15, 30]
 const PREFS_KEY = 'map.preferences.v1'
-function readPreferences() {
-  try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {} }
-  catch { return {} }
-}
 
 function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -195,26 +193,20 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const mlatDotsRef       = useRef(new Map())   // icao → Map<source, L.CircleMarker[]>
   const mlatSeenRef       = useRef(new Map())   // icao → Map<source, Set<"lat,lon">>
   const mlatPollRef       = useRef(null)
-  const [prefs] = useState(readPreferences)
-  const [colorMode, setColorMode] = useState(COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'altitude')
-  const [showResiduals, setShowResiduals] = useState(false)
-  const [showMlatSources, setShowMlatSources] = useState(false)
+  const [prefs, setPrefs] = usePreferences(PREFS_KEY)
+  const colorMode = COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'altitude'
+  const [showResiduals, setShowResiduals] = useUrlState('residuals', false)
+  const [showMlatSources, setShowMlatSources] = useUrlState('sources', false)
   const [overlayFailed, setOverlayFailed] = useState({})   // by overlay: whether its latest read failed
   const [hasMlat, setHasMlat] = useState(false)
   // Once MLAT has been heard its controls stay, so that they do not come and go.
   if (!hasMlat && snapshot?.aircraft?.some(ac => ac.mlat)) setHasMlat(true)
-  const [showTrails, setShowTrails] = useState(prefs.showTrails === true)
-  const [showLabels, setShowLabels] = useState(prefs.showLabels === true)
-  const [trailMinutes, setTrailMinutes] = useState(TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30)
-  const [query, setQuery] = useState('')
-  const [filter, setFilter] = useState('all')
+  const showTrails = prefs.showTrails === true
+  const showLabels = prefs.showLabels === true
+  const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
+  const [query, setQuery] = useUrlState('q', '')
+  const [filter, setFilter] = useUrlState('filter', 'all', AIRCRAFT_FILTERS)
   const tracks = useLiveTracks(showTrails ? '' : selectedIcao ?? null)
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ colorMode, showTrails, showLabels, trailMinutes }))
-    } catch { /* Storage may be disabled. */ }
-  }, [colorMode, showTrails, showLabels, trailMinutes])
 
   const aircraft = useMemo(() => {
     const term = query.trim().toLowerCase()
@@ -570,23 +562,23 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             <button
               key={m.value} aria-pressed={colorMode === m.value}
               className={colorMode === m.value ? styles.btnActive : styles.btn}
-              onClick={() => setColorMode(m.value)}
+              onClick={() => setPrefs({ colorMode: m.value })}
             >{m.label}</button>
           ))}
         </div>
         <div className={styles.modeGroup}>
           <button
             className={showTrails ? styles.btnActive : styles.btn}
-            onClick={() => setShowTrails(v => !v)}
+            onClick={() => setPrefs({ showTrails: !showTrails })}
             title="Show trails for all matching aircraft" aria-pressed={showTrails}
           >Trails</button>
           <select className={styles.btn} aria-label="Trail duration" title="Duration for selected and all aircraft"
-            value={trailMinutes} onChange={e => setTrailMinutes(Number(e.target.value))}>
+            value={trailMinutes} onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
             {TRAIL_MINUTES.map(min => <option key={min} value={min}>{min}m</option>)}
           </select>
           <button
             aria-pressed={showLabels} className={showLabels ? styles.btnActive : styles.btn}
-            onClick={() => setShowLabels(v => !v)}
+            onClick={() => setPrefs({ showLabels: !showLabels })}
             title="Show registration, type, speed and altitude labels"
           >Labels</button>
         </div>

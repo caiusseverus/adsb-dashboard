@@ -3,7 +3,7 @@ import { formatOperator } from '../utils/formatOperator'
 import { useState } from 'react'
 import { RequestState, Updated } from '../components/RequestState'
 import { FleetRefresh, useFleetData } from '../hooks/useFleetData'
-import { useFleetFilters } from '../hooks/useFleetFilters'
+import { useUrlState } from '../hooks/useUrlState'
 import styles from './FleetPage.module.css'
 import FleetTypesTable from '../components/FleetTypesTable'
 
@@ -163,7 +163,7 @@ const COMPOSITION = [
 ]
 
 function CompositionChart({ since, explore, title, endpoint, field, label, detail }) {
-  const [filter, setFilter] = useFleetFilters(endpoint, 'all')
+  const [filter, setFilter] = useUrlState(endpoint, 'all', ['all', 'military', 'civil'])
   const options = filter === 'all' ? {} : { military: filter === 'military' ? 1 : 0 }
   const result = useFleetData(endpoint, since, options)
   return (
@@ -229,7 +229,7 @@ function TopRoutes({ since, explore }) {
 }
 
 function TopAirports({ since, explore }) {
-  const [direction, setDirection] = useFleetFilters('direction', 'origin')
+  const [direction, setDirection] = useUrlState('airports', 'origin', ['origin', 'dest'])
   const result = useFleetData('top_airports', since, { direction })
   const controls = ['origin', 'dest'].map(d => (
     <button key={d} aria-pressed={direction === d} className={direction === d ? styles.btnActive : styles.btn}
@@ -247,7 +247,7 @@ function TopAirports({ since, explore }) {
 }
 
 export default function FleetPage({ onSelectIcao, onExplore }) {
-  const [since, setSince] = useFleetFilters('since', null)
+  const [since, setSince] = useUrlState('days', null, SINCE_OPTIONS.map(o => o.value))
   const [refresh, setRefresh] = useState(0)
   const explore = filters => onExplore({ days: since, flag: 'all_aircraft', ...filters })
   return (
