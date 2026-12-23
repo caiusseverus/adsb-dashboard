@@ -949,12 +949,12 @@ def _is_credible(icao: str, msg_count: int, mlat: bool) -> bool:
 
 def _credible_aircraft(ac) -> bool:
     """Ghost filter for Aircraft dataclass objects (used at visit close time)."""
-    return _is_credible(ac.icao, ac.msg_count, bool(ac.mlat))
+    return _is_credible(ac.icao, ac.msg_count + ac.uat_msg_count, bool(ac.mlat))
 
 
 def _ghost_credible(ac: dict) -> bool:
     """Return True if this aircraft (dict snapshot) is likely real and should be persisted."""
-    return _is_credible(ac["icao"], ac.get("msg_count", 0), bool(ac.get("mlat")))
+    return _is_credible(ac["icao"], ac.get("msg_count", 0) + ac.get("uat_msg_count", 0), bool(ac.get("mlat")))
 
 
 def _coverage_is_mlat(ac: dict) -> bool:
@@ -1194,7 +1194,7 @@ async def _close_expired_visits(expired: list) -> None:
         return
     tuples = [
         (ac.icao, int(ac.first_seen), int(ac.last_seen),
-         ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count)
+         ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
         for ac in credible
     ]
     visit_ids = await asyncio.to_thread(stats_db.write_visits, tuples)

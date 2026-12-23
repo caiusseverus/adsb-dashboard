@@ -26,6 +26,10 @@ WorkerReply = (tuple[float, int, int, float | None]
 TICKS_PER_US = 12
 TICKS_PER_S = TICKS_PER_US * 1_000_000
 MLAT_TS_MARKER = int.from_bytes(b"\xff\x00MLAT", "big")
+# readsb's value for aircraft relayed from a 978 MHz (UAT) receiver.
+UAT_TS_MARKER = MLAT_TS_MARKER + 1
+# Timestamps that are not receiver time. Zero means the source had none.
+UNTIMED = frozenset({0, MLAT_TS_MARKER, UAT_TS_MARKER})
 _MODULUS = 1 << 48
 _HALF = _MODULUS // 2
 # Messages can arrive a little out of order. A larger step back is a restart.
