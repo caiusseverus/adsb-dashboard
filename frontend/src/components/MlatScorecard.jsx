@@ -33,7 +33,7 @@ export default function MlatScorecard({ aircraft }) {
 
   return (
     <div className={styles.card}>
-      <div className={styles.note}>Counts include tracked aircraft with samples from each network. An aircraft can appear on several networks even when its current position comes from ADS-B. Quality compares each network with the middle position of the others, leaving itself out, on aircraft that at least three networks place at the same time. Delay is how many seconds a network’s fixes arrive behind the others (negative means ahead); it does not lower the quality.</div>
+      <div className={styles.note}>Counts include tracked aircraft with samples from each network. An aircraft can appear on several networks even when its current position comes from ADS-B. Quality compares each network with the middle position of the others, leaving itself out, on aircraft that at least three networks place at the same time. Delay is how many seconds a network’s fixes arrive behind the others (negative means ahead); it does not lower the quality. A steady delay of 2 s or more is corrected: those fixes are placed at the time they are really from.</div>
       <table className={styles.table}>
         <thead>
           <tr>
@@ -56,7 +56,10 @@ export default function MlatScorecard({ aircraft }) {
                 {(row.spikeRate * 100).toFixed(1)}%
                 {row.spikes > 0 && <span className={styles.spikeCount}> ({row.spikes})</span>}
               </td>
-              <td className={styles.right}>{formatDelay(row.delay)}</td>
+              <td className={styles.right}>
+                {formatDelay(row.delay)}
+                {row.corrected && <span className={styles.delayCorrected}> corrected</span>}
+              </td>
               <td className={styles.right}>
                 <span style={{ color: row.medianRes == null ? '#8b949e' : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
                   {row.medianRes != null ? `${row.medianRes.toFixed(2)} nm` : '—'}

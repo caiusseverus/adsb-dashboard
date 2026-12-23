@@ -28,3 +28,10 @@ test('delay is reported beside quality and does not lower it', () => {
   assert.equal(row.quality, 1)
   assert.equal(aggregateSources([{ mlat_sources: { a: src(1, 0) } }])[0].delay, null)
 })
+
+test('a network is marked once its delay is taken off its fixes', () => {
+  const late = { ...src(10, 0, 0), delay_s: 5.4 }
+  const corrected = aircraft => aggregateSources(aircraft.map(late => ({ mlat_sources: { late } })))[0].corrected
+  assert.equal(corrected([late, { ...late, delay_removed_s: 0 }]), false)
+  assert.equal(corrected([{ ...late, delay_removed_s: 0 }, { ...late, delay_removed_s: 5.4 }]), true)
+})
