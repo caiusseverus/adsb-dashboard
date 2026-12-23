@@ -119,6 +119,9 @@ export function describeSync(radar) {
   // In the disciplined mode the phase and usability are the disciplined model's; frame counts
   // and jitter stay the lane sync's, so they are not shown as the model's.
   const model = sync?.sync_model === 'disciplined'
+  if (!sync && radar.ghost_of) {
+    return { text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(radar.ghost_of)}, so the worker does not follow it` }
+  }
   if (!sync) {
     return { text: radar.confirmed ? 'Not followed' : '—', tone: 'none', title: 'The worker has not reported sync for this radar lately' }
   }

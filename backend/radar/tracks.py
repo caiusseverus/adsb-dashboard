@@ -638,6 +638,11 @@ def _compare(pin: Pin, row: dict) -> dict:
             "overridden": False}
 
 
+def _copied(source: dict | None) -> dict | None:
+    """The radar a copy copies, as the page names it."""
+    return None if source is None else {key: source[key] for key in ("id", "iid", "number")}
+
+
 class RadarTracks:
     """All known radars. Safe to use from several threads."""
 
@@ -692,7 +697,8 @@ class RadarTracks:
     def detail(self, track_id: int) -> dict | None:
         """One radar with its recent fits, each placed in km east and north of its pin, else of its place.
 
-        ``fit_offsets_km`` holds the same fits from the fitted place, as in the radar list.
+        ``fit_offsets_km`` holds the same fits from the fitted place, and ``ghost_of`` names the radar
+        it copies, as in the radar list.
         """
         with self._lock:
             track = next((t for t in self._tracks if t.id == track_id), None)
@@ -710,6 +716,7 @@ class RadarTracks:
         row["set_aside_fits"] = set_aside
         own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
         row["pin"] = None if own.lat is None else _compare(own, row)
+        row["ghost_of"] = _copied(_ghosts(self.snapshot(), self._copies).get(track_id))
         ref_lat, ref_lon = (own.lat, own.lon) if own.lat is not None else (row["lat"], row["lon"])
         row["relative_to"] = "pin" if own.lat is not None else "place"
         row["place_offset"] = _offset_km(ref_lat, ref_lon, row["lat"], row["lon"])
@@ -772,10 +779,7 @@ class RadarTracks:
         confirmed = [row for row in rows if row["confirmed"]]
         ghosts = _ghosts(rows, self._copies)
         for row in rows:
-            source = ghosts.get(row["id"])
-            row["ghost_of"] = None if source is None else {
-                "id": source["id"], "iid": source["iid"], "number": source["number"],
-            }
+            row["ghost_of"] = _copied(ghosts.get(row["id"]))
             row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], _used([Fit(*f) for f in json.loads(row.pop("recent_fits"))]))
             lat, lon, source = _place(row)
             row["place"] = {"lat": lat, "lon": lon, "source": source}

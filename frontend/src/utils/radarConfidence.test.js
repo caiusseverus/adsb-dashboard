@@ -59,3 +59,9 @@ test('a radar with no sync reported says so', () => {
   const rows = byLabel(confidenceRows(detail({ sync: null }), NOW))
   assert.equal(rows.Phase.state, 'Not followed', 'no sync reported, and the panel says so in both rows')
 })
+
+test('a copy is named as one, not as a radar that is not followed', () => {
+  const rows = byLabel(confidenceRows(detail({ pin: null, sync: null, ghost_of: { id: 12, iid: 58, number: 1 } }), NOW))
+  assert.equal(rows.Phase.state, 'Copy')
+  assert.match(rows.Phase.evidence, /^A copy of radar SI-42\/1, so the worker does not follow it$/)
+})

@@ -411,7 +411,13 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   // A pin saved while the list could not be read back: which radar, until a read works.
   const [unshownPin, setUnshownPin] = useState(null)
   useEffect(() => setUnshownPin(null), [radars])
-  const pick = useCallback((lat, lon) => setPinText(formatPosition(lat, lon)), [])
+  const savingRef = useRef(false)
+  savingRef.current = saving
+  // Held, not ended, during a save: when picking ends the map goes back to its view from before the
+  // editor opened, which would lose the spot if the save failed.
+  const pick = useCallback((lat, lon) => {
+    if (!savingRef.current) setPinText(formatPosition(lat, lon))
+  }, [])
   const satelliteBeforeRef = useRef(null) // the tiles shown before the editor opened
   const viewRef = useRef(null)
   const [mapZoom, setMapZoom] = useState(null)
@@ -638,7 +644,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             onSelect={openOnMap}
             showSpreads={showSpreads}
             satellite={satellite}
-            onPick={editing && !saving ? pick : null}
+            onPick={editing ? pick : null}
             draft={draft}
             draftLabel={editing ? radarLabel(editing) : null}
             editingId={editingId}

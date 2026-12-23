@@ -347,7 +347,7 @@ export default function RadarDetail({ radarId, refreshKey, onClose, onEditPin, f
           <span className={styles.detailMuted}> · IID {detail.iid} · Track {radarId}</span>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
-            {' '}· {detail.confirmed ? 'confirmed' : 'tentative'}
+            {' '}· {detail.ghost_of ? `copy of ${radarLabel(detail.ghost_of)}` : detail.confirmed ? 'confirmed' : 'tentative'}
             {from ? ` · ${from.text}` : ''}
           </span>
         </div>
