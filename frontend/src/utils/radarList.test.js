@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinEditorNote, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
@@ -204,4 +205,20 @@ test('all confirmed placed radars keep stable numbered colours beyond the origin
   assert.deepEqual(radars.slice(0, 6).map(r => r.colour), RADAR_COLOURS)
   assert.equal(new Set(radars.map(r => r.colour)).size, 16)
   assert.deepEqual(codeRadars(rows.slice(3), 14).map(r => r.colour), radars.slice(3).map(r => r.colour))
+})
+
+test('a copy without a sync is called a copy, not a radar the worker has lost', () => {
+  const copy = { confirmed: true, sync: null, ghost_of: { id: 12, iid: 58, number: 1 } }
+  assert.deepEqual(describeSync(copy), {
+    text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(copy.ghost_of)}, so the worker does not follow it`,
+  })
+  assert.equal(describeSync({ ...copy, ghost_of: null }).text, 'Not followed')
+})
+
+// The map keeps the view from before the editor opened and goes back to it when picking ends, so
+// picking must last until the editor closes: ending it for a save lost the view when the save failed.
+test('a save does not end map picking, only holds the clicks', () => {
+  const panel = readFileSync(new URL('../components/RadarListPanel.jsx', import.meta.url), 'utf8')
+  assert.match(panel, /onPick=\{editing \? pick : null\}/)
+  assert.match(panel, /const pick = useCallback\(\(lat, lon\) => \{\s*if \(!savingRef\.current\) setPinText/)
 })

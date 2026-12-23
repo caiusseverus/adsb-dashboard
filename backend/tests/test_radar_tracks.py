@@ -1645,6 +1645,8 @@ def test_a_misplaced_copy_is_found_by_its_beam_and_stays_out_of_the_worker():
     [copy] = watched(tracks, 1, start=5000.0 + 45 * 60.0)
     assert (copy["radar"], copy["source"], round(copy["km"], 1)) == (2, 1, 17.5)
     assert ghost_ids(tracks) == {2: 1} and sorted(tracks.radar_lists()) == [74]
+    # Its own page names the radar it copies, so that it does not read as a radar that lost its sync.
+    assert tracks.detail(2)["ghost_of"] == {"id": 1, "iid": 74, "number": 1} and tracks.detail(1)["ghost_of"] is None
     # Its sync has ended, as the worker no longer follows it.
     assert tracks.watch_copies(90000.0) == [] and ghost_ids(tracks) == {2: 1}
     tracks.set_pin(2, Pin(51.3, 3.24, "a real radar"))
