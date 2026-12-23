@@ -34,6 +34,7 @@ from event_state import LOSS_TIMEOUT as _EVENT_LOSS_TIMEOUT
 import config
 import enrichment
 from beast_clock import MAX_LATE_US, RadarReply, MLAT_TS_MARKER as _MLAT_TS_MARKER, TICKS_PER_S, TICKS_PER_US, BeastClock
+from beast_clock import UAT_TS_MARKER as _UAT_TS_MARKER, UNTIMED as _UNTIMED
 from beast_clock import TimingRef as _TimingRef, measurement_interval as _measurement_interval
 from db import INTERESTING_TYPE_CODES
 from receiver_metrics import ReceiverMetrics, Second, position_metrics, window_metrics
@@ -708,6 +709,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "signal_raw":        ac.signal_raw,
         "msg_count":         ac.msg_count,
         "forwarded_msg_count": ac.forwarded_msg_count,
+        "uat_msg_count": ac.uat_msg_count,
         "readsb_msg_count": ac.readsb_msg_count,
         "readsb_signal": ac.readsb_signal,
         "age":               round(_aircraft_age(ac, now, mono), 1),
@@ -1295,6 +1297,7 @@ class Aircraft:
     readsb_signal: float | None = None
     readsb_msg_count: int = 0
     forwarded_msg_count: int = 0
+    uat_msg_count: int = 0  # forwarded messages relayed from 978 MHz
     local_count: int = 0
     msg_count: int = 0
     registration: Optional[str] = None
@@ -2023,6 +2026,10 @@ class AircraftState:
     def _apply_beast_message(self, raw: bytes, signal: int, timestamp: int,
                              stream_name: str | None, now: float, decoded: dict | str | None,
                              msg: dict, radar_observation_times: list[float] | None = None):
+        if timestamp == _UAT_TS_MARKER and stream_name is None:
+            # A real aircraft, but relayed from 978 MHz: treat it as another
+            # feed, outside this receiver's clock and 1090 MHz figures.
+            stream_name = "uat"
         received_mono = msg.get("received_mono")
         mono = received_mono if received_mono is not None else time.monotonic()
         received_wall = msg.get("received_wall")
@@ -2499,6 +2506,7 @@ class AircraftState:
                 "signal_raw":    ac.signal_raw,
                 "msg_count":     ac.msg_count,
                 "forwarded_msg_count": ac.forwarded_msg_count,
+                "uat_msg_count": ac.uat_msg_count,
                 "readsb_msg_count": ac.readsb_msg_count,
                 "readsb_signal": ac.readsb_signal,
                 "age":           round(_aircraft_age(ac, now, mono), 1),
@@ -3083,11 +3091,11 @@ class AircraftState:
     ) -> tuple[int, int, int] | None:
         """Return (epoch, time in us, time in ticks) for a primary-stream message.
 
-        MLAT marker frames and auxiliary MLAT-side streams are excluded because
-        their timestamps are not in the same receiver clock domain. Zero means
-        the source had no timestamp, and would look like a restart.
+        MLAT and 978 MHz marker frames and auxiliary MLAT-side streams are
+        excluded because their timestamps are not in the same receiver clock
+        domain. Zero means the source had no timestamp. Each would look like a restart.
         """
-        if stream_name is not None or timestamp in (0, _MLAT_TS_MARKER):
+        if stream_name is not None or timestamp in _UNTIMED:
             return None
 
         if now_mono is None:
@@ -3284,6 +3292,8 @@ class AircraftState:
                 ac.signal = average_raw_signals_to_dbfs(ac.signal_recent_raws)
         elif not mlat:
             ac.forwarded_msg_count += 1
+            if timestamp == _UAT_TS_MARKER:
+                ac.uat_msg_count += 1
         if mlat:
             ac.mlat_msg_count += 1
             # Before the first position, use the stream as a provisional tag.

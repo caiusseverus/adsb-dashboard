@@ -20,7 +20,7 @@ import time
 from collections import deque
 from typing import Callable, Optional, Tuple, Union
 
-from beast_clock import MLAT_TS_MARKER
+from beast_clock import UNTIMED
 
 try:
     import decode_cffi as _decode_cffi
@@ -230,7 +230,7 @@ class BeastClient:
             # frame. The decoder may split this read across several batches.
             receipt["read_end_ticks"] = next(
                 (f["timestamp"] for f in reversed(frames)
-                 if f["timestamp"] not in (0, MLAT_TS_MARKER)), None,
+                 if f["timestamp"] not in UNTIMED), None,
             )
             for frame in frames:
                 self._sequence += 1
