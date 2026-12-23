@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatOperator } from '../utils/formatOperator'
-import { useReloadableFetch } from '../utils/useFetch'
+import { useResource } from '../utils/useResource'
+import { RequestState, Updated } from './RequestState'
 import {
   DEFAULT_SIGHTINGS, FLEET_FILTERS, sightingBadges, sightingsCsv, sightingsQuery,
 } from '../utils/sightings'
@@ -69,9 +70,9 @@ function Pager({ page, total, onPage }) {
 function VisitHistory({ icao }) {
   const [page, setPage] = useState(0)
   const params = new URLSearchParams({ icao, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
-  const { data, loading, reload } = useReloadableFetch(API_BASE + '/visits?' + params)
-  if (loading) return <p>Loading visits…</p>
-  if (!data) return <p role="alert">Could not load visits. <button onClick={reload}>Retry</button></p>
+  const visits = useResource(API_BASE + '/visits?' + params)
+  const { data } = visits
+  if (!data) return <RequestState resource={visits} name="visits" />
   if (!data.total) return <p>No visits recorded.</p>
   return (
     <>
@@ -188,9 +189,9 @@ export default function NotableSightings({
 }) {
   const [filters, setFilters] = useState(() => initialFilters(exploreFilters))
   const [page, setPage] = useState(0)
-  const [result, setResult] = useState(null)
-  const [retry, setRetry] = useState(0)
-  const { data: options, loading: loadingOptions, reload } = useReloadableFetch(API_BASE + '/options')
+  const [refresh, setRefresh] = useState(0)
+  const lists = useResource(API_BASE + '/options')
+  const options = lists.data
   const { flag, days, search, type_code, sort_col, sort_dir } = filters
   const query = sightingsQuery(filters)
   const watchKey = flag === 'watchlist' ? watchlist?.join(',') : ''
@@ -200,27 +201,11 @@ export default function NotableSightings({
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(filters)) } catch { /* storage unavailable */ }
   }, [filters])
 
-  useEffect(() => {
-    const controller = new AbortController()
-    setResult(null)
-    // Coalesce keystrokes. Query state changes immediately, including when an input is cleared.
-    const timer = setTimeout(async () => {
-      try {
-        const response = await fetch(request, { signal: controller.signal })
-        if (!response.ok) throw new Error('Sightings request failed')
-        const data = await response.json()
-        if (controller.signal.aborted) return
-        if (page && page * PAGE_SIZE >= data.total) setPage(0)
-        else setResult(data)
-      } catch (err) {
-        if (!controller.signal.aborted) setResult({ error: true })
-      }
-    }, 180)
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [request, page, retry, refreshKey, watchKey])
+  // Coalesce keystrokes. The request changes immediately, including when an input is cleared.
+  const result = useResource(request, { delayMs: 180, refresh: [refresh, refreshKey, watchKey].join('|') })
+  // The page asked for can lie past the end once aircraft leave the selection.
+  const pastEnd = page > 0 && page * PAGE_SIZE >= result.data?.total
+  useEffect(() => { if (pastEnd) setPage(0) }, [pastEnd])
 
   function update(patch) {
     setFilters(current => ({ ...current, ...patch }))
@@ -232,12 +217,13 @@ export default function NotableSightings({
     update({ sort_col: key, sort_dir: ascending ? 'asc' : 'desc' })
   }
 
-  const total = result?.total
+  const total = result.data?.total
   return (
     <section className={s.container} aria-label="Sightings">
       <header className={s.header}>
         <h2>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h2>
         <div className={s.actions}>
+          <Updated at={result.at} onRefresh={() => setRefresh(n => n + 1)} />
           <button onClick={() => { setFilters(DEFAULT_SIGHTINGS); setPage(0) }}>Reset filters</button>
           <ExportButton key={query} query={query} days={days} disabled={!total} />
         </div>
@@ -285,18 +271,15 @@ export default function NotableSightings({
             Expand a row for all recorded visits. Select the ICAO to open aircraft details. Use the star to manage your watchlist.</p>
         </details>
       </div>
-      {!loadingOptions && !options && <p role="alert">Type suggestions unavailable. <button onClick={reload}>Retry</button></p>}
+      {lists.error && <RequestState resource={lists} name="the type list" />}
       <div className={s.mobileSort}>
         <select aria-label="Sort by" value={sort_col} onChange={e => handleSort(e.target.value)}>
           {Object.entries(COLUMNS).map(([key, label]) => <option key={key} value={key}>Sort by {label}</option>)}
         </select>
         <button onClick={() => handleSort(sort_col)}>{sort_dir === 'asc' ? 'Ascending' : 'Descending'}</button>
       </div>
-      {!result ? (
-        <p className={s.empty} role="status">Loading sightings…</p>
-      ) : result.error ? (
-        <p className={s.empty} role="alert">Could not load sightings. <button onClick={() => setRetry(retry + 1)}>Retry</button></p>
-      ) : !total ? (
+      <RequestState resource={result} name="sightings" />
+      {!result.data ? null : !total ? (
         <p className={s.empty}>{flag === 'watchlist' && watchlist?.length === 0
           ? 'Your watchlist is empty. Select a star beside an aircraft to add it.'
           : 'No aircraft match the selected filters.'}</p>
@@ -317,7 +300,7 @@ export default function NotableSightings({
               </tr>
             </thead>
             <tbody>
-              {result.items.map(ac => (
+              {result.data.items.map(ac => (
                 <AircraftRow key={ac.icao} ac={ac} onSelectIcao={onSelectIcao}
                   watched={watchlist?.includes(ac.icao.toUpperCase()) || false}
                   watchDisabled={!watchlist || watchBusy} onToggleWatch={onToggleWatch} />

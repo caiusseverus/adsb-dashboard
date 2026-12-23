@@ -1,4 +1,5 @@
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useState, useId } from 'react'
 import {
   ComposedChart,
@@ -40,7 +41,8 @@ export default function TrendChart() {
   const uid = useId()
   const gradId = `totalGrad-${uid}`
   const [days, setDays] = useState(90)
-  const { data: rows = [], today, loading, error, retry } = useHistoryData(`/api/history/trend?days=${days}`)
+  const chart = useHistoryData(`/api/history/trend?days=${days}`)
+  const { data: rows = [], today } = chart
   // Leave gaps where the receiver supplied no daily record.
   const byDate = new Map(rows.map(row => [row.date, row]))
   const data = rows.length ? Array.from({ length: days }, (_, i) => {
@@ -63,11 +65,8 @@ export default function TrendChart() {
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
+      <RequestState resource={chart} name="the chart" />
+      {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data yet.</div>
       ) : (
         <>

@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect } from 'react'
-import { useReloadableFetch } from '../utils/useFetch'
+import { useFleetData } from '../hooks/useFleetData'
+import { RequestState } from './RequestState'
 import { useFleetFilters } from '../hooks/useFleetFilters'
 import s from './FleetTypesTable.module.css'
 
@@ -43,27 +44,17 @@ function Pagination({ page, total, onPage, label }) {
 }
 
 function useTableData(endpoint, page, since, milFilter, fields) {
-  const params = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE, ...fields })
-  if (since) params.set('since', since)
-  if (milFilter !== 'all') params.set('military', milFilter === 'civil' ? 0 : 1)
-  return useReloadableFetch('/api/fleet/' + endpoint + '?' + params)
-}
-
-function TableStatus({ loading, data, reload, label }) {
-  return (
-    <div role="status" className={s.empty}>
-      {loading ? 'Loading…' : data ? 'No matching ' + label + '.' : (
-        <>Couldn’t load {label}. <button className={s.btn} onClick={reload}>Retry</button></>
-      )}
-    </div>
-  )
+  return useFleetData(endpoint, since, {
+    limit: PAGE_SIZE, offset: page * PAGE_SIZE, ...fields,
+    ...(milFilter !== 'all' && { military: milFilter === 'civil' ? 0 : 1 }),
+  })
 }
 
 function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore }) {
   const [page, setPage] = useState(0)
   const [expandedIcao, setExpandedIcao] = useState(null)
   const result = useTableData('type_airframes', page, since, milFilter, { type_codes: row.type_codes })
-  const { data, loading } = result
+  const { data } = result
   const filters = { type_code: row.type_codes }
   if (milFilter !== 'all') filters.military = milFilter === 'military' ? 1 : 0
   return (
@@ -72,7 +63,8 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
         <span>{fmtNum(row.airframes)} airframes · {row.type_name || row.group_key} {!groupByMfr && <WtcBadge wtc={row.wtc} />}</span>
         {!groupByMfr && <button className={s.btn} onClick={() => explore(filters)}>View in Sightings</button>}
       </div>
-      {loading || !data?.length ? <TableStatus {...result} label="airframes" /> : (
+      <RequestState resource={result} name="airframes" />
+      {!data ? null : !data.length ? <p className={s.empty}>No matching airframes.</p> : (
         <table className={s.subTable}>
           <thead><tr>
             <th>Aircraft</th>
@@ -151,7 +143,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
   if (search) fields.search = search
   if (groupByMfr) fields.group_by = 'manufacturer'
   const result = useTableData('types_table', page, since, milFilter, fields)
-  const { data, loading } = result
+  const { data } = result
   const total = data?.total ?? 0
 
   function changeFilters(changes) {
@@ -181,7 +173,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
       <div className={s.header}>
         <h3 className={s.heading}>
           {groupByMfr ? 'Manufacturers' : 'Aircraft types'}
-          {!loading && data && <span className={s.count}>{fmtNum(total)}</span>}
+          {data && <span className={s.count}>{fmtNum(total)}</span>}
         </h3>
         <div className={s.controls}>
           <input className={s.searchInput} type="search" maxLength={50} aria-label="Search type or manufacturer"
@@ -196,6 +188,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
           </button>
         </div>
       </div>
+      <RequestState resource={result} name="types" />
       <table className={s.table}>
         <thead>
           <tr>
@@ -208,8 +201,8 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
           </tr>
         </thead>
         <tbody>
-          {loading || !data?.items.length ? (
-            <tr><td colSpan={groupByMfr ? 5 : 6}><TableStatus {...result} label="types" /></td></tr>
+          {!data ? null : !data.items.length ? (
+            <tr><td colSpan={groupByMfr ? 5 : 6} className={s.empty}>No matching types.</td></tr>
           ) : data.items.map(row => {
             const key = row.group_key
             const isExpanded = expandedRow === key

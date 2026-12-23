@@ -199,6 +199,10 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const [colorMode, setColorMode] = useState(COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'altitude')
   const [showResiduals, setShowResiduals] = useState(false)
   const [showMlatSources, setShowMlatSources] = useState(false)
+  const [overlayFailed, setOverlayFailed] = useState({})   // by overlay: whether its latest read failed
+  const [hasMlat, setHasMlat] = useState(false)
+  // Once MLAT has been heard its controls stay, so that they do not come and go.
+  if (!hasMlat && snapshot?.aircraft?.some(ac => ac.mlat)) setHasMlat(true)
   const [showTrails, setShowTrails] = useState(prefs.showTrails === true)
   const [showLabels, setShowLabels] = useState(prefs.showLabels === true)
   const [trailMinutes, setTrailMinutes] = useState(TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30)
@@ -215,11 +219,15 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const aircraft = useMemo(() => {
     const term = query.trim().toLowerCase()
     return (snapshot?.aircraft ?? []).filter(ac =>
-      ac.lat != null && ac.lon != null && (!showMlatSources || ac.mlat) &&
+      ac.lat != null && ac.lon != null &&
       aircraftPassesFilter(ac, filter) && (!term || [ac.icao, ac.callsign, ac.registration, ac.type_code, ac.operator]
         .some(value => String(value ?? '').toLowerCase().includes(term))))
-  }, [snapshot?.aircraft, showMlatSources, filter, query])
+  }, [snapshot?.aircraft, filter, query])
   const visible = useMemo(() => new Set(aircraft.map(ac => ac.icao)), [aircraft])
+
+  function noteOverlay(name, failed) {
+    setOverlayFailed(old => !!old[name] === failed ? old : { ...old, [name]: failed })
+  }
 
   function fitAircraft() {
     if (!aircraft.length) return
@@ -343,10 +351,11 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     const controller = new AbortController()
     const poll = () => {
       fetch('/api/mlat/fixes', { signal: controller.signal })
-        .then(r => r.ok ? r.json() : {})
+        .then(r => r.ok ? r.json() : Promise.reject(new Error()))
         .then(data => {
           const map = mapRef.current
           if (!map || controller.signal.aborted) return
+          noteOverlay('sources', false)
           for (const [icao, sources] of Object.entries(data)) {
             if (!markersRef.current.has(icao)) continue
             for (const [src, pts] of Object.entries(sources)) {
@@ -385,7 +394,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             }
           }
         })
-        .catch(() => {})
+        .catch(() => { if (!controller.signal.aborted) noteOverlay('sources', true) })
     }
 
     poll()
@@ -412,9 +421,10 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     const controller = new AbortController()
     const refresh = () => {
       fetch('/api/mlat/residuals', { signal: controller.signal })
-        .then(r => r.ok ? r.json() : [])
+        .then(r => r.ok ? r.json() : Promise.reject(new Error()))
         .then(data => {
           if (!mapRef.current || controller.signal.aborted) return
+          noteOverlay('residuals', false)
           clear()
           data.forEach(pt => {
             if (!markersRef.current.has(pt.icao)) return
@@ -431,7 +441,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             residualLayerRef.current.push({ icao: pt.icao, marker: m })
           })
         })
-        .catch(() => {})
+        .catch(() => { if (!controller.signal.aborted) noteOverlay('residuals', true) })
     }
 
     refresh()
@@ -547,7 +557,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
           <option value="all">All aircraft</option>
           <option value="military">Military</option>
           <option value="interesting">Interesting</option>
-          <option value="mlat">MLAT</option>
+          {(hasMlat || filter === 'mlat') && <option value="mlat">MLAT</option>}
           <option value="emergency">Emergency</option>
           <option value="acas">ACAS RA</option>
         </select>
@@ -580,16 +590,20 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             title="Show registration, type, speed and altitude labels"
           >Labels</button>
         </div>
+        {hasMlat && <>
         <button
           aria-pressed={showMlatSources} className={showMlatSources ? styles.btnActive : styles.btn}
           onClick={() => setShowMlatSources(v => !v)}
-          title="Show only MLAT aircraft with per-source position dots"
+          title="Show the positions each MLAT source gave as dots"
         >MLAT sources</button>
         <button
           aria-pressed={showResiduals} className={showResiduals ? styles.btnActive : styles.btn}
           onClick={() => setShowResiduals(v => !v)}
           title="Show MLAT cross-source residual quality overlay"
         >MLAT residuals</button>
+        </>}
+        {[[showMlatSources, 'sources'], [showResiduals, 'residuals']].map(([on, name]) => on && overlayFailed[name] &&
+          <span key={name} className={styles.overlayError} role="status">MLAT {name} could not be updated. Trying again.</span>)}
       </div>
 
       <div className={styles.mapArea}>

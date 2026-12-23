@@ -157,3 +157,5 @@
   .btn { padding: 0.25rem 0.45rem; }
   .legendSep { white-space: normal; }
 }
+
+.overlayError { color: var(--warn); font-size: 0.8rem; }

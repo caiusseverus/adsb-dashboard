@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import { BASES, MEASURES, MIN_CHECKS, describeFigures, formatKnown, formatShare, legend, shareOf, stepColor } from '../utils/localise'
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import styles from './LocaliseAccuracy.module.css'
 import { NEUTRAL } from '../utils/theme'
 
@@ -105,12 +106,13 @@ export default function LocaliseAccuracy({ receiver }) {
   const [period, setPeriod] = useState('day')
   const [height, setHeight] = useState('all')
   const [measure, setMeasure] = useState('error')
-  const { data: latest, loading, error, retry } = useHistoryData(
+  const record = useHistoryData(
     `/api/localise/accuracy?source=${source}&${PERIODS[period][1]}${height === 'all' ? '' : `&height=${height}`}`, true)
+  const { data: latest, loading, error } = record
   // The figures before stay while others load, so that the map is not drawn anew at every choice.
   const last = useRef(null)
   if (latest) last.current = latest
-  const data = error ? null : last.current
+  const data = error && !latest ? null : last.current
 
   const unknown = new Map((data?.unknown ?? []).map(row => [row.hour, row]))
   const hours = (data?.hours ?? []).filter(row => row.tried || unknown.has(row.hour))
@@ -126,10 +128,7 @@ export default function LocaliseAccuracy({ receiver }) {
         <Choice label="Map shows" value={measure} onChange={setMeasure}
           options={{ error: MEASURES.error.label, placed: MEASURES.placed.label }} />
       </div>
-      {error && <p className={styles.state} role="status">
-        Could not read the accuracy record. <button type="button" onClick={retry}>Try again</button>
-      </p>}
-      {!data && loading && <p className={styles.state} role="status">Loading…</p>}
+      {(error || !data) && <RequestState resource={record} name="the accuracy record" />}
       {data && <div className={loading ? styles.loading : undefined} aria-busy={loading}>
         <p className={styles.total} role="status">
           {data.all.tried

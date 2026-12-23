@@ -1,5 +1,6 @@
 import { navigateHeatmap } from './heatmapNavigation'
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useState, useMemo, useRef } from 'react'
 import styles from './CalendarHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
@@ -99,7 +100,8 @@ export default function CalendarHeatmap({ onSelectTime }) {
       ? `${m.url}?months=${months}`
       : `/api/history/calendar?metric=${metric}&months=${months}`
   }
-  const { data = [], today, loading, error, retry } = useHistoryData(url)
+  const chart = useHistoryData(url)
+  const { data = [], today } = chart
 
   const dataByDate = useMemo(() => {
     const m = {}
@@ -158,11 +160,8 @@ export default function CalendarHeatmap({ onSelectTime }) {
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
+      <RequestState resource={chart} name="the chart" />
+      {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
         <div className={styles.scrollWrap}>

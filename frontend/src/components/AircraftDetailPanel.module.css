@@ -436,25 +436,18 @@ a.fieldValue:hover { text-decoration: underline; }
 }
 
 /* States */
-.loading {
-  padding: 2rem 1.25rem;
-  color: var(--text-muted);
-  font-size: 0.85rem;
-  text-align: center;
-}
-
 .noData {
   font-size: 0.82rem;
   color: var(--text-muted);
   font-style: italic;
 }
 
-.errorMsg {
-  padding: 2rem 1.25rem;
-  color: #f85149;
-  font-size: 0.85rem;
-  text-align: center;
+.failure {
+  padding: 0.6rem 0.8rem;
+  color: #ff7b72;
+  font-size: 0.8rem;
 }
+.watchBtn:disabled { opacity: 0.5; cursor: default; }
 
 /* Responsive: stack columns on narrow viewports */
 @media (max-width: 600px) {

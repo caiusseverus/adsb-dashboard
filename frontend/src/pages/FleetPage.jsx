@@ -1,6 +1,8 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { formatOperator } from '../utils/formatOperator'
-import { useReloadableFetch } from '../utils/useFetch'
+import { useState } from 'react'
+import { RequestState, Updated } from '../components/RequestState'
+import { FleetRefresh, useFleetData } from '../hooks/useFleetData'
 import { useFleetFilters } from '../hooks/useFleetFilters'
 import styles from './FleetPage.module.css'
 import FleetTypesTable from '../components/FleetTypesTable'
@@ -25,21 +27,9 @@ function Card({ title, children, controls }) {
   )
 }
 
-function Empty({ loading, data, reload }) {
-  if (loading) return <p className={styles.empty} role="status">Loading…</p>
-  return (
-    <div className={styles.empty} role="status">
-      {data ? 'No matching records for this selection.' : (
-        <>Couldn’t load data. <button className={styles.btn} onClick={reload}>Retry</button></>
-      )}
-    </div>
-  )
-}
-
-function useFleetData(endpoint, since, options = {}) {
-  const params = new URLSearchParams(options)
-  if (since) params.set('since', since)
-  return useReloadableFetch('/api/fleet/' + endpoint + '?' + params)
+function Empty({ resource }) {
+  if (!resource.data) return <RequestState resource={resource} name="data" />
+  return <p className={styles.empty} role="status">No matching records for this selection.</p>
 }
 
 function Comparison({ value, previous }) {
@@ -52,10 +42,10 @@ function Comparison({ value, previous }) {
   )
 }
 
-function SummaryRow({ since, explore }) {
+function SummaryRow({ since, explore, onRefresh }) {
   const result = useFleetData('summary', since)
-  const { data, loading } = result
-  if (loading || !data) return <Card title="Fleet summary"><Empty {...result} /></Card>
+  const { data } = result
+  if (!data) return <Card title="Fleet summary"><Empty resource={result} /></Card>
 
   const missing = data.total - data.with_registration
   const percentage = data.total ? data.with_registration / data.total * 100 : 0
@@ -74,7 +64,11 @@ function SummaryRow({ since, explore }) {
   if (since) stats.push(['New aircraft', data.new_aircraft, 'new', 'First seen in period'])
 
   return (
-    <Card title="Fleet summary" controls={<span className={styles.hint}>Select a metric to see matching aircraft</span>}>
+    <Card title="Fleet summary" controls={<>
+      <span className={styles.hint}>Select a metric to see matching aircraft</span>
+      <Updated at={result.at} onRefresh={onRefresh} />
+    </>}>
+      <RequestState resource={result} name="the summary" />
       <div className={styles.summaryGrid}>
         {stats.map(([label, value, flag, note]) => (
           <button key={flag} className={styles.statBlock} onClick={() => explore({ flag })}>
@@ -104,10 +98,11 @@ function SummaryRow({ since, explore }) {
 
 // Ranked bars use real buttons so labels, counts and drill-downs work on touch and keyboard.
 function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft', onSelect, color }) {
-  const { data, loading } = result
-  if (loading || !data?.length) return <Empty {...result} />
+  const { data } = result
+  if (!data?.length) return <Empty resource={result} />
   const maximum = Math.max(1, ...data.map(row => row[valueKey]))
-  return (
+  return (<>
+    <RequestState resource={result} name="data" />
     <ol className={styles.bars}>
       {data.map((row, i) => {
         const value = row[valueKey]
@@ -125,7 +120,7 @@ function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft
         )
       })}
     </ol>
-  )
+  </>)
 }
 
 function MilFilter({ value, onChange }) {
@@ -182,8 +177,8 @@ function CompositionChart({ since, explore, title, endpoint, field, label, detai
 
 function ManufactureYears({ since, explore }) {
   const result = useFleetData('ages', since)
-  const { data, loading } = result
-  if (loading || !data?.length) return <Card title="Year of manufacture"><Empty {...result} /></Card>
+  const { data } = result
+  if (!data?.length) return <Card title="Year of manufacture"><Empty resource={result} /></Card>
   const picker = (
     <select aria-label="View aircraft by year" className={styles.btn} value=""
       onChange={e => explore({ year: e.target.value })}>
@@ -193,6 +188,7 @@ function ManufactureYears({ since, explore }) {
   )
   return (
     <Card title="Year of manufacture" controls={picker}>
+      <RequestState resource={result} name="data" />
       <ResponsiveContainer width="100%" height={200}>
         <BarChart data={data} margin={{ top: 8, right: 16, bottom: 24, left: 0 }}>
           <CartesianGrid stroke="#30363d" vertical={false} />
@@ -252,9 +248,10 @@ function TopAirports({ since, explore }) {
 
 export default function FleetPage({ onSelectIcao, onExplore }) {
   const [since, setSince] = useFleetFilters('since', null)
+  const [refresh, setRefresh] = useState(0)
   const explore = filters => onExplore({ days: since, flag: 'all_aircraft', ...filters })
   return (
-    <main className={styles.main}>
+    <FleetRefresh.Provider value={refresh}><main className={styles.main}>
       <div className={styles.sinceBar}>
         <span className={styles.sinceLabel}>Timeframe</span>
         {SINCE_OPTIONS.map(opt => (
@@ -269,7 +266,7 @@ export default function FleetPage({ onSelectIcao, onExplore }) {
           ))}
         </nav>
       </div>
-      <SummaryRow since={since} explore={explore} />
+      <SummaryRow since={since} explore={explore} onRefresh={() => setRefresh(n => n + 1)} />
       <h2 id="fleet-Composition" tabIndex={-1}>Composition <span>Aircraft by group · select a bar to view Sightings</span></h2>
       <div className={styles.row}>
         {COMPOSITION.map(chart => <CompositionChart key={chart.endpoint} {...chart} since={since} explore={explore} />)}
@@ -284,6 +281,6 @@ export default function FleetPage({ onSelectIcao, onExplore }) {
         <TopAircraftChart since={since} onSelectIcao={onSelectIcao} />
         <TopAircraftChart since={since} military onSelectIcao={onSelectIcao} />
       </div>
-    </main>
+    </main></FleetRefresh.Provider>
   )
 }
