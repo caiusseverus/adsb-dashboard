@@ -15,6 +15,8 @@ package main
 // running one fit at a time and idling in proportion to the time it took.
 // RADAR_CORE_SITE_FIT_FAR=1 tries the far search where a fit turns
 // anticlockwise (experiment, see sitefit/far.go).
+// RADAR_CORE_SITE_FIT_LONG adds a second search of quiet codes, see
+// long_fit_search.go.
 
 import (
 	"cmp"
@@ -149,6 +151,7 @@ type familyIID struct {
 	generation    uint64
 	radars        []*spacingRadar // known by their pulse spacing, see spacing_shadow.go
 	lastRadar     int             // id of the newest of them
+	long          longState       // the second search, see long_fit_search.go
 }
 
 type familyJob struct {
@@ -243,6 +246,7 @@ type familyShadow struct {
 	settled map[uint8]bool
 	cpu     hostCPU       // touched only by run
 	fitASAP bool          // guarded by mu
+	long    longFitMode   // the second search of quiet codes; set once
 	fitWake chan struct{} // coalesces work/config notifications
 	// Where the search stands, for the Codes panel; see search_status.go.
 	pending    map[uint8]int // fits queued, by code
@@ -309,6 +313,7 @@ func newFamilyShadow(path, enabled string, sorter *burstSorter) *familyShadow {
 		path: path, search: search, sorter: sorter, iids: map[uint8]*familyIID{}, fixes: map[uint32][]famFix{},
 		known: map[uint8]knownRadars{}, settled: map[uint8]bool{}, cpu: hostCPU{path: "/proc/stat"},
 		pending: map[uint8]int{}, last: map[uint8]*lastSearch{}, idleFactor: siteFitIdleFactor, freeCPU: -1, fitWake: make(chan struct{}, 1),
+		long: parseLongFitMode(os.Getenv("RADAR_CORE_SITE_FIT_LONG")),
 	}
 }
 
@@ -667,6 +672,7 @@ func (s *familyShadow) clearLocked(iid uint8) {
 		state.searchedInput = false
 		state.fitInputs = nil
 		state.lastAttempt = time.Time{}
+		state.long = longState{}
 	}
 	s.sorter.learn(iid, nil)
 }
@@ -1253,6 +1259,7 @@ func (s *familyShadow) publishFit(job familyJob, fit *protocol.SiteFit, pending 
 	}
 	if fit != nil {
 		fit.Clock = s.clock
+		s.iids[job.iid].long.notePlaced(fit.PeriodS, time.Now())
 		s.send(fit)
 	}
 	if fp := pending.forSavedPatterns(s.known[job.iid].saved); fp != nil {
@@ -1357,13 +1364,20 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 	if !cfg.HasReceiver {
 		return 0
 	}
+	rx := [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}
 	iid, forceGuard, ok := s.dueInMode(now)
 	if !ok {
-		return 0
+		if iid, ok = s.longDue(now); !ok {
+			return 0
+		}
+		s.working(iid, true)
+		defer s.done()
+		s.searchLong(iid, rx, now)
+		return time.Since(started)
 	}
 	s.working(iid, false)
 	defer s.done()
-	s.prepareInMode(iid, [2]float64{cfg.ReceiverLat, cfg.ReceiverLon}, now, forceGuard)
+	s.prepareInMode(iid, rx, now, forceGuard)
 	return time.Since(started)
 }
 

@@ -56,3 +56,23 @@ false sites/merges, refused correct fits, repeatability and error distribution
 separately for discovery and established-site maintenance. Block by aircraft
 and time and check coverage against surveyed truth before calling any
 uncertainty interval calibrated.
+
+## Second search of quiet codes
+
+The site fit needs several aircraft within a few turns of the radar. A quiet
+code may never give that, above all where radars tell aircraft to stop
+answering the all-call. `RADAR_CORE_SITE_FIT_LONG` adds a second search that
+ties a code's bursts together over about 40 turns instead:
+
+- unset or `0`: off (default).
+- `log`: fits and writes `"kind":"long"` records to the
+  `RADAR_CORE_SITE_FIT_PATH` log, but reports no radar.
+- `1`: on.
+
+It runs only when no ordinary search or fit is waiting, at most once an hour a
+code, on codes with under 2,000 bursts in 30 minutes, an hour of listening and
+150 bursts of two or more replies. A fit is usable when at least 85% of the
+bursts follow the place and three of its four parts (first and second half of
+the time, two halves of the bursts by aircraft) land within 15 km of it. A
+radar that an ordinary fit placed in the last three hours is not reported
+again. The Codes panel marks these fits "(long fit)".
