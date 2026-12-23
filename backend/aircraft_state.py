@@ -4,6 +4,7 @@ Thread-safe in-memory state for live aircraft and message-rate tracking.
 
 import math
 import secrets
+import statistics
 import time
 import threading
 import logging
@@ -208,6 +209,10 @@ _MLAT_FIX_MAXLEN      = 20    # rolling fix-buffer depth per source (~10–20 s 
 _MLAT_STALE_EVICT_S   = 120   # evict a source's per-aircraft state after this silence (s)
 _MLAT_ALIGN_WINDOW    = 2.0   # max age difference (s) for cross-source residual pairing
 _MLAT_RESIDUAL_MAXLEN = 30    # rolling residual buffer depth per source
+_MLAT_PEER_WINDOW     = 4.0   # max age difference (s) of another network's fix when scoring one network
+_MLAT_PEER_MIN        = 2     # other networks needed: with one, a difference has no clear owner
+_MLAT_PEER_TRACK_S    = (4.0, 20.0)  # fix spacing (s) used for another network's own velocity
+_MLAT_PEER_MIN_SPEED  = 50 / 3600  # nm/s; below this the direction of travel is unclear
 _MLAT_FUSION_WINDOW   = 4.0   # max fix age (s) for inclusion in weighted fusion
 
 # ADS-B position reliability constants (mirrors readsb track.c pos_reliable)
@@ -683,11 +688,8 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
                 "fixes":        ac.mlat_fix_counts.get(src, len(buf)),
                 "spikes":       sum(ac.mlat_spike_counts.get(src, {}).values()),
                 "spike_detail": dict(ac.mlat_spike_counts.get(src, {})),
-                "median_residual": (
-                    round(sorted(ac.mlat_residuals[src])[len(ac.mlat_residuals[src]) // 2], 3)
-                    if src in ac.mlat_residuals and len(ac.mlat_residuals[src]) >= 3
-                    else None
-                ),
+                # Against the other networks, this one left out.
+                **dict(zip(("delay_s", "median_residual"), _peer_score(ac.mlat_peer_offsets.get(src, ())))),
             }
             for src, buf in ac.mlat_fixes.items()
         }
@@ -1009,6 +1011,69 @@ def _compute_cross_source_residuals(ac: "Aircraft", source: str, lat: float, lon
             ac.mlat_residuals[s].append(residual_nm)
 
 
+def _track_at(buf, when: float) -> tuple[float, float, float, float] | None:
+    """Move a network's latest fix to another time along its own recent track.
+
+    Returns (lat, lon, dlat/s, dlon/s), or None without a recent track.
+    """
+    last = buf[-1]
+    dt = when - last.ts
+    if abs(dt) > _MLAT_PEER_WINDOW:
+        return None
+    shortest, longest = _MLAT_PEER_TRACK_S
+    for fix in reversed(buf):
+        span = last.ts - fix.ts
+        if span > longest:
+            break
+        if span >= shortest:
+            vlat = (last.lat - fix.lat) / span
+            vlon = ((last.lon - fix.lon + 180) % 360 - 180) / span
+            return last.lat + vlat * dt, last.lon + vlon * dt, vlat, vlon
+    return None
+
+
+def _record_peer_residual(ac: "Aircraft", source: str, lat: float, lon: float, now: float) -> None:
+    """Compare one network's fix with the others, leaving itself out.
+
+    The reference is the median of the other networks' tracks at the time of
+    this fix. Only the network that made the fix is charged with the offset,
+    kept as (nm ahead, nm to the right, speed in nm/s) of the others' track.
+    """
+    peers = [track for src, buf in ac.mlat_fixes.items()
+             if src != source and buf and (track := _track_at(buf, now)) is not None]
+    if len(peers) < _MLAT_PEER_MIN:
+        return
+    nm_lon = 60 * math.cos(math.radians(lat))
+    north = 60 * statistics.median(lat - p[0] for p in peers)
+    # Longitude differences are wrapped so they hold across 180 degrees.
+    east = nm_lon * statistics.median((lon - p[1] + 180) % 360 - 180 for p in peers)
+    v_north = 60 * statistics.median(p[2] for p in peers)
+    v_east = nm_lon * statistics.median(p[3] for p in peers)
+    speed = math.hypot(v_north, v_east)
+    if speed < _MLAT_PEER_MIN_SPEED:
+        return   # no clear direction of travel, so delay and error cannot be told apart
+    ac.mlat_peer_offsets.setdefault(source, deque(maxlen=_MLAT_RESIDUAL_MAXLEN)).append((
+        (north * v_north + east * v_east) / speed,
+        (east * v_north - north * v_east) / speed,
+        speed,
+    ))
+
+
+def _peer_score(offsets) -> tuple[float | None, float | None]:
+    """Split a network's offsets into (delay in s, remaining distance in nm).
+
+    Fixes carry no measurement time, only their arrival. A network that
+    delivers late therefore trails the others by a steady number of seconds.
+    That lag is its delay; what is left after removing it is position error.
+    """
+    offsets = list(offsets)
+    if len(offsets) < 3:
+        return None, None
+    delay = statistics.median(-ahead / speed for ahead, _, speed in offsets)
+    distance = statistics.median(math.hypot(ahead + delay * speed, right) for ahead, right, speed in offsets)
+    return round(delay, 2), round(distance, 3)
+
+
 def _update_quality_score(ac: "Aircraft", source: str) -> None:
     """Recompute quality score combining spike rate (60%) and median inter-source residual (40%).
 
@@ -1120,9 +1185,11 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
 
     ac.mlat_last_fix_ts[source] = now
 
-    # Cross-source residuals feed the scorecard regardless of fusion mode.
+    # Pair distances feed the map overlay and the fusion weights; the
+    # leave-one-out offset feeds the scorecard. Both run in every fusion mode.
     if not is_spike:
         _compute_cross_source_residuals(ac, source, lat, lon, now)
+        _record_peer_residual(ac, source, lat, lon, now)
     _update_quality_score(ac, source)
 
     # Evict sources that have been silent for too long to prevent dict growth
@@ -1135,6 +1202,7 @@ def _record_mlat_fix(ac: "Aircraft", source: str, lat: float, lon: float, now: f
         ac.mlat_quality_scores.pop(s, None)
         ac.mlat_last_fix_ts.pop(s, None)
         ac.mlat_residuals.pop(s, None)
+        ac.mlat_peer_offsets.pop(s, None)
         for key in list(ac._cpr_pairs):
             if key[0] == s:
                 del ac._cpr_pairs[key]
@@ -1397,6 +1465,8 @@ class Aircraft:
     mlat_last_fix_ts:    dict = field(default_factory=dict)
     # source → deque[float] — rolling inter-network position residuals in nm (Phase B)
     mlat_residuals:      dict = field(default_factory=dict)
+    # source → deque[(ahead nm, right nm, speed nm/s)] — offset from the other networks' median track
+    mlat_peer_offsets: dict = field(default_factory=dict)
     # Kalman filter state — populated on first MLAT fix when MLAT_FUSION=kalman
     # dict: {x, P, ref_lat, ref_lon, ts}  or None before first fix
     kalman_state:        Optional[dict] = None
