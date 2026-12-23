@@ -5,11 +5,13 @@
 #   make clean      → remove build artefacts
 #   make install    → copy libdecode.so to ../  (alongside Python package)
 #
-# Targets aarch64 (Raspberry Pi 4/5) and x86-64.  The -march=native flag
-# lets the compiler use NEON / AVX2 as available; omit it for a portable build.
+# Targets aarch64 (Raspberry Pi 4/5) and x86-64.  By default the library is made
+# for this machine's processor and may not run on an older one.  For a library
+# that is copied elsewhere, such as a Docker image, use:  make ARCH_FLAGS=
 
 CC      ?= gcc
-CFLAGS  := -O2 -march=native -fPIC -Wall -Wextra -Wno-unused-parameter \
+ARCH_FLAGS ?= -march=native
+CFLAGS  := -O2 $(ARCH_FLAGS) -fPIC -Wall -Wextra -Wno-unused-parameter \
            -std=c11 -D_GNU_SOURCE
 LDFLAGS := -shared -lm
 

@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import Callable
 from fastapi import APIRouter
 
+import aircraft_state
 import config as _config
 import hires_buffer
 import memory_policy
@@ -119,6 +120,9 @@ async def get_status() -> dict:
             "receiver_lat":                _config.RECEIVER_LAT,
             "receiver_lon":                _config.RECEIVER_LON,
             "debug":                       _config.DEBUG_LOG,
+            # None when readsb does the decoding.
+            "native_decoder":              None if _config.INGEST_MODE == "readsb" else aircraft_state._NATIVE_DECODE,
+            "native_decoder_error":        aircraft_state._NATIVE_DECODE_ERROR,
             "terrain_enabled":             _config.TERRAIN_ENABLED,
             "radar_core_enabled":          _config.RADAR_CORE_ENABLED,
             "radar_core_frame_owner":      "go",

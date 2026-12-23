@@ -25,8 +25,14 @@ try:
     import decode_cffi as _decode_cffi
     _decode_cffi._get_lib()          # trigger load / init now; raises on failure
     _NATIVE_DECODE = True
-except Exception:
+    _NATIVE_DECODE_ERROR: str | None = None
+except Exception as _exc:
     _NATIVE_DECODE = False
+    _NATIVE_DECODE_ERROR = f"{type(_exc).__name__}: {_exc}"
+    # Decoding still works without it, several times slower, which used to go unnoticed.
+    logging.getLogger(__name__).warning(
+        "Fast decoder not available, using the slow Python one. Build it with "
+        "'make -C backend/native'. Reason: %s", _NATIVE_DECODE_ERROR)
 
 import acas as acas_decoder
 from event_state import EventState, EMERGENCY_STATES
@@ -704,7 +710,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "callsign":          ac.callsign,
         "altitude":          ac.altitude if _alt_baro_reliable(ac) else None,
         "squawk":            ac.squawk,
-        "signal":            ac.signal,
+        "signal":            _signal_dbfs(ac),
         "local_rate":        round(ac.local_count / max(1.0, tracked), 2)
                              if config.INGEST_MODE != "readsb" else None,
         "signal_raw":        ac.signal_raw,
@@ -1297,6 +1303,15 @@ def _log_enrichment(icao: str, ac, adsbx: dict | None, op_source: str) -> None:
     )
 
 
+def _signal_dbfs(ac) -> float | None:
+    """The aircraft's level as shown: the mean of its last Beast samples, or readsb's own figure.
+
+    Worked out when asked for, about once a second, and not for each of its messages.
+    """
+    raws = tuple(ac.signal_recent_raws)  # copied in one step, as the decoder may be adding to it
+    return average_raw_signals_to_dbfs(raws) if raws else ac.signal
+
+
 def _apply_type_info(ac, type_code: str) -> None:
     """Fill type_full_name, type_category, and wtc from the type database (in-place).
     No-ops if type_info is not found or fields are already set."""
@@ -1358,7 +1373,7 @@ class Aircraft:
     squawk: Optional[str] = None
     readsb_ra_ts: float = 0
     readsb_emergency: Optional[str] = None
-    signal: Optional[float] = None   # canonical readsb-style aircraft dBFS
+    signal: Optional[float] = None   # dBFS from readsb's JSON; see _signal_dbfs for Beast
     signal_raw: Optional[int] = None
     signal_recent_raws: deque[int] = field(default_factory=lambda: deque(maxlen=8), repr=False)
     readsb_signal: float | None = None
@@ -2512,6 +2527,11 @@ class AircraftState:
         with self._lock:
             self._sighting_counts = OrderedDict(counts)
 
+    def seed_adsbx_queue(self, icaos: list[str]) -> None:
+        """Look these aircraft up in the ADSBx database again."""
+        with self._lock:
+            self._adsbx_queue.update(icaos)
+
     def seed_hexdb_queue(self, icaos: list[str]) -> None:
         """Add a batch of ICAOs to the hexdb re-enrichment queue."""
         with self._lock:
@@ -2570,7 +2590,7 @@ class AircraftState:
                 "callsign":      ac.callsign,
                 "altitude":      ac.altitude if _alt_baro_reliable(ac) else None,
                 "squawk":        ac.squawk,
-                "signal":        ac.signal,
+                "signal":        _signal_dbfs(ac),
                 "signal_raw":    ac.signal_raw,
                 "msg_count":     ac.msg_count,
                 "forwarded_msg_count": ac.forwarded_msg_count,
@@ -3365,7 +3385,6 @@ class AircraftState:
             ac.signal_raw = raw_signal
             if raw_signal is not None:
                 ac.signal_recent_raws.append(raw_signal)
-                ac.signal = average_raw_signals_to_dbfs(ac.signal_recent_raws)
         elif not mlat:
             ac.forwarded_msg_count += 1
             if timestamp == _UAT_TS_MARKER:

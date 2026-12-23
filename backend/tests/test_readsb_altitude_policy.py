@@ -103,7 +103,7 @@ async def one_cycle(runner, monkeypatch):
             raise asyncio.CancelledError
         cycles += 1
 
-    monkeypatch.setattr(main, "asyncio", SimpleNamespace(sleep=tick))
+    monkeypatch.setattr(main, "asyncio", SimpleNamespace(sleep=tick, to_thread=asyncio.to_thread))
     with pytest.raises(asyncio.CancelledError):
         await runner()
 

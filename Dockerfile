@@ -51,12 +51,14 @@ COPY tools/ ./tools/
 # Build native extensions:
 #   1. pyModeS Cython extension (c_common.pyx) — speeds up hot decode path
 #   2. libdecode.so — readsb-derived C decode library used by decode_cffi.py
+# ARCH_FLAGS= leaves out this build machine's own processor features, which the
+# computer running the image may not have.
 # build-essential is purged afterwards to keep the image slim.
 RUN apt-get update -qq \
     && apt-get install -y --no-install-recommends build-essential \
     && bash backend/build_pymodes_cython.sh \
-    && make -C backend/native \
-    && make -C backend/native install \
+    && make -C backend/native ARCH_FLAGS= \
+    && make -C backend/native ARCH_FLAGS= install \
     && make -C backend/native clean \
     && rm -rf /var/lib/apt/lists/*
 

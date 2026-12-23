@@ -275,6 +275,13 @@ _TAR1090_SHARD_AGE  = 30 * 86400     # re-download shard files after 30 days
 _TAR1090_DIRNAME    = "tar1090-db"
 _TAR1090_FILES_NAME = "files.js"
 _TAR1090_VERSION_NAME = "version"
+_AUX_FILES = (
+    (_TAR1090_VERSION_NAME,     _VERSION_URL),
+    (_TAR1090_FILES_NAME,       _FILES_URL),
+    ("operators.js",            _OPERATORS_URL),
+    ("icao_aircraft_types.js",  _TYPES_URL),
+    ("icao_aircraft_types2.js", _TYPES2_URL),
+)
 
 # hexdb.io (on-demand fallback)
 _HEXDB_BASE       = "https://hexdb.io/api/v1/aircraft"
@@ -419,6 +426,7 @@ class EnrichmentDB:
         # _adsbx_lock guards both the connection reference and all execute() calls because
         # _adsbx_conn can be called from multiple asyncio.to_thread workers concurrently.
         self._adsbx_conn: sqlite3.Connection | None = None
+        self._adsbx_missing = False  # nothing on disk to start from
         self._adsbx_lock = threading.RLock()  # RLock because methods call each other
         # Per-ICAO LRU caches — bounded so they can't grow unboundedly
         self._adsbx_lru: OrderedDict[str, dict | None] = OrderedDict()
@@ -475,19 +483,12 @@ class EnrichmentDB:
     # ------------------------------------------------------------------
 
     def load_or_download(self) -> None:
-        """Load startup enrichment data; tar1090 shards are mirrored in the background."""
+        """Load the enrichment data already on disk. Nothing is downloaded here, so a first start
+        or a missing connection cannot hold up the receiver: check_for_updates() fetches the rest."""
         self._load_or_init_adsbx_db()
-        for fname, url in [
-            (_TAR1090_VERSION_NAME,     _VERSION_URL),
-            (_TAR1090_FILES_NAME,       _FILES_URL),
-            ("operators.js",            _OPERATORS_URL),
-            ("icao_aircraft_types.js",  _TYPES_URL),
-            ("icao_aircraft_types2.js", _TYPES2_URL),
-        ]:
+        for fname, _ in _AUX_FILES:
             if _tar1090_path(fname).exists():
                 self._load_aux_file(fname)
-            else:
-                self._download_aux(fname, url)
         self._load_hexdb_cache()
         # If all expected shard files are already on disk, mark the mirror ready so
         # _refresh_tar1090_mirror can short-circuit on warm restarts when the upstream
@@ -503,12 +504,18 @@ class EnrichmentDB:
 
     def check_for_updates(self) -> bool:
         """Refresh stale ADSBx data and maintain the background tar1090 mirror.
-        Returns True if the tar1090 mirror completed a cold-start download so the
-        caller can re-enqueue live aircraft for a tar1090 enrichment pass."""
-        if _cache_age(_ADSBX_DB) > _ADSBX_MAX_AGE:
-            log.info("Enrichment: ADSBExchange DB stale — re-downloading")
+        Returns True if the tar1090 mirror or a missing ADSBx database was downloaded, so
+        the caller can look up again the aircraft heard meanwhile."""
+        adsbx_arrived = False
+        for fname, url in _AUX_FILES:
+            if not _tar1090_path(fname).exists():
+                self._download_aux(fname, url)
+        if self._adsbx_missing or _cache_age(_ADSBX_DB) > _ADSBX_MAX_AGE:
+            log.info("Enrichment: ADSBExchange DB missing or stale — downloading")
+            first = self._adsbx_missing
             self._download_and_reimport_adsbx()
-        return self._refresh_tar1090_mirror()
+            adsbx_arrived = first and not self._adsbx_missing
+        return self._refresh_tar1090_mirror() or adsbx_arrived
 
     def get_adsbx(self, icao: str) -> Optional[dict]:
         """Return ADSBExchange record for an ICAO, or None."""
@@ -762,7 +769,7 @@ class EnrichmentDB:
             log.info("Enrichment: migrating ADSBExchange from legacy cache (one-time)")
             self._import_adsbx_legacy_cache()
         else:
-            self._download_and_reimport_adsbx()
+            self._adsbx_missing = True  # check_for_updates() downloads it
 
     def _download_and_reimport_adsbx(self) -> None:
         """Download the ADSBExchange file and import it into SQLite."""
@@ -773,6 +780,7 @@ class EnrichmentDB:
             log.info("Enrichment: ADSBExchange downloaded (%d bytes)", len(raw))
             self._create_adsbx_db()
             self._import_adsbx_ndjson(raw)
+            self._adsbx_missing = False
         except Exception as exc:
             log.error("Enrichment: failed to download ADSBExchange: %s", exc)
 
@@ -847,7 +855,7 @@ class EnrichmentDB:
                 data: dict = json.loads(gzip.decompress(raw).decode("utf-8"))
             except Exception as exc:
                 log.warning("Enrichment: legacy cache read failed (%s) — downloading fresh", exc)
-                self._download_and_reimport_adsbx()
+                self._adsbx_missing = True
                 return
             BATCH = 10_000
             count = 0
