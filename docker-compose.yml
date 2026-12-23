@@ -72,6 +72,9 @@ services:
     volumes:
       # Named volume keeps the SQLite database and SRTM terrain tiles across restarts.
       - adsb-data:/app/backend/data
+      # Where BACKUP_PATH=/backups writes, so that backups outlast the container.
+      - adsb-backups:/backups
 
 volumes:
   adsb-data:
+  adsb-backups:

@@ -81,7 +81,7 @@ function RotationAlignment({ timing }) {
             <ReferenceArea y1={-GATE_DEG} y2={GATE_DEG} fill="#3fb950" fillOpacity={0.06} />
             <ReferenceLine y={0} stroke="#6e7681" />
             <XAxis type="number" dataKey="minutes" domain={[-windowMin, 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`}
-              label={{ value: 'minutes ago', position: 'insideBottom', offset: -8, fill: '#8b949e', fontSize: 11 }} />
+              label={{ value: 'minutes ago', position: 'insideBottom', offset: -8, fill: 'var(--text-muted)', fontSize: 11 }} />
             <YAxis type="number" dataKey="miss" domain={[-30, 30]} ticks={[-30, -20, -10, 0, 10, 20, 30]} tick={AXIS} width={44}
               tickFormatter={v => `${v}°`} />
             <ZAxis range={[14, 14]} />

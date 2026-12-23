@@ -27,7 +27,7 @@ const CustomTooltip = ({ active, payload, label }) => {
       background: '#161b22', border: '1px solid #30363d',
       borderRadius: 6, padding: '0.4rem 0.75rem', fontSize: 12, color: '#c9d1d9',
     }}>
-      <div style={{ color: '#484f58', marginBottom: 4 }}>{label}</div>
+      <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{label}</div>
       <div><span style={{ color: '#388bfd' }}>●</span> Total {byKey.total}</div>
       <div><span style={{ color: '#3fb950' }}>●</span> Civil {byKey.civil}</div>
       <div><span style={{ color: '#bc8cff' }}>●</span> Military {byKey.military}</div>
@@ -88,13 +88,13 @@ export default function TrendChart() {
             <CartesianGrid strokeDasharray="3 3" stroke="#21262d" vertical={false} />
             <XAxis
               dataKey="time"
-              tick={{ fill: '#484f58', fontSize: 11 }}
+              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={{ stroke: '#21262d' }}
               interval="preserveStartEnd"
             />
             <YAxis
-              tick={{ fill: '#484f58', fontSize: 11 }}
+              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={false}
               width={36}

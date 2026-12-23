@@ -8,6 +8,7 @@ tokens are single-use and expire after 90 s (see cast.py).
 
 import asyncio
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -170,8 +171,8 @@ def _validate_rule(payload: CastRulePayload) -> None:
             status_code=422,
             detail=f"match_type must be one of: {', '.join(sorted(_VALID_MATCH_TYPES))}",
         )
-    if payload.match_type == "icao" and not (payload.match_value or "").strip():
-        raise HTTPException(status_code=422, detail="match_value required for match_type 'icao'")
+    if payload.match_type == "icao" and not re.fullmatch(r"[0-9A-Fa-f]{6}", (payload.match_value or "").strip()):
+        raise HTTPException(status_code=422, detail="Enter 6 characters, 0–9 and A–F")
     if payload.max_range_nm is not None and payload.max_range_nm <= 0:
         raise HTTPException(status_code=422, detail="max_range_nm must be positive")
     if payload.max_altitude_ft is not None and payload.max_altitude_ft <= 0:

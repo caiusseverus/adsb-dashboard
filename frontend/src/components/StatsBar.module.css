@@ -5,8 +5,8 @@
 }
 
 .card {
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: .55rem .15rem;
   text-align: center;
@@ -21,7 +21,7 @@
 .value {
   font-size: clamp(1rem, 1.6vw, 1.45rem);
   font-weight: 700;
-  color: #e6edf3;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   line-height: 1.1;
@@ -30,7 +30,7 @@
 .label {
   margin-top: 0.35rem;
   font-size: 0.69rem;
-  color: #a8b2bf;
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.025em;
   font-weight: 500;
@@ -53,8 +53,8 @@
   flex-wrap: wrap;
   gap: .3rem 1.1rem;
   font-size: .77rem;
-  color: #a8b2bf;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 .metrics:empty { display: none; }
-.metrics b { color: #e6edf3; font-weight: 600; }
+.metrics b { color: var(--text); font-weight: 600; }

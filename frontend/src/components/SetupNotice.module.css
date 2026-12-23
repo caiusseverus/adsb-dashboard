@@ -1,14 +1,14 @@
 .notice {
   padding: 0.65rem 1rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   background: #13233a;
   border-left: 3px solid #388bfd;
   font-size: 0.85rem;
   line-height: 1.5;
   flex-shrink: 0;
 }
-.notice span { color: #a5b1be; }
-.notice code { color: #c9d1d9; overflow-wrap: anywhere; }
+.notice span { color: var(--text-muted); }
+.notice code { color: var(--text-soft); overflow-wrap: anywhere; }
 .page {
   max-width: 40rem;
   margin: 2rem auto;

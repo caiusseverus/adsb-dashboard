@@ -18,8 +18,8 @@
 
 /* Modal card */
 .modal {
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 10px;
   width: min(860px, 100%);
   max-height: 90vh;
@@ -38,8 +38,8 @@
 .drawer {
   width: 500px;
   flex-shrink: 0;
-  background: #161b22;
-  border-left: 1px solid #30363d;
+  background: var(--surface);
+  border-left: 1px solid var(--border-control);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -56,7 +56,7 @@
     height: 60vh;
     z-index: 500;
     border-left: none;
-    border-top: 1px solid #30363d;
+    border-top: 1px solid var(--border-control);
   }
 }
 
@@ -66,7 +66,7 @@
   align-items: center;
   gap: 0.75rem;
   padding: 0.9rem 1.25rem;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   flex-wrap: wrap;
 }
@@ -74,7 +74,7 @@
 .headerIcao {
   font-size: 1.15rem;
   font-weight: 700;
-  color: #e6edf3;
+  color: var(--text);
   letter-spacing: 0.06em;
   font-family: monospace;
 }
@@ -82,21 +82,21 @@
 .headerReg {
   font-size: 1rem;
   font-weight: 600;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .headerSep {
-  color: #30363d;
+  color: var(--text-muted);
 }
 
 .headerType {
   font-size: 0.9rem;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .headerOperator {
   font-size: 0.9rem;
-  color: #8b949e;
+  color: var(--text-muted);
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -123,8 +123,8 @@
 
 .watchBtn {
   background: transparent;
-  border: 1px solid #30363d;
-  color: #484f58;
+  border: 1px solid var(--border-control);
+  color: var(--text-muted);
   border-radius: 4px;
   padding: 0.2rem 0.6rem;
   font-size: 0.75rem;
@@ -133,34 +133,34 @@
 .watchBtn.watching {
   background: #388bfd22;
   border-color: #388bfd;
-  color: #388bfd;
+  color: var(--accent);
 }
-.watchBtn:hover { border-color: #8b949e; color: #c9d1d9; }
+.watchBtn:hover { border-color: #8b949e; color: var(--text-soft); }
 
 .iconBtn {
   background: none;
-  border: 1px solid #30363d;
-  color: #8b949e;
+  border: 1px solid var(--border-control);
+  color: var(--text-muted);
   font-size: 1rem;
   cursor: pointer;
   padding: 0.2rem 0.5rem;
   border-radius: 4px;
   line-height: 1;
 }
-.iconBtn:hover:not(:disabled) { color: #3fb950; border-color: #3fb950; }
+.iconBtn:hover:not(:disabled) { color: var(--good); border-color: #3fb950; }
 .iconBtn:disabled { opacity: 0.5; cursor: default; }
 
 .closeBtn {
   background: none;
   border: none;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 1rem;
   cursor: pointer;
   padding: 0.25rem 0.5rem;
   border-radius: 4px;
   line-height: 1;
 }
-.closeBtn:hover { color: #e6edf3; background: #21262d; }
+.closeBtn:hover { color: var(--text); background: #21262d; }
 
 /* Scrollable body */
 .body {
@@ -178,16 +178,16 @@
 
 .photoCredit {
   font-size: 0.7rem;
-  color: #484f58;
+  color: var(--text-muted);
   padding: 0.2rem 1.25rem;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
 }
 
 /* Two-column grid */
 .twoCol {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
 }
 
 .col {
@@ -195,7 +195,7 @@
 }
 
 .col + .col {
-  border-left: 1px solid #21262d;
+  border-left: 1px solid var(--border);
 }
 
 /* Section headings */
@@ -204,7 +204,7 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #8b949e;
+  color: var(--text-muted);
   margin-bottom: 0.6rem;
 }
 
@@ -218,19 +218,19 @@
 
 .fieldLabel {
   font-size: 0.77rem;
-  color: #8b949e;
+  color: var(--text-muted);
   min-width: 84px;
   flex-shrink: 0;
 }
 
 .fieldValue {
   font-size: 0.84rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   word-break: break-word;
 }
 
 a.fieldValue {
-  color: #388bfd;
+  color: var(--accent);
   text-decoration: none;
 }
 a.fieldValue:hover { text-decoration: underline; }
@@ -249,13 +249,13 @@ a.fieldValue:hover { text-decoration: underline; }
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
   background: #21262d;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .flagMil  { background: rgba(110, 64, 201, 0.2); color: #bc8cff; }
 .flagRare { background: rgba(227, 179, 65, 0.15); color: #e3b341; }
-.flagNew  { background: rgba(63, 185, 80, 0.15);  color: #3fb950; }
-.flagInt  { background: rgba(56, 139, 253, 0.15); color: #388bfd; }
+.flagNew  { background: rgba(63, 185, 80, 0.15);  color: var(--good); }
+.flagInt  { background: rgba(56, 139, 253, 0.15); color: var(--accent); }
 
 /* Route display in live column */
 .routeInline {
@@ -266,24 +266,24 @@ a.fieldValue:hover { text-decoration: underline; }
   padding: 0.4rem 0.6rem;
   background: #0d1117;
   border-radius: 5px;
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   font-size: 0.82rem;
 }
 
 .routeCode {
   font-weight: 700;
-  color: #388bfd;
+  color: var(--accent);
   font-family: monospace;
   letter-spacing: 0.04em;
 }
 
 .routeArrow {
-  color: #484f58;
+  color: var(--text-muted);
 }
 
 .routeAirportName {
   font-size: 0.74rem;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 /* Visits section */
@@ -295,18 +295,18 @@ a.fieldValue:hover { text-decoration: underline; }
   width: 100%;
   border-collapse: collapse;
   font-size: 0.82rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   margin-top: 0.5rem;
 }
 
 .visitsTable th {
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 0.68rem;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   padding: 0 0.5rem 0.5rem;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
   white-space: nowrap;
   text-align: left;
 }
@@ -337,7 +337,7 @@ a.fieldValue:hover { text-decoration: underline; }
 
 .visitTime {
   font-variant-numeric: tabular-nums;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.78rem;
   white-space: nowrap;
 }
@@ -345,12 +345,12 @@ a.fieldValue:hover { text-decoration: underline; }
 .visitCallsign {
   font-family: monospace;
   font-weight: 600;
-  color: #e6edf3;
+  color: var(--text);
   font-size: 0.84rem;
 }
 
 .visitRoute {
-  color: #388bfd;
+  color: var(--accent);
   font-size: 0.8rem;
   font-family: monospace;
   letter-spacing: 0.03em;
@@ -359,14 +359,14 @@ a.fieldValue:hover { text-decoration: underline; }
 .visitAlt {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.8rem;
 }
 
 .visitDur {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.8rem;
 }
 
@@ -376,13 +376,13 @@ a.fieldValue:hover { text-decoration: underline; }
   border-radius: 5px;
   overflow: hidden;
   margin: 0.5rem 0 0;
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
 }
 
 /* ACAS events */
 .acasSection {
   padding: 1rem 1.25rem;
-  border-top: 1px solid #21262d;
+  border-top: 1px solid var(--border);
 }
 
 .acasEvent {
@@ -391,19 +391,19 @@ a.fieldValue:hover { text-decoration: underline; }
   align-items: center;
   gap: 0.4rem;
   padding: 0.3rem 0;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
 }
 .acasEvent:last-child { border-bottom: none; }
 
 .acasEvTime {
   font-size: 0.74rem;
-  color: #484f58;
+  color: var(--text-muted);
   flex-shrink: 0;
   width: 100%;
 }
 
-.acasThreat { font-size: 0.78rem; color: #8b949e; }
-.acasAlt    { font-size: 0.78rem; color: #8b949e; font-variant-numeric: tabular-nums; }
+.acasThreat { font-size: 0.78rem; color: var(--text-muted); }
+.acasAlt    { font-size: 0.78rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 .correctiveBadge {
   display: inline-block;
@@ -432,20 +432,20 @@ a.fieldValue:hover { text-decoration: underline; }
   font-size: 10px;
   font-weight: 600;
   background: rgba(210, 153, 34, 0.2);
-  color: #d29922;
+  color: var(--warn);
 }
 
 /* States */
 .loading {
   padding: 2rem 1.25rem;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.85rem;
   text-align: center;
 }
 
 .noData {
   font-size: 0.82rem;
-  color: #484f58;
+  color: var(--text-muted);
   font-style: italic;
 }
 
@@ -463,7 +463,7 @@ a.fieldValue:hover { text-decoration: underline; }
   }
   .col + .col {
     border-left: none;
-    border-top: 1px solid #21262d;
+    border-top: 1px solid var(--border);
   }
 }
 

@@ -2,7 +2,7 @@
   isolation: isolate; /* keeps Leaflet's layers below the page header */
   height: clamp(420px, 60vh, 760px);
   margin-bottom: 0.75rem;
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   border-radius: 8px;
   background: #0d131a;
 }
@@ -27,19 +27,19 @@
 }
 
 .place {
-  color: #58a6ff;
+  color: var(--accent);
   text-decoration: none;
 }
 
 .error {
   margin-bottom: 0.75rem;
-  color: #d29922;
+  color: var(--warn);
   font-size: 0.84rem;
 }
 
 .copies {
   margin-bottom: 0.75rem;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.84rem;
 }
 
@@ -58,13 +58,13 @@
   padding: 0;
   border: 0;
   background: none;
-  color: #58a6ff;
+  color: var(--accent);
   font: inherit;
   cursor: pointer;
 }
 
 .pinButton:disabled {
-  color: #484f58;
+  color: var(--text-muted);
   cursor: default;
 }
 
@@ -75,14 +75,14 @@
   align-items: end;
   margin-bottom: 0.75rem;
   padding: 0.75rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 8px;
 }
 
 .editor label {
   display: grid;
   gap: 0.35rem;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.84rem;
 }
 
@@ -93,21 +93,21 @@
 }
 
 .editorTitle {
-  color: #e6edf3;
+  color: var(--text);
   font-size: 0.9rem;
 }
 
 .editorHint {
   grid-column: 1 / -1;
   margin: 0;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.84rem;
 }
 
 .editorWarning {
   grid-column: 1 / -1;
   margin: 0;
-  color: #d29922;
+  color: var(--warn);
   font-size: 0.84rem;
 }
 
@@ -117,7 +117,7 @@
 
 .editorTitle span {
   margin-left: 0.6rem;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.84rem;
 }
 
@@ -135,7 +135,7 @@
 .detail {
   margin-bottom: 0.75rem;
   padding: 0.75rem;
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   border-radius: 8px;
   background: #0d131a;
   font-size: 0.84rem;
@@ -150,7 +150,7 @@
 }
 
 .detailMuted {
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .facts {
@@ -161,7 +161,7 @@
 }
 
 .facts dt {
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .facts dd {
@@ -186,7 +186,7 @@
 
 .figure figcaption {
   margin-bottom: 0.25rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   font-size: 0.8rem;
 }
 
@@ -194,7 +194,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.75rem;
 }
 
@@ -214,7 +214,7 @@
   gap: 8px 16px;
   margin-bottom: 8px;
   font-size: 13px;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .mapControls label {
@@ -253,11 +253,11 @@
 .osmText {
   display: inline-flex;
   align-items: center;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .osmError {
-  color: #d29922;
+  color: var(--warn);
 }
 
 /* A long pin name is cut short in the radar table; the whole name shows on hover. */
@@ -308,21 +308,21 @@
   flex-direction: column;
   gap: 0.1rem;
   padding: 0.35rem 0.5rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 6px;
   background: #0d1117;
   font-size: var(--radar-control-text);
 }
 
 .confidenceLabel {
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.03em;
 }
 
 .confidenceEvidence {
-  color: #8b949e;
+  color: var(--text-muted);
   font-size: 0.78rem;
   line-height: 1.3;
 }
@@ -358,7 +358,7 @@
   flex-wrap: wrap;
   gap: 4px 18px;
   width: 100%;
-  color: #adbdca;
+  color: var(--text-muted);
 }
 
 .methodKey a {

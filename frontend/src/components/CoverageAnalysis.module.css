@@ -5,15 +5,15 @@
   overflow: auto;
   padding: 0.75rem;
   background: #10171f;
-  color: #e6edf3;
+  color: var(--text);
   font-size: 0.74rem;
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
   scrollbar-width: thin;
 }
-.panel p { margin: .45rem 0; color: #aab9c9; }
+.panel p { margin: .45rem 0; color: var(--text-muted); }
 .row, .axis { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; justify-content: space-between; }
-.axis, .panel small { color: #aab9c9; font-size: .67rem; }
+.axis, .panel small { color: var(--text-muted); font-size: .67rem; }
 .row label { display: inline-flex; align-items: center; gap: .25rem; }
 .panel select, .panel input, .panel button {
   background: #19222d;

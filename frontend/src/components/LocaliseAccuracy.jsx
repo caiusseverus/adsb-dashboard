@@ -6,6 +6,7 @@ import { darkTiles } from '../utils/mapTiles'
 import { BASES, MEASURES, MIN_CHECKS, describeFigures, formatKnown, formatShare, legend, shareOf, stepColor } from '../utils/localise'
 import { useHistoryData } from './useHistoryData'
 import styles from './LocaliseAccuracy.module.css'
+import { NEUTRAL } from '../utils/theme'
 
 const PERIODS = { day: ['Last 24 hours', 'hours=24'], week: ['Last 7 days', 'hours=168'], month: ['Last 30 days', 'hours=720'],
   change: ['Since the last change', 'hours=720&latest_version=true'] }
@@ -40,7 +41,7 @@ function AccuracyMap({ receiver, cells, measure }) {
       const color = stepColor(measure, cell)
       L.rectangle(bounds[i], color
         ? { stroke: false, fillColor: color, fillOpacity: 0.7 }
-        : { color: '#6e7681', weight: 1, opacity: 0.6, fillOpacity: 0 })
+        : { color: NEUTRAL, weight: 1, opacity: 0.6, fillOpacity: 0 })
         .bindTooltip(describeFigures(cell), { sticky: true }).addTo(squares)
     })
     if (!framed.current && bounds.length) {

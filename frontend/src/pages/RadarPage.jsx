@@ -22,6 +22,7 @@ import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
 import { codeName, codeTitle } from '../utils/codeName'
+import { glideTo } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_SCHEMA_VERSION = 1
@@ -454,7 +455,7 @@ function SelectionBar({ iid, heard, reason }) {
     setOpen(false)
     trigger.current?.focus()
   }, [])
-  const jump = slot => document.querySelector(`[data-slot="${slot}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const jump = slot => glideTo(document.querySelector(`[data-slot="${slot}"]`))
   return (
     <>
       <nav className={styles.selectionBar} aria-label="Radar page sections">

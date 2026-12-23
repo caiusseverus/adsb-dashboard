@@ -15,8 +15,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 1.5rem;
-  background: #161b22;
-  border-bottom: 1px solid #21262d;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -28,7 +28,7 @@
   gap: 0.5rem;
   font-size: 1.1rem;
   font-weight: 600;
-  color: #e6edf3;
+  color: var(--text);
   letter-spacing: 0.01em;
 }
 
@@ -36,7 +36,7 @@
   font-size: 1.2rem;
 }
 
-.live   { color: #3fb950; font-size: 0.85rem; font-weight: 500; }
+.live   { color: var(--good); font-size: 0.85rem; font-weight: 500; }
 .offline { color: #f85149; font-size: 0.85rem; font-weight: 500; }
 
 .tabs {
@@ -45,7 +45,7 @@
   overflow-x: auto;
   display: flex;
   gap: 2px;
-  background: #0b0c10;
+  background: var(--bg);
   border-radius: 6px;
   padding: 3px;
 }
@@ -64,17 +64,17 @@
 
 .tab {
   background: transparent;
-  color: #a1afbe;
+  color: var(--text-muted);
 }
 
 .tab:hover {
-  color: #e6edf3;
+  color: var(--text);
   background: #21262d;
 }
 
 .tabActive {
-  background: #161b22;
-  color: #e6edf3;
+  background: var(--surface);
+  color: var(--text);
 }
 
 .main {
@@ -91,12 +91,12 @@
 .waiting {
   margin-top: 6rem;
   text-align: center;
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 1rem;
 }
 
 .title, .live, .offline { white-space: nowrap; }
-.tabs button:focus-visible { outline: 2px solid #58a6ff; outline-offset: -2px; }
+.tabs button:focus-visible { outline-offset: -2px; }
 @media (min-width: 761px) and (max-width: 1600px) {
   .tab, .tabActive { padding-inline: .45rem; }
 }
@@ -116,23 +116,23 @@
   font-size: 0.85rem;
   flex-shrink: 0;
 }
-.old > * { opacity: 0.76; }
+.old > * { opacity: 0.8; }
 
 .diagnostic {
   min-width: 0;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 8px;
-  background: #161b22;
+  background: var(--surface);
 }
 .diagnostic > button {
   width: 100%;
   text-align: left;
   padding: .75rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   font: inherit;
   background: transparent;
   border: none;
   cursor: pointer;
 }
-.diagnostic > button:hover { color: #79c0ff; }
-.diagnostic > button span { color: #58a6ff; margin-right: .4rem; }
+.diagnostic > button:hover { color: var(--accent); }
+.diagnostic > button span { color: var(--accent); margin-right: .4rem; }

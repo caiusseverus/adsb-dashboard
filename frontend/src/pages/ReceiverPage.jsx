@@ -5,6 +5,7 @@ import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monoton
 import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
 import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
+import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 
 function formatAgeShort(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—'
@@ -208,7 +209,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
           ctx.fillRect(tToX(sec * 1e6), y0, 1, LANE_H)
         }
         const active = lane.arrivals_us.length > 0
-        ctx.fillStyle = !active ? '#484f58' : lane.iid === 0 ? '#3fb950' : '#388bfd'
+        ctx.fillStyle = !active ? TEXT_MUTED : lane.iid === 0 ? '#3fb950' : '#388bfd'
         ctx.font = '10px monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
@@ -249,7 +250,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
 
   return (
     <Card title="Interrogator Timing Lanes">
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         One tick per DF11 message · 1 s grid. Click a lane to select its code. Click again to clear it.
       </p>
       <label className={styles.iidNote}>
@@ -289,7 +290,7 @@ const DF_COLOURS = {
   21: '#d2a8ff',   // Comm-B ID  — lighter purple
    0: '#f85149',   // Short ACAS — red
   16: '#ff6b6b',   // Long ACAS  — lighter red
-  24: '#6e7681',   // Comm-D     — gray
+  24: NEUTRAL,   // Comm-D     — gray
 }
 // Short labels for the timing canvas (compact)
 const DF_SHORT = {
@@ -358,7 +359,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       }
 
       laneOrder.forEach((df, row) => {
-        const colour = DF_COLOURS[df] ?? '#484f58'
+        const colour = DF_COLOURS[df] ?? NEUTRAL
         const y0 = row * TLANE_H
 
         // Row background
@@ -422,11 +423,11 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
 
   return (
     <Card title="Message Timing" controls={controls}>
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Last {windowUs / 1e6} s in Beast-relative time · one lane per DF type · ticks = individual messages
       </p>
       {laneOrder.length === 0
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for messages…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for messages…</p>
         : <canvas
             ref={canvasRef}
             style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4 }}

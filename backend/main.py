@@ -776,10 +776,7 @@ async def _backup_runner() -> None:
         next_midnight = datetime(now.year, now.month, now.day) + timedelta(days=1)
         await asyncio.sleep((next_midnight - now).total_seconds())
         try:
-            backup_path, retain = await asyncio.to_thread(stats_db.get_effective_backup_config)
-            if backup_path:
-                backup_path.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(stats_db.backup, backup_path, retain)
+            await asyncio.to_thread(stats_db.run_backup)
         except Exception:
             log.exception("Nightly backup failed")
 

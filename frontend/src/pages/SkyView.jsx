@@ -10,6 +10,7 @@ import { useSkyData } from '../hooks/useSkyData'
 import SkyCursor from '../components/SkyCursor'
 import { SkyAnalysis } from '../components/SkyAnalysis'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
+import { TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
 
 const CANVAS_SIZE      = 600
 const MARGIN           = 44    // pixels around the polar disc for labels
@@ -269,7 +270,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.lineWidth   = 1
       ctx.stroke()
       const lr = R + 22
-      ctx.fillStyle    = cardinal ? '#8b949e' : '#484f58'
+      ctx.fillStyle    = cardinal ? TEXT_SOFT : TEXT_MUTED
       ctx.font         = cardinal ? 'bold 12px monospace' : '10px monospace'
       ctx.textAlign    = 'center'
       ctx.textBaseline = 'middle'
@@ -400,7 +401,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.lineWidth   = 1
       ctx.stroke()
       ctx.setLineDash([])
-      ctx.fillStyle    = cardinal ? '#8b949e' : '#484f58'
+      ctx.fillStyle    = cardinal ? TEXT_SOFT : TEXT_MUTED
       ctx.font         = cardinal ? 'bold 11px monospace' : '10px monospace'
       ctx.textAlign    = 'center'
       ctx.textBaseline = 'top'

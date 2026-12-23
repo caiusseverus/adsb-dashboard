@@ -7,11 +7,11 @@
   margin: 0 auto;
   padding: 18px 24px 36px;
   gap: 16px;
-  color: #adbdce;
+  color: var(--text-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.main :is(h1, h2, h3) { color: #e6edf3; font-weight: 600; }
+.main :is(h1, h2, h3) { color: var(--text); font-weight: 600; }
 .main h1 { font-size: 19px; }
 .main h2 { font-size: 14px; }
 .main h3 { font-size: 12px; }
@@ -26,10 +26,10 @@
 .healthy { color: #5fdbc0; }
 .warning { color: #f4ba63; }
 .foot, .panel > header { justify-content: space-between; }
-.foot, .panel footer { color: #95a8bb; margin-top: 8px; font-size: 11px; }
+.foot, .panel footer { color: var(--text-muted); margin-top: 8px; font-size: 11px; }
 .panel footer { text-align: right; }
 .summary, .panel {
-  background: #161b22;
+  background: var(--surface);
   border: 1px solid #29323e;
   border-radius: 8px;
   min-width: 0;
@@ -58,7 +58,7 @@
 .boxes { grid-template-columns: repeat(4,minmax(0,1fr)); }
 .panel { padding: 16px 20px; }
 .panel > header { margin-bottom: 8px; }
-.panel p { margin: 7px 0; color: #a4b6c9; }
+.panel p { margin: 7px 0; color: var(--text-muted); }
 .panel [role="alert"] { color: #ffaca5; }
 .panel :is(select, button) {
   background: #0d131c;

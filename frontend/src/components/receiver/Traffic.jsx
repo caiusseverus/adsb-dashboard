@@ -163,7 +163,7 @@ function BoxPlotSVG({ data, formatVal, minZero = true }) {
             {/* Mean dot */}
             {d.mean != null && <circle cx={cx} cy={sy(d.mean)} r={3} fill="#d29922" />}
             {/* Window label */}
-            <text x={cx} y={BP_H - 6} fill="#8b949e" fontSize={11} textAnchor="middle">{w}</text>
+            <text x={cx} y={BP_H - 6} fill="var(--text-muted)" fontSize={11} textAnchor="middle">{w}</text>
           </g>
         )
       })}

@@ -19,6 +19,7 @@ import { buildDfWaterfallRows, WATERFALL_DF_BUCKETS } from '../utils/timingWater
 import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monotonicClock'
 import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
+import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const TIMING_PAGE_WS_URL = import.meta.env.PROD
@@ -33,7 +34,7 @@ const CADENCE_COLOURS = {
   'Comm-B': '#bc8cff',
   'Surveillance': '#d29922',
   'ACAS': '#f85149',
-  'Other': '#6e7681',
+  'Other': NEUTRAL,
 }
 const SOURCE_ORDER = [6, 5, 4, 3, 0]
 const SOURCE_LABELS = {
@@ -48,7 +49,7 @@ const SOURCE_COLOURS = {
   5: '#3fb950',
   4: '#d29922',
   3: '#f78166',
-  0: '#6e7681',
+  0: NEUTRAL,
 }
 const RAW_BEARING_COLOUR_MODES = {
   strength: 'Strength',
@@ -65,7 +66,7 @@ const DF_COLOURS = {
   21: '#d2a8ff',
   0: '#f85149',
   16: '#ff6b6b',
-  24: '#6e7681',
+  24: NEUTRAL,
 }
 
 const RENDER_HOLDBACK_US = 650_000
@@ -96,8 +97,8 @@ function waterfallCellAlpha(count, sliceMs) {
 }
 
 function waterfallBucketColour(bucketKey) {
-  if (bucketKey === 'other') return '#6e7681'
-  return DF_COLOURS[Number(bucketKey)] ?? '#6e7681'
+  if (bucketKey === 'other') return NEUTRAL
+  return DF_COLOURS[Number(bucketKey)] ?? NEUTRAL
 }
 
 function rawBearingEventColour(ev, colourMode) {
@@ -105,7 +106,7 @@ function rawBearingEventColour(ev, colourMode) {
     return SOURCE_COLOURS[SOURCE_LABELS[ev.source_class] ? ev.source_class : 0] ?? SOURCE_COLOURS[0]
   }
   if (colourMode === 'df') {
-    return DF_COLOURS[ev.df] ?? '#6e7681'
+    return DF_COLOURS[ev.df] ?? NEUTRAL
   }
   return signalColour(ev.signal_dbfs)
 }
@@ -268,11 +269,11 @@ function MessageWaterfall({ timingView, timingWindowUs, sliceMs, onSliceMsChange
         </select>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Compact raw-DF texture from the shared timing stream. Each row is one completed short slice, so bursts and regime changes show up as stable vertical pattern shifts instead of another scrolling lane plot.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for timing events…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for timing events…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 250, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -518,11 +519,11 @@ function BearingTimeSweepHeatmap({ timingView, timingWindowUs }) {
 
   return (
     <Panel title="Bearing-Time Sweep Heatmap">
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Recent activity by receiver-relative azimuth over the shared timing window. Only events with inline bearing attribution are plotted; unattributed traffic remains visible in the other timing panels.
       </p>
       {!hasBearingEvents
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for bearing-attributed timing events…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for bearing-attributed timing events…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 220, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -626,18 +627,18 @@ function RawBearingRaster({ timingView, timingWindowUs, colourMode, onColourMode
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: '#8b949e' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             <input type="checkbox" checked={phosphor} onChange={e => onPhosphorChange(e.target.checked)} />
             Phosphor
           </label>
         </>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Exact per-message bearing marks on a tall raster. With phosphor enabled, older points fade as they scroll left so repeated activity at the same azimuth builds brighter streaks instead of flat speckle.
       </p>
       {!hasBearingEvents
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for bearing-attributed timing events…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for bearing-attributed timing events…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: RAW_BEARING_PLOT_H + 30, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -814,11 +815,11 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
 
   return (
     <Panel title="Received Signal Strength" controls={controls}>
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Brighter cells show more decoded messages at that signal level in 100 ms. This does not measure the noise floor.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for signal samples…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for signal samples…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 190, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -928,10 +929,10 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
   return (
     <Panel title="Messages by Source">
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.35rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.35rem' }}>
         Each stack counts accepted messages in 100 ms, coloured by source.
       </p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: '#6e7681' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
         {SOURCE_ORDER.map(sourceClass => (
           <span key={sourceClass} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
             <span style={{ width: 8, height: 8, borderRadius: 999, background: SOURCE_COLOURS[sourceClass], display: 'inline-block' }} />
@@ -940,7 +941,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
         ))}
       </div>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for source activity…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for source activity…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 190, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -1018,7 +1019,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
         ctx.fillText(row.icao, plotX - 8, laneMidY)
-        ctx.fillStyle = '#6e7681'
+        ctx.fillStyle = TEXT_MUTED
         ctx.fillText(`${row.visibleCount}`, w - 6, laneMidY)
 
         for (const ev of row.events) {
@@ -1061,10 +1062,10 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
       <button className={styles.btn} onClick={() => onSelectIcao(pinnedIcao)}>Open {pinnedIcao}</button>
       <button className={styles.btn} onClick={() => onPin(null)}>Unpin</button>
     </>}>
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Select a row to pin it at the top. Each tick marks a message. Counts cover the visible window.
       </p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: '#6e7681' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
         {SOURCE_ORDER.map(sourceClass => (
           <span key={sourceClass} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
             <span style={{ width: 8, height: 8, borderRadius: 999, background: SOURCE_COLOURS[sourceClass], display: 'inline-block' }} />
@@ -1073,7 +1074,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         ))}
       </div>
       {!hasIdentityEvents && !pinnedIcao
-        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for aircraft-identified timing events…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for aircraft-identified timing events…</p>
         : <canvas ref={canvasRef} aria-label="Aircraft message lanes"
             style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4, cursor: 'pointer' }}
             onClick={e => {
@@ -1182,11 +1183,11 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
           </select>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Messages per bin. Short bins expose brief bursts and gaps.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for messages…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for messages…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: 180, display: 'block', borderRadius: 4 }} />
       }
     </Panel>
@@ -1310,11 +1311,11 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
         </select>
       </>}
     >
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Brightness tracks activity against each family’s own recent peak. Compare timing across rows, not volume.
       </p>
       {!timingView?.events?.length
-        ? <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>Waiting for DF activity…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for DF activity…</p>
         : <canvas ref={canvasRef} style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4 }} />
       }
     </Panel>

@@ -1,6 +1,6 @@
 .container {
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1.25rem 1.5rem;
 }
@@ -14,7 +14,7 @@
 
 .heading {
   font-size: 0.75rem;
-  color: #484f58;
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 500;
@@ -26,14 +26,14 @@
   padding: 0.2rem 0.55rem;
   border-radius: 4px;
   font-size: 0.75rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   cursor: pointer;
   transition: background 0.1s, color 0.1s;
 }
 
-.btn { background: transparent; color: #484f58; }
-.btn:hover { color: #8b949e; }
-.btnActive { background: #21262d; color: #e6edf3; border-color: #388bfd; }
+.btn { background: transparent; color: var(--text-muted); }
+.btn:hover { color: var(--text); }
+.btnActive { background: #21262d; color: var(--text); border-color: #388bfd; }
 
 .legend {
   display: flex;
@@ -47,7 +47,7 @@
   align-items: center;
   gap: 5px;
   font-size: 0.75rem;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .dot {
@@ -59,7 +59,7 @@
 }
 
 .empty {
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 0.85rem;
   padding: 2rem 0;
   text-align: center;

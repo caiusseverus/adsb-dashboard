@@ -20,7 +20,7 @@ export function LoadingState({ status, onRetry, emptyMsg = 'No data available' }
   if (status === 'empty') {
     return (
       <div className={styles.wrap}>
-        <span className={styles.msg} style={{ color: '#484f58' }}>{emptyMsg}</span>
+        <span className={styles.msg} style={{ color: 'var(--text-muted)' }}>{emptyMsg}</span>
       </div>
     )
   }

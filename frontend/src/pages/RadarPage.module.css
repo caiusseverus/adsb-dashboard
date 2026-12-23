@@ -1,7 +1,7 @@
 .main {
   --radar-surface: #161b22;
   --radar-surface-inset: #0f141b;
-  --radar-border: #30363d;
+  --radar-border: var(--border-control);
   --radar-text: #e6edf3;
   --radar-text-secondary: #9da7b3;
   --radar-control-text: 0.875rem;
@@ -52,7 +52,7 @@
   border: 1px solid var(--radar-border);
   border-radius: 4px;
   background: transparent;
-  color: #58a6ff;
+  color: var(--accent);
   cursor: pointer;
   font-size: inherit;
 }
@@ -80,7 +80,7 @@
   font-size: var(--radar-control-text);
 }
 
-.eventLossNotice strong { color: #d29922; }
+.eventLossNotice strong { color: var(--warn); }
 
 .workspaceGrid {
   display: grid;
@@ -106,7 +106,7 @@
 .card {
   min-width: 0;
   background: var(--radar-surface);
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 1.25rem 1.5rem;
   overflow: hidden;
@@ -115,7 +115,7 @@
 .cardMap {
   min-width: 0;
   background: var(--radar-surface);
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 1.25rem 1.5rem 0;
   overflow: hidden;
@@ -166,7 +166,7 @@
   gap: 0.45rem;
   align-items: center;
   padding: 0.4rem 0.6rem;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 999px;
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
@@ -269,7 +269,7 @@
 .actionModalHeader h2,
 .actionSectionHeader h3 {
   margin: 0;
-  color: #e6edf3;
+  color: var(--text);
 }
 
 .actionModalHeader h2 {
@@ -291,7 +291,7 @@
   height: 2rem;
   border: 1px solid var(--radar-border);
   border-radius: 999px;
-  color: #c9d1d9;
+  color: var(--text-soft);
   background: var(--radar-surface-inset);
   cursor: pointer;
 }
@@ -349,15 +349,15 @@
 .controlInput {
   width: 100%;
   background: #0f141b;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 8px;
-  color: #e6edf3;
+  color: var(--text);
   padding: 0.55rem 0.7rem;
   font-size: var(--radar-control-text);
 }
 
 .metricValue {
-  color: #e6edf3;
+  color: var(--text);
   font-family: 'SFMono-Regular', Consolas, monospace;
 }
 
@@ -377,11 +377,11 @@
   text-align: left;
   padding: 0.45rem 0.6rem;
   font-size: 0.72rem;
-  color: #484f58;
+  color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.06em;
   font-weight: 500;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
@@ -399,13 +399,12 @@
 
 .row:focus-visible,
 .rowSelected:focus-visible {
-  outline: 2px solid #388bfd;
   outline-offset: -2px;
 }
 
 .table td {
   padding: 0.45rem 0.6rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   border-bottom: 1px solid #21262d22;
   white-space: nowrap;
 }
@@ -413,7 +412,7 @@
 .monoCell {
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 0.8rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .statusBadge {
@@ -513,7 +512,7 @@
 
 .overviewNotice {
   margin-bottom: 0.6rem;
-  color: #d29922;
+  color: var(--warn);
   font-size: var(--radar-control-text);
 }
 
@@ -543,7 +542,7 @@
   border: 1px solid var(--radar-border);
   border-radius: 4px;
   background: transparent;
-  color: #58a6ff;
+  color: var(--accent);
   cursor: pointer;
 }
 
@@ -579,7 +578,7 @@
 
 .overviewTerms summary {
   cursor: pointer;
-  color: #58a6ff;
+  color: var(--accent);
 }
 
 .overviewTerms dl {
@@ -615,7 +614,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #58a6ff;
+  color: var(--accent);
   cursor: pointer;
 }
 

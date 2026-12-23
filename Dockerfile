@@ -79,9 +79,9 @@ COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 
 RUN useradd --create-home --shell /bin/false adsb \
     && mkdir -p /app/backend/data \
-    && mkdir -p /run/adsb \
+    && mkdir -p /run/adsb /backups \
     && chmod +x /app/docker-entrypoint.sh \
-    && chown -R adsb:adsb /app /run/adsb
+    && chown -R adsb:adsb /app /run/adsb /backups
 
 # Persistent data lives in a volume so it survives container restarts
 VOLUME ["/app/backend/data"]

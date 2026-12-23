@@ -12,6 +12,7 @@ import {
   advanceFieldClock, fieldFrame, DF_COLOURS, rateBins,
 } from '../utils/messageField'
 import { formatSignalDbfs } from '../utils/signal'
+import { NEUTRAL } from '../utils/theme'
 
 const PERSISTENCE_OPTIONS_S = [1, 3, 5, 10, 30]
 const MESSAGE_FIELD_BUFFER_MAX = 240_000
@@ -102,9 +103,9 @@ function buildLegend(mode, iids) {
       [label, messageFieldPointColour({ source_class }, mode)])
   }
   if (mode === 'iid') {
-    return [...iids.map(iid => [codeName(iid), messageFieldPointColour({ iid }, mode)]), ['Unknown code', '#6e7681']]
+    return [...iids.map(iid => [codeName(iid), messageFieldPointColour({ iid }, mode)]), ['Unknown code', NEUTRAL]]
   }
-  return [...Object.entries(DF_COLOURS).map(([df, colour]) => [`DF${df}`, colour]), ['Other', '#6e7681']]
+  return [...Object.entries(DF_COLOURS).map(([df, colour]) => [`DF${df}`, colour]), ['Other', NEUTRAL]]
 }
 
 function Legend({ settings, frame }) {

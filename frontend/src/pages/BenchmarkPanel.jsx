@@ -49,7 +49,7 @@ function LatencyBar({ p50, p95, p99, target }) {
       <div style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.7rem', color: '#388bfd', fontVariantNumeric: 'tabular-nums' }}>
         p50 {p50}µs
       </div>
-      <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.7rem', color: '#6e7681', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.7rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
         p99 {p99}µs
       </div>
     </div>
@@ -68,7 +68,7 @@ function StageRow({ stage, data }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
           <span style={{ color: '#c9d1d9', fontSize: '0.87rem', fontWeight: 500 }}>{stage.label}</span>
-          <span style={{ color: '#484f58', fontSize: '0.74rem', marginLeft: '0.55rem' }}>{stage.desc}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem', marginLeft: '0.55rem' }}>{stage.desc}</span>
         </div>
         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexShrink: 0 }}>
           <span style={{ fontSize: '0.74rem', color: pass ? '#3fb950' : '#f85149', fontWeight: 600 }}>
@@ -82,11 +82,11 @@ function StageRow({ stage, data }) {
       <LatencyBar p50={data.p50_us} p95={data.p95_us} p99={data.p99_us} target={stage.target} />
       <div style={{ display: 'flex', gap: '1.2rem', marginTop: 4, flexWrap: 'wrap' }}>
         {[['mean', data.mean_us], ['p50', data.p50_us], ['p95', data.p95_us], ['p99', data.p99_us], ['max', data.max_us]].map(([lbl, val]) => (
-          <span key={lbl} style={{ fontSize: '0.7rem', color: '#484f58', fontVariantNumeric: 'tabular-nums' }}>
-            <span style={{ color: '#6e7681' }}>{lbl} </span>{val}µs
+          <span key={lbl} style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+            <span style={{ color: 'var(--text-muted)' }}>{lbl} </span>{val}µs
           </span>
         ))}
-        <span style={{ fontSize: '0.7rem', color: '#484f58', marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
           {data.samples.toLocaleString()} samples
         </span>
       </div>
@@ -100,7 +100,7 @@ function EnvRow({ label, value, ok, warn }) {
   const color = ok ? '#3fb950' : warn ? '#f85149' : '#c9d1d9'
   return (
     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.3rem 0', borderBottom: '1px solid #1c2128', fontSize: '0.81rem' }}>
-      <span style={{ color: '#8b949e' }}>{label}</span>
+      <span style={{ color: 'var(--text-muted)' }}>{label}</span>
       <span style={{ color, fontVariantNumeric: 'tabular-nums' }}>{String(value)}</span>
     </div>
   )
@@ -242,7 +242,7 @@ export default function BenchmarkPanel() {
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           {result && !running && (
-            <span style={{ fontSize: '0.71rem', color: '#484f58' }}>
+            <span style={{ fontSize: '0.71rem', color: 'var(--text-muted)' }}>
               {new Date(result.timestamp * 1000).toLocaleTimeString()} · {result.total_bench_time_s}s · {result.n_msgs.toLocaleString()} iters
             </span>
           )}
@@ -270,8 +270,8 @@ export default function BenchmarkPanel() {
 
       {/* ── Empty state ── */}
       {!result && !running && !error && (
-        <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: '#484f58', fontSize: '0.85rem', lineHeight: 1.7 }}>
-          Click <strong style={{ color: '#8b949e' }}>Run benchmark</strong> to measure pipeline throughput across all stages.<br />
+        <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.7 }}>
+          Click <strong style={{ color: 'var(--text-muted)' }}>Run benchmark</strong> to measure pipeline throughput across all stages.<br />
           <span style={{ fontSize: '0.78rem' }}>
             The live Beast decoder will be paused for the duration (~5–20s) so measurements are not contaminated by real traffic.
           </span>
@@ -280,7 +280,7 @@ export default function BenchmarkPanel() {
 
       {/* ── Progress placeholder while running ── */}
       {running && !result && (
-        <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: '#484f58', fontSize: '0.85rem', lineHeight: 1.8 }}>
+        <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.8 }}>
           Running 5,000-message benchmark…<br />
           <span style={{ fontSize: '0.78rem' }}>Beast parse → warm decode → cold decode → snapshot → JSON → full pipeline</span>
         </div>
@@ -311,7 +311,7 @@ export default function BenchmarkPanel() {
           )}
 
           {/* Environment */}
-          <div style={{ color: '#484f58', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.5rem 0 0.2rem' }}>Environment</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.5rem 0 0.2rem' }}>Environment</div>
           <EnvRow label="Python"         value={result.python_version} />
           <EnvRow label="orjson"         value={result.orjson ? `✓ ${result.orjson_version}` : '✗ not installed'} ok={result.orjson} warn={!result.orjson} />
           <EnvRow label="Native C decoder" value={result.native_c_decoder ? '✓ decode_cffi active' : '✗ pyModeS fallback active'} ok={result.native_c_decoder} warn={!result.native_c_decoder} />
@@ -320,13 +320,13 @@ export default function BenchmarkPanel() {
           <EnvRow label="Warm aircraft"  value={result.warm_aircraft_count} />
 
           {/* Stages */}
-          <div style={{ color: '#484f58', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.9rem 0 0' }}>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.9rem 0 0' }}>
             Stage breakdown — target: sustain ≥3,500 msgs/s (≤286µs p95 end-to-end)
           </div>
           {STAGES.map(s => <StageRow key={s.key} stage={s} data={result[s.key]} />)}
 
           {/* Legend */}
-          <div style={{ display: 'flex', gap: '1.1rem', padding: '0.6rem 0 0.8rem', fontSize: '0.7rem', color: '#484f58', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '1.1rem', padding: '0.6rem 0 0.8rem', fontSize: '0.7rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
             {[['rgba(56,139,253,0.38)', 'p50'], ['rgba(210,153,34,0.22)', 'p95'], ['rgba(248,81,73,0.15)', 'p99']].map(([bg, lbl]) => (
               <span key={lbl} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <span style={{ display: 'inline-block', width: 10, height: 10, background: bg, borderRadius: 2 }} />{lbl}
