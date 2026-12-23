@@ -94,6 +94,10 @@ def _day_bounds(day: str) -> tuple[int, int]:
 def _utc_day(ts: int) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
 
+def _oldest_whole_coverage_day() -> str:
+    """The oldest UTC day that pruning cannot yet have taken any samples of."""
+    return (utc_today() - timedelta(days=_COVERAGE_RETENTION_DAYS - 1)).isoformat()
+
 
 def _calendar_cutoff(months: int) -> str:
     """Match the UTC calendar grid, including its first partial week."""
@@ -1253,6 +1257,8 @@ class StatsDB:
     ) -> list[str]:
         # Probe the date and timestamp indexes for each calendar day. Looking for
         # any sample, including an invalid range, keeps every probe bounded.
+        # A day that has started to lose its samples can no longer be summarised.
+        cutoff = max(cutoff, _oldest_whole_coverage_day())
         return [row[0] for row in conn.execute("""
             WITH RECURSIVE days(day) AS (
                 SELECT date(?, '-1 day') WHERE date(?, '-1 day') >= ?
@@ -1450,19 +1456,17 @@ class StatsDB:
                 SET total = NULL, adsb_count = NULL, mlat_count = NULL, no_pos_count = NULL
                 WHERE date < ? AND total IS NOT NULL
             """, (cutoff_date,))
+            # A saved summary outlives the samples it was made from. Earlier versions
+            # overwrote it with "every aircraft had no position" as they expired: where
+            # the aircraft list shows that is false, the counts are unknown.
             conn.execute("""
                 UPDATE receiver_daily_history
-                SET max_nm = NULL, avg_nm = NULL, p99_nm = NULL, range_count = 0, local_max_nm = NULL,
-                    adsb_count = 0, mlat_count = 0, no_pos_count = total
-                WHERE date < ? AND (max_nm IS NOT NULL OR adsb_count > 0 OR mlat_count > 0)
-            """, (coverage_cutoff_date,))
-            # The oldest retained UTC day can lose only some of its samples.
-            conn.execute("""
-                DELETE FROM receiver_daily_history
-                WHERE date = ? AND EXISTS (
-                    SELECT 1 FROM coverage_samples WHERE ts >= CAST(strftime('%s', ?) AS INTEGER) AND ts < ?
+                SET total = NULL, adsb_count = NULL, mlat_count = NULL, no_pos_count = NULL
+                WHERE date < ? AND adsb_count = 0 AND mlat_count = 0 AND EXISTS (
+                    SELECT 1 FROM daily_aircraft_seen AS seen
+                    WHERE seen.date = receiver_daily_history.date AND seen.had_pos = 1
                 )
-            """, (coverage_cutoff_date, coverage_cutoff_date, coverage_cutoff_ts))
+            """, (coverage_cutoff_date,))
             conn.execute("""
                 DELETE FROM receiver_daily_history WHERE date < ? AND date < ?
             """, (cutoff_date, coverage_cutoff_date))
@@ -1529,14 +1533,14 @@ class StatsDB:
 
     def _invalidate_late_coverage(self, conn: sqlite3.Connection, timestamps: set[int]) -> None:
         """Samples for a finished day arrived: bring what was summarised from that day up to date."""
-        today = utc_today()
-        # Pruning may already have taken some samples of an older day than this.
-        whole = (today - timedelta(days=_COVERAGE_RETENTION_DAYS)).isoformat()
+        today = utc_today().isoformat()
+        # An older day has lost samples: what was summarised from it cannot be made again.
+        oldest = _oldest_whole_coverage_day()
         for day in {_utc_day(ts) for ts in timestamps}:
-            if day >= today.isoformat():
+            if not oldest <= day < today:
                 continue
             conn.execute("DELETE FROM receiver_daily_history WHERE date = ?", (day,))
-            if day > whole and conn.execute(
+            if conn.execute(
                 "SELECT 1 FROM coverage_daily_polar WHERE date = ? LIMIT 1", (day,)
             ).fetchone():
                 self._rollup_day_coverage(conn, day)
@@ -3186,34 +3190,6 @@ class StatsDB:
                 WHERE icao = ?
             """, (registration, type_code, type_category, operator,
                   manufacturer, year, country, icao))
-
-    def purge_ghost_aircraft(self) -> int:
-        """Delete registry entries that look like bogus CRC decodes:
-        single sighting with no enrichment data (no registration, type, or operator).
-        Also removes their daily_aircraft_seen rows."""
-        with self._connect() as conn:
-            cursor = conn.execute("""
-                DELETE FROM aircraft_registry
-                WHERE sighting_count = 1
-                  AND registration IS NULL
-                  AND type_code IS NULL
-                  AND operator IS NULL
-            """)
-            deleted = cursor.rowcount
-            if deleted:
-                conn.execute("""
-                    DELETE FROM receiver_daily_history WHERE date IN (
-                        SELECT date FROM daily_aircraft_seen
-                        WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
-                    )
-                """)
-                conn.execute("""
-                    DELETE FROM daily_aircraft_seen
-                    WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
-                """)
-        if deleted:
-            log.info("DB: purged %d ghost aircraft entries", deleted)
-        return deleted
 
     def query_top_aircraft(self, limit: int = 20, since_ts: int | None = None, military: int | None = None) -> list[dict]:
         """Rank by recorded visit starts in the period, retaining lifetime sessions."""

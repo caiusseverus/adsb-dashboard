@@ -1665,10 +1665,6 @@ async def _seed_startup_state() -> None:
     state.seed_hexdb_queue(needs_enrichment)
     log.info("Queued %d aircraft for re-enrichment", len(needs_enrichment))
 
-    # Purge ghost aircraft accumulated before the filter was in place
-    if config.GHOST_FILTER_MSGS > 0:
-        await asyncio.to_thread(stats_db.purge_ghost_aircraft)
-
     # Correct country/foreign_military for all military aircraft using ICAO block.
     # Repairs entries written before the registration-prefix bug was fixed.
     mil_icaos = await asyncio.to_thread(stats_db.query_military_icaos)

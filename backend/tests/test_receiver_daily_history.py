@@ -92,13 +92,10 @@ def test_backfill_resumes_and_leaves_current_day_live(db, monkeypatch):
     assert range_calls == position_calls == [today.isoformat()]
 
 
-def test_late_sample_and_ghost_purge_invalidate_existing_rows(db):
+def test_late_sample_invalidates_existing_row(db):
     day = _day(1)
-    _seen(db, day, "KEPT", "GHOST")
+    _seen(db, day, "KEPT", "ABSENT")
     db.write_coverage_tuples([_sample(day, "KEPT", 10, mlat=1)])
-    with db._connect() as conn:
-        conn.execute("INSERT INTO aircraft_registry (icao, first_seen, last_seen, registration) VALUES ('KEPT', 1, 1, 'N123')")
-        conn.execute("INSERT INTO aircraft_registry (icao, first_seen, last_seen) VALUES ('GHOST', 1, 1)")
     assert db.backfill_receiver_history_day()
     assert db.query_position_decode_rate(7)[0]["mlat_pct"] == 50
 
@@ -106,17 +103,12 @@ def test_late_sample_and_ghost_purge_invalidate_existing_rows(db):
     assert db.query_position_decode_rate(7)[0]["adsb_pct"] == 50
     assert db.query_coverage_range_trend(7)[0]["avg_nm"] == 25
     assert db.backfill_receiver_history_day()
-
-    assert db.purge_ghost_aircraft() == 1
-    assert db.query_position_decode_rate(7)[0]["adsb_pct"] == 100
-    assert db.backfill_receiver_history_day()
     assert not db.backfill_receiver_history_day()
 
 
-def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
+def _noon(monkeypatch):
+    """Prune at midday, when the oldest day still kept has lost half its samples."""
     today = _day(0)
-    boundary = today - timedelta(days=90)
-    expired = boundary - timedelta(days=1)
 
     class Noon(datetime):
         @classmethod
@@ -124,29 +116,66 @@ def test_prune_keeps_only_retained_samples_and_sightings(db, monkeypatch):
             return cls.combine(today, time(12), tz)
 
     monkeypatch.setattr(db_module, "datetime", Noon)
-    monkeypatch.setattr(config, "MINUTE_STATS_RETENTION_DAYS", 95)
-    monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 95)
-    db.write_coverage_tuples([
-        _sample(boundary, "OLD", 100),
-        _sample(boundary, "KEPT", 30, second=13 * 3600),
-        _sample(expired, "OLDER", 80),
-    ])
-    _seen(db, boundary, "OLD", "KEPT")
-    _seen(db, expired, "OLDER")
-    assert db.backfill_receiver_history_day()
-    assert db.backfill_receiver_history_day()
 
-    db.prune()
-    assert db.query_coverage_range_trend(100) == [
-        {"date": boundary.isoformat(), "max_nm": 30, "avg_nm": 30},
-    ]
-    assert [row["no_pos_pct"] for row in db.query_position_decode_rate(100)] == [100, 50]
+
+def test_prune_keeps_the_saved_summary_of_a_day_whose_samples_expire(db, monkeypatch):
+    whole, boundary, expired = _day(89), _day(90), _day(91)
+    db.write_coverage_tuples([_sample(whole, "A", 20), _sample(whole, "B", 40, mlat=1)])
+    _seen(db, whole, "A", "B", "C", "D")
     assert db.backfill_receiver_history_day()
-    assert not db.backfill_receiver_history_day()
+    positions = db.query_position_decode_rate(100)
+    ranges = db.query_coverage_range_trend(100, include_counts=True)
+    assert (positions[0]["adsb_pct"], positions[0]["mlat_pct"], positions[0]["no_pos_pct"]) == (25, 25, 50)
+
+    _noon(monkeypatch)
+    for day in (boundary, expired):
+        # The same day, one and two days later: first half its samples go, then all.
+        with db._connect() as conn:
+            conn.execute("UPDATE receiver_daily_history SET date = ?", (day.isoformat(),))
+            conn.execute("UPDATE daily_aircraft_seen SET date = ?", (day.isoformat(),))
+            conn.execute("DELETE FROM coverage_samples")
+        db.write_coverage_tuples([_sample(day, "A", 20), _sample(day, "B", 40, second=13 * 3600, mlat=1)])
+        db.prune()
+        assert not db.backfill_receiver_history_day()
+        assert db.query_position_decode_rate(100) == [{**positions[0], "date": day.isoformat()}]
+        assert db.query_coverage_range_trend(100, include_counts=True) == [{**ranges[0], "date": day.isoformat()}]
+    with db._connect() as conn:
+        assert not conn.execute("SELECT 1 FROM coverage_samples").fetchall()
+
+    # Past every retention window the summary goes too.
     monkeypatch.setattr(config, "MINUTE_STATS_RETENTION_DAYS", 30)
     monkeypatch.setattr(config, "DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", 30)
     db.prune()
     assert not db.query_position_decode_rate(100)
+    assert not db.query_coverage_range_trend(100)
+
+
+def test_a_day_is_not_summarised_once_its_samples_have_started_to_expire(db, monkeypatch):
+    boundary, expired = _day(90), _day(100)
+    db.write_coverage_tuples([_sample(boundary, "A", 20), _sample(boundary, "B", 30, second=13 * 3600)])
+    _seen(db, boundary, "A", "B")
+    _seen(db, expired, "C")
+    _noon(monkeypatch)
+    db.prune()
+    assert not db.backfill_receiver_history_day()
+    assert db.query_position_decode_rate(365) == []
+    assert db.query_coverage_range_trend(365) == []
+
+
+def test_prune_clears_counts_that_an_earlier_version_overwrote(db):
+    lost, true_zero = _day(100), _day(101)
+    _seen(db, lost, "A", "B")
+    _seen(db, true_zero, "C")
+    with db._connect() as conn:
+        conn.execute("UPDATE daily_aircraft_seen SET had_pos = 1 WHERE icao = 'A'")
+        conn.executemany(
+            "INSERT INTO receiver_daily_history (date, range_count, total, adsb_count, mlat_count, no_pos_count) "
+            "VALUES (?, 0, ?, 0, 0, ?)",
+            [(lost.isoformat(), 2, 2), (true_zero.isoformat(), 1, 1)],
+        )
+    db.prune()
+    # One of the lost day's aircraft had a position, so "100 % no position" was false: unknown.
+    assert [row["date"] for row in db.query_position_decode_rate(365)] == [true_zero.isoformat()]
 
 
 def test_prune_keeps_daily_aircraft_seen_past_the_minute_stats_window(db, monkeypatch):
