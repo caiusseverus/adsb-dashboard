@@ -42,12 +42,13 @@ export function coverageParams(filters, days, maxPoints) {
   return params
 }
 
-// Preserve existing slots as aircraft arrive and depart in live-only mode.
-export function extendPalette(names, records, key) {
+// Fill free colour slots from `ranked`, most frequent first. Used slots keep
+// their colour as live aircraft arrive and depart.
+export function extendPalette(names, ranked) {
   const next = new Set(names)
-  for (const record of records) {
+  for (const name of ranked) {
     if (next.size >= 10) break
-    if (record[key]) next.add(record[key])
+    next.add(name)
   }
   return next.size === names.length ? names : [...next]
 }

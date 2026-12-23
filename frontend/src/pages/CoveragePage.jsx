@@ -9,7 +9,7 @@ import { haversineNm } from '../utils/geo'
 import CoverageFilters from '../components/CoverageFilters'
 import CoverageAnalysis from '../components/CoverageAnalysis'
 import useCoverageScene from '../hooks/useCoverageScene'
-import { cellKey, groundDensity, lineAlpha, pathSegments, pathWindows, shadowCells, topNames } from '../utils/coverageTracks'
+import { cellKey, groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames } from '../utils/coverageTracks'
 import { fadingLines } from '../utils/fadingLines'
 import { emptyFilters, isMlatPosition, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 
@@ -188,6 +188,9 @@ function buildPoints(points, colorMode, altScale, curveMode) {
 }
 
 const DENSITY_CELL_NM = 4
+
+const NO_NAMES = { operators: [], typeCodes: [] }
+const rankNames = tracks => ({ operators: topNames(tracks, 'operator'), typeCodes: topNames(tracks, 'type_code') })
 
 // Faint lines, dimmed where traffic is dense so that routes stay readable.
 function buildPaths(paths, density, colorMode, operators, typeCodes, altScale, curveMode) {
@@ -639,6 +642,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [aircraft])
   const [liveStats, setLiveStats] = useState('')
   const [replayLabel, setReplayLabel] = useState('')
+  const [replayTracks, setReplayTracks] = useState(null)
   const [dotSize, setDotSize] = useState(5)
   const [opacity, setOpacity] = useState(0.8)
   const [pointSize, setPointSize] = useState(0)
@@ -705,8 +709,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   const tlIsLiveRef    = useRef(true)   // mirrors tlIsLive for use in RAF/timeout closures
   const colorModeRef   = useRef('type_group')
   const tlActiveRef    = useRef(false)  // mirrors tlActive for use in non-reactive closures
-  const tlOperatorsRef  = useRef([])   // top-10 operators from loaded timelapse window
-  const tlTypeCodesRef  = useRef([])   // top-10 type codes from loaded timelapse window
+  const tlOperatorsRef  = useRef([])   // top-10 operators among filtered replay tracks
+  const tlTypeCodesRef  = useRef([])   // top-10 type codes among filtered replay tracks
   const needsHistory = !tlActive && showMode !== 'live'
   const needsPoints = needsHistory && historyStyle === 'dots'
   const needsPaths = needsHistory && historyStyle === 'paths'
@@ -1199,10 +1203,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [])  // all inputs via refs — no deps needed
 
   const installReplay = useCallback(data => {
-    tlOperatorsRef.current = extendPalette([], data.tracks, 'operator')
-    tlTypeCodesRef.current = extendPalette([], data.tracks, 'type_code')
-    setOperators(tlOperatorsRef.current)
-    setTypeCodes(tlTypeCodesRef.current)
+    setReplayTracks(data.tracks)
     tlDataRef.current = data
     tlCurrentDtRef.current = data.first
     setReplayLabel(data.label)
@@ -1317,6 +1318,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
       if (tlRafRef.current) { cancelAnimationFrame(tlRafRef.current); tlRafRef.current = null }
       tlLastRafRef.current = null
       tlDataRef.current    = null
+      setReplayTracks(null)
       tlCurrentDtRef.current = 0
       const g = tlGeosRef.current
       if (g) {
@@ -1359,6 +1361,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     const controller = new AbortController()
     requestRef.current = controller
     tlDataRef.current = null
+    setReplayTracks(null)
     setReplayLabel('')
     if (replayCount.current) replayCount.current.textContent = ''
     if (tlTimeLabelRef.current) tlTimeLabelRef.current.textContent = '--:-- UTC'
@@ -1403,9 +1406,14 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     return () => requestRef.current?.abort()
   }, [tlActive, loadHires])
 
+  const replayNames = useMemo(() => replayTracks ? rankNames(matchingTracks(replayTracks, filters)) : NO_NAMES,
+    [replayTracks, filters])
+
   useEffect(() => {
+    tlOperatorsRef.current = replayNames.operators
+    tlTypeCodesRef.current = replayNames.typeCodes
     if (tlActive) renderTlFrame(tlCurrentDtRef.current)
-  }, [filters, colorMode, sceneVersion, tlActive, renderTlFrame])
+  }, [filters, replayNames, colorMode, sceneVersion, tlActive, renderTlFrame])
 
   // ── Timelapse: scrubber seek ─────────────────────────────────────────
   const handleScrub = useCallback((e) => {
@@ -1444,8 +1452,6 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         if (current.anchor_ts) params.set('anchor_ts', current.anchor_ts)
         const prior = compare ? await readWindow(days) : null
         if (signal.aborted) return
-        setOperators(current.operators ?? [])
-        setTypeCodes(current.type_codes ?? [])
         setHistory(current)
         setPrevious(prior?.points ?? null)
       } catch (err) {
@@ -1500,8 +1506,6 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
         if (signal.aborted) return
         for (const track of data?.tracks ?? []) tracks.push(track)
       }
-      setOperators(topNames(tracks, 'operator'))
-      setTypeCodes(topNames(tracks, 'type_code'))
       setPathData({ tracks })
     }
     load().catch(e => { if (!signal.aborted) setPathData({ error: e.message }) })
@@ -1509,6 +1513,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [needsPaths, pathHours, refresh])
 
   const paths = useMemo(() => pathData.tracks ? pathSegments(pathData.tracks, filters) : [], [pathData, filters])
+  const pathNames = useMemo(() => rankNames(paths.map(p => p.track)), [paths])
   const density = useMemo(() => groundDensity(paths, DENSITY_CELL_NM), [paths])
   const pathAircraft = useMemo(() => new Set(paths.map(p => p.track.icao)).size, [paths])
 
@@ -1527,8 +1532,8 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
   }, [])
 
   useEffect(() => mountObject('pathsObj',
-    buildPaths(paths, density, colorMode, operators, typeCodes, altScaleRef.current, curveModeRef.current)),
-  [paths, density, colorMode, operators, typeCodes, sceneVersion, mountObject])
+    buildPaths(paths, density, colorMode, pathNames.operators, pathNames.typeCodes, altScaleRef.current, curveModeRef.current)),
+  [paths, density, colorMode, pathNames, sceneVersion, mountObject])
 
   useEffect(() => mountObject('shadowObj',
     showShadow ? buildShadow(density, altScaleRef.current, curveModeRef.current) : null),
@@ -1540,7 +1545,7 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     ref.pathsObj.material.opacity = opacity
     ref.pathsObj.material.linewidth = lineWidth
     ref.invalidate()
-  }, [paths, density, colorMode, operators, typeCodes, sceneVersion, opacity, lineWidth])
+  }, [paths, density, colorMode, pathNames, sceneVersion, opacity, lineWidth])
 
   useEffect(() => {
     if (!analysis || !history) setEnvelope([])
@@ -1685,11 +1690,11 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
 
     const filteredTrails = _filterTrails(trails, filters, maxTrailPts)
     ref.liveDotIcaos = Object.keys(filteredTrails)
-    const visible = Object.values(filteredTrails).map(pts => pts.at(-1))
+    const visible = Object.entries(filteredTrails).map(([icao, pts]) => ({ ...pts.at(-1), icao }))
     const mlat = visible.filter(p => p.mlat).length
     setLiveStats(visible.length ? `${visible.length} live · ${visible.length - mlat} direct · ${mlat} MLAT` : 'No matching live positions')
-    const ops = extendPalette(operators, visible, 'operator')
-    const codes = extendPalette(typeCodes, visible, 'type_code')
+    const ops = extendPalette(operators, topNames(visible, 'operator', Infinity))
+    const codes = extendPalette(typeCodes, topNames(visible, 'type_code', Infinity))
     if (ops !== operators) setOperators(ops)
     if (codes !== typeCodes) setTypeCodes(codes)
     const args = [filteredTrails, colorMode, ops, codes, altScaleRef.current, curveModeRef.current]
@@ -1699,6 +1704,17 @@ export default function CoveragePage({ aircraft = [], initialIcao = '', connecte
     updateLiveLayer(ref, 'liveDotsObj', dots)
     ref.invalidate()
   }, [aircraft, needsLive, connected, stale, colorMode, filters, sceneVersion, operators, typeCodes, maxTrailPts, backfill, dotSize])
+
+  // Colour slots go to the most common names among the filtered results. Live
+  // aircraft then take any free slots. This must stay below the live effect:
+  // its reset has to win over names that effect extends from the old filters.
+  const pointNames = useMemo(() => history
+    ? { operators: history.operators ?? [], typeCodes: history.type_codes ?? [] } : NO_NAMES, [history])
+  const names = tlActive ? replayNames : needsPaths ? pathNames : needsPoints ? pointNames : NO_NAMES
+  useEffect(() => {
+    setOperators(names.operators)
+    setTypeCodes(names.typeCodes)
+  }, [names, filters])
 
   const toggleCoastline = useCallback(() => {
     const v = !showCoastlineRef.current

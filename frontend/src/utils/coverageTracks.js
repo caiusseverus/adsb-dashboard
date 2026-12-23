@@ -29,6 +29,12 @@ export function topNames(tracks, key, limit = 10) {
   return [...seen].sort((a, b) => b[1].size - a[1].size).slice(0, limit).map(([name]) => name)
 }
 
+// Tracks with at least one position that matches the filters.
+export function matchingTracks(tracks, filters) {
+  return tracks.filter(track => matchesAircraft(track, filters) &&
+    track.points.some(p => matchesPosition(filters, p[3], p[2], p[4] ?? track.mlat, p[1])))
+}
+
 // Consecutive positions that both match the filters. Tracks must already be
 // split at gaps and implausible jumps by replayWindow().
 export function pathSegments(tracks, filters) {

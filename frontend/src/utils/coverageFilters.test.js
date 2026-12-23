@@ -28,11 +28,11 @@ test('source switches and inclusive altitude and range bounds', () => {
 })
 
 test('live colours preserve historical slots and never exceed palette size', () => {
-  const records = Array.from({length:15}, (_, i) => ({operator:String(i)}))
-  const first = extendPalette(['A','B'],records,'operator')
+  const ranked = Array.from({length:15}, (_, i) => String(i))
+  const first = extendPalette(['A','B'],ranked)
   assert.equal(first.length,10)
   assert.deepEqual(first.slice(0,4), ['A','B','0','1'])
-  assert.equal(extendPalette(first, records.reverse(),'operator'),first)
+  assert.equal(extendPalette(first, ranked.reverse()),first)
 })
 
 test('replay window matches real positions instead of requested duration', () => {
