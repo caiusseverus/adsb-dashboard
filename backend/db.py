@@ -19,6 +19,8 @@ from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
+
 import config
 import enrichment as _enrichment
 from radar import fit_comparison, locate_record
@@ -32,6 +34,8 @@ _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
 _COVERAGE_RETENTION_DAYS = 90
+_FLOW_BLOCK_ROWS = 50_000
+_FLOW_COLUMNS = 1 << 20  # more than the cells in a full circle of longitude at any grid size offered
 RECEIVER_METRICS = (
     "msgs", "aircraft", "per_aircraft", "signal", "position", "mlat",
     "df17", "df11", "df4", "df5", "df18", "df20", "df21", "df0", "df16", "df24",
@@ -292,7 +296,7 @@ def _collect_visit_merges(
                 alts = [x for x in (a["max_altitude"], b["max_altitude"]) if x is not None]
                 merged: dict = {
                     "id":           a["id"],
-                    "end_ts":       b["end_ts"],
+                    "end_ts":       max(a["end_ts"], b["end_ts"]),
                     "callsign":     cs_a or cs_b or None,
                     "squawk":       a["squawk"] or b["squawk"],
                     "max_altitude": max(alts) if alts else None,
@@ -488,6 +492,9 @@ class StatsDB:
                 );
                 CREATE INDEX IF NOT EXISTS coverage_samples_ts
                     ON coverage_samples(ts);
+                -- One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
+                CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts
+                    ON coverage_samples(icao, ts);
 
                 CREATE TABLE IF NOT EXISTS coverage_heatmap_revisions (
                     hour_ts INTEGER PRIMARY KEY,
@@ -933,7 +940,8 @@ class StatsDB:
                 """INSERT INTO daily_aircraft_seen (date, icao, mlat, had_pos) VALUES (?,?,?,?)
                    ON CONFLICT(date, icao) DO UPDATE SET
                        mlat    = MAX(mlat,    excluded.mlat),
-                       had_pos = MAX(had_pos, excluded.had_pos)""",
+                       had_pos = MAX(had_pos, excluded.had_pos)
+                   WHERE excluded.mlat > mlat OR excluded.had_pos > had_pos""",
                 (
                     (days_heard[ac["icao"]], ac["icao"],
                      1 if ac.get("mlat") else 0,
@@ -980,18 +988,19 @@ class StatsDB:
                 [(row["ts"], *(row.get(k) for k in RECEIVER_METRICS)) for row in samples],
             )
 
-    def write_readsb_stats(self, ts: int, stats: dict) -> None:
+    def write_readsb_stats(self, ts: int, stats: dict) -> bool:
         """Update SDR/CPR health columns on the minute_stats row for timestamp ts.
 
         The minute writer calls this after saving the corresponding traffic row.
         A missing row is left alone so an SDR measurement cannot fabricate traffic.
+        Returns whether the row was there, so that the caller knows it is saved.
         """
         with self._connect() as conn:
             conn.execute(
                 "UPDATE receiver_minutes SET noise = ? WHERE ts = ? AND noise IS NOT ?",
                 (stats.get("noise_dbfs"), ts, stats.get("noise_dbfs")),
             )
-            conn.execute(
+            saved = conn.execute(
                 """UPDATE minute_stats SET
                     noise_dbfs      = ?,
                     blocks_dropped  = ?,
@@ -1011,7 +1020,8 @@ class StatsDB:
                     stats.get("tracks_single_msg"),
                     ts,
                 ),
-            )
+            ).rowcount > 0
+        return saved
 
     def _flush_registry(self) -> None:
         """Write all buffered dirty aircraft to the registry in a single transaction."""
@@ -3418,39 +3428,44 @@ class StatsDB:
                     "receiver_lat": None, "receiver_lon": None}
 
         cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-        with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT bearing_deg, range_nm
-                FROM coverage_samples
-                WHERE ts >= ? AND range_nm > 0
-            """, (cutoff,)).fetchall()
-
-        if not rows:
-            return {"cells": [], "max_count": 0, "grid_deg": grid_deg,
-                    "receiver_lat": config.RECEIVER_LAT, "receiver_lon": config.RECEIVER_LON}
-
         rlat = config.RECEIVER_LAT
         rlon = config.RECEIVER_LON
         cos_rlat = math.cos(math.radians(rlat))
 
-        cell_counts: dict[tuple[float, float], int] = defaultdict(int)
-        for row in rows:
-            b_rad = math.radians(row["bearing_deg"])
-            r_nm  = row["range_nm"]
-            lat = rlat + r_nm * math.cos(b_rad) / 60.0
-            lon = rlon + r_nm * math.sin(b_rad) / (60.0 * cos_rlat)
-            lat_cell = math.floor(lat / grid_deg) * grid_deg
-            lon_cell = math.floor(lon / grid_deg) * grid_deg
-            cell_counts[(lat_cell, lon_cell)] += 1
+        # A month is millions of samples: take them a block at a time and keep only the
+        # count per cell. A cell is one number, its row times _FLOW_COLUMNS plus its column.
+        keys, counts = [], []
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.row_factory = None
+            cursor.execute("""
+                SELECT bearing_deg, range_nm
+                FROM coverage_samples
+                WHERE ts >= ? AND range_nm > 0
+            """, (cutoff,))
+            while block := cursor.fetchmany(_FLOW_BLOCK_ROWS):
+                bearing, r_nm = np.array(block, dtype=float).T
+                b_rad = np.radians(bearing)
+                lat = rlat + r_nm * np.cos(b_rad) / 60.0
+                lon = rlon + r_nm * np.sin(b_rad) / (60.0 * cos_rlat)
+                cell = (np.floor(lat / grid_deg).astype(np.int64) * _FLOW_COLUMNS
+                        + np.floor(lon / grid_deg).astype(np.int64) + _FLOW_COLUMNS // 2)
+                key, count = np.unique(cell, return_counts=True)
+                keys.append(key)
+                counts.append(count)
 
-        max_count = max(cell_counts.values())
-        cells = [
-            [round(lat, 5), round(lon, 5), count]
-            for (lat, lon), count in cell_counts.items()
-        ]
+        cells = []
+        if keys:
+            key, where = np.unique(np.concatenate(keys), return_inverse=True)
+            total = np.bincount(where, weights=np.concatenate(counts)).astype(int)
+            rows, columns = np.divmod(key, _FLOW_COLUMNS)
+            cells = [
+                [round(row * grid_deg, 5), round((column - _FLOW_COLUMNS // 2) * grid_deg, 5), count]
+                for row, column, count in zip(rows.tolist(), columns.tolist(), total.tolist())
+            ]
         return {
             "cells": cells,
-            "max_count": max_count,
+            "max_count": max((count for _, _, count in cells), default=0),
             "grid_deg": grid_deg,
             "receiver_lat": rlat,
             "receiver_lon": rlon,
@@ -4097,34 +4112,37 @@ class StatsDB:
         Returns the number of rows deleted (absorbed into their predecessor).
         """
         with self._connect() as conn:
-            rows = conn.execute("""
-                SELECT id, icao, start_ts, end_ts, callsign, squawk,
-                       max_altitude, msg_count, origin_icao, dest_icao
-                FROM visits
-                ORDER BY icao, start_ts
-            """).fetchall()
+            # Visits are kept for ever, so pick out the few aircraft with two visits this
+            # close first; the index on (icao, start_ts, id, end_ts) answers that alone.
+            icaos = [r[0] for r in conn.execute("""
+                SELECT DISTINCT icao FROM (
+                    SELECT icao, start_ts,
+                           LAG(end_ts) OVER (PARTITION BY icao ORDER BY start_ts, id) AS previous_end
+                    FROM visits
+                ) WHERE start_ts - previous_end < ?
+            """, (max_gap_secs,))]
+        if not icaos:
+            return 0
 
-        # Group by ICAO — preserve insertion order (Python 3.7+)
-        by_icao: dict[str, list[dict]] = {}
-        for row in rows:
-            by_icao.setdefault(row["icao"], []).append(dict(row))
-
-        updates, deletes = _collect_visit_merges(by_icao, max_gap_secs)
-
-        if updates or deletes:
-            with self._connect() as conn:
-                for u in updates:
-                    conn.execute("""
-                        UPDATE visits
-                        SET end_ts=?, callsign=?, squawk=?, max_altitude=?,
-                            msg_count=?, origin_icao=?, dest_icao=?
-                        WHERE id=?
-                    """, u)
-                if deletes:
-                    conn.execute(
-                        f"DELETE FROM visits WHERE id IN ({','.join('?' * len(deletes))})",
-                        deletes,
-                    )
+        with self._connect() as conn:
+            # Read and write under one lock, so a route saved meanwhile is not lost.
+            conn.execute("BEGIN IMMEDIATE")
+            by_icao = {
+                icao: [dict(row) for row in conn.execute("""
+                    SELECT id, icao, start_ts, end_ts, callsign, squawk,
+                           max_altitude, msg_count, origin_icao, dest_icao
+                    FROM visits WHERE icao = ? ORDER BY start_ts, id
+                """, (icao,))]
+                for icao in icaos
+            }
+            updates, deletes = _collect_visit_merges(by_icao, max_gap_secs)
+            conn.executemany("""
+                UPDATE visits
+                SET end_ts=?, callsign=?, squawk=?, max_altitude=?,
+                    msg_count=?, origin_icao=?, dest_icao=?
+                WHERE id=?
+            """, updates)
+            conn.executemany("DELETE FROM visits WHERE id = ?", ((i,) for i in deletes))
 
         return len(deletes)
 

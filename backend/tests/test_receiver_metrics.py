@@ -126,6 +126,7 @@ def test_receiver_minute_written_with_matching_sdr_data(clock, monkeypatch, tmp_
     monkeypatch.setattr(main, "state", receiver)
     monkeypatch.setattr(main, "stats_db", db)
     monkeypatch.setattr(main, "_receiver_written_ts", -1)
+    monkeypatch.setattr(main, "_readsb_saved", {})
     monkeypatch.setattr(readsb_stats, "_windows", [(1200, {"noise_dbfs": -32})])
     receiver.process_message(frame())
     clock[0] += 120
@@ -148,6 +149,7 @@ def test_late_hardware_and_airspy_counts_are_safe_for_websocket(clock, monkeypat
     monkeypatch.setattr(main, "state", receiver)
     monkeypatch.setattr(main, "stats_db", store)
     monkeypatch.setattr(main, "_receiver_written_ts", -1)
+    monkeypatch.setattr(main, "_readsb_saved", {})
     monkeypatch.setattr(readsb_stats, "_windows", [])
     receiver.process_message(frame())
     clock[0] += 60

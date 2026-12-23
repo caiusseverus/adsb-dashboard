@@ -965,6 +965,7 @@ def _coverage_is_mlat(ac: dict) -> bool:
 
 
 _receiver_written_ts = -1
+_readsb_saved: dict[int, dict] = {}  # readsb windows already in the database
 
 
 def _write_receiver_minutes() -> None:
@@ -978,8 +979,11 @@ def _write_receiver_minutes() -> None:
     # The poller and DB loop can wake in either order. Update matching
     # timestamps even if their receiver minute was written on the last cycle.
     for ts, stats in windows.items():
-        if ts <= _receiver_written_ts:
-            stats_db.write_readsb_stats(ts, stats)
+        if ts <= _receiver_written_ts and _readsb_saved.get(ts) != stats:
+            if stats_db.write_readsb_stats(ts, stats):
+                _readsb_saved[ts] = stats
+    for ts in _readsb_saved.keys() - windows.keys():
+        del _readsb_saved[ts]
 
 
 def _coverage_altitude(ac: dict) -> int | None:
