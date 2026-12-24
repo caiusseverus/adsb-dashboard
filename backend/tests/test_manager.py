@@ -286,6 +286,33 @@ def test_only_a_published_release_is_offered(monkeypatch, end, version):
             manager.latest()
 
 
+@pytest.mark.parametrize("tags, version", [
+    (["v1.1.0-rc.2", "v1.1.0-rc.10", "v1.0.0"], "1.1.0-rc.10"), (["v1.1.0-rc.2", "v1.1.0"], "1.1.0"),
+    (["v9.0.0-dev.1", "v9.0.0/../x", "nightly", "v1.0.0-rc.1"], "1.0.0-rc.1"), (["nightly"], None), ([], None)])
+def test_the_newest_test_version(monkeypatch, tags, version):
+    monkeypatch.setattr(manager, "_open", lambda *_: Answer(json.dumps([{"tag_name": t} for t in tags]).encode(), manager.RELEASES))
+    if version:
+        assert manager.latest_test() == version
+    else:
+        with pytest.raises(manager.Problem, match="no published release"):
+            manager.latest_test()
+
+
+def test_only_a_request_named_test_asks_for_a_test_version(computer, monkeypatch):
+    monkeypatch.setattr(manager, "as_adsb", lambda *_, **__: None)
+    monkeypatch.setattr(manager.time, "sleep", lambda _: None)
+    monkeypatch.setattr(manager, "latest", lambda: "1.1.0")
+    monkeypatch.setattr(manager, "latest_test", lambda: "1.2.0-rc.1")
+    monkeypatch.setattr(manager, "fetch_and_change", lambda wanted, *_: got.append(wanted))
+    _change(computer, "1.0.0")
+    got = []
+    (manager.P.request / "update").write_text("test")
+    manager.helper(None)
+    (manager.P.request / "test").symlink_to("/nowhere")
+    manager.helper(None)
+    assert got == ["1.1.0", "1.2.0-rc.1"]
+
+
 def test_the_helper_empties_the_request_without_reading_it(computer, monkeypatch):
     ran = []
     monkeypatch.setattr(manager, "as_adsb", lambda args, **_: ran.append([str(a) for a in args]))
