@@ -43,7 +43,7 @@ export const describeUnavailable = reason => UNAVAILABLE[reason] ?? 'Aircraft lo
 export function describeState(status) {
   if (!status) return null
   if (status.state === 'unavailable') return describeUnavailable(status.reason)
-  if (status.state === 'waiting') return 'Waiting for radars to be located. This can take hours after installation.'
+  if (status.state === 'waiting') return 'Waiting for radars to be located. How long this takes depends on traffic: busy areas are quicker.'
   return null
 }
 

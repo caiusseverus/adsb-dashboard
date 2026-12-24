@@ -30,10 +30,11 @@ def make(tmp_path, monkeypatch):
         service.close()
 
 
-def test_off_until_switched_on_and_the_choice_is_kept(make, tmp_path):
+def test_on_until_switched_off_and_the_choice_is_kept(make, tmp_path):
     service, path = make(), tmp_path / "observations.sock"
-    assert (service.enabled, service.reason(), service.locator, path.exists()) == (False, "off", None, False)
+    assert service.enabled and service.locator is not None and path.is_socket()
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(locate_service=service)))
+    assert set_localise_mode(Mode(enabled=False), request) == {"enabled": False, "reason": "off"}
     assert set_localise_mode(Mode(enabled=True), request) == {"enabled": True, "reason": None}
     assert service.locator is not None and path.is_socket()
     service.close()
@@ -48,7 +49,7 @@ def test_off_until_switched_on_and_the_choice_is_kept(make, tmp_path):
     assert not make().enabled
 
 
-def test_a_set_socket_keeps_it_on_until_the_switch_is_used(make, tmp_path, monkeypatch):
+def test_a_set_socket_is_the_one_used(make, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LOCALISE_OBSERVATION_SOCKET", str(tmp_path / "own.sock"))
     service = make()
     assert service.enabled and (tmp_path / "own.sock").is_socket()
@@ -70,3 +71,14 @@ def test_it_says_what_is_missing(make, tmp_path, monkeypatch):
     Path(tmp_path / "observations.sock").unlink()
     service.apply()
     assert service.reason() is None
+
+
+def test_a_moved_receiver_starts_it_again_from_the_new_place(make, monkeypatch):
+    service = make()
+    before = service.locator
+    monkeypatch.setattr(config, "RECEIVER_LAT", 48.0)
+    service.receiver_moved()
+    assert service.locator is not before and service.reason() is None
+    service.set_enabled(False)
+    service.receiver_moved()
+    assert service.locator is None

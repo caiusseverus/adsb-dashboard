@@ -41,6 +41,12 @@ class LocateService:
             elif self.locator is None and self._has_worker and _receiver() is not None:
                 self._start()
 
+    def receiver_moved(self) -> None:
+        """Start again from the new place: the solver works around the receiver it was started with."""
+        with self._lock:
+            self._stop()
+        self.apply()
+
     def close(self) -> None:
         with self._lock:
             self.enabled = False

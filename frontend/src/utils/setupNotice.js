@@ -25,13 +25,13 @@ export function setupNotice(page, settings) {
   if (!settings.receiver) {
     const effect = NEEDS_LOCATION[page] ?? WITHOUT_LOCATION[page]
     if (effect) return {
-      title: 'Receiver location not set', effect, names: ['RECEIVER_LAT', 'RECEIVER_LON'],
+      title: 'Receiver location not set', effect, inSettings: true,
       replacesPage: page in NEEDS_LOCATION,
     }
   }
   if (!settings.homeCountry && NEEDS_COUNTRY.has(page)) return {
     title: 'Home country not set', effect: 'Home and foreign military cannot be told apart.',
-    names: ['HOME_COUNTRY'], replacesPage: false,
+    name: 'HOME_COUNTRY', replacesPage: false,
   }
   return null
 }

@@ -67,6 +67,7 @@
 .icao     { font-family: monospace; font-size: 0.85rem; color: var(--text-muted); }
 
 .pathInput { width: 20rem; }
+.placeInput { width: 14rem; }
 
 .empty { color: var(--text-muted); font-size: 0.82rem; padding: 0.5rem 0; }
 
@@ -98,5 +99,5 @@ h2.cardTitle { margin: 0; }
 @media (max-width: 600px) {
   .main { padding: 0.75rem; }
   .triggerRow, .rangeGroup { flex-wrap: wrap; }
-  .pathInput { width: 100%; }
+  .pathInput, .placeInput { width: 100%; }
 }

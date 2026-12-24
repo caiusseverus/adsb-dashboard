@@ -5,6 +5,8 @@ import { fmtBytes, fmtDate, fmtDateTime } from '../utils/format'
 import { requestJson } from '../utils/serverError'
 import { readIcao, readLimit, readWhole } from '../utils/settingsInput'
 import { confirmAction } from '../utils/confirm'
+import { haversineNm } from '../utils/geo'
+import { parsePosition } from '../utils/radarList'
 import { askBeforeLeaving } from '../utils/address'
 import DataTable from '../components/DataTable'
 
@@ -720,9 +722,74 @@ function LocationSection({ onChange }) {
   )
 }
 
-export default function SettingsPage({ onLocalise }) {
+// Corrections closer than this change no picture of the past enough to ask about.
+const MOVE_NM = 1
+
+function ReceiverSection({ onChange }) {
+  const { data: saved, setData, error, load } = useSettings('/api/receiver-location')
+  const [draft, setDraft] = useState(null)   // the text while it differs from what is saved
+  const [saving, setSaving] = useState(false)
+  const [msg, setMsg] = useState(null)
+  useUnsaved(draft != null, 'receiver location')
+
+  const placed = saved?.lat != null && saved?.lon != null
+  const text = placed ? `${saved.lat}, ${saved.lon}` : ''
+
+  const save = async event => {
+    event.preventDefault()
+    if (saving || draft == null) return
+    const place = parsePosition(draft)
+    if (!place) return setMsg({ ok: false, text: 'Enter a latitude and longitude, such as 52.3316, 4.7178' })
+    const moved = placed ? haversineNm(saved.lat, saved.lon, place.lat, place.lon) : 0
+    if (moved > MOVE_NM && !await confirmAction({
+      title: `Move the receiver ${moved < 10 ? moved.toFixed(1) : Math.round(moved).toLocaleString()} nm?`,
+      text: 'Past flights are stored by range and bearing, so Coverage, Traffic flow and replays will draw them '
+        + 'around the new place. Radars already found and pins are kept.\n\nTo undo this, enter the old location again.',
+      action: 'Move receiver',
+    })) return
+    setSaving(true); setMsg(null)
+    try {
+      const fresh = await requestJson(`${API_BASE}/api/receiver-location`, 'PUT', place)
+      setData(fresh)
+      setDraft(null)
+      onChange([fresh.lat, fresh.lon])
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}>
+        <h2 className={styles.cardTitle}>Receiver location</h2>
+        {saved && !placed && <span className={styles.badgeDim}>Not set</span>}
+        {draft != null && <span className={styles.unsaved}>Unsaved changes</span>}
+      </div>
+      <p className={styles.hint}>
+        Where your antenna is. Range, bearing, Sky, Coverage and radars are worked out from it.
+      </p>
+      {!saved ? <NotLoaded what="the receiver location" error={error} retry={load} /> : (
+        <form className={styles.form} onSubmit={save}>
+          <label className={styles.field}>Latitude, longitude
+            <input className={styles.placeInput} placeholder="52.3316, 4.7178" spellCheck={false}
+              value={draft ?? text} disabled={saving} aria-invalid={msg?.ok === false}
+              onChange={e => { setDraft(e.target.value === text ? null : e.target.value); setMsg(null) }} />
+          </label>
+          <button type="submit" data-kind="primary" disabled={saving || draft == null}>{saving ? 'Saving…' : 'Save'}</button>
+          <Message msg={msg} />
+        </form>
+      )}
+    </section>
+  )
+}
+
+export default function SettingsPage({ onLocalise, onReceiver }) {
   return (
     <main className={styles.main}>
+      <ReceiverSection onChange={onReceiver} />
       <AlertsSection />
       <WatchlistSection />
       <CastSection />

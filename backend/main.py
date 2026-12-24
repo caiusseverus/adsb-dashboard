@@ -36,6 +36,7 @@ from aircraft_state import (
     record_push_perf_sample as _record_push_perf_sample,
 )
 import readsb_ingest
+import receiver_location
 import readsb_stats
 from collections import deque as _deque
 from db import stats_db
@@ -1968,6 +1969,11 @@ async def _backfill_receiver_history() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _db_writer_task
+    # First, as much of what follows works around the receiver.
+    try:
+        await asyncio.to_thread(receiver_location.load)
+    except Exception:
+        log.exception("The saved receiver location could not be read; using the server's configuration")
     await _seed_startup_state()
     await event_recorder.restore()
 
@@ -2120,6 +2126,14 @@ async def lifespan(app: FastAPI):
         _locate_service.close()
 
 
+def _receiver_moved(lat: float, lon: float) -> None:
+    if _radar_core_client is not None:
+        _radar_core_client.send_config_update("RECEIVER_LAT", lat)
+        _radar_core_client.send_config_update("RECEIVER_LON", lon)
+    if _locate_service is not None:
+        _locate_service.receiver_moved()
+
+
 def _docs_urls(debug_tools: bool) -> dict:
     """The API docs list every route, so they are served only with the developer tools."""
     return {} if debug_tools else {"docs_url": None, "redoc_url": None, "openapi_url": None}
@@ -2143,6 +2157,8 @@ app.add_api_route("/api/events/summary", event_recorder.summary, methods=["GET"]
 app.include_router(status_router)
 app.include_router(notify_settings_router)
 app.include_router(cast_router)
+receiver_location.on_change = _receiver_moved
+app.include_router(receiver_location.router)
 position_quality_module._state = state
 position_quality_module._checker = PositionQualityChecker(state)
 if config.DEBUG_TOOLS:
