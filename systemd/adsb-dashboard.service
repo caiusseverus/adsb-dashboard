@@ -1,0 +1,2 @@
+# For install.sh from before version 1.0.0, which stops if this file is missing. It does not use the contents.
+# The service itself is in packaging/systemd.

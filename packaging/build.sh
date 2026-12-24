@@ -29,7 +29,7 @@ find "$SITE/pyModeS" -name '*.so' -delete   # only the plain Python version, wha
 
 # The dashboard
 cp -a "$SRC/backend" "$APP/backend"
-rm -rf "${APP:?}"/backend/{tests,data,native,.env.example,uv.lock}
+rm -rf "${APP:?}"/backend/{tests,data,native,.env.example,uv.lock,build_pymodes_cython.sh}
 mkdir "$APP/backend/native" "$APP/radar-core" "$APP/frontend"
 make -s -C "$SRC/backend/native" ARCH_FLAGS= \
   CC="uvx --quiet --from ziglang==$ZIG python-zig cc -target $CPU-linux-gnu.$GLIBC" 2> "$WORK/cc.log" || { cat "$WORK/cc.log" >&2; exit 1; }
