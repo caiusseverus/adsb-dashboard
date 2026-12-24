@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { closeMap } from '../utils/closeMap'
 import { streetTiles } from '../utils/mapTiles'
 import { requestJson } from '../utils/serverError'
 import { useResource } from '../utils/useResource'
@@ -66,7 +67,7 @@ export default function FlowMapPage() {
 
     mapRef.current = map
     return () => {
-      map.remove()
+      closeMap(map)
       mapRef.current = null
     }
   }, [])

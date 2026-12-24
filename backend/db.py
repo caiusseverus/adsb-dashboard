@@ -4421,6 +4421,12 @@ class StatsDB:
             """, (icao.upper(), limit, offset)).fetchall()
         return [dict(r) for r in rows]
 
+    def query_visit(self, icao: str, visit_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, start_ts, end_ts FROM visits WHERE id = ? AND icao = ?",
+                               (visit_id, icao.upper())).fetchone()
+        return dict(row) if row else None
+
     def query_visit_track(self, icao: str, start_ts: int, end_ts: int,
                           receiver_lat: float, receiver_lon: float) -> list[dict]:
         """Return lat/lon track points reconstructed from coverage_samples bearing/range."""

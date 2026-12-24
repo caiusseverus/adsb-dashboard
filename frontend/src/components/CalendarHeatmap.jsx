@@ -91,8 +91,14 @@ export default function CalendarHeatmap({ onSelectTime }) {
       ? `${m.url}?months=${months}`
       : `/api/history/calendar?metric=${metric}&months=${months}`
   }
-  const chart = useHistoryData(url)
+
+  const chart = useHistoryData(url, false, {
+    months,
+    activeLabel: group ? group.label : METRICS.find(m => m.value === metric).label,
+    unit: group ? 'aircraft' : { msg_total: 'messages', msg_max: 'messages/s' }[metric] ?? 'aircraft',
+  })
   const { data = [], today } = chart
+  const { months: shownMonths, activeLabel, unit } = chart.view
 
   const dataByDate = useMemo(() => {
     const m = {}
@@ -103,7 +109,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
   const tabDate = dataByDate[focused] != null
     ? focused : data.find(row => row.value != null)?.date
   const maxVal = useMemo(() => Math.max(...data.map(d => d.value), 1), [data])
-  const weeks = useMemo(() => buildWeeks(dataByDate, months, today), [dataByDate, months, today])
+  const weeks = useMemo(() => buildWeeks(dataByDate, shownMonths, today), [dataByDate, shownMonths, today])
   const monthLabels = useMemo(() => buildMonthLabels(weeks), [weeks])
 
   function handleCellMouse(e, date, value) {
@@ -111,12 +117,6 @@ export default function CalendarHeatmap({ onSelectTime }) {
     if (!rect) return
     setTooltip({ x: e.clientX - rect.left, y: e.clientY - rect.top, date, value })
   }
-
-  const activeLabel = group
-    ? (GROUPS.find(g => g.value === group.value)?.label ?? '')
-    : (METRICS.find(m => m.value === metric)?.label ?? metric)
-
-  const unit = group ? 'aircraft' : { msg_total: 'messages', msg_max: 'messages/s' }[metric] ?? 'aircraft'
 
   return (
     <div className={styles.container} ref={containerRef}>
@@ -153,11 +153,11 @@ export default function CalendarHeatmap({ onSelectTime }) {
         </div>
       </div>
 
-      <RequestState resource={chart} name="the chart" />
+      {!chart.old && <RequestState resource={chart} name="the chart" />}
       {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
-        <div className={styles.scrollWrap} ref={showLatest}>
+        <div className={chart.old ? `${styles.scrollWrap} ${styles.old}` : styles.scrollWrap} aria-busy={chart.old} ref={showLatest}>
           <div className={styles.calWrap} style={{ '--weeks': weeks.length }}>
             {/* Month labels */}
             <div className={styles.monthRow}>

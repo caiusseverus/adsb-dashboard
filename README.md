@@ -43,6 +43,8 @@ uv run --directory backend uvicorn main:app --host 0.0.0.0 --port 8000
 
 Open **http://localhost:8000** in your browser.
 
+> **Keep it on your home network.** There is no login: anyone who can open the dashboard can change its settings and delete its records. Do not expose it to the internet. See [Security](INSTALL.md#security).
+
 ## Configuration
 
 Settings are in `backend/.env` (copy from `backend/.env.example`). With Docker, set them under `environment:` in `docker-compose.yml` instead.

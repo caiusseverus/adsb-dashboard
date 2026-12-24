@@ -1,15 +1,18 @@
-import { memo, useRef, useEffect, useState, useMemo } from 'react'
+import { memo, useEffect, useState, useMemo } from 'react'
 import { Days, Panel, useHistory, fmt } from './Panels'
 import { Ramp, signalColour, signalRamp } from './Colours'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
+import { useWidth } from '../../hooks/useWidth'
+import { prepareCanvas } from '../../utils/canvas'
 
 const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
-  const ref = useRef(null)
+  const [ref, width] = useWidth()
   const [hover, show] = useState(null)
   useEffect(() => {
-    const ctx = ref.current.getContext('2d')
-    ctx.clearRect(0,0,1000,300)
+    if (!width) return
+    const ctx = prepareCanvas(ref.current, width, ref.current.clientHeight)
+    ctx.scale(width / 1000, ref.current.clientHeight / 300)
     const bins = new Map()
     ctx.globalAlpha = 0.55
     for (const p of points) {
@@ -34,7 +37,7 @@ const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
     ctx.strokeStyle = 'white'
     ctx.lineWidth = 1.6
     ctx.stroke()
-  }, [points,age,xMax,yMax])
+  }, [ref,width,points,age,xMax,yMax])
   function find(e) {
     const rect = ref.current.getBoundingClientRect()
     const x = (e.clientX-rect.left)/rect.width
@@ -47,7 +50,7 @@ const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
     show(best)
   }
   return <>
-    <canvas width={1000} height={300} ref={ref} onPointerMove={find} onPointerLeave={() => show(null)}
+    <canvas ref={ref} onPointerMove={find} onPointerLeave={() => show(null)}
       aria-label="Messages per second by tracked aircraft"/>
     <p>{hover ? new Date(hover.ts*1000).toISOString().slice(0,16).replace('T',' ') + ' UTC · ' +
       hover.ac + ' aircraft · ' + fmt(hover.msgs,1,' msg/s') + ' · ' + fmt(hover.signal,1,' dBFS') :

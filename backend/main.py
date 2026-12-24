@@ -42,6 +42,7 @@ from db import stats_db
 from track_store import TrackStore
 from utils import country_from_registration, utc_today
 from event_recorder import EventRecorder
+from foreign_writes import RefuseForeignWrites
 from history import router as history_router
 from aircraft import router as aircraft_router
 from fleet import router as fleet_router
@@ -564,11 +565,23 @@ def _radar_availability(enabled: bool, client, worker_stats: dict) -> dict:
         return {"available": False, "unavailable_reason": "turned off in the server settings"}
     if client is not None and client.is_connected():
         return {"available": True, "unavailable_reason": None}
-    reason = worker_stats.get("last_error") or "the radar service is not running"
+    reason = _radar_fault(worker_stats.get("last_error")) or "the radar service is not running"
     retry = worker_stats.get("next_restart_in_s")
     if retry is not None:
         reason = f"{reason}; next restart in {round(retry)} s"
     return {"available": False, "unavailable_reason": reason}
+
+
+def _radar_fault(error: str | None) -> str | None:
+    """The worker's fault in plain words. Its own text has paths and program output, so it is for
+    developers only (and the log)."""
+    if config.DEBUG_TOOLS or not error:
+        return error
+    if "binary not found" in error or "not executable" in error:
+        return "the radar service is not installed"
+    if error.startswith("failed to"):
+        return "the radar service could not be started"
+    return None
 
 
 def _health_payload() -> dict:
@@ -589,7 +602,7 @@ def _health_payload() -> dict:
             "enabled": bool(config.RADAR_CORE_ENABLED),
             "connected": connected,
             "answered_s_ago": radar_client.stats().get("latest_health_age_s") if connected else None,
-            "reason": worker.get("last_error"),
+            "reason": _radar_fault(worker.get("last_error")),
             "restart_in_s": worker.get("next_restart_in_s"),
         },
     }
@@ -2153,11 +2166,9 @@ radar_api.register_radar_core_stats_provider(
 app.include_router(radar_api.router)
 app.include_router(locate_router)
 
-# Security note: no authentication is enforced on any endpoint.
-# This is intentional for a LAN-only deployment (behind a home router/firewall).
-# If this service is ever exposed to the internet, add token auth or an API key
-# before all destructive endpoints (cast rules, history cleanup, and debug overrides
-# when DEBUG_TOOLS is on).
+# There is no login: the dashboard is for a home network, not the internet (see INSTALL.md).
+# Changes asked for by other websites are refused.
+app.add_middleware(RefuseForeignWrites, allowed=config.CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,

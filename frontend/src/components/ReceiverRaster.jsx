@@ -171,20 +171,25 @@ const DailyTrace = memo(function DailyTrace({ row, baseline, start, end, unit })
   )
 })
 
-function Annotations({ events, instant, refresh }) {
+function Annotations({ events, instant, from, refresh }) {
   const [date, setDate] = useState('')
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [saved, setSaved] = useState('')
   async function save(id) {
+    const at = date || instant
     setBusy(true)
     setError('')
+    setSaved('')
     try {
       const response = await fetch(`${API}/annotations${id != null ? '/' + id : ''}`, id != null
         ? { method: 'DELETE' }
         : { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ label: label.trim(), ts: Date.parse((date || instant) + 'Z') / 1000 }) })
+            body: JSON.stringify({ label: label.trim(), ts: Date.parse(at + 'Z') / 1000 }) })
       if (!response.ok) throw new Error('Could not save. ' + await responseError(response))
+      // The list and chart only have notes of the days shown.
+      if (id == null && at.slice(0, 10) < from) setSaved(`Note added on ${at.slice(0, 10)}, before the days shown`)
       setDate('')
       setLabel('')
       refresh()
@@ -202,6 +207,7 @@ function Annotations({ events, instant, refresh }) {
         <input type="text" aria-label="Note" placeholder="Antenna, gain or software change" required maxLength={120} value={label} onChange={e => setLabel(e.target.value)} />
         <button disabled={busy || !label.trim()}>Add note</button>
         {error && <span role="alert">{error}</span>}
+        {saved && <span role="status">{saved}</span>}
       </form>
       {events.map(item => (
         <div key={item.id} className={styles.event}>
@@ -391,7 +397,7 @@ function RasterField({ days, metric, bucket, mode }) {
           (!data.local_from_ts ? 'Includes MLAT.' :
             Date.parse(dates.at(-1)) < data.local_from_ts * 1000 && 'Before ' + utc(data.local_from_ts).slice(0, 10) + ', includes MLAT.')}
       </div>
-      <Annotations events={events} instant={instant} refresh={refresh} />
+      <Annotations events={events} instant={instant} from={dates[0]} refresh={refresh} />
     </>
   )
 }

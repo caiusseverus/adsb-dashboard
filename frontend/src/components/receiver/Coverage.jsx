@@ -110,9 +110,9 @@ export const Coverage = memo(function Coverage() {
     angle:d.bearing, width:360 / SECTORS, inner:0, outer:d.p95 ?? d.baseline ?? 0,
     colour: plain ? d.p95 == null ? '#384350' : '#317dd4' : d.change == null ? '#384350'
       : Math.abs(d.change) < 5 ? '#67819e' : d.change > 0 ? '#3cc6a6' : '#f79166',
-    text: sectorLabel(d.bearing / 10) + ' · ' + fmt(d.p95,1,' nm') + ' in the last 24 h' +
-      (d.baseline == null ? '' : ' · usual ' + fmt(d.baseline,1,' nm')) +
-      (d.change == null ? '' : ' · ' + (d.change > 0 ? '+' : '') + fmt(d.change,1,' nm')),
+    text: sectorLabel(d.bearing / 10) + ' · ' + fmt(d.p95,0,' nm') + ' in the last 24 h' +
+      (d.baseline == null ? '' : ' · usual ' + fmt(d.baseline,0,' nm')) +
+      (d.change == null ? '' : ' · ' + (d.change > 0 ? '+' : '') + fmt(d.change,0,' nm')),
   }))
   return <Panel title="Directional coverage" resource={resource}
     subtitle={historical ? 'Includes MLAT' : 'Range in the last 24 hours compared with the past 30 days'}

@@ -317,9 +317,11 @@ async def aircraft_refresh(icao: str) -> dict:
 
 
 @router.get("/{icao}/visits")
-async def aircraft_visits(icao: str, limit: int = 30) -> list:
+async def aircraft_visits(icao: str, limit: int = Query(30, ge=1, le=1000)) -> dict:
+    """The latest visits, and how many there are in all."""
     icao = icao.upper()
-    visits = await asyncio.to_thread(stats_db.query_visits, icao, limit)
+    result = await asyncio.to_thread(stats_db.query_notable_visits, icao, limit, 0)
+    visits = result["items"]
 
     # Resolve airport names for unique origin/dest ICAOs (concurrent, cached)
     ap_icaos = {v[k] for v in visits for k in ("origin_icao", "dest_icao") if v.get(k)}
@@ -336,7 +338,7 @@ async def aircraft_visits(icao: str, limit: int = 30) -> list:
                 if ap and ap in airport_info:
                     v[dst_key] = airport_info[ap]
 
-    return visits
+    return result
 
 
 @router.get("/{icao}/visits/{visit_id}/track")
@@ -345,8 +347,7 @@ async def aircraft_visit_track(icao: str, visit_id: int) -> list:
     if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
         return []
     # Look up the visit's timestamps
-    visits = await asyncio.to_thread(stats_db.query_visits, icao, 200)
-    visit = next((v for v in visits if v["id"] == visit_id), None)
+    visit = await asyncio.to_thread(stats_db.query_visit, icao, visit_id)
     if not visit:
         return []
     return await asyncio.to_thread(

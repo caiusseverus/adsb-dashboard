@@ -54,6 +54,12 @@ cd radar-core && sudo /usr/local/bin/go build -trimpath -o /usr/local/bin/radar-
 sudo systemctl restart adsb-dashboard
 ```
 
+### Security
+
+There is no login. Anyone who can open the dashboard can change its settings and delete its records, so keep it on your home network. Do not forward its port on your router or put it on the internet. To use it away from home, connect to your network with a VPN such as WireGuard or Tailscale.
+
+The dashboard refuses changes that another website asks for. If you put it behind a proxy that changes the host name and settings no longer save, set `CORS_ORIGINS` to the address you open it at, e.g. `CORS_ORIGINS=http://adsb.home`.
+
 ### Configuration
 
 All settings live in `/opt/adsb-dashboard/backend/.env`. Edit that file and restart the service to apply changes:

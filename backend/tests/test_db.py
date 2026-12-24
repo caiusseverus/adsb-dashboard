@@ -218,6 +218,10 @@ class TestLockRetry:
         assert len(ids) == 2
         rows = db.query_visits("AABBCC")
         assert len(rows) == 1
+        assert db.query_notable_visits("AABBCC", 0, 0)["total"] == 1
+        visit = db.query_visit("aabbcc", rows[0]["id"])
+        assert (visit["start_ts"], visit["end_ts"]) == (1, 2)
+        assert db.query_visit("DDEEFF", rows[0]["id"]) is None
 
     def test_radar_pin_write_retries_transient_database_lock(self, db, monkeypatch):
         real_connect = db._connect

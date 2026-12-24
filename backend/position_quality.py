@@ -35,9 +35,11 @@ class PositionQualityChecker:
         self._rows: dict[str, dict] = {}
         self._history: dict[str, deque] = {}
         self._last_update: float | None = None
+        self._error: str | None = None  # why readsb could not be read
         self._requested: float | None = None  # monotonic time of the last page request
 
     def _read_readsb_json(self) -> dict[str, Any] | None:
+        """The aircraft readsb reports, or None with the reason in _error."""
         payload: bytes | None = None
         src = None
         local_path = Path(config.READSB_AIRCRAFT_JSON_PATH)
@@ -53,15 +55,18 @@ class PositionQualityChecker:
                 with urllib.request.urlopen(config.READSB_AIRCRAFT_JSON_URL, timeout=1.5) as resp:
                     payload = resp.read()
                     src = config.READSB_AIRCRAFT_JSON_URL
-            except Exception:
+            except Exception as exc:
+                self._error = f"{config.READSB_AIRCRAFT_JSON_URL}: {getattr(exc, 'reason', None) or exc}"
                 return None
 
         try:
             data = json.loads(payload)
             data["_source"] = src
-            return data
         except Exception:
+            self._error = f"{src}: not aircraft data"
             return None
+        self._error = None
+        return data
 
     def _index_readsb(self, payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
         by_icao: dict[str, dict[str, Any]] = {}
@@ -118,11 +123,13 @@ class PositionQualityChecker:
     def clear(self) -> None:
         """Forget the last comparison, so a page opened later never shows it as current."""
         with self._lock:
-            self._rows, self._history, self._last_update = {}, {}, None
+            self._rows, self._history, self._last_update, self._error = {}, {}, None, None
 
     def tick(self) -> None:
         readsb_payload = self._read_readsb_json()
         if readsb_payload is None:
+            with self._lock:
+                self._rows = {}   # old positions are not a comparison
             return
         readsb_by_icao = self._index_readsb(readsb_payload)
         readsb_source = readsb_payload.get("_source")
@@ -169,7 +176,7 @@ class PositionQualityChecker:
             rows = list(self._rows.values())
             updated_at = self._last_update
         rows.sort(key=lambda r: r.get("horizontal_error_m", 0), reverse=True)
-        return {"updated_at": updated_at, "aircraft": rows}
+        return {"updated_at": updated_at, "aircraft": rows, "error": self._error}
 
     def detail(self, icao: str) -> dict[str, Any]:
         icao = icao.upper()

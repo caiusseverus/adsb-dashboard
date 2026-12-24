@@ -100,8 +100,10 @@ export function eventCsv(rows) {
 }
 
 // UTC calendar buckets for multi-day periods, hourly for the last 24 hours.
-export function eventTimeline(squawks, acas, start, end) {
-  const step = end - start <= DAY ? 3600 : DAY * Math.ceil((end - start) / DAY / 31)
+// `most` is how many bars there is room for: about that many, of whole hours or days.
+export function eventTimeline(squawks, acas, start, end, most = 31) {
+  const unit = end - start <= DAY ? 3600 : DAY
+  const step = unit * Math.ceil((end - start) / unit / most)
   const origin = Math.floor(start / step) * step
   const bins = Array.from({ length: Math.ceil((end - origin) / step) }, (_, i) => ({
     start: Math.max(start, origin + i * step), end: Math.min(end, origin + (i + 1) * step),

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { closeMap } from '../utils/closeMap'
 import { darkTiles } from '../utils/mapTiles'
 import { utcClock } from '../utils/events'
 import styles from './EventsPage.module.css'
@@ -18,7 +19,7 @@ export default function EventMap({ aircraft, at }) {
     resize.observe(container.current)
     return () => {
       resize.disconnect()
-      map.remove()
+      closeMap(map)
     }
   }, [])
 

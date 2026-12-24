@@ -10,6 +10,7 @@ import { kmToNm } from '../utils/format'
 import { OSM_MARKS, markSvg } from '../utils/osmTowers'
 import { fromReceiver, radarLabel } from '../utils/radarList'
 import styles from './RadarListPanel.module.css'
+import { closeMap } from '../utils/closeMap'
 
 // Leaflet's scale in nautical miles, or in metres when it would be under a kilometre.
 const NauticalScale = L.Control.Scale.extend({
@@ -147,7 +148,7 @@ export default function RadarMap({ radars, shown, method, snapshot, showFits, fo
       }
     } else {
       resizeRef.current?.disconnect()
-      mapRef.current?.remove()
+      if (mapRef.current) closeMap(mapRef.current)
       drawnRef.current.clear()
       drawnSpreadsRef.current.clear()
       mapRef.current = null

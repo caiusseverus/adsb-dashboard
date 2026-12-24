@@ -27,7 +27,10 @@
   flex-wrap: wrap;
   display: flex;
   gap: 0.35rem;
-}.mapArea {
+}
+
+.mapArea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -40,6 +43,20 @@
   min-height: 0;
   /* Keeps Leaflet's own z-indexes below the aircraft panel. */
   isolation: isolate;
+}
+
+/* Over the map, clear of its buttons. */
+.noMatch {
+  position: absolute;
+  top: 12px;
+  left: 60px;
+  z-index: 1;
+  max-width: calc(100% - 72px);
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  font-size: 0.8rem;
 }
 
 .map { height: 100%; }
@@ -105,7 +122,9 @@
 .mapWrap :global(.ac-label .ac-label-sub) {
   color: var(--text-muted);
   font-size: 0.75rem;
-}.search { width: 9.5rem; }
+}
+
+.search { width: 9.5rem; }
 
 .gradient {
   width: 90px;
