@@ -47,6 +47,38 @@
   fill: var(--radar-text);
 }
 
+.arc[data-rhythm='1']:not([data-chosen]) {
+  stroke: #f0883e;
+}
+
+.pulse[data-rhythm='0'] {
+  fill: var(--accent);
+}
+
+.pulse[data-rhythm='1'] {
+  fill: #f0883e;
+}
+
+.pattern .rhythm {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.35rem;
+  font-size: 0.85rem;
+}
+
+.rhythm::before {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--accent);
+  content: '';
+}
+
+.rhythm[data-rhythm='1']::before {
+  background: #f0883e;
+}
+
 .ends,
 .scale {
   display: flex;
@@ -74,6 +106,10 @@
   stroke-width: 2;
 }
 
+.chosen[data-rhythm='1'] {
+  stroke: var(--accent);
+}
+
 .link {
   min-width: 0;
   min-height: 0;
@@ -84,6 +120,10 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.together {
+  white-space: nowrap; /* no comma at the start of a line */
 }
 
 .link:hover {

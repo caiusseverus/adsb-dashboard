@@ -1,58 +1,66 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useWidth } from '../hooks/useWidth'
 import {
-  SCALE, colour, describePattern, describePulse, families, gridLayout, hops, pulseAfterKey, pulseAt, pulseSound, shares,
+  colour, describePattern, describePulse, families, gridLayout, hops, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
+  sentAt, shares,
 } from '../utils/pulsePattern'
 import { radarLabel } from '../utils/radarList'
 import styles from './PulsePattern.module.css'
 
-const SPAN_MS = 100
+const SPAN_MS = 100, SPAN_OF_TWO_MS = 160
 const HOPS_HEIGHT = 84
 const LISTEN_S = 3
 const NAMED = 2 // radars named before the rest are only counted
 
-// The pulses on a time line, each arc a jump to the next one.
-function Hops({ gaps, chosen, onChoose }) {
+// The pulses on a time line, each arc a jump to the next one; of two rhythms, the second jumps below the line.
+// chosen and onChoose: [which rhythm, which of its pulses].
+function Hops({ list, gaps, chosen, onChoose }) {
   const [ref, width] = useWidth()
-  const arcs = useMemo(() => hops(gaps, SPAN_MS), [gaps])
-  const x = t => 3 + t / SPAN_MS * (width - 6)
+  const two = list.length === 2, span = two ? SPAN_OF_TWO_MS : SPAN_MS
+  const arcs = useMemo(() => list.map(rhythm => hops(rhythm.gaps, span, sentAt(gaps, rhythm.pulses[0]))), [list, gaps, span])
+  const x = t => 3 + t / span * (width - 6)
   const base = HOPS_HEIGHT - 4
   const find = event => {
-    const t = (event.clientX - event.currentTarget.getBoundingClientRect().left - 3) / (width - 6) * SPAN_MS
-    onChoose(arcs.find(arc => t >= arc.from && t < arc.to)?.i ?? null)
+    const box = event.currentTarget.getBoundingClientRect()
+    const t = (event.clientX - box.left - 3) / (width - 6) * span
+    const rhythm = two && event.clientY - box.top > base ? 1 : 0
+    const arc = arcs[rhythm].find(arc => t >= arc.from && t < arc.to)
+    onChoose(arc ? [rhythm, arc.i] : null)
   }
   return (
     <div ref={ref}>
-      <svg width={width} height={HOPS_HEIGHT} role="img" aria-label={`The waits between the pulses of the first ${SPAN_MS} ms`}
+      <svg width={width} height={two ? 2 * base : HOPS_HEIGHT} role="img" aria-label={`The waits between the pulses of the first ${span} ms`}
         onPointerMove={find} onPointerDown={find} onPointerLeave={event => { if (event.pointerType === 'mouse') onChoose(null) }}>
         <line className={styles.axis} x1="0" x2={width} y1={base} y2={base} />
-        {width > 0 && arcs.map(({ i, from, to, share }) => (
-          <path key={from} className={styles.arc} data-chosen={i === chosen || undefined}
-            d={`M${x(from)},${base} Q${(x(from) + x(to)) / 2},${base - 28 - 2 * (base - 18) * share} ${x(to)},${base}`} />
-        ))}
-        {width > 0 && [...arcs.map(arc => arc.from), arcs.at(-1)?.to ?? 0].map(t => <circle key={t} className={styles.pulse} cx={x(t)} cy={base} r="2.2" />)}
+        {width > 0 && arcs.map((own, rhythm) => own.map(({ i, from, to, share }) => (
+          <path key={`${rhythm} ${from}`} className={styles.arc} data-rhythm={rhythm} data-chosen={(chosen?.[0] === rhythm && chosen[1] === i) || undefined}
+            d={`M${x(from)},${base} Q${(x(from) + x(to)) / 2},${base + (rhythm ? 1 : -1) * (28 + 2 * (base - 18) * share)} ${x(to)},${base}`} />
+        )))}
+        {width > 0 && arcs.map((own, rhythm) => [...own.map(arc => arc.from), own.at(-1)?.to ?? 0].map(t => (
+          <circle key={`${rhythm} ${t}`} className={styles.pulse} data-rhythm={two ? rhythm : undefined} cx={x(t)} cy={base} r={two ? 2.8 : 2.2} />
+        )))}
       </svg>
-      <div className={styles.ends}><span>0 ms</span><span>{SPAN_MS} ms</span></div>
+      <div className={styles.ends}><span>0 ms</span><span>{span} ms</span></div>
     </div>
   )
 }
 
-// Every pulse of the repeat, a square each. It works as a slider for the keyboard and screen readers.
-function Grid({ gaps, chosen, onChoose }) {
+// Every pulse of a rhythm, a square each. It works as a slider for the keyboard and screen readers.
+function Grid({ gaps, rhythm, label, chosen, onChoose }) {
   const [ref, width] = useWidth()
   const grid = useMemo(() => gridLayout(gaps.length, width), [gaps, width])
   const { columns, cellWidth, cellHeight, height } = grid
   const place = i => ({ x: (i % columns) * cellWidth, y: Math.floor(i / columns) * cellHeight })
   const squares = useMemo(() => shares(gaps).map((share, i) => (
     <rect key={i} x={(i % columns) * cellWidth} y={Math.floor(i / columns) * cellHeight}
-      width={Math.max(0, cellWidth - 1)} height={Math.max(0, cellHeight - 1)} rx="1" fill={colour(share)} />
-  )), [gaps, columns, cellWidth, cellHeight])
+      width={Math.max(0, cellWidth - 1)} height={Math.max(0, cellHeight - 1)} rx="1" fill={colour(share, rhythm)} />
+  )), [gaps, rhythm, columns, cellWidth, cellHeight])
   const find = event => {
     const box = event.currentTarget.getBoundingClientRect()
     onChoose(pulseAt(grid, gaps.length, event.clientX - box.left, event.clientY - box.top))
   }
   return (
-    <div ref={ref} className={styles.grid} role="slider" tabIndex={0} aria-label="Pulse" aria-valuemin={1} aria-valuemax={gaps.length}
+    <div ref={ref} className={styles.grid} role="slider" tabIndex={0} aria-label={label} aria-valuemin={1} aria-valuemax={gaps.length}
       aria-valuenow={(chosen ?? 0) + 1} aria-valuetext={describePulse(gaps, chosen ?? 0)}
       onKeyDown={event => {
         const next = pulseAfterKey(event.key, chosen, gaps.length, columns)
@@ -63,13 +71,13 @@ function Grid({ gaps, chosen, onChoose }) {
       <svg width={width} height={height} aria-hidden="true" onPointerMove={find} onPointerDown={find}
         onPointerLeave={event => { if (event.pointerType === 'mouse') onChoose(null) }}>
         {squares}
-        {chosen != null && <rect className={styles.chosen} {...place(chosen)} width={Math.max(0, cellWidth - 1)} height={Math.max(0, cellHeight - 1)} rx="1" />}
+        {chosen != null && <rect className={styles.chosen} data-rhythm={rhythm} {...place(chosen)} width={Math.max(0, cellWidth - 1)} height={Math.max(0, cellHeight - 1)} rx="1" />}
       </svg>
     </div>
   )
 }
 
-function Listen({ gaps }) {
+function Listen({ gaps, low }) {
   const [playing, setPlaying] = useState(false)
   const [failed, setFailed] = useState(false)
   const audio = useRef(null)
@@ -86,7 +94,7 @@ function Listen({ gaps }) {
     try {
       const context = audio.current = new AudioContext()
       const buffer = context.createBuffer(1, LISTEN_S * context.sampleRate, context.sampleRate)
-      buffer.copyToChannel(pulseSound(gaps, context.sampleRate, LISTEN_S), 0)
+      buffer.copyToChannel(pulseSound(gaps, context.sampleRate, LISTEN_S, low), 0)
       const source = context.createBufferSource()
       source.buffer = buffer
       source.connect(context.destination)
@@ -102,7 +110,7 @@ function Listen({ gaps }) {
   return (
     <>
       <button type="button" onClick={playing ? stop : play}
-        title="The pulses at real speed. Their timing is real; the tapping sound is made up.">{playing ? 'Stop' : 'Listen'}</button>
+        title={`The pulses at real speed${low ? ', the second rhythm lower' : ''}. Their timing is real; the tapping sound is made up.`}>{playing ? 'Stop' : 'Listen'}</button>
       {failed && <span role="status">This browser cannot play it.</span>}
     </>
   )
@@ -112,61 +120,96 @@ function Names({ radars, onOpen }) {
   const [all, setAll] = useState(false)
   const shown = all || radars.length <= NAMED + 1 ? radars : radars.slice(0, NAMED)
   const rest = radars.length - shown.length
-  return shown.map(({ id, name }, i) => (
-    <span key={id}>
-      {i > 0 && (i === shown.length - 1 && !rest ? ' and ' : ', ')}
-      <button type="button" className={styles.link} onClick={() => onOpen(id)}>{name}</button>
-      {i === shown.length - 1 && rest > 0 && <> and <button type="button" className={styles.link} onClick={() => setAll(true)}>{rest} others</button></>}
-    </span>
-  ))
-}
-
-function Family({ pattern, radars, onOpen }) {
-  const { same, mixes, mixedInto } = useMemo(() => families(pattern, radars, radarLabel), [pattern, radars])
-  const names = list => <Names radars={list} onOpen={onOpen} />
   return (
     <>
-      {same.length > 0 && <p>Same rhythm as {names(same)}, each at its own speed: the waits grow and shrink in the same order, by the same percentages.</p>}
-      {same.length === 0 && mixes.length === 2 && <p>Takes turns between two rhythms: one shared with {names(mixes[0])}; the other with {names(mixes[1])}. Each radar has its own speed.</p>}
-      {same.length === 0 && mixes.length === 1 && <p>Every second pulse follows the same rhythm as {names(mixes[0])}, at its own speed.</p>}
-      {mixedInto.length > 0 && <p>{names(mixedInto)} {mixedInto.length === 1 ? 'uses' : 'use'} this rhythm for every second pulse.</p>}
+      {shown.map(({ id, name }, i) => {
+        const left = shown.length - 1 - i + (rest > 0)
+        return (
+          <span key={id}>
+            <span className={styles.together}><button type="button" className={styles.link} onClick={() => onOpen(id)}>{name}</button>{left > 1 && ','}</span>
+            {left > 0 && (left === 1 ? ' and ' : ' ')}
+          </span>
+        )
+      })}
+      {rest > 0 && <button type="button" className={styles.link} onClick={() => setAll(true)}>{rest} others</button>}
     </>
   )
 }
 
-function Drawing({ pattern }) {
-  const { gaps_ms: gaps, kind } = pattern
+// One line for each step at which other radars share a rhythm.
+function Shared({ list, radars, onOpen }) {
+  const groups = useMemo(() => families(list, radars, radarLabel), [list, radars])
+  return groups.map(({ every, radars: found }) => {
+    const names = <Names radars={found} onOpen={onOpen} />
+    return (
+      <p key={every}>
+        {every === 1 ? <>Same rhythm as {names}, each at its own speed: the waits grow and shrink in the same order.</>
+          : every > 1 ? <>Every {nth(every)} pulse of the rhythm of {names}.</>
+            : every < 0 ? <>{names} {found.length === 1 ? 'uses' : 'use'} every {nth(-every)} pulse of this rhythm.</>
+              : <>The rhythm of {names}, in another order.</>}
+      </p>
+    )
+  })
+}
+
+// The radars that take turns between this rhythm and another, or between the same two.
+function Mixes({ pattern, radars, onOpen }) {
+  const found = useMemo(() => families(pattern.mixes.map(({ id }) => ({ id, every: 1 })), radars, radarLabel)[0]?.radars, [pattern, radars])
+  if (!found) return null
+  return (
+    <p>
+      <Names radars={found} onOpen={onOpen} /> {found.length === 1 ? 'takes' : 'take'} turns between {pattern.parts.length === 2 ? 'the same two rhythms' : 'this rhythm and another'}.
+    </p>
+  )
+}
+
+function Drawing({ pattern, radars, onOpen }) {
+  const { gaps_ms: gaps, kind, parts } = pattern
+  const list = useMemo(() => rhythms(pattern), [pattern])
   const [picked, setPicked] = useState(null)
-  const chosen = picked < gaps.length ? picked : null
+  const chosen = picked && picked[1] < list[picked[0]]?.gaps.length ? picked : null
+  const two = list.length === 2
   const varies = kind !== 'steady'
+  const squares = varies && gaps.length > pattern.turns_ms.length // a few waits in turn are said in words
   return (
     <>
-      <Hops gaps={gaps} chosen={varies ? chosen : null} onChoose={setPicked} />
-      <p className={styles.note}>Each arc is the wait to the next pulse{varies && ': the higher, the longer'}.</p>
-      {varies && (
-        <>
-          <Grid gaps={gaps} chosen={chosen} onChoose={setPicked} />
-          <div className={styles.scale}><span>{Math.min(...gaps).toFixed(2)} ms</span><i style={{ background: SCALE }} /><span>{Math.max(...gaps).toFixed(2)} ms</span></div>
-          <p className={styles.note}>{chosen == null ? 'One square for each pulse. Point at one, or tap it.' : describePulse(gaps, chosen)}</p>
-        </>
-      )}
+      <Hops list={list} gaps={gaps} chosen={varies ? chosen : null} onChoose={setPicked} />
+      <p className={styles.note}>
+        Each arc is the wait to the next pulse{two && ' of the same rhythm'}{varies && `: the ${two ? 'taller' : 'higher'}, the longer`}.
+      </p>
+      {squares && list.map((rhythm, k) => {
+        const own = chosen?.[0] === k ? chosen[1] : null
+        return (
+          <div key={k}>
+            {two && <h5 className={styles.rhythm} data-rhythm={k}>{k ? 'Second' : 'First'} rhythm</h5>}
+            {two && (parts[k].shared.length ? <Shared list={parts[k].shared} radars={radars} onOpen={onOpen} />
+              : <p>No radar heard here has this one by itself.</p>)}
+            <Grid gaps={rhythm.gaps} rhythm={k} label={two ? `Pulse of the ${k ? 'second' : 'first'} rhythm` : 'Pulse'} chosen={own} onChoose={i => setPicked(i == null ? null : [k, i])} />
+            <div className={styles.scale}><span>{Math.min(...rhythm.gaps).toFixed(2)} ms</span><i style={{ background: scale(k) }} /><span>{Math.max(...rhythm.gaps).toFixed(2)} ms</span></div>
+            <p className={styles.note}>{own == null ? 'One square for each pulse. Point at one, or tap it.' : describePulse(rhythm.gaps, own)}</p>
+          </div>
+        )
+      })}
     </>
   )
 }
 
 /** The pulse pattern of one radar: its /api/radar/tracks/{id}/pulses as useEachMinute gives it. Give it a key of the radar. */
 export default function PulsePattern({ data: pattern, failed, radars, onOpen }) {
+  const complete = pattern?.state === 'complete'
+  const low = useMemo(() => (complete && pattern.parts.length === 2 ? rhythms(pattern)[1].pulses : undefined), [complete, pattern])
   return (
     <section className={styles.pattern} aria-label="Pulse pattern">
       <div className={styles.head}>
         <h4>Pulse pattern</h4>
-        {pattern?.state === 'complete' && <Listen gaps={pattern.gaps_ms} />}
+        {complete && <Listen gaps={pattern.gaps_ms} low={low} />}
       </div>
       {!pattern && <p role="status">{failed ? 'Could not load. Retrying.' : 'Loading…'}</p>}
       {pattern?.state === 'none' && <p>No repeating pattern found yet.</p>}
       {pattern?.state === 'learning' && <p>Repeats every {(pattern.cycle_ms / 1000).toFixed(2)} s. Still learning its pulses.</p>}
-      {pattern?.state === 'complete' && <><p>{describePattern(pattern)}.</p><Drawing pattern={pattern} /></>}
-      {pattern && <Family pattern={pattern} radars={radars} onOpen={onOpen} />}
+      {complete && <><p>{describePattern(pattern)}.</p><Drawing pattern={pattern} radars={radars} onOpen={onOpen} /></>}
+      {pattern && !low && pattern.parts.map((part, k) => <Shared key={k} list={part.shared} radars={radars} onOpen={onOpen} />)}
+      {pattern && <Mixes pattern={pattern} radars={radars} onOpen={onOpen} />}
     </section>
   )
 }
