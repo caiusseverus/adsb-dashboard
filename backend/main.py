@@ -52,7 +52,7 @@ from squawks import router as squawks_router
 import notifications
 import hires_buffer
 import memory_policy
-from status import router as status_router, register_runtime_stats
+from status import router as status_router, register_health, register_runtime_stats
 from debug import router as debug_router
 from notify_settings import router as notify_settings_router
 import cast
@@ -571,6 +571,30 @@ def _radar_availability(enabled: bool, client, worker_stats: dict) -> dict:
     return {"available": False, "unavailable_reason": reason}
 
 
+def _health_payload() -> dict:
+    """What the Status page checks. Reads no database, so it answers when the disk is full."""
+    beast = config.INGEST_MODE != "readsb"
+    client = _receiver_client
+    radar_client = _radar_core_client
+    worker = _radar_core_worker.stats() if _radar_core_worker is not None else {}
+    connected = radar_client is not None and radar_client.is_connected()
+    return {
+        "receiver": {
+            "source": f"{config.BEAST_HOST}:{config.BEAST_PORT}" if beast else "readsb",
+            "connected": client is not None and client.connected if beast else None,
+            "last_message_age_s": state.last_message_age_s(),
+        },
+        "db_writer": _db_writer_health.as_dict(_db_writer_task is not None and not _db_writer_task.done()),
+        "radar": {
+            "enabled": bool(config.RADAR_CORE_ENABLED),
+            "connected": connected,
+            "answered_s_ago": radar_client.stats().get("latest_health_age_s") if connected else None,
+            "reason": worker.get("last_error"),
+            "restart_in_s": worker.get("next_restart_in_s"),
+        },
+    }
+
+
 def _start_msg_processor() -> threading.Thread:
     """Start the daemon thread that decodes Beast messages from _msg_queue.
     Uses make_pause_aware_decoder so the benchmark can pause it cleanly."""
@@ -1015,6 +1039,7 @@ class _DbWriterHealth:
     """
 
     def __init__(self) -> None:
+        self.started_ts: float | None = None
         self.cycles = 0
         self.last_cycle_ts: float | None = None
         self.last_success_ts: dict[str, float] = {}
@@ -1038,6 +1063,7 @@ class _DbWriterHealth:
     def as_dict(self, running: bool) -> dict:
         return {
             "running": running,
+            "started_ts": self.started_ts,
             "cycles": self.cycles,
             "last_cycle_ts": self.last_cycle_ts,
             "last_minute_write_ts": self.last_success_ts.get("minute"),
@@ -1142,6 +1168,7 @@ async def _db_writer() -> None:
     _db_writer_health and the work is retried on the next 60 s cycle.
     """
     last_day = utc_today().isoformat()
+    _db_writer_health.started_ts = time.time()
     while True:
         await asyncio.sleep(60)
         try:
@@ -2064,6 +2091,7 @@ async def lifespan(app: FastAPI):
         }
 
     register_runtime_stats(_runtime_stats_payload)
+    register_health(_health_payload)
     log.info("ADS-B Dashboard backend started  (Beast: %s:%s)",
              config.BEAST_HOST, config.BEAST_PORT)
 
