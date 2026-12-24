@@ -38,6 +38,10 @@ from aircraft_state import (
 import readsb_ingest
 import background_logging
 import receiver_location
+import settings_api
+import settings_store
+import startup_phase
+import updates
 import readsb_stats
 from collections import deque as _deque
 from db import stats_db
@@ -94,11 +98,13 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBUG_LOG
+if config.RADAR_CORE_DEBUG_LOG:
+    logging.getLogger("radar_core").setLevel(logging.DEBUG)
 
 # ---------------------------------------------------------------------------
 # Shared state
 # ---------------------------------------------------------------------------
-state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)
+state = AircraftState(aircraft_timeout=config.AIRCRAFT_TIMEOUT)  # the saved time follows at the start
 track_store = TrackStore()
 event_recorder = EventRecorder(state, stats_db)
 radar_tracks = RadarTracks()
@@ -163,6 +169,7 @@ if config.RADAR_CORE_ENABLED:
         debug_logging=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         observation_socket=config.localise_socket(),
+        debug_tools=config.DEBUG_TOOLS,
     )
     def _on_burst_fired(event: dict) -> None:
         # Each radar's misses. Until 15 Dec 2026 the burst also went to the code-level sync.
@@ -201,7 +208,6 @@ if config.RADAR_CORE_ENABLED:
         on_search_status=search_status.on_search_status,
         connect_timeout_s=config.RADAR_CORE_CONNECT_TIMEOUT_S,
         reconnect_delay_s=config.RADAR_CORE_RECONNECT_DELAY_S,
-        replay_capture_path=config.RADAR_CORE_REPLAY_CAPTURE_PATH or None,
         frame_ready_output_enabled=config.RADAR_CORE_FRAME_READY_OUTPUT_ENABLED,
     )
     state.on_radar_clock_reset = _on_clock_reset
@@ -259,6 +265,7 @@ _msg_drops: int = 0
 _decoder_shutdown_drops: int = 0
 _QUEUE_SHUTDOWN_TIMEOUT_S = 2.0
 _receiver_client: BeastClient | None = None
+_receiver_connections = 0   # of clients before this one, when the receiver was changed in Settings
 
 
 def _receiver_runtime() -> dict:
@@ -388,8 +395,8 @@ def _start_stall_watchdog() -> None:
 def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
     enabled = bool(config.RADAR_CORE_ENABLED)
     managed_mode = bool(enabled and config.RADAR_CORE_MANAGED)
-    deep_transport_metrics = bool(config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED)
-    deep_profile_metrics = bool(config.RADAR_CORE_PROFILE_METRICS_ENABLED)
+    deep_transport_metrics = config.DEBUG_TOOLS
+    deep_profile_metrics = config.DEBUG_TOOLS
 
     client_stats = _radar_core_client.stats() if _radar_core_client is not None else {}
     worker_stats = _radar_core_worker.stats() if _radar_core_worker is not None else {}
@@ -766,12 +773,13 @@ def _enqueue_frames(frames: list[dict], stream: str | None = None) -> None:
 
 
 async def _beast_runner() -> None:
-    global _receiver_client
-    _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, name="receiver",
-                                   on_batch=_enqueue_frames)
+    global _receiver_client, _receiver_connections
+    client = _receiver_client = BeastClient(config.BEAST_HOST, config.BEAST_PORT, name="receiver",
+                                            on_batch=_enqueue_frames, connections=_receiver_connections)
     try:
-        await _receiver_client.run()
+        await client.run()
     finally:
+        _receiver_connections = client.connections
         _receiver_client = None
 
 
@@ -780,6 +788,54 @@ async def _mlat_runner(name: str, host: str, port: int) -> None:
                          on_batch=lambda frames: _enqueue_frames(frames, name))
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
     await client.run()
+
+
+# The connections to the receiver and the MLAT sources, which Settings can change while running.
+_feeds: list[asyncio.Task] = []
+_feeds_lock = asyncio.Lock()
+
+
+async def _connect_feeds() -> None:
+    """Connect to the receiver and MLAT sources that are set now, in place of those before."""
+    async with _feeds_lock:
+        for task in _feeds:
+            task.cancel()
+        await asyncio.gather(*_feeds, return_exceptions=True)
+        _feeds.clear()
+        # Before the first-run screen is answered there is no receiver to connect to.
+        if settings_store.used_at_start("INGEST_MODE") == "readsb" or await asyncio.to_thread(
+                settings_store.setup_needed, stats_db):
+            return
+        _feeds.append(asyncio.create_task(_beast_runner()))
+        _feeds.extend(asyncio.create_task(_mlat_runner(*server)) for server in config.MLAT_SERVERS)
+
+
+_change_tasks: set[asyncio.Task] = set()
+
+
+def _settings_changed(names: set[str]) -> None:
+    """What keeps a copy of a setting, or has to act on it, when Settings changes it."""
+    work = []
+    if names & {"BEAST_HOST", "BEAST_PORT", "MLAT_SERVERS"}:
+        work.append(_connect_feeds())
+    if "AIRCRAFT_TIMEOUT" in names or "HIRES_MAX_AGE_S" in names:
+        _apply_memory_policy(memory_policy.get_status()["memory_level"])
+    if "HIRES_MAX_POINTS" in names:
+        hires_buffer.set_max_points(config.HIRES_MAX_POINTS)
+    if "HOME_COUNTRY" in names:
+        work.append(_mark_foreign_military())
+    if names & {"TERRAIN_ENABLED", "RECEIVER_PLACE"} and config.RECEIVER_LAT is not None:
+        work.append(asyncio.to_thread(terrain_prewarm, config.RECEIVER_LAT, config.RECEIVER_LON))
+    for coroutine in work:
+        task = asyncio.create_task(coroutine)
+        _change_tasks.add(task)
+        task.add_done_callback(_change_done)
+
+
+def _change_done(task: asyncio.Task) -> None:
+    _change_tasks.discard(task)
+    if not task.cancelled() and task.exception():
+        log.error("A changed setting could not be put to use", exc_info=task.exception())
 
 
 async def _db_update_checker() -> None:
@@ -1673,14 +1729,16 @@ async def _hires_writer() -> None:
 
 def _apply_memory_policy(level: str) -> None:
     policy = memory_policy.get_policy()
-    hires_buffer.set_policy(policy["hires_max_age_s"], policy["hires_interval_s"])
+    # The limit in Settings holds until memory is short; the shorter of the two then.
+    hires_age = config.HIRES_MAX_AGE_S if level == "normal" else min(config.HIRES_MAX_AGE_S, policy["hires_max_age_s"])
+    hires_buffer.set_policy(hires_age, policy["hires_interval_s"])
     hires_buffer.prune_now()
     new_timeout = config.AIRCRAFT_TIMEOUT // 2 if policy["halve_timeout"] else config.AIRCRAFT_TIMEOUT
     state.set_timeout(new_timeout)
     log.info(
         "memory_policy applied: level=%s hires_age=%ds hires_interval=%ds "
         "snapshot=%s aircraft_timeout=%ds",
-        level, policy["hires_max_age_s"], policy["hires_interval_s"],
+        level, hires_age, policy["hires_interval_s"],
         policy["snapshot_mode"], new_timeout,
     )
 
@@ -1742,6 +1800,13 @@ async def _seed_startup_state() -> None:
     state.seed_hexdb_queue(needs_enrichment)
     log.info("Queued %d aircraft for re-enrichment", len(needs_enrichment))
 
+    await _mark_foreign_military()
+    await asyncio.to_thread(stats_db.fix_emitter_categories, enrichment.db.get_type_info)
+    await asyncio.to_thread(stats_db.fix_registration_countries, lambda icao, registration: (
+        country_from_registration(registration) or enrichment.db.get_country_by_icao(icao)))
+
+
+async def _mark_foreign_military() -> None:
     # Correct country/foreign_military for all military aircraft using ICAO block.
     # Repairs entries written before the registration-prefix bug was fixed.
     mil_icaos = await asyncio.to_thread(stats_db.query_military_icaos)
@@ -1751,9 +1816,6 @@ async def _seed_startup_state() -> None:
         if enrichment.db.get_country_by_icao(icao)
     }
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
-    await asyncio.to_thread(stats_db.fix_emitter_categories, enrichment.db.get_type_info)
-    await asyncio.to_thread(stats_db.fix_registration_countries, lambda icao, registration: (
-        country_from_registration(registration) or enrichment.db.get_country_by_icao(icao)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1902,8 +1964,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
 def _refresh_radar_places(now: float | None = None) -> None:
     """Take each radar's place from the estimates the last save worked out."""
-    if config.RADAR_PLACE_METHOD == "all_fits":
-        radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
+    radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
 
 
 async def _radar_loop() -> None:
@@ -2002,11 +2063,15 @@ async def _backfill_receiver_history() -> None:
 async def lifespan(app: FastAPI):
     global _db_writer_task
     stop_background_logging = background_logging.start()
-    # First, as much of what follows works around the receiver.
+    # First, as all that follows uses the settings.
+    await asyncio.to_thread(settings_store.load, stats_db)
+    _apply_memory_policy("normal")
+    hires_buffer.set_max_points(config.HIRES_MAX_POINTS)
     try:
         await asyncio.to_thread(receiver_location.load)
     except Exception:
-        log.exception("The saved receiver location could not be read; using the server's configuration")
+        log.exception("The saved receiver location could not be read; running without it")
+    startup_phase.report("Loading saved data")
     await _seed_startup_state()
     await event_recorder.restore()
 
@@ -2068,9 +2133,7 @@ async def lifespan(app: FastAPI):
         # Default: decode raw Beast TCP stream in Python
         _radar_thread = _start_radar_processor()
         _decoder_thread = _start_msg_processor()
-        _bg(_beast_runner())
-        for name, host, port in config.MLAT_SERVERS:
-            _bg(_mlat_runner(name, host, port))
+        await _connect_feeds()
     elif config.INGEST_MODE == "readsb":
         # Pure readsb mode: no Beast connection, no decode thread
         log.info("Ingest mode: readsb JSON (no Beast TCP)")
@@ -2083,13 +2146,12 @@ async def lifespan(app: FastAPI):
         _bg(readsb_ingest.readsb_poller(state))
         _radar_thread = _start_radar_processor()
         _decoder_thread = _start_msg_processor()
-        _bg(_beast_runner())
-        for name, host, port in config.MLAT_SERVERS:
-            _bg(_mlat_runner(name, host, port))
+        await _connect_feeds()
     else:
         raise ValueError(f"Unknown INGEST_MODE: {config.INGEST_MODE!r} (expected beast/readsb/hybrid)")
     if config.READSB_STATS_ENABLED:
         _bg(readsb_stats.readsb_stats_poller())
+    _bg(updates.daily_check())
     _bg(_housekeeping_loop())
     _bg(_notify_cast_loop())
     _bg(_broadcast_loop())
@@ -2144,6 +2206,7 @@ async def lifespan(app: FastAPI):
 
     register_runtime_stats(_runtime_stats_payload)
     register_health(_health_payload)
+    startup_phase.report("Started")
     log.info("ADS-B Dashboard backend started  (Beast: %s:%s)",
              config.BEAST_HOST, config.BEAST_PORT)
 
@@ -2154,7 +2217,7 @@ async def lifespan(app: FastAPI):
     # Cancel background tasks first; the explicit final DB write inside
     # _graceful_shutdown handles persistence — no need for _db_writer to finish.
     try:
-        await _graceful_shutdown(_bg_tasks)
+        await _graceful_shutdown([*_bg_tasks, *_feeds, *_change_tasks])
     finally:
         _locate_service.close()
         stop_background_logging()
@@ -2191,6 +2254,10 @@ app.add_api_route("/api/events/summary", event_recorder.summary, methods=["GET"]
 app.include_router(status_router)
 app.include_router(notify_settings_router)
 app.include_router(cast_router)
+settings_api.on_change = _settings_changed
+app.include_router(settings_api.router)
+updates.radar_connected = lambda: _radar_core_client is not None and _radar_core_client.is_connected()
+app.include_router(updates.router)
 receiver_location.on_change = _receiver_moved
 app.include_router(receiver_location.router)
 position_quality_module._state = state

@@ -163,7 +163,7 @@ def test_cap_drops_the_oldest_points_and_warns_once(monkeypatch, caplog):
 def test_the_position_check_says_why_readsb_could_not_be_read(monkeypatch, tmp_path):
     source = tmp_path / "aircraft.json"
     monkeypatch.setattr(position_quality.config, "READSB_AIRCRAFT_JSON_PATH", str(source))
-    monkeypatch.setattr(position_quality.config, "READSB_AIRCRAFT_JSON_URL", (tmp_path / "none.json").as_uri())
+    monkeypatch.setattr(position_quality.config, "_AIRCRAFT_JSON_URL", (tmp_path / "none.json").as_uri())
     checker = position_quality.PositionQualityChecker(SimpleNamespace(get_snapshot=lambda: {"aircraft": []}))
     checker._rows = {"ABC123": {"icao": "ABC123"}}
     checker.tick()

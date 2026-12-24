@@ -11,7 +11,7 @@ from radar.radar_timing import RadarTiming
 from radar.search_status import SearchStatus
 from radar.tracks import RadarTracks, RadarTrack
 from radar_core import protocol as P
-from radar_core.client import RadarCoreClient, _ReplayCaptureWriter
+from radar_core.client import RadarCoreClient
 
 
 def test_receiver_restart_inside_decoded_batch():
@@ -39,8 +39,6 @@ def test_receiver_restart_inside_decoded_batch():
     assert [e["clock"]["ticks"] for e in decoded] == [event[0] for event in events]
     for i, item in enumerate(queue):
         assert P.decode(client._encode_item(item)) == decoded[i]
-        assert _ReplayCaptureWriter._record_for_item(item)["clock"] == decoded[i]["clock"]
-    assert _ReplayCaptureWriter._record_for_item(batch)["events"][2]["clock"] == decoded[2]["clock"]
 
 
 def test_old_results_including_mixed_batch_do_not_repopulate_history():

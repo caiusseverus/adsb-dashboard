@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 HIRES_INTERVAL_S = 10                        # minimum seconds between samples for the same ICAO
 HIRES_MAX_AGE_S  = config.HIRES_MAX_AGE_S   # retention window
-HIRES_MAX_POINTS = config.HIRES_MAX_POINTS  # global point cap
+HIRES_MAX_POINTS = config.HIRES_MAX_POINTS  # global point cap; set_max_points changes it
 
 _lock         = threading.Lock()
 _tracks:      dict[str, deque] = {}   # icao → deque of (ts, bearing, range, alt, mlat)
@@ -143,6 +143,13 @@ def set_policy(max_age_s: int, interval_s: int) -> None:
     with _lock:
         HIRES_MAX_AGE_S = max_age_s
         HIRES_INTERVAL_S = interval_s
+
+
+def set_max_points(points: int | None) -> None:
+    global HIRES_MAX_POINTS, _cap_logged
+    with _lock:
+        HIRES_MAX_POINTS = points
+        _cap_logged = False
 
 
 def prune_now() -> int:

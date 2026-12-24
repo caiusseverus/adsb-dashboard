@@ -24,6 +24,8 @@ from uuid import uuid4
 import numpy as np
 
 import config
+import pre_update
+import startup_phase
 import enrichment as _enrichment
 from event_state import SAME_EMERGENCY_S
 from radar import fit_comparison, locate_record, pulse_record
@@ -396,7 +398,10 @@ class StatsDB:
         # The filter lists read every stored minute, up to 20 s on a Pi, and hardly change.
         self._heatmap_options: tuple[float, dict] | None = None  # (monotonic time read, lists)
         self._heatmap_options_lock = threading.Lock()
+        self._opening = True
         self._init_schema()
+        self._opening = False
+        self._connect().set_progress_handler(None, 0)
 
     # ------------------------------------------------------------------
     # Connection
@@ -416,6 +421,8 @@ class StatsDB:
             conn.execute("PRAGMA temp_store=MEMORY")  # temp tables in RAM, not SD card
             conn.row_factory = sqlite3.Row
             self._local.conn = conn
+            if self._opening:
+                conn.set_progress_handler(startup_phase.still_working, 100_000)
         return conn
 
     def _run_with_lock_retry(self, op_name: str, fn):
@@ -4191,7 +4198,6 @@ class StatsDB:
         with self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM notify_prefs").fetchall()
         prefs = {r["key"]: r["value"] for r in rows}
-        # Until a switch is saved in Settings, the server's settings file decides.
         switches = {
             "notify_emergency":   config.NOTIFY_EMERGENCY,
             "notify_acas":        config.NOTIFY_ACAS,
@@ -4203,7 +4209,6 @@ class StatsDB:
             "military_max_range_nm":    prefs.get("military_max_range_nm",    ""),
             "interesting_max_range_nm": prefs.get("interesting_max_range_nm", ""),
             "acas_max_range_nm":        prefs.get("acas_max_range_nm",        ""),
-            # Backup config — DB value overrides env var
             "backup_path":   prefs.get("backup_path",   str(config.BACKUP_PATH) if config.BACKUP_PATH else ""),
             "backup_retain": prefs.get("backup_retain", str(config.BACKUP_RETAIN)),
         }
@@ -4242,6 +4247,32 @@ class StatsDB:
 
     def set_localise_enabled(self, enabled: bool) -> None:
         self.set_notify_pref("localise_enabled", "true" if enabled else "false")
+
+    def save_settings(self, values: dict[str, str]) -> None:
+        """Save several settings, all or none."""
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO notify_prefs (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", list(values.items()))
+
+    def delete_setting(self, key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM notify_prefs WHERE key = ?", (key,))
+
+    def has_aircraft(self) -> bool:
+        with self._connect() as conn:
+            return conn.execute("SELECT 1 FROM aircraft_registry LIMIT 1").fetchone() is not None
+
+    def can_write(self) -> bool:
+        """Whether the database takes writes now. Leaves nothing behind."""
+        try:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("INSERT OR REPLACE INTO notify_prefs (key, value) VALUES ('ready_check', '')")
+                conn.rollback()
+            return True
+        except sqlite3.Error:
+            return False
 
     def set_notify_pref(self, key: str, value: str) -> None:
         with self._connect() as conn:
@@ -4604,5 +4635,8 @@ class StatsDB:
             return [dict(row) for row in conn.execute("SELECT * FROM radar_tracks ORDER BY id")]
 
 
-# Module-level singleton
+# Module-level singleton. A new version's first start copies the database before it changes it.
+pre_update.before_open()
+startup_phase.report("Preparing the database")
 stats_db = StatsDB()
+startup_phase.report("Loading")
