@@ -43,6 +43,7 @@ wait_ready() { # version; the reason is in WHY
     while :; do
         id=$(container)
         answer=$(docker exec "$id" adsb-dashboard ready 2>&1) && [ "$(label "$id")" = "$1" ] && return 0
+        # shellcheck disable=SC2046  # two words, on purpose
         set -- "$1" $(docker inspect -f '{{.RestartCount}} {{.State.Status}}' "$id")
         if [ "${2:-0}" != 0 ] || [ "${3:-}" = exited ]; then
             WHY="It stopped while starting: $(docker logs --tail 60 "$id" 2>&1 | grep -E '^[A-Za-z_.]*(Error|NoSpace|Exception)' | tail -1)"
