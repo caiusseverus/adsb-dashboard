@@ -21,6 +21,8 @@ PAIRS, ALIKE, SURE = 12, 0.7, 7.0
 AS_ALIKE = 0.93                          # as the best, for a shorter count to be the true one
 NOISE_US = 4.0                           # left over once the sequence is taken out,
 EXPLAINED = 0.7                          # for at least so many of the pulses
+EXACT_US = 1.0                           # no better can be told: a longer sequence is not looked for
+CLEARER = 0.7                            # what a longer sequence leaves over, as a share of what a part of it does
 CLOCK_US, CLOCK_PULSES = 40e6, 21        # the receiver's clock is followed over at least so long and so many pulses
 
 # Copies of one sequence
@@ -154,23 +156,33 @@ def cycle_from_beat(times: np.ndarray) -> float | None:
     for step in 2, 3, 5:                                     # the beat found may be a part of the real one
         while (same := number % step == np.bincount(number % step).argmax()).mean() >= ONE_STEP:
             number, at = number[same] // step, at[same]
-    count = 1
-    for _ in range(4):
+    count, good = 1, None                                    # good: the last length to explain the pulses, what it left
+    for _ in range(5):
         # Shorter ones first: some multiple of the count may have come out.
         for shorter in (n for n in range(1, count + 1) if count % n == 0):
+            if good and shorter % good[0]:
+                continue
             beat, left, told = _fit(number, at, shorter)
-            left = left[told]
-            if (len(left) - len(np.unique(number[told] % shorter)) >= PAIRS and _spread(left) <= NOISE_US
-                    and (np.abs(left) <= 3 * NOISE_US).mean() >= EXPLAINED):
-                cycle = shorter * beat
-                return cycle * max(1, int(np.ceil(SHORTEST_US / cycle)))
-        # Now the last one: what is left may come again after some multiple of it.
+            repeats = told.sum() - len(np.unique(number[told] % shorter))
+            over = _spread(left[told]) * np.sqrt(told.sum() / max(repeats, 1))
+            if (repeats >= PAIRS and _spread(left[told]) <= NOISE_US
+                    and (np.abs(left[told]) <= 3 * NOISE_US).mean() >= EXPLAINED
+                    and (good is None or shorter > good[0] and over <= CLEARER * good[1])):
+                good, count = (shorter, over, shorter * beat), shorter
+                break
+        if good and (good[0] != count or good[1] <= EXACT_US):
+            break
+        # Now the last one: what is left may come again after some multiple of it. So it may where a part of the
+        # sequence did explain the pulses: the halves of some differ by a few µs only.
         _, left, _ = _fit(number, at, count)
         longer = _come_again(number, np.clip(left, *np.percentile(left, [2, 98])))
         if longer is None or (longer := int(np.lcm(count, longer))) == count or longer > LONGEST_BEATS:
-            return None
+            break
         count = longer
-    return None
+    if good is None:
+        return None
+    cycle = good[2]
+    return cycle * max(1, int(np.ceil(SHORTEST_US / cycle)))
 
 
 def _spread(values: np.ndarray) -> float:

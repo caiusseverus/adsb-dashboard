@@ -143,6 +143,7 @@ class PulseTrain:
         self._unlock()
         self.slow_next = False               # no beat was found: the slower search is due
         self._next_us = self._merge_us = -math.inf
+        self._check_us = -math.inf           # when to see next whether the cycle is a part of the true one
 
     def _unlock(self) -> None:
         self.locked = False
@@ -181,6 +182,9 @@ class PulseTrain:
             if newest >= self._merge_us and self.trusted():
                 self._merge_us = newest + MERGE_US
                 self._merge()
+                if newest >= self._check_us and len(self._pulses) >= HOPELESS_PULSES:
+                    self._check_us = newest + KEPT_US if self._lengthen() is None else math.inf
+                    return True
             return False
         heard_us = newest - self._pulses[0]
         if self.cycle_us is None:
@@ -214,6 +218,24 @@ class PulseTrain:
         """The cycle found may hold several copies of the true one, each learnt on its own."""
         if self.cycle_us is not None:
             self._slots, self.cycle_us = merge_copies(self._slots, self.cycle_us)
+
+    def _lengthen(self) -> float | None:
+        """The cycle may be a part of the true one, its halves nearly alike: then its pulses are learnt again.
+        The length the beat gives now, or None if it tells nothing."""
+        pulses = np.array(self._pulses)
+        length = cycle_from_beat(pulses)
+        times = round((length or 0) / self.cycle_us)
+        if times > 1 and abs(length / times - self.cycle_us) <= SAME_PULSE_US:
+            slots, short = self._slots, self.cycle_us
+            self._slots, self.cycle_us = [], length
+            self._unlock()
+            self._lock()
+            # Copies all the same, or no clock for it: what was known still serves.
+            if not self.locked or merge_copies(self._slots, length)[1] < length:
+                self._slots, self.cycle_us = slots, short
+                self._unlock()
+                self._lock()
+        return length
 
     def _refuse(self) -> None:
         """This is not its sequence, or no longer."""

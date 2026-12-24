@@ -55,6 +55,23 @@ def test_a_step_through_a_table_is_not_taken_for_the_table():
     assert merge_copies(slots, 128 * WAIT) == (slots, 128 * WAIT)
 
 
+def nearly_alike(pulses=24):
+    """A sequence whose halves differ by a few µs only, as those of some radars in North America do."""
+    half = table(pulses // 2, seed=5, size=900)
+    apart = np.resize([2.0, 4.0, -4.0, 4.0, -14.0, 5.0, -5.0, 3.0, 14.0, -5.0, 4.0, 2.0], pulses // 2)
+    return np.concatenate([half, half + apart])
+
+
+def test_halves_nearly_alike_are_not_the_whole_sequence():
+    for seed in range(4):
+        assert cycle_from_beat(heard(nearly_alike(), 400, seed=seed)) == pytest.approx(24 * WAIT, abs=1)
+
+
+def test_differences_too_small_to_tell_do_not_make_it_longer():
+    shifts = np.tile(table(16), 14) + np.random.default_rng(3).normal(0, 0.4, 224)
+    assert cycle_from_beat(heard(shifts, 600, noise=0.3)) == pytest.approx(16 * WAIT, abs=1)
+
+
 def test_a_steady_radar_gets_a_cycle_of_usable_length():
     cycle = cycle_from_beat(heard(np.zeros(1), 120))
     assert cycle >= 100e3 and cycle / WAIT == pytest.approx(round(cycle / WAIT), abs=1e-3)
