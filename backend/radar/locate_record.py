@@ -22,13 +22,14 @@ HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_0
 RANGES = {"0": (0, 0), "1": (1, 1), "2": (2, 2), "3-4": (3, 4), "5+": (5, 99)}  # radars giving range
 BASES = "measured", "followed", "carried", "clusters"  # a placed check's reason; none is measured
 CELL_DEG = 0.45  # of latitude, 50 km
+METHOD_FILES = ("aircraft_pulses", "pulse_cycle", "aircraft_ranging", "aircraft_solver", "aircraft_clusters",
+                "aircraft_locator")
 
 
 def method_version() -> str:
     """Changes by itself whenever the way places are found does."""
     here = Path(__file__).parent
-    source = b"".join((here / f"aircraft_{name}.py").read_bytes()
-                      for name in ("pulses", "ranging", "solver", "clusters", "locator"))
+    source = b"".join((here / f"{name}.py").read_bytes() for name in METHOD_FILES)
     return hashlib.sha1(source).hexdigest()[:8]
 
 
