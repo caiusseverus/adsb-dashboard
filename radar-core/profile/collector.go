@@ -4,8 +4,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/caiusseverus/adsb-dashboard/radar-core/export"
 )
 
 const (
@@ -182,7 +180,7 @@ func observeInto(entry *stat, dur time.Duration) {
 	entry.samples.Add(ms)
 }
 
-func (c *Collector) Snapshot() map[string]export.StageProfile {
+func (c *Collector) Snapshot() map[string]StageProfile {
 	stats, _, _, _ := c.snapshotState()
 	return stageProfilesFromSnapshots(stats)
 }
@@ -243,21 +241,21 @@ func (c *Collector) snapshotState() (map[string]statSnapshot, map[string]uint64,
 	return stats, cloneCounts(c.counters), handlerByIID, cloneBurstCounts(c.burstFiredByIID)
 }
 
-func stageProfilesFromSnapshots(stats map[string]statSnapshot) map[string]export.StageProfile {
-	out := make(map[string]export.StageProfile, len(stats))
+func stageProfilesFromSnapshots(stats map[string]statSnapshot) map[string]StageProfile {
+	out := make(map[string]StageProfile, len(stats))
 	for _, name := range knownStages {
 		out[name] = stageProfileFromSnapshot(stats[name])
 	}
 	return out
 }
 
-func stageProfileFromSnapshot(entry statSnapshot) export.StageProfile {
+func stageProfileFromSnapshot(entry statSnapshot) StageProfile {
 	summary := percentileSummary(entry.samples)
 	mean := 0.0
 	if entry.count > 0 {
 		mean = entry.totalMS / float64(entry.count)
 	}
-	return export.StageProfile{
+	return StageProfile{
 		Count:   entry.count,
 		TotalMS: entry.totalMS,
 		MaxMS:   entry.maxMS,

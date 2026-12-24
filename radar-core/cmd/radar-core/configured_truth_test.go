@@ -349,7 +349,7 @@ func truthWorkerFrameCount(t *testing.T, e *engine) uint64 {
 		want += lane.frames
 	}
 	health := e.buildHealth()
-	full := e.buildFullSnapshotPayload("all")
+	full := e.buildFullSnapshotPayload()
 	if health.FramesEmitted != want || full["frames_emitted"] != want {
 		t.Fatalf("completed frames: lanes=%d HEALTH.fe=%d full.frames_emitted=%v", want, health.FramesEmitted, full["frames_emitted"])
 	}
