@@ -55,6 +55,10 @@ class LocateService:
     def _start(self) -> None:
         from .aircraft_locator import AircraftLocator
         locator = AircraftLocator(self._aircraft, _receiver())
+        try:
+            locator.core.pulses.load(stats_db.pulse_sequences())
+        except Exception:
+            log.exception("Saved pulse sequences could not be read; learning them again")
         source = ObservationReceiver(config.localise_socket(), self._aircraft, store=locator.core.store)
         source.start()
         self._failed = not source.stats()["running"]

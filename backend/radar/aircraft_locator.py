@@ -22,7 +22,8 @@ import time
 from collections import deque
 from statistics import quantiles
 
-from .aircraft_ranging import PositionLog, ReplyLog, beam_at, ecef, path_lengths
+from .aircraft_pulses import PulseSequences
+from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, carry, follow,
                               path_outline, ray, solve)
 from .locate_record import method_version
@@ -46,6 +47,9 @@ class LocatorCore:
         self._paths: dict[int, tuple[float, deque]] = {}  # per aircraft: measured up to, its paths
         self._past: dict[int, deque[Earlier]] = {}        # per aircraft: the places measured lately
         self._newest_us = 0.0
+        self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
+        self._unlearnt: list[dict] = []   # bursts the pulse sequences have yet to learn from
+        self._clock_stopped = False
         # Events are kept here, so the store needs only its checks and its beams.
         self.store = ObservationStore(max_events=500, on_event=self._observe, on_clear=self.clear)
 
@@ -57,12 +61,16 @@ class LocatorCore:
             self._paths.clear()
             self._past = {}               # a new one: a solve under way keeps the old
             self._newest_us = 0.0
+            self._unlearnt.clear()
+            self._clock_stopped = True
 
     def _observe(self, event: dict) -> None:
         with self._lock:
             self._newest_us = max(self._newest_us, event["centroid_us"])
             self._replies.add(event)
             self._bursts.setdefault(event["icao"], deque()).append(event)
+            if event.get("usable") and event.get("first_us"):
+                self._unlearnt.append(event)
 
     def add_position(self, icao: int, us: float, lat: float, lon: float, height_km: float) -> None:
         with self._lock:
@@ -109,6 +117,26 @@ class LocatorCore:
         with self._lock:
             return self._positions.at(icao, us)
 
+    def learn(self) -> None:
+        """Teach the pulse sequences what aircraft with a known position heard, up to the time locate looks at."""
+        until, pulses = self._newest_us - LAG_US, []
+        with self._lock:
+            stopped, self._clock_stopped = self._clock_stopped, False
+            ready = [e for e in self._unlearnt if e["centroid_us"] <= until]
+            self._unlearnt = [e for e in self._unlearnt if e["centroid_us"] > until]
+            for event in ready:
+                us, site = event["first_us"], (event["lat"], event["lon"])
+                for gap in (0.0, *event.get("gaps_us", ())):
+                    us += gap
+                    place = self._positions.at(event["icao"], us)
+                    if place:
+                        xyz = ecef(*place)
+                        km = math.dist(xyz, ecef(*site, 0.05)) + math.dist(xyz, self._receiver_xyz)
+                        pulses.append((event["radar_id"], event["code"], site, us - km / C_KM_PER_US))
+        if stopped:
+            self.pulses.stop_clocks()
+        self.pulses.learn(sorted(pulses, key=lambda p: p[3]))
+
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
                use_past: bool = True) -> Fix:
         """The aircraft's place LAG_US ago. use_paths, use_hints and use_past False leave those out, to compare."""
@@ -130,7 +158,15 @@ class LocatorCore:
                     if options:
                         hints.append(Hint(us, options, BEARING_DEG if event["replies"] > 1 else BEAM_ONLY_DEG))
                 if use_paths and us > done_us:
-                    paths.extend(path_lengths(event, self._replies, beams, self._positions, self._receiver_xyz))
+                    found = path_lengths(event, self._replies, beams, self._positions, self._receiver_xyz)
+                    if event.get("usable"):
+                        answered = event["radar_id"]
+                    else:  # the code's only radar, or not known
+                        answered, *others = [i for i, r in beams.items() if r and r[-1].code == event["code"]] or [None]
+                        answered = None if others else answered
+                    if beams.get(answered):
+                        found += self.pulses.path_lengths(event, answered, beams[answered], {p.us for p in found})
+                    paths.extend(sorted(found, key=lambda p: p.us))
             if use_paths:
                 while paths and paths[0].us < since:
                     paths.popleft()
@@ -176,6 +212,7 @@ class LocatorCore:
 
 
 EVERY_S = 5.0
+SEQUENCES_S = 600         # how often the pulse sequences are saved
 MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
@@ -214,6 +251,8 @@ class AircraftLocator:
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self._record = deque(maxlen=RECORD_WAITING)  # checks for the database, see locate_record
         self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
+        self._sequences_due = 0.0
+        self._sequences: list[dict] | None = None  # the pulse sequences, waiting to be saved
         self._version = method_version()
         self._cycle = {}
         self._stop = threading.Event()
@@ -256,8 +295,12 @@ class AircraftLocator:
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
         if self.core.newest_us:
+            self.core.learn()
             self.core.prune()
             self._solve_all(began, now)
+            if now >= self._sequences_due:
+                self._sequences_due = now + SEQUENCES_S
+                self._sequences = self.core.pulses.records()
         with self._lock:
             for icao in [i for i, row in self._rows.items() if now - row["heard"] > FORGET_S]:
                 del self._rows[icao]
@@ -369,6 +412,14 @@ class AircraftLocator:
                 for _ in range(min(len(rows), len(self._record))):
                     self._record.popleft()
 
+    def save_sequences(self, save) -> None:
+        """Hand the pulse sequences to save(rows) if there are newer ones."""
+        rows = self._sequences
+        if rows:
+            save(rows)
+            if self._sequences is rows:
+                self._sequences = None
+
     @staticmethod
     def _facts(icao, aircraft, bursts: int, fix: Fix, now: float) -> dict:
         return {"icao": f"{icao:06X}", "solved": now, "heard": now - (aircraft.get("age") or 0),
@@ -441,7 +492,7 @@ class AircraftLocator:
             return {"state": state, "radars": len(beams), "cycle": dict(self._cycle),
                     "receiver": {"lat": self.core.receiver[0], "lon": self.core.receiver[1]},
                     "self_check": self._measured(self._checks), "mlat_check": self._measured(self._mlat_checks),
-                    "observations": self.core.store.stats()}
+                    "pulse_sequences": self.core.pulses.status(), "observations": self.core.store.stats()}
 
     @staticmethod
     def _measured(checks) -> dict:
