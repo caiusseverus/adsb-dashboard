@@ -2903,6 +2903,20 @@ class AircraftState:
         with self._lock:
             return [row for row in self.receiver.minutes if row["ts"] > after]
 
+    @staticmethod
+    def _message_age(last_receipt: float | None, last_message: float | None,
+                     now: float, mono: float) -> float | None:
+        """Seconds since the last receiver message; None before the first."""
+        age = mono - last_receipt if last_receipt is not None else (
+            now - last_message if last_message is not None else None)
+        return round(max(0, age), 2) if age is not None else None
+
+    def last_message_age_s(self) -> float | None:
+        with self._lock:
+            last_receipt = self._last_local_receipt_mono if config.INGEST_MODE != "readsb" else None
+            last_message = self.receiver.last_message
+        return self._message_age(last_receipt, last_message, time.time(), time.monotonic())
+
     def get_snapshot(self, mode: str = "full") -> dict:
         now, mono = time.time(), time.monotonic()
 
@@ -3025,9 +3039,7 @@ class AircraftState:
 
         receiver = window_metrics(seconds)
         receiver.update(position_metrics(positions, now))
-        message_age = mono - last_receipt if last_receipt is not None else (
-            now - last_message if last_message is not None else None)
-        receiver["last_message_age_s"] = round(max(0, message_age), 2) if message_age is not None else None
+        receiver["last_message_age_s"] = self._message_age(last_receipt, last_message, now, mono)
         if self.receiver_runtime is not None:
             receiver.update(self.receiver_runtime())
 

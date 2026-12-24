@@ -52,19 +52,24 @@ def read_pi_temp() -> float | None:
 
 
 def read_throttle_flags() -> dict | None:
-    """Return ARM throttle/under-voltage flags from vcgencmd (Pi only)."""
+    """Return ARM throttle/under-voltage flags from the kernel, or from vcgencmd (Pi only)."""
     try:
-        result = subprocess.run(
-            ["vcgencmd", "get_throttled"],
-            capture_output=True, text=True, timeout=1,
-        )
-        val = int(result.stdout.strip().split("=")[1], 16)
+        path = next(Path("/sys/devices/platform").glob("soc*/*firmware/get_throttled"), None)
+        if path is not None:
+            text = path.read_text()
+        else:
+            text = subprocess.run(
+                ["vcgencmd", "get_throttled"],
+                capture_output=True, text=True, timeout=1,
+            ).stdout.split("=")[1]
+        val = int(text.strip(), 16)
         return {
             "raw":                 hex(val),
             "currently_throttled": bool(val & 0x04),
             "arm_freq_capped":     bool(val & 0x02),
             "under_voltage":       bool(val & 0x01),
             "throttling_occurred": bool(val & 0x40000),
+            "under_voltage_occurred": bool(val & 0x10000),
         }
     except Exception:
         return None

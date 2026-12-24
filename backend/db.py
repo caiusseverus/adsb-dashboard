@@ -9,6 +9,7 @@ import calendar
 import json
 import logging
 import math
+import os
 import sqlite3
 import tempfile
 import threading
@@ -35,7 +36,8 @@ _LOCK_RETRY_ATTEMPTS = 5
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
-_COVERAGE_RETENTION_DAYS = 90
+COVERAGE_RETENTION_DAYS = 90
+RECEIVER_MINUTES_RETENTION_DAYS = 365
 _HEATMAP_OPTIONS_MAX_AGE_S = 3600
 # One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
 _COVERAGE_BY_AIRCRAFT = "CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts ON coverage_samples(icao, ts)"
@@ -98,7 +100,7 @@ def _utc_day(ts: int) -> str:
 
 def _oldest_whole_coverage_day() -> str:
     """The oldest UTC day that pruning cannot yet have taken any samples of."""
-    return (utc_today() - timedelta(days=_COVERAGE_RETENTION_DAYS - 1)).isoformat()
+    return (utc_today() - timedelta(days=COVERAGE_RETENTION_DAYS - 1)).isoformat()
 
 
 def _calendar_cutoff(months: int) -> str:
@@ -339,6 +341,21 @@ class BackupError(Exception):
     """Why a backup failed or its folder was refused, in words for the Settings page."""
 
 
+# The kinds of data on the Status page, by the start of their table names.
+_STORAGE_KINDS = {
+    "aircraft": ("aircraft_registry", "type_manufacturer_overrides"),
+    "visits":   ("visits",),
+    "receiver": ("minute_", "receiver_", "day_", "daily_"),
+    "coverage": ("coverage_",),
+    "events":   ("acas_events", "squawk_events", "event_track_points"),
+    "radar":    ("radar_", "locate_checks"),
+}
+
+
+def _storage_kind(table: str) -> str:
+    return next((kind for kind, starts in _STORAGE_KINDS.items() if table.startswith(starts)), "other")
+
+
 class StatsDB:
     def __init__(self) -> None:
         self._last_written_ts: int = 0
@@ -488,6 +505,12 @@ class StatsDB:
                     count  INTEGER NOT NULL,
                     PRIMARY KEY (date, sector, bucket)
                 );
+
+                -- Bytes in use at the end of each day's clean-up, for the growth on the Status page.
+                CREATE TABLE IF NOT EXISTS database_sizes (
+                    date  TEXT PRIMARY KEY,
+                    bytes INTEGER NOT NULL
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS day_stats (
                     date             TEXT PRIMARY KEY,
@@ -1443,12 +1466,13 @@ class StatsDB:
             ))
         ).isoformat()
         coverage_cutoff_ts = int(
-            (datetime.now(timezone.utc) - timedelta(days=_COVERAGE_RETENTION_DAYS)).timestamp()
+            (datetime.now(timezone.utc) - timedelta(days=COVERAGE_RETENTION_DAYS)).timestamp()
         )
         coverage_cutoff_date = datetime.fromtimestamp(coverage_cutoff_ts, timezone.utc).date().isoformat()
         with self._connect() as conn:
             # The receiver raster has a separate, full-year window.
-            conn.execute("DELETE FROM receiver_minutes WHERE ts < ?", (int(time.time()) - 365 * 86400,))
+            conn.execute("DELETE FROM receiver_minutes WHERE ts < ?", (
+                int(time.time()) - RECEIVER_MINUTES_RETENTION_DAYS * 86400,))
             conn.execute("DELETE FROM minute_stats WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_df_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_type_counts WHERE ts < ?", (cutoff_ts,))
@@ -1487,6 +1511,9 @@ class StatsDB:
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
             fit_comparison.thin(conn)
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
+                         (utc_today().isoformat(), self._file_bytes(conn)[0]))
         log.info("DB: pruned data older than %s", cutoff_date)
 
     # ------------------------------------------------------------------
@@ -3977,76 +4004,59 @@ class StatsDB:
             "watchlist_count": wl_count,
         }
 
-    def query_status_tables(self) -> dict:
-        """DB size, per-table row counts, date ranges, and backup info."""
-        import os
-        db_size = os.path.getsize(str(config.DB_PATH)) if config.DB_PATH.exists() else 0
+    @staticmethod
+    def _file_bytes(conn: sqlite3.Connection) -> tuple[int, int]:
+        """(in use, free) in the database file, which keeps the room of deleted rows for new ones."""
+        pages, free, size = (conn.execute(f"PRAGMA {name}").fetchone()[0]
+                             for name in ("page_count", "freelist_count", "page_size"))
+        return (pages - free) * size, free * size
 
-        tables = [
-            ("minute_stats",          "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_df_counts",      "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_type_counts",    "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_operator_counts","ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("daily_aircraft_seen",   "date",      True,  config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS),
-            ("day_stats",             "date",      False, None),
-            ("aircraft_registry",     None,        False, None),
-            ("coverage_samples",      "ts",        True,  90),
-            ("acas_events",           "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-            ("squawk_events",         "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-            ("event_track_points",    "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-        ]
+    def query_status_database(self) -> dict:
+        """Size, free room in it, growth and number of aircraft. No scan of the whole file.
 
-        table_names = tuple(table[0] for table in tables)
-        table_params = ",".join("?" for _ in table_names)
-        result = []
-        with self._connect() as conn:
-            sizes = dict.fromkeys(table_names, 0)
+        growth: bytes added since a day at most 30 days ago, None until there is one to compare with.
+        """
+        size = 0
+        for suffix in ("", "-wal"):
             try:
-                owners = dict(conn.execute(
-                    f"""
-                    SELECT name, tbl_name FROM sqlite_schema
-                    WHERE tbl_name IN ({table_params}) AND type = 'index'
-                    """,
-                    table_names,
-                ))
-                owners.update({name: name for name in table_names})
-                object_params = ",".join("?" for _ in owners)
-                for name, total in conn.execute(
-                    f"""
-                    SELECT name, SUM(pgsize) FROM dbstat
-                    WHERE name IN ({object_params})
-                    GROUP BY name
-                    """,
-                    tuple(owners),
-                ):
-                    sizes[owners[name]] += total
-            except sqlite3.Error:
-                sizes = dict.fromkeys(table_names)
-
-            for tbl, ts_col, expires, ret_days in tables:
-                bounds_sql = (
-                    f"(SELECT MIN({ts_col}) FROM {tbl}), "
-                    f"(SELECT MAX({ts_col}) FROM {tbl})"
-                    if ts_col else "NULL, NULL"
-                )
-                row_count, oldest, newest = conn.execute(
-                    f"SELECT (SELECT COUNT(*) FROM {tbl}), {bounds_sql}"
-                ).fetchone()
-                result.append({
-                    "table":       tbl,
-                    "rows":        row_count,
-                    "size_bytes":  sizes[tbl],
-                    "oldest":      oldest,
-                    "newest":      newest,
-                    "expires":     expires,
-                    "retain_days": ret_days,
-                })
-
+                size += os.path.getsize(f"{config.DB_PATH}{suffix}")
+            except FileNotFoundError:
+                pass
+        today = utc_today()
+        with self._connect() as conn:
+            aircraft = conn.execute("SELECT COUNT(*) FROM aircraft_registry").fetchone()[0]
+            used, free = self._file_bytes(conn)
+            first = conn.execute(
+                "SELECT date, bytes FROM database_sizes WHERE date >= ? AND date < ? ORDER BY date LIMIT 1",
+                ((today - timedelta(days=30)).isoformat(), today.isoformat()),
+            ).fetchone()
         return {
-            "db_size_bytes": db_size,
-            "tables": result,
-            "backup": self.query_backup_status(),
+            "size_bytes": size,
+            "free_bytes": free,
+            "aircraft": aircraft,
+            "growth": first and {
+                "bytes": used - first["bytes"],
+                "days": (today - date.fromisoformat(first["date"])).days,
+            },
         }
+
+    def query_status_storage(self) -> dict:
+        """Bytes used by each kind of data, indexes included. Reads every page of the file.
+
+        kinds is None where this SQLite cannot measure tables.
+        """
+        with self._connect() as conn:
+            owners = dict(conn.execute("SELECT name, tbl_name FROM sqlite_schema WHERE type IN ('table', 'index')"))
+            try:
+                sizes = conn.execute("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name").fetchall()
+            except sqlite3.OperationalError as exc:
+                if "dbstat" not in str(exc):
+                    raise
+                return {"kinds": None}
+        kinds = dict.fromkeys((*_STORAGE_KINDS, "other"), 0)
+        for name, size in sizes:
+            kinds[_storage_kind(owners.get(name, name))] += size
+        return {"kinds": kinds}
 
     def query_backup_status(self) -> dict:
         """The backup settings in use, the backups there, and the last failure if none has worked since."""

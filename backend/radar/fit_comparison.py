@@ -15,7 +15,7 @@ from .geo import _haversine_nm_simple
 
 log = logging.getLogger(__name__)
 _MAX_POINTS = 3000
-_WHOLE_DAYS = 90
+WHOLE_DAYS = 90
 _WHOLE_FITS = 101   # of each series, however old: what the filters look back over
 
 
@@ -46,7 +46,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     if not any(row[1] == "evidence" for row in conn.execute("PRAGMA table_info(radar_fit_comparison)")):
         # Older prefixes have no recoverable native support. Do not infer it from fit timestamps.
         conn.execute("ALTER TABLE radar_fit_comparison ADD COLUMN evidence TEXT")
-    # Fits past _WHOLE_DAYS that the charts no longer show. The averages still count every one.
+    # Fits past WHOLE_DAYS that the charts no longer show. The averages still count every one.
     conn.execute(f"""CREATE TABLE IF NOT EXISTS radar_fit_old (
         track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
         ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, {", ".join(EVIDENCE_FIELDS)},
@@ -97,10 +97,10 @@ def _fits(conn: sqlite3.Connection, key: tuple, last: int):
 
 
 def thin(conn: sqlite3.Connection) -> None:
-    """Keep the last fit of each hour whole once it is _WHOLE_DAYS old, and only the position and
+    """Keep the last fit of each hour whole once it is WHOLE_DAYS old, and only the position and
     evidence that the averages need of the others."""
     now = time.time()
-    cutoff = (now // 3600 - _WHOLE_DAYS * 24) * 3600
+    cutoff = (now // 3600 - WHOLE_DAYS * 24) * 3600
     fields = ", ".join(EVIDENCE_FIELDS)
     for key in conn.execute("SELECT DISTINCT track_id, model FROM radar_fit_comparison").fetchall():
         key = tuple(key)
