@@ -129,29 +129,30 @@ def _sequence(row: dict) -> _Sequence | None:
     return _Sequence(row["radar_id"], n, wait, whole)
 
 
-def _alike(a: np.ndarray, b: np.ndarray) -> bool:
-    """Whether two tables of shifts are the same one, begun at different places."""
+def _alike(a: np.ndarray, b: np.ndarray) -> int | None:
+    """Where in ``b`` the first pulse of ``a`` is, if they are one table of shifts begun at different places."""
     if len(a) < len(b):
-        a, b = b, a
+        start = _alike(b, a)
+        return None if start is None else -start % len(a)
     if len(a) % len(b):
-        return False
+        return None
     at = np.flatnonzero(np.isfinite(a))
     x = a[at]
     y = b[(at + np.arange(len(b))[:, None]) % len(b)]        # one row for each alignment
     both = np.isfinite(y)
     n = both.sum(1)
     if n.max() < COMPARED:
-        return False
+        return None
     x, y = np.where(both, x, 0), np.where(both, y, 0)
     m = np.maximum(n, 1)[:, None]
     x, y = np.where(both, x - x.sum(1)[:, None] / m, 0), np.where(both, y - y.sum(1)[:, None] / m, 0)
     xx, yy = (x * x).sum(1), (y * y).sum(1)
     if not (np.sqrt(xx.max() / n.max()) > VARIES and np.sqrt(yy.max() / n.max()) > VARIES):
-        return False
+        return None
     match = np.where(n >= COMPARED, (x * y).sum(1) / np.sqrt(np.maximum(xx * yy, 1e-30)), 0)
     best = int(np.argmax(match))
     size = np.sqrt(xx[best] / yy[best])
-    return bool(match[best] >= ALIKE and np.delete(match, best).max() < NEXT_BEST and .9 < size < 1.1)
+    return best if match[best] >= ALIKE and np.delete(match, best).max() < NEXT_BEST and .9 < size < 1.1 else None
 
 
 def _kind(waits: np.ndarray) -> str:
@@ -188,7 +189,7 @@ def describe(rows: list[dict], radar_id: int) -> dict:
     """One radar's pattern, and the radars that share it. ``rows``: every saved sequence.
 
     same: radars with this sequence. mixed_into: radars that use it for every second pulse. mixes: where this radar
-    itself does that, the radars that share each of its two."""
+    itself does that, the radars that share each of its two. Radars with one sequence all begin at the same pulse of it."""
     row = next((r for r in rows if r["radar_id"] == radar_id), None)
     if row is None:
         return dict(NOTHING)
@@ -197,17 +198,20 @@ def describe(rows: list[dict], radar_id: int) -> dict:
     if own is None:
         return out
     whole, halves = own.views()
-    same, mixed_into, mixes = [], [], [[] for _ in halves]
+    same, mixed_into, mixes = {}, [], [[] for _ in halves]      # same: and where in theirs this one begins
     for other in (_sequence(r) for r in rows if r["radar_id"] != radar_id):
         if other is None:
             continue
         theirs, their_halves = other.views()
-        if _alike(whole, theirs):
-            same.append(other.radar_id)
-        elif any(_alike(whole, h) for h in their_halves):
+        if (start := _alike(whole, theirs)) is not None:
+            same[other.radar_id] = start
+        elif any(_alike(whole, h) is not None for h in their_halves):
             mixed_into.append(other.radar_id)
         else:
             for shared, half in zip(mixes, halves):
-                if _alike(half, theirs):
+                if _alike(half, theirs) is not None:
                     shared.append(other.radar_id)
-    return {**out, "same": same, "mixed_into": mixed_into, "mixes": mixes if any(mixes) else []}
+    first = min(same, default=radar_id)
+    if first < radar_id and out["gaps_ms"]:
+        out["gaps_ms"] = np.roll(out["gaps_ms"], same[first]).tolist()
+    return {**out, "same": sorted(same), "mixed_into": mixed_into, "mixes": mixes if any(mixes) else []}

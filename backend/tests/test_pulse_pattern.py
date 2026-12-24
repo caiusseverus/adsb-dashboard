@@ -87,6 +87,13 @@ def test_radars_with_the_same_table_are_found_at_any_rate():
     assert pp.describe(rows, 4)["same"] == pp.describe(rows, 5)["same"] == []
 
 
+def test_radars_with_one_table_are_drawn_from_the_same_pulse():
+    rows = [row(1, TABLE_A, 12580, begin=5), row(2, TABLE_A, 11561, begin=37), row(3, TABLE_A, 21277, copies=3, begin=90)]
+    shares = [np.array(g) / np.mean(g) for g in (pp.describe(rows, i)["gaps_ms"] for i in (1, 2, 3))]
+    assert np.abs(shares[0] - shares[1]).max() < .001 and np.abs(shares[0] - shares[2]).max() < .001
+    assert np.ptp(shares[0]) > .02
+
+
 def test_a_radar_that_takes_turns_between_two_tables():
     both = np.empty(256)
     both[0::2], both[1::2] = 2 * TABLE_A, 2 * TABLE_B      # the same shift, against a wait half as long

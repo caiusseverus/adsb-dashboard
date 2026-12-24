@@ -126,10 +126,10 @@ function Family({ pattern, radars, onOpen }) {
   const names = list => <Names radars={list} onOpen={onOpen} />
   return (
     <>
-      {same.length > 0 && <p>Same pulse sequence as {names(same)}.</p>}
-      {same.length === 0 && mixes.length === 2 && <p>Takes turns between two sequences: one shared with {names(mixes[0])}; the other with {names(mixes[1])}.</p>}
-      {same.length === 0 && mixes.length === 1 && <p>Every second pulse follows the same sequence as {names(mixes[0])}.</p>}
-      {mixedInto.length > 0 && <p>{names(mixedInto)} {mixedInto.length === 1 ? 'uses' : 'use'} this sequence for every second pulse.</p>}
+      {same.length > 0 && <p>Same rhythm as {names(same)}, each at its own speed: the waits grow and shrink in the same order, by the same percentages.</p>}
+      {same.length === 0 && mixes.length === 2 && <p>Takes turns between two rhythms: one shared with {names(mixes[0])}; the other with {names(mixes[1])}. Each radar has its own speed.</p>}
+      {same.length === 0 && mixes.length === 1 && <p>Every second pulse follows the same rhythm as {names(mixes[0])}, at its own speed.</p>}
+      {mixedInto.length > 0 && <p>{names(mixedInto)} {mixedInto.length === 1 ? 'uses' : 'use'} this rhythm for every second pulse.</p>}
     </>
   )
 }
