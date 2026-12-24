@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { coverageSectors, terrainProfile } from './coverageAnalysis.js'
+import { coverageSectors, sectorLabel, terrainProfile } from './coverageAnalysis.js'
 
-test('coverage sectors wrap north and preserve empty sectors and source counts', () => {
-  const points = [[5, 70], [355, 30, 0, 0, 0, 0, 0, 0, 1], [360, 10, 0, 0, 0, 0, 0, 0, 0],
-    [354.9, 40], [0, null], [NaN, 1]]
+test('coverage sectors start at north and preserve empty sectors and source counts', () => {
+  const points = [[10, 70], [9.9, 30, 0, 0, 0, 0, 0, 0, 1], [360, 10, 0, 0, 0, 0, 0, 0, 0],
+    [359.9, 40], [0, null], [NaN, 1]]
   const sectors = coverageSectors(points)
   assert.equal(sectors.length, 36)
   assert.equal(sectors[0].median, 20)
@@ -18,6 +18,13 @@ test('coverage sectors wrap north and preserve empty sectors and source counts',
   assert.equal(sectors[2].count, 0)
   assert.equal(sectors[2].p95, null)
   assert.equal(points[1][1], 30)
+})
+
+test('a sector is named by what it covers', () => {
+  const east = coverageSectors([[93, 100]])[9]
+  assert.deepEqual([east.label, east.bearing, east.count], ['090–100°', 95, 1])
+  assert.equal(sectorLabel(35), '350–360°')
+  assert.equal(sectorLabel(1, 32), '011–023°')
 })
 
 test('terrain interpolates receiver height and distinguishes north from east', () => {

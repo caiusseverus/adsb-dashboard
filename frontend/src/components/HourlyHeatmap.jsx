@@ -4,7 +4,9 @@ import { RequestState } from './RequestState'
 import { useState, useRef, useMemo } from 'react'
 import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
-import { cellColor } from '../utils/format'
+import { HATCH, heatColour } from '../utils/heatScale'
+import { HeatKey } from './HeatKey'
+import FilterField from './FilterField'
 import { loadHeatmapOptions } from '../utils/heatmapOptions'
 import { useUrlState } from '../hooks/useUrlState'
 
@@ -40,8 +42,6 @@ export default function HourlyHeatmap({ onSelectTime }) {
   const group = GROUPS.find(g => g.value === groupName) ?? null
   const [typeCode, setTypeCode] = useUrlState('hourly-type', '')
   const [operator, setOperator] = useUrlState('hourly-operator', '')
-  const [typeInput, setTypeInput] = useState(typeCode)
-  const [opInput, setOpInput] = useState(operator)
   const [options, setOptions]       = useState({ types: [], operators: [] })
   const [tooltip, setTooltip]       = useState(null)
   const containerRef = useRef(null)
@@ -105,31 +105,27 @@ export default function HourlyHeatmap({ onSelectTime }) {
   }
 
   function applyType(val) {
-    const v = val.trim().toUpperCase()
-    setTypeCode(v)
+    setTypeCode(val.toUpperCase())
     setOperator('')
-    setOpInput('')
     setGroup('')
   }
 
   function applyOperator(val) {
-    const v = val.trim()
-    setOperator(v)
+    setOperator(val)
     setTypeCode('')
-    setTypeInput('')
     setGroup('')
   }
 
   function clearFilters() {
-    setTypeCode(''); setTypeInput('')
-    setOperator(''); setOpInput('')
+    setTypeCode('')
+    setOperator('')
     setGroup('')
   }
 
   return (
     <div className={styles.container} ref={containerRef}>
       <div className={styles.header}>
-        <span className={styles.heading}>Mean aircraft · {DAYS} days · UTC{onSelectTime && ' · Select a time interval'}</span>
+        <h2 className={styles.heading}>Aircraft by hour · last {DAYS} days · UTC</h2>
         <div className={styles.controls}>
           {/* Metric buttons — hidden when a filter is active */}
           {filterMode === 'metric' && METRICS.map(m => (
@@ -158,7 +154,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
                 setGroup(val)
               }}
             >
-              <option value="">— Type group —</option>
+              <option value="">All types</option>
               {GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
             </select>
           )}
@@ -166,40 +162,12 @@ export default function HourlyHeatmap({ onSelectTime }) {
           <div className={styles.sep} />
 
           {/* Type autocomplete */}
-          <div className={styles.searchGroup}>
-            <input
-              id="hm-type-input"
-              className={styles.searchInput}
-              list="hm-type-list"
-              placeholder="Filter by type…"
-              value={typeInput}
-              onFocus={handleFilterFocus}
-              onChange={e => setTypeInput(e.target.value)}
-              onBlur={e => { if (e.target.value) applyType(e.target.value) }}
-              onKeyDown={e => { if (e.key === 'Enter') applyType(e.target.value) }}
-            />
-            <datalist id="hm-type-list">
-              {options.types.map(t => <option key={t} value={t} />)}
-            </datalist>
-          </div>
+          <FilterField className={styles.searchInput} label="Filter by type" value={typeCode} options={options.types}
+            onFocus={handleFilterFocus} onApply={applyType} />
 
           {/* Operator autocomplete */}
-          <div className={styles.searchGroup}>
-            <input
-              id="hm-op-input"
-              className={styles.searchInput}
-              list="hm-op-list"
-              placeholder="Filter by operator…"
-              value={opInput}
-              onFocus={handleFilterFocus}
-              onChange={e => setOpInput(e.target.value)}
-              onBlur={e => { if (e.target.value) applyOperator(e.target.value) }}
-              onKeyDown={e => { if (e.key === 'Enter') applyOperator(e.target.value) }}
-            />
-            <datalist id="hm-op-list">
-              {options.operators.map(o => <option key={o} value={o} />)}
-            </datalist>
-          </div>
+          <FilterField className={styles.searchInput} label="Filter by operator" value={operator} options={options.operators}
+            onFocus={handleFilterFocus} onApply={applyOperator} />
 
           {filterMode !== 'metric' && (
             <button className={styles.clearBtn} onClick={clearFilters}>Clear</button>
@@ -258,8 +226,8 @@ export default function HourlyHeatmap({ onSelectTime }) {
                 const start = Date.parse(day) / 1000 + bucket * seconds
                 const available = row?.value != null
                 const detail = available
-                  ? `${row.value.toFixed(2)} avg` + (row.observed_minutes != null ? ` · ${row.observed_minutes}/${bucketMins} min observed` : '')
-                  : start > Date.now() / 1000 ? 'Future' : 'No observations'
+                  ? `${row.value.toFixed(1)} aircraft` + (row.observed_minutes < bucketMins * 0.9 ? ' · partly recorded' : '')
+                  : start > Date.now() / 1000 ? 'Future' : 'No data'
                 return (
                   <button
                     key={`${bucket}-${day}`}
@@ -270,7 +238,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
                     aria-label={`${day} ${formatBucket(bucket, bucketMins)} UTC · ${detail}`}
                     onClick={() => onSelectTime(start, seconds)}
                     className={styles.cell}
-                    style={{ background: available ? cellColor(row.value, maxVal) : 'transparent' }}
+                    style={{ background: available ? heatColour(row.value, maxVal) : start > Date.now() / 1000 ? 'transparent' : HATCH }}
                     onMouseEnter={e => handleMouseEnter(e, day, bucket, detail)}
                     onMouseLeave={() => setTooltip(null)}
                   />
@@ -280,6 +248,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
           </div>
         </div>
       )}
+      {chart.data && data.length > 0 && <div className={styles.key}><HeatKey max={maxVal} unit="aircraft" gaps="No data" /></div>}
 
       {tooltip && data.length > 0 && (
         <div

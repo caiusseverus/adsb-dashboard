@@ -12,13 +12,7 @@
   margin-bottom: 0.75rem;
 }
 
-.heading {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 500;
-}
+.heading { margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--text-soft); }
 
 .controls { display: flex; gap: 4px; }
 

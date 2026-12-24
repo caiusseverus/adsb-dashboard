@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeRaster } from './receiverRasterData.js'
+import { autoLimits, mergeRaster } from './receiverRasterData.js'
 
 const day = 86400
 const today = day * 20000
@@ -38,4 +38,19 @@ test('UTC rollover keeps separate historical medians and accepts late correction
   const corrected = mergeRaster(next, { ...update, changes: [[today, 6]] }, 4, 1)
   assert.equal(corrected.references[0][0], 8)
   assert.equal(corrected.dirty, null)
+})
+
+test('the automatic scale fits a quiet station and ignores a single spike', () => {
+  const rows = Array.from({ length: 7 }, () => Array.from({ length: 1440 }, (_, i) => i % 5 ? 100 + i % 151 : null))
+  rows[2][701] = 90000
+  assert.deepEqual(autoLimits(rows), [100, 250])
+  assert.equal(autoLimits([[null, null]]), null)
+  assert.deepEqual(autoLimits([[4, null, 4]]), [3, 5])
+})
+
+test('a new minute does not move the automatic scale', () => {
+  const rows = [Array.from({ length: 1440 }, (_, i) => i < 900 ? 200 + 50 * Math.sin(i / 60) : null)]
+  const before = autoLimits(rows)
+  rows[0][900] = 231.7
+  assert.deepEqual(autoLimits(rows), before)
 })

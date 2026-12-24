@@ -2,8 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import HourlyHeatmap from '../components/HourlyHeatmap'
 import CalendarHeatmap from '../components/CalendarHeatmap'
 import TrendChart from '../components/TrendChart'
-import AltHeatmap from '../components/AltHeatmap'
-import RangeHeatmap from '../components/RangeHeatmap'
+import DistributionChart from '../components/DistributionChart'
 import TrafficProfile from '../components/TrafficProfile'
 import { DAY } from '../utils/trafficProfile'
 import styles from './HistoryPage.module.css'
@@ -36,8 +35,8 @@ function HistoryPage({ onReplay }) {
       <HourlyHeatmap onSelectTime={select} />
       <CalendarHeatmap onSelectTime={select} />
       <TrendChart />
-      <AltHeatmap />
-      <RangeHeatmap />
+      <DistributionChart kind="altitude" />
+      <DistributionChart kind="range" />
     </main>
   )
 }

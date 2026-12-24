@@ -15,14 +15,7 @@
   margin-bottom: 0.75rem;
 }
 
-.heading {
-  font-size: 0.75rem;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 500;
-  padding-top: 2px;
-}
+.heading { margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--text-soft); }
 
 .controls {
   display: flex;
@@ -46,7 +39,7 @@
 
 .sep { width: 1px; height: 16px; background: #21262d; margin: 0 2px; }
 
-.searchGroup { display: flex; align-items: center; }
+.key { margin: 0.6rem 0 0 2.8rem; }
 
 .searchInput {
   background: var(--bg);
