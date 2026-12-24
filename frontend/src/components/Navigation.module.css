@@ -49,7 +49,7 @@
 @media (max-width: 900px) {
   .groups button { padding-inline: .4rem; }
 }
-@media (max-width: 760px) {
+@media (max-width: 860px) {
   .groups { order: 3; width: 100%; gap: 0; }
   .groups button { flex: 1 0 auto; padding: .55rem .15rem; font-size: .76rem; }
   .views { margin-top: -.25rem; }
