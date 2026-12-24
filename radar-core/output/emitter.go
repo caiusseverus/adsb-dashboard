@@ -4,7 +4,6 @@ package output
 import (
 	"log/slog"
 	"net"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -47,7 +46,6 @@ type Writer struct {
 	mu           sync.Mutex
 	cond         *sync.Cond
 	conn         net.Conn
-	ipcDebug     bool
 	closed       bool
 	observer     MetricsObserver
 	highQueue    itemQueue
@@ -227,7 +225,6 @@ type sampleWindow struct {
 
 func NewWriter() *Writer {
 	w := &Writer{
-		ipcDebug:    envDebugEnabled("RADAR_CORE_IPC_DEBUG"),
 		highQueue:   newItemQueue(highQueueCap),
 		normalQueue: newItemQueue(normalQueueCap),
 		lowQueue:    newItemQueue(lowQueueCap),
@@ -284,7 +281,6 @@ func (w *Writer) Close() {
 	var burstToFlush *queuedItem
 	conn := w.conn
 	observer := w.observer
-	ipcDebug := w.ipcDebug
 	if w.burstPending != nil && conn != nil && !w.hasQueuedItemLocked() {
 		burstToFlush = w.burstPending
 		w.burstPending = nil
@@ -298,7 +294,7 @@ func (w *Writer) Close() {
 	w.mu.Unlock()
 	w.cond.Broadcast()
 	if burstToFlush != nil {
-		if err := w.writeItem(conn, burstToFlush, observer, ipcDebug); err != nil {
+		if err := w.writeItem(conn, burstToFlush, observer); err != nil {
 			slog.Warn("output: close flush failed", "label", burstToFlush.label, "err", err)
 		}
 	}
@@ -663,13 +659,12 @@ func (w *Writer) run() {
 		item := w.popNextLocked()
 		w.recordStartedLocked(item)
 		observer := w.observer
-		ipcDebug := w.ipcDebug
 		w.mu.Unlock()
 
 		if item == nil || conn == nil {
 			continue
 		}
-		if err := w.writeItem(conn, item, observer, ipcDebug); err != nil {
+		if err := w.writeItem(conn, item, observer); err != nil {
 			slog.Warn("output: write failed", "label", item.label, "err", err)
 			w.mu.Lock()
 			if w.conn == conn {
@@ -681,7 +676,7 @@ func (w *Writer) run() {
 	}
 }
 
-func (w *Writer) writeItem(conn net.Conn, item *queuedItem, observer MetricsObserver, ipcDebug bool) error {
+func (w *Writer) writeItem(conn net.Conn, item *queuedItem, observer MetricsObserver) error {
 	msgs := item.messages()
 	blockedMS := float64(time.Since(item.enqueuedAt)) / float64(time.Millisecond)
 	for _, msg := range msgs {
@@ -694,14 +689,6 @@ func (w *Writer) writeItem(conn net.Conn, item *queuedItem, observer MetricsObse
 			continue
 		}
 		frameLen := len(payload) + 4
-		if ipcDebug {
-			slog.Debug(
-				"output: write frame",
-				"type", item.label,
-				"payload_len", len(payload),
-				"frame_len", frameLen,
-			)
-		}
 		tWrite := time.Now()
 		if err := protocol.WriteFrame(conn, payload); err != nil {
 			return err
@@ -1228,11 +1215,6 @@ func percentile(values []float64, p float64) float64 {
 		idx = len(values) - 1
 	}
 	return values[idx]
-}
-
-func envDebugEnabled(key string) bool {
-	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
-	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 func messageTypeLabel(msg interface{}) string {

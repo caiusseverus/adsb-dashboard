@@ -36,7 +36,7 @@ MOCK = {
 }
 
 MOCK_ROUTE = ("EGKK", "London Gatwick", "EDDF", "Frankfurt Airport")
-DEFAULT_API_BASE = os.environ.get("CAST_PREVIEW_API_BASE", "http://localhost:8000")
+DEFAULT_API_BASE = "http://localhost:8000"
 
 
 def fetch_live_aircraft(api_base: str, icao: str) -> dict:

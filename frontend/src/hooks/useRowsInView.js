@@ -16,7 +16,8 @@ export function useRowsInView(total, layout) {
   useEffect(() => {
     const wrap = wrapRef.current
     function measure() {
-      const rows = bodyRef.current.rows
+      const rows = bodyRef.current?.rows
+      if (!rows) return
       const last = rows[drawnRef.current - 1]
       if (!last) return
       const rowHeight = (last.getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top) / drawnRef.current

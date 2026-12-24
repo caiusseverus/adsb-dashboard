@@ -525,7 +525,7 @@ def _compute_ranges_horizon(receiver_lat: float, receiver_lon: float) -> dict:
     """
     import json
     alt_ft = config.RECEIVER_ALT_FT
-    if alt_ft == 0 and "RECEIVER_ALT_FT" not in os.environ:
+    if not config.RECEIVER_ALT_SET:
         alt_ft = None  # No configured altitude. Use the SRTM site elevation.
     cache = _ranges_cache_path(receiver_lat, receiver_lon, alt_ft)
     if cache.exists():

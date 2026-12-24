@@ -1,56 +1,19 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
 import { describeUnavailable } from '../utils/localise'
 import styles from './SettingsPage.module.css'
+import { Message, NotLoaded, failed, useSettings, useUnsaved } from '../components/settingsParts'
 import { fmtBytes, fmtDate, fmtDateTime } from '../utils/format'
 import { requestJson } from '../utils/serverError'
 import { readIcao, readLimit, readWhole } from '../utils/settingsInput'
 import { confirmAction } from '../utils/confirm'
 import { haversineNm } from '../utils/geo'
 import { parsePosition } from '../utils/radarList'
-import { askBeforeLeaving } from '../utils/address'
 import DataTable from '../components/DataTable'
+import ServerSettings from '../components/ServerSettings'
+import UpdatesSection from '../components/UpdatesSection'
+import { ALERT_FIELDS, MLAT_FIELDS, MORE_GROUPS, RECEIVER_FIELDS } from '../utils/serverSettings'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-
-// Reads settings from the server. data stays null until they are known, so that a form
-// never shows defaults as if they were saved.
-function useSettings(path) {
-  const [data, setData] = useState(null)
-  const [error, setError] = useState(null)
-  const load = useCallback(async () => {
-    setError(null)
-    try {
-      const fresh = await requestJson(API_BASE + path)
-      setData(fresh)
-      return fresh
-    } catch (e) {
-      setError(e.message)
-      return null
-    }
-  }, [path])
-  useEffect(() => { load() }, [load])
-  return { data, setData, error, load }
-}
-
-function NotLoaded({ what, error, retry }) {
-  if (!error) return <div className={styles.empty}>Loading…</div>
-  return (
-    <div className={styles.msgErr} role="alert">
-      Could not load {what}: {error}. <button onClick={retry}>Retry</button>
-    </div>
-  )
-}
-
-function Message({ msg }) {
-  return msg && <span className={msg.ok ? styles.msgOk : styles.msgErr} role={msg.ok ? 'status' : 'alert'}>{msg.text}</span>
-}
-
-const failed = (e, what = 'Not saved') => ({ ok: false, text: `${what}: ${e.message}` })
-
-// While a form holds unsaved edits, leaving the page asks first.
-function useUnsaved(unsaved, what) {
-  useEffect(() => unsaved ? askBeforeLeaving(`Discard the unsaved ${what}?`) : undefined, [unsaved, what])
-}
 
 // A range with its own Save button, there while the text differs from what is saved.
 function RangeField({ label, value, onSave, disabled }) {
@@ -166,16 +129,14 @@ function Channels({ channels }) {
       </div>
       {!any && (
         <p className={styles.warning} role="status">
-          <strong>No alerts are sent.</strong> Neither ntfy nor email is set up. Set <code>NTFY_URL</code> or{' '}
-          <code>NOTIFY_EMAIL_TO</code> in the server’s <code>backend/.env</code>, or in <code>docker-compose.yml</code> with
-          Docker, then restart the dashboard.
+          <strong>No alerts are sent.</strong> Set up ntfy or email below.
         </p>
       )}
     </>
   )
 }
 
-function AlertsSection() {
+function AlertsSection({ server }) {
   const { data: prefs, setData, error, load } = useSettings('/api/notify/prefs')
   const save = async (key, value) => {
     await requestJson(`${API_BASE}/api/notify/prefs`, 'POST', { key, value })
@@ -195,6 +156,10 @@ function AlertsSection() {
             <TriggerRow key={prefKey} label={label} prefKey={prefKey} rangeKey={rangeKey} prefs={prefs} save={save} />
           ))}
         </div>
+        <details>
+          <summary>Where alerts are sent</summary>
+          <ServerSettings server={server} fields={ALERT_FIELDS} onSaved={load} />
+        </details>
       </>}
     </section>
   )
@@ -786,16 +751,42 @@ function ReceiverSection({ onChange }) {
   )
 }
 
-export default function SettingsPage({ onLocalise, onReceiver }) {
+function Card({ title, hint, children }) {
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}><h2 className={styles.cardTitle}>{title}</h2></div>
+      {hint && <p className={styles.hint}>{hint}</p>}
+      {children}
+    </section>
+  )
+}
+
+export default function SettingsPage({ onLocalise, onReceiver, onSettings }) {
+  const server = useSettings('/api/settings')
   return (
     <main className={styles.main}>
+      <Card title="Receiver" hint="Where messages come from: readsb, dump1090-fa or another program with a Beast output.">
+        <ServerSettings server={server} fields={RECEIVER_FIELDS} onSaved={onSettings} test />
+      </Card>
       <ReceiverSection onChange={onReceiver} />
-      <AlertsSection />
+      <Card title="MLAT sources" hint="Name@host:port for each source, with commas between them.">
+        <ServerSettings server={server} fields={MLAT_FIELDS} />
+      </Card>
+      <AlertsSection server={server} />
       <WatchlistSection />
       <CastSection />
       <LocationSection onChange={onLocalise} />
       <BackupSection />
       <MergeSection />
+      <Card title="More settings">
+        {MORE_GROUPS.map(({ title, fields }) => (
+          <details key={title}>
+            <summary>{title}</summary>
+            <ServerSettings server={server} fields={fields} onSaved={onSettings} />
+          </details>
+        ))}
+      </Card>
+      <UpdatesSection />
     </main>
   )
 }

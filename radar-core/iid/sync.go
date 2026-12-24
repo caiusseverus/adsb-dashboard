@@ -1,11 +1,8 @@
 package iid
 
 import (
-	"log/slog"
 	"math"
-	"os"
 	"sort"
-	"strconv"
 	"time"
 
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
@@ -243,10 +240,6 @@ type SyncState struct {
 	residualHistory                               []residualObservation
 	residualFitEpochUS                            float64
 	residualFitPeriodS                            float64
-	lastShadowFitUnix                             float64
-	shadowPhaseObservations                       []residualObservation
-	shadowPhaseNext                               int
-	shadowRate                                    shadowRateConsensus
 	residualPerICAO                               map[uint32]int
 	residualCountFrequency                        [refinementPerICAOCap + 2]int
 	residualHardInlierCount                       int
@@ -865,18 +858,6 @@ func (s *SyncState) candidateStableStepThresholdLocked() float64 {
 func (s *SyncState) updateCandidateStabilityLocked(step float64) {
 	s.CandidateStableDeltaLastStepS = step
 	threshold := s.candidateStableStepThresholdLocked()
-	if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID {
-		previousStreak := s.CandidateStableDeltaStepStreak
-		defer func() {
-			slog.Info("radar candidate stability",
-				"iid", s.IID, "epoch_attempt", s.UpdateEpochAttempts,
-				"step_s", step, "threshold_s", threshold, "candidate_delta_s", s.CandidateDeltaS,
-				"previous_streak", previousStreak, "streak", s.CandidateStableDeltaStepStreak,
-				"fit_epoch", s.FitEpochID, "fit_aircraft", s.FitICAOCount,
-				"fit_observations", s.FitObservationCount, "slope_deg_per_s", s.ResidualSlopeDegPerS,
-				"reference_icao", s.LastUpdateEpochRefICAO)
-		}()
-	}
 	if threshold <= 0 {
 		s.CandidateStableDeltaStepStreak = 0
 		s.CandidateStableDeltaWindowPass = false
@@ -1879,46 +1860,12 @@ func (s *SyncState) setPhaseOffsetBlendDiagnostics(existingAtNewEpoch, candidate
 	s.LastUpdateEpochPreviousFitEpochPhaseOffsetDeg = wrap360(s.fitEpochPhaseOffsetDeg)
 }
 
-var syncTraceIID, syncTraceIIDError = strconv.ParseUint(os.Getenv("RADAR_CORE_SYNC_TRACE_IID"), 10, 8)
-
 func (s *SyncState) UpdateEpoch(newEpochUS, newOffsetDeg, periodS, quality float64, nAircraft int, refPosAgeS float64, refICAOOpt ...uint32) (accepted bool) {
 	refICAO := uint32(0)
 	if len(refICAOOpt) > 0 {
 		refICAO = refICAOOpt[0]
 	}
 	s.UpdateEpochAttempts++
-	if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID {
-		previousDelta := s.CandidateDeltaS
-		previousEpoch := s.FitEpochID
-		previousReference := s.LastUpdateEpochRefICAO
-		defer func() {
-			slog.Info("radar sync update",
-				"iid", s.IID, "attempt", s.UpdateEpochAttempts, "epoch_us", newEpochUS,
-				"accepted", accepted, "state", s.RefinedState, "state_reason", s.RefinedStateReason,
-				"base_period_s", periodS, "candidate_delta_s", s.CandidateDeltaS,
-				"candidate_change_s", s.CandidateDeltaS-previousDelta,
-				"stability_step_s", s.CandidateStableDeltaLastStepS,
-				"stability_threshold_s", s.candidateStableStepThresholdLocked(),
-				"stability_streak", s.CandidateStableDeltaStepStreak,
-				"fit_aircraft", s.FitICAOCount, "fit_observations", s.FitObservationCount,
-				"input_aircraft", nAircraft, "reference_icao", refICAO,
-				"previous_reference_icao", previousReference, "reference_age_s", refPosAgeS,
-				"fit_epoch", s.FitEpochID, "previous_fit_epoch", previousEpoch,
-				"fit_reset_reason", s.FitEpochResetReason,
-				"residual_deg", s.LastUpdateEpochWrappedResidualDeg,
-				"slope_deg_per_s", s.ResidualSlopeDegPerS, "quality", s.SyncQuality,
-				"strict_pass", s.LastUpdateEpochStrictGatePass,
-				"reject_reason", s.LastUpdateEpochRejectReason, "holdover_reason", s.HoldoverReason,
-				"verification_blocker", s.CandidateVerificationBlockedReason,
-				"df11_state", s.DF11VerificationState, "df11_reason", s.DF11VerificationReason,
-				"df11_matches", s.DF11VerificationSampleCount,
-				"df11_base_score", s.DF11VerificationBaseAlignmentScore,
-				"df11_candidate_score", s.DF11VerificationCandidateAlignmentScore,
-				"verification_period_s", s.verificationCandidatePeriodS,
-				"verification_comparison_period_s", s.verificationComparisonPeriodS)
-		}()
-		s.logShadowAircraftFit(newEpochUS, newOffsetDeg, refICAO)
-	}
 	s.LastUpdateEpochNAircraft = nAircraft
 	s.LastUpdateEpochRefPosAgeS = refPosAgeS
 	s.LastUpdateEpochRefICAO = refICAO
@@ -2487,9 +2434,6 @@ func (s *SyncState) AddRefinementResidualObservation(
 		s.LastFitObservationRejectReason = "stale_ref_position"
 		s.ObservationDropCountsByReason["stale_ref_position"] = s.ObservationDropCountsByReason["stale_ref_position"] + 1
 		return
-	}
-	if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID && icao != 0 {
-		s.recordShadowPhase(epochUS, residualDeg+predictedDeg, icao)
 	}
 	absResidual := math.Abs(residualDeg)
 	if absResidual > residualRejectDeg {

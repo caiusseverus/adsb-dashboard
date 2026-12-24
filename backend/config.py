@@ -1,13 +1,45 @@
+"""The values the program runs with.
+
+Settings a user may change have only their default here: settings_store.py puts the saved value in
+its place at start and on each change. The others are read from the environment, and from the
+environment file, and are listed in docs/advanced-settings.md.
+"""
+import logging
 import os
 from pathlib import Path
 from typing import Optional
 from dotenv import load_dotenv
 
-load_dotenv()
+# The package's service names its file; a source checkout has backend/.env.
+ENV_FILE = Path(os.getenv("ADSB_ENV_FILE") or Path(__file__).parent / ".env")
+load_dotenv(ENV_FILE)
 
-BEAST_HOST: str = os.getenv("BEAST_HOST", "localhost")
-BEAST_PORT: int = int(os.getenv("BEAST_PORT", "30005"))
-AIRCRAFT_TIMEOUT: int = int(os.getenv("AIRCRAFT_TIMEOUT", "60"))
+# Environment settings whose value could not be used, so the default was.
+ENV_INVALID: list[str] = []
+
+
+def _env(name: str, default, read=str):
+    """An environment setting. A value that cannot be read must not stop the dashboard."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return read(raw)
+    except ValueError:
+        ENV_INVALID.append(name)
+        logging.getLogger(__name__).warning("%s is not valid in the environment; using %r", name, default)
+        return default
+
+
+def host_port() -> int:
+    """The port the dashboard answers on; a wrong value must not stop it."""
+    raw = os.getenv("HOST_PORT", "").strip()
+    return int(raw) if raw.isdecimal() and 0 < int(raw) < 65536 else 8000
+
+
+BEAST_HOST: str = "localhost"
+BEAST_PORT: int = 30005
+AIRCRAFT_TIMEOUT: int = 60
 
 
 def _parse_mlat_servers(val: str, default_host: str) -> list[tuple[str, str, int]]:
@@ -36,29 +68,18 @@ def _parse_mlat_servers(val: str, default_host: str) -> list[tuple[str, str, int
                 host = default_host
             servers.append((name.strip(), host.strip(), int(port_str.strip())))
         except (ValueError, AttributeError):
-            import logging
             logging.getLogger(__name__).warning(
                 "MLAT_SERVERS: skipping malformed entry %d %r", i, entry
             )
     return servers
 
 
-_mlat_servers_raw = os.getenv("MLAT_SERVERS", "")
-# Backward-compat: honour legacy MLAT_HOST / MLAT_PORT if MLAT_SERVERS not set
-if not _mlat_servers_raw:
-    _legacy_host = os.getenv("MLAT_HOST", "")
-    _legacy_port = os.getenv("MLAT_PORT", "30105")
-    if _legacy_host:
-        _mlat_servers_raw = f"mlat@{_legacy_host}:{_legacy_port}"
+MLAT_SERVERS: list[tuple[str, str, int]] = []
 
-MLAT_SERVERS: list[tuple[str, str, int]] = _parse_mlat_servers(
-    _mlat_servers_raw, default_host=os.getenv("BEAST_HOST", "localhost")
-)
+RECEIVER_LAT: Optional[float] = None
+RECEIVER_LON: Optional[float] = None
 
-_rlat = os.getenv("RECEIVER_LAT")
-_rlon = os.getenv("RECEIVER_LON")
-RECEIVER_LAT: Optional[float] = float(_rlat) if _rlat else None
-RECEIVER_LON: Optional[float] = float(_rlon) if _rlon else None
+
 def _parse_alt_ft(val: str) -> float:
     """Parse altitude: '32m' → feet, '106ft' → feet, bare number → feet."""
     v = val.strip().lower()
@@ -68,7 +89,8 @@ def _parse_alt_ft(val: str) -> float:
         return float(v[:-2])
     return float(v)
 
-RECEIVER_ALT_FT: float = _parse_alt_ft(os.getenv("RECEIVER_ALT_FT", "0"))
+RECEIVER_ALT_FT: float = 0.0
+RECEIVER_ALT_SET: bool = False  # without one, the ground height at the receiver is used
 
 # DEBUG_ENRICHMENT: 0=off, 1=all (enrichment + ACAS), 2=ACAS only
 # Accepts integer (0/1/2) or boolean-style string (true/false)
@@ -78,33 +100,43 @@ def _parse_debug_level(val: str) -> int:
     if val.lower() in ("false", "no", ""):
         return 0
     return int(val)
-DEBUG_ENRICHMENT: int = _parse_debug_level(os.getenv("DEBUG_ENRICHMENT", "0"))
+DEBUG_ENRICHMENT: int = _env("DEBUG_ENRICHMENT", 0, _parse_debug_level)
 
-HOME_COUNTRY: str = os.getenv("HOME_COUNTRY", "")
-RARE_THRESHOLD: int = int(os.getenv("RARE_THRESHOLD", "5"))
+HOME_COUNTRY: str = ""
+RARE_THRESHOLD: int = 5
 # Minimum messages before an aircraft is written to the registry.
 # With the ICAO filter enabled, this is a secondary persistence gate —
 # mainly guards against very brief sightings (e.g. a single reflected DF17).
 # Set to 0 to disable filtering. ADSBex/hexdb hit bypasses this check.
-GHOST_FILTER_MSGS: int = int(os.getenv("GHOST_FILTER_MSGS", "2"))
-EVENT_RETENTION_DAYS: int = max(1, int(os.getenv("EVENT_RETENTION_DAYS", "365")))
-MINUTE_STATS_RETENTION_DAYS: int = int(os.getenv("MINUTE_STATS_RETENTION_DAYS", "30"))
+GHOST_FILTER_MSGS: int = 2
+EVENT_RETENTION_DAYS: int = 365
+MINUTE_STATS_RETENTION_DAYS: int = 30
 # How many days to keep the per-day list of aircraft seen. It feeds the calendar
 # categories (new, military, notable) and the receiver history position totals.
 # Never shorter than MINUTE_STATS_RETENTION_DAYS.
-DAILY_AIRCRAFT_SEEN_RETENTION_DAYS: int = max(
-    int(os.getenv("DAILY_AIRCRAFT_SEEN_RETENTION_DAYS", "365")),
-    MINUTE_STATS_RETENTION_DAYS,
-)
+DAILY_AIRCRAFT_SEEN_RETENTION_DAYS: int = 365
 
-DATA_DIR = Path(__file__).parent / "data"
-DATA_DIR.mkdir(exist_ok=True)
+DATA_DIR = _env("ADSB_DATA_DIR", Path(__file__).parent / "data", Path)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+# Airports and coastline that come with a release. A source checkout has them in DATA_DIR.
+STATIC_DATA_DIR = Path(__file__).resolve().parents[1] / "static_data"
 
-DB_PATH: Path = Path(os.getenv("DB_PATH", str(DATA_DIR / "adsb.db")))
+DB_PATH: Path = _env("DB_PATH", DATA_DIR / "adsb.db", Path)
 
-_backup_raw = os.getenv("BACKUP_PATH", "")
-BACKUP_PATH: Optional[Path] = Path(_backup_raw) if _backup_raw else None
-BACKUP_RETAIN: int = int(os.getenv("BACKUP_RETAIN", "7"))
+
+def static_data(name: str) -> Path:
+    shipped = STATIC_DATA_DIR / name
+    return shipped if shipped.exists() else DATA_DIR / name
+
+
+# How this copy was installed: "package" or "docker", else a source checkout. Both restart the
+# program when it stops. Set by the service file and the image, not by users.
+INSTALLED_AS: str = os.getenv("ADSB_INSTALLED_AS", "")
+# Where updates are asked for (request/) and reported (status/). Unset where there is no updater.
+UPDATE_DIR: Optional[Path] = _env("ADSB_UPDATE_DIR", None, Path)
+
+BACKUP_PATH: Optional[Path] = None
+BACKUP_RETAIN: int = 7
 
 # Allowed CORS origins. Defaults to the Vite dev server only; not needed in
 # production because the frontend is served from the same origin as the backend.
@@ -114,14 +146,14 @@ CORS_ORIGINS: list[str] = [o.strip() for o in _cors_raw.split(",") if o.strip()]
 # ---------------------------------------------------------------------------
 # Notifications (ntfy.sh and/or SMTP email)
 # ---------------------------------------------------------------------------
-NTFY_URL: str = os.getenv("NTFY_URL", "")          # e.g. https://ntfy.sh/my-topic
+NTFY_URL: str = ""          # e.g. https://ntfy.sh/my-topic
 
-NOTIFY_EMAIL_TO:   str = os.getenv("NOTIFY_EMAIL_TO",   "")
-NOTIFY_EMAIL_FROM: str = os.getenv("NOTIFY_EMAIL_FROM", "")
-NOTIFY_SMTP_HOST:  str = os.getenv("NOTIFY_SMTP_HOST",  "localhost")
-NOTIFY_SMTP_PORT:  int = int(os.getenv("NOTIFY_SMTP_PORT", "587"))
-NOTIFY_SMTP_USER:  str = os.getenv("NOTIFY_SMTP_USER",  "")
-NOTIFY_SMTP_PASS:  str = os.getenv("NOTIFY_SMTP_PASS",  "")
+NOTIFY_EMAIL_TO:   str = ""
+NOTIFY_EMAIL_FROM: str = ""
+NOTIFY_SMTP_HOST:  str = "localhost"
+NOTIFY_SMTP_PORT:  int = 587
+NOTIFY_SMTP_USER:  str = ""
+NOTIFY_SMTP_PASS:  str = ""
 
 # Trigger switches — defaults: emergency on, everything else off
 def _bool(key: str, default: bool) -> bool:
@@ -130,10 +162,10 @@ def _bool(key: str, default: bool) -> bool:
         return default
     return v.lower() not in ("0", "false", "no")
 
-NOTIFY_EMERGENCY:    bool = _bool("NOTIFY_EMERGENCY",    True)
-NOTIFY_ACAS:         bool = _bool("NOTIFY_ACAS",         False)
-NOTIFY_MILITARY:     bool = _bool("NOTIFY_MILITARY",     False)
-NOTIFY_INTERESTING:  bool = _bool("NOTIFY_INTERESTING",  False)
+NOTIFY_EMERGENCY:    bool = True
+NOTIFY_ACAS:         bool = False
+NOTIFY_MILITARY:     bool = False
+NOTIFY_INTERESTING:  bool = False
 
 DEBUG_LOG: bool = _bool("DEBUG_LOG", False)  # set true to enable verbose logging
 # Developer tools: their routes, the API docs and their panels in the UI. A server setting, not one
@@ -150,32 +182,30 @@ SQLITE_SYNCHRONOUS: str = os.getenv("SQLITE_SYNCHRONOUS", "NORMAL")
 # How often to run the full-table rarity recalculation (seconds).
 # The rare flag changes only when a new type appears; daily is more than enough.
 # Default: 6 hours (21600 s). Set to 3600 for hourly, 86400 for daily.
-RARITY_RECALC_SECONDS: float = float(os.getenv("RARITY_RECALC_SECONDS", "21600"))
+RARITY_RECALC_SECONDS: float = _env("RARITY_RECALC_SECONDS", 21600, float)
 
 # MLAT position quality and fusion mode.
 # none         — Phase A: last-write-wins, no position change (default, safe)
 # spike_filter — reject fixes whose implied groundspeed exceeds threshold
 # weighted     — ECEF weighted centroid of recent fixes from all active sources
-MLAT_FUSION: str = os.getenv("MLAT_FUSION", "none").lower()
+MLAT_FUSION: str = "none"
 
-# ADS-B / coverage quality gates
-# Additional range cap for first local-CPR positions (before global pairing).
-ADSB_LOCAL_ENTRY_MAX_RANGE_NM: float = float(os.getenv("ADSB_LOCAL_ENTRY_MAX_RANGE_NM", "300"))
-# Maximum implied groundspeed for position-to-position plausibility checks.
-ADSB_MAX_IMPLIED_SPEED_KT: float = float(os.getenv("ADSB_MAX_IMPLIED_SPEED_KT", "750"))
 # Freshness gates used when persisting coverage altitude values.
-POS_FRESH_S: float = float(os.getenv("POS_FRESH_S", "15"))
-ALT_FRESH_S: float = float(os.getenv("ALT_FRESH_S", "20"))
+POS_FRESH_S: float = _env("POS_FRESH_S", 15, float)
+ALT_FRESH_S: float = _env("ALT_FRESH_S", 20, float)
 
 # How often to flush buffered aircraft_registry upserts to disk (seconds).
 # Buffers write_minute()'s per-aircraft upserts so SD writes happen at most
 # once per interval rather than once per minute per aircraft.
-REGISTRY_FLUSH_SECONDS: float = float(os.getenv("REGISTRY_FLUSH_SECONDS", "300"))
+REGISTRY_FLUSH_SECONDS: float = _env("REGISTRY_FLUSH_SECONDS", 300, float)
 
 # readsb aircraft JSON source for position QA checker.
 READSB_AIRCRAFT_JSON_PATH: str = os.getenv("READSB_AIRCRAFT_JSON_PATH", "/run/readsb/aircraft.json")
-READSB_AIRCRAFT_JSON_URL: str = os.getenv(
-    "READSB_AIRCRAFT_JSON_URL", f"http://{BEAST_HOST}/tar1090/data/aircraft.json")
+_AIRCRAFT_JSON_URL: str = os.getenv("READSB_AIRCRAFT_JSON_URL", "")
+
+
+def aircraft_json_url() -> str:
+    return _AIRCRAFT_JSON_URL or f"http://{BEAST_HOST}/tar1090/data/aircraft.json"
 
 # ---------------------------------------------------------------------------
 # Ingest mode (Phase 3)
@@ -183,41 +213,40 @@ READSB_AIRCRAFT_JSON_URL: str = os.getenv(
 # beast   — decode raw Beast TCP stream (current behaviour, default)
 # readsb  — poll readsb JSON files; no Beast connection
 # hybrid  — readsb JSON for positions + Beast/MLAT for ACAS/raw DF counts
-INGEST_MODE: str = os.getenv("INGEST_MODE", "beast").lower()
+INGEST_MODE: str = "beast"
 # Supplement primary Beast input with local SDR health files when available.
-READSB_STATS_ENABLED: bool = _bool("READSB_STATS_ENABLED", INGEST_MODE in {"readsb", "hybrid"})
+READSB_STATS_ENABLED: bool = False
 # Directory written by readsb (aircraft.json, stats.json, receiver.json).
-READSB_JSON_DIR: str = os.getenv("READSB_JSON_DIR", "/run/readsb")
+READSB_JSON_DIR: str = "/run/readsb"
 # Path to airspy_adsb stats.json — optional, only present on Airspy SDR installs.
-AIRSPY_STATS_PATH: str = os.getenv("AIRSPY_STATS_PATH", "/run/airspy_adsb/stats.json")
+AIRSPY_STATS_PATH: str = "/run/airspy_adsb/stats.json"
 # How often to poll aircraft.json (seconds); should match readsb's --write-json interval.
-READSB_POLL_INTERVAL_S: float = float(os.getenv("READSB_POLL_INTERVAL_S", "1.0"))
+READSB_POLL_INTERVAL_S: float = _env("READSB_POLL_INTERVAL_S", 1.0, float)
 
 # Maximum range (nm) from the receiver for accepted ADS-B positions.
 # Mirrors readsb's receiver_range config; 300 nm is a typical ADS-B horizon.
-MAX_RANGE_NM: float = float(os.getenv("MAX_RANGE_NM", "300"))
+MAX_RANGE_NM: float = 300.0
 
 # ---------------------------------------------------------------------------
 # Hi-res timelapse buffer
 # ---------------------------------------------------------------------------
 # How long to retain in-memory position samples.  12 h is the default
 # (down from the original 24 h) to halve worst-case RAM usage.
-HIRES_MAX_AGE_S: int = int(os.getenv("HIRES_MAX_AGE_S", "43200"))
+HIRES_MAX_AGE_S: int = 43200
 # Hard cap on total points across all ICAOs.  When hit, the oldest
 # points are dropped to make room for new ones.  500 k points ≈ 100–200 MB Python RSS
 # depending on GC pressure; reduce if running on a constrained device.
 # Set to 0 or leave unset to disable the cap and rely solely on age-based eviction.
-_hmp = os.getenv("HIRES_MAX_POINTS", "")
-HIRES_MAX_POINTS: int | None = int(_hmp) if _hmp.strip() and int(_hmp) > 0 else None
+HIRES_MAX_POINTS: int | None = None
 
 # Per-client WebSocket send timeout.  Clients that can't accept a payload
 # within this window are disconnected — prevents one stalled browser from
 # blocking the broadcast to all other clients.
-WS_SEND_TIMEOUT_S: float = float(os.getenv("WS_SEND_TIMEOUT_S", "2.0"))
+WS_SEND_TIMEOUT_S: float = _env("WS_SEND_TIMEOUT_S", 2.0, float)
 
 # How often to push a snapshot to WebSocket clients (seconds).
 # Default 1.0 s.  Pi deployments can set 1.5 or 2.0 to halve broadcast CPU.
-PUSH_INTERVAL_S: float = float(os.getenv("PUSH_INTERVAL_S", "1.0"))
+PUSH_INTERVAL_S: float = _env("PUSH_INTERVAL_S", 1.0, float)
 
 # Force snapshot mode for broadcast, overriding the memory-policy auto-detection.
 # Valid values: full, reduced, thin.  Leave empty to use auto-detection (default).
@@ -228,32 +257,20 @@ SNAPSHOT_MODE_OVERRIDE: str = os.getenv("SNAPSHOT_MODE_OVERRIDE", "").lower()
 # Higher values reduce queue/GIL overhead at the cost of longer per-batch
 # latency. Set to 1 to restore near single-message behaviour when adaptive
 # growth is also disabled.
-DECODE_BATCH_SIZE: int = int(os.getenv("DECODE_BATCH_SIZE", "16"))
-DECODE_BATCH_SIZE_MAX: int = int(os.getenv("DECODE_BATCH_SIZE_MAX", "128"))
-DECODE_BATCH_BACKLOG_THRESHOLD: int = int(os.getenv("DECODE_BATCH_BACKLOG_THRESHOLD", "64"))
-RADAR_IID_WS_REBUILD_INTERVAL_S: float = float(os.getenv("RADAR_IID_WS_REBUILD_INTERVAL_S", "5.0"))
+DECODE_BATCH_SIZE: int = _env("DECODE_BATCH_SIZE", 16, int)
+DECODE_BATCH_SIZE_MAX: int = _env("DECODE_BATCH_SIZE_MAX", 128, int)
+DECODE_BATCH_BACKLOG_THRESHOLD: int = _env("DECODE_BATCH_BACKLOG_THRESHOLD", 64, int)
+RADAR_IID_WS_REBUILD_INTERVAL_S: float = _env("RADAR_IID_WS_REBUILD_INTERVAL_S", 5.0, float)
 
-# Chart-history payload budgets — limit the number of residual points returned
-# per chart-history response.  When stored history exceeds the budget, points
-# are deterministically decimated (class-balanced where possible) before
-# serialisation.  Tune downward on Pi deployments to reduce serialisation cost.
-CHART_MAX_BURST_RESIDUAL_POINTS: int = int(os.getenv("CHART_MAX_BURST_RESIDUAL_POINTS", "2000"))
-CHART_MAX_DF11_RESIDUAL_POINTS: int = int(os.getenv("CHART_MAX_DF11_RESIDUAL_POINTS", "1000"))
-CHART_HISTORY_CACHE_TTL_S: float = float(os.getenv("CHART_HISTORY_CACHE_TTL_S", "2.0"))
 # How many events the timing WebSocket may send per cycle.  When the raw
 # event count exceeds this limit, events are downsampled before serialisation.
-TIMING_WS_MAX_SENT_EVENTS: int = int(os.getenv("TIMING_WS_MAX_SENT_EVENTS", "1000"))
+TIMING_WS_MAX_SENT_EVENTS: int = _env("TIMING_WS_MAX_SENT_EVENTS", 1000, int)
 
 # Enable radar diagnostics endpoints and hot-path debug instrumentation.
 # When False (default): flash events, burst sync timeline, and other
 # diagnostics-only structures are not populated, saving CPU and memory.
 # Set to True (or "1") on development/server deployments for full diagnostics.
 RADAR_DIAGNOSTICS: bool = _bool("RADAR_DIAGNOSTICS", False)
-
-# Extra worker diagnostics, all off by default; each also turns on FRAME_READY output (below).
-RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", False)
-RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
-RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
 
 # The worker's observations for aircraft location, whose switch is in Settings.
 # Left empty, the socket goes beside the worker's own (below).
@@ -263,31 +280,24 @@ LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip
 # When the median queue depth over a 6-cycle window exceeds a threshold the
 # snapshot mode escalates (same levels as memory pressure: elevated/high/critical).
 # Set a threshold to 0 to disable that level.  Defaults are tuned for Pi 4.
-QUEUE_PRESSURE_ELEVATED: int = int(os.getenv("QUEUE_PRESSURE_ELEVATED", "200"))
-QUEUE_PRESSURE_HIGH:     int = int(os.getenv("QUEUE_PRESSURE_HIGH",     "1000"))
-QUEUE_PRESSURE_CRITICAL: int = int(os.getenv("QUEUE_PRESSURE_CRITICAL", "3000"))
+QUEUE_PRESSURE_ELEVATED: int = _env("QUEUE_PRESSURE_ELEVATED", 200, int)
+QUEUE_PRESSURE_HIGH:     int = _env("QUEUE_PRESSURE_HIGH", 1000, int)
+QUEUE_PRESSURE_CRITICAL: int = _env("QUEUE_PRESSURE_CRITICAL", 3000, int)
 
 # Enable adaptive memory pressure policy (reads /proc/meminfo every 10 s).
 # Set to "false" to lock the system to normal/full-retention mode regardless
 # of available RAM.  Has no effect on non-Linux hosts.
-MEMORY_POLICY_ENABLED: bool = os.getenv("MEMORY_POLICY_ENABLED", "true").lower() not in ("false", "0", "no")
+MEMORY_POLICY_ENABLED: bool = _bool("MEMORY_POLICY_ENABLED", True)
 
 # Enable SRTM terrain downloads and the terrain overlay in the 3D coverage view.
 # Set to "false" on systems with limited storage (SRTM tiles are ~25 MB each;
 # a full 400 nm radius requires up to ~350 tiles).  When disabled, the terrain
 # button is hidden in the UI and no tile downloads or grid processing occur.
-TERRAIN_ENABLED: bool = os.getenv("TERRAIN_ENABLED", "true").lower() not in ("false", "0", "no")
+TERRAIN_ENABLED: bool = True
 
 # ---------------------------------------------------------------------------
 # radar-core Go service integration
 # ---------------------------------------------------------------------------
-# RADAR_PLACE_METHOD: where a radar's fits put it, on the page and, without a pin, for the worker.
-# "all_fits" is the information-weighted centre of all its fits; "recent_fits" the median of its
-# newest 20, used until December 2026.
-RADAR_PLACE_METHOD: str = os.getenv("RADAR_PLACE_METHOD", "all_fits").strip().lower()
-if RADAR_PLACE_METHOD not in ("all_fits", "recent_fits"):
-    raise ValueError(f"RADAR_PLACE_METHOD must be all_fits or recent_fits, not {RADAR_PLACE_METHOD!r}")
-
 # RADAR_CORE_ENABLED: enable the production radar frame/localisation service.
 # radar-core is the sole live frame/FM owner; disabling it leaves radar
 # localisation unavailable rather than activating a Python fallback.
@@ -300,55 +310,26 @@ def localise_socket() -> str:
     return LOCALISE_OBSERVATION_SOCKET or os.path.join(os.path.dirname(RADAR_CORE_SOCKET), "observations.sock")
 
 
-def radar_core_frame_ready_output_enabled(
-    *,
-    radar_diagnostics: bool,
-    deep_diagnostics: bool,
-    event_history: bool,
-    residual_replay: bool,
-) -> bool:
-    return bool(
-        radar_diagnostics
-        or deep_diagnostics
-        or event_history
-        or residual_replay
-    )
-
-
 # External FRAME_READY is a diagnostic projection only. Go's internal FM worker
 # always receives frames and is the sole production owner.
-RADAR_CORE_FRAME_READY_OUTPUT_ENABLED: bool = radar_core_frame_ready_output_enabled(
-    radar_diagnostics=RADAR_DIAGNOSTICS,
-    deep_diagnostics=RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED,
-    event_history=RADAR_SYNC_EVENT_HISTORY_ENABLED,
-    residual_replay=RADAR_SYNC_RESIDUAL_REPLAY_ENABLED,
-)
+RADAR_CORE_FRAME_READY_OUTPUT_ENABLED: bool = RADAR_DIAGNOSTICS
 # RADAR_CORE_MANAGED: when true, backend launches/stops radar-core itself.
 # When false, backend waits for an externally managed radar-core at RADAR_CORE_SOCKET.
 RADAR_CORE_MANAGED: bool = _bool("RADAR_CORE_MANAGED", True)
 
 
 def _default_radar_core_binary() -> str:
-    # Preferred install location from install.sh / Docker image.
-    system_path = Path("/usr/local/bin/radar-core")
-    if system_path.exists():
-        return str(system_path)
-    # Developer fallback: local repo build output.
-    repo_path = Path(__file__).resolve().parents[1] / "radar-core" / "radar-core"
-    if repo_path.exists():
-        return str(repo_path)
-    return str(system_path)
+    # This release's own worker goes before one an earlier install left in /usr/local/bin.
+    own = Path(__file__).resolve().parents[1] / "radar-core" / "radar-core"
+    return str(own) if own.exists() else "/usr/local/bin/radar-core"
 
 
 # Path to radar-core binary used in backend-managed mode.
 RADAR_CORE_BINARY: str = os.getenv("RADAR_CORE_BINARY", _default_radar_core_binary())
 # Startup readiness timeout for backend-managed or external socket wait.
-RADAR_CORE_STARTUP_TIMEOUT_S: float = float(os.getenv("RADAR_CORE_STARTUP_TIMEOUT_S", "15.0"))
+RADAR_CORE_STARTUP_TIMEOUT_S: float = _env("RADAR_CORE_STARTUP_TIMEOUT_S", 15.0, float)
 # Client socket connect timeout and reconnect cadence.
-RADAR_CORE_CONNECT_TIMEOUT_S: float = float(os.getenv("RADAR_CORE_CONNECT_TIMEOUT_S", "5.0"))
-RADAR_CORE_RECONNECT_DELAY_S: float = float(os.getenv("RADAR_CORE_RECONNECT_DELAY_S", "2.0"))
-RADAR_CORE_REPLAY_CAPTURE_PATH: str = os.getenv("RADAR_CORE_REPLAY_CAPTURE_PATH", "").strip()
+RADAR_CORE_CONNECT_TIMEOUT_S: float = _env("RADAR_CORE_CONNECT_TIMEOUT_S", 5.0, float)
+RADAR_CORE_RECONNECT_DELAY_S: float = _env("RADAR_CORE_RECONNECT_DELAY_S", 2.0, float)
 # Extra radar-core logging (backend bridge + worker stderr/stdout forwarding).
 RADAR_CORE_DEBUG_LOG: bool = _bool("RADAR_CORE_DEBUG_LOG", False)
-RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED: bool = _bool("RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED", False)
-RADAR_CORE_PROFILE_METRICS_ENABLED: bool = _bool("RADAR_CORE_PROFILE_METRICS_ENABLED", False)

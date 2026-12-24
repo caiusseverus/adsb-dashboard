@@ -15,6 +15,8 @@ import LiveActivity from './components/LiveActivity'
 import ErrorBoundary from './components/ErrorBoundary'
 import { RequestState } from './components/RequestState'
 import SetupNotice from './components/SetupNotice'
+import VersionLink from './components/VersionLink'
+import { reloadForVersion } from './utils/pageVersion'
 import Navigation from './components/Navigation'
 import { isDebugPage, pageFor, pageTitle } from './utils/navigation'
 import { setupNotice } from './utils/setupNotice'
@@ -38,6 +40,7 @@ const SkyView            = lazy(() => import('./pages/SkyView'))
 const PositionQualityPage = lazy(() => import('./pages/PositionQualityPage'))
 const RadarPage           = lazy(() => import('./pages/RadarPage'))
 const LocalisePage        = lazy(() => import('./pages/LocalisePage'))
+const SetupPage           = lazy(() => import('./pages/SetupPage'))
 const DebugToolsPage      = lazy(() => import('./pages/DebugToolsPage'))
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -91,6 +94,9 @@ export default function App() {
   const [debugMode, setDebugMode] = useState(null)   // null until the server has said
   const [localiseOn, setLocaliseOn] = useState(false)
   const [settingsRead, setSettingsRead] = useState(false)
+  const [version, setVersion] = useState(null)
+  const [setupNeeded, setSetupNeeded] = useState(false)
+  const [setupRound, setSetupRound] = useState(0)
   const tab = pageFor(useAddressPage(), debugMode)
   const selectedIcao = icaoAddress(useAddressText('icao') ?? '') ?? null
   const selectedVisitTs = wholeNumber(useAddressText('visit') ?? '') ?? null
@@ -200,6 +206,9 @@ export default function App() {
         setDebugMode(!!config.debug)
         setLocaliseOn(!!config.localise)
         setSettingsRead(true)
+        setSetupNeeded(!!config.setup_needed)
+        setVersion({ name: config.version, release: config.release })
+        reloadForVersion(config.version)
       }
       // readsb can give the server its location a little after the start.
       if (!placed) timer = setTimeout(read, config ? 60_000 : 5_000)
@@ -209,7 +218,7 @@ export default function App() {
       controller.abort()
       clearTimeout(timer)
     }
-  }, [connected])
+  }, [connected, setupRound])
 
   useEffect(() => {
     // Every update sets the time itself. This only counts the seconds when none comes, a little
@@ -252,6 +261,12 @@ export default function App() {
     </ErrorBoundary>
   )
 
+  if (setupNeeded) return (
+    <Suspense fallback={<RequestState resource={{}} name="the page" />}>
+      <SetupPage onDone={() => { setSetupNeeded(false); setSetupRound(round => round + 1) }} />
+    </Suspense>
+  )
+
   return (
     <div className={FULL_HEIGHT.has(tab) ? styles.fullHeight : styles.layout}>
       <header ref={headerRef} className={styles.header}>
@@ -259,6 +274,7 @@ export default function App() {
           <span className={styles.titleIcon}>📡</span>
           ADS-B Dashboard
         </div>
+        <VersionLink version={version} />
         <Navigation page={tab} debug={!!debugMode} localise={localiseOn} />
         <span className={!warning ? styles.live : passing ? styles.delayed : styles.offline}>
           {replaying ? 'Replay' : warning ? '○ ' + status : '● Live'}
@@ -333,7 +349,7 @@ export default function App() {
         {tab === 'radar' && <RadarPage debugMode={!!debugMode} />}
         {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
-        {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} onReceiver={setReceiverPos} />}
+        {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} onReceiver={setReceiverPos} onSettings={() => setSetupRound(round => round + 1)} />}
       </Suspense>}
       </ErrorBoundary>
 

@@ -25,6 +25,7 @@ function storedKinds(cfg) {
 export default function StatusPage() {
   const [preparing, setPreparing] = useState(false)
   const [measure, setMeasure] = useState(false)
+  const server   = useResource(`${API_BASE}/api/settings`)
   const settings = useResource(`${API_BASE}/api/status`, { pollMs: preparing ? 5000 : 0 })
   const health   = useResource(`${API_BASE}/api/status/health`, { pollMs: 5000, timeoutMs: 15_000 })
   const backup   = useResource(`${API_BASE}/api/status/backup`, { pollMs: 60_000 })
@@ -100,7 +101,9 @@ export default function StatusPage() {
         {cfg && <div className={styles.configGrid}>
           <ConfigRow label="Messages needed before an aircraft is recorded" value={cfg.ghost_filter_msgs > 0 ? cfg.ghost_filter_msgs : 'Off'} />
           <ConfigRow label="A type is rare below" value={`${cfg.rare_threshold} aircraft`} />
+          <ConfigRow label="Version" value={cfg.built ? `${cfg.version}, built ${cfg.built.slice(0, 10)}` : cfg.version} />
         </div>}
+        <IgnoredSettings ignored={server.data?.ignored} />
       </section>
 
       <section className={styles.card}>
@@ -113,6 +116,24 @@ export default function StatusPage() {
         </div>
       </section>
     </main>
+  )
+}
+
+const IGNORED = [
+  ['moved', 'Now in Settings'],
+  ['unused', 'No longer used'],
+  ['invalid', 'Not valid'],
+  ['unknown', 'Not recognised'],
+]
+
+function IgnoredSettings({ ignored }) {
+  const lists = IGNORED.filter(([key]) => ignored?.[key]?.length)
+  if (!lists.length) return null
+  return (
+    <details>
+      <summary>Lines in the server’s environment that have no effect</summary>
+      {lists.map(([key, title]) => <p key={key} className={styles.tableNote}><strong>{title}:</strong> {ignored[key].join(', ')}</p>)}
+    </details>
   )
 }
 

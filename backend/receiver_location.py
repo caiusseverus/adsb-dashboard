@@ -1,4 +1,4 @@
-"""Where the receiver is: the place saved in Settings, or else RECEIVER_LAT and RECEIVER_LON.
+"""Where the receiver is: the place saved in Settings.
 
 Everything reads config.RECEIVER_LAT and config.RECEIVER_LON when it needs them, so a new place
 takes effect at once. What keeps a copy, the radar worker and aircraft location, is told by on_change.
@@ -30,7 +30,7 @@ class Place(BaseModel):
 
 
 def load() -> None:
-    """Use the saved place, if there is one, instead of the server's configuration."""
+    """Use the saved place, if there is one."""
     saved = stats_db.get_saved_setting(_KEY)
     if saved:
         place = Place(**json.loads(saved))

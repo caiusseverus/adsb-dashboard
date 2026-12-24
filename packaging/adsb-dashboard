@@ -1,0 +1,4 @@
+#!/bin/sh
+# The version in use is found first, so an update that replaces it does not pull it away.
+here=$(readlink -f /usr/local/lib/adsb-dashboard/current) || exit 1
+exec "$here/python/bin/python3" -I "$here/manager.py" "$@"

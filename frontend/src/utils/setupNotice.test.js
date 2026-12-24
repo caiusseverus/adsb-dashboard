@@ -11,7 +11,6 @@ test('Without a location, pages that need it are replaced and others say what is
   for (const page of ['sky', 'flow', 'coverage', 'replay']) assert.equal(setupNotice(page, settings).replacesPage, true)
   for (const page of ['live', 'map', 'receiver', 'timing', 'messagefield', 'radar', 'localise']) {
     assert.equal(setupNotice(page, settings).title, 'Receiver location not set')
-    assert.equal(setupNotice(page, settings).inSettings, true)
     assert.equal(setupNotice(page, settings).replacesPage, false)
   }
   for (const page of ['history', 'fleet', 'settings']) assert.equal(setupNotice(page, settings), null)
@@ -23,7 +22,7 @@ test('A location on the equator or meridian counts as set', () => {
 
 test('A missing home country is said where military origin is shown', () => {
   const settings = { receiver: [51, 0], homeCountry: null }
-  assert.deepEqual(setupNotice('fleet', settings).name, 'HOME_COUNTRY')
+  assert.equal(setupNotice('fleet', settings).title, 'Home country not set')
   assert.equal(setupNotice('sightings', settings).replacesPage, false)
   assert.equal(setupNotice('map', settings), null)
 })

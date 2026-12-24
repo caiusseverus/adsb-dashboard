@@ -23,7 +23,7 @@ func TestFrameCompletionCountDoesNotDependOnDiagnosticOutput(t *testing.T) {
 	check := func(want uint64) {
 		t.Helper()
 		health := e.buildHealth()
-		full := e.buildFullSnapshotPayload("all")
+		full := e.buildFullSnapshotPayload()
 		if lane.frames != want || health.FramesEmitted != want || full["frames_emitted"] != want {
 			t.Fatalf("lane=%d HEALTH.fe=%d full.frames_emitted=%v, want %d",
 				lane.frames, health.FramesEmitted, full["frames_emitted"], want)

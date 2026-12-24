@@ -1,197 +1,114 @@
-# Installing ADS-B Dashboard
+# Installing and updating
 
-Three installation methods are available:
+| | Systems | Processors |
+|---|---|---|
+| [Raspberry Pi and Debian](#raspberry-pi-os-and-debian) | Raspberry Pi OS 64-bit or Debian, version 12 or 13 | arm64, amd64 |
+| [Docker](#docker) | Linux with Docker Engine 24 or later and Compose 2 | arm64, amd64 |
+| [Docker Desktop](#docker) | macOS, and Windows from inside WSL 2 | arm64, amd64 |
 
-- **Bare Metal (Raspberry Pi)** — runs directly on Raspberry Pi OS. The installer handles everything.
-- **Docker** — uses a pre-built image from Docker Hub. Runs on any Linux, macOS, or Windows machine with Docker installed.
-- **Dockge** — uses the same Docker image, configured directly in the Dockge UI.
+32-bit systems and Debian 11 are not supported. Use the 64-bit Raspberry Pi OS, or Docker on another computer.
 
----
+You need a receiver program with a Beast output, such as readsb or dump1090-fa. The usual port is 30005.
 
-## Bare Metal (Raspberry Pi)
-
-### Prerequisites
-
-- Raspberry Pi running **Raspberry Pi OS** (Bookworm or Bullseye, 64-bit or 32-bit)
-- A working ADS-B receiver with **readsb** or **dump1090-fa** broadcasting Beast TCP on port 30005
-- Internet access from the Pi (to download dependencies)
-
-### Install
-
-Run this single command on your Pi:
+## Raspberry Pi OS and Debian
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/install.sh | sudo bash
+curl -fsSL https://github.com/caiusseverus/adsb-dashboard/releases/latest/download/install.sh | sudo bash
 ```
 
-The installer will:
+It needs 1.2 GB of free space. When it is done it prints the address. The first screen asks for your receiver, and optionally your location, home country and an administrator password. Everything can be changed later under Settings.
 
-1. Install required packages (`git`, `nodejs`, `npm`, `uv`) and ensure a compatible Go toolchain is present
-2. Clone the repository to `/opt/adsb-dashboard`
-3. Ask for the main settings: your receiver's hostname, your coordinates, your home country and a few limits. Press Enter to accept a default, or to skip your coordinates or home country and set them later. With coordinates, the first start downloads terrain for the area around you: up to about 330 files of 0.7 MB or more.
-4. Build the frontend, install Python dependencies, and compile/install `radar-core` at `/usr/local/bin/radar-core`
-5. Create an `adsb` system user and install a systemd service that starts the dashboard automatically on boot
+| Command | What it does |
+|---|---|
+| `sudo adsb-dashboard status` | Version, address, state and last update |
+| `sudo adsb-dashboard update` | Update to the newest release |
+| `sudo adsb-dashboard rollback` | Go back to the version before |
+| `sudo adsb-dashboard reset-password` | Clear the administrator password |
+| `sudo adsb-dashboard uninstall` | Remove the program, keep settings and data |
+| `sudo adsb-dashboard uninstall --delete-data` | Remove everything |
+| `journalctl -u adsb-dashboard -f` | Follow the log |
 
-When it finishes, open **http://\<your-pi-ip\>:8000** in a browser.
+Data is in `/var/lib/adsb-dashboard/data`. The port and [advanced settings](docs/advanced-settings.md) are in `/etc/adsb-dashboard/dashboard.env`.
 
-### Checking the service
+**Without questions**, for example:
 
 ```bash
-# Is it running?
-sudo systemctl status adsb-dashboard
-
-# Live logs
-sudo journalctl -u adsb-dashboard -f
+curl -fsSL https://github.com/caiusseverus/adsb-dashboard/releases/latest/download/install.sh | sudo bash -s -- --receiver localhost:30005 --location 52.33,4.71 --country Netherlands --port 8000 --yes
 ```
 
-### Updating
-
-```bash
-cd /opt/adsb-dashboard
-sudo git pull
-cd frontend && npm ci --ignore-scripts && npm run build && cd ..
-cd radar-core && sudo /usr/local/bin/go build -trimpath -o /usr/local/bin/radar-core ./cmd/radar-core && cd ..
-sudo systemctl restart adsb-dashboard
-```
-
-### Security
-
-There is no login. Anyone who can open the dashboard can change its settings and delete its records, so keep it on your home network. Do not forward its port on your router or put it on the internet. To use it away from home, connect to your network with a VPN such as WireGuard or Tailscale.
-
-The dashboard refuses changes that another website asks for. If you put it behind a proxy that changes the host name and settings no longer save, set `CORS_ORIGINS` to the address you open it at, e.g. `CORS_ORIGINS=http://adsb.home`.
-
-### Configuration
-
-All settings live in `/opt/adsb-dashboard/backend/.env`. Edit that file and restart the service to apply changes:
-
-```bash
-sudo nano /opt/adsb-dashboard/backend/.env
-sudo systemctl restart adsb-dashboard
-```
-
-See `backend/.env.example` for a description of every available option.
-
----
+`--version 1.2.3` installs a certain version. Each option can also be an environment variable: `ADSB_RECEIVER`, `ADSB_LOCATION`, `ADSB_COUNTRY`, `ADSB_PORT`, `ADSB_VERSION`, `ADSB_YES=1`.
 
 ## Docker
 
-### Prerequisites
-
-- Docker Engine 24+ and the Docker Compose plugin (`docker compose` — note: no hyphen)
-- A working ADS-B receiver reachable from the Docker host on Beast TCP port 30005
-
-### Install
-
-**Step 1 — Download the compose file**
-
 ```bash
-mkdir adsb-dashboard && cd adsb-dashboard
-curl -fsSL https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/docker-compose.yml -o docker-compose.yml
+curl -fsSL https://github.com/caiusseverus/adsb-dashboard/releases/latest/download/install-docker.sh | sh
 ```
 
-**Step 2 — Edit your configuration**
+It puts a `docker-compose.yml` in `~/adsb-dashboard`, starts it and prints the address. It takes the same options, with `--dir` for another folder: `| sh -s -- --port 8080`.
 
-Open `docker-compose.yml` in a text editor and fill in the environment variables. At a minimum, set:
+**Dockge**: paste [docker-compose.yml](docker-compose.yml) into a new stack and deploy it.
 
-| Variable | What it is |
+What to enter as the receiver's address:
+
+| | Receiver on the same computer | Receiver elsewhere |
+|---|---|---|
+| Linux, Dockge | `localhost` | Its name or IP address |
+| Docker Desktop | `host.docker.internal` | Its IP address |
+
+Chromecast works on Linux. On Docker Desktop it may not find your devices.
+
+| In the folder with `docker-compose.yml` | What it does |
 |---|---|
-| `BEAST_HOST` | Hostname or IP of your receiver (e.g. `192.168.1.10`) |
-| `BEAST_PORT` | Beast TCP port (default `30005`) |
-| `RECEIVER_LAT` | Your latitude in decimal degrees (e.g. `51.5`) |
-| `RECEIVER_LON` | Your longitude in decimal degrees (e.g. `-0.1`) |
-| `HOME_COUNTRY` | Your country name (e.g. `United Kingdom`) |
+| `docker compose pull && docker compose up -d` | Update |
+| `docker compose logs -f` | Follow the log |
+| `docker compose exec adsb-dashboard adsb-dashboard reset-password` | Clear the administrator password |
+| `docker compose down` | Stop and remove it, keep the data |
+| `docker compose down -v` | Remove everything |
 
-Optional settings are included as commented-out lines — uncomment and set any you need.
+## Updating
 
-**Step 3 — Pull the image and start**
+Settings, Updates shows the version, looks for a new one once a day, and shows what is new. The daily check can be turned off there.
 
-```bash
-docker compose pull
-docker compose up -d
-```
+- **Raspberry Pi OS and Debian**: sign in with the administrator password and press **Update**. The dashboard restarts and is back within a few minutes.
+- **Docker and Dockge**: the page shows the commands. In Dockge, open the stack and press **Update**.
+- **Docker with a button**: add `--with-updater` when installing, or run the installer again with it. This starts a second container that can use Docker, which **amounts to root access to that computer**. The dashboard itself does not get that access.
 
-Open **http://localhost:8000** in a browser.
+Before a new version opens the database, it makes a copy, so an update needs as much free space as the database. If the new version does not work, the old one and the copy are put back, and the page says why. What was received in between is lost.
 
-### Checking status
-
-```bash
-# Is it running?
-docker compose ps
-
-# Live logs
-docker compose logs -f
-```
-
-### Updating
+**Going back later with Docker**, to version 1.2.3 for example:
 
 ```bash
-docker compose pull
-docker compose up -d
+docker compose stop
 ```
-
-Docker will download the new image and restart the container. The database and SRTM terrain tiles are stored in a named volume (`adsb-data`) and are preserved across updates.
-
----
-
-## Dockge
-
-### Prerequisites
-
-- [Dockge](https://github.com/louislam/dockge) installed and running
-- A working ADS-B receiver reachable from the Dockge host on Beast TCP port 30005
-
-### Install
-
-1. In the Dockge UI, click **+ Compose**
-2. Give the stack a name (e.g. `adsb-dashboard`)
-3. Paste in the contents of [`docker-compose.yml`](https://raw.githubusercontent.com/caiusseverus/adsb-dashboard/main/docker-compose.yml)
-4. Edit the environment variables directly in the editor — at minimum set:
-   - `BEAST_HOST` — IP or hostname of your receiver
-   - `RECEIVER_LAT` and `RECEIVER_LON` — your coordinates
-   - `HOME_COUNTRY` — your country name
-5. Click **Deploy**
-
-Open **http://\<your-host-ip\>:8000** in a browser.
-
-### Updating
-
-In the Dockge UI, click the stack → **Pull & Restart**. Your data volume is preserved automatically.
-
----
-
-## Troubleshooting
-
-### The dashboard loads but shows no aircraft
-
-**Likely cause:** the backend cannot connect to your receiver's Beast TCP stream.
-
-Check: is the `BEAST_HOST` and `BEAST_PORT` in your `.env` correct? Can the machine running the dashboard reach that host on that port?
-
 ```bash
-# Test connectivity (run on the Pi or Docker host)
-nc -zv <BEAST_HOST> <BEAST_PORT>
+docker compose run --rm adsb-dashboard restore-database
 ```
-
-If you are running Docker on a machine that is *also* running readsb locally, use `BEAST_HOST=host.docker.internal` (Linux requires `--add-host=host.docker.internal:host-gateway`, which `docker-compose.yml` does not add by default — set `BEAST_HOST` to the host's LAN IP instead).
-
-### The service fails to start / exits immediately
-
-Check the logs for the specific error:
-
 ```bash
-# Bare metal
-sudo journalctl -u adsb-dashboard -n 50 --no-pager
-
-# Docker
-docker compose logs --tail 50
+echo ADSB_VERSION=1.2.3 >> .env && docker compose up -d
 ```
 
-Common causes: a missing or malformed `.env` file; a Python dependency that failed to install (check uv output); the port 8000 already in use by another process.
+Remove that line from `.env` to follow new versions again.
 
-### The polar chart / range statistics are missing
+## Moving from an older installation
 
-**Cause:** the receiver location is not set. Enter it in the dashboard under Settings, or set `RECEIVER_LAT` and `RECEIVER_LON` in your `.env`. The one saved in Settings is used if both are set.
+**Raspberry Pi**: run the install command above. It moves your settings and data, lists settings that are no longer used, and keeps the old version until the new one works. If it does not, the old one is put back. Afterwards it says what you can delete.
 
-These two values are optional but strongly recommended — without them the dashboard cannot calculate range and bearing, so the polar coverage chart, range percentiles, and azimuth/elevation scatter plot are all unavailable.
+**Docker and Dockge**: update as usual. Your compose file keeps working. The settings in it are copied into the dashboard once; after that, change them under Settings. The Status page lists lines that no longer have an effect.
 
-Add them to your `.env` and restart the service.
+## Security
+
+Anyone who can open the dashboard can change its settings and delete its records, so keep it on your home network. Do not forward its port on your router. To use it away from home, use a VPN such as WireGuard or Tailscale.
+
+The administrator password protects updating only. The dashboard uses plain HTTP, so choose a password that you use nowhere else.
+
+Behind a proxy that changes the host name, settings may not save. Set [`CORS_ORIGINS`](docs/advanced-settings.md) to the address you open.
+
+## When something does not work
+
+**No aircraft**: use **Test connection** under Settings, Receiver. It says whether the address, the port or the receiver program is the problem.
+
+**No range, coverage or radars**: enter your location under Settings.
+
+**It does not start**: look in the log. `sudo adsb-dashboard status` shows the state and the last update.
+
+**The port is in use**: install with `--port 8080`. On an existing installation, change `HOST_PORT` in `dashboard.env`, or in `.env` next to `docker-compose.yml`.
