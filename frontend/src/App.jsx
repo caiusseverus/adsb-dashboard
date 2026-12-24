@@ -314,7 +314,7 @@ export default function App() {
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           watch={watch} onSettings={() => openPage('settings')} />}
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
-        {tab === 'coverage' && <CoveragePage connected={connected} aircraft={snapshot?.aircraft ?? []} />}
+        {tab === 'coverage' && <CoveragePage onSelectIcao={handleSelectIcao} connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} onExplore={filters => {
           openPageWith('sightings', { ...filters, days: filters.days ?? 'all' })

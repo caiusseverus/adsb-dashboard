@@ -43,68 +43,25 @@
   border: 1px solid var(--border);
 }
 
-/* Loading overlay */
-.overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(11, 12, 16, 0.75);
-  pointer-events: none;
-  z-index: 10;
-}
-.overlay button { pointer-events: auto; }
-
-.loadingBox {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.75rem;
-  color: var(--text-muted);
-  font-size: 0.85rem;
-}
-
-.spinner {
-  width: 28px;
-  height: 28px;
-  border: 3px solid var(--border-control);
-  border-top-color: #388bfd;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-/* Non-blocking terrain loading badge — bottom-left of canvas */
-.terrainBadge {
+/* How each read stands, in a corner where the view stays usable */
+.notices {
   position: absolute;
   bottom: 8px;
   left: 8px;
+  right: 8px;
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  background: rgba(22, 27, 34, 0.88);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 3;
+}
+.notice {
+  background: rgba(22, 27, 34, 0.92);
   border: 1px solid var(--border-control);
   border-radius: 6px;
-  padding: 0.3rem 0.6rem;
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  pointer-events: none;
-  z-index: 10;
 }
-
-.terrainSpinner {
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--border-control);
-  border-top-color: #388bfd;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-  flex-shrink: 0;
-}
+.notice button { pointer-events: auto; }
 
 /* 2-D compass rose — top-right corner of the canvas */
 .compass {
@@ -201,10 +158,9 @@
   min-width: 7ch;
 }
 
-.tlError {
-  font-size: 0.75rem;
-  color: #f85149;
-}
+.check { display: inline-flex; align-items: center; gap: 4px; }
+.problem { color: #ff7b72; }
+.pair { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 
 /* Inline select controls in toolbar */
 
@@ -235,8 +191,8 @@
 .meta, .drawer, .legend { color: var(--text-muted); font-size: 12px; gap: 8px 14px; }
 .drawer { background: #121923; padding: 8px; border-radius: 6px; }
 .drawer label { display: inline-flex; align-items: center; gap: 4px; }
-.drawer input { width: 100px; }
-.drawer input[type=number] { width: 66px; }
+.drawer input { width: 118px; }
+.drawer input[type=number] { width: 92px; }
 .drawer input[type=checkbox] { width: auto; }
 .page .legendItem { background: none; padding: 2px; border-color: transparent; }
 .gradient { border-image: linear-gradient(90deg,#3fb950,#d29922,#388bfd,#bc8cff) 1; border-bottom: 4px solid; }

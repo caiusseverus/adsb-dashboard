@@ -168,6 +168,8 @@ async def aircraft_detail(icao: str) -> dict:
             "airspeed_kts":      live.get("airspeed_kts"),
             "airspeed_type":     live.get("airspeed_type"),
             "heading_deg":       live.get("heading_deg"),
+            "gs":                live.get("gs"),
+            "track":             live.get("track"),
             "vertical_rate_fpm": live.get("vertical_rate_fpm"),
             "mach":              live.get("mach"),
             "selected_alt":      live.get("selected_alt"),

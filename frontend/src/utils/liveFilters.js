@@ -1,13 +1,8 @@
-import { EMERGENCY_SQUAWKS } from './squawks.js'
-
-export function emergencyLabel(ac) {
-  const reported = ac.emergency && ac.emergency !== 'none' ? ac.emergency : null
-  return EMERGENCY_SQUAWKS[ac.squawk] || reported
-}
+import { emergencyLabel, isMlatPosition } from './category.js'
 
 export const filters = {
   military: ['Military', ac => ac.military],
-  mlat: ['MLAT', ac => ac.mlat],
+  mlat: ['MLAT', isMlatPosition],
   interesting: ['Interesting', ac => ac.interesting],
   emergency: ['Emergency', emergencyLabel],
   acas: ['ACAS', (ac, ctx) => ac.acas_ra_active || ctx.threats.has(ac.icao)],
@@ -20,15 +15,33 @@ export const filters = {
   first: ['First visit', ac => ac.sighting_count === 1],
 }
 
-export function selectTraffic(aircraft, query, { active, range, altitude }, ctx) {
+/** Aircraft that another one's ACAS advisory is about. */
+export function acasThreats(aircraft) {
+  return new Set(aircraft.filter(ac => ac.acas_ra_active && ac.acas_threat_icao).map(ac => ac.acas_threat_icao))
+}
+
+/** The one-choice filter of the Map and Sky pages. */
+export const TRAFFIC_CHOICES = ['all', 'military', 'interesting', 'mlat', 'emergency', 'acas']
+export function passesChoice(ac, choice, threats) {
+  return choice === 'all' || Boolean(filters[choice][1](ac, { threats }))
+}
+
+/** A test for the typed search: every word must appear in one of the fields. */
+export function searchMatcher(query) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  return ac => {
+    if (!terms.length) return true
+    const text = [ac.icao, ac.registration, ac.callsign, ac.type_code, ac.type_full_name,
+      ac.operator, ac.country, ac.squawk].join(' ').toLowerCase()
+    return terms.every(term => text.includes(term))
+  }
+}
+
+export function selectTraffic(aircraft, query, { active, range, altitude }, ctx) {
+  const found = searchMatcher(query)
   const counts = Object.fromEntries(Object.keys(filters).map(key => [key, 0]))
   const matches = aircraft.filter(ac => {
-    if (terms.length) {
-      const text = [ac.icao, ac.registration, ac.callsign, ac.type_code, ac.type_full_name,
-        ac.operator, ac.country, ac.squawk].join(' ').toLowerCase()
-      if (!terms.every(term => text.includes(term))) return false
-    }
+    if (!found(ac)) return false
     if (range !== '' && (ac.range_nm == null || ac.range_nm > Number(range))) return false
     if (altitude !== '' && (ac.altitude == null || ac.altitude > Number(altitude))) return false
     // Counts describe the searched population before intersecting category filters.

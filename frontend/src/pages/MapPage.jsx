@@ -6,7 +6,9 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap } from '../utils/typeGroups'
-import { AIRCRAFT_FILTERS, aircraftPassesFilter } from '../utils/aircraftFilter'
+import { CATEGORIES, categoryOf, isMlatPosition } from '../utils/category'
+import { MLAT, NEUTRAL } from '../utils/theme'
+import { TRAFFIC_CHOICES, acasThreats, filters, passesChoice, searchMatcher } from '../utils/liveFilters'
 import { haversineNm } from '../utils/geo'
 import { MAX_TRAIL_IMPLIED_SPEED_KT } from '../utils/coverageReplay'
 import styles from './MapPage.module.css'
@@ -70,21 +72,12 @@ function updateTrailSegments(map, segments, points, selected, cutoff) {
   return next
 }
 
-// Tags: matches SkyView exactly — civil = #3fb950 as requested
-function tagColor(ac) {
-  if (ac.squawk === '7700' || ac.squawk === '7600' || ac.squawk === '7500') return '#ff4444'
-  if (ac.military)    return '#bc8cff'
-  if (ac.mlat)        return '#388bfd'
-  if (ac.interesting) return '#d29922'
-  return '#3fb950'
-}
-
 // ── Aircraft marker icon ──────────────────────────────────────────────────
 // Cache keyed by "<color>-<roundedHeading|circle>-<srcType>" — heading quantised
 // to 5° so we create at most ~72 icons per colour rather than one per frame.
 // srcType: '' (ADS-B), 'mlat', or 'est' — adds a subtle ring for non-ADS-B sources.
 const _iconCache = new Map()
-const SRC_RING = { mlat: '#388bfd', est: '#6e7681' }  // blue for MLAT, grey for EST
+const SRC_RING = { mlat: MLAT, est: NEUTRAL }
 function makeIcon(color, heading, srcType = '') {
   const headingKey = heading != null ? Math.round(heading / 5) * 5 : 'circle'
   const cacheKey = `${color}-${headingKey}-${srcType}`
@@ -138,7 +131,7 @@ const COLOR_MODES = [
   { value: 'type',     label: 'Type' },
   { value: 'operator', label: 'Operator' },
   { value: 'country',  label: 'Country' },
-  { value: 'tags',     label: 'Tags' },
+  { value: 'tags',     label: 'Category' },
 ]
 
 // Distinct colours for per-source MLAT dots — consistent by source name hash
@@ -163,14 +156,21 @@ function escapeHtml(value) {
   return String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
 }
 
+// Every ADS-B aircraft sends its speed and track over the ground. Airspeed and heading come only
+// where a radar asks for them.
+function groundSpeed({ gs, airspeed_kts: air }) {
+  const speed = gs ?? air
+  return speed == null ? null : `${Math.round(speed)} kt`
+}
+
 // Build two-line HTML label for permanent tooltip
 function makeLabelContent(ac) {
   const id = ac.registration || ac.icao.toUpperCase()
   const row1 = [ac.callsign, id, ac.type_code].filter(Boolean).join(' ')
   const row2 = [
-    ac.airspeed_kts != null ? `${ac.airspeed_kts}kt` : null,
-    ac.altitude != null     ? `${ac.altitude.toLocaleString()}ft` : null,
-  ].filter(Boolean).join(' ')
+    groundSpeed(ac),
+    ac.altitude != null ? `${ac.altitude.toLocaleString()} ft` : null,
+  ].filter(Boolean).join(' · ')
   return row2
     ? `<span>${escapeHtml(row1)}</span><br><span class="ac-label-sub">${escapeHtml(row2)}</span>`
     : `<span>${escapeHtml(row1)}</span>`
@@ -200,20 +200,19 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const [overlayFailed, setOverlayFailed] = useState({})   // by overlay: whether its latest read failed
   const [hasMlat, setHasMlat] = useState(false)
   // Once MLAT has been heard its controls stay, so that they do not come and go.
-  if (!hasMlat && snapshot?.aircraft?.some(ac => ac.mlat)) setHasMlat(true)
+  if (!hasMlat && snapshot?.aircraft?.some(isMlatPosition)) setHasMlat(true)
   const showTrails = prefs.showTrails === true
   const showLabels = prefs.showLabels === true
   const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
   const [query, setQuery] = useUrlState('q', '')
-  const [filter, setFilter] = useUrlState('filter', 'all', AIRCRAFT_FILTERS)
+  const [filter, setFilter] = useUrlState('filter', 'all', TRAFFIC_CHOICES)
   const tracks = useLiveTracks(showTrails ? '' : selectedIcao ?? null)
 
   const aircraft = useMemo(() => {
-    const term = query.trim().toLowerCase()
-    return (snapshot?.aircraft ?? []).filter(ac =>
-      ac.lat != null && ac.lon != null &&
-      aircraftPassesFilter(ac, filter) && (!term || [ac.icao, ac.callsign, ac.registration, ac.type_code, ac.operator]
-        .some(value => String(value ?? '').toLowerCase().includes(term))))
+    const all = snapshot?.aircraft ?? []
+    const found = searchMatcher(query)
+    const threats = acasThreats(all)
+    return all.filter(ac => ac.lat != null && ac.lon != null && passesChoice(ac, filter, threats) && found(ac))
   }, [snapshot?.aircraft, filter, query])
   const visible = useMemo(() => new Set(aircraft.map(ac => ac.icao)), [aircraft])
 
@@ -237,7 +236,6 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     const initZoom   = receiverPos ? 9 : 8
     if (receiverPos) initCenteredRef.current = true
     const map = L.map(mountRef.current, { center: initCenter, zoom: initZoom, minZoom: 2, maxZoom: 19, zoomControl: true, preferCanvas: true })
-    const darkLayer = L.tileLayer(darkTiles.url, darkTiles.options)
     const streetLayer = L.tileLayer(streetTiles.url, streetTiles.options)
     const topoLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
       attribution:
@@ -248,12 +246,13 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     })
     const layers = {}
     if (document.createElement('canvas').getContext('webgl2')) {
-      for (const name of ['Dark', 'Fiord', 'Positron', 'Bright', 'Liberty']) {
-        layers[name] = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${name.toLowerCase()}` })
+      for (const [name, style] of [['Dark', 'dark'], ['Light', 'positron']]) {
+        layers[name] = maplibreGL({ style: `https://tiles.openfreemap.org/styles/${style}` })
       }
     }
-    Object.assign(layers, { 'OSM Dark': darkLayer, Street: streetLayer, Terrain: topoLayer })
-    ;(layers.Dark ?? darkLayer).addTo(map)
+    layers.Dark ??= L.tileLayer(darkTiles.url, darkTiles.options)
+    Object.assign(layers, { Street: streetLayer, Terrain: topoLayer })
+    layers.Dark.addTo(map)
     L.control.layers(layers, {}, { position: 'topleft' }).addTo(map)
     mapRef.current = map
     const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
@@ -467,15 +466,9 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       colorFn = ac => cMap[ac.country] ?? TYPE_GROUP_OTHER_COLOR
       legendItems = top.concat([{ name: 'Other', color: TYPE_GROUP_OTHER_COLOR }])
         .map(({ name, color }) => ({ label: name, color }))
-    } else {  // tags
-      colorFn = tagColor
-      legendItems = [
-        { label: 'Emergency', color: '#ff4444' },
-        { label: 'Military',  color: '#bc8cff' },
-        { label: 'MLAT',      color: '#388bfd' },
-        { label: 'Interesting', color: '#d29922' },
-        { label: 'Civil',     color: '#3fb950' },
-      ]
+    } else {  // category, stored as "tags"
+      colorFn = ac => CATEGORIES[categoryOf(ac)].color
+      legendItems = Object.values(CATEGORIES)
     }
     return { colorFn, legendItems }
   }, [colorMode, aircraft])
@@ -509,8 +502,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     // ── Add/update markers ─────────────────────────────────────────────
     for (const ac of aircraft) {
       const color   = colorFn(ac)
-      const srcType = ac.mlat ? 'mlat' : (!ac.pos_confident ? 'est' : '')
-      const icon    = makeIcon(color, ac.heading_deg, srcType)
+      const srcType = isMlatPosition(ac) ? 'mlat' : (!ac.pos_confident ? 'est' : '')
+      const icon    = makeIcon(color, ac.track ?? ac.heading_deg, srcType)
       let marker = markersRef.current.get(ac.icao)
       if (!marker) {
         marker = L.marker([ac.lat, ac.lon], { icon, title: ac.icao })
@@ -545,21 +538,17 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     <div className={styles.page}>
       <div className={styles.toolbar}>
         <input type="search" className={styles.search} value={query} onChange={e => setQuery(e.target.value)}
-          placeholder="Search aircraft" aria-label="Search aircraft" title="ICAO, callsign, registration, type or operator" />
+          placeholder="Search aircraft" aria-label="Search aircraft" />
         <span className={styles.count}>{aircraft.length} aircraft</span>
         <button className={styles.moreButton} aria-expanded={options} aria-controls="map-options" onClick={() => setOptions(!options)}>Filters</button>
         <div id="map-options" className={options ? styles.options : styles.optionsClosed}>
         <select aria-label="Aircraft filter" value={filter} onChange={e => setFilter(e.target.value)}>
-          <option value="all">All aircraft</option>
-          <option value="military">Military</option>
-          <option value="interesting">Interesting</option>
-          {(hasMlat || filter === 'mlat') && <option value="mlat">MLAT</option>}
-          <option value="emergency">Emergency</option>
-          <option value="acas">ACAS RA</option>
+          {TRAFFIC_CHOICES.filter(key => key !== 'mlat' || hasMlat || filter === key).map(key =>
+            <option key={key} value={key}>{key === 'all' ? 'All aircraft' : filters[key][0]}</option>)}
         </select>
         <button disabled={!aircraft.length} onClick={fitAircraft}>Fit aircraft</button>
         {receiverPos && <button onClick={() => mapRef.current.setView(receiverPos, 9)}>Receiver</button>}
-        {onReplay && <button onClick={() => onReplay()}>Replay 30m</button>}
+        {onReplay && <button onClick={() => onReplay()}>Replay last 30 min</button>}
         <div className={styles.modeGroup}>
           {COLOR_MODES.map(m => (
             <button
@@ -571,32 +560,31 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
         <div className={styles.modeGroup}>
           <button
             onClick={() => setPrefs({ showTrails: !showTrails })}
-            title="Show trails for all matching aircraft" aria-pressed={showTrails}
+            aria-pressed={showTrails}
           >Trails</button>
-          <select aria-label="Trail duration" title="Duration for selected and all aircraft"
+          <select aria-label="Trail duration"
             value={trailMinutes} onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
-            {TRAIL_MINUTES.map(min => <option key={min} value={min}>{min}m</option>)}
+            {TRAIL_MINUTES.map(min => <option key={min} value={min}>{min} min</option>)}
           </select>
           <button
             aria-pressed={showLabels}
             onClick={() => setPrefs({ showLabels: !showLabels })}
-            title="Show registration, type, speed and altitude labels"
           >Labels</button>
         </div>
         {hasMlat && <>
         <button
           aria-pressed={showMlatSources}
           onClick={() => setShowMlatSources(v => !v)}
-          title="Show the positions each MLAT source gave as dots"
-        >MLAT sources</button>
+          title="Show the positions each network gave"
+        >MLAT networks</button>
         <button
           aria-pressed={showResiduals}
           onClick={() => setShowResiduals(v => !v)}
-          title="Show MLAT cross-source residual quality overlay"
-        >MLAT residuals</button>
+          title="How closely MLAT networks agree"
+        >MLAT agreement</button>
         </>}
-        {[[showMlatSources, 'sources'], [showResiduals, 'residuals']].map(([on, name]) => on && overlayFailed[name] &&
-          <span key={name} className={styles.overlayError} role="status">MLAT {name} could not be updated. Trying again.</span>)}
+        {[[showMlatSources, 'sources', 'networks'], [showResiduals, 'residuals', 'agreement']].map(([on, name, label]) => on && overlayFailed[name] &&
+          <span key={name} className={styles.overlayError} role="status">MLAT {label} could not be updated. Trying again.</span>)}
         </div>
       </div>
 
@@ -612,7 +600,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             <span className={styles.gradient} /> 45k+ ft
           </span>
         )}
-        {showResiduals && <span className={styles.legendItem}>Residual
+        {showResiduals && <span className={styles.legendItem}>Disagreement
           <span style={{ color: residualColor(0) }}>&lt;0.3</span>
           <span style={{ color: residualColor(0.3) }}>0.3–&lt;1</span>
           <span style={{ color: residualColor(1) }}>≥1 nm</span>
@@ -625,7 +613,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             {label}
           </span>
         ))}
-        <span className={styles.legendSep}>▲ Heading · ● Unknown heading · Blue ring MLAT · Grey ring estimated</span>
+        <span className={styles.legendSep}>▲ Direction · ● Direction unknown · Blue ring: MLAT · Grey ring: estimated</span>
       </div>
     </div>
   )

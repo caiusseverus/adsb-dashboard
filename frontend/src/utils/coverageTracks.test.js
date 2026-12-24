@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames } from './coverageTracks.js'
+import { groundDensity, lineAlpha, matchingTracks, pathSegments, pathWindows, shadowCells, topNames, callsignAt, pathLine } from './coverageTracks.js'
 import { emptyFilters } from './coverageFilters.js'
 
 const track = (icao, points, extra = {}) => ({ icao, points, ...extra })
@@ -56,4 +56,15 @@ test('path periods split into daily requests that overlap by one sample', () => 
   assert.deepEqual(pathWindows(1e6, 24), [[1e6 - 86400, 1e6]])
   assert.deepEqual(pathWindows(1e6, 72), [
     [1e6 - 259200, 1e6 - 172800], [1e6 - 172860, 1e6 - 86400], [1e6 - 86460, 1e6]])
+})
+
+test('a drawn line leads back to its track and the callsign in use', () => {
+  const track = { icao: 'A', callsigns: [[-900, 'ONE1'], [4100, 'TWO2']] }
+  const paths = [{ track, segments: ['a', 'b'] }, { track: { icao: 'B' }, segments: ['c'] }]
+  assert.deepEqual(pathLine(paths, 1), { track, segment: 'b' })
+  assert.equal(pathLine(paths, 2).track.icao, 'B')
+  assert.equal(pathLine(paths, 3), undefined)
+  assert.equal(callsignAt(track, 100), 'ONE1')
+  assert.equal(callsignAt(track, 5000), 'TWO2')
+  assert.equal(callsignAt({ icao: 'C' }, 0), undefined)
 })

@@ -1,4 +1,4 @@
-import { emergencyLabel } from './liveFilters.js'
+import { emergencyLabel } from './category.js'
 import { rangeBearing } from './liveTraffic.js'
 import { watchReturns } from './watchReturns.js'
 import { EMERGENCY_SQUAWKS } from './squawks.js'

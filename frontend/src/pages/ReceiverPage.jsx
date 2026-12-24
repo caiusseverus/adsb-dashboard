@@ -1,3 +1,4 @@
+import { DF_COLOURS } from '../utils/messageField'
 import { codeName, codeTitle } from '../utils/codeName'
 import { activityPath } from '../utils/timingActivity'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
@@ -279,19 +280,6 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
 // Message timing scroll plot (canvas)
 // ---------------------------------------------------------------------------
 
-// DF type colour map — consistent with DFHeatmap colours
-const DF_COLOURS = {
-  17: '#388bfd',   // ADS-B — blue
-  18: '#57a6ff',   // TIS-B — lighter blue
-  11: '#3fb950',   // All-Call — green
-   4: '#d29922',   // Surv Alt — amber
-   5: '#e3b341',   // Surv ID  — amber-yellow
-  20: '#bc8cff',   // Comm-B Alt — purple
-  21: '#d2a8ff',   // Comm-B ID  — lighter purple
-   0: '#f85149',   // Short ACAS — red
-  16: '#ff6b6b',   // Long ACAS  — lighter red
-  24: NEUTRAL,   // Comm-D     — gray
-}
 // Short labels for the timing canvas (compact)
 const DF_SHORT = {
   17:'DF17 ADS-B', 18:'DF18 TIS-B', 11:'DF11 All-Call',

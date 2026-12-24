@@ -8,7 +8,8 @@ import styles from './AircraftTable.module.css'
 import { formatOperator } from '../utils/formatOperator'
 import { formatSignalDbfs, signalColour, signalStrengthPercent } from '../utils/signal'
 import { useTableSettings, clearFilters } from '../hooks/useTableSettings'
-import { emergencyLabel, filters, retainOrder, selectTraffic, toggleFilter } from '../utils/liveFilters'
+import { emergencyLabel } from '../utils/category'
+import { acasThreats, filters, retainOrder, selectTraffic, toggleFilter } from '../utils/liveFilters'
 import { measurementAge, positionLabel } from '../utils/liveStatus'
 import { useUrlState } from '../hooks/useUrlState'
 
@@ -141,7 +142,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
   }
 
   const rates = useMessageRates(aircraft)
-  const threatSet = new Set(aircraft.filter(a => a.acas_ra_active && a.acas_threat_icao).map(a => a.acas_threat_icao))
+  const threatSet = acasThreats(aircraft)
 
   const { matches: filtered, counts } = selectTraffic(aircraft, query, settings, {
     watched: new Set(watchlist), threats: threatSet, elapsed,

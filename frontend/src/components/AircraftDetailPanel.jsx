@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
+import { direction } from '../utils/liveTraffic'
 import { EMERGENCY_SQUAWKS } from '../utils/squawks'
 import { fmtAlt } from '../utils/format'
 import { formatSignalDbfs } from '../utils/signal'
@@ -326,6 +327,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     <Field label="Callsign"   value={liveData.callsign} />
                     <Field label="Altitude"   value={fmtAlt(liveData.altitude)} />
                     <Field label="Selected altitude"   value={fmtAlt(liveData.selected_alt)} />
+                    <Field label="Ground speed" value={liveData.gs != null ? `${Math.round(liveData.gs)} kt` : null} />
+                    <Field label="Track"      value={liveData.track != null ? direction(liveData.track) : null} />
                     <Field label="Airspeed"      value={
                       liveData.airspeed_kts != null
                         ? `${liveData.airspeed_kts} kt${liveData.airspeed_type ? ` (${liveData.airspeed_type})` : ''}`
@@ -341,6 +344,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                         : null
                     } />
                     <Field label="Range"      value={liveData.range_nm != null ? `${liveData.range_nm} nm` : null} />
+                    <Field label="Bearing"    value={liveData.bearing_deg != null ? direction(liveData.bearing_deg) : null} />
                     {liveData.lat != null && liveData.lon != null && (
                       <Field
                         label="Position"

@@ -10,7 +10,7 @@ import { useUrlState } from '../hooks/useUrlState'
 
 async function readFlow(url, signal) {
   const data = await requestJson(url, 'GET', undefined, signal)
-  if (data.error) throw new Error(data.error)
+  if (data.error) throw new Error(data.error === 'receiver_location_not_configured' ? 'the receiver location is not set' : data.error)
   return data
 }
 
@@ -126,23 +126,18 @@ export default function FlowMapPage() {
           ))}
         </div>
 
-        <RequestState resource={flow} name="traffic" />
-        {data && (
-          <span className={styles.meta} role="status">
-            {data.cells.length
-              ? `${data.cells.length.toLocaleString()} cells · peak ${data.max_count.toLocaleString()} samples`
-              : 'No positions recorded in this period.'}
-          </span>
+        <RequestState resource={flow} name="traffic flow" />
+        {data?.cells.length === 0 && (
+          <span className={styles.meta} role="status">No positions recorded in this period.</span>
         )}
       </div>
 
       <div className={styles.mapWrap} ref={mountRef} />
 
       <div className={styles.legend}>
-        <span className={styles.legendLabel}>Low</span>
+        <span className={styles.legendLabel}>Less traffic</span>
         <div className={styles.gradBar} />
-        <span className={styles.legendLabel}>High</span>
-        <span className={styles.legendNote}>· 0.05° grid (~3 nm) · log scale · © OpenStreetMap contributors</span>
+        <span className={styles.legendLabel}>More traffic</span>
       </div>
     </div>
   )
