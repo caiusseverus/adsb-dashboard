@@ -36,6 +36,7 @@ from aircraft_state import (
     record_push_perf_sample as _record_push_perf_sample,
 )
 import readsb_ingest
+import background_logging
 import receiver_location
 import readsb_stats
 from collections import deque as _deque
@@ -1999,6 +2000,7 @@ async def _backfill_receiver_history() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _db_writer_task
+    stop_background_logging = background_logging.start()
     # First, as much of what follows works around the receiver.
     try:
         await asyncio.to_thread(receiver_location.load)
@@ -2154,6 +2156,7 @@ async def lifespan(app: FastAPI):
         await _graceful_shutdown(_bg_tasks)
     finally:
         _locate_service.close()
+        stop_background_logging()
 
 
 def _receiver_moved(lat: float, lon: float) -> None:
