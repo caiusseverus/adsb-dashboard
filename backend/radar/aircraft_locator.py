@@ -50,6 +50,7 @@ class LocatorCore:
         self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
         self._unlearnt: list[dict] = []   # bursts the pulse sequences have yet to learn from
         self._clock_stopped = False
+        self.held: frozenset[int] = frozenset()  # aircraft whose positions teach nothing, see HeldBack
         # Events are kept here, so the store needs only its checks and its beams.
         self.store = ObservationStore(max_events=500, on_event=self._observe, on_clear=self.clear)
 
@@ -125,6 +126,8 @@ class LocatorCore:
             ready = [e for e in self._unlearnt if e["centroid_us"] <= until]
             self._unlearnt = [e for e in self._unlearnt if e["centroid_us"] > until]
             for event in ready:
+                if event["icao"] in self.held:
+                    continue
                 us, site = event["first_us"], (event["lat"], event["lon"])
                 for gap in (0.0, *event.get("gaps_us", ())):
                     us += gap
@@ -214,6 +217,8 @@ class LocatorCore:
 EVERY_S = 5.0
 SEQUENCES_S = 600         # how often the pulse sequences are saved
 MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
+HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share: the radars need the others
+HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
 FORGET_S = 120            # an aircraft unheard this long leaves the list
@@ -231,8 +236,40 @@ def off_km(place, known) -> float:
     return math.dist(ecef(*place, 0), ecef(*known, 0))
 
 
+class HeldBack:
+    """The few aircraft with ADS-B that checks are made on.
+
+    Positions keep the radars' beams and pulse sequences in time, so an aircraft that helped would be found with
+    the help of its own answer: on a quiet night that made places look better than they are. Those held back teach
+    neither. They still serve as partners for others, which tells nothing about themselves. With under HOLD_ONE_IN
+    aircraft none can be spared: once those already held are let go, nothing is checked.
+    """
+
+    def __init__(self):
+        self._since: dict[int, float] = {}
+        self._before: dict[int, float] = {}  # when each was last let go: the others go first
+
+    def choose(self, sending: set[int], now: float) -> None:
+        """sending: the aircraft with a position now."""
+        since = {i: t for i, t in self._since.items() if i in sending and now - t < HOLD_S}
+        self._before = {i: t for i, t in self._before.items() if i in sending}
+        self._before.update((i, now) for i in self._since if i in sending and i not in since)
+        room = min(HOLD_MOST, len(sending) // HOLD_ONE_IN) - len(since)  # below 0 when some left: the held stay
+        free = [i for i in sending if i not in since] if room > 0 else []
+        random.shuffle(free)
+        free.sort(key=lambda i: self._before.get(i, -math.inf))
+        since.update((i, now) for i in free[:max(0, room)])
+        self._since = since  # replaced whole: the solving thread reads it
+
+    def held(self) -> frozenset[int]:
+        return frozenset(self._since)
+
+    def settled(self, now: float) -> frozenset[int]:
+        return frozenset(i for i, t in self._since.items() if now - t >= SETTLE_S)
+
+
 class AircraftLocator:
-    """Every EVERY_S, places aircraft without ADS-B, and one that sends it to see how far off the place is.
+    """Every EVERY_S, places aircraft without ADS-B, and one held back from the radars to see how far off its place is.
 
     Places of aircraft that MLAT has are compared with it afterwards; MLAT plays no part in finding them.
     """
@@ -247,6 +284,7 @@ class AircraftLocator:
         self._mlat_checks = deque()       # the same, for places compared with MLAT
         self._mlat = PositionLog(MLAT_GAP_US)  # by wall clock: MLAT has no receiver time
         self._checked: dict[int, float] = {}
+        self._held = HeldBack()
         self._again: dict[int, float] = {}  # when to look at a checked aircraft once more
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self._record = deque(maxlen=RECORD_WAITING)  # checks for the database, see locate_record
@@ -260,11 +298,13 @@ class AircraftLocator:
 
     # -- inputs
 
-    def add_positions(self, positions: list[dict]) -> None:
-        """The dashboard's positions for the radar worker (get_positions_snapshot(for_radar=True))."""
+    def add_positions(self, positions: list[dict]) -> list[dict]:
+        """The dashboard's positions for the radar worker (get_positions_snapshot(for_radar=True)).
+        Returns those the worker may have: all but the aircraft held back."""
         newest = self.core.newest_us
         if not newest:
-            return
+            return positions
+        sending = set()
         for ac in positions:
             meta, feet = ac.get("radar_position"), ac.get("altitude")
             if not meta or feet is None or not ac.get("pos_confident") or meta.get("time_basis") != "native_beast":
@@ -272,7 +312,12 @@ class AircraftLocator:
             us = meta["ticks"] / 12
             # A clock restart reaches the worker and the decoder at different moments.
             if abs(us - newest) <= KEEP_US:
+                sending.add(int(ac["icao"], 16))
                 self.core.add_position(int(ac["icao"], 16), us, ac["lat"], ac["lon"], feet * FT_KM)
+        self._held.choose(sending, time.monotonic())
+        self.core.held = held = self._held.held()
+        names = {f"{i:06X}" for i in held}
+        return [ac for ac in positions if ac["icao"] not in names]
 
     # -- solving
 
@@ -319,11 +364,12 @@ class AircraftLocator:
             if icao in self._rows or icao in self._again:
                 heard.setdefault(icao, 0)
         at = self.core.newest_us - LAG_US
-        targets, checks = [], []
+        targets, checks, settled = [], [], self._held.settled(now)
         for icao in heard:
             if self.core.position(icao, at) is not None:
                 self._adsb[icao] = now
-                checks.append(icao)
+                if icao in settled:
+                    checks.append(icao)
                 self._drop(icao)
                 continue
             aircraft = self._aircraft.get_aircraft_live(f"{icao:06X}")
