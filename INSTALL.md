@@ -70,6 +70,7 @@ Chromecast works on Linux. On Docker Desktop it may not find your devices.
 Settings, Updates shows the version, looks for a new one once a day, and shows what is new. The daily check can be turned off there.
 
 - **Raspberry Pi OS and Debian**: sign in with the administrator password and press **Update**. The dashboard restarts and is back within a few minutes.
+- **Test versions**: once signed in, choose **Offer: Test versions too** to also get versions that come out before a release. They may have faults. With Docker this needs the button below; if the choice is missing there, run the installer again with `--with-updater`.
 - **Docker and Dockge**: the page shows the commands. In Dockge, open the stack and press **Update**.
 - **Docker with a button**: add `--with-updater` when installing, or run the installer again with it. This starts a second container that can use Docker, which **amounts to root access to that computer**. The dashboard itself does not get that access.
 

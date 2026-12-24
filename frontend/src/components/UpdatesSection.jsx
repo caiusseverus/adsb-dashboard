@@ -163,6 +163,7 @@ export default function UpdatesSection() {
     const { enabled } = await request('update/daily', 'PUT', { enabled: !data.daily })
     setData(old => ({ ...old, daily: enabled }))
   })
+  const tests = event => act('Not saved', async () => setData(await request('update/tests', 'PUT', { enabled: event.target.value === 'tests' })))
   const update = () => act('Not started', async () => {
     if (!await confirmAction({ title: `Update to ${latest.version}?`, action: 'Update',
       text: 'The dashboard restarts and records nothing for a few minutes. The database is copied first.' })) return
@@ -189,7 +190,20 @@ export default function UpdatesSection() {
       {newer && !running && method !== 'button' && <Steps method={method} version={data.version} previous={data.version} />}
       {method === 'button' && !running && <>
         <Password data={data} reload={load} onSignedIn={() => setMsg(null)} />
-        {newer && data.signed_in && <button type="button" data-kind="primary" onClick={update} disabled={busy}>Update to {latest.version}</button>}
+        {data.can_test && (data.signed_in ? (
+          <div className={styles.form}>
+            <label className={styles.field}>Offer
+              <select value={data.tests ? 'tests' : 'releases'} onChange={tests} disabled={busy}>
+                <option value="releases">Releases</option>
+                <option value="tests">Test versions too</option>
+              </select>
+            </label>
+            <small>Test versions come out before a release and may have faults.</small>
+          </div>
+        ) : data.tests && <p className={styles.hint}>Test versions are offered too.</p>)}
+        {newer && data.signed_in && <div className={styles.form}>
+          <button type="button" data-kind="primary" onClick={update} disabled={busy}>Update to {latest.version}</button>
+        </div>}
       </>}
       <div className={styles.form}>
         <button type="button" onClick={check} disabled={busy || running}>Check now</button>

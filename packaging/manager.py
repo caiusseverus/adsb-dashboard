@@ -27,12 +27,14 @@ import urllib.request
 from pathlib import Path
 
 REPO = "https://github.com/caiusseverus/adsb-dashboard"
+RELEASES = "https://api.github.com/repos/caiusseverus/adsb-dashboard/releases?per_page=30"
 USER = "adsb"
 SERVICE = "adsb-dashboard.service"
 UNITS = ("adsb-dashboard.service", "adsb-dashboard-update.path", "adsb-dashboard-update.service",
          "adsb-dashboard-recover.service")
 ENABLED = ("adsb-dashboard.service", "adsb-dashboard-update.path", "adsb-dashboard-recover.service")
 RELEASE = re.compile(r"\d+\.\d+\.\d+")
+TEST = re.compile(r"\d+\.\d+\.\d+(-rc\.\d+)?")
 VERSION = re.compile(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?")
 
 QUIET_S = 300       # a start that reports nothing new for this long has failed
@@ -259,6 +261,24 @@ def latest() -> str:
     if not found or not RELEASE.fullmatch(found[1]):
         raise Problem("There is no published release yet")
     return found[1]
+
+
+def latest_test() -> str:
+    """The newest of releases and release candidates. Without signing in, GitHub lists no drafts."""
+    try:
+        with _open(RELEASES) as answer:
+            tags = [str(r["tag_name"])[1:] for r in json.loads(answer.read(5_000_000))]
+    except OSError as exc:
+        raise Problem(f"GitHub could not be reached: {getattr(exc, 'reason', exc)}") from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Problem("GitHub's answer could not be read") from exc
+    best = None
+    for tag in tags:
+        if TEST.fullmatch(tag) and (best is None or newer(tag, best)):
+            best = tag
+    if best is None:
+        raise Problem("There is no published release yet")
+    return best
 
 
 def download(version: str, into: Path, progress: Progress) -> Path:
@@ -842,8 +862,10 @@ def fetch_and_change(wanted: str, had: str, progress: Progress) -> None:
 
 
 def helper(_a) -> None:
-    """Started when something is in the request folder. What is in there is removed, never read."""
+    """Started when something is in the request folder. What is in there is removed, never read:
+    only whether something is named "test" counts, which asks for the newest test version."""
     last = P.update / "last-request"
+    tests = os.path.lexists(P.request / "test")
     wait = PACE_S - (time.time() - last.stat().st_mtime) if last.exists() else 0
     as_adsb(["find", P.request, "-mindepth", "1", "-delete"])
     if 0 < wait <= PACE_S:
@@ -855,7 +877,7 @@ def helper(_a) -> None:
         had = version_of(P.current)
         progress = Progress(had, None)
         try:
-            wanted = latest()
+            wanted = latest_test() if tests else latest()
             if not newer(wanted, had):
                 raise Problem(f"Version {had} is the newest")
         except Problem as exc:

@@ -1,9 +1,11 @@
 #!/bin/sh
 # Updates the dashboard's container when an administrator asks for it on the dashboard's page.
-# It runs in its own container. The request says only that there is one: its contents are never read.
+# It runs in its own container. A request is an empty file, whose contents are never read. Named "test",
+# it asks for the newest test version, and otherwise for the newest release.
 # A journal is written before the change and removed after it, so a power cut in between is undone too.
 set -u
 REPO=https://github.com/caiusseverus/adsb-dashboard
+RELEASES='https://api.github.com/repos/caiusseverus/adsb-dashboard/releases?per_page=30'
 IMAGE=caiusseverus/adsb-dashboard
 SERVICE=adsb-dashboard
 REQUEST=/update/request STATUS=/update/status JOURNAL=/update/status/journal
@@ -26,9 +28,21 @@ finish() { echo "$1: $2"; report "$1" ", \"finished\": $(now), \"message\": \"$(
 latest() { # this address never leads to a draft or a pre-release
     timeout 60 wget -S --spider "$REPO/releases/latest" 2>&1 | sed -n "s#.*[Ll]ocation: *$REPO/releases/tag/v\([0-9]*\.[0-9]*\.[0-9]*\)[[:space:]]*\$#\1#p" | tail -1
 }
-newer() { # is $1 newer than $2?
-    awk -v a="$1" -v b="$2" 'BEGIN { release = b !~ /-rc/; sub(/[-+].*/, "", b); split(a, x, "."); split(b, y, ".")
-        for (i = 1; i <= 3; i++) if (x[i]+0 != y[i]+0) exit !(x[i]+0 > y[i]+0); exit release }'
+latest_test() { # the newest of releases and release candidates; without signing in, GitHub lists no drafts
+    best=''
+    for tag in $(timeout 60 wget -q -O - "$RELEASES" | grep -o '"tag_name": *"v[^"]*"' | cut -d '"' -f 4 |
+            grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?'); do
+        if [ -z "$best" ] || newer "${tag#v}" "$best"; then best=${tag#v}; fi
+    done
+    echo "$best"
+}
+newer() { # is $1 newer than $2? A release candidate comes before its release, a development build after it.
+    awk -v a="$1" -v b="$2" 'function parts(v, p) {
+            p[4] = v ~ /-rc\./ ? 0 : v ~ /-dev\./ ? 2 : 1; p[5] = 0
+            if (match(v, /-rc\.[0-9]+/)) p[5] = substr(v, RSTART + 4, RLENGTH - 4)
+            sub(/[-+].*/, "", v); split(v, n, "."); for (i = 1; i <= 3; i++) p[i] = n[i] }
+        BEGIN { parts(a, x); parts(b, y)
+            for (i = 1; i <= 5; i++) if (x[i]+0 != y[i]+0) exit !(x[i]+0 > y[i]+0); exit 1 }'
 }
 container() { compose ps -aq "$SERVICE" | head -1; }
 label() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1"; }
@@ -81,9 +95,9 @@ undo() { # reason
     rm -f "$JOURNAL"
 }
 
-update() {
+update() { # the command that finds the version
     FROM=$(label "$(container)") STARTED=$(now) TO=''
-    TO=$(latest)
+    TO=$("$1")
     [ -n "$TO" ] || { finish failed 'GitHub could not be reached'; return; }
     newer "$TO" "$FROM" || { finish failed "Version $FROM is the newest"; return; }
     step 0 Downloading
@@ -116,16 +130,17 @@ if [ -f "$JOURNAL" ]; then
 elif grep -q '"state": "running"' "$STATUS/update.json" 2> /dev/null; then
     finish failed 'the update was interrupted'
 fi
-touch "$STATUS/updater"
+echo test > "$STATUS/updater"   # this updater knows test versions
 trap 'exit 0' TERM INT
 last=0
 while :; do
     sleep 2 & wait $!
     [ -n "$(ls -A "$REQUEST")" ] || continue
+    find=latest; [ ! -e "$REQUEST/test" ] || find=latest_test
     # As adsb, who owns the folder: a link planted there leads nowhere that adsb could not go itself.
     su -s /bin/sh adsb -c "find $REQUEST -mindepth 1 -delete"
     pause=$((last + PACE - $(now)))
     [ "$pause" -le 0 ] || sleep "$pause"
-    update
+    update "$find"
     last=$(now)
 done
