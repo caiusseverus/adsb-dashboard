@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   colour, describePattern, describePulse, families, gridLayout, hops, nth, pulseAfterKey, pulseAt, pulseRate, pulseSound, rhythms,
-  sentAt, shares,
+  sentAt, shares, slowness,
 } from './pulsePattern.js'
 
 const pattern = (kind, gaps, turns = [], parts = [{ start: 0, shared: [] }]) => (
@@ -14,7 +14,7 @@ test('each kind of pattern in words', () => {
   assert.equal(describePattern(pattern('irregular', [6.15, 6.76, 6.5])), 'Irregular, 6.15 to 6.76 ms apart. 3 pulses, repeating every 0.02 s')
   assert.match(describePattern(pattern('turns', [8.95, 3.15, 8.97, 3.17], [3.16, 8.96])), /^Alternating, about 3\.16 ms, then 8\.96 ms\. 4 pulses/)
   assert.equal(describePattern(pattern('turns', [9.6, 17.73, 12.4], [9.6, 17.73, 12.4])), 'Three waits in turn, about 9.60, 17.73 and 12.40 ms')
-  assert.equal(describePattern(pattern('irregular', [6, 7, 6.5, 6.2, 6.1, 6.9], [], two)), 'Two rhythms, taking turns. 6 pulses, repeating every 0.04 s')
+  assert.equal(describePattern(pattern('irregular', [6, 7, 6.5, 6.2, 6.1, 6.9], [], two)), 'Two rhythms, interleaved pulse by pulse. 6 pulses, repeating every 0.04 s')
   assert.match(describePattern(pattern('two_waits', [5.59, 5.59, 6, 5.59])), /^Two waits, about 5\.59 and 6\.00 ms, in a fixed order/)
   assert.equal(describePulse([6.151, 6.529], 1), 'Pulse 2 of 2: 6.53 ms to the next')
 })
@@ -69,18 +69,30 @@ test('the taps of the sound come at the moments of the pulses', () => {
   const inside = due.filter(t => t > 40 && t < 960) // away from the fades
   for (const t of inside) assert.ok(starts.some(start => Math.abs(start - t) < 0.1), `no tap at ${t} ms`)
   assert.equal(starts.filter(t => t > 39.9 && t < 960).length, inside.length)
-  assert.ok(sound.every(value => Math.abs(value) <= 0.3001) && sound[0] === 0 && Math.abs(sound.at(-1)) < 1e-6)
+  assert.ok(sound.every(value => Math.abs(value) <= 0.3501) && sound[0] === 0 && Math.abs(sound.at(-1)) < 1e-6)
+})
+
+test('slow means about eight pulses a second', () => {
+  assert.equal(slowness({ pulses: 256, cycle_ms: 1652 }), 19)
+  assert.equal(slowness({ pulses: 128, cycle_ms: 2783 }), 6)
+  assert.equal(slowness({ pulses: 1, cycle_ms: 100 }), 2)
+  const rate = 48000, sound = pulseSound([10], rate, 2, { slower: 20 })
+  const loud = at => Math.max(...sound.slice(at * 48, at * 48 + 96).map(Math.abs)) // the first 2 ms after it
+  assert.ok(loud(400) > 0.2 && loud(600) > 0.2 && loud(500) < 0.01)
 })
 
 test('the second rhythm sounds lower', () => {
-  const rate = 48000, sound = pulseSound([50, 50], rate, 1, [1])
-  const crossings = at => { // of zero, in the first 2 ms of a tap
-    let count = 0
-    for (let i = at * 48 + 1; i < at * 48 + 96; i++) if (sound[i] * sound[i - 1] < 0) count++
-    return count
+  const rate = 48000
+  for (const slower of [1, 2]) {
+    const sound = pulseSound([50, 50], rate, 1, { low: [1], slower })
+    const crossings = at => { // of zero, in the first 5 ms of a tap
+      let count = 0
+      for (let i = at * 48 + 1; i < at * 48 + 240; i++) if (sound[i] * sound[i - 1] < 0) count++
+      return count
+    }
+    assert.ok(Math.abs(crossings(400) - 30) <= 2, `high ${crossings(400)}`)
+    assert.ok(Math.abs(crossings(400 + 50 * slower) - 5) <= 1, `low ${crossings(400 + 50 * slower)}`)
   }
-  assert.ok(crossings(400) >= 5 && crossings(400) <= 7, `high ${crossings(400)}`)
-  assert.ok(crossings(450) >= 2 && crossings(450) <= 4, `low ${crossings(450)}`)
 })
 
 test('families name the radars on the page, those with a name first', () => {

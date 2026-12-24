@@ -2,14 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useWidth } from '../hooks/useWidth'
 import {
   colour, describePattern, describePulse, families, gridLayout, hops, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
-  sentAt, shares,
+  sentAt, shares, slowness,
 } from '../utils/pulsePattern'
 import { radarLabel } from '../utils/radarList'
 import styles from './PulsePattern.module.css'
 
 const SPAN_MS = 100, SPAN_OF_TWO_MS = 160
 const HOPS_HEIGHT = 84
-const LISTEN_S = 3
+const LISTEN_S = 3, SLOW_S = 6
 const NAMED = 2 // radars named before the rest are only counted
 
 // The pulses on a time line, each arc a jump to the next one; of two rhythms, the second jumps below the line.
@@ -77,8 +77,8 @@ function Grid({ gaps, rhythm, label, chosen, onChoose }) {
   )
 }
 
-function Listen({ gaps, low }) {
-  const [playing, setPlaying] = useState(false)
+function Listen({ pattern, low }) {
+  const [playing, setPlaying] = useState(null) // how many times slower, 1 for real speed
   const [failed, setFailed] = useState(false)
   const audio = useRef(null)
 
@@ -86,31 +86,38 @@ function Listen({ gaps, low }) {
     const context = audio.current
     audio.current = null
     context?.close().catch(() => {})
-    setPlaying(false)
+    setPlaying(null)
   }
   useEffect(() => stop, []) // another radar, or the panel closed
 
-  function play() {
+  function play(slower) {
+    stop()
     try {
+      const seconds = slower > 1 ? SLOW_S : LISTEN_S
       const context = audio.current = new AudioContext()
-      const buffer = context.createBuffer(1, LISTEN_S * context.sampleRate, context.sampleRate)
-      buffer.copyToChannel(pulseSound(gaps, context.sampleRate, LISTEN_S, low), 0)
+      const buffer = context.createBuffer(1, seconds * context.sampleRate, context.sampleRate)
+      buffer.copyToChannel(pulseSound(pattern.gaps_ms, context.sampleRate, seconds, { low, slower }), 0)
       const source = context.createBufferSource()
       source.buffer = buffer
       source.connect(context.destination)
       source.onended = () => { if (audio.current === context) stop() }
       source.start()
-      setPlaying(true)
+      setPlaying(slower)
       setFailed(false)
     } catch {
       stop()
       setFailed(true)
     }
   }
+  const button = (name, slower, speed) => (
+    <button type="button" onClick={() => (playing === slower ? stop() : play(slower))}
+      title={`The pulses ${speed}${low ? ', the second rhythm lower' : ''}. Their timing is real; the sound itself is made up.`}>{playing === slower ? 'Stop' : name}</button>
+  )
+  const slow = slowness(pattern)
   return (
     <>
-      <button type="button" onClick={playing ? stop : play}
-        title={`The pulses at real speed${low ? ', the second rhythm lower' : ''}. Their timing is real; the tapping sound is made up.`}>{playing ? 'Stop' : 'Listen'}</button>
+      {button('Listen', 1, 'at real speed')}
+      {button('Slow', slow, `${slow} times slower`)}
       {failed && <span role="status">This browser cannot play it.</span>}
     </>
   )
@@ -152,13 +159,13 @@ function Shared({ list, radars, onOpen }) {
   })
 }
 
-// The radars that take turns between this rhythm and another, or between the same two.
+// The radars that interleave this rhythm with another, or the same two.
 function Mixes({ pattern, radars, onOpen }) {
   const found = useMemo(() => families(pattern.mixes.map(({ id }) => ({ id, every: 1 })), radars, radarLabel)[0]?.radars, [pattern, radars])
   if (!found) return null
   return (
     <p>
-      <Names radars={found} onOpen={onOpen} /> {found.length === 1 ? 'takes' : 'take'} turns between {pattern.parts.length === 2 ? 'the same two rhythms' : 'this rhythm and another'}.
+      <Names radars={found} onOpen={onOpen} /> {found.length === 1 ? 'interleaves' : 'interleave'} {pattern.parts.length === 2 ? 'the same two rhythms' : 'this rhythm with another'}.
     </p>
   )
 }
@@ -202,7 +209,7 @@ export default function PulsePattern({ data: pattern, failed, radars, onOpen }) 
     <section className={styles.pattern} aria-label="Pulse pattern">
       <div className={styles.head}>
         <h4>Pulse pattern</h4>
-        {complete && <Listen gaps={pattern.gaps_ms} low={low} />}
+        {complete && <Listen pattern={pattern} low={low} />}
       </div>
       {!pattern && <p role="status">{failed ? 'Could not load. Retrying.' : 'Loading…'}</p>}
       {pattern?.state === 'none' && <p>No repeating pattern found yet.</p>}
