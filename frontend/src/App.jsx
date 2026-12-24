@@ -273,8 +273,8 @@ export default function App() {
         <div className={styles.title}>
           <span className={styles.titleIcon}>📡</span>
           ADS-B Dashboard
+          <VersionLink version={version} />
         </div>
-        <VersionLink version={version} />
         <Navigation page={tab} debug={!!debugMode} localise={localiseOn} />
         <span className={!warning ? styles.live : passing ? styles.delayed : styles.offline}>
           {replaying ? 'Replay' : warning ? '○ ' + status : '● Live'}

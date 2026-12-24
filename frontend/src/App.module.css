@@ -60,7 +60,10 @@
   font-size: 1rem;
 }
 
-.title, .live, .offline { white-space: nowrap; }
+.title, .live, .delayed, .offline { white-space: nowrap; }
+/* Both sides get the same width, which puts the tabs in the middle. */
+.title, .live, .delayed, .offline { flex: 1 1 0; }
+.live, .delayed, .offline { text-align: right; }
 @media (max-width: 760px) {
   .header { padding: .45rem .6rem; gap: .35rem; }
   .title { font-size: .97rem; }
