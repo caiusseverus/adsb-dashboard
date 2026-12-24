@@ -1,3 +1,9 @@
+import os
+
+# numpy's linear algebra on one thread: its matrices are small here, and spread over all cores each would take many
+# times the processor time, away from the decoder. It is read when numpy is first imported.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import asyncio
 import json
 import time
@@ -1175,6 +1181,7 @@ async def _save_locate_checks() -> None:
     if locator is not None:
         await _db_step("locate_checks", locator.save_checks, stats_db.save_locate_checks)
         await _db_step("pulse_sequences", locator.save_sequences, stats_db.save_pulse_sequences)
+        await _db_step("radar_pulse_blocks", locator.save_radar_places, stats_db.save_radar_pulse_blocks)
 
 
 async def _db_writer_cycle(last_day: str) -> str:

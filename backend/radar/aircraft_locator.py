@@ -53,6 +53,8 @@ class LocatorCore:
         self._newest_us = 0.0
         self.clusters = ReplyClusters(receiver)
         self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
+        self.radar_places = None  # a PlaceBlocks (pulse_place.py): learns where the radars are, for the record only
+        self._places_failed = ""
         self._unlearnt: list[dict] = []   # bursts the pulse sequences have yet to learn from
         self._clock_stopped = False
         self.held: frozenset[int] = frozenset()  # aircraft whose positions teach nothing, see HeldBack
@@ -137,7 +139,7 @@ class LocatorCore:
 
     def learn(self) -> None:
         """Teach the pulse sequences what aircraft with a known position heard, up to the time locate looks at."""
-        until, pulses = self._newest_us - LAG_US, []
+        until, replies = self._newest_us - LAG_US, []
         with self._lock:
             stopped, self._clock_stopped = self._clock_stopped, False
             ready = [e for e in self._unlearnt if e["centroid_us"] <= until]
@@ -152,10 +154,28 @@ class LocatorCore:
                     if place:
                         xyz = ecef(*place)
                         km = math.dist(xyz, ecef(*site, 0.05)) + math.dist(xyz, self._receiver_xyz)
-                        pulses.append((event["radar_id"], event["code"], site, us - km / C_KM_PER_US))
+                        replies.append((us - km / C_KM_PER_US, event, site, place, us))
         if stopped:
             self.pulses.stop_clocks()
-        self.pulses.learn(sorted(pulses, key=lambda p: p[3]))
+        replies.sort(key=lambda r: r[0])
+        self.pulses.learn([(event["radar_id"], event["code"], site, sent) for sent, event, site, _, _ in replies])
+        if self.radar_places:
+            self._for_places(lambda: self.radar_places.add(
+                ((event["radar_id"], event["code"], sent, event["icao"], place, us, event["period_s"])
+                 for sent, event, _, place, us in replies), self.pulses))
+
+    def place_a_radar(self) -> None:
+        if self.radar_places:
+            self._for_places(self.radar_places.solve_next)
+
+    def _for_places(self, work) -> None:
+        """Radar places are only recorded: whatever fails there must not stop aircraft being placed."""
+        try:
+            work()
+        except Exception as e:
+            if repr(e) != self._places_failed:   # each cause once
+                self._places_failed = repr(e)
+                log.exception("Radar places from pulses: a step failed")
 
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
                use_past: bool = True, use_clusters: bool = True) -> Fix:
@@ -376,6 +396,8 @@ class AircraftLocator:
             self.core.learn()
             self.core.prune()
             self._solve_all(began, now)
+            if time.perf_counter() - began < BUDGET_S:
+                self.core.place_a_radar()
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
                 self._sequences = self.core.pulses.records()
@@ -511,6 +533,10 @@ class AircraftLocator:
             save(rows)
             if self._sequences is rows:
                 self._sequences = None
+
+    def save_radar_places(self, save) -> None:
+        if self.core.radar_places:
+            self.core.radar_places.take(save)
 
     @staticmethod
     def _facts(icao, aircraft, bursts: int, fix: Fix, now: float) -> dict:

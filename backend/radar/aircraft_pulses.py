@@ -20,6 +20,7 @@ import math
 import time
 from bisect import bisect_left, insort
 from collections import deque
+from typing import NamedTuple
 
 import numpy as np
 
@@ -60,6 +61,18 @@ LOST = 0.4                               # share of its best score below which i
 SEEN = 2                                 # a place in the sequence counts once this many replies showed it
 ONCE_KEPT_US, SLOTS = 3600e6, 4000
 MOVED_KM = 0.3                           # a radar put elsewhere by more than this starts again
+
+
+class Clock(NamedTuple):
+    """A sequence's clock as it stood at one moment."""
+    start: float
+    cycle_us: float
+    at: float
+    off: float
+    rate: float
+
+    def offset(self, us: float) -> float:
+        return self.off + self.rate * (us - self.at)
 
 
 def find_cycle(pulses: np.ndarray, refused=()) -> float | None:
@@ -134,11 +147,13 @@ class PulseTrain:
         self._pulses: deque[float] = deque()  # each once, however many aircraft answered it
         self._refused: list[float] = []
         self._wait_us = SEARCH_AGAIN_US
+        self.learnt = 0                      # goes up when the places of its pulses no longer hold
         self.stop_clock()
         self._merge()
 
     def stop_clock(self) -> None:
         """The receiver's clock began again: only the sequence still holds."""
+        self.learnt += 1
         self._pulses.clear()
         self._unlock()
         self.slow_next = False               # no beat was found: the slower search is due
@@ -217,7 +232,9 @@ class PulseTrain:
     def _merge(self) -> None:
         """The cycle found may hold several copies of the true one, each learnt on its own."""
         if self.cycle_us is not None:
+            before = self.cycle_us
             self._slots, self.cycle_us = merge_copies(self._slots, self.cycle_us)
+            self.learnt += self.cycle_us != before
 
     def _lengthen(self) -> float | None:
         """The cycle may be a part of the true one, its halves nearly alike: then its pulses are learnt again.
@@ -228,6 +245,7 @@ class PulseTrain:
         if times > 1 and abs(length / times - self.cycle_us) <= SAME_PULSE_US:
             slots, short = self._slots, self.cycle_us
             self._slots, self.cycle_us = [], length
+            self.learnt += 1
             self._unlock()
             self._lock()
             # Copies all the same, or no clock for it: what was known still serves.
@@ -240,6 +258,7 @@ class PulseTrain:
     def _refuse(self) -> None:
         """This is not its sequence, or no longer."""
         self._refused.append(self.cycle_us)
+        self.learnt += 1
         self.cycle_us, self._slots, self._next_us, self._wait_us = None, [], -math.inf, SEARCH_AGAIN_US
         self._unlock()
 
@@ -254,6 +273,7 @@ class PulseTrain:
             elif len(self._pulses) >= HOPELESS_PULSES:
                 # The length holds, though it may be that of several copies: learn the pulses again.
                 self._slots, length = [], cycle_from_beat(np.array(self._pulses))
+                self.learnt += 1
                 if length is not None:
                     self.cycle_us = length
                     rate = self._rate(t)
@@ -351,7 +371,20 @@ class PulseTrain:
         self._off, self._rate_now, self._at = expected + gain * miss, self._rate_now + rate_gain * miss, self._at + dt
         self._var = off * (1 - gain), both * (1 - gain), rate - rate_gain * both
 
+    def clock(self) -> Clock | None:
+        """Its clock now, if the pulses keep to it."""
+        return Clock(self._start, self.cycle_us, self._at, self._off, self._rate_now) if self.trusted() else None
+
     # -- answers
+
+    def nearest(self, us: float) -> tuple[float | None, float]:
+        """The known pulse nearest to one that left at us: its place in the sequence, and how much later us is."""
+        phase, half = (us - self._start - self._offset(us)) % self.cycle_us, self.cycle_us / 2
+        i, n = bisect_left(self._slots, [phase]), len(self._slots)
+        near = [s[0] for j in range(i - 3, i + 3) if (s := self._slots[j % n])[1] >= SEEN] if n else []
+        off, place = min((((phase - p + half) % self.cycle_us - half, p) for p in near),
+                         key=lambda m: abs(m[0]), default=(math.inf, None))
+        return place, off
 
     def trusted(self) -> bool:
         """Its latest pulses came when expected, far more often than any would by chance."""
@@ -398,6 +431,9 @@ class PulseSequences:
 
     def records(self) -> list[dict]:
         return [{"radar_id": i, **record} for i, train in self._trains.items() if (record := train.record())]
+
+    def train(self, radar_id: int) -> PulseTrain | None:
+        return self._trains.get(radar_id)
 
     def stop_clocks(self) -> None:
         for train in self._trains.values():

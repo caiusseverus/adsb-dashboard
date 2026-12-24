@@ -8,6 +8,7 @@ import config
 from db import stats_db
 
 from .observation_transport import ObservationReceiver
+from .pulse_place import PlaceBlocks
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +60,8 @@ class LocateService:
             locator.core.pulses.load(stats_db.pulse_sequences())
         except Exception:
             log.exception("Saved pulse sequences could not be read; learning them again")
+        if config.RECORD_RADAR_PLACES:
+            locator.core.radar_places = PlaceBlocks(_receiver())
         source = ObservationReceiver(config.localise_socket(), self._aircraft, store=locator.core.store)
         source.start()
         self._failed = not source.stats()["running"]

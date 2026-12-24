@@ -28,7 +28,7 @@ import pre_update
 import startup_phase
 import enrichment as _enrichment
 from event_state import SAME_EMERGENCY_S
-from radar import fit_comparison, locate_record, pulse_record
+from radar import fit_comparison, locate_record, pulse_place_record, pulse_record
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
 from utils_geo import EARTH_RADIUS_NM
@@ -453,6 +453,7 @@ class StatsDB:
             fit_comparison.ensure_schema(conn)
             locate_record.ensure_schema(conn)
             pulse_record.ensure_schema(conn)
+            pulse_place_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -1538,6 +1539,7 @@ class StatsDB:
                 for table in ("acas_events", "squawk_events", "event_track_points"):
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
+            pulse_place_record.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
@@ -4589,6 +4591,13 @@ class StatsDB:
 
     def pulse_sequences(self) -> list[dict]:
         return pulse_record.load(self._connect())
+
+    def save_radar_pulse_blocks(self, rows: list[dict]) -> None:
+        with self._connect() as conn:
+            pulse_place_record.save(conn, rows)
+
+    def radar_pulse_blocks(self, receiver: tuple[float, float]) -> list[dict]:
+        return pulse_place_record.load(self._connect(), receiver)
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)
