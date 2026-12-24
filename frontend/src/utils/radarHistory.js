@@ -1,4 +1,5 @@
-import { formatKm, radarLabel } from './radarList.js'
+import { fmtClock, fmtDateTime, fmtPeriod, formatKm } from './format.js'
+import { radarLabel } from './radarList.js'
 import { codeName } from './codeName.js'
 
 // The words for the radar change history (backend radar/history.py). Events hold figures, so
@@ -10,12 +11,6 @@ function compass(from, to) {
   const north = to.lat - from.lat
   const east = (to.lon - from.lon) * Math.cos((from.lat * Math.PI) / 180)
   return COMPASS[Math.round(((Math.atan2(east, north) * 180 / Math.PI + 360) % 360) / 45) % 8]
-}
-
-function duration(seconds) {
-  const hours = seconds / 3600
-  if (hours < 48) return `${Math.round(hours)} h`
-  return `${Math.round(hours / 24)} days`
 }
 
 function pinText(pin) {
@@ -68,7 +63,7 @@ export function describeEvent(event) {
     case 'gone_quiet':
       return 'Not located for a day.'
     case 'fitting_again':
-      return d.quiet_s != null ? `Located again after ${duration(d.quiet_s)}.` : 'Located again.'
+      return d.quiet_s != null ? `Located again after ${fmtPeriod(d.quiet_s)}.` : 'Located again.'
     default:
       return 'Changed.'
   }
@@ -82,9 +77,4 @@ export function recentEvents(events, now, days = 7) {
   return shownEvents(events ?? []).filter(event => now - event.ts <= days * 86400)
 }
 
-export function formatEventTime(ts, now) {
-  const date = new Date(ts * 1000)
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-  if (now - ts < 86400 && new Date(now * 1000).getDate() === date.getDate()) return time
-  return `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${time}`
-}
+export const formatEventTime = (ts, now) => now - ts < 86400 ? fmtClock(ts) : fmtDateTime(ts)

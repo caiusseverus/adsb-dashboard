@@ -48,7 +48,6 @@
 .cardTitle {
   font-size: 0.75rem;
   color: var(--text-muted);
-  text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 500;
 }
@@ -71,7 +70,6 @@
 .iidTable th {
   text-align: left;
   font-size: 0.75rem;
-  text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
   padding: 0.45rem 0.5rem;
@@ -235,7 +233,6 @@
 .baselineLabel {
   font-size: 0.75rem;
   color: var(--text-muted);
-  text-transform: uppercase;
   letter-spacing: 0.06em;
 }
 

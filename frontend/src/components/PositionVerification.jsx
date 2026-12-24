@@ -9,20 +9,19 @@ const SECOND = 1e6
 const EMPTY = []
 const NO_MODELS = []
 const REPLY_STATUS = {
-  unique: 'One matching beam', ambiguous: 'Multiple matching beams',
-  miss: 'No matching beam', unassessed: 'Unassessed',
+  unique: 'One radar matches', ambiguous: 'Several match',
+  miss: 'None match', unassessed: 'Not checked',
 }
 const degrees = value => Number.isFinite(value) ? value.toFixed(1) + '°' : '—'
 const signedDegrees = value => Number.isFinite(value) && value > 0 ? '+' + degrees(value) : degrees(value)
 
 function Inspection({ event }) {
-  if (!event) return <p>Point at a reply or focus the field and use the arrow keys to inspect it.</p>
+  if (!event) return <p>Select a reply.</p>
   return (
     <div aria-live="polite">
       <strong>{event.icao || 'Unknown aircraft'} · {REPLY_STATUS[event.status]}</strong>
-      <p>Receiver time {(event.arrival_us / SECOND).toFixed(4)} s</p>
       {event.comparisons.map(({ radar, predicted, observed, error }) => (
-        <p key={radar.id}>Radar {radar.label} · predicted {degrees(predicted)} · observed {degrees(observed)} · residual {signedDegrees(error)} ({residualTiming(error)})</p>
+        <p key={radar.id}>Radar {radar.label}: expected {degrees(predicted)}, actual {degrees(observed)} ({signedDegrees(error)}, {residualTiming(error)})</p>
       ))}
     </div>
   )
@@ -134,10 +133,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
     ? Number.isFinite(e.latitude) && Number.isFinite(e.longitude)
     : Number.isFinite(e.range_nm) && Number.isFinite(e.bearing_deg)).length
   const locked = sites.filter(r => r.beam?.usable).length
-  const retained = (end - start) / SECOND
-  const seconds = Math.min(60, (nowUs - start) / SECOND)
   const gap = revisions.some(item => item.gap && item.start >= start && item.start <= nowUs)
-  const isolation = radar && sites.length > 1
   const showNearestBeam = !singleListed && ((total > 1 && sites.length > 0) || summary.some(event => event.match))
 
   return (
@@ -151,11 +147,11 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
           <option value="receiver">Receiver</option><option value="radar" disabled={!focus}>Radar</option>
         </select></label>
         <label>Colour<select value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="radar">Radar</option><option value="timing">Timing error</option><option value="agreement">Agreement</option>
+          <option value="radar">Radar</option><option value="timing">Timing error</option><option value="agreement">Error size</option>
         </select></label>
         <label>Trail<select value={duration} onChange={e => setTrail(e.target.value)}>
-          <option value="3">3 seconds</option><option disabled={!rotations} value="r1">1 rotation</option>
-          <option disabled={!rotations} value="r5">5 rotations</option><option value="30">30 seconds</option><option value="120">2 minutes</option>
+          <option value="3">3 s</option><option disabled={!rotations} value="r1">1 rotation</option>
+          <option disabled={!rotations} value="r5">5 rotations</option><option value="30">30 s</option><option value="120">2 min</option>
         </select></label>
         <label>Tolerance<select value={tolerance} onChange={e => { setTolerance(Number(e.target.value)); setInspection(null) }}>
           {[1, 3, 6, 10, 15].map(n => <option key={n} value={n}>±{n}°</option>)}
@@ -165,7 +161,7 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
           setPlayback(null)
           setOffset(0)
           setInspection(null)
-        }}>{paused ? 'Return to live' : 'Pause'}</button>
+        }}>{paused ? 'Resume' : 'Pause'}</button>
       </div>
       {paused && <div className={styles.scrub}>
         <button onClick={() => {
@@ -183,51 +179,43 @@ export default function PositionVerification({ iid, radars, receiver, view, mode
           mode={mode} onInspect={setInspection} />
         <aside>
           <section>
-            <h4>{paused ? 'Replay · header stays live' : stale ? 'Feed stalled' : !end ? 'Connecting' : 'Live DF11'}</h4>
-            <p>{retained.toFixed(1)} s retained · {sites === NO_MODELS ? 'Radar data unavailable' : !total ? 'No confirmed radars' : locked + ' of ' + total + ' radars locked'}</p>
-            {source.events.length >= capacity && <p role="status">Buffer full · oldest replies removed</p>}
-            {gap && <p role="status">Some replies were skipped or sampled.</p>}
-            {!model?.receiver || !locked ? <p role="status">No comparison available for new replies.</p>
-              : locked < total && <p role="status">Partial coverage · only locked beams assessed.</p>}
-            {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length} confirmed radars outside this comparison.</p>}
+            <h4>{paused ? 'Paused' : stale ? 'No new data' : !end ? 'Connecting…' : 'Live'}</h4>
+            <p>{sites === NO_MODELS ? 'Could not load radars' : !total ? 'No radar located on this code yet' : locked + ' of ' + total + ' radars locked'}</p>
+            {gap && <p role="status">Some replies are missing.</p>}
+            {(!model?.receiver || !locked) && <p role="status">No locked radar to compare with.</p>}
+            {sites !== NO_MODELS && total > sites.length && <p role="status">{total - sites.length === 1 ? '1 radar has no location and is' : `${total - sites.length} radars have no location and are`} not compared.</p>}
             {sites.length > 0 && <ul className={styles.radarLegend} aria-label="Listed radars" tabIndex={0}>
               {sites.map(r => <li key={r.id}><b style={{ color: r.colour }}>● Radar {r.label}</b> · {r.periodS?.toFixed(3) ?? '—'} s
- · {r.sync.label} · {beamCounts.get(r.id) ?? 0} single-beam matches</li>)}
+ · {r.sync.label} · {beamCounts.get(r.id) ?? 0} matches</li>)}
             </ul>}
           </section>
           <section>
             <h4>Trail · {(Math.min(nowUs - start, trailUs) / SECOND).toFixed(1)} s</h4>
             <p>{events.length} replies · {aircraft} aircraft</p>
-            {sites.length > 1 && mode !== 'radar' && <p>Colour uses the nearest locked beam. Multiple matches stay marked.</p>}
-            {isolation && <p>Only replies within tolerance of Radar {radar.label}. Ambiguous replies retain all candidates.</p>}
             {drawable < events.length && <p>{events.length - drawable} without a position</p>}
             {['unique', 'ambiguous', 'miss', 'unassessed'].map((key, i) => <div className={styles.row} key={key}>
-              {['One beam', 'Multiple beams', 'Outside tolerance', 'Unassessed'][i]}<strong>{count(key)}</strong>
+              {['One radar', 'Several', 'None', 'Not checked'][i]}<strong>{count(key)}</strong>
             </div>)}
           </section>
           <section>
-            <h4>Agreement · last 60 s</h4>
-            <p>{seconds.toFixed(1)} s available · {summary.length} DF11 replies for this code</p>
-            {revisions[0]?.backfill && nowUs - revisions[0].backfill < 60 * SECOND &&
-              <p>Initial replies use the first available model. Later replies retain the model recorded at arrival.</p>}
-            {singleListed && <p>The models used for these replies listed one confirmed radar. Replies are not independently attributed; other radars may share this code.</p>}
+            <h4>Error · last 60 s</h4>
+            <p>{summary.length} replies</p>
+            {singleListed && <p>Other radars on this code may be included.</p>}
             {stats ? <>
-              <p>{summary.filter(e => e.match).length} compared to the listed beam, including misses{rotations && ' · ' + (seconds * SECOND / period).toFixed(1) + ' rotations elapsed'}</p>
+              <p>{summary.filter(e => e.match).length} compared</p>
               {stats.shares.map((share, i) => <div className={styles.row} key={i}>
                 ±{[1, 3, 6][i]}° <meter min={0} max={1} value={share} /> {(100 * share).toFixed(1)}%
               </div>)}
-              <p>Median |error| {degrees(stats.medianAbs)} · p95 {degrees(stats.p95)} · signed bias {signedDegrees(stats.bias)}</p>
+              <p>Median error {degrees(stats.medianAbs)} · 95% within {degrees(stats.p95)} · average offset {signedDegrees(stats.bias)}</p>
             </> : showNearestBeam ? <>
-              <p>Nearest locked beam · absolute error</p>
               {bins.map((n, i) => <div className={styles.row} key={i}>
                 <span>{['≤1°', '1–3°', '3–6°', '>6°'][i]}</span>
                 <meter min={0} max={Math.max(1, ...bins)} value={n} /> {n}
               </div>)}
-              <p>These counts compare replies with the nearest locked beam; they cannot establish per-radar accuracy.</p>
-            </> : <p>No replies assessed against a locked beam in this window.</p>}
-            <p>Signed residual: observed minus predicted bearing. Negative means late; positive means early for a clockwise beam (except 180°).</p>
+              <p>Error from the nearest radar’s beam. Not a measure of any one radar.</p>
+            </> : <p>Nothing to compare in the last 60 s.</p>}
           </section>
-          <section><h4>Reply inspection</h4><Inspection event={inspection} /></section>
+          <section><h4>Selected reply</h4><Inspection event={inspection} /></section>
         </aside>
       </div>
     </div>

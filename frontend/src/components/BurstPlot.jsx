@@ -111,8 +111,8 @@ function GapHistogram({ bursts }) {
   if (!peak) return null
   return (
     <div className={local.histogram}>
-      <span>DF11 gaps · 0–50 ms · 0.25 ms bins</span>
-      <svg viewBox="0 0 200 32" preserveAspectRatio="none" role="img" aria-label="DF11 gap histogram">
+      <span>Time between replies (ms)</span>
+      <svg viewBox="0 0 200 32" preserveAspectRatio="none" role="img" aria-label="Time between replies">
         {Array.from(bins, (n, i) => n > 0 && (
           <rect key={i} x={i} width="0.9" height={32 * n / peak} y={32 - 32 * n / peak} fill="#58a6ff">
             <title>{`${i / 4}–${(i + 1) / 4} ms · ${n} gaps`}</title>
@@ -177,13 +177,13 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
       <div className={local.controls}>
         <strong>{codeName(iid)} · Reply bursts</strong>
         <select aria-label="Burst view" value={mode} onChange={e => setMode(e.target.value)}>
-          <option value="overlay">Overlay</option>
-          <option value="raster">Raster</option>
+          <option value="overlay">Overlaid</option>
+          <option value="raster">One per row</option>
         </select>
         <select aria-label="Burst span" value={span} onChange={e => setSpan(Number(e.target.value))}>
           {[20, 50, 100, 200].map(n => <option key={n} value={n}>{n} ms</option>)}
         </select>
-        <label>Persistence{' '}
+        <label>Show last{' '}
           <select value={persistence} onChange={e => onPersistence(Number(e.target.value))}>
             {persistenceOptions.map(seconds => <option key={seconds} value={seconds}>
               {seconds < 60 ? `${seconds} s` : `${seconds / 60} min`}
@@ -193,19 +193,18 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
         <select aria-label="Burst spacing match" value={active} onChange={e => setFilter(e.target.value)}>
           <option value="">All spacings</option>
           {candidates.map(t => <option key={t.id} value={t.id}>Radar {radarLabel({ iid, number: t.number })} · {ms(t.fingerprint.spacing_ms)}</option>)}
-          <option value="unknown">Unclassified</option>
-          <option value="ambiguous">Ambiguous</option>
+          <option value="unknown">No match</option>
+          <option value="ambiguous">Several matches</option>
         </select>
-        <label><input type="checkbox" checked={mixed} onChange={e => setMixed(e.target.checked)} /> Include nearby replies</label>
+        <label><input type="checkbox" checked={mixed} onChange={e => setMixed(e.target.checked)} /> Include other reply types</label>
       </div>
       <p className={styles.iidNote}>
-        Zero is the first displayed reply from each aircraft. {raster ? 'Newest bursts first, up to 12 rows.' : persistence > 10 ? 'Repeated arrivals build bright bands. Wider bands show more variation in reply timing.' : 'Older dots fade out.'}
-        {' '}Burst boundaries use a 200 ms gap between DF11 replies. {spacing > 0 && `Gold guides every ${ms(spacing)}.`}
+        Time from each aircraft’s first reply.{spacing > 0 && ' Gold: this radar’s reply spacing.'}
       </p>
-      {mixed && <p className={styles.iidNote}>Other formats are possible matches within 10 ms of DF11 from the same aircraft. Reply order alone cannot establish the interrogation sequence.</p>}
+      {mixed && <p className={styles.iidNote}>Other formats are matched by time and may be wrong.</p>}
       <div className={styles.sourceKey}>
         {[11, 4, 5, 20, 21].filter(df => mixed || df === 11).map(df =>
-          <span key={df} style={{ color: colours[df] }}>● DF{df}{df !== 11 && ' inferred'}</span>)}
+          <span key={df} style={{ color: colours[df] }}>● DF{df}{df !== 11 && ' (estimated)'}</span>)}
         <span>{clipped ? `${clipped} bursts extend beyond the axis` : ''}</span>
       </div>
       <canvas ref={canvasRef} aria-label="Replies aligned by burst start" className={local.plot} />
@@ -213,18 +212,18 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
         <span>{bursts.length} bursts in {Math.floor(coveredS)} s{coveredS < persistence && ` of ${persistence} s`} · {coveredS > 0 ? (bursts.length / coveredS).toFixed(1) : '—'}/s</span>
         <span>{bursts.length ? (summary.messages / bursts.length).toFixed(1) : '—'} replies/burst</span>
         <span>Median span {ms(summary.span)}</span>
-        <span>Median DF11 gap {ms(summary.gap)}</span>
-        <span title="Median absolute deviation of DF11 gaps">Gap MAD {ms(summary.deviation)}</span>
+        <span>Median gap {ms(summary.gap)}</span>
+        <span>Gap variation {ms(summary.deviation)}</span>
       </div>
       <div className={local.details}>
         <div>
-          <p className={styles.iidNote}>{bursts.length ? 'Most frequent reply sequences' : 'Waiting for two replies from the same aircraft within 200 ms…'}</p>
+          <p className={styles.iidNote}>{bursts.length ? 'Most frequent reply sequences' : 'No bursts yet'}</p>
           {summary.sequences.map(([sequence, count]) => <div className={local.sequence} key={sequence} title={sequence}>{count} × DF {sequence}</div>)}
         </div>
         <GapHistogram bursts={bursts} />
       </div>
       {candidates.length > 0 && <p className={styles.iidNote}>
-        {matched} of {all.length} bursts match one spacing estimate. At least two DF11 gaps and a majority must fall within 0.25 ms of a multiple (1–6×). Shared matches are ambiguous.
+        {matched} of {all.length} bursts match one radar’s spacing.
       </p>}
     </section>
   )

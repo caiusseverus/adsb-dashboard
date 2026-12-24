@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useRadarEvents } from '../hooks/useRadarEvents'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { attentionItems, hours } from '../utils/radarOverview'
+import { fmtPeriod } from '../utils/format'
+import { attentionItems } from '../utils/radarOverview'
 import { describeEvent, eventSubject, formatEventTime, recentEvents } from '../utils/radarHistory'
 import { openRadar } from '../utils/address'
 import pageStyles from '../pages/RadarPage.module.css'
@@ -10,7 +11,7 @@ const TERMS = [
   ['Code (II or SI)', 'The number a radar puts in its interrogations and aircraft send back. Several radars can share one.'],
   ['Sync', 'Whether the dashboard knows where the beam points now. Locked: confirmed by recent replies. Holding: no recent replies, carrying on. Acquiring: not yet reliable. Searching: not known yet. Fewer radars lock when traffic is light, such as at night.'],
   ['Fit', "One estimate of a radar's location."],
-  ['Uncertainty', "Half of the recent fits are within this distance of each other's middle."],
+  ['Uncertainty', "Half of recent estimates fall within this distance."],
   ['Pin', 'A location you set by hand. It is used instead of the estimate.'],
   ['Possible', 'Fewer than three fits so far.'],
 ]
@@ -79,7 +80,7 @@ function Attention({ items }) {
           <span className={pageStyles.attentionChips}>
             {quiet.map(item => (
               <button key={item.id} type="button" onClick={() => openRadar(item.id, true)}>
-                <strong>{item.label}</strong>{` ${hours(item.quietS)}`}
+                <strong>{item.label}</strong>{` ${fmtPeriod(item.quietS)}`}
               </button>
             ))}
           </span>

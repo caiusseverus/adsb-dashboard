@@ -6,8 +6,6 @@ import styles from './MessageFieldPage.module.css'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import {
-  MESSAGE_FIELD_RENDER_HOLDBACK_US,
-  MESSAGE_RATE_BINS,
   MESSAGE_FIELD_SIGNAL_MIN_DBFS,
   messageFieldPointColour,
   advanceFieldClock, fieldFrame, DF_COLOURS, rateBins,
@@ -20,24 +18,24 @@ import { icaoAddress } from '../utils/address'
 const PERSISTENCE_OPTIONS_S = [1, 3, 5, 10, 30]
 const MESSAGE_FIELD_BUFFER_MAX = 240_000
 const MODE_OPTIONS = [
-  { value: 'bearing-time', label: 'Bearing × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'bearing-range', label: 'Bearing × Range', geometries: ['polar', 'cartesian'], defaultGeometry: 'polar' },
-  { value: 'bearing-signal', label: 'Bearing × Signal', geometries: ['cartesian', 'polar'], defaultGeometry: 'cartesian' },
-  { value: 'range-signal', label: 'Range × Signal', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'signal-time', label: 'Signal × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'range-time', label: 'Range × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'iid-time', label: 'Code × Time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'bearing-rate', label: 'Bearing × Message Rate', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'range-rate', label: 'Range × Message Rate', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'bearing-time', label: 'Bearing over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'bearing-range', label: 'Bearing and range', geometries: ['polar', 'cartesian'], defaultGeometry: 'polar' },
+  { value: 'bearing-signal', label: 'Bearing and signal', geometries: ['cartesian', 'polar'], defaultGeometry: 'cartesian' },
+  { value: 'range-signal', label: 'Range and signal', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'signal-time', label: 'Signal over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'range-time', label: 'Range over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'iid-time', label: 'Radar code over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'bearing-rate', label: 'Messages by bearing', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
+  { value: 'range-rate', label: 'Messages by range', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
 ]
 const GEOMETRY_OPTIONS = [
   { value: 'polar', label: 'Polar' },
-  { value: 'cartesian', label: 'Cartesian' },
+  { value: 'cartesian', label: 'Grid' },
 ]
 const COLOUR_OPTIONS = [
-  { value: 'df', label: 'DF' },
+  { value: 'df', label: 'Message type' },
   { value: 'source', label: 'Source' },
-  { value: 'iid', label: 'Code' },
+  { value: 'iid', label: 'Radar code' },
   { value: 'signal', label: 'Signal' },
 ]
 const TRAFFIC_OPTIONS = [
@@ -112,14 +110,9 @@ function buildLegend(mode, iids) {
 }
 
 function Legend({ settings, frame }) {
-  const { mode, colour, rendering, seconds } = settings
-  if (mode.endsWith('-rate')) {
-    const step = (settings.maxBearing - settings.minBearing) / MESSAGE_RATE_BINS
-    return <div className={styles.legend}>
-      {MESSAGE_RATE_BINS} equal bins{mode === 'bearing-rate' && ` (${Number(step.toFixed(2))}° each)`} · messages per second averaged over {seconds} s
-    </div>
-  }
-  if (rendering === 'density') return <div className={styles.legend}>1 message <span className={styles.heat} /> 64+ per cell · logarithmic scale</div>
+  const { mode, colour, rendering } = settings
+  if (mode.endsWith('-rate')) return null
+  if (rendering === 'density') return <div className={styles.legend}>1 <span className={styles.heat} /> 64+ messages</div>
   if (colour === 'signal') {
     const gradient = Array.from({ length: 10 }, (_, i) => messageFieldPointColour({ signal_dbfs: -45 + 5 * i }, 'signal'))
     return <div className={styles.legend}>−45 or weaker <span className={styles.heat} style={{ background: `linear-gradient(to right, ${gradient.join(',')})` }} /> 0 dBFS · grey = unknown</div>
@@ -221,7 +214,7 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
   ctx.font = '11px monospace'
   if (second === 'rate') {
     const bins = rateBins(events, first, x.min, x.max, seconds)
-    y = axis('rate', 'Messages / s', 0, Math.max(1, Math.ceil(Math.max(...bins))), v => v)
+    y = axis('rate', 'Messages/s', 0, Math.max(1, Math.ceil(Math.max(...bins))), v => v)
     const { left, bottom, w, h } = drawCartesianAxes(ctx, width, height, x, y)
     ctx.fillStyle = '#58a6ff'
     const step = w / bins.length
@@ -332,10 +325,10 @@ function MessageFieldCanvas({ frame, settings, highlight, onHighlight, empty }) 
     {!rate && <div className={styles.inspect}>
       {ev ? <>
         <b>{ev.icao || 'Unknown'}</b> · DF{ev.df} · {ev.iid == null ? 'code unknown' : codeName(ev.iid)}
-        {ev.iid != null && [4, 5].includes(ev.df) && ' (inferred)'}
+        {ev.iid != null && [4, 5].includes(ev.df) && ' (estimated)'}
         {' · '}{ev.bearing_deg?.toFixed(1) ?? '—'}° · {ev.range_nm?.toFixed(1) ?? '—'} nm · {formatSignalDbfs(ev.signal_dbfs)}
-        {' · '}{Math.round((frame.renderNowUs - ev.arrival_us) / 1000)} ms ago · Position age at receipt {ev.position_age_s?.toFixed(1) ?? '—'} s
-      </> : 'Hover to inspect · Click to highlight an aircraft · Click empty space to clear'}
+        {' · '}{Math.round((frame.renderNowUs - ev.arrival_us) / 1000)} ms ago · position age {ev.position_age_s?.toFixed(1) ?? '—'} s
+      </> : 'Select a point to highlight its aircraft'}
     </div>}
   </>
 }
@@ -366,6 +359,8 @@ function FieldSelect({ label, options, value, onChange, disabled }) {
   </label>
 }
 
+const within = (value, min, max, unset) => value === unset || (value >= min && value <= max)
+
 function Limits({ settings, update }) {
   return <div className={styles.limits}>
     <label>ICAO <input value={settings.icao} maxLength={6} placeholder="All"
@@ -373,16 +368,18 @@ function Limits({ settings, update }) {
     {[
       ['minBearing', 'Bearing from (°)', 0, 359, '0'],
       ['maxBearing', 'To (°)', 1, 360, '360'],
-      ['maxRange', 'Range max (nm)', 1, 2000, 'Auto'],
-      ['minSignal', 'Signal min (dBFS)', -127.5, -0.1, 'Default'],
-      ['maxAge', 'Position age max (s)', 0.1, 3600, 'Any'],
+      ['maxRange', 'Maximum range (nm)', 1, 2000, 'Auto'],
+      ['minSignal', 'Minimum signal (dBFS)', -127.5, -0.1, '−45'],
+      ['maxAge', 'Maximum position age (s)', 0.1, 3600, 'Any'],
     ].map(([key, label, min, max, placeholder]) => (
       <label key={key}>{label} <input type="number" step="any" min={min} max={max}
         placeholder={placeholder} value={settings[key] === DEFAULTS[key] ? '' : settings[key]}
-        onChange={e => update({ [key]: e.target.value === '' ? DEFAULTS[key] : e.target.valueAsNumber })} /></label>
+        aria-invalid={!within(settings[key], min, max, DEFAULTS[key])}
+        onChange={e => update({ [key]: e.target.value === '' ? DEFAULTS[key] : e.target.valueAsNumber })} />
+        {!within(settings[key], min, max, DEFAULTS[key]) && <small role="alert">Must be between {min} and {max}</small>}</label>
     ))}
     <label><input type="checkbox" checked={settings.observedOnly}
-      onChange={e => update({ observedOnly: e.target.checked })} /> Direct codes only (DF11)</label>
+      onChange={e => update({ observedOnly: e.target.checked })} /> DF11 only</label>
   </div>
 }
 
@@ -460,59 +457,47 @@ export default function MessageFieldPage() {
   const isRate = mode.endsWith('-rate')
   const iids = activeIids.map(iid => ({ value: iid, label: codeName(iid) }))
   if (Number.isInteger(iidFilter) && !activeIids.includes(iidFilter)) {
-    iids.push({ value: iidFilter, label: `${codeName(iidFilter)} (inactive)` })
+    iids.push({ value: iidFilter, label: `${codeName(iidFilter)} (not heard)` })
   }
   const age = live.view.receivedAtMs == null ? null : live.now - live.view.receivedAtMs
-  const state = age == null ? 'Connecting' : age > 2500 ? 'Stream stale' : 'Live'
-  const history = Math.max(0, (view.nowUs - (view.events[0]?.arrival_us ?? view.nowUs)) / 1e6)
+  const state = age == null ? 'Connecting…' : age > 2500 ? 'No new data' : 'Live'
   let received = 0
   for (let i = view.events.length - 1; i >= 0 && view.events[i].arrival_us > renderNowUs - 1e6; i--) {
     if (view.events[i].arrival_us <= renderNowUs) received++
   }
   const heard = [...new Set(frame.events.map(ev => ev.icao).filter(Boolean))].sort()
-  const empty = !valid ? 'Check bearing, range, age and signal limits' :
-    !paused && state !== 'Live' ? state : frame.missing ? 'Missing data for the selected axes or filters' :
-    !received && !view.events.length ? 'Waiting for traffic' : 'No matching messages in this window'
+  const empty = !valid ? 'Correct the marked filter' :
+    !paused && state !== 'Live' ? state : frame.missing ? 'These messages have no position or signal' :
+    !received && !view.events.length ? 'Waiting for messages…' : 'No matching messages'
   return (
     <main className={expanded ? styles.expanded : `${receiverStyles.main} ${styles.main}`}>
-      <Panel title="Message Field" controls={<>
+      <Panel title="Message plot" controls={<>
         <button onClick={() => setPaused(paused ? null : live)}>{paused ? 'Resume' : 'Pause'}</button>
         <button aria-expanded={limits} onClick={() => setLimits(!limits)}>Filters{custom ? ' •' : ''}</button>
         <button onClick={() => update(DEFAULTS)}>Reset</button>
-        <button onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit fullscreen' : 'Fullscreen'}</button>
+        <button onClick={() => setExpanded(!expanded)}>{expanded ? 'Close' : 'Expand'}</button>
       </>}>
         <div className={styles.controlBar}>
-          <FieldSelect label="Plot mode" options={MODE_OPTIONS} value={mode}
+          <FieldSelect label="Plot" options={MODE_OPTIONS} value={mode}
             onChange={mode => update({ mode, projection: MODE_CONFIG[mode].defaultGeometry })} />
-          <FieldSelect label="Projection" options={GEOMETRY_OPTIONS.filter(o => geometries.includes(o.value))}
+          <FieldSelect label="Shape" options={GEOMETRY_OPTIONS.filter(o => geometries.includes(o.value))}
             value={projection} disabled={geometries.length === 1} onChange={projection => update({ projection })} />
-          <FieldSelect label="Persistence" options={PERSISTENCE_OPTIONS_S.map(value => ({ value, label: value + ' s' }))}
+          <FieldSelect label="Show last" options={PERSISTENCE_OPTIONS_S.map(value => ({ value, label: value + ' s' }))}
             value={seconds} onChange={s => update({ seconds: Number(s) })} />
           <FieldSelect label="Colour" options={COLOUR_OPTIONS} value={colour} disabled={isRate || rendering === 'density'}
             onChange={colour => update({ colour })} />
           <FieldSelect label="Traffic" options={TRAFFIC_OPTIONS} value={trafficFilter} onChange={trafficFilter => update({ trafficFilter })} />
-          <FieldSelect label="Code filter" options={[{ value: 'all', label: 'All codes' }, { value: 'exclude-zero', label: 'Exclude II-0' }, ...iids]}
+          <FieldSelect label="Radar code" options={[{ value: 'all', label: 'All codes' }, { value: 'exclude-zero', label: 'Hide II-0' }, ...iids]}
             value={iidFilter} onChange={v => update({ iidFilter: Number.isNaN(Number(v)) ? v : Number(v) })} />
-          <FieldSelect label="Rendering" options={[{ value: 'fade', label: 'Fading' }, { value: 'points', label: 'Points' }, { value: 'density', label: 'Density' }]}
+          <FieldSelect label="Draw as" options={[{ value: 'fade', label: 'Fading' }, { value: 'points', label: 'Points' }, { value: 'density', label: 'Density' }]}
             disabled={isRate} value={rendering} onChange={rendering => update({ rendering })} />
         </div>
         {limits && <Limits settings={settings} update={update} />}
         <div className={styles.meta}>
           <strong>{paused ? 'Paused' : state}</strong>
-          <span>{frame.events.length.toLocaleString()} visible points</span>
-          <span>Strongest visible signal: {formatSignalDbfs(frame.strongest)}</span>
-          <span>{received}/s received · {frame.recent}/s visible</span>
-          <span>{view.events.length.toLocaleString()} buffered · {history.toFixed(1)} s</span>
-          {frame.inferred > 0 && <span>{frame.inferred} inferred codes (DF4/5)</span>}
-          {frame.missing > 0 && <span>{frame.missing} missing data</span>}
-          {frame.outside > 0 && <span>{frame.outside} outside limits</span>}
+          <span>{frame.events.length.toLocaleString()} messages shown</span>
+          <span>Strongest: {formatSignalDbfs(frame.strongest)}</span>
           {highlight && <button onClick={() => setHighlight('')}>Clear {highlight} ×</button>}
-        </div>
-        <div className={styles.status}>
-          {paused && <span>{state} buffer · </span>}
-          {age != null && <span>Last packet {Math.max(0, age / 1000).toFixed(1)} s ago · </span>}
-          {MESSAGE_FIELD_RENDER_HOLDBACK_US / 1000} ms display delay · {view.sampledOut ?? 0} sampled out · {view.skipped ?? 0} skipped since stream start
-          {settings.icao && <span> · ICAO {settings.icao}</span>}
         </div>
         <MessageFieldCanvas empty={empty} frame={frame} settings={settings} highlight={highlight}
           onHighlight={icao => {

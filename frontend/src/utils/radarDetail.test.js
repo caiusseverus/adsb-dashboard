@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
+import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
 
-test('says where the fitted place lies from the pin', () => {
+test('says where the estimate lies from the pin', () => {
   assert.equal(describeOffset({ east_km: 0.01, north_km: 0.02 }, 'pin'), 'on the pin')
   assert.equal(describeOffset({ east_km: 0.3, north_km: 0.3 }, 'pin'), '424 m NE of the pin')
-  assert.equal(describeOffset({ east_km: -2, north_km: 0 }, 'place'), '2.0 km W of the fitted place')
+  assert.equal(describeOffset({ east_km: -2, north_km: 0 }, 'place'), '1.1 nm W of the estimated location')
 })
 
 test('the scatter holds every fit and, with a pin, its 5 km circle once fits come near it', () => {
@@ -34,10 +34,10 @@ test('describes a radar from its fingerprint and spots a stagger', () => {
     spacing_ms: 6.45, burst_ms: 31.2, beam_deg: 2.79,
     peaks: [{ ms: 6.45, share: 0.6 }, { ms: 12.91, share: 0.2 }, { ms: 19.3, share: 0.04 }],
   }
-  assert.equal(describeSpacing(regular), '6.45 ms between interrogations, about 155 a second')
-  assert.equal(describePeaks(regular), '6.45 ms 60 % · 12.91 ms 20 % · 19.30 ms 4 %')
-  assert.equal(describeBeam(regular), 'observed beam span 2.8° (p90 burst 31.2 ms)')
-  assert.equal(describeBeam({ ...regular, long_bursts: 812 }), 'observed beam span 2.8° (p90 burst 31.2 ms from 812 bursts)')
+  assert.equal(describeSpacing(regular), '155 a second (6.45 ms apart)')
+  assert.equal(describePeaks(regular), '6.45 ms 60% · 12.91 ms 20% · 19.30 ms 4%')
+  assert.equal(describeBeam(regular), 'beam span 2.8° (p90 burst 31.2 ms)')
+  assert.equal(describeBeam({ ...regular, long_bursts: 812 }), 'beam span 2.8° (p90 burst 31.2 ms from 812 bursts)')
   assert.equal(beamIsUncertain({ ...regular, long_bursts: 12 }), true)
   assert.equal(beamIsUncertain({ ...regular, long_bursts: 812 }), false)
   assert.equal(beamIsUncertain(regular), false)
@@ -50,16 +50,16 @@ test('describes a radar from its fingerprint and spots a stagger', () => {
 })
 
 test('says when good fits sit away from the pin', () => {
-  assert.deepEqual(describePinCheck({ agrees: true, fits_elsewhere: false }), { text: ', agrees', tone: 'good' })
-  assert.deepEqual(describePinCheck({ agrees: false, fits_elsewhere: false }), { text: ', more than 5 km off', tone: 'warn' })
+  assert.deepEqual(describePinCheck({ agrees: true, fits_elsewhere: false }), { text: '', tone: 'good' })
+  assert.deepEqual(describePinCheck({ agrees: false, fits_elsewhere: false }), { text: '. Check the pin', tone: 'warn' })
   const elsewhere = describePinCheck({ agrees: true, fits_elsewhere: true })
   assert.equal(elsewhere.tone, 'warn')
-  assert.match(elsewhere.text, /neighbouring head/)
+  assert.match(elsewhere.text, /another radar nearby/)
 })
 
 test("describes a fit's evidence when it has any", () => {
   assert.equal(describeEvidence({ loss_s: 0.0083, halves_km: 0.4 }), 'residual 8.3 ms · halves 400 m apart')
-  assert.equal(describeEvidence({ loss_s: null, halves_km: 4.7 }), 'halves 4.7 km apart')
+  assert.equal(describeEvidence({ loss_s: null, halves_km: 4.7 }), 'halves 2.5 nm apart')
   assert.equal(describeEvidence({}), '')
 })
 
@@ -103,21 +103,21 @@ test('a stray fit does not stretch the fit ellipse', () => {
 
 test('describes the fit ellipse with the fits it holds, full axis lengths', () => {
   const e = (a_km, b_km, axisDeg, inside = 18, total = 20) => ({ a_km, b_km, axisDeg, inside, total })
-  assert.equal(describeEllipse(e(2.55, 0.5, 135.2)), '18 of 20 fits within 5.1 km × 1.0 km, long axis 135°–315°')
+  assert.equal(describeEllipse(e(2.55, 0.5, 135.2)), '18 of 20 fits within 2.8 nm × 0.5 nm, long axis 135°–315°')
   assert.equal(describeEllipse(e(0.2565, 0.128, 44.8, 9, 10)), '9 of 10 fits within 513 m × 256 m, long axis 45°–225°')
-  assert.equal(describeEllipse(e(1, 1, 179.7)), '18 of 20 fits within 2.0 km × 2.0 km, long axis 0°–180°')
+  assert.equal(describeEllipse(e(1, 1, 179.7)), '18 of 20 fits within 1.1 nm × 1.1 nm, long axis 0°–180°')
 })
 
 test('no fit ellipse from too few fits, one place or a line, and says which', () => {
   assert.equal(fitEllipse(cloud(9, 1, 1, 0)), null)
   assert.deepEqual(fitSpread(cloud(9, 1, 1, 0)), { reason: 'few', fits: 9 })
-  assert.match(describeNoSpread(fitSpread(cloud(9, 1, 1, 0))), /^9 recent fits; a spread ellipse needs 10$/)
+  assert.match(describeNoSpread(fitSpread(cloud(9, 1, 1, 0))), /^9 recent fits; an uncertainty area needs 10$/)
   const same = Array.from({ length: 12 }, (_, i) => ({ east_km: 1 + i * 1e-4, north_km: 2 - i * 1e-4 }))
   assert.equal(fitSpread(same).reason, 'same_place')
   const line = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(k => ({ east_km: k, north_km: 2 * k }))
   const result = fitSpread(line)
   assert.equal(result.reason, 'line')
-  assert.match(describeNoSpread(result), /^The recent fits lie along a line about [\d.]+ km long/)
+  assert.match(describeNoSpread(result), /^The recent fits lie along a line about [\d.]+ nm long/)
   assert.equal(fitEllipse([]), null)
 })
 
@@ -143,8 +143,8 @@ test("the pin is measured in the ellipse's own reach, along and across its long 
   const along = describePinAgainstEllipse(ellipse, e + ue, n + un)
   const across = describePinAgainstEllipse(ellipse, e + ve, n + vn)
   assert.ok(along.inside && !across.inside && across.distance > 1.5, `${along.distance} ${across.distance}`)
-  assert.match(across.text, /^pin outside: [\d.]+ × the ellipse's reach \(0 m along the long axis, 1\.0 km across\)$/)
-  assert.match(along.text, /^pin inside \(0\.\d\d of the way to the edge; 1\.0 km along the long axis, 0 m across\)$/)
+  assert.match(across.text, /^pin outside: [\d.]+ × the ellipse's reach \(0 m along the long axis, 0\.5 nm across\)$/)
+  assert.match(along.text, /^pin inside \(0\.\d\d of the way to the edge; 0\.5 nm along the long axis, 0 m across\)$/)
 })
 
 test('the scatter also holds the fit ellipse', () => {
@@ -174,30 +174,4 @@ test('a fit history line breaks across a long gap', () => {
   const sixHourly = [0, 6, 12, 18, 24, 30].map(at)
   assert.deepEqual(historyBreaks(sixHourly), [true, false, false, false, false, false], 'a steady 6-hour cadence is learnt')
   assert.deepEqual(historyBreaks([...sixHourly, at(60)]), [true, false, false, false, false, false, true])
-})
-
-test('the evidence line counts the fits, their spread, the pin and any shift', () => {
-  const fit = (hours, east, north = 0) => ({ ts: hours * 3600, east_km: east, north_km: north })
-  const steady = [0, 1, 2, 3, 4, 5, 6, 7].map(h => fit(h, h % 2 ? 0.05 : -0.05))
-  assert.deepEqual(
-    describeFitEvidence({ recent: steady, spread_km: 0.06, pin: { distance_km: 0.13 } }),
-    ['8 recent fits over 7 h', 'half within 60 m of their median', 'fitted place 130 m from the pin', 'the newer and older halves of the fits are less than 50 m apart'],
-  )
-  const moved = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 0, 0.8)))
-  assert.equal(describeFitEvidence({ recent: moved, spread_km: 0.4, pin: null })[2], 'the newer half of the fits sits 800 m N of the older half, beyond their spread')
-  const drifted = [0, 1, 2, 3, 4, 5, 6, 7].map(h => (h < 4 ? fit(h, 0) : fit(h, 1)))
-  assert.equal(describeFitEvidence({ recent: drifted, spread_km: 1.5, pin: null })[2], 'the newer half of the fits sits 1.0 km E of the older half, within their spread', 'a real move inside a wide spread is still given')
-  assert.deepEqual(describeFitEvidence({ recent: [fit(0, 0)], spread_km: null, pin: null }), ['1 recent fit'])
-  assert.equal(describeFitEvidence({ recent: steady.slice(0, 5), spread_km: 0.06, pin: null }).length, 2, 'too few fits to compare halves')
-  assert.deepEqual(describeFitEvidence({ recent: [], spread_km: null, pin: null }), [])
-})
-
-test('the evidence line compares the halves with the measured spread alone', () => {
-  // Six fits in time order: three at the origin, then three `east` km east, so the halves sit `east` apart.
-  const halves = east => [0, 1, 2, 3, 4, 5].map(h => ({ ts: h * 3600, east_km: h < 3 ? 0 : east, north_km: 0 }))
-  const shift = (east, spread) => describeFitEvidence({ recent: halves(east), spread_km: spread, pin: null }).at(-1)
-  assert.equal(shift(0.04, 0.02), 'the newer and older halves of the fits are less than 50 m apart', 'under the floor, said as such')
-  assert.equal(shift(0.08, 0.04), 'the newer half of the fits sits 80 m E of the older half, beyond their spread')
-  assert.equal(shift(0.1, 0.1), 'the newer half of the fits sits 100 m E of the older half, within their spread', 'equal is within')
-  assert.equal(shift(0.08, null), 'the newer half of the fits sits 80 m E of the older half', 'no spread, no comparison')
 })

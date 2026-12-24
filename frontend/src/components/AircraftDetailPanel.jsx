@@ -4,12 +4,13 @@ import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
-import { direction } from '../utils/liveTraffic'
-import { EMERGENCY_SQUAWKS } from '../utils/squawks'
-import { fmtAlt } from '../utils/format'
+import { direction, verticalSpeed } from '../utils/liveTraffic'
+import { emergencyLabel } from '../utils/category'
+import { fmtAlt, fmtDateTime, fmtPeriod, fmtSpan } from '../utils/format'
 import { formatSignalDbfs } from '../utils/signal'
 import { SourceBadge, posSourceType } from './SourceBadge'
 import { requestJson } from '../utils/serverError'
+import { describeCategory, wakeName } from '../utils/typeCategory'
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import Dialog from './Dialog'
@@ -21,39 +22,10 @@ function fetchJson(url, signal) {
   return fetch(url, { signal }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
 }
 
-function fmtDateTime(unix) {
-  if (!unix) return '—'
-  const d = new Date(unix * 1000)
-  return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' })
-    + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-}
-
-function fmtTime(unix) {
-  if (!unix) return '—'
-  return new Date(unix * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-}
-
-// Same calendar day in local time?
-function sameDay(startTs, endTs) {
-  if (!startTs || !endTs) return false
-  const a = new Date(startTs * 1000), b = new Date(endTs * 1000)
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-}
-
-
 function fmtAirport(icao, info) {
   if (!icao) return '?'
   const name = info?.Airport || info?.IATA
   return name ? `${icao} (${name})` : icao
-}
-
-function fmtDuration(startTs, endTs) {
-  if (!startTs || !endTs) return null
-  const secs = endTs - startTs
-  if (secs < 60) return `${secs}s`
-  const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m`
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`
 }
 
 function Field({ label, value, href }) {
@@ -131,13 +103,12 @@ function MiniMap({ icao, visitId }) {
 const NONE = []
 
 const VISIT_COLUMNS = [
-  { key: 'start', label: 'Start', value: v => v.start_ts, cell: v => fmtDateTime(v.start_ts) },
-  { key: 'end', label: 'End', value: v => v.end_ts, cell: v => sameDay(v.start_ts, v.end_ts) ? fmtTime(v.end_ts) : fmtDateTime(v.end_ts) },
+  { key: 'start', label: 'Time', value: v => v.start_ts, cell: v => fmtSpan(v.start_ts, v.end_ts) },
   { key: 'callsign', label: 'Callsign', value: v => v.callsign, cell: v => v.callsign || '—' },
   { key: 'route', label: 'Route', value: v => v.origin_icao, cell: v => v.origin_icao || v.dest_icao
     ? `${fmtAirport(v.origin_icao, v.origin_info)} → ${fmtAirport(v.dest_icao, v.dest_info)}` : '—' },
   { key: 'altitude', label: 'Highest', num: true, value: v => v.max_altitude, cell: v => fmtAlt(v.max_altitude) },
-  { key: 'duration', label: 'Duration', num: true, value: v => v.end_ts - v.start_ts, cell: v => fmtDuration(v.start_ts, v.end_ts) ?? '—' },
+  { key: 'duration', label: 'Duration', num: true, value: v => v.end_ts - v.start_ts, cell: v => fmtPeriod(v.end_ts - v.start_ts) },
 ]
 
 // Mount with key={icao}: every state below starts empty for a new aircraft, and leaving
@@ -292,8 +263,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                 <Field label="Country"     value={data.country} />
                 <Field label="Type"        value={data.type_code} />
                 <Field label="Name"   value={data.type_full_name} />
-                <Field label="Class"    value={data.type_category} />
-                <Field label="Wake category"         value={data.wtc} />
+                <Field label="Class"    value={describeCategory(data.type_category)} />
+                <Field label="Wake category"         value={wakeName(data.wtc)} />
                 <Field label="Model"     value={data.type_desc} />
                 <Field label="Year"        value={data.year} />
                 {data.history && (
@@ -339,9 +310,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     )}
                     <Field label="Heading"    value={liveData.heading_deg != null ? `${liveData.heading_deg}°` : null} />
                     <Field label="Vertical speed" value={
-                      liveData.vertical_rate_fpm != null
-                        ? `${liveData.vertical_rate_fpm > 0 ? '+' : ''}${liveData.vertical_rate_fpm} fpm`
-                        : null
+                      liveData.vertical_rate_fpm != null ? verticalSpeed(liveData.vertical_rate_fpm) : null
                     } />
                     <Field label="Range"      value={liveData.range_nm != null ? `${liveData.range_nm} nm` : null} />
                     <Field label="Bearing"    value={liveData.bearing_deg != null ? direction(liveData.bearing_deg) : null} />
@@ -352,14 +321,10 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                         href={`https://www.openstreetmap.org/?mlat=${liveData.lat}&mlon=${liveData.lon}&zoom=10`}
                       />
                     )}
-                    <Field label="Squawk"     value={
-                      liveData.squawk
-                        ? `${liveData.squawk}${EMERGENCY_SQUAWKS[liveData.squawk] ? ` — ${EMERGENCY_SQUAWKS[liveData.squawk]}` : ''}`
-                        : null
-                    } />
+                    <Field label="Squawk"     value={[liveData.squawk, emergencyLabel(liveData)].filter(Boolean).join(' · ')} />
                     <Field label="Signal"     value={formatSignalDbfs(liveData.signal)} />
-                    <Field label="Messages"   value={liveData.msg_count} />
-                    <Field label="Last seen"  value={liveData.age != null ? `${liveData.age}s ago` : null} />
+                    <Field label="Messages"   value={liveData.msg_count?.toLocaleString()} />
+                    <Field label="Last seen"  value={liveData.age != null ? `${liveData.age} s ago` : null} />
 
                     {/* Route from most-recent visit or live hexdb lookup */}
                     {route && (
@@ -402,26 +367,26 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             )}
 
             {/* ACAS events */}
-            {advisories.error && <RequestState resource={advisories} name="ACAS events" />}
+            {advisories.error && <RequestState resource={advisories} name="ACAS advisories" />}
             {acasEvents.length > 0 && (
               <div className={styles.acasSection}>
                 <h3 className={styles.sectionTitle}>ACAS advisories</h3>
                 {acasEvents.map(ev => (
                   <div key={ev.ts + ev.icao} className={styles.acasEvent}>
-                    <span className={styles.acasEvTime}>{new Date(ev.ts * 1000).toLocaleString()}</span>
+                    <span className={styles.acasEvTime}>{fmtDateTime(ev.ts)}</span>
                     <span className={ev.ra_corrective ? styles.correctiveBadge : styles.preventiveBadge}>
                       {ev.ra_description}
                     </span>
                     {ev.threat_icao && (
                       <span className={styles.acasThreat}>
-                        vs {ev.threat_reg || ev.threat_icao}
+                        with {ev.threat_reg || ev.threat_icao}
                         {ev.threat_type_code && ` (${ev.threat_type_code})`}
                       </span>
                     )}
                     {ev.altitude != null && (
                       <span className={styles.acasAlt}>{ev.altitude.toLocaleString()} ft</span>
                     )}
-                    {ev.mte ? <span className={styles.mteBadge}>Multiple threats</span> : null}
+                    {ev.mte ? <span className={styles.mteBadge}>Several aircraft</span> : null}
                   </div>
                 ))}
               </div>

@@ -6,12 +6,11 @@ import { residualTiming } from '../utils/verification'
 import styles from './VerificationField.module.css'
 
 const RAD = Math.PI / 180
-const KM = 1.852 // in a nautical mile
 const FLASH_US = 1_400_000 // how long a reply stays in the simple view: well under a turn, so the next one is seen to arrive
 const BURST_US = 250_000
 const INITIAL = { x: 0, y: 0, zoom: 1 }
 const SCALES = {
-  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late'], ['#b0a8b9', 'Opposite (180°)']],
+  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late']],
   agreement: [['#5fe1ad', '≤1°'], ['#fee282', '1–3°'], ['#ffab63', '3–6°'], ['#ff716e', '>6°']],
 }
 
@@ -51,7 +50,7 @@ function prepare(canvas, width) {
   return ctx
 }
 
-function drawGrid(ctx, radius, extent, view, metric) {
+function drawGrid(ctx, radius, extent, view) {
   ctx.save()
   ctx.font = '11px monospace'
   ctx.fillStyle = '#9eafc0'
@@ -79,7 +78,7 @@ function drawGrid(ctx, radius, extent, view, metric) {
   for (let i = Math.max(1, Math.floor((distance - 1) * 4)); i <= (distance + 1) * 4; i++) {
     circle(ctx, 0, 0, radius * i / 4)
     ctx.stroke()
-    ctx.fillText(metric ? `${Math.round(extent * KM * i / 4)} km` : `${Math.round(extent * i / 4)} nm`, 6, -radius * i / 4 + 8)
+    ctx.fillText(`${Math.round(extent * i / 4)} nm`, 6, -radius * i / 4 + 8)
   }
   ctx.restore()
 }
@@ -158,8 +157,7 @@ function drawMarker(ctx, { x, y, radar }, radius) {
 }
 
 export default function VerificationField({ events, radars, receiver, nowUs, trailUs, liveView, centreId, mode, onInspect, simple = false }) {
-  const step = simple ? 100 / KM : 100 // the range grows by this much
-
+  const step = simple ? 40 : 100 // the range grows by this many nautical miles
   const plot = useRef(null)
   const beams = useRef(null)
   const points = useRef([])
@@ -215,7 +213,7 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     }
     const extent = rangeNm.current / view.zoom
     const screen = ({ x, y }) => ({ x: radius * (view.x + x / extent), y: radius * (view.y + y / extent) })
-    drawGrid(ctx, radius, extent, view, simple)
+    drawGrid(ctx, radius, extent, view)
     points.current = []
     function paint({ x, y, event }, timeUs) {
       ctx.globalAlpha = Math.max(0.3, Math.min(1, 1 - 0.7 * (timeUs - event.arrival_us) / trailUs))
@@ -396,9 +394,9 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
       </div>
       <div className={styles.legend}>
         {SCALES[mode]?.map(([colour, label]) => <span key={label}><b style={{ color: colour }}>■</b> {label}</span>)}
-        <span><b style={{ color: '#58a6ff' }}>●</b> Receiver</span><span>○ Miss</span><span>＋ Ambiguous</span><span>■ Unassessed</span>
+        <span><b style={{ color: '#58a6ff' }}>●</b> Receiver</span><span>○ None match</span><span>＋ Several match</span><span>■ Not checked</span>
       </div>
-      <div className={styles.legend}>Drag to pan · Hover, tap or use arrows to inspect · Hollow radar at edge lies beyond view</div>
+      <div className={styles.legend}>Hollow markers are radars outside the view.</div>
     </div>
   )
 }

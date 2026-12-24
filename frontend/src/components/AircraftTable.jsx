@@ -9,6 +9,7 @@ import { formatOperator } from '../utils/formatOperator'
 import { formatSignalDbfs, signalColour, signalStrengthPercent } from '../utils/signal'
 import { useTableSettings, clearFilters } from '../hooks/useTableSettings'
 import { emergencyLabel } from '../utils/category'
+import { describeCategory, wakeName } from '../utils/typeCategory'
 import { acasThreats, filters, retainOrder, selectTraffic, toggleFilter } from '../utils/liveFilters'
 import { measurementAge, positionLabel } from '../utils/liveStatus'
 import { useUrlState } from '../hooks/useUrlState'
@@ -17,13 +18,13 @@ const WTC_CLASS = { L: styles.wtcL, M: styles.wtcM, H: styles.wtcH, J: styles.wt
 
 function WtcBadge({ wtc }) {
   if (!wtc) return null
-  return <span className={`${styles.wtcBadge} ${WTC_CLASS[wtc] ?? ''}`}>{wtc}</span>
+  return <span title={'Wake category: ' + wakeName(wtc)} className={`${styles.wtcBadge} ${WTC_CLASS[wtc] ?? ''}`}>{wtc}</span>
 }
 
 function fmtTypeTooltip(ac) {
   const parts = []
   if (ac.type_full_name) parts.push(ac.type_full_name)
-  if (ac.type_category)  parts.push(ac.type_category)
+  if (ac.type_category)  parts.push(describeCategory(ac.type_category))
   if (ac.type_desc && ac.type_desc !== ac.type_full_name) parts.push(ac.type_desc)
   return parts.join(' · ') || undefined
 }
@@ -34,9 +35,7 @@ function fmtAlt(alt) {
 }
 
 function fmtAge(age) {
-  if (age < 5)  return { label: `${age}s`, fresh: true }
-  if (age < 30) return { label: `${age}s`, fresh: false }
-  return { label: `${age}s`, fresh: false, stale: true }
+  return { label: `${age} s`, fresh: age < 5, stale: age >= 30 }
 }
 
 function SignalBar({ value }) {
@@ -51,23 +50,23 @@ function SignalBar({ value }) {
 
 const COLUMNS = [
   { key: 'icao',         label: 'ICAO' },
-  { key: 'registration', label: 'Reg' },
+  { key: 'registration', label: 'Registration' },
   { key: 'callsign',     label: 'Callsign' },
   { key: 'type_code',    label: 'Type' },
   { key: 'operator',     label: 'Operator' },
   { key: 'year',         label: 'Year' },
   { key: 'country',      label: 'Country' },
   { key: 'altitude',     label: 'Altitude' },
-  { key: 'range_nm',     label: 'Range · Brg', title: 'Distance and bearing from receiver, sorted by distance' },
-  { key: 'gs', label: 'GS', title: 'Ground speed in knots' },
-  { key: 'vertical_rate_fpm', label: 'V/S', title: 'Vertical speed in feet per minute' },
-  { key: 'track', label: 'Track', title: 'Direction of travel over the ground' },
-  { key: 'airspeed_kts', label: 'Airspeed' },
-  { key: 'heading_deg',  label: 'Hdg' },
+  { key: 'range_nm',     label: 'Range · bearing', title: 'Distance and bearing from the receiver' },
+  { key: 'gs', label: 'GS', title: 'Ground speed' },
+  { key: 'vertical_rate_fpm', label: 'V/S', title: 'Vertical speed' },
+  { key: 'track', label: 'Track', title: 'Direction over the ground' },
+  { key: 'airspeed_kts', label: 'Airspeed', title: 'Indicated or true airspeed' },
+  { key: 'heading_deg',  label: 'Hdg', title: 'Heading' },
   { key: 'squawk',       label: 'Squawk' },
   { key: 'signal',       label: 'Signal' },
-  { key: 'recentRate', label: 'Msg/s', title: 'All counted messages per second over the last five seconds or available shorter interval' },
-  { key: 'msg_count',    label: 'Msgs' },
+  { key: 'recentRate', label: 'Msg/s', title: 'Messages per second, last 5 s' },
+  { key: 'msg_count',    label: 'Messages' },
   { key: 'age',          label: 'Last seen' },
 ]
 
@@ -99,16 +98,16 @@ const quickFilters = ['military', 'mlat', 'interesting', 'emergency', 'acas']
 function Measurement({ value, age, elapsed, name }) {
   const seconds = measurementAge(age, elapsed)
   const old = seconds == null || seconds >= 30
-  const description = seconds == null ? 'age unknown' : `updated ${seconds}s ago`
+  const description = seconds == null ? 'age unknown' : `updated ${seconds} s ago`
   return (
     <td className={old ? styles.old : undefined} title={value === '—' ? undefined : name + ' ' + description}>
       {value}
-      {value !== '—' && old && <small> · {seconds == null ? 'age unknown' : seconds + 's ago'}</small>}
+      {value !== '—' && old && <small> · {seconds == null ? 'age unknown' : seconds + ' s ago'}</small>}
     </td>
   )
 }
 
-export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSelectIcao, queueSize = 0 }) {
+export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSelectIcao }) {
   const [full, setFull] = usePreference('live.fullTable', false)
   const toggleFull = () => setFull(!full)
   const [settings, update] = useTableSettings(COLUMNS)
@@ -155,6 +154,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
   const { keys, rowButton } = useRowKeys(sorted.slice(0, drawn).map(ac => ac.icao))
   const columnCount = COLUMNS.filter(c => visible(c.key)).length
   const limited = active.length || range !== '' || altitude !== '' || query
+  const clearAll = () => { update(clearFilters); setQuery('') }
   const unavailable = key => (key === 'watched' && !watchlist) ||
     (key === 'new' && aircraft.length > 0 && aircraft.every(ac => ac.tracked_s == null))
   const filterButton = key => (
@@ -170,8 +170,9 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
         Live aircraft
         <span className={styles.count}>{filtered.length} / {aircraft.length}</span>
         <input ref={search} className={styles.search} type="search" aria-label="Search aircraft"
-          placeholder="Search aircraft…  /" value={query} onChange={e => setQuery(e.target.value)}
+          placeholder="Search aircraft" title="Press / to search" aria-keyshortcuts="/" value={query} onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === 'Escape') setQuery('') }} />
+        {!query && <kbd className={styles.key} aria-hidden="true">/</kbd>}
         <select aria-label="Sort aircraft by" value={sortCol} onChange={e => handleSort(e.target.value)}>
           {COLUMNS.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
         </select>
@@ -180,42 +181,34 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
           onClick={() => setOrder(frozen ? null : sorted.map(ac => ac.icao))}>
           {frozen ? 'Resume sort' : 'Freeze order'}
         </button>
-        <button aria-expanded={panel === 'columns'} onClick={() => setPanel(panel === 'columns' ? '' : 'columns')}>Columns</button>
+        {full && <button aria-expanded={panel === 'columns'} onClick={() => setPanel(panel === 'columns' ? '' : 'columns')}>Columns</button>}
         <button onClick={() => { toggleFull(); setPanel('') }}>
           {full ? 'Compact view' : 'Full table'}
         </button>
         <div className={styles.filterGroup}>
-          <button aria-pressed={!limited}
-            onClick={() => { update(clearFilters); setQuery('') }}>{limited ? 'Clear all' : 'All'} {aircraft.length}</button>
+          <button aria-pressed={!limited} onClick={clearAll}>All <span>{aircraft.length}</span></button>
           {quickFilters.map(filterButton)}
           {active.filter(key => !quickFilters.includes(key)).map(filterButton)}
           <button aria-expanded={panel === 'filters'} onClick={() => setPanel(panel === 'filters' ? '' : 'filters')}>More filters</button>
           {range !== '' && <button onClick={() => update({ range: '' })}>≤ {range} nm ×</button>}
           {altitude !== '' && <button onClick={() => update({ altitude: '' })}>≤ {altitude} ft ×</button>}
+          {limited && <button data-kind="text" onClick={clearAll}>Clear filters</button>}
         </div>
         {panel === 'filters' && (
           <div className={styles.options}>
             {Object.keys(filters).filter(key => !quickFilters.includes(key) && !active.includes(key)).map(filterButton)}
-            <label>Max nm <input type="number" min="0" value={range} onChange={e => update({ range: e.target.value })} /></label>
-            <label>Max ft <input type="number" value={altitude} onChange={e => update({ altitude: e.target.value })} /></label>
-            <small>All selected filters must match. Counts reflect search and limits before category filters.</small>
+            <label>Within (nm) <input type="number" min="0" value={range} onChange={e => update({ range: e.target.value })} /></label>
+            <label>Below (ft) <input type="number" value={altitude} onChange={e => update({ altitude: e.target.value })} /></label>
           </div>
         )}
         {panel === 'columns' && (
           <div className={styles.options}>
-            <small>Choose columns for the full table. Compact view adapts to screen width.</small>
             {COLUMNS.filter(c => c.key !== 'icao').map(c => (
               <label key={c.key}><input type="checkbox" checked={!hidden.includes(c.key)}
-                onChange={() => {
-                  if (!full) toggleFull()
-                  update({ hidden: hidden.includes(c.key) ? hidden.filter(k => k !== c.key) : [...hidden, c.key] })
-                }} /> {c.label}</label>
+                onChange={() => update({ hidden: hidden.includes(c.key) ? hidden.filter(k => k !== c.key) : [...hidden, c.key] })} /> {c.label}</label>
             ))}
             <button onClick={() => update({ hidden: [] })}>Show all</button>
           </div>
-        )}
-        {queueSize > 0 && (
-          <span className={styles.queueHint}>{queueSize} lookup{queueSize !== 1 ? 's' : ''} pending</span>
         )}
       </div>
       <div ref={wrapRef} className={styles.scrollWrap}>
@@ -257,20 +250,20 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                   <td className={styles.icao}>
                     {/* Its click reaches the row, which opens the aircraft. */}
                     <button type="button" data-kind="text" className={styles.open} {...rowButton(ac.icao)}>{ac.icao}</button>
-                    {emergency && <span className={styles.emergencyBadge} title={emergency}>EMER</span>}
-                    {ac.military       && <span className={styles.milBadge}>MIL</span>}
-                    {ac.interesting    && <span className={styles.intBadge}>INT</span>}
-                    {ac.sighting_count === 1 && <span className={styles.newBadge}>NEW</span>}
+                    {emergency && <span className={styles.emergencyBadge} title={emergency}>EMERGENCY</span>}
+                    {ac.military       && <span className={styles.milBadge} title="Military">MIL</span>}
+                    {ac.interesting    && <span className={styles.intBadge} title="Interesting">INT</span>}
+                    {ac.sighting_count === 1 && <span className={styles.newBadge} title="First visit">FIRST</span>}
                     <span className={source === 'MLAT' ? styles.mlatBadge : styles.source}
-                      title={source === 'MLAT' ? [ac.mlat_source, `${ac.mlat_msg_count ?? 0} msgs`].filter(Boolean).join(' · ')
-                        : source === 'NO POS' ? 'No usable position' : 'Position source'}>
+                      title={source === 'MLAT' ? [ac.mlat_source, `${(ac.mlat_msg_count ?? 0).toLocaleString()} messages`].filter(Boolean).join(' · ')
+                        : source === 'EST' ? 'Estimated position' : undefined}>
                       {source}
                     </span>
                     {ac.acas_ra_active && (
-                      <span className={styles.acasBadge} title={ac.acas_ra_desc ?? 'ACAS RA active'}>ACAS</span>
+                      <span className={styles.acasBadge} title={ac.acas_ra_desc ?? 'ACAS advisory'}>ACAS</span>
                     )}
                     {!ac.acas_ra_active && threatSet.has(ac.icao) && (
-                      <span className={styles.thrBadge} title="Threat aircraft in active RA">THR</span>
+                      <span className={styles.thrBadge} title="Other aircraft in this ACAS advisory">ACAS</span>
                     )}
                   </td>
                   {visible('registration') && <td>{ac.registration ?? '—'}</td>}
@@ -296,7 +289,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                   </td>}
                   {visible('signal') && <td><SignalBar value={ac.signal} /></td>}
                   {visible('recentRate') && <td>{rates.get(ac.icao)?.toFixed(1) ?? '—'}</td>}
-                  {visible('msg_count') && <td className={styles.msgCount}>{ac.msg_count}</td>}
+                  {visible('msg_count') && <td className={styles.msgCount}>{ac.msg_count?.toLocaleString() ?? '—'}</td>}
                   {visible('age') && <td className={fresh ? styles.fresh : stale ? styles.stale : undefined}>
                     {label}
                   </td>}
@@ -306,12 +299,14 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
             {rest > 0 && <tr aria-hidden="true" className={styles.rest}><td colSpan={columnCount} style={{ height: rest }} /></tr>}
             {aircraft.length === 0 && (
               <tr>
-                <td colSpan={columnCount} className={styles.empty}>No aircraft tracked yet</td>
+                <td colSpan={columnCount} className={styles.empty}>No aircraft in range</td>
               </tr>
             )}
             {aircraft.length > 0 && filtered.length === 0 && (
               <tr>
-                <td colSpan={columnCount} className={styles.empty}>No aircraft match this filter</td>
+                <td colSpan={columnCount} className={styles.empty}>
+                  No aircraft match these filters. <button data-kind="text" onClick={clearAll}>Clear filters</button>
+                </td>
               </tr>
             )}
           </tbody>

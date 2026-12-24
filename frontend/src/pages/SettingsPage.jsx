@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { describeUnavailable } from '../utils/localise'
 import styles from './SettingsPage.module.css'
-import { fmtBytes } from '../utils/format'
+import { fmtBytes, fmtDate, fmtDateTime } from '../utils/format'
 import { requestJson } from '../utils/serverError'
 import { readIcao, readLimit, readWhole } from '../utils/settingsInput'
 import { confirmAction } from '../utils/confirm'
@@ -9,15 +9,6 @@ import { askBeforeLeaving } from '../utils/address'
 import DataTable from '../components/DataTable'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-
-const DATE_FMT = { day: 'numeric', month: 'short', year: 'numeric' }
-function fmtTs(ts) {
-  if (!ts) return '—'
-  return new Date(ts * 1000).toLocaleDateString('en-GB', DATE_FMT)
-}
-function fmtTime(ts) {
-  return new Date(ts * 1000).toLocaleString('en-GB', { ...DATE_FMT, hour: '2-digit', minute: '2-digit' })
-}
 
 // Reads settings from the server. data stays null until they are known, so that a form
 // never shows defaults as if they were saved.
@@ -292,7 +283,7 @@ function WatchlistSection() {
             { key: 'type', label: 'Type', value: ac => ac.type_code },
             { key: 'operator', label: 'Operator', value: ac => ac.operator },
             { key: 'country', label: 'Country', value: ac => ac.country },
-            { key: 'added', label: 'Added', value: ac => ac.added_ts, cell: ac => fmtTs(ac.added_ts) },
+            { key: 'added', label: 'Added', value: ac => ac.added_ts, cell: ac => fmtDate(ac.added_ts) },
             { key: 'range', label: 'Range limit', cell: ac => <RangeField label={`${ac.icao}: range in nm`} value={ac.max_range_nm}
               onSave={async range => { await put(ac.icao, ac.label, range); await load() }} /> },
             { key: 'remove', label: '', cell: ac =>
@@ -381,10 +372,10 @@ function BackupSection() {
         <Message msg={msg} />
         {saved.enabled && failure && msg?.ok !== false && (
           <p className={styles.msgErr} role="alert">
-            Last backup failed, {fmtTime(failure.ts)}: {failure.reason}.{newest && ` Last good backup: ${fmtTime(newest)}.`}
+            Last backup failed, {fmtDateTime(failure.ts)}: {failure.reason}.{newest && ` Last good backup: ${fmtDateTime(newest)}.`}
           </p>
         )}
-        {saved.enabled && !failure && newest && <p className={styles.hint}>Last backup: {fmtTime(newest)}</p>}
+        {saved.enabled && !failure && newest && <p className={styles.hint}>Last backup: {fmtDateTime(newest)}</p>}
         {saved.enabled && (saved.files.length === 0 ? (
           <div className={styles.empty}>No backups yet.</div>
         ) : (

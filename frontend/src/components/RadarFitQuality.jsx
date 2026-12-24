@@ -21,8 +21,8 @@ export default function RadarFitQuality({ point }) {
       <div className={styles.title}>
         <strong>Local quality</strong>
         {ready ? <b>{Math.round(q.score)} / 100</b>
-          : q?.status === 'warming' ? <span>Warming up · {q.blocks} of 6 half-hours</span>
-            : <span>Unavailable for this fit</span>}
+          : q?.status === 'warming' ? <span>Needs 3 hours of data</span>
+            : <span>No data for this fit</span>}
       </div>
       {ready && QUALITY_SERIES.slice(1).map(([key, label, color]) => (
         <div key={key} className={styles.metric}>
@@ -35,7 +35,7 @@ export default function RadarFitQuality({ point }) {
       {Number.isFinite(q?.gain) && <p><b>Quality Kalman</b> · {response}
         {ready && q.factor < 1 && <> · {percent(q.factor)} of normal gain</>}
         {' · '}{percent(q.gain)} applied gain</p>}
-      <small>50 is typical for this radar. Scores use at least six completed half-hours with evidence in the previous 24 hours.</small>
+      <small>50 is typical for this radar.</small>
     </div>
   )
 }

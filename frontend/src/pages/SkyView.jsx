@@ -34,14 +34,7 @@ const HORIZON_MB = 24    // bottom margin for compass labels
 const SCALES = {
   linear: f => f,
   sqrt:   f => Math.sqrt(f),
-  log:    f => f <= 0 ? 0 : Math.log1p(f * Math.E) / Math.log1p(Math.E),
 }
-
-const SCALE_OPTIONS = [
-  { value: 'linear', label: 'Linear' },
-  { value: 'sqrt',   label: '√ Scale' },
-  { value: 'log',    label: 'Log Scale' },
-]
 
 // Recorded tracks say nothing of emergencies or advisories.
 const REPLAY_CHOICES = TRAFFIC_CHOICES.filter(key => key !== 'emergency' && key !== 'acas')
@@ -145,7 +138,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   const [typeGroup, setTypeGroup] = useUrlState('group', 'all')
   const [typeCode, setTypeCode] = useUrlState('type', 'all')
   const maxElev = LIMITS.includes(prefs.maxElev) ? prefs.maxElev : 30
-  const horizonScale = SCALE_OPTIONS.some(m => m.value === prefs.horizonScale) ? prefs.horizonScale : 'sqrt'
+  const horizonScale = prefs.horizonScale === 'linear' ? 'linear' : 'sqrt'
 
   const [showTerrain, setShowTerrain] = useState(true)
   const [histMode, setHistMode] = useUrlState('history', false)
@@ -492,45 +485,39 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
         {hoveredAc.altitude  != null && <div>{hoveredAc.altitude.toLocaleString()} ft</div>}
         {hoveredAc.range_nm  != null && <div>{hoveredAc.range_nm} nm</div>}
         <div>Bearing {hoveredAc.bearing_deg?.toFixed(1)}°</div>
-        {elev                != null && <div>Elev {elev.toFixed(1)}°</div>}
+        {elev                != null && <div>Elevation {elev.toFixed(1)}°</div>}
         {hoveredAc.type_desc && <div className={styles.tooltipMeta}>{hoveredAc.type_desc}</div>}
-        <div className={styles.tooltipHint}>{replay ? 'click to highlight' : 'click to open'}</div>
       </div>
     )
   }
 
-  const listed = aircraft.filter(ac => ac.bearing_deg != null)
+  const high = aircraft.filter(ac => ac.bearing_deg != null)
     .map(ac => ({ ac, elev: elevDeg(ac.altitude, ac.range_nm) })).filter(({ elev }) => elev != null && elev >= 0)
-    .sort((a, b) => b.elev - a.elev)
+  const listed = high.sort((a, b) => b.elev - a.elev)
     .map(({ ac, elev }) => ({ id: ac.icao, text: ac.callsign || ac.icao, pressed: ac.icao === selectedIcao,
       detail: `${ac.bearing_deg.toFixed(0)}° · ${elev.toFixed(0)}° up · ${ac.range_nm} nm` }))
-  const elevations = aircraft.filter(ac => ac.bearing_deg != null)
-    .map(ac => elevDeg(ac.altitude, ac.range_nm)).filter(e => e != null)
-  const below = elevations.filter(e => e < 0).length
-  const visible = elevations.length - below
-  const clipped = elevations.filter(e => e > maxElev).length
+  const visible = listed.length
+  const clipped = high.filter(({ elev }) => elev > maxElev).length
 
   return (
     <div className={styles.container}>
       <div className={styles.header}>
         <h1 className={styles.title}>Sky</h1>
         <p className={styles.subtitle}>
-          {visible} {replay ? 'recorded' : 'live'} aircraft plotted · {visible - clipped} within horizon scale
-          {clipped > 0 && ` · ${clipped} above ${maxElev}°`}
-          {below > 0 && ` · ${below} below 0°`}
+          {visible} aircraft{clipped > 0 && ` · ${clipped} above ${maxElev}° not shown on the horizon plot`}
         </p>
-        <p className={styles.subtitle}>Geometric elevation · receiver {Math.round(receiverAlt)} ft
-          {terrain.receiverAlt == null && histData?.receiver_alt_ft == null && ' assumed'} · no refraction</p>
+        {!terrain.loading && terrain.receiverAlt == null && histData?.receiver_alt_ft == null &&
+          <p className={styles.subtitle}>Receiver altitude not set. Elevation angles are approximate.</p>}
       </div>
 
       {/* Filter bar */}
       <div className={styles.filterBar}>
         <div className={styles.filterRow}>
-          <input type="search" aria-label={replay ? 'Search replay' : 'Search live aircraft'}
-            placeholder={replay ? 'Search replay' : 'Search live aircraft'} value={query} onChange={e => setQuery(e.target.value)} />
+          <input type="search" aria-label="Search aircraft"
+            placeholder="Search aircraft" value={query} onChange={e => setQuery(e.target.value)} />
           <select value={trailMinutes} aria-label="Trail duration"
             onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
-            {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails · ${n}m` : 'Trails off'}</option>)}
+            {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails ${n} min` : 'No trails'}</option>)}
           </select>
           {onReplay && <button onClick={onReplay}>Replay last 30 min</button>}
           {COLOR_MODES.map(m => (
@@ -550,9 +537,9 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
             {TYPE_GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
           </select>
           <select aria-label="Aircraft type" value={typeCode} onChange={e => setTypeCode(e.target.value)}>
-            <option value="all">All codes</option>
+            <option value="all">All type codes</option>
             {typeCode !== 'all' && !visibleTypeCodes.includes(typeCode) && (
-              <option value={typeCode}>{typeCode} · absent</option>
+              <option value={typeCode}>{typeCode} (none now)</option>
             )}
             {visibleTypeCodes.map(tc => <option key={tc} value={tc}>{tc}</option>)}
           </select>
@@ -579,50 +566,41 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
         {/* Horizon canvas */}
         <div className={styles.horizonSection} ref={horizonBox}>
           <div className={styles.horizonHeader}>
-            <span className={styles.subtitle}>
-              Azimuth (compass) × Elevation — N at both edges, S at centre
-              {terrainRanges && <> · terrain (25/50/75/100 nm)</>}
-            </span>
-            <div className={styles.filterRow}>
-              {SCALE_OPTIONS.map(s => (
-                <button
-                  key={s.value} aria-pressed={horizonScale === s.value}
-                  onClick={() => setPrefs({ horizonScale: s.value })}
-                >{s.label}</button>
-              ))}
-            </div>
+            <button aria-pressed={horizonScale === 'sqrt'}
+              onClick={() => setPrefs({ horizonScale: horizonScale === 'sqrt' ? 'linear' : 'sqrt' })}>Expand low angles</button>
             <select value={maxElev} aria-label="Maximum elevation"
               onChange={e => setPrefs({ maxElev: Number(e.target.value) })}>
               {LIMITS.map(limit => <option key={limit} value={limit}>0–{limit}°</option>)}
             </select>
             {terrain.data && <button
               aria-pressed={showTerrain} onClick={() => setShowTerrain(v => !v)}>Terrain</button>}
-            {terrain.error && <button onClick={terrain.retry}>{terrain.error} · Retry terrain</button>}
+            {terrain.error && !/disabled/.test(terrain.error) && (/not configured/.test(terrain.error)
+              ? <span>Receiver location not set.</span>
+              : <span role="alert">Could not load terrain. <button onClick={terrain.retry}>Retry</button></span>)}
             {terrain.loading && <span>Loading terrain…</span>}
             {!replay && <button aria-pressed={histMode}
               onClick={() => setHistMode(v => !v)}
-            >{histMode ? 'History on' : 'History'}</button>}
+            >History</button>}
             {histMode && (
               <div className={styles.filterRow}>
                 <select aria-label="History duration" value={histHours} onChange={e => setHistHours(Number(e.target.value))}>
                   {HIST_HOURS.map(h => <option key={h} value={h}>{h}h</option>)}
                 </select>
                 <select aria-label="History layer" value={mode} onChange={e => setMode(e.target.value)}>
-                  <option value="density">Sample density</option>
-                  <option value="median">Median signal</option>
-                  <option value="dots">Signal dots</option>
+                  <option value="density">Traffic density</option>
+                  <option value="median">Typical signal</option>
+                  <option value="dots">Signal, each position</option>
                 </select>
                 {mode !== 'density' && <select aria-label="Signal scale"
                   value={relative ? 'relative' : 'fixed'} onChange={e => setRelative(e.target.value === 'relative')}>
-                  <option value="fixed">Fixed dBFS</option>
-                  <option value="relative">Relative · P5–P95</option>
+                  <option value="fixed">Fixed scale</option>
+                  <option value="relative">Fit to data</option>
                 </select>}
               </div>
             )}
             {history.loading && <span role="status">Loading history…</span>}
-            {history.error && <button onClick={history.retry}>History unavailable · Retry</button>}
-            {histData && <span className={styles.subtitle}>All traffic · live filters excluded
-              {relative && mode !== 'density' && !analysis.relative && ' · fixed scale (insufficient variation)'}</span>}
+            {history.error && <span role="alert">Could not load history. <button onClick={history.retry}>Retry</button></span>}
+            {histData && <span className={styles.subtitle}>Filters do not apply to history.</span>}
           </div>
           <div className={styles.canvasWrap}>
             <canvas

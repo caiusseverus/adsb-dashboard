@@ -14,7 +14,7 @@ import RadarTimingWorkspace from '../components/RadarTimingWorkspace'
 import { chooseRadar } from '../utils/radarTiming'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
-import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
+import { describeEventLosses, describeRadarOff, stillLosing } from '../utils/radarEventLosses'
 import { codeName } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
@@ -166,6 +166,7 @@ function useRadarStatus() {
 
   useEffect(() => {
     const controller = new AbortController()
+    let before = null
     async function fetchStatus() {
       const d = await trackedRadarFetchJson(`${API_BASE}/api/status`, {
         endpoint: 'status',
@@ -176,7 +177,12 @@ function useRadarStatus() {
       const lon = d?.config?.receiver_lon
       if (controller.signal.aborted) return
       if (lat != null && lon != null) setReceiverPosition(was => was?.lat === lat && was.lon === lon ? was : { lat, lon })
-      if (d?.radar_core?.event_losses) setEventLosses(d.radar_core.event_losses)
+      // Shown only while more is being lost, not for a loss long past.
+      const losses = d?.radar_core?.event_losses
+      if (losses) {
+        setEventLosses(stillLosing(before, losses) ? losses : null)
+        before = losses
+      }
       if (d) setRadarOff(describeRadarOff(d.radar_core))
     }
     fetchStatus()
@@ -190,13 +196,13 @@ function useRadarStatus() {
   return { receiverPosition, eventLosses, radarOff }
 }
 
-function EventLossNotice({ losses }) {
+function EventLossNotice({ losses, debug }) {
   const summary = describeEventLosses(losses)
   if (!summary) return null
   return (
     <div className={styles.eventLossNotice} role="status">
       <strong>{summary.title}</strong>
-      <span>{summary.detail}</span>
+      {debug && <span>{summary.detail}</span>}
     </div>
   )
 }
@@ -264,10 +270,10 @@ function VerificationHeader({ iid, radars, loaded, failed }) {
   return (
     <header className={styles.verificationHeader} data-view="operator-workspace">
       <div className={styles.verificationLine}>
-        <h3 className={styles.cardTitle}>Position Verification</h3>
+        <h3 className={styles.cardTitle}>Beam check</h3>
         <span>
-          {!loaded ? (failed ? 'The list of radars could not be read' : 'Reading the list of radars…')
-            : radars.length === 0 ? `No confirmed radar on code ${codeName(iid)} yet`
+          {!loaded ? (failed ? 'Could not load radars. Retrying.' : 'Loading…')
+            : radars.length === 0 ? 'No radar located on this code yet'
               : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${locked} locked`}
         </span>
       </div>
@@ -347,7 +353,7 @@ export default function RadarPage({ debugMode = false }) {
             <span>{radarOff.detail}</span>
           </div>
         )}
-        <EventLossNotice losses={eventLosses} />
+        <EventLossNotice losses={eventLosses} debug={debugMode} />
         <div className={styles.columns}>
           <div data-slot="radar-list">
             <MemoRadarListPanel iid={iid} quiet={codes != null && !isHeard(code, Date.now() / 1000)} onAllCodes={allCodes}

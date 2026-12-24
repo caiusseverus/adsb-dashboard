@@ -1,19 +1,12 @@
 import { Fragment, useState } from 'react'
 import { useFleetData } from '../hooks/useFleetData'
+import { formatAgo, fmtAlt, fmtDateTime } from '../utils/format'
+import { formatOperator } from '../utils/formatOperator'
+import { wakeName } from '../utils/typeCategory'
 import Pager, { PAGE_SIZE } from './Pager'
 import { RequestState } from './RequestState'
 import { useUrlValues } from '../hooks/useUrlState'
 import s from './FleetTypesTable.module.css'
-
-
-function fmtAge(ts) {
-  if (!ts) return '—'
-  const diff = Math.floor(Date.now() / 1000) - ts
-  if (diff < 60) return `${diff}s ago`
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-  return `${Math.floor(diff / 86400)}d ago`
-}
 
 function fmtNum(n) {
   if (n == null) return '—'
@@ -23,8 +16,7 @@ function fmtNum(n) {
 function WtcBadge({ wtc }) {
   if (!wtc) return null
   const cls = { L: s.wtcL, M: s.wtcM, H: s.wtcH, J: s.wtcJ }[wtc] || ''
-  const category = { L: 'Light', M: 'Medium', H: 'Heavy', J: 'Super' }[wtc]
-  return <span title={'Wake turbulence category · ' + (category || wtc)} className={s.wtcBadge + ' ' + cls}>{wtc}</span>
+  return <span title={'Wake category: ' + wakeName(wtc)} className={s.wtcBadge + ' ' + cls}>{wtc}</span>
 }
 
 const EXPLORER = { sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false, page: 0 }
@@ -48,15 +40,15 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
   return (
     <div className={s.subTableWrap}>
       <div className={s.header}>
-        <span>{fmtNum(row.airframes)} airframes · {row.type_name || row.group_key} {!groupByMfr && <WtcBadge wtc={row.wtc} />}</span>
+        <span>{fmtNum(row.airframes)} aircraft · {row.type_name || row.group_key} {!groupByMfr && <WtcBadge wtc={row.wtc} />}</span>
         {!groupByMfr && <button onClick={() => explore(filters)}>View in Sightings</button>}
       </div>
-      <RequestState resource={result} name="airframes" />
-      {!data ? null : !data.length ? <p className={s.empty}>No matching airframes.</p> : (
+      <RequestState resource={result} name="aircraft" />
+      {!data ? null : !data.length ? <p className={s.empty}>No aircraft match.</p> : (
         <table className={s.subTable}>
           <thead><tr>
             <th>Aircraft</th>
-            <th className={s.secondary}>Operator / owner</th>
+            <th className={s.secondary}>Operator</th>
             <th className={s.secondary}>Country</th>
             <th>Visits</th>
             <th>Last seen</th>
@@ -73,15 +65,15 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
                     {!!af.military && <span className={s.milBadge}>MIL</span>}
                     <small>{[groupByMfr && af.type_code, af.registration && af.icao].filter(Boolean).join(' · ')}</small>
                   </td>
-                  <td className={s.secondary}>{af.operator_display || af.operator || '—'}</td>
+                  <td className={s.secondary}>{formatOperator(af.operator_display || af.operator) || '—'}</td>
                   <td className={s.secondary}>{af.country || '—'}</td>
                   <td className={s.num}>{fmtNum(af.visit_count)}</td>
-                  <td title={new Date(af.last_seen * 1000).toLocaleString()}>{fmtAge(af.last_seen)}</td>
+                  <td title={fmtDateTime(af.last_seen)}>{formatAgo(af.last_seen)}</td>
                   <td>
                     <button className={s.more} aria-expanded={expandedIcao === af.icao}
                       aria-label={'More about ' + af.icao}
                       onClick={() => setExpandedIcao(expandedIcao === af.icao ? null : af.icao)}>
-                      {expandedIcao === af.icao ? 'Less' : 'More'}
+                      {expandedIcao === af.icao ? '▾' : '▸'}
                     </button>
                   </td>
                 </tr>
@@ -89,10 +81,10 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
                   <tr>
                     <td colSpan={6}>
                       <div className={s.facts}>
-                        <div>{[af.operator_display || af.operator, af.country, af.year].filter(Boolean).join(' · ')}</div>
-                        <div>{fmtNum(af.sighting_count)} lifetime sessions</div>
+                        <div>{[formatOperator(af.operator_display || af.operator), af.country, af.year].filter(Boolean).join(' · ')}</div>
+                        <div>Seen {af.sighting_count === 1 ? 'once' : fmtNum(af.sighting_count) + ' times'}</div>
                         <div>{fmtNum(af.total_messages)} messages</div>
-                        <div>Peak altitude {af.max_altitude == null ? '—' : fmtNum(af.max_altitude) + ' ft'}</div>
+                        <div>Highest altitude {fmtAlt(af.max_altitude)}</div>
                         {af.top_routes?.length > 0 && <div>Top routes {af.top_routes.join(', ')}</div>}
                       </div>
                     </td>
@@ -103,7 +95,7 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
           </tbody>
         </table>
       )}
-      <Pager page={page} total={row.airframes} onPage={setPage} label="Airframes" />
+      <Pager page={page} total={row.airframes} onPage={setPage} label="Aircraft" />
     </div>
   )
 }
@@ -151,7 +143,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
         </h3>
         <div className={s.controls}>
           <input className={s.searchInput} type="search" maxLength={50} aria-label="Search type or manufacturer"
-            placeholder="Type or manufacturer…" value={search} onChange={e => changeFilters({ search: e.target.value })} />
+            placeholder="Type or manufacturer" value={search} onChange={e => changeFilters({ search: e.target.value })} />
           {['all', 'civil', 'military'].map(f => (
             <button key={f} aria-pressed={milFilter === f} onClick={() => changeFilters({ milFilter: f })}>
               {f.charAt(0).toUpperCase() + f.slice(1)}
@@ -166,17 +158,17 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
       <table className={s.table}>
         <thead>
           <tr>
-            {sortHeader('type_code', groupByMfr ? 'Maker' : 'Type')}
+            {sortHeader('type_code', groupByMfr ? 'Manufacturer' : 'Type')}
             <th className={s.secondary}>{groupByMfr ? 'Types' : 'Type name'}</th>
-            {!groupByMfr && <th className={s.secondary}><abbr title="Wake turbulence category">WTC</abbr></th>}
-            {sortHeader('airframes', 'Airframes')}
+            {!groupByMfr && <th className={s.secondary}>Wake</th>}
+            {sortHeader('airframes', 'Aircraft')}
             {sortHeader('flights', 'Visits')}
             {sortHeader('last_seen', 'Last seen')}
           </tr>
         </thead>
         <tbody>
           {!data ? null : !data.items.length ? (
-            <tr><td colSpan={groupByMfr ? 5 : 6} className={s.empty}>No matching types.</td></tr>
+            <tr><td colSpan={groupByMfr ? 5 : 6} className={s.empty}>No types match.</td></tr>
           ) : data.items.map(row => {
             const key = row.group_key
             const isExpanded = expandedRow === key
@@ -194,7 +186,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
                   {!groupByMfr && <td className={s.secondary}><WtcBadge wtc={row.wtc} /></td>}
                   <td className={s.num}>{fmtNum(row.airframes)}</td>
                   <td className={s.num}>{fmtNum(row.flights)}</td>
-                  <td title={new Date(row.last_seen * 1000).toLocaleString()}>{fmtAge(row.last_seen)}</td>
+                  <td title={fmtDateTime(row.last_seen)}>{formatAgo(row.last_seen)}</td>
                 </tr>
                 {isExpanded && (
                   <tr className={s.expandedRow}>

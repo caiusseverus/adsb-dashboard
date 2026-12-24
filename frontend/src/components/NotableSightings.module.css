@@ -8,13 +8,13 @@
   min-width: 0;
 }
 
-.header, .actions, .controls, .timeframes, .caption, .chips, .facts, .mobileSort {
+.header, .actions, .controls, .timeframes, .chips, .facts, .mobileSort {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: .45rem;
 }
-.header, .caption { justify-content: space-between; }
+.header { justify-content: space-between; }
 .header h1 { font-size: 1.07rem; font-weight: 600; color: var(--text); }
 .header h1 span { color: var(--accent); margin-left: .35rem; font-variant-numeric: tabular-nums; }
 .controls { margin-top: .85rem; }
@@ -24,9 +24,6 @@
 .timeframes { margin-left: auto; gap: .25rem; }
 .chips:not(:empty) { margin-top: .6rem; }
 .caption, .empty { color: var(--text-muted); font-size: .78rem; margin: .72rem 0; }
-.caption summary { color: var(--accent); }
-.caption p { margin: .35rem 0; }
-.caption details[open] { width: 100%; }
 .empty { text-align: center; padding: 1.75rem 0; }
 .container [role=alert] { color: #ff938c; }
 

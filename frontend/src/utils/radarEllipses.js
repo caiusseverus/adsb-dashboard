@@ -122,7 +122,7 @@ export function radarsKml(radars, generated = new Date().toISOString()) {
   const style = (id, body) => `<Style id="${id}">${body}</Style>`
   return '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
-    + `<name>${xml(`Radars ${generated.slice(0, 16).replace('T', ' ')}`)}</name>`
+    + `<name>${xml(`Radars ${generated.slice(0, 16).replace('T', ' ')} UTC`)}</name>`
     + style('spread', '<LineStyle><color>ffff8cbc</color><width>2</width></LineStyle><PolyStyle><color>1aff8cbc</color></PolyStyle>')
     + style('spreadOutside', '<LineStyle><color>ff2299d2</color><width>3</width></LineStyle><PolyStyle><color>1a2299d2</color></PolyStyle>')
     + style('place', '<IconStyle><color>ff3e88f0</color><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle>')

@@ -51,7 +51,7 @@ export function useWatchlist(tab, detailOpen) {
         ? current.filter(item => item.icao.toUpperCase() !== icao)
         : [...current, { icao, max_range_nm: null }])
     } catch {
-      setSaveError('Could not update the watchlist. Please try again.')
+      setSaveError('Watchlist not saved. Try again.')
     } finally {
       setBusy(false)
     }

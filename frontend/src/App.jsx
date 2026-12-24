@@ -287,8 +287,8 @@ export default function App() {
           {snapshot ? (
             <>
               <StatsBar snapshot={snapshot} />
-              <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} queueSize={snapshot.hexdb_queue_size ?? 0} />
-              <LiveDiagnostic name="rates" title="Traffic and message rate · UTC">
+              <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} />
+              <LiveDiagnostic name="rates" title="Traffic and message rate">
                 <MessageRateChart data={snapshot.rate_history} />
               </LiveDiagnostic>
               {(snapshot.mlat_total ?? 0) > 0 && (

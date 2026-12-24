@@ -1,4 +1,5 @@
 // One radar's detail: where its fits fall around its pin, and how they changed over time.
+import { formatKm } from './format.js'
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
@@ -9,52 +10,18 @@ export function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
 }
 
-// "1.2 km NE of the pin", from an offset in km east and north.
+// "1.2 nm NE of the pin", from an offset in km east and north.
 export function describeOffset({ east_km: east, north_km: north }, relativeTo) {
   const km = Math.hypot(east, north)
-  const what = relativeTo === 'pin' ? 'the pin' : 'the fitted place'
-  if (km < 0.05) return `on ${what}`
-  const bearing = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360
-  const distance = km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`
-  return `${distance} ${COMPASS[Math.round(bearing / 45) % 8]} of ${what}`
+  const what = relativeTo === 'pin' ? 'the pin' : 'the estimated location'
+  return km < 0.05 ? `on ${what}` : `${formatKm(km)} ${compass(east, north)} of ${what}`
 }
 
-// The evidence for a radar's place, in a line: how many fits over how long, how tightly they
-// agree, how far the fitted place is from the pin, and whether the newer fits moved away from the
-// older ones. The two halves' medians are compared and their separation given, and said to be
-// within or beyond the spread (the median distance of the fits from their own median) by that
-// spread alone; with no spread there is no comparison. Under SHIFT_FLOOR_KM the separation is
-// below what is worth reporting, and the line says so in those words.
 export const SHIFT_MIN_FITS = 6
 export const SHIFT_FLOOR_KM = 0.05
 
 function compass(east, north) {
   return COMPASS[Math.round(((Math.atan2(east, north) * 180 / Math.PI + 360) % 360) / 45) % 8]
-}
-
-function spanText(seconds) {
-  const hours = seconds / 3600
-  if (hours < 1) return `${Math.max(1, Math.round(seconds / 60))} min`
-  return hours < 48 ? `${Math.round(hours)} h` : `${Math.round(hours / 24)} days`
-}
-
-export function describeFitEvidence(detail) {
-  const fits = [...detail.recent].sort((a, b) => a.ts - b.ts)
-  if (fits.length === 0) return []
-  const parts = [fits.length === 1 ? '1 recent fit' : `${fits.length} recent fits over ${spanText(fits[fits.length - 1].ts - fits[0].ts)}`]
-  if (detail.spread_km != null && fits.length > 1) parts.push(`half within ${formatKmShort(detail.spread_km)} of their median`)
-  if (detail.pin) parts.push(`fitted place ${formatKmShort(detail.pin.distance_km)} from the pin`)
-  const moved = halvesShift(fits)
-  if (moved) {
-    if (moved.km < SHIFT_FLOOR_KM) {
-      parts.push(`the newer and older halves of the fits are less than ${formatKmShort(SHIFT_FLOOR_KM)} apart`)
-    } else {
-      const where = `the newer half of the fits sits ${formatKmShort(moved.km)} ${compass(moved.east, moved.north)} of the older half`
-      const spread = detail.spread_km
-      parts.push(spread == null ? where : `${where}, ${moved.km > spread ? 'beyond' : 'within'} their spread`)
-    }
-  }
-  return parts
 }
 
 // How far the median of the newer half of the fits (oldest first) sits from that of the older
@@ -138,7 +105,7 @@ const STAGGER_MIN_SHARE = 0.05
 
 export function describeSpacing(fp) {
   if (!fp) return null
-  return `${fp.spacing_ms.toFixed(2)} ms between interrogations, about ${Math.round(1000 / fp.spacing_ms)} a second`
+  return `${Math.round(1000 / fp.spacing_ms)} a second (${fp.spacing_ms.toFixed(2)} ms apart)`
 }
 
 // Peaks that are not whole multiples of the spacing mean the radar staggers its pulses.
@@ -152,7 +119,7 @@ export function staggerPeaks(fp) {
 
 export function describePeaks(fp) {
   if (!fp || fp.peaks.length === 0) return null
-  return fp.peaks.map(peak => `${peak.ms.toFixed(2)} ms ${Math.round(peak.share * 100)} %`).join(' · ')
+  return fp.peaks.map(peak => `${peak.ms.toFixed(2)} ms ${Math.round(peak.share * 100)}%`).join(' · ')
 }
 
 // The span over which aircraft answer, not the antenna's half-power width: replies
@@ -162,7 +129,7 @@ export const FEW_LONG_BURSTS = 30
 export function describeBeam(fp) {
   if (!fp || fp.beam_deg == null) return null
   const count = fp.long_bursts == null ? '' : ` from ${fp.long_bursts} bursts`
-  return `observed beam span ${fp.beam_deg.toFixed(1)}° (p90 burst ${fp.burst_ms.toFixed(1)} ms${count})`
+  return `beam span ${fp.beam_deg.toFixed(1)}° (p90 burst ${fp.burst_ms.toFixed(1)} ms${count})`
 }
 
 export function beamIsUncertain(fp) {
@@ -173,23 +140,19 @@ export function beamIsUncertain(fp) {
 export function describePinCheck(pin) {
   if (pin.fits_elsewhere) {
     return {
-      text: ', but good fits agree with each other away from it: the pin may be on a neighbouring head, or this may be another radar',
+      text: '. Check the pin: this may be another radar nearby',
       tone: 'warn',
     }
   }
-  return pin.agrees ? { text: ', agrees', tone: 'good' } : { text: ', more than 5 km off', tone: 'warn' }
+  return pin.agrees ? { text: '', tone: 'good' } : { text: '. Check the pin', tone: 'warn' }
 }
 
 // One fit's evidence, for its tooltip; older fits have none.
 export function describeEvidence(fit) {
   const parts = []
   if (fit.loss_s != null) parts.push(`residual ${(fit.loss_s * 1000).toFixed(1)} ms`)
-  if (fit.halves_km != null) parts.push(`halves ${formatKmShort(fit.halves_km)} apart`)
+  if (fit.halves_km != null) parts.push(`halves ${formatKm(fit.halves_km)} apart`)
   return parts.join(' · ')
-}
-
-function formatKmShort(km) {
-  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`
 }
 
 export const ELLIPSE_MIN_FITS = 10 // with fewer, the long axis is mostly noise (review 2026-12-13: 90th-percentile axis error 62 deg at 6 fits, 33 deg at 10)
@@ -327,15 +290,13 @@ export function fitEllipse(recent) {
 // What the panel says when there is no ellipse.
 export function describeNoSpread(spreadResult) {
   switch (spreadResult.reason) {
-    case 'few': return `${spreadResult.fits} recent fit${spreadResult.fits === 1 ? '' : 's'}; a spread ellipse needs ${ELLIPSE_MIN_FITS}`
+    case 'few': return `${spreadResult.fits} recent fit${spreadResult.fits === 1 ? '' : 's'}; an uncertainty area needs ${ELLIPSE_MIN_FITS}`
     // A standard deviation, not a maximum: one fit can still lie further out.
     case 'same_place': return 'Too tight to draw: the recent fits vary by under 10 m (standard deviation) in every direction'
-    case 'line': return `The recent fits lie along a line about ${formatSpreadKm(spreadResult.length_km)} long, with no measurable width`
+    case 'line': return `The recent fits lie along a line about ${formatKm(spreadResult.length_km)} long, with no measurable width`
     default: return 'The recent fits give no usable spread'
   }
 }
-
-const formatSpreadKm = value => (value < 1 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)
 
 // The furthest east/west and north/south the ellipse reaches from the plot's centre.
 function ellipseBox(ellipse) {
@@ -346,10 +307,10 @@ function ellipseBox(ellipse) {
   return [Math.abs(e) + halfE, Math.abs(n) + halfN]
 }
 
-// "18 of 20 fits within 2.4 × 0.6 km, long axis 35°–215°": full axis lengths.
+// "18 of 20 fits within 1.3 nm × 600 m, long axis 35°–215°": full axis lengths.
 export function describeEllipse(ellipse) {
   const axis = Math.round(ellipse.axisDeg) % 180
-  return `${ellipse.inside} of ${ellipse.total} fits within ${formatSpreadKm(2 * ellipse.a_km)} × ${formatSpreadKm(2 * ellipse.b_km)}, long axis ${axis}°–${axis + 180}°`
+  return `${ellipse.inside} of ${ellipse.total} fits within ${formatKm(2 * ellipse.a_km)} × ${formatKm(2 * ellipse.b_km)}, long axis ${axis}°–${axis + 180}°`
 }
 
 // The pin against the ellipse: how far out, in the ellipse's own reach (1 on its
@@ -358,7 +319,7 @@ export function describeEllipse(ellipse) {
 export function describePinAgainstEllipse(ellipse, pinEast, pinNorth) {
   const d = ellipse.distance(pinEast, pinNorth)
   const { major_km: along, minor_km: across } = ellipse.along(pinEast, pinNorth)
-  const where = `${formatSpreadKm(Math.abs(along))} along the long axis, ${formatSpreadKm(Math.abs(across))} across`
+  const where = `${formatKm(Math.abs(along))} along the long axis, ${formatKm(Math.abs(across))} across`
   return {
     inside: d <= 1 + 1e-9,
     distance: d,

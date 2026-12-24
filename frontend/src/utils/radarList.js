@@ -1,21 +1,9 @@
+import { fmtDateTime, formatKm, kmToNm } from './format.js'
 import { codeName } from './codeName.js'
 import { syncState } from './radarTiming.js'
 
 export function radarLabel(radar) {
   return radar.number == null ? codeName(radar.iid) : `${codeName(radar.iid)}/${radar.number}`
-}
-
-export function formatKm(km) {
-  if (km == null) return '—'
-  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`
-}
-
-export function formatAgo(ts, now) {
-  const minutes = Math.max(0, Math.floor((now - ts) / 60))
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${minutes} min ago`
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ago`
-  return `${Math.floor(minutes / 1440)} days ago`
 }
 
 export function describePin(radar) {
@@ -77,25 +65,18 @@ function reportedOrigin(sync) {
 
 export function timingReference(radar) {
   const origin = reportedOrigin(radar.sync)
-  if (!origin) return { source: null, text: 'No current timing origin reported by the worker' }
+  if (!origin) return { source: null, text: 'No timing yet' }
   const requested = radar.pin ?? radar
   // The backend sends fitted sites rounded to four decimals, pins at full precision.
   const tolerance = radar.pin ? 0 : 0.00005 + Number.EPSILON * 180
   const mismatch = (origin.source === 'pin') !== Boolean(radar.pin)
     || Math.abs(requested.lat - origin.lat) > tolerance || Math.abs(requested.lon - origin.lon) > tolerance
-  const label = origin.source === 'pin' ? 'pin' : 'fitted place'
-  const at = new Date(origin.adopted_at * 1000).toISOString()
-  const note = mismatch ? '; differs from the current ' + (radar.pin ? 'pin' : 'fitted place') : ''
+  const label = origin.source === 'pin' ? 'pin' : 'estimated location'
+  const note = mismatch ? '; differs from the current ' + (radar.pin ? 'pin' : 'estimated location') : ''
   return {
     source: origin.source, mismatch,
-    text: `Worker timing origin: ${label} at ${formatPosition(origin.lat, origin.lon)}, revision ${origin.generation}, adopted ${at}${note}`,
+    text: `${label} at ${formatPosition(origin.lat, origin.lon)}, revision ${origin.generation}, since ${fmtDateTime(origin.adopted_at)}${note}`,
   }
-}
-
-// What a radar's fitted place is the centre of.
-export function describePlace(radar) {
-  return radar.fitted_by === 'recent_fits' ? 'the median of its recent fits, as it has too few recorded ones'
-    : 'the centre of all its fits, each weighted by how well it resolves the place'
 }
 
 // The sync's frames: those that agreed with its timing, of all it tested.
@@ -112,16 +93,16 @@ export function describeSync(radar) {
   // and jitter stay the lane sync's, so they are not shown as the model's.
   const model = sync?.sync_model === 'disciplined'
   if (!sync && radar.ghost_of) {
-    return { text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(radar.ghost_of)}, so the worker does not follow it` }
+    return { text: 'Copy', tone: 'none', title: `Copy of ${radarLabel(radar.ghost_of)}` }
   }
   const { label, tone, reason } = syncState(sync)
   if (!sync) {
-    return { text: radar.confirmed ? label : '—', tone, title: 'The worker has not reported sync for this radar lately' }
+    return { text: radar.confirmed ? label : '—', tone, title: '' }
   }
   const details = [
     model && 'timing from the disciplined model',
     sync.usable && sync.jitter_deg != null && `${model ? 'lane sync ' : ''}jitter ±${sync.jitter_deg.toFixed(1)}°`,
-    sync.period_s != null && `period ${sync.period_s.toFixed(4)} s`,
+    sync.period_s != null && `rotation ${sync.period_s.toFixed(4)} s`,
     sync.residual_deg != null && `${model ? 'fit' : 'residual'} ${sync.residual_deg.toFixed(1)}°`,
     `${model ? 'lane sync: ' : ''}${frameCount(sync)}`,
     sync.bursts != null && `${model ? 'lane sync ' : ''}${sync.bursts} bursts held`,
@@ -188,7 +169,7 @@ export function bearingDeg(lat1, lon1, lat2, lon2) {
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
 
-// How far a place is from the receiver and which way: "312 km SE".
+// How far a place is from the receiver and which way: "168 nm SE".
 // Null without a receiver position or a place.
 export function fromReceiver(receiver, lat, lon) {
   if (!receiver || ![receiver.lat, receiver.lon, lat, lon].every(Number.isFinite)) return null
@@ -196,8 +177,9 @@ export function fromReceiver(receiver, lat, lon) {
   const p2 = lat * Math.PI / 180
   const a = Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((lon - receiver.lon) * Math.PI / 360) ** 2
   const km = 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(a)))
+  const nm = kmToNm(km)
   const deg = bearingDeg(receiver.lat, receiver.lon, lat, lon)
-  return { km, deg, short: `${km < 10 ? km.toFixed(1) : Math.round(km)} km ${COMPASS[Math.round(deg / 45) % 8]}` }
+  return { km, deg, short: `${nm < 10 ? nm.toFixed(1) : Math.round(nm)} nm ${COMPASS[Math.round(deg / 45) % 8]}` }
 }
 
 // Signed clockwise bearing residual, as the worker reports it: observed

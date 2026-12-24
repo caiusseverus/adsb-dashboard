@@ -12,7 +12,7 @@ test('signed histories retain real times, same pin, and independent axis gaps', 
   const [east, north] = radarSignedOffsets(detail)
   assert.deepEqual(east.points, [{ ts: 100, value: 3 }, { ts: 210, value: -2 }])
   assert.deepEqual(north.points, [{ ts: 105, value: 2 }, { ts: 210, value: 0 }])
-  assert.deepEqual(east.references.map(({ value }) => value), [0, 2])
+  assert.deepEqual(east.references.map(({ value }) => value), [0])
   assert.deepEqual(north.references.map(({ value }) => value), [-1])
   assert.equal(detail.recent[0].ts, 210)
 })

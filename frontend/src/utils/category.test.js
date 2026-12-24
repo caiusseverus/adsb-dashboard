@@ -4,7 +4,9 @@ import { categoryOf, emergencyLabel, flaggedCategory, isMlatPosition } from './c
 
 test('emergency state covers squawks and explicit reports', () => {
   assert.equal(emergencyLabel({ emergency: 'none' }), null)
-  assert.equal(emergencyLabel({ emergency: 'general' }), 'general')
+  assert.equal(emergencyLabel({ emergency: 'general' }), 'General emergency')
+  assert.equal(emergencyLabel({ emergency: 'minfuel' }), 'Low fuel')
+  assert.equal(emergencyLabel({ emergency: 'other' }), 'other')
   assert.ok(emergencyLabel({ squawk: '7700' }))
 })
 

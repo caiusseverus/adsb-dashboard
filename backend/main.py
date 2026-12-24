@@ -561,10 +561,10 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
 def _radar_availability(enabled: bool, client, worker_stats: dict) -> dict:
     """Whether radar is working, and if not, why, for the radar page."""
     if not enabled:
-        return {"available": False, "unavailable_reason": "radar is turned off in the configuration"}
+        return {"available": False, "unavailable_reason": "turned off in the server settings"}
     if client is not None and client.is_connected():
         return {"available": True, "unavailable_reason": None}
-    reason = worker_stats.get("last_error") or "the radar worker is not connected"
+    reason = worker_stats.get("last_error") or "the radar service is not running"
     retry = worker_stats.get("next_restart_in_s")
     if retry is not None:
         reason = f"{reason}; next restart in {round(retry)} s"

@@ -1,10 +1,10 @@
-import { EMERGENCY_SQUAWKS } from './squawks.js'
+import { EMERGENCY_SQUAWKS, EMERGENCY_STATES } from './squawks.js'
 import { ACAS, EMERGENCY, GOOD, MLAT, MILITARY, WARN } from './theme.js'
 
-/** What an aircraft reports as an emergency, by squawk or in words, or null. */
+/** What an aircraft reports as an emergency, by squawk or as a state, in words, or null. */
 export function emergencyLabel(ac) {
   const reported = ac.emergency && ac.emergency !== 'none' ? ac.emergency : null
-  return EMERGENCY_SQUAWKS[ac.squawk] || reported
+  return EMERGENCY_SQUAWKS[ac.squawk] || (reported && (EMERGENCY_STATES[reported] ?? reported))
 }
 
 export function isMlatPosition(ac) {

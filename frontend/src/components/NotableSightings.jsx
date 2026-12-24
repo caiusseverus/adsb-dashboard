@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatOperator } from '../utils/formatOperator'
+import { fmtAlt, fmtDateTime, fmtPeriod, fmtSpan } from '../utils/format'
+import { describeCategory } from '../utils/typeCategory'
 import { useResource } from '../utils/useResource'
 import Pager, { PAGE_SIZE } from './Pager'
 import { RequestState, Updated } from './RequestState'
@@ -13,18 +15,18 @@ const API_BASE = '/api/history/notable'
 
 const FLAGS = {
   all: 'All notable', all_aircraft: 'All aircraft', watchlist: 'Watchlist',
-  new: 'First ever', returning: 'Returning', visited: 'Recorded visits',
+  new: 'New', returning: 'Returning', visited: 'Visited',
   interesting: 'Interesting', rare: 'Rare', unique_sighting: 'Seen once',
   military: 'Military', foreign_military: 'Foreign military', home_military: 'Home military',
-  unknown_military: 'Military, country unknown', registered: 'Registered', unregistered: 'Unregistered',
+  unknown_military: 'Military, country unknown', registered: 'Registration known', unregistered: 'Registration unknown',
 }
 // These need the home country.
 const ORIGIN_FLAGS = new Set(['foreign_military', 'home_military', 'unknown_military'])
-const TIMEFRAMES = [[1, '24h'], [7, '7d'], [30, '30d'], [90, '90d'], [null, 'All time']]
+const TIMEFRAMES = [[1, '24h'], [7, '7d'], [30, '30d'], [90, '90d'], [null, 'All']]
 const COLUMNS = {
-  icao: 'ICAO', registration: 'Reg', type_code: 'Type', operator: 'Operator / owner',
+  icao: 'ICAO', registration: 'Registration', type_code: 'Type', operator: 'Operator',
   year: 'Year', country: 'Country', flags: 'Flags', first_seen: 'First seen',
-  last_seen: 'Last seen', sighting_count: 'Sessions', absence_seconds: 'Gap',
+  last_seen: 'Last seen', sighting_count: 'Times seen', absence_seconds: 'Away for',
 }
 
 // Named in the address as here, which is how Fleet opens this page with its filters. Those that
@@ -33,23 +35,6 @@ const DEFAULTS = { ...DEFAULT_SIGHTINGS, ...Object.fromEntries(Object.keys(FLEET
 const CHOICES = {
   flag: Object.keys(FLAGS), days: TIMEFRAMES.map(([days]) => days),
   sort_col: Object.keys(COLUMNS), sort_dir: ['asc', 'desc'],
-}
-
-function fmtTime(ts) {
-  if (ts == null) return '—'
-  const date = new Date(ts * 1000)
-  return date.toLocaleString(undefined, {
-    year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-  })
-}
-
-function fmtGap(seconds) {
-  if (seconds == null) return '—'
-  if (seconds >= 86400) return Math.floor(seconds / 86400) + 'd'
-  if (seconds >= 3600) return Math.floor(seconds / 3600) + 'h'
-  if (seconds >= 60) return Math.floor(seconds / 60) + 'm'
-  return seconds + 's'
 }
 
 function VisitHistory({ icao }) {
@@ -61,14 +46,14 @@ function VisitHistory({ icao }) {
   if (!data.total) return <p>No visits recorded.</p>
   return (
     <>
-      <h3>Recorded visits · {data.total.toLocaleString()} all time</h3>
+      <h3>{data.total.toLocaleString()} {data.total === 1 ? 'visit' : 'visits'}</h3>
       <ol className={s.timeline}>
         {data.items.map((v, i) => (
           <li key={i}>
-            <span>{fmtTime(v.start_ts)} – {fmtTime(v.end_ts)}</span>
+            <span>{fmtSpan(v.start_ts, v.end_ts)}</span>
             <b>{v.callsign || 'No callsign'}</b>
             <span>{v.origin_icao || '—'} → {v.dest_icao || '—'}</span>
-            <span>{v.max_altitude == null ? '—' : v.max_altitude.toLocaleString() + ' ft max'}</span>
+            <span>{v.max_altitude == null ? '—' : 'up to ' + fmtAlt(v.max_altitude)}</span>
             <span>{v.msg_count?.toLocaleString() ?? '—'} messages</span>
           </li>
         ))}
@@ -103,10 +88,10 @@ function AircraftRow({ ac, onSelectIcao, watched, watchDisabled, onToggleWatch }
             <span key={label} className={s.badge} style={{ color, background: color + '20' }}>{label}</span>
           )) : '—'}
         </td>
-        <td className={s.first_seen}>{fmtTime(ac.first_seen)}</td>
-        <td>{fmtTime(ac.last_seen)}</td>
+        <td className={s.first_seen}>{fmtDateTime(ac.first_seen)}</td>
+        <td>{fmtDateTime(ac.last_seen)}</td>
         <td className={s.sighting_count}>{ac.sighting_count.toLocaleString()}</td>
-        <td className={s.absence_seconds}>{fmtGap(ac.absence_seconds)}</td>
+        <td className={s.absence_seconds}>{fmtPeriod(ac.absence_seconds)}</td>
         <td>
           <button className={s.star} title={watchAction} aria-label={watchAction} aria-pressed={watched}
             disabled={watchDisabled} onClick={() => onToggleWatch(ac.icao)}>{watched ? '★' : '☆'}</button>
@@ -118,11 +103,11 @@ function AircraftRow({ ac, onSelectIcao, watched, watchDisabled, onToggleWatch }
             <div className={s.facts}>
               <b>{[ac.registration, ac.type_code, ac.type_desc].filter(Boolean).join(' · ')}</b>
               <span>{[operator, ac.country, ac.year].filter(Boolean).join(' · ')}</span>
-              <span>First seen {fmtTime(ac.first_seen)}</span>
-              <span>Lifetime sessions {ac.sighting_count.toLocaleString()}</span>
-              <span>Gap before latest visit {fmtGap(ac.absence_seconds)}</span>
+              <span>First seen {fmtDateTime(ac.first_seen)}</span>
+              <span>Seen {ac.sighting_count === 1 ? 'once' : ac.sighting_count.toLocaleString() + ' times'}</span>
+              {ac.absence_seconds != null && <span>Away for {fmtPeriod(ac.absence_seconds)} before the latest visit</span>}
               {ac.type_code && ac.type_count != null && (
-                <span>{ac.type_code} all time · {ac.type_count.toLocaleString()} aircraft · {ac.type_flights_count?.toLocaleString() ?? '—'} visits</span>
+                <span>{ac.type_code}: {ac.type_count.toLocaleString()} aircraft, {ac.type_flights_count?.toLocaleString() ?? '—'} visits</span>
               )}
             </div>
             <VisitHistory icao={ac.icao} />
@@ -188,6 +173,14 @@ export default function NotableSightings({
   const pastEnd = page > 0 && page * PAGE_SIZE >= result.data?.total
   useEffect(() => { if (pastEnd) setPage(0) }, [pastEnd, setPage])
 
+  // Only the choices whose names do not say it all.
+  const meanings = {
+    all: 'Military, interesting and rare aircraft, and those seen once',
+    returning: 'Back after more than an hour away',
+    interesting: 'Of a type on the list of interesting types',
+    rare: options && `Of a type with fewer than ${options.rare_threshold} aircraft recorded`,
+    home_military: options?.home_country && `Registered in ${options.home_country}`,
+  }
   const update = patch => setFilters({ ...patch, page: 0 })
 
   function handleSort(key) {
@@ -202,7 +195,7 @@ export default function NotableSightings({
         <h1>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h1>
         <div className={s.actions}>
           <Updated at={result.at} onRefresh={() => setRefresh(n => n + 1)} />
-          <button onClick={() => setFilters(DEFAULTS)}>Reset filters</button>
+          <button onClick={() => setFilters(DEFAULTS)}>Clear filters</button>
           <ExportButton key={query} query={query} days={days} disabled={!total} />
         </div>
       </header>
@@ -210,16 +203,16 @@ export default function NotableSightings({
         <select aria-label="Aircraft filter" value={flag} onChange={e => update({ flag: e.target.value })}>
           {Object.entries(FLAGS)
             .filter(([key]) => key === flag || !options || options.home_country || !ORIGIN_FLAGS.has(key))
-            .map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+            .map(([key, label]) => <option value={key} key={key} title={meanings[key]}>{label}</option>)}
         </select>
         <input type="search" value={search} maxLength={150} placeholder="ICAO, registration or operator"
           aria-label="Search ICAO, registration or operator" onChange={e => update({ search: e.target.value })} />
-        <input type="search" list="notable-type-list" value={type_code} placeholder="Filter by type…"
+        <input type="search" list="notable-type-list" value={type_code} placeholder="Type"
           aria-label="Filter by type" onChange={e => update({ type_code: e.target.value.toUpperCase() })} />
         <datalist id="notable-type-list">
           {options?.types.map(t => <option key={t} value={t} />)}
         </datalist>
-        <div className={s.timeframes} role="group" aria-label="Timeframe">
+        <div className={s.timeframes} role="group" aria-label="Period">
           {TIMEFRAMES.map(([value, label]) => (
             <button key={label} aria-pressed={days === value} onClick={() => update({ days: value })}>{label}</button>
           ))}
@@ -228,28 +221,13 @@ export default function NotableSightings({
       <div className={s.chips}>
         {Object.entries(FLEET_FILTERS).map(([key, label]) => filters[key] != null && (
           <button key={key} onClick={() => update({ [key]: null })} title={'Remove ' + label}>
-            {label} · {key === 'military' ? (Number(filters[key]) ? 'Military' : 'Civil') : filters[key]} ×
+            {label} · {key === 'military' ? (Number(filters[key]) ? 'Military' : 'Civil') : key === 'type_category' ? describeCategory(filters[key]) : filters[key]} ×
           </button>
         ))}
       </div>
-      <div className={s.caption}>
-        <span>One row per aircraft · {flag === 'new' ? 'First seen' :
-          ['visited', 'returning'].includes(flag) || filters.origin || filters.dest ? 'Visit started' :
-          'Last seen'} in timeframe · Local times</span>
-        <details>
-          <summary>How to read sightings</summary>
-          <p>All notable includes military, interesting and rare aircraft, plus aircraft seen once. It omits unidentified civil aircraft.
-            Interesting types come from a curated list.
-            {options && ' Rare types have fewer than ' + options.rare_threshold + ' aircraft in the registry.'}
-            {' '}Seen once means one lifetime session in the aircraft registry. A gap over one hour between sightings starts a new session.</p>
-          {options && <p>{options.home_country
-            ? 'Home military aircraft are registered in ' + options.home_country + ', and foreign ones elsewhere. Plain Military means the aircraft’s country is not known.'
-            : 'Set your home country to tell home and foreign military apart.'}</p>}
-          <p>The receiver records a visit when a track ends. One session can include several visits. Returning means a gap over one hour between the latest two recorded visits. Sort Gap to find the longest absences before the latest visit.
-            Expand a row for all recorded visits. Select the ICAO to open aircraft details. Use the star to manage your watchlist.</p>
-        </details>
-      </div>
-      {lists.error && <RequestState resource={lists} name="the type list" />}
+      {meanings[flag] && <p className={s.caption}>{meanings[flag]}.</p>}
+      {flag === 'military' && options && !options.home_country &&
+        <p className={s.caption}>Set your home country to tell home and foreign military apart.</p>}
       <div className={s.mobileSort}>
         <select aria-label="Sort by" value={sort_col} onChange={e => handleSort(e.target.value)}>
           {Object.entries(COLUMNS).map(([key, label]) => <option key={key} value={key}>Sort by {label}</option>)}
@@ -260,7 +238,7 @@ export default function NotableSightings({
       {!result.data ? null : !total ? (
         <p className={s.empty}>{flag === 'watchlist' && watchlist?.length === 0
           ? 'Your watchlist is empty. Select a star beside an aircraft to add it.'
-          : 'No aircraft match the selected filters.'}</p>
+          : 'No aircraft match these filters.'}</p>
       ) : (
         <>
           <table className={s.table} aria-label="Sightings by aircraft">

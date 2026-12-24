@@ -4,6 +4,7 @@ import { Guard, Panel, Days, useHistory, tick, palette, tip, fmt, utc } from './
 import { Distributions, TrafficScatter } from './Traffic'
 import SignalHeatmap from '../SignalHeatmap'
 import { ADSB, MLAT } from '../../utils/theme'
+import { fmtDateTime } from '../../utils/format'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 
@@ -32,7 +33,8 @@ const SOURCE = { fresh_adsb: ADSB, fresh_mlat: MLAT, adsb_pct: ADSB, mlat_pct: M
 const groupNames = { traffic: 'Traffic', rf: 'Signal', range: 'Range', decoder: 'Rejected and dropped' }
 const recorded = (points, series) => points.some(p => series.some(([key]) => p[key] != null))
 
-const dateTime = ts => new Date(ts * 1000).toISOString().slice(5, 16).replace('T', ' ')
+// The axis has no room for the year: "23 Dec 14:05".
+const dateTime = ts => fmtDateTime(ts).replace(/ \d{4},| UTC/g, '')
 
 export function Timeline({ readsb }) {
   const [hours, setHours] = useUrlState('timeline-hours', 24, [1, 6, 24, 168, 720])
@@ -63,7 +65,7 @@ export function Timeline({ readsb }) {
               <CartesianGrid stroke="#283440" vertical={false} />
               <XAxis dataKey="ts" tick={tick} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
               <YAxis tick={tick} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
-              <Tooltip contentStyle={tip} labelFormatter={ts => dateTime(ts) + ' UTC'} />
+              <Tooltip contentStyle={tip} labelFormatter={fmtDateTime} />
               <Legend wrapperStyle={{fontSize: 11}}/>
               {series.filter(one => !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
                 strokeWidth={1.7} dot={points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}

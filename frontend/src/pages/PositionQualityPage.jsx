@@ -12,6 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { utcClock } from '../utils/events'
 import styles from './PositionQualityPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -74,7 +75,7 @@ export default function PositionQualityPage() {
   const chartData = useMemo(
     () =>
       (detail?.history ?? []).map((point) => ({
-        t: new Date(point.ts * 1000).toLocaleTimeString(),
+        t: utcClock(point.ts),
         internalAltitude: point.internal_altitude,
         readsbAltitude: point.readsb_altitude,
       })),
@@ -94,7 +95,7 @@ export default function PositionQualityPage() {
         return {
           dx: (internalLon - readsbLon) * 111_320 * Math.cos((readsbLat * Math.PI) / 180),
           dy: (internalLat - readsbLat) * 111_320,
-          t: new Date(point.ts * 1000).toLocaleTimeString(),
+          t: utcClock(point.ts),
         }
       })
       .filter(Boolean)
@@ -108,9 +109,9 @@ export default function PositionQualityPage() {
   return (
     <main className={styles.main}>
       <div className={styles.headerRow}>
-        <h2>Position Quality Checker</h2>
+        <h2>Position check</h2>
         <span className={styles.timestamp}>
-          Last update: {updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString() : '—'}
+          Updated {updatedAt ? utcClock(updatedAt) + ' UTC' : '—'}
         </span>
       </div>
       {selectedIcao && detail && (
@@ -120,14 +121,14 @@ export default function PositionQualityPage() {
             <button onClick={() => { setSelectedIcao(null); setDetail(null) }}>Close</button>
           </div>
           <div className={styles.statsGrid}>
-            <div>Samples: {detail.summary?.samples ?? 0}</div>
-            <div>Avg pos error: {fmt(detail.summary?.avg_horizontal_error_m)} m</div>
-            <div>Max pos error: {fmt(detail.summary?.max_horizontal_error_m)} m</div>
-            <div>Avg |Δ alt|: {fmt(detail.summary?.avg_abs_altitude_delta_ft)} ft</div>
+            <div>Positions: {detail.summary?.samples ?? 0}</div>
+            <div>Average distance: {fmt(detail.summary?.avg_horizontal_error_m)} m</div>
+            <div>Largest distance: {fmt(detail.summary?.max_horizontal_error_m)} m</div>
+            <div>Average altitude difference: {fmt(detail.summary?.avg_abs_altitude_delta_ft)} ft</div>
           </div>
           <div className={styles.chartGrid}>
             <div className={styles.chartCard}>
-              <h4>Altitude history (last few minutes)</h4>
+              <h4>Altitude, last few minutes (UTC)</h4>
               <ResponsiveContainer width="100%" height={240}>
                 <LineChart data={chartData}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -135,18 +136,18 @@ export default function PositionQualityPage() {
                   <YAxis />
                   <Tooltip />
                   <Legend />
-                  <Line type="monotone" dataKey="internalAltitude" name="Internal" stroke="#3fb950" dot={false} />
+                  <Line type="monotone" dataKey="internalAltitude" name="Dashboard" stroke="#3fb950" dot={false} />
                   <Line type="monotone" dataKey="readsbAltitude" name="readsb" stroke="#388bfd" dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
             <div className={styles.chartCard}>
-              <h4>Relative internal offset from readsb (0,0 = match)</h4>
+              <h4>Offset from readsb</h4>
               <ResponsiveContainer width="100%" height={240}>
                 <ScatterChart>
                   <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis type="number" dataKey="dx" name="East/West" unit="m" />
-                  <YAxis type="number" dataKey="dy" name="North/South" unit="m" />
+                  <XAxis type="number" dataKey="dx" name="East/West" unit=" m" />
+                  <YAxis type="number" dataKey="dy" name="North/South" unit=" m" />
                   <ReferenceLine x={0} stroke="#64748b" strokeDasharray="3 3" />
                   <ReferenceLine y={0} stroke="#64748b" strokeDasharray="3 3" />
                   <Tooltip
@@ -174,10 +175,10 @@ export default function PositionQualityPage() {
             <tr>
               <th>ICAO</th>
               <th>Callsign</th>
-              <th>Internal Lat/Lon</th>
-              <th>readsb Lat/Lon</th>
-              <th>Δ Alt (ft)</th>
-              <th>Δ Pos (m)</th>
+              <th>Dashboard position</th>
+              <th>readsb position</th>
+              <th>Altitude difference (ft)</th>
+              <th>Distance (m)</th>
             </tr>
           </thead>
           <tbody>
@@ -191,13 +192,13 @@ export default function PositionQualityPage() {
                 <td>{row.callsign || '—'}</td>
                 <td>{fmt(row.internal.lat, 4)}, {fmt(row.internal.lon, 4)}</td>
                 <td>{fmt(row.readsb.lat, 4)}, {fmt(row.readsb.lon, 4)}</td>
-                <td>{row.altitude_delta_ft ?? '—'}</td>
+                <td>{row.altitude_delta_ft?.toLocaleString() ?? '—'}</td>
                 <td>{fmt(row.horizontal_error_m, 1)}</td>
               </tr>
             ))}
             {!rows.length && (
               <tr>
-                <td colSpan={6} className={styles.empty}>No matched aircraft between internal state and readsb.</td>
+                <td colSpan={6} className={styles.empty}>No aircraft to compare. Is readsb running?</td>
               </tr>
             )}
           </tbody>

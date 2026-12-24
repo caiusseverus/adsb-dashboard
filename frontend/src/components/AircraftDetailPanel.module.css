@@ -318,4 +318,4 @@ a.fieldValue:hover { text-decoration: underline; }
   }
 }
 
-.liveWarning { color: #e3b341; text-transform: none; letter-spacing: normal; }
+.liveWarning { color: #e3b341; letter-spacing: normal; }

@@ -18,7 +18,7 @@ test('initial traffic and reconnect are baselines, emergencies remain visible', 
   assert.equal(event.time, 8000)
   assert.match(event.description, /Radio failure/)
   state = updateActivity(state, [], watch, 10000)
-  assert.equal(state.recent[0].state, 'Track lost')
+  assert.equal(state.recent[0].state, 'Out of range')
 })
 
 test('first visits and range-limited watchlist events are distinct and do not repeat', () => {
@@ -34,15 +34,15 @@ test('first visits and range-limited watchlist events are distinct and do not re
   assert.equal(updateActivity(state, [ac], watch, 302000).recent.length, 0)
 })
 
-test('ACAS stages update in place and expiry differs from explicit termination', () => {
+test('ACAS stages update in place and ending differs from explicit termination', () => {
   const initial = updateActivity(null, [ra, { icao: 'DEF456', callsign: 'BAW22' }], [], 0)
-  assert.match(initial.active.get('ACAS-ABC123').description, /Corrective · Climb · Related aircraft BAW22/)
+  assert.match(initial.active.get('ACAS-ABC123').description, /Corrective · Climb · with BAW22/)
   const changed = updateActivity(initial, [{ ...ra, acas_ra_desc: 'Descend' }], [], 1000)
   assert.equal(changed.active.size, 1)
   assert.equal(changed.recent.length, 0)
   const ended = { ...ra, acas_ra_active: false }
-  assert.equal(updateActivity(changed, [ended], [], 2000).recent[0].state, 'Expired')
+  assert.equal(updateActivity(changed, [ended], [], 2000).recent[0].state, 'Ended')
   assert.equal(updateActivity(changed, [{ ...ended, acas_ra_desc: null }], [], 2000).recent[0].state, 'Cleared')
-  assert.equal(updateActivity(changed, [ac], [], 2000).recent[0].state, 'No longer reported')
-  assert.equal(updateActivity(changed, [ac], [], 8000).recent[0].state, 'Not seen after gap')
+  assert.equal(updateActivity(changed, [ac], [], 2000).recent[0].state, 'Ended')
+  assert.equal(updateActivity(changed, [ac], [], 8000).recent[0].state, 'Gone after reconnect')
 })

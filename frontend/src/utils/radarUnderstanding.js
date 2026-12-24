@@ -1,6 +1,6 @@
 // How well one radar is understood, in plain words: whether its place is known, and whether its
 // beam is being followed. The figures are the radar's own, from its fits and its sync.
-import { formatAgo, formatKm } from './radarList.js'
+import { formatAgo, formatKm } from './format.js'
 import { STALE_FIT_S } from './radarOverview.js'
 import { syncState } from './radarTiming.js'
 

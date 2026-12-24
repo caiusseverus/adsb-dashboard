@@ -11,6 +11,7 @@ import { DEFAULT_METHOD } from '../utils/radarPosition'
 import { radarsKml } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, countCopies, formatPosition, parsePosition, radarLabel } from '../utils/radarList'
+import { fmtClock } from '../utils/format'
 import { attentionItems } from '../utils/radarOverview'
 import { listedRadars, radarRow, SORTS } from '../utils/radarTable'
 import { syncState } from '../utils/radarTiming'
@@ -49,7 +50,7 @@ function useOsmTowers() {
       if (controller.signal.aborted) return
       setState({
         status: 'error', features: [],
-        text: error.message === 'busy' ? 'OpenStreetMap search is busy. Try again in a minute.' : 'The OpenStreetMap search failed.',
+        text: error.message === 'busy' ? 'OpenStreetMap search is busy. Try again in a minute.' : 'Could not search OpenStreetMap.',
       })
     }
   }, [])
@@ -261,7 +262,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
       )}
       {failed && (
         <div className={styles.error} role="status">
-          {loadedAt ? `Not updated since ${new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Retrying.` : 'Could not load the radars. Retrying.'}
+          {loadedAt ? `Not updated since ${fmtClock(loadedAt / 1000)}. Retrying.` : 'Could not load the radars. Retrying.'}
         </div>
       )}
       {notice && <div className={styles.error} role="status">{notice}</div>}
