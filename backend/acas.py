@@ -238,8 +238,12 @@ async def get_acas_events(
     offset: int = Query(0, ge=0),
     search: str = Query("", max_length=100),
     filter: str = Query("", pattern=r"^(all|confirmed|unconfirmed|active|corrective|preventive)?$"),
+    start: float | None = Query(None, description="Unix time; used instead of days"),
+    end: float | None = Query(None, description="Unix time"),
+    since: float | None = Query(None, description="Only events written at or after this updated_ts"),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_acas_events, days, limit, offset, search, filter)
+    rows = await asyncio.to_thread(stats_db.query_acas_events, days, limit, offset, search, filter,
+                                   start=start, end=end, since=since)
     return [_fmt_row(r) for r in rows]
 
 

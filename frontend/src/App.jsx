@@ -316,7 +316,7 @@ export default function App() {
           openPageWith('sightings', { ...filters, days: filters.days ?? 'all' })
           window.scrollTo(0, 0)
         }} />}
-        {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} />}
+        {tab === 'events' && <EventsPage onSelectIcao={handleSelectIcao} debugMode={!!debugMode} />}
         {tab === 'sky' && !replay && <SkyView onReplay={() => openReplay(null, 'sky')} snapshot={snapshot} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />}
         {isDebugPage(tab) && !debugMode && <RequestState resource={{}} name="the page" />}
         {debugMode && <>

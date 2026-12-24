@@ -4,7 +4,7 @@ import { DAY, utcDay } from '../utils/trafficProfile'
 import { formatOperator } from '../utils/formatOperator'
 import { fmtAlt } from '../utils/format'
 import {
-  duration, eventCsv, eventStatus, eventTimeline, fetchEvents, fmtDuration,
+  duration, eventCsv, eventReader, eventStatus, eventTimeline, fmtDuration,
   isCandidate, selectEvents, timestamp, utcClock,
 } from '../utils/events'
 import { RequestState } from '../components/RequestState'
@@ -16,45 +16,35 @@ import { wholeNumber } from '../utils/address'
 
 const PERIODS = { 1: '24h', 7: '7d', 30: '30d', 90: '90d', 365: '1y', custom: 'Custom' }
 const PAGE_SIZE = 20
-const SQUAWKS = { '7700': 'Emergency', '7600': 'Radio failure', '7500': 'Hijack' }
-const ADVISORIES = { confirmed: 'ACAS total', corrective: 'Corrective', preventive: 'Preventive' }
+const SQUAWKS = { '7700': 'General emergency', '7600': 'Radio failure', '7500': 'Hijack' }
+const ADVISORIES = { confirmed: 'All ACAS', corrective: 'Corrective', preventive: 'Preventive' }
 const COLORS = { '7700': '#ff918c', '7600': '#ecc46b', '7500': '#cda9ff',
   confirmed: '#79c0ff', corrective: '#ff918c', preventive: '#cda9ff' }
 
-function Health({ resource }) {
-  const { data } = resource
-  if (!data) return <RequestState resource={resource} name="recorder diagnostics" />
-  const ok = data.running && !data.last_error
-  const silent = !data.last_message_ts || Date.now() / 1000 - data.last_message_ts > 60
-  return <><RequestState resource={resource} name="recorder diagnostics" /><details className={styles.health}>
-    <summary>
-      <span className={ok ? styles.good : styles.warning}>
-        ● Recorder {ok ? 'running' : data.running ? 'write error' : 'stopped'}
-      </span>
-      {silent && <span className={styles.warning}>No recent input</span>}
-      <span>Last message <strong>{timestamp(data.last_message_ts)}</strong></span>
-      <span>Queued <strong>{data.pending_writes}</strong></span>
-      <span>Write failures <strong className={data.write_failures ? styles.warning : ''}>{data.write_failures}</strong></span>
-      <span className={styles.link}>Diagnostics</span>
-    </summary>
-    {data.last_error && <p role="alert" className={styles.warning}>{data.last_error}</p>}
+function Faults({ data }) {
+  const faults = [
+    !data.running && 'Event recording has stopped. Restart the dashboard.',
+    data.running && data.last_error && `Events are not being saved: ${data.last_error}.`,
+    (!data.last_message_ts || Date.now() / 1000 - data.last_message_ts > 60)
+      && 'No messages from the receiver for over a minute.',
+  ].filter(Boolean)
+  return faults.map(text => <p key={text} role="alert" className={styles.fault}>{text}</p>)
+}
+
+// For debug mode.
+function Recorder({ data }) {
+  const facts = {
+    Input: data.ingest_mode, 'Last message': timestamp(data.last_message_ts), 'Last squawk': timestamp(data.last_squawk_ts),
+    'Last ACAS': timestamp(data.last_acas_ts), 'Last write': timestamp(data.last_write_ts),
+    Queued: data.pending_writes, 'Write failures': data.write_failures,
+    ...Object.fromEntries(Object.entries(data.counters || {}).map(([name, count]) => [name.replaceAll('_', ' '), count.toLocaleString('en-GB')])),
+  }
+  return <details className={styles.health}>
+    <summary>Recorder diagnostics</summary>
     <dl className={styles.facts}>
-      <dt>Input</dt><dd>{data.ingest_mode || '—'}</dd>
-      <dt>Last squawk</dt><dd>{timestamp(data.last_squawk_ts)}</dd>
-      <dt>Last ACAS</dt><dd>{timestamp(data.last_acas_ts)}</dd>
-      <dt>Last event write</dt><dd>{timestamp(data.last_write_ts)}</dd>
-      <dt>Event retention</dt><dd>{data.retention_days ? data.retention_days + ' days' : 'Unlimited'}</dd>
+      {Object.entries(facts).map(([name, value]) => <Fragment key={name}><dt>{name}</dt><dd>{value ?? '—'}</dd></Fragment>)}
     </dl>
-    <strong>Reception since recorder startup</strong>
-    <dl className={styles.facts}>
-      {Object.entries(data.counters || {}).map(([name, count]) =>
-        <Fragment key={name}><dt>{name.replaceAll('_', ' ')}</dt><dd>{count.toLocaleString()}</dd></Fragment>)}
-    </dl>
-    <p>Reception depends on coverage and the input feed. Candidate reports are kept separately until corroborated.
-      Squawks require two reports at least two seconds apart, or matching emergency status in readsb JSON.
-      Advisories require two matching reports within 12 seconds. After 60 seconds without fresh evidence,
-      an active record is marked lost. A lost signal does not establish clearance. Legacy rows predate the new decoder and may lack confirmation evidence.</p>
-  </details></>
+  </details>
 }
 
 function Summary({ rows, options, filter, onFilter }) {
@@ -82,8 +72,8 @@ function Timeline({ bins, selected, setSelected }) {
       <strong>Activity</strong>
       <span className={styles.legend}>Squawks</span>
       <span className={styles.legend}>ACAS</span>
-      <span>{current ? title(current) : 'Select a bar to narrow both histories'}</span>
-      {selected && <button onClick={() => setSelected(null)}>Clear interval</button>}
+      {current && <span>{title(current)}</span>}
+      {selected && <button onClick={() => setSelected(null)}>Show whole period</button>}
     </div>
     <div className={styles.bars} onMouseLeave={() => setHighlight(null)}>
       {bins.map((bin, i) => <button key={bin.start} aria-label={title(bin)}
@@ -102,7 +92,7 @@ function Timeline({ bins, selected, setSelected }) {
 function Aircraft({ event, threat, onSelectIcao }) {
   const icao = threat ? event.threat_icao : event.icao
   const reg = threat ? event.threat_reg : event.registration
-  return icao ? <button className={styles.aircraft} title="Open aircraft visit"
+  return icao ? <button className={styles.aircraft} title="Open aircraft"
     onClick={e => { e.stopPropagation(); onSelectIcao?.({ icao, visitTs: event.ts }) }}>
     {icao}{reg && <small>{reg}</small>}
   </button> : '—'
@@ -121,31 +111,31 @@ function ActiveEvents({ rows, onSelectIcao }) {
       <strong>● Active</strong>
       <Badge event={event} />
       <Aircraft event={event} onSelectIcao={onSelectIcao} />
-      <span>{event.callsign} · {fmtAlt(event.altitude)}</span>
+      <span>{[event.callsign, event.altitude != null && fmtAlt(event.altitude)].filter(Boolean).join(' · ')}</span>
       <span>Started {timestamp(event.ts)}</span>
-      <span>Last received {timestamp(event.ts_last)}</span>
-      <span>{event.observations} observations</span>
+      <span>Last heard {timestamp(event.ts_last)}</span>
+      <span>{event.observations} reports</span>
     </div>)
 }
 
-function EventDetail({ event, refresh }) {
+function EventDetail({ event, refresh, debug }) {
   const kind = event.squawk ? 'squawks' : 'acas'
   const recent = event.status === 'active' || Date.now() / 1000 - (event.code_change_ts || event.ts_last || event.ts) < 150
   const context = useResource('/api/' + kind + '/context/' + event.id, { refresh: recent ? refresh : 0, timeoutMs: 12000 })
   const facts = {
-    'First received': timestamp(event.ts), 'Last received': timestamp(event.ts_last),
-    Source: event.source, Observations: event.observations, 'Aircraft type': event.type_code,
+    'First heard': timestamp(event.ts), 'Last heard': timestamp(event.ts_last),
+    Source: event.source, Reports: event.observations, 'Aircraft type': event.type_code,
     Operator: formatOperator(event.operator), Country: event.country,
     ...(event.squawk ? {
       ...(event.code_change_ts != null && { 'Code changed': timestamp(event.code_change_ts) }),
       'Previous code': event.previous_squawk, 'Next code': event.next_squawk, 'Emergency status': event.emergency,
     } : {
-      'RA issued to': [event.icao, event.registration].filter(Boolean).join(' · '),
+      'Aircraft advised': [event.icao, event.registration].filter(Boolean).join(' · '),
       'Other aircraft': [event.threat_icao, event.threat_reg].filter(Boolean).join(' · ') || 'Unknown',
-      'Sensitivity level': event.sensitivity_level, 'Multiple threats': event.mte == null ? null : event.mte ? 'Yes' : 'No',
-      'Threat type': event.threat_type_code, 'Reported threat': event.raw_threat_icao,
-      'Threat altitude': fmtAlt(event.threat_alt), 'Threat range': event.threat_range_nm == null ? null : event.threat_range_nm + ' nm',
-      'Advisory bits': event.ara_bits, 'Complement bits': event.rac_bits,
+      'Sensitivity level': event.sensitivity_level, 'More than one aircraft': event.mte == null ? null : event.mte ? 'Yes' : 'No',
+      'Other aircraft type': event.threat_type_code,
+      'Other aircraft altitude': fmtAlt(event.threat_alt), 'Other aircraft range': event.threat_range_nm == null ? null : event.threat_range_nm + ' nm',
+      ...(debug && { 'Reported threat': event.raw_threat_icao, 'Advisory bits': event.ara_bits, 'Complement bits': event.rac_bits }),
     }),
   }
   return <div className={styles.detail}>
@@ -156,7 +146,7 @@ function EventDetail({ event, refresh }) {
     {!!event.stages?.length && <><strong>Advisories for {event.icao}</strong><ol className={styles.stages}>
       {event.stages.map((stage, i) => <li key={i}><time>{utcClock(stage.ts)}</time> {stage.ra_description}</li>)}
     </ol></>}
-    <RequestState resource={context} name="track data" />
+    <RequestState resource={context} name="the track" />
     {context.data && <EventTracks event={event} tracks={context.data.tracks || []} />}
   </div>
 }
@@ -171,13 +161,13 @@ function exportEvents(rows, kind) {
 
 const SQUAWK_COLUMNS = { ts: 'First seen', squawk: 'Code', icao: 'Aircraft', callsign: 'Callsign',
   altitude: 'Altitude', duration: 'Duration', status: 'Status' }
-const ACAS_COLUMNS = { ts: 'First seen', ra_description: 'Advisory', icao: 'Aircraft', callsign: 'Callsign', threat_icao: 'Threat',
+const ACAS_COLUMNS = { ts: 'First seen', ra_description: 'Advisory', icao: 'Aircraft', callsign: 'Callsign', threat_icao: 'Other aircraft',
   altitude: 'Altitude', duration: 'Duration', status: 'Status' }
 const isoDate = text => /^\d{4}-\d\d-\d\d$/.test(text) && Date.parse(text) ? text : undefined
 
-function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh }) {
+function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh, debug }) {
   const squawks = kind === 'squawks'
-  const title = squawks ? 'Emergency squawks' : 'ACAS encounters'
+  const title = squawks ? 'Emergency squawks' : 'ACAS advisories'
   const [query, setQuery] = useUrlState(kind + '-search', '')
   const [page, setPage] = useUrlState(kind + '-page', 0)
   const [expanded, setExpanded] = useUrlState(kind + '-open', null, wholeNumber)
@@ -205,12 +195,12 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
     <div className={styles.toolbar}>
       <h2>{title} <span>{rows ? matches.length : '—'}</span></h2>
       <select aria-label={title + ' filter'} value={filter} onChange={e => onFilter(e.target.value)}>
-        <option value="confirmed">Confirmed + legacy</option>
+        <option value="confirmed">Confirmed</option>
         <option value="active">Active</option>
         {squawks ? Object.entries(EMERGENCY_SQUAWKS).reverse().map(([code, label]) =>
           <option key={code} value={code}>{code} · {label}</option>)
           : <><option value="corrective">Corrective</option><option value="preventive">Preventive</option></>}
-        <option value="unconfirmed">Candidates ({candidates ?? '—'})</option>
+        <option value="unconfirmed">Unconfirmed ({candidates ?? '—'})</option>
       </select>
       <input type="search" value={query} placeholder="Search aircraft…"
         aria-label={'Search ' + title} onChange={e => setQuery(e.target.value)} />
@@ -221,11 +211,12 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
       <button disabled={!matches.length} onClick={() => exportEvents(matches, kind)}>Export CSV</button>
     </div>
     {candidates > 0 && filter !== 'unconfirmed' && <button className={styles.candidates}
-      onClick={() => onFilter('unconfirmed')}>View {candidates} pending or unconfirmed</button>}
+      onClick={() => onFilter('unconfirmed')}>Show {candidates} unconfirmed</button>}
+    {filter === 'unconfirmed' && <p>Reported once; may be a decoding error.</p>}
     <RequestState resource={resource} name={title.toLowerCase().replace('acas', 'ACAS')} />
     {!rows ? null : !matches.length ?
       <div className={styles.empty}>
-        {!rows.length ? 'No records in this interval.' : <>No matches.
+        {!rows.length ? 'No events in this period.' : <>No matches.
           <button onClick={() => { setQuery(''); onFilter('confirmed') }}>Reset filters</button></>}
       </div> : <>
       <table aria-label={title}>
@@ -246,7 +237,7 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
                 <td><Badge event={event} /><small>{SQUAWKS[event.squawk] || (event.ra_corrective ? 'Corrective' : 'Preventive')}</small></td>
                 <td data-label="Aircraft"><Aircraft event={event} onSelectIcao={onSelectIcao} /></td>
                 <td data-label="Callsign">{event.callsign || '—'}<small>{event.type_code}</small></td>
-                {!squawks && <td data-label="Threat"><Aircraft event={event} threat onSelectIcao={onSelectIcao} /></td>}
+                {!squawks && <td data-label="Other aircraft"><Aircraft event={event} threat onSelectIcao={onSelectIcao} /></td>}
                 <td data-label="Altitude">{fmtAlt(event.altitude)}</td>
                 <td data-label="Duration">{fmtDuration(duration(event))}</td>
                 <td data-label="Status" className={event.status === 'active' ? styles.good : ''}>{eventStatus(event)}</td>
@@ -254,7 +245,7 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
                   onClick={e => { e.stopPropagation(); toggle() }}>{open ? 'Close −' : 'Details +'}</button></td>
               </tr>
               {open && <tr><td colSpan={Object.keys(columns).length + 1}>
-                <EventDetail event={event} refresh={refresh} />
+                <EventDetail event={event} refresh={refresh} debug={debug} />
               </td></tr>}
             </Fragment>
           })}
@@ -269,7 +260,7 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
   </section>
 }
 
-export default function EventsPage({ onSelectIcao }) {
+export default function EventsPage({ onSelectIcao, debugMode }) {
   const [period, setPeriod] = useUrlState('period', '30', Object.keys(PERIODS))
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   const [fromChosen, setFrom] = useUrlState('from', '', isoDate)
@@ -298,10 +289,13 @@ export default function EventsPage({ onSelectIcao }) {
   const start = custom ? Date.parse(from) / 1000 : now + 1 - Number(period) * DAY
   const end = custom ? Math.min(now + 1, Date.parse(to) / 1000 + DAY) : now + 1
   const valid = end > start && start >= now - 365 * DAY && (!custom || to <= utcDay(now))
-  const days = custom ? 365 : period
+  // The chosen days in full, so that the address stays the same as time goes on.
+  const range = custom ? 'start=' + start + '&end=' + (Date.parse(to) / 1000 + DAY) : 'days=' + period
+  const [readSquawks] = useState(() => eventReader())
+  const [readAcas] = useState(() => eventReader())
   const health = useResource('/api/events/health', { refresh, timeoutMs: 12000 })
-  const sq = useResource('/api/squawks/events?days=' + days, { refresh, timeoutMs: 30000, load: fetchEvents })
-  const ac = useResource('/api/acas/events?days=' + days, { refresh, timeoutMs: 30000, load: fetchEvents })
+  const sq = useResource(valid ? '/api/squawks/events?' + range : null, { refresh, timeoutMs: 30000, load: readSquawks })
+  const ac = useResource(valid ? '/api/acas/events?' + range : null, { refresh, timeoutMs: 30000, load: readAcas })
   const bins = useMemo(() => valid && sq.data && ac.data
     ? eventTimeline(sq.data, ac.data, start, end) : null, [sq.data, ac.data, start, end, valid])
   const interval = selected && bins?.find(bin => bin.start === selected)
@@ -312,7 +306,7 @@ export default function EventsPage({ onSelectIcao }) {
   return <main className={styles.page}>
     <div className={styles.toolbar}>
       <h1>Events <small>UTC</small></h1>
-      <span>{Number.isFinite(updated) ? 'Updated ' + utcClock(updated) : 'Auto-refresh every 15s'}</span>
+      {Number.isFinite(updated) && <span>Updated {utcClock(updated)}</span>}
       <button onClick={reload}>Refresh</button>
       <div className={styles.periods}>
         {Object.entries(PERIODS).map(([value, label]) =>
@@ -323,22 +317,23 @@ export default function EventsPage({ onSelectIcao }) {
     {custom && <div className={styles.toolbar}>
       <label>From <input type="date" value={from} min={utcDay(now - 364 * DAY)} max={to}
         onChange={e => { setFrom(e.target.value); setSelected(null) }} /></label>
-      <label>Through <input type="date" value={to} min={from} max={utcDay(now)}
+      <label>To <input type="date" value={to} min={from} max={utcDay(now)}
         onChange={e => { setTo(e.target.value); setSelected(null) }} /></label>
     </div>}
-    <Health resource={health} />
+    {health.data && !health.error && <Faults data={health.data} />}
+    {debugMode && health.data && <Recorder data={health.data} />}
     <ActiveEvents rows={[...(sq.data || []), ...(ac.data || [])]} onSelectIcao={onSelectIcao} />
-    {!valid ? <p role="alert">Choose a valid interval within the last year.</p> : <>
+    {!valid ? <p role="alert">Choose dates within the last year, with From before To.</p> : <>
       <div className={styles.summary}>
         <Summary rows={squawks} options={SQUAWKS} filter={code} onFilter={setCode} />
         <Summary rows={acas} options={ADVISORIES} filter={ra} onFilter={setRa} />
       </div>
       {bins && <Timeline bins={bins} selected={interval} setSelected={setSelected} />}
-      {selected && !bins && <button onClick={() => setSelected(null)}>Clear interval</button>}
+      {selected && !bins && <button onClick={() => setSelected(null)}>Show whole period</button>}
       <History key={period + (interval?.start || "") + from + to + "sq"} kind="squawks" resource={sq} rows={squawks} filter={code} onFilter={setCode}
-        onSelectIcao={onSelectIcao} refresh={refresh} />
+        onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
       <History key={period + (interval?.start || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
-        onSelectIcao={onSelectIcao} refresh={refresh} />
+        onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
     </>}
   </main>
 }

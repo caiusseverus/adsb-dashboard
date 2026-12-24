@@ -384,3 +384,143 @@ def test_hybrid_cached_squawk_does_not_replace_live_beast_code(recorder, monkeyp
     assert row["status"] == "active"
     s.update_from_json([{"hex": "ABCDEF", "squawk": "7000", "seen": 0}], 161, 2)
     assert s.get_aircraft_live("ABCDEF")["squawk"] == "7000"  # display fallback after live expiry
+
+
+def plain(state, code, ts):
+    """One squawk reply without a checksum of its own."""
+    from aircraft_state import Aircraft
+    ac = state._aircraft.setdefault("ABCDEF", Aircraft(icao="ABCDEF"))
+    state._events.squawk(ac, code, ts, "DF5")
+    return ac
+
+
+def test_a_stray_code_changes_nothing(recorder):
+    state = recorder.state
+    for ts, code in [(100, "7700"), (103, "7700"), (110, "4273"), (111, "7700"), (120, "0106"), (130, "6705")]:
+        ac = plain(state, code, ts)
+        assert ac.squawk == "7700"
+    row, = state._events.drain(131)
+    assert row["status"] == "active" and row["observations"] == 3
+    assert state._events.counters["stray_squawks"] == 2
+
+
+def test_a_stray_emergency_code_is_not_even_a_candidate(recorder):
+    ac = plain(recorder.state, "2000", 100)
+    plain(recorder.state, "7700", 101)
+    assert ac.squawk == "2000" and not recorder.state._events.drain(102)
+
+
+def test_a_repeated_change_counts_from_its_first_report(recorder):
+    state = recorder.state
+    for ts, code in [(100, "2000"), (110, "7700"), (113, "7700")]:
+        ac = plain(state, code, ts)
+    row, = state._events.drain(114)
+    assert ac.squawk == "7700"
+    assert (row["ts"], row["status"], row["previous_squawk"]) == (110, "active", "2000")
+
+
+def test_a_checked_message_changes_the_code_at_once(recorder):
+    now = time.time()
+    ac = plain(recorder.state, "2000", now - 5)
+    frame(recorder.state, "E12AAA00000000", now)  # TC28/1
+    assert ac.squawk != "2000"
+
+
+def test_a_stray_code_after_a_restart_does_not_end_the_emergency(recorder):
+    events = recorder.state._events
+    events.restore([dict(kind="squawk", icao="ABCDEF", squawk="7700", status="active", event_key="k", ts=100,
+                         ts_last=110, observations=5, source="DF5")], 111)
+    ac = plain(recorder.state, "4273", 112)
+    assert ac.squawk is None
+    plain(recorder.state, "7700", 113)
+    row, = events.drain(114)
+    assert (row["event_key"], row["status"], row["observations"]) == ("k", "active", 6)
+
+
+@pytest.mark.parametrize("gap, events", [(61, 1), (1700, 1), (1900, 2)])
+def test_the_same_emergency_goes_on_after_a_gap(recorder, gap, events):
+    state = recorder.state
+    seen = {}
+    alerts = 0
+    for ts in (100, 103, 103 + gap, 106 + gap):
+        plain(state, "7700", ts)
+        for row in state._events.drain(ts):
+            seen[row["event_key"]] = row
+            alerts += bool(row.get("notify"))
+    assert len(seen) == alerts == events
+    last = list(seen.values())[-1]
+    assert last["status"] == "active" and last["ts_last"] == 106 + gap
+    assert last.get("next_squawk") is None
+
+
+def test_an_unconfirmed_code_is_not_continued(recorder):
+    state = recorder.state
+    plain(state, "7700", 100)
+    plain(state, "7700", 200)
+    first, second = state._events.drain(201)
+    assert first["status"] == "unconfirmed" and second["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_an_emergency_goes_on_across_a_restart(recorder):
+    from aircraft_state import AircraftState
+    from event_recorder import EventRecorder
+    now = time.time()
+    for age, code in [(300, "7700"), (297, "7700"), (290, "2000"), (289, "2000")]:
+        plain(recorder.state, code, now - age)
+    assert await recorder.flush()
+    before, = recorder.db.query_squawk_events(1)
+    assert before["status"] == "cleared"
+    restarted = EventRecorder(AircraftState(), recorder.db)
+    await restarted.restore()
+    assert not restarted.windows
+    plain(restarted.state, "7700", now)
+    assert await restarted.flush()
+    after, = recorder.db.query_squawk_events(1)
+    assert (after["id"], after["status"], after["ts"]) == (before["id"], "active", before["ts"])
+    assert after["next_squawk"] is None
+
+
+def test_stored_repeats_are_joined_once(recorder):
+    from db import StatsDB
+    db = recorder.db
+    now = int(time.time()) - 9000
+
+    def event(key, start, end, status="cleared", **more):
+        return dict(dict(kind="squawk", event_key=key, icao="ABCDEF", squawk="7700", ts=now + start, ts_last=now + end,
+                         status=status, source="DF5", observations=3), **more)
+
+    db.upsert_events([
+        event("a", 0, 50, previous_squawk="2000", next_squawk="4273", callsign="TEST1", code_change_ts=now + 51),
+        event("b", 52, 90, source="TC28/1, DF5", next_squawk="0106", altitude=900),
+        event("c", 95, 96, status="unconfirmed"),
+        event("d", 100, 140, status="lost", altitude=700),
+        event("e", 100, 140, icao="123456"),
+        event("f", 150, 160, squawk="7600"),
+        event("g", 140 + 1801, 2000),
+    ])
+    db.write_event_tracks([(key, "ABCDEF", now + ts, 1, 2, 3) for key, ts in (("a", 1), ("a", 60), ("b", 60), ("d", 120))])
+    db = StatsDB()
+    StatsDB()
+    rows = {row["event_key"]: row for row in db.query_squawk_events(1)}
+    assert set(rows) == {"a", "c", "e", "f", "g"}
+    one = rows["a"]
+    assert (one["ts"], one["ts_last"], one["status"], one["observations"]) == (now, now + 140, "lost", 9)
+    assert (one["previous_squawk"], one["next_squawk"], one["code_change_ts"]) == ("2000", None, None)
+    assert (one["source"], one["callsign"], one["altitude"]) == ("DF5, TC28/1", "TEST1", 700)
+    assert [t["ts"] - now for t in db.query_squawk_context(one["id"])["tracks"]] == [1, 60, 120]
+
+
+def test_the_page_can_ask_for_a_time_and_for_changes(recorder, monkeypatch):
+    import db as database
+    db = recorder.db
+    clock = time.time()
+    row = dict(kind="squawk", icao="ABCDEF", squawk="7700", status="lost", source="DF5", observations=2)
+    monkeypatch.setattr(database.time, "time", lambda: clock)
+    db.upsert_events([row | dict(event_key=k, ts=clock - age, ts_last=clock - age) for k, age in (("old", 900), ("new", 100))])
+    assert [r["event_key"] for r in db.query_squawk_events(1, start=clock - 1000, end=clock - 500)] == ["old"]
+    stamp = max(r["updated_ts"] for r in db.query_squawk_events(1))
+    clock += 20
+    db.upsert_events([row | dict(event_key="old", ts=clock - 920, ts_last=clock - 900, status="cleared")])
+    changed, = db.query_squawk_events(1, since=stamp + 1)
+    assert changed["event_key"] == "old" and changed["updated_ts"] == clock

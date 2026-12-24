@@ -12,6 +12,7 @@ from fastapi import Query
 import config
 from beast_clock import TICKS_PER_S
 import notifications
+from db import fault_reason
 
 log = logging.getLogger(__name__)
 # Allow a busy decoder to finish its current batch without letting a stalled
@@ -36,7 +37,8 @@ class EventRecorder:
 
     async def restore(self):
         rows = await asyncio.to_thread(self.db.open_events)
-        self.state.restore_events(rows, time.time())
+        ended = await asyncio.to_thread(self.db.ended_emergencies)
+        self.state.restore_events(rows + ended, time.time())
         self.windows.update({row["event_key"]: row for row in rows})
 
     def start(self):
@@ -195,7 +197,7 @@ class EventRecorder:
             return True
         except Exception as exc:
             self.write_failures += 1
-            self.last_error = f"{type(exc).__name__} while saving events. Retrying."
+            self.last_error = fault_reason(exc)
             log.exception("Event recorder will retry")
             return False
 

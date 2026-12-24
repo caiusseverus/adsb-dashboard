@@ -33,7 +33,7 @@ export default function EventTracks({ event, tracks }) {
     const timer = setTimeout(() => setCursor(Math.min(last, at + Math.max(1, (last - first) / 160))), 100)
     return () => clearTimeout(timer)
   }, [playing, at, first, last])
-  if (!tracks.length) return <p>No track samples available for this event.</p>
+  if (!tracks.length) return <p>No track recorded.</p>
   const current = new Map(aircraft.map(a => [
     a.icao, a.points.findLast(p => p.ts <= at && at - p.ts < 15),
   ]))
@@ -63,12 +63,12 @@ export default function EventTracks({ event, tracks }) {
   return <div className={styles.tracks}>
     <div className={styles.toolbar}>
       <strong>Track replay</strong>
-      {aircraft.map(a => <span key={a.icao} style={{ color: a.color }}>{!event.squawk && (a.icao === event.icao ? 'RA recipient ' : 'Other ')}{a.icao} · {fmtAlt(current.get(a.icao)?.altitude)}</span>)}
+      {aircraft.map(a => <span key={a.icao} style={{ color: a.color }}>{!event.squawk && (a.icao === event.icao ? 'Advised ' : 'Other aircraft ')}{a.icao} · {fmtAlt(current.get(a.icao)?.altitude)}</span>)}
       <button onClick={() => {
         if (at >= last || cursor === null) setCursor(first)
         setPlaying(!playing)
       }}>{playing ? 'Pause' : 'Play'}</button>
-      <button onClick={() => { setPlaying(false); setCursor(null) }}>Event time</button>
+      <button onClick={() => { setPlaying(false); setCursor(null) }}>Go to event</button>
       {change != null && <button onClick={() => { setPlaying(false); setCursor(change) }}>
         {changeLabel} · {utcClock(change)} UTC
       </button>}
@@ -80,9 +80,9 @@ export default function EventTracks({ event, tracks }) {
       {cpa ? <div className={styles.toolbar}>
         <strong>Estimated closest approach</strong>
         <button onClick={() => { setPlaying(false); setCursor(cpa.ts) }}>{utcClock(cpa.ts)} UTC</button>
-        <span>{cpa.distance.toFixed(2)} NM slant · {cpa.horizontal.toFixed(2)} NM horizontal · {Math.round(cpa.vertical)} ft vertical</span>
-      </div> : <strong>Closest approach unavailable · insufficient overlapping position and altitude data</strong>}
-      {cpa && <p>Minimum 3D distance in recorded coverage only. Interpolated between fixes up to 15 seconds apart. Gaps may hide a closer pass.</p>}
+        <span>{cpa.distance.toFixed(2)} nm direct · {cpa.horizontal.toFixed(2)} nm horizontal · {Math.round(cpa.vertical)} ft vertical</span>
+      </div> : <strong>Closest approach: not enough data</strong>}
+      {cpa && <p>Estimate; gaps in reception may hide a closer pass.</p>}
     </div>}
     <div className={styles.charts}>
       {!!altitudes.length ? <svg viewBox={`0 ${-extra} 700 ${185 + extra}`} role="img" aria-label="Altitude in feet by time, with event marker">
@@ -116,11 +116,11 @@ export default function EventTracks({ event, tracks }) {
         {cursor !== null && <line x1={x(at)} x2={x(at)} y1="20" y2="155" stroke="#fff" />}
         <text x="64" y="177">{utcClock(first)}</text>
         <text x="680" y="177" textAnchor="end">{utcClock(last)}</text>
-      </svg> : <p>No altitude samples available.</p>}
+      </svg> : <p>No altitude recorded.</p>}
       {!!fixes.length && <svg viewBox="0 0 240 240" role="img" aria-label="Local position plot, north up">
         <path d="M120 10V230M10 120H230" stroke="#303e4c" />
         <text x="114" y="14">N</text>
-        <text x="8" y="234">{extent.toFixed(1)} nm from centre to grid edge</text>
+        <text x="8" y="234">Edge: {extent.toFixed(1)} nm</text>
         {aircraft.map(a => <g key={a.icao} fill={a.color}>
           {a.fixes.map(p => <circle key={p.ts} cx={px(p)} cy={py(p)}
             r={current.get(a.icao) === p ? 5 : 2} opacity={p.ts <= at ? 1 : 0.35} />)}
@@ -135,7 +135,5 @@ export default function EventTracks({ event, tracks }) {
       <input type="range" aria-valuetext={utcClock(at) + ' UTC'} aria-label="Replay time" min={first} max={last} step="any" value={at}
         onChange={e => { setPlaying(false); setCursor(Number(e.target.value)) }} />
     </div>
-    <p>The yellow line marks first reception. {change != null && (event.code_change_ts != null
-      ? 'Green marks the first report of the new code. ' : 'Green marks the last emergency report. Change time unavailable. ')}{stages.length > 0 && 'Numbers match the advisory list.'} Readouts use fixes from the preceding 15 seconds.</p>
   </div>
 }

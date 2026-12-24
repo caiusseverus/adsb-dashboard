@@ -25,6 +25,7 @@ import numpy as np
 
 import config
 import enrichment as _enrichment
+from event_state import SAME_EMERGENCY_S
 from radar import fit_comparison, locate_record
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
@@ -58,6 +59,7 @@ _EVENT_COMMON = {
     "observations": "INTEGER",
     "range_nm": "REAL",
     "operator": "TEXT",
+    "updated_ts": "REAL",  # when the row was last written, for pages that ask what changed
 }
 _EVENT_ADDITIONS = {
     "squawk": {
@@ -77,6 +79,21 @@ _EVENT_COLUMNS = {
              "threat_bearing_deg", "sensitivity_level", "altitude", *_EVENT_ADDITIONS["acas"]),
 }
 _CONFIRMED_EVENT = "status NOT IN ('pending','unconfirmed')"
+
+
+_DB_FAULTS = (
+    ("full", "the disk is full"),
+    ("locked", "the database is busy"),
+    ("readonly", "the database cannot be written to"),
+    ("read-only", "the database cannot be written to"),
+    ("malformed", "the database is damaged"),
+    ("i/o", "the disk gave an error"),
+)
+
+def fault_reason(error) -> str:
+    """Why the database refused, in words for a page."""
+    text = str(error).lower()
+    return next((reason for sign, reason in _DB_FAULTS if sign in text), "the database gave an error")
 
 
 def _event_record(kind: str, row: sqlite3.Row) -> dict:
@@ -937,6 +954,7 @@ class StatsDB:
                 ) WITHOUT ROWID
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS event_track_ts ON event_track_points(ts)")
+            self._join_repeated_squawks(conn)
             # The radar change history (radar/history.py). Kept forever (owner decision,
             # 14 Dec 2026): tens of rows a week, so it is left out of prune().
             conn.execute("""
@@ -1622,11 +1640,12 @@ class StatsDB:
 
     def upsert_events(self, rows: list[dict]) -> None:
         """Save the latest state of each encounter without changing its public ID."""
+        now = time.time()
         with self._connect() as conn:
             for row in rows:
                 kind = row["kind"]
                 columns = _EVENT_COLUMNS[kind]
-                values = {key: row.get(key) for key in columns}
+                values = {key: row.get(key) for key in columns} | {"updated_ts": now}
                 if not row["event_key"]:
                     raise ValueError("Missing event key")
                 if kind == "acas":
@@ -1643,6 +1662,50 @@ class StatsDB:
             return [_event_record(kind, row) for kind in _EVENT_COLUMNS
                     for row in conn.execute(f"SELECT * FROM {kind}_events WHERE status IN ('pending','active')")]
 
+    def ended_emergencies(self) -> list[dict]:
+        """Those that ended so lately that the same code would continue them."""
+        with self._connect() as conn:
+            return [_event_record("squawk", row) for row in conn.execute(f"""
+                SELECT * FROM squawk_events
+                WHERE ts_last > ? AND event_key IS NOT NULL AND status <> 'active' AND {_CONFIRMED_EVENT}
+                ORDER BY ts_last
+            """, (time.time() - SAME_EMERGENCY_S,))]
+
+    @staticmethod
+    def _join_repeated_squawks(conn: sqlite3.Connection) -> None:
+        """Make one event of each emergency stored as many by versions that ended it at every stray code."""
+        first = None
+        joined = 0
+        for row in conn.execute(f"""
+            SELECT * FROM squawk_events WHERE event_key IS NOT NULL AND {_CONFIRMED_EVENT}
+            ORDER BY icao, squawk, ts, id
+        """).fetchall():
+            row = dict(row)
+            if (first is None or (row["icao"], row["squawk"]) != (first["icao"], first["squawk"])
+                    or row["ts"] - first["ts_last"] > SAME_EMERGENCY_S):
+                first = row
+                continue
+            sources = [source for part in (first, row) for source in (part["source"] or "").split(", ") if source]
+            first = {
+                **first, **{key: value for key, value in row.items() if value is not None},
+                "id": first["id"], "ts": first["ts"], "event_key": first["event_key"],
+                "previous_squawk": first["previous_squawk"],
+                "next_squawk": row["next_squawk"], "code_change_ts": row["code_change_ts"],
+                "ts_last": max(first["ts_last"], row["ts_last"]),
+                "observations": (first["observations"] or 0) + (row["observations"] or 0),
+                "source": ", ".join(dict.fromkeys(sources)),
+            }
+            conn.execute("DELETE FROM squawk_events WHERE id = ?", (row["id"],))
+            conn.execute(f"""
+                UPDATE squawk_events SET {', '.join(f'{key} = :{key}' for key in first if key != 'id')} WHERE id = :id
+            """, first)
+            conn.execute("UPDATE OR IGNORE event_track_points SET event_key = ? WHERE event_key = ?",
+                         (first["event_key"], row["event_key"]))
+            conn.execute("DELETE FROM event_track_points WHERE event_key = ?", (row["event_key"],))
+            joined += 1
+        if joined:
+            log.info("DB: joined %d repeated emergency events to the ones they continue", joined)
+
     def write_event_tracks(self, points: list[tuple]) -> None:
         with self._connect() as conn:
             conn.executemany("""
@@ -1650,9 +1713,15 @@ class StatsDB:
                 VALUES (?,?,?,?,?,?)
             """, points)
 
-    def _event_list(self, kind: str, days: int, limit: int, offset: int, search: str, selection: str) -> list[dict]:
+    def _event_list(self, kind: str, days: int, limit: int, offset: int, search: str, selection: str,
+                    start: float | None, end: float | None, since: float | None) -> list[dict]:
+        """start and end choose the time instead of days; since leaves only events written from then on."""
         where = ["e.ts >= ?"]
-        params = [int(time.time()) - days * 86400]
+        params = [int(time.time()) - days * 86400 if start is None else start]
+        for value, condition in ((end, "e.ts < ?"), (since, "e.updated_ts >= ?")):
+            if value is not None:
+                where.append(condition)
+                params.append(value)
         extra = join = ""
         if kind == "acas":
             extra = """, t.registration AS threat_reg, t.type_code AS threat_type_code,
@@ -1688,12 +1757,14 @@ class StatsDB:
             return [_event_record(kind, row) for row in rows]
 
     def query_squawk_events(self, days: int, limit: int = 500, offset: int = 0,
-                            search: str = "", filter: str = "") -> list[dict]:
-        return self._event_list("squawk", days, limit, offset, search, filter)
+                            search: str = "", filter: str = "", *, start: float | None = None,
+                            end: float | None = None, since: float | None = None) -> list[dict]:
+        return self._event_list("squawk", days, limit, offset, search, filter, start, end, since)
 
     def query_acas_events(self, days: int, limit: int, offset: int = 0,
-                          search: str = "", filter: str = "") -> list[dict]:
-        return self._event_list("acas", days, limit, offset, search, filter)
+                          search: str = "", filter: str = "", *, start: float | None = None,
+                          end: float | None = None, since: float | None = None) -> list[dict]:
+        return self._event_list("acas", days, limit, offset, search, filter, start, end, since)
 
     def query_event_summary(self, days: int) -> dict:
         cutoff = int(time.time()) - days * 86400
