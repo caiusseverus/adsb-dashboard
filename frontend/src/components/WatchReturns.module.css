@@ -9,17 +9,9 @@
   flex-wrap: wrap;
   gap: .5rem;
   padding: .65rem 1rem;
-  color: #e6edf3;
-  background: #161b22;
+  color: var(--text);
+  background: var(--surface);
   border: 1px solid #3fb950;
   border-radius: .6rem;
   box-shadow: 0 4px 16px #0008;
-}
-.alert button {
-  background: #21262d;
-  border: 0;
-  border-radius: .25rem;
-  color: #79c0ff;
-  padding: .4rem;
-  cursor: pointer;
 }

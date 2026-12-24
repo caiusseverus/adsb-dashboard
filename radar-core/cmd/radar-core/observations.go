@@ -116,6 +116,10 @@ type observationStream struct {
 	queue                  chan queuedObservation
 	lost                   atomic.Uint64
 	beamsAtUS              float64 // when beams last went out; guarded by engine.burstMu
+	// Set while the dashboard has aircraft location switched off, so nothing is
+	// worked out for a socket nobody reads.
+	idle    atomic.Bool
+	wasIdle bool // guarded by engine.burstMu
 }
 
 func newObservationStream() *observationStream {
@@ -140,6 +144,14 @@ func (s *observationStream) reset(clock bool) {
 }
 
 func (s *observationStream) capture(e *engine, f *burst.FiredBurst) {
+	if s.idle.Load() {
+		s.wasIdle = true
+		return
+	}
+	if s.wasIdle {
+		s.wasIdle = false
+		s.reset(false)
+	}
 	s.captureBeams(e, f.CentroidUS)
 	s.seq++
 	// Advance sequence even on loss. Never wait for encoding, disk or a reader.
@@ -319,6 +331,13 @@ func (s *observationStream) deliver(stop <-chan struct{}, send func([]byte) erro
 	}
 }
 
+// followReader goes by the reader's socket: the dashboard has one only while
+// aircraft location is switched on.
+func (s *observationStream) followReader(path string) {
+	_, err := os.Stat(path)
+	s.idle.Store(err != nil)
+}
+
 func (e *engine) startObservations(stop <-chan struct{}) {
 	path := os.Getenv("LOCALISE_OBSERVATION_SOCKET")
 	if path == "" {
@@ -331,7 +350,20 @@ func (e *engine) startObservations(stop <-chan struct{}) {
 		return
 	}
 	s := newObservationStream()
+	s.followReader(path)
 	e.observations = s
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				s.followReader(path)
+			}
+		}
+	}()
 	go func() {
 		defer conn.Close()
 		s.deliver(stop, func(b []byte) error {

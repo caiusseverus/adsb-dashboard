@@ -1,91 +1,64 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatOperator } from '../utils/formatOperator'
-import { useReloadableFetch } from '../utils/useFetch'
+import { fmtAlt, fmtDateTime, fmtPeriod, fmtSpan } from '../utils/format'
+import { describeCategory } from '../utils/typeCategory'
+import { useResource } from '../utils/useResource'
+import Pager, { PAGE_SIZE } from './Pager'
+import { RequestState, Updated } from './RequestState'
 import {
   DEFAULT_SIGHTINGS, FLEET_FILTERS, sightingBadges, sightingsCsv, sightingsQuery,
 } from '../utils/sightings'
 import s from './NotableSightings.module.css'
+import { useUrlValues } from '../hooks/useUrlState'
 
 const API_BASE = '/api/history/notable'
-const PAGE_SIZE = 50
-const STORAGE_KEY = 'sightings.filters.v1'
 
 const FLAGS = {
   all: 'All notable', all_aircraft: 'All aircraft', watchlist: 'Watchlist',
-  new: 'First ever', returning: 'Returning', visited: 'Recorded visits',
+  new: 'New', returning: 'Returning', visited: 'Visited',
   interesting: 'Interesting', rare: 'Rare', unique_sighting: 'Seen once',
   military: 'Military', foreign_military: 'Foreign military', home_military: 'Home military',
-  unknown_military: 'Unknown military origin', registered: 'Registered', unregistered: 'Unregistered',
+  unknown_military: 'Military, country unknown', registered: 'Registration known', unregistered: 'Registration unknown',
 }
-const TIMEFRAMES = [[1, '24h'], [7, '7d'], [30, '30d'], [90, '90d'], [null, 'All time']]
+// These need the home country.
+const ORIGIN_FLAGS = new Set(['foreign_military', 'home_military', 'unknown_military'])
+const TIMEFRAMES = [[1, '24h'], [7, '7d'], [30, '30d'], [90, '90d'], [null, 'All']]
 const COLUMNS = {
-  icao: 'ICAO', registration: 'Reg', type_code: 'Type', operator: 'Operator / owner',
+  icao: 'ICAO', registration: 'Registration', type_code: 'Type', operator: 'Operator',
   year: 'Year', country: 'Country', flags: 'Flags', first_seen: 'First seen',
-  last_seen: 'Last seen', sighting_count: 'Sessions', absence_seconds: 'Gap',
+  last_seen: 'Last seen', sighting_count: 'Times seen', absence_seconds: 'Away for',
 }
 
-function initialFilters(exploreFilters) {
-  if (exploreFilters) return { ...DEFAULT_SIGHTINGS, flag: 'all_aircraft', days: null, ...exploreFilters }
-  try {
-    return { ...DEFAULT_SIGHTINGS, ...JSON.parse(sessionStorage.getItem(STORAGE_KEY)) }
-  } catch {
-    return DEFAULT_SIGHTINGS
-  }
-}
-
-function fmtTime(ts) {
-  if (ts == null) return '—'
-  const date = new Date(ts * 1000)
-  return date.toLocaleString(undefined, {
-    year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-  })
-}
-
-function fmtGap(seconds) {
-  if (seconds == null) return '—'
-  if (seconds >= 86400) return Math.floor(seconds / 86400) + 'd'
-  if (seconds >= 3600) return Math.floor(seconds / 3600) + 'h'
-  if (seconds >= 60) return Math.floor(seconds / 60) + 'm'
-  return seconds + 's'
-}
-
-function Pager({ page, total, onPage }) {
-  if (total <= PAGE_SIZE) return null
-  const last = Math.ceil(total / PAGE_SIZE) - 1
-  return (
-    <div className={s.pagination}>
-      <button aria-label="First page" disabled={!page} onClick={() => onPage(0)}>«</button>
-      <button aria-label="Previous page" disabled={!page} onClick={() => onPage(page - 1)}>‹</button>
-      <span>{(page * PAGE_SIZE + 1).toLocaleString()}–{Math.min((page + 1) * PAGE_SIZE, total).toLocaleString()} of {total.toLocaleString()}</span>
-      <button aria-label="Next page" disabled={page >= last} onClick={() => onPage(page + 1)}>›</button>
-      <button aria-label="Last page" disabled={page >= last} onClick={() => onPage(last)}>»</button>
-    </div>
-  )
+// Named in the address as here, which is how Fleet opens this page with its filters. Those that
+// only Fleet sets are text, and absent unless set.
+const DEFAULTS = { ...DEFAULT_SIGHTINGS, ...Object.fromEntries(Object.keys(FLEET_FILTERS).map(key => [key, null])), page: 0 }
+const CHOICES = {
+  flag: Object.keys(FLAGS), days: TIMEFRAMES.map(([days]) => days),
+  sort_col: Object.keys(COLUMNS), sort_dir: ['asc', 'desc'],
 }
 
 function VisitHistory({ icao }) {
   const [page, setPage] = useState(0)
   const params = new URLSearchParams({ icao, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
-  const { data, loading, reload } = useReloadableFetch(API_BASE + '/visits?' + params)
-  if (loading) return <p>Loading visits…</p>
-  if (!data) return <p role="alert">Could not load visits. <button onClick={reload}>Retry</button></p>
+  const visits = useResource(API_BASE + '/visits?' + params)
+  const { data } = visits
+  if (!data) return <RequestState resource={visits} name="visits" />
   if (!data.total) return <p>No visits recorded.</p>
   return (
     <>
-      <h3>Recorded visits · {data.total.toLocaleString()} all time</h3>
+      <h3>{data.total.toLocaleString()} {data.total === 1 ? 'visit' : 'visits'}</h3>
       <ol className={s.timeline}>
         {data.items.map((v, i) => (
           <li key={i}>
-            <span>{fmtTime(v.start_ts)} – {fmtTime(v.end_ts)}</span>
+            <span>{fmtSpan(v.start_ts, v.end_ts)}</span>
             <b>{v.callsign || 'No callsign'}</b>
             <span>{v.origin_icao || '—'} → {v.dest_icao || '—'}</span>
-            <span>{v.max_altitude == null ? '—' : v.max_altitude.toLocaleString() + ' ft max'}</span>
+            <span>{v.max_altitude == null ? '—' : 'up to ' + fmtAlt(v.max_altitude)}</span>
             <span>{v.msg_count?.toLocaleString() ?? '—'} messages</span>
           </li>
         ))}
       </ol>
-      <Pager page={page} total={data.total} onPage={setPage} />
+      <Pager page={page} total={data.total} onPage={setPage} label="Visits" />
     </>
   )
 }
@@ -115,10 +88,10 @@ function AircraftRow({ ac, onSelectIcao, watched, watchDisabled, onToggleWatch }
             <span key={label} className={s.badge} style={{ color, background: color + '20' }}>{label}</span>
           )) : '—'}
         </td>
-        <td className={s.first_seen}>{fmtTime(ac.first_seen)}</td>
-        <td>{fmtTime(ac.last_seen)}</td>
+        <td className={s.first_seen}>{fmtDateTime(ac.first_seen)}</td>
+        <td>{fmtDateTime(ac.last_seen)}</td>
         <td className={s.sighting_count}>{ac.sighting_count.toLocaleString()}</td>
-        <td className={s.absence_seconds}>{fmtGap(ac.absence_seconds)}</td>
+        <td className={s.absence_seconds}>{fmtPeriod(ac.absence_seconds)}</td>
         <td>
           <button className={s.star} title={watchAction} aria-label={watchAction} aria-pressed={watched}
             disabled={watchDisabled} onClick={() => onToggleWatch(ac.icao)}>{watched ? '★' : '☆'}</button>
@@ -130,11 +103,11 @@ function AircraftRow({ ac, onSelectIcao, watched, watchDisabled, onToggleWatch }
             <div className={s.facts}>
               <b>{[ac.registration, ac.type_code, ac.type_desc].filter(Boolean).join(' · ')}</b>
               <span>{[operator, ac.country, ac.year].filter(Boolean).join(' · ')}</span>
-              <span>First seen {fmtTime(ac.first_seen)}</span>
-              <span>Lifetime sessions {ac.sighting_count.toLocaleString()}</span>
-              <span>Gap before latest visit {fmtGap(ac.absence_seconds)}</span>
+              <span>First seen {fmtDateTime(ac.first_seen)}</span>
+              <span>Seen {ac.sighting_count === 1 ? 'once' : ac.sighting_count.toLocaleString() + ' times'}</span>
+              {ac.absence_seconds != null && <span>Away for {fmtPeriod(ac.absence_seconds)} before the latest visit</span>}
               {ac.type_code && ac.type_count != null && (
-                <span>{ac.type_code} all time · {ac.type_count.toLocaleString()} aircraft · {ac.type_flights_count?.toLocaleString() ?? '—'} visits</span>
+                <span>{ac.type_code}: {ac.type_count.toLocaleString()} aircraft, {ac.type_flights_count?.toLocaleString() ?? '—'} visits</span>
               )}
             </div>
             <VisitHistory icao={ac.icao} />
@@ -182,76 +155,64 @@ function ExportButton({ query, days, disabled }) {
 }
 
 export default function NotableSightings({
-  onSelectIcao, refreshKey, exploreFilters, watchlist, watchBusy, onToggleWatch,
+  onSelectIcao, refreshKey, watchlist, watchBusy, onToggleWatch,
 }) {
-  const [filters, setFilters] = useState(() => initialFilters(exploreFilters))
-  const [page, setPage] = useState(0)
-  const [result, setResult] = useState(null)
-  const [retry, setRetry] = useState(0)
-  const { data: options, loading: loadingOptions, reload } = useReloadableFetch(API_BASE + '/options')
-  const { flag, days, search, type_code, sort_col, sort_dir } = filters
+  const [filters, setFilters] = useUrlValues(DEFAULTS, CHOICES)
+  const [refresh, setRefresh] = useState(0)
+  const lists = useResource(API_BASE + '/options')
+  const options = lists.data
+  const { flag, days, search, type_code, sort_col, sort_dir, page } = filters
+  const setPage = useCallback(next => setFilters({ page: next }), [setFilters])
   const query = sightingsQuery(filters)
   const watchKey = flag === 'watchlist' ? watchlist?.join(',') : ''
   const request = API_BASE + '?' + query + '&limit=' + PAGE_SIZE + '&offset=' + page * PAGE_SIZE
 
-  useEffect(() => {
-    try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(filters)) } catch { /* storage unavailable */ }
-  }, [filters])
+  // Coalesce keystrokes. The request changes immediately, including when an input is cleared.
+  const result = useResource(request, { delayMs: 180, refresh: [refresh, refreshKey, watchKey].join('|') })
+  // The page asked for can lie past the end once aircraft leave the selection.
+  const pastEnd = page > 0 && page * PAGE_SIZE >= result.data?.total
+  useEffect(() => { if (pastEnd) setPage(0) }, [pastEnd, setPage])
 
-  useEffect(() => {
-    const controller = new AbortController()
-    setResult(null)
-    // Coalesce keystrokes. Query state changes immediately, including when an input is cleared.
-    const timer = setTimeout(async () => {
-      try {
-        const response = await fetch(request, { signal: controller.signal })
-        if (!response.ok) throw new Error('Sightings request failed')
-        const data = await response.json()
-        if (controller.signal.aborted) return
-        if (page && page * PAGE_SIZE >= data.total) setPage(0)
-        else setResult(data)
-      } catch (err) {
-        if (!controller.signal.aborted) setResult({ error: true })
-      }
-    }, 180)
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [request, page, retry, refreshKey, watchKey])
-
-  function update(patch) {
-    setFilters(current => ({ ...current, ...patch }))
-    setPage(0)
+  // Only the choices whose names do not say it all.
+  const meanings = {
+    all: 'Military, interesting and rare aircraft, and those seen once',
+    returning: 'Back after more than an hour away',
+    interesting: 'Of a type on the list of interesting types',
+    rare: options && `Of a type with fewer than ${options.rare_threshold} aircraft recorded`,
+    home_military: options?.home_country && `Registered in ${options.home_country}`,
   }
+  const update = patch => setFilters({ ...patch, page: 0 })
 
   function handleSort(key) {
     const ascending = key === sort_col ? sort_dir === 'desc' : !['last_seen', 'sighting_count', 'absence_seconds'].includes(key)
     update({ sort_col: key, sort_dir: ascending ? 'asc' : 'desc' })
   }
 
-  const total = result?.total
+  const total = result.data?.total
   return (
     <section className={s.container} aria-label="Sightings">
       <header className={s.header}>
-        <h2>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h2>
+        <h1>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h1>
         <div className={s.actions}>
-          <button onClick={() => { setFilters(DEFAULT_SIGHTINGS); setPage(0) }}>Reset filters</button>
+          <Updated at={result.at} onRefresh={() => setRefresh(n => n + 1)} />
+          <button onClick={() => setFilters(DEFAULTS)}>Clear filters</button>
           <ExportButton key={query} query={query} days={days} disabled={!total} />
         </div>
       </header>
       <div className={s.controls}>
         <select aria-label="Aircraft filter" value={flag} onChange={e => update({ flag: e.target.value })}>
-          {Object.entries(FLAGS).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+          {Object.entries(FLAGS)
+            .filter(([key]) => key === flag || !options || options.home_country || !ORIGIN_FLAGS.has(key))
+            .map(([key, label]) => <option value={key} key={key} title={meanings[key]}>{label}</option>)}
         </select>
         <input type="search" value={search} maxLength={150} placeholder="ICAO, registration or operator"
           aria-label="Search ICAO, registration or operator" onChange={e => update({ search: e.target.value })} />
-        <input type="search" list="notable-type-list" value={type_code} placeholder="Filter by type…"
+        <input type="search" list="notable-type-list" value={type_code} placeholder="Type"
           aria-label="Filter by type" onChange={e => update({ type_code: e.target.value.toUpperCase() })} />
         <datalist id="notable-type-list">
           {options?.types.map(t => <option key={t} value={t} />)}
         </datalist>
-        <div className={s.timeframes} role="group" aria-label="Timeframe">
+        <div className={s.timeframes} role="group" aria-label="Period">
           {TIMEFRAMES.map(([value, label]) => (
             <button key={label} aria-pressed={days === value} onClick={() => update({ days: value })}>{label}</button>
           ))}
@@ -260,41 +221,24 @@ export default function NotableSightings({
       <div className={s.chips}>
         {Object.entries(FLEET_FILTERS).map(([key, label]) => filters[key] != null && (
           <button key={key} onClick={() => update({ [key]: null })} title={'Remove ' + label}>
-            {label} · {key === 'military' ? (Number(filters[key]) ? 'Military' : 'Civil') : filters[key]} ×
+            {label} · {key === 'military' ? (Number(filters[key]) ? 'Military' : 'Civil') : key === 'type_category' ? describeCategory(filters[key]) : filters[key]} ×
           </button>
         ))}
       </div>
-      <div className={s.caption}>
-        <span>One row per aircraft · {flag === 'new' ? 'First seen' :
-          ['visited', 'returning'].includes(flag) || filters.origin || filters.dest ? 'Visit started' :
-          'Last seen'} in timeframe · Local times</span>
-        <details>
-          <summary>How to read sightings</summary>
-          <p>All notable includes military, interesting and rare aircraft, plus aircraft seen once. It omits unidentified civil aircraft.
-            Interesting types come from a curated list.
-            {options && ' Rare types have fewer than ' + options.rare_threshold + ' aircraft in the registry.'}
-            {' '}Seen once means one lifetime session in the aircraft registry. A gap over one hour between sightings starts a new session.</p>
-          <p>Military origin compares the aircraft country with the configured home country
-            {options?.home_country && ' (' + options.home_country + ')'}. If either is missing, the origin is unknown.</p>
-          <p>The receiver records a visit when a track ends. One session can include several visits. Returning means a gap over one hour between the latest two recorded visits. Sort Gap to find the longest absences before the latest visit.
-            Expand a row for all recorded visits. Select the ICAO to open aircraft details. Use the star to manage your watchlist.</p>
-        </details>
-      </div>
-      {!loadingOptions && !options && <p role="alert">Type suggestions unavailable. <button onClick={reload}>Retry</button></p>}
+      {meanings[flag] && <p className={s.caption}>{meanings[flag]}.</p>}
+      {flag === 'military' && options && !options.home_country &&
+        <p className={s.caption}>Set your home country to tell home and foreign military apart.</p>}
       <div className={s.mobileSort}>
         <select aria-label="Sort by" value={sort_col} onChange={e => handleSort(e.target.value)}>
           {Object.entries(COLUMNS).map(([key, label]) => <option key={key} value={key}>Sort by {label}</option>)}
         </select>
         <button onClick={() => handleSort(sort_col)}>{sort_dir === 'asc' ? 'Ascending' : 'Descending'}</button>
       </div>
-      {!result ? (
-        <p className={s.empty} role="status">Loading sightings…</p>
-      ) : result.error ? (
-        <p className={s.empty} role="alert">Could not load sightings. <button onClick={() => setRetry(retry + 1)}>Retry</button></p>
-      ) : !total ? (
+      <RequestState resource={result} name="sightings" />
+      {!result.data ? null : !total ? (
         <p className={s.empty}>{flag === 'watchlist' && watchlist?.length === 0
           ? 'Your watchlist is empty. Select a star beside an aircraft to add it.'
-          : 'No aircraft match the selected filters.'}</p>
+          : 'No aircraft match these filters.'}</p>
       ) : (
         <>
           <table className={s.table} aria-label="Sightings by aircraft">
@@ -312,14 +256,14 @@ export default function NotableSightings({
               </tr>
             </thead>
             <tbody>
-              {result.items.map(ac => (
+              {result.data.items.map(ac => (
                 <AircraftRow key={ac.icao} ac={ac} onSelectIcao={onSelectIcao}
                   watched={watchlist?.includes(ac.icao.toUpperCase()) || false}
                   watchDisabled={!watchlist || watchBusy} onToggleWatch={onToggleWatch} />
               ))}
             </tbody>
           </table>
-          <Pager page={page} total={total} onPage={setPage} />
+          <Pager page={page} total={total} onPage={setPage} label="Sightings" />
         </>
       )}
     </section>

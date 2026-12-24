@@ -17,8 +17,12 @@ async def squawk_events(
     offset: int = Query(0, ge=0),
     search: str = Query("", max_length=100),
     filter: str = Query("", pattern=r"^(all|confirmed|unconfirmed|active|7500|7600|7700)?$"),
+    start: float | None = Query(None, description="Unix time; used instead of days"),
+    end: float | None = Query(None, description="Unix time"),
+    since: float | None = Query(None, description="Only events written at or after this updated_ts"),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_squawk_events, days, limit, offset, search, filter)
+    return await asyncio.to_thread(stats_db.query_squawk_events, days, limit, offset, search, filter,
+                                   start=start, end=end, since=since)
 
 
 @router.get("/context/{event_id}")

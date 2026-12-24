@@ -3,7 +3,7 @@ export const DEFAULT_SIGHTINGS = {
 }
 
 export const FLEET_FILTERS = {
-  operator: 'Operator', country: 'Country', type_category: 'Category',
+  operator: 'Operator', country: 'Country', type_category: 'Class',
   military: 'Traffic', year: 'Year', origin: 'Origin', dest: 'Destination',
 }
 
@@ -19,8 +19,9 @@ export function sightingsQuery(filters) {
 export function sightingBadges(ac) {
   const flags = []
   if (ac.military) {
-    const origin = { foreign: 'Foreign', home: 'Home' }[ac.military_origin] || 'Unknown'
-    flags.push([origin + ' military', '#ff938c'])
+    // Without a country for the aircraft or for home, plain Military says all that is known.
+    const label = { foreign: 'Foreign military', home: 'Home military' }[ac.military_origin] || 'Military'
+    flags.push([label, '#ff938c'])
   }
   if (ac.interesting) flags.push(['Interesting', '#f6c369'])
   if (ac.rare) flags.push(['Rare', '#cea6ff'])
@@ -43,10 +44,10 @@ export function sightingsCsv(items, days, now = Date.now() / 1000) {
   const start = days == null ? '' : isoTime(now - days * 86400)
   const end = isoTime(now)
   const lines = [[
-    'ICAO', 'Registration', 'Type', 'Operator or owner', 'Year', 'Country', 'Flags',
-    'First seen UTC', 'Last seen UTC', 'Lifetime sessions (gap over 1 hour)',
-    'Gap before latest recorded visit (seconds)', 'Aircraft of type (all time)',
-    'Recorded visits of type (all time)', 'Window start UTC', 'Window end UTC',
+    'ICAO', 'Registration', 'Type', 'Operator', 'Year', 'Country', 'Flags',
+    'First seen UTC', 'Last seen UTC', 'Times seen',
+    'Away before latest visit (seconds)', 'Aircraft of type',
+    'Visits of type', 'Period start UTC', 'Period end UTC',
   ].map(csvCell).join(',')]
   for (const ac of items) {
     lines.push([

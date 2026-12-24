@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import { fitEllipse, niceTicks } from '../utils/radarDetail'
+import { fmtClock, fmtDateTime } from '../utils/format'
 import { SERIES } from '../utils/radarPosition'
 import RadarFitQuality from './RadarFitQuality'
 import styles from './RadarPositionExplorer.module.css'
@@ -7,7 +8,7 @@ import styles from './RadarPositionExplorer.module.css'
 const shapes = ['⬢', '●', '◆', '▲', '■', '★', '⬟']
 const signed = n => (Math.round(n) > 0 ? '+' : '') + Math.round(n)
 const coords = point => point.map(v => v.toFixed(6)).join(', ')
-const timestamp = ts => new Date(ts * 1000).toISOString().slice(0, 19).replace('T', ' ') + ' UTC'
+const timestamp = fmtDateTime
 const ticks = (min, max) => niceTicks(min, max, 5).filter(n => n >= min && n <= max)
 
 // Azimuthal equidistant projection about one fixed reference for the entire history.
@@ -85,9 +86,7 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
         </g>)}
         <text x="260" y="18">N</text><text x="480" y="245">E</text>
         <g clipPath={`url(#${clip})`}>
-          {ellipse && <polygon points={outline.map(xy).join(' ')} fill="#bc8cff" fillOpacity=".09" stroke="#bc8cff">
-            <title>Spread of individual fits, not uncertainty of the centre</title>
-          </polygon>}
+          {ellipse && <polygon points={outline.map(xy).join(' ')} fill="#bc8cff" fillOpacity=".09" stroke="#bc8cff" />}
           {method && <path d={trail(block, method, (_, p) => xy(p), sampled)} fill="none" stroke={colour} strokeWidth="2" />}
           {points.map((r, j) => {
             const age = (j + 1) / points.length
@@ -110,10 +109,10 @@ function PositionCloud({ rows, index, method, origin, sampled, onSelect }) {
       </svg>
       <div className={styles.bar}>
         {!zoom && <small>Older <span className={styles.ramp} /> Newer</small>}
-        <small>✛ {origin} · N ↑ · E → · metres</small>
-        {!zoom && <label><input type="checkbox" checked={showSpread} onChange={event => setSpread(event.target.checked)} /> Fit spread</label>}
+        <small>✛ {origin} · N ↑ · E → · m</small>
+        {!zoom && <label><input type="checkbox" checked={showSpread} onChange={event => setSpread(event.target.checked)} /> Uncertainty area</label>}
       </div>
-      {!zoom && showSpread && <p>{ellipse ? 'Spread of individual fits shown, not centre uncertainty.' : 'Insufficient variation or fits for a spread ellipse.'}</p>}
+      {!zoom && showSpread && !ellipse && <p>Too few fits</p>}
       <p className={styles.summary}>Fit {selected.n} · {timestamp(selected.ts)}<br />
         <b>{signed(selected.fit.east)} m E · {signed(selected.fit.north)} m N</b> · {Math.round(selected.fit.distance)} m from {origin}<br />
         {coords(selected.raw)}
@@ -155,23 +154,11 @@ function Centres({ row, method, setMethod, origin }) {
       window.prompt('Copy latitude and longitude', value)
     }
   }
-  let gap = 0
-  let pair = ''
-  SERIES.forEach(([key, name], i) => {
-    for (const [other, label] of SERIES.slice(i + 1)) {
-      if (!row[key] || !row[other]) continue
-      const { distance } = project(row.positions[key], row.positions[other])
-      if (distance > gap) {
-        gap = distance
-        pair = name + ' and ' + label
-      }
-    }
-  })
   return (
     <article>
-      <div className={styles.bar}><h4>Estimated centres</h4><small>Signed offsets in metres</small></div>
+      <div className={styles.bar}><h4>Estimates</h4></div>
       <table>
-        <thead><tr><th>Method</th><th>East</th><th>North</th><th>To {origin}</th></tr></thead>
+        <thead><tr><th>Method</th><th>East (m)</th><th>North (m)</th><th>To {origin}</th></tr></thead>
         <tbody>{SERIES.map(([key, name, color], i) => {
           if (!row[key]) return null
           const value = coords(row.positions[key])
@@ -188,8 +175,6 @@ function Centres({ row, method, setMethod, origin }) {
           </tr>
         })}</tbody>
       </table>
-      <p>Widest separation <b>{Math.round(gap)} m</b>{pair && ' · ' + pair}</p>
-      <p>Select a method name to toggle its trail. Select coordinates to copy.</p>
     </article>
   )
 }
@@ -226,7 +211,7 @@ function PositionHistory({ rows, index, method, onSelect, origin, sampled }) {
         {(duration ? [0, 0.25, 0.5, 0.75, 1] : [0.5]).map(f => {
           const ts = start + duration * f
           return <text key={f} x={x({ ts })} y="192" textAnchor={f === 1 ? 'end' : 'middle'}>
-            {timestamp(ts).slice(dates ? 5 : 11, 16)}
+            {dates ? timestamp(ts).split(' ').slice(0, 2).join(' ') : fmtClock(ts)}
           </text>
         })}
         {rows.map(row => <circle key={row.n} cx={x(row)} cy={y(row.fit[axis])} r="2.6" fill="#98bad4" opacity=".75" />)}
@@ -239,8 +224,7 @@ function PositionHistory({ rows, index, method, onSelect, origin, sampled }) {
       </svg>
       <input type="range" min="0" max={rows.length-1} value={index} onChange={event => onSelect(rows[+event.target.value])} aria-label="Select fit" />
       <div className={styles.bar}>
-        <small>UTC · ← → Step by fit or drag across history</small>
-        <button type="button" onClick={() => onSelect(null)}>Latest fit ↗</button>
+        <button type="button" onClick={() => onSelect(null)}>Latest</button>
       </div>
     </article>
   )
@@ -262,14 +246,14 @@ export default function RadarPositionExplorer({ data, detail }) {
   const found = rows.findIndex(r => r.n === selected)
   const index = found < 0 ? rows.length - 1 : found
   const row = rows[index]
-  const origin = data.pinned ? 'pin' : 'latest rolling 20'
+  const origin = data.pinned ? 'pin' : 'latest Rolling 20'
   const onSelect = r => setSelected(r === rows.at(-1) ? null : r?.n)
   const shared = { rows, index, origin, method, sampled: data.sampled, onSelect }
   return (
     <section className={styles.panel} aria-label="Position explorer">
       <div className={styles.bar}>
-        <b>{timestamp(row.ts)} · Update {row.n} of {data.total}</b>
-        <small>{data.sampled && 'Sampled history · '}{data.pinned ? 'Current pin used for display and scoring' : 'No pin · fixed origin at the latest rolling 20 position'}</small>
+        <b>{timestamp(row.ts)} · Fit {row.n} of {data.total}</b>
+        <small>{[data.sampled && 'Sampled', !data.pinned && 'No pin'].filter(Boolean).join(' · ')}</small>
       </div>
       <div className={styles.layout}>
         <PositionCloud {...shared} />

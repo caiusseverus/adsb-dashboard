@@ -33,8 +33,10 @@ KM_PER_DEG = 111.195
 # repeats count for less than independent ones would.
 BEARING_DEG = 1.5         # a burst's centre
 BEAM_ONLY_DEG = 2.5       # one reply somewhere in the beam
-PATH_KM = 0.15
-PATH_FITTED_KM = 0.4      # from a radar placed by our own fit, not a pin
+# 68 % of 25,000 path lengths on five recordings missed by under 0.08 km from pinned radars and 0.09 from fitted ones,
+# 90 % by under 0.15 and 0.17. With the room left here, 93 % of good places were within their expected error by day.
+PATH_KM = 0.1
+PATH_FITTED_KM = 0.25     # from a radar placed by our own fit, not a pin: a new one may be further off
 REPEAT_SHARE = 0.5
 SPEED_KM_S = 0.25
 HEIGHT_KNOWN_KM, HEIGHT_USUAL_KM, HEIGHT_SPREAD_KM = 0.1, 7.0, 3.5

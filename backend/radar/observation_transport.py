@@ -5,12 +5,28 @@ import json
 import logging
 import os
 import socket
+import stat
 import threading
 
 from radar.localise_observations import ObservationStore
 
 log = logging.getLogger(__name__)
 MAX_DATAGRAM = 60 * 1024
+
+
+
+def _clear_left_over(path):
+    """Remove a socket that a server which did not stop cleanly left behind; anything else stays."""
+    try:
+        if not stat.S_ISSOCK(os.lstat(path).st_mode):
+            return
+    except FileNotFoundError:
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(path)
+        except ConnectionRefusedError:
+            os.unlink(path)
 
 
 class ObservationReceiver:
@@ -50,6 +66,7 @@ class ObservationReceiver:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         try:
             sock.settimeout(0.2)
+            _clear_left_over(self.path)
             sock.bind(self.path)
             self._inode = os.stat(self.path).st_ino
             os.chmod(self.path, 0o600)

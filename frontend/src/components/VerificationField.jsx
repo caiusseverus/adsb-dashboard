@@ -6,13 +6,17 @@ import { residualTiming } from '../utils/verification'
 import styles from './VerificationField.module.css'
 
 const RAD = Math.PI / 180
+const FLASH_US = 1_400_000 // how long a reply stays in the simple view: well under a turn, so the next one is seen to arrive
+const BURST_US = 250_000
 const INITIAL = { x: 0, y: 0, zoom: 1 }
 const SCALES = {
-  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late'], ['#b0a8b9', 'Opposite (180°)']],
+  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late']],
   agreement: [['#5fe1ad', '≤1°'], ['#fee282', '1–3°'], ['#ffab63', '3–6°'], ['#ff716e', '>6°']],
 }
 
 function pointColour(event, mode) {
+  // The simple view: the colour of the radar answered, or grey where no shown beam explains the reply.
+  if (mode === 'given') return event.colour ?? '#a3b0c0'
   if (event.status === 'unassessed') return '#96a2b2'
   if (event.status === 'ambiguous') return '#f6d1ff'
   if (mode === 'radar') return event.match?.radar.colour && event.status === 'unique' ? event.match.radar.colour : '#96a2b2'
@@ -110,6 +114,26 @@ function drawSweep(ctx, markers, timeUs, radius) {
   ctx.restore()
 }
 
+// Each reply lights up when it arrived and fades at once. On a beam that is followed properly that is
+// as the beam passes the aircraft; if the timing is off, it is while the beam points elsewhere.
+function drawFlashes(ctx, points, timeUs, mode) {
+  ctx.save()
+  for (const { x, y, event } of points) {
+    const age = timeUs - event.arrival_us
+    if (age < 0 || age > FLASH_US) continue
+    ctx.fillStyle = pointColour(event, mode)
+    if (age < BURST_US) {
+      ctx.globalAlpha = 0.45 * (1 - age / BURST_US)
+      circle(ctx, x, y, 11)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1 - age / FLASH_US
+    circle(ctx, x, y, 3.5)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
 function drawMarker(ctx, { x, y, radar }, radius) {
   // Clamp only the label and dot. The moving beam always starts at the true site.
   const fraction = Math.min(1, (radius - 5) / Math.hypot(x, y))
@@ -132,14 +156,15 @@ function drawMarker(ctx, { x, y, radar }, radius) {
   ctx.restore()
 }
 
-export default function VerificationField({ events, radars, receiver, nowUs, trailUs, liveView, centreId, mode, onInspect }) {
+export default function VerificationField({ events, radars, receiver, nowUs, trailUs, liveView, centreId, mode, onInspect, simple = false }) {
+  const step = simple ? 40 : 100 // the range grows by this many nautical miles
   const plot = useRef(null)
   const beams = useRef(null)
   const points = useRef([])
   const drag = useRef(null)
   const scene = useRef(null)
   const clock = useRef(null)
-  const rangeNm = useRef(200)
+  const rangeNm = useRef(2 * step)
   const [size, setSize] = useState(0)
   const [view, setView] = useState(INITIAL)
   const [visible, setVisible] = useState(true)
@@ -147,7 +172,7 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
   const centre = radars.find(r => String(r.id) === centreId)
 
   function resetView() {
-    rangeNm.current = 200
+    rangeNm.current = 2 * step
     setView({ ...INITIAL })
   }
 
@@ -168,10 +193,11 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     const radius = size / 2 - 18
     const origin = centre ?? receiver
     const positioned = [origin?.lat, origin?.lon].every(Number.isFinite)
-    const animated = liveView && radars.some(r => r.beam) && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    const animated = liveView && (simple || radars.some(r => r.beam)) && !matchMedia('(prefers-reduced-motion: reduce)').matches
     const presentedUs = animated && clock.current?.epoch === liveView.epoch
       ? clock.current?.renderNowUs ?? nowUs : nowUs
     const queued = []
+    const flashes = []
     const samples = []
     let maximum = 0
     for (const event of events) {
@@ -183,7 +209,7 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     }
     // Expiring replies must not move the grid. Only expand in automatic view.
     if (view.zoom === 1 && !view.x && !view.y) {
-      rangeNm.current = Math.max(rangeNm.current, Math.ceil(maximum / 100) * 100)
+      rangeNm.current = Math.max(rangeNm.current, Math.ceil(maximum / step) * step)
     }
     const extent = rangeNm.current / view.zoom
     const screen = ({ x, y }) => ({ x: radius * (view.x + x / extent), y: radius * (view.y + y / extent) })
@@ -210,6 +236,10 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
       const { x, y } = screen(sample)
       if (x * x + y * y > radius * radius) continue
       const point = { x, y, event }
+      if (simple) {
+        if (event.arrival_us > nowUs - FLASH_US - 1e6) flashes.push(point)
+        continue
+      }
       if (event.arrival_us > presentedUs) {
         if (animated) queued.push(point)
         continue
@@ -249,26 +279,30 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
       }
       ctx.globalAlpha = 1
     }
-    scene.current = { sweep, markers, radius, liveView, reveal }
-    if (!animated || !markers.length) {
-      drawSweep(sweep, markers, nowUs, radius)
+    const drawBeams = timeUs => {
+      drawSweep(sweep, markers, timeUs, radius)
+      drawFlashes(sweep, flashes, timeUs, mode)
     }
-  }, [visible, size, view, events, centre, radars, receiver, nowUs, trailUs, liveView, mode, focus])
+    scene.current = { liveView, reveal, drawBeams }
+    if (!animated || (!simple && !markers.length)) {
+      drawBeams(nowUs)
+    }
+  }, [visible, size, view, events, centre, radars, receiver, nowUs, trailUs, liveView, mode, focus, simple, step])
 
   // One loop per visible live session. A packet replaces the scene without
   // drawing a second, out-of-phase frame or cancelling a scheduled paint.
-  const animate = !!liveView && visible && size >= 60 && radars.some(r => r.beam)
+  const animate = !!liveView && visible && size >= 60 && (simple || radars.some(r => r.beam))
   useEffect(() => {
     if (!animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return
     let frame
     clock.current = null
     function draw(time) {
-      const { sweep, markers, radius, reveal, liveView: current } = scene.current
+      const { reveal, drawBeams, liveView: current } = scene.current
       if (!current) return
       clock.current = advanceFieldClock(clock.current, current, time)
       const timeUs = clock.current?.renderNowUs ?? current.nowUs - MESSAGE_FIELD_RENDER_HOLDBACK_US
       reveal(timeUs)
-      drawSweep(sweep, markers, timeUs, radius)
+      drawBeams(timeUs)
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
@@ -322,6 +356,17 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
     event.preventDefault()
   }
 
+  // Only to look at: nothing here takes the page's scrolling or the keyboard.
+  if (simple) {
+    return (
+      <div className={styles.field}>
+        <div className={styles.layers} data-simple role="img" aria-label={`Live view of ${radars.length === 1 ? 'radar' : 'radars'} ${radars.map(r => r.label).join(', ')}: beams turning, and aircraft lighting up as they reply`}>
+          <canvas ref={plot} />
+          <canvas ref={beams} />
+        </div>
+      </div>
+    )
+  }
   return (
     <div className={styles.field}>
       <div className={styles.layers}>
@@ -349,9 +394,9 @@ export default function VerificationField({ events, radars, receiver, nowUs, tra
       </div>
       <div className={styles.legend}>
         {SCALES[mode]?.map(([colour, label]) => <span key={label}><b style={{ color: colour }}>■</b> {label}</span>)}
-        <span><b style={{ color: '#58a6ff' }}>●</b> Receiver</span><span>○ Miss</span><span>＋ Ambiguous</span><span>■ Unassessed</span>
+        <span><b style={{ color: '#58a6ff' }}>●</b> Receiver</span><span>○ None match</span><span>＋ Several match</span><span>■ Not checked</span>
       </div>
-      <div className={styles.legend}>Drag to pan · Hover, tap or use arrows to inspect · Hollow radar at edge lies beyond view</div>
+      <div className={styles.legend}>Hollow markers are radars outside the view.</div>
     </div>
   )
 }

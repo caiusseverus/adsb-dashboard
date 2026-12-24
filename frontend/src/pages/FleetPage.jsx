@@ -1,16 +1,19 @@
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts'
 import { formatOperator } from '../utils/formatOperator'
-import { useReloadableFetch } from '../utils/useFetch'
-import { useFleetFilters } from '../hooks/useFleetFilters'
+import { useState } from 'react'
+import { RequestState, Updated } from '../components/RequestState'
+import { FleetRefresh, useFleetData } from '../hooks/useFleetData'
+import { describeCategory, wakeName } from '../utils/typeCategory'
+import { useUrlState } from '../hooks/useUrlState'
 import styles from './FleetPage.module.css'
 import FleetTypesTable from '../components/FleetTypesTable'
 
 const SINCE_OPTIONS = [
-  { value: null, label: 'All time' },
-  { value: 90,   label: '90d' },
-  { value: 30,   label: '30d' },
-  { value: 7,    label: '7d' },
   { value: 1,    label: '24h' },
+  { value: 7,    label: '7d' },
+  { value: 30,   label: '30d' },
+  { value: 90,   label: '90d' },
+  { value: null, label: 'All' },
 ]
 
 function Card({ title, children, controls }) {
@@ -25,37 +28,25 @@ function Card({ title, children, controls }) {
   )
 }
 
-function Empty({ loading, data, reload }) {
-  if (loading) return <p className={styles.empty} role="status">Loading…</p>
-  return (
-    <div className={styles.empty} role="status">
-      {data ? 'No matching records for this selection.' : (
-        <>Couldn’t load data. <button className={styles.btn} onClick={reload}>Retry</button></>
-      )}
-    </div>
-  )
+function Empty({ resource }) {
+  if (!resource.data) return <RequestState resource={resource} name="data" />
+  return <p className={styles.empty} role="status">No aircraft match.</p>
 }
 
-function useFleetData(endpoint, since, options = {}) {
-  const params = new URLSearchParams(options)
-  if (since) params.set('since', since)
-  return useReloadableFetch('/api/fleet/' + endpoint + '?' + params)
-}
-
-function Comparison({ value, previous }) {
+function Comparison({ value, previous, since }) {
   if (previous == null) return null
   const difference = value - previous
   return (
     <span className={styles.statSub}>
-      {difference > 0 ? '+' : ''}{difference.toLocaleString()} vs previous {previous.toLocaleString()}
+      {difference > 0 ? '+' : ''}{difference.toLocaleString()} on the previous {since === 1 ? '24 hours' : `${since} days`}
     </span>
   )
 }
 
-function SummaryRow({ since, explore }) {
+function SummaryRow({ since, explore, onRefresh }) {
   const result = useFleetData('summary', since)
-  const { data, loading } = result
-  if (loading || !data) return <Card title="Fleet summary"><Empty {...result} /></Card>
+  const { data } = result
+  if (!data) return <Card title="Summary"><Empty resource={result} /></Card>
 
   const missing = data.total - data.with_registration
   const percentage = data.total ? data.with_registration / data.total * 100 : 0
@@ -63,17 +54,19 @@ function SummaryRow({ since, explore }) {
     percentage >= 99.95 ? '>99.9%' : percentage.toFixed(1) + '%'
   const stats = [
     ['Total aircraft', data.total, 'all_aircraft'],
-    ['Reg resolved', coverage, 'registered', missing.toLocaleString() + ' missing'],
+    ['Registration known', coverage, 'registered', missing.toLocaleString() + ' missing'],
     ['Military', data.military, 'military'],
-    ['Foreign military', data.foreign_military, 'foreign_military'],
+    // Null without a home country, when a count of 0 would be wrong.
+    ...(data.foreign_military == null ? [] : [['Foreign military', data.foreign_military, 'foreign_military']]),
     ['Interesting', data.interesting, 'interesting'],
     ['Rare', data.rare, 'rare'],
-    ['Seen once', data.first_seen, 'unique_sighting', 'One lifetime session'],
+    ['Seen once', data.first_seen, 'unique_sighting'],
   ]
-  if (since) stats.push(['New aircraft', data.new_aircraft, 'new', 'First seen in period'])
+  if (since) stats.push(['New aircraft', data.new_aircraft, 'new'])
 
   return (
-    <Card title="Fleet summary" controls={<span className={styles.hint}>Select a metric to see matching aircraft</span>}>
+    <Card title="Summary" controls={<Updated at={result.at} onRefresh={onRefresh} />}>
+      <RequestState resource={result} name="the summary" />
       <div className={styles.summaryGrid}>
         {stats.map(([label, value, flag, note]) => (
           <button key={flag} className={styles.statBlock} onClick={() => explore({ flag })}>
@@ -86,16 +79,11 @@ function SummaryRow({ since, explore }) {
       <div className={styles.activity}>
         {['visits', 'visited_aircraft'].map(key => (
           <button key={key} className={styles.statBlock} onClick={() => explore({ flag: 'visited' })}>
-            <span className={styles.statLabel}>{key === 'visits' ? 'Visits' : 'Distinct visitors'}</span>
+            <span className={styles.statLabel}>{key === 'visits' ? 'Visits' : 'Aircraft visiting'}</span>
             <span className={styles.statValue}>{data[key]?.toLocaleString() ?? '—'}</span>
-            <Comparison value={data[key]} previous={data.previous?.[key]} />
+            <Comparison value={data[key]} previous={data.previous?.[key]} since={since} />
           </button>
         ))}
-        <p className={styles.hint}>
-          The registry and visit history update separately. Fleet counts use the registry’s last seen time.
-          {' '}Visits and distinct visitors use visit start times, so aircraft totals can differ.
-          {since && ' Changes compare the preceding ' + (since === 1 ? '24 hours.' : since + ' days.')}
-        </p>
       </div>
     </Card>
   )
@@ -103,10 +91,11 @@ function SummaryRow({ since, explore }) {
 
 // Ranked bars use real buttons so labels, counts and drill-downs work on touch and keyboard.
 function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft', onSelect, color }) {
-  const { data, loading } = result
-  if (loading || !data?.length) return <Empty {...result} />
+  const { data } = result
+  if (!data?.length) return <Empty resource={result} />
   const maximum = Math.max(1, ...data.map(row => row[valueKey]))
-  return (
+  return (<>
+    <RequestState resource={result} name="data" />
     <ol className={styles.bars}>
       {data.map((row, i) => {
         const value = row[valueKey]
@@ -124,50 +113,36 @@ function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft
         )
       })}
     </ol>
-  )
+  </>)
 }
 
 function MilFilter({ value, onChange }) {
   return ['all', 'civil', 'military'].map(f => (
-    <button key={f} aria-pressed={value === f} className={value === f ? styles.btnActive : styles.btn}
+    <button key={f} aria-pressed={value === f}
       onClick={() => onChange(f)}>
       {f.charAt(0).toUpperCase() + f.slice(1)}
     </button>
   ))
 }
 
-const AIRFRAME = { L: 'Landplane', H: 'Helicopter', A: 'Amphibian', G: 'Gyrocopter', T: 'Tiltrotor', S: 'Seaplane' }
-const ENGINE_TYPE = { P: 'Piston', T: 'Turboprop', J: 'Jet', E: 'Electric' }
-
-function describeCategory(cat) {
-  if (!cat || cat.length < 1) return cat
-  const frame = AIRFRAME[cat[0]] || cat[0]
-  const engType = cat.length >= 3 ? ENGINE_TYPE[cat[2]] : null
-  const engCount = cat.length >= 2 && /\d/.test(cat[1]) ? cat[1] : null
-  const parts = [frame]
-  if (engCount) parts.push(`${engCount}-engine`)
-  if (engType) parts.push(engType)
-  return parts.join(' ')
-}
-
 const COMPOSITION = [
   {
     title: 'Top aircraft types', endpoint: 'types', field: 'type_code',
-    detail: d => [d.type_name, d.type_category, d.wtc && 'WTC ' + d.wtc].filter(Boolean).join(' · '),
+    detail: d => [d.type_name, describeCategory(d.type_category), d.wtc && 'Wake ' + wakeName(d.wtc)].filter(Boolean).join(' · '),
   },
   {
-    title: 'Operators / owners', endpoint: 'operators', field: 'operator',
+    title: 'Operators', endpoint: 'operators', field: 'operator',
     label: d => formatOperator(d.operator_display || d.operator),
   },
   { title: 'Registration country', endpoint: 'countries', field: 'country' },
   {
     title: 'Type categories', endpoint: 'categories', field: 'type_category',
-    detail: d => describeCategory(d.type_category),
+    label: d => describeCategory(d.type_category), detail: d => d.type_category,
   },
 ]
 
 function CompositionChart({ since, explore, title, endpoint, field, label, detail }) {
-  const [filter, setFilter] = useFleetFilters(endpoint, 'all')
+  const [filter, setFilter] = useUrlState(endpoint, 'all', ['all', 'military', 'civil'])
   const options = filter === 'all' ? {} : { military: filter === 'military' ? 1 : 0 }
   const result = useFleetData(endpoint, since, options)
   return (
@@ -181,17 +156,18 @@ function CompositionChart({ since, explore, title, endpoint, field, label, detai
 
 function ManufactureYears({ since, explore }) {
   const result = useFleetData('ages', since)
-  const { data, loading } = result
-  if (loading || !data?.length) return <Card title="Year of manufacture"><Empty {...result} /></Card>
+  const { data } = result
+  if (!data?.length) return <Card title="Year of manufacture"><Empty resource={result} /></Card>
   const picker = (
-    <select aria-label="View aircraft by year" className={styles.btn} value=""
+    <select aria-label="View aircraft by year" value=""
       onChange={e => explore({ year: e.target.value })}>
-      <option value="" disabled>View year…</option>
+      <option value="" disabled>Choose a year</option>
       {data.map(d => <option key={d.year} value={d.year}>{d.year} ({d.count.toLocaleString()})</option>)}
     </select>
   )
   return (
     <Card title="Year of manufacture" controls={picker}>
+      <RequestState resource={result} name="data" />
       <ResponsiveContainer width="100%" height={200}>
         <BarChart data={data} margin={{ top: 8, right: 16, bottom: 24, left: 0 }}>
           <CartesianGrid stroke="#30363d" vertical={false} />
@@ -232,10 +208,10 @@ function TopRoutes({ since, explore }) {
 }
 
 function TopAirports({ since, explore }) {
-  const [direction, setDirection] = useFleetFilters('direction', 'origin')
+  const [direction, setDirection] = useUrlState('airports', 'origin', ['origin', 'dest'])
   const result = useFleetData('top_airports', since, { direction })
   const controls = ['origin', 'dest'].map(d => (
-    <button key={d} aria-pressed={direction === d} className={direction === d ? styles.btnActive : styles.btn}
+    <button key={d} aria-pressed={direction === d}
       onClick={() => setDirection(d)}>
       {d === 'origin' ? 'Origins' : 'Destinations'}
     </button>
@@ -250,39 +226,39 @@ function TopAirports({ since, explore }) {
 }
 
 export default function FleetPage({ onSelectIcao, onExplore }) {
-  const [since, setSince] = useFleetFilters('since', null)
+  const [since, setSince] = useUrlState('days', null, SINCE_OPTIONS.map(o => o.value))
+  const [refresh, setRefresh] = useState(0)
   const explore = filters => onExplore({ days: since, flag: 'all_aircraft', ...filters })
   return (
-    <main className={styles.main}>
+    <FleetRefresh.Provider value={refresh}><main className={styles.main}>
       <div className={styles.sinceBar}>
-        <span className={styles.sinceLabel}>Timeframe</span>
+        <span className={styles.sinceLabel}>Period</span>
         {SINCE_OPTIONS.map(opt => (
           <button key={String(opt.value)} aria-pressed={since === opt.value}
-            className={since === opt.value ? styles.btnActive : styles.btn}
             onClick={() => setSince(opt.value)}>{opt.label}</button>
         ))}
         <nav aria-label="Fleet sections" className={styles.links}>
-          {['Composition', 'Aircraft explorer', 'Activity'].map(name => (
-            <button key={name} className={styles.btn}
-              onClick={() => document.getElementById('fleet-' + name.split(' ')[0]).focus()}>{name}</button>
+          {['Composition', 'Types', 'Activity'].map(name => (
+            <button key={name}
+              onClick={() => document.getElementById('fleet-' + name).focus()}>{name}</button>
           ))}
         </nav>
       </div>
-      <SummaryRow since={since} explore={explore} />
-      <h2 id="fleet-Composition" tabIndex={-1}>Composition <span>Aircraft by group · select a bar to view Sightings</span></h2>
+      <SummaryRow since={since} explore={explore} onRefresh={() => setRefresh(n => n + 1)} />
+      <h2 id="fleet-Composition" tabIndex={-1}>Composition</h2>
       <div className={styles.row}>
         {COMPOSITION.map(chart => <CompositionChart key={chart.endpoint} {...chart} since={since} explore={explore} />)}
       </div>
       <ManufactureYears since={since} explore={explore} />
-      <h2 id="fleet-Aircraft" tabIndex={-1}>Aircraft explorer <span>Expand a row to see individual airframes</span></h2>
+      <h2 id="fleet-Types" tabIndex={-1}>Types</h2>
       <FleetTypesTable key={since} since={since} onSelectIcao={onSelectIcao} explore={explore} />
-      <h2 id="fleet-Activity" tabIndex={-1}>Activity <span>Recorded visits · select an aircraft for its history</span></h2>
+      <h2 id="fleet-Activity" tabIndex={-1}>Activity</h2>
       <div className={styles.row}>
         <TopRoutes since={since} explore={explore} />
         <TopAirports since={since} explore={explore} />
         <TopAircraftChart since={since} onSelectIcao={onSelectIcao} />
         <TopAircraftChart since={since} military onSelectIcao={onSelectIcao} />
       </div>
-    </main>
+    </main></FleetRefresh.Provider>
   )
 }

@@ -32,8 +32,8 @@
 
 /* Card */
 .card {
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1.25rem 1.5rem;
 }
@@ -47,8 +47,7 @@
 
 .cardTitle {
   font-size: 0.75rem;
-  color: #484f58;
-  text-transform: uppercase;
+  color: var(--text-muted);
   letter-spacing: 0.08em;
   font-weight: 500;
 }
@@ -60,27 +59,6 @@
 }
 
 /* Select */
-.select {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  color: #8b949e;
-  font-size: 0.78rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-.select:focus { outline: none; border-color: #388bfd; }
-
-.btn {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  color: #8b949e;
-  font-size: 0.78rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-.btn:hover { border-color: #388bfd; color: #c9d1d9; }
 
 /* Empty / loading */
 .iidTable {
@@ -91,18 +69,17 @@
 
 .iidTable th {
   text-align: left;
-  font-size: 0.68rem;
-  text-transform: uppercase;
+  font-size: 0.75rem;
   letter-spacing: 0.06em;
-  color: #6e7681;
+  color: var(--text-muted);
   padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid #30363d;
+  border-bottom: 1px solid var(--border-control);
 }
 
 .iidTable td {
   padding: 0.5rem;
-  border-bottom: 1px solid #21262d;
-  color: #c9d1d9;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-soft);
 }
 
 .iidTable tbody tr:hover td {
@@ -119,12 +96,12 @@
 
 /* Tooltip */
 .tooltip {
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 0.4rem 0.6rem;
   font-size: 0.78rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   line-height: 1.6;
 }
 
@@ -153,8 +130,8 @@
 
 .monthLabel {
   position: absolute;
-  font-size: 10px;
-  color: #484f58;
+  font-size: 12px;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
@@ -174,8 +151,8 @@
 
 .dayName {
   height: 12px;
-  font-size: 9px;
-  color: #484f58;
+  font-size: 12px;
+  color: var(--text-muted);
   line-height: 12px;
 }
 
@@ -211,8 +188,8 @@
 }
 
 .legendLabel {
-  font-size: 10px;
-  color: #484f58;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .legendCell {
@@ -223,12 +200,12 @@
 
 .calTooltip {
   position: absolute;
-  background: #161b22;
-  border: 1px solid #30363d;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 4px;
   padding: 0.35rem 0.6rem;
   font-size: 0.78rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   line-height: 1.5;
   pointer-events: none;
   white-space: nowrap;
@@ -254,22 +231,21 @@
 }
 
 .baselineLabel {
-  font-size: 0.72rem;
-  color: #484f58;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  color: var(--text-muted);
   letter-spacing: 0.06em;
 }
 
 .baselineCurrent {
   font-size: 1.6rem;
   font-weight: 700;
-  color: #e6edf3;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .baselineRef {
   font-size: 0.78rem;
-  color: #8b949e;
+  color: var(--text-muted);
 }
 
 .baselineDiff {
@@ -282,7 +258,7 @@
   margin: 0 0 0.45rem;
   font-size: 0.8rem;
   line-height: 1.5;
-  color: #a6b2bf;
+  color: var(--text-muted);
 }
 
 .timingControls {
@@ -292,15 +268,15 @@
   align-items: center;
   padding: 0.85rem 1rem;
   font-size: 0.82rem;
-  color: #c9d1d9;
-  background: #161b22;
-  border: 1px solid #30363d;
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
   border-radius: 8px;
 }
 
 .timingControls button {
   min-width: 7rem;
-  color: #79c0ff;
+  color: var(--accent);
   border-color: #388bfd;
 }
 
@@ -352,6 +328,6 @@
 .liveTableWrap th {
   position: sticky;
   top: 0;
-  background: #161b22;
+  background: var(--surface);
   z-index: 1;
 }

@@ -1,0 +1,94 @@
+"""Aircraft location as a whole: its switch, its input from the radar worker and its solver."""
+from __future__ import annotations
+
+import logging
+import threading
+
+import config
+from db import stats_db
+
+from .observation_transport import ObservationReceiver
+
+log = logging.getLogger(__name__)
+
+
+class LocateService:
+    """Runs while the switch in Settings is on. Off, there is no input socket, so the worker sends nothing."""
+
+    def __init__(self, aircraft, *, has_worker: bool):
+        self.locator = None
+        self.enabled = False
+        self._aircraft = aircraft
+        self._has_worker = has_worker
+        self._input = None
+        self._failed = False
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        self.enabled = stats_db.get_localise_enabled()
+        self.apply()
+
+    def set_enabled(self, enabled: bool) -> None:
+        stats_db.set_localise_enabled(enabled)
+        self.enabled = enabled
+        self.apply()
+
+    def apply(self) -> None:
+        """Start or stop as the switch says. Called again each minute: the receiver location can come late."""
+        with self._lock:
+            if not self.enabled:
+                self._stop()
+            elif self.locator is None and self._has_worker and _receiver() is not None:
+                self._start()
+
+    def receiver_moved(self) -> None:
+        """Start again from the new place: the solver works around the receiver it was started with."""
+        with self._lock:
+            self._stop()
+        self.apply()
+
+    def close(self) -> None:
+        with self._lock:
+            self.enabled = False
+            self._stop()
+
+    def _start(self) -> None:
+        from .aircraft_locator import AircraftLocator
+        locator = AircraftLocator(self._aircraft, _receiver())
+        try:
+            locator.core.pulses.load(stats_db.pulse_sequences())
+        except Exception:
+            log.exception("Saved pulse sequences could not be read; learning them again")
+        source = ObservationReceiver(config.localise_socket(), self._aircraft, store=locator.core.store)
+        source.start()
+        self._failed = not source.stats()["running"]
+        if self._failed:
+            return
+        locator.start()
+        self._input, self.locator = source, locator
+        log.info("Aircraft location is on")
+
+    def _stop(self) -> None:
+        source, locator = self._input, self.locator
+        self._input = self.locator = None
+        self._failed = False
+        if locator is not None:
+            source.stop()
+            locator.stop()
+            log.info("Aircraft location is off")
+
+    def reason(self) -> str | None:
+        """Why nothing is being located; None while it runs."""
+        if not self.enabled:
+            return "off"
+        if not self._has_worker:
+            return "no_radar_worker"
+        if _receiver() is None:
+            return "no_receiver_position"
+        return "failed" if self._failed else None if self.locator else "starting"
+
+
+def _receiver() -> tuple[float, float] | None:
+    if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
+        return None
+    return config.RECEIVER_LAT, config.RECEIVER_LON

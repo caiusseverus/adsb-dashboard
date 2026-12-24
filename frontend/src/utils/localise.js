@@ -1,62 +1,63 @@
 // Wording and geometry of the Localise page.
+import { KM_PER_NM, formatKm, kmToNm } from './format.js'
 
 export const GRADES = {
-  good: { label: 'Good', meaning: 'Range from two or more radars, and an expected error under 2 km' },
-  rough: { label: 'Rough', meaning: 'A place with an expected error under 15 km' },
-  direction: { label: 'No place', meaning: 'Radar replies were heard but do not settle on one place' },
-  none: { label: 'No place', meaning: 'No radar with a known beam has turned past it lately' },
+  good: { label: 'Good' }, rough: { label: 'Rough' }, direction: { label: 'No position' }, none: { label: 'No position' },
 }
 
 const REASONS = {
-  no_measurement: 'No reply matched to a radar',
-  one_radar: 'Direction from one radar only',
-  no_crossing: 'Bearings do not cross',
-  too_few_turns: 'Only one radar pass so far',
+  no_measurement: 'No radar replies',
+  one_radar: 'Only one radar',
+  no_crossing: 'Radar bearings do not cross',
+  too_few_turns: 'Needs another radar sweep',
   measurements_disagree: 'Radars disagree',
-  two_places_fit: 'Two places fit',
-  too_uncertain: 'Error over 15 km',
-  out_of_range: 'Worked out too far away to be heard',
-  off_track: 'Does not fit its earlier track',
-  unbounded: 'Error cannot be judged',
-  no_convergence: 'No answer found',
+  two_places_fit: 'Two possible positions',
+  too_uncertain: 'Too uncertain (over 8 nm)',
+  out_of_range: 'Result out of receiver range',
+  off_track: 'Does not match its track',
+  unbounded: 'Too uncertain',
+  no_convergence: 'No position found',
 }
 
 const WHY = {
-  never_positioned: 'Has sent no position',
-  stale_adsb: 'Stopped sending its position over 5 minutes ago',
-  mlat: 'Sends no position; MLAT has one',
-  intermittent_mlat: 'Sends no position; MLAT lost it',
-  check: 'A check: it sends its position, but was placed without it',
+  never_positioned: 'No position sent',
+  stale_adsb: 'No position for over 5 minutes',
+  mlat: 'No ADS-B position; MLAT available',
+  intermittent_mlat: 'No ADS-B position; MLAT lost',
+  check: 'Accuracy check',
 }
 
 const UNAVAILABLE = {
-  not_configured: 'Aircraft location is off. Set LOCALISE_OBSERVATION_SOCKET in backend/.env and restart the backend to turn it on.',
-  no_receiver_position: 'Aircraft location needs RECEIVER_LAT and RECEIVER_LON in backend/.env.',
-  no_radar_worker: 'Aircraft location needs the radar worker, which is not running.',
+  off: 'Aircraft location is off. Turn it on in Settings.',
+  starting: 'Aircraft location is starting.',
+  failed: 'Aircraft location could not start. The server log says why.',
+  no_receiver_position: 'Set your receiver location to locate aircraft.',
+  no_radar_worker: 'Radar processing is not running. See Status.',
 }
 
 export const describeReason = reason => REASONS[reason] ?? reason
 export const describeWhy = why => WHY[why] ?? why
 
+export const describeUnavailable = reason => UNAVAILABLE[reason] ?? 'Aircraft location is not available.'
+
 export function describeState(status) {
   if (!status) return null
-  if (status.state === 'unavailable') return UNAVAILABLE[status.reason] ?? 'Aircraft location is not available.'
-  if (status.state === 'paused') return 'Paused. Resume to start placing aircraft again.'
-  if (status.state === 'waiting') return 'Waiting for the radar worker to say where each radar is pointing.'
+  if (status.state === 'unavailable') return describeUnavailable(status.reason)
+  if (status.state === 'waiting') return 'Waiting for radars to be located. How long this takes depends on traffic: busy areas are quicker.'
   return null
 }
 
 export function formatError(km) {
   if (km == null) return '—'
   if (km < 0.1) return 'under 100 m'
-  return km < 0.95 ? `${Math.round(km * 10) * 100} m` : `${km.toFixed(1)} km`
+  return km < 0.95 ? `${Math.round(km * 10) * 100} m` : `${kmToNm(km).toFixed(1)} nm`
 }
 
 // A measured error bears a finer figure than an expected one.
 export function formatKnown(km) {
   if (km == null) return '—'
   if (km < 0.01) return 'under 10 m'
-  return km < 0.995 ? `${Math.round(km * 100) * 10} m` : `${km.toFixed(1)} km`
+  return km < 0.995 ? `${Math.round(km * 100) * 10} m` : `${kmToNm(km).toFixed(1)} nm`
 }
 
 export function formatAge(seconds) {
@@ -64,15 +65,15 @@ export function formatAge(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-export const BASES = { measured: 'Measured', followed: 'Followed, with its earlier track', carried: 'Carried on, nothing new' }
+export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected' }
 
 // What the place of a row rests on.
 export function describeSources(row) {
-  if (row.place?.basis === 'carried') return `carried on for ${formatAge(row.place.carried_s)}, nothing new`
+  if (row.place?.basis === 'carried') return `projected for ${formatAge(row.place.carried_s)}`
   const parts = []
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
   if (row.bearing_radars) parts.push(`bearing from ${row.bearing_radars}`)
-  if (row.place?.basis === 'followed') parts.push('its earlier track')
+  if (row.place?.basis === 'followed') parts.push('previous track')
   return parts.length ? parts.join(', ') : '—'
 }
 
@@ -107,17 +108,17 @@ export const MIN_CHECKS = 10 // fewer say too little to be coloured
 
 export const MEASURES = {
   error: {
-    label: 'Typical error', of: figures => figures.compared >= MIN_CHECKS ? -figures.median_km : null,
-    steps: [[-Infinity, 'over 3 km'], [-3, '1 to 3 km'], [-1, '300 m to 1 km'], [-0.3, '100 to 300 m'], [-0.1, 'under 100 m']],
+    label: 'Median error', of: figures => figures.compared >= MIN_CHECKS ? -figures.median_km : null,
+    steps: [[-Infinity, 'over 2 nm'], [-2 * KM_PER_NM, '0.5 to 2 nm'], [-0.5 * KM_PER_NM, '300 m to 0.5 nm'], [-0.3, '100 to 300 m'], [-0.1, 'under 100 m']],
   },
   placed: {
-    label: 'Share placed', of: figures => figures.tried >= MIN_CHECKS ? shareOf(figures) : null,
-    steps: [[0, 'under 25 %'], [0.25, '25 to 50 %'], [0.5, '50 to 75 %'], [0.75, '75 to 90 %'], [0.9, 'over 90 %']],
+    label: 'Share located', of: figures => figures.tried >= MIN_CHECKS ? shareOf(figures) : null,
+    steps: [[0, 'under 25%'], [0.25, '25 to 50%'], [0.5, '50 to 75%'], [0.75, '75 to 90%'], [0.9, 'over 90%']],
   },
 }
 
 export const shareOf = figures => figures.tried ? figures.placed / figures.tried : null
-export const formatShare = share => share == null ? '—' : `${Math.round(share * 100)} %`
+export const formatShare = share => share == null ? '—' : `${Math.round(share * 100)}%`
 
 // The colour of a square, or null when it has too few checks for one.
 export function stepColor(measure, figures) {
@@ -129,9 +130,9 @@ export const legend = measure => MEASURES[measure].steps.map(([, label], i) => (
 
 // One line on a square, or on everything.
 export function describeFigures(figures) {
-  const parts = [`${figures.placed} of ${figures.tried} checks placed`]
+  const parts = [`${figures.placed.toLocaleString()} of ${figures.tried.toLocaleString()} located`]
   if (figures.compared) {
-    parts.push(`typical error ${formatKnown(figures.median_km)}`, `${formatKnown(figures.p90_km)} at 90 %`)
+    parts.push(`median error ${formatKnown(figures.median_km)}`, `90% within ${formatKnown(figures.p90_km)}`)
   }
   return parts.join(', ')
 }
@@ -186,7 +187,7 @@ export function radarEvidence(detail, name) {
 
 export function describeMiss(item, unit) {
   if (!item) return '—'
-  if (item.miss == null) return unit === 'deg' ? `${Math.round((item.value + 360) % 360)}°` : `${Math.round(item.value)} km`
+  if (item.miss == null) return unit === 'deg' ? `${Math.round((item.value + 360) % 360)}°` : `${Math.round(kmToNm(item.value))} nm`
   const size = Math.abs(item.miss)
-  return unit === 'deg' ? `${size.toFixed(1)}° off` : size < 1 ? `${Math.round(size * 1000)} m off` : `${size.toFixed(1)} km off`
+  return unit === 'deg' ? `${size.toFixed(1)}° off` : `${formatKm(size)} off`
 }

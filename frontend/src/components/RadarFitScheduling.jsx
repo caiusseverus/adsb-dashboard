@@ -36,19 +36,17 @@ export default function RadarFitScheduling({ setting, search, failed }) {
 
   if (!setting && !error) return null
   return (
-    <div className={styles.sectionLead}>
+    <div className={styles.setting}>
       <label>
         <input type="checkbox" checked={setting?.enabled === true}
           disabled={setting?.configurable !== true || busy} onChange={change} />
-        {' '}Fit as soon as eligible
+        {' '}Locate radars faster
       </label>
-      <div>Skips CPU pacing and routine fit waits. Fresh positioned data and all fit quality checks still apply. May increase CPU use.</div>
-      <div role="status">
-        {busy ? 'Saving preference…'
-          : failed || setting == null ? 'Saved preference unavailable on the latest Radar refresh.'
-          : describeFitScheduling(setting, search)}
-      </div>
-      {error && <div role="status">Last save could not be confirmed when attempted. Any saved preference shown above comes from the latest successful read.</div>}
+      <span>Uses more CPU.</span>
+      <span role="status">
+        {busy ? 'Saving…' : error ? 'Not saved. Try again.'
+          : failed || setting == null ? 'Could not load this setting.' : describeFitScheduling(setting, search)}
+      </span>
     </div>
   )
 }

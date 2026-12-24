@@ -1,5 +1,7 @@
+import { GOOD, MILITARY, MLAT, TEXT_SOFT } from '../utils/theme'
 import { useHistoryData } from './useHistoryData'
-import { useState, useId } from 'react'
+import { RequestState } from './RequestState'
+import { useId } from 'react'
 import {
   ComposedChart,
   Area,
@@ -11,8 +13,15 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import styles from './TrendChart.module.css'
+import { useUrlState } from '../hooks/useUrlState'
 
 const DAY_OPTIONS = [30, 90, 180, 365]
+const SERIES = [
+  { key: 'total', name: 'Total', colour: TEXT_SOFT },
+  { key: 'civil', name: 'Civil', colour: GOOD },
+  { key: 'military', name: 'Military', colour: MILITARY },
+  { key: 'mlat', name: 'MLAT', colour: MLAT },
+]
 
 function formatDate(dateStr) {
   const d = new Date(dateStr + 'T00:00:00Z')
@@ -21,17 +30,16 @@ function formatDate(dateStr) {
 
 const CustomTooltip = ({ active, payload, label }) => {
   if (!active || !payload?.length) return null
-  const byKey = Object.fromEntries(payload.map(p => [p.dataKey, p.value]))
+  const { row, today } = payload[0].payload
+  if (!row) return null
   return (
     <div style={{
       background: '#161b22', border: '1px solid #30363d',
       borderRadius: 6, padding: '0.4rem 0.75rem', fontSize: 12, color: '#c9d1d9',
     }}>
-      <div style={{ color: '#484f58', marginBottom: 4 }}>{label}</div>
-      <div><span style={{ color: '#388bfd' }}>●</span> Total {byKey.total}</div>
-      <div><span style={{ color: '#3fb950' }}>●</span> Civil {byKey.civil}</div>
-      <div><span style={{ color: '#bc8cff' }}>●</span> Military {byKey.military}</div>
-      {byKey.mlat > 0 && <div><span style={{ color: '#58a6ff' }}>●</span> MLAT {byKey.mlat}</div>}
+      <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{label}{today && ', so far'}</div>
+      {SERIES.filter(({ key }) => key !== 'mlat' || row.mlat > 0).map(({ key, name, colour }) =>
+        <div key={key}><span style={{ color: colour }}>●</span> {name} {row[key]?.toLocaleString() ?? '—'}</div>)}
     </div>
   )
 }
@@ -39,62 +47,68 @@ const CustomTooltip = ({ active, payload, label }) => {
 export default function TrendChart() {
   const uid = useId()
   const gradId = `totalGrad-${uid}`
-  const [days, setDays] = useState(90)
-  const { data: rows = [], today, loading, error, retry } = useHistoryData(`/api/history/trend?days=${days}`)
+  const [days, setDays] = useUrlState('trend', 90, DAY_OPTIONS)
+  const chart = useHistoryData(`/api/history/trend?days=${days}`, false, days)
+  const { data: rows = [], today, view: shown } = chart
   // Leave gaps where the receiver supplied no daily record.
   const byDate = new Map(rows.map(row => [row.date, row]))
-  const data = rows.length ? Array.from({ length: days }, (_, i) => {
-    const date = new Date(today - (days - 1 - i) * 86400000).toISOString().slice(0, 10)
-    return { ...byDate.get(date), time: formatDate(date) }
+  // Today is not over: its line is dashed, from yesterday's figure to today's so far.
+  const data = rows.length ? Array.from({ length: shown }, (_, i) => {
+    const left = shown - 1 - i
+    const date = new Date(today - left * 86400000).toISOString().slice(0, 10)
+    const row = byDate.get(date)
+    const point = { row, time: formatDate(date), today: !left }
+    for (const { key } of row ? SERIES : []) {
+      if (left) point[key] = row[key]
+      if (left < 2) point[key + 'Today'] = row[key]
+    }
+    return point
   }) : []
+  const series = SERIES.filter(({ key }) => key !== 'mlat' || rows.some(row => row.mlat > 0))
 
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <span className={styles.heading}>Unique Airframes per Day</span>
+        <h2 className={styles.heading}>Aircraft per day</h2>
         <div className={styles.controls}>
           {DAY_OPTIONS.map(d => (
             <button
               key={d}
-              className={days === d ? styles.btnActive : styles.btn}
+              aria-pressed={days === d}
               onClick={() => setDays(d)}
             >{d}d</button>
           ))}
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
-        <div className={styles.empty}>No data yet.</div>
+      {!chart.old && <RequestState resource={chart} name="the chart" />}
+      {!chart.data ? null : data.length === 0 ? (
+        <div className={styles.empty}>No data for this period.</div>
       ) : (
-        <>
+        <div className={chart.old ? styles.old : undefined} aria-busy={chart.old}>
         <div className={styles.legend}>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#388bfd'}} /> Total</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#3fb950'}} /> Civil</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#bc8cff'}} /> Military</span>
-          {data.some(d => d.mlat > 0) && <span className={styles.legendItem}><span className={styles.dot} style={{background:'#58a6ff'}} /> MLAT</span>}
+          {series.map(({ key, name, colour }) =>
+            <span key={key} className={styles.legendItem}><span className={styles.dot} style={{ background: colour }} /> {name}</span>)}
+          <span className={styles.legendItem}>Dashed: today so far</span>
         </div>
         <ResponsiveContainer width="100%" height={180}>
           <ComposedChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%"  stopColor="#388bfd" stopOpacity={0.15} />
-                <stop offset="95%" stopColor="#388bfd" stopOpacity={0} />
+                <stop offset="5%"  stopColor={TEXT_SOFT} stopOpacity={0.15} />
+                <stop offset="95%" stopColor={TEXT_SOFT} stopOpacity={0} />
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke="#21262d" vertical={false} />
             <XAxis
               dataKey="time"
-              tick={{ fill: '#484f58', fontSize: 11 }}
+              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={{ stroke: '#21262d' }}
               interval="preserveStartEnd"
             />
             <YAxis
-              tick={{ fill: '#484f58', fontSize: 11 }}
+              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={false}
               width={36}
@@ -108,44 +122,21 @@ export default function TrendChart() {
               dot={false}
               isAnimationActive={false}
             />
-            <Line
-              type="monotone"
-              dataKey="total"
-              stroke="#388bfd"
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="civil"
-              stroke="#3fb950"
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={false}
-            />
-            <Line
-              type="monotone"
-              dataKey="military"
-              stroke="#bc8cff"
-              strokeWidth={1.5}
-              dot={false}
-              isAnimationActive={false}
-            />
-            {data.some(d => d.mlat > 0) && (
+            {series.flatMap(({ key, colour }) => [key, key + 'Today'].map(dataKey =>
               <Line
+                key={dataKey}
                 type="monotone"
-                dataKey="mlat"
-                stroke="#58a6ff"
+                dataKey={dataKey}
+                stroke={colour}
                 strokeWidth={1.5}
-                strokeDasharray="4 2"
+                strokeDasharray={dataKey === key ? undefined : '3 3'}
                 dot={false}
                 isAnimationActive={false}
               />
-            )}
+            ))}
           </ComposedChart>
         </ResponsiveContainer>
-        </>
+        </div>
       )}
     </div>
   )

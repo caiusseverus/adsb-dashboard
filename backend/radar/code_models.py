@@ -6,13 +6,12 @@ timeline, its period re-estimated every 30 s, its fitted place and beam origin, 
 period it sent back to seed the worker. Each radar now syncs on its own lane in the worker, so all
 of that went. What is left of a code is:
 
-- the operator's unresolvable mark, shown in the codes list (Actions modal: mark / clear);
 - a copy of its radar's pin, which ``_adopt_code_pins`` in main.py reads at start to give old code
   pins to their radars, so it is kept in line with the radars' pins;
 - passing the DF11 replies decoded by AircraftState on to the worker.
 
-The rows are written column by column (see ``StatsDB.set_radar_iid_unresolvable`` and
-``set_radar_iid_pin``); every other column keeps what was stored before.
+Only the pin's columns are written (``StatsDB.set_radar_iid_pin``); every other column keeps what was
+stored before, such as the "unresolvable" mark, which did nothing and went on 23 Dec 2026.
 """
 from __future__ import annotations
 
@@ -48,13 +47,10 @@ class CodeModels:
                 iid = int(row["iid"])
                 self._models[iid] = RadarIID(
                     iid=iid,
-                    resolution_mode=row.get("resolution_mode") or "auto",
                     manual_lat=row.get("manual_lat"),
                     manual_lon=row.get("manual_lon"),
                     manual_note=row.get("manual_note"),
                     manual_updated_ts=row.get("manual_updated_ts"),
-                    unresolvable_reason=row.get("unresolvable_reason"),
-                    unresolvable_updated_ts=row.get("unresolvable_updated_ts"),
                 )
         log.info("CodeModels: loaded %d stored codes", len(rows))
 
@@ -72,24 +68,6 @@ class CodeModels:
             model = RadarIID(iid=iid)
             self._models[iid] = model
         return model
-
-    def mark_unresolvable(self, iid: int, reason: str, updated_ts: float) -> RadarIID:
-        with self._lock:
-            model = self._model_locked(iid)
-            model.resolution_mode = "locked_unresolvable"
-            model.unresolvable_reason = reason
-            model.unresolvable_updated_ts = updated_ts
-            return model
-
-    def clear_unresolvable(self, iid: int) -> tuple[bool, RadarIID | None]:
-        with self._lock:
-            model = self._models.get(iid)
-            if model is None:
-                return False, None
-            model.resolution_mode = "auto"
-            model.unresolvable_reason = None
-            model.unresolvable_updated_ts = None
-            return True, model
 
     def set_pin(self, iid: int, lat: float | None, lon: float | None, note: str | None) -> RadarIID:
         """Set (or, with lat None, clear) the code's copy of its radar's pin."""

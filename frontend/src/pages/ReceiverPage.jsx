@@ -1,3 +1,4 @@
+import { DF_COLOURS } from '../utils/messageField'
 import { codeName, codeTitle } from '../utils/codeName'
 import { activityPath } from '../utils/timingActivity'
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react'
@@ -5,13 +6,15 @@ import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monoton
 import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
 import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
+import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
+import { prepareCanvas } from '../utils/canvas'
 
 function formatAgeShort(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—'
   if (seconds < 1) return 'just now'
-  if (seconds < 60) return `${Math.round(seconds)}s ago`
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`
-  return `${Math.round(seconds / 3600)}h ago`
+  if (seconds < 60) return `${Math.round(seconds)} s ago`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`
+  return `${Math.round(seconds / 3600)} h ago`
 }
 
 function Card({ title, children, controls }) {
@@ -46,35 +49,30 @@ export function InterrogatorCodes({ streamData = null, windowS, excludeZero = fa
   const total = sortedCodes.reduce((sum, code) => sum + code.count, 0)
 
   return (
-    <Card title="DF11 Interrogator Codes (II/SI)">
+    <Card title="Radar codes heard (II/SI)">
       <p className={styles.iidNote}>
-        {total.toLocaleString()} DF11 messages · {sortedCodes.length} active codes{excludeZero && ' · II-0 excluded'}
+        {total.toLocaleString()} replies · {sortedCodes.length} codes
       </p>
       <p className={styles.iidNote}>
-        II-0 includes spontaneous aircraft broadcasts and can include all-call replies.
-        A code alone cannot identify a radar.
-      </p>
-      <p className={styles.iidNote}>
-        Select a code to highlight its lane and fold arrivals by rotation. Periods are each found radar's on the code: its sync's when usable, else its fits'. Activity uses 250 ms bins scaled to each row’s peak.
+        Several radars can share a code. II-0 is not a single radar. Select a code for detail.
       </p>
       <div className={styles.liveTableWrap}>
         <table className={styles.iidTable}>
           <thead>
             <tr>
               <th>Code</th>
-              <th title="The code's value as received in DF11">Raw</th>
               <th>Messages</th>
-              <th>Msg/s</th>
-              <th>Period</th>
+              <th>Messages/s</th>
+              <th>Radar turn time</th>
               <th>Share</th>
               <th>Activity · {streamData?.window_s ?? windowS} s</th>
-              <th>Last seen</th>
-              <th>Latest ICAO</th>
+              <th>Last heard</th>
+              <th>Latest aircraft</th>
             </tr>
           </thead>
           <tbody>
             {!sortedCodes.length && (
-              <tr><td colSpan={9}>{!streamData ? 'Loading…' : 'No matching DF11 messages in this window'}</td></tr>
+              <tr><td colSpan={8}>{!streamData ? 'Loading…' : 'No replies in this period'}</td></tr>
             )}
             {sortedCodes.map(code => (
               <tr key={code.iid} className={highlight === code.iid ? styles.highlight : undefined}>
@@ -87,13 +85,12 @@ export function InterrogatorCodes({ streamData = null, windowS, excludeZero = fa
                     {codeName(code.iid)}
                   </button>
                 </td>
-                <td className={styles.iidNum}>{code.iid}</td>
                 <td className={styles.iidNum}>{code.count.toLocaleString()}</td>
                 <td className={styles.iidNum}>{(code.count / streamData.window_s).toFixed(1)}</td>
                 <td className={styles.iidNum}>
                   {periods?.has(code.iid)
-                    ? <span title={periods.get(code.iid).map(radar => `${radar.number != null ? `Radar ${radar.number}` : `Radar ${radar.id}`}: ${radar.period_s.toFixed(4)} s, from its ${radar.period_source === 'sync' ? 'sync' : 'fits'}`).join('\n')}>
-                        {`${periods.get(code.iid).map(radar => radar.period_s.toFixed(4)).join(' · ')} s`}
+                    ? <span title={periods.get(code.iid).map(radar => `${radar.number != null ? `Radar ${radar.number}` : `Radar ${radar.id}`}: ${radar.period_s.toFixed(3)} s`).join('\n')}>
+                        {`${periods.get(code.iid).map(radar => radar.period_s.toFixed(3)).join(' · ')} s`}
                       </span>
                     : '—'}
                 </td>
@@ -185,10 +182,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
       const winUs  = data.window_s * 1_000_000
       const h      = Math.max(LANE_H * lanes.length, LANE_H)
       const w      = canvas.offsetWidth || 600
-      canvas.width  = w
-      canvas.height = h
-
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.clearRect(0, 0, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
@@ -208,7 +202,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
           ctx.fillRect(tToX(sec * 1e6), y0, 1, LANE_H)
         }
         const active = lane.arrivals_us.length > 0
-        ctx.fillStyle = !active ? '#484f58' : lane.iid === 0 ? '#3fb950' : '#388bfd'
+        ctx.fillStyle = !active ? TEXT_MUTED : lane.iid === 0 ? '#3fb950' : '#388bfd'
         ctx.font = '10px monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
@@ -248,16 +242,16 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
   const canvasH = Math.max(LANE_H * visibleLanes.length, LANE_H)
 
   return (
-    <Card title="Interrogator Timing Lanes">
-      <p style={{ fontSize: '0.72rem', color: '#8b949e', margin: '0 0 0.4rem' }}>
-        One tick per DF11 message · 1 s grid. Click a lane to select its code. Click again to clear it.
+    <Card title="Replies by radar code">
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+        Select a row for detail.
       </p>
       <label className={styles.iidNote}>
-        <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show all codes ({excludeZero ? 1 : 0}–79)
+        <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> Show codes with no replies
       </label>
       <div className={styles.liveLaneWrap}>
         {!data || !visibleLanes.length ? (
-          <p className={styles.iidNote}>{data ? 'No matching DF11 messages in this window' : 'Loading…'}</p>
+          <p className={styles.iidNote}>{data ? 'No replies in this period' : 'Loading…'}</p>
         ) : (
           <canvas
             ref={canvasRef}
@@ -278,19 +272,6 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
 // Message timing scroll plot (canvas)
 // ---------------------------------------------------------------------------
 
-// DF type colour map — consistent with DFHeatmap colours
-const DF_COLOURS = {
-  17: '#388bfd',   // ADS-B — blue
-  18: '#57a6ff',   // TIS-B — lighter blue
-  11: '#3fb950',   // All-Call — green
-   4: '#d29922',   // Surv Alt — amber
-   5: '#e3b341',   // Surv ID  — amber-yellow
-  20: '#bc8cff',   // Comm-B Alt — purple
-  21: '#d2a8ff',   // Comm-B ID  — lighter purple
-   0: '#f85149',   // Short ACAS — red
-  16: '#ff6b6b',   // Long ACAS  — lighter red
-  24: '#6e7681',   // Comm-D     — gray
-}
 // Short labels for the timing canvas (compact)
 const DF_SHORT = {
   17:'DF17 ADS-B', 18:'DF18 TIS-B', 11:'DF11 All-Call',
@@ -341,10 +322,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       const w = canvas.offsetWidth
       const h = TLANE_H * laneOrder.length
       if (!w || !h) return
-      canvas.width  = w
-      canvas.height = h
-
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 
@@ -358,7 +336,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       }
 
       laneOrder.forEach((df, row) => {
-        const colour = DF_COLOURS[df] ?? '#484f58'
+        const colour = DF_COLOURS[df] ?? NEUTRAL
         const y0 = row * TLANE_H
 
         // Row background
@@ -421,12 +399,9 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
   const canvasH = Math.max(TLANE_H * laneOrder.length, TLANE_H)
 
   return (
-    <Card title="Message Timing" controls={controls}>
-      <p style={{ fontSize: '0.72rem', color: '#484f58', margin: '0 0 0.4rem' }}>
-        Last {windowUs / 1e6} s in Beast-relative time · one lane per DF type · ticks = individual messages
-      </p>
+    <Card title="Messages by type" controls={controls}>
       {laneOrder.length === 0
-        ? <p style={{ fontSize: '0.8rem', color: '#484f58' }}>Waiting for messages…</p>
+        ? <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Waiting for messages…</p>
         : <canvas
             ref={canvasRef}
             style={{ width: '100%', height: canvasH, display: 'block', borderRadius: 4 }}

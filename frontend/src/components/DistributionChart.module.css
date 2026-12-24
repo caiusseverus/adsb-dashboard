@@ -1,0 +1,5 @@
+.section { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.25rem 1.5rem; min-height: 400px; }
+.titleRow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 0.6rem; font-size: 0.75rem; color: var(--text-muted); }
+.titleRow h2 { margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--text-soft); }
+.controls { display: flex; gap: 4px; margin-left: auto; }
+.section > p { padding: 2rem 0; text-align: center; color: var(--text-muted); font-size: 0.85rem; }

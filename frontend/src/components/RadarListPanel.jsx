@@ -1,26 +1,29 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import L from 'leaflet'
-import 'leaflet/dist/leaflet.css'
-import { darkTiles, satelliteTiles } from '../utils/mapTiles'
-import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
-import { drawComparison, mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
-import RadarDetail from './RadarDetail'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import RadarMap, { MapLegend } from './RadarMap'
+import RadarPanel from './RadarPanel'
+import CodePanel from './CodePanel'
+import RadarTable from './RadarTable'
+import PinEditor from './PinEditor'
+import { mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
-import { radarSpread, radarsKml, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
+import { useUrlState } from '../hooks/useUrlState'
+import { DEFAULT_METHOD } from '../utils/radarPosition'
+import { radarsKml } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
-import { countRadars, countCopies, describePin, describeSync, formatAgo, formatKm, formatPosition, fromReceiver, parsePosition, pinEditorNote, pinRequest, radarLabel } from '../utils/radarList'
+import { countRadars, countCopies, formatPosition, parsePosition, radarLabel } from '../utils/radarList'
+import { fmtClock } from '../utils/format'
+import { attentionItems } from '../utils/radarOverview'
+import { listedRadars, radarRow, SORTS } from '../utils/radarTable'
+import { syncState } from '../utils/radarTiming'
+import { liveRadar } from '../utils/radarUnderstanding'
+import { closeRadar, openRadar } from '../utils/address'
+import { codeName } from '../utils/codeName'
+import { glideTo } from '../utils/theme'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
-import { codeName } from '../utils/codeName'
+import { confirmAction } from '../utils/confirm'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const RADAR_COLOUR = '#bc8cff'
-const SELECTED_COLOUR = '#f0883e'
-const PIN_COLOURS = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
-const OUTSIDE_COLOUR = '#d29922'
-const DRAFT_COLOUR = '#39d0d8'
 const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
-const PIN_RING = '#ffffff'
 
 // Asks Overpass for radar-like features in the view. Started by a click, as the
 // public server asks; its answer is kept until the next search or Clear.
@@ -31,7 +34,7 @@ function useOsmTowers() {
     controllerRef.current?.abort()
     const controller = new AbortController()
     controllerRef.current = controller
-    setState({ status: 'loading', features: [], text: 'Asking OpenStreetMap…' })
+    setState({ status: 'loading', features: [], text: 'Searching…' })
     try {
       const response = await fetch(OVERPASS_URL, {
         method: 'POST',
@@ -47,7 +50,7 @@ function useOsmTowers() {
       if (controller.signal.aborted) return
       setState({
         status: 'error', features: [],
-        text: error.message === 'busy' ? 'OpenStreetMap search is busy. Try again in a minute.' : 'The OpenStreetMap search failed.',
+        text: error.message === 'busy' ? 'OpenStreetMap search is busy. Try again in a minute.' : 'Could not search OpenStreetMap.',
       })
     }
   }, [])
@@ -56,96 +59,6 @@ function useOsmTowers() {
     setState({ status: 'idle', features: [], text: '' })
   }, [])
   return { ...state, search, clear }
-}
-
-// The page's shared radar list (useRadarTracks).
-function useRadars() {
-  return { ...useRadarTracks(), reload: reloadRadarTracks }
-}
-
-// position is the panel's, so that a click on the map can fill it in. dirtyRef tells
-// the panel whether there is anything to lose; viewing names another radar the
-// page is showing, whose map clicks still place this radar's pin.
-function PinEditor({ radar, position, setPosition, onSaved, onClose, dirtyRef, viewing, onBusy, missing }) {
-  const editable = radar.pin ?? null
-  const [note, setNote] = useState(editable?.note ?? '')
-  const [initial] = useState(() => ({ position, note: editable?.note ?? '' }))
-  dirtyRef.current = position !== initial.position || note !== initial.note
-  const [busy, setBusyState] = useState(false)
-  // The panel holds every other Edit while a save is under way, so its outcome always lands here,
-  // and the fields and map picking are held too: what is sent is what the editor shows.
-  const setBusy = value => {
-    setBusyState(value)
-    onBusy(value)
-  }
-  useEffect(() => () => onBusy(false), [onBusy])
-  const [error, setError] = useState(null)
-  const label = radarLabel(radar)
-
-  async function send(pin) {
-    setBusy(true)
-    setError(null)
-    try {
-      const { path, options } = pinRequest(radar, pin)
-      const response = await fetch(`${API_BASE}${path}`, options)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const { updated = true, persisted } = await response.json()
-      if (!updated || !persisted) throw new Error('not saved')
-      await onSaved()
-      onClose()
-    } catch {
-      setError('The pin could not be saved. Please try again.')
-      setBusy(false)
-    }
-  }
-
-  function save(event) {
-    event.preventDefault()
-    const place = parsePosition(position)
-    if (place) send({ ...place, note: note.trim() || null })
-    else setError('Enter a latitude and longitude, such as 52.3316, 4.7178.')
-  }
-
-  function clear() {
-    const name = editable.note ? `${editable.note}\n` : ''
-    if (window.confirm(`Clear the pin of radar ${label}?\n\n${name}${editable.lat}, ${editable.lon}\n\nThis cannot be undone.`)) send(null)
-  }
-
-  return (
-    <form className={styles.editor} onSubmit={save} aria-label={`Pin for radar ${label}`}>
-      <div className={styles.editorTitle}>
-        Pin for radar {label}
-        <span>{pinEditorNote(radar)}</span>
-      </div>
-      <div className={styles.editorHint}>
-        Click the map on the antenna to place the pin, or type its latitude and longitude. The new pin shows as a cyan ring.
-      </div>
-      {missing && (
-        <div className={styles.editorWarning} role="status">
-          Radar {label} is no longer in the list of radars, so this pin may not save. Cancel discards it.
-        </div>
-      )}
-      {viewing && (
-        <div className={styles.editorWarning} role="status">
-          Showing radar {viewing}. Clicks on the map still place the pin for radar {label}.
-        </div>
-      )}
-      <label>
-        Latitude, longitude
-        <input autoFocus className={pageStyles.controlInput} value={position} onChange={event => setPosition(event.target.value)} placeholder="52.3316, 4.7178" disabled={busy} />
-      </label>
-      <label>
-        Name
-        <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} disabled={busy} />
-      </label>
-      <div className={styles.editorButtons}>
-        <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin for {label}</button>
-        {editable && <button type="button" className={pageStyles.actionButton} onClick={clear} disabled={busy}>Clear pin</button>}
-        <button type="button" className={pageStyles.actionButton} onClick={onClose} disabled={busy}>Cancel</button>
-      </div>
-      {error && <div className={styles.error} role="alert">{error}</div>}
-    </form>
-  )
 }
 
 // The tower search's key: each kind's mark and how many were found.
@@ -176,227 +89,41 @@ function downloadKml(radars) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// While a pin is being placed (onPick set), a click anywhere on the map picks
-// that place instead of selecting a radar, draft marks the pin so far, and the
-// radar being pinned (editingId) shows its fits and its spread even with spreads
-// off. Leaving returns the map to where it was.
-// osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
-// click on one puts the pin on it. viewRef is given the map's bounds and zoom,
-// and onZoom is told each new zoom.
-// Two selections show at once: the selected code's radars are orange, and the radar open in
-// the detail panel (shown) has a white ring. A tentative radar is drawn only while it is
-// open, dashed, since its place rests on one or two fits.
-// receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
-// fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
-function RadarMap({ radars, shown, method, snapshot, showFits, selectedIid, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
-  const mapRef = useRef(null)
-  const layerRef = useRef(null)
-  const spreadLayerRef = useRef(null)
-  const draftLayerRef = useRef(null)
-  const osmLayerRef = useRef(null)
-  const pickRef = useRef(onPick)
-  pickRef.current = onPick
-  const tilesRef = useRef(null)
-  const fittedRef = useRef(false)
-  const pickingRef = useRef(false)
-  pickingRef.current = onPick != null
-  const select = useCallback(radar => {
-    if (!pickingRef.current) onSelect(radar)
-  }, [onSelect])
-
-  const mapDivRef = useCallback(node => {
-    if (node) {
-      const map = L.map(node, { center: [51, 2], zoom: 5 })
-      L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map)
-      spreadLayerRef.current = L.layerGroup().addTo(map)
-      layerRef.current = L.layerGroup().addTo(map)
-      osmLayerRef.current = L.layerGroup().addTo(map)
-      draftLayerRef.current = L.layerGroup().addTo(map)
-      mapRef.current = map
-      map.on('zoomend', () => onZoom?.(map.getZoom()))
-      onZoom?.(map.getZoom())
-      if (viewRef) {
-        viewRef.current = () => {
-          const bounds = map.getBounds()
-          return { zoom: map.getZoom(), south: bounds.getSouth(), west: bounds.getWest(), north: bounds.getNorth(), east: bounds.getEast() }
-        }
-      }
-    } else {
-      mapRef.current?.remove()
-      mapRef.current = null
-      fittedRef.current = false
-    }
-  }, [])
-
-  useEffect(() => {
-    const tiles = satellite ? satelliteTiles : darkTiles
-    const layer = L.tileLayer(tiles.url, tiles.options).addTo(mapRef.current)
-    layer.bringToBack()
-    tilesRef.current?.remove()
-    tilesRef.current = layer
-  }, [satellite])
-
-  // Where 9 in 10 of each radar's recent fits land; amber where its pin is outside.
-  // Every pin is a white ring; the radar being pinned also shows each of its fits.
-  useEffect(() => {
-    spreadLayerRef.current.clearLayers()
-    for (const radar of radars) {
-      if (radar.pin) {
-        L.circleMarker([radar.pin.lat, radar.pin.lon], {
-          radius: 3, color: PIN_RING, weight: 1.5, fill: false, interactive: false,
-        }).addTo(spreadLayerRef.current)
-      }
-      const editing = radar.id != null && radar.id === editingId
-      if (!showSpreads && !editing) continue
-      const spread = radarSpread(radar)
-      if (editing) {
-        for (const fit of spread?.fits ?? []) {
-          L.circleMarker([fit.lat, fit.lon], {
-            radius: 3, color: RADAR_COLOUR, weight: 1, fillColor: RADAR_COLOUR, fillOpacity: 0.8, interactive: false,
-          }).addTo(spreadLayerRef.current)
-        }
-      }
-      if (!spread?.ellipse) continue
-      const outside = spread.pin && !spread.pin.inside
-      const colour = radar.iid === selectedIid ? SELECTED_COLOUR : outside ? OUTSIDE_COLOUR : RADAR_COLOUR
-      L.polygon(spread.outline.map(p => [p.lat, p.lon]), {
-        color: colour, weight: outside ? 2.5 : 1.5, opacity: 0.9, fillColor: colour, fillOpacity: 0.08,
-      })
-        .bindTooltip(textTooltip(spreadTooltipLines(radar, spread, fromReceiver(receiver, radar.place?.lat ?? radar.lat, radar.place?.lon ?? radar.lon))), { sticky: true })
-        .on('click', () => select(radar))
-        .addTo(spreadLayerRef.current)
-    }
-  }, [radars, selectedIid, select, showSpreads, editingId, receiver])
-
-  useEffect(() => {
-    layerRef.current.clearLayers()
-    const tentative = shown && !shown.confirmed && shown.lat != null ? [shown] : []
-    for (const radar of [...radars, ...tentative]) {
-      const selected = radar.iid === selectedIid
-      const centres = mapCentres(radar, snapshot.rows)
-      const key = method === 'compare' ? DEFAULT_METHOD : method
-      const missing = !centres[key]
-      const point = methodPoint(radar, key, centres)
-      const colour = method === DEFAULT_METHOD ? (selected ? SELECTED_COLOUR : RADAR_COLOUR)
-        : missing ? '#9baab9' : SERIES.find(([id]) => id === key)[2]
-      const dashed = !radar.confirmed
-      const open = shown && radar.id === shown.id
-      if (method !== DEFAULT_METHOD) drawComparison(layerRef.current, radar, centres, method, select, showFits, snapshot.history, open)
-      L.circleMarker(point, {
-        radius: selected ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: dashed ? 0.1 : 0.35,
-        dashArray: dashed ? '3 3' : null,
-      })
-        .bindTooltip(radarLabel(radar) + (dashed ? ' (tentative)' : '') + (missing ? ' · R20' : ''), {
-          permanent: true, direction: 'right', offset: [6, 0],
-          className: selected ? `${styles.label} ${styles.labelSelected}` : styles.label,
-        })
-        .on('click', () => select(radar))
-        .addTo(layerRef.current)
-      if (open) {
-        L.circleMarker(point, {
-          radius: 13, color: PIN_RING, weight: 2, fill: false, interactive: false, dashArray: dashed ? '3 3' : null,
-        }).addTo(layerRef.current)
-      }
-    }
-    if (!fittedRef.current && radars.length > 0) {
-      mapRef.current.fitBounds(radars.flatMap(radar => mapPoints(radar, method, snapshot.rows)), { padding: [30, 30], maxZoom: 9 })
-      fittedRef.current = true
-    }
-  }, [radars, shown, selectedIid, select, method, snapshot, showFits])
-
-  // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
-  useEffect(() => {
-    if (!onPick) return undefined
-    const map = mapRef.current
-    const before = { center: map.getCenter(), zoom: map.getZoom() }
-    const pick = event => onPick(event.latlng.lat, event.latlng.lng)
-    map.on('click', pick)
-    map.getContainer().style.cursor = 'crosshair'
-    return () => {
-      map.off('click', pick)
-      map.getContainer().style.cursor = ''
-      if (mapRef.current === map) map.setView(before.center, before.zoom)
-    }
-  }, [onPick])
-
-  useEffect(() => {
-    const points = fitRequest?.points ?? []
-    if (points.length === 0) return
-    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: fitRequest.maxZoom ?? 9 })
-  }, [fitRequest])
-
-  useEffect(() => {
-    if (focus) mapRef.current.setView([focus.lat, focus.lon], Math.max(mapRef.current.getZoom(), focus.zoom ?? 8))
-  }, [focus])
-
-  // Radar-tagged features as amber diamonds, other towers as white triangles, and
-  // name-only matches as magenta rings labelled with the name. Radars are drawn last, on top.
-  const picking = onPick != null
-  useEffect(() => {
-    osmLayerRef.current.clearLayers()
-    for (const feature of [...(osmFeatures ?? [])].reverse()) {
-      const size = OSM_MARKS[feature.kind].size
-      const marker = L.marker([feature.lat, feature.lon], {
-        icon: L.divIcon({ className: styles.osmMark, html: markSvg(feature.kind), iconSize: [size, size], iconAnchor: [size / 2, size / 2] }),
-        keyboard: false,
-        zIndexOffset: feature.kind === 'radar' ? 1000 : feature.kind === 'named' ? 500 : 0,
-      })
-      if (feature.kind === 'named') {
-        L.tooltip({ permanent: true, direction: 'right', offset: [8, 0], className: `${styles.label} ${styles.osmNamedLabel}`, interactive: false })
-          .setLatLng([feature.lat, feature.lon])
-          .setContent(textTooltip([feature.lines[0]]))
-          .addTo(osmLayerRef.current)
-      }
-      marker
-        .bindTooltip(textTooltip([...feature.lines, picking ? 'Click to put the pin here' : 'OpenStreetMap']), { sticky: true })
-        .on('click', event => {
-          L.DomEvent.stopPropagation(event)
-          pickRef.current?.(feature.lat, feature.lon)
-        })
-        .addTo(osmLayerRef.current)
-    }
-  }, [osmFeatures, picking])
-
-  const draftLat = draft?.lat
-  const draftLon = draft?.lon
-  useEffect(() => {
-    draftLayerRef.current.clearLayers()
-    if (draftLat == null) return
-    L.circleMarker([draftLat, draftLon], {
-      radius: 9, color: DRAFT_COLOUR, weight: 2.5, fill: false, interactive: false,
-    }).addTo(draftLayerRef.current)
-    L.circleMarker([draftLat, draftLon], {
-      radius: 1.5, color: DRAFT_COLOUR, weight: 2, fillColor: DRAFT_COLOUR, fillOpacity: 1, interactive: false,
-    }).addTo(draftLayerRef.current)
-    // Name whose pin it is, so a draft placed while another radar is shown is not mistaken for that one's.
-    L.tooltip({ permanent: true, direction: 'right', offset: [10, 0], className: `${styles.label} ${styles.draftLabel}`, interactive: false })
-      .setLatLng([draftLat, draftLon])
-      .setContent(textTooltip([`New pin for ${draftLabel}`]))
-      .addTo(draftLayerRef.current)
-  }, [draftLat, draftLon, draftLabel])
-
-  return <div ref={mapDivRef} className={styles.map} role="region" aria-label="Map of confirmed radars" />
-}
-
-// openRequest ({ id }, a new object each time) opens that radar as a click on its row would,
-// and brings the panel into view: the overview's links use it.
-export default function RadarListPanel({ selectedIid, onSelectIid, openRequest = null, receiverPosition = null }) {
-  const { radars, copies, failed, reload } = useRadars()
+/**
+ * The map, the list of radars and the open radar. iid: the code whose radars are shown, or null for
+ * all; quiet: whether that code has not been heard lately; onAllCodes shows all again.
+ */
+export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiver = null, debugMode = false }) {
+  const { radars, copies, failed, loadedAt } = useRadarTracks()
   const [showCopies, setShowCopies] = useState(false)
   const [showSpreads, setShowSpreads] = useState(true)
   const [satellite, setSatellite] = useState(false)
+  const [text, setText] = useUrlState('find', '')
+  const [sort, setSort] = useUrlState('sort', 'distance', SORTS)
+  const [possible, setPossible] = useUrlState('possible', false)
   const [fitRequest, setFitRequest] = useState(null)
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
-  const [detailId, setDetailId] = useState(null)
   const [selectedMethod, setMethod] = useState(DEFAULT_METHOD)
   const [showFits, setShowFits] = useState(false)
   const [trails, setTrails] = useState(false)
-  // The radars listed, and any copy open for a look or a pin: that one is drawn like the rest meanwhile.
-  const known = radars && [...radars, ...(copies ?? []).filter(copy => copy.id != null && (copy.id === detailId || copy.id === editingId))]
-  const method = editingId == null ? selectedMethod : DEFAULT_METHOD
-  const shown = detailId == null ? null : known?.find(radar => radar.id === detailId)
+  // The radars listed, and any copy open for a look or a pin: that one is shown like the rest meanwhile.
+  const known = useMemo(() => radars && [...radars, ...(copies ?? []).filter(copy => copy.id != null && (copy.id === radarId || copy.id === editingId))],
+    [radars, copies, radarId, editingId])
+  const rows = useMemo(() => known?.map(radar => radarRow(radar, receiver)), [known, receiver])
+  const openRow = radarId == null ? null : rows?.find(row => row.radar.id === radarId) ?? null
+  // With no radar open, the panel shows all of the chosen code's, or else one at work: the last one, while it stays locked. Not kept until
+  // the receiver's place is read, as it decides which is nearest.
+  const liveIdRef = useRef(null)
+  const live = openRow ?? (iid == null ? liveRadar(rows, liveIdRef.current) : null)
+  if (live && receiver) liveIdRef.current = live.radar.id
+  const shown = openRow?.radar ?? null
+  const listedRows = rows && listedRadars(rows, { iid, text, possible, openId: radarId, sort })
+  // On the map: located radars only, of the chosen code or all, and always the open one and the one being pinned.
+  const drawn = useMemo(() => (known ?? []).filter(radar => radar.confirmed && (iid == null || radar.iid === iid || radar.id === radarId || radar.id === editingId)),
+    [known, iid, radarId, editingId])
+  const method = debugMode && editingId == null ? selectedMethod : DEFAULT_METHOD
   const snapshot = useMapPositions(method, trails && method !== DEFAULT_METHOD ? shown?.id : null)
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
@@ -408,9 +135,7 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const editingIdRef = useRef(null) // the editor open now, for a save that finishes late
   editingIdRef.current = editingId
   const dirtyRef = useRef(false)
-  // A pin saved while the list could not be read back: which radar, until a read works.
-  const [unshownPin, setUnshownPin] = useState(null)
-  useEffect(() => setUnshownPin(null), [radars])
+  const [notice, setNotice] = useState(null) // about the last pin saved
   const savingRef = useRef(false)
   savingRef.current = saving
   // Held, not ended, during a save: when picking ends the map goes back to its view from before the
@@ -423,59 +148,70 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
   const [mapZoom, setMapZoom] = useState(null)
   const osm = useOsmTowers()
   const now = Date.now() / 1000
+  const confirmed = (radars ?? []).filter(radar => radar.confirmed)
+  const locked = confirmed.filter(radar => syncState(radar.sync).key === 'locked').length
+  const toCheck = attentionItems(radars, now).length
 
-  // Until 15 Dec 2026 only a radar on a code with a live timing state of its own could be chosen.
-  const selectOnMap = useCallback(radar => {
-    onSelectIid(radar.iid, radar.id ?? null)
-  }, [onSelectIid])
-
+  const fromMapRef = useRef(false)
   const openOnMap = useCallback(radar => {
-    if (radar.id != null) setDetailId(radar.id)
-    selectOnMap(radar)
-  }, [selectOnMap])
+    if (radar.id == null) return
+    fromMapRef.current = true
+    openRadar(radar.id)
+  }, [])
 
-  const selectInList = radar => {
-    const [lat, lon] = mapPoints(radar, method, snapshot.rows)[0]
-    setFocus({ lat, lon })
-    if (radar.id != null) setDetailId(radar.id)
-    selectOnMap(radar)
-  }
-
-  const selectInListRef = useRef(selectInList)
-  selectInListRef.current = selectInList
-  const radarsRef = useRef(radars)
-  radarsRef.current = radars
+  // A radar opened anywhere but on the map is brought into view on it. One given by the address when
+  // the page opens is left where the first view of all radars has it, and does not take the focus.
+  const [openedHere, setOpenedHere] = useState(false)
+  const openIdRef = useRef(radarId)
+  const drawnRef = useRef(drawn)
+  drawnRef.current = drawn
   useEffect(() => {
-    if (!openRequest) return
-    const radar = radarsRef.current?.find(item => item.id === openRequest.id)
-    if (!radar) return
-    selectInListRef.current(radar)
-    document.querySelector('[data-slot="radar-list"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [openRequest])
+    if (openIdRef.current === radarId) return
+    openIdRef.current = radarId
+    setOpenedHere(true)
+    const radar = known?.find(item => item.id === radarId)
+    if (radar && !fromMapRef.current && editingIdRef.current !== radarId) {
+      const [lat, lon] = mapPoints(radar, method, snapshot.rows)[0]
+      setFocus({ lat, lon })
+    }
+    fromMapRef.current = false
+  }, [radarId, known, method, snapshot.rows])
+
+  const zoomTo = list => setFitRequest(previous => ({ points: list.flatMap(radar => mapPoints(radar, method, snapshot.rows)), n: (previous?.n ?? 0) + 1 }))
+  const zoomToRef = useRef(zoomTo)
+  zoomToRef.current = zoomTo
+  const iidRef = useRef(iid)
+  useEffect(() => {
+    if (iidRef.current === iid) return
+    iidRef.current = iid
+    if (openIdRef.current == null) zoomToRef.current(drawnRef.current)
+  }, [iid])
 
   // Opens the pin editor on satellite imagery. The map goes to the radar's pin, else its
-  // fitted place, unless the radar is the selected one and the map is already zoomed in
+  // estimated place, unless the radar is the open one and the map is already zoomed in
   // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
-  const editPin = radar => {
+  const editPin = async radar => {
     if (saving) return
     const at = radar.pin ?? radar
     if (editingId === radar.id) {
       // Already open: show it again, keeping whatever has been typed or picked.
       setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
-      if (radar.id != null) setDetailId(radar.id)
+      openRadar(radar.id)
       return
     }
     if (editingId != null && dirtyRef.current
-      && !window.confirm(`Discard the unsaved pin for radar ${radarLabel(editing)}?`)) return
+      && !await confirmAction({ title: `Discard the unsaved pin for radar ${radarLabel(editing)}?`, action: 'Discard', keep: 'Keep editing' })) return
     dirtyRef.current = false
     if (editingId == null) satelliteBeforeRef.current = satellite
+    setNotice(null)
     setEditingId(radar.id)
+    editingIdRef.current = radar.id
     setEditTarget(radar)
     setPinText(radar.pin ? `${radar.pin.lat}, ${radar.pin.lon}` : '')
     setSatellite(true)
-    if (radar.id !== detailId || mapZoom == null || mapZoom < MIN_ZOOM) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
-    if (radar.id != null) setDetailId(radar.id)
-    selectOnMap(radar)
+    if (radar.id !== radarId || mapZoom == null || mapZoom < MIN_ZOOM) setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })
+    openRadar(radar.id)
+    glideTo(document.querySelector('[data-slot="radar-list"]'))
   }
 
   // Saved or cancelled: back to the map as it was before. Only the editor for id
@@ -488,126 +224,80 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
     satelliteBeforeRef.current = null
   }
 
+  const saved = async (radar, stored) => {
+    const read = await reloadRadarTracks()
+    if (!stored) setNotice(`The pin of radar ${radarLabel(radar)} is in use but not stored yet. The server will try again; until then, a restart loses it.`)
+    else if (!read) setNotice('Pin saved. The list will update when the connection returns.')
+  }
+
   return (
     <section className={pageStyles.card} data-panel="radar-list">
       <div className={pageStyles.cardHeader}>
-        <div>
-          <div className={pageStyles.cardTitle}>Radars</div>
-          <div className={pageStyles.sectionLead}>
-            Every radar found, including several sharing one code. Places come from the site fit. Each radar has
-            its own sync. A manual pin sets the timing reference until edited or removed.
-            Fits that disagree are flagged for review.
-            Click a radar for its fits against its pin. On the default map, the selected code's radars are orange and the radar open below has a white ring; a tentative radar shows, dashed, only while it is open.
-          </div>
-        </div>
-        {radars && <span className={pageStyles.cardSub}>{countRadars(radars)}{copies?.length > 0 && (
-          <button type="button" className={styles.pinButton} aria-expanded={showCopies} onClick={() => setShowCopies(open => !open)}>
-            {countCopies(copies)}
-          </button>
-        )}</span>}
+        <h2 className={pageStyles.cardTitle}>Radars</h2>
+        {radars && (
+          <span className={pageStyles.cardSub}>
+            {countRadars(radars)}{confirmed.length > 0 && ` · ${locked} locked`}
+            {toCheck > 0 && <button type="button" className={styles.textButton} onClick={() => glideTo(document.querySelector('[data-slot="changes"]'))}>{toCheck} to check</button>}
+            {copies?.length > 0 && (
+              <button type="button" className={styles.textButton} aria-expanded={showCopies} onClick={() => setShowCopies(open => !open)}>
+                {countCopies(copies)}
+              </button>
+            )}
+          </span>
+        )}
       </div>
       {showCopies && copies?.length > 0 && (
-        <div className={styles.copies} role="region" aria-label="Hidden copies">
-          <p>
-            Damaged replies of a radar one code bit away, not radars of their own.
-            If one is a real radar, pin it: a pinned radar is never taken for a copy.
-          </p>
+        <div className={styles.copies} role="region" aria-label="False radars">
+          <p>Caused by damaged replies from another radar. Pin one to keep it.</p>
           <ul>
             {copies.map(copy => (
               <li key={copy.id}>
-                {radarLabel(copy)} copies {radarLabel(copy.ghost_of)} · {copy.fits} fits · placed at {copy.lat.toFixed(3)}, {copy.lon.toFixed(3)}
-                <button
-                  type="button"
-                  className={styles.pinButton}
-                  disabled={saving}
-                  aria-label={`Set the pin of radar ${radarLabel(copy)}`}
-                  onClick={() => editPin(copy)}
-                >
-                  Set pin
-                </button>
+                {radarLabel(copy)}, copy of {radarLabel(copy.ghost_of)}
+                <button type="button" className={styles.textButton} disabled={saving}
+                  aria-label={`Set the pin of radar ${radarLabel(copy)}`} onClick={() => editPin(copy)}>Set pin</button>
               </li>
             ))}
           </ul>
         </div>
       )}
-      {failed && <div className={styles.error} role="status">The list of radars could not be loaded. Trying again every 10 seconds.</div>}
-      {unshownPin && (
+      {failed && (
         <div className={styles.error} role="status">
-          The pin for radar {unshownPin} was saved, but the list could not be read back, so the map and table may still show the old pin.
+          {loadedAt ? `Not updated since ${fmtClock(loadedAt / 1000)}. Retrying.` : 'Could not load the radars. Retrying.'}
         </div>
       )}
-      {radars == null ? (
-        !failed && <div className={pageStyles.empty}>Loading…</div>
-      ) : radars.length === 0 ? (
-        <div className={pageStyles.empty}>No radars yet. The first usually appear within an hour or two, if the site fit is switched on.</div>
-      ) : (
+      {notice && <div className={styles.error} role="status">{notice}</div>}
+      {radars == null && !failed && <div className={pageStyles.empty}>Loading…</div>}
+      {radars && radars.length === 0 && <div className={pageStyles.empty}>No radars located yet. How long this takes depends on traffic: busy areas are quicker.</div>}
+      {radars && (radars.length > 0 || receiver) && (
         <>
           <div className={styles.mapControls}>
-            <label title="Where about 9 in 10 of each radar's recent fits land; amber where its pin is outside. Not a confidence region">
-              <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Fit spreads
+            <label>
+              <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Uncertainty areas
             </label>
-            <label title="Satellite imagery from Esri World Imagery">
+            <label>
               <input type="checkbox" checked={satellite} onChange={event => setSatellite(event.target.checked)} /> Satellite
             </label>
             <button
               type="button"
-              className={pageStyles.actionButton}
               disabled={mapZoom == null || mapZoom < MIN_ZOOM || osm.status === 'loading'}
               onClick={() => osm.search(viewRef.current())}
-              title={mapZoom != null && mapZoom < MIN_ZOOM
-                ? 'Zoom in further to search OpenStreetMap'
-                : 'Search OpenStreetMap in this view for towers, domes and anything tagged or named as a radar'}
             >
-              Find towers here
+              {mapZoom != null && mapZoom < MIN_ZOOM ? 'Zoom in to find towers' : 'Find towers here'}
             </button>
             {osm.status !== 'idle' && (
               <>
-                <span
-                  className={osm.status === 'error' ? styles.osmError : styles.osmText}
-                  role="status"
-                  title={osm.status === 'done' ? 'Shown until the next search, Clear or a page reload; not saved' : undefined}
-                >
+                <span className={osm.status === 'error' ? styles.osmError : styles.osmText} role="status">
                   {osm.status === 'done' && osm.features.length > 0 && <OsmKey counts={countFeatures(osm.features)} />}
                   {osm.text}
                 </span>
-                <button type="button" className={pageStyles.actionButton} onClick={osm.clear}>Clear</button>
+                <button type="button" onClick={osm.clear}>Hide towers</button>
               </>
             )}
-            {(() => {
-              // Confirmed radars only: tentative ones are not drawn unless open.
-              const confirmed = radars.filter(radar => radar.confirmed)
-              const onCode = confirmed.filter(radar => radar.iid === selectedIid)
-              const fit = list => setFitRequest(previous => ({ points: list.flatMap(radar => mapPoints(radar, method, snapshot.rows)), n: (previous?.n ?? 0) + 1 }))
-              return (
-                <>
-                  <button
-                    type="button"
-                    className={pageStyles.actionButton}
-                    disabled={onCode.length === 0}
-                    onClick={() => fit(onCode)}
-                    title={selectedIid == null ? 'Select a code to show its radars' : onCode.length === 0 ? `Code ${codeName(selectedIid)} has no confirmed radar` : `Zoom to the ${onCode.length} confirmed radar${onCode.length === 1 ? '' : 's'} on code ${codeName(selectedIid)}`}
-                  >
-                    {selectedIid == null ? 'Fit to code' : `Fit to ${codeName(selectedIid)}`}
-                  </button>
-                  <button
-                    type="button"
-                    className={pageStyles.actionButton}
-                    disabled={confirmed.length === 0}
-                    onClick={() => fit(confirmed)}
-                    title={confirmed.length === 0 ? 'No confirmed radar yet: tentative ones have no settled place to show' : `Zoom out to ${confirmed.length === 1 ? 'the one confirmed radar' : `all ${confirmed.length} confirmed radars`}; tentative ones are not included`}
-                  >
-                    Show confirmed radars
-                  </button>
-                </>
-              )
-            })()}
-            <button
-              type="button"
-              className={pageStyles.actionButton}
-              onClick={() => downloadKml(radars)}
-              title="Every confirmed radar's fit spread, fitted place, pin and fits, for Google Earth. Radars with the pin outside their spread come first"
-            >
-              Download KML
+            <button type="button" disabled={drawn.length === 0} onClick={() => zoomTo(drawn)}>
+              {iid == null ? 'Zoom to all' : `Zoom to ${codeName(iid)}`}
+            </button>
+            <button type="button" disabled={confirmed.length === 0} onClick={() => downloadKml(radars)}>
+              Download for Google Earth
             </button>
           </div>
           {editing && (
@@ -616,17 +306,15 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
               radar={editing}
               position={pinText}
               setPosition={setPinText}
-              onSaved={async () => {
-                if (!await reload()) setUnshownPin(radarLabel(editing))
-              }}
+              onSaved={stored => saved(editing, stored)}
               onClose={() => closeEditor(editing.id)}
               dirtyRef={dirtyRef}
               onBusy={setSaving}
               missing={!listed}
-              viewing={detailId != null && detailId !== editingId ? radarLabel(known.find(radar => radar.id === detailId) ?? {}) : null}
+              viewing={shown && shown.id !== editingId ? radarLabel(shown) : null}
             />
           )}
-          {!editing && (
+          {debugMode && !editing && (
             <PositionControls
               method={method} setMethod={setMethod} snapshot={snapshot} shown={shown} radars={radars}
               showFits={showFits} setShowFits={setShowFits} trails={trails} setTrails={setTrails}
@@ -637,9 +325,8 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             method={method}
             snapshot={snapshot}
             showFits={showFits}
-            radars={known.filter(radar => radar.confirmed)}
+            radars={drawn}
             shown={shown}
-            selectedIid={selectedIid}
             focus={focus}
             onSelect={openOnMap}
             showSpreads={showSpreads}
@@ -651,115 +338,42 @@ export default function RadarListPanel({ selectedIid, onSelectIid, openRequest =
             osmFeatures={osm.features}
             viewRef={viewRef}
             onZoom={setMapZoom}
-            receiver={receiverPosition}
+            receiver={receiver}
             fitRequest={fitRequest}
           />
-          {detailId != null && known.some(radar => radar.id === detailId) && (
-            <RadarDetail
-              key={`detail-${detailId}`}
-              radarId={detailId}
-              refreshKey={radars}
-              from={(() => {
-                const radar = known.find(item => item.id === detailId)
-                return radar ? fromReceiver(receiverPosition, radar.place?.lat ?? radar.lat, radar.place?.lon ?? radar.lon) : null
-              })()}
-              onClose={() => setDetailId(null)}
-              onEditPin={editingId === detailId || saving ? null : () => {
-                const radar = known.find(item => item.id === detailId)
-                if (radar) editPin(radar)
-              }}
-            />
-          )}
-          <div className={pageStyles.tableWrap}>
-            <table className={pageStyles.table}>
-              <thead>
-                <tr>
-                  <th title="Code, then the radar's own number on that code">Radar</th>
-                  <th>State</th>
-                  <th>Period</th>
-                  <th title="This radar's own sync">Sync</th>
-                  <th title="The centre of all its fits, each weighted by how well it resolves the place. A radar with too few recorded fits shows the median of its recent ones. A manual pin stays authoritative even if the fits disagree">Fitted place</th>
-                  <th title="Half of the recent fits lie within this distance of their own median">Spread</th>
-                  <th>Fits</th>
-                  <th title="When this radar last had a usable site fit. Whether it is being heard now shows in Sync">Last fit</th>
-                  <th>Pin</th>
-                  <th title="Other codes with a radar of the same period and place">Also on</th>
-                </tr>
-              </thead>
-              <tbody>
-                {radars.map(radar => {
-                  const pin = describePin(radar)
-                  const sync = describeSync(radar)
-                  const stateColour = radar.confirmed ? '#3fb950' : '#8b949e'
-                  return (
-                    <tr
-                      key={`${radar.iid}:${radar.first_seen}`}
-                      className={radar.id != null && radar.id === detailId ? pageStyles.rowSelected : pageStyles.row}
-                      onClick={() => selectInList(radar)}
-                      tabIndex={0}
-                      aria-current={radar.id != null && radar.id === detailId ? 'true' : undefined}
-                      onKeyDown={event => {
-                        // Enter or Space on the row itself; its pin button and map link keep their own keys.
-                        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-                        event.preventDefault()
-                        selectInList(radar)
-                      }}
-                    >
-                      <td className={pageStyles.monoCell}>{radarLabel(radar)}</td>
-                      <td>
-                        <span
-                          className={pageStyles.statusBadge}
-                          style={{ background: `${stateColour}22`, color: stateColour, borderColor: `${stateColour}55` }}
-                        >
-                          {radar.confirmed ? 'Confirmed' : 'Tentative'}
-                        </span>
-                      </td>
-                      <td className={pageStyles.monoCell}>{radar.period_s.toFixed(3)}s</td>
-                      <td style={{ color: PIN_COLOURS[sync.tone] }} title={sync.title}>
-                        {sync.text}
-                        {sync.reason && <small className={styles.syncReason}>{sync.reason}</small>}
-                      </td>
-                      <td className={pageStyles.monoCell}>
-                        <a
-                          className={styles.place}
-                          href={`https://www.google.com/maps?q=${radar.lat},${radar.lon}&t=k`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Open in Google Maps satellite view"
-                          onClick={event => event.stopPropagation()}
-                        >
-                          {radar.lat.toFixed(3)}, {radar.lon.toFixed(3)} ↗
-                        </a>
-                      </td>
-                      <td className={pageStyles.monoCell}>{formatKm(radar.spread_km)}</td>
-                      <td className={pageStyles.monoCell}>{radar.fits}</td>
-                      <td title={new Date(radar.last_seen * 1000).toLocaleString()}>{formatAgo(radar.last_seen, now)}</td>
-                      <td style={{ color: PIN_COLOURS[pin.tone] }}>
-                        {pin.note && <span className={styles.pinNote} title={pin.note}>{pin.note}</span>}
-                        {pin.note ? ` · ${pin.measure}` : pin.measure}
-                        <button
-                          type="button"
-                          className={styles.pinButton}
-                          disabled={radar.id == null || saving}
-                          title={radar.id == null ? 'New radar: it can be pinned within a minute' : saving ? 'A pin is being saved' : undefined}
-                          aria-label={`${radar.pin ? 'Edit' : 'Set'} the pin of radar ${radarLabel(radar)}`}
-                          onClick={event => {
-                            event.stopPropagation()
-                            editPin(radar)
-                          }}
-                        >
-                          {radar.pin ? 'Edit' : 'Set pin'}
-                        </button>
-                      </td>
-                      <td className={pageStyles.monoCell}>
-                        {radar.also_on.join(', ') || '—'}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          <MapLegend />
+        </>
+      )}
+      {radars && iid != null && !openRow && (
+        <CodePanel iid={iid} radars={radars} current={!failed} receiver={receiver} onOpen={openRadar} onClose={onAllCodes} />
+      )}
+      {live && (
+        <RadarPanel row={live} open={openRow != null} receiver={receiver} radars={radars} current={!failed} now={now} takeFocus={openedHere}
+          editing={editing != null} onClose={closeRadar} onOpen={() => openRadar(live.radar.id)}
+          onEditPin={editingId === radarId || saving ? null : () => editPin(live.radar)} />
+      )}
+      {radars?.length > 0 && (
+        <>
+          <div className={styles.listControls}>
+            <input type="search" className={pageStyles.controlInput} aria-label="Find a radar" placeholder="Find a radar"
+              value={text} onChange={event => setText(event.target.value)} />
+            {iid == null ? (
+              <>
+                {radars.length > confirmed.length && (
+                  <label><input type="checkbox" checked={possible} onChange={event => setPossible(event.target.checked)} /> Possible radars</label>
+                )}
+                <button type="button" className={styles.textButton} onClick={() => glideTo(document.querySelector('[data-slot="codes"]'))}>Choose a code</button>
+              </>
+            ) : (
+              <span role="status">
+                Code {codeName(iid)} only{quiet && ' · not heard for 5 min'}
+                <button type="button" className={styles.textButton} onClick={onAllCodes}>Show all codes</button>
+              </span>
+            )}
           </div>
+          {listedRows.length > 0
+            ? <RadarTable rows={listedRows} openId={radarId} sort={sort} onSort={setSort} onOpen={openRadar} now={now} />
+            : <div className={pageStyles.empty}>{text ? 'No radar matches.' : iid == null ? 'No radars located yet.' : 'No radar located on this code yet.'}</div>}
         </>
       )}
     </section>

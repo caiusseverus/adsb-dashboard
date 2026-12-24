@@ -28,7 +28,7 @@ The installer will:
 
 1. Install required packages (`git`, `nodejs`, `npm`, `uv`) and ensure a compatible Go toolchain is present
 2. Clone the repository to `/opt/adsb-dashboard`
-3. Walk you through every configuration option interactively — you will be asked for things like your receiver's hostname and your coordinates. Required fields will not accept empty input.
+3. Ask for the main settings: your receiver's hostname, your coordinates, your home country and a few limits. Press Enter to accept a default, or to skip your coordinates or home country and set them later. With coordinates, the first start downloads terrain for the area around you: up to about 330 files of 0.7 MB or more.
 4. Build the frontend, install Python dependencies, and compile/install `radar-core` at `/usr/local/bin/radar-core`
 5. Create an `adsb` system user and install a systemd service that starts the dashboard automatically on boot
 
@@ -53,6 +53,12 @@ cd frontend && npm ci --ignore-scripts && npm run build && cd ..
 cd radar-core && sudo /usr/local/bin/go build -trimpath -o /usr/local/bin/radar-core ./cmd/radar-core && cd ..
 sudo systemctl restart adsb-dashboard
 ```
+
+### Security
+
+There is no login. Anyone who can open the dashboard can change its settings and delete its records, so keep it on your home network. Do not forward its port on your router or put it on the internet. To use it away from home, connect to your network with a VPN such as WireGuard or Tailscale.
+
+The dashboard refuses changes that another website asks for. If you put it behind a proxy that changes the host name and settings no longer save, set `CORS_ORIGINS` to the address you open it at, e.g. `CORS_ORIGINS=http://adsb.home`.
 
 ### Configuration
 
@@ -184,7 +190,7 @@ Common causes: a missing or malformed `.env` file; a Python dependency that fail
 
 ### The polar chart / range statistics are missing
 
-**Cause:** `RECEIVER_LAT` and `RECEIVER_LON` are not set (or are commented out) in your `.env`.
+**Cause:** the receiver location is not set. Enter it in the dashboard under Settings, or set `RECEIVER_LAT` and `RECEIVER_LON` in your `.env`. The one saved in Settings is used if both are set.
 
 These two values are optional but strongly recommended — without them the dashboard cannot calculate range and bearing, so the polar coverage chart, range percentiles, and azimuth/elevation scatter plot are all unavailable.
 

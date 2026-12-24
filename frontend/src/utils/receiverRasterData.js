@@ -3,6 +3,34 @@
 const DAY = 86400
 const midnight = ts => Math.floor(ts / DAY) * DAY
 
+/**
+ * A colour range that fits this station: all but the extreme half per cent at each end, so one
+ * spike cannot darken everything else. Rounded outwards, so that new minutes rarely change it.
+ * Null without any values.
+ */
+export function autoLimits(rows) {
+  const total = rows.reduce((n, row) => n + row.length, 0)
+  const every = Math.max(1, Math.floor(total / 20000))
+  const read = step => {
+    const values = []
+    for (let i = 0; i < total; i += step) {
+      const value = rows[Math.floor(i / rows[0].length)][i % rows[0].length]
+      if (value != null) values.push(value)
+    }
+    return values.sort((a, b) => a - b)
+  }
+  // An odd step meets every time of day. With little recorded, read it all.
+  let values = read(every + (every + 1) % 2)
+  if (values.length < 1000) values = read(1)
+  if (!values.length) return null
+  const low = values[Math.floor((values.length - 1) * 0.005)]
+  const high = values[Math.ceil((values.length - 1) * 0.995)]
+  if (low === high) return [low - 1, high + 1]
+  const size = 10 ** Math.floor(Math.log10((high - low) / 5))
+  const tidy = n => +n.toPrecision(12)
+  return [tidy(Math.floor(low / size) * size), tidy(Math.ceil(high / size) * size)]
+}
+
 function dayStats(row, reference) {
   let low = Infinity, high = -Infinity, deviation = 0
   for (let x = 0; x < row.length; x++) {

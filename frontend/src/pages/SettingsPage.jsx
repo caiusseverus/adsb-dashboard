@@ -1,105 +1,202 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback } from 'react'
+import { describeUnavailable } from '../utils/localise'
 import styles from './SettingsPage.module.css'
-import { fmtBytes } from '../utils/format'
-import { useReloadableFetch } from '../utils/useFetch'
+import { fmtBytes, fmtDate, fmtDateTime } from '../utils/format'
+import { requestJson } from '../utils/serverError'
+import { readIcao, readLimit, readWhole } from '../utils/settingsInput'
+import { confirmAction } from '../utils/confirm'
+import { haversineNm } from '../utils/geo'
+import { parsePosition } from '../utils/radarList'
+import { askBeforeLeaving } from '../utils/address'
+import DataTable from '../components/DataTable'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
-const DATE_FMT = { day: 'numeric', month: 'short', year: 'numeric' }
-function fmtTs(ts) {
-  if (!ts) return '—'
-  return new Date(ts * 1000).toLocaleDateString('en-GB', DATE_FMT)
+// Reads settings from the server. data stays null until they are known, so that a form
+// never shows defaults as if they were saved.
+function useSettings(path) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const load = useCallback(async () => {
+    setError(null)
+    try {
+      const fresh = await requestJson(API_BASE + path)
+      setData(fresh)
+      return fresh
+    } catch (e) {
+      setError(e.message)
+      return null
+    }
+  }, [path])
+  useEffect(() => { load() }, [load])
+  return { data, setData, error, load }
 }
-// ---------------------------------------------------------------------------
-// Notification trigger row
-// ---------------------------------------------------------------------------
-function TriggerRow({ label, prefKey, rangeKey, prefs, onChange }) {
-  const enabled = prefs[prefKey] === 'true'
-  const rangeVal = prefs[rangeKey] ?? ''
 
+function NotLoaded({ what, error, retry }) {
+  if (!error) return <div className={styles.empty}>Loading…</div>
   return (
-    <div className={styles.triggerRow}>
-      <label className={styles.toggle}>
-        <input
-          type="checkbox"
-          checked={enabled}
-          onChange={e => onChange(prefKey, e.target.checked ? 'true' : 'false')}
-        />
-        <span className={styles.toggleLabel}>{label}</span>
-      </label>
-      {rangeKey && (
-        <div className={styles.rangeGroup}>
-          <span className={styles.rangeLabel}>within</span>
-          <input
-            type="number"
-            className={styles.rangeInput}
-            placeholder="any"
-            min="0"
-            step="1"
-            value={rangeVal}
-            onChange={e => onChange(rangeKey, e.target.value)}
-            disabled={!enabled}
-          />
-          <span className={styles.rangeUnit}>nm</span>
-        </div>
-      )}
+    <div className={styles.msgErr} role="alert">
+      Could not load {what}: {error}. <button onClick={retry}>Retry</button>
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Triggers section
-// ---------------------------------------------------------------------------
-function TriggersSection() {
-  const [prefs, setPrefs] = useState({})
+function Message({ msg }) {
+  return msg && <span className={msg.ok ? styles.msgOk : styles.msgErr} role={msg.ok ? 'status' : 'alert'}>{msg.text}</span>
+}
+
+const failed = (e, what = 'Not saved') => ({ ok: false, text: `${what}: ${e.message}` })
+
+// While a form holds unsaved edits, leaving the page asks first.
+function useUnsaved(unsaved, what) {
+  useEffect(() => unsaved ? askBeforeLeaving(`Discard the unsaved ${what}?`) : undefined, [unsaved, what])
+}
+
+// A range with its own Save button, there while the text differs from what is saved.
+function RangeField({ label, value, onSave, disabled }) {
+  const saved = value == null ? '' : String(value)
+  const [text, setText] = useState(saved)
+  const [msg, setMsg] = useState(null)
   const [saving, setSaving] = useState(false)
-  const pendingRef = useRef({})
+  useEffect(() => setText(saved), [saved])
+  const edited = text.trim() !== saved
+  useUnsaved(edited, 'range')
 
-  useEffect(() => {
-    fetch(`${API_BASE}/api/notify/prefs`)
-      .then(r => r.ok ? r.json() : {})
-      .then(setPrefs)
-      .catch(() => {})
-  }, [])
-
-  const handleChange = useCallback(async (key, value) => {
-    setPrefs(p => ({ ...p, [key]: value }))
+  const save = async event => {
+    event.preventDefault()
+    if (!edited || saving) return
+    const { value: range, error } = readLimit(text)
+    if (error) return setMsg({ ok: false, text: error })
     setSaving(true)
-    // Abort any in-flight write for this key so the latest value wins.
-    pendingRef.current[key]?.abort()
-    const controller = new AbortController()
-    pendingRef.current[key] = controller
     try {
-      await fetch(`${API_BASE}/api/notify/prefs`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, value }),
-        signal: controller.signal,
-      })
+      await onSave(range)
+      setMsg({ ok: true, text: 'Saved' })
     } catch (e) {
-      if (e.name === 'AbortError') return
+      setMsg(failed(e))
     } finally {
       setSaving(false)
     }
-  }, [])
+  }
 
   return (
-    <div className={styles.card}>
-      <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Notification triggers</span>
-        {saving && <span className={styles.saving}>Saving…</span>}
-      </div>
-      <p className={styles.hint}>
-        Leave range blank to notify regardless of distance.
-        Requires ntfy and/or email to be configured in <code>.env</code>.
-      </p>
-      <div className={styles.triggerList}>
-        <TriggerRow label="Emergency squawk (7700/7600/7500)" prefKey="notify_emergency"  rangeKey=""                        prefs={prefs} onChange={handleChange} />
-        <TriggerRow label="ACAS/TCAS resolution advisory"    prefKey="notify_acas"        rangeKey="acas_max_range_nm"        prefs={prefs} onChange={handleChange} />
-        <TriggerRow label="Military aircraft"                prefKey="notify_military"     rangeKey="military_max_range_nm"    prefs={prefs} onChange={handleChange} />
-        <TriggerRow label="Interesting aircraft"             prefKey="notify_interesting"  rangeKey="interesting_max_range_nm" prefs={prefs} onChange={handleChange} />
-      </div>
+    <form className={styles.rangeGroup} onSubmit={save}>
+      <span className={styles.rangeLabel}>within</span>
+      <input className={styles.rangeInput} inputMode="decimal" placeholder="any" aria-label={label}
+        value={text} disabled={disabled} aria-invalid={msg?.ok === false}
+        onChange={e => { setText(e.target.value); setMsg(null) }} />
+      <span className={styles.rangeUnit}>nm</span>
+      {edited && <button type="submit" data-kind="primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
+      <Message msg={msg} />
+    </form>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Alerts
+// ---------------------------------------------------------------------------
+const TRIGGERS = [
+  ['Emergency squawk (7700, 7600, 7500)', 'notify_emergency'],
+  ['ACAS advisory', 'notify_acas', 'acas_max_range_nm'],
+  ['Military aircraft', 'notify_military', 'military_max_range_nm'],
+  ['Interesting aircraft', 'notify_interesting', 'interesting_max_range_nm'],
+]
+
+function TriggerRow({ label, prefKey, rangeKey, prefs, save }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+  const enabled = prefs[prefKey] === 'true'
+
+  // The box shows what the server has, so a failed save leaves it as it was.
+  const toggle = async () => {
+    if (busy) return
+    setBusy(true); setMsg(null)
+    try {
+      await save(prefKey, enabled ? 'false' : 'true')
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={styles.triggerRow}>
+      <label>
+        <input type="checkbox" checked={enabled} aria-busy={busy} onChange={toggle} />
+        <span className={styles.toggleLabel}>{label}</span>
+        {busy ? <span className={styles.saving}>Saving…</span> : <Message msg={msg} />}
+      </label>
+      {rangeKey && <RangeField label={`${label}: range in nm`} value={prefs[rangeKey]} disabled={!enabled}
+        onSave={range => save(rangeKey, range == null ? '' : String(range))} />}
     </div>
+  )
+}
+
+const CHANNELS = { ntfy: 'ntfy', email: 'Email' }
+
+function Channels({ channels }) {
+  const [sending, setSending] = useState(false)
+  const [results, setResults] = useState([])
+  const any = channels.ntfy || channels.email
+
+  const test = async () => {
+    setSending(true); setResults([])
+    try {
+      const answer = await requestJson(`${API_BASE}/api/notify/test`, 'POST', {})
+      setResults(answer.results.map(({ channel, error }) => error
+        ? { ok: false, text: `${CHANNELS[channel]} test not sent: ${error}` }
+        : { ok: true, text: `${CHANNELS[channel]} test sent` }))
+    } catch (e) {
+      setResults([failed(e, 'Test not sent')])
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <>
+      <div className={styles.channels}>
+        {Object.entries(CHANNELS).map(([key, name]) => (
+          <span key={key}>{name} <span className={channels[key] ? styles.badge : styles.badgeDim}>
+            {channels[key] ? 'Set up' : 'Not set up'}</span></span>
+        ))}
+        {any && <button onClick={test} disabled={sending}>{sending ? 'Sending…' : 'Send test'}</button>}
+        {results.map(msg => <Message key={msg.text} msg={msg} />)}
+      </div>
+      {!any && (
+        <p className={styles.warning} role="status">
+          <strong>No alerts are sent.</strong> Neither ntfy nor email is set up. Set <code>NTFY_URL</code> or{' '}
+          <code>NOTIFY_EMAIL_TO</code> in the server’s <code>backend/.env</code>, or in <code>docker-compose.yml</code> with
+          Docker, then restart the dashboard.
+        </p>
+      )}
+    </>
+  )
+}
+
+function AlertsSection() {
+  const { data: prefs, setData, error, load } = useSettings('/api/notify/prefs')
+  const save = async (key, value) => {
+    await requestJson(`${API_BASE}/api/notify/prefs`, 'POST', { key, value })
+    setData(old => ({ ...old, [key]: value }))
+  }
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}><h2 className={styles.cardTitle}>Alerts</h2></div>
+      {!prefs ? <NotLoaded what="the alert settings" error={error} retry={load} /> : <>
+        <Channels channels={prefs.channels} />
+        <p className={styles.hint}>
+          With a range set, an aircraft that sends no position is not reported, except for an ACAS advisory.
+        </p>
+        <div className={styles.triggerList}>
+          {TRIGGERS.map(([label, prefKey, rangeKey]) => (
+            <TriggerRow key={prefKey} label={label} prefKey={prefKey} rangeKey={rangeKey} prefs={prefs} save={save} />
+          ))}
+        </div>
+      </>}
+    </section>
   )
 }
 
@@ -107,148 +204,96 @@ function TriggersSection() {
 // Watchlist section
 // ---------------------------------------------------------------------------
 function WatchlistSection() {
-  const { data: list, loading, reload: load } = useReloadableFetch(`${API_BASE}/api/notify/watchlist`, [])
+  const { data: list, error: loadError, load } = useSettings('/api/notify/watchlist')
   const [adding, setAdding]   = useState(false)
   const [newIcao, setNewIcao] = useState('')
   const [newRange, setNewRange] = useState('')
-  const [error, setError]     = useState(null)
+  const [msg, setMsg]         = useState(null)
+  const [removed, setRemoved] = useState(null)
+
+  const put = (icao, label, max_range_nm) =>
+    requestJson(`${API_BASE}/api/notify/watchlist/${icao}`, 'POST', { label, max_range_nm })
 
   const add = async () => {
-    const icao = newIcao.trim().toUpperCase()
-    if (!/^[0-9A-F]{6}$/.test(icao)) {
-      setError('Enter a valid 6-character hex ICAO')
-      return
-    }
-    setAdding(true); setError(null)
+    const icao = readIcao(newIcao), range = readLimit(newRange)
+    const error = icao.error ?? range.error
+      ?? (list.some(ac => ac.icao === icao.value) ? `${icao.value} is already on the watchlist` : null)
+    setMsg(error ? { ok: false, text: error } : null)
+    if (error) return
+    setAdding(true)
     try {
-      const r = await fetch(`${API_BASE}/api/notify/watchlist/${icao}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ max_range_nm: newRange ? parseFloat(newRange) : null }),
-      })
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      setNewIcao(''); setNewRange('')
-      load()
+      await put(icao.value, null, range.value)
+      setNewIcao(''); setNewRange(''); setRemoved(null)
+      await load()
     } catch (e) {
-      setError(String(e))
+      setMsg(failed(e, 'Not added'))
     } finally {
       setAdding(false)
     }
   }
 
-  const remove = async (icao) => {
-    await fetch(`${API_BASE}/api/notify/watchlist/${icao}`, { method: 'DELETE' })
-    load()
+  const remove = async ac => {
+    setMsg(null)
+    try {
+      await requestJson(`${API_BASE}/api/notify/watchlist/${ac.icao}`, 'DELETE')
+      setRemoved(ac)
+      await load()
+    } catch (e) {
+      setMsg(failed(e, `${ac.icao} not removed`))
+    }
   }
 
-  const updateRange = async (icao, label, max_range_nm) => {
-    await fetch(`${API_BASE}/api/notify/watchlist/${icao}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ label, max_range_nm: max_range_nm ? parseFloat(max_range_nm) : null }),
-    })
+  const undo = async () => {
+    try {
+      await put(removed.icao, removed.label, removed.max_range_nm)
+      setRemoved(null)
+      await load()
+    } catch (e) {
+      setMsg(failed(e, `${removed.icao} not put back`))
+    }
   }
 
   return (
-    <div className={styles.card}>
+    <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Watchlist</span>
-        <span className={styles.count}>{list.length}</span>
+        <h2 className={styles.cardTitle}>Watchlist</h2>
+        {list && <span className={styles.count}>{list.length}</span>}
       </div>
-      <p className={styles.hint}>
-        Individual aircraft to always notify on. Add ICAOs here or use the Watch button
-        in the aircraft detail panel. Leave range blank to notify at any distance.
-      </p>
+      <p className={styles.hint}>Alerts when any of these aircraft is seen.</p>
+      {!list || loadError ? <NotLoaded what="the watchlist" error={loadError} retry={load} /> : <>
+        <form className={styles.form} onSubmit={event => { event.preventDefault(); add() }}>
+          <label className={styles.field}>ICAO
+            <input className={styles.icaoInput} value={newIcao} maxLength={6} spellCheck={false}
+              onChange={e => { setNewIcao(e.target.value.toUpperCase()); setMsg(null) }} />
+          </label>
+          <label className={styles.field}>Range (nm)
+            <input className={styles.rangeInput} inputMode="decimal" placeholder="any" value={newRange}
+              onChange={e => { setNewRange(e.target.value); setMsg(null) }} />
+          </label>
+          <button type="submit" disabled={adding}>{adding ? 'Adding…' : 'Add'}</button>
+          <Message msg={msg} />
+          {removed && <span className={styles.undo} role="status">{removed.icao} removed.{' '}
+            <button type="button" onClick={undo}>Undo</button></span>}
+        </form>
 
-      <div className={styles.addRow}>
-        <input
-          className={styles.icaoInput}
-          placeholder="ICAO hex"
-          value={newIcao}
-          onChange={e => setNewIcao(e.target.value.toUpperCase().slice(0, 6))}
-          onKeyDown={e => e.key === 'Enter' && add()}
-          maxLength={6}
-          spellCheck={false}
-        />
-        <input
-          type="number"
-          className={styles.rangeInput}
-          placeholder="range (nm, blank=any)"
-          min="0"
-          step="1"
-          value={newRange}
-          onChange={e => setNewRange(e.target.value)}
-        />
-        <button className={styles.addBtn} onClick={add} disabled={adding}>
-          {adding ? 'Adding…' : 'Add'}
-        </button>
-        {error && <span className={styles.errorMsg}>{error}</span>}
-      </div>
-
-      {loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : list.length === 0 ? (
-        <div className={styles.empty}>No aircraft on the watchlist.</div>
-      ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>ICAO</th>
-              <th>Reg</th>
-              <th>Type</th>
-              <th>Operator</th>
-              <th>Country</th>
-              <th>Added</th>
-              <th>Range limit</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.map(ac => (
-              <WatchlistRow key={ac.icao} ac={ac} onRemove={remove} onUpdateRange={updateRange} />
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  )
-}
-
-function WatchlistRow({ ac, onRemove, onUpdateRange }) {
-  const [range, setRange] = useState(ac.max_range_nm != null ? String(ac.max_range_nm) : '')
-
-  const handleRangeBlur = () => {
-    const val = range.trim()
-    onUpdateRange(ac.icao, ac.label, val || null)
-  }
-
-  return (
-    <tr>
-      <td className={styles.icao}>{ac.icao}</td>
-      <td>{ac.registration ?? '—'}</td>
-      <td>{ac.type_code ?? '—'}</td>
-      <td className={styles.operator}>{ac.operator ?? '—'}</td>
-      <td>{ac.country ?? '—'}</td>
-      <td className={styles.muted}>{fmtTs(ac.added_ts)}</td>
-      <td>
-        <div className={styles.inlineRange}>
-          <input
-            type="number"
-            className={styles.rangeInputSm}
-            placeholder="any"
-            min="0"
-            step="1"
-            value={range}
-            onChange={e => setRange(e.target.value)}
-            onBlur={handleRangeBlur}
-          />
-          <span className={styles.rangeUnit}>nm</span>
-        </div>
-      </td>
-      <td>
-        <button className={styles.removeBtn} onClick={() => onRemove(ac.icao)}>Remove</button>
-      </td>
-    </tr>
+        {list.length === 0 ? (
+          <div className={styles.empty}>No aircraft on the watchlist.</div>
+        ) : (
+          <DataTable label="Watchlist" rows={list} rowKey={ac => ac.icao} columns={[
+            { key: 'icao', label: 'ICAO', value: ac => ac.icao, cell: ac => <span className={styles.icao}>{ac.icao}</span> },
+            { key: 'registration', label: 'Registration', value: ac => ac.registration },
+            { key: 'type', label: 'Type', value: ac => ac.type_code },
+            { key: 'operator', label: 'Operator', value: ac => ac.operator },
+            { key: 'country', label: 'Country', value: ac => ac.country },
+            { key: 'added', label: 'Added', value: ac => ac.added_ts, cell: ac => fmtDate(ac.added_ts) },
+            { key: 'range', label: 'Range limit', cell: ac => <RangeField label={`${ac.icao}: range in nm`} value={ac.max_range_nm}
+              onSave={async range => { await put(ac.icao, ac.label, range); await load() }} /> },
+            { key: 'remove', label: '', cell: ac =>
+              <button data-kind="danger" aria-label={`Remove ${ac.icao}`} onClick={() => remove(ac)}>Remove</button> },
+          ]} />
+        )}
+      </>}
+    </section>
   )
 }
 
@@ -256,56 +301,28 @@ function WatchlistRow({ ac, onRemove, onUpdateRange }) {
 // Backup section
 // ---------------------------------------------------------------------------
 function BackupSection() {
-  const [files, setFiles]     = useState(null)   // null = not yet loaded
-  const [loading, setLoading] = useState(true)
+  const { data: saved, error: loadError, load } = useSettings('/api/status/backup')
+  const [draft, setDraft]     = useState(null)   // { path, retain } while there are unsaved edits
   const [saving, setSaving]   = useState(false)
   const [running, setRunning] = useState(false)
   const [msg, setMsg]         = useState(null)
+  useUnsaved(!!draft, 'backup settings')
 
-  // Local edit state so user can type before saving
-  const [editPath, setEditPath]     = useState('')
-  const [editRetain, setEditRetain] = useState('')
-  const [dirty, setDirty]           = useState(false)
+  const form = draft ?? { path: saved?.path ?? '', retain: String(saved?.retain ?? '') }
+  const edit = change => { setDraft({ ...form, ...change }); setMsg(null) }
 
-  const loadPrefs = useCallback(() => {
-    fetch(`${API_BASE}/api/notify/prefs`)
-      .then(r => r.ok ? r.json() : {})
-      .then(p => {
-        setEditPath(p.backup_path ?? '')
-        setEditRetain(p.backup_retain ?? '7')
-        setLoading(false)
-      })
-      .catch(() => setLoading(false))
-  }, [])
-
-  const loadFiles = useCallback(() => {
-    fetch(`${API_BASE}/api/status/backup`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => setFiles(d?.files ?? []))
-      .catch(() => setFiles([]))
-  }, [])
-
-  useEffect(() => { loadPrefs(); loadFiles() }, [loadPrefs, loadFiles])
-
-  const save = async () => {
+  const save = async event => {
+    event.preventDefault()
+    const { value: retain, error } = readWhole(form.retain, 0)
+    if (error) return setMsg({ ok: false, text: `Backups to keep: ${error}` })
     setSaving(true); setMsg(null)
     try {
-      const [r1, r2] = await Promise.all([
-        fetch(`${API_BASE}/api/notify/prefs`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: 'backup_path', value: editPath.trim() }),
-        }),
-        fetch(`${API_BASE}/api/notify/prefs`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ key: 'backup_retain', value: editRetain.trim() || '7' }),
-        }),
-      ])
-      if (!r1.ok || !r2.ok) throw new Error(`Server error (${!r1.ok ? r1.status : r2.status})`)
-      setDirty(false)
-      setMsg({ ok: true, text: 'Settings saved.' })
-      loadFiles()
+      await requestJson(`${API_BASE}/api/notify/backup`, 'PUT', { path: form.path.trim(), retain })
+      const fresh = await load()
+      setDraft(null)
+      setMsg({ ok: true, text: fresh?.enabled === false ? 'Saved. Backups are off.' : 'Saved' })
     } catch (e) {
-      setMsg({ ok: false, text: String(e) })
+      setMsg(failed(e))
     } finally {
       setSaving(false)
     }
@@ -314,116 +331,86 @@ function BackupSection() {
   const runBackup = async () => {
     setRunning(true); setMsg(null)
     try {
-      const r = await fetch(`${API_BASE}/api/notify/backup`, { method: 'POST' })
-      const d = await r.json()
-      if (r.ok) {
-        setMsg({ ok: true, text: `Backup written: ${d.path}` })
-        loadFiles()
-      } else {
-        setMsg({ ok: false, text: d.detail ?? 'Backup failed' })
-      }
+      const { path } = await requestJson(`${API_BASE}/api/notify/backup`, 'POST')
+      setMsg({ ok: true, text: `Backup saved to ${path}` })
     } catch (e) {
-      setMsg({ ok: false, text: String(e) })
+      setMsg(failed(e, 'Backup failed'))
     } finally {
+      await load()
       setRunning(false)
     }
   }
 
-  if (loading) return null
-
-  const hasPath = editPath.trim().length > 0
+  const failure = saved?.last_error
+  const newest = saved?.files.length ? Math.max(...saved.files.map(f => f.ts)) : null
 
   return (
-    <div className={styles.card}>
+    <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Database backup</span>
-        {hasPath
-          ? <span className={styles.badge}>Enabled</span>
-          : <span className={styles.badgeDim}>Disabled</span>}
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
-          {dirty && (
-            <button className={styles.saveBtn} onClick={save} disabled={saving}>
-              {saving ? 'Saving…' : 'Save'}
+        <h2 className={styles.cardTitle}>Database backup</h2>
+        {saved && <span className={saved.enabled ? styles.badge : styles.badgeDim}>{saved.enabled ? 'On' : 'Off'}</span>}
+        {draft && <span className={styles.unsaved}>Unsaved changes</span>}
+      </div>
+      {!saved || loadError ? <NotLoaded what="the backup settings" error={loadError} retry={load} /> : <>
+        <p className={styles.hint}>
+          Backs up every night at midnight, server time. Leave the folder blank to turn off. 0 backups to keep means all.
+        </p>
+        <form className={styles.form} onSubmit={save}>
+          <label className={styles.field}>Backup folder on the server
+            <input className={styles.pathInput} placeholder="/mnt/usb/adsb-backups" spellCheck={false}
+              value={form.path} onChange={e => edit({ path: e.target.value })} />
+          </label>
+          <label className={styles.field}>Backups to keep
+            <input className={styles.rangeInput} inputMode="numeric"
+              value={form.retain} onChange={e => edit({ retain: e.target.value })} />
+          </label>
+          <button type="submit" data-kind="primary" disabled={saving || !draft}>{saving ? 'Saving…' : 'Save'}</button>
+          {saved.enabled && (
+            <button type="button" onClick={runBackup} disabled={running || !!draft}>
+              {running ? 'Backing up…' : 'Back up now'}
             </button>
           )}
-          {hasPath && (
-            <button className={styles.backupBtn} onClick={runBackup} disabled={running || dirty}>
-              {running ? 'Running…' : 'Backup now'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <p className={styles.hint}>
-        Set a backup directory to enable nightly backups at midnight. Leave blank to disable.
-        Overrides <code>BACKUP_PATH</code> in <code>.env</code>.
-      </p>
-
-      <div className={styles.backupForm}>
-        <div className={styles.backupField}>
-          <label className={styles.fieldLabel}>Backup directory</label>
-          <input
-            className={styles.pathInput}
-            placeholder="/path/to/backup/dir"
-            value={editPath}
-            onChange={e => { setEditPath(e.target.value); setDirty(true); setMsg(null) }}
-          />
-        </div>
-        <div className={styles.backupField}>
-          <label className={styles.fieldLabel}>Retain (days)</label>
-          <input
-            type="number"
-            className={styles.rangeInput}
-            min="1"
-            step="1"
-            value={editRetain}
-            onChange={e => { setEditRetain(e.target.value); setDirty(true); setMsg(null) }}
-          />
-        </div>
-      </div>
-
-      {msg && (
-        <div className={msg.ok ? styles.msgOk : styles.msgErr}>{msg.text}</div>
-      )}
-
-      {hasPath && files !== null && (
-        files.length === 0 ? (
-          <div className={styles.empty}>No backups yet — first runs at midnight or click Backup now.</div>
+        </form>
+        <Message msg={msg} />
+        {saved.enabled && failure && msg?.ok !== false && (
+          <p className={styles.msgErr} role="alert">
+            Last backup failed, {fmtDateTime(failure.ts)}: {failure.reason}.{newest && ` Last good backup: ${fmtDateTime(newest)}.`}
+          </p>
+        )}
+        {saved.enabled && !failure && newest && <p className={styles.hint}>Last backup: {fmtDateTime(newest)}</p>}
+        {saved.enabled && (saved.files.length === 0 ? (
+          <div className={styles.empty}>No backups yet.</div>
         ) : (
-          <table className={styles.table}>
-            <thead><tr><th>File</th><th className={styles.num}>Size</th></tr></thead>
-            <tbody>
-              {files.map(f => (
-                <tr key={f.name}>
-                  <td>{f.name}</td>
-                  <td className={styles.num}>{fmtBytes(f.size_bytes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )
-      )}
-    </div>
+          <DataTable label="Backups" rows={saved.files} rowKey={f => f.name} columns={[
+            { key: 'name', label: 'File', value: f => f.name },
+            { key: 'size', label: 'Size', num: true, value: f => f.size_bytes, cell: f => fmtBytes(f.size_bytes) },
+          ]} />
+        ))}
+      </>}
+    </section>
   )
 }
 
 // ---------------------------------------------------------------------------
-// Maintenance
+// Merge split visits
 // ---------------------------------------------------------------------------
-function MaintenanceSection() {
-  const [gapMins, setGapMins] = useState(10)
+function MergeSection() {
+  const [gap, setGap] = useState('10')
   const [running, setRunning] = useState(false)
-  const [result, setResult] = useState(null)  // null | { merged, max_gap_mins } | 'error'
+  const [msg, setMsg] = useState(null)
 
   const run = async () => {
+    const { value: minutes, error } = readWhole(gap, 1, 60)
+    setMsg(error ? { ok: false, text: error } : null)
+    if (error || !await confirmAction({
+      title: `Merge visits less than ${minutes} minutes apart?`, text: 'This cannot be undone.', action: 'Merge visits',
+    })) return
     setRunning(true)
-    setResult(null)
     try {
-      const r = await fetch(`${API_BASE}/api/history/visits/cleanup?max_gap_mins=${gapMins}`, { method: 'POST' })
-      if (!r.ok) throw new Error()
-      setResult(await r.json())
-    } catch {
-      setResult('error')
+      const { merged } = await requestJson(`${API_BASE}/api/history/visits/cleanup?max_gap_mins=${minutes}`, 'POST')
+      setMsg({ ok: true, text: merged ? `${merged.toLocaleString()} visit${merged === 1 ? '' : 's'} merged` : 'No visits to merge' })
+    } catch (e) {
+      setMsg(failed(e, 'Merge failed'))
     } finally {
       setRunning(false)
     }
@@ -431,32 +418,17 @@ function MaintenanceSection() {
 
   return (
     <section className={styles.card}>
-      <h2 className={styles.cardTitle}>Maintenance</h2>
+      <div className={styles.cardHeader}><h2 className={styles.cardTitle}>Merge split visits</h2></div>
       <p className={styles.hint}>
-        Merge visit records that were split by a backend restart or brief signal loss.
-        Visits for the same aircraft with a gap smaller than the threshold and matching
-        (or absent) callsigns are joined into a single record.
+        Joins visits by the same aircraft when the gap between them is short and their callsigns match or one has none.
       </p>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
-        <label className={styles.rangeLabel} style={{ minWidth: 'unset' }}>Max gap</label>
-        <input
-          type="number"
-          className={styles.rangeInput}
-          value={gapMins}
-          min={1} max={60}
-          onChange={e => setGapMins(Number(e.target.value))}
-          style={{ width: '4rem' }}
-        />
-        <span className={styles.rangeLabel}>minutes</span>
-        <button className={styles.saveBtn} onClick={run} disabled={running}>
-          {running ? 'Running…' : 'Merge short visits'}
-        </button>
-        {result === 'error' && <span style={{ color: '#f85149', fontSize: '0.82rem' }}>Failed</span>}
-        {result && result !== 'error' && (
-          <span style={{ color: result.merged > 0 ? '#3fb950' : '#8b949e', fontSize: '0.82rem' }}>
-            {result.merged > 0 ? `${result.merged} visit${result.merged !== 1 ? 's' : ''} merged` : 'Nothing to merge'}
-          </span>
-        )}
+      <div className={styles.form}>
+        <label className={styles.field}>Longest gap (minutes)
+          <input className={styles.rangeInput} inputMode="numeric" value={gap}
+            onChange={e => { setGap(e.target.value); setMsg(null) }} />
+        </label>
+        <button onClick={run} disabled={running}>{running ? 'Merging…' : 'Merge visits'}</button>
+        <Message msg={msg} />
       </div>
     </section>
   )
@@ -466,7 +438,7 @@ function MaintenanceSection() {
 // Cast section
 // ---------------------------------------------------------------------------
 const MATCH_TYPE_LABELS = {
-  icao:        'Specific ICAO',
+  icao:        'One aircraft (ICAO)',
   military:    'Military aircraft',
   watchlist:   'Watchlist aircraft',
   interesting: 'Interesting aircraft',
@@ -475,306 +447,355 @@ const MATCH_TYPE_LABELS = {
 }
 const MATCH_TYPES = Object.keys(MATCH_TYPE_LABELS)
 
-function CastRulesManager({ inputSt, selectSt }) {
-  const [rules,     setRules]     = useState([])
-  const [newRule,   setNewRule]   = useState({ match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' })
+const NEW_RULE = { match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' }
+
+function CastRules({ onRules }) {
+  const { data, error: loadError, load: loadRules } = useSettings('/api/cast/rules')
+  const rules = data?.rules
+  useEffect(() => { if (rules) onRules(rules) }, [rules, onRules])
+  const [newRule,   setNewRule]   = useState(NEW_RULE)
   const [addingRule, setAddingRule] = useState(false)
-  const [rulesErr,  setRulesErr]  = useState(null)
-
-  const loadRules = useCallback(() => {
-    fetch(`${API_BASE}/api/cast/rules`)
-      .then(r => r.ok ? r.json() : { rules: [] })
-      .then(d => setRules(d.rules || []))
-      .catch(() => {})
-  }, [])
-
-  useEffect(loadRules, [loadRules])
+  const [msg,       setMsg]       = useState(null)
+  const [removed,   setRemoved]   = useState(null)
 
   const addRule = async () => {
-    setAddingRule(true); setRulesErr(null)
+    const icao = newRule.match_type === 'icao' ? readIcao(newRule.match_value) : { value: null }
+    const range = readLimit(newRule.max_range_nm), altitude = readLimit(newRule.max_altitude_ft, 'height')
+    const error = icao.error ?? range.error ?? altitude.error
+    setMsg(error ? { ok: false, text: error } : null)
+    if (error) return
+    setAddingRule(true)
     try {
-      const r = await fetch(`${API_BASE}/api/cast/rules`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          match_type:      newRule.match_type,
-          match_value:     newRule.match_type === 'icao' ? newRule.match_value.trim().toUpperCase() : null,
-          max_range_nm:    newRule.max_range_nm    ? parseFloat(newRule.max_range_nm)    : null,
-          max_altitude_ft: newRule.max_altitude_ft ? parseInt(newRule.max_altitude_ft)   : null,
-        }),
+      await requestJson(`${API_BASE}/api/cast/rules`, 'POST', {
+        match_type: newRule.match_type, match_value: icao.value,
+        max_range_nm: range.value, max_altitude_ft: altitude.value,
       })
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}))
-        setRulesErr(d.detail || `Error ${r.status}`)
-      } else {
-        setNewRule({ match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' })
-        loadRules()
-      }
+      setNewRule(NEW_RULE); setRemoved(null)
+      await loadRules()
     } catch (e) {
-      setRulesErr(String(e))
+      setMsg(failed(e, 'Not added'))
     } finally {
       setAddingRule(false)
     }
   }
 
-  const toggleRule = async (rule) => {
-    await fetch(`${API_BASE}/api/cast/rules/${rule.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...rule, enabled: !rule.enabled }),
-    })
-    loadRules()
+  const change = async (rule, what, action) => {
+    setMsg(null)
+    try {
+      await action()
+      await loadRules()
+    } catch (e) {
+      setMsg(failed(e, what))
+    }
   }
 
-  const deleteRule = async (id) => {
-    await fetch(`${API_BASE}/api/cast/rules/${id}`, { method: 'DELETE' })
-    loadRules()
-  }
+  const toggleRule = rule => change(rule, 'Not saved', () =>
+    requestJson(`${API_BASE}/api/cast/rules/${rule.id}`, 'PUT', { ...rule, enabled: !rule.enabled }))
 
+  const deleteRule = rule => change(rule, 'Not removed', async () => {
+    await requestJson(`${API_BASE}/api/cast/rules/${rule.id}`, 'DELETE')
+    setRemoved(rule)
+  })
+
+  const undo = () => change(removed, 'Not put back', async () => {
+    const { id } = await requestJson(`${API_BASE}/api/cast/rules`, 'POST', removed)
+    setRemoved(null)
+    // A new rule starts switched on.
+    if (!removed.enabled) await requestJson(`${API_BASE}/api/cast/rules/${id}`, 'PUT', { ...removed, enabled: false })
+  })
+
+  if (!rules || loadError) return <NotLoaded what="the Chromecast rules" error={loadError} retry={loadRules} />
+
+  const edit = change => { setNewRule(rule => ({ ...rule, ...change })); setMsg(null) }
   return (
     <>
-      <div className={styles.cardHeader}
-        style={{ borderTop: '1px solid #21262d', paddingTop: '0.75rem', marginTop: '0.25rem' }}>
-        <span className={styles.cardTitle}>Cast rules</span>
+      <div className={styles.subHeader}>
+        <h3 className={styles.cardTitle}>Show on Chromecast when</h3>
         <span className={styles.count}>{rules.length}</span>
       </div>
-      <p className={styles.hint}>
-        Aircraft matching any enabled rule will trigger a cast. Leave range blank to match at any distance.
-      </p>
 
-      <div className={styles.addRow}>
-        <select style={selectSt}
-          value={newRule.match_type}
-          onChange={e => setNewRule(r => ({ ...r, match_type: e.target.value, match_value: '' }))}
-        >
-          {MATCH_TYPES.map(t => <option key={t} value={t}>{MATCH_TYPE_LABELS[t]}</option>)}
-        </select>
+      <form className={styles.form} onSubmit={event => { event.preventDefault(); addRule() }}>
+        <label className={styles.field}>Aircraft
+          <select value={newRule.match_type} onChange={e => edit({ match_type: e.target.value, match_value: '' })}>
+            {MATCH_TYPES.map(t => <option key={t} value={t}>{MATCH_TYPE_LABELS[t]}</option>)}
+          </select>
+        </label>
         {newRule.match_type === 'icao' && (
-          <input className={styles.icaoInput}
-            placeholder="ICAO hex"
-            value={newRule.match_value}
-            onChange={e => setNewRule(r => ({ ...r, match_value: e.target.value.toUpperCase().slice(0, 6) }))}
-            maxLength={6} spellCheck={false}
-          />
+          <label className={styles.field}>ICAO
+            <input className={styles.icaoInput} value={newRule.match_value} maxLength={6} spellCheck={false}
+              onChange={e => edit({ match_value: e.target.value.toUpperCase() })} />
+          </label>
         )}
-        <input type="number" className={styles.rangeInput}
-          placeholder="range (nm)" min={0} step={1}
-          value={newRule.max_range_nm}
-          onChange={e => setNewRule(r => ({ ...r, max_range_nm: e.target.value }))}
-        />
-        <span className={styles.rangeUnit}>nm</span>
-        <input type="number" className={styles.rangeInput}
-          placeholder="max alt (ft)" min={0} step={500}
-          value={newRule.max_altitude_ft}
-          onChange={e => setNewRule(r => ({ ...r, max_altitude_ft: e.target.value }))}
-        />
-        <span className={styles.rangeUnit}>ft</span>
-        <button className={styles.addBtn} onClick={addRule} disabled={addingRule}>
-          {addingRule ? 'Adding…' : 'Add rule'}
-        </button>
-        {rulesErr && <span className={styles.errorMsg}>{rulesErr}</span>}
-      </div>
+        <label className={styles.field}>Within (nm)
+          <input inputMode="decimal" className={styles.rangeInput} placeholder="any" value={newRule.max_range_nm}
+            onChange={e => edit({ max_range_nm: e.target.value })} />
+        </label>
+        <label className={styles.field}>Below (ft)
+          <input inputMode="numeric" className={styles.rangeInput} placeholder="any" value={newRule.max_altitude_ft}
+            onChange={e => edit({ max_altitude_ft: e.target.value })} />
+        </label>
+        <button type="submit" disabled={addingRule}>{addingRule ? 'Adding…' : 'Add rule'}</button>
+        <Message msg={msg} />
+        {removed && <span className={styles.undo} role="status">Rule removed. <button type="button" onClick={undo}>Undo</button></span>}
+      </form>
 
-      {rules.length === 0 ? (
-        <div className={styles.empty}>No cast rules configured.</div>
-      ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Match</th>
-              <th>Value</th>
-              <th className={styles.num}>Max range</th>
-              <th className={styles.num}>Max alt</th>
-              <th>On</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rules.map(rule => (
-              <tr key={rule.id}>
-                <td>{MATCH_TYPE_LABELS[rule.match_type] ?? rule.match_type}</td>
-                <td className={styles.icao}>{rule.match_value || '—'}</td>
-                <td className={styles.num}>{rule.max_range_nm != null ? `${rule.max_range_nm} nm` : 'any'}</td>
-                <td className={styles.num}>{rule.max_altitude_ft != null ? `${rule.max_altitude_ft.toLocaleString()} ft` : 'any'}</td>
-                <td>
-                  <label className={styles.toggle}>
-                    <input type="checkbox" checked={!!rule.enabled} onChange={() => toggleRule(rule)} />
-                  </label>
-                </td>
-                <td>
-                  <button className={styles.removeBtn} onClick={() => deleteRule(rule.id)}>Remove</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {rules.length === 0 ? <div className={styles.empty}>No rules yet.</div> : (
+        <DataTable label="Chromecast rules" rows={rules} rowKey={rule => rule.id} columns={[
+          { key: 'match', label: 'Aircraft', cell: rule => MATCH_TYPE_LABELS[rule.match_type] ?? rule.match_type },
+          { key: 'icao', label: 'ICAO', cell: rule => rule.match_value || '—' },
+          { key: 'range', label: 'Within', num: true, cell: rule => rule.max_range_nm != null ? `${rule.max_range_nm} nm` : 'any' },
+          { key: 'altitude', label: 'Below', num: true, cell: rule => rule.max_altitude_ft != null ? `${rule.max_altitude_ft.toLocaleString()} ft` : 'any' },
+          { key: 'on', label: 'On', cell: rule => <label><input type="checkbox" checked={!!rule.enabled} aria-label="Rule on" onChange={() => toggleRule(rule)} /></label> },
+          { key: 'remove', label: '', cell: rule => <button data-kind="danger" onClick={() => deleteRule(rule)}>Remove</button> },
+        ]} />
       )}
     </>
   )
 }
 
+// This page's own address, unless only this computer can use it.
+const HERE = /^(localhost|127\.|\[::1\])/.test(window.location.hostname) ? null : window.location.origin
+
 function CastSection() {
-  const [cfg, setCfg] = useState({
-    device_name: '', lan_url: '', display_seconds: 30,
-    cooldown_minutes: 30, active_hours_start: '', active_hours_end: '',
-  })
-  const [devices,   setDevices]   = useState([])
+  const { data: saved, setData: setSaved, error: loadError, load } = useSettings('/api/cast/config')
+  const [draft, setDraft] = useState(null)   // unsaved edits
+  useUnsaved(!!draft, 'Chromecast settings')
+  const cfg = { ...saved, ...draft }
+  const setCfg = change => { setDraft(old => change({ ...saved, ...old })); setCfgMsg(null) }
+  const [devices,   setDevices]   = useState(null)   // null until looked for
   const [scanning,  setScanning]  = useState(false)
   const [cfgSaving, setCfgSaving] = useState(false)
   const [cfgMsg,    setCfgMsg]    = useState(null)
-
-  useEffect(() => {
-    fetch(`${API_BASE}/api/cast/config`)
-      .then(r => r.ok ? r.json() : {})
-      .then(d => setCfg(c => ({ ...c, ...d })))
-      .catch(() => {})
-  }, [])
+  const [testing,   setTesting]   = useState(false)
+  const [rules,     setRules]     = useState(null)
 
   const scan = async () => {
-    setScanning(true)
+    setScanning(true); setCfgMsg(null)
     try {
-      const r = await fetch(`${API_BASE}/api/cast/devices`)
-      const d = r.ok ? await r.json() : { devices: [] }
-      setDevices(d.devices || [])
+      setDevices((await requestJson(`${API_BASE}/api/cast/devices`)).devices ?? [])
+    } catch (e) {
+      setCfgMsg(failed(e, 'Could not look for devices'))
     } finally {
       setScanning(false)
     }
   }
 
-  const saveConfig = async () => {
+  const test = async () => {
+    setTesting(true); setCfgMsg(null)
+    try {
+      const { device } = await requestJson(`${API_BASE}/api/cast/test`, 'POST')
+      setCfgMsg({ ok: true, text: `Test picture shown on ${device}` })
+    } catch (e) {
+      setCfgMsg(failed(e, 'Test not shown'))
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const saveConfig = async event => {
+    event.preventDefault()
+    const seconds = readWhole(cfg.display_seconds, 5), minutes = readWhole(cfg.cooldown_minutes, 1)
+    if (seconds.error) return setCfgMsg({ ok: false, text: `Show each aircraft for: ${seconds.error}` })
+    if (minutes.error) return setCfgMsg({ ok: false, text: `Show it again after: ${minutes.error}` })
     setCfgSaving(true); setCfgMsg(null)
     try {
-      const r = await fetch(`${API_BASE}/api/cast/config`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...cfg,
-          display_seconds:  Number(cfg.display_seconds),
-          cooldown_minutes: Number(cfg.cooldown_minutes),
-        }),
-      })
-      if (!r.ok) {
-        const d = await r.json().catch(() => ({}))
-        setCfgMsg({ ok: false, text: d.detail || `Error ${r.status}` })
-      } else {
-        setCfgMsg({ ok: true, text: 'Saved' })
-        setTimeout(() => setCfgMsg(null), 2000)
-      }
+      const next = { ...cfg, display_seconds: seconds.value, cooldown_minutes: minutes.value }
+      await requestJson(`${API_BASE}/api/cast/config`, 'PUT', next)
+      setSaved(next)
+      setDraft(null)
+      setCfgMsg({ ok: true, text: 'Saved' })
     } catch (e) {
-      setCfgMsg({ ok: false, text: String(e) })
+      setCfgMsg(failed(e))
     } finally {
       setCfgSaving(false)
     }
   }
 
-  const inputSt  = { background: '#0b0c10', border: '1px solid #30363d', borderRadius: 6, color: '#c9d1d9', fontSize: '0.82rem', padding: '0.35rem 0.6rem' }
-  const selectSt = { ...inputSt, cursor: 'pointer' }
+  // Why nothing is shown with the saved settings, or null if it can be.
+  const off = !saved || !rules ? undefined
+    : !saved.device_name ? 'no device chosen'
+    : !saved.lan_url ? 'no dashboard address'
+    : !rules.some(rule => rule.enabled) ? 'no rule switched on' : null
+
+  const field = name => ({ value: cfg[name] ?? '', onChange: e => setCfg(c => ({ ...c, [name]: e.target.value })) })
 
   return (
-    <div className={styles.card}>
+    <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Chromecast display</span>
-        {cfgSaving && <span className={styles.saving}>Saving…</span>}
+        <h2 className={styles.cardTitle}>Chromecast</h2>
+        {off !== undefined && <span className={off ? styles.badgeDim : styles.badge}>{off ? `Off: ${off}` : 'On'}</span>}
+        {draft && <span className={styles.unsaved}>Unsaved changes</span>}
       </div>
-      <p className={styles.hint}>
-        Cast an aircraft photo and details to a Chromecast when a rule matches.
-        The backend must be reachable by the Chromecast at the LAN URL configured below.
-      </p>
+      <p className={styles.hint}>Shows the photo and details of matching aircraft on a TV.</p>
 
-      {/* Config fields */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1rem' }}>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.fieldLabel} style={{ minWidth: 120 }}>Device</label>
-          {devices.length > 0 ? (
-            <select style={{ ...selectSt, minWidth: 200 }}
-              value={cfg.device_name}
-              onChange={e => setCfg(c => ({ ...c, device_name: e.target.value }))}
-            >
-              <option value="">— select device —</option>
-              {devices.map(d => <option key={d} value={d}>{d}</option>)}
-            </select>
-          ) : (
-            <input style={{ ...inputSt, minWidth: 200 }}
-              placeholder="e.g. Living Room TV"
-              value={cfg.device_name}
-              onChange={e => setCfg(c => ({ ...c, device_name: e.target.value }))}
-            />
-          )}
-          <button className={styles.addBtn} onClick={scan} disabled={scanning}>
-            {scanning ? 'Scanning…' : 'Scan LAN'}
-          </button>
-          {devices.length > 0 && (
-            <span className={styles.saving}>{devices.length} device{devices.length !== 1 ? 's' : ''} found</span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.fieldLabel} style={{ minWidth: 120 }}>Backend LAN URL</label>
-          <input style={{ ...inputSt, minWidth: 260 }}
-            placeholder="http://192.168.1.x:8000"
-            value={cfg.lan_url}
-            onChange={e => setCfg(c => ({ ...c, lan_url: e.target.value }))}
-          />
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label className={styles.rangeLabel}>Display for</label>
-            <input type="number" className={styles.rangeInput} min={5} step={5}
-              value={cfg.display_seconds}
-              onChange={e => setCfg(c => ({ ...c, display_seconds: e.target.value }))}
-            />
-            <span className={styles.rangeUnit}>seconds</span>
+      {!saved ? <NotLoaded what="the Chromecast settings" error={loadError} retry={load} /> : (
+        <form className={styles.form} onSubmit={saveConfig}>
+          <label className={styles.field}>Device
+            {devices?.length ? (
+              <select {...field('device_name')}>
+                <option value="">Choose a device</option>
+                {cfg.device_name && !devices.includes(cfg.device_name) && <option>{cfg.device_name}</option>}
+                {devices.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            ) : <input placeholder="Living Room TV" {...field('device_name')} />}
+          </label>
+          <button type="button" onClick={scan} disabled={scanning}>{scanning ? 'Looking…' : 'Find devices'}</button>
+          {devices && !scanning && <span className={styles.saving} role="status">{devices.length
+            ? `${devices.length} device${devices.length === 1 ? '' : 's'} found` : 'No devices found'}</span>}
+          <div className={styles.wideField}>
+            <label htmlFor="cast-address">Dashboard address</label>
+            <input id="cast-address" className={styles.pathInput} inputMode="url" spellCheck={false} {...field('lan_url')} />
+            <small>The Chromecast must be able to reach it, so localhost will not work.</small>
+            {!cfg.lan_url && HERE && <button type="button" data-kind="text" onClick={() => setCfg(c => ({ ...c, lan_url: HERE }))}>Use {HERE}</button>}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label className={styles.rangeLabel}>Cooldown</label>
-            <input type="number" className={styles.rangeInput} min={1} step={1}
-              value={cfg.cooldown_minutes}
-              onChange={e => setCfg(c => ({ ...c, cooldown_minutes: e.target.value }))}
-            />
-            <span className={styles.rangeUnit}>min / aircraft</span>
+          <label className={styles.field}>Show each aircraft for (seconds)
+            <input inputMode="numeric" className={styles.rangeInput} {...field('display_seconds')} />
+          </label>
+          <label className={styles.field}>Show it again after (minutes)
+            <input inputMode="numeric" className={styles.rangeInput} {...field('cooldown_minutes')} />
+          </label>
+          <label className={styles.field}>From
+            <input type="time" {...field('active_hours_start')} />
+          </label>
+          <label className={styles.field}>Until
+            <input type="time" {...field('active_hours_end')} />
+          </label>
+          <span className={styles.saving}>Blank: always</span>
+          <div className={styles.formEnd}>
+            <button type="submit" data-kind="primary" disabled={cfgSaving || !draft}>{cfgSaving ? 'Saving…' : 'Save'}</button>
+            <button type="button" onClick={test} disabled={testing || !!draft || !saved.device_name || !saved.lan_url}>
+              {testing ? 'Sending…' : 'Send test'}</button>
+            <Message msg={cfgMsg} />
           </div>
-        </div>
+        </form>
+      )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.rangeLabel} style={{ minWidth: 120 }}>Active hours</label>
-          <input type="time" style={{ ...inputSt, width: 110 }}
-            value={cfg.active_hours_start}
-            onChange={e => setCfg(c => ({ ...c, active_hours_start: e.target.value }))}
-          />
-          <span className={styles.rangeUnit}>to</span>
-          <input type="time" style={{ ...inputSt, width: 110 }}
-            value={cfg.active_hours_end}
-            onChange={e => setCfg(c => ({ ...c, active_hours_end: e.target.value }))}
-          />
-          <span className={styles.rangeUnit}>(blank = always active)</span>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button className={styles.saveBtn} onClick={saveConfig} disabled={cfgSaving}>
-            Save settings
-          </button>
-          {cfgMsg && <span className={cfgMsg.ok ? styles.msgOk : styles.msgErr}>{cfgMsg.text}</span>}
-        </div>
-      </div>
-
-      <CastRulesManager inputSt={inputSt} selectSt={selectSt} />
-    </div>
+      <CastRules onRules={setRules} />
+    </section>
   )
 }
 
 // ---------------------------------------------------------------------------
 // Page root
 // ---------------------------------------------------------------------------
-export default function SettingsPage() {
+// ---------------------------------------------------------------------------
+// Aircraft location
+// ---------------------------------------------------------------------------
+function LocationSection({ onChange }) {
+  const { data: mode, setData, error, load } = useSettings('/api/localise/mode')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+
+  const toggle = async () => {
+    if (busy) return
+    setBusy(true); setMsg(null)
+    try {
+      const saved = await requestJson(`${API_BASE}/api/localise/mode`, 'PUT', { enabled: !mode.enabled })
+      setData(saved)
+      onChange(saved.enabled)
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}><h2 className={styles.cardTitle}>Aircraft location</h2></div>
+      <p className={styles.hint}>
+        Estimates where aircraft without ADS-B are, from their replies to radars. Uses more processor time.
+        The results are under Radar, Located aircraft.
+      </p>
+      {!mode ? <NotLoaded what="the aircraft location setting" error={error} retry={load} /> : <>
+        <div className={styles.triggerRow}>
+          <label>
+            <input type="checkbox" checked={mode.enabled} aria-busy={busy} onChange={toggle} />
+            <span className={styles.toggleLabel}>Locate aircraft without ADS-B</span>
+          </label>
+          <Message msg={msg} />
+        </div>
+        {mode.enabled && mode.reason && <p className={styles.hint} role="status">{describeUnavailable(mode.reason)}</p>}
+      </>}
+    </section>
+  )
+}
+
+// Corrections closer than this change no picture of the past enough to ask about.
+const MOVE_NM = 1
+
+function ReceiverSection({ onChange }) {
+  const { data: saved, setData, error, load } = useSettings('/api/receiver-location')
+  const [draft, setDraft] = useState(null)   // the text while it differs from what is saved
+  const [saving, setSaving] = useState(false)
+  const [msg, setMsg] = useState(null)
+  useUnsaved(draft != null, 'receiver location')
+
+  const placed = saved?.lat != null && saved?.lon != null
+  const text = placed ? `${saved.lat}, ${saved.lon}` : ''
+
+  const save = async event => {
+    event.preventDefault()
+    if (saving || draft == null) return
+    const place = parsePosition(draft)
+    if (!place) return setMsg({ ok: false, text: 'Enter a latitude and longitude, such as 52.3316, 4.7178' })
+    const moved = placed ? haversineNm(saved.lat, saved.lon, place.lat, place.lon) : 0
+    if (moved > MOVE_NM && !await confirmAction({
+      title: `Move the receiver ${moved < 10 ? moved.toFixed(1) : Math.round(moved).toLocaleString()} nm?`,
+      text: 'Past flights are stored by range and bearing, so Coverage, Traffic flow and replays will draw them '
+        + 'around the new place. Radars already found and pins are kept.\n\nTo undo this, enter the old location again.',
+      action: 'Move receiver',
+    })) return
+    setSaving(true); setMsg(null)
+    try {
+      const fresh = await requestJson(`${API_BASE}/api/receiver-location`, 'PUT', place)
+      setData(fresh)
+      setDraft(null)
+      onChange([fresh.lat, fresh.lon])
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className={styles.card}>
+      <div className={styles.cardHeader}>
+        <h2 className={styles.cardTitle}>Receiver location</h2>
+        {saved && !placed && <span className={styles.badgeDim}>Not set</span>}
+        {draft != null && <span className={styles.unsaved}>Unsaved changes</span>}
+      </div>
+      <p className={styles.hint}>
+        Where your antenna is. Range, bearing, Sky, Coverage and radars are worked out from it.
+      </p>
+      {!saved ? <NotLoaded what="the receiver location" error={error} retry={load} /> : (
+        <form className={styles.form} onSubmit={save}>
+          <label className={styles.field}>Latitude, longitude
+            <input className={styles.placeInput} placeholder="52.3316, 4.7178" spellCheck={false}
+              value={draft ?? text} disabled={saving} aria-invalid={msg?.ok === false}
+              onChange={e => { setDraft(e.target.value === text ? null : e.target.value); setMsg(null) }} />
+          </label>
+          <button type="submit" data-kind="primary" disabled={saving || draft == null}>{saving ? 'Saving…' : 'Save'}</button>
+          <Message msg={msg} />
+        </form>
+      )}
+    </section>
+  )
+}
+
+export default function SettingsPage({ onLocalise, onReceiver }) {
   return (
     <main className={styles.main}>
-      <TriggersSection />
+      <ReceiverSection onChange={onReceiver} />
+      <AlertsSection />
       <WatchlistSection />
       <CastSection />
+      <LocationSection onChange={onLocalise} />
       <BackupSection />
-      <MaintenanceSection />
+      <MergeSection />
     </main>
   )
 }

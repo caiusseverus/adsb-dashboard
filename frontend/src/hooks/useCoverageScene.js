@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as THREE from 'three'
-import { coverageOutline, coverageViewCamera, nearestCoveragePoint, setCoveragePreset } from '../utils/coverageScene'
-import { isMlatPosition } from '../utils/coverageFilters'
+import { coverageOutline, coverageViewCamera, nearestCoverageLine, nearestCoveragePoint, setCoveragePreset } from '../utils/coverageScene'
+import { callsignAt, pathLine } from '../utils/coverageTracks'
+import { isMlatPosition } from '../utils/category'
 import { formatSignalDbfs } from '../utils/signal'
 
-function describePoint(selection, aircraft) {
+// selection is { icao } for a live aircraft, with { place, name, type } as well for a recorded position.
+function describe(selection, aircraft) {
   if (!selection) return ''
-  const { icao, point } = selection
+  const { icao, place, name, type } = selection
   const ac = icao && aircraft.find(a => a.icao === icao)
-  if (!point && !ac) return ''
-  const [bearing, range, altitude] = point ?? [ac.bearing_deg, ac.range_nm, ac.altitude]
-  const mlat = point ? point[8] : isMlatPosition(ac)
+  if (!place && !ac) return ''
+  const [bearing, range, altitude, mlat] = place ?? [ac.bearing_deg, ac.range_nm, ac.altitude, isMlatPosition(ac)]
   return [
-    point ? 'History' : icao, ac?.callsign, ac?.type_code,
+    icao && 'Show aircraft: ' + (name || ac?.callsign || icao), type || ac?.type_code,
     altitude != null && Math.round(altitude).toLocaleString() + ' ft',
     bearing != null && bearing.toFixed(1) + '°',
     range != null && range.toFixed(1) + ' nm',
     mlat != null && (mlat ? 'MLAT' : 'ADS-B'),
-    ac?.last_pos_age != null && Math.round(ac.last_pos_age) + 's ago',
-    ac?.signal != null && formatSignalDbfs(ac.signal),
+    !place && ac.last_pos_age != null && Math.round(ac.last_pos_age) + ' s ago',
+    !place && ac.signal != null && formatSignalDbfs(ac.signal),
   ].filter(Boolean).join(' · ')
 }
 
@@ -92,20 +93,29 @@ export default function useCoverageScene(sceneRef, mountRef, aircraft, envelope,
     const clear = () => {
       clearTimeout(timer)
       setSelection(null)
+      canvas.style.cursor = ''
     }
-    const pick = (event, click) => {
+    // What is under the pointer: a live aircraft first, then a recorded position, then a flight path.
+    const find = event => {
       const rect = canvas.getBoundingClientRect()
       const args = [ref.viewCamera(), rect, event.clientX - rect.left, event.clientY - rect.top]
-      const liveIndex = nearestCoveragePoint(ref.liveDotsObj, ...args, 7)
-      const icao = ref.liveDotIcaos?.[liveIndex]
-      if (icao) {
-        setSelection({ icao })
-        if (click) onSelectIcao?.(icao)
-        return
-      }
-      const index = nearestCoveragePoint(ref.pointsObj, ...args, 4)
-      const point = ref.historyPoints?.[index]
-      setSelection(point ? { point } : null)
+      const slack = event.pointerType === 'touch' ? 2.5 : 1
+      const live = ref.liveDotIcaos?.[nearestCoveragePoint(ref.liveDotsObj, ...args, 7 * slack)]
+      if (live) return { icao: live }
+      const point = ref.history?.points[nearestCoveragePoint(ref.pointsObj, ...args, 4 * slack)]
+      if (point) return { icao: ref.history.aircraft?.[point[9]], place: [point[0], point[1], point[2], point[8]] }
+      if (!ref.pathsObj) return null
+      const line = pathLine(ref.paths, nearestCoverageLine(ref.pathsObj.geometry.attributes.instanceStart.data.array, ...args, 5 * slack))
+      if (!line) return null
+      const { track, segment: [[time, bearing, range, altitude, mlat]] } = line
+      return { icao: track.icao, place: [bearing, range, altitude, mlat ?? track.mlat],
+        name: callsignAt(track, time) || track.icao, type: track.type_code }
+    }
+    const pick = (event, click) => {
+      const found = find(event)
+      setSelection(found)
+      canvas.style.cursor = found?.icao ? 'pointer' : ''
+      if (click && found?.icao) onSelectIcao?.(found.icao)
     }
     const move = event => {
       clearTimeout(timer)
@@ -131,5 +141,5 @@ export default function useCoverageScene(sceneRef, mountRef, aircraft, envelope,
     }
   }, [sceneRef, onSelectIcao])
 
-  return { preset, hover: describePoint(selection, aircraft) }
+  return { preset, hover: describe(selection, aircraft) }
 }

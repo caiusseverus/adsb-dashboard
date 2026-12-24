@@ -244,7 +244,7 @@ def test_an_external_worker_is_not_restarted(tmp_path):
     assert worker.stats()["restarts"] == 0
 
 
-def test_the_page_is_told_why_radar_is_off():
+def test_the_page_is_told_why_radar_is_off(monkeypatch):
     import main
 
     class _Client:
@@ -255,7 +255,15 @@ def test_the_page_is_told_why_radar_is_off():
             return self.connected
 
     assert main._radar_availability(True, _Client(True), {}) == {"available": True, "unavailable_reason": None}
-    off = main._radar_availability(True, _Client(False), {"last_error": "radar-core binary not found", "next_restart_in_s": 79.6})
-    assert off == {"available": False, "unavailable_reason": "radar-core binary not found; next restart in 80 s"}
-    assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar worker is not connected"
-    assert main._radar_availability(False, None, {})["unavailable_reason"] == "radar is turned off in the configuration"
+    monkeypatch.setattr(main.config, "DEBUG_TOOLS", False)
+    missing = {"last_error": "radar-core binary not found at '/opt/x/radar-core'", "next_restart_in_s": 79.6}
+    off = main._radar_availability(True, _Client(False), missing)
+    assert off == {"available": False, "unavailable_reason": "the radar service is not installed; next restart in 80 s"}
+    # Paths and program output are for developers.
+    crashed = {"last_error": "radar-core exited before readiness (exit=2); stderr=panic: /opt/x"}
+    assert main._radar_availability(True, None, crashed)["unavailable_reason"] == "the radar service is not running"
+    assert main._radar_fault(crashed["last_error"]) is None
+    monkeypatch.setattr(main.config, "DEBUG_TOOLS", True)
+    assert "panic" in main._radar_availability(True, None, crashed)["unavailable_reason"]
+    assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar service is not running"
+    assert main._radar_availability(False, None, {})["unavailable_reason"] == "turned off in the server settings"

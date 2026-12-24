@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 from db import stats_db
 import config
+import page_queries
 
 router = APIRouter(prefix="/receiver")
 _DAY = 86400
@@ -48,12 +49,17 @@ def _timeline(db, now: int, hours: int) -> dict:
     return {"step": step, "points": points, "minutes": sum(p["n"] for p in points)}
 
 
+def _at_now(fn, *args):
+    """Read the clock when the read starts, so requests a second apart can share it."""
+    return fn(stats_db, int(time.time()), *args)
+
+
 @router.get("/timeline")
-def timeline(response: Response, hours: int = 24):
+async def timeline(response: Response, hours: int = 24):
     if hours not in _WINDOWS:
         raise HTTPException(422, "Choose 1, 6, 24, 168 or 720 hours")
     response.headers["Cache-Control"] = "private, max-age=30"
-    return _timeline(stats_db, int(time.time()), hours)
+    return await page_queries.run(_at_now, _timeline, hours)
 
 
 def _reference(db, now: int) -> dict:
@@ -92,16 +98,16 @@ def _reference(db, now: int) -> dict:
 
 
 @router.get("/reference")
-def reference(response: Response):
+async def reference(response: Response):
     response.headers["Cache-Control"] = "private, max-age=30"
-    return _reference(stats_db, int(time.time()))
+    return await page_queries.run(_at_now, _reference)
 
 
 def _direction_bins(db, start, end, band):
-    """5 nm histograms by UTC day and bearing, excluding network positions."""
+    """5 nm histograms by 24-hour period from start and bearing, excluding network positions."""
     with db._connect() as conn:
         rows = conn.execute("""
-            SELECT ts / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
+            SELECT (ts - ?) / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
                    CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
             FROM coverage_samples
             WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
@@ -109,7 +115,7 @@ def _direction_bins(db, start, end, band):
               AND (? = 'all' OR (? = 'low' AND altitude < 10000)
                    OR (? = 'high' AND altitude >= 25000))
             GROUP BY day, sector, bucket ORDER BY day, sector, bucket
-        """, (start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
+        """, (start, start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
     bins = defaultdict(list)
     for day, sector, bucket, n in rows:
         bins[day, sector].append((bucket * 5 + 2.5, n))
@@ -132,9 +138,11 @@ def _prior_directions(db, midnight, band):
 
 @lru_cache(maxsize=6)
 def _directions(db, end, band):
-    midnight = end // _DAY * _DAY
-    previous = _prior_directions(db, midnight, band)
-    current = _direction_bins(db, midnight, end, band)
+    # Whole periods only: part of today against full days looks like a loss of range every
+    # morning. The earlier days end where the last 24 hours cannot reach them.
+    start = end - _DAY
+    previous = _prior_directions(db, start // _DAY * _DAY, band)
+    current = _direction_bins(db, start, end, band)
     result = []
     for sector in range(36):
         value, samples = current.get(sector, [(None, 0)])[0]
@@ -147,19 +155,23 @@ def _directions(db, end, band):
 
 
 @router.get("/directions")
-def directions(response: Response, band: Literal["all", "low", "high"] = "all"):
+async def directions(response: Response, band: Literal["all", "low", "high"] = "all"):
     response.headers["Cache-Control"] = "private, max-age=60"
-    return _directions(stats_db, int(time.time()) // 60 * 60, band)
+    return await page_queries.run(_directions, stats_db, int(time.time()) // 60 * 60, band)
+
+
+def _traffic(db, now: int, days: int) -> list[dict]:
+    with db._connect() as conn:
+        return [dict(r) for r in conn.execute("""
+            SELECT ts, aircraft AS ac, ROUND(msgs, 1) AS msgs, signal
+            FROM receiver_minutes WHERE ts >= ? AND msgs IS NOT NULL ORDER BY ts
+        """, (now - days * _DAY,))]
 
 
 @router.get("/traffic")
-def traffic(response: Response, days: int = 1):
+async def traffic(response: Response, days: int = 1):
     """Return aligned local samples; pre-upgrade data uses the legacy scatter route."""
     if days not in (1, 3, 7, 14, 30):
         raise HTTPException(422, "Invalid traffic period")
     response.headers["Cache-Control"] = "private, max-age=60"
-    with stats_db._connect() as conn:
-        return [dict(r) for r in conn.execute("""
-            SELECT ts, aircraft AS ac, ROUND(msgs, 1) AS msgs, signal
-            FROM receiver_minutes WHERE ts >= ? AND msgs IS NOT NULL ORDER BY ts
-        """, (int(time.time()) - days * _DAY,))]
+    return await page_queries.run(_at_now, _traffic, days)

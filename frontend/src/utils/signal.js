@@ -1,3 +1,5 @@
+import { NEUTRAL } from './theme.js'
+
 const MIN_SIGNAL_DBFS = -127.5
 const DEFAULT_BUCKET_FLOOR_DBFS = -48
 
@@ -21,7 +23,7 @@ export function signalStrengthPercent(value) {
 
 export function signalColour(value) {
   const pct = signalStrengthPercent(value)
-  if (pct == null) return '#484f58'
+  if (pct == null) return NEUTRAL
   if (pct > 66) return '#3fb950'
   if (pct > 33) return '#d29922'
   return '#f85149'

@@ -158,3 +158,20 @@ def test_cap_drops_the_oldest_points_and_warns_once(monkeypatch, caplog):
         hires_buffer.record([(900, f"X{n}", 90, 10, 5000, False, False, None, None, None, False) for n in range(40)])
     assert hires_buffer._total_points == 25 and set(hires_buffer._tracks) == {f"X{n}" for n in range(15, 40)}
     assert len(caplog.records) == 1
+
+
+def test_the_position_check_says_why_readsb_could_not_be_read(monkeypatch, tmp_path):
+    source = tmp_path / "aircraft.json"
+    monkeypatch.setattr(position_quality.config, "READSB_AIRCRAFT_JSON_PATH", str(source))
+    monkeypatch.setattr(position_quality.config, "READSB_AIRCRAFT_JSON_URL", (tmp_path / "none.json").as_uri())
+    checker = position_quality.PositionQualityChecker(SimpleNamespace(get_snapshot=lambda: {"aircraft": []}))
+    checker._rows = {"ABC123": {"icao": "ABC123"}}
+    checker.tick()
+    answer = checker.list_rows()
+    assert "none.json" in answer["error"] and answer["aircraft"] == []
+    source.write_text('{"aircraft": []}')
+    checker.tick()
+    assert checker.list_rows()["error"] is None
+    source.write_text("[")
+    checker.tick()
+    assert "not aircraft data" in checker.list_rows()["error"]

@@ -1,4 +1,4 @@
-import { emergencyLabel } from './liveFilters.js'
+import { emergencyLabel } from './category.js'
 import { rangeBearing } from './liveTraffic.js'
 import { watchReturns } from './watchReturns.js'
 import { EMERGENCY_SQUAWKS } from './squawks.js'
@@ -15,13 +15,12 @@ function detail(ac) {
 }
 
 function endReason(event, ac) {
-  if (!ac) return 'Track lost'
+  if (!ac) return 'Out of range'
   if (event.kind === 'ACAS') {
     // A timeout leaves the description intact. Explicit termination clears it.
     if (ac.acas_ra_desc === null && event.hasDescription) return 'Cleared'
-    return ac.acas_ra_desc ? 'Expired' : 'No longer reported'
   }
-  return 'No longer reported'
+  return 'Ended'
 }
 
 export function updateActivity(previous, aircraft, entries, now) {
@@ -57,7 +56,7 @@ export function updateActivity(previous, aircraft, entries, now) {
       report(ac, 'ACAS', [
         ac.acas_ra_corrective && 'Corrective',
         ac.acas_ra_desc || 'Resolution advisory',
-        related && 'Related aircraft ' + related,
+        related && 'with ' + related,
       ].filter(Boolean).join(' · '))
     }
     if (ac.sighting_count === 1) {
@@ -75,7 +74,7 @@ export function updateActivity(previous, aircraft, entries, now) {
   for (const event of previous?.active.values() ?? []) {
     if (active.has(event.key)) continue
     const ac = current.get(event.icao)
-    const state = continuous ? endReason(event, ac) : 'Not seen after gap'
+    const state = continuous ? endReason(event, ac) : 'Gone after reconnect'
     recent.unshift({ ...event, state, time: now })
   }
   for (const event of previous?.recent ?? []) {

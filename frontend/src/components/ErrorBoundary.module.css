@@ -1,0 +1,27 @@
+.wrap, .floating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .75rem;
+  padding: 1rem 1.5rem;
+  color: var(--text);
+  font-size: .9rem;
+}
+
+.wrap { margin-top: 4rem; }
+
+.floating {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  left: 1rem;
+  z-index: 2000;
+  max-width: 28rem;
+  margin-left: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+}
+
+.wrap button:hover, .floating button:hover { border-color: #58a6ff; }

@@ -51,9 +51,9 @@ test('describes a feature by name, match and its telling tags', () => {
 test('counts each kind and notes an empty or cut-short answer', () => {
   const features = [{ kind: 'radar' }, { kind: 'tower' }, { kind: 'tower' }, { kind: 'named' }]
   assert.deepEqual(countFeatures(features), { radar: 1, tower: 2, named: 1 })
-  assert.equal(summariseFeatures([]), 'No towers or radar tags in view')
+  assert.equal(summariseFeatures([]), 'None found here')
   assert.equal(summariseFeatures(features), '')
-  assert.match(summariseFeatures(features, true), /First 500 only; zoom in for all/)
+  assert.match(summariseFeatures(features, true), /First 500 shown\. Zoom in for more/)
 })
 
 test('draws each kind as its own outlined shape', () => {

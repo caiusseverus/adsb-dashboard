@@ -28,13 +28,13 @@ https://mode-s.org/1090mhz/content/mode-s/6-els.html
   Bits 31-54 (mv_bin[30:54]) — Threat identity (24 bits)
 """
 
-import asyncio
 import logging
 
 import pyModeS as pms
 from fastapi import APIRouter, Query
 
 from db import stats_db
+import page_queries
 from utils import format_operator
 
 log = logging.getLogger(__name__)
@@ -238,8 +238,12 @@ async def get_acas_events(
     offset: int = Query(0, ge=0),
     search: str = Query("", max_length=100),
     filter: str = Query("", pattern=r"^(all|confirmed|unconfirmed|active|corrective|preventive)?$"),
+    start: float | None = Query(None, description="Unix time; used instead of days"),
+    end: float | None = Query(None, description="Unix time"),
+    since: float | None = Query(None, description="Only events written at or after this updated_ts"),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_acas_events, days, limit, offset, search, filter)
+    rows = await page_queries.run(stats_db.query_acas_events, days, limit, offset, search, filter,
+                                    start=start, end=end, since=since)
     return [_fmt_row(r) for r in rows]
 
 
@@ -247,19 +251,19 @@ async def get_acas_events(
 async def get_acas_stats(
     days: int = Query(30, ge=1, le=365),
 ) -> dict:
-    return await asyncio.to_thread(stats_db.query_acas_stats, days)
+    return await page_queries.run(stats_db.query_acas_stats, days)
 
 
 @router.get("/timeline")
 async def get_acas_timeline(
     days: int = Query(30, ge=1, le=365),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_acas_timeline, days)
+    return await page_queries.run(stats_db.query_acas_timeline, days)
 
 
 @router.get("/context/{event_id}")
 async def get_acas_context(event_id: int) -> dict:
-    return await asyncio.to_thread(stats_db.query_acas_context, event_id)
+    return await page_queries.run(stats_db.query_acas_context, event_id)
 
 
 @router.get("/aircraft/{icao}")
@@ -267,5 +271,5 @@ async def get_acas_for_icao(
     icao:  str,
     limit: int = Query(10, ge=1, le=100),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_acas_for_icao, icao.upper(), limit)
+    rows = await page_queries.run(stats_db.query_acas_for_icao, icao.upper(), limit)
     return [_fmt_row(r) for r in rows]

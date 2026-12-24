@@ -46,12 +46,23 @@ export const ROUTES = [
 
 export const GATE_DEG = 10 // the worker's lane gate: beyond it a burst is off the beam
 
-// A sync's state: usable, holding, or not usable (with why).
+// A radar's sync state, one word everywhere on the radar page. The lists, badges and charts all take
+// it from here, so one radar cannot be called two things.
+export const SYNC_STATES = {
+  locked: { label: 'Locked', tone: 'good' },
+  holding: { label: 'Holding', tone: 'warn' },
+  acquiring: { label: 'Acquiring', tone: 'warn' },
+  searching: { label: 'Searching', tone: 'none' },
+  noData: { label: 'No data', tone: 'none' },
+}
+
+// sync: a radar's sync as reported, or one entry of its history. The reason is why it is not locked,
+// when the worker gives one.
 export function syncState(sync) {
-  if (!sync) return { key: 'none', label: 'No sync reported', tone: 'none' }
-  if (sync.usable) return { key: 'usable', label: 'Usable', tone: 'good' }
-  if (sync.holdover || sync.not_usable === 'holdover') return { key: 'holdover', label: 'Holding', tone: 'warn', reason: describeReason('holdover') }
-  return { key: 'not_usable', label: 'Not usable', tone: 'bad', reason: describeReason(sync.not_usable) }
+  const key = !sync ? 'noData' : sync.usable ? 'locked' : sync.present === false ? 'searching'
+    : sync.holdover || sync.not_usable === 'holdover' ? 'holding' : 'acquiring'
+  const reason = sync && !sync.usable ? describeReason(sync.not_usable) : null
+  return { key, ...SYNC_STATES[key], ...(reason && { reason }) }
 }
 
 // Older servers have no cursor epoch. In that case keep polling whole

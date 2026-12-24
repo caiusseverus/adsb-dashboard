@@ -9,7 +9,9 @@ import calendar
 import json
 import logging
 import math
+import os
 import sqlite3
+import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
@@ -23,17 +25,23 @@ import numpy as np
 
 import config
 import enrichment as _enrichment
-from radar import fit_comparison, locate_record
+from event_state import SAME_EMERGENCY_S
+from radar import fit_comparison, locate_record, pulse_record
 from signal_utils import raw_signal_to_dbfs
-from utils import utc_today
+from utils import ONE_LETTER_COUNTRIES, utc_today
+from utils_geo import EARTH_RADIUS_NM
 
 log = logging.getLogger(__name__)
 
-_LOCK_RETRY_ATTEMPTS = 5
+# How long a writer waits for another. No write here holds the lock for as much as a second,
+# but one caught by a busy disk has held it for over 50 s, and what waited 10 s was lost.
+_LOCK_WAIT_S = 60
+_LOCK_RETRY_ATTEMPTS = 2
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
-_COVERAGE_RETENTION_DAYS = 90
+COVERAGE_RETENTION_DAYS = 90
+RECEIVER_MINUTES_RETENTION_DAYS = 365
 _HEATMAP_OPTIONS_MAX_AGE_S = 3600
 # One aircraft over a long time: visit tracks and the Coverage page's aircraft filter.
 _COVERAGE_BY_AIRCRAFT = "CREATE INDEX IF NOT EXISTS coverage_samples_icao_ts ON coverage_samples(icao, ts)"
@@ -54,6 +62,7 @@ _EVENT_COMMON = {
     "observations": "INTEGER",
     "range_nm": "REAL",
     "operator": "TEXT",
+    "updated_ts": "REAL",  # when the row was last written, for pages that ask what changed
 }
 _EVENT_ADDITIONS = {
     "squawk": {
@@ -75,6 +84,21 @@ _EVENT_COLUMNS = {
 _CONFIRMED_EVENT = "status NOT IN ('pending','unconfirmed')"
 
 
+_DB_FAULTS = (
+    ("full", "the disk is full"),
+    ("locked", "the database is busy"),
+    ("readonly", "the database cannot be written to"),
+    ("read-only", "the database cannot be written to"),
+    ("malformed", "the database is damaged"),
+    ("i/o", "the disk gave an error"),
+)
+
+def fault_reason(error) -> str:
+    """Why the database refused, in words for a page."""
+    text = str(error).lower()
+    return next((reason for sign, reason in _DB_FAULTS if sign in text), "the database gave an error")
+
+
 def _event_record(kind: str, row: sqlite3.Row) -> dict:
     event = dict(row)
     event["kind"] = kind
@@ -93,6 +117,10 @@ def _day_bounds(day: str) -> tuple[int, int]:
 
 def _utc_day(ts: int) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
+
+def _oldest_whole_coverage_day() -> str:
+    """The oldest UTC day that pruning cannot yet have taken any samples of."""
+    return (utc_today() - timedelta(days=COVERAGE_RETENTION_DAYS - 1)).isoformat()
 
 
 def _calendar_cutoff(months: int) -> str:
@@ -329,10 +357,30 @@ def _collect_visit_merges(
     return updates, deletes
 
 
+class BackupError(Exception):
+    """Why a backup failed or its folder was refused, in words for the Settings page."""
+
+
+# The kinds of data on the Status page, by the start of their table names.
+_STORAGE_KINDS = {
+    "aircraft": ("aircraft_registry", "type_manufacturer_overrides"),
+    "visits":   ("visits",),
+    "receiver": ("minute_", "receiver_", "day_", "daily_"),
+    "coverage": ("coverage_",),
+    "events":   ("acas_events", "squawk_events", "event_track_points"),
+    "radar":    ("radar_", "locate_checks"),
+}
+
+
+def _storage_kind(table: str) -> str:
+    return next((kind for kind, starts in _STORAGE_KINDS.items() if table.startswith(starts)), "other")
+
+
 class StatsDB:
     def __init__(self) -> None:
         self._last_written_ts: int = 0
         self._local = threading.local()  # thread-local connection storage
+        self._backup_lock = threading.Lock()
         self._coverage_heatmap_cache: dict[str, dict[int, tuple[int, list[sqlite3.Row]]]] = {}
         # Rarity is time-gated — the rare flag changes only when a new type
         # appears, so a full-table UPDATE every minute is wasteful on Pi SD.
@@ -361,9 +409,8 @@ class StatsDB:
         ever shared between threads — threading.local() enforces that."""
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(str(config.DB_PATH), timeout=10, check_same_thread=False)
+            conn = sqlite3.connect(str(config.DB_PATH), timeout=_LOCK_WAIT_S, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=10000")
             conn.execute(f"PRAGMA synchronous={config.SQLITE_SYNCHRONOUS}")
             conn.execute("PRAGMA cache_size=-8000")   # 8 MB page cache per thread
             conn.execute("PRAGMA temp_store=MEMORY")  # temp tables in RAM, not SD card
@@ -398,6 +445,7 @@ class StatsDB:
         with self._connect() as conn:
             fit_comparison.ensure_schema(conn)
             locate_record.ensure_schema(conn)
+            pulse_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -477,6 +525,12 @@ class StatsDB:
                     count  INTEGER NOT NULL,
                     PRIMARY KEY (date, sector, bucket)
                 );
+
+                -- Bytes in use at the end of each day's clean-up, for the growth on the Status page.
+                CREATE TABLE IF NOT EXISTS database_sizes (
+                    date  TEXT PRIMARY KEY,
+                    bytes INTEGER NOT NULL
+                ) WITHOUT ROWID;
 
                 CREATE TABLE IF NOT EXISTS day_stats (
                     date             TEXT PRIMARY KEY,
@@ -903,6 +957,7 @@ class StatsDB:
                 ) WITHOUT ROWID
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS event_track_ts ON event_track_points(ts)")
+            self._join_repeated_squawks(conn)
             # The radar change history (radar/history.py). Kept forever (owner decision,
             # 14 Dec 2026): tens of rows a week, so it is left out of prune().
             conn.execute("""
@@ -1253,6 +1308,8 @@ class StatsDB:
     ) -> list[str]:
         # Probe the date and timestamp indexes for each calendar day. Looking for
         # any sample, including an invalid range, keeps every probe bounded.
+        # A day that has started to lose its samples can no longer be summarised.
+        cutoff = max(cutoff, _oldest_whole_coverage_day())
         return [row[0] for row in conn.execute("""
             WITH RECURSIVE days(day) AS (
                 SELECT date(?, '-1 day') WHERE date(?, '-1 day') >= ?
@@ -1321,14 +1378,14 @@ class StatsDB:
         today = utc_today()
         cutoff = (today - timedelta(days=365)).isoformat()
         token = uuid4().hex
+        # Usually there is nothing to do, so look before taking the write lock.
+        days = self._missing_receiver_days(
+            self._connect(), cutoff, today.isoformat(), 1, ranges=True, positions=True,
+        )
+        if not days:
+            return False
+        day = days[0]
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            days = self._missing_receiver_days(
-                conn, cutoff, today.isoformat(), 1, ranges=True, positions=True,
-            )
-            if not days:
-                return False
-            day = days[0]
             conn.execute("""
                 INSERT INTO receiver_daily_history (date, pending_token) VALUES (?, ?)
                 ON CONFLICT(date) DO UPDATE SET pending_token = excluded.pending_token
@@ -1430,12 +1487,13 @@ class StatsDB:
             ))
         ).isoformat()
         coverage_cutoff_ts = int(
-            (datetime.now(timezone.utc) - timedelta(days=_COVERAGE_RETENTION_DAYS)).timestamp()
+            (datetime.now(timezone.utc) - timedelta(days=COVERAGE_RETENTION_DAYS)).timestamp()
         )
         coverage_cutoff_date = datetime.fromtimestamp(coverage_cutoff_ts, timezone.utc).date().isoformat()
         with self._connect() as conn:
             # The receiver raster has a separate, full-year window.
-            conn.execute("DELETE FROM receiver_minutes WHERE ts < ?", (int(time.time()) - 365 * 86400,))
+            conn.execute("DELETE FROM receiver_minutes WHERE ts < ?", (
+                int(time.time()) - RECEIVER_MINUTES_RETENTION_DAYS * 86400,))
             conn.execute("DELETE FROM minute_stats WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_df_counts WHERE ts < ?", (cutoff_ts,))
             conn.execute("DELETE FROM minute_type_counts WHERE ts < ?", (cutoff_ts,))
@@ -1450,19 +1508,17 @@ class StatsDB:
                 SET total = NULL, adsb_count = NULL, mlat_count = NULL, no_pos_count = NULL
                 WHERE date < ? AND total IS NOT NULL
             """, (cutoff_date,))
+            # A saved summary outlives the samples it was made from. Earlier versions
+            # overwrote it with "every aircraft had no position" as they expired: where
+            # the aircraft list shows that is false, the counts are unknown.
             conn.execute("""
                 UPDATE receiver_daily_history
-                SET max_nm = NULL, avg_nm = NULL, p99_nm = NULL, range_count = 0, local_max_nm = NULL,
-                    adsb_count = 0, mlat_count = 0, no_pos_count = total
-                WHERE date < ? AND (max_nm IS NOT NULL OR adsb_count > 0 OR mlat_count > 0)
-            """, (coverage_cutoff_date,))
-            # The oldest retained UTC day can lose only some of its samples.
-            conn.execute("""
-                DELETE FROM receiver_daily_history
-                WHERE date = ? AND EXISTS (
-                    SELECT 1 FROM coverage_samples WHERE ts >= CAST(strftime('%s', ?) AS INTEGER) AND ts < ?
+                SET total = NULL, adsb_count = NULL, mlat_count = NULL, no_pos_count = NULL
+                WHERE date < ? AND adsb_count = 0 AND mlat_count = 0 AND EXISTS (
+                    SELECT 1 FROM daily_aircraft_seen AS seen
+                    WHERE seen.date = receiver_daily_history.date AND seen.had_pos = 1
                 )
-            """, (coverage_cutoff_date, coverage_cutoff_date, coverage_cutoff_ts))
+            """, (coverage_cutoff_date,))
             conn.execute("""
                 DELETE FROM receiver_daily_history WHERE date < ? AND date < ?
             """, (cutoff_date, coverage_cutoff_date))
@@ -1475,6 +1531,10 @@ class StatsDB:
                 for table in ("acas_events", "squawk_events", "event_track_points"):
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
+            fit_comparison.thin(conn)
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
+                         (utc_today().isoformat(), self._file_bytes(conn)[0]))
         log.info("DB: pruned data older than %s", cutoff_date)
 
     # ------------------------------------------------------------------
@@ -1529,14 +1589,14 @@ class StatsDB:
 
     def _invalidate_late_coverage(self, conn: sqlite3.Connection, timestamps: set[int]) -> None:
         """Samples for a finished day arrived: bring what was summarised from that day up to date."""
-        today = utc_today()
-        # Pruning may already have taken some samples of an older day than this.
-        whole = (today - timedelta(days=_COVERAGE_RETENTION_DAYS)).isoformat()
+        today = utc_today().isoformat()
+        # An older day has lost samples: what was summarised from it cannot be made again.
+        oldest = _oldest_whole_coverage_day()
         for day in {_utc_day(ts) for ts in timestamps}:
-            if day >= today.isoformat():
+            if not oldest <= day < today:
                 continue
             conn.execute("DELETE FROM receiver_daily_history WHERE date = ?", (day,))
-            if day > whole and conn.execute(
+            if conn.execute(
                 "SELECT 1 FROM coverage_daily_polar WHERE date = ? LIMIT 1", (day,)
             ).fetchone():
                 self._rollup_day_coverage(conn, day)
@@ -1583,11 +1643,12 @@ class StatsDB:
 
     def upsert_events(self, rows: list[dict]) -> None:
         """Save the latest state of each encounter without changing its public ID."""
+        now = time.time()
         with self._connect() as conn:
             for row in rows:
                 kind = row["kind"]
                 columns = _EVENT_COLUMNS[kind]
-                values = {key: row.get(key) for key in columns}
+                values = {key: row.get(key) for key in columns} | {"updated_ts": now}
                 if not row["event_key"]:
                     raise ValueError("Missing event key")
                 if kind == "acas":
@@ -1604,6 +1665,50 @@ class StatsDB:
             return [_event_record(kind, row) for kind in _EVENT_COLUMNS
                     for row in conn.execute(f"SELECT * FROM {kind}_events WHERE status IN ('pending','active')")]
 
+    def ended_emergencies(self) -> list[dict]:
+        """Those that ended so lately that the same code would continue them."""
+        with self._connect() as conn:
+            return [_event_record("squawk", row) for row in conn.execute(f"""
+                SELECT * FROM squawk_events
+                WHERE ts_last > ? AND event_key IS NOT NULL AND status <> 'active' AND {_CONFIRMED_EVENT}
+                ORDER BY ts_last
+            """, (time.time() - SAME_EMERGENCY_S,))]
+
+    @staticmethod
+    def _join_repeated_squawks(conn: sqlite3.Connection) -> None:
+        """Make one event of each emergency stored as many by versions that ended it at every stray code."""
+        first = None
+        joined = 0
+        for row in conn.execute(f"""
+            SELECT * FROM squawk_events WHERE event_key IS NOT NULL AND {_CONFIRMED_EVENT}
+            ORDER BY icao, squawk, ts, id
+        """).fetchall():
+            row = dict(row)
+            if (first is None or (row["icao"], row["squawk"]) != (first["icao"], first["squawk"])
+                    or row["ts"] - first["ts_last"] > SAME_EMERGENCY_S):
+                first = row
+                continue
+            sources = [source for part in (first, row) for source in (part["source"] or "").split(", ") if source]
+            first = {
+                **first, **{key: value for key, value in row.items() if value is not None},
+                "id": first["id"], "ts": first["ts"], "event_key": first["event_key"],
+                "previous_squawk": first["previous_squawk"],
+                "next_squawk": row["next_squawk"], "code_change_ts": row["code_change_ts"],
+                "ts_last": max(first["ts_last"], row["ts_last"]),
+                "observations": (first["observations"] or 0) + (row["observations"] or 0),
+                "source": ", ".join(dict.fromkeys(sources)),
+            }
+            conn.execute("DELETE FROM squawk_events WHERE id = ?", (row["id"],))
+            conn.execute(f"""
+                UPDATE squawk_events SET {', '.join(f'{key} = :{key}' for key in first if key != 'id')} WHERE id = :id
+            """, first)
+            conn.execute("UPDATE OR IGNORE event_track_points SET event_key = ? WHERE event_key = ?",
+                         (first["event_key"], row["event_key"]))
+            conn.execute("DELETE FROM event_track_points WHERE event_key = ?", (row["event_key"],))
+            joined += 1
+        if joined:
+            log.info("DB: joined %d repeated emergency events to the ones they continue", joined)
+
     def write_event_tracks(self, points: list[tuple]) -> None:
         with self._connect() as conn:
             conn.executemany("""
@@ -1611,9 +1716,15 @@ class StatsDB:
                 VALUES (?,?,?,?,?,?)
             """, points)
 
-    def _event_list(self, kind: str, days: int, limit: int, offset: int, search: str, selection: str) -> list[dict]:
+    def _event_list(self, kind: str, days: int, limit: int, offset: int, search: str, selection: str,
+                    start: float | None, end: float | None, since: float | None) -> list[dict]:
+        """start and end choose the time instead of days; since leaves only events written from then on."""
         where = ["e.ts >= ?"]
-        params = [int(time.time()) - days * 86400]
+        params = [int(time.time()) - days * 86400 if start is None else start]
+        for value, condition in ((end, "e.ts < ?"), (since, "e.updated_ts >= ?")):
+            if value is not None:
+                where.append(condition)
+                params.append(value)
         extra = join = ""
         if kind == "acas":
             extra = """, t.registration AS threat_reg, t.type_code AS threat_type_code,
@@ -1649,12 +1760,14 @@ class StatsDB:
             return [_event_record(kind, row) for row in rows]
 
     def query_squawk_events(self, days: int, limit: int = 500, offset: int = 0,
-                            search: str = "", filter: str = "") -> list[dict]:
-        return self._event_list("squawk", days, limit, offset, search, filter)
+                            search: str = "", filter: str = "", *, start: float | None = None,
+                            end: float | None = None, since: float | None = None) -> list[dict]:
+        return self._event_list("squawk", days, limit, offset, search, filter, start, end, since)
 
     def query_acas_events(self, days: int, limit: int, offset: int = 0,
-                          search: str = "", filter: str = "") -> list[dict]:
-        return self._event_list("acas", days, limit, offset, search, filter)
+                          search: str = "", filter: str = "", *, start: float | None = None,
+                          end: float | None = None, since: float | None = None) -> list[dict]:
+        return self._event_list("acas", days, limit, offset, search, filter, start, end, since)
 
     def query_event_summary(self, days: int) -> dict:
         cutoff = int(time.time()) - days * 86400
@@ -2232,6 +2345,8 @@ class StatsDB:
                 FROM visits v JOIN aircraft_registry r ON r.icao = v.icao
                 WHERE v.start_ts >= ?
             """
+            if not params["home"]:
+                summary["foreign_military"] = None  # not known, rather than none
             summary.update(conn.execute(visits, (since_ts or 0,)).fetchone())
             summary["previous"] = None
             if since_ts is not None:
@@ -3141,6 +3256,36 @@ class StatsDB:
                 )
         log.info("DB: corrected country/foreign_military for %d military aircraft", len(corrections))
 
+    def fix_emitter_categories(self, type_info) -> int:
+        """Replace ADS-B emitter categories (A3), once stored in readsb and hybrid modes, with the
+        ICAO type description (L2J) from type_info(type_code), or nothing if the type is unknown."""
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT icao, type_code FROM aircraft_registry WHERE type_category GLOB '[A-D][0-7]'
+            """).fetchall()
+            conn.executemany(
+                "UPDATE aircraft_registry SET type_category = ? WHERE icao = ?",
+                [((type_info(row["type_code"]) or {}).get("desc") or None, row["icao"]) for row in rows])
+        if rows:
+            log.info("DB: corrected the type category of %d aircraft", len(rows))
+        return len(rows)
+
+    def fix_registration_countries(self, country_of) -> int:
+        """Correct countries once taken from the first letter of a longer registration prefix
+        (CN-ROH, Morocco, was stored as Canada). country_of(icao, registration) gives the right one."""
+        with self._connect() as conn:
+            rows = conn.execute(f"""
+                SELECT icao, registration, country FROM aircraft_registry
+                WHERE military = 0 AND registration LIKE '__-%'
+                  AND country IN ({",".join("?" * len(ONE_LETTER_COUNTRIES))})
+            """, ONE_LETTER_COUNTRIES).fetchall()
+            wrong = [(country, row["icao"]) for row in rows
+                     if (country := country_of(row["icao"], row["registration"])) and country != row["country"]]
+            conn.executemany("UPDATE aircraft_registry SET country = ? WHERE icao = ?", wrong)
+        if wrong:
+            log.info("DB: corrected the country of %d civil aircraft", len(wrong))
+        return len(wrong)
+
     def update_aircraft_enrichment(
         self, icao: str,
         registration: str | None,
@@ -3186,34 +3331,6 @@ class StatsDB:
                 WHERE icao = ?
             """, (registration, type_code, type_category, operator,
                   manufacturer, year, country, icao))
-
-    def purge_ghost_aircraft(self) -> int:
-        """Delete registry entries that look like bogus CRC decodes:
-        single sighting with no enrichment data (no registration, type, or operator).
-        Also removes their daily_aircraft_seen rows."""
-        with self._connect() as conn:
-            cursor = conn.execute("""
-                DELETE FROM aircraft_registry
-                WHERE sighting_count = 1
-                  AND registration IS NULL
-                  AND type_code IS NULL
-                  AND operator IS NULL
-            """)
-            deleted = cursor.rowcount
-            if deleted:
-                conn.execute("""
-                    DELETE FROM receiver_daily_history WHERE date IN (
-                        SELECT date FROM daily_aircraft_seen
-                        WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
-                    )
-                """)
-                conn.execute("""
-                    DELETE FROM daily_aircraft_seen
-                    WHERE icao NOT IN (SELECT icao FROM aircraft_registry)
-                """)
-        if deleted:
-            log.info("DB: purged %d ghost aircraft entries", deleted)
-        return deleted
 
     def query_top_aircraft(self, limit: int = 20, since_ts: int | None = None, military: int | None = None) -> list[dict]:
         """Rank by recorded visit starts in the period, retaining lifetime sessions."""
@@ -3318,11 +3435,15 @@ class StatsDB:
         min_range: float | None = None, max_range: float | None = None,
         bearing_from: float | None = None, bearing_to: float | None = None,
         offset_days: int = 0, anchor_ts: int | None = None,
+        sectors: bool = False,
     ) -> dict:
         """Sample matching positions across time, keeping the full matching count.
 
         Points contain bearing, range, feet, military, interesting, operator index,
-        type group, type code index and MLAT. Index 10 is outside either top ten.
+        type group, type code index, MLAT and aircraft index. Name index 10 is outside either top ten.
+
+        With ``sectors``, also counts and furthest ranges of every match, not just the sample:
+        [10-degree sector, MLAT, height band, count, furthest nm]. Bands split at 3,000 and 10,000 ft.
         """
         if anchor_ts is None:
             anchor_ts = int(time.time())
@@ -3367,7 +3488,16 @@ class StatsDB:
         with self._connect() as conn:
             # Both queries must see the same snapshot even during ingestion.
             conn.execute("BEGIN")
-            total = conn.execute(f"SELECT COUNT(*) {matches}", params).fetchone()[0]
+            extremes = None
+            if sectors:
+                extremes = [list(row) for row in conn.execute(f"""
+                    SELECT CAST(cs.bearing_deg / 10 AS INTEGER) % 36, COALESCE(cs.mlat, 0),
+                           (cs.altitude >= 3000) + (cs.altitude >= 10000), COUNT(*), MAX(cs.range_nm)
+                    {matches} GROUP BY 1, 2, 3
+                """, params)]
+                total = sum(row[3] for row in extremes)
+            else:
+                total = conn.execute(f"SELECT COUNT(*) {matches}", params).fetchone()[0]
             if total > max_points:
                 # One deterministic pick per time-ordered bucket. Vary its
                 # offset so repeated aircraft order cannot alias a fixed stride.
@@ -3394,7 +3524,7 @@ class StatsDB:
             else:
                 source = f"FROM coverage_samples cs {registry} WHERE {' AND '.join(filters)}"
             rows = conn.execute(f"""
-                SELECT cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
+                SELECT cs.icao, cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
                        COALESCE(ar.military, 0) AS military,
                        COALESCE(ar.interesting, 0) AS interesting,
                        ar.operator, ar.type_code, ar.type_category
@@ -3403,6 +3533,7 @@ class StatsDB:
             """, [*params, max_points]).fetchall()
 
         top_ops, top_tcs, op_idx_map, tc_idx_map = _build_coverage_top10_indices(rows)
+        aircraft: dict[str, int] = {}
 
         TYPE_GROUP_LABELS = [
             'Widebody', 'Narrowbody', 'Regional', 'Biz Jet',
@@ -3416,22 +3547,26 @@ class StatsDB:
             "operators":   top_ops,
             "type_codes":  top_tcs,
             "type_groups": TYPE_GROUP_LABELS,
+            "sectors":     extremes,
             "points": [
                 [round(r["bearing_deg"], 1), round(r["range_nm"], 1),
                  int(r["altitude"]), int(r["military"]), int(r["interesting"]),
                  op_idx_map.get(r["operator"], 10),
                  self._get_type_group_idx(r["type_code"], r["type_category"]),
-                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"])]
+                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"]),
+                 aircraft.setdefault(r["icao"], len(aircraft))]
                 for r in rows
             ],
+            "aircraft":    list(aircraft),
         }
 
     def query_timelapse_tracks(self, start_ts: int, end_ts: int) -> dict:
         """Per-aircraft position tracks for the timelapse player.
 
-        Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx,
+        Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx, callsigns,
                  points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
         dt_s is seconds since start_ts.  Only tracks with >= 2 points are included.
+        callsigns is [[dt_s, callsign], ...]: the one in use from each visit's start.
         """
         from collections import defaultdict
         raw: dict[str, list] = defaultdict(list)
@@ -3452,6 +3587,14 @@ class StatsDB:
                 SELECT icao, military, interesting, type_code, type_category, operator
                 FROM aircraft_registry WHERE icao IN (SELECT value FROM json_each(?))
             """, (json.dumps(list(raw)),))}
+            # A visit in the window can have begun earlier; none that matters is longer than a day.
+            callsigns: dict[str, list] = defaultdict(list)
+            for icao, visit_start, callsign in cursor.execute("""
+                SELECT icao, start_ts, callsign FROM visits
+                WHERE start_ts BETWEEN ? AND ? AND end_ts >= ? AND callsign IS NOT NULL
+                ORDER BY start_ts
+            """, (start_ts - 86400, end_ts, start_ts)):
+                callsigns[icao].append([visit_start - start_ts, callsign])
 
         tracks = []
         for icao in sorted(raw):
@@ -3466,6 +3609,7 @@ class StatsDB:
                 "tg_idx":      self._get_type_group_idx(type_code, type_category),
                 "type_code":   type_code,
                 "operator":    operator,
+                "callsigns":   callsigns.get(icao, []),
                 "mlat":        bool(points[0][4]),
                 "points":      points,
             })
@@ -3499,7 +3643,7 @@ class StatsDB:
         cutoff = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
         rlat = config.RECEIVER_LAT
         rlon = config.RECEIVER_LON
-        cos_rlat = math.cos(math.radians(rlat))
+        sin_rlat, cos_rlat = math.sin(math.radians(rlat)), math.cos(math.radians(rlat))
 
         # A month is millions of samples: take them a block at a time and keep only the
         # count per cell. A cell is one number, its row times _FLOW_COLUMNS plus its column.
@@ -3514,9 +3658,12 @@ class StatsDB:
             """, (cutoff,))
             while block := cursor.fetchmany(_FLOW_BLOCK_ROWS):
                 bearing, r_nm = np.array(block, dtype=float).T
-                b_rad = np.radians(bearing)
-                lat = rlat + r_nm * np.cos(b_rad) / 60.0
-                lon = rlon + r_nm * np.sin(b_rad) / (60.0 * cos_rlat)
+                # utils_geo.destination_point, for a whole block at once.
+                b_rad, angle = np.radians(bearing), r_nm / EARTH_RADIUS_NM
+                sin_lat = sin_rlat * np.cos(angle) + cos_rlat * np.sin(angle) * np.cos(b_rad)
+                lat = np.degrees(np.arcsin(sin_lat))
+                lon = rlon + np.degrees(np.arctan2(np.sin(b_rad) * np.sin(angle) * cos_rlat,
+                                                   np.cos(angle) - sin_rlat * sin_lat))
                 cell = (np.floor(lat / grid_deg).astype(np.int64) * _FLOW_COLUMNS
                         + np.floor(lon / grid_deg).astype(np.int64) + _FLOW_COLUMNS // 2)
                 key, count = np.unique(cell, return_counts=True)
@@ -3826,35 +3973,82 @@ class StatsDB:
             "receiver_alt_ft": config.RECEIVER_ALT_FT,
         }
 
-    def backup(self, dest_dir: "Path") -> "Path":
+    def backup(self, dest_dir: "Path", retain: int) -> "Path":
         """Hot-backup the database to dest_dir/adsb_backup_YYYY-MM-DD.db.
 
         Uses SQLite's native backup API — safe while the DB is live.
+        Written beside its place and then moved, so a failure leaves the last good file alone.
         Returns the path of the written file.
-        Prunes old backups beyond config.BACKUP_RETAIN.
+        Prunes all but the newest `retain` backups; 0 keeps every one.
         """
-        import sqlite3 as _sqlite3
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / f"adsb_backup_{date.today().isoformat()}.db"
-
-        src  = _sqlite3.connect(str(config.DB_PATH))
-        dest = _sqlite3.connect(str(dest_path))
-        try:
-            src.backup(dest)
-        finally:
-            dest.close()
-            src.close()
-
-        # Prune: keep only the N most-recent backup files
-        backups = sorted(dest_dir.glob("adsb_backup_*.db"))
-        for old in backups[: -config.BACKUP_RETAIN]:
+        with self._backup_lock:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            for left in dest_dir.glob("adsb_backup_*.db.part*"):
+                left.unlink()  # from a backup that was cut short
+            dest_path = dest_dir / f"adsb_backup_{date.today().isoformat()}.db"
+            part = dest_path.with_name(dest_path.name + ".part")
             try:
-                old.unlink()
-            except OSError:
-                pass
+                src  = sqlite3.connect(str(config.DB_PATH))
+                try:
+                    dest = sqlite3.connect(str(part))
+                    try:
+                        src.backup(dest)
+                    finally:
+                        dest.close()
+                finally:
+                    src.close()
+                part.replace(dest_path)
+            except BaseException:
+                part.unlink(missing_ok=True)
+                raise
+
+            # Prune: keep only the N most-recent backup files
+            backups = sorted(dest_dir.glob("adsb_backup_*.db"))
+            for old in backups[:-retain] if retain > 0 else []:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
 
         log.info("DB backup written to %s", dest_path)
         return dest_path
+
+    def run_backup(self) -> "Path | None":
+        """Back up as set in Settings, and note a failure for the Settings page. None when off."""
+        dest_dir, retain = self.get_effective_backup_config()
+        if dest_dir is None:
+            return None
+        try:
+            written = self.backup(dest_dir, retain)
+        except (OSError, sqlite3.Error) as exc:
+            reason = f"Cannot write to {dest_dir}: {getattr(exc, 'strerror', None) or exc}"
+            self.set_notify_pref("backup_error", json.dumps({"ts": int(time.time()), "reason": reason}))
+            raise BackupError(reason) from exc
+        self.set_notify_pref("backup_error", "")
+        return written
+
+    def set_backup_config(self, path: str, retain: int) -> None:
+        """Save where backups go, once the folder has been shown to take a file. Blank turns them off."""
+        path = path.strip()
+        if path:
+            folder = Path(path)
+            if not folder.is_absolute():
+                raise BackupError("Enter the full path of the folder, starting with /")
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryFile(dir=folder):
+                    pass
+            except (FileExistsError, NotADirectoryError) as exc:
+                raise BackupError(f"{path} is not a folder") from exc
+            except OSError as exc:
+                raise BackupError(f"Cannot write to {path}: {exc.strerror or exc}") from exc
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO notify_prefs (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                # A failure noted for the old folder says nothing about this one.
+                [("backup_path", path), ("backup_retain", str(retain)), ("backup_error", "")],
+            )
 
     def query_needs_enrichment(self, limit: int = 500) -> list[str]:
         """ICAOs with missing operator/registration/type, ordered by most recently seen."""
@@ -3899,107 +4093,94 @@ class StatsDB:
         return {r["icao"]: r["sighting_count"] for r in rows}
 
     def query_status_notifications(self) -> dict:
-        """Notification prefs and watchlist count — fast, no table scans."""
+        """Which alert channels are set up — fast, no table scans.
+
+        Never their addresses: anyone who knows an ntfy topic can read and send its alerts.
+        """
         with self._connect() as conn:
             wl_count = conn.execute("SELECT COUNT(*) FROM notify_watchlist").fetchone()[0]
         return {
             "ntfy_enabled":    bool(config.NTFY_URL),
-            "ntfy_url":        config.NTFY_URL or None,
             "email_enabled":   bool(config.NOTIFY_EMAIL_TO),
-            "email_to":        config.NOTIFY_EMAIL_TO or None,
-            "prefs":           self.get_notify_prefs(),
             "watchlist_count": wl_count,
         }
 
-    def query_status_tables(self) -> dict:
-        """DB size, per-table row counts, date ranges, and backup info."""
-        import os
-        db_size = os.path.getsize(str(config.DB_PATH)) if config.DB_PATH.exists() else 0
+    @staticmethod
+    def _file_bytes(conn: sqlite3.Connection) -> tuple[int, int]:
+        """(in use, free) in the database file, which keeps the room of deleted rows for new ones."""
+        pages, free, size = (conn.execute(f"PRAGMA {name}").fetchone()[0]
+                             for name in ("page_count", "freelist_count", "page_size"))
+        return (pages - free) * size, free * size
 
-        tables = [
-            ("minute_stats",          "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_df_counts",      "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_type_counts",    "ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("minute_operator_counts","ts",        True,  config.MINUTE_STATS_RETENTION_DAYS),
-            ("daily_aircraft_seen",   "date",      True,  config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS),
-            ("day_stats",             "date",      False, None),
-            ("aircraft_registry",     None,        False, None),
-            ("coverage_samples",      "ts",        True,  90),
-            ("acas_events",           "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-            ("squawk_events",         "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-            ("event_track_points",    "ts",        config.EVENT_RETENTION_DAYS > 0, config.EVENT_RETENTION_DAYS or None),
-        ]
+    def query_status_database(self) -> dict:
+        """Size, free room in it, growth and number of aircraft. No scan of the whole file.
 
-        table_names = tuple(table[0] for table in tables)
-        table_params = ",".join("?" for _ in table_names)
-        result = []
-        with self._connect() as conn:
-            sizes = dict.fromkeys(table_names, 0)
+        growth: bytes added since a day at most 30 days ago, None until there is one to compare with.
+        """
+        size = 0
+        for suffix in ("", "-wal"):
             try:
-                owners = dict(conn.execute(
-                    f"""
-                    SELECT name, tbl_name FROM sqlite_schema
-                    WHERE tbl_name IN ({table_params}) AND type = 'index'
-                    """,
-                    table_names,
-                ))
-                owners.update({name: name for name in table_names})
-                object_params = ",".join("?" for _ in owners)
-                for name, total in conn.execute(
-                    f"""
-                    SELECT name, SUM(pgsize) FROM dbstat
-                    WHERE name IN ({object_params})
-                    GROUP BY name
-                    """,
-                    tuple(owners),
-                ):
-                    sizes[owners[name]] += total
-            except sqlite3.Error:
-                sizes = dict.fromkeys(table_names)
-
-            for tbl, ts_col, expires, ret_days in tables:
-                bounds_sql = (
-                    f"(SELECT MIN({ts_col}) FROM {tbl}), "
-                    f"(SELECT MAX({ts_col}) FROM {tbl})"
-                    if ts_col else "NULL, NULL"
-                )
-                row_count, oldest, newest = conn.execute(
-                    f"SELECT (SELECT COUNT(*) FROM {tbl}), {bounds_sql}"
-                ).fetchone()
-                result.append({
-                    "table":       tbl,
-                    "rows":        row_count,
-                    "size_bytes":  sizes[tbl],
-                    "oldest":      oldest,
-                    "newest":      newest,
-                    "expires":     expires,
-                    "retain_days": ret_days,
-                })
-
+                size += os.path.getsize(f"{config.DB_PATH}{suffix}")
+            except FileNotFoundError:
+                pass
+        today = utc_today()
+        with self._connect() as conn:
+            aircraft = conn.execute("SELECT COUNT(*) FROM aircraft_registry").fetchone()[0]
+            used, free = self._file_bytes(conn)
+            first = conn.execute(
+                "SELECT date, bytes FROM database_sizes WHERE date >= ? AND date < ? ORDER BY date LIMIT 1",
+                ((today - timedelta(days=30)).isoformat(), today.isoformat()),
+            ).fetchone()
         return {
-            "db_size_bytes": db_size,
-            "tables": result,
-            "backup": self.query_backup_status(),
+            "size_bytes": size,
+            "free_bytes": free,
+            "aircraft": aircraft,
+            "growth": first and {
+                "bytes": used - first["bytes"],
+                "days": (today - date.fromisoformat(first["date"])).days,
+            },
         }
 
+    def query_status_storage(self) -> dict:
+        """Bytes used by each kind of data, indexes included. Reads every page of the file.
+
+        kinds is None where this SQLite cannot measure tables.
+        """
+        with self._connect() as conn:
+            owners = dict(conn.execute("SELECT name, tbl_name FROM sqlite_schema WHERE type IN ('table', 'index')"))
+            try:
+                sizes = conn.execute("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name").fetchall()
+            except sqlite3.OperationalError as exc:
+                if "dbstat" not in str(exc):
+                    raise
+                return {"kinds": None}
+        kinds = dict.fromkeys((*_STORAGE_KINDS, "other"), 0)
+        for name, size in sizes:
+            kinds[_storage_kind(owners.get(name, name))] += size
+        return {"kinds": kinds}
+
     def query_backup_status(self) -> dict:
-        """List backups using the effective backup configuration."""
+        """The backup settings in use, the backups there, and the last failure if none has worked since."""
         backup_path, backup_retain = self.get_effective_backup_config()
         if not backup_path:
-            return {"enabled": False, "path": None, "files": []}
+            return {"enabled": False, "path": None, "retain": backup_retain, "files": [], "last_error": None}
 
         files = []
         for backup in sorted(backup_path.glob("adsb_backup_*.db"), reverse=True):
             try:
-                size_bytes = backup.stat().st_size
-            except FileNotFoundError:
+                info = backup.stat()
+            except OSError:
                 continue  # A concurrent backup can prune the file.
             files.append({
                 "name": backup.name,
-                "size_bytes": size_bytes,
+                "size_bytes": info.st_size,
                 "date": backup.name[12:22],  # YYYY-MM-DD from filename
+                "ts": int(info.st_mtime),
             })
-        return {"enabled": True, "path": str(backup_path), "retain": backup_retain, "files": files}
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = 'backup_error'").fetchone()
+        return {"enabled": True, "path": str(backup_path), "retain": backup_retain, "files": files,
+                "last_error": json.loads(row["value"]) if row and row["value"] else None}
 
     # ------------------------------------------------------------------
     # Notification prefs and watchlist
@@ -4010,11 +4191,15 @@ class StatsDB:
         with self._connect() as conn:
             rows = conn.execute("SELECT key, value FROM notify_prefs").fetchall()
         prefs = {r["key"]: r["value"] for r in rows}
+        # Until a switch is saved in Settings, the server's settings file decides.
+        switches = {
+            "notify_emergency":   config.NOTIFY_EMERGENCY,
+            "notify_acas":        config.NOTIFY_ACAS,
+            "notify_military":    config.NOTIFY_MILITARY,
+            "notify_interesting": config.NOTIFY_INTERESTING,
+        }
         return {
-            "notify_emergency":   prefs.get("notify_emergency",   "true"),
-            "notify_acas":        prefs.get("notify_acas",        "false"),
-            "notify_military":    prefs.get("notify_military",    "false"),
-            "notify_interesting": prefs.get("notify_interesting", "false"),
+            **{key: prefs.get(key, "true" if on else "false") for key, on in switches.items()},
             "military_max_range_nm":    prefs.get("military_max_range_nm",    ""),
             "interesting_max_range_nm": prefs.get("interesting_max_range_nm", ""),
             "acas_max_range_nm":        prefs.get("acas_max_range_nm",        ""),
@@ -4024,12 +4209,12 @@ class StatsDB:
         }
 
     def get_effective_backup_config(self) -> "tuple[Path | None, int]":
-        """Return (backup_path, retain_days) preferring DB prefs over env vars."""
-        from pathlib import Path as _Path
+        """Return (folder, number to keep). What is saved in Settings goes before the env vars,
+        so a blank folder saved there turns backups off."""
         prefs = self.get_notify_prefs()
         path_str = prefs.get("backup_path", "").strip()
         retain_str = prefs.get("backup_retain", "").strip()
-        path = _Path(path_str) if path_str else config.BACKUP_PATH
+        path = Path(path_str) if path_str else None
         try:
             retain = int(retain_str) if retain_str else config.BACKUP_RETAIN
         except ValueError:
@@ -4044,6 +4229,19 @@ class StatsDB:
 
     def set_radar_fit_as_soon_as_eligible(self, enabled: bool) -> None:
         self.set_notify_pref("radar_fit_as_soon_as_eligible", "true" if enabled else "false")
+
+    def get_saved_setting(self, key: str) -> "str | None":
+        """What Settings saved under this key; None if it never did."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT value FROM notify_prefs WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def get_localise_enabled(self) -> bool:
+        """The switch in Settings. Aircraft location is on until it is switched off there."""
+        return self.get_saved_setting("localise_enabled") in (None, "true")
+
+    def set_localise_enabled(self, enabled: bool) -> None:
+        self.set_notify_pref("localise_enabled", "true" if enabled else "false")
 
     def set_notify_pref(self, key: str, value: str) -> None:
         with self._connect() as conn:
@@ -4161,11 +4359,22 @@ class StatsDB:
 
     def update_visit_route(self, visit_id: int, origin_icao: str | None,
                            dest_icao: str | None) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE visits SET origin_icao=?, dest_icao=? WHERE id=?",
-                (origin_icao, dest_icao, visit_id),
-            )
+        def _write() -> None:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE visits SET origin_icao=?, dest_icao=? WHERE id=?",
+                    (origin_icao, dest_icao, visit_id),
+                )
+
+        self._run_with_lock_retry("update_visit_route", _write)
+
+    def visits_without_route(self, since_ts: int) -> list[tuple[int, str]]:
+        """(id, callsign) of visits begun since then that have no route, newest first."""
+        return [tuple(r) for r in self._connect().execute("""
+            SELECT id, callsign FROM visits
+            WHERE start_ts >= ? AND callsign IS NOT NULL
+              AND origin_icao IS NULL AND dest_icao IS NULL ORDER BY id DESC
+        """, (since_ts,))]
 
     def merge_short_visits(self, max_gap_secs: int = 600) -> int:
         """Merge adjacent visits for the same ICAO that were likely split by a backend
@@ -4230,6 +4439,12 @@ class StatsDB:
             """, (icao.upper(), limit, offset)).fetchall()
         return [dict(r) for r in rows]
 
+    def query_visit(self, icao: str, visit_id: int) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT id, start_ts, end_ts FROM visits WHERE id = ? AND icao = ?",
+                               (visit_id, icao.upper())).fetchone()
+        return dict(row) if row else None
+
     def query_visit_track(self, icao: str, start_ts: int, end_ts: int,
                           receiver_lat: float, receiver_lon: float) -> list[dict]:
         """Return lat/lon track points reconstructed from coverage_samples bearing/range."""
@@ -4269,28 +4484,6 @@ class StatsDB:
     # ------------------------------------------------------------------
     # Radar IID persistence
     # ------------------------------------------------------------------
-
-    def set_radar_iid_unresolvable(self, iid: int, reason: str | None, updated_ts: float | None) -> None:
-        """Mark a code unresolvable (reason not None) or clear the mark, touching only those columns, so
-        whatever else its row holds stays as stored. Since 15 Dec 2026 (stage 4b-4d) nothing else writes
-        radar_iids rows: each radar syncs on its own lane and the code-level model is no longer kept."""
-        mode = "auto" if reason is None and updated_ts is None else "locked_unresolvable"
-
-        def _write() -> None:
-            with self._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO radar_iids (iid, resolution_mode, unresolvable_reason, unresolvable_updated_ts)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(iid) DO UPDATE SET
-                        resolution_mode = excluded.resolution_mode,
-                        unresolvable_reason = excluded.unresolvable_reason,
-                        unresolvable_updated_ts = excluded.unresolvable_updated_ts
-                    """,
-                    (iid, mode, reason, updated_ts),
-                )
-
-        self._run_with_lock_retry("set_radar_iid_unresolvable", _write)
 
     def set_radar_iid_pin(self, iid: int, lat: float | None, lon: float | None, note: str | None,
                           updated_ts: float | None) -> None:
@@ -4342,7 +4535,7 @@ class StatsDB:
                         ids.append(row["id"])
                     fit_comparison.record(conn, ids[-1], row.get("comparison", ()))
                 conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
-                conn.executemany("DELETE FROM radar_fit_comparison WHERE track_id = ?", [(i,) for i in dropped_ids])
+                fit_comparison.drop(conn, dropped_ids)
             return ids
         ids = self._run_with_lock_retry("save_radar_tracks", _write)
         # The authoritative save is complete. Expensive estimates run outside
@@ -4358,6 +4551,13 @@ class StatsDB:
     def save_locate_checks(self, rows: list[dict]) -> None:
         with self._connect() as conn:
             locate_record.save(conn, rows)
+
+    def save_pulse_sequences(self, rows: list[dict]) -> None:
+        with self._connect() as conn:
+            pulse_record.save(conn, rows)
+
+    def pulse_sequences(self) -> list[dict]:
+        return pulse_record.load(self._connect())
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)

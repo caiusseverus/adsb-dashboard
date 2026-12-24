@@ -48,13 +48,23 @@ def test_direction_reference_excludes_mlat_and_sparse_sectors(db, monkeypatch):
     db.write_coverage_tuples([
         (NOW - d * DAY - 120, f'{i:06X}', 1, 180 if i >= 20 else (90 if d else 70),
          30000, 20, int(i >= 20))
-        for d in range(4) for i in range(40)
+        for d in (0, 2, 3, 4) for i in range(40)
     ])
     result = _directions(db, NOW, 'high')
     assert len(result) == 36
     assert result[0]['count'] == 20 and result[0]['change'] == -20
     assert result[1]['p95'] is None
     assert _directions(db, NOW, 'low')[0]['change'] is None
+
+
+def test_directions_compare_a_whole_day_however_early_it_is(db, monkeypatch):
+    monkeypatch.setattr(config, "MAX_RANGE_NM", 300)
+    # Half an hour into the day, nearly all of the last 24 hours was yesterday.
+    db.write_coverage_tuples([
+        (NOW - d * DAY - 7200 - i, f'{i:06X}', 95, 200, 30000, 20, 0) for d in range(5) for i in range(30)
+    ])
+    east = _directions(db, NOW, 'all')[9]
+    assert (east['bearing'], east['count'], east['days'], east['change']) == (90, 30, 4, 0)
 
 
 def test_screened_maximum_excludes_external_and_out_of_range_samples(db, monkeypatch):

@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { aggregateSources } from '../utils/mlatScorecard'
+import DataTable from './DataTable'
 import styles from './MlatScorecard.module.css'
 
 function qualityColor(q) {
@@ -26,58 +27,38 @@ function qualityBar(q) {
   )
 }
 
+const COLUMNS = [
+  { key: 'source', label: 'Network', value: row => row.source },
+  { key: 'aircraft', label: 'Aircraft', num: true, value: row => row.aircraft_count },
+  { key: 'fixes', label: 'Positions used', num: true, value: row => row.fixes, cell: row => row.fixes.toLocaleString() },
+  { key: 'spikes', label: 'Rejected', num: true, value: row => row.spikeRate, cell: row => (
+    <span style={{ color: row.spikeRate > 0.05 ? '#f85149' : undefined }}>
+      {(row.spikeRate * 100).toFixed(1)}%{row.spikes > 0 && <span className={styles.spikeCount}> ({row.spikes})</span>}
+    </span>
+  ) },
+  { key: 'delay', label: 'Delay', title: 'Seconds behind the other networks. Once corrected, its positions are placed at the time they are from.', num: true, value: row => row.delay, cell: row => <>
+    {formatDelay(row.delay)}
+    {row.corrected && <div className={styles.residualRange}>corrected</div>}
+  </> },
+  { key: 'distance', label: 'Difference', num: true, value: row => row.medianRes, cell: row => <>
+    <span style={{ color: row.medianRes == null ? '#8b949e' : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
+      {row.medianRes != null ? `${row.medianRes.toFixed(2)} nm` : '—'}
+    </span>
+    {row.compared > 0 && <div className={styles.residualRange}>{row.compared} aircraft compared</div>}
+    {row.p10Res != null && <div className={styles.residualRange}>Usual range {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)} nm</div>}
+  </> },
+  { key: 'quality', label: 'Quality', value: row => row.quality, cell: row => qualityBar(row.quality) },
+]
+
 export default function MlatScorecard({ aircraft }) {
   // useMemo must be called unconditionally — early return is on rows, not aircraft
   const rows = useMemo(() => aggregateSources(aircraft ?? []), [aircraft])
-  if (!rows.length) return <p className={styles.note}>No network samples available for tracked aircraft.</p>
+  if (!rows.length) return <p className={styles.note}>No MLAT data.</p>
 
   return (
     <div className={styles.card}>
-      <div className={styles.note}>Counts include tracked aircraft with samples from each network. An aircraft can appear on several networks even when its current position comes from ADS-B. Quality compares each network with the middle position of the others, leaving itself out, on aircraft that at least three networks place at the same time. Delay is how many seconds a network’s fixes arrive behind the others (negative means ahead); it does not lower the quality. A steady delay of 2 s or more is corrected: those fixes are placed at the time they are really from.</div>
-      <table className={styles.table}>
-        <thead>
-          <tr>
-            <th>Network</th>
-            <th className={styles.right}>Aircraft sampled</th>
-            <th className={styles.right}>Accepted fixes</th>
-            <th className={styles.right}>Spike&nbsp;rate</th>
-            <th className={styles.right}>Delay</th>
-            <th className={styles.right}>Distance from others</th>
-            <th className={styles.quality}>Quality</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.source}>
-              <td className={styles.name}>{row.source}</td>
-              <td className={styles.right}>{row.aircraft_count}</td>
-              <td className={styles.right}>{row.fixes.toLocaleString()}</td>
-              <td className={styles.right} style={{ color: row.spikeRate > 0.05 ? '#f85149' : '#8b949e' }}>
-                {(row.spikeRate * 100).toFixed(1)}%
-                {row.spikes > 0 && <span className={styles.spikeCount}> ({row.spikes})</span>}
-              </td>
-              <td className={styles.right}>
-                {formatDelay(row.delay)}
-                {row.corrected && <span className={styles.delayCorrected}> corrected</span>}
-              </td>
-              <td className={styles.right}>
-                <span style={{ color: row.medianRes == null ? '#8b949e' : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
-                  {row.medianRes != null ? `${row.medianRes.toFixed(2)} nm` : '—'}
-                </span>
-                {row.compared > 0 && (
-                  <div className={styles.residualRange}>{row.compared} aircraft compared</div>
-                )}
-                {row.p10Res != null && (
-                  <div className={styles.residualRange}>
-                    P10–P90 {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)} nm
-                  </div>
-                )}
-              </td>
-              <td className={styles.quality}>{qualityBar(row.quality)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <div className={styles.note}>Quality compares each network’s positions with those of the others, for aircraft placed by at least three networks.</div>
+      <DataTable label="MLAT networks" columns={COLUMNS} rows={rows} rowKey={row => row.source} />
     </div>
   )
 }

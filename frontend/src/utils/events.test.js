@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { altitudeRuns, eventCsv, eventTimeline, fetchEvents, replayPoints, selectEvents } from './events.js'
+import { altitudeRuns, eventCsv, eventReader, eventTimeline, fetchEvents, replayPoints, selectEvents } from './events.js'
 
 const rows = [
   { id: 1, ts: 10, ts_last: 13, squawk: '7700', status: 'unconfirmed' },
@@ -16,6 +16,8 @@ test('candidates remain separate from totals, filters and timeline', () => {
   assert.equal(bins.length, 24)
   assert.equal(bins[0].squawks, 2)
   assert.equal(eventTimeline(rows, [], 0, 30)[0].squawks, 1)
+  assert.equal(eventTimeline(rows, [], 0, 86400, 12).length, 12)
+  assert.equal(eventTimeline(rows, [], 0, 30 * 86400, 12).length, 10)
 })
 
 test('missing altitude and long gaps break plotted lines', () => {
@@ -47,4 +49,57 @@ test('replay keeps both aircraft together across the date line in either directi
     assert.ok(Math.abs((b.lon - a.lon) * 60 - sign * 0.12) < 1e-8)
     assert.equal(tracks[2].lon, -lon)
   }
+})
+
+test('after the first read only changes are asked for', async t => {
+  const calls = []
+  let answer = [{ id: 1, status: 'active', updated_ts: 50.5 }, { id: 2, status: 'legacy', updated_ts: null }]
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return Response.json(answer) })
+  let clock = 0
+  const read = eventReader(() => clock)
+  const url = '/api/squawks/events?days=30'
+  const first = await read(url)
+  assert.ok(!calls[0].includes('since'))
+
+  answer = [answer[0]]
+  assert.equal(await read(url), first, 'nothing new: the same list, so nothing is drawn again')
+  assert.match(calls[1], /&since=50\.5&/)
+
+  answer = [{ id: 1, status: 'cleared', updated_ts: 60 }, { id: 3, status: 'active', updated_ts: 61 }]
+  assert.deepEqual((await read(url)).map(row => [row.id, row.status]), [[1, 'cleared'], [2, 'legacy'], [3, 'active']])
+  assert.equal(first[0].status, 'active', 'the list given before is left alone')
+
+  answer = [{ id: 3, status: 'lost', updated_ts: 70 }]
+  assert.equal((await read('/api/squawks/events?days=7')).length, 1, 'another period starts anew')
+  assert.ok(!calls[3].includes('since'))
+  clock += 3600_000
+  await read('/api/squawks/events?days=7')
+  assert.ok(!calls[4].includes('since'), 'all of it again each hour')
+})
+
+test('a failed read is asked again from the same point', async t => {
+  let fail = false
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return fail ? new Response(null, { status: 503 }) : Response.json([{ id: 1, updated_ts: 5 }])
+  })
+  const read = eventReader()
+  await read('/x?days=1')
+  fail = true
+  await assert.rejects(read('/x?days=1'))
+  fail = false
+  await read('/x?days=1')
+  assert.equal(calls[1], calls[2])
+})
+
+test('records from before write times are not read again', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return Response.json(url.includes('since=0&') ? [] : [{ id: 1, updated_ts: null }])
+  })
+  const read = eventReader()
+  assert.equal(await read('/x?days=1'), await read('/x?days=1'))
+  assert.match(calls[1], /since=0&/)
 })

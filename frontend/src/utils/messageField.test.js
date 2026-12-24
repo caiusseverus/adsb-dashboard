@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeTimingEvent } from '../hooks/useTimingEventBuffer.js'
-import { advanceFieldClock, fieldFrame, messageFieldPointColour, rateBins } from './messageField.js'
+import { advanceFieldClock, fieldFrame, messageFieldPointColour, onSector, rateBins, sectorEnd } from './messageField.js'
 
 const event = normalizeTimingEvent([1, 100, 17, 14, null, 6, 'abc123', null, null, null])
 const zero = normalizeTimingEvent([2, 101, 11, 7, 0, 4, 'abc123', 0, 0, 0, 0])
@@ -42,6 +42,19 @@ test('signal-time accepts missing positions, age filter rejects stale and unknow
   const settings = { ...options, mode: 'signal-time' }
   assert.equal(fieldFrame({ events }, 101, settings).events.length, 3)
   assert.deepEqual(fieldFrame({ events }, 101, { ...settings, maxAge: 4 }).events, [zero])
+})
+
+test('a sector may cross north, and its plot runs on past 360', () => {
+  const at = bearing_deg => ({ ...zero, bearing_deg })
+  const events = [355, 0, 5, 180, 349].map(at)
+  const settings = { ...options, minBearing: 350, maxBearing: 10 }
+  assert.deepEqual(fieldFrame({ events }, 101, settings).events.map(e => e.bearing_deg), [355, 0, 5])
+  assert.deepEqual(fieldFrame({ events }, 101, { ...options, minBearing: 100, maxBearing: 200 }).events.map(e => e.bearing_deg), [180])
+  const end = sectorEnd(350, 10)
+  assert.deepEqual([355, 0, 5].map(b => onSector(b, 350, end)), [355, 360, 365])
+  assert.equal(sectorEnd(0, 360), 360)
+  assert.equal(onSector(5, 0, 360), 5)
+  assert.deepEqual([...rateBins([355, 5, 5].map(at), 'bearing', 350, end, 1, 2)], [1, 2])
 })
 
 test('rates include the upper endpoint and use the selected duration', () => {

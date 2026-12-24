@@ -1,0 +1,43 @@
+.wrap { container-type: inline-size; }
+
+.table { width: 100%; border-collapse: collapse; font-size: 0.82rem; color: var(--text-soft); }
+.table th {
+  position: sticky;
+  top: var(--table-top, var(--app-header-height, 3.3rem));
+  z-index: 1;
+  padding: 0.35rem 0.5rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-align: left;
+  background: var(--surface);
+  box-shadow: inset 0 -1px var(--border-control);
+}
+.table th button { padding: 0; color: inherit; font-size: inherit; font-weight: inherit; text-align: inherit; background: none; border: 0; }
+.table th button:hover { color: var(--text); }
+.table th[aria-sort] { color: var(--accent); }
+.table td { padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.table tbody tr:last-child > td { border-bottom: 0; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.opens { cursor: pointer; }
+.opens:hover, .opens[data-open] { background: #1c2128; }
+.opener { padding: 0; color: var(--accent); text-align: left; background: none; border: 0; }
+
+.narrowSort { display: none; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.8rem; color: var(--text-muted); }
+
+.pager { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0.5rem; margin-top: 0.75rem; font-size: 0.8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+@container (max-width: 34rem) {
+  .narrowSort { display: flex; }
+  .table, .table tbody { display: block; }
+  .table thead { display: none; }
+  .table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem 0.75rem; padding: 0.7rem 0; border-top: 1px solid var(--border-control); }
+  .table tbody tr:first-child { border-top: 0; }
+  .table td, .table .num { padding: 0; text-align: left; border: 0; }
+  .table td:not([data-label]) { grid-column: 1 / -1; color: var(--text); font-weight: 600; }
+  .table td[data-label]::before { content: attr(data-label); display: block; color: var(--text-muted); font-size: 0.75rem; font-weight: 400; }
+  .table td[data-label='']::before { content: none; }
+  .table .detail { padding: 0 0 0.7rem; border-top: 0; }
+  .table .detail td { font-weight: 400; }
+}

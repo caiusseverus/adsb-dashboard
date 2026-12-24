@@ -1,0 +1,24 @@
+.dialog {
+  margin: auto;
+  padding: 0;
+  width: min(28rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
+  color: var(--text-soft);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 8px;
+  animation: appear 0.15s ease-out;
+}
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog::backdrop { background: rgba(1, 4, 9, 0.75); }
+
+/* Fills the window, so that a press on the dialog element itself is one outside it. */
+.content { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+
+.question { padding: 1.1rem 1.25rem; }
+.question h2 { font-size: 1rem; font-weight: 600; color: var(--text); }
+.question p { margin-top: 0.5rem; font-size: 0.85rem; white-space: pre-line; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1.1rem; }
+
+@keyframes appear { from { opacity: 0; } }

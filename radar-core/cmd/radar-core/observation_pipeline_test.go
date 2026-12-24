@@ -176,6 +176,29 @@ func TestObservationSocket(t *testing.T) {
 	}
 }
 
+// With aircraft location off there is no reader, and nothing is worked out.
+func TestObservationsWaitForAReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "obs")
+	e := newEngine()
+	defer e.writer.Close()
+	s := newObservationStream()
+	s.followReader(path)
+	s.capture(e, observationBurstAt(2))
+	if s.seq != 0 || len(s.queue) != 0 {
+		t.Fatal("worked with no reader")
+	}
+	listener, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	s.followReader(path)
+	s.capture(e, observationBurstAt(3))
+	if s.seq != 1 || s.generation != 2 {
+		t.Fatalf("did not start afresh: seq %d, generation %d", s.seq, s.generation)
+	}
+}
+
 // In the disciplined mode the stream reads the model that routes, not the
 // lane's sync, and says where every usable radar's beam is.
 func TestObservationsFollowTheRoutingModel(t *testing.T) {

@@ -45,7 +45,9 @@ def test_marker_does_not_restart_the_receiver_clock(receiver):
 
 
 @pytest.mark.parametrize("cf", [2, 6])
-def test_978_only_aircraft_is_shown_and_recorded(receiver, cf):
+def test_978_only_aircraft_is_shown_and_recorded(receiver, monkeypatch, cf):
+    monkeypatch.setattr(state.time, "time", lambda: 1124)
+    monkeypatch.setattr(state.time, "monotonic", lambda: 124)
     for i, raw in enumerate((ODD, EVEN, ODD, EVEN)):
         receiver.process_message(frame(df18(raw, cf), UAT_TS_MARKER, 100 + 8 * i))
     row, = receiver.get_snapshot()["aircraft"]
