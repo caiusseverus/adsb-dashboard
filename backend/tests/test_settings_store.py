@@ -195,17 +195,22 @@ def test_the_advanced_settings_are_documented():
 # ── The whole program starts with an old settings file. ──
 
 def _run_with(env_text, tmp_path, script):
+    """Runs in tmp_path: a relative DB_PATH in the file, as in the published example, would otherwise be
+    backend/data/adsb.db, the live database of a checkout that is in use."""
     (tmp_path / "old.env").write_text(env_text)
     names = settings_store.MOVED | settings_store.ADVANCED | settings_store.OBSOLETE
     env = {k: v for k, v in os.environ.items() if k not in names}
     env |= {"ADSB_ENV_FILE": str(tmp_path / "old.env"), "ADSB_DATA_DIR": str(tmp_path / "data"), "RADAR_CORE_ENABLED": "0"}
-    done = subprocess.run([sys.executable, "-c", script], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=90)
+    env["PYTHONPATH"] = str(BACKEND)
+    done = subprocess.run([sys.executable, "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout.splitlines()[-1])
 
 
 _START = """
-import asyncio, json, config, main, settings_store
+import asyncio, json, config
+assert config.DB_PATH.resolve().is_relative_to(config.DATA_DIR), config.DB_PATH  # before main opens it
+import main, settings_store
 main.BeastClient.run = lambda self: asyncio.sleep(3600)
 async def go():
     async with main.lifespan(main.app):
