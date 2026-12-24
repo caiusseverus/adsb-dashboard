@@ -67,6 +67,8 @@ def test_prepare_changes_only_withheld_coordinates(modules, monkeypatch, tmp_pat
 
 def test_stratum_support_tail_and_coverage(modules):
     _, scorer = modules
+    if not (scorer.CALIBRATION / "evaluation-v1.json").exists():
+        pytest.skip("needs a file that is not in the repository")
     limits = json.loads((scorer.CALIBRATION / "evaluation-v1.json").read_text())["gates"]["each_stratum"]
     rows = [(a % 3, a, 5000, i != 0, 20000) for a in range(30) for i in range(10)]
     report = scorer.stratum(rows, limits)
