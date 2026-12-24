@@ -269,3 +269,32 @@ def test_a_known_sequence_does_not_wait_for_searches(monkeypatch):
         if in_step is None and sequences.status()["in_step"]:
             in_step = end - START
     assert in_step <= 90e6 and sum(slow for _, slow in order) >= 10
+
+
+def test_a_saved_half_of_a_sequence_is_made_whole():
+    """Its halves are nearly alike, so that it stays in step with one of them, and half the replies tell nothing."""
+    cycle, half = 24 * 12_000.0, 12
+    first = np.arange(half) * 12_000.0 + np.random.default_rng(5).uniform(0, 900, half)
+    apart = np.array([2.0, 12.0, -4.0, 4.0, -21.0, 12.0, -11.0, 3.0, 20.0, -21.0, 4.0, 2.0])
+    phases = np.concatenate([first, first + cycle / 2 + apart])
+    saved = PulseTrain(5, SITE, cycle / 2, [[p, 50] for p in first])
+    train = taught(heard(phases, cycle, 600), saved)
+    assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=1)
+    assert len([s for s in train._slots if s[1] > 10]) == 24
+
+
+def test_the_check_is_made_again_when_the_beat_told_nothing(monkeypatch):
+    asked = []
+    monkeypatch.setattr(aircraft_pulses, "cycle_from_beat", lambda pulses: asked.append(pulses[-1]))
+    phases, cycle = on_a_beat()
+    train = taught(heard(phases, cycle, 1500), PulseTrain(5, SITE, cycle, [[p, 50] for p in phases]))
+    assert train.trusted() and len(asked) == 3 and min(np.diff(asked)) >= aircraft_pulses.KEPT_US
+
+
+def test_a_whole_saved_sequence_is_checked_once_and_kept(monkeypatch):
+    asked = []
+    real = aircraft_pulses.cycle_from_beat
+    monkeypatch.setattr(aircraft_pulses, "cycle_from_beat", lambda pulses: asked.append(1) or real(pulses))
+    phases, cycle = on_a_beat()
+    train = taught(heard(phases, cycle, 900), PulseTrain(5, SITE, cycle, [[p, 50] for p in phases]))
+    assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=1) and len(asked) == 1
