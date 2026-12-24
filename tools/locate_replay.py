@@ -175,7 +175,7 @@ def main():
     print(line("all", located, total))
     for grade in ("good", "rough"):
         print(line(grade, [r for r in located if r[2].grade == grade], total))
-    for basis in ("measured", "followed", "carried"):
+    for basis in ("measured", "followed", "carried", "clusters", "combined"):
         print(line(basis, [r for r in located if r[2].basis == basis], total))
     for n in range(4):
         group = [r for r in located if min(r[2].range_radars, 3) == n]

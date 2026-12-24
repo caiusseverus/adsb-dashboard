@@ -517,26 +517,71 @@ def answers(locator, icao, seconds=30):
         (int((newest - s * 1e6) * 12), icao) for s in range(seconds, -1, -1))
 
 
-def test_reply_times_only_fill_gaps(locator, monkeypatch):
+def combined_place(monkeypatch, core, asked=None, **place):
+    """The combined fit answers this, by its own rule: less error than the place there is."""
+    def answer(key, until, height, times, beams, *measured):
+        over = measured[-1] if measured else None
+        if asked is not None:
+            asked.append((key, measured))
+        fix = reply_place(core, **place)
+        return fix if over is None or fix.error_km < over else None
+    monkeypatch.setattr(core.combined, "place", answer)
+
+
+def test_the_combined_fit_never_touches_a_good_place(locator, monkeypatch):
     core, asked = locator.core, []
-    monkeypatch.setattr(core, "from_clusters", lambda *a: asked.append(a) or reply_place(core))
+    combined_place(monkeypatch, core, asked)
     assert core.locate(HIDDEN, HEIGHT).basis == "measured" and not asked
     quiet(locator, 45)
     carried = core.locate(HIDDEN, HEIGHT)
     assert asked and carried.basis == ("carried" if carried.error_km <= 4.0 else "clusters")
-    monkeypatch.setattr(core, "from_clusters", lambda *a: reply_place(core, error_km=1e-6))
+    combined_place(monkeypatch, core, error_km=1e-6)
     assert core.locate(HIDDEN, HEIGHT).basis == "clusters"
-    assert core.locate(HIDDEN, HEIGHT, use_clusters=False).basis == "carried"
+    assert core.locate(HIDDEN, HEIGHT, use_combined=False).basis == "carried"
 
 
-def test_nothing_is_built_on_a_place_from_reply_times(locator, monkeypatch):
+def test_nothing_is_built_on_a_combined_place(locator, monkeypatch):
     core = locator.core
     core._bursts.clear()
-    monkeypatch.setattr(core, "from_clusters", lambda *a: reply_place(core))
+    combined_place(monkeypatch, core)
     assert core.locate(HIDDEN, HEIGHT).basis == "clusters"
     assert core.followed() == [] or not core._past[HIDDEN]
-    monkeypatch.setattr(core, "from_clusters", lambda *a: None)
+    monkeypatch.setattr(core.combined, "place", lambda *a: None)
     assert core.locate(HIDDEN, HEIGHT).lat is None
+
+
+def test_the_combined_fit_gets_only_a_track_from_before_its_measurements(locator, monkeypatch):
+    core, asked = locator.core, []
+    assert core.locate(HIDDEN, HEIGHT).grade == "good"
+    combined_place(monkeypatch, core, asked)
+    quiet(locator, 10)
+    monkeypatch.setattr("radar.aircraft_locator.solve", lambda *_: Fix("none", "no_measurement"))
+    core.locate(HIDDEN, HEIGHT)
+    assert asked[-1][1][-2] is None          # that place shares measurements with these
+    quiet(locator, 30)
+    core.locate(HIDDEN, HEIGHT)
+    earlier = asked[-1][1][-2]
+    assert earlier.confirmed and earlier.us <= core.newest_us - 35e6
+    core.locate(HIDDEN, HEIGHT, use_past=False)
+    assert asked[-1][1][-2] is None
+
+
+def test_a_radar_that_moved_is_left_out_of_reply_times(locator, monkeypatch):
+    core, seen = locator.core, []
+    monkeypatch.setattr(core.combined, "place", lambda key, until, height, times, beams, *_: seen.append({b.radar_id for b in beams}))
+    core.by_replies(HIDDEN, HEIGHT)
+    monkeypatch.setattr(core.store, "moved", lambda: {next(iter(RADARS)): core.newest_us - 10e6})
+    core.by_replies(HIDDEN, HEIGHT)
+    assert seen[0] == set(RADARS) and seen[1] == set(RADARS) - {next(iter(RADARS))}
+
+
+def test_late_in_a_cycle_only_the_usual_fit_is_made(locator, monkeypatch):
+    asked = []
+    monkeypatch.setattr(locator.core, "locate", lambda icao, height, use_combined=True: asked.append(use_combined) or Fix("none"))
+    locator.cycle()
+    monkeypatch.setattr(aircraft_locator, "COMBINE_S", 0.0)
+    locator.cycle()
+    assert [a for a in asked if a is False] and asked[0] is True
 
 
 def test_an_aircraft_that_only_answers_questions_is_tried(locator, minutes, monkeypatch):
@@ -545,7 +590,7 @@ def test_an_aircraft_that_only_answers_questions_is_tried(locator, minutes, monk
     locator.cycle()
     assert locator.aircraft() == []
     answers(locator, HIDDEN)
-    monkeypatch.setattr(core.clusters, "place", lambda icao, *a: reply_place(core))
+    monkeypatch.setattr(core.combined, "place", lambda *a: reply_place(core))
     locator.cycle()
     (row,) = locator.aircraft()
     assert row["place"]["basis"] == "clusters" and row["bursts"] == 0 and len(locator._aircraft.individual_replies) == 0
@@ -566,7 +611,7 @@ def test_one_with_adsb_that_only_answers_questions_is_no_check(locator):
 
 def test_checks_by_reply_times_are_kept_apart(locator, monkeypatch):
     core = locator.core
-    monkeypatch.setattr(core.clusters, "place", lambda icao, *a: replace(reply_place(core), lat=SKY[icao][0] + 0.02, lon=SKY[icao][1]))
+    monkeypatch.setattr(core.combined, "place", lambda key, *a: replace(reply_place(core), lat=SKY[key[1]][0] + 0.02, lon=SKY[key[1]][1]))
     monkeypatch.setattr(core, "questioned", lambda: [i for i in SKY if i != HIDDEN])
     locator.cycle()
     status = locator.status()
