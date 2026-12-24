@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from radar import pulse_record
+from radar import aircraft_pulses, pulse_record
 from radar.aircraft_pulses import PulseSequences, PulseTrain, find_cycle
 from radar.aircraft_ranging import C_KM_PER_US, ecef
 
@@ -167,3 +167,105 @@ def test_sequences_are_saved_and_read_back(monkeypatch, tmp_path):
     with stats._connect() as conn:
         pulse_record.ensure_schema(conn)            # again, at the next start
     assert stats.pulse_sequences() == rows
+
+
+def on_a_beat(pulses=64, seed=4, mean=12_000):
+    """Phases of a cycle whose pulses are shifted a little from an even beat, as most radars do it."""
+    phases = np.arange(pulses) * float(mean) + np.random.default_rng(seed).uniform(-250, 250, pulses)
+    return phases - phases[0], float(pulses * mean)
+
+
+def test_an_even_beat_is_learnt_in_little_more_than_a_minute():
+    phases, cycle = on_a_beat()
+    train = taught(heard(phases, cycle, 100))
+    assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=0.5)
+
+
+def test_saved_copies_of_a_sequence_are_merged_and_stay_in_step():
+    phases, cycle = on_a_beat()
+    three = np.concatenate([phases + k * cycle for k in range(3)])
+    train = PulseTrain(5, SITE, 3 * cycle, [[float(p), 4] for p in three])
+    assert train.cycle_us == pytest.approx(cycle) and len(train.record()["slots"]) == 64
+    times = heard(phases, cycle, 90, ppm=1.0)
+    taught(times, train)
+    known, true = told(train, phases, cycle, times[-1] + 1e6, ppm=1.0)
+    assert train.trusted() and len(known) == len(true) >= 3
+    assert known == pytest.approx(list(true), abs=2)
+
+
+def test_copies_learnt_one_by_one_are_merged_without_losing_the_clock():
+    phases, cycle = on_a_beat()
+    train = PulseTrain(5, SITE, 3 * cycle)
+    times = heard(phases, cycle, 600)
+    taught(times, train)
+    assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=0.5)
+    known, true = told(train, phases, cycle, times[-1] + 1e6)
+    assert known == pytest.approx(list(true), abs=2)
+
+
+def test_the_two_searches_take_turns_and_wait_longer_each_time(monkeypatch):
+    calls = []
+    monkeypatch.setattr(aircraft_pulses, "cycle_from_beat", lambda pulses: calls.append(("beat", pulses[-1])))
+    monkeypatch.setattr(aircraft_pulses, "find_cycle", lambda pulses, refused: calls.append(("returns", pulses[-1])))
+    train = PulseTrain(5, SITE)
+    for us in heard(*sequence(), 1500):
+        train.add(float(us))
+        before = len(calls)
+        train.study()
+        assert len(calls) <= before + 1
+    assert [name for name, _ in calls] == ["beat", "beat"] + ["returns", "beat"] * 3 + ["returns"]
+    at = np.array([us for name, us in calls if name == "returns"])
+    assert np.diff(at) / 60e6 == pytest.approx([2, 4, 8], abs=0.1)
+
+
+def test_a_new_receiver_clock_calls_the_second_search_off():
+    phases, cycle = sequence()
+    train = PulseTrain(5, SITE)
+    for us in heard(phases, cycle, 200):
+        train.add(float(us))
+        if train.study() and train.slow_next:
+            break
+    assert train.slow_next
+    train.stop_clock()
+    assert not train.slow_next and not train.study()
+
+
+def test_a_saved_sequence_that_no_longer_fits_is_learnt_again_with_its_length():
+    phases, cycle = on_a_beat()
+    other, _ = on_a_beat(seed=9)
+    copies = np.concatenate([other + k * cycle for k in range(4)])[::5]     # too few to be merged
+    train = PulseTrain(5, SITE, 4 * cycle, [[float(p), 4] for p in copies])
+    assert train.cycle_us == 4 * cycle
+    taught(heard(phases, cycle, 150), train)
+    assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=0.5)
+
+
+def test_a_known_sequence_does_not_wait_for_searches(monkeypatch):
+    """One step may study several radars. Those with a sequence come first, and the slow search only on its own."""
+    phases, cycle = on_a_beat()
+    saved = taught(heard(phases, cycle, 200)).record()
+    sequences = PulseSequences(RX_XYZ)
+    sequences.load([{"radar_id": 99, "lat": SITE[0], "lon": SITE[1], **saved}])
+    order, clock, study = [], [0.0], PulseTrain.study
+    monkeypatch.setattr(aircraft_pulses, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
+
+    def watched(train):
+        slow, did = train.slow_next, study(train)
+        if did:
+            order.append((train.code, slow))
+            clock[0] += 0.005
+        return did
+    monkeypatch.setattr(PulseTrain, "study", watched)
+    rng = np.random.default_rng(5)
+    drawn = [np.cumsum(rng.uniform(2500, 9000, 60_000)) for _ in range(30)]
+    fed = sorted([(99, 5, SITE, float(us)) for us in heard(phases, cycle, 300, seed=6)] +
+                 [(i, 6, SITE, float(START + us)) for i, sent in enumerate(drawn)
+                  for us in sent[(rng.random(60_000) < 0.02) & (sent < 300e6)]], key=lambda p: p[3])
+    in_step = None
+    for end in np.arange(START, START + 300e6, 5e6):
+        before = len(order)
+        sequences.learn([p for p in fed if end <= p[3] < end + 5e6])
+        assert len(order) - before <= 5 and not any(slow for _, slow in order[before + 1:])
+        if in_step is None and sequences.status()["in_step"]:
+            in_step = end - START
+    assert in_step <= 90e6 and sum(slow for _, slow in order) >= 10

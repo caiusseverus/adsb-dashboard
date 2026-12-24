@@ -15,6 +15,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .pulse_cycle import merge_copies
+
 SEEN, STRAY = 2, .15          # a place counts once seen this often, and at least this share of the usual
 LEAST_WAIT_US = 1000.0        # places closer than this are not two pulses,
 ONE_PULSE_US = 100.0          # but one, if all of them are this close
@@ -22,7 +24,6 @@ LONGEST_WAIT_US = 60e3        # no radar sends less often
 MISSED = 1.3                  # a wait this much longer than the usual long one has a pulse missing
 LEARNING = .8                 # of the repeat has its pulses
 ON_BEAT = .97                 # how well pulses must keep to an even beat to be numbered with some missing
-COPIES_AGREE_US = 6.0
 STRAYS = .05                  # share of the places that may be wrong
 LEAST_PULSES = 8              # to say anything
 LEAST_REPEAT = 16             # pulses in the shortest repeat looked for within one
@@ -142,22 +143,13 @@ def _number(slots: np.ndarray, cycle: float) -> tuple[int, np.ndarray, np.ndarra
 
 
 def _sequence(row: dict) -> _Sequence | None:
-    slots, cycle = _places(row), row["cycle_us"]
+    merged, cycle = merge_copies(row["slots"], row["cycle_us"])      # first: a pulse is seen often in all copies together
+    slots = _places({**row, "slots": merged, "cycle_us": cycle})
     if slots is None or (numbered := _number(slots, cycle)) is None:
         return None
     n, times, number = numbered
     wait = cycle / n
     shift = times - number * wait
-    for length in range(LEAST_REPEAT, n // 2 + 1):           # is it several copies of a shorter one?
-        if n % length:
-            continue
-        of = number % length
-        copies = np.bincount(of, minlength=length)
-        middle = np.bincount(of, shift, length) / np.maximum(copies, 1)
-        off = np.abs(shift - middle[of])[copies[of] > 1]
-        if (copies > 1).sum() >= max(LEAST_PULSES, length / 4) and (off <= COPIES_AGREE_US).mean() >= 1 - STRAYS:
-            middle = [np.median(shift[of == k]) if copies[k] else np.nan for k in range(length)]
-            return _Sequence(row["radar_id"], length, wait, np.array(middle))
     whole = np.full(n, np.nan)
     whole[number] = shift
     return _Sequence(row["radar_id"], n, wait, whole)
