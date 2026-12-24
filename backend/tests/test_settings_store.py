@@ -173,7 +173,7 @@ def test_the_code_reads_only_advanced_settings_from_the_environment():
     read |= _names(go, r'(?:Getenv|envDebugEnabled|envInt)\("([A-Z][A-Z0-9_]+)"')
     # RADAR_CORE_DEBUG is how the backend passes RADAR_CORE_DEBUG_LOG on; a user's own value is overwritten.
     assert read - settings_store.ADVANCED - settings_store._INTERNAL - {"RADAR_CORE_DEBUG"} == set()
-    assert settings_store.ADVANCED - read == {"HOST_PORT"}  # read by the service and the image
+    assert settings_store.ADVANCED - read == set()
 
 
 def test_moved_advanced_and_obsolete_do_not_overlap():

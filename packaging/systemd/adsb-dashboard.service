@@ -1,0 +1,25 @@
+[Unit]
+Description=ADS-B Dashboard
+Documentation=https://github.com/caiusseverus/adsb-dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=adsb
+Group=adsb
+WorkingDirectory=/usr/local/lib/adsb-dashboard/current/backend
+ExecStart=/usr/local/lib/adsb-dashboard/current/python/bin/python3 serve.py
+Environment=ADSB_INSTALLED_AS=package
+Environment=ADSB_ENV_FILE=/etc/adsb-dashboard/dashboard.env
+Environment=ADSB_DATA_DIR=/var/lib/adsb-dashboard/data
+Environment=ADSB_UPDATE_DIR=/var/lib/adsb-dashboard/update
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=adsb
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
