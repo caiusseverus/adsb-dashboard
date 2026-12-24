@@ -102,6 +102,8 @@ main() {
 
     docker compose pull || fail "The image could not be downloaded. Check the internet connection and free space, then try again."
     docker compose up -d
+    # It goes on with the old script otherwise: only that file has changed, not the container's settings.
+    [ -z "$updater" ] || docker compose up -d --no-deps --force-recreate adsb-updater
     printf 'Waiting until it is ready '
     waited=0
     until docker compose exec -T adsb-dashboard adsb-dashboard ready > /dev/null 2>&1 < /dev/null; do

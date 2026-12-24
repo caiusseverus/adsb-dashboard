@@ -1,7 +1,7 @@
 # Adds updating from the dashboard's own page. install-docker.sh --with-updater sets this up.
 #
 # adsb-updater can use Docker, which amounts to root access to this computer. The dashboard cannot:
-# all it can do is ask. The updater then installs the newest release and nothing else.
+# all it can do is ask. The updater then installs the newest release, or test version, and nothing else.
 services:
   adsb-dashboard:
     image: caiusseverus/adsb-dashboard:${ADSB_VERSION:-latest}

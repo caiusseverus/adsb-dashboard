@@ -78,6 +78,53 @@ def test_a_failed_check_keeps_the_last_answer(db, monkeypatch, fault, says):
     assert says in found["error"] and found["latest"]["version"] == "9.1.0" and found["tried"] >= found["checked"]
 
 
+def _candidate(tag, **more):
+    return {**RELEASE, "tag_name": tag, "prerelease": True, **more}
+
+
+def test_test_versions_are_offered_only_where_an_administrator_wants_them(helper, monkeypatch):
+    def ask(enabled, token):
+        return asyncio.run(updates.set_tests(updates.Switch(enabled=enabled), Caller(token)))
+    token = admin.sign_in("correct horse")
+    with pytest.raises(HTTPException) as refused:
+        ask(True, None)
+    assert refused.value.status_code == 401
+    # Docker's updater is a file of its own: an older one does not know test versions.
+    monkeypatch.setattr(config, "INSTALLED_AS", "docker")
+    with pytest.raises(HTTPException) as refused:
+        ask(True, token)
+    assert refused.value.status_code == 409
+    (helper / "status/updater").write_text("test\n")
+    asked = _github(monkeypatch, [_candidate("v9.2.0-rc.2"), _candidate("v9.2.0-rc.10"), RELEASE, _candidate("nightly"),
+                                  _candidate("v9.9.0-rc.1", draft=True)])
+    found = ask(True, token)
+    assert found["tests"] and found["newer"] and found["latest"]["version"] == "9.2.0-rc.10"
+    assert asked[0][0].full_url == updates.RELEASES, "it asks at once, though it asked a moment ago"
+    _start(token)
+    assert [p.name for p in (helper / "request").iterdir()] == ["test"]
+    # The helper is replaced by one that knows only releases: so does the page.
+    (helper / "status/updater").write_text("")
+    assert not asyncio.run(updates.get_update(Caller()))["tests"]
+
+
+def test_after_a_switch_nothing_of_the_other_kind_is_offered(helper, monkeypatch):
+    monkeypatch.setattr(config, "INSTALLED_AS", "package")
+    token = admin.sign_in("correct horse")
+    _github(monkeypatch, [_candidate("v9.2.0-rc.1")])
+    asyncio.run(updates.set_tests(updates.Switch(enabled=True), Caller(token)))
+    _github(monkeypatch, TimeoutError())
+    found = asyncio.run(updates.set_tests(updates.Switch(enabled=False), Caller(token)))
+    assert found["latest"] is None and not found["newer"] and not found["tests"] and found["error"]
+
+
+def test_the_release_after_its_candidates_is_offered_to_testers(helper, monkeypatch):
+    monkeypatch.setattr(config, "INSTALLED_AS", "package")
+    monkeypatch.setattr(updates.version, "VERSION", "9.1.0-rc.3")
+    _github(monkeypatch, [_candidate("v9.1.0-rc.3"), RELEASE])
+    found = asyncio.run(updates.set_tests(updates.Switch(enabled=True), Caller(admin.sign_in("correct horse"))))
+    assert found["newer"] and found["latest"]["version"] == "9.1.0"
+
+
 def _daily_asks(monkeypatch, *, tried, enabled=True):
     asked = []
 

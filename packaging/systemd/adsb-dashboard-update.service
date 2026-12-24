@@ -1,5 +1,5 @@
 [Unit]
-Description=Updates ADS-B Dashboard to the latest release
+Description=Updates ADS-B Dashboard to the newest version
 
 [Service]
 Type=oneshot
