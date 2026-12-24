@@ -276,6 +276,9 @@ RADAR_DIAGNOSTICS: bool = _bool("RADAR_DIAGNOSTICS", False)
 # Left empty, the socket goes beside the worker's own (below).
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 
+# Work out where radars are from their pulses, and record it. Nothing uses the places yet.
+RECORD_RADAR_PLACES: bool = _bool("RECORD_RADAR_PLACES", True)
+
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.
 # When the median queue depth over a 6-cycle window exceeds a threshold the
 # snapshot mode escalates (same levels as memory pressure: elevated/high/critical).

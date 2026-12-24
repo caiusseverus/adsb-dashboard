@@ -82,3 +82,14 @@ def test_a_moved_receiver_starts_it_again_from_the_new_place(make, monkeypatch):
     service.set_enabled(False)
     service.receiver_moved()
     assert service.locator is None
+
+
+def test_radar_places_are_recorded_unless_switched_off(make, monkeypatch):
+    service = make()
+    assert service.locator.core.radar_places.receiver == (51.5, -0.1)
+    monkeypatch.setattr(config, "RECEIVER_LAT", 52.0)
+    service.receiver_moved()
+    assert service.locator.core.radar_places.receiver == (52.0, -0.1)
+    monkeypatch.setattr(config, "RECORD_RADAR_PLACES", False)
+    service.receiver_moved()
+    assert service.locator.core.radar_places is None

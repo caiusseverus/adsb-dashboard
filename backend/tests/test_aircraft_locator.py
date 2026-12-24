@@ -591,3 +591,42 @@ def test_replies_are_collected_only_while_it_runs(locator):
     assert locator._aircraft.individual_replies.maxlen == aircraft_locator.REPLIES_WAITING
     locator.stop()
     assert locator._aircraft.individual_replies is None
+
+
+class Places:
+    """Stands for PlaceBlocks: keeps what it is given."""
+
+    def __init__(self, fails=False):
+        self.rows, self.fails, self.turns = [], fails, 0
+
+    def add(self, replies, sequences):
+        self.rows += replies
+        if self.fails:
+            raise ValueError("no")
+
+    def solve_next(self):
+        self.turns += 1
+
+    def take(self, save):
+        save(self.rows)
+
+
+def test_radar_places_are_learnt_from_aircraft_that_teach(locator):
+    places = locator.core.radar_places = Places()
+    locator.core.held = frozenset({0x402000})
+    locator.cycle()
+    assert {r[3] for r in places.rows} == {0x403000} and places.turns
+    for radar_id, code, sent, icao, place, us, turn_s in places.rows:
+        assert place[:2] == pytest.approx(SKY[icao]) and turn_s == 4.0 and code == radar_id
+        assert us - sent == pytest.approx(path_km(RADARS[radar_id], SKY[icao]) / C_KM_PER_US, abs=0.5)
+    saved = []
+    locator.save_radar_places(saved.extend)
+    assert saved
+
+
+def test_a_fault_with_radar_places_stops_no_aircraft_and_is_told_once(locator, caplog):
+    locator.core.radar_places = Places(fails=True)
+    locator.cycle()
+    locator.cycle()
+    assert any(row["place"] for row in locator.aircraft())
+    assert sum("Radar places" in r.message for r in caplog.records) == 1

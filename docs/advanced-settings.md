@@ -62,6 +62,7 @@ The Status page lists lines that have no effect.
 | `RADAR_CORE_BINARY` | the one supplied | Path of `radar-core`. |
 | `RADAR_CORE_SOCKET` | /run/adsb/radar-core.sock | Its socket. |
 | `LOCALISE_OBSERVATION_SOCKET` | beside the one above | Socket for aircraft location. |
+| `RECORD_RADAR_PLACES` | true | Work out where radars are from their pulses while aircraft location is on. Only recorded; nothing uses it yet. |
 | `RADAR_CORE_STARTUP_TIMEOUT_S` | 15.0 | Seconds to wait for it at the start. |
 | `RADAR_CORE_CONNECT_TIMEOUT_S` | 5.0 | Seconds to wait for a connection. |
 | `RADAR_CORE_RECONNECT_DELAY_S` | 2.0 | Seconds before it connects again. |
