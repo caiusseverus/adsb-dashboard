@@ -12,6 +12,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log/slog"
 	"math"
 	"net"
@@ -30,7 +31,6 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
-	rcexport "github.com/caiusseverus/adsb-dashboard/radar-core/export"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/frame"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/iid"
 	"github.com/caiusseverus/adsb-dashboard/radar-core/ingest"
@@ -85,9 +85,17 @@ type cachedSnapshot struct {
 	generatedAt time.Time
 }
 
+// version is set by the release build: -ldflags "-X main.version=1.2.3".
+var version = "development"
+
 func main() {
 	socketPath := flag.String("socket", rcconfig.DefaultSocketPath, "Unix socket path")
+	showVersion := flag.Bool("version", false, "Print the version and stop")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
 
 	// Until 15 Dec 2026 (stage 4b-4e) --replay-fixture, --replay-baseline and
 	// --replay-write-baseline replayed a fixture and compared each code's own
@@ -166,43 +174,39 @@ func envInt(key string, fallback int) int {
 // hysteresis and fit origins. Each radar's lane (laneStates, equalLanes) holds
 // its sync and frames now.
 type engine struct {
-	observations               *observationStream
-	mapMu                      sync.RWMutex
-	burstMu                    sync.Mutex
-	writer                     *output.Writer
-	builders                   map[uint8]*burst.Builder // per IID; mutation guarded by burstMu
-	siteFamilies               *familyShadow
-	sorter                     *burstSorter
-	syncMode                   syncMode                        // which model routes and gives RADAR_SYNC (sync_mode.go); fixed at start
-	fitOriginSeq               uint64                          // lane origin generations; guarded by burstMu
-	radarLists                 map[uint8][]listedRadar         // per code, from the backend; guarded by burstMu
-	laneStates                 map[*iid.IIDState]*radarLane    // every lane by its state; guarded by burstMu
-	equalLanes                 map[uint8][]*radarLane          // per code; guarded by burstMu
-	equalCounts                map[*radarLane]*equalLaneCounts // guarded by burstMu
-	equalLogged                time.Time                       // guarded by burstMu
-	positions                  *iid.PositionCache              // global ADS-B position cache (thread-safe)
-	exports                    *rcexport.Store
-	ingestMetrics              *ingest.RadarEventMetrics
-	profiler                   *rcprofile.Collector
-	start                      time.Time
-	snapshotReqCh              chan string
-	snapshotMu                 sync.Mutex
-	snapshotState              map[string]*snapshotWaiterState
-	snapshotCache              map[string]cachedSnapshot
-	snapshotEpoch              uint64 // write under burstMu + snapshotMu; read under either
-	syncDeepDiagnosticsEnabled bool
-	residualReplayEnabled      bool
-	eventHistoryEnabled        bool
-	profileMetricsEnabled      bool
-	burstAnchors               map[uint8]burstTimeAnchor
-	familyWall                 familyWallClock
-	clockGeneration            *protocol.ClockGeneration // immutable once created; guarded by burstMu
-	clockStarted               bool                      // a prior event may still contribute evidence, even after idle expiry
-	pendingNativeSweepAt       float64
-	pendingNativePositions     map[uint32]protocol.PositionUpdate // not visible until matching event generation; burstMu
-	positionRevision           uint64                             // highest position-stream revision seen; burstMu
-	clockConnected             bool                               // have accepted an event on this socket
-	latestArrivalUS            float64                            // over all IIDs; guarded by burstMu
+	observations           *observationStream
+	mapMu                  sync.RWMutex
+	burstMu                sync.Mutex
+	writer                 *output.Writer
+	builders               map[uint8]*burst.Builder // per IID; mutation guarded by burstMu
+	siteFamilies           *familyShadow
+	sorter                 *burstSorter
+	syncMode               syncMode                        // which model routes and gives RADAR_SYNC (sync_mode.go); fixed at start
+	fitOriginSeq           uint64                          // lane origin generations; guarded by burstMu
+	radarLists             map[uint8][]listedRadar         // per code, from the backend; guarded by burstMu
+	laneStates             map[*iid.IIDState]*radarLane    // every lane by its state; guarded by burstMu
+	equalLanes             map[uint8][]*radarLane          // per code; guarded by burstMu
+	equalCounts            map[*radarLane]*equalLaneCounts // guarded by burstMu
+	equalLogged            time.Time                       // guarded by burstMu
+	positions              *iid.PositionCache              // global ADS-B position cache (thread-safe)
+	ingestMetrics          *ingest.RadarEventMetrics
+	profiler               *rcprofile.Collector
+	start                  time.Time
+	snapshotReqCh          chan string
+	snapshotMu             sync.Mutex
+	snapshotState          map[string]*snapshotWaiterState
+	snapshotCache          map[string]cachedSnapshot
+	snapshotEpoch          uint64 // write under burstMu + snapshotMu; read under either
+	profileMetricsEnabled  bool
+	burstAnchors           map[uint8]burstTimeAnchor
+	familyWall             familyWallClock
+	clockGeneration        *protocol.ClockGeneration // immutable once created; guarded by burstMu
+	clockStarted           bool                      // a prior event may still contribute evidence, even after idle expiry
+	pendingNativeSweepAt   float64
+	pendingNativePositions map[uint32]protocol.PositionUpdate // not visible until matching event generation; burstMu
+	positionRevision       uint64                             // highest position-stream revision seen; burstMu
+	clockConnected         bool                               // have accepted an event on this socket
+	latestArrivalUS        float64                            // over all IIDs; guarded by burstMu
 
 	eventsIn      atomic.Uint64
 	burstsFired   atomic.Uint64
@@ -233,12 +237,6 @@ func newEngine() *engine {
 	writer := output.NewWriter()
 	profiler := rcprofile.NewCollector()
 	writer.SetMetricsObserver(profiler)
-	residualReplayEnabled := envDebugEnabled("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED")
-	eventHistoryEnabled := envDebugEnabled("RADAR_SYNC_EVENT_HISTORY_ENABLED")
-	var exportStore *rcexport.Store
-	if residualReplayEnabled || eventHistoryEnabled {
-		exportStore = rcexport.NewStore(4096, 8192, 360.0)
-	}
 	sorter := newBurstSorter(os.Getenv("RADAR_CORE_PULSE_SORTING"))
 	siteFitPath := os.Getenv("RADAR_CORE_SITE_FIT_PATH")
 	siteFamilies := newFamilyShadow(siteFitPath, os.Getenv("RADAR_CORE_SITE_FIT_FAMILIES"), sorter)
@@ -250,27 +248,23 @@ func newEngine() *engine {
 		siteFamilies.send = writer.SendSiteFit
 	}
 	return &engine{
-		writer:                     writer,
-		builders:                   make(map[uint8]*burst.Builder),
-		siteFamilies:               siteFamilies,
-		radarLists:                 map[uint8][]listedRadar{},
-		laneStates:                 map[*iid.IIDState]*radarLane{},
-		equalLanes:                 map[uint8][]*radarLane{},
-		equalCounts:                map[*radarLane]*equalLaneCounts{},
-		sorter:                     sorter,
-		syncMode:                   parseSyncMode(os.Getenv("RADAR_CORE_SYNC_MODE")),
-		positions:                  iid.NewPositionCache(),
-		exports:                    exportStore,
-		profiler:                   profiler,
-		start:                      time.Now(),
-		snapshotReqCh:              make(chan string, snapshotRequestQueueSize),
-		snapshotState:              make(map[string]*snapshotWaiterState),
-		snapshotCache:              make(map[string]cachedSnapshot),
-		syncDeepDiagnosticsEnabled: envDebugEnabled("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED"),
-		residualReplayEnabled:      residualReplayEnabled,
-		eventHistoryEnabled:        eventHistoryEnabled,
-		profileMetricsEnabled:      envDebugEnabled("RADAR_CORE_PROFILE_METRICS_ENABLED"),
-		burstAnchors:               make(map[uint8]burstTimeAnchor),
+		writer:                writer,
+		builders:              make(map[uint8]*burst.Builder),
+		siteFamilies:          siteFamilies,
+		radarLists:            map[uint8][]listedRadar{},
+		laneStates:            map[*iid.IIDState]*radarLane{},
+		equalLanes:            map[uint8][]*radarLane{},
+		equalCounts:           map[*radarLane]*equalLaneCounts{},
+		sorter:                sorter,
+		syncMode:              parseSyncMode(os.Getenv("RADAR_CORE_SYNC_MODE")),
+		positions:             iid.NewPositionCache(),
+		profiler:              profiler,
+		start:                 time.Now(),
+		snapshotReqCh:         make(chan string, snapshotRequestQueueSize),
+		snapshotState:         make(map[string]*snapshotWaiterState),
+		snapshotCache:         make(map[string]cachedSnapshot),
+		profileMetricsEnabled: envDebugEnabled("DEBUG_TOOLS"),
+		burstAnchors:          make(map[uint8]burstTimeAnchor),
 	}
 }
 
@@ -350,8 +344,8 @@ func (e *engine) startPprofServer(stop <-chan struct{}) {
 	if addr == "" {
 		return
 	}
-	runtime.SetMutexProfileFraction(envInt("RADAR_CORE_MUTEX_PROFILE_FRACTION", 1))
-	runtime.SetBlockProfileRate(envInt("RADAR_CORE_BLOCK_PROFILE_RATE", 1))
+	runtime.SetMutexProfileFraction(envInt("RADAR_CORE_MUTEX_PROFILE_FRACTION", 0))
+	runtime.SetBlockProfileRate(envInt("RADAR_CORE_BLOCK_PROFILE_RATE", 0))
 	server := &http.Server{Addr: addr}
 	go func() {
 		<-stop
@@ -419,7 +413,7 @@ func (e *engine) onRadarEventLocked(msg *protocol.RadarEvent, received time.Time
 	e.profiler.Observe("shared_map_lock_wait", time.Since(tMapWait))
 	b, ok := e.builders[msg.IID]
 	if !ok {
-		b = burst.NewBuilderWithDiagnostics(msg.IID, e.syncDeepDiagnosticsEnabled || e.exports != nil)
+		b = burst.NewBuilderWithDiagnostics(msg.IID, false)
 		if e.siteFamilies != nil || e.observations != nil {
 			b.EnableReplyGaps()
 		}
@@ -532,9 +526,6 @@ func (e *engine) resetTimingLocked(arrivalUS float64) {
 		s.nextSweep, s.nativeNextSweep, s.nativeLatest = 0, 0, 0
 		s.mu.Unlock()
 	}
-	if e.exports != nil {
-		e.exports.ResetTiming()
-	}
 	e.invalidateSnapshotsLocked()
 	if e.observations != nil {
 		e.observations.reset(true)
@@ -590,9 +581,6 @@ func (e *engine) processFiredBursts(
 		e.observeFamilyBurst(f)
 		ctx := e.reportContext(f, activeAircraft)
 		ctx.route = e.routeEqual(iidNum, f, activeAircraft)
-		tExport := time.Now()
-		e.recordObservationExports(f, &ctx)
-		e.profiler.Observe("observation_export", time.Since(tExport))
 		tEmit := time.Now()
 		e.emitBurstFired(f, &ctx)
 		e.profiler.Observe("burst_emission", time.Since(tEmit))
@@ -880,94 +868,7 @@ func (e *engine) emitBurstFired(f *burst.FiredBurst, ctx *burstContext) {
 		Route:             ctx.route.how,
 		Lanes:             ctx.route.lanes,
 	}
-	if e.syncDeepDiagnosticsEnabled || e.exports != nil {
-		simpleCentroid := f.SimpleCentroidUS
-		centroidDelta := f.CentroidDeltaUS
-		firstReply := f.FirstReplyUS
-		lastReply := f.LastReplyUS
-		spanUS := f.SpanUS
-		message.SimpleCentroidUS = &simpleCentroid
-		message.WeightedCentroidUS = f.WeightedCentroidUS
-		message.CentroidDeltaUS = &centroidDelta
-		message.FirstReplyUS = &firstReply
-		message.StrongestReplyUS = f.StrongestReplyUS
-		message.MidStrongWindowUS = f.MidStrongWindowUS
-		message.LastReplyUS = &lastReply
-		message.SpanUS = &spanUS
-		if f.PeakAmplitude != nil {
-			value := float32(*f.PeakAmplitude)
-			message.PeakAmplitude = &value
-		}
-	}
 	e.writer.Send(message)
-}
-
-func (e *engine) recordObservationExports(f *burst.FiredBurst, ctx *burstContext) {
-	if e.exports == nil {
-		return
-	}
-	var sig *float32
-	if f.SignalDBFS != nil {
-		v := float32(*f.SignalDBFS)
-		sig = &v
-	}
-	var latPtr, lonPtr *float64
-	var posAgePtr *float32
-	assoc := float32(0.0)
-	if ctx.position.Fresh {
-		lat, lon := ctx.position.Lat, ctx.position.Lon
-		latPtr, lonPtr = &lat, &lon
-		posAge := float32(ctx.position.AgeS)
-		posAgePtr = &posAge
-		assoc = 1.0
-	}
-	dominantFamily := ctx.familyEligibility == iid.FamilyEligible
-	wallTS := ctx.wallTS
-	track := rcexport.TrackObservation{
-		IID:                   f.IID,
-		ICAO:                  f.ICAO,
-		ArrivalUS:             f.CentroidUS,
-		WallTS:                wallTS,
-		SignalDBFS:            sig,
-		TruthLat:              latPtr,
-		TruthLon:              lonPtr,
-		PositionAgeS:          posAgePtr,
-		AssociationConfidence: assoc,
-		DominantFamily:        dominantFamily,
-		FamilyEligibility:     string(ctx.familyEligibility),
-	}
-	tExport := time.Now()
-	e.exports.RecordBurstActivity(track, rcexport.EvidenceEvent{
-		Kind:               "burst_fired",
-		IID:                f.IID,
-		ICAO:               f.ICAO,
-		ArrivalUS:          f.CentroidUS,
-		SimpleCentroidUS:   &f.SimpleCentroidUS,
-		WeightedCentroidUS: f.WeightedCentroidUS,
-		CentroidDeltaUS:    &f.CentroidDeltaUS,
-		FirstReplyUS:       &f.FirstReplyUS,
-		StrongestReplyUS:   f.StrongestReplyUS,
-		MidStrongWindowUS:  f.MidStrongWindowUS,
-		LastReplyUS:        &f.LastReplyUS,
-		SpanUS:             &f.SpanUS,
-		PeakAmplitude: func() *float32 {
-			if f.PeakAmplitude == nil {
-				return nil
-			}
-			v := float32(*f.PeakAmplitude)
-			return &v
-		}(),
-		WallTS:                wallTS,
-		NReplies:              uint8(minInt(f.NReplies, 255)),
-		SignalDBFS:            sig,
-		TruthLat:              latPtr,
-		TruthLon:              lonPtr,
-		PositionAgeS:          posAgePtr,
-		DominantFamily:        dominantFamily,
-		FamilyEligibility:     string(ctx.familyEligibility),
-		AssociationConfidence: assoc,
-	})
-	e.profiler.Observe("evidence_export", time.Since(tExport))
 }
 
 func burstFamilyEligibility(s *iid.IIDState, icao uint32) iid.FamilyEligibility {
@@ -1066,7 +967,7 @@ func (e *engine) buildSnapshotPayload(scope string) map[string]interface{} {
 	case scope == "status":
 		return e.buildStatusSnapshotPayload()
 	default:
-		return e.buildFullSnapshotPayload(scope)
+		return e.buildFullSnapshotPayload()
 	}
 }
 
@@ -1343,17 +1244,6 @@ func (e *engine) buildHealthSnapshotPayload() map[string]interface{} {
 	return payload
 }
 
-func parseSnapshotTargetIID(scope string) *uint8 {
-	var targetIID *uint8
-	if strings.HasPrefix(scope, "iid:") {
-		if parsed, err := strconv.Atoi(strings.TrimPrefix(scope, "iid:")); err == nil && parsed >= 0 && parsed <= 255 {
-			v := uint8(parsed)
-			targetIID = &v
-		}
-	}
-	return targetIID
-}
-
 func (e *engine) buildStatusSnapshotPayload() map[string]interface{} {
 	tSnapshot := time.Now()
 	defer func() {
@@ -1369,7 +1259,7 @@ func (e *engine) buildStatusSnapshotPayload() map[string]interface{} {
 	return payload
 }
 
-func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
+func (e *engine) buildFullSnapshotPayload() map[string]interface{} {
 	tSnapshot := time.Now()
 	defer func() {
 		e.profiler.Observe("snapshot_export", time.Since(tSnapshot))
@@ -1377,35 +1267,8 @@ func (e *engine) buildFullSnapshotPayload(scope string) map[string]interface{} {
 	payload := e.buildHealthSnapshotPayload()
 	payload["snapshot_mode"] = "full"
 
-	targetIID := parseSnapshotTargetIID(scope)
-
-	// Until 15 Dec 2026 (stage 4b-4e) the full snapshot also had "iids": each
-	// code's own sync, readiness and frame accumulator, in full.
-	stableSnapshot := rcexport.RadarSnapshot{
-		GeneratedAt:       float64(time.Now().UnixNano()) / float64(time.Second),
-		UptimeS:           payload["uptime_s"].(float64),
-		EventsIn:          payload["events_in"].(uint64),
-		BurstsFired:       payload["bursts_fired"].(uint64),
-		FramesEmitted:     payload["frames_emitted"].(uint64),
-		ActiveIIDs:        payload["active_iids"].(int),
-		EvidenceEvents:    nil,
-		TrackObservations: nil,
-		Profile:           nil,
-	}
-	if e.exports != nil && (e.eventHistoryEnabled || e.residualReplayEnabled) {
-		trackObservations, evidenceEvents := e.exports.Snapshot(targetIID)
-		stableSnapshot.EvidenceEvents = evidenceEvents
-		stableSnapshot.TrackObservations = trackObservations
-		payload["radar_snapshot"] = stableSnapshot
-		payload["track_observations"] = trackObservations
-		payload["evidence_events"] = evidenceEvents
-	}
 	if e.profileMetricsEnabled {
-		stableSnapshot.Profile = e.profiler.Snapshot()
-		payload["profile"] = stableSnapshot.Profile
-		if _, ok := payload["radar_snapshot"]; ok {
-			payload["radar_snapshot"] = stableSnapshot
-		}
+		payload["profile"] = e.profiler.Snapshot()
 	}
 	payload["handler_profile"] = e.handlerProfileSnapshot()
 	return payload

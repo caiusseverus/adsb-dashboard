@@ -840,93 +840,7 @@ func benchmarkReadyEngine() *engine {
 	return e
 }
 
-func TestEmitBurstFiredGatesAlternateTimestampDiagnostics(t *testing.T) {
-	encodedSizes := make(map[string]int)
-	for _, tc := range []struct {
-		name         string
-		deep         string
-		eventHistory string
-		wantDetails  bool
-	}{
-		{name: "default compact"},
-		{name: "deep diagnostics", deep: "1", wantDetails: true},
-		{name: "event history", eventHistory: "1", wantDetails: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deep)
-			t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", tc.eventHistory)
-			t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "")
-			e := newEngine()
-			defer e.writer.Close()
-			conn := &captureConn{}
-			e.writer.SetConn(conn)
-			signal := -12.0
-			weighted := 1_010.0
-			strongest := 1_000.0
-			midStrong := 1_005.0
-			e.emitBurstFired(&burst.FiredBurst{
-				IID:                7,
-				ICAO:               0xABCDEF,
-				CentroidUS:         1_006,
-				NReplies:           3,
-				SignalDBFS:         &signal,
-				SimpleCentroidUS:   1_005,
-				WeightedCentroidUS: &weighted,
-				CentroidDeltaUS:    5,
-				FirstReplyUS:       1_000,
-				StrongestReplyUS:   &strongest,
-				MidStrongWindowUS:  &midStrong,
-				LastReplyUS:        1_010,
-				SpanUS:             10,
-				PeakAmplitude:      &signal,
-			}, &burstContext{familyEligibility: iid.FamilyUnknown})
-			waitForCompleteFrames(t, conn, 1)
-			encodedSizes[tc.name] = len(conn.Bytes())
-			batch := decodeRawFrameMap(t, conn.Bytes())
-			events, ok := batch["e"].([]interface{})
-			if !ok || len(events) != 1 {
-				t.Fatalf("batch events=%T %#v", batch["e"], batch["e"])
-			}
-			rawMessage, ok := events[0].(map[interface{}]interface{})
-			if !ok {
-				t.Fatalf("event=%T want map", events[0])
-			}
-			message := make(map[string]interface{}, len(rawMessage))
-			for key, value := range rawMessage {
-				message[key.(string)] = value
-			}
-			number := func(value interface{}) float64 {
-				switch typed := value.(type) {
-				case int64:
-					return float64(typed)
-				case uint64:
-					return float64(typed)
-				case float64:
-					return typed
-				default:
-					t.Fatalf("numeric value=%T", value)
-					return 0
-				}
-			}
-			if number(message["cu"]) != 1_006 || number(message["n"]) != 3 {
-				t.Fatalf("canonical fields changed: cu=%v n=%v", message["cu"], message["n"])
-			}
-			for _, key := range []string{"cs", "cw", "cd", "cf", "ct", "cm", "cl", "cp", "pk"} {
-				_, present := message[key]
-				if present != tc.wantDetails {
-					t.Fatalf("field %q present=%v want %v", key, present, tc.wantDetails)
-				}
-			}
-		})
-	}
-	if encodedSizes["default compact"] >= encodedSizes["deep diagnostics"] {
-		t.Fatalf("compact bytes=%d detailed bytes=%d", encodedSizes["default compact"], encodedSizes["deep diagnostics"])
-	}
-}
-
-func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
-	t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", "1")
-	t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "")
+func TestEmissionKeepsTheBurstContext(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	manual := rcclock.NewManual(now)
 	restoreClock := rcclock.Set(manual)
@@ -978,8 +892,8 @@ func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
 	}
 	ctx := e.buildBurstContext(s, fired, 9)
 
-	// Mutate every backing source after capture. Both consumers must still use
-	// the same immutable context values.
+	// Mutate every backing source after capture. The message must still have
+	// the captured values.
 	e.positions.Update(icao, 60.0, 10.0, nil, float64(now.UnixNano())/1e9)
 	s.ApplyRotation(&iid.RotationModel{
 		DominantPeriodS: &periodS,
@@ -989,35 +903,8 @@ func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
 	})
 	rcconfig.Apply("RECEIVER_LAT", 40.0)
 
-	e.recordObservationExports(fired, &ctx)
 	e.emitBurstFired(fired, &ctx)
 	waitForCompleteFrames(t, conn, 1)
-
-	tracks, evidence := e.exports.Snapshot(nil)
-	if len(tracks) != 1 || len(evidence) != 1 {
-		t.Fatalf("export lengths tracks=%d evidence=%d", len(tracks), len(evidence))
-	}
-	track := tracks[0]
-	event := evidence[0]
-	if track.TruthLat == nil || track.TruthLon == nil ||
-		*track.TruthLat != ctx.position.Lat || *track.TruthLon != ctx.position.Lon {
-		t.Fatalf("track position=(%v,%v) want (%.6f,%.6f)", track.TruthLat, track.TruthLon, ctx.position.Lat, ctx.position.Lon)
-	}
-	if track.PositionAgeS == nil || *track.PositionAgeS != float32(ctx.position.AgeS) {
-		t.Fatalf("track age=%v want %.6f", track.PositionAgeS, ctx.position.AgeS)
-	}
-	if !track.DominantFamily || track.FamilyEligibility != string(iid.FamilyEligible) {
-		t.Fatalf("track family dominant=%v eligibility=%q", track.DominantFamily, track.FamilyEligibility)
-	}
-	if track.WallTS != ctx.wallTS || event.WallTS != ctx.wallTS {
-		t.Fatalf("export wall timestamps track=%.9f event=%.9f want %.9f", track.WallTS, event.WallTS, ctx.wallTS)
-	}
-	if event.ArrivalUS != fired.CentroidUS ||
-		event.SignalDBFS == nil || *event.SignalDBFS != float32(signal) ||
-		event.TruthLat == nil || *event.TruthLat != ctx.position.Lat ||
-		event.FamilyEligibility != string(iid.FamilyEligible) {
-		t.Fatalf("evidence did not preserve burst context: %+v", event)
-	}
 
 	batch := decodeRawFrameMap(t, conn.Bytes())
 	events, ok := batch["e"].([]interface{})
@@ -1060,82 +947,15 @@ func TestBurstContextFeedsMatchingEmissionAndExportValues(t *testing.T) {
 	}
 }
 
-func TestBuildFullSnapshotPayloadOmitsHeavyExportsByDefault(t *testing.T) {
-	e := newEngine()
-	if e.exports != nil {
-		t.Fatal("default engine unexpectedly created export retention store")
-	}
-	payload := e.buildFullSnapshotPayload("all")
-	if _, ok := payload["track_observations"]; ok {
-		t.Fatal("default full snapshot unexpectedly included track_observations")
-	}
-	if _, ok := payload["evidence_events"]; ok {
-		t.Fatal("default full snapshot unexpectedly included evidence_events")
-	}
-	// sweep_frames (each code's own frames) was checked here until 15 Dec 2026.
-	if _, ok := payload["profile"]; ok {
-		t.Fatal("default full snapshot unexpectedly included full profile")
-	}
-}
-
-func TestBuildFullSnapshotPayloadIncludesHeavyExportsWhenEnabled(t *testing.T) {
-	t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", "1")
-	t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", "1")
-	t.Setenv("RADAR_CORE_PROFILE_METRICS_ENABLED", "1")
-	e := newEngine()
-	if e.exports == nil {
-		t.Fatal("enabled history/replay engine did not create export retention store")
-	}
-	payload := e.buildFullSnapshotPayload("all")
-	if _, ok := payload["track_observations"]; !ok {
-		t.Fatal("full snapshot omitted track_observations with event history enabled")
-	}
-	if _, ok := payload["evidence_events"]; !ok {
-		t.Fatal("full snapshot omitted evidence_events with replay enabled")
-	}
-	if _, ok := payload["sweep_frames"]; ok {
-		t.Fatal("sweep_frames went with each code's own frames on 15 Dec 2026")
-	}
-	if _, ok := payload["profile"]; !ok {
-		t.Fatal("full snapshot omitted full profile with profile metrics enabled")
-	}
-}
-
-func TestExportRetentionConsumerFlags(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		eventHistory    string
-		residualReplay  string
-		deepDiagnostics string
-		wantStore       bool
-	}{
-		{name: "event history", eventHistory: "1", wantStore: true},
-		{name: "residual replay", residualReplay: "1", wantStore: true},
-		{name: "deep diagnostics only", deepDiagnostics: "1", wantStore: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("RADAR_SYNC_EVENT_HISTORY_ENABLED", tc.eventHistory)
-			t.Setenv("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", tc.residualReplay)
-			t.Setenv("RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", tc.deepDiagnostics)
-			e := newEngine()
-			if got := e.exports != nil; got != tc.wantStore {
-				t.Fatalf("store present=%v want %v", got, tc.wantStore)
-			}
-		})
-	}
-}
-
-func TestDisabledExportRetentionRecordersAreNoOps(t *testing.T) {
-	e := newEngine()
-	e.recordObservationExports(nil, nil)
-	// recordSweepFrame and onResetIID were checked here too until 15 Dec 2026.
-}
-
-func BenchmarkDisabledObservationExport(b *testing.B) {
-	e := newEngine()
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		e.recordObservationExports(nil, nil)
+func TestFullProfileOnlyWithDebugTools(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		t.Setenv("DEBUG_TOOLS", map[bool]string{false: "0", true: "1"}[on])
+		e := newEngine()
+		payload := e.buildFullSnapshotPayload()
+		e.writer.Close()
+		if _, ok := payload["profile"]; ok != on {
+			t.Fatalf("debug tools %v: full profile present=%v", on, ok)
+		}
 	}
 }
 

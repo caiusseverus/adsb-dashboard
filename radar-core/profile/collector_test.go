@@ -3,8 +3,6 @@ package profile
 import (
 	"testing"
 	"time"
-
-	"github.com/caiusseverus/adsb-dashboard/radar-core/export"
 )
 
 func TestSampleWindowRetainsLatestValuesInOrder(t *testing.T) {
@@ -44,9 +42,9 @@ func TestCollectorHotPathSnapshotUsesBoundedSamples(t *testing.T) {
 	}
 
 	hot := c.HotPathSnapshot()
-	timings, ok := hot["timings"].(map[string]export.StageProfile)
+	timings, ok := hot["timings"].(map[string]StageProfile)
 	if !ok {
-		t.Fatalf("timings type=%T want map[string]export.StageProfile", hot["timings"])
+		t.Fatalf("timings type=%T want map[string]StageProfile", hot["timings"])
 	}
 	if timings["snapshot_export"].P99MS <= 0 {
 		t.Fatalf("expected non-zero p99 for snapshot_export")
