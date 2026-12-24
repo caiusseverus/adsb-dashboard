@@ -1,9 +1,9 @@
 .panel {
   margin: 1rem 0;
-  border-block: 1px solid #30363d;
+  border-block: 1px solid var(--border-control);
   padding-block: 0.9rem;
   min-width: 0;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 .panel header, .legend, .legend button {
   display: flex;
@@ -12,20 +12,12 @@
   gap: 0.45rem;
 }
 .panel header { justify-content: space-between; }
-.panel p { color: #9baab9; margin: 0.45rem 0 0; }
+.panel p { color: var(--text-muted); margin: 0.45rem 0 0; }
 .legend { margin: 0.7rem 0; }
-.panel select, .legend button {
-  color: inherit;
-  background: #161d25;
-  border: 1px solid #394551;
-  border-radius: 5px;
-  padding: 0.35rem 0.5rem;
-  cursor: pointer;
-  font: inherit;
-}
 .legend button:hover { border-color: #8b949e; }
 .legend button:disabled { cursor: default; }
-.legend button[aria-pressed="false"] { opacity: 0.55; }
+.legend button[aria-pressed="false"] { text-decoration: line-through; }
+.legend button[aria-pressed="false"] span { opacity: 0.4; }
 .legend span { width: 0.8rem; height: 3px; }
 .legend b { font-variant-numeric: tabular-nums; }
 .scores { font-size: 1rem; margin: 1rem 0 0; }

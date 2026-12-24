@@ -48,6 +48,9 @@ _cache_lock = threading.Lock()
 _TERRAIN_DIR = config.DATA_DIR / "terrain"
 _TERRAIN_DIR.mkdir(exist_ok=True)
 
+# {"tile": n, "total": n} while a grid is built, for the Status page.
+progress: Optional[dict] = None
+
 _SRTM_BASE = "https://elevation-tiles-prod.s3.amazonaws.com/skadi"
 
 
@@ -159,6 +162,7 @@ def _build_grid_np(
 ) -> "np.ndarray":
     """Numpy-vectorised grid builder. Returns int16 numpy array (grid_n×grid_n), N→S row-major.
     Groups points by SRTM tile and does bulk index lookups via zero-copy frombuffer views."""
+    global progress
     half = (grid_n - 1) / 2
     step_nm = (radius_nm * 2) / (grid_n - 1)
     nm_per_lat_deg = 60.0
@@ -192,6 +196,7 @@ def _build_grid_np(
     for ti, (tlat_i, tlon_i) in enumerate(unique_tiles, 1):
         tlat, tlon = int(tlat_i), int(tlon_i)
         log.info("Terrain: tile %d/%d (%s)", ti, n_tiles, _tile_name(tlat, tlon))
+        progress = {"tile": ti, "total": n_tiles}
         shorts, n = _get_tile(tlat, tlon)
         if shorts is None or n == 0:
             continue
@@ -349,9 +354,13 @@ def _build(receiver_lat: float, receiver_lon: float, radius_nm: float,
         return raw, metadata
 
     log.info("Building terrain grid %dx%d r=%.0fnm — result will be cached", grid_n, grid_n, radius_nm)
-    elev_bytes = _build_and_cache_terrain(
-        receiver_lat, receiver_lon, radius_nm, grid_n, min_radius_nm, cache
-    )
+    global progress
+    try:
+        elev_bytes = _build_and_cache_terrain(
+            receiver_lat, receiver_lon, radius_nm, grid_n, min_radius_nm, cache
+        )
+    finally:
+        progress = None
     return elev_bytes, metadata
 
 

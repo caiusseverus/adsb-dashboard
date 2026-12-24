@@ -5,8 +5,9 @@ import {
 } from 'recharts'
 import { useRadarTiming } from '../hooks/useRadarTiming.js'
 import {
-  GATE_DEG, ROUTES, burstPoints, formatDeg, fromModel, missHistogram, syncSegments, syncState, timingSource,
+  GATE_DEG, ROUTES, burstPoints, formatDeg, fromModel, missHistogram, syncSegments, timingSource,
 } from '../utils/radarTiming.js'
+import { fmtClock } from '../utils/format'
 import styles from './RadarTimingWorkspace.module.css'
 
 // One radar's own timing (stage 4b-3 of retiring the code-level sync): the four chart groups the
@@ -16,7 +17,7 @@ import styles from './RadarTimingWorkspace.module.css'
 const AXIS = { fill: '#b1bccb', fontSize: 11 }
 const GRID = '#303b48'
 const TOOLTIP = { background: '#161b22', border: '1px solid #30363d', fontSize: 12, color: '#c9d1d9' }
-const TONE_COLOUR = { good: '#3fb950', warn: '#d29922', bad: '#f85149', none: '#6e7681' }
+const TONE_COLOUR = { good: '#3fb950', warn: '#d29922', none: '#6e7681' }
 
 function Stat({ label, value, title }) {
   return (
@@ -42,7 +43,7 @@ function RadarChooser({ radars, chosenId, onChoose }) {
         >
           <span className={styles.swatch} style={{ background: radar.colour }} aria-hidden="true" />
           {radar.label}
-          <span className={styles.chooserState}>{radar.beam?.usable ? 'usable' : 'not usable'}</span>
+          <span className={styles.chooserState}>{radar.sync.label}</span>
         </button>
       ))}
     </div>
@@ -53,17 +54,9 @@ function RotationAlignment({ timing }) {
   const points = useMemo(() => burstPoints(timing.bursts, timing.server_ts), [timing])
   const byRoute = useMemo(() => ROUTES.map(route => ({ ...route, points: points.filter(p => p.route === route.key) })), [points])
   const windowMin = timing.window_s / 60
-  // The server keeps at most a set number of bursts a radar; a busy one fills it before the window.
-  const oldest = timing.bursts[0]?.ts
-  const heldMin = oldest != null ? (timing.server_ts - oldest) / 60 : null
   return (
     <section className={styles.group} aria-labelledby="radar-alignment-title">
-      <h4 id="radar-alignment-title">Rotation alignment</h4>
-      <p className={styles.lead}>
-        How far each aircraft was from where this radar&apos;s beam pointed when its burst arrived, judged before the burst
-        updated its timing ({timingSource(timing.sync_history?.at(-1)).toLowerCase()}). The signed residual is observed minus predicted bearing; negative means late for a clockwise beam. Inside the shaded band (±{GATE_DEG}°) a burst is on the beam.
-        {heldMin != null && heldMin < windowMin - 1 && ` Its ${timing.bursts.length} most recent bursts go back ${heldMin.toFixed(0)} minutes.`}
-      </p>
+      <h4 id="radar-alignment-title">Replies against the beam</h4>
       <ul className={styles.legend}>
         {byRoute.map(route => (
           <li key={route.key}>
@@ -73,17 +66,18 @@ function RotationAlignment({ timing }) {
         ))}
       </ul>
       {points.length === 0 ? (
-        <p className={styles.empty}>No bursts with a position placed to this radar in the last {windowMin.toFixed(0)} minutes.</p>
+        <p className={styles.empty}>No replies in the last {windowMin.toFixed(0)} minutes.</p>
       ) : (
         <ResponsiveContainer width="100%" height={260}>
           <ScatterChart margin={{ top: 8, right: 16, bottom: 18, left: 0 }}>
             <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
             <ReferenceArea y1={-GATE_DEG} y2={GATE_DEG} fill="#3fb950" fillOpacity={0.06} />
             <ReferenceLine y={0} stroke="#6e7681" />
-            <XAxis type="number" dataKey="minutes" domain={[-windowMin, 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`}
-              label={{ value: 'minutes ago', position: 'insideBottom', offset: -8, fill: '#8b949e', fontSize: 11 }} />
-            <YAxis type="number" dataKey="miss" domain={[-30, 30]} ticks={[-30, -20, -10, 0, 10, 20, 30]} tick={AXIS} width={44}
-              tickFormatter={v => `${v}°`} />
+            <XAxis type="number" dataKey="minutes" domain={[-windowMin, 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`}
+              label={{ value: 'minutes ago', position: 'insideBottom', offset: -8, fill: 'var(--text-muted)', fontSize: 11 }} />
+            <YAxis type="number" dataKey="miss" domain={[-30, 30]} ticks={[-30, -20, -10, 0, 10, 20, 30]} tick={AXIS} width={58}
+              tickFormatter={v => `${v}°`}
+              label={{ value: 'Degrees off beam (− late, + early)', angle: -90, position: 'insideLeft', offset: 6, style: { textAnchor: 'middle' }, fill: 'var(--text-muted)', fontSize: 12 }} />
             <ZAxis range={[14, 14]} />
             <Tooltip contentStyle={TOOLTIP} cursor={false}
               formatter={(value, name, item) => name === 'miss' ? [formatDeg(item.payload.actual, 2), 'miss'] : [value, name]}
@@ -98,7 +92,7 @@ function RotationAlignment({ timing }) {
   )
 }
 
-function SyncStatus({ timing }) {
+function SyncStatus({ timing, state }) {
   const history = timing.sync_history ?? []
   const latest = history[history.length - 1] ?? null
   const segments = useMemo(() => syncSegments(history, timing.server_ts), [history, timing.server_ts])
@@ -114,7 +108,6 @@ function SyncStatus({ timing }) {
     }))
   }, [history, timing.server_ts])
   const historyMin = Math.max(1, span / 60)
-  const state = syncState(latest)
   // In the disciplined mode the residual is the model's fit; jitter, frames and reference are the lane sync's.
   const model = fromModel(latest)
   const lane = label => model ? `Lane sync ${label.toLowerCase()}` : label
@@ -122,15 +115,13 @@ function SyncStatus({ timing }) {
     <section className={styles.group} aria-labelledby="radar-sync-title">
       <h4 id="radar-sync-title">Sync status and residuals</h4>
       <div className={styles.stats}>
-        <Stat label="Timing from" value={timingSource(latest)}
-          title={model ? 'The disciplined model gives this radar\'s beam; the lane sync runs beside it' : 'This radar\'s lane sync gives its beam'} />
-        <Stat label="Now" value={state.label} title={state.reason ?? undefined} />
-        <Stat label="Period" value={Number.isFinite(latest?.period_s) ? `${latest.period_s.toFixed(4)} s` : '—'} />
-        <Stat label={model ? 'Fit' : 'Residual'} value={formatDeg(latest?.residual_deg)}
-          title={model ? 'Median miss of the latest bursts within the gate, against the model\'s beam' : 'Average miss of the frames the sync accepted'} />
+        <Stat label="Timing from" value={timingSource(latest)} />
+        <Stat label="Now" value={state.label} />
+        <Stat label="Rotation" value={Number.isFinite(latest?.period_s) ? `${latest.period_s.toFixed(4)} s` : '—'} />
+        <Stat label={model ? 'Fit' : 'Residual'} value={formatDeg(latest?.residual_deg)} />
         <Stat label={lane('Jitter')} value={formatDeg(latest?.jitter_deg)} />
         <Stat label={lane('Frames')} value={latest ? `${latest.sync_frames} kept · ${latest.rejected_frames} rejected` : '—'} />
-        <Stat label={lane('Reference')} value={latest?.ref_icao ?? '—'} title="The aircraft the lane sync measures its phase from" />
+        <Stat label={lane('Reference')} value={latest?.ref_icao ?? '—'} />
       </div>
       {state.reason && <p className={styles.reason} role="status">{state.reason}</p>}
       <div className={styles.strip} aria-label="Sync state over time">
@@ -139,12 +130,12 @@ function SyncStatus({ timing }) {
             key={segment.from}
             className={styles.stripSegment}
             style={{ left: `${(100 * (segment.from - start)) / span}%`, width: `${(100 * (segment.to - segment.from)) / span}%`, background: TONE_COLOUR[segment.tone] }}
-            title={`${segment.label}${segment.reason ? ` · ${segment.reason}` : ''} · from ${new Date(segment.from * 1000).toLocaleTimeString()}`}
+            title={`${segment.label}${segment.reason ? ` · ${segment.reason}` : ''} · from ${fmtClock(segment.from)}`}
           />
         ))}
       </div>
       <ul className={styles.legend}>
-        {[['good', 'Usable'], ['warn', 'Holding'], ['bad', 'Not usable']].map(([tone, label]) => (
+        {[['good', 'Locked'], ['warn', 'Holding or acquiring'], ['none', 'Searching or no data']].map(([tone, label]) => (
           <li key={tone}><span className={styles.swatch} style={{ background: TONE_COLOUR[tone] }} aria-hidden="true" />{label}</li>
         ))}
         <li className={styles.muted}>last {historyMin < 90 ? `${historyMin.toFixed(0)} minutes` : `${(historyMin / 60).toFixed(1)} hours`}</li>
@@ -156,7 +147,7 @@ function SyncStatus({ timing }) {
             <ResponsiveContainer width="100%" height={170}>
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
-                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`} />
+                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`} />
                 <YAxis tick={AXIS} width={36} />
                 <Tooltip contentStyle={TOOLTIP} labelFormatter={v => `${Math.abs(v).toFixed(1)} min ago`} formatter={v => formatDeg(v, 2)} />
                 <Line dataKey="residual" name={model ? 'fit' : 'residual'} stroke="#388bfd" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
@@ -169,15 +160,15 @@ function SyncStatus({ timing }) {
             </ul>
           </figure>
           <figure>
-            <figcaption>Period, from its median (ms)</figcaption>
+            <figcaption>Rotation, ms from its median</figcaption>
             <ResponsiveContainer width="100%" height={170}>
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
-                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`} />
+                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`} />
                 <YAxis tick={AXIS} width={44} />
                 <ReferenceLine y={0} stroke="#6e7681" />
                 <Tooltip contentStyle={TOOLTIP} labelFormatter={v => `${Math.abs(v).toFixed(1)} min ago`} formatter={v => `${Number(v).toFixed(3)} ms`} />
-                <Line dataKey="periodMs" name="period" stroke="#d29922" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                <Line dataKey="periodMs" name="rotation" stroke="#d29922" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
               </LineChart>
             </ResponsiveContainer>
           </figure>
@@ -194,18 +185,18 @@ function PhaseAnchor({ timing }) {
   const anchor = timing.anchor ?? { candidates: [] }
   return (
     <section className={styles.group} aria-labelledby="radar-anchor-title">
-      <h4 id="radar-anchor-title">Phase anchor and population</h4>
+      <h4 id="radar-anchor-title">Beam error</h4>
       <div className={styles.stats}>
-        <Stat label="Bursts while usable" value={usable?.n ?? 0} />
-        <Stat label="Median miss" value={formatDeg(usable?.median_deg, 2)} title="Near 0° when the radar's phase is right" />
-        <Stat label="Spread" value={formatDeg(usable?.mad_deg, 2)} title="Median absolute deviation about the median" />
-        <Stat label="90 % within" value={formatDeg(usable?.p90_abs_deg)} />
-        <Stat label="Off the beam" value={`${all?.off_beam ?? 0} of ${all?.n ?? 0}`} title={`Beyond ${GATE_DEG}°, over every burst placed to it`} />
-        <Stat label="No position" value={timing.population?.no_position ?? 0} title="Bursts whose aircraft had no fresh position" />
+        <Stat label="Bursts while locked" value={usable?.n ?? 0} />
+        <Stat label="Median miss" value={formatDeg(usable?.median_deg, 2)} />
+        <Stat label="Spread" value={formatDeg(usable?.mad_deg, 2)} />
+        <Stat label="90% within" value={formatDeg(usable?.p90_abs_deg)} />
+        <Stat label="Off the beam" value={`${all?.off_beam ?? 0} of ${all?.n ?? 0}`} />
+        <Stat label="No position" value={timing.population?.no_position ?? 0} />
       </div>
       <div className={styles.pair}>
         <figure>
-          <figcaption>Misses while usable (1° bins; beyond ±20° in the end bins)</figcaption>
+          <figcaption>Beam error while locked</figcaption>
           <ResponsiveContainer width="100%" height={170}>
             <BarChart data={bins} margin={{ top: 6, right: 12, bottom: 4, left: 0 }} barCategoryGap={1}>
               <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
@@ -217,9 +208,7 @@ function PhaseAnchor({ timing }) {
           </ResponsiveContainer>
         </figure>
         <figure>
-          <figcaption>
-            Aircraft the misses agree best on · {anchor.aircraft ?? 0} heard · {fromModel(timing.sync_history?.at(-1)) ? 'lane sync ' : ''}reference {anchor.ref_icao ?? '—'}
-          </figcaption>
+          <figcaption>Steadiest aircraft</figcaption>
           {anchor.candidates.length === 0 ? (
             <p className={styles.empty}>No aircraft with enough bursts yet.</p>
           ) : (
@@ -255,7 +244,7 @@ function Debug({ timing }) {
       {frames.length > 0 && (
         <table className={styles.table}>
           <caption>Frames of the lane sync{fromModel(timing.sync_history?.at(-1)) ? ', which runs beside the disciplined model' : ''}</caption>
-          <thead><tr><th>Frame</th><th>Age</th><th>Period</th><th>Reference</th><th>Quality</th><th>Aircraft</th></tr></thead>
+          <thead><tr><th>Frame</th><th>Age</th><th>Rotation</th><th>Reference</th><th>Quality</th><th>Aircraft</th></tr></thead>
           <tbody>
             {frames.map(f => (
               <tr key={`${f.frame_index}-${f.ts}`}>
@@ -282,20 +271,16 @@ function RadarTimingWorkspace({ radars, chosenId, onChoose, debugMode = false })
     <section className={styles.card} data-view="radar-timing">
       <header className={styles.header}>
         <h3>{radar ? `Radar ${radar.label} timing` : 'Radar timing'}</h3>
-        {current && (
-          <span className={styles.state} data-tone={syncState(current.sync_history.at(-1)).tone}>
-            {syncState(current.sync_history.at(-1)).label}
-          </span>
-        )}
-        {failed && <span className={styles.muted} role="status">Could not read this radar&apos;s timing; showing the last read.</span>}
+        {radar && <span className={styles.state} data-tone={radar.sync.tone}>{radar.sync.label}</span>}
+        {failed && <span className={styles.muted} role="status">{current ? `Not updated since ${fmtClock(current.server_ts)}. Retrying.` : 'Could not load. Retrying.'}</span>}
       </header>
       <RadarChooser radars={radars} chosenId={chosenId} onChoose={onChoose} />
-      {radars.length === 0 && <p className={styles.empty}>No confirmed radar on this code yet, so there is no radar timing to show.</p>}
-      {radars.length > 0 && !current && !failed && <p className={styles.empty}>Reading this radar&apos;s timing…</p>}
-      {current && (
+      {radars.length === 0 && <p className={styles.empty}>No radar located on this code yet.</p>}
+      {radars.length > 0 && !current && !failed && <p className={styles.empty}>Loading…</p>}
+      {current && radar && (
         <>
           <RotationAlignment timing={current} />
-          <SyncStatus timing={current} />
+          <SyncStatus timing={current} state={radar.sync} />
           <PhaseAnchor timing={current} />
           {debugMode && <Debug timing={current} />}
         </>

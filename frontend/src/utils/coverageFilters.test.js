@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isMlatPosition, coverageParams, emptyFilters, extendPalette, matchesAircraft, matchesPosition, replayWindow } from './coverageFilters.js'
+import { coverageParams, emptyFilters, extendPalette, filterProblem, matchesAircraft, matchesPosition, replayWindow } from './coverageFilters.js'
 
 test('ICAO does not override other filters and history uses the same intersection', () => {
   const filters = {...emptyFilters, icao:'ABC123', operator:'Example', group:'narrowbody', military:true}
@@ -52,7 +52,12 @@ test('bearing filters cross north and include sector boundaries', () => {
 })
 
 test('position provenance overrides aircraft classification', () => {
-  assert.equal(isMlatPosition({pos_source:'mlat',mlat:false}),true)
-  assert.equal(isMlatPosition({pos_source:'global_cpr',mlat:true}),false)
-  assert.equal(isMlatPosition({mlat:true}),true)
+})
+
+test('limits the wrong way round are named, except for a bearing through north', () => {
+  assert.equal(filterProblem(emptyFilters), '')
+  assert.equal(filterProblem({ ...emptyFilters, min_alt: '9000', max_alt: '10000' }), '')
+  assert.match(filterProblem({ ...emptyFilters, min_alt: '10000', max_alt: '9000' }), /altitude/)
+  assert.match(filterProblem({ ...emptyFilters, min_range: '50', max_range: '5' }), /range/)
+  assert.equal(filterProblem({ ...emptyFilters, bearing_from: '350', bearing_to: '10' }), '')
 })

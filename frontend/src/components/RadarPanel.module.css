@@ -1,0 +1,113 @@
+.panel {
+  position: fixed;
+  top: var(--app-header-height, 3.3rem);
+  right: 0;
+  bottom: 0;
+  z-index: 9; /* below the page header */
+  width: var(--radar-panel-width);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1rem 1.25rem;
+  border-left: 1px solid var(--radar-border);
+  background: var(--radar-surface);
+  color: var(--radar-text);
+  font-size: 0.875rem;
+}
+
+/* The radar page keeps room for the panel above this width (RadarPage.module.css, .withPanel). */
+@media (max-width: 1199px) {
+  .panel {
+    position: static;
+    width: auto;
+    margin-top: 1rem;
+    padding: 1rem 0 0;
+    border-top: 1px solid var(--radar-border);
+    border-left: 0;
+  }
+  .panel[data-open] {
+    position: fixed;
+    left: 0;
+    margin: 0;
+    padding: 1rem 1.25rem;
+    border-top: 0;
+  }
+  /* The map is needed to place the pin. */
+  .panel[data-editing] { display: none; }
+}
+
+.panel header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.panel h3 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.panel h3 span {
+  display: block;
+  color: var(--radar-text-secondary);
+  font-size: 0.9rem;
+  font-weight: 400;
+}
+
+.close {
+  flex: 0 0 auto;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid var(--radar-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.panel dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.6rem 1rem;
+  margin: 1rem 0;
+}
+
+.panel dt {
+  color: var(--radar-text-secondary);
+}
+
+.panel dd {
+  margin: 0;
+}
+
+.panel a {
+  color: var(--accent);
+}
+
+.history {
+  border-top: 1px solid var(--radar-border);
+  color: var(--radar-text);
+}
+
+.history h4 {
+  margin: 0.75rem 0 0.4rem;
+}
+
+.history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.history li {
+  padding: 0.3rem 0;
+}
+
+.history li span,
+.history p {
+  color: var(--radar-text-secondary);
+}
+
+.hint {
+  color: var(--radar-text-secondary);
+}

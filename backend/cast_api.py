@@ -8,6 +8,7 @@ tokens are single-use and expire after 90 s (see cast.py).
 
 import asyncio
 import logging
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -79,6 +80,15 @@ async def put_cast_config(payload: CastConfigPayload):
     await asyncio.to_thread(_write)
     cast.reset_config_cache()
     return {"ok": True}
+
+
+@router.post("/test")
+async def test_cast():
+    """Show a test picture on the saved device. Takes up to about 30 s if the device is not there."""
+    try:
+        return {"device": await asyncio.to_thread(cast.send_test)}
+    except cast.CastError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -168,14 +178,14 @@ def _validate_rule(payload: CastRulePayload) -> None:
     if payload.match_type not in _VALID_MATCH_TYPES:
         raise HTTPException(
             status_code=422,
-            detail=f"match_type must be one of: {', '.join(sorted(_VALID_MATCH_TYPES))}",
+            detail="Choose a type of aircraft",
         )
-    if payload.match_type == "icao" and not (payload.match_value or "").strip():
-        raise HTTPException(status_code=422, detail="match_value required for match_type 'icao'")
+    if payload.match_type == "icao" and not re.fullmatch(r"[0-9A-Fa-f]{6}", (payload.match_value or "").strip()):
+        raise HTTPException(status_code=422, detail="Enter 6 characters, 0–9 and A–F")
     if payload.max_range_nm is not None and payload.max_range_nm <= 0:
-        raise HTTPException(status_code=422, detail="max_range_nm must be positive")
+        raise HTTPException(status_code=422, detail="Range must be more than 0")
     if payload.max_altitude_ft is not None and payload.max_altitude_ft <= 0:
-        raise HTTPException(status_code=422, detail="max_altitude_ft must be positive")
+        raise HTTPException(status_code=422, detail="Altitude must be more than 0")
 
 
 def _normalise_value(match_type: str, value: Optional[str]) -> Optional[str]:
@@ -192,7 +202,7 @@ def _validate_active_hours(start: str, end: str) -> None:
     if bool(start) != bool(end):
         raise HTTPException(
             status_code=422,
-            detail="active_hours_start and active_hours_end must both be set or both empty",
+            detail="Set both times, or neither",
         )
     from datetime import datetime
     for val in (start, end):
@@ -201,5 +211,5 @@ def _validate_active_hours(start: str, end: str) -> None:
         except ValueError:
             raise HTTPException(
                 status_code=422,
-                detail=f"Invalid time format {val!r} — expected HH:MM",
+                detail="Enter times as HH:MM",
             )

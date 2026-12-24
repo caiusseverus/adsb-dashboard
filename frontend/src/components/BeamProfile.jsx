@@ -47,7 +47,7 @@ function drawProfile(canvas, profile, view) {
     ctx.fillStyle = '#22303b'
     ctx.fillRect(x, 14, 1, height)
     ctx.fillStyle = '#afc3d9'
-    ctx.fillText(`${extent * i / ticks}${histogram || azimuth ? '°' : ' NM'}`, x, bottom + 19)
+    ctx.fillText(`${extent * i / ticks}${histogram || azimuth ? '°' : ' nm'}`, x, bottom + 19)
   }
   if (!histogram) {
     ctx.fillStyle = '#58baff'
@@ -60,6 +60,13 @@ function drawProfile(canvas, profile, view) {
     ctx.globalAlpha = 1
   }
   const step = width / bins.length
+  ctx.textAlign = 'left'
+  ctx.fillStyle = '#afc3d9'
+  ctx.fillText(histogram ? 'Bursts' : 'Beam width', left + 6, 24)
+  if (!histogram) {
+    ctx.fillStyle = '#f2b84b'
+    ctx.fillText('— 90% within', left + 90, 24)
+  }
   bins.forEach((bin, i) => {
     if (histogram) {
       ctx.fillStyle = '#58a6ff'
@@ -125,52 +132,47 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
       <div className={local.controls}>
         <strong>{codeName(iid)} · Beam profile</strong>
         {tracks.length > 0 && <label>Radar{' '}
-          <select aria-label="Beam profile radar" className={styles.select} value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
+          <select aria-label="Beam profile radar" value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
             <option value="">Auto ({radarLabel({ iid, number: automatic?.number })})</option>
-            {tracks.map(t => <option key={t.id} value={t.id}>{radarLabel({ iid, number: t.number })} · {t.period_s.toFixed(4)} s</option>)}
+            {tracks.map(t => <option key={t.id} value={t.id}>{radarLabel({ iid, number: t.number })} · {t.period_s.toFixed(3)} s</option>)}
           </select>
         </label>}
-        <select className={styles.select} aria-label="Beam profile view" value={view} onChange={e => setMode(e.target.value)}>
-          <option disabled={!spatial} value="range">Span vs range</option>
-          <option disabled={!spatial} value="azimuth">Span vs azimuth</option>
-          <option value="distribution">Span distribution</option>
+        <select aria-label="Beam profile view" value={view} onChange={e => setMode(e.target.value)}>
+          <option disabled={!spatial} value="range">Beam width by range</option>
+          <option disabled={!spatial} value="azimuth">Beam width by azimuth</option>
+          <option value="distribution">Beam width distribution</option>
         </select>
         <label>History{' '}
-          <select className={styles.select} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+          <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
             {[5, 15, 30, 60, 120, 360].map(n => <option key={n} value={n}>{n < 60 ? `${n} min` : `${n / 60} h`}</option>)}
           </select>
         </label>
         <label>Min replies{' '}
-          <select className={styles.select} value={minimum} onChange={e => setMinimum(Number(e.target.value))}>
+          <select value={minimum} onChange={e => setMinimum(Number(e.target.value))}>
             {[2, 3, 4, 5, 6, 8, 10].map(n => <option key={n}>{n}</option>)}
           </select>
         </label>
-        {spatial && <select aria-label="Radar range band" className={styles.select} value={band} onChange={e => setBand(e.target.value)}>
+        {spatial && <select aria-label="Radar range band" value={band} onChange={e => setBand(e.target.value)}>
           <option value="all">All ranges</option>
-          {['0–50 NM', '50–100 NM', '100–150 NM', '150+ NM'].map((label, i) => <option key={label} value={i}>{label}</option>)}
+          {['0–50 nm', '50–100 nm', '100–150 nm', '150+ nm'].map((label, i) => <option key={label} value={i}>{label}</option>)}
         </select>}
-        {track?.fingerprint?.spacing_ms > 0 && <label><input type="checkbox" checked={strict} onChange={e => setStrict(e.target.checked)} /> Unique spacing matches only</label>}
+        {track?.fingerprint?.spacing_ms > 0 && <label><input type="checkbox" checked={strict} onChange={e => setStrict(e.target.checked)} /> Only bursts that match one radar</label>}
       </div>
-      {!period ? <p className={styles.iidNote}>Waiting for a rotation period.</p> : profile && <>
-        <p className={styles.iidNote}>
-          Observed DF11 reply span at {period.toFixed(4)} s per turn. {matched ? 'Radar attribution is estimated from reply gaps.' : 'All bursts on this code are included and may mix radars.'}
-          {' '}{spatial ? `Distances and bearings use the ${track.pin ? 'pinned' : 'fitted'} site.` : 'Range and azimuth require a receiver position and radar site.'}
-        </p>
-        <p className={styles.iidNote}>
-          {view === 'distribution' ? 'Burst count by angular span.' : `Span in degrees vs ${view === 'range' ? 'ground range' : 'true azimuth clockwise from north'}. Gold marks the 90th percentile in bins with at least 10 bursts.`}
-        </p>
+      {!period ? <p className={styles.iidNote}>No radar located on this code yet.</p> : profile && <>
+        {!matched && <p className={styles.iidNote}>May include other radars on this code.</p>}
+        {!spatial && <p className={styles.iidNote}>Range and azimuth need the receiver and radar locations.</p>}
         <ProfileChart profile={profile} view={view} />
         <div className={local.stats}>
           <span>{profile.points.length.toLocaleString()} bursts</span>
           {profile.points.length > 0 && <span>Oldest {profile.ageS < 60 ? `${profile.ageS} s` : `${Math.floor(profile.ageS / 60)} min`}</span>}
           <span>Median {degrees(profile.median)}</span>
-          <span>P90 {degrees(profile.p90)}</span>
-          <span>P95 {degrees(profile.p95)}</span>
-          {profile.missing > 0 && <span>{profile.missing} missing positions</span>}
-          {clipped > 0 && <span>{clipped} above axis, included in statistics</span>}
+          <span>90% within {degrees(profile.p90)}</span>
+          <span>95% within {degrees(profile.p95)}</span>
+          {profile.missing > 0 && <span>{profile.missing} without a position</span>}
+          {clipped > 0 && <span>{clipped} above the chart</span>}
         </div>
-        {!profile.points.length && <p className={styles.iidNote}>No matching bursts yet. Try fewer minimum replies or a wider selection.</p>}
-        <p className={styles.iidNote}>Collects while this code is selected. Updates every 5 s. Keeps up to 6 hours or 120,000 bursts across codes until you leave Timing or the stream resets.</p>
+        {!profile.points.length && <p className={styles.iidNote}>No matching bursts. Lower Min replies or widen the range.</p>}
+        <p className={styles.iidNote}>Data is lost when you leave this page.</p>
       </>}
     </section>
   )

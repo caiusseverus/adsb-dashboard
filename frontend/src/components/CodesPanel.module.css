@@ -1,0 +1,26 @@
+.wrap {
+  container-type: inline-size;
+}
+
+.wrap[data-debug] {
+  overflow-x: auto;
+}
+
+.syncs span {
+  white-space: nowrap;
+}
+
+.syncs > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+@container (max-width: 780px) {
+  .search { display: none; }
+}
+
+@container (max-width: 660px) {
+  .rate,
+  .located { display: none; }
+}

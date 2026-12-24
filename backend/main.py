@@ -36,12 +36,15 @@ from aircraft_state import (
     record_push_perf_sample as _record_push_perf_sample,
 )
 import readsb_ingest
+import background_logging
+import receiver_location
 import readsb_stats
 from collections import deque as _deque
 from db import stats_db
 from track_store import TrackStore
-from utils import utc_today
+from utils import country_from_registration, utc_today
 from event_recorder import EventRecorder
+from foreign_writes import RefuseForeignWrites
 from history import router as history_router
 from aircraft import router as aircraft_router
 from fleet import router as fleet_router
@@ -52,7 +55,7 @@ from squawks import router as squawks_router
 import notifications
 import hires_buffer
 import memory_policy
-from status import router as status_router, register_runtime_stats
+from status import router as status_router, register_health, register_runtime_stats
 from debug import router as debug_router
 from notify_settings import router as notify_settings_router
 import cast
@@ -143,7 +146,7 @@ async def _adopt_code_pins() -> None:
     _code_pins_kept = set(refused)
     _code_pins_ready = True
     await asyncio.to_thread(_refresh_code_pins)
-# Each code's stored row: the operator's unresolvable mark and a copy of its radar's pin. Until
+# Each code's stored row: a copy of its radar's pin. Until
 # 15 Dec 2026 (stage 4b-4d) this was radar/sweep.py's RadarState, the code-level sync and model.
 code_models = CodeModels()
 
@@ -159,6 +162,7 @@ if config.RADAR_CORE_ENABLED:
         startup_timeout_s=config.RADAR_CORE_STARTUP_TIMEOUT_S,
         debug_logging=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
+        observation_socket=config.localise_socket(),
     )
     def _on_burst_fired(event: dict) -> None:
         # Each radar's misses. Until 15 Dec 2026 the burst also went to the code-level sync.
@@ -231,6 +235,9 @@ _watchlist_cache: dict[str, float | None] = {}   # icao → max_range_nm
 # Route lookup queue: (visit_id, callsign) pairs awaiting adsbdb.com resolution
 _route_queue: deque[tuple[int, str]] = deque(maxlen=2000)
 _route_queue_drops: int = 0   # count of visits evicted before enrichment
+_ROUTE_CATCH_UP_S = 86400     # at start, look up visits this recent that have no route
+# Finished visits, as rows for write_visits, that are not in the database yet
+_unsaved_visits: list[tuple] = []
 _watchlist_cache_ts: float = 0.0
 _cast_enabled_cache: bool = False
 _cast_enabled_cache_ts: float = 0.0
@@ -560,14 +567,50 @@ def _radar_core_runtime_stats(radar_state_stats: dict | None = None) -> dict:
 def _radar_availability(enabled: bool, client, worker_stats: dict) -> dict:
     """Whether radar is working, and if not, why, for the radar page."""
     if not enabled:
-        return {"available": False, "unavailable_reason": "radar is turned off in the configuration"}
+        return {"available": False, "unavailable_reason": "turned off in the server settings"}
     if client is not None and client.is_connected():
         return {"available": True, "unavailable_reason": None}
-    reason = worker_stats.get("last_error") or "the radar worker is not connected"
+    reason = _radar_fault(worker_stats.get("last_error")) or "the radar service is not running"
     retry = worker_stats.get("next_restart_in_s")
     if retry is not None:
         reason = f"{reason}; next restart in {round(retry)} s"
     return {"available": False, "unavailable_reason": reason}
+
+
+def _radar_fault(error: str | None) -> str | None:
+    """The worker's fault in plain words. Its own text has paths and program output, so it is for
+    developers only (and the log)."""
+    if config.DEBUG_TOOLS or not error:
+        return error
+    if "binary not found" in error or "not executable" in error:
+        return "the radar service is not installed"
+    if error.startswith("failed to"):
+        return "the radar service could not be started"
+    return None
+
+
+def _health_payload() -> dict:
+    """What the Status page checks. Reads no database, so it answers when the disk is full."""
+    beast = config.INGEST_MODE != "readsb"
+    client = _receiver_client
+    radar_client = _radar_core_client
+    worker = _radar_core_worker.stats() if _radar_core_worker is not None else {}
+    connected = radar_client is not None and radar_client.is_connected()
+    return {
+        "receiver": {
+            "source": f"{config.BEAST_HOST}:{config.BEAST_PORT}" if beast else "readsb",
+            "connected": client is not None and client.connected if beast else None,
+            "last_message_age_s": state.last_message_age_s(),
+        },
+        "db_writer": _db_writer_health.as_dict(_db_writer_task is not None and not _db_writer_task.done()),
+        "radar": {
+            "enabled": bool(config.RADAR_CORE_ENABLED),
+            "connected": connected,
+            "answered_s_ago": radar_client.stats().get("latest_health_age_s") if connected else None,
+            "reason": _radar_fault(worker.get("last_error")),
+            "restart_in_s": worker.get("next_restart_in_s"),
+        },
+    }
 
 
 def _start_msg_processor() -> threading.Thread:
@@ -776,10 +819,7 @@ async def _backup_runner() -> None:
         next_midnight = datetime(now.year, now.month, now.day) + timedelta(days=1)
         await asyncio.sleep((next_midnight - now).total_seconds())
         try:
-            backup_path, _ = await asyncio.to_thread(stats_db.get_effective_backup_config)
-            if backup_path:
-                backup_path.mkdir(parents=True, exist_ok=True)
-                await asyncio.to_thread(stats_db.backup, backup_path)
+            await asyncio.to_thread(stats_db.run_backup)
         except Exception:
             log.exception("Nightly backup failed")
 
@@ -1017,6 +1057,7 @@ class _DbWriterHealth:
     """
 
     def __init__(self) -> None:
+        self.started_ts: float | None = None
         self.cycles = 0
         self.last_cycle_ts: float | None = None
         self.last_success_ts: dict[str, float] = {}
@@ -1040,6 +1081,7 @@ class _DbWriterHealth:
     def as_dict(self, running: bool) -> dict:
         return {
             "running": running,
+            "started_ts": self.started_ts,
             "cycles": self.cycles,
             "last_cycle_ts": self.last_cycle_ts,
             "last_minute_write_ts": self.last_success_ts.get("minute"),
@@ -1070,8 +1112,13 @@ async def _db_step(step: str, fn, *args) -> bool:
 
 
 async def _save_locate_checks() -> None:
-    if _aircraft_locator is not None:
-        await _db_step("locate_checks", _aircraft_locator.save_checks, stats_db.save_locate_checks)
+    if _locate_service is None:
+        return
+    await _db_step("locate_switch", _locate_service.apply)
+    locator = _locate_service.locator
+    if locator is not None:
+        await _db_step("locate_checks", locator.save_checks, stats_db.save_locate_checks)
+        await _db_step("pulse_sequences", locator.save_sequences, stats_db.save_pulse_sequences)
 
 
 async def _db_writer_cycle(last_day: str) -> str:
@@ -1140,6 +1187,7 @@ async def _db_writer() -> None:
     _db_writer_health and the work is retried on the next 60 s cycle.
     """
     last_day = utc_today().isoformat()
+    _db_writer_health.started_ts = time.time()
     while True:
         await asyncio.sleep(60)
         try:
@@ -1151,31 +1199,53 @@ async def _db_writer() -> None:
         _db_writer_health.last_cycle_ts = time.time()
 
 
-async def _route_enricher() -> None:
-    """Resolve origin/destination airports for completed visits via adsbdb.com."""
+def _lookup_route(callsign: str) -> tuple[str | None, str | None]:
+    """Origin and destination from adsbdb.com, or neither if it cannot say."""
     import urllib.request
-    import urllib.error
+    try:
+        with urllib.request.urlopen(f"https://api.adsbdb.com/v0/callsign/{callsign}", timeout=15) as resp:
+            data = json.loads(resp.read())
+        route = data.get("response", {}).get("flightroute") or {}
+        return ((route.get("origin") or {}).get("icao_code") or None,
+                (route.get("destination") or {}).get("icao_code") or None)
+    except Exception:
+        return None, None
+
+
+def _queue_route(visit_id: int, callsign: str) -> None:
+    global _route_queue_drops
+    if len(_route_queue) == _route_queue.maxlen:
+        _route_queue_drops += 1
+        log.warning("route enrichment queue full — drop #%d (visit %d %s)",
+                    _route_queue_drops, visit_id, callsign)
+    _route_queue.append((visit_id, callsign))
+
+
+async def _route_enricher() -> None:
+    """Resolve origin/destination airports for completed visits via adsbdb.com.
+
+    New visits come first. Between them it catches up on the last day's visits that have
+    no route, since the queue is lost at a restart. No failure may end this loop.
+    """
+    backlog: deque[tuple[int, str]] = deque()
+    try:
+        backlog.extend(await asyncio.to_thread(
+            stats_db.visits_without_route, int(time.time()) - _ROUTE_CATCH_UP_S))
+    except Exception:
+        log.exception("Routes: could not read the visits that still lack one")
     while True:
-        if not _route_queue:
+        if not _route_queue and not backlog:
             await asyncio.sleep(10)
             continue
-        visit_id, callsign = _route_queue.popleft()
-
-        def _lookup(cs: str) -> tuple[str | None, str | None]:
-            url = f"https://api.adsbdb.com/v0/callsign/{cs}"
-            try:
-                with urllib.request.urlopen(url, timeout=15) as resp:
-                    data = json.loads(resp.read())
-                route = data.get("response", {}).get("flightroute") or {}
-                origin = (route.get("origin") or {}).get("icao_code") or None
-                dest   = (route.get("destination") or {}).get("icao_code") or None
-                return origin, dest
-            except Exception:
-                return None, None
-
-        origin, dest = await asyncio.to_thread(_lookup, callsign)
-        if origin or dest:
-            await asyncio.to_thread(stats_db.update_visit_route, visit_id, origin, dest)
+        visit_id, callsign = (_route_queue or backlog).popleft()
+        try:
+            origin, dest = await asyncio.to_thread(_lookup_route, callsign)
+            if origin or dest:
+                await asyncio.to_thread(stats_db.update_visit_route, visit_id, origin, dest)
+        except Exception:
+            log.exception("Routes: could not save the route of visit %d; trying again later", visit_id)
+            _queue_route(visit_id, callsign)
+            await asyncio.sleep(10)
         await asyncio.sleep(0.5)  # max 2 req/s — adsbdb is a free service
 
 
@@ -1201,31 +1271,37 @@ def _cast_enabled() -> bool:
 
 
 async def _close_expired_visits(expired: list) -> None:
-    """Persist timed-out visits and queue route enrichment when needed."""
-    global _route_queue_drops
-    if not expired:
-        return
-    credible = [ac for ac in expired if _credible_aircraft(ac)]
-    if not credible:
-        return
-    tuples = [
+    """Persist timed-out visits and queue route enrichment when needed.
+
+    The aircraft are already gone from the live state, so visits that cannot be saved are
+    kept here and tried again with the next call.
+    """
+    _unsaved_visits.extend(
         (ac.icao, int(ac.first_seen), int(ac.last_seen),
          ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
-        for ac in credible
-    ]
-    visit_ids = await asyncio.to_thread(stats_db.write_visits, tuples)
-    for ac, vid in zip(credible, visit_ids):
-        if ac.callsign:
-            if len(_route_queue) == _route_queue.maxlen:
-                _route_queue_drops += 1
-                log.warning("route enrichment queue full — drop #%d (visit %d %s)",
-                            _route_queue_drops, vid, ac.callsign)
-            _route_queue.append((vid, ac.callsign))
+        for ac in expired if _credible_aircraft(ac)
+    )
+    if not _unsaved_visits:
+        return
+    # Taken off the list first: if shutdown cancels this call, the write still finishes in
+    # its thread, and the final call must not write the same visits again.
+    visits = _unsaved_visits.copy()
+    _unsaved_visits.clear()
+    try:
+        visit_ids = await asyncio.to_thread(stats_db.write_visits, visits)
+    except Exception:
+        _unsaved_visits[:0] = visits
+        log.exception("Visits: could not save %d finished visit(s); keeping them to try again", len(visits))
+        return
+    for visit_id, visit in zip(visit_ids, visits):
+        if visit[3]:
+            _queue_route(visit_id, visit[3])
 
 
 def _record_track_point(ac: dict, now: float) -> None:
-    """Record a track point if the aircraft has a reliable position."""
+    """Record a track point if the aircraft has a reliable position that is not an old one."""
     if (
+        (ac.get("last_pos_age") or 0) <= config.POS_FRESH_S and
         ac.get("bearing_deg") is not None
         and ac.get("range_nm") is not None
         and ac.get("lat") is not None
@@ -1490,7 +1566,7 @@ def _should_forward_radar_core_position(ac: dict, now: float, *, now_mono: float
     return False
 
 
-_aircraft_locator = None  # places aircraft without ADS-B; None unless LOCALISE_OBSERVATION_SOCKET is set
+_locate_service = None  # places aircraft without ADS-B while its switch in Settings is on
 
 
 def _position_basis(meta: dict) -> tuple:
@@ -1560,9 +1636,13 @@ async def _radar_core_position_loop() -> None:
             continue
         try:
             positions = state.get_positions_snapshot(for_radar=True)
+            locator = _locate_service.locator if _locate_service is not None else None
+            if locator is not None:  # it keeps a few aircraft from the worker, to check itself on
+                try:
+                    positions = locator.add_positions(positions)
+                except Exception:  # the radars do without the locator
+                    log.exception("Aircraft locator could not take positions")
             _publish_radar_positions(_radar_core_client, positions, time.time(), now_mono=time.monotonic())
-            if _aircraft_locator is not None:
-                _aircraft_locator.add_positions(positions)
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
 
@@ -1665,10 +1745,6 @@ async def _seed_startup_state() -> None:
     state.seed_hexdb_queue(needs_enrichment)
     log.info("Queued %d aircraft for re-enrichment", len(needs_enrichment))
 
-    # Purge ghost aircraft accumulated before the filter was in place
-    if config.GHOST_FILTER_MSGS > 0:
-        await asyncio.to_thread(stats_db.purge_ghost_aircraft)
-
     # Correct country/foreign_military for all military aircraft using ICAO block.
     # Repairs entries written before the registration-prefix bug was fixed.
     mil_icaos = await asyncio.to_thread(stats_db.query_military_icaos)
@@ -1678,6 +1754,9 @@ async def _seed_startup_state() -> None:
         if enrichment.db.get_country_by_icao(icao)
     }
     await asyncio.to_thread(stats_db.fix_military_countries, corrections, config.HOME_COUNTRY)
+    await asyncio.to_thread(stats_db.fix_emitter_categories, enrichment.db.get_type_info)
+    await asyncio.to_thread(stats_db.fix_registration_countries, lambda icao, registration: (
+        country_from_registration(registration) or enrichment.db.get_country_by_icao(icao)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1925,6 +2004,12 @@ async def _backfill_receiver_history() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _db_writer_task
+    stop_background_logging = background_logging.start()
+    # First, as much of what follows works around the receiver.
+    try:
+        await asyncio.to_thread(receiver_location.load)
+    except Exception:
+        log.exception("The saved receiver location could not be read; using the server's configuration")
     await _seed_startup_state()
     await event_recorder.restore()
 
@@ -1953,21 +2038,13 @@ async def lifespan(app: FastAPI):
         _bg_tasks.append(t)
         return t
 
-    global _aircraft_locator
-    observations = None
-    if _radar_core_client is not None and config.LOCALISE_OBSERVATION_SOCKET:
-        from radar.observation_transport import ObservationReceiver
-        store = None
-        if config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None:
-            from radar.aircraft_locator import AircraftLocator
-            _aircraft_locator = AircraftLocator(state, (config.RECEIVER_LAT, config.RECEIVER_LON))
-            store = _aircraft_locator.core.store
-        observations = ObservationReceiver(config.LOCALISE_OBSERVATION_SOCKET, state, store=store)
-        observations.start()
-        if _aircraft_locator is not None:
-            _aircraft_locator.start()
-    app.state.localise_observations = observations
-    app.state.aircraft_locator = _aircraft_locator
+    global _locate_service
+    from radar.locate_service import LocateService
+    _locate_service = app.state.locate_service = LocateService(state, has_worker=_radar_core_client is not None)
+    try:
+        await asyncio.to_thread(_locate_service.load)
+    except Exception:
+        log.exception("Aircraft location did not start")
 
     # The dashboard runs without radar if the worker will not start: the
     # supervisor keeps trying, the client keeps reconnecting and resends its
@@ -2069,6 +2146,7 @@ async def lifespan(app: FastAPI):
         }
 
     register_runtime_stats(_runtime_stats_payload)
+    register_health(_health_payload)
     log.info("ADS-B Dashboard backend started  (Beast: %s:%s)",
              config.BEAST_HOST, config.BEAST_PORT)
 
@@ -2081,13 +2159,24 @@ async def lifespan(app: FastAPI):
     try:
         await _graceful_shutdown(_bg_tasks)
     finally:
-        if observations is not None:
-            observations.stop()
-        if _aircraft_locator is not None:
-            _aircraft_locator.stop()
+        _locate_service.close()
+        stop_background_logging()
 
 
-app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan)
+def _receiver_moved(lat: float, lon: float) -> None:
+    if _radar_core_client is not None:
+        _radar_core_client.send_config_update("RECEIVER_LAT", lat)
+        _radar_core_client.send_config_update("RECEIVER_LON", lon)
+    if _locate_service is not None:
+        _locate_service.receiver_moved()
+
+
+def _docs_urls(debug_tools: bool) -> dict:
+    """The API docs list every route, so they are served only with the developer tools."""
+    return {} if debug_tools else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title="ADS-B Dashboard", lifespan=lifespan, **_docs_urls(config.DEBUG_TOOLS))
 tracks_module._track_store = track_store
 app.include_router(tracks_router)
 app.include_router(history_router)
@@ -2105,10 +2194,14 @@ app.add_api_route("/api/events/summary", event_recorder.summary, methods=["GET"]
 app.include_router(status_router)
 app.include_router(notify_settings_router)
 app.include_router(cast_router)
-app.include_router(debug_router)
+receiver_location.on_change = _receiver_moved
+app.include_router(receiver_location.router)
 position_quality_module._state = state
 position_quality_module._checker = PositionQualityChecker(state)
-app.include_router(position_quality_router)
+if config.DEBUG_TOOLS:
+    app.include_router(debug_router)
+    app.include_router(position_quality_router)
+    log.warning("Developer tools are on (DEBUG_TOOLS): anyone who can open the dashboard can use them")
 app.include_router(health_router)
 timing_router._state = state  # type: ignore[attr-defined]
 app.include_router(timing_router)
@@ -2125,13 +2218,10 @@ radar_api.register_radar_core_stats_provider(
 )
 app.include_router(radar_api.router)
 app.include_router(locate_router)
-if config.DEBUG_ENRICHMENT:
-    log.info("Debug router mounted (DEBUG_ENRICHMENT=%s)", config.DEBUG_ENRICHMENT)
 
-# Security note: no authentication is enforced on any endpoint.
-# This is intentional for a LAN-only deployment (behind a home router/firewall).
-# If this service is ever exposed to the internet, add token auth or an API key
-# before all destructive endpoints (debug overrides, cast rules, history cleanup).
+# There is no login: the dashboard is for a home network, not the internet (see INSTALL.md).
+# Changes asked for by other websites are refused.
+app.add_middleware(RefuseForeignWrites, allowed=config.CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,

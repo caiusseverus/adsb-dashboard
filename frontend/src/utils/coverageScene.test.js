@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { coverageOutline, coverageViewCamera, nearestCoveragePoint, setCoveragePreset } from './coverageScene.js'
+import { coverageOutline, coverageViewCamera, nearestCoverageLine, nearestCoveragePoint, setCoveragePreset } from './coverageScene.js'
 
 function scene() {
   const camera = new THREE.PerspectiveCamera(50, 0.6, 0.1, 5000)
@@ -64,4 +64,16 @@ test('fit uses only visible replay positions in preallocated buffers', () => {
   ref.replayDotsObj.geometry.setDrawRange(0, 1)
   setCoveragePreset(ref, 'Fit')
   assert.equal(ref.controls.target.x, 5)
+})
+
+test('a line is found along its whole length, never behind the eye', () => {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 5000)
+  camera.position.set(0, 0, 100)
+  camera.lookAt(0, 0, 0)
+  const rect = { width: 200, height: 200 }
+  const lines = [-20, 0, 0, 20, 0, 0, -20, 20, 0, 20, 20, 0, -20, 0, 300, 20, 0, 300]
+  assert.equal(nearestCoverageLine(lines, camera, rect, 100, 100, 5), 0)
+  assert.equal(nearestCoverageLine(lines, camera, rect, 110, 102, 5), 0)
+  assert.equal(nearestCoverageLine(lines, camera, rect, 100, 57, 5), 1)
+  assert.equal(nearestCoverageLine(lines, camera, rect, 100, 75, 5), -1)
 })

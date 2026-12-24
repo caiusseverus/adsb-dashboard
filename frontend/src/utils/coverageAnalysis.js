@@ -1,10 +1,19 @@
-// Sectors are centred on cardinal bearings. North spans [355°, 5°).
+// One definition for every page, and the one the server stores: sector 0 covers 0° up to 10°.
+export const SECTORS = 36
 export function sectorIndex(bearing) {
-  return ((Math.floor((bearing + 5) / 10) % 36) + 36) % 36
+  return ((Math.floor(bearing / 10) % SECTORS) + SECTORS) % SECTORS
 }
 
-export function coverageSectors(points) {
-  const buckets = Array.from({ length: 36 }, () => [])
+/** What a sector covers, such as "090–100°". */
+export function sectorLabel(index, sectors = SECTORS) {
+  const text = edge => String(Math.round(edge * 360 / sectors)).padStart(3, '0')
+  return text(index) + '–' + text(index + 1) + '°'
+}
+
+/** `extremes` are the server's counts and furthest ranges of every match, when `points` are a sample:
+ * [sector, MLAT, height band, count, furthest]. */
+export function coverageSectors(points, extremes) {
+  const buckets = Array.from({ length: SECTORS }, () => [])
   for (const point of points) {
     if (!Number.isFinite(point[0]) || !Number.isFinite(point[1]) || point[1] <= 0) continue
     buckets[sectorIndex(point[0])].push(point)
@@ -18,12 +27,14 @@ export function coverageSectors(points) {
       const lo = Math.floor(rank)
       return samples[lo][1] + (samples[Math.ceil(rank)][1] - samples[lo][1]) * (rank - lo)
     }
+    const all = extremes?.filter(row => row[0] === i)
+    const counted = rows => rows.reduce((sum, row) => sum + row[3], 0)
     return {
-      bearing: i * 10, samples, count,
+      bearing: i * 10 + 5, label: sectorLabel(i), samples, count: all ? counted(all) : count,
       median: percentile(0.5), p95: percentile(0.95), p99: percentile(0.99),
-      max: samples.at(-1)?.[1] ?? null,
-      mlat: samples.filter(p => p[8]).length,
-      direct: samples.filter(p => p[8] === 0 || p[8] === false).length,
+      max: all ? (all.length ? Math.max(...all.map(row => row[4])) : null) : samples.at(-1)?.[1] ?? null,
+      mlat: all ? counted(all.filter(row => row[1])) : samples.filter(p => p[8]).length,
+      direct: all ? counted(all.filter(row => !row[1])) : samples.filter(p => p[8] === 0 || p[8] === false).length,
     }
   })
 }

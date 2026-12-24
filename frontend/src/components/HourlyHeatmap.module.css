@@ -1,6 +1,6 @@
 .container {
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 1.25rem 1.5rem;
   position: relative;
@@ -15,14 +15,7 @@
   margin-bottom: 0.75rem;
 }
 
-.heading {
-  font-size: 0.75rem;
-  color: #484f58;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-weight: 500;
-  padding-top: 2px;
-}
+.heading { margin: 0; font-size: 0.95rem; font-weight: 600; color: var(--text-soft); }
 
 .controls {
   display: flex;
@@ -31,62 +24,15 @@
   flex-wrap: wrap;
 }
 
-.btn, .btnActive {
-  padding: 0.2rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  border: 1px solid #30363d;
-  cursor: pointer;
-  transition: background 0.1s, color 0.1s;
-  white-space: nowrap;
-}
-.btn { background: transparent; color: #484f58; }
-.btn:hover { color: #8b949e; }
-.btnActive { background: #21262d; color: #e6edf3; border-color: #388bfd; }
-
 .sep { width: 1px; height: 16px; background: #21262d; margin: 0 2px; }
 
-.searchGroup { display: flex; align-items: center; }
-
-.searchInput {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  border-radius: 4px;
-  color: #c9d1d9;
-  font-size: 0.75rem;
-  padding: 0.2rem 0.5rem;
-  width: 130px;
-}
-.searchInput:focus { outline: none; border-color: #388bfd; }
-.searchInput::placeholder { color: #484f58; }
+.key { margin: 0.6rem 0 0 2.8rem; }.searchInput { width: 130px; }
 
 .filterLabel {
   font-size: 0.75rem;
-  color: #388bfd;
+  color: var(--accent);
   font-weight: 500;
 }
-
-.select {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  border-radius: 4px;
-  color: #c9d1d9;
-  font-size: 0.75rem;
-  padding: 0.2rem 0.5rem;
-  cursor: pointer;
-}
-.select:focus { outline: none; border-color: #388bfd; }
-
-.clearBtn {
-  padding: 0.2rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  border: 1px solid #f85149;
-  background: transparent;
-  color: #f85149;
-  cursor: pointer;
-}
-.clearBtn:hover { background: rgba(248, 81, 73, 0.1); }
 
 /* ------------------------------------------------------------------ */
 /* Fixed-height heatmap grid                                           */
@@ -113,11 +59,10 @@
 }
 
 .dayLabel {
-  font-size: 9px;
-  color: #484f58;
-  overflow: hidden;
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
   white-space: nowrap;
-  text-align: center;
 }
 
 .yAxis {
@@ -128,8 +73,8 @@
 .hourLabel {
   position: absolute;
   right: 4px;
-  font-size: 9px;
-  color: #484f58;
+  font-size: 12px;
+  color: var(--text-muted);
   white-space: nowrap;
   transform: translateY(-50%);
   line-height: 1;
@@ -158,7 +103,7 @@
 .tooltip {
   position: absolute;
   background: #1c2128;
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 5px;
   padding: 0.3rem 0.6rem;
   pointer-events: none;
@@ -167,27 +112,36 @@
 }
 
 .tooltipTime {
-  font-size: 11px;
-  color: #484f58;
+  font-size: 12px;
+  color: var(--text-muted);
   margin-bottom: 1px;
 }
 
 .tooltipVal {
   font-size: 13px;
-  color: #e6edf3;
+  color: var(--text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .empty {
-  color: #484f58;
+  color: var(--text-muted);
   font-size: 0.85rem;
   padding: 2rem 0;
   text-align: center;
 }
 
 .cell:enabled { cursor: pointer; }
-.cell:enabled:hover, .cell:focus-visible {
-  outline: 1px solid #fff;
-  z-index: 1;
+.cell:enabled:hover:not(:focus-visible) { outline: 1px solid #fff; }
+.cell:enabled:hover, .cell:focus-visible { z-index: 1; }
+
+.scrollWrap { overflow-x: auto; overscroll-behavior-x: contain; }
+@media (max-width: 700px) {
+  .container { padding: 1rem 0.75rem; }
+  .heatmapWrap { min-width: 42rem; }
+  /* The hours stay in sight while the days scroll. */
+  .yAxis { position: sticky; left: 0; z-index: 2; background: var(--surface); }
 }
+
+/* Another choice is loading. */
+.old { opacity: 0.45; }

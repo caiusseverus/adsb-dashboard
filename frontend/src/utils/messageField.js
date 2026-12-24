@@ -1,3 +1,5 @@
+import { NEUTRAL } from './theme.js'
+
 export const MESSAGE_FIELD_RENDER_HOLDBACK_US = 650_000
 export const MESSAGE_FIELD_SIGNAL_MIN_DBFS = -45
 
@@ -74,9 +76,10 @@ function clampMessageFieldSignal(value) {
 }
 
 const IID_COLOURS = ['#58a6ff', '#3fb950', '#d29922', '#f78166', '#bc8cff', '#39c5bb', '#ff7b72', '#a5d6ff']
+// By downlink format. The same on every page that shows single messages.
 export const DF_COLOURS = {
   17: '#388bfd',
-  18: '#57a6ff',
+  18: '#39c5bb',
   11: '#3fb950',
   4: '#d29922',
   5: '#e3b341',
@@ -84,34 +87,43 @@ export const DF_COLOURS = {
   21: '#d2a8ff',
   0: '#f85149',
   16: '#ff6b6b',
-  24: '#6e7681',
+  24: NEUTRAL,
 }
-const SOURCE_COLOURS = {
-  6: '#58a6ff',
-  5: '#3fb950',
-  4: '#d29922',
-  3: '#f78166',
-  0: '#6e7681',
+// By the server's source class: ADS-B, ADS-R or TIS-B, all-call, other Mode S, anything else.
+export const SOURCE_COLOURS = {
+  6: DF_COLOURS[17],
+  5: DF_COLOURS[18],
+  4: DF_COLOURS[11],
+  3: DF_COLOURS[20],
+  0: NEUTRAL,
 }
 
 export function messageFieldPointColour(ev, colourMode) {
   if (colourMode === 'df') {
-    return DF_COLOURS[ev.df] ?? '#6e7681'
+    return DF_COLOURS[ev.df] ?? NEUTRAL
   }
   if (colourMode === 'source') {
     return SOURCE_COLOURS[ev.source_class] ?? SOURCE_COLOURS[0]
   }
   if (colourMode === 'iid') {
-    if (!Number.isInteger(ev.iid)) return '#6e7681'
+    if (!Number.isInteger(ev.iid)) return NEUTRAL
     return IID_COLOURS[ev.iid] ?? `hsl(${(ev.iid * 137.508) % 360}, 76%, 66%)`
   }
   const signalDbfs = clampMessageFieldSignal(ev.signal_dbfs)
-  if (signalDbfs == null) return '#6e7681'
+  if (signalDbfs == null) return NEUTRAL
   const normalized = (signalDbfs - MESSAGE_FIELD_SIGNAL_MIN_DBFS) / Math.abs(MESSAGE_FIELD_SIGNAL_MIN_DBFS)
   const hue = 8 + normalized * 120
   const lightness = 48 + normalized * 16
   return `hsl(${hue}, 85%, ${lightness}%)`
 }
+
+/** A sector from 350° to 10° crosses north. Its plot runs on past 360°. */
+const crossesNorth = (from, to) => from > to
+export const sectorEnd = (from, to) => crossesNorth(from, to) ? to + 360 : to
+const inSector = (bearing, from, to) =>
+  crossesNorth(from, to) ? bearing >= from || bearing <= to : bearing >= from && bearing <= to
+/** Where a bearing falls on an axis that starts at `from` and ends at sectorEnd. */
+export const onSector = (bearing, from, end) => end > 360 && bearing < from ? bearing + 360 : bearing
 
 export function fieldFrame(view, renderNowUs, {
   mode, persistenceUs, trafficFilter, iidFilter = 'all', icao = '', minBearing = 0,
@@ -145,7 +157,7 @@ export function fieldFrame(view, renderNowUs, {
     if ((needSignal && (ev.signal_dbfs < floor || ev.signal_dbfs > 0)) ||
         (maxRange > 0 && ev.range_nm > maxRange) ||
         (maxAge > 0 && ev.position_age_s > maxAge) ||
-        (needBearing && (ev.bearing_deg < minBearing || ev.bearing_deg > maxBearing))) {
+        (needBearing && !inSector(ev.bearing_deg, minBearing, maxBearing))) {
       outside++
       continue
     }
@@ -167,7 +179,7 @@ export const MESSAGE_RATE_BINS = 72
 export function rateBins(events, axis, min, max, seconds, count = MESSAGE_RATE_BINS) {
   const bins = new Float64Array(count)
   for (const ev of events) {
-    const value = axis === 'bearing' ? ev.bearing_deg : ev.range_nm
+    const value = axis === 'bearing' ? onSector(ev.bearing_deg, min, max) : ev.range_nm
     const index = Math.floor((value - min) / (max - min) * count)
     bins[Math.min(count - 1, index)]++
   }

@@ -12,17 +12,6 @@
 }
 .toolbar { align-items: end; margin: .85rem 0; }
 .toolbar label { display: grid; gap: .25rem; flex: 1; }
-.toolbar select, .toolbar button, .scrub button {
-  min-height: 2rem;
-  border-radius: 5px;
-  border: 1px solid #384554;
-  background: #101720;
-  color: #d4dfeb;
-  padding: .3rem .5rem;
-  cursor: pointer;
-  font: inherit;
-}
-.toolbar button, .scrub button { color: #83c3ff; background: #112542; padding-inline: 1rem; }
 .scrub { margin-bottom: .8rem; }
 .scrub input { flex: 1; min-width: 5rem; }
 .layout {

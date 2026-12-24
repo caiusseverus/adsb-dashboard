@@ -62,12 +62,12 @@ export function Panel({ title, controls, resource, children, subtitle }) {
   return <section className={s.panel}>
     <header><h2>{title}</h2><div className={s.controls}>{controls}</div></header>
     {subtitle && <p>{subtitle}</p>}
-    {resource?.error && <p role="alert">Update failed ({resource.error}). <button onClick={resource.retry}>Retry</button></p>}
-    {resource?.warming && <p role="status">Preparing older records…</p>}
+    {resource?.error && <p role="alert">Could not update. <button onClick={resource.retry}>Retry</button></p>}
+    {resource?.warming && <p role="status">Loading older records…</p>}
     {resource && !resource.data
       ? !resource.error && <p className={s.empty}>Loading…</p>
       : Array.isArray(resource?.data) && !resource.data.length
-        ? <p className={s.empty}>No samples in this period</p> : children}
+        ? <p className={s.empty}>No data for this period</p> : children}
     {resource?.updated && <footer>Updated {utc(resource.updated / 1000)} UTC</footer>}
   </section>
 }

@@ -647,6 +647,68 @@ def _published_position(ac: "Aircraft") -> tuple[float | None, float | None, flo
     return ac.lat, ac.lon, ac.range_nm, ac.bearing_deg
 
 
+# Any reply keeps an aircraft listed, so each value also needs a limit of its own:
+# readsb's TRACK_EXPIRE, 60 s after it was last heard.
+_VALUE_EXPIRY_S = 60.0
+_EXPIRING_FIELDS = (
+    "squawk", "airspeed_kts", "heading_deg", "vertical_rate_fpm", "mach", "selected_alt",
+    "alt_geom", "gs", "track", "track_rate", "roll", "true_heading", "geom_rate", "emergency",
+    "nav_qnh", "nav_altitude_fms", "nav_heading", "nav_modes", "nic", "rc", "nac_p", "nac_v",
+    "sil", "gva", "sda", "adsb_version", "wind_dir", "wind_speed", "oat", "tat",
+)
+
+
+def _field_age(ac: "Aircraft", name: str, now: float, mono: float | None) -> float:
+    """Seconds since the field was last heard."""
+    heard = ac._field_times.get(name)
+    if heard is None:  # only readsb's JSON sends it, on every row until readsb itself drops it
+        return now - ac._readsb_seen_ts if ac._readsb_seen_ts is not None else 0.0
+    receipt = ac._field_receipts.get(name)
+    return mono - receipt if mono is not None and receipt is not None else now - heard[0]
+
+
+def _current(ac: "Aircraft", name: str, now: float, mono: float | None):
+    """The field's value, or None once it has not been heard for _VALUE_EXPIRY_S."""
+    value = getattr(ac, name)
+    return value if value is not None and _field_age(ac, name, now, mono) <= _VALUE_EXPIRY_S else None
+
+
+def _current_values(ac: "Aircraft", now: float, mono: float | None) -> dict:
+    """Everything about an aircraft that goes out of date, as it may be shown now."""
+    pos_wall = _measurement_wall(ac.last_pos_ts, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
+    alt_wall = _measurement_wall(ac.last_alt_ts, ac._alt_ref, ac._radar_alt_observed_mono, now, mono)
+    pos_age = round(now - pos_wall, 1) if pos_wall > 0 else None
+    alt_age = round(now - alt_wall, 1) if alt_wall > 0 else None
+
+    position = _published_position(ac)
+    if pos_age is not None and pos_age > _VALUE_EXPIRY_S:
+        position = None, None, None, None
+
+    on_ground = bool(_current(ac, "on_ground", now, mono))
+    if on_ground:
+        altitude = 0  # as for readsb's "ground"
+        if "on_ground" in ac._field_times:
+            alt_age = round(max(0.0, _field_age(ac, "on_ground", now, mono)), 1)
+    elif not _alt_baro_reliable(ac) or (alt_age is not None and alt_age > _VALUE_EXPIRY_S):
+        altitude = None
+    elif ac._altitude_cached_readsb and ac._readsb_seen_ts is not None and now - ac._readsb_seen_ts > _VALUE_EXPIRY_S:
+        altitude = None
+    else:
+        altitude = ac.altitude
+
+    values = {name: _current(ac, name, now, mono) for name in _EXPIRING_FIELDS}
+    values.update(
+        zip(("lat", "lon", "range_nm", "bearing_deg"), position),
+        pos_confident=position[0] is not None,
+        altitude=altitude,
+        on_ground=on_ground,
+        last_pos_age=pos_age,
+        last_alt_age=alt_age,
+        airspeed_type=ac.airspeed_type if values["airspeed_kts"] is not None else None,
+    )
+    return values
+
+
 def _json_position_origin(row: dict) -> str:
     """Coordinate-level source flags override the aircraft's general address type."""
     kind = row.get("type") or ""
@@ -687,8 +749,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
     Returns (entry_dict, has_pos, is_mlat) so the caller can accumulate
     live counters without calling _pos_reliable() a second time.
     """
-    pub_lat, pub_lon, pub_range_nm, pub_bearing_deg = _published_position(ac)
-    has_pos = pub_lat is not None  # _published_position already called _pos_reliable
+    current = _current_values(ac, now, mono)
 
     try:
         mlat_sources = {
@@ -706,15 +767,12 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
     except RuntimeError:
         mlat_sources = {}
 
-    pos_wall = _measurement_wall(ac.last_pos_ts, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
-    alt_wall = _measurement_wall(ac.last_alt_ts, ac._alt_ref, ac._radar_alt_observed_mono, now, mono)
     tracked = (max(0.0, mono - ac._first_receipt_mono)
                if mono is not None and ac._first_receipt_mono is not None else now - ac.first_seen)
     entry = {
         "icao":              ac.icao,
         "callsign":          ac.callsign,
-        "altitude":          ac.altitude if _alt_baro_reliable(ac) else None,
-        "squawk":            ac.squawk,
+        **current,
         "signal":            _signal_dbfs(ac),
         "local_rate":        round(ac.local_count / max(1.0, tracked), 2)
                              if config.INGEST_MODE != "readsb" else None,
@@ -737,23 +795,11 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "country":           ac.country,
         "year":              ac.year,
         "manufacturer":      ac.manufacturer,
-        "lat":               pub_lat,
-        "lon":               pub_lon,
-        "range_nm":          pub_range_nm,
-        "bearing_deg":       pub_bearing_deg,
-        "airspeed_kts":      ac.airspeed_kts,
-        "airspeed_type":     ac.airspeed_type,
-        "heading_deg":       ac.heading_deg,
-        "vertical_rate_fpm": ac.vertical_rate_fpm,
-        "mach":              ac.mach,
-        "selected_alt":      ac.selected_alt,
         "interesting":       bool(ac.type_code and ac.type_code.upper() in INTERESTING_TYPE_CODES),
         "sighting_count":    ac.sighting_count,
         "mlat":              ac.mlat,
         "mlat_source":       ac.mlat_source,
         "mlat_msg_count":    ac.mlat_msg_count,
-        "last_pos_age":      round(now - pos_wall, 1) if pos_wall > 0 else None,
-        "last_alt_age":      round(now - alt_wall, 1) if alt_wall > 0 else None,
         "altitude_cached_readsb": ac._altitude_cached_readsb,
         "mlat_quality":      dict(ac.mlat_quality_scores),
         "mlat_sources":      mlat_sources,
@@ -765,37 +811,11 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "pos_global":        ac.pos_global,
         "pos_reliable_odd":  ac.pos_reliable_odd,
         "pos_reliable_even": ac.pos_reliable_even,
-        "pos_confident":     has_pos,
         "pos_source":        ac._pos_source,
         "position_origin":   ac.position_origin,
         "pos_rejected_count": ac.pos_rejected_count,
-        # readsb-only fields (None when in Beast mode)
-        "alt_geom":          ac.alt_geom,
-        "gs":                ac.gs,
-        "track":             ac.track,
-        "track_rate":        ac.track_rate,
-        "roll":              ac.roll,
-        "true_heading":      ac.true_heading,
-        "geom_rate":         ac.geom_rate,
-        "emergency":         ac.emergency,
-        "nav_qnh":           ac.nav_qnh,
-        "nav_altitude_fms":  ac.nav_altitude_fms,
-        "nav_heading":       ac.nav_heading,
-        "nav_modes":         ac.nav_modes,
-        "nic":               ac.nic,
-        "rc":                ac.rc,
-        "nac_p":             ac.nac_p,
-        "nac_v":             ac.nac_v,
-        "sil":               ac.sil,
-        "gva":               ac.gva,
-        "sda":               ac.sda,
-        "adsb_version":      ac.adsb_version,
-        "wind_dir":          ac.wind_dir,
-        "wind_speed":        ac.wind_speed,
-        "oat":               ac.oat,
-        "tat":               ac.tat,
     }
-    return entry, has_pos, ac.mlat
+    return entry, current["pos_confident"], ac.mlat
 
 
 def _try_fix_df17(raw_bytes: bytes) -> Optional[bytes]:
@@ -1583,11 +1603,16 @@ class Aircraft:
     tat:              Optional[int]   = None  # total air temperature °C
 
 
+    on_ground:        bool            = False  # its last ADS-B position report was a surface one
+
     # Keep primary ordering even if the selected field came from a fallback.
     _field_times: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
+    _field_receipts: dict[str, float | None] = field(default_factory=dict, repr=False)  # host monotonic, if known
     _field_receiver_refs: dict[str, _TimingRef] = field(default_factory=dict, repr=False)
     _event_reports: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
     _readsb_squawk_epoch: int | None = field(default=None, init=False, repr=False)
+    # A changed code heard once: (code, wall time, source, receiver time). See EventState.squawk.
+    _held_squawk: tuple | None = field(default=None, init=False, repr=False)
 
     def _observe_field(self, name: str, ts: float, timing_ref: _TimingRef | None = None) -> bool:
         if timing_ref is not None:
@@ -1599,7 +1624,17 @@ class Aircraft:
         if previous is not None and _measurement_interval(timing_ref, previous[1], ts - previous[0]) < 0:
             return False
         self._field_times[name] = (ts, timing_ref)
+        self._field_receipts[name] = self._last_receipt_mono
         return True
+
+    def _set_from_json(self, name: str, value, ts: float) -> None:
+        """Take readsb's value for a field that Beast replies can also carry. Beast's own
+        value outlives a row without one in hybrid mode, until it expires."""
+        if value is not None:
+            setattr(self, name, value)
+            self._field_times[name], self._field_receipts[name] = (ts, None), None
+        elif config.INGEST_MODE == "readsb":
+            setattr(self, name, None)
 
 
 def _tc19_fields(raw: bytes) -> dict:
@@ -1633,6 +1668,31 @@ def _tc19_fields(raw: bytes) -> dict:
         key = "baro_rate" if me & (1 << 20) else "geom_rate"
         fields[key] = (rate - 1) * (-64 if me & (1 << 19) else 64)
     return fields
+
+
+# DO-260B table 2-14: lowest code of each step, its speed and the step size, kt.
+_MOVEMENT_STEPS = ((109, 100, 5), (94, 70, 2), (39, 15, 1), (13, 2, 0.5), (9, 1, 0.25), (2, 0.125, 0.125))
+
+
+def _surface_motion(raw: bytes) -> tuple[float | None, float | None]:
+    """Ground speed (kt) and track (deg) of a surface position message, None where not reported."""
+    me = int.from_bytes(raw[4:11], "big")
+    movement = (me >> 44) & 127
+    speed = {1: 0.0, 124: 175.0}.get(movement)
+    if 2 <= movement <= 123:
+        speed = next(base + (movement - code) * step for code, base, step in _MOVEMENT_STEPS if movement >= code)
+    return speed, ((me >> 36) & 127) * 360 / 128 if me & (1 << 43) else None
+
+
+def _apply_surface_motion(ac: Aircraft, raw: bytes, now: float, timing_ref: _TimingRef | None) -> None:
+    """A surface report replaces what the aircraft last said in the air."""
+    if not ac._observe_field("on_ground", now, timing_ref):
+        return
+    ac.on_ground = True
+    speed, track = _surface_motion(raw)
+    for name, value in (("gs", speed), ("track", track), ("vertical_rate_fpm", None), ("geom_rate", None)):
+        if ac._observe_field(name, now, timing_ref):
+            setattr(ac, name, value)
 
 
 def _apply_tc19(ac: Aircraft, fields: dict, now: float,
@@ -1832,6 +1892,11 @@ def _decode_df17_18(
         fields = _nd if _nd and _nd.get("tc19") else _tc19_fields(raw)
         _apply_tc19(ac, fields, now, timing_ref)
     if surface is not None:
+        if not mlat:
+            if surface:
+                _apply_surface_motion(ac, raw, now, timing_ref)
+            elif ac._observe_field("on_ground", now, timing_ref):
+                ac.on_ground = False
         network = (mlat_source or "mlat") if mlat else None
         _apply_cpr(ac, df, raw, _nd, surface, network, now, beast_ts_us, stream_name, timing_ref)
 
@@ -2649,14 +2714,11 @@ class AircraftState:
             ac = self._aircraft.get(icao)
             if ac is None:
                 return None
-            pub_lat, pub_lon, pub_range_nm, pub_bearing_deg = _published_position(ac)
-            pos_wall = _measurement_wall(ac.last_pos_ts, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
-            alt_wall = _measurement_wall(ac.last_alt_ts, ac._alt_ref, ac._radar_alt_observed_mono, now, mono)
+            current = _current_values(ac, now, mono)
             return {
                 "icao":          ac.icao,
                 "callsign":      ac.callsign,
-                "altitude":      ac.altitude if _alt_baro_reliable(ac) else None,
-                "squawk":        ac.squawk,
+                **current,
                 "signal":        _signal_dbfs(ac),
                 "signal_raw":    ac.signal_raw,
                 "msg_count":     ac.msg_count,
@@ -2676,16 +2738,6 @@ class AircraftState:
                 "country":       ac.country,
                 "year":          ac.year,
                 "manufacturer":  ac.manufacturer,
-                "lat":              pub_lat,
-                "lon":              pub_lon,
-                "range_nm":         pub_range_nm,
-                "bearing_deg":      pub_bearing_deg,
-                "airspeed_kts":     ac.airspeed_kts,
-                "airspeed_type":    ac.airspeed_type,
-                "heading_deg":      ac.heading_deg,
-                "vertical_rate_fpm": ac.vertical_rate_fpm,
-                "mach":             ac.mach,
-                "selected_alt":       ac.selected_alt,
                 "sighting_count":  ac.sighting_count,
                 "mlat":            ac.mlat,
                 "mlat_source":       ac.mlat_source,
@@ -2693,42 +2745,14 @@ class AircraftState:
                 "pos_global":        ac.pos_global,
                 "pos_reliable_odd":  ac.pos_reliable_odd,
                 "pos_reliable_even": ac.pos_reliable_even,
-                "pos_confident":     _pos_reliable(ac),
                 "pos_source":        ac._pos_source,
                 "position_origin":   ac.position_origin,
-                "last_pos_age":    round(now - pos_wall, 1) if pos_wall > 0 else None,
-                "last_alt_age":    round(now - alt_wall, 1) if alt_wall > 0 else None,
                 "altitude_cached_readsb": ac._altitude_cached_readsb,
                 "acas_ra_active":     ac.acas_ra_ts is not None and (now - ac.acas_ra_ts) < 60,
                 "acas_ra_desc":       ac.acas_ra_desc,
                 "acas_ra_corrective": ac.acas_ra_corrective,
                 "acas_threat_icao":   ac.acas_threat_icao,
                 "acas_sensitivity":   ac.acas_sensitivity,
-                # readsb-only fields (None in Beast-only mode)
-                "alt_geom":          ac.alt_geom,
-                "gs":                ac.gs,
-                "track":             ac.track,
-                "track_rate":        ac.track_rate,
-                "roll":              ac.roll,
-                "true_heading":      ac.true_heading,
-                "geom_rate":         ac.geom_rate,
-                "emergency":         ac.emergency,
-                "nav_qnh":           ac.nav_qnh,
-                "nav_altitude_fms":  ac.nav_altitude_fms,
-                "nav_heading":       ac.nav_heading,
-                "nav_modes":         ac.nav_modes,
-                "nic":               ac.nic,
-                "rc":                ac.rc,
-                "nac_p":             ac.nac_p,
-                "nac_v":             ac.nac_v,
-                "sil":               ac.sil,
-                "gva":               ac.gva,
-                "sda":               ac.sda,
-                "adsb_version":      ac.adsb_version,
-                "wind_dir":          ac.wind_dir,
-                "wind_speed":        ac.wind_speed,
-                "oat":               ac.oat,
-                "tat":               ac.tat,
             }
 
     def get_aircraft_position_history(self, icao: str, window_s: float = _ADSB_POSITION_HISTORY_MAX_AGE_S) -> list[dict]:
@@ -2811,8 +2835,8 @@ class AircraftState:
                         "lat": ac.lat,
                         "lon": ac.lon,
                         "altitude": altitude,
-                        "gs": ac.gs,
-                        "track": ac.track,
+                        "gs": _current(ac, "gs", now, mono),
+                        "track": _current(ac, "track", now, mono),
                         "last_pos_ts": ac.last_pos_ts if ac.last_pos_ts else None,
                         "position_sequence": ac._position_sequence or None,
                         "position_receiver_epoch": ac._position_ref[0] if ac._position_ref is not None else None,
@@ -2940,13 +2964,27 @@ class AircraftState:
         "icao", "callsign", "lat", "lon", "altitude", "bearing_deg", "range_nm",
         "signal", "msg_count", "military", "interesting", "mlat", "mlat_source",
         "type_code", "operator", "age", "acas_ra_active", "squawk", "pos_confident",
-        "pos_source", "position_origin",
+        "pos_source", "position_origin", "last_pos_age",
     })
 
     def receiver_minutes(self, after: int) -> list[dict]:
         """Completed minute records are immutable. Keep them for retry after write failures."""
         with self._lock:
             return [row for row in self.receiver.minutes if row["ts"] > after]
+
+    @staticmethod
+    def _message_age(last_receipt: float | None, last_message: float | None,
+                     now: float, mono: float) -> float | None:
+        """Seconds since the last receiver message; None before the first."""
+        age = mono - last_receipt if last_receipt is not None else (
+            now - last_message if last_message is not None else None)
+        return round(max(0, age), 2) if age is not None else None
+
+    def last_message_age_s(self) -> float | None:
+        with self._lock:
+            last_receipt = self._last_local_receipt_mono if config.INGEST_MODE != "readsb" else None
+            last_message = self.receiver.last_message
+        return self._message_age(last_receipt, last_message, time.time(), time.monotonic())
 
     def get_snapshot(self, mode: str = "full") -> dict:
         now, mono = time.time(), time.monotonic()
@@ -3070,9 +3108,7 @@ class AircraftState:
 
         receiver = window_metrics(seconds)
         receiver.update(position_metrics(positions, now))
-        message_age = mono - last_receipt if last_receipt is not None else (
-            now - last_message if last_message is not None else None)
-        receiver["last_message_age_s"] = round(max(0, message_age), 2) if message_age is not None else None
+        receiver["last_message_age_s"] = self._message_age(last_receipt, last_message, now, mono)
         if self.receiver_runtime is not None:
             receiver.update(self.receiver_runtime())
 
@@ -3183,7 +3219,8 @@ class AircraftState:
             secs = self._rate_seconds(self._cur_min * 60, self._cur_sec)
             total = len(self._aircraft)
             mil = sum(1 for ac in self._aircraft.values() if ac.military)
-            positions = [(ac.last_pos_ts if _pos_reliable(ac) else None, ac.mlat, ac.range_nm)
+            positions = [(ac.last_pos_ts if _pos_reliable(ac) and now - ac.last_pos_ts <= _VALUE_EXPIRY_S else None,
+                          ac.mlat, ac.range_nm)
                          for ac in self._aircraft.values()]
             with_pos = sum(ts is not None for ts, _, _ in positions)
             mlat_pos = sum(ts is not None and mlat for ts, mlat, _ in positions)
@@ -3850,6 +3887,9 @@ class AircraftState:
                 if cs:
                     ac.callsign = cs
 
+            alt_baro = ac_data.get("alt_baro")
+            ac.on_ground = alt_baro == "ground"
+
             # Aircraft recency does not date readsb's cached barometric sample.
             # Keep a measured Beast value while it is reliable and fresh. A
             # newer snapshot that carries only cached data cannot prove its
@@ -3858,7 +3898,6 @@ class AircraftState:
                                and now - ac._alt_ts <= config.ALT_FRESH_S)
             if (not beast_alt_fresh and seen_ts >= ac.last_alt_ts
                     and (previous_readsb_seen is None or seen_ts >= previous_readsb_seen)):
-                alt_baro = ac_data.get("alt_baro")
                 if alt_baro == "ground":
                     ac.altitude = 0
                 elif isinstance(alt_baro, (float, int)) and math.isfinite(alt_baro):
@@ -3982,36 +4021,28 @@ class AircraftState:
                         and ac._observe_field("squawk", seen_ts)):
                     ac.squawk = squawk
 
-            # Emitter category (A0–D7)
-            category = ac_data.get("category")
-            if category is not None:
-                ac.type_category = category
+            if squawk is None and squawk_snapshot:
+                # No longer shown, but the visit and any open event keep the last code.
+                ac._field_times["squawk"] = (-math.inf, None)
+            elif squawk is not None and squawk == ac.squawk and config.INGEST_MODE == "readsb":
+                ac._field_times["squawk"], ac._field_receipts["squawk"] = (seen_ts, None), None
+
+            # "category" is the ADS-B emitter category (A3), not type_category, the
+            # ICAO type description (L2J) that comes from the type table.
 
             # EHS fields
-            tas = ac_data.get("tas")
-            ias = ac_data.get("ias")
-            if tas is not None:
-                ac.airspeed_kts  = int(tas)
-                ac.airspeed_type = "TAS"
-            elif ias is not None:
-                ac.airspeed_kts  = int(ias)
-                ac.airspeed_type = "IAS"
+            def _number(key):
+                value = ac_data.get(key)
+                return int(value) if value is not None else None
 
-            mag_heading = ac_data.get("mag_heading")
-            if mag_heading is not None:
-                ac.heading_deg = mag_heading
-
-            baro_rate = ac_data.get("baro_rate")
-            if baro_rate is not None:
-                ac.vertical_rate_fpm = int(baro_rate)
-
-            mach = ac_data.get("mach")
-            if mach is not None:
-                ac.mach = mach
-
-            nav_alt_mcp = ac_data.get("nav_altitude_mcp")
-            if nav_alt_mcp is not None:
-                ac.selected_alt = int(nav_alt_mcp)
+            tas, ias = _number("tas"), _number("ias")
+            ac._set_from_json("airspeed_kts", tas if tas is not None else ias, seen_ts)
+            if tas is not None or ias is not None:
+                ac.airspeed_type = "TAS" if tas is not None else "IAS"
+            ac._set_from_json("heading_deg", ac_data.get("mag_heading"), seen_ts)
+            ac._set_from_json("vertical_rate_fpm", _number("baro_rate"), seen_ts)
+            ac._set_from_json("mach", ac_data.get("mach"), seen_ts)
+            ac._set_from_json("selected_alt", _number("nav_altitude_mcp"), seen_ts)
 
             # Enrichment from readsb --db-file / --db-file-lt (free lookups)
             r = ac_data.get("r")
@@ -4021,11 +4052,7 @@ class AircraftState:
             t = ac_data.get("t")
             if t and not ac.type_code:
                 ac.type_code = t
-                ti = enrichment.db.get_type_info(t)
-                if ti:
-                    ac.type_desc      = ti.get("Description", "")
-                    ac.type_full_name = ti.get("Name", "")
-                    ac.wtc            = ti.get("WTC", "")
+                _apply_type_info(ac, t)
 
             desc = ac_data.get("desc")
             if desc and not ac.type_full_name:
@@ -4040,36 +4067,36 @@ class AircraftState:
                 self._today_mil_icaos.add(icao)
 
             # ── readsb-only fields ──────────────────────────────────────────
-            def _maybe(key, attr, cast=None):
+            # readsb drops a value from the row once it is out of date.
+            def _take(key, attr, cast=None):
                 v = ac_data.get(key)
-                if v is not None:
-                    setattr(ac, attr, cast(v) if cast else v)
+                setattr(ac, attr, cast(v) if cast and v is not None else v)
 
-            _maybe("alt_geom",          "alt_geom",         int)
-            _maybe("gs",                "gs")
-            _maybe("track",             "track")
-            _maybe("track_rate",        "track_rate")
-            _maybe("roll",              "roll")
-            _maybe("true_heading",      "true_heading")
-            _maybe("geom_rate",         "geom_rate",        int)
+            _take("alt_geom",          "alt_geom",         int)
+            _take("gs",                "gs")
+            _take("track",             "track")
+            _take("track_rate",        "track_rate")
+            _take("roll",              "roll")
+            _take("true_heading",      "true_heading")
+            _take("geom_rate",         "geom_rate",        int)
             if publish_emergency:
                 ac.emergency = emergency
-            _maybe("nav_qnh",           "nav_qnh")
-            _maybe("nav_altitude_fms",  "nav_altitude_fms", int)
-            _maybe("nav_heading",       "nav_heading")
-            _maybe("nav_modes",         "nav_modes")
-            _maybe("nic",               "nic",              int)
-            _maybe("rc",                "rc",               int)
-            _maybe("nac_p",             "nac_p",            int)
-            _maybe("nac_v",             "nac_v",            int)
-            _maybe("sil",               "sil",              int)
-            _maybe("gva",               "gva",              int)
-            _maybe("sda",               "sda",              int)
-            _maybe("version",           "adsb_version",     int)
-            _maybe("wd",                "wind_dir",         int)
-            _maybe("ws",                "wind_speed",       int)
-            _maybe("oat",               "oat",              int)
-            _maybe("tat",               "tat",              int)
+            _take("nav_qnh",           "nav_qnh")
+            _take("nav_altitude_fms",  "nav_altitude_fms", int)
+            _take("nav_heading",       "nav_heading")
+            _take("nav_modes",         "nav_modes")
+            _take("nic",               "nic",              int)
+            _take("rc",                "rc",               int)
+            _take("nac_p",             "nac_p",            int)
+            _take("nac_v",             "nac_v",            int)
+            _take("sil",               "sil",              int)
+            _take("gva",               "gva",              int)
+            _take("sda",               "sda",              int)
+            _take("version",           "adsb_version",     int)
+            _take("wd",                "wind_dir",         int)
+            _take("ws",                "wind_speed",       int)
+            _take("oat",               "oat",              int)
+            _take("tat",               "tat",              int)
 
             if lat is not None and lon is not None and origin == "adsb":
                 _record_adsb_position_sample(ac, ac.last_pos_ts)

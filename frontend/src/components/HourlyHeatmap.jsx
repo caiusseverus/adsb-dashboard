@@ -1,12 +1,18 @@
 import { navigateHeatmap } from './heatmapNavigation'
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useState, useRef, useMemo } from 'react'
 import styles from './HourlyHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
-import { cellColor } from '../utils/format'
+import { HATCH, heatColour } from '../utils/heatScale'
+import { HeatKey } from './HeatKey'
+import FilterField from './FilterField'
 import { loadHeatmapOptions } from '../utils/heatmapOptions'
+import { useUrlState } from '../hooks/useUrlState'
 
 const DAYS = 30
+// On a phone a quarter of an hour is too small to press.
+const NARROW = window.matchMedia('(max-width: 700px)').matches
 const GRID_HEIGHT = 480  // px — fixed regardless of bucket size
 
 const METRICS = [
@@ -31,14 +37,16 @@ function buildDayList(today) {
     new Date(today - (DAYS - 1 - i) * 86400000).toISOString().slice(0, 10))
 }
 
+// Where the chart is wider than the page, it opens at the latest day.
+const showLatest = element => { if (element) element.scrollLeft = element.scrollWidth }
+
 export default function HourlyHeatmap({ onSelectTime }) {
-  const [metric, setMetric]         = useState('ac_total')
-  const [bucketMins, setBucketMins] = useState(15)
-  const [group, setGroup]           = useState(null)
-  const [typeCode, setTypeCode]     = useState('')
-  const [operator, setOperator]     = useState('')
-  const [typeInput, setTypeInput]   = useState('')
-  const [opInput, setOpInput]       = useState('')
+  const [metric, setMetric] = useUrlState('hourly', 'ac_total', METRICS.map(m => m.value))
+  const [bucketMins, setBucketMins] = useUrlState('hourly-step', NARROW ? 60 : 15, BUCKETS.map(b => b.value))
+  const [groupName, setGroup] = useUrlState('hourly-group', '')
+  const group = GROUPS.find(g => g.value === groupName) ?? null
+  const [typeCode, setTypeCode] = useUrlState('hourly-type', '')
+  const [operator, setOperator] = useUrlState('hourly-operator', '')
   const [options, setOptions]       = useState({ types: [], operators: [] })
   const [tooltip, setTooltip]       = useState(null)
   const containerRef = useRef(null)
@@ -65,7 +73,8 @@ export default function HourlyHeatmap({ onSelectTime }) {
   } else {
     url = `/api/history/heatmap?metric=${metric}&days=${DAYS}&bucket=${bucketMins}`
   }
-  const { data = [], today, loading, error, retry } = useHistoryData(url)
+  const chart = useHistoryData(url, false, bucketMins)
+  const { data = [], today, view: step } = chart
 
   const allDays = useMemo(() => buildDayList(today), [today])
   const dayLabels = useMemo(() => allDays.map((d, i) => {
@@ -79,7 +88,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
     return ''
   }), [allDays])
 
-  const numBuckets = Math.round((24 * 60) / bucketMins)
+  const numBuckets = Math.round((24 * 60) / step)
 
   const byKey = {}
   data.forEach(row => { byKey[`${row.day}-${row.bucket}`] = row })
@@ -91,7 +100,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
   // Midnight (00:00) is at the bottom; 23:00 at the top.
   const hourLabels = Array.from({ length: 24 }, (_, h) => ({
     label: `${String(h).padStart(2, '0')}:00`,
-    pct: ((24 - h - bucketMins / 120) / 24) * 100,
+    pct: ((24 - h - step / 120) / 24) * 100,
   }))
 
   function handleMouseEnter(e, day, bucket, value) {
@@ -101,37 +110,33 @@ export default function HourlyHeatmap({ onSelectTime }) {
   }
 
   function applyType(val) {
-    const v = val.trim().toUpperCase()
-    setTypeCode(v)
+    setTypeCode(val.toUpperCase())
     setOperator('')
-    setOpInput('')
-    setGroup(null)
+    setGroup('')
   }
 
   function applyOperator(val) {
-    const v = val.trim()
-    setOperator(v)
+    setOperator(val)
     setTypeCode('')
-    setTypeInput('')
-    setGroup(null)
+    setGroup('')
   }
 
   function clearFilters() {
-    setTypeCode(''); setTypeInput('')
-    setOperator(''); setOpInput('')
-    setGroup(null)
+    setTypeCode('')
+    setOperator('')
+    setGroup('')
   }
 
   return (
     <div className={styles.container} ref={containerRef}>
       <div className={styles.header}>
-        <span className={styles.heading}>Mean aircraft · {DAYS} days · UTC{onSelectTime && ' · Select a time interval'}</span>
+        <h2 className={styles.heading}>Aircraft by hour · last {DAYS} days · UTC</h2>
         <div className={styles.controls}>
           {/* Metric buttons — hidden when a filter is active */}
           {filterMode === 'metric' && METRICS.map(m => (
             <button
               key={m.value}
-              className={metric === m.value ? styles.btnActive : styles.btn}
+              aria-pressed={metric === m.value}
               onClick={() => setMetric(m.value)}
             >{m.label}</button>
           ))}
@@ -147,14 +152,14 @@ export default function HourlyHeatmap({ onSelectTime }) {
           {/* Group preset dropdown — hidden when type/operator filter active */}
           {filterMode !== 'type' && filterMode !== 'operator' && (
             <select
-              className={styles.select}
+              aria-label="Aircraft type group"
               value={group?.value ?? ''}
               onChange={e => {
                 const val = e.target.value
-                setGroup(val ? GROUPS.find(g => g.value === val) : null)
+                setGroup(val)
               }}
             >
-              <option value="">— Type group —</option>
+              <option value="">All types</option>
               {GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
             </select>
           )}
@@ -162,43 +167,15 @@ export default function HourlyHeatmap({ onSelectTime }) {
           <div className={styles.sep} />
 
           {/* Type autocomplete */}
-          <div className={styles.searchGroup}>
-            <input
-              id="hm-type-input"
-              className={styles.searchInput}
-              list="hm-type-list"
-              placeholder="Filter by type…"
-              value={typeInput}
-              onFocus={handleFilterFocus}
-              onChange={e => setTypeInput(e.target.value)}
-              onBlur={e => { if (e.target.value) applyType(e.target.value) }}
-              onKeyDown={e => { if (e.key === 'Enter') applyType(e.target.value) }}
-            />
-            <datalist id="hm-type-list">
-              {options.types.map(t => <option key={t} value={t} />)}
-            </datalist>
-          </div>
+          <FilterField className={styles.searchInput} label="Filter by type" value={typeCode} options={options.types}
+            onFocus={handleFilterFocus} onApply={applyType} />
 
           {/* Operator autocomplete */}
-          <div className={styles.searchGroup}>
-            <input
-              id="hm-op-input"
-              className={styles.searchInput}
-              list="hm-op-list"
-              placeholder="Filter by operator…"
-              value={opInput}
-              onFocus={handleFilterFocus}
-              onChange={e => setOpInput(e.target.value)}
-              onBlur={e => { if (e.target.value) applyOperator(e.target.value) }}
-              onKeyDown={e => { if (e.key === 'Enter') applyOperator(e.target.value) }}
-            />
-            <datalist id="hm-op-list">
-              {options.operators.map(o => <option key={o} value={o} />)}
-            </datalist>
-          </div>
+          <FilterField className={styles.searchInput} label="Filter by operator" value={operator} options={options.operators}
+            onFocus={handleFilterFocus} onApply={applyOperator} />
 
           {filterMode !== 'metric' && (
-            <button className={styles.clearBtn} onClick={clearFilters}>Clear</button>
+            <button onClick={clearFilters}>Clear</button>
           )}
 
           <div className={styles.sep} />
@@ -207,22 +184,19 @@ export default function HourlyHeatmap({ onSelectTime }) {
           {BUCKETS.map(b => (
             <button
               key={b.value}
-              className={bucketMins === b.value ? styles.btnActive : styles.btn}
+              aria-pressed={bucketMins === b.value}
               onClick={() => setBucketMins(b.value)}
             >{b.label}</button>
           ))}
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
+      {!chart.old && <RequestState resource={chart} name="the chart" />}
+      {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
         /* Fixed-height heatmap: cells resize to fill the space */
-        <div className={styles.heatmapWrap} style={{ height: GRID_HEIGHT }}>
+        <div className={chart.old ? `${styles.scrollWrap} ${styles.old}` : styles.scrollWrap} aria-busy={chart.old} ref={showLatest}><div className={styles.heatmapWrap} style={{ height: GRID_HEIGHT }}>
           {/* Top-left corner */}
           <div className={styles.corner} />
 
@@ -253,12 +227,12 @@ export default function HourlyHeatmap({ onSelectTime }) {
               return allDays.map(day => {
                 const key = `${day}-${bucket}`
                 const row = byKey[key]
-                const seconds = bucketMins * 60
+                const seconds = step * 60
                 const start = Date.parse(day) / 1000 + bucket * seconds
                 const available = row?.value != null
                 const detail = available
-                  ? `${row.value.toFixed(2)} avg` + (row.observed_minutes != null ? ` · ${row.observed_minutes}/${bucketMins} min observed` : '')
-                  : start > Date.now() / 1000 ? 'Future' : 'No observations'
+                  ? `${row.value.toFixed(1)} aircraft` + (row.observed_minutes < step * 0.9 ? ' · partly recorded' : '')
+                  : start > Date.now() / 1000 ? 'Future' : 'No data'
                 return (
                   <button
                     key={`${bucket}-${day}`}
@@ -266,10 +240,10 @@ export default function HourlyHeatmap({ onSelectTime }) {
                     tabIndex={key === tabKey ? 0 : -1}
                     onFocus={() => setFocused(key)}
                     disabled={!available || !onSelectTime}
-                    aria-label={`${day} ${formatBucket(bucket, bucketMins)} UTC · ${detail}`}
+                    aria-label={`${day} ${formatBucket(bucket, step)} UTC · ${detail}`}
                     onClick={() => onSelectTime(start, seconds)}
                     className={styles.cell}
-                    style={{ background: available ? cellColor(row.value, maxVal) : 'transparent' }}
+                    style={{ background: available ? heatColour(row.value, maxVal) : start > Date.now() / 1000 ? 'transparent' : HATCH }}
                     onMouseEnter={e => handleMouseEnter(e, day, bucket, detail)}
                     onMouseLeave={() => setTooltip(null)}
                   />
@@ -277,8 +251,9 @@ export default function HourlyHeatmap({ onSelectTime }) {
               })
             })}
           </div>
-        </div>
+        </div></div>
       )}
+      {chart.data && data.length > 0 && <div className={styles.key}><HeatKey max={maxVal} unit="aircraft" gaps="No data" /></div>}
 
       {tooltip && data.length > 0 && (
         <div
@@ -286,7 +261,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
           style={{ left: tooltip.x + 14, top: tooltip.y - 44 }}
         >
           <div className={styles.tooltipTime}>
-            {tooltip.day} · {formatBucket(tooltip.bucket, bucketMins)} UTC
+            {tooltip.day} · {formatBucket(tooltip.bucket, step)} UTC
           </div>
           <div className={styles.tooltipVal}>{tooltip.value}</div>
         </div>

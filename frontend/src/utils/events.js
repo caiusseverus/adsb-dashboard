@@ -1,10 +1,11 @@
+import { requestJson } from './serverError.js'
 import { DAY, utcDay } from './trafficProfile.js'
 
 export const isCandidate = event => ['pending', 'unconfirmed'].includes(event.status)
 export const eventStatus = event => ({
   pending: 'Pending', active: 'Active', cleared: 'Cleared', lost: 'Signal lost',
-  unconfirmed: 'Unconfirmed', legacy: 'Legacy',
-}[event.status] || event.status || 'Legacy')
+  unconfirmed: 'Unconfirmed', legacy: 'Older record',
+}[event.status] || event.status || 'Older record')
 
 export const duration = event => event.ts_last == null ? null : Math.max(0, Math.round(event.ts_last - event.ts))
 export const utcClock = ts => new Date(ts * 1000).toISOString().slice(11, 19)
@@ -24,14 +25,36 @@ export async function fetchEvents(url, signal) {
   const rows = new Map()
   const limit = 500
   for (let offset = 0; ; offset += limit) {
-    const response = await fetch(url + '&limit=' + limit + '&offset=' + offset, { signal })
-    if (!response.ok) throw new Error('HTTP ' + response.status)
-    const page = await response.json()
-    if (!Array.isArray(page)) throw new Error('Invalid event list')
+    const page = await requestJson(url + '&limit=' + limit + '&offset=' + offset, 'GET', undefined, signal)
+    if (!Array.isArray(page)) throw new Error('Could not load all events')
     const before = rows.size
     for (const row of page) rows.set(row.id, row)
     if (page.length < limit) return [...rows.values()]
-    if (before === rows.size) throw new Error('The server repeated a page')
+    if (before === rows.size) throw new Error('Could not load all events')
+  }
+}
+
+const WHOLE_READ_MS = 3600_000
+
+/**
+ * A reader for useResource that fetches a period once, and after that only what was written since.
+ * The whole period is read again each hour, to drop what the server has deleted or joined.
+ * Gives back the same list when nothing has changed.
+ */
+export function eventReader(now = Date.now) {
+  let kept = null
+  return async (url, signal) => {
+    const at = now()
+    const fresh = kept?.url === url && at - kept.wholeAt < WHOLE_READ_MS
+    const read = await fetchEvents(fresh ? url + '&since=' + kept.newest : url, signal)
+    // Asking from the newest time on returns its rows again: leave out those already here.
+    const changed = fresh ? read.filter(row => row.updated_ts !== kept.rows.get(row.id)?.updated_ts) : read
+    if (fresh && !changed.length) return kept.list
+    const rows = new Map(fresh ? kept.rows : [])
+    for (const row of changed) rows.set(row.id, row)
+    const newest = changed.reduce((latest, row) => Math.max(latest, row.updated_ts ?? 0), fresh ? kept.newest : 0)
+    kept = { url, rows, list: [...rows.values()], newest, wholeAt: fresh ? kept.wholeAt : at }
+    return kept.list
   }
 }
 
@@ -77,8 +100,10 @@ export function eventCsv(rows) {
 }
 
 // UTC calendar buckets for multi-day periods, hourly for the last 24 hours.
-export function eventTimeline(squawks, acas, start, end) {
-  const step = end - start <= DAY ? 3600 : DAY * Math.ceil((end - start) / DAY / 31)
+// `most` is how many bars there is room for: about that many, of whole hours or days.
+export function eventTimeline(squawks, acas, start, end, most = 31) {
+  const unit = end - start <= DAY ? 3600 : DAY
+  const step = unit * Math.ceil((end - start) / unit / most)
   const origin = Math.floor(start / step) * step
   const bins = Array.from({ length: Math.ceil((end - origin) / step) }, (_, i) => ({
     start: Math.max(start, origin + i * step), end: Math.min(end, origin + (i + 1) * step),

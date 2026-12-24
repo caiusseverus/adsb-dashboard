@@ -1,3 +1,5 @@
+import { NEUTRAL } from './theme.js'
+
 /**
  * Canonical aircraft type group definitions — shared across map, heatmaps, and any future card.
  * Each group has a value (key), label, color, and either a types[] array of ICAO type codes
@@ -52,7 +54,7 @@ export const TYPE_GROUPS = [
   },
 ]
 
-export const TYPE_GROUP_OTHER_COLOR = '#484f58'
+export const TYPE_GROUP_OTHER_COLOR = NEUTRAL
 
 /**
  * Return the TYPE_GROUPS entry matching a type_code or type_category.

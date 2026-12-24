@@ -1,70 +1,24 @@
 .card {
-  overflow-x: auto;
-  background: #161b22;
-  border: 1px solid #21262d;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-top: 3px solid #388bfd;
   border-radius: 8px;
   padding: 1rem 1.25rem;
 }
 
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.82rem;
-  color: #c9d1d9;
-}
-
-.table th {
-  color: #a8b2bf;
-  font-size: 0.68rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 0 0.5rem 0.5rem;
-  border-bottom: 1px solid #21262d;
-  white-space: nowrap;
-}
-
-.table td {
-  padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid #161b22;
-  vertical-align: middle;
-}
-
-.table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.name {
-  font-weight: 600;
-  color: #e6edf3;
-  white-space: nowrap;
-}
-
-.right {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.quality {
-  width: 140px;
-  min-width: 120px;
-}
-
-.spikeCount,
-.delayCorrected {
-  color: #6e7681;
+.spikeCount {
+  color: var(--text-muted);
 }
 
 .residualRange {
-  font-size: 0.68rem;
-  color: #a8b2bf;
+  font-size: 0.75rem;
+  color: var(--text-muted);
   margin-top: 1px;
 }
 
 .barTrack {
+  min-width: 7rem;
   position: relative;
   background: #0d1117;
   border-radius: 3px;
@@ -91,4 +45,4 @@
   padding-left: 0.4rem;
   font-variant-numeric: tabular-nums;
 }
-.note { margin: .5rem .75rem; font-size: 0.8rem; color: #a8b2bf; margin-bottom: 0.6rem; }
+.note { margin: .5rem .75rem; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem; }

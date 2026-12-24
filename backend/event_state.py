@@ -11,6 +11,11 @@ EMERGENCY_STATES = ("none", "general", "lifeguard", "minimum fuel", "nordo",
                     "unlawful", "downed", "reserved")
 CONFIRM_WINDOW = 12
 LOSS_TIMEOUT = 60
+# The same emergency code from the same aircraft within this time is the same emergency.
+SAME_EMERGENCY_S = 1800
+# These replies carry no checksum of their own: it is mixed with the address. About one in a
+# hundred is noise that happens to fit an aircraft in range, and so carries a random code.
+UNCHECKED_SOURCES = ("DF5", "DF21")
 
 
 @dataclass(slots=True)
@@ -22,6 +27,7 @@ class _Timing:
 class EventState:
     def __init__(self):
         self.open = {}
+        self.ended = {}  # confirmed emergencies that may yet go on: (icao, code) -> row
         self.dirty = {}
         # Receiver-domain metadata is transient; persisted events have wall
         # timestamps only and use wall ordering after a process restart.
@@ -29,7 +35,7 @@ class EventState:
         self.counters = Counter(dict.fromkeys((
             "squawk_reports", "emergency_reports", "df16", "bds30", "tc28_ra",
             "rejected_ra", "duplicate_reports", "squawk_confirmations",
-            "acas_confirmations", "unconfirmed", "signal_lost",
+            "acas_confirmations", "unconfirmed", "signal_lost", "stray_squawks",
         ), 0))
         self.last_message_ts = self.last_squawk_ts = self.last_acas_ts = None
 
@@ -39,7 +45,10 @@ class EventState:
 
     def restore(self, rows, now):
         for row in rows:
-            self.open[row["kind"], row["icao"]] = row
+            if row["status"] in ("pending", "active"):
+                self.open[row["kind"], row["icao"]] = row
+            else:
+                self.ended[row["icao"], row["squawk"]] = row
         self.expire(now)
 
     def _close(self, row, status):
@@ -49,6 +58,8 @@ class EventState:
         elif status == "lost":
             self.counters["signal_lost"] += 1
         row["status"] = status
+        if row["kind"] == "squawk" and status != "unconfirmed":
+            self.ended[row["icao"], row["squawk"]] = row
         self.open.pop((row["kind"], row["icao"]))
         self._timing.pop(row["event_key"], None)
         self.dirty[row["event_key"]] = row
@@ -70,6 +81,18 @@ class EventState:
     def expire(self, now):
         for kind, icao in list(self.open):
             self._current(kind, icao, now)
+        for key, row in list(self.ended.items()):
+            if now - row["ts_last"] > SAME_EMERGENCY_S:
+                del self.ended[key]
+
+    def _resume(self, icao, code, now):
+        """The emergency this aircraft had a short while ago, open again; else None."""
+        row = self.ended.pop((icao, code), None)
+        if row is None or now - row["ts_last"] > SAME_EMERGENCY_S:
+            return None
+        row.update(status="active", next_squawk=None, code_change_ts=None)
+        self.open["squawk", icao] = row
+        return row
 
     def drain(self, now):
         self.expire(now)
@@ -134,10 +157,33 @@ class EventState:
                 return False
         elif not self._is_ordered(ac, "squawk", now, timing_ref):
             return False
+        held, ac._held_squawk = ac._held_squawk, None
+        if source in UNCHECKED_SOURCES:
+            row = self.open.get(("squawk", ac.icao))
+            current = ac.squawk or (row and row["squawk"])
+            if current == code:
+                self.counters["stray_squawks"] += held is not None
+            elif current:
+                # A change counts once it is repeated, and then from its first report.
+                if held is None or held[0] != code:
+                    self.counters["stray_squawks"] += held is not None
+                    ac._held_squawk = (code, now, source, timing_ref)
+                    return False
+                if measurement_interval(timing_ref, held[3], now - held[1]) <= 0:
+                    ac._held_squawk = held
+                    self.counters["duplicate_reports"] += 1
+                    return False
+                self._apply_squawk(ac, *held[:3], None, held[3], None)
+        self._apply_squawk(ac, code, now, source, emergency, timing_ref, readsb_epoch)
+        return True
+
+    def _apply_squawk(self, ac, code, now, source, emergency, timing_ref, readsb_epoch):
         ac._readsb_squawk_epoch = readsb_epoch
         ac._event_reports["squawk"] = (now, timing_ref)
         previous = ac.squawk
         ac.squawk = code
+        ac._field_times["squawk"] = (now, timing_ref)
+        ac._field_receipts["squawk"] = ac._last_receipt_mono
         row = self._current("squawk", ac.icao, now, timing_ref)
         if row and row["squawk"] != code:
             row["next_squawk"] = code
@@ -145,7 +191,9 @@ class EventState:
             self._close(row, "cleared")
             row = None
         if code not in EMERGENCY:
-            return True
+            return
+        if row is None:
+            row = self._resume(ac.icao, code, now)
         self.counters["emergency_reports"] += 1
         row = self._observe(row, "squawk", ac, now, source, timing_ref)
         row["squawk"] = code
@@ -162,7 +210,6 @@ class EventState:
                 first_wall, first_ref = self._timing[row["event_key"]].first
                 if measurement_interval(timing_ref, first_ref, now - first_wall) >= 2:
                     self._confirm(row)
-        return True
 
     def advisory(self, ac, result, now, source, threat, *, timing_ref: TimingRef | None = None):
         self.last_acas_ts = max(now, self.last_acas_ts or now)

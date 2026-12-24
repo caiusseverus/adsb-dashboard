@@ -1,49 +1,32 @@
-import { Fragment, useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { closeMap } from '../utils/closeMap'
 import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
-import { EMERGENCY_SQUAWKS } from '../utils/squawks'
-import { fmtAlt } from '../utils/format'
+import { direction, verticalSpeed } from '../utils/liveTraffic'
+import { emergencyLabel } from '../utils/category'
+import { fmtAlt, fmtDateTime, fmtPeriod, fmtSpan } from '../utils/format'
 import { formatSignalDbfs } from '../utils/signal'
 import { SourceBadge, posSourceType } from './SourceBadge'
+import { requestJson } from '../utils/serverError'
+import { describeCategory, wakeName } from '../utils/typeCategory'
+import { useResource } from '../utils/useResource'
+import { RequestState } from './RequestState'
+import Dialog from './Dialog'
+import DataTable from './DataTable'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
-function fmtDateTime(unix) {
-  if (!unix) return '—'
-  const d = new Date(unix * 1000)
-  return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' })
-    + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
+function fetchJson(url, signal) {
+  return fetch(url, { signal }).then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
 }
-
-function fmtTime(unix) {
-  if (!unix) return '—'
-  return new Date(unix * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
-}
-
-// Same calendar day in local time?
-function sameDay(startTs, endTs) {
-  if (!startTs || !endTs) return false
-  const a = new Date(startTs * 1000), b = new Date(endTs * 1000)
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-}
-
 
 function fmtAirport(icao, info) {
   if (!icao) return '?'
   const name = info?.Airport || info?.IATA
   return name ? `${icao} (${name})` : icao
-}
-
-function fmtDuration(startTs, endTs) {
-  if (!startTs || !endTs) return null
-  const secs = endTs - startTs
-  if (secs < 60) return `${secs}s`
-  const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m`
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`
 }
 
 function Field({ label, value, href }) {
@@ -63,6 +46,8 @@ function Field({ label, value, href }) {
 function MiniMap({ icao, visitId }) {
   const containerRef = useRef(null)
   const mapRef = useRef(null)
+  const track = useResource(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`)
+  const pts = track.data
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -77,8 +62,7 @@ function MiniMap({ icao, visitId }) {
         ...darkTiles.options,
         maxZoom: 18,
       }).addTo(mapRef.current)
-      // The container is inside a conditionally-rendered table row; Leaflet measures
-      // it before layout is fully settled. invalidateSize() forces a re-measure.
+      // Leaflet measures it before the opened row is laid out.
       mapRef.current.invalidateSize()
     }
 
@@ -86,139 +70,136 @@ function MiniMap({ icao, visitId }) {
     // Clear previous layers
     map.eachLayer(l => { if (l instanceof L.Polyline || l instanceof L.CircleMarker) map.removeLayer(l) })
 
-    fetch(`${API_BASE}/api/aircraft/${icao}/visits/${visitId}/track`)
-      .then(r => r.ok ? r.json() : [])
-      .then(pts => {
-        if (!pts.length) return
-        const latlngs = pts.map(p => [p.lat, p.lon])
-        L.polyline(latlngs, { color: '#388bfd', weight: 2, opacity: 0.8 }).addTo(map)
-        // Start/end markers
-        L.circleMarker(latlngs[0], { radius: 5, color: '#3fb950', fillColor: '#3fb950', fillOpacity: 1, weight: 0 }).addTo(map)
-        L.circleMarker(latlngs[latlngs.length - 1], { radius: 5, color: '#f85149', fillColor: '#f85149', fillOpacity: 1, weight: 0 }).addTo(map)
-        // Re-measure again before fitting bounds in case the table row expansion
-        // changed layout after the initial invalidateSize call above.
-        map.invalidateSize()
-        map.fitBounds(L.polyline(latlngs).getBounds(), { padding: [16, 16] })
-      })
-      .catch(() => {})
-
-    return () => {
-      // Keep map instance alive across visitId changes — don't destroy
-    }
-  }, [icao, visitId])
+    if (!pts?.length) return
+    const latlngs = pts.map(p => [p.lat, p.lon])
+    L.polyline(latlngs, { color: '#388bfd', weight: 2, opacity: 0.8 }).addTo(map)
+    // Open where it was first seen, filled where it was last seen, and named.
+    const end = (at, name, fillColor, direction) => L.circleMarker(at, { radius: 5, color: '#388bfd', fillColor, fillOpacity: 1, weight: 2 })
+      .bindTooltip(name, { permanent: true, direction, offset: [direction === 'left' ? -6 : 6, 0], className: styles.mapLabel }).addTo(map)
+    const [first, last] = [latlngs[0], latlngs.at(-1)]
+    const eastward = last[1] >= first[1]
+    end(first, 'Start', '#0b0c10', eastward ? 'left' : 'right')
+    end(last, 'End', '#388bfd', eastward ? 'right' : 'left')
+    // Re-measure again before fitting bounds in case the table row expansion
+    // changed layout after the initial invalidateSize call above.
+    map.invalidateSize()
+    map.fitBounds(L.polyline(latlngs).getBounds(), { padding: [16, 16] })
+    // The map is kept across visits: only what is drawn on it changes.
+  }, [pts])
 
   // Destroy on unmount
   useEffect(() => {
     return () => {
       if (mapRef.current) {
-        mapRef.current.remove()
+        closeMap(mapRef.current)
         mapRef.current = null
       }
     }
   }, [])
 
-  return <div ref={containerRef} className={styles.miniMap} />
+  return <>
+    <RequestState resource={track} name="the track" />
+    {pts?.length === 0 && <p className={styles.noData}>No positions recorded for this visit.</p>}
+    <div ref={containerRef} className={styles.miniMap} hidden={!pts?.length} />
+  </>
 }
 
 
-export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal' }) {
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
+const NONE = []
+const VISITS_SHOWN = 50
+const VISITS_MAX = 1000   // the most the server gives
+
+const VISIT_COLUMNS = [
+  { key: 'start', label: 'Time', value: v => v.start_ts, cell: v => fmtSpan(v.start_ts, v.end_ts) },
+  { key: 'callsign', label: 'Callsign', value: v => v.callsign, cell: v => v.callsign || '—' },
+  { key: 'route', label: 'Route', value: v => v.origin_icao, cell: v => v.origin_icao || v.dest_icao
+    ? `${fmtAirport(v.origin_icao, v.origin_info)} → ${fmtAirport(v.dest_icao, v.dest_info)}` : '—' },
+  { key: 'altitude', label: 'Highest', num: true, value: v => v.max_altitude, cell: v => fmtAlt(v.max_altitude) },
+  { key: 'duration', label: 'Duration', num: true, value: v => v.end_ts - v.start_ts, cell: v => fmtPeriod(v.end_ts - v.start_ts) },
+]
+
+// Mount with key={icao}: every state below starts empty for a new aircraft, and leaving
+// one cancels its requests so that a late reply cannot be shown for another.
+export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal', liveWarning = null }) {
+  const details = useResource(`${API_BASE}/api/aircraft/${icao}`)
+  const [visitLimit, setVisitLimit] = useState(VISITS_SHOWN)
+  const visitList = useResource(`${API_BASE}/api/aircraft/${icao}/visits?limit=${visitLimit}`, { key: icao })
+  const advisories = useResource(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`)
+  const watch = useResource(`${API_BASE}/api/notify/watchlist/${icao}`)
+  const [refreshed, setRefreshed] = useState(null)   // the answer to the last refresh
   const [refreshing, setRefreshing] = useState(false)
-  const [acasEvents, setAcasEvents] = useState([])
-  const [watched, setWatched] = useState(false)
-  const [visits, setVisits] = useState([])
+  const [toggled, setToggled] = useState(null)       // the watch state after a change made here
+  const [watchBusy, setWatchBusy] = useState(false)
+  const [failure, setFailure] = useState(null)
   const [activeVisitId, setActiveVisitId] = useState(null)
-  const [photo, setPhoto] = useState(undefined) // undefined=loading, null=none, obj=loaded
+  const [photo, setPhoto] = useState(null)
   const [route, setRoute] = useState(null)
 
-  const load = useCallback(() => {
-    if (!icao) return
-    setLoading(true)
-    setError(false)
-    fetch(`${API_BASE}/api/aircraft/${icao}`)
-      .then(r => r.ok ? r.json() : Promise.reject(r.status))
-      .then(d => { setData(d); setLoading(false) })
-      .catch(() => { setError(true); setLoading(false) })
-  }, [icao])
+  const data = refreshed ?? details.data
+  const visits = visitList.data?.items ?? NONE
+  const visitTotal = visitList.data?.total ?? 0
+  const showMoreVisits = () => setVisitLimit(n => Math.min(VISITS_MAX, n * 3))
+  const acasEvents = advisories.data ?? NONE
+  // Unknown until read. Adding an aircraft already listed would erase its label and range.
+  const watched = toggled ?? watch.data?.watched
 
-  const refresh = useCallback(() => {
-    if (!icao || refreshing) return
-    setRefreshing(true)
-    fetch(`${API_BASE}/api/aircraft/${icao}/refresh`, { method: 'POST' })
-      .then(r => r.ok ? r.json() : Promise.reject(r.status))
-      .then(d => { setData(d); setRefreshing(false); onRefreshed?.() })
-      .catch(() => setRefreshing(false))
-  }, [icao, refreshing, onRefreshed])
-
-  useEffect(() => { load() }, [load])
+  const refresh = async () => {
+    setRefreshing(true); setFailure(null)
+    try {
+      setRefreshed(await requestJson(`${API_BASE}/api/aircraft/${icao}/refresh`, 'POST'))
+      onRefreshed?.()
+    } catch (e) {
+      setFailure(`Aircraft details not refreshed: ${e.message}`)
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/aircraft/${icao}/visits`)
-      .then(r => r.ok ? r.json() : [])
-      .then(setVisits)
-      .catch(() => setVisits([]))
+    const controller = new AbortController()
+    const { signal } = controller
+    fetchJson(`https://api.planespotters.net/pub/photos/hex/${icao}`, signal)
+      .then(d => {
+        const p = d?.photos?.[0]
+        if (p) setPhoto({ src: p.thumbnail_large?.src || p.thumbnail?.src, link: p.link, photographer: p.photographer })
+      })
+      .catch(() => {})
+    return () => controller.abort()
   }, [icao])
 
   // Fetch route (airport names) — requires a callsign; prefer live callsign, fall back to visit
   const liveCallsign = snapshot?.aircraft?.find(a => a.icao === icao)?.callsign
   useEffect(() => {
-    if (!icao) return
     setRoute(null)
     const callsign = liveCallsign || visits[0]?.callsign
     if (!callsign) return
-    fetch(`${API_BASE}/api/aircraft/${icao}/route?callsign=${encodeURIComponent(callsign)}`)
-      .then(r => r.ok ? r.json() : null)
+    const controller = new AbortController()
+    fetchJson(`${API_BASE}/api/aircraft/${icao}/route?callsign=${encodeURIComponent(callsign)}`, controller.signal)
       .then(d => { if (d?.origin?.icao || d?.destination?.icao) setRoute(d) })
       .catch(() => {})
+    return () => controller.abort()
   }, [icao, liveCallsign, visits])
 
-  useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`)
-      .then(r => r.ok ? r.json() : [])
-      .then(setAcasEvents)
-      .catch(() => setAcasEvents([]))
-  }, [icao])
-
-  useEffect(() => {
-    if (!icao) return
-    fetch(`${API_BASE}/api/notify/watchlist/${icao}`)
-      .then(r => r.ok ? r.json() : { watched: false })
-      .then(d => setWatched(d.watched))
-      .catch(() => setWatched(false))
-  }, [icao])
-
-  useEffect(() => {
-    if (!icao) return
-    setPhoto(undefined)
-    fetch(`https://api.planespotters.net/pub/photos/hex/${icao}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(d => {
-        const p = d?.photos?.[0]
-        setPhoto(p ? { src: p.thumbnail_large?.src || p.thumbnail?.src, link: p.link, photographer: p.photographer } : null)
-      })
-      .catch(() => setPhoto(null))
-  }, [icao])
-
   const toggleWatch = async () => {
-    const method = watched ? 'DELETE' : 'POST'
-    const r = await fetch(`${API_BASE}/api/notify/watchlist/${icao}`, {
-      method,
-      headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
-      body: method === 'POST' ? JSON.stringify({ max_range_nm: null }) : undefined,
-    })
-    if (r.ok) setWatched(w => !w)
+    setWatchBusy(true); setFailure(null)
+    try {
+      await requestJson(`${API_BASE}/api/notify/watchlist/${icao}`, watched ? 'DELETE' : 'POST',
+        watched ? undefined : { max_range_nm: null })
+      setToggled(!watched)
+    } catch (e) {
+      setFailure(`Watchlist not changed: ${e.message}`)
+    } finally {
+      setWatchBusy(false)
+    }
   }
 
-  // Close on Escape or backdrop click
+  // Beside the map, Escape closes it too. As a dialog, the browser sees to that.
   useEffect(() => {
-    function onKey(e) { if (e.key === 'Escape') onClose() }
+    if (mode !== 'drawer') return
+    function onKey(e) { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [mode, onClose])
 
   // Live data: prefer real-time snapshot
   const liveData = snapshot?.aircraft?.find(a => a.icao === icao) ?? data?.live
@@ -234,45 +215,41 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
     if (!initialVisitTs || !visits.length || activeVisitId) return
     const match = visits.find(v => v.start_ts <= initialVisitTs && initialVisitTs <= v.end_ts)
     if (match) setActiveVisitId(match.id)
+    // An event of long ago is in a visit further down the list.
+    else if (visits.at(-1).start_ts > initialVisitTs && visits.length < Math.min(visitTotal, VISITS_MAX)) showMoreVisits()
   }, [visits, initialVisitTs]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleVisitRowClick = (visitId) => {
-    setActiveVisitId(prev => prev === visitId ? null : visitId)
-  }
-
-  const panelClass = mode === 'drawer' ? styles.drawer : styles.modal
-
-  const panel = (
-    <div className={panelClass}>
+  const panel = <>
 
         {/* Header */}
         <div className={styles.header}>
-          <span className={styles.headerIcao}>{icao}</span>
+          <h2 className={styles.headerIcao}>{icao}</h2>
           {data?.military && <span className={styles.milBadge}>MIL</span>}
           {regStr && <><span className={styles.headerSep}>·</span><span className={styles.headerReg}>{regStr}</span></>}
           {typeStr && <><span className={styles.headerSep}>·</span><span className={styles.headerType}>{typeStr}</span></>}
           {opStr && <><span className={styles.headerSep}>·</span><span className={styles.headerOperator}>{opStr}</span></>}
           <div className={styles.headerActions}>
             <button
-              className={`${styles.watchBtn}${watched ? ' ' + styles.watching : ''}`}
-              onClick={toggleWatch}
+              type="button" aria-pressed={!!watched}
+              onClick={toggleWatch} disabled={watched === undefined || watchBusy}
             >{watched ? '★ Watching' : '☆ Watch'}</button>
             {onOpenCoverage && (
-              <button className={styles.iconBtn} onClick={() => onOpenCoverage(icao)} title="View on 3D coverage map">
-                3D
+              <button onClick={() => onOpenCoverage(icao)}>
+                Coverage
               </button>
             )}
-            <button className={styles.iconBtn} onClick={refresh} disabled={refreshing} title="Re-apply enrichment">
+            <button onClick={refresh} disabled={refreshing} title="Look up details again" aria-label="Look up details again">
               {refreshing ? '…' : '↻'}
             </button>
-            <button className={styles.closeBtn} onClick={onClose} aria-label="Close">✕</button>
+            <button className={styles.closeBtn} onClick={onClose} aria-label="Close">×</button>
           </div>
         </div>
 
-        {loading && <div className={styles.loading}>Loading…</div>}
-        {error && <div className={styles.errorMsg}>Failed to load aircraft data.</div>}
+        {failure && <div className={styles.failure} role="alert">{failure}</div>}
+        {watch.error && watched === undefined && <RequestState resource={watch} name="the watchlist" />}
+        {!data && <RequestState resource={details} name="the aircraft" />}
 
-        {data && !loading && (
+        {data && (
           <div className={styles.body}>
 
             {/* Photo */}
@@ -291,49 +268,43 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             <div className={styles.twoCol}>
               {/* Left: airframe details */}
               <div className={styles.col}>
-                <div className={styles.sectionTitle}>Airframe</div>
-                <Field label="ICAO"        value={icao} />
-                <Field label="Registration" value={data.registration} />
-                <Field label="Operator"    value={opStr} />
+                <h3 className={styles.sectionTitle}>Aircraft</h3>
                 <Field label="Country"     value={data.country} />
-                <Field label="Type code"   value={data.type_code} />
-                <Field label="Full name"   value={data.type_full_name} />
-                <Field label="Category"    value={data.type_category} />
-                <Field label="WTC"         value={data.wtc} />
-                <Field label="Details"     value={data.type_desc} />
+                <Field label="Class"    value={describeCategory(data.type_category)} />
+                <Field label="Wake category"         value={wakeName(data.wtc)} />
+                <Field label="Model"     value={data.type_code ? data.type_desc : null} />
                 <Field label="Year"        value={data.year} />
                 {data.history && (
                   <>
                     <Field label="First seen"
                       value={fmtDateTime(data.history.first_seen)} />
-                    <Field label="Sessions"
-                      value={data.history.sighting_count} />
                   </>
                 )}
                 {data.history && (
                   <div className={styles.flagsRow}>
-                    {data.military             && <span className={`${styles.flag} ${styles.flagMil}`}>Military</span>}
                     {data.history.rare         && <span className={`${styles.flag} ${styles.flagRare}`}>Rare type</span>}
-                    {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>Seen once</span>}
+                    {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>First visit</span>}
                     {data.history.interesting  && <span className={`${styles.flag} ${styles.flagInt}`}>Interesting</span>}
-                    {data.history.foreign_military && <span className={`${styles.flag} ${styles.flagMil}`}>Foreign mil</span>}
+                    {data.history.foreign_military && <span className={`${styles.flag} ${styles.flagMil}`}>Foreign military</span>}
                   </div>
                 )}
               </div>
 
               {/* Right: live state (if active) */}
               <div className={styles.col}>
-                <div className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <h3 className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   Now
                   {liveData && <SourceBadge type={posSourceType(liveData)} />}
-                  {!liveData && <span style={{ color: '#484f58', fontWeight: 400 }}>· not in range</span>}
-                </div>
+                  {liveData && liveWarning && <span className={styles.liveWarning}>{liveWarning}</span>}
+                </h3>
                 {liveData ? (
                   <>
                     <Field label="Callsign"   value={liveData.callsign} />
-                    <Field label="Altitude"   value={fmtAlt(liveData.altitude)} />
-                    <Field label="Sel. alt"   value={fmtAlt(liveData.selected_alt)} />
-                    <Field label="Speed"      value={
+                    <Field label="Altitude"   value={liveData.altitude != null ? fmtAlt(liveData.altitude) : null} />
+                    <Field label="Selected altitude"   value={liveData.selected_alt != null ? fmtAlt(liveData.selected_alt) : null} />
+                    <Field label="Ground speed" value={liveData.gs != null ? `${Math.round(liveData.gs)} kt` : null} />
+                    <Field label="Track"      value={liveData.track != null ? direction(liveData.track) : null} />
+                    <Field label="Airspeed"      value={
                       liveData.airspeed_kts != null
                         ? `${liveData.airspeed_kts} kt${liveData.airspeed_type ? ` (${liveData.airspeed_type})` : ''}`
                         : null
@@ -342,12 +313,11 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                       <Field label="Mach" value={`M${liveData.mach.toFixed(3)}`} />
                     )}
                     <Field label="Heading"    value={liveData.heading_deg != null ? `${liveData.heading_deg}°` : null} />
-                    <Field label="Vert. rate" value={
-                      liveData.vertical_rate_fpm != null
-                        ? `${liveData.vertical_rate_fpm > 0 ? '+' : ''}${liveData.vertical_rate_fpm} fpm`
-                        : null
+                    <Field label="Vertical speed" value={
+                      liveData.vertical_rate_fpm != null ? verticalSpeed(liveData.vertical_rate_fpm) : null
                     } />
                     <Field label="Range"      value={liveData.range_nm != null ? `${liveData.range_nm} nm` : null} />
+                    <Field label="Bearing"    value={liveData.bearing_deg != null ? direction(liveData.bearing_deg) : null} />
                     {liveData.lat != null && liveData.lon != null && (
                       <Field
                         label="Position"
@@ -355,19 +325,15 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                         href={`https://www.openstreetmap.org/?mlat=${liveData.lat}&mlon=${liveData.lon}&zoom=10`}
                       />
                     )}
-                    <Field label="Squawk"     value={
-                      liveData.squawk
-                        ? `${liveData.squawk}${EMERGENCY_SQUAWKS[liveData.squawk] ? ` — ${EMERGENCY_SQUAWKS[liveData.squawk]}` : ''}`
-                        : null
-                    } />
+                    <Field label="Squawk"     value={[liveData.squawk, emergencyLabel(liveData)].filter(Boolean).join(' · ')} />
                     <Field label="Signal"     value={formatSignalDbfs(liveData.signal)} />
-                    <Field label="Messages"   value={liveData.msg_count} />
-                    <Field label="Last seen"  value={liveData.age != null ? `${liveData.age}s ago` : null} />
+                    <Field label="Messages"   value={liveData.msg_count?.toLocaleString()} />
+                    <Field label="Last seen"  value={liveData.age != null ? `${liveData.age} s ago` : null} />
 
                     {/* Route from most-recent visit or live hexdb lookup */}
                     {route && (
                       <div style={{ marginTop: '0.5rem' }}>
-                        <div className={styles.sectionTitle} style={{ marginBottom: '0.3rem' }}>Route</div>
+                        <h3 className={styles.sectionTitle} style={{ marginBottom: '0.3rem' }}>Route</h3>
                         <div className={styles.routeInline}>
                           <span className={styles.routeCode}>
                             {route.origin.icao}
@@ -387,84 +353,48 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     )}
                   </>
                 ) : (
-                  <div className={styles.noData} style={{ paddingTop: '0.5rem' }}>No live data</div>
+                  <div className={styles.noData} style={{ paddingTop: '0.5rem' }}>Not in range</div>
                 )}
               </div>
             </div>
 
             {/* Visits table */}
+            <RequestState resource={visitList} name="visits" />
+            {visitTotal === 0 && visitList.data && <p className={styles.noData}>No visits recorded.</p>}
             {visits.length > 0 && (
               <div className={styles.visitsSection}>
-                <div className={styles.sectionTitle}>Visit History ({visits.length})</div>
-                <table className={styles.visitsTable}>
-                  <thead>
-                    <tr>
-                      <th>Start</th>
-                      <th>End</th>
-                      <th>Callsign</th>
-                      <th>Route</th>
-                      <th>Max alt</th>
-                      <th style={{ textAlign: 'right' }}>Duration</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visits.map(v => (
-                      <Fragment key={v.id}>
-                        <tr
-                          className={`${styles.visitRow}${activeVisitId === v.id ? ' ' + styles.active : ''}`}
-                          onClick={() => handleVisitRowClick(v.id)}
-                          title="Click to show track"
-                        >
-                          <td className={styles.visitTime}>{fmtDateTime(v.start_ts)}</td>
-                          <td className={styles.visitTime}>{sameDay(v.start_ts, v.end_ts) ? fmtTime(v.end_ts) : fmtDateTime(v.end_ts)}</td>
-                          <td><span className={styles.visitCallsign}>{v.callsign || '—'}</span></td>
-                          <td>
-                            {(v.origin_icao || v.dest_icao)
-                              ? <span className={styles.visitRoute}>
-                                  {fmtAirport(v.origin_icao, v.origin_info)}
-                                  {' → '}
-                                  {fmtAirport(v.dest_icao, v.dest_info)}
-                                </span>
-                              : <span className={styles.noData}>—</span>
-                            }
-                          </td>
-                          <td className={styles.visitAlt}>{v.max_altitude ? (v.max_altitude.toLocaleString() + ' ft') : '—'}</td>
-                          <td className={styles.visitDur}>{fmtDuration(v.start_ts, v.end_ts) ?? '—'}</td>
-                        </tr>
-                        {activeVisitId === v.id && (
-                          <tr>
-                            <td colSpan={6} style={{ padding: '0 0.5rem 0.5rem' }}>
-                              <MiniMap icao={icao} visitId={v.id} />
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
+                <h3 className={styles.sectionTitle}>Visits ({visitTotal.toLocaleString()})</h3>
+                <DataTable label="Visits" columns={VISIT_COLUMNS} rows={visits} rowKey={visit => visit.id}
+                  open={activeVisitId} onOpen={setActiveVisitId}
+                  detail={visit => <MiniMap icao={icao} visitId={visit.id} />} />
+                {visits.length < Math.min(visitTotal, VISITS_MAX) && <div className={styles.more}>
+                  <span>Latest {visits.length} of {visitTotal.toLocaleString()}</span>
+                  <button disabled={visits.length < visitLimit} onClick={showMoreVisits}>Show more</button>
+                </div>}
               </div>
             )}
 
             {/* ACAS events */}
+            {advisories.error && <RequestState resource={advisories} name="ACAS advisories" />}
             {acasEvents.length > 0 && (
               <div className={styles.acasSection}>
-                <div className={styles.sectionTitle}>ACAS Events</div>
+                <h3 className={styles.sectionTitle}>ACAS advisories</h3>
                 {acasEvents.map(ev => (
                   <div key={ev.ts + ev.icao} className={styles.acasEvent}>
-                    <span className={styles.acasEvTime}>{new Date(ev.ts * 1000).toLocaleString()}</span>
+                    <span className={styles.acasEvTime}>{fmtDateTime(ev.ts)}</span>
                     <span className={ev.ra_corrective ? styles.correctiveBadge : styles.preventiveBadge}>
                       {ev.ra_description}
                     </span>
                     {ev.threat_icao && (
                       <span className={styles.acasThreat}>
-                        vs {ev.threat_reg || ev.threat_icao}
+                        with {ev.threat_reg || ev.threat_icao}
                         {ev.threat_type_code && ` (${ev.threat_type_code})`}
                       </span>
                     )}
                     {ev.altitude != null && (
                       <span className={styles.acasAlt}>{ev.altitude.toLocaleString()} ft</span>
                     )}
-                    {ev.mte ? <span className={styles.mteBadge}>MTE</span> : null}
+                    {ev.mte ? <span className={styles.mteBadge}>Several aircraft</span> : null}
                   </div>
                 ))}
               </div>
@@ -473,14 +403,9 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
           </div>
         )}
 
-      </div>
-  )
+  </>
 
-  if (mode === 'drawer') return panel
-
-  return (
-    <div className={styles.overlay} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      {panel}
-    </div>
-  )
+  return mode === 'drawer'
+    ? <aside className={styles.drawer} aria-label={`Aircraft ${icao}`}>{panel}</aside>
+    : <Dialog label={`Aircraft ${icao}`} className={styles.modal} onClose={onClose}>{panel}</Dialog>
 }

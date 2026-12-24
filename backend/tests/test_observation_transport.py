@@ -27,6 +27,20 @@ def test_transport_errors_and_unavailable_socket(tmp_path):
     assert path.read_text() == "unrelated"
 
 
+def test_a_socket_left_by_a_killed_server_is_replaced_but_one_in_use_is_not(tmp_path):
+    path = str(tmp_path / "input")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as other:
+        other.bind(path)
+        reader = ObservationReceiver(path, None)
+        reader.start()
+        assert not reader.stats()["running"]
+    assert Path(path).exists()
+    reader.start()
+    assert reader.stats()["running"]
+    reader.stop()
+    assert not Path(path).exists()
+
+
 def test_transport_socket_matches_offline(tmp_path):
     aircraft = SimpleNamespace(get_aircraft_live=lambda code: dict(icao=code, age=1, msg_count=4))
     live = ObservationReceiver(str(tmp_path / "input"), aircraft)

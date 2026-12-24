@@ -1,8 +1,12 @@
 import { navigateHeatmap } from './heatmapNavigation'
 import { useHistoryData } from './useHistoryData'
+import { RequestState } from './RequestState'
 import { useState, useMemo, useRef } from 'react'
 import styles from './CalendarHeatmap.module.css'
 import { TYPE_GROUPS } from '../utils/typeGroups'
+import { useUrlState } from '../hooks/useUrlState'
+import { HATCH, heatColour } from '../utils/heatScale'
+import { HeatKey } from './HeatKey'
 
 
 const METRICS = [
@@ -11,10 +15,10 @@ const METRICS = [
   { value: 'ac_military_peak',  label: 'Peak military',    url: null },
   { value: 'unique_aircraft',   label: 'Unique aircraft',  url: null },
   { value: 'new_aircraft',      label: 'New aircraft',     url: '/api/history/calendar/new_aircraft' },
-  { value: 'military_aircraft', label: 'Military/day',     url: '/api/history/calendar/military_aircraft' },
-  { value: 'notable_sightings', label: 'Notable/day',      url: '/api/history/calendar/notable_sightings' },
+  { value: 'military_aircraft', label: 'Military aircraft',     url: '/api/history/calendar/military_aircraft' },
+  { value: 'notable_sightings', label: 'Notable aircraft',      url: '/api/history/calendar/notable_sightings' },
   { value: 'msg_total',         label: 'Total messages',   url: null },
-  { value: 'msg_max',           label: 'P95 msg/s',       url: null },
+  { value: 'msg_max',           label: 'Busiest message rate',       url: null },
 ]
 
 const GROUPS = TYPE_GROUPS
@@ -60,32 +64,20 @@ function buildMonthLabels(weeks) {
   return labels
 }
 
-// Continuous HSL gradient matching scatter plots, reversed: purple (low) → blue → yellow → green (high)
-function cellColor(value, maxVal) {
-  if (value === null) return '#161b22'   // future / no data
-  if (value === 0)    return '#21262d'   // zero
-  const t = Math.max(0, Math.min(1, value / maxVal))
-  let h
-  if (t < 0.444) {
-    h = 280 - (t / 0.444) * 70           // purple → blue (280→210)
-  } else if (t < 0.778) {
-    h = 210 - ((t - 0.444) / 0.334) * 150 // blue → yellow (210→60)
-  } else {
-    h = 60 + ((t - 0.778) / 0.222) * 60   // yellow → green (60→120)
-  }
-  return `hsl(${Math.round(h)},80%,55%)`
-}
-
 function buildGroupUrl(group, months) {
   if (!group) return null
   if (group.category) return `/api/history/calendar/group?months=${months}&category=${group.category}`
   return `/api/history/calendar/group?months=${months}&types=${group.types.join(',')}`
 }
 
+// Where the calendar is wider than the page, it opens at the latest week.
+const showLatest = element => { if (element) element.scrollLeft = element.scrollWidth }
+
 export default function CalendarHeatmap({ onSelectTime }) {
-  const [metric, setMetric] = useState('ac_peak')
-  const [group, setGroup] = useState(null)
-  const [months, setMonths] = useState(12)
+  const [metric, setMetric] = useUrlState('calendar', 'ac_peak', METRICS.map(m => m.value))
+  const [groupName, setGroup] = useUrlState('calendar-group', '')
+  const group = GROUPS.find(g => g.value === groupName) ?? null
+  const [months, setMonths] = useUrlState('calendar-months', 12, MONTH_OPTIONS)
   const [tooltip, setTooltip] = useState(null)
   const containerRef = useRef(null)
   const [focused, setFocused] = useState(null)
@@ -99,7 +91,14 @@ export default function CalendarHeatmap({ onSelectTime }) {
       ? `${m.url}?months=${months}`
       : `/api/history/calendar?metric=${metric}&months=${months}`
   }
-  const { data = [], today, loading, error, retry } = useHistoryData(url)
+
+  const chart = useHistoryData(url, false, {
+    months,
+    activeLabel: group ? group.label : METRICS.find(m => m.value === metric).label,
+    unit: group ? 'aircraft' : { msg_total: 'messages', msg_max: 'messages/s' }[metric] ?? 'aircraft',
+  })
+  const { data = [], today } = chart
+  const { months: shownMonths, activeLabel, unit } = chart.view
 
   const dataByDate = useMemo(() => {
     const m = {}
@@ -110,7 +109,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
   const tabDate = dataByDate[focused] != null
     ? focused : data.find(row => row.value != null)?.date
   const maxVal = useMemo(() => Math.max(...data.map(d => d.value), 1), [data])
-  const weeks = useMemo(() => buildWeeks(dataByDate, months, today), [dataByDate, months, today])
+  const weeks = useMemo(() => buildWeeks(dataByDate, shownMonths, today), [dataByDate, shownMonths, today])
   const monthLabels = useMemo(() => buildMonthLabels(weeks), [weeks])
 
   function handleCellMouse(e, date, value) {
@@ -119,25 +118,21 @@ export default function CalendarHeatmap({ onSelectTime }) {
     setTooltip({ x: e.clientX - rect.left, y: e.clientY - rect.top, date, value })
   }
 
-  const activeLabel = group
-    ? (GROUPS.find(g => g.value === group.value)?.label ?? '')
-    : (METRICS.find(m => m.value === metric)?.label ?? metric)
-
   return (
     <div className={styles.container} ref={containerRef}>
       <div className={styles.header}>
-        <span className={styles.heading}>Activity Calendar{group && ' · Unique aircraft'}{onSelectTime && ' · Select a UTC day'}</span>
+        <h2 className={styles.heading}>Activity calendar</h2>
         <div className={styles.controls}>
           <select
-            className={styles.select}
+            aria-label="What to show"
             value={group ? `group:${group.value}` : metric}
             onChange={e => {
               const val = e.target.value
               if (val.startsWith('group:')) {
-                setGroup(GROUPS.find(g => g.value === val.slice(6)))
+                setGroup(val.slice(6))
               } else {
                 setMetric(val)
-                setGroup(null)
+                setGroup('')
               }
             }}
           >
@@ -149,7 +144,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
             </optgroup>
           </select>
           <select
-            className={styles.select}
+            aria-label="Period"
             value={months}
             onChange={e => setMonths(Number(e.target.value))}
           >
@@ -158,15 +153,12 @@ export default function CalendarHeatmap({ onSelectTime }) {
         </div>
       </div>
 
-      {error ? (
-        <div className={styles.empty} role="alert">Couldn’t load chart ({error}). <button className={styles.btn} onClick={retry}>Retry</button></div>
-      ) : loading ? (
-        <div className={styles.empty}>Loading…</div>
-      ) : data.length === 0 ? (
+      {!chart.old && <RequestState resource={chart} name="the chart" />}
+      {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
-        <div className={styles.scrollWrap}>
-          <div className={styles.calWrap}>
+        <div className={chart.old ? `${styles.scrollWrap} ${styles.old}` : styles.scrollWrap} aria-busy={chart.old} ref={showLatest}>
+          <div className={styles.calWrap} style={{ '--weeks': weeks.length }}>
             {/* Month labels */}
             <div className={styles.monthRow}>
               <div className={styles.dayNameSpacer} />
@@ -197,10 +189,10 @@ export default function CalendarHeatmap({ onSelectTime }) {
                         tabIndex={date === tabDate ? 0 : -1}
                         onFocus={() => setFocused(date)}
                         disabled={future || value == null || !onSelectTime}
-                        aria-label={`${date} UTC · ${value ?? 'No data'} ${activeLabel}`}
+                        aria-label={`${date} · ${value == null ? 'No data' : activeLabel + ': ' + value.toLocaleString()}`}
                         onClick={() => onSelectTime(Date.parse(date) / 1000, 86400)}
                         className={future ? styles.futureCell : styles.cell}
-                        style={{ background: future ? 'transparent' : cellColor(value, maxVal) }}
+                        style={{ background: future ? 'transparent' : value == null ? HATCH : heatColour(value, maxVal) }}
                         onMouseEnter={future ? undefined : e => handleCellMouse(e, date, value)}
                         onMouseLeave={() => setTooltip(null)}
                       />
@@ -209,18 +201,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
                 ))}
               </div>
             </div>
-            {/* Legend */}
-            <div className={styles.legend}>
-              <span className={styles.legendLabel}>Less</span>
-              {[0, 0.25, 0.5, 0.75, 1].map(t => (
-                <div
-                  key={t}
-                  className={styles.legendCell}
-                  style={{ background: cellColor(t, 1) }}
-                />
-              ))}
-              <span className={styles.legendLabel}>More</span>
-            </div>
+            <div className={styles.legend}><HeatKey max={maxVal} unit={unit} gaps="No data" /></div>
           </div>
         </div>
       )}
@@ -232,7 +213,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
         >
           <div className={styles.tooltipDate}>{tooltip.date}</div>
           <div className={styles.tooltipVal}>
-            {tooltip.value == null ? 'No data' : `${tooltip.value} — ${activeLabel}`}
+            {tooltip.value == null ? 'No data' : `${activeLabel}: ${tooltip.value.toLocaleString()}`}
           </div>
         </div>
       )}

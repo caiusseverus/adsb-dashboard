@@ -3,7 +3,7 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  background: #0b0c10;
+  background: var(--bg);
 }
 
 .toolbar {
@@ -12,14 +12,14 @@
   gap: 0.45rem;
   flex-wrap: wrap;
   padding: 0.6rem 1rem;
-  background: #161b22;
-  border-bottom: 1px solid #21262d;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .count {
   font-size: 0.78rem;
-  color: #8b949e;
+  color: var(--text-muted);
   min-width: 80px;
 }
 
@@ -29,26 +29,8 @@
   gap: 0.35rem;
 }
 
-.btn {
-  background: #21262d;
-  border: 1px solid #30363d;
-  border-radius: 5px;
-  color: #8b949e;
-  font-size: 0.78rem;
-  padding: 0.25rem 0.65rem;
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
-}
-.btn:hover { border-color: #388bfd; color: #c9d1d9; }
-
-.btnActive {
-  composes: btn;
-  background: #388bfd1a;
-  border-color: #388bfd;
-  color: #388bfd;
-}
-
 .mapArea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -59,27 +41,38 @@
   min-width: 0;
   flex: 1;
   min-height: 0;
+  /* Keeps Leaflet's own z-indexes below the aircraft panel. */
+  isolation: isolate;
 }
 
-.drawerSpacer {
-  width: 500px;
-  flex-shrink: 0;
+/* Over the map, clear of its buttons. */
+.noMatch {
+  position: absolute;
+  top: 12px;
+  left: 60px;
+  z-index: 1;
+  max-width: calc(100% - 72px);
+  padding: 0.5rem 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: 6px;
+  font-size: 0.8rem;
 }
 
-@media (max-width: 600px) {
-  .drawerSpacer {
-    display: none;
-  }
-}
+.map { height: 100%; }
+
+.mapOld { composes: mapWrap; }
+.mapOld :global(.leaflet-marker-pane),
+.mapOld :global(.leaflet-tooltip-pane) { opacity: 0.8; }
 
 /* Override Leaflet's default font/attribution colour for dark theme */
 .mapWrap :global(.leaflet-control-attribution) {
   background: rgba(11, 12, 16, 0.75);
-  color: #484f58;
-  font-size: 0.65rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
 }
 .mapWrap :global(.leaflet-control-attribution a) {
-  color: #388bfd;
+  color: var(--accent);
 }
 
 .legend {
@@ -87,8 +80,8 @@
   align-items: center;
   gap: 1rem;
   padding: 0.45rem 1rem;
-  background: #161b22;
-  border-top: 1px solid #21262d;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
   flex-shrink: 0;
   overflow-x: auto;
   flex-wrap: wrap;
@@ -99,24 +92,24 @@
   align-items: center;
   gap: 0.35rem;
   font-size: 0.75rem;
-  color: #8b949e;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .legendSep {
   margin-left: auto;
-  font-size: 0.72rem;
-  color: #8b949e;
+  font-size: 0.75rem;
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 /* Permanent aircraft labels — dark theme override for Leaflet tooltip */
 .mapWrap :global(.ac-label) {
   background: rgba(22, 27, 34, 0.88);
-  border: 1px solid #30363d;
+  border: 1px solid var(--border-control);
   border-radius: 3px;
-  color: #c9d1d9;
-  font-size: 0.68rem;
+  color: var(--text-soft);
+  font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   padding: 1px 5px;
   white-space: nowrap;
@@ -127,18 +120,11 @@
   display: none;
 }
 .mapWrap :global(.ac-label .ac-label-sub) {
-  color: #8b949e;
-  font-size: 0.63rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
 }
 
-.search {
-  background: #0b0c10;
-  border: 1px solid #30363d;
-  color: #c9d1d9;
-  padding: 0.3rem 0.5rem;
-  border-radius: 5px;
-  width: 9.5rem;
-}
+.search { width: 9.5rem; }
 
 .gradient {
   width: 90px;
@@ -147,16 +133,19 @@
   background: linear-gradient(90deg, #3fb950, #d29922 33%, #388bfd 67%, #bc8cff);
 }
 
-.btn:disabled { opacity: 0.5; cursor: default; }
+/* All in one row where there is room. A narrow screen keeps them behind the Filters button. */
+.options, .optionsClosed { display: contents; }
+.moreButton { display: none; }
 
 @media (max-width: 760px) {
-  .toolbar, .legend {
-    gap: 0.35rem;
-    padding: 0.4rem;
-    max-height: 24vh;
-    overflow-y: auto;
-  }
-  .legend { max-height: 12vh; }
-  .btn { padding: 0.25rem 0.45rem; }
+  .toolbar, .legend { gap: 0.4rem; padding: 0.4rem 0.6rem; }
+  .search { flex: 1; min-width: 6rem; }
+  .count { min-width: 0; }
+  .moreButton { display: inline-block; }
+  .optionsClosed { display: none; }
+  .options { display: flex; flex-wrap: wrap; gap: 0.4rem; width: 100%; max-height: 40vh; overflow-y: auto; }
+  .legend { max-height: 12vh; overflow-y: auto; }
   .legendSep { white-space: normal; }
 }
+
+.overlayError { color: var(--warn); font-size: 0.8rem; }

@@ -82,6 +82,7 @@ def test_json_baselines_resets_and_signal_ownership(receiver, monkeypatch, mode)
 ])
 def test_readsb_selected_coordinate_origin(receiver, monkeypatch, fields, origin):
     monkeypatch.setattr(state.config, "INGEST_MODE", "hybrid")
+    monkeypatch.setattr(state.time, "time", lambda: 100)
     row = dict(hex=ICAO, lat=52, lon=4) | fields
     receiver.update_from_json([row], 100, 10)
     pos, = receiver.get_positions_snapshot()

@@ -9,8 +9,7 @@ export function radarSignedOffsets(detail) {
       .map(fit => ({ ts: fit.ts, value: fit[key] }))
       .sort((a, b) => a.ts - b.ts)
     const references = [
-      { label: 'Current fitted place', value: detail.place_offset?.[key], colour: '#f0883e', dash: '6 3' },
-      { label: 'Current A09 centre', value: detail.stationary?.center_offset?.[key], colour: '#39c5bb', dash: '2 3' },
+      { label: 'Estimated location', value: detail.place_offset?.[key], colour: '#f0883e', dash: '6 3' },
     ].filter(line => Number.isFinite(line.value))
     return { axis, points, references }
   })

@@ -160,3 +160,30 @@ def test_timelapse_response_keeps_track_order_metadata_and_shape(database, monke
         ('AB0001', True, 'Fleet', 'A320', True)
     assert (second['icao'], second['military'], second['operator'], second['tg_idx']) == ('AB0002', False, None, 8)
     assert second['points'] == [[100, 10.0, 20.1, 3000, 0], [160, 11.0, 21.0, 3100, 1]]
+
+
+def test_sector_extremes_cover_every_match_not_only_the_sample(database):
+    database.write_coverage_tuples([
+        (1000 + i, 'A', 93, 10, 2000, None, 0) for i in range(100)
+    ] + [(1200, 'B', 95, 180, 35000, None, 0), (1201, 'B', 359.9, 50, 5000, None, 1)])
+    result = database.query_coverage_points(max_points=5, anchor_ts=1300, sectors=True)
+    assert result['total'] == 102 and result['count'] == 5
+    assert sorted(result['sectors']) == [[9, 0, 0, 100, 10], [9, 0, 2, 1, 180], [35, 1, 1, 1, 50]]
+    assert database.query_coverage_points(anchor_ts=1300)['sectors'] is None
+
+
+def test_points_name_their_aircraft(database):
+    database.write_coverage_tuples([(1000, 'A', 1, 10, 3000, None, 0), (1001, 'B', 2, 10, 3000, None, 0)])
+    result = database.query_coverage_points(anchor_ts=1300)
+    assert {p[0]: result['aircraft'][p[9]] for p in result['points']} == {1: 'A', 2: 'B'}
+
+
+def test_tracks_carry_the_callsign_of_each_visit(database):
+    database.write_coverage_tuples([(ts, 'A', 1, 10, 3000, None, 0) for ts in (100_000, 100_060, 105_000)])
+    with database._connect() as conn:
+        conn.executemany("INSERT INTO visits (icao, start_ts, end_ts, callsign) VALUES (?, ?, ?, ?)", [
+            ('A', 99_000, 100_500, 'ONE1'), ('A', 104_000, 105_500, 'TWO2'),
+            ('A', 90_000, 99_500, 'OLD'), ('A', 105_000, 105_500, None),
+        ])
+    track, = database.query_timelapse_tracks(99_900, 106_000)['tracks']
+    assert track['callsigns'] == [[-900, 'ONE1'], [4100, 'TWO2']]

@@ -5,11 +5,18 @@ import { darkTiles } from '../utils/mapTiles'
 import { replaySegments } from '../utils/coverageReplay'
 import SkyView from './SkyView'
 import { replayFix, skyReplayFrame } from '../utils/mapReplay'
+import { CATEGORIES, flaggedCategory } from '../utils/category'
 import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
+import { useUrlState } from '../hooks/useUrlState'
+import { wholeNumber } from '../utils/address'
+import { closeMap } from '../utils/closeMap'
+import { formatOperator } from '../utils/formatOperator'
+
+const REPLAY_LEGEND = ['military', 'mlat', 'interesting', 'civil'].map(key => CATEGORIES[key])
 
 export default function ReplayMap({ window: period, receiver, onLive, onHistory, sky, onView }) {
-  const [hour, setHour] = useState(0)
+  const [hour, setHour] = useUrlState('replay-hour', 0, text => wholeNumber(text) * 3600 < period.duration ? Number(text) : undefined)
   const [retry, setRetry] = useState(0)
   const [speed, setSpeed] = useState(30)
   const [playing, setPlaying] = useState(false)
@@ -36,7 +43,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
     observer.observe(mount.current)
     return () => {
       observer.disconnect()
-      view.remove()
+      closeMap(view)
       markers.current.clear()
       map.current = null
     }
@@ -80,13 +87,22 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       let marker = markers.current.get(icao)
       if (!marker) {
         marker = L.circleMarker(fix, { radius: 5, weight: 1, fillOpacity: .9 })
-          .bindTooltip(document.createElement('span')).addTo(map.current)
+          .on('click', () => setSelected(was => was === icao ? null : icao)).addTo(map.current)
         markers.current.set(icao, marker)
       }
+      const chosen = icao === selected
+      // The text goes in before the label is placed, which is by its width.
+      const label = marker.getTooltip()?.getContent() ?? document.createElement('span')
+      label.textContent =
+        [icao, type_code, formatOperator(operator), fix.altitude.toLocaleString() + ' ft'].filter(Boolean).join(' · ')
       marker.setLatLng(fix)
-      marker.setStyle({color: fix.mlat ? '#e3b341' : '#58a6ff'})
-      marker.getTooltip().getContent().textContent =
-        [icao, type_code, operator, fix.altitude + ' ft'].filter(Boolean).join(' · ')
+      const { color } = CATEGORIES[flaggedCategory(track, fix.mlat)]
+      marker.setStyle({ color: chosen ? '#fff' : color, fillColor: color, weight: chosen ? 3 : 1 }).setRadius(chosen ? 8 : 5)
+      // The chosen aircraft keeps its label open.
+      if (marker.getTooltip()?.options.permanent !== chosen) {
+        marker.unbindTooltip().bindTooltip(label, { permanent: chosen, direction: 'top', offset: [0, -8] })
+        if (chosen) marker.bringToFront()
+      }
     }
     for (const [icao, marker] of markers.current) {
       if (!visible.has(icao)) {
@@ -95,40 +111,40 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       }
     }
     setCount(visible.size)
-  }, [runs, second, receiver, sky])
+  }, [runs, second, receiver, sky, selected])
 
   return <div className={styles.page}>
     <div className={styles.toolbar}>
       <strong>Replay · {utcDay(start)}</strong>
-      {period.duration > 3600 && <select className={styles.btn} aria-label="Replay hour UTC" value={hour}
+      {period.duration > 3600 && <select aria-label="Replay hour UTC" value={hour}
         onChange={e => setHour(Number(e.target.value))}>
         {Array.from({length: 24}, (_, i) => <option key={i} value={i}>{utcTime(period.start + i * 3600)} UTC</option>)}
       </select>}
-      <button className={styles.btn} disabled={!active} onClick={() => {
+      <button disabled={!active} onClick={() => {
         if (second >= duration) setSecond(0)
         setPlaying(!playing)
       }}>{playing ? 'Pause' : 'Play'}</button>
-      <select className={styles.btn} aria-label="Replay speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
+      <select aria-label="Replay speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
         {[1, 10, 30, 60, 120].map(v => <option key={v} value={v}>{v}×</option>)}
       </select>
       <input type="range" style={{flex: 1, minWidth: 100}} aria-label="Replay time" min="0" max={duration}
         step="0.1" value={second} disabled={!active} onChange={e => { setPlaying(false); setSecond(+e.target.value) }} />
       <time>{new Date((start + second) * 1000).toISOString().slice(11, 19)} UTC</time>
-      <button className={styles.btn} onClick={() => onView(sky ? 'map' : 'sky')}>
+      <button onClick={() => onView(sky ? 'map' : 'sky')}>
         {sky ? 'Map replay' : 'Sky replay'}
       </button>
-      <button className={styles.btn} onClick={onHistory}>History</button>
-      <button className={styles.btnActive} onClick={onLive}>{sky ? 'Live sky' : 'Live map'}</button>
+      <button onClick={onHistory}>History</button>
+      <button data-kind="primary" onClick={onLive}>{sky ? 'Live sky' : 'Live map'}</button>
     </div>
     {sky ? <SkyView snapshot={frame} replay selectedIcao={selected}
       onSelectIcao={icao => setSelected(icao === selected ? null : icao)} />
       : <div className={styles.mapWrap} ref={mount} />}
     <div className={styles.toolbar}>
-      {!sky && !receiver ? 'Replay requires configured receiver coordinates.' : runs === null ? 'Loading tracks…'
-        : runs === false ? <button className={styles.btn} onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
-        : !runs.length ? 'No usable recorded tracks in this window.'
-        : sky ? 'Recorded positions · Interpolated between fixes · Click an aircraft to highlight its pass'
-        : count + ' aircraft · Blue for direct positions, gold for MLAT · Interpolated between recorded fixes'}
+      {runs === null ? 'Loading…' : !sky && !receiver ? 'Receiver location not set. Replay needs it.'
+        : runs === false ? <>Could not load the replay. <button onClick={() => setRetry(n => n + 1)}>Retry</button></>
+        : !runs.length ? 'No flights recorded in this period.'
+        : !sky && <>{count} aircraft{REPLAY_LEGEND.map(({ label, color }) =>
+          <span key={label} className={styles.legendItem}><span style={{ color }}>●</span> {label}</span>)}</>}
     </div>
   </div>
 }

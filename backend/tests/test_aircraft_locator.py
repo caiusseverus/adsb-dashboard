@@ -1,6 +1,7 @@
 """The live locator and its routes, fed the worker's batches for a made-up sky."""
 import json
 import math
+import time
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -8,12 +9,12 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
-import config
 from radar import aircraft_locator
-from radar.aircraft_locator import AGAIN_S, FORGET_S, MLAT_LATE_S, AircraftLocator
+from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
+                                    AircraftLocator, HeldBack)
 from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
 from radar.aircraft_solver import Fix
-from radar.locate_api import Mode, get_localise, get_localised_aircraft, set_localise_mode
+from radar.locate_api import get_localise, get_localised_aircraft
 
 RX = (51.5, 0.2)
 RADARS = {1: (52.4, 0.6), 2: (51.0, -1.5), 3: (50.6, 2.4)}
@@ -76,6 +77,10 @@ def positions(us):
 @pytest.fixture
 def locator():
     locator = AircraftLocator(Aircraft(), RX)
+    # Both others held back for long enough to be checked: in this small sky none would be.
+    held = locator._held
+    held.choose = lambda sending, now: None
+    held._since = dict.fromkeys((i for i in SKY if i != HIDDEN), -math.inf)
     for i, b in enumerate(batches(40)):
         locator.core.store.ingest_batch(b)
         if i % 4 == 1:
@@ -279,10 +284,10 @@ def test_a_place_that_rests_on_a_radar_since_moved_is_forgotten(locator, monkeyp
     assert core.locate(HIDDEN, HEIGHT).lat is None
 
 
-def test_clearing_and_pausing_forget_earlier_places(locator):
+def test_clearing_forgets_earlier_places(locator):
     locator.cycle()
     assert HIDDEN in locator.core.followed()
-    locator.set_enabled(False)
+    locator.core.clear()
     assert locator.core.followed() == []
 
 
@@ -378,36 +383,25 @@ def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypa
     assert locator.aircraft() == [] and locator.checks() == []
 
 
-def test_paused_keeps_nothing(locator):
-    locator.set_enabled(False)
-    for b in batches(8):
-        b["session"] = "b"
-        locator.core.store.ingest_batch(b)
-    assert locator.core.newest_us == 0 and locator.status()["state"] == "paused"
-    locator.set_enabled(True)
-    assert locator.status()["state"] == "waiting"
-
-
-def test_routes(locator, monkeypatch):
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(aircraft_locator=None)))
+def test_routes(locator):
+    service = SimpleNamespace(locator=None, enabled=False, reason=lambda: "off")
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(locate_service=service)))
 
     def refused(call, *args):
         with pytest.raises(HTTPException) as error:
             call(*args, request)
         return error.value.status_code
 
-    monkeypatch.setattr(config, "LOCALISE_OBSERVATION_SOCKET", "")
-    assert get_localise(request)["status"] == {"state": "unavailable", "enabled": False, "reason": "not_configured"}
-    assert refused(set_localise_mode, Mode(enabled=True)) == 409
+    assert get_localise(request)["status"] == {"state": "unavailable", "reason": "off"}
+    assert refused(get_localised_aircraft, "401abc") == 409
     locator.cycle()
-    request.app.state.aircraft_locator = locator
+    service.locator = locator
     body = json.loads(json.dumps(get_localise(request), allow_nan=False))
     assert body["status"]["state"] == "running" and body["aircraft"][0]["icao"] == "401ABC"
     assert len(body["checks"]) == 1
     assert json.loads(json.dumps(get_localised_aircraft("401abc", request), allow_nan=False))["evidence"]
     assert refused(get_localised_aircraft, "404000") == 404
     assert refused(get_localised_aircraft, "zz") == 422
-    assert set_localise_mode(Mode(enabled=False), request)["state"] == "paused"
 
 
 def new_list(core, moved=None):
@@ -457,3 +451,53 @@ def test_bursts_the_worker_could_not_sort_reach_the_solver_as_hints(locator, mon
         assert abs(deg - float(azimuth(*RADARS[i], *SKY[HIDDEN])) % 360) < 1
     locator.core.locate(HIDDEN, HEIGHT, use_hints=False)
     assert seen[1][1] == []
+
+
+def test_a_few_aircraft_are_held_back_in_turn():
+    sky, held = set(range(1, 101)), HeldBack()
+    held.choose(sky, 0.0)
+    first = held.held()
+    assert len(first) == HOLD_MOST and not held.settled(SETTLE_S - 1) and held.settled(SETTLE_S) == first
+    held.choose(sky, HOLD_S - 1)
+    assert held.held() == first
+    held.choose(sky, HOLD_S)
+    assert len(held.held()) == HOLD_MOST and not held.held() & first
+    gone = next(iter(held.held()))
+    held.choose(sky - {gone}, HOLD_S + 1)
+    assert gone not in held.held() and len(held.held()) == HOLD_MOST
+
+
+def test_none_is_held_back_when_none_can_be_spared():
+    held = HeldBack()
+    held.choose(set(range(HOLD_ONE_IN - 1)), 0.0)
+    assert not held.held()
+    held.choose(set(range(HOLD_ONE_IN)), 1.0)
+    (one,) = held.held()
+    held.choose({one, 99}, 2.0)  # the sky empties: it stays until its time is up, or it would never settle
+    assert held.held() == {one}
+    held.choose({one, 99}, 1.0 + HOLD_S)
+    assert not held.held()
+
+
+def test_an_aircraft_held_back_reaches_no_radar_and_teaches_no_sequence(monkeypatch):
+    locator, taught = AircraftLocator(Aircraft(), RX), []
+    monkeypatch.setattr(aircraft_locator, "HOLD_ONE_IN", 2)
+    monkeypatch.setattr(locator.core.pulses, "learn", taught.extend)
+    sent = []
+    for i, b in enumerate(batches(40)):
+        locator.core.store.ingest_batch(b)
+        if i % 4 == 1:
+            sent.append(locator.add_positions(positions(START + i / 2 * 1e6)))
+            locator.core.learn()
+    (held,) = locator.core.held
+    (other,) = set(SKY) - {HIDDEN, held}
+    assert {ac["icao"] for ac in sent[-1]} == {f"{other:06X}"}
+    assert taught and locator.core.position(held, locator.core.newest_us - 5e6)
+    sites = {(row[0], round(row[3])) for row in taught}
+    assert len(sites) == len(taught)  # each pulse from one aircraft: the two hear the same ones
+    locator.cycle()
+    assert not locator.checks()  # not until the radars have forgotten it
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda at=time.monotonic(): at + SETTLE_S)
+    locator.cycle()
+    (check,) = locator.checks()
+    assert check["icao"] == f"{held:06X}"

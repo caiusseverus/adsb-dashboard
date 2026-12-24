@@ -1,10 +1,11 @@
 .main {
   --radar-surface: #161b22;
   --radar-surface-inset: #0f141b;
-  --radar-border: #30363d;
+  --radar-border: var(--border-control);
   --radar-text: #e6edf3;
   --radar-text-secondary: #9da7b3;
   --radar-control-text: 0.875rem;
+  --radar-panel-width: clamp(24rem, 30vw, 42rem);
   flex: 1;
   padding: 1.25rem 1.5rem;
   max-width: 1500px;
@@ -12,59 +13,47 @@
   margin: 0 auto;
 }
 
-.stack {
+/* Room for the open radar beside the page (RadarPanel.module.css). */
+@media (min-width: 1200px) {
+  .main { max-width: none; }
+  .main:has([data-radar-panel]) { padding-right: calc(var(--radar-panel-width) + 1.5rem); }
+}
+
+@media (max-width: 1999px) {
+  .columns {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+  .columns > * { width: 100%; }
+}
+
+/* What changed and the codes go beside the map and the list. */
+@media (min-width: 2000px) {
+  .columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 1.25rem;
+  }
+}
+
+.stack,
+.columns,
+.side {
+  min-width: 0;
+}
+
+.stack,
+.side {
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
 }
 
-/* The selected code and jumps between sections; it stays under the app's header. */
-.selectionBar {
-  flex-wrap: wrap;
-  position: sticky;
-  top: var(--app-header-height, 3.3rem);
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.45rem 0.85rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 6px;
-  background: rgba(22, 27, 34, 0.96);
-  color: var(--radar-text);
-  font-size: var(--radar-control-text);
-}
-
-.selectionBarMuted {
-  color: var(--radar-text-secondary);
-}
-
-.selectionBarLinks {
-  margin-left: auto;
-  flex-wrap: wrap;
-  display: flex;
-  gap: 0.4rem;
-}
-
-.selectionBarLinks button {
-  padding: 0.2rem 0.6rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 4px;
-  background: transparent;
-  color: #58a6ff;
-  cursor: pointer;
-  font-size: inherit;
-}
-
-.selectionBarLinks button:hover,
-.selectionBarLinks button:focus-visible {
-  border-color: #388bfd;
-}
-
-/* Sections a jump lands on clear the app header and the selection bar. */
+/* Sections a jump lands on clear the app header. */
 .main [data-slot] {
-  scroll-margin-top: 6.5rem;
+  scroll-margin-top: calc(var(--app-header-height, 3.3rem) + 0.75rem);
 }
 
 .eventLossNotice {
@@ -80,55 +69,21 @@
   font-size: var(--radar-control-text);
 }
 
-.eventLossNotice strong { color: #d29922; }
-
-.workspaceGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(18rem, 1fr);
-  grid-template-areas:
-    "notice notice"
-    "verification verification"
-    "alignment alignment";
-  gap: 1.25rem;
-  align-items: start;
-}
-
-.workspaceGrid > [data-slot] {
-  min-width: 0;
-}
-
-.workspaceGrid > [data-slot='position-verification'] { grid-area: verification; }
-.workspaceGrid > [data-slot='rotation-alignment'] { grid-area: alignment; }
-
-.workspaceGrid > .eventLossNotice { grid-area: notice; }
-.workspaceGrid > [data-slot="position-verification"] { padding: 0; }
+.eventLossNotice strong { color: var(--warn); }
 
 .card {
   min-width: 0;
   background: var(--radar-surface);
-  border: 1px solid #21262d;
+  border: 1px solid var(--border);
   border-radius: 10px;
   padding: 1.25rem 1.5rem;
-  overflow: hidden;
-}
-
-.cardMap {
-  min-width: 0;
-  background: var(--radar-surface);
-  border: 1px solid #21262d;
-  border-radius: 10px;
-  padding: 1.25rem 1.5rem 0;
-  overflow: hidden;
+  overflow: clip; /* not hidden, which would stop table headings from sticking to the page */
 }
 
 .card button,
 .card select,
 .card input,
-.card textarea,
-.cardMap button,
-.cardMap select,
-.cardMap input,
-.cardMap textarea {
+.card textarea {
   font-size: var(--radar-control-text) !important;
 }
 
@@ -141,7 +96,27 @@
   flex-wrap: wrap;
 }
 
+/* A line with one setting. */
+.setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-bottom: 0.75rem;
+  color: var(--radar-text-secondary);
+  font-size: var(--radar-control-text);
+}
+
+.setting label { color: var(--radar-text); }
+
+.fold > summary {
+  padding: 0.75rem 0;
+  color: var(--radar-text);
+  cursor: pointer;
+}
+
 .cardTitle {
+  margin: 0;
   font-size: 1rem;
   color: var(--radar-text);
   letter-spacing: 0.01em;
@@ -151,26 +126,6 @@
 .cardSub {
   font-size: var(--radar-control-text);
   color: var(--radar-text-secondary);
-}
-
-.sectionLead {
-  margin-top: 0.35rem;
-  color: var(--radar-text-secondary);
-  font-size: 0.92rem;
-  line-height: 1.45;
-  max-width: 58rem;
-}
-
-.metricPill {
-  display: inline-flex;
-  gap: 0.45rem;
-  align-items: center;
-  padding: 0.4rem 0.6rem;
-  border: 1px solid #30363d;
-  border-radius: 999px;
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-  background: var(--radar-surface-inset);
 }
 
 .verificationHeader {
@@ -188,184 +143,7 @@
   align-items: center;
   gap: .25rem 1rem;
 }
-.verificationLine h3 { margin: 0 auto 0 0; }
-
-.actionButton {
-  appearance: none;
-  border: 1px solid #2f81f7;
-  background: #132338;
-  color: #d2e4ff;
-  border-radius: 999px;
-  padding: 0.42rem 0.75rem;
-  font-size: var(--radar-control-text);
-  cursor: pointer;
-}
-
-.actionButton:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.actionButton:hover:not(:disabled) {
-  background: #18304a;
-}
-
-.actionsButton {
-  appearance: none;
-  border: 1px solid #388bfd;
-  border-radius: 999px;
-  padding: 0.5rem 0.9rem;
-  color: #d2e4ff;
-  background: #1f6feb33;
-  font-size: var(--radar-control-text);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.actionsButton:hover {
-  background: #1f6feb4d;
-}
-
-.actionOverlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: grid;
-  place-items: center;
-  padding: 1.25rem;
-  background: rgba(1, 4, 9, 0.74);
-}
-
-.actionModal {
-  width: min(56rem, 100%);
-  max-height: calc(100vh - 2.5rem);
-  overflow-y: auto;
-  border: 1px solid #3d444d;
-  border-radius: 12px;
-  color: var(--radar-text);
-  background: var(--radar-surface);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
-}
-
-.actionModal button,
-.actionModal select,
-.actionModal input {
-  font-size: var(--radar-control-text);
-}
-
-.actionModalHeader {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 1.15rem 1.25rem;
-  border-bottom: 1px solid var(--radar-border);
-  background: rgba(22, 27, 34, 0.97);
-}
-
-.actionModalHeader h2,
-.actionSectionHeader h3 {
-  margin: 0;
-  color: #e6edf3;
-}
-
-.actionModalHeader h2 {
-  font-size: 1.05rem;
-}
-
-.actionModalHeader p,
-.actionSectionHeader p,
-.actionNote {
-  margin: 0.35rem 0 0;
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-  line-height: 1.45;
-}
-
-.actionClose {
-  flex: 0 0 auto;
-  width: 2rem;
-  height: 2rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 999px;
-  color: #c9d1d9;
-  background: var(--radar-surface-inset);
-  cursor: pointer;
-}
-
-.actionClose:hover {
-  border-color: #6e7681;
-  background: #21262d;
-}
-
-.actionModalBody {
-  display: grid;
-  gap: 1rem;
-  padding: 1.25rem;
-}
-
-.actionSection {
-  display: grid;
-  gap: 1rem;
-  padding: 1rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 10px;
-  background: var(--radar-surface-inset);
-}
-
-.actionSectionHeader {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.actionSectionHeader h3 {
-  font-size: 0.95rem;
-}
-
-.actionInlineForm label {
-  display: grid;
-  gap: 0.35rem;
-  color: var(--radar-text-secondary);
-  font-size: var(--radar-control-text);
-}
-
-.actionInlineForm {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 0.65rem;
-  align-items: end;
-}
-
-.actionError {
-  color: #ff7b72;
-  font-size: var(--radar-control-text);
-}
-
-.controlInput {
-  width: 100%;
-  background: #0f141b;
-  border: 1px solid #30363d;
-  border-radius: 8px;
-  color: #e6edf3;
-  padding: 0.55rem 0.7rem;
-  font-size: var(--radar-control-text);
-}
-
-.metricValue {
-  color: #e6edf3;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-}
-
-.tableWrap {
-  overflow-x: auto;
-  overflow-y: auto;
-  max-height: 340px;
-}
+.verificationLine h3 { margin: 0 auto 0 0; }.controlInput { width: 100%; }
 
 .table {
   width: 100%;
@@ -376,16 +154,25 @@
 .table th {
   text-align: left;
   padding: 0.45rem 0.6rem;
-  font-size: 0.72rem;
-  color: #484f58;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  color: var(--text-muted);
   letter-spacing: 0.06em;
   font-weight: 500;
-  border-bottom: 1px solid #21262d;
+  border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
-.row {
+/* Looks like text; the row it is in can be clicked too. */
+.rowButton {
+  padding: 0.35rem 0.5rem 0.35rem 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.row,
+.rowSelected {
   cursor: pointer;
 }
 
@@ -397,15 +184,9 @@
   background: #388bfd18;
 }
 
-.row:focus-visible,
-.rowSelected:focus-visible {
-  outline: 2px solid #388bfd;
-  outline-offset: -2px;
-}
-
 .table td {
   padding: 0.45rem 0.6rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
   border-bottom: 1px solid #21262d22;
   white-space: nowrap;
 }
@@ -413,11 +194,11 @@
 .monoCell {
   font-family: 'SFMono-Regular', Consolas, monospace;
   font-size: 0.8rem;
-  color: #c9d1d9;
+  color: var(--text-soft);
 }
 
 .statusBadge {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   padding: 0.15rem 0.4rem;
   border-radius: 3px;
   border: 1px solid;
@@ -437,84 +218,10 @@
     padding: 1rem;
   }
 
-  .card,
-  .cardMap {
+  .card {
     padding-left: 1rem;
     padding-right: 1rem;
   }
-
-  .sectionLead {
-    font-size: 0.88rem;
-  }
-
-  .workspaceGrid {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      "notice"
-      "verification"
-      "alignment";
-  }
-}
-
-@media (max-width: 560px) {
-  .selectionBarLinks { gap: 0; }
-  .selectionBarLinks button { padding-inline: .35rem; }
-  .workspaceGrid > [data-slot] { scroll-margin-top: 10rem; }
-
-  .actionOverlay {
-    align-items: end;
-    padding: 0;
-  }
-
-  .actionModal {
-    max-height: 94vh;
-    border-right: 0;
-    border-bottom: 0;
-    border-left: 0;
-    border-radius: 12px 12px 0 0;
-  }
-
-  .actionInlineForm {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* The page overview: four figures and the radars that need a look. */
-.overviewStats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: 0.75rem;
-}
-
-.overviewStat {
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 6px;
-}
-
-.overviewValue {
-  color: var(--radar-text);
-  font-size: 1.5rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.overviewLabel {
-  color: var(--radar-text);
-  font-size: var(--radar-control-text);
-}
-
-.overviewDetail {
-  margin-top: 0.3rem;
-  color: var(--radar-text-secondary);
-  font-size: 0.8rem;
-  line-height: 1.4;
-}
-
-.overviewNotice {
-  margin-bottom: 0.6rem;
-  color: #d29922;
-  font-size: var(--radar-control-text);
 }
 
 .attentionList {
@@ -543,7 +250,7 @@
   border: 1px solid var(--radar-border);
   border-radius: 4px;
   background: transparent;
-  color: #58a6ff;
+  color: var(--accent);
   cursor: pointer;
 }
 
@@ -579,7 +286,7 @@
 
 .overviewTerms summary {
   cursor: pointer;
-  color: #58a6ff;
+  color: var(--accent);
 }
 
 .overviewTerms dl {
@@ -615,7 +322,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: #58a6ff;
+  color: var(--accent);
   cursor: pointer;
 }
 

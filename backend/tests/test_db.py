@@ -14,7 +14,7 @@ import pytest
 import sqlite3
 
 import config
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 
 # Until 15 Dec 2026 this file also tested the code-level sync (radar/sweep.py and the modules only it
 # used), removed in stage 4b-4d: TestForwardModelFields.test_fm_fields_round_trip_through_db,
@@ -148,35 +148,13 @@ class TestCoalesceUpdate:
         assert row["type_code"] == "B738"
 
 
-# ---------------------------------------------------------------------------
-# Ghost purge
-# ---------------------------------------------------------------------------
-
-class TestGhostPurge:
-    def test_purge_removes_unenriched_single_sighting(self, db):
-        _upsert(db, {"icao": "DEAD00", "military": 0}, 1000)
-        db.purge_ghost_aircraft()
-        assert _read_aircraft(db, "DEAD00") is None
-
-    def test_purge_keeps_aircraft_with_registration(self, db):
-        _upsert(db, {"icao": "BEEF01", "registration": "G-REAL", "military": 0}, 1000)
-        db.purge_ghost_aircraft()
-        assert _read_aircraft(db, "BEEF01") is not None
-
-    def test_purge_keeps_multi_sighting_aircraft(self, db):
-        _upsert(db, {"icao": "CAFE02", "military": 0}, 1000)
-        with db._connect() as conn:
-            conn.execute("UPDATE aircraft_registry SET sighting_count=2 WHERE icao=?", ("CAFE02",))
-        db.purge_ghost_aircraft()
-        assert _read_aircraft(db, "CAFE02") is not None
-
-
 class TestPositionDecodeRate:
     def test_prefers_adsb_when_aircraft_had_both_adsb_and_mlat_positions(self, db):
-        day = "2026-03-28"
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        day = yesterday.isoformat()
 
         def _ts(hour: int) -> int:
-            return int(datetime(2026, 3, 28, hour, 0, tzinfo=timezone.utc).timestamp())
+            return int(datetime.combine(yesterday, time(hour), timezone.utc).timestamp())
 
         with db._connect() as conn:
             conn.executemany(
@@ -240,6 +218,10 @@ class TestLockRetry:
         assert len(ids) == 2
         rows = db.query_visits("AABBCC")
         assert len(rows) == 1
+        assert db.query_notable_visits("AABBCC", 0, 0)["total"] == 1
+        visit = db.query_visit("aabbcc", rows[0]["id"])
+        assert (visit["start_ts"], visit["end_ts"]) == (1, 2)
+        assert db.query_visit("DDEEFF", rows[0]["id"]) is None
 
     def test_radar_pin_write_retries_transient_database_lock(self, db, monkeypatch):
         real_connect = db._connect

@@ -11,7 +11,7 @@
 }
 
 .timestamp {
-  color: #a1a1aa;
+  color: var(--text-muted);
   font-size: 0.9rem;
 }
 
@@ -46,7 +46,7 @@
 
 .empty {
   text-align: center;
-  color: #a1a1aa;
+  color: var(--text-muted);
 }
 
 .detailBox {
@@ -60,15 +60,6 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-}
-
-.detailHeader button {
-  background: #1f2937;
-  border: 1px solid #374151;
-  color: #e5e7eb;
-  border-radius: 6px;
-  padding: 0.3rem 0.65rem;
-  cursor: pointer;
 }
 
 .statsGrid {

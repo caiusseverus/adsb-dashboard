@@ -1,27 +1,24 @@
-/**
- * RadarPage — Passive radar characterisation and positioning.
- *
- * Stage 1 is visual-first:
- *  - select an IID from the summary table
- *  - inspect all ICAOs on that IID against the detected cycle
- *  - use the later sections as secondary context
- */
+/** RadarPage — the radars around the receiver: where they are, what changed, and the codes they use. */
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import styles from './RadarPage.module.css'
 import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { useRadarCodes, reloadRadarCodes } from '../hooks/useRadarCodes'
-import RadarOverview from '../components/RadarOverview'
+import { useRadarCodes } from '../hooks/useRadarCodes'
+import RadarChanges from '../components/RadarChanges'
+import RadarDiagnostics from '../components/RadarDiagnostics'
 import PositionVerification from '../components/PositionVerification'
 import { codeRadars } from '../utils/radarList'
 import RadarTimingWorkspace from '../components/RadarTimingWorkspace'
 import { chooseRadar } from '../utils/radarTiming'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
-import { describeEventLosses, describeRadarOff } from '../utils/radarEventLosses'
-import { codeName, codeTitle } from '../utils/codeName'
+import { describeEventLosses, describeRadarOff, stillLosing } from '../utils/radarEventLosses'
+import { codeName } from '../utils/codeName'
+import { glideTo } from '../utils/theme'
+import { useUrlState } from '../hooks/useUrlState'
+import { changeAddress, wholeNumber } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_SCHEMA_VERSION = 1
@@ -169,6 +166,7 @@ function useRadarStatus() {
 
   useEffect(() => {
     const controller = new AbortController()
+    let before = null
     async function fetchStatus() {
       const d = await trackedRadarFetchJson(`${API_BASE}/api/status`, {
         endpoint: 'status',
@@ -178,8 +176,13 @@ function useRadarStatus() {
       const lat = d?.config?.receiver_lat
       const lon = d?.config?.receiver_lon
       if (controller.signal.aborted) return
-      if (lat != null && lon != null) setReceiverPosition({ lat, lon })
-      if (d?.radar_core?.event_losses) setEventLosses(d.radar_core.event_losses)
+      if (lat != null && lon != null) setReceiverPosition(was => was?.lat === lat && was.lon === lon ? was : { lat, lon })
+      // Shown only while more is being lost, not for a loss long past.
+      const losses = d?.radar_core?.event_losses
+      if (losses) {
+        setEventLosses(stillLosing(before, losses) ? losses : null)
+        before = losses
+      }
       if (d) setRadarOff(describeRadarOff(d.radar_core))
     }
     fetchStatus()
@@ -193,13 +196,13 @@ function useRadarStatus() {
   return { receiverPosition, eventLosses, radarOff }
 }
 
-function EventLossNotice({ losses }) {
+function EventLossNotice({ losses, debug }) {
   const summary = describeEventLosses(losses)
   if (!summary) return null
   return (
     <div className={styles.eventLossNotice} role="status">
       <strong>{summary.title}</strong>
-      <span>{summary.detail}</span>
+      {debug && <span>{summary.detail}</span>}
     </div>
   )
 }
@@ -263,244 +266,83 @@ function RadarTimingPanels({
 const MemoRadarTimingPanels = memo(RadarTimingPanels)
 
 function VerificationHeader({ iid, radars, loaded, failed }) {
-  const usable = radars.filter(r => r.beam?.usable).length
-  const model = radars.some(r => r.beam?.model)
+  const locked = radars.filter(r => r.beam?.usable).length
   return (
     <header className={styles.verificationHeader} data-view="operator-workspace">
       <div className={styles.verificationLine}>
-        <h3 className={styles.cardTitle}>Position Verification</h3>
+        <h3 className={styles.cardTitle}>Beam check</h3>
         <span>
-          {!loaded ? (failed ? 'The list of radars could not be read' : 'Reading the list of radars…')
-            : radars.length === 0 ? `No confirmed radar on code ${codeName(iid)} yet`
-              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${usable} with a usable ${model ? 'beam · beams from the disciplined model' : 'sync'}`}
+          {!loaded ? (failed ? 'Could not load radars. Retrying.' : 'Loading…')
+            : radars.length === 0 ? 'No radar located on this code yet'
+              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${locked} locked`}
         </span>
       </div>
     </header>
   )
 }
 
-function SelectedIidWorkspace({
-  iid,
-  heard,
-  receiverPosition,
-  selectedRadarId = null,
-  onSelectRadar,
-  debugMode = false,
-}) {
+// A section whose contents, and what they load, exist only while it is open.
+function Fold({ title, slot, children }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className={styles.fold} data-slot={slot} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open) }}>
+      <summary>{title}</summary>
+      {open && children}
+    </details>
+  )
+}
+
+// Debug mode only: how the radars of one code were found and are followed.
+function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
   const {
     radars: codeRadarList, confirmedCount,
     loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
   } = useCodeRadars(iid)
-  const chosenRadarId = chooseRadar(codeRadarList, selectedRadarId)
+  const [timingId, setTimingId] = useUrlState('timing', null, wholeNumber) // the radar whose timing is shown, if not the open one
+  const chosenRadarId = chooseRadar(codeRadarList, timingId ?? radarId)
 
   return (
-    <div className={styles.workspaceGrid}>
-      {!heard && (
-        <div className={styles.eventLossNotice} role="status">
-          <strong>{`Code ${codeName(iid)} has not been heard in the last ${QUIET_AFTER_S / 60} minutes`}</strong>
-          <span>What follows is as it was last seen; choose another code in the Codes table to move on.</span>
-        </div>
+    <section className={styles.stack} aria-label="Debug">
+      {radarId != null && (
+        <Fold title="Position diagnostics" slot="diagnostics">
+          <RadarDiagnostics key={radarId} radarId={radarId} />
+        </Fold>
       )}
-      <MemoRadarTimingPanels
-        iid={iid}
-        confirmedCount={confirmedCount}
-        modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
-        header={<VerificationHeader iid={iid} radars={codeRadarList} loaded={radarsLoaded} failed={radarsFailed} />}
-        codeRadars={codeRadarList}
-        receiverPosition={receiverPosition}
-      />
-
-      <div data-slot="rotation-alignment">
-        <RadarTimingWorkspace
-          radars={codeRadarList}
-          chosenId={chosenRadarId}
-          onChoose={onSelectRadar}
-          debugMode={debugMode}
+      <Fold title={`Timing of the radars on code ${codeName(iid)}`} slot="radar-timing">
+        <RadarTimingWorkspace radars={codeRadarList} chosenId={chosenRadarId} onChoose={setTimingId} debugMode />
+      </Fold>
+      <Fold title={`Beam check of code ${codeName(iid)}`} slot="beam-check">
+        <MemoRadarTimingPanels
+          iid={iid}
+          confirmedCount={confirmedCount}
+          modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
+          header={<VerificationHeader iid={iid} radars={codeRadarList} loaded={radarsLoaded} failed={radarsFailed} />}
+          codeRadars={codeRadarList}
+          receiverPosition={receiverPosition}
         />
-      </div>
-
-    </div>
+      </Fold>
+    </section>
   )
 }
 
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
-// A code with no usable data can be marked so that no work is spent on it.
-function UnresolvableActions({ iid, reason }) {
-  const [draft, setDraft] = useState(reason ?? '')
-  const [busy, setBusy] = useState(false)
-  // The outcome of the last Mark or Clear: { ok, text }. A failure keeps the reason typed.
-  const [outcome, setOutcome] = useState(null)
-
-  useEffect(() => {
-    setDraft(reason ?? '')
-  }, [reason])
-
-  async function call(path, options, done) {
-    if (iid == null) return
-    setBusy(true)
-    setOutcome(null)
-    try {
-      const response = await fetch(`${API_BASE}/api/radar/iids/${iid}${path}`, options)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      await reloadRadarCodes()
-      setOutcome({ ok: true, text: done })
-    } catch (error) {
-      setOutcome({ ok: false, text: `Code ${codeName(iid)} could not be changed (${error.message || 'no answer'}). Nothing was changed; try again.` })
-    }
-    setBusy(false)
-  }
-
-  return (
-    <section className={styles.actionSection}>
-      <div className={styles.actionSectionHeader}>
-        <div>
-          <h3>Unresolvable</h3>
-          <p>Stop work on a code that has no usable data. Pins are set per radar, in the Radars list.</p>
-        </div>
-        {reason && <span className={styles.metricPill}>Marked <span className={styles.metricValue}>{reason}</span></span>}
-      </div>
-      <div className={styles.actionInlineForm}>
-        <label>
-          <span>Reason</span>
-          <input value={draft} onChange={e => setDraft(e.target.value)} className={styles.controlInput} />
-        </label>
-        <button
-          type="button"
-          className={styles.actionButton}
-          disabled={busy}
-          onClick={() => call('/mark-unresolvable', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ reason: draft || null }),
-          }, 'Marked unresolvable.')}
-        >
-          Mark unresolvable
-        </button>
-        <button type="button" className={styles.actionButton} onClick={() => call('/clear-unresolvable', { method: 'POST' }, 'Mark cleared.')} disabled={busy || !reason}>Clear</button>
-      </div>
-      {outcome && (
-        <div className={outcome.ok ? styles.actionNote : styles.actionError} role={outcome.ok ? 'status' : 'alert'}>{outcome.text}</div>
-      )}
-    </section>
-  )
-}
-
-function RadarActionsModal({
-  open,
-  onClose,
-  iid,
-  unresolvableReason,
-}) {
-  const closeButtonRef = useRef(null)
-
-  useEffect(() => {
-    if (!open) return undefined
-    closeButtonRef.current?.focus()
-    const handleKeyDown = event => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose, open])
-
-  if (!open) return null
-
-  return (
-    <div
-      className={styles.actionOverlay}
-      onMouseDown={event => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <div
-        className={styles.actionModal}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="radar-actions-title"
-      >
-        <div className={styles.actionModalHeader}>
-          <div>
-            <h2 id="radar-actions-title">Actions for code {codeName(iid)}</h2>
-            <p>Operator changes are grouped here to keep the live workspace focused on radar state.</p>
-          </div>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            className={styles.actionClose}
-            onClick={onClose}
-            aria-label="Close actions"
-          >
-            ×
-          </button>
-        </div>
-        <div className={styles.actionModalBody}>
-          <UnresolvableActions iid={iid} reason={unresolvableReason} />
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// Jumps between the page's sections without losing the selected code: the Codes table, the
-// Radars map and list, and the selected code's verification panel. The page never moves on its
-// own when something is selected; these do it on request.
-const SECTIONS = [['overview', 'Overview'], ['codes', 'Codes'], ['radar-list', 'Radars'], ['position-verification', 'Verification']]
-
-function SelectionBar({ iid, heard, reason }) {
-  const [open, setOpen] = useState(false)
-  const trigger = useRef(null)
-  const close = useCallback(() => {
-    setOpen(false)
-    trigger.current?.focus()
-  }, [])
-  const jump = slot => document.querySelector(`[data-slot="${slot}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  return (
-    <>
-      <nav className={styles.selectionBar} aria-label="Radar page sections">
-        <span>
-          <strong title={codeTitle(iid)}>{`Code ${codeName(iid)}`}</strong>
-          <span className={styles.selectionBarMuted}>{heard ? ' selected' : ' selected · not heard lately'}</span>
-        </span>
-        <button ref={trigger} type="button" className={styles.actionsButton} aria-haspopup="dialog" onClick={() => setOpen(true)}>Actions</button>
-        <span className={styles.selectionBarLinks}>
-          {SECTIONS.map(([slot, label]) => (
-            <button key={slot} type="button" onClick={() => jump(slot)}>{label}</button>
-          ))}
-        </span>
-      </nav>
-      <RadarActionsModal open={open} onClose={close} iid={iid} unresolvableReason={reason} />
-    </>
-  )
-}
-
 export default function RadarPage({ debugMode = false }) {
   const { codes } = useRadarCodes()
+  const { radars, copies } = useRadarTracks()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
-  const [selectedIid, setSelectedIid] = useState(null)
-  const [selectedRadarId, setSelectedRadarId] = useState(null) // the radar whose timing the workspace shows
-  const selectedCode = codes?.find(code => code.iid === selectedIid) ?? null
-  const heard = isHeard(selectedCode, Date.now() / 1000)
+  const [iid] = useUrlState('code', null, wholeNumber) // shows the radars of this code only
+  const [radarId] = useUrlState('radar', null, wholeNumber) // the open radar
+  const code = codes?.find(item => item.iid === iid)
+  const open = radarId == null ? null : [...(radars ?? []), ...(copies ?? [])].find(radar => radar.id === radarId) ?? null
+  const debugIid = open?.iid ?? iid ?? radars?.find(radar => radar.confirmed)?.iid
 
-  // A code is chosen for the page only when nothing is: the first with a radar found, else the
-  // first. A chosen code that goes quiet, as codes do at night, stays chosen and says so, rather
-  // than the page silently showing another. Until 15 Dec 2026 only codes with a live timing state
-  // of their own (/ws/radar/live) could be chosen; every code on the list now can.
-  useEffect(() => {
-    if (!codes?.length || selectedIid != null) return
-    setSelectedIid((codes.find(code => code.radars > 0) ?? codes[0]).iid)
-  }, [codes, selectedIid])
-
-  // A code chosen in the Codes table shows its first usable radar; a radar chosen in the Radars
-  // panel shows that radar.
-  const handleSelectIid = useCallback((iid, radarId = null) => {
-    setSelectedIid(iid)
-    setSelectedRadarId(radarId)
+  // Closes the open radar, so that all of the code's are shown at work.
+  const selectCode = useCallback(next => {
+    changeAddress({ code: next, radar: null, timing: null })
+    glideTo(document.querySelector('[data-slot="radar-list"]'))
   }, [])
-
-  // A radar opened from the overview: the Radars panel shows it, as a click on its row would.
-  const [openRequest, setOpenRequest] = useState(null)
-  const handleOpenRadar = useCallback(item => setOpenRequest({ id: item.id }), [])
+  const allCodes = useCallback(() => changeAddress({ code: null }), [])
 
   return (
     <main className={styles.main}>
@@ -511,28 +353,23 @@ export default function RadarPage({ debugMode = false }) {
             <span>{radarOff.detail}</span>
           </div>
         )}
-        <EventLossNotice losses={eventLosses} />
-        {selectedIid != null && <SelectionBar key={`selection-${selectedIid}`} reason={selectedCode?.unresolvable_reason} iid={selectedIid} heard={heard} />}
-        <div data-slot="overview">
-          <RadarOverview onOpenRadar={handleOpenRadar} />
+        <EventLossNotice losses={eventLosses} debug={debugMode} />
+        <div className={styles.columns}>
+          <div data-slot="radar-list">
+            <MemoRadarListPanel iid={iid} quiet={codes != null && !isHeard(code, Date.now() / 1000)} onAllCodes={allCodes}
+              radarId={radarId} receiver={receiverPosition} debugMode={debugMode} />
+          </div>
+          <div className={styles.side}>
+            <div data-slot="changes">
+              <RadarChanges />
+            </div>
+            <div data-slot="codes">
+              <MemoCodesPanel selectedIid={iid} onSelectIid={selectCode} debugMode={debugMode} />
+            </div>
+          </div>
         </div>
-        <div data-slot="codes">
-          <MemoCodesPanel selectedIid={selectedIid} onSelectIid={handleSelectIid} />
-        </div>
-        <div data-slot="radar-list">
-          <MemoRadarListPanel selectedIid={selectedIid} onSelectIid={handleSelectIid} openRequest={openRequest} receiverPosition={receiverPosition} />
-        </div>
-
-        {selectedIid != null && (
-          <MemoSelectedIidWorkspace
-            key={`workspace-${selectedIid}`}
-            iid={selectedIid}
-            heard={heard}
-            receiverPosition={receiverPosition}
-            selectedRadarId={selectedRadarId}
-            onSelectRadar={setSelectedRadarId}
-            debugMode={debugMode}
-          />
+        {debugMode && debugIid != null && (
+          <MemoSelectedIidWorkspace key={`workspace-${debugIid}`} iid={debugIid} radarId={radarId} receiverPosition={receiverPosition} />
         )}
       </div>
     </main>

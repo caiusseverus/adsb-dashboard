@@ -1,8 +1,11 @@
 """
 Debug API router — aircraft data source comparison, field override, and benchmark.
 
+Served only when DEBUG_TOOLS is on; see main.py.
+
 GET  /api/debug/perf                     — live runtime timing stats
-GET  /api/debug/benchmark                — run (or return cached) pipeline benchmark
+GET  /api/debug/benchmark                — result of the last pipeline benchmark
+POST /api/debug/benchmark                — run the benchmark; pauses the decoder
 GET  /api/debug/aircraft/{icao}          — query all enrichment sources
 POST /api/debug/aircraft/{icao}/override — override a field in aircraft_registry
 """
@@ -31,7 +34,7 @@ router = APIRouter(prefix="/api/debug")
 
 OVERRIDEABLE_FIELDS = {
     "country", "registration", "type_code", "operator",
-    "military", "manufacturer", "year",
+    "manufacturer", "year",
 }
 
 
@@ -242,25 +245,35 @@ def _run_with_pause(n_msgs: int) -> dict:
 
 
 @router.get("/benchmark")
-async def run_benchmark(fresh: bool = False, n: int = 5000) -> dict:
+async def get_benchmark() -> dict:
+    """Return the result of the last run. Never starts one."""
+    cached = _benchmark_module.get_last_result()
+    if not cached:
+        raise HTTPException(status_code=404, detail="The benchmark has not been run")
+    return cached
+
+
+class BenchmarkRequest(BaseModel):
+    n: int = 5000
+
+
+@router.post("/benchmark")
+async def run_benchmark(req: BenchmarkRequest) -> dict:
     """
     Run the pipeline micro-benchmark and return results.
+
+    A POST with a JSON body, because it stops decoding: another web page open in a
+    browser on the network can send a GET or a plain form here, but not JSON.
 
     The live Beast decoder is paused for the duration of the run so that
     GIL contention does not inflate the timings.  The Beast TCP connection
     remains open; buffered frames are processed once the decoder resumes.
 
-    Query params
-    ------------
-    fresh : bool  — force a new run even if a cached result exists
-    n     : int   — iterations per stage (default 5000; clamped 100–20000)
+    Body
+    ----
+    n : int — iterations per stage (default 5000; clamped 100–20000)
     """
     global _bench_running
-
-    if not fresh:
-        cached = _benchmark_module.get_last_result()
-        if cached:
-            return cached
 
     if _bench_running:
         raise HTTPException(
@@ -268,7 +281,7 @@ async def run_benchmark(fresh: bool = False, n: int = 5000) -> dict:
             detail="Benchmark already running — try again in a few seconds",
         )
 
-    n = max(100, min(n, _BENCH_MAX))
+    n = max(100, min(req.n, _BENCH_MAX))
 
     _bench_running = True
     try:
@@ -417,7 +430,7 @@ async def debug_aircraft(icao: str) -> dict:
 
 class OverrideRequest(BaseModel):
     field: str
-    value: str | bool | None
+    value: str
 
 
 @router.post("/aircraft/{icao}/override")
@@ -432,16 +445,12 @@ async def override_aircraft_field(icao: str, req: OverrideRequest) -> dict:
     if row is None:
         raise HTTPException(status_code=404, detail=f"Aircraft {icao} not in registry")
 
-    if req.field == "military":
-        if req.value is not None:
-            await asyncio.to_thread(stats_db.set_military_flag, icao, bool(req.value))
-    else:
-        # Build a sparse update: only the requested field is non-None; the rest
-        # pass through COALESCE in force_update_aircraft_enrichment unchanged.
-        kwargs: dict = dict(registration=None, type_code=None, type_category=None,
-                            operator=None, manufacturer=None, year=None, country=None)
-        kwargs[req.field] = req.value
-        await asyncio.to_thread(stats_db.force_update_aircraft_enrichment, icao, **kwargs)
+    # Build a sparse update: only the requested field is non-None; the rest
+    # pass through COALESCE in force_update_aircraft_enrichment unchanged.
+    kwargs: dict = dict(registration=None, type_code=None, type_category=None,
+                        operator=None, manufacturer=None, year=None, country=None)
+    kwargs[req.field] = req.value
+    await asyncio.to_thread(stats_db.force_update_aircraft_enrichment, icao, **kwargs)
 
     return {"status": "ok", "icao": icao, "field": req.field, "value": req.value}
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { selectTraffic, toggleFilter, retainOrder, emergencyLabel } from './liveFilters.js'
+import { selectTraffic, toggleFilter, retainOrder, acasThreats, passesChoice, searchMatcher } from './liveFilters.js'
 
 const rows = [
   { icao: 'A', callsign: 'BAW12', registration: 'G-TEST', altitude: 8000, range_nm: 15, military: true, tracked_s: 298 },
@@ -24,8 +24,12 @@ test('frozen rows drop departures and append newcomers', () => {
   assert.deepEqual(retainOrder(['B', 'C', 'A'], [...rows, { icao: 'D' }]), ['B', 'A', 'D'])
 })
 
-test('emergency state covers squawks and explicit reports', () => {
-  assert.equal(emergencyLabel({ emergency: 'none' }), null)
-  assert.equal(emergencyLabel({ emergency: 'general' }), 'general')
-  assert.ok(emergencyLabel({ squawk: '7700' }))
+test('the Map and Sky choices agree with the Live filters', () => {
+  const threats = acasThreats([{ icao: 'A', acas_ra_active: true, acas_threat_icao: 'B' }])
+  assert.equal(passesChoice({ icao: 'B' }, 'acas', threats), true)
+  assert.equal(passesChoice({ icao: 'C' }, 'acas', threats), false)
+  assert.equal(passesChoice({ icao: 'C', emergency: 'minfuel' }, 'emergency', threats), true)
+  assert.equal(passesChoice({ icao: 'C' }, 'all', threats), true)
+  assert.equal(searchMatcher(' g-test  BAW')(rows[0]), true)
+  assert.equal(searchMatcher('')(rows[1]), true)
 })

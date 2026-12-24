@@ -27,7 +27,7 @@ CELL_DEG = 0.45  # of latitude, 50 km
 def method_version() -> str:
     """Changes by itself whenever the way places are found does."""
     here = Path(__file__).parent
-    source = b"".join((here / f"aircraft_{name}.py").read_bytes() for name in ("ranging", "solver", "locator"))
+    source = b"".join((here / f"aircraft_{name}.py").read_bytes() for name in ("pulses", "ranging", "solver", "locator"))
     return hashlib.sha1(source).hexdigest()[:8]
 
 

@@ -59,7 +59,7 @@ _BURST = ("seq", "ts", "arrival_us", "icao", "residual_deg", "route", "usable")
 
 def _sync_entry(sync: dict) -> dict:
     keys = (
-        "ts", "usable", "holdover", "not_usable", "period_s", "phase_epoch_us", "phase_offset_deg",
+        "ts", "present", "usable", "holdover", "not_usable", "period_s", "phase_epoch_us", "phase_offset_deg",
         "quality", "jitter_deg", "residual_deg", "sync_frames", "rejected_frames", "ref_icao",
         "bursts", "gated", "seeded", "sync_model",
     )
@@ -71,7 +71,7 @@ def _sync_entry(sync: dict) -> dict:
 
 def _same_state(a: dict, b: dict) -> bool:
     # A new site revision must survive sampling even if the lock was retained.
-    return all(a.get(key) == b.get(key) for key in ("usable", "holdover", "not_usable", "origin"))
+    return all(a.get(key) == b.get(key) for key in ("present", "usable", "holdover", "not_usable", "origin"))
 
 
 def _mad(values: list[float], centre: float) -> float:

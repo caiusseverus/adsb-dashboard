@@ -19,7 +19,6 @@ test('the page root reads the codes list, not a code-level live stream', () => {
   const code = radarPage.replace(/^\s*\/\/.*$/gm, '')
   assert.doesNotMatch(code, /useRadarLiveStream|\/ws\/radar\/live|\/api\/radar\/live\/latest|\/api\/radar\/iids\?window_s=/)
   assert.match(radarPage, /const \{ codes \} = useRadarCodes\(\)/)
-  assert.match(radarPage, /await reloadRadarCodes\(\)/)
 })
 
 test('timing HTTP transport stays idle on empty websocket heartbeats', () => {

@@ -16,19 +16,19 @@ test('placed aircraft come first, best first, then the most heard', () => {
 })
 
 test('states say what to do', () => {
-  assert.match(describeState({ state: 'unavailable', reason: 'not_configured' }), /LOCALISE_OBSERVATION_SOCKET/)
+  assert.match(describeState({ state: 'unavailable', reason: 'off' }), /Turn it on in Settings/)
   assert.equal(describeState({ state: 'running' }), null)
   assert.equal(describeState(undefined), null)
-  assert.equal(describeReason('one_radar'), 'Direction from one radar only')
+  assert.equal(describeReason('one_radar'), 'Only one radar')
 })
 
 test('numbers keep to what they can support', () => {
   assert.equal(formatError(0.04), 'under 100 m')
   assert.equal(formatError(0.44), '400 m')
-  assert.equal(formatError(0.97), '1.0 km')
-  assert.equal(formatError(3.26), '3.3 km')
+  assert.equal(formatError(0.97), '0.5 nm')
+  assert.equal(formatError(3.26), '1.8 nm')
   assert.equal(formatError(null), '—')
-  assert.deepEqual([0.004, 0.043, 0.99, 0.997, 2.34, null].map(formatKnown), ['under 10 m', '40 m', '990 m', '1.0 km', '2.3 km', '—'])
+  assert.deepEqual([0.004, 0.043, 0.99, 0.997, 2.34, null].map(formatKnown), ['under 10 m', '40 m', '990 m', '0.5 nm', '1.3 nm', '—'])
   assert.equal(formatAge(12.4), '12 s')
   assert.equal(formatAge(130), '2 min')
   assert.equal(describeSources({ range_radars: 2, bearing_radars: 3 }), 'range from 2, bearing from 3')
@@ -38,8 +38,8 @@ test('numbers keep to what they can support', () => {
 test('a place says what it rests on', () => {
   const on = place => describeSources({ range_radars: 1, bearing_radars: 2, place })
   assert.equal(on({ basis: 'measured' }), 'range from 1, bearing from 2')
-  assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, its earlier track')
-  assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'carried on for 41 s, nothing new')
+  assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, previous track')
+  assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'projected for 41 s')
 })
 
 test('a trail is split where it is carried on, without gaps', () => {
@@ -74,8 +74,8 @@ test('squares are coloured only with enough checks, brighter for better', () => 
   assert.equal(stepColor('placed', figures(20, 0, null)), legend('placed')[4].color)
   assert.equal(stepColor('placed', figures(9, 9, 0.05)), null)
   assert.equal(formatShare(shareOf(figures(0, 0, null))), '—')
-  assert.equal(describeFigures(figures(20, 15, 0.25)), '15 of 20 checks placed, typical error 250 m, 2.0 km at 90 %')
-  assert.equal(describeFigures(figures(3, 0, null)), '0 of 3 checks placed')
+  assert.equal(describeFigures(figures(20, 15, 0.25)), '15 of 20 located, median error 250 m, 90% within 1.1 nm')
+  assert.equal(describeFigures(figures(3, 0, null)), '0 of 3 located')
 })
 
 test('motion', () => {

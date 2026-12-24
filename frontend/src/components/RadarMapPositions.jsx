@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import { createPollingStore } from '../hooks/pollingStore'
 import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
+import { fmtDateTime } from '../utils/format'
 import { radarLabel } from '../utils/radarList'
 import { radarSpread } from '../utils/radarEllipses'
 import styles from './RadarListPanel.module.css'
@@ -86,14 +87,14 @@ export function PositionControls({ method, setMethod, snapshot, shown, radars, s
       </label>
       <span>Display only · pins and timing unchanged</span>
       {method !== DEFAULT_METHOD && <>
-        {snapshot.failed ? <span role="status">Estimates unavailable · {snapshot.rows ? 'showing last download' : 'showing the default place'}</span>
+        {snapshot.failed ? <span role="status">Could not load estimates. Retrying.</span>
           : !snapshot.rows ? <span role="status">Loading estimates…</span>
-            : missing > 0 && <span>{missing} confirmed without estimates · recent fits only</span>}
+            : missing > 0 && <span>{missing} radars have recent fits only</span>}
         {shown && <button type="button" onClick={() => zoom([...mapPoints(shown, method, snapshot.rows),
           ...(shown.pin ? [[shown.pin.lat, shown.pin.lon]] : [])])}>Zoom to estimates</button>}
         {shown && <label><input type="checkbox" checked={showFits} onChange={e => setShowFits(e.target.checked)} /> Recent fits</label>}
         {row && <label><input type="checkbox" checked={trails} onChange={e => setTrails(e.target.checked)} /> Trails</label>}
-        {snapshot.history?.failed && <span role="status">Trail update failed</span>}
+        {snapshot.history?.failed && <span role="status">Could not load trails</span>}
         <div className={styles.methodKey}>
           {SERIES.filter(([key]) => compare || method === key).map(([key, label, color]) => {
             const point = shown && mapCentres(shown, snapshot.rows)[key]
@@ -105,7 +106,7 @@ export function PositionControls({ method, setMethod, snapshot, shown, radars, s
           })}
           <span>○ Pin</span>
           {shown ? <span>{radarLabel(shown)} · IID {shown.iid} · track {shown.id} · {row
-            ? `${row.n} recorded fits · ${new Date(row.ts * 1000).toLocaleString()}`
+            ? `${row.n.toLocaleString()} fits · ${fmtDateTime(row.ts)}`
             : 'recent fits only'}</span> : <span>Select a radar for details</span>}
         </div>
       </>}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import styles from './SkyView.module.css'
-import { EMERGENCY_SQUAWKS } from '../utils/squawks'
-import { useAircraftFilter } from '../hooks/useAircraftFilter'
+import { CATEGORIES, categoryOf } from '../utils/category'
+import { TRAFFIC_CHOICES, acasThreats, filters, passesChoice, searchMatcher } from '../utils/liveFilters'
 import { plausibleMotion } from '../utils/coverageReplay'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { elevDeg as elevation } from '../utils/skyGeometry'
@@ -10,15 +10,24 @@ import { useSkyData } from '../hooks/useSkyData'
 import SkyCursor from '../components/SkyCursor'
 import { SkyAnalysis } from '../components/SkyAnalysis'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
+import { TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
+import PlotList from '../components/PlotList'
+import { useWidth } from '../hooks/useWidth'
+import { useUrlState } from '../hooks/useUrlState'
+import { usePreferences } from '../hooks/usePreference'
+import { prepareCanvas } from '../utils/canvas'
+import { formatOperator } from '../utils/formatOperator'
 
-const CANVAS_SIZE      = 600
-const MARGIN           = 44    // pixels around the polar disc for labels
-const HOVER_RADIUS_PX  = 15   // max distance to register a hover/click
+// Both plots are drawn at the size they are shown, so labels keep their size on a phone.
+const MAX_POLAR        = 600
+const MARGIN           = 34   // pixels around the polar disc for labels
+// Max distance to register a hover or click; a finger is less exact.
+const HOVER_RADIUS_PX  = window.matchMedia('(pointer: coarse)').matches ? 26 : 15
 // Break a trail segment if consecutive points are more than this many seconds apart
 const MAX_TRAIL_GAP_S  = 20
 
-const HORIZON_W  = 900
-const HORIZON_H  = 380   // 340px plot area + 40px bottom label zone
+const MAX_HORIZON_W = 900
+const horizonHeight = width => Math.round(Math.min(380, Math.max(260, width * 0.42)))
 const HORIZON_ML = 38    // left margin for elevation labels
 const HORIZON_MB = 24    // bottom margin for compass labels
 
@@ -27,25 +36,13 @@ const HORIZON_MB = 24    // bottom margin for compass labels
 const SCALES = {
   linear: f => f,
   sqrt:   f => Math.sqrt(f),
-  log:    f => f <= 0 ? 0 : Math.log1p(f * Math.E) / Math.log1p(Math.E),
 }
 
-const SCALE_OPTIONS = [
-  { value: 'linear', label: 'Linear' },
-  { value: 'sqrt',   label: '√ Scale' },
-  { value: 'log',    label: 'Log Scale' },
-]
-
-const FILTERS = [
-  { value: 'all',         label: 'All' },
-  { value: 'military',    label: 'Military' },
-  { value: 'mlat',        label: 'MLAT' },
-  { value: 'interesting', label: 'Interesting' },
-  { value: 'emergency',   label: 'Emergency' },
-]
+// Recorded tracks say nothing of emergencies or advisories.
+const REPLAY_CHOICES = TRAFFIC_CHOICES.filter(key => key !== 'emergency' && key !== 'acas')
 
 const COLOR_MODES = [
-  { value: 'classification', label: 'Classification' },
+  { value: 'classification', label: 'Category' },
   { value: 'type_group',     label: 'Type' },
   { value: 'operator',       label: 'Operator' },
 ]
@@ -59,21 +56,15 @@ function acColor(ac, colorMode, operatorMap) {
   if (colorMode === 'operator') {
     return (ac.operator && operatorMap[ac.operator]) ? operatorMap[ac.operator] : TYPE_GROUP_OTHER_COLOR
   }
-  // classification (default)
-  if (ac.squawk && EMERGENCY_SQUAWKS[ac.squawk]) return '#f85149'
-  if (ac.military)    return '#bc8cff'
-  if (ac.mlat)        return '#388bfd'
-  if (ac.interesting) return '#d29922'
-  return '#3fb950'
+  return CATEGORIES[categoryOf(ac)].color
 }
 
 const LIMITS = [5, 10, 15, 30, 60, 90]
 const TRAIL_MINUTES = [0, 1, 5, 15, 30]
+const HIST_HOURS = [6, 12, 24, 48, 72]
+const LAYERS = ['density', 'median', 'dots']
 const SKY_PREFS = 'sky.display.v1'
 
-function readDisplay() {
-  try { return JSON.parse(localStorage.getItem(SKY_PREFS)) ?? {} } catch { return {} }
-}
 
 // Both plots use the filtered live aircraft for colour and classification.
 // The track payload only contains position samples and a subset of flags.
@@ -115,10 +106,15 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   // ── Canvas refs ─────────────────────────────────────────────────────
   const canvasRef         = useRef(null)
   const horizonCanvasRef  = useRef(null)
+  const [polarBox, polarWidth] = useWidth()
+  const [horizonBox, horizonWidth] = useWidth()
+  const CANVAS_SIZE = Math.min(MAX_POLAR, polarWidth)
+  const HORIZON_W = Math.min(MAX_HORIZON_W, horizonWidth)
+  const HORIZON_H = horizonHeight(HORIZON_W)
 
   // ── Track / hit data ────────────────────────────────────────────────
-  const [prefs] = useState(readDisplay)
-  const [trailMinutes, setTrailMinutes] = useState(TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30)
+  const [prefs, setPrefs] = usePreferences(SKY_PREFS)
+  const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
   const liveTracks = useLiveTracks(!replay && trailMinutes ? '' : null)
   const tracks = replay ? snapshot.tracks : liveTracks
   const hoverRef           = useRef(null)
@@ -128,25 +124,19 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
 
   // ── Component state ─────────────────────────────────────────────────
   const [hoverIcao, setHoverIcao] = useState(null)
-  const [query, setQuery] = useState('')
-  const { filter, setFilter, passesFilter } = useAircraftFilter('all')
-  const [colorMode,      setColorMode]      = useState(COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'classification')
-  const [typeGroup,      setTypeGroup]      = useState('all')
-  const [typeCode,       setTypeCode]       = useState('all')
-  const [maxElev,        setMaxElev]        = useState(LIMITS.includes(prefs.maxElev) ? prefs.maxElev : 30)
-  const [horizonScale,   setHorizonScale]   = useState(SCALE_OPTIONS.some(m => m.value === prefs.horizonScale) ? prefs.horizonScale : 'sqrt')
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SKY_PREFS, JSON.stringify({ colorMode, maxElev, horizonScale, trailMinutes }))
-    } catch { /* Storage may be disabled. */ }
-  }, [colorMode, maxElev, horizonScale, trailMinutes])
+  const [query, setQuery] = useUrlState('q', '')
+  const [filter, setFilter] = useUrlState('filter', 'all', TRAFFIC_CHOICES)
+  const colorMode = COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'classification'
+  const [typeGroup, setTypeGroup] = useUrlState('group', 'all')
+  const [typeCode, setTypeCode] = useUrlState('type', 'all')
+  const maxElev = LIMITS.includes(prefs.maxElev) ? prefs.maxElev : 30
+  const horizonScale = prefs.horizonScale === 'linear' ? 'linear' : 'sqrt'
 
   const [showTerrain, setShowTerrain] = useState(true)
-  const [histMode, setHistMode] = useState(false)
-  const [histHours, setHistHours] = useState(24)
-  const [mode, setMode] = useState('density')
-  const [relative, setRelative] = useState(false)
+  const [histMode, setHistMode] = useUrlState('history', false)
+  const [histHours, setHistHours] = useUrlState('hours', 24, HIST_HOURS)
+  const [mode, setMode] = useUrlState('layer', 'density', LAYERS)
+  const [relative, setRelative] = useUrlState('relative', false)
   const terrain = useSkyData('/api/terrain/ranges')
   const terrainRanges = showTerrain ? terrain.data : null
   const history = useSkyData(histMode ? '/api/history/skyview/points?hours=' + histHours : null, true)
@@ -155,20 +145,20 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   const elevDeg = useCallback((alt, range) => elevation(alt, range, receiverAlt), [receiverAlt])
   const analysis = useMemo(() => histData && analyzeSky(histData.points, receiverAlt), [histData, receiverAlt])
   const limits = relative && mode !== 'density' && analysis?.relative ? analysis.relative : SIGNAL_LIMITS
-  const historyLayer = useMemo(() => historyBitmap(analysis, mode, limits,
+  const historyLayer = useMemo(() => HORIZON_W > HORIZON_ML && historyBitmap(analysis, mode, limits,
     HORIZON_W - HORIZON_ML, HORIZON_H - HORIZON_MB, maxElev, SCALES[horizonScale]),
-  [analysis, mode, limits, maxElev, horizonScale])
+  [analysis, mode, limits, maxElev, horizonScale, HORIZON_W, HORIZON_H])
 
   // ── Filtered aircraft & operator colour map ──────────────────────────
   const baseAircraft = snapshot?.aircraft ?? []
   const aircraft = useMemo(() => {
-    const term = query.trim().toLowerCase()
+    const found = searchMatcher(query)
+    const threats = acasThreats(baseAircraft)
     return baseAircraft.filter(ac =>
-      passesFilter(ac) &&
+      passesChoice(ac, filter, threats) &&
       (typeGroup === 'all' || getTypeGroup(ac.type_code, ac.type_category)?.value === typeGroup) &&
       (typeCode === 'all' || ac.type_code === typeCode) &&
-      (!term || [ac.icao, ac.callsign, ac.registration, ac.operator, ac.type_code]
-        .some(value => value?.toLowerCase().includes(term))))
+      found(ac))
   }, [snapshot, filter, typeGroup, typeCode, query])
   const hoveredAc = aircraft.find(ac => ac.icao === hoverIcao)
 
@@ -222,8 +212,8 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   // ── Polar canvas draw ────────────────────────────────────────────────
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
+    if (!canvas || CANVAS_SIZE <= 2 * MARGIN) return
+    const ctx = prepareCanvas(canvas, CANVAS_SIZE, CANVAS_SIZE)
 
     const cx = CANVAS_SIZE / 2
     const cy = CANVAS_SIZE / 2
@@ -242,7 +232,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.stroke()
       if (elev > 0) {
         ctx.fillStyle    = '#8795a6'
-        ctx.font         = '10px monospace'
+        ctx.font         = '12px monospace'
         ctx.textAlign    = 'left'
         ctx.textBaseline = 'top'
         ctx.fillText(`${elev}°`, cx + 4, cy - r + 2)
@@ -268,9 +258,9 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.strokeStyle = cardinal ? '#30363d' : '#1c2128'
       ctx.lineWidth   = 1
       ctx.stroke()
-      const lr = R + 22
-      ctx.fillStyle    = cardinal ? '#8b949e' : '#484f58'
-      ctx.font         = cardinal ? 'bold 12px monospace' : '10px monospace'
+      const lr = R + 18
+      ctx.fillStyle    = cardinal ? TEXT_SOFT : TEXT_MUTED
+      ctx.font         = cardinal ? 'bold 12px monospace' : '12px monospace'
       ctx.textAlign    = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(label, cx + Math.cos(rad) * lr, cy + Math.sin(rad) * lr)
@@ -289,13 +279,13 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
     }
 
     drawAircraft(ctx, toXY, false, hoverRef, hitboxesRef)
-  }, [aircraft, colorMode, elevDeg, tracks, trailMinutes, hoverIcao, selectedIcao])
+  }, [aircraft, colorMode, elevDeg, tracks, trailMinutes, hoverIcao, selectedIcao, CANVAS_SIZE])
 
   // ── Horizon canvas draw ──────────────────────────────────────────────
   useEffect(() => {
     const canvas = horizonCanvasRef.current
-    if (!canvas) return
-    const ctx = canvas.getContext('2d')
+    if (!canvas || HORIZON_W <= HORIZON_ML) return
+    const ctx = prepareCanvas(canvas, HORIZON_W, HORIZON_H)
 
     const plotW   = HORIZON_W - HORIZON_ML
     const plotH   = HORIZON_H - HORIZON_MB
@@ -372,7 +362,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.lineWidth   = e === 0 ? 1.5 : 1
       ctx.stroke()
       ctx.fillStyle    = '#8795a6'
-      ctx.font         = '10px monospace'
+      ctx.font         = '12px monospace'
       ctx.textAlign    = 'right'
       ctx.textBaseline = 'middle'
       ctx.fillText(`${e}°`, HORIZON_ML - 4, Math.max(6, y))
@@ -400,35 +390,30 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.lineWidth   = 1
       ctx.stroke()
       ctx.setLineDash([])
-      ctx.fillStyle    = cardinal ? '#8b949e' : '#484f58'
-      ctx.font         = cardinal ? 'bold 11px monospace' : '10px monospace'
+      ctx.fillStyle    = cardinal ? TEXT_SOFT : TEXT_MUTED
+      ctx.font         = cardinal ? 'bold 12px monospace' : '12px monospace'
       ctx.textAlign    = 'center'
       ctx.textBaseline = 'top'
       ctx.fillText(label, x, plotH + 4)
     })
     // N label also at right edge (360°)
     ctx.fillStyle    = '#8b949e'
-    ctx.font         = 'bold 11px monospace'
+    ctx.font         = 'bold 12px monospace'
     ctx.textAlign    = 'center'
     ctx.textBaseline = 'top'
     ctx.fillText('N', HORIZON_ML + plotW - 5, plotH + 4)
     ctx.textBaseline = 'alphabetic'
 
-    if (historyLayer) ctx.drawImage(historyLayer, HORIZON_ML, 0)
+    if (historyLayer) ctx.drawImage(historyLayer, HORIZON_ML, 0, plotW, plotH)
 
     drawAircraft(ctx, toHXY, true, horizonHoverRef, horizonHitboxesRef)
-  }, [aircraft, maxElev, horizonScale, colorMode, terrainRanges, historyLayer, elevDeg, tracks, trailMinutes, hoverIcao, selectedIcao])
+  }, [aircraft, maxElev, horizonScale, colorMode, terrainRanges, historyLayer, elevDeg, tracks, trailMinutes, hoverIcao, selectedIcao, HORIZON_W, HORIZON_H])
 
   // ── Pointer helpers ──────────────────────────────────────────────────
   const canvasCoords = (e, canvasEl) => {
     if (!canvasEl) return null
     const rect   = canvasEl.getBoundingClientRect()
-    const w      = canvasEl.width
-    const h      = canvasEl.height
-    return {
-      x: (e.clientX - rect.left) * (w / rect.width),
-      y: (e.clientY - rect.top)  * (h / rect.height),
-    }
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top }
   }
 
   const handleMouseMove = useCallback((e) => {
@@ -470,14 +455,11 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   }, [onSelectIcao])
 
   // Tooltip renderer (shared between both canvases)
-  const renderTooltip = (hRef, canvasEl, canvasW, canvasH) => {
+  const renderTooltip = (hRef, canvasEl) => {
     if (!hoveredAc || !hRef.current || !canvasEl) return null
     const rect   = canvasEl.getBoundingClientRect()
-    const scaleX = rect.width  / canvasW
-    const scaleY = rect.height / canvasH
     const elev   = elevDeg(hoveredAc.altitude, hoveredAc.range_nm)
-    const x = hRef.current.x * scaleX
-    const y = hRef.current.y * scaleY
+    const { x, y } = hRef.current
     return (
       <div
         className={styles.tooltip}
@@ -495,162 +477,155 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
         {hoveredAc.altitude  != null && <div>{hoveredAc.altitude.toLocaleString()} ft</div>}
         {hoveredAc.range_nm  != null && <div>{hoveredAc.range_nm} nm</div>}
         <div>Bearing {hoveredAc.bearing_deg?.toFixed(1)}°</div>
-        {elev                != null && <div>Elev {elev.toFixed(1)}°</div>}
+        {elev                != null && <div>Elevation {elev.toFixed(1)}°</div>}
         {hoveredAc.type_desc && <div className={styles.tooltipMeta}>{hoveredAc.type_desc}</div>}
-        <div className={styles.tooltipHint}>{replay ? 'click to highlight' : 'click to open'}</div>
+        {hoveredAc.operator  && <div className={styles.tooltipMeta}>{formatOperator(hoveredAc.operator)}</div>}
       </div>
     )
   }
 
-  const elevations = aircraft.filter(ac => ac.bearing_deg != null)
-    .map(ac => elevDeg(ac.altitude, ac.range_nm)).filter(e => e != null)
-  const below = elevations.filter(e => e < 0).length
-  const visible = elevations.length - below
-  const clipped = elevations.filter(e => e > maxElev).length
+  const high = aircraft.filter(ac => ac.bearing_deg != null)
+    .map(ac => ({ ac, elev: elevDeg(ac.altitude, ac.range_nm) })).filter(({ elev }) => elev != null && elev >= 0)
+  const listed = high.sort((a, b) => b.elev - a.elev)
+    .map(({ ac, elev }) => ({ id: ac.icao, text: ac.callsign || ac.icao, pressed: ac.icao === selectedIcao,
+      detail: `${ac.bearing_deg.toFixed(0)}° · ${elev.toFixed(0)}° up · ${ac.range_nm} nm` }))
+  const visible = listed.length
+  const clipped = high.filter(({ elev }) => elev > maxElev).length
 
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <h2 className={styles.title}>Sky View</h2>
+        <h1 className={styles.title}>Sky</h1>
         <p className={styles.subtitle}>
-          {visible} {replay ? 'recorded' : 'live'} aircraft plotted · {visible - clipped} within horizon scale
-          {clipped > 0 && ` · ${clipped} above ${maxElev}°`}
-          {below > 0 && ` · ${below} below 0°`}
+          {visible} aircraft{clipped > 0 && ` · ${clipped} above ${maxElev}° not shown on the horizon plot`}
         </p>
-        <p className={styles.subtitle}>Geometric elevation · receiver {Math.round(receiverAlt)} ft
-          {terrain.receiverAlt == null && histData?.receiver_alt_ft == null && ' assumed'} · no refraction</p>
+        {!terrain.loading && terrain.receiverAlt == null && histData?.receiver_alt_ft == null &&
+          <p className={styles.subtitle}>Receiver altitude not set. Elevation angles are approximate.</p>}
       </div>
 
       {/* Filter bar */}
       <div className={styles.filterBar}>
         <div className={styles.filterRow}>
-          <input className={styles.select} type="search" aria-label={replay ? 'Search replay' : 'Search live aircraft'}
-            placeholder={replay ? 'Search replay' : 'Search live aircraft'} value={query} onChange={e => setQuery(e.target.value)} />
-          <select className={styles.select} value={trailMinutes} aria-label="Trail duration"
-            onChange={e => setTrailMinutes(Number(e.target.value))}>
-            {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails · ${n}m` : 'Trails off'}</option>)}
+          <input type="search" aria-label="Search aircraft"
+            placeholder="Search aircraft" value={query} onChange={e => setQuery(e.target.value)} />
+          <select value={trailMinutes} aria-label="Trail duration"
+            onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
+            {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails ${n} min` : 'No trails'}</option>)}
           </select>
-          {onReplay && <button className={styles.btn} onClick={onReplay}>Replay 30m</button>}
+          {onReplay && <button onClick={onReplay}>Replay last 30 min</button>}
           {COLOR_MODES.map(m => (
             <button
               key={m.value} aria-pressed={colorMode === m.value}
-              className={colorMode === m.value ? styles.btnActive : styles.btn}
-              onClick={() => setColorMode(m.value)}
+              onClick={() => setPrefs({ colorMode: m.value })}
             >{m.label}</button>
           ))}
         </div>
         <div className={styles.filterRow}>
-          {FILTERS.filter(f => !replay || f.value !== 'emergency').map(f => (
-            <button
-              key={f.value} aria-pressed={filter === f.value}
-              className={filter === f.value ? styles.btnActive : styles.btn}
-              onClick={() => setFilter(f.value)}
-            >{f.label}</button>
+          {(replay ? REPLAY_CHOICES : TRAFFIC_CHOICES).map(key => (
+            <button key={key} aria-pressed={filter === key}
+              onClick={() => setFilter(key)}>{key === 'all' ? 'All' : filters[key][0]}</button>
           ))}
-          <select className={styles.select} aria-label="Aircraft group" value={typeGroup} onChange={e => { setTypeGroup(e.target.value); setTypeCode('all') }}>
+          <select aria-label="Aircraft group" value={typeGroup} onChange={e => { setTypeGroup(e.target.value); setTypeCode('all') }}>
             <option value="all">All types</option>
             {TYPE_GROUPS.map(g => <option key={g.value} value={g.value}>{g.label}</option>)}
           </select>
-          <select className={styles.select} aria-label="Aircraft type" value={typeCode} onChange={e => setTypeCode(e.target.value)}>
-            <option value="all">All codes</option>
+          <select aria-label="Aircraft type" value={typeCode} onChange={e => setTypeCode(e.target.value)}>
+            <option value="all">All type codes</option>
             {typeCode !== 'all' && !visibleTypeCodes.includes(typeCode) && (
-              <option value={typeCode}>{typeCode} · absent</option>
+              <option value={typeCode}>{typeCode} (none now)</option>
             )}
             {visibleTypeCodes.map(tc => <option key={tc} value={tc}>{tc}</option>)}
           </select>
         </div>
+        {!aircraft.length && baseAircraft.length > 0 && <div className={styles.filterRow} role="status">
+          <span>No aircraft match these filters. <button data-kind="text"
+            onClick={() => { setQuery(''); setFilter('all'); setTypeGroup('all'); setTypeCode('all') }}>Clear filters</button></span>
+        </div>}
       </div>
 
       <div className={styles.plots}>
         {/* Polar canvas */}
+        <div className={styles.polarBox} ref={polarBox}>
         <div className={styles.canvasWrap}>
           <canvas
             ref={canvasRef}
-            width={CANVAS_SIZE}
-            height={CANVAS_SIZE}
+            role="img" aria-label="Aircraft by direction and elevation, seen from the receiver"
+            style={{ width: CANVAS_SIZE, height: CANVAS_SIZE }}
             className={styles.canvas}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}
             onClick={handleClick}
           />
-          {renderTooltip(hoverRef, canvasRef.current, CANVAS_SIZE, CANVAS_SIZE)}
+          {renderTooltip(hoverRef, canvasRef.current)}
+        </div>
         </div>
 
         {/* Horizon canvas */}
-        <div className={styles.horizonSection}>
+        <div className={styles.horizonSection} ref={horizonBox}>
           <div className={styles.horizonHeader}>
-            <span className={styles.subtitle}>
-              Azimuth (compass) × Elevation — N at both edges, S at centre
-              {terrainRanges && <> · terrain (25/50/75/100 nm)</>}
-            </span>
-            <div className={styles.filterRow}>
-              {SCALE_OPTIONS.map(s => (
-                <button
-                  key={s.value} aria-pressed={horizonScale === s.value}
-                  className={horizonScale === s.value ? styles.btnActive : styles.btnSmall}
-                  onClick={() => setHorizonScale(s.value)}
-                >{s.label}</button>
-              ))}
-            </div>
-            <select className={styles.select} value={maxElev} aria-label="Maximum elevation"
-              onChange={e => setMaxElev(Number(e.target.value))}>
+            <button aria-pressed={horizonScale === 'sqrt'}
+              onClick={() => setPrefs({ horizonScale: horizonScale === 'sqrt' ? 'linear' : 'sqrt' })}>Expand low angles</button>
+            <select value={maxElev} aria-label="Maximum elevation"
+              onChange={e => setPrefs({ maxElev: Number(e.target.value) })}>
               {LIMITS.map(limit => <option key={limit} value={limit}>0–{limit}°</option>)}
             </select>
-            {terrain.data && <button className={showTerrain ? styles.btnActive : styles.btnSmall}
+            {terrain.data && <button
               aria-pressed={showTerrain} onClick={() => setShowTerrain(v => !v)}>Terrain</button>}
-            {terrain.error && <button className={styles.btnSmall} onClick={terrain.retry}>{terrain.error} · Retry terrain</button>}
+            {terrain.error && !/disabled/.test(terrain.error) && (/not configured/.test(terrain.error)
+              ? <span>Receiver location not set.</span>
+              : <span role="alert">Could not load terrain. <button onClick={terrain.retry}>Retry</button></span>)}
             {terrain.loading && <span>Loading terrain…</span>}
             {!replay && <button aria-pressed={histMode}
-              className={histMode ? styles.btnActive : styles.btnSmall}
               onClick={() => setHistMode(v => !v)}
-            >{histMode ? 'History on' : 'History'}</button>}
+            >History</button>}
             {histMode && (
               <div className={styles.filterRow}>
-                <select className={styles.select} aria-label="History duration" value={histHours} onChange={e => setHistHours(Number(e.target.value))}>
-                  {[6, 12, 24, 48, 72].map(h => <option key={h} value={h}>{h}h</option>)}
+                <select aria-label="History duration" value={histHours} onChange={e => setHistHours(Number(e.target.value))}>
+                  {HIST_HOURS.map(h => <option key={h} value={h}>{h}h</option>)}
                 </select>
-                <select className={styles.select} aria-label="History layer" value={mode} onChange={e => setMode(e.target.value)}>
-                  <option value="density">Sample density</option>
-                  <option value="median">Median signal</option>
-                  <option value="dots">Signal dots</option>
+                <select aria-label="History layer" value={mode} onChange={e => setMode(e.target.value)}>
+                  <option value="density">Traffic density</option>
+                  <option value="median">Typical signal</option>
+                  <option value="dots">Signal, each position</option>
                 </select>
-                {mode !== 'density' && <select className={styles.select} aria-label="Signal scale"
+                {mode !== 'density' && <select aria-label="Signal scale"
                   value={relative ? 'relative' : 'fixed'} onChange={e => setRelative(e.target.value === 'relative')}>
-                  <option value="fixed">Fixed dBFS</option>
-                  <option value="relative">Relative · P5–P95</option>
+                  <option value="fixed">Fixed scale</option>
+                  <option value="relative">Fit to data</option>
                 </select>}
               </div>
             )}
             {history.loading && <span role="status">Loading history…</span>}
-            {history.error && <button className={styles.btn} onClick={history.retry}>History unavailable · Retry</button>}
-            {histData && <span className={styles.subtitle}>All traffic · live filters excluded
-              {relative && mode !== 'density' && !analysis.relative && ' · fixed scale (insufficient variation)'}</span>}
+            {history.error && <span role="alert">Could not load history. <button onClick={history.retry}>Retry</button></span>}
+            {histData && <span className={styles.subtitle}>Filters do not apply to history.</span>}
           </div>
           <div className={styles.canvasWrap}>
             <canvas
               ref={horizonCanvasRef}
-              width={HORIZON_W}
-              height={HORIZON_H}
+              role="img" aria-label="Aircraft along the horizon, by direction and elevation"
+              style={{ width: HORIZON_W, height: HORIZON_H }}
               className={styles.horizonCanvas}
               onMouseMove={handleHorizonMouseMove}
               onMouseLeave={handleHorizonMouseLeave}
               onClick={handleHorizonClick}
             />
-            {renderTooltip(horizonHoverRef, horizonCanvasRef.current, HORIZON_W, HORIZON_H)}
+            {renderTooltip(horizonHoverRef, horizonCanvasRef.current)}
           </div>
           {analysis && <SkyCursor canvas={horizonCanvasRef} analysis={analysis} terrain={terrainRanges}
             left={HORIZON_ML} bottom={HORIZON_MB} maxElev={maxElev} scale={horizonScale} />}
         </div>
       </div>
 
+      <div className={styles.listed}>
+        <PlotList label="Aircraft in the plots" onSelect={onSelectIcao} items={listed} />
+      </div>
+
       {/* Legend — dynamic by colour mode */}
       {colorMode === 'classification' && (
         <div className={styles.legend}>
-          <span className={styles.legendItem} style={{ color: '#f85149' }}>● Emergency</span>
-          <span className={styles.legendItem} style={{ color: '#bc8cff' }}>● Military</span>
-          <span className={styles.legendItem} style={{ color: '#388bfd' }}>● MLAT</span>
-          <span className={styles.legendItem} style={{ color: '#d29922' }}>● Interesting</span>
-          <span className={styles.legendItem} style={{ color: '#3fb950' }}>● ADS-B</span>
+          {Object.entries(CATEGORIES).filter(([key]) => !replay || (key !== 'emergency' && key !== 'acas')).map(([key, { label, color }]) => (
+            <span key={key} className={styles.legendItem} style={{ color }}>● {label}</span>
+          ))}
         </div>
       )}
       {colorMode === 'type_group' && (
@@ -664,7 +639,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       {colorMode === 'operator' && topOperators.length > 0 && (
         <div className={styles.legend}>
           {topOperators.map(op => (
-            <span key={op.name} className={styles.legendItem} style={{ color: op.color }}>● {op.name}</span>
+            <span key={op.name} className={styles.legendItem} style={{ color: op.color }}>● {formatOperator(op.name)}</span>
           ))}
           <span className={styles.legendItem} style={{ color: TYPE_GROUP_OTHER_COLOR }}>● Other</span>
         </div>

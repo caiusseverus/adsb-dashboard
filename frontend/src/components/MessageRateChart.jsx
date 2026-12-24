@@ -5,13 +5,13 @@ import {
 import { buildWindow, formatMinute, signed, summarize } from '../utils/liveAnalytics'
 import styles from './MessageRateChart.module.css'
 
-const periods = [[15, '15 min'], [60, '1 h'], [360, '6 h'], [1440, '24 h']]
+const periods = [[15, '15 min'], [60, '1h'], [360, '6h'], [1440, '24h']]
 const series = {
-  mean: ['Mean msg/s', '#67b1ff'],
-  band: ['Min–max msg/s', '#88bff7'],
+  mean: ['Average msg/s', '#67b1ff'],
+  band: ['Range', '#88bff7'],
   ac: ['Aircraft', '#56d785'],
   military: ['Military', '#cd9bff'],
-  yesterday: ['Yesterday msg/s', '#f5ba61'],
+  yesterday: ['Yesterday', '#f5ba61'],
 }
 
 function CustomTooltip({ active, payload, label }) {
@@ -74,13 +74,11 @@ function MessageRateChart({ data }) {
         {periods.map(([length, label]) => (
           <button key={length} aria-pressed={length === minutes} onClick={() => setMinutes(length)}>{label}</button>
         ))}
-        <span>All feeds · Completed minutes · UTC</span>
+        <span>UTC</span>
       </div>
       <div className={styles.summary}>
         <span>Average <b>{stats.mean?.toFixed(1) ?? '—'} msg/s</b></span>
         <span>Peak <b>{stats.peak ?? '—'} msg/s</b></span>
-        <span>Recorded <b>{stats.count}/{minutes} min</b></span>
-        {stats.last != null && <span>Latest minute <b>{formatMinute(stats.last)} UTC</b></span>}
       </div>
       <div className={styles.controls} role="group" aria-label="Chart series">
         {Object.entries(series).map(([key, [label, color]]) => {
@@ -96,7 +94,7 @@ function MessageRateChart({ data }) {
       </div>
       {hasSamples ? (
         <>
-          <div className={styles.axes}><span>{showRate && 'Messages / second'}</span><span>{showAircraft && 'Aircraft'}</span></div>
+          <div className={styles.axes}><span>{showRate && 'Messages/s'}</span><span>{showAircraft && 'Aircraft'}</span></div>
           <ResponsiveContainer width="100%" height={210}>
             <ComposedChart data={rows} margin={{ left: 0, right: 0, top: 8, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#303b48" vertical={false} />
@@ -122,20 +120,20 @@ function MessageRateChart({ data }) {
             </ComposedChart>
           </ResponsiveContainer>
         </>
-      ) : !loading && <p>No samples for the selected series.</p>}
-      {loading ? <p role="status">Loading recorded minutes…</p> : result.error ? (
-        <p role="status">History unavailable. Showing available live samples. <button onClick={() => {
+      ) : !loading && <p>No data for this period.</p>}
+      {loading ? <p role="status">Loading…</p> : result.error ? (
+        <p role="status">Could not load history. Showing live data only. <button onClick={() => {
           setResult(null)
           setRetry(n => n + 1)
         }}>Retry</button></p>
       ) : stats.paired ? (
         <div className={styles.summary}>
-          <b>Compared with yesterday · {stats.paired} matched UTC minutes</b>
+          <b>Compared with yesterday</b>
           <span>{comparison(stats.rate, stats.priorRate, 'msg/s')}</span>
           <span>{comparison(stats.aircraft, stats.priorAircraft, 'aircraft')}</span>
         </div>
-      ) : <p>No matching minutes from yesterday.</p>}
-      {!loading && stats.count < minutes && <p>{minutes - stats.count} missing minutes. Gaps are excluded from averages.</p>}
+      ) : <p>No data from yesterday.</p>}
+      {!loading && stats.count < minutes && <p>{minutes - stats.count} {minutes - stats.count === 1 ? 'minute' : 'minutes'} missing.</p>}
     </div>
   )
 }

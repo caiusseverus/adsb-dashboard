@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describeEventLosses, describeRadarOff } from './radarEventLosses.js'
+import { describeEventLosses, describeRadarOff, stillLosing } from './radarEventLosses.js'
 
 const none = {
   radar_events_total: 0, decoder_queue_messages: 0, radar_queue_events: 0,
@@ -14,11 +14,19 @@ test('shows nothing without losses or without a report', () => {
   assert.equal(describeEventLosses({ ...none, radar_queue_events: null }), null)
 })
 
-test('totals radar events and lists only the stages that lost data', () => {
+test('lists only the stages that lost data', () => {
   assert.deepEqual(describeEventLosses({ ...none, radar_events_total: 14278, radar_queue_events: 14275, client_write_events: 3 }), {
-    title: '14,278 radar events lost since the last restart',
-    detail: '14,275 in the backend radar queue · 3 while being sent to the worker',
+    title: 'Radar data is being lost: the system is overloaded',
+    detail: '14,275 in the radar queue · 3 while being sent to the radar service',
   })
+})
+
+test('a loss counts as going on only while its figures grow', () => {
+  const lost = { ...none, radar_queue_events: 10 }
+  assert.equal(stillLosing(null, lost), false, 'the first report may be of a loss long past')
+  assert.equal(stillLosing(lost, lost), false)
+  assert.equal(stillLosing(lost, { ...lost, radar_queue_events: 11 }), true)
+  assert.equal(stillLosing(lost, none), false, 'the server restarted')
 })
 
 test('the radar page polls status once, above the per-IID workspace', () => {
@@ -26,8 +34,8 @@ test('the radar page polls status once, above the per-IID workspace', () => {
   assert.equal(page.match(/\/api\/status`/g).length, 1)
   const root = page.slice(page.indexOf('export default function RadarPage('))
   assert.match(root, /useRadarStatus\(\)/)
-  assert.match(root, /<EventLossNotice losses=\{eventLosses\} \/>/)
-  assert.match(root, /receiverPosition=\{receiverPosition\}/)
+  assert.match(root, /<EventLossNotice losses=\{eventLosses\} debug=\{debugMode\} \/>/)
+  assert.match(root, /receiver=\{receiverPosition\}/)
 })
 
 test('says why radar is off, and nothing while it is on', () => {
@@ -36,5 +44,6 @@ test('says why radar is off, and nothing while it is on', () => {
   assert.equal(describeRadarOff({}), null, 'an older backend reports no availability')
   const off = describeRadarOff({ available: false, unavailable_reason: 'radar-core binary not found; next restart in 80 s' })
   assert.equal(off.title, 'Radar is off')
-  assert.match(off.detail, /^radar-core binary not found; next restart in 80 s\. The rest of the dashboard carries on/)
+  assert.equal(off.detail, 'Radar-core binary not found; next restart in 80 s.')
+  assert.match(describeRadarOff({ available: false }).detail, /not running\. It restarts by itself\.$/)
 })

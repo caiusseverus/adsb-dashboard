@@ -107,6 +107,9 @@ def replay(args):
             us, icao, lat, lon, h = feed[fed]
             core.add_position(icao, us, lat, lon, h)
             fed += 1
+        began = time.perf_counter()
+        core.learn()
+        spent += time.perf_counter() - began
         for icao in sorted(a for a, us in last_heard.items() if at - LAG_US - STEP_US <= us):
             began = time.perf_counter()
             fix = core.locate(icao, height_at(height.get(icao), at - LAG_US), not args.bearings, not args.no_hints,

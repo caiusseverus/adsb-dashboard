@@ -142,20 +142,7 @@ export function buildTerrainMesh(data, s, curveMode = false, k = 5) {
   const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.FrontSide,
-    wireframe: false,
   })
 
-  const mesh = new THREE.Mesh(geo, mat)
-
-  // Depth-only companion: writes depth buffer without writing colour.
-  // Ensures terrain occludes aircraft/grid even in wireframe mode (where the
-  // colour mesh leaves gaps between wires that don't write depth).
-  const depthMesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-    colorWrite: false,
-    depthWrite: true,
-    side: THREE.FrontSide,
-  }))
-  mesh.add(depthMesh)  // child of colour mesh — moves with it, no extra geometry memory
-
-  return mesh
+  return new THREE.Mesh(geo, mat)
 }

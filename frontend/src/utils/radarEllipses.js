@@ -60,9 +60,8 @@ export function shiftEllipse(ellipse, east, north) {
 export function spreadTooltipLines(radar, spread, from = null) {
   const name = radar.pin?.note ? ` · ${radar.pin.note}` : ''
   const lines = [`Radar ${radarLabel(radar)}${name}`]
-  if (from) lines.push(from.text)
-  if (spread.ellipse) lines.push(describeEllipse(spread.ellipse))
-  if (spread.pin) lines.push(spread.pin.text)
+  if (from) lines.push(`${from.short} of the receiver`)
+  if (spread.pin && !spread.pin.inside) lines.push('Pin outside the uncertainty area')
   return lines
 }
 
@@ -93,15 +92,15 @@ function radarFolder(radar, spread, generated) {
   const title = radar.pin?.note ? `${label} · ${radar.pin.note}` : label
   const parts = []
   if (spread.ellipse) {
-    const about = `${describeEllipse(spread.ellipse)}. Where about 9 in 10 of the recent fits land, not a confidence region.`
+    const about = `${describeEllipse(spread.ellipse)}. Area holding about 9 in 10 recent estimates.`
     parts.push(
-      `<Placemark><name>${xml(`${label} fit spread`)}</name><description>${xml(spread.pin ? `${about} ${spread.pin.text}.` : about)}</description>`
+      `<Placemark><name>${xml(`${label} uncertainty area`)}</name><description>${xml(spread.pin ? `${about} ${spread.pin.text}.` : about)}</description>`
       + `<styleUrl>#${spread.pin && !spread.pin.inside ? 'spreadOutside' : 'spread'}</styleUrl>`
       + `<Polygon><outerBoundaryIs><LinearRing><coordinates>${spread.outline.map(coord).join(' ')}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>`,
     )
   }
-  parts.push(point(`${label} fitted place`, 'place', { lat: radar.lat, lon: radar.lon },
-    `Median of the recent fits, ${radar.period_s?.toFixed(4) ?? '?'} s${spread.noSpread ? `. ${spread.noSpread}.` : ''}`))
+  parts.push(point(`${label} estimated location`, 'place', { lat: radar.lat, lon: radar.lon },
+    `Estimated location, ${radar.period_s?.toFixed(2) ?? '?'} s per turn.`))
   if (radar.pin) parts.push(point(`${label} pin`, 'pin', radar.pin, radar.pin.note ?? ''))
   if (spread.fits.length) {
     parts.push(`<Folder><name>Fits</name><visibility>0</visibility>${spread.fits.map((fit, i) => point('', 'fit', fit, `${label} fit ${i + 1} of ${spread.fits.length}`)).join('')}</Folder>`)
@@ -123,14 +122,14 @@ export function radarsKml(radars, generated = new Date().toISOString()) {
   const style = (id, body) => `<Style id="${id}">${body}</Style>`
   return '<?xml version="1.0" encoding="UTF-8"?>\n'
     + '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
-    + `<name>${xml(`Radars, fit spreads ${generated.slice(0, 16).replace('T', ' ')}`)}</name>`
+    + `<name>${xml(`Radars ${generated.slice(0, 16).replace('T', ' ')} UTC`)}</name>`
     + style('spread', '<LineStyle><color>ffff8cbc</color><width>2</width></LineStyle><PolyStyle><color>1aff8cbc</color></PolyStyle>')
     + style('spreadOutside', '<LineStyle><color>ff2299d2</color><width>3</width></LineStyle><PolyStyle><color>1a2299d2</color></PolyStyle>')
     + style('place', '<IconStyle><color>ff3e88f0</color><scale>0.8</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle>')
     + style('pin', '<IconStyle><color>ffffffff</color><Icon><href>http://maps.google.com/mapfiles/kml/pushpin/wht-pushpin.png</href></Icon></IconStyle>')
     + style('fit', '<IconStyle><color>ffff8cbc</color><scale>0.4</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/shaded_dot.png</href></Icon></IconStyle><LabelStyle><scale>0</scale></LabelStyle>')
-    + group('Pin outside the fit spread', outside, true)
+    + group('Check pin', outside, true)
     + group('Radars', rows.filter(row => row.spread.ellipse && !outside.includes(row)))
-    + group('No spread ellipse', rows.filter(row => !row.spread.ellipse))
+    + group('Too few fits', rows.filter(row => !row.spread.ellipse))
     + '</Document></kml>\n'
 }

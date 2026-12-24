@@ -1,5 +1,6 @@
 """Durable shadow series. Fit sequence is authoritative even for equal timestamps."""
 
+import heapq
 import json
 import logging
 import math
@@ -8,12 +9,14 @@ import time
 
 from .fit_estimators import estimate
 from .hourly_medians import HourlyMedians
-from .info_centre import RULE, InfoCentre
+from .info_centre import EVIDENCE_FIELDS, RULE, InfoCentre
 from .quality_kalman import BLOCK_SECONDS, LOOKBACK, QualityHistory, quality_estimate
 from .geo import _haversine_nm_simple
 
 log = logging.getLogger(__name__)
 _MAX_POINTS = 3000
+WHOLE_DAYS = 90
+_WHOLE_FITS = 101   # of each series, however old: what the filters look back over
 
 
 # What the next fit's filters start from, and the rule its infoWeighted places follow. Only a series'
@@ -43,6 +46,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     if not any(row[1] == "evidence" for row in conn.execute("PRAGMA table_info(radar_fit_comparison)")):
         # Older prefixes have no recoverable native support. Do not infer it from fit timestamps.
         conn.execute("ALTER TABLE radar_fit_comparison ADD COLUMN evidence TEXT")
+    # Fits past WHOLE_DAYS that the charts no longer show. The averages still count every one.
+    conn.execute(f"""CREATE TABLE IF NOT EXISTS radar_fit_old (
+        track_id INTEGER NOT NULL, model INTEGER NOT NULL, seq INTEGER NOT NULL,
+        ts REAL NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, {", ".join(EVIDENCE_FIELDS)},
+        PRIMARY KEY (track_id, model, seq)) WITHOUT ROWID""")
     _ensure_indexes(conn)
     _backfill(conn)
 
@@ -76,6 +84,58 @@ def compact(conn: sqlite3.Connection) -> None:
     _ensure_indexes(conn)
 
 
+def _fits(conn: sqlite3.Connection, key: tuple, last: int):
+    """(seq, ts, lat, lon, evidence, result) of a series' fits up to ``last``, in sequence. Of an old
+    fit the result is None and the evidence is what infoWeighted uses."""
+    old = ((*row[:4], dict(zip(EVIDENCE_FIELDS, row[4:])), None) for row in conn.execute(
+        f"""SELECT seq, ts, lat, lon, {", ".join(EVIDENCE_FIELDS)} FROM radar_fit_old
+            WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, last)))
+    whole = ((*row[:4], json.loads(row[4]) if row[4] else None, row[5]) for row in conn.execute(
+        """SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
+           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, last)))
+    return heapq.merge(old, whole, key=lambda fit: fit[0])
+
+
+def thin(conn: sqlite3.Connection) -> None:
+    """Keep the last fit of each hour whole once it is WHOLE_DAYS old, and only the position and
+    evidence that the averages need of the others."""
+    now = time.time()
+    cutoff = (now // 3600 - WHOLE_DAYS * 24) * 3600
+    fields = ", ".join(EVIDENCE_FIELDS)
+    for key in conn.execute("SELECT DISTINCT track_id, model FROM radar_fit_comparison").fetchall():
+        key = tuple(key)
+        done = conn.execute("SELECT MAX(seq) FROM radar_fit_old WHERE track_id=? AND model=?", key).fetchone()[0] or 0
+        newest = conn.execute("""SELECT seq FROM radar_fit_comparison
+                                 WHERE track_id=? AND model=? AND result IS NOT NULL
+                                 ORDER BY seq DESC LIMIT 1 OFFSET ?""", (*key, _WHOLE_FITS - 1)).fetchone()
+        if newest is None:
+            continue
+        hours: dict = {}
+        for seq, ts in conn.execute("""SELECT seq, ts FROM radar_fit_comparison
+                                       WHERE track_id=? AND model=? AND seq>? AND seq<? ORDER BY seq""",
+                                    (*key, done, newest[0])):
+            if cutoff <= ts <= now:
+                break
+            if ts < cutoff:  # one from the future had a wrong clock, and stays whole
+                hours.setdefault(ts // 3600, []).append(seq)
+        moving = [(*key, seq) for seqs in hours.values() for seq in seqs[:-1]]
+        fits = []
+        for row in moving:
+            seq, ts, lat, lon, evidence = conn.execute(
+                """SELECT seq, ts, lat, lon, evidence FROM radar_fit_comparison
+                   WHERE track_id=? AND model=? AND seq=?""", row).fetchone()
+            evidence = json.loads(evidence) if evidence else {}
+            fits.append((*key, seq, ts, lat, lon, *map(evidence.get, EVIDENCE_FIELDS)))
+        conn.executemany(f"""INSERT INTO radar_fit_old (track_id, model, seq, ts, lat, lon, {fields})
+                             VALUES ({", ".join("?" * (6 + len(EVIDENCE_FIELDS)))})""", fits)
+        conn.executemany("DELETE FROM radar_fit_comparison WHERE track_id=? AND model=? AND seq=?", moving)
+
+
+def drop(conn: sqlite3.Connection, track_ids: list[int]) -> None:
+    for table in ("radar_fit_comparison", "radar_fit_old"):
+        conn.executemany(f"DELETE FROM {table} WHERE track_id = ?", [(i,) for i in track_ids])
+
+
 def _newest(conn: sqlite3.Connection, key: tuple) -> tuple[int, dict] | None:
     """(seq, result) of a series' newest completed row."""
     row = conn.execute("""SELECT seq, result FROM radar_fit_comparison
@@ -107,11 +167,8 @@ def _backfill_series(conn: sqlite3.Connection, key: tuple, last: int, missing: s
     points = []
     previous = None
     updates = []
-    for seq, ts, lat, lon, evidence, result in conn.execute("""
-            SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
-            WHERE track_id=? AND model=? AND result IS NOT NULL ORDER BY seq""", key):
-        evidence = json.loads(evidence) if evidence else None
-        saved = json.loads(result)
+    for seq, ts, lat, lon, evidence, result in _fits(conn, key, last):
+        saved = json.loads(result) if result else {}
         found = {}
         if "hourly" in missing:
             hourly.add(ts, lat, lon)
@@ -125,7 +182,7 @@ def _backfill_series(conn: sqlite3.Connection, key: tuple, last: int, missing: s
             points.append((lat, lon))
             previous = quality_estimate(points, history.score(ts, evidence), previous)
             found.update((k, v) for k, v in previous.items() if k not in saved)
-        if found:
+        if found and result:
             saved.update(found)
             updates.append((_dumps(saved if seq == last else _without_state(saved)), *key, seq))
     conn.executemany("""UPDATE radar_fit_comparison SET result=?
@@ -153,10 +210,7 @@ class _Series:
         self.hourly = HourlyMedians()
         self.quality = QualityHistory()
         self.info = InfoCentre()
-        for ts, lat, lon, evidence in conn.execute(
-                """SELECT ts, lat, lon, evidence FROM radar_fit_comparison
-                   WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, seq)):
-            evidence = json.loads(evidence) if evidence else None
+        for _, ts, lat, lon, evidence, _ in _fits(conn, key, seq):
             self.hourly.add(ts, lat, lon)
             self.info.add(lat, lon, evidence)
             if evidence and ts >= since:
