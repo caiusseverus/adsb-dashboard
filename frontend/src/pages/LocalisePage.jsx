@@ -234,6 +234,9 @@ const Detail = forwardRef(function Detail({ row, detail, failed, radarName, onOp
       {current && place.basis === 'carried' && <p className={styles.reason}>
         Projected from its last course for {formatAge(place.carried_s)}.
       </p>}
+      {current && place.basis === 'clusters' && <p className={styles.reason}>
+        Located by when it answers as each radar’s beam passes. Usually 1 to 3 nm off; about one in fifty is far off.
+      </p>}
       {!current && <p className={styles.reason}>{describeReason(row.reason)}{place ? '. Last known position shown.' : '.'}</p>}
       <table className={styles.evidence}>
         <caption>

@@ -20,14 +20,15 @@ COLUMNS = ("ts", "source", "lat", "lon", "altitude_ft", "grade", "reason", "rang
            "error_km", "expected_km", "version")
 HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_000, math.inf)}  # ft, lower edge in
 RANGES = {"0": (0, 0), "1": (1, 1), "2": (2, 2), "3-4": (3, 4), "5+": (5, 99)}  # radars giving range
-BASES = "measured", "followed", "carried"  # a placed check's reason; none is measured
+BASES = "measured", "followed", "carried", "clusters"  # a placed check's reason; none is measured
 CELL_DEG = 0.45  # of latitude, 50 km
 
 
 def method_version() -> str:
     """Changes by itself whenever the way places are found does."""
     here = Path(__file__).parent
-    source = b"".join((here / f"aircraft_{name}.py").read_bytes() for name in ("pulses", "ranging", "solver", "locator"))
+    source = b"".join((here / f"aircraft_{name}.py").read_bytes()
+                      for name in ("pulses", "ranging", "solver", "clusters", "locator"))
     return hashlib.sha1(source).hexdigest()[:8]
 
 
@@ -76,7 +77,7 @@ def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | No
     rows = cursor.execute(f"""
         SELECT ts, lat, lon, IFNULL(altitude_ft, 9e999), grade IN ('good', 'rough'), range_radars,
                IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999),
-               CASE reason WHEN 'followed' THEN 1 WHEN 'carried' THEN 2 ELSE 0 END
+               CASE reason WHEN 'followed' THEN 1 WHEN 'carried' THEN 2 WHEN 'clusters' THEN 3 ELSE 0 END
         FROM locate_checks WHERE source = ? AND {where}""", [source, *args])
     table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 9)
     table[np.isinf(table)] = np.nan

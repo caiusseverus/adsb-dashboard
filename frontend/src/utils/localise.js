@@ -65,11 +65,12 @@ export function formatAge(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected' }
+export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected', clusters: 'Reply timing' }
 
 // What the place of a row rests on.
 export function describeSources(row) {
   if (row.place?.basis === 'carried') return `projected for ${formatAge(row.place.carried_s)}`
+  if (row.place?.basis === 'clusters') return `reply timing, ${row.bearing_radars} radars`
   const parts = []
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
   if (row.bearing_radars) parts.push(`bearing from ${row.bearing_radars}`)

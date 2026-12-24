@@ -7,6 +7,9 @@ aircraft it is asked for. It has no clock of its own: time is the receiver's, so
 Answers are LAG_US old: a partner's position is interpolated between two of its reports, never extrapolated,
 so a reply waits for the next report.
 
+Where even that gives nothing, the times of its individual replies may (aircraft_clusters.py): the worker does not
+send those, so they come straight from the decoder. Nothing is built on such a place.
+
 An aircraft placed before is followed: where the last half minute gives no good place, an earlier one that is
 confirmed goes into the fit, and with nothing to fit it is carried on for up to FOLLOW_US.
 
@@ -22,6 +25,7 @@ import time
 from collections import deque
 from statistics import quantiles
 
+from .aircraft_clusters import ReplyClusters
 from .aircraft_pulses import PulseSequences
 from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, carry, follow,
@@ -47,6 +51,7 @@ class LocatorCore:
         self._paths: dict[int, tuple[float, deque]] = {}  # per aircraft: measured up to, its paths
         self._past: dict[int, deque[Earlier]] = {}        # per aircraft: the places measured lately
         self._newest_us = 0.0
+        self.clusters = ReplyClusters(receiver)
         self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
         self._unlearnt: list[dict] = []   # bursts the pulse sequences have yet to learn from
         self._clock_stopped = False
@@ -64,6 +69,7 @@ class LocatorCore:
             self._newest_us = 0.0
             self._unlearnt.clear()
             self._clock_stopped = True
+        self.clusters.clear()
 
     def _observe(self, event: dict) -> None:
         with self._lock:
@@ -76,6 +82,12 @@ class LocatorCore:
     def add_position(self, icao: int, us: float, lat: float, lon: float, height_km: float) -> None:
         with self._lock:
             self._positions.add(icao, us, lat, lon, height_km)
+
+    def add_replies(self, replies: list[tuple[float, int]]) -> None:
+        """Individual replies, (µs, address). Those from before a clock restart, or after one not yet heard of, go."""
+        newest = self._newest_us
+        if newest:
+            self.clusters.add([r for r in replies if abs(r[0] - newest) <= KEEP_US])
 
     @property
     def newest_us(self) -> float:
@@ -97,6 +109,7 @@ class LocatorCore:
                     past.popleft()
                 if not past:
                     del self._past[icao]
+        self.clusters.prune(self._newest_us)
 
     def heard(self) -> dict[int, int]:
         """How many bursts each aircraft sent in the time a solve looks at, or since."""
@@ -104,6 +117,10 @@ class LocatorCore:
             since = self._newest_us - LAG_US - WINDOW_US
             return {icao: n for icao, bursts in self._bursts.items()
                     if (n := sum(b["centroid_us"] >= since for b in bursts))}
+
+    def questioned(self) -> list[int]:
+        """The aircraft that gave enough individual replies in that time."""
+        return self.clusters.heard(self._newest_us - LAG_US - WINDOW_US)
 
     def followed(self) -> list[int]:
         """The aircraft placed lately, heard since or not."""
@@ -141,8 +158,8 @@ class LocatorCore:
         self.pulses.learn(sorted(pulses, key=lambda p: p[3]))
 
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
-               use_past: bool = True) -> Fix:
-        """The aircraft's place LAG_US ago. use_paths, use_hints and use_past False leave those out, to compare."""
+               use_past: bool = True, use_clusters: bool = True) -> Fix:
+        """The aircraft's place LAG_US ago. A use_ that is False leaves that out, to compare."""
         beams, moved = self.store.beams(), self.store.moved()
         until = self._newest_us - LAG_US
         since = until - WINDOW_US
@@ -177,9 +194,19 @@ class LocatorCore:
             bearings, paths = ([e for e in kind if e.us >= moved.get(e.radar_id, 0)] for kind in (bearings, paths))
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
         fix = solve(bearings, paths, radars, self.receiver, height_km, hints)
-        if not use_past:
-            return fix
-        return self._follow(icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
+        if use_past:
+            fix = self._follow(icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
+        if use_clusters and (fix.lat is None or fix.basis == "carried"):
+            found = self.from_clusters(icao, height_km)
+            if found and (fix.lat is None or found.error_km < fix.error_km):
+                return found
+        return fix
+
+    def from_clusters(self, icao: int, height_km: float | None = None) -> Fix | None:
+        """Its place by the times of its individual replies alone."""
+        moved, until = self.store.moved(), self._newest_us - LAG_US
+        beams = {i: r for i, r in self.store.beams().items() if moved.get(i, 0) <= until - WINDOW_US}
+        return self.clusters.place(icao, until, beams, height_km)
 
     def _follow(self, icao, fix: Fix, until: float, moved, measured, height_km, hints) -> Fix:
         """The fix, helped by earlier places unless it is good; and it is kept to help later ones."""
@@ -217,6 +244,8 @@ class LocatorCore:
 EVERY_S = 5.0
 SEQUENCES_S = 600         # how often the pulse sequences are saved
 MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
+MAX_QUIET = 20            # and of those that only answer questions put to them: these take little time each
+REPLIES_WAITING = 60_000  # most individual replies held between two cycles: over half a minute of the busiest seen
 HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share: the radars need the others
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
@@ -280,6 +309,7 @@ class AircraftLocator:
         self._lock = threading.Lock()
         self._rows: dict[int, dict] = {}
         self._check_rows: dict[int, dict] = {}  # the latest checks, as rows
+        self._cluster_checks = deque()    # checks by individual replies alone: the usual ones seldom come to that
         self._checks = deque()            # (monotonic, icao, grade, error km or None, estimate km or None)
         self._mlat_checks = deque()       # the same, for places compared with MLAT
         self._mlat = PositionLog(MLAT_GAP_US)  # by wall clock: MLAT has no receiver time
@@ -322,11 +352,13 @@ class AircraftLocator:
     # -- solving
 
     def start(self) -> None:
+        self._aircraft.individual_replies = deque(maxlen=REPLIES_WAITING)
         self._thread = threading.Thread(target=self._run, name="aircraft-locator", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._aircraft.individual_replies = None
         if self._thread:
             self._thread.join(timeout=2)
 
@@ -339,6 +371,7 @@ class AircraftLocator:
 
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
+        self._take_replies()
         if self.core.newest_us:
             self.core.learn()
             self.core.prune()
@@ -352,23 +385,30 @@ class AircraftLocator:
             for icao in [i for i, row in self._check_rows.items() if now - row["solved"] > FORGET_S]:
                 del self._check_rows[icao]
             self._compare_with_mlat(now)
-            for checks in (self._checks, self._mlat_checks):
+            for checks in (self._checks, self._mlat_checks, self._cluster_checks):
                 while checks and now - checks[0][0] > CHECKS_KEPT_S:
                     checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
             self._adsb = {i: t for i, t in self._adsb.items() if now - t < ADSB_S}
 
+    def _take_replies(self) -> None:
+        waiting = self._aircraft.individual_replies
+        if waiting:
+            # The decoder goes on adding meanwhile: only what is there now is taken.
+            self.core.add_replies([(ticks / 12, icao) for ticks, icao in (waiting.popleft() for _ in range(len(waiting)))])
+
     def _solve_all(self, began: float, now: float) -> None:
         heard = self.core.heard()
+        quiet = {i for i in self.core.questioned() if i not in heard}
         for icao in self.core.followed():  # its beams went quiet: it can still be carried on, while on a list
             if icao in self._rows or icao in self._again:
                 heard.setdefault(icao, 0)
         at = self.core.newest_us - LAG_US
         targets, checks, settled = [], [], self._held.settled(now)
-        for icao in heard:
+        for icao in (*heard, *(quiet - heard.keys())):
             if self.core.position(icao, at) is not None:
                 self._adsb[icao] = now
-                if icao in settled:
+                if icao in settled and icao in heard:
                     checks.append(icao)
                 self._drop(icao)
                 continue
@@ -383,6 +423,9 @@ class AircraftLocator:
                 self.core.forget(icao)
         # Longest unsolved first, so all get a turn when there are too many.
         targets.sort(key=lambda t: self._rows.get(t[0], {}).get("solved", -math.inf))
+        # Those with no beam lately have only their individual replies to go by, so they come after the others.
+        last = [t for t in targets if t[0] in quiet][:MAX_QUIET]
+        chosen = [t for t in targets if t[0] not in quiet][:MAX_TARGETS] + last
         self._again = {i: t for i, t in self._again.items() if i in checks and now - t < AGAIN_S[1]}
         due = sorted((i for i, t in self._again.items() if t <= now), key=self._again.get)
         first = [i for i in checks if heard[i] and i not in self._again]
@@ -392,11 +435,11 @@ class AircraftLocator:
             if aircraft.get("pos_source") == "mlat" and None not in (lat, lon, age):
                 self._mlat.add(icao, (time.time() - age - MLAT_LATE_S) * 1e6, lat, lon, 0.0)
         solved = checked = 0
-        for icao, aircraft, what in targets[:MAX_TARGETS]:
+        for icao, aircraft, what in chosen:
             if solved and time.perf_counter() - began > BUDGET_S:
                 break
             height = what.altitude_ft * FT_KM if what.altitude_ft is not None else None
-            self._show(icao, aircraft, what, self.core.locate(icao, height), heard[icao], now)
+            self._show(icao, aircraft, what, self.core.locate(icao, height), heard.get(icao, 0), now)
             solved += 1
         for icao in checks[:MAX_CHECKS]:
             if time.perf_counter() - began > BUDGET_S:
@@ -422,11 +465,14 @@ class AircraftLocator:
             row.update(self._facts(icao, aircraft, bursts, fix, now), altitude_ft=what.altitude_ft,
                        maybe_ground=what.maybe_ground, why=what.reason)
             place = self._place(fix)
+            newer = place and (not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1)
             if place:
                 row["place"] = place
-                if not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1:
+                if newer:
                     row["trail"].append(self._step(place))
-            if row["noted"] != minute:  # one check a minute; none as it appears, before it had a chance
+            # One check a minute; none as it appears, before it had a chance. One from reply times can be older
+            # than the last on the trail: then the next cycle's is taken.
+            if row["noted"] != minute and (newer or fix.basis != "clusters"):
                 row["noted"] = minute
                 self._note(what.reason, aircraft, what.altitude_ft, fix, row["trail"][-1] if place else None)
 
@@ -528,6 +574,21 @@ class AircraftLocator:
             self._checks.append((now, icao, fix.grade, error, fix.error_km))
             there = truth if where else known
             self._record.append(self._outcome("adsb", there[0], there[1], round(there[2] / FT_KM), fix, error))
+        self._check_clusters(icao, known, now)
+
+    def _check_clusters(self, icao: int, known, now: float) -> None:
+        """The same aircraft by its individual replies alone, kept apart from the usual checks."""
+        if icao not in self.core.questioned():
+            return
+        fix, error = self.core.from_clusters(icao, known[2]) or Fix("none", "too_little"), None
+        if fix.lat is not None:
+            truth = self.core.position(icao, fix.us)
+            if truth is None:
+                return
+            error = off_km((fix.lat, fix.lon), truth[:2])
+        with self._lock:
+            self._cluster_checks.append((now, icao, fix.grade, error, fix.error_km))
+            self._record.append(self._outcome("clusters", known[0], known[1], round(known[2] / FT_KM), fix, error))
 
     # -- answers
 
@@ -538,6 +599,7 @@ class AircraftLocator:
             return {"state": state, "radars": len(beams), "cycle": dict(self._cycle),
                     "receiver": {"lat": self.core.receiver[0], "lon": self.core.receiver[1]},
                     "self_check": self._measured(self._checks), "mlat_check": self._measured(self._mlat_checks),
+                    "cluster_check": self._measured(self._cluster_checks),
                     "pulse_sequences": self.core.pulses.status(), "observations": self.core.store.stats()}
 
     @staticmethod

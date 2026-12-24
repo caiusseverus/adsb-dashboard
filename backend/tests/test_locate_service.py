@@ -22,7 +22,7 @@ def make(tmp_path, monkeypatch):
     made = []
 
     def new(has_worker=True):
-        made.append(LocateService(None, has_worker=has_worker))
+        made.append(LocateService(SimpleNamespace(individual_replies=None), has_worker=has_worker))
         made[-1].load()
         return made[-1]
     yield new

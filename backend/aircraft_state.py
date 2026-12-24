@@ -2113,6 +2113,9 @@ class AircraftState:
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
         self._beast_clock = BeastClock()
+        # (receiver ticks, address) of replies to a question put to one aircraft, for the aircraft locator,
+        # which empties it. None while there is no locator.
+        self.individual_replies: deque[tuple[int, int]] | None = None
         # Atomic pair for timing readers that do not hold the state lock.
         self._timing_anchor: tuple[int, float] | None = None
         self._timing_epoch: int = 0
@@ -3307,6 +3310,8 @@ class AircraftState:
             self._timing_events.clear()
             self._timing_position_ages.clear()
             self._timing_seq = 0
+            if (replies := self.individual_replies) is not None:
+                replies.clear()
             with self.radar_publication_lock:
                 self._timing_epoch = clock.epoch
                 if self.on_radar_clock_reset is not None:
@@ -3635,7 +3640,11 @@ class AircraftState:
             timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
         )
 
-        if df == 11 and timing_iid not in (None, 0) and timing_ref is not None:
+        if timing_ref is None:
+            return None
+        if df in (4, 5, 20, 21) and (replies := self.individual_replies) is not None:
+            replies.append((timing_ref[2], int(icao, 16)))
+        if df == 11 and timing_iid not in (None, 0):
             return (timing_ref[2], timing_iid, icao, signal_dbfs)
         return None
 
