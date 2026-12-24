@@ -7,7 +7,6 @@
 .panel h4 { margin: 0; font-size: 16px; }
 .panel p, .panel small, .panel label { color: var(--text-muted); margin: 0; font-size: 13px; }
 .panel b { color: #fff; }
-.panel select, .bar button { border: 1px solid #425062; border-radius: 6px; background: #222e3c; color: inherit; padding: 6px 9px; font-size: 13px; cursor: pointer; }
 .panel svg { display: block; width: 100%; }
 .panel text { fill: #a9b8c6; font-size: 12px; }
 .cloud { max-width: 620px; margin: auto; }
@@ -31,5 +30,5 @@
   .panel article { padding: 12px 9px; }
   .panel td, .panel th { font-size: 12px; padding-inline: 2px; }
   .panel text { font-size: 15px; }
-  .panel td .copy { font-size: 11px; }
+  .panel td .copy { font-size: 12px; }
 }

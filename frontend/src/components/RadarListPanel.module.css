@@ -14,7 +14,7 @@
   background: rgba(13, 19, 26, 0.8);
   box-shadow: none;
   color: #d2b8ff;
-  font-size: 0.7rem;
+  font-size: 0.75rem;
 }
 
 .label::before {
@@ -218,7 +218,6 @@
   cursor: pointer;
 }
 
-
 .osmMark {
   display: inline-flex;
   line-height: 0;
@@ -296,16 +295,6 @@
   cursor: pointer;
   color: #b7cbe0;
   padding-block: 0.65rem;
-}
-
-.mapControls select, .mapControls > button:not([class]) {
-  background: #161d25;
-  color: #d9e5f0;
-  border: 1px solid #38485b;
-  font: inherit;
-  padding: 5px 8px;
-  border-radius: 5px;
-  cursor: pointer;
 }
 
 .methodMarker {

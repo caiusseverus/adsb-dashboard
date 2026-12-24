@@ -125,7 +125,7 @@ function HBarChart({ result, label, detail, valueKey = 'count', unit = 'aircraft
 
 function MilFilter({ value, onChange }) {
   return ['all', 'civil', 'military'].map(f => (
-    <button key={f} aria-pressed={value === f} className={value === f ? styles.btnActive : styles.btn}
+    <button key={f} aria-pressed={value === f}
       onClick={() => onChange(f)}>
       {f.charAt(0).toUpperCase() + f.slice(1)}
     </button>
@@ -180,7 +180,7 @@ function ManufactureYears({ since, explore }) {
   const { data } = result
   if (!data?.length) return <Card title="Year of manufacture"><Empty resource={result} /></Card>
   const picker = (
-    <select aria-label="View aircraft by year" className={styles.btn} value=""
+    <select aria-label="View aircraft by year" value=""
       onChange={e => explore({ year: e.target.value })}>
       <option value="" disabled>View year…</option>
       {data.map(d => <option key={d.year} value={d.year}>{d.year} ({d.count.toLocaleString()})</option>)}
@@ -232,7 +232,7 @@ function TopAirports({ since, explore }) {
   const [direction, setDirection] = useUrlState('airports', 'origin', ['origin', 'dest'])
   const result = useFleetData('top_airports', since, { direction })
   const controls = ['origin', 'dest'].map(d => (
-    <button key={d} aria-pressed={direction === d} className={direction === d ? styles.btnActive : styles.btn}
+    <button key={d} aria-pressed={direction === d}
       onClick={() => setDirection(d)}>
       {d === 'origin' ? 'Origins' : 'Destinations'}
     </button>
@@ -256,12 +256,11 @@ export default function FleetPage({ onSelectIcao, onExplore }) {
         <span className={styles.sinceLabel}>Timeframe</span>
         {SINCE_OPTIONS.map(opt => (
           <button key={String(opt.value)} aria-pressed={since === opt.value}
-            className={since === opt.value ? styles.btnActive : styles.btn}
             onClick={() => setSince(opt.value)}>{opt.label}</button>
         ))}
         <nav aria-label="Fleet sections" className={styles.links}>
           {['Composition', 'Aircraft explorer', 'Activity'].map(name => (
-            <button key={name} className={styles.btn}
+            <button key={name}
               onClick={() => document.getElementById('fleet-' + name.split(' ')[0]).focus()}>{name}</button>
           ))}
         </nav>

@@ -27,28 +27,7 @@
   flex-wrap: wrap;
   display: flex;
   gap: 0.35rem;
-}
-
-.btn {
-  background: #21262d;
-  border: 1px solid var(--border-control);
-  border-radius: 5px;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  padding: 0.25rem 0.65rem;
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
-}
-.btn:hover { border-color: #388bfd; color: var(--text-soft); }
-
-.btnActive {
-  composes: btn;
-  background: #388bfd1a;
-  border-color: #388bfd;
-  color: var(--accent);
-}
-
-.mapArea {
+}.mapArea {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -73,7 +52,7 @@
 .mapWrap :global(.leaflet-control-attribution) {
   background: rgba(11, 12, 16, 0.75);
   color: var(--text-muted);
-  font-size: 0.65rem;
+  font-size: 0.75rem;
 }
 .mapWrap :global(.leaflet-control-attribution a) {
   color: var(--accent);
@@ -102,7 +81,7 @@
 
 .legendSep {
   margin-left: auto;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -113,7 +92,7 @@
   border: 1px solid var(--border-control);
   border-radius: 3px;
   color: var(--text-soft);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   padding: 1px 5px;
   white-space: nowrap;
@@ -125,17 +104,8 @@
 }
 .mapWrap :global(.ac-label .ac-label-sub) {
   color: var(--text-muted);
-  font-size: 0.63rem;
-}
-
-.search {
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  color: var(--text-soft);
-  padding: 0.3rem 0.5rem;
-  border-radius: 5px;
-  width: 9.5rem;
-}
+  font-size: 0.75rem;
+}.search { width: 9.5rem; }
 
 .gradient {
   width: 90px;
@@ -144,17 +114,18 @@
   background: linear-gradient(90deg, #3fb950, #d29922 33%, #388bfd 67%, #bc8cff);
 }
 
-.btn:disabled { opacity: 0.5; cursor: default; }
+/* All in one row where there is room. A narrow screen keeps them behind the Filters button. */
+.options, .optionsClosed { display: contents; }
+.moreButton { display: none; }
 
 @media (max-width: 760px) {
-  .toolbar, .legend {
-    gap: 0.35rem;
-    padding: 0.4rem;
-    max-height: 24vh;
-    overflow-y: auto;
-  }
-  .legend { max-height: 12vh; }
-  .btn { padding: 0.25rem 0.45rem; }
+  .toolbar, .legend { gap: 0.4rem; padding: 0.4rem 0.6rem; }
+  .search { flex: 1; min-width: 6rem; }
+  .count { min-width: 0; }
+  .moreButton { display: inline-block; }
+  .optionsClosed { display: none; }
+  .options { display: flex; flex-wrap: wrap; gap: 0.4rem; width: 100%; max-height: 40vh; overflow-y: auto; }
+  .legend { max-height: 12vh; overflow-y: auto; }
   .legendSep { white-space: normal; }
 }
 

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { usePreference } from '../hooks/usePreference'
 import { useMessageRates } from '../hooks/useMessageRates'
 import { useRowsInView } from '../hooks/useRowsInView'
+import { useRowKeys } from '../hooks/useRowKeys'
 import { direction, rangeBearing, verticalSpeed } from '../utils/liveTraffic'
 import styles from './AircraftTable.module.css'
 import { formatOperator } from '../utils/formatOperator'
@@ -150,13 +151,13 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
     : filtered
   const sorted = sortAircraft(sortable, sortCol, sortAsc, frozen ? retainOrder(order, aircraft) : null)
   const { wrapRef, bodyRef, drawn, rest } = useRowsInView(sorted.length, full)
+  const { keys, rowButton } = useRowKeys(sorted.slice(0, drawn).map(ac => ac.icao))
   const columnCount = COLUMNS.filter(c => visible(c.key)).length
   const limited = active.length || range !== '' || altitude !== '' || query
   const unavailable = key => (key === 'watched' && !watchlist) ||
     (key === 'new' && aircraft.length > 0 && aircraft.every(ac => ac.tracked_s == null))
   const filterButton = key => (
     <button key={key} type="button" disabled={unavailable(key) && !active.includes(key)} aria-pressed={active.includes(key)}
-      className={active.includes(key) ? styles.filterBtnActive : styles.filterBtn}
       onClick={() => update({ active: toggleFilter(active, key) })}>
       {filters[key][0]} <span>{unavailable(key) ? '—' : counts[key]}</span>
     </button>
@@ -183,7 +184,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
           {full ? 'Compact view' : 'Full table'}
         </button>
         <div className={styles.filterGroup}>
-          <button className={limited ? styles.filterBtn : styles.filterBtnActive}
+          <button aria-pressed={!limited}
             onClick={() => { update(clearFilters); setQuery('') }}>{limited ? 'Clear all' : 'All'} {aircraft.length}</button>
           {quickFilters.map(filterButton)}
           {active.filter(key => !quickFilters.includes(key)).map(filterButton)}
@@ -225,20 +226,18 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                   key={key}
                   title={title}
                   aria-sort={!frozen && sortCol === key ? (sortAsc ? 'ascending' : 'descending') : undefined}
-                  className={styles.sortable}
-                  tabIndex={0}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSort(key) } }}
-                  onClick={() => handleSort(key)}
                 >
-                  {label}
-                  <span className={styles.sortIcon}>
-                    {!frozen && sortCol === key ? (sortAsc ? ' ▲' : ' ▼') : ' ⇅'}
-                  </span>
+                  <button type="button" className={styles.sortable} onClick={() => handleSort(key)}>
+                    {label}
+                    <span aria-hidden="true">
+                      {!frozen && sortCol === key ? (sortAsc ? ' ▲' : ' ▼') : ' ⇅'}
+                    </span>
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody ref={bodyRef}>
+          <tbody ref={bodyRef} {...keys}>
             {sorted.slice(0, drawn).map(ac => {
               const { label, fresh, stale } = ac.age == null ? { label: '—' } : fmtAge(measurementAge(ac.age, elapsed))
               const source = positionLabel(ac)
@@ -252,12 +251,11 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                 <tr
                   key={ac.icao}
                   className={`${rowClass ?? ''} ${styles.clickable}`}
-                  tabIndex={0}
-                  onKeyDown={e => { if (e.key === 'Enter') onSelectIcao?.(ac.icao) }}
                   onClick={() => onSelectIcao?.(ac.icao)}
                 >
                   <td className={styles.icao}>
-                    {ac.icao}
+                    {/* Its click reaches the row, which opens the aircraft. */}
+                    <button type="button" data-kind="text" className={styles.open} {...rowButton(ac.icao)}>{ac.icao}</button>
                     {emergency && <span className={styles.emergencyBadge} title={emergency}>EMER</span>}
                     {ac.military       && <span className={styles.milBadge}>MIL</span>}
                     {ac.interesting    && <span className={styles.intBadge}>INT</span>}

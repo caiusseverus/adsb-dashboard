@@ -3,6 +3,7 @@ import { askBeforeLeaving } from '../utils/address'
 import { parsePosition, pinRequest, radarLabel } from '../utils/radarList'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { confirmAction } from '../utils/confirm'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -52,13 +53,17 @@ export default function PinEditor({ radar, position, setPosition, onSaved, onClo
     else setError('Enter a latitude and longitude, such as 52.3316, 4.7178.')
   }
 
-  function clear() {
+  async function clear() {
     const name = editable.note ? `${editable.note}\n` : ''
-    if (window.confirm(`Clear the pin of radar ${label}?\n\n${name}${editable.lat}, ${editable.lon}\n\nThis cannot be undone.`)) send(null)
+    if (await confirmAction({
+      title: `Clear the pin of radar ${label}?`,
+      text: `${name}${editable.lat}, ${editable.lon}\n\nThis cannot be undone.`,
+      action: 'Clear pin',
+    })) send(null)
   }
 
-  function cancel() {
-    if (!dirty || window.confirm(`Discard the unsaved pin for radar ${label}?`)) onClose()
+  async function cancel() {
+    if (!dirty || await confirmAction({ title: `Discard the unsaved pin for radar ${label}?`, action: 'Discard', keep: 'Keep editing' })) onClose()
   }
 
   return (
@@ -86,9 +91,9 @@ export default function PinEditor({ radar, position, setPosition, onSaved, onClo
         <input className={pageStyles.controlInput} value={note} onChange={event => setNote(event.target.value)} maxLength={500} disabled={busy} />
       </label>
       <div className={styles.editorButtons}>
-        <button type="submit" className={pageStyles.actionButton} disabled={busy}>Save pin for {label}</button>
-        {editable && <button type="button" className={pageStyles.actionButton} onClick={clear} disabled={busy}>Clear pin</button>}
-        <button type="button" className={pageStyles.actionButton} onClick={cancel} disabled={busy}>Cancel</button>
+        <button type="submit" data-kind="primary" disabled={busy}>Save pin for {label}</button>
+        {editable && <button type="button" onClick={clear} disabled={busy}>Clear pin</button>}
+        <button type="button" onClick={cancel} disabled={busy}>Cancel</button>
       </div>
       {error && <div className={styles.error} role="alert">{error}</div>}
     </form>

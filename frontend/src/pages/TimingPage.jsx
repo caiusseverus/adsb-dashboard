@@ -20,6 +20,7 @@ import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monoton
 import { runChart } from '../utils/chartLoop'
 import { useResource } from '../utils/useResource'
 import { RequestState } from '../components/RequestState'
+import PlotList from '../components/PlotList'
 import styles from './ReceiverPage.module.css'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
@@ -266,14 +267,14 @@ function MessageWaterfall({ timingView, timingWindowUs, sliceMs, onSliceMsChange
     <Panel
       title="Message Waterfall"
       controls={
-        <select className={styles.select} value={sliceMs} onChange={e => onSliceMsChange(Number(e.target.value))}>
+        <select aria-label="Slice width" value={sliceMs} onChange={e => onSliceMsChange(Number(e.target.value))}>
           {MESSAGE_WATERFALL_SLICE_OPTIONS_MS.map(value => (
             <option key={value} value={value}>{value} ms</option>
           ))}
         </select>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Compact raw-DF texture from the shared timing stream. Each row is one completed short slice, so bursts and regime changes show up as stable vertical pattern shifts instead of another scrolling lane plot.
       </p>
       {!timingView?.events?.length
@@ -523,7 +524,7 @@ function BearingTimeSweepHeatmap({ timingView, timingWindowUs }) {
 
   return (
     <Panel title="Bearing-Time Sweep Heatmap">
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Recent activity by receiver-relative azimuth over the shared timing window. Only events with inline bearing attribution are plotted; unattributed traffic remains visible in the other timing panels.
       </p>
       {!hasBearingEvents
@@ -626,7 +627,7 @@ function RawBearingRaster({ timingView, timingWindowUs, colourMode, onColourMode
       title="Raw Bearing Raster"
       controls={
         <>
-          <select className={styles.select} value={colourMode} onChange={e => onColourModeChange(e.target.value)}>
+          <select value={colourMode} onChange={e => onColourModeChange(e.target.value)}>
             {Object.entries(RAW_BEARING_COLOUR_MODES).map(([value, label]) => (
               <option key={value} value={value}>{label}</option>
             ))}
@@ -638,7 +639,7 @@ function RawBearingRaster({ timingView, timingWindowUs, colourMode, onColourMode
         </>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Exact per-message bearing marks on a tall raster. With phosphor enabled, older points fade as they scroll left so repeated activity at the same azimuth builds brighter streaks instead of flat speckle.
       </p>
       {!hasBearingEvents
@@ -819,7 +820,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
 
   return (
     <Panel title="Received Signal Strength" controls={controls}>
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Brighter cells show more decoded messages at that signal level in 100 ms. This does not measure the noise floor.
       </p>
       {!timingView?.events?.length
@@ -933,10 +934,10 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
   return (
     <Panel title="Messages by Source">
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.35rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.35rem' }}>
         Each stack counts accepted messages in 100 ms, coloured by source.
       </p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
         {SOURCE_ORDER.map(sourceClass => (
           <span key={sourceClass} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
             <span style={{ width: 8, height: 8, borderRadius: 999, background: SOURCE_COLOURS[sourceClass], display: 'inline-block' }} />
@@ -1060,16 +1061,17 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
   }, [timingWindowUs, timingView.paused, pinnedIcao])
 
   const hasIdentityEvents = (timingView?.events ?? []).some(ev => ev.icao)
+  const heard = [...new Set((timingView?.events ?? []).map(ev => ev.icao).filter(Boolean))].sort()
 
   return (
     <Panel title="Messages by Aircraft" controls={pinnedIcao && <>
-      <button className={styles.btn} onClick={() => onSelectIcao(pinnedIcao)}>Open {pinnedIcao}</button>
-      <button className={styles.btn} onClick={() => onPin(null)}>Unpin</button>
+      <button onClick={() => onSelectIcao(pinnedIcao)}>Open {pinnedIcao}</button>
+      <button onClick={() => onPin(null)}>Unpin</button>
     </>}>
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Select a row to pin it at the top. Each tick marks a message. Counts cover the visible window.
       </p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '0.45rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
         {SOURCE_ORDER.map(sourceClass => (
           <span key={sourceClass} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
             <span style={{ width: 8, height: 8, borderRadius: 999, background: SOURCE_COLOURS[sourceClass], display: 'inline-block' }} />
@@ -1088,6 +1090,8 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
               if (id) onPin(id === pinnedIcao ? null : id)
             }} />
       }
+      <PlotList label="Aircraft in the plot" onSelect={id => onPin(id === pinnedIcao ? null : id)}
+        items={heard.map(icao => ({ id: icao, text: icao, pressed: icao === pinnedIcao }))} />
     </Panel>
   )
 }
@@ -1180,14 +1184,14 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
     <Panel
       title="Message Bursts"
       controls={
-          <select className={styles.select} value={burstBinMs} onChange={e => onBurstBinMsChange(Number(e.target.value))}>
+          <select aria-label="Bin width" value={burstBinMs} onChange={e => onBurstBinMsChange(Number(e.target.value))}>
             <option value={10}>10 ms</option>
             <option value={20}>20 ms</option>
             <option value={50}>50 ms</option>
           </select>
       }
     >
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Messages per bin. Short bins expose brief bursts and gaps.
       </p>
       {!timingView?.events?.length
@@ -1309,13 +1313,13 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
       title="Message Timing"
       controls={<>
         {controls}
-        <select aria-label="Density bin" className={styles.select} value={cadenceBinMs} onChange={e => onCadenceBinMsChange(Number(e.target.value))}>
+        <select aria-label="Density bin" value={cadenceBinMs} onChange={e => onCadenceBinMsChange(Number(e.target.value))}>
           <option value={20}>20 ms</option>
           <option value={50}>50 ms</option>
         </select>
       </>}
     >
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Brightness tracks activity against each family’s own recent peak. Compare timing across rows, not volume.
       </p>
       {!timingView?.events?.length
@@ -1400,9 +1404,9 @@ function RotationFold({ replies, iid, packet, rotation, paused, onClose, tracks,
   }, [iid])
   return (
     <div ref={panel}>
-      <Panel title={`${codeName(iid)} · Rotation fold`} controls={<button className={styles.btn} onClick={onClose}>Close</button>}>
+      <Panel title={`${codeName(iid)} · Rotation fold`} controls={<button onClick={onClose}>Close</button>}>
         {tracks.length > 0 && <label className={styles.iidNote}>Fold period{' '}
-          <select className={styles.select} value={trackId} onChange={event => onTrack(event.target.value)}>
+          <select value={trackId} onChange={event => onTrack(event.target.value)}>
             {tracks.map(track => (
               <option key={track.id} value={track.id}>
                 Radar {radarLabel({ iid, number: track.number })} · {track.period_s.toFixed(4)} s ({track.period_source === 'sync' ? 'its sync' : 'fitted'})
@@ -1449,13 +1453,13 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   const [dfMode, setDfMode] = useUrlState('messages', 'events', ['events', 'density'])
   const [signalMode, setSignalMode] = useUrlState('signal', 'points', ['points', 'density'])
   const dfControls = (
-    <select aria-label="Message timing view" className={styles.select} value={dfMode} onChange={e => setDfMode(e.target.value)}>
+    <select aria-label="Message timing view" value={dfMode} onChange={e => setDfMode(e.target.value)}>
       <option value="events">Events</option>
       <option value="density">Family density</option>
     </select>
   )
   const signalControls = (
-    <select aria-label="Signal view" className={styles.select} value={signalMode} onChange={e => setSignalMode(e.target.value)}>
+    <select aria-label="Signal view" value={signalMode} onChange={e => setSignalMode(e.target.value)}>
       <option value="points">Points</option>
       <option value="density">Density</option>
     </select>
@@ -1501,11 +1505,11 @@ export default function TimingPage({ onSelectIcao, receiver }) {
   return (
     <main className={styles.main}>
       <div className={styles.timingControls}>
-        <button className={styles.btn} disabled={!live} onClick={() => setSnapshot(paused ? null : live)}>
+        <button disabled={!live} onClick={() => setSnapshot(paused ? null : live)}>
           {paused ? 'Resume live' : 'Pause'}
         </button>
         <label>DF11 window{' '}
-          <select className={styles.select} disabled={paused} value={interrogatorWindowS} onChange={e => setInterrogatorWindowS(Number(e.target.value))}>
+          <select disabled={paused} value={interrogatorWindowS} onChange={e => setInterrogatorWindowS(Number(e.target.value))}>
             {[5, 10, 20, 30, 60].map(s => <option key={s} value={s}>{s} s</option>)}
           </select>
         </label>
@@ -1514,12 +1518,12 @@ export default function TimingPage({ onSelectIcao, receiver }) {
           if (highlight === 0) setHighlight(null)
         }} /> Exclude II-0</label>
         <label>Message window{' '}
-          <select className={styles.select} disabled={paused} value={timingWindowS} onChange={e => setTimingWindowS(Number(e.target.value))}>
+          <select disabled={paused} value={timingWindowS} onChange={e => setTimingWindowS(Number(e.target.value))}>
             {[2, 5, 10].map(s => <option key={s} value={s}>{s} s</option>)}
           </select>
         </label>
         <label>Message source{' '}
-          <select className={styles.select} value={source} onChange={e => setSource(e.target.value)}>
+          <select value={source} onChange={e => setSource(e.target.value)}>
             <option value="">All sources</option>
             {SOURCE_ORDER.map(id => <option key={id} value={id}>{SOURCE_LABELS[id]}</option>)}
           </select>

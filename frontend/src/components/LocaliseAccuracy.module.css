@@ -7,17 +7,7 @@
 
 .filters label {
   color: var(--text-muted);
-}
-
-.filters select {
-  margin-left: 0.5rem;
-  padding: 0.3rem 0.5rem;
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  background: #0d131a;
-  color: var(--text);
-  font: inherit;
-}
+}.filters select { margin-left: 0.5rem; }
 
 .loading {
   opacity: 0.55;

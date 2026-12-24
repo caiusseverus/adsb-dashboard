@@ -99,3 +99,6 @@
 }
 .diagnostic > button:hover { color: var(--accent); }
 .diagnostic > button span { color: var(--accent); margin-right: .4rem; }
+
+/* Read out by screen readers. The open tab already shows these words. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

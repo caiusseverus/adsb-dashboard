@@ -62,15 +62,6 @@
   align-items: center;
 }
 
-.detailHeader button {
-  background: #1f2937;
-  border: 1px solid #374151;
-  color: #e5e7eb;
-  border-radius: 6px;
-  padding: 0.3rem 0.65rem;
-  cursor: pointer;
-}
-
 .statsGrid {
   margin: 0.5rem 0;
   display: grid;

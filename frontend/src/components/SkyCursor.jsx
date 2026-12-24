@@ -7,11 +7,11 @@ export default function SkyCursor({ canvas, analysis, maxElev, scale, left, bott
   useEffect(() => {
     const plot = canvas.current
     const output = readout.current
-    const reset = () => { output.textContent = 'Point at the horizon plot to inspect a cell' }
+    const reset = () => { output.textContent = 'Point at the horizon plot for its figures' }
     function inspect(event) {
       const rect = plot.getBoundingClientRect()
-      const az = ((event.clientX - rect.left) * plot.width / rect.width - left) * 360 / (plot.width - left)
-      const fraction = 1 - (event.clientY - rect.top) * plot.height / rect.height / (plot.height - bottom)
+      const az = (event.clientX - rect.left - left) * 360 / (rect.width - left)
+      const fraction = 1 - (event.clientY - rect.top) / (rect.height - bottom)
       if (az < 0 || az >= 360 || fraction < 0 || fraction > 1) return reset()
       const normalized = scale === 'sqrt' ? fraction ** 2 : scale === 'log'
         ? Math.expm1(fraction * Math.log1p(Math.E)) / Math.E : fraction

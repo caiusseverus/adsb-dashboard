@@ -3,6 +3,7 @@ import styles from './StatusPage.module.css'
 import { fmtBytes } from '../utils/format'
 import { growthText, healthChecks, verdict } from '../utils/systemHealth'
 import { useResource } from '../utils/useResource'
+import DataTable from '../components/DataTable'
 import { RequestState } from '../components/RequestState'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -80,22 +81,15 @@ export default function StatusPage() {
           </p>
         )}
         {cfg && (
-          <table className={styles.table}>
-            <thead>
-              <tr><th>Data</th><th>Kept</th>{kinds && <th className={styles.num}>Size</th>}</tr>
-            </thead>
-            <tbody>
-              {storedKinds(cfg).filter(([kind]) => kind !== 'other' || kinds).map(([kind, label, kept]) => (
-                <tr key={kind}>
-                  <td className={styles.kind}>{label}</td>
-                  <td>{kept}</td>
-                  {kinds && <td className={styles.num}>{fmtBytes(kinds[kind])}</td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable label="Stored data" rowKey={([kind]) => kind}
+            rows={storedKinds(cfg).filter(([kind]) => kind !== 'other' || kinds)}
+            columns={[
+              { key: 'data', label: 'Data', cell: ([, label]) => label },
+              { key: 'kept', label: 'Kept', cell: ([, , kept]) => kept },
+              ...(kinds ? [{ key: 'size', label: 'Size', num: true, value: ([kind]) => kinds[kind], cell: ([kind]) => fmtBytes(kinds[kind]) }] : []),
+            ]} />
         )}
-        {!measure && <button type="button" className={styles.lookupBtn} onClick={() => setMeasure(true)}>Show the size of each</button>}
+        {!measure && <button type="button" className={styles.measure} onClick={() => setMeasure(true)}>Show the size of each</button>}
         {measure && <RequestState resource={sizes} name="the sizes, which can take a minute" />}
         {sizes.data && !kinds && <p className={styles.tableNote}>This server cannot measure them.</p>}
       </section>

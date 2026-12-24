@@ -61,7 +61,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         <h3>Radar {label}{name && <span>{name}</span>}</h3>
         {open
           ? <button type="button" className={styles.close} onClick={close} aria-label="Close radar">✕</button>
-          : <button type="button" className={pageStyles.actionButton} onClick={onOpen} aria-label={`Details of radar ${label}`}>Details</button>}
+          : <button type="button" onClick={onOpen} aria-label={`Details of radar ${label}`}>Details</button>}
       </header>
       {radar.ghost_of ? <p>Copy of {radarLabel(radar.ghost_of)}</p> : !radar.confirmed && <p>Possible: fewer than three fits so far.</p>}
       <LiveBeam key={`beam-${radar.iid}`} radar={radar} radars={radars} current={current} receiver={receiver} now={now} />
@@ -82,7 +82,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         <dd>
           <span style={{ color: TONES[pin.tone] }}>{radar.pin ? `${formatKm(radar.pin.distance_km)} from the estimate` : 'None'}</span>
           {pin.tone === 'warn' && ' Check the pin: this may be another radar nearby.'}
-          {' '}{onEditPin && <button type="button" className={pageStyles.actionButton} onClick={onEditPin}>{radar.pin ? 'Edit pin' : 'Set pin'}</button>}
+          {' '}{onEditPin && <button type="button" onClick={onEditPin}>{radar.pin ? 'Edit pin' : 'Set pin'}</button>}
         </dd>
         <dt>Uncertainty</dt>
         <dd>{radar.spread_km == null ? 'Not known yet' : `Half of recent estimates fall within ${formatKm(radar.spread_km)}`}</dd>

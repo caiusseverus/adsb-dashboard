@@ -4,6 +4,7 @@ import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, searchWord, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/radarList'
+import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './CodesPanel.module.css'
 import { TONES } from './RadarTable'
@@ -25,6 +26,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
   const [showFolded, setShowFolded] = useState(false)
   const { shown, folded } = splitCodes(codes, selectedIid)
   const rows = showFolded ? codes : shown
+  const { keys, rowButton } = useRowKeys((rows ?? []).map(code => code.iid), selectedIid)
   const pace = debugMode && describePace(search)
   const now = Date.now() / 1000
   return (
@@ -54,7 +56,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
                 {debugMode && <><th>Pulse spacing</th><th>Pins agree</th></>}
               </tr>
             </thead>
-            <tbody>
+            <tbody {...keys}>
               {rows.map(code => {
                 const pins = describePins(code)
                 const searchState = describeSearch(code, search, now)
@@ -62,7 +64,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
                 // The whole row can be clicked; its button does the same for the keyboard.
                 return (
                   <tr key={code.iid} className={chosen ? pageStyles.rowSelected : pageStyles.row} onClick={() => onSelectIid(code.iid)}>
-                    <td><button type="button" className={pageStyles.rowButton} aria-current={chosen ? 'true' : undefined}
+                    <td><button type="button" {...rowButton(code.iid)} className={pageStyles.rowButton} aria-current={chosen ? 'true' : undefined}
                       aria-label={`Show the radars on code ${codeName(code.iid)}`}>{codeName(code.iid)}</button></td>
                     <td className={styles.rate}>{formatRate(code.replies_per_min)}</td>
                     <td>{code.aircraft}</td>

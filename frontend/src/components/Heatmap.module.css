@@ -1,4 +1,4 @@
-.wrap { min-width: 0; font-size: 0.72rem; color: var(--text-muted); }
+.wrap { min-width: 0; font-size: 0.75rem; color: var(--text-muted); }
 .plot { display: grid; grid-template-columns: 3.6rem minmax(0, 1fr); grid-template-rows: 300px 1.4rem; margin-top: 0.75rem; }
 .levels, .field, .times { position: relative; }
 .levels span { position: absolute; right: 0.5rem; transform: translateY(-50%); white-space: nowrap; }
@@ -7,7 +7,7 @@
 .field canvas { display: block; width: 100%; height: 100%; border-radius: 3px; image-rendering: pixelated; cursor: crosshair; touch-action: pan-y; }
 .cursor { position: absolute; width: 9px; height: 9px; border: 1.5px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
 .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.3rem 1rem; margin-top: 0.6rem; font-variant-numeric: tabular-nums; }
-.key { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; font-size: 0.72rem; color: var(--text-muted); }
+.key { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; font-size: 0.75rem; color: var(--text-muted); }
 .key .ramp { width: 140px; height: 10px; border-radius: 2px; }
 .key .box { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 5px 0 0.6rem; vertical-align: -2px; }
 @media (max-width: 700px) { .times span:nth-child(even) { display: none; } }

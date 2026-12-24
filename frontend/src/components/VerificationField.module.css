@@ -30,17 +30,7 @@
   left: 5px;
   display: flex;
   gap: 4px;
-}
-.controls button {
-  background: #161e28;
-  border: 1px solid #344459;
-  color: #d8e5f3;
-  border-radius: 5px;
-  font-size: 0.8rem;
-  min-width: 30px;
-  min-height: 30px;
-  cursor: pointer;
-}
+}.controls button { min-width: 30px; }
 .controls button:disabled {
   opacity: 0.5;
 }

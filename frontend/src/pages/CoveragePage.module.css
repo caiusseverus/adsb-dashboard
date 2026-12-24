@@ -29,7 +29,7 @@
 }
 
 .meta {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -91,7 +91,7 @@
   border-radius: 6px;
   padding: 0.3rem 0.6rem;
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   pointer-events: none;
   z-index: 10;
 }
@@ -140,7 +140,7 @@
 
 .compassN, .compassE, .compassS, .compassW {
   position: absolute;
-  font-size: 0.6rem;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--text-muted);
   line-height: 1;
@@ -184,29 +184,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
 }
-
-.tlDate {
-  padding: 0.1rem 0.35rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  border: 1px solid var(--border-control);
-  background: var(--bg);
-  color: var(--text-soft);
-  cursor: pointer;
-}
 .tlDate::-webkit-calendar-picker-indicator { filter: invert(0.5); }
-
-.tlBtn {
-  padding: 0.15rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.8rem;
-  border: 1px solid var(--border-control);
-  cursor: pointer;
-  background: transparent;
-  color: var(--text-muted);
-}
-.tlBtn:hover:not(:disabled) { color: var(--text-soft); }
-.tlBtn:disabled { opacity: 0.35; cursor: default; }
 
 .tlScrubber {
   flex: 1;
@@ -224,24 +202,15 @@
 }
 
 .tlError {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: #f85149;
 }
 
 /* Inline select controls in toolbar */
-.select {
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  padding: 0.2rem 0.4rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
 
 /* Scene parameter sliders (altitude scale, curvature) */
 .sliderLabel {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   white-space: nowrap;
   min-width: 4ch;
@@ -261,22 +230,8 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-.page button, .page select, .drawer input:not([type=checkbox],[type=range]) {
-  color: var(--text-soft);
-  background: var(--surface);
-  border: 1px solid #374150;
-  border-radius: 5px;
-  font: inherit;
-  font-size: 12px;
-  padding: 5px 8px;
-}
 .page button, .page select { cursor: pointer; }
 .page button:disabled { opacity: .5; }
-.page button:hover, .page button.btnActive {
-  color: #e6f4ff;
-  border-color: #4299e1;
-  background: #163252;
-}
 .meta, .drawer, .legend { color: var(--text-muted); font-size: 12px; gap: 8px 14px; }
 .drawer { background: #121923; padding: 8px; border-radius: 6px; }
 .drawer label { display: inline-flex; align-items: center; gap: 4px; }

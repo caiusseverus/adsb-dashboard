@@ -18,7 +18,7 @@ export function RequestState({ resource: { data, at, error, polling, retry }, na
     )
   }
   const reason = error.replace(/\.$/, '')
-  const button = <button type="button" className={styles.retryBtn} onClick={retry}>Retry</button>
+  const button = <button type="button" onClick={retry}>Retry</button>
   if (data === undefined) {
     return <div className={styles.wrap} role="alert"><span className={styles.failed}>Could not load {name}: {reason}.</span> {button}</div>
   }
@@ -33,6 +33,6 @@ export function RequestState({ resource: { data, at, error, polling, retry }, na
 export function Updated({ at, onRefresh }) {
   return at ? (
     <span className={styles.wrap}>Updated {readAt(at)}
-      <button type="button" className={styles.retryBtn} onClick={onRefresh}>Refresh</button></span>
+      <button type="button" onClick={onRefresh}>Refresh</button></span>
   ) : null
 }

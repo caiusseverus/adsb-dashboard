@@ -11,7 +11,7 @@
 }
 
 .controlLabel {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
@@ -22,7 +22,7 @@
   flex-wrap: wrap;
   gap: 0.8rem;
   margin-top: 0.9rem;
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -43,7 +43,7 @@
   flex-wrap: wrap;
   gap: 0.75rem;
   margin-top: 0.85rem;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -97,15 +97,7 @@
   padding: 0.7rem 0;
   font-size: 0.8rem;
   color: var(--text-muted);
-}
-.limits input:not([type=checkbox]) {
-  width: 5.5rem;
-  color: var(--text-soft);
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  padding: 0.25rem;
-}
+}.limits input:not([type=checkbox]) { width: 5.5rem; }
 .meta, .status, .inspect { font-variant-numeric: tabular-nums; }
 .status, .inspect, .empty {
   font-size: 0.76rem;

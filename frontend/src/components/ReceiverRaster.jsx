@@ -3,6 +3,7 @@ import { autoLimits, mergeRaster } from '../utils/receiverRasterData'
 import { responseError } from '../utils/serverError'
 import styles from './ReceiverRaster.module.css'
 import { useUrlState } from '../hooks/useUrlState'
+import { confirmAction } from '../utils/confirm'
 
 const API = '/api/history/receiver'
 const METRICS = {
@@ -206,7 +207,7 @@ function Annotations({ events, instant, refresh }) {
         <div key={item.id} className={styles.event}>
           <time>{utc(item.ts).replace('T', ' ')} UTC</time>
           <span>{item.label}</span>
-          <button disabled={busy} onClick={() => { if (window.confirm('Delete note “' + item.label + '”?')) save(item.id) }}>Delete</button>
+          <button disabled={busy} data-kind="danger" onClick={async () => { if (await confirmAction({ title: 'Delete note “' + item.label + '”?', text: 'This cannot be undone.', action: 'Delete note' })) save(item.id) }}>Delete</button>
         </div>
       ))}
     </details>

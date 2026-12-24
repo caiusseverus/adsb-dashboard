@@ -13,6 +13,6 @@
 .details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 1rem; min-height: 96px; }
 .details > div { min-width: 0; }
 .sequence { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-soft); font: 12px/1.55 monospace; }
-.histogram { color: var(--text-muted); font-size: 0.74rem; }
+.histogram { color: var(--text-muted); font-size: 0.75rem; }
 .histogram svg { display: block; width: 100%; height: 48px; margin-top: 0.3rem; background: #090e14; }
-.axis { display: flex; justify-content: space-between; font-size: 0.68rem; }
+.axis { display: flex; justify-content: space-between; font-size: 0.75rem; }

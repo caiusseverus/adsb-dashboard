@@ -114,13 +114,13 @@ export default function FlowMapPage() {
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>
-        <h2 className={styles.title}>Traffic Flow</h2>
+        <h1 className={styles.title}>Traffic flow</h1>
 
         <div className={styles.controls}>
           {DAY_OPTIONS.map(d => (
             <button
               key={d}
-              className={days === d ? styles.btnActive : styles.btn}
+              aria-pressed={days === d}
               onClick={() => setDays(d)}
             >{d}d</button>
           ))}

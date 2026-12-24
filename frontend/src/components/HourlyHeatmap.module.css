@@ -24,59 +24,15 @@
   flex-wrap: wrap;
 }
 
-.btn, .btnActive {
-  padding: 0.2rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  border: 1px solid var(--border-control);
-  cursor: pointer;
-  transition: background 0.1s, color 0.1s;
-  white-space: nowrap;
-}
-.btn { background: transparent; color: var(--text-muted); }
-.btn:hover { color: var(--text); }
-.btnActive { background: #21262d; color: var(--text); border-color: #388bfd; }
-
 .sep { width: 1px; height: 16px; background: #21262d; margin: 0 2px; }
 
-.key { margin: 0.6rem 0 0 2.8rem; }
-
-.searchInput {
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  color: var(--text-soft);
-  font-size: 0.75rem;
-  padding: 0.2rem 0.5rem;
-  width: 130px;
-}
+.key { margin: 0.6rem 0 0 2.8rem; }.searchInput { width: 130px; }
 
 .filterLabel {
   font-size: 0.75rem;
   color: var(--accent);
   font-weight: 500;
 }
-
-.select {
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  color: var(--text-soft);
-  font-size: 0.75rem;
-  padding: 0.2rem 0.5rem;
-  cursor: pointer;
-}
-
-.clearBtn {
-  padding: 0.2rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  border: 1px solid #f85149;
-  background: transparent;
-  color: #f85149;
-  cursor: pointer;
-}
-.clearBtn:hover { background: rgba(248, 81, 73, 0.1); }
 
 /* ------------------------------------------------------------------ */
 /* Fixed-height heatmap grid                                           */
@@ -103,11 +59,10 @@
 }
 
 .dayLabel {
-  font-size: 9px;
+  font-size: 12px;
   color: var(--text-muted);
-  overflow: hidden;
+  min-width: 0;
   white-space: nowrap;
-  text-align: center;
 }
 
 .yAxis {
@@ -118,7 +73,7 @@
 .hourLabel {
   position: absolute;
   right: 4px;
-  font-size: 9px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   transform: translateY(-50%);
@@ -157,7 +112,7 @@
 }
 
 .tooltipTime {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-bottom: 1px;
 }
@@ -179,3 +134,11 @@
 .cell:enabled { cursor: pointer; }
 .cell:enabled:hover:not(:focus-visible) { outline: 1px solid #fff; }
 .cell:enabled:hover, .cell:focus-visible { z-index: 1; }
+
+.scrollWrap { overflow-x: auto; overscroll-behavior-x: contain; }
+@media (max-width: 700px) {
+  .container { padding: 1rem 0.75rem; }
+  .heatmapWrap { min-width: 42rem; }
+  /* The hours stay in sight while the days scroll. */
+  .yAxis { position: sticky; left: 0; z-index: 2; background: var(--surface); }
+}

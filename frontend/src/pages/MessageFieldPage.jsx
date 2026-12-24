@@ -1,6 +1,7 @@
 import { codeName } from '../utils/codeName'
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import receiverStyles from './ReceiverPage.module.css'
+import PlotList from '../components/PlotList'
 import styles from './MessageFieldPage.module.css'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
@@ -358,7 +359,7 @@ function loadSettings() {
 function FieldSelect({ label, options, value, onChange, disabled }) {
   return <label className={styles.controlGroup}>
     <span className={styles.controlLabel}>{label}</span>
-    <select className={receiverStyles.select} value={value} disabled={disabled}
+    <select value={value} disabled={disabled}
       onChange={e => onChange(e.target.value)}>
       {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
@@ -468,16 +469,17 @@ export default function MessageFieldPage() {
   for (let i = view.events.length - 1; i >= 0 && view.events[i].arrival_us > renderNowUs - 1e6; i--) {
     if (view.events[i].arrival_us <= renderNowUs) received++
   }
+  const heard = [...new Set(frame.events.map(ev => ev.icao).filter(Boolean))].sort()
   const empty = !valid ? 'Check bearing, range, age and signal limits' :
     !paused && state !== 'Live' ? state : frame.missing ? 'Missing data for the selected axes or filters' :
     !received && !view.events.length ? 'Waiting for traffic' : 'No matching messages in this window'
   return (
     <main className={expanded ? styles.expanded : `${receiverStyles.main} ${styles.main}`}>
       <Panel title="Message Field" controls={<>
-        <button className={receiverStyles.btn} onClick={() => setPaused(paused ? null : live)}>{paused ? 'Resume' : 'Pause'}</button>
-        <button className={receiverStyles.btn} aria-expanded={limits} onClick={() => setLimits(!limits)}>Filters{custom ? ' •' : ''}</button>
-        <button className={receiverStyles.btn} onClick={() => update(DEFAULTS)}>Reset</button>
-        <button className={receiverStyles.btn} onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit fullscreen' : 'Fullscreen'}</button>
+        <button onClick={() => setPaused(paused ? null : live)}>{paused ? 'Resume' : 'Pause'}</button>
+        <button aria-expanded={limits} onClick={() => setLimits(!limits)}>Filters{custom ? ' •' : ''}</button>
+        <button onClick={() => update(DEFAULTS)}>Reset</button>
+        <button onClick={() => setExpanded(!expanded)}>{expanded ? 'Exit fullscreen' : 'Fullscreen'}</button>
       </>}>
         <div className={styles.controlBar}>
           <FieldSelect label="Plot mode" options={MODE_OPTIONS} value={mode}
@@ -504,7 +506,7 @@ export default function MessageFieldPage() {
           {frame.inferred > 0 && <span>{frame.inferred} inferred codes (DF4/5)</span>}
           {frame.missing > 0 && <span>{frame.missing} missing data</span>}
           {frame.outside > 0 && <span>{frame.outside} outside limits</span>}
-          {highlight && <button className={receiverStyles.btn} onClick={() => setHighlight('')}>Clear {highlight} ×</button>}
+          {highlight && <button onClick={() => setHighlight('')}>Clear {highlight} ×</button>}
         </div>
         <div className={styles.status}>
           {paused && <span>{state} buffer · </span>}
@@ -517,6 +519,8 @@ export default function MessageFieldPage() {
             if (icao && rendering === 'density') update({ rendering: 'points' })
             setHighlight(icao)
           }} />
+        {!isRate && <PlotList label="Aircraft in the plot" onSelect={icao => setHighlight(icao === highlight ? '' : icao)}
+          items={heard.map(icao => ({ id: icao, text: icao, pressed: icao === highlight }))} />}
         <Legend settings={settings} frame={frame} />
       </Panel>
     </main>

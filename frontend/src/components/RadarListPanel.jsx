@@ -20,6 +20,7 @@ import { codeName } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
+import { confirmAction } from '../utils/confirm'
 
 const PIN_ZOOM = 14 // close enough to see an antenna on the imagery
 
@@ -188,7 +189,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   // Opens the pin editor on satellite imagery. The map goes to the radar's pin, else its
   // estimated place, unless the radar is the open one and the map is already zoomed in
   // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
-  const editPin = radar => {
+  const editPin = async radar => {
     if (saving) return
     const at = radar.pin ?? radar
     if (editingId === radar.id) {
@@ -198,7 +199,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
       return
     }
     if (editingId != null && dirtyRef.current
-      && !window.confirm(`Discard the unsaved pin for radar ${radarLabel(editing)}?`)) return
+      && !await confirmAction({ title: `Discard the unsaved pin for radar ${radarLabel(editing)}?`, action: 'Discard', keep: 'Keep editing' })) return
     dirtyRef.current = false
     if (editingId == null) satelliteBeforeRef.current = satellite
     setNotice(null)
@@ -277,7 +278,6 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
             </label>
             <button
               type="button"
-              className={pageStyles.actionButton}
               disabled={mapZoom == null || mapZoom < MIN_ZOOM || osm.status === 'loading'}
               onClick={() => osm.search(viewRef.current())}
             >
@@ -289,13 +289,13 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
                   {osm.status === 'done' && osm.features.length > 0 && <OsmKey counts={countFeatures(osm.features)} />}
                   {osm.text}
                 </span>
-                <button type="button" className={pageStyles.actionButton} onClick={osm.clear}>Hide towers</button>
+                <button type="button" onClick={osm.clear}>Hide towers</button>
               </>
             )}
-            <button type="button" className={pageStyles.actionButton} disabled={drawn.length === 0} onClick={() => zoomTo(drawn)}>
+            <button type="button" disabled={drawn.length === 0} onClick={() => zoomTo(drawn)}>
               {iid == null ? 'Zoom to all' : `Zoom to ${codeName(iid)}`}
             </button>
-            <button type="button" className={pageStyles.actionButton} disabled={confirmed.length === 0} onClick={() => downloadKml(radars)}>
+            <button type="button" disabled={confirmed.length === 0} onClick={() => downloadKml(radars)}>
               Download for Google Earth
             </button>
           </div>

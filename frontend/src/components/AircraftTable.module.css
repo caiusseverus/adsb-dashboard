@@ -46,24 +46,33 @@
   background: #21262d;
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 500;
 }
 
 .sortable {
-  cursor: pointer;
-  user-select: none;
-  white-space: nowrap;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font-size: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  background: none;
 }
 
 .sortable:hover {
   color: var(--text);
 }
 
-.sortIcon {
-  font-size: 0.65rem;
+.open {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+  font-weight: inherit;
 }
 
 .table td {
@@ -138,7 +147,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   background: rgba(248, 81, 73, 0.2);
   color: #f85149;
@@ -149,7 +158,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(188, 140, 255, 0.2);
   color: #bc8cff;
@@ -161,7 +170,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(210, 153, 34, 0.2);
   color: var(--warn);
@@ -170,7 +179,7 @@
 }
 
 .queueHint {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   font-weight: 400;
   text-transform: none;
@@ -182,21 +191,6 @@
   gap: 3px;
   margin-left: 0.25rem;
 }
-
-.filterBtn, .filterBtnActive {
-  padding: .35rem .55rem;
-  border-radius: 4px;
-  font-size: 0.7rem;
-  border: 1px solid var(--border-control);
-  cursor: pointer;
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 500;
-}
-
-.filterBtn { background: transparent; color: var(--text-muted); }
-.filterBtn:hover { color: var(--text); }
-.filterBtnActive { background: #21262d; color: var(--text); border-color: #388bfd; }
 
 .operator {
   max-width: 160px;
@@ -219,7 +213,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   background: rgba(63, 185, 80, 0.2);
   color: var(--good);
@@ -231,7 +225,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(56, 139, 253, 0.2);
   color: var(--accent);
@@ -246,7 +240,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(188, 140, 255, 0.18);
   color: #bc8cff;
@@ -258,7 +252,7 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.18);
   color: #f85149;
@@ -269,7 +263,7 @@
 .wtcBadge {
   display: inline-block;
   padding: 1px 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   border-radius: 3px;
   vertical-align: middle;
@@ -286,11 +280,10 @@
   border-radius: 3px;
   background: #21262d;
   color: var(--text-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 .table td.old { color: var(--text-muted); }
-.old small { color: #e3b341; }
-
+.old small { color: #e3b341; font-size: 0.75rem; }
 
 /* Compact mode prioritises movement and reception over metadata and totals. */
 .compact tr > :is(:nth-child(6), :nth-child(7), :nth-child(13), :nth-child(14), :nth-child(18)) {
@@ -307,6 +300,7 @@
 @media (min-width: 851px) and (max-width: 1100px) {
   .compact tr > :nth-child(4) { display: none; }
 }
+@media (pointer: coarse) and (min-width: 851px) { .table td { padding-block: .8rem; } }
 @media (max-width: 850px) {
   .container { padding: .5rem; }
   .heading { gap: .4rem; margin-bottom: .45rem; }
@@ -341,26 +335,12 @@
   .compact tr > :nth-child(16) { display: none; }
   .compact td:nth-child(17)::before { content: 'Msg/s'; }
   .compact td:nth-child(19)::before { content: 'Last seen'; }
-  .compact td::before { display: block; color: var(--text-muted); font-size: .7rem; }
+  .compact td::before { display: block; color: var(--text-muted); font-size: 0.75rem; }
 }
 
-.heading { gap: .4rem; }
-.heading :is(button, input, select) {
-  background: #11171f;
-  color: var(--text-soft);
-  padding: .4rem .55rem;
-  border: 1px solid #303b48;
-  border-radius: 5px;
-  font-size: .78rem;
-  min-width: 0;
-}
+.heading { gap: .4rem; }.heading :is(button, input, select) { min-width: 0; }
 .heading button { cursor: pointer; }
 .heading button:hover { border-color: #79c0ff; }
-.heading :is(.filterBtnActive, [aria-pressed=true], [aria-expanded=true]) {
-  background: #183454;
-  color: #dbeeff;
-  border-color: #388bfd;
-}
 .search { flex: 1 1 14rem; }
 .search::placeholder { color: var(--text-muted); }
 .filterGroup, .options {
@@ -387,7 +367,7 @@
 .options small { width: 100%; font-size: .76rem; color: var(--text-muted); }
 @media (max-width: 600px) {
   .search { flex-basis: 100%; }
-  .heading :is(button, select) { padding: .45rem .3rem; font-size: .74rem; }
+  .heading :is(button, select) { padding: .45rem .3rem; font-size: 0.75rem; }
   .heading select { flex: 1; }
   .filterGroup { gap: .25rem; }
 }

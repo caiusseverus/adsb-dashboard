@@ -59,7 +59,7 @@ export default function TrendChart() {
           {DAY_OPTIONS.map(d => (
             <button
               key={d}
-              className={days === d ? styles.btnActive : styles.btn}
+              aria-pressed={days === d}
               onClick={() => setDays(d)}
             >{d}d</button>
           ))}

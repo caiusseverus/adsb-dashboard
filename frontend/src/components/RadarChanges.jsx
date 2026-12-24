@@ -29,7 +29,7 @@ function RecentChanges({ radars }) {
     <details className={pageStyles.recentChanges}>
       <summary>
         {`Recent changes, last 7 days${events ? ` (${recent.length})` : ''}`}
-        {failed && <span className={pageStyles.overviewNotice}>{' · could not load'}</span>}
+        {failed && <span>{' · could not load'}</span>}
       </summary>
       {events && recent.length === 0 && <div className={pageStyles.cardSub}>None.</div>}
       {shown.length > 0 && (

@@ -250,7 +250,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
 
   return (
     <Card title="Interrogator Timing Lanes">
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         One tick per DF11 message · 1 s grid. Click a lane to select its code. Click again to clear it.
       </p>
       <label className={styles.iidNote}>
@@ -423,7 +423,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
 
   return (
     <Card title="Message Timing" controls={controls}>
-      <p style={{ fontSize: '0.72rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
+      <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', margin: '0 0 0.4rem' }}>
         Last {windowUs / 1e6} s in Beast-relative time · one lane per DF type · ticks = individual messages
       </p>
       {laneOrder.length === 0

@@ -16,19 +16,6 @@
 
 .controls { display: flex; gap: 4px; }
 
-.btn, .btnActive {
-  padding: 0.2rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  border: 1px solid var(--border-control);
-  cursor: pointer;
-  transition: background 0.1s, color 0.1s;
-}
-
-.btn { background: transparent; color: var(--text-muted); }
-.btn:hover { color: var(--text); }
-.btnActive { background: #21262d; color: var(--text); border-color: #388bfd; }
-
 .legend {
   display: flex;
   gap: 1rem;

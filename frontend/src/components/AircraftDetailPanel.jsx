@@ -1,4 +1,4 @@
-import { Fragment, useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
@@ -11,6 +11,8 @@ import { SourceBadge, posSourceType } from './SourceBadge'
 import { requestJson } from '../utils/serverError'
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
+import Dialog from './Dialog'
+import DataTable from './DataTable'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -86,8 +88,7 @@ function MiniMap({ icao, visitId }) {
         ...darkTiles.options,
         maxZoom: 18,
       }).addTo(mapRef.current)
-      // The container is inside a conditionally-rendered table row; Leaflet measures
-      // it before layout is fully settled. invalidateSize() forces a re-measure.
+      // Leaflet measures it before the opened row is laid out.
       mapRef.current.invalidateSize()
     }
 
@@ -127,6 +128,16 @@ function MiniMap({ icao, visitId }) {
 
 
 const NONE = []
+
+const VISIT_COLUMNS = [
+  { key: 'start', label: 'Start', value: v => v.start_ts, cell: v => fmtDateTime(v.start_ts) },
+  { key: 'end', label: 'End', value: v => v.end_ts, cell: v => sameDay(v.start_ts, v.end_ts) ? fmtTime(v.end_ts) : fmtDateTime(v.end_ts) },
+  { key: 'callsign', label: 'Callsign', value: v => v.callsign, cell: v => v.callsign || '—' },
+  { key: 'route', label: 'Route', value: v => v.origin_icao, cell: v => v.origin_icao || v.dest_icao
+    ? `${fmtAirport(v.origin_icao, v.origin_info)} → ${fmtAirport(v.dest_icao, v.dest_info)}` : '—' },
+  { key: 'altitude', label: 'Highest', num: true, value: v => v.max_altitude, cell: v => fmtAlt(v.max_altitude) },
+  { key: 'duration', label: 'Duration', num: true, value: v => v.end_ts - v.start_ts, cell: v => fmtDuration(v.start_ts, v.end_ts) ?? '—' },
+]
 
 // Mount with key={icao}: every state below starts empty for a new aircraft, and leaving
 // one cancels its requests so that a late reply cannot be shown for another.
@@ -200,12 +211,13 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
     }
   }
 
-  // Close on Escape or backdrop click
+  // Beside the map, Escape closes it too. As a dialog, the browser sees to that.
   useEffect(() => {
-    function onKey(e) { if (e.key === 'Escape') onClose() }
+    if (mode !== 'drawer') return
+    function onKey(e) { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [mode, onClose])
 
   // Live data: prefer real-time snapshot
   const liveData = snapshot?.aircraft?.find(a => a.icao === icao) ?? data?.live
@@ -223,36 +235,29 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
     if (match) setActiveVisitId(match.id)
   }, [visits, initialVisitTs]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleVisitRowClick = (visitId) => {
-    setActiveVisitId(prev => prev === visitId ? null : visitId)
-  }
-
-  const panelClass = mode === 'drawer' ? styles.drawer : styles.modal
-
-  const panel = (
-    <div className={panelClass}>
+  const panel = <>
 
         {/* Header */}
         <div className={styles.header}>
-          <span className={styles.headerIcao}>{icao}</span>
+          <h2 className={styles.headerIcao}>{icao}</h2>
           {data?.military && <span className={styles.milBadge}>MIL</span>}
           {regStr && <><span className={styles.headerSep}>·</span><span className={styles.headerReg}>{regStr}</span></>}
           {typeStr && <><span className={styles.headerSep}>·</span><span className={styles.headerType}>{typeStr}</span></>}
           {opStr && <><span className={styles.headerSep}>·</span><span className={styles.headerOperator}>{opStr}</span></>}
           <div className={styles.headerActions}>
             <button
-              className={`${styles.watchBtn}${watched ? ' ' + styles.watching : ''}`}
+              type="button" aria-pressed={!!watched}
               onClick={toggleWatch} disabled={watched === undefined || watchBusy}
             >{watched ? '★ Watching' : '☆ Watch'}</button>
             {onOpenCoverage && (
-              <button className={styles.iconBtn} onClick={() => onOpenCoverage(icao)} title="View on 3D coverage map">
-                3D
+              <button onClick={() => onOpenCoverage(icao)}>
+                Coverage
               </button>
             )}
-            <button className={styles.iconBtn} onClick={refresh} disabled={refreshing} title="Re-apply enrichment">
+            <button onClick={refresh} disabled={refreshing} title="Look up details again" aria-label="Look up details again">
               {refreshing ? '…' : '↻'}
             </button>
-            <button className={styles.closeBtn} onClick={onClose} aria-label="Close">✕</button>
+            <button className={styles.closeBtn} onClick={onClose} aria-label="Close">×</button>
           </div>
         </div>
 
@@ -279,22 +284,22 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             <div className={styles.twoCol}>
               {/* Left: airframe details */}
               <div className={styles.col}>
-                <div className={styles.sectionTitle}>Airframe</div>
+                <h3 className={styles.sectionTitle}>Aircraft</h3>
                 <Field label="ICAO"        value={icao} />
                 <Field label="Registration" value={data.registration} />
                 <Field label="Operator"    value={opStr} />
                 <Field label="Country"     value={data.country} />
-                <Field label="Type code"   value={data.type_code} />
-                <Field label="Full name"   value={data.type_full_name} />
-                <Field label="Category"    value={data.type_category} />
-                <Field label="WTC"         value={data.wtc} />
-                <Field label="Details"     value={data.type_desc} />
+                <Field label="Type"        value={data.type_code} />
+                <Field label="Name"   value={data.type_full_name} />
+                <Field label="Class"    value={data.type_category} />
+                <Field label="Wake category"         value={data.wtc} />
+                <Field label="Model"     value={data.type_desc} />
                 <Field label="Year"        value={data.year} />
                 {data.history && (
                   <>
                     <Field label="First seen"
                       value={fmtDateTime(data.history.first_seen)} />
-                    <Field label="Sessions"
+                    <Field label="Visits"
                       value={data.history.sighting_count} />
                   </>
                 )}
@@ -302,27 +307,26 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                   <div className={styles.flagsRow}>
                     {data.military             && <span className={`${styles.flag} ${styles.flagMil}`}>Military</span>}
                     {data.history.rare         && <span className={`${styles.flag} ${styles.flagRare}`}>Rare type</span>}
-                    {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>Seen once</span>}
+                    {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>First visit</span>}
                     {data.history.interesting  && <span className={`${styles.flag} ${styles.flagInt}`}>Interesting</span>}
-                    {data.history.foreign_military && <span className={`${styles.flag} ${styles.flagMil}`}>Foreign mil</span>}
+                    {data.history.foreign_military && <span className={`${styles.flag} ${styles.flagMil}`}>Foreign military</span>}
                   </div>
                 )}
               </div>
 
               {/* Right: live state (if active) */}
               <div className={styles.col}>
-                <div className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <h3 className={styles.sectionTitle} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   Now
                   {liveData && <SourceBadge type={posSourceType(liveData)} />}
                   {liveData && liveWarning && <span className={styles.liveWarning}>{liveWarning}</span>}
-                  {!liveData && <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>· not in range</span>}
-                </div>
+                </h3>
                 {liveData ? (
                   <>
                     <Field label="Callsign"   value={liveData.callsign} />
                     <Field label="Altitude"   value={fmtAlt(liveData.altitude)} />
-                    <Field label="Sel. alt"   value={fmtAlt(liveData.selected_alt)} />
-                    <Field label="Speed"      value={
+                    <Field label="Selected altitude"   value={fmtAlt(liveData.selected_alt)} />
+                    <Field label="Airspeed"      value={
                       liveData.airspeed_kts != null
                         ? `${liveData.airspeed_kts} kt${liveData.airspeed_type ? ` (${liveData.airspeed_type})` : ''}`
                         : null
@@ -331,7 +335,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                       <Field label="Mach" value={`M${liveData.mach.toFixed(3)}`} />
                     )}
                     <Field label="Heading"    value={liveData.heading_deg != null ? `${liveData.heading_deg}°` : null} />
-                    <Field label="Vert. rate" value={
+                    <Field label="Vertical speed" value={
                       liveData.vertical_rate_fpm != null
                         ? `${liveData.vertical_rate_fpm > 0 ? '+' : ''}${liveData.vertical_rate_fpm} fpm`
                         : null
@@ -356,7 +360,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     {/* Route from most-recent visit or live hexdb lookup */}
                     {route && (
                       <div style={{ marginTop: '0.5rem' }}>
-                        <div className={styles.sectionTitle} style={{ marginBottom: '0.3rem' }}>Route</div>
+                        <h3 className={styles.sectionTitle} style={{ marginBottom: '0.3rem' }}>Route</h3>
                         <div className={styles.routeInline}>
                           <span className={styles.routeCode}>
                             {route.origin.icao}
@@ -376,7 +380,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     )}
                   </>
                 ) : (
-                  <div className={styles.noData} style={{ paddingTop: '0.5rem' }}>No live data</div>
+                  <div className={styles.noData} style={{ paddingTop: '0.5rem' }}>Not in range</div>
                 )}
               </div>
             </div>
@@ -386,53 +390,10 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             {visitList.data?.length === 0 && <p className={styles.noData}>No visits recorded.</p>}
             {visits.length > 0 && (
               <div className={styles.visitsSection}>
-                <div className={styles.sectionTitle}>Visit History ({visits.length})</div>
-                <table className={styles.visitsTable}>
-                  <thead>
-                    <tr>
-                      <th>Start</th>
-                      <th>End</th>
-                      <th>Callsign</th>
-                      <th>Route</th>
-                      <th>Max alt</th>
-                      <th style={{ textAlign: 'right' }}>Duration</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visits.map(v => (
-                      <Fragment key={v.id}>
-                        <tr
-                          className={`${styles.visitRow}${activeVisitId === v.id ? ' ' + styles.active : ''}`}
-                          onClick={() => handleVisitRowClick(v.id)}
-                          title="Click to show track"
-                        >
-                          <td className={styles.visitTime}>{fmtDateTime(v.start_ts)}</td>
-                          <td className={styles.visitTime}>{sameDay(v.start_ts, v.end_ts) ? fmtTime(v.end_ts) : fmtDateTime(v.end_ts)}</td>
-                          <td><span className={styles.visitCallsign}>{v.callsign || '—'}</span></td>
-                          <td>
-                            {(v.origin_icao || v.dest_icao)
-                              ? <span className={styles.visitRoute}>
-                                  {fmtAirport(v.origin_icao, v.origin_info)}
-                                  {' → '}
-                                  {fmtAirport(v.dest_icao, v.dest_info)}
-                                </span>
-                              : <span className={styles.noData}>—</span>
-                            }
-                          </td>
-                          <td className={styles.visitAlt}>{v.max_altitude ? (v.max_altitude.toLocaleString() + ' ft') : '—'}</td>
-                          <td className={styles.visitDur}>{fmtDuration(v.start_ts, v.end_ts) ?? '—'}</td>
-                        </tr>
-                        {activeVisitId === v.id && (
-                          <tr>
-                            <td colSpan={6} style={{ padding: '0 0.5rem 0.5rem' }}>
-                              <MiniMap icao={icao} visitId={v.id} />
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
+                <h3 className={styles.sectionTitle}>Visits ({visits.length})</h3>
+                <DataTable label="Visits" columns={VISIT_COLUMNS} rows={visits} rowKey={visit => visit.id}
+                  open={activeVisitId} onOpen={setActiveVisitId}
+                  detail={visit => <MiniMap icao={icao} visitId={visit.id} />} />
               </div>
             )}
 
@@ -440,7 +401,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
             {advisories.error && <RequestState resource={advisories} name="ACAS events" />}
             {acasEvents.length > 0 && (
               <div className={styles.acasSection}>
-                <div className={styles.sectionTitle}>ACAS Events</div>
+                <h3 className={styles.sectionTitle}>ACAS advisories</h3>
                 {acasEvents.map(ev => (
                   <div key={ev.ts + ev.icao} className={styles.acasEvent}>
                     <span className={styles.acasEvTime}>{new Date(ev.ts * 1000).toLocaleString()}</span>
@@ -456,7 +417,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     {ev.altitude != null && (
                       <span className={styles.acasAlt}>{ev.altitude.toLocaleString()} ft</span>
                     )}
-                    {ev.mte ? <span className={styles.mteBadge}>MTE</span> : null}
+                    {ev.mte ? <span className={styles.mteBadge}>Multiple threats</span> : null}
                   </div>
                 ))}
               </div>
@@ -465,14 +426,9 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
           </div>
         )}
 
-      </div>
-  )
+  </>
 
-  if (mode === 'drawer') return panel
-
-  return (
-    <div className={styles.overlay} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      {panel}
-    </div>
-  )
+  return mode === 'drawer'
+    ? <aside className={styles.drawer} aria-label={`Aircraft ${icao}`}>{panel}</aside>
+    : <Dialog label={`Aircraft ${icao}`} className={styles.modal} onClose={onClose}>{panel}</Dialog>
 }

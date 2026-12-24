@@ -11,6 +11,8 @@ import { loadHeatmapOptions } from '../utils/heatmapOptions'
 import { useUrlState } from '../hooks/useUrlState'
 
 const DAYS = 30
+// On a phone a quarter of an hour is too small to press.
+const NARROW = window.matchMedia('(max-width: 700px)').matches
 const GRID_HEIGHT = 480  // px — fixed regardless of bucket size
 
 const METRICS = [
@@ -35,9 +37,12 @@ function buildDayList(today) {
     new Date(today - (DAYS - 1 - i) * 86400000).toISOString().slice(0, 10))
 }
 
+// Where the chart is wider than the page, it opens at the latest day.
+const showLatest = element => { if (element) element.scrollLeft = element.scrollWidth }
+
 export default function HourlyHeatmap({ onSelectTime }) {
   const [metric, setMetric] = useUrlState('hourly', 'ac_total', METRICS.map(m => m.value))
-  const [bucketMins, setBucketMins] = useUrlState('hourly-step', 15, BUCKETS.map(b => b.value))
+  const [bucketMins, setBucketMins] = useUrlState('hourly-step', NARROW ? 60 : 15, BUCKETS.map(b => b.value))
   const [groupName, setGroup] = useUrlState('hourly-group', '')
   const group = GROUPS.find(g => g.value === groupName) ?? null
   const [typeCode, setTypeCode] = useUrlState('hourly-type', '')
@@ -131,7 +136,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
           {filterMode === 'metric' && METRICS.map(m => (
             <button
               key={m.value}
-              className={metric === m.value ? styles.btnActive : styles.btn}
+              aria-pressed={metric === m.value}
               onClick={() => setMetric(m.value)}
             >{m.label}</button>
           ))}
@@ -147,7 +152,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
           {/* Group preset dropdown — hidden when type/operator filter active */}
           {filterMode !== 'type' && filterMode !== 'operator' && (
             <select
-              className={styles.select}
+              aria-label="Aircraft type group"
               value={group?.value ?? ''}
               onChange={e => {
                 const val = e.target.value
@@ -170,7 +175,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
             onFocus={handleFilterFocus} onApply={applyOperator} />
 
           {filterMode !== 'metric' && (
-            <button className={styles.clearBtn} onClick={clearFilters}>Clear</button>
+            <button onClick={clearFilters}>Clear</button>
           )}
 
           <div className={styles.sep} />
@@ -179,7 +184,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
           {BUCKETS.map(b => (
             <button
               key={b.value}
-              className={bucketMins === b.value ? styles.btnActive : styles.btn}
+              aria-pressed={bucketMins === b.value}
               onClick={() => setBucketMins(b.value)}
             >{b.label}</button>
           ))}
@@ -191,7 +196,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
         /* Fixed-height heatmap: cells resize to fill the space */
-        <div className={styles.heatmapWrap} style={{ height: GRID_HEIGHT }}>
+        <div className={styles.scrollWrap} ref={showLatest}><div className={styles.heatmapWrap} style={{ height: GRID_HEIGHT }}>
           {/* Top-left corner */}
           <div className={styles.corner} />
 
@@ -246,7 +251,7 @@ export default function HourlyHeatmap({ onSelectTime }) {
               })
             })}
           </div>
-        </div>
+        </div></div>
       )}
       {chart.data && data.length > 0 && <div className={styles.key}><HeatKey max={maxVal} unit="aircraft" gaps="No data" /></div>}
 

@@ -102,32 +102,32 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
   return <div className={styles.page}>
     <div className={styles.toolbar}>
       <strong>Replay · {utcDay(start)}</strong>
-      {period.duration > 3600 && <select className={styles.btn} aria-label="Replay hour UTC" value={hour}
+      {period.duration > 3600 && <select aria-label="Replay hour UTC" value={hour}
         onChange={e => setHour(Number(e.target.value))}>
         {Array.from({length: 24}, (_, i) => <option key={i} value={i}>{utcTime(period.start + i * 3600)} UTC</option>)}
       </select>}
-      <button className={styles.btn} disabled={!active} onClick={() => {
+      <button disabled={!active} onClick={() => {
         if (second >= duration) setSecond(0)
         setPlaying(!playing)
       }}>{playing ? 'Pause' : 'Play'}</button>
-      <select className={styles.btn} aria-label="Replay speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
+      <select aria-label="Replay speed" value={speed} onChange={e => setSpeed(+e.target.value)}>
         {[1, 10, 30, 60, 120].map(v => <option key={v} value={v}>{v}×</option>)}
       </select>
       <input type="range" style={{flex: 1, minWidth: 100}} aria-label="Replay time" min="0" max={duration}
         step="0.1" value={second} disabled={!active} onChange={e => { setPlaying(false); setSecond(+e.target.value) }} />
       <time>{new Date((start + second) * 1000).toISOString().slice(11, 19)} UTC</time>
-      <button className={styles.btn} onClick={() => onView(sky ? 'map' : 'sky')}>
+      <button onClick={() => onView(sky ? 'map' : 'sky')}>
         {sky ? 'Map replay' : 'Sky replay'}
       </button>
-      <button className={styles.btn} onClick={onHistory}>History</button>
-      <button className={styles.btnActive} onClick={onLive}>{sky ? 'Live sky' : 'Live map'}</button>
+      <button onClick={onHistory}>History</button>
+      <button data-kind="primary" onClick={onLive}>{sky ? 'Live sky' : 'Live map'}</button>
     </div>
     {sky ? <SkyView snapshot={frame} replay selectedIcao={selected}
       onSelectIcao={icao => setSelected(icao === selected ? null : icao)} />
       : <div className={styles.mapWrap} ref={mount} />}
     <div className={styles.toolbar}>
       {!sky && !receiver ? 'Waiting for the receiver location…' : runs === null ? 'Loading tracks…'
-        : runs === false ? <button className={styles.btn} onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
+        : runs === false ? <button onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
         : !runs.length ? 'No usable recorded tracks in this window.'
         : sky ? 'Recorded positions · Interpolated between fixes · Click an aircraft to highlight its pass'
         : count + ' aircraft · Blue for direct positions, gold for MLAT · Interpolated between recorded fixes'}

@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import styles from './StatusPage.module.css'
 import BenchmarkPanel from './BenchmarkPanel'
 import { responseError } from '../utils/serverError'
+import { confirmAction } from '../utils/confirm'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -102,7 +103,11 @@ function AircraftDebug() {
     if (!result) return
     const { label } = DEBUG_FIELDS.find(f => f.key === field)
     const current = extractField(result.registry, 'registry', field)
-    if (!window.confirm(`Change the stored ${label.toLowerCase()} of ${result.icao}?\n\nNow: ${current ?? 'none'}\nNew: ${value}\n\nThis cannot be undone.`)) return
+    if (!await confirmAction({
+      title: `Change the stored ${label.toLowerCase()} of ${result.icao}?`,
+      text: `Now: ${current ?? 'none'}\nNew: ${value}\n\nThis cannot be undone.`,
+      action: 'Change',
+    })) return
     setOverride({ field, value, status: 'saving' })
     try {
       const r = await fetch(`${API_BASE}/api/debug/aircraft/${result.icao}/override`, {
@@ -128,14 +133,14 @@ function AircraftDebug() {
       <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', alignItems: 'center' }}>
         <input
           className={styles.icaoInput}
-          placeholder="ICAO hex (e.g. 3C6444)"
+          placeholder="3C6444" aria-label="ICAO"
           value={input}
           onChange={e => setInput(e.target.value.toUpperCase().slice(0, 6))}
           onKeyDown={e => e.key === 'Enter' && lookup()}
           maxLength={6}
           spellCheck={false}
         />
-        <button className={styles.lookupBtn} onClick={lookup} disabled={loading}>
+        <button onClick={lookup} disabled={loading}>
           {loading ? 'Looking up…' : 'Look up'}
         </button>
       </div>
@@ -213,7 +218,7 @@ function AircraftDebug() {
               ))}
             </tbody>
           </table>
-          <div style={{ marginTop: '0.6rem', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+          <div style={{ marginTop: '0.6rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
             Use writes that value to the registry.
           </div>
         </div>
@@ -292,13 +297,13 @@ function TypeManufacturerDebug() {
       <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', alignItems: 'center' }}>
         <input
           className={styles.icaoInput}
-          placeholder="Type code (e.g. B38M)"
+          placeholder="B38M" aria-label="Type code"
           value={input}
           onChange={e => setInput(e.target.value.toUpperCase().slice(0, 8))}
           onKeyDown={e => e.key === 'Enter' && lookup()}
           spellCheck={false}
         />
-        <button className={styles.lookupBtn} onClick={lookup} disabled={loading}>
+        <button onClick={lookup} disabled={loading}>
           {loading ? 'Looking up…' : 'Look up'}
         </button>
       </div>
@@ -345,16 +350,16 @@ function TypeManufacturerDebug() {
             <input
               className={styles.icaoInput}
               style={{ width: 200 }}
-              placeholder="Manufacturer name"
+              placeholder="Manufacturer name" aria-label="Manufacturer name"
               value={mfrInput}
               onChange={e => setMfrInput(e.target.value)}
               onKeyDown={e => e.key === 'Enter' && save()}
             />
-            <button className={styles.lookupBtn} onClick={save} disabled={saveStatus === 'saving' || !mfrInput.trim()}>
+            <button onClick={save} disabled={saveStatus === 'saving' || !mfrInput.trim()}>
               Save override
             </button>
             {result.override && (
-              <button className={styles.lookupBtn} onClick={clear} disabled={saveStatus === 'saving'}
+              <button onClick={clear} disabled={saveStatus === 'saving'}
                 style={{ background: 'transparent', borderColor: '#f85149', color: '#f85149' }}>
                 Clear override
               </button>
