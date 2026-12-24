@@ -1,0 +1,91 @@
+.pattern {
+  margin-bottom: 1rem;
+  border-top: 1px solid var(--radar-border);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.75rem 0 0.4rem;
+}
+
+.pattern h4 {
+  margin: 0;
+}
+
+.pattern p {
+  margin: 0 0 0.6rem;
+  color: var(--radar-text-secondary);
+}
+
+.pattern svg {
+  display: block;
+}
+
+.pattern .note {
+  margin: 0.35rem 0 0.9rem;
+  font-size: 0.8rem;
+}
+
+.axis {
+  stroke: var(--radar-border);
+}
+
+.arc {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.arc[data-chosen] {
+  stroke: var(--radar-text);
+  stroke-width: 3;
+}
+
+.pulse {
+  fill: var(--radar-text);
+}
+
+.ends,
+.scale {
+  display: flex;
+  justify-content: space-between;
+  color: var(--radar-text-secondary);
+  font-size: 0.8rem;
+}
+
+.scale {
+  align-items: center;
+  justify-content: start;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.scale i {
+  width: 6rem;
+  height: 0.5rem;
+  border-radius: 2px;
+}
+
+.chosen {
+  fill: none;
+  stroke: #f0883e;
+  stroke-width: 2;
+}
+
+.link {
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
