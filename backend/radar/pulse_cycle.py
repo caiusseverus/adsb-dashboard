@@ -47,11 +47,14 @@ def _agree(slots: list, length: float) -> bool:
     # Strays are not pulses. The usual count is that of the middle reply: strays can outnumber the pulses.
     counts = np.sort(seen)
     usual = counts[np.searchsorted(np.cumsum(counts), counts.sum() / 2)]
-    folded = np.sort(phase[seen >= max(2, 0.15 * usual)] % length)
+    copy, folded = np.divmod(phase[seen >= max(2, 0.15 * usual)], length)
     if len(folded) < COMPARED:
         return False
+    order = np.argsort(folded)
+    copy, folded = copy[order], folded[order]
     apart = np.diff(folded, append=folded[0] + length)
-    near = apart < APART_US
+    # Two places of one copy say nothing: a pulse can be stored as two places some µs apart.
+    near = (apart < APART_US) & (copy != np.roll(copy, -1))
     return near.sum() >= COMPARED and (apart[near] <= ONE_PLACE_US).mean() >= AGREE
 
 
