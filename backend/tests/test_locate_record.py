@@ -2,12 +2,15 @@
 import asyncio
 import json
 import math
+import re
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 
-from radar.locate_record import RECORD_DAYS, accuracy, ensure_schema, method_version, prune, save
+from radar import locate_record
+from radar.locate_record import METHOD_FILES, RECORD_DAYS, accuracy, ensure_schema, method_version, prune, save
 
 NOW = int(time.time())
 
@@ -101,6 +104,14 @@ def test_old_checks_go(conn):
 
 def test_the_version_is_steady():
     assert method_version() == method_version() and len(method_version()) == 8
+
+
+def test_the_version_covers_every_file_places_are_found_with():
+    here = Path(locate_record.__file__).parent
+    used = {name for file in METHOD_FILES
+            for name in re.findall(r"^\s*from \.(\w+) import", (here / f"{file}.py").read_text(), re.M)}
+    # These two only keep the record and pass on what the radar worker found.
+    assert used - {"locate_record", "localise_observations"} <= set(METHOD_FILES)
 
 
 def test_route_reads_what_the_dashboard_saved():
