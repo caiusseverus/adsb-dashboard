@@ -28,12 +28,6 @@ The summary compares live values against daily means for the same UTC hour on th
 
 ## Hardware statistics
 
-In Beast mode, optional file polling can be enabled independently of position decoding. Set the following in the backend environment, adjusting paths to files accessible to the backend process, then restart the service.
-
-```dotenv
-READSB_STATS_ENABLED=true
-READSB_JSON_DIR=/run/readsb
-AIRSPY_STATS_PATH=/run/airspy_adsb/stats.json
-```
+In Beast mode, turn on **Read receiver figures from readsb** in Settings, under More settings, and check that the paths there can be read on the computer that runs the dashboard. With Docker, add the folders to `docker-compose.yml` as read-only volumes.
 
 The reader uses stats.json in READSB_JSON_DIR and the optional Airspy statistics file. Polling defaults to enabled in readsb and hybrid modes. Missing values display as dashes. The local signal percentiles use nonzero Beast amplitudes from accepted primary frames. The historical signal distribution in Detailed diagnostics covers aircraft with recorded positions and therefore samples a different population.
