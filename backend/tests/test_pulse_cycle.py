@@ -107,3 +107,10 @@ def test_other_sequences_are_not_merged():
     assert merge_copies(slots, 256 * WAIT) == (slots, 256 * WAIT)
     few = [[1000.0 * k, 3] for k in range(5)]
     assert merge_copies(few, 1e6) == (few, 1e6)
+
+
+def test_pulses_stored_twice_are_no_copies():
+    """Aviano as heard at Ferrara: many pulses as two places 5 µs apart, in steps of three through a table."""
+    phases = (np.arange(128) + KNOWN[0][3 * np.arange(128) % 128] / 3) * WAIT
+    slots = sorted([[float(p), 30] for p in phases] + [[float(p) + 5.3, 25] for p in phases[::2]])
+    assert merge_copies(slots, 128 * WAIT) == (slots, 128 * WAIT)
