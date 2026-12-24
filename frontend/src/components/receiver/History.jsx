@@ -3,6 +3,7 @@ import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, L
 import { Guard, Panel, Days, useHistory, tick, palette, tip, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
 import SignalHeatmap from '../SignalHeatmap'
+import { ADSB, MLAT } from '../../utils/theme'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 
@@ -24,6 +25,9 @@ const groups = {
     ['Dropped messages', ['drops', 'Dropped']],
   ],
 }
+
+// ADS-B and MLAT keep the colours they have everywhere else.
+const SOURCE = { fresh_adsb: ADSB, fresh_mlat: MLAT, adsb_pct: ADSB, mlat_pct: MLAT, no_pos_pct: '#566475' }
 
 const groupNames = { traffic: 'Traffic', rf: 'Signal', range: 'Range', decoder: 'Rejected and dropped' }
 const recorded = (points, series) => points.some(p => series.some(([key]) => p[key] != null))
@@ -61,7 +65,7 @@ export function Timeline({ readsb }) {
               <YAxis tick={tick} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
               <Tooltip contentStyle={tip} labelFormatter={ts => dateTime(ts) + ' UTC'} />
               <Legend wrapperStyle={{fontSize: 11}}/>
-              {series.filter(one => !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={palette[i]}
+              {series.filter(one => !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
                 strokeWidth={1.7} dot={points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
             </ComposedChart>
           </ResponsiveContainer> : <p className={s.empty}>No data for this period</p>}
@@ -111,7 +115,7 @@ function CalendarChart({ kind }) {
         {series.map(([key, label], i) => range
           ? <Line key={key} name={label} dataKey={key} stroke={palette[i]} dot={{r: 1.5}} isAnimationActive={false}/>
           : <Bar key={key} stackId="share" name={label} dataKey={key} isAnimationActive={false}
-              fill={(availability ? ['#57cbbb','#f3b154','#374452'] : palette)[i]}/>)}
+              fill={SOURCE[key] ?? ['#57cbbb','#f3b154','#374452'][i]}/>)}
       </ComposedChart>
     </ResponsiveContainer>
   </Panel>

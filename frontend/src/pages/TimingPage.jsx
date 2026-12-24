@@ -22,6 +22,7 @@ import { useResource } from '../utils/useResource'
 import { RequestState } from '../components/RequestState'
 import PlotList from '../components/PlotList'
 import styles from './ReceiverPage.module.css'
+import { DF_COLOURS, SOURCE_COLOURS } from '../utils/messageField'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
@@ -33,12 +34,12 @@ const TIMING_PAGE_WS_URL = import.meta.env.PROD
 
 const CADENCE_ORDER = ['ADS-B', 'TIS-B', 'All-Call', 'Comm-B', 'Surveillance', 'ACAS', 'Other']
 const CADENCE_COLOURS = {
-  'ADS-B': '#388bfd',
-  'TIS-B': '#57a6ff',
-  'All-Call': '#3fb950',
-  'Comm-B': '#bc8cff',
-  'Surveillance': '#d29922',
-  'ACAS': '#f85149',
+  'ADS-B': DF_COLOURS[17],
+  'TIS-B': DF_COLOURS[18],
+  'All-Call': DF_COLOURS[11],
+  'Comm-B': DF_COLOURS[20],
+  'Surveillance': DF_COLOURS[4],
+  'ACAS': DF_COLOURS[0],
   'Other': NEUTRAL,
 }
 const SOURCE_ORDER = [6, 5, 4, 3, 0]
@@ -49,29 +50,10 @@ const SOURCE_LABELS = {
   3: 'Mode S',
   0: 'Other',
 }
-const SOURCE_COLOURS = {
-  6: '#58a6ff',
-  5: '#3fb950',
-  4: '#d29922',
-  3: '#f78166',
-  0: NEUTRAL,
-}
 const RAW_BEARING_COLOUR_MODES = {
   strength: 'Strength',
   df: 'Message Type',
   source: 'Source Class',
-}
-const DF_COLOURS = {
-  17: '#388bfd',
-  18: '#57a6ff',
-  11: '#3fb950',
-  4: '#d29922',
-  5: '#e3b341',
-  20: '#bc8cff',
-  21: '#d2a8ff',
-  0: '#f85149',
-  16: '#ff6b6b',
-  24: NEUTRAL,
 }
 
 const RENDER_HOLDBACK_US = 650_000

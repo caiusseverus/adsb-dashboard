@@ -76,9 +76,10 @@ function clampMessageFieldSignal(value) {
 }
 
 const IID_COLOURS = ['#58a6ff', '#3fb950', '#d29922', '#f78166', '#bc8cff', '#39c5bb', '#ff7b72', '#a5d6ff']
+// By downlink format. The same on every page that shows single messages.
 export const DF_COLOURS = {
   17: '#388bfd',
-  18: '#57a6ff',
+  18: '#39c5bb',
   11: '#3fb950',
   4: '#d29922',
   5: '#e3b341',
@@ -88,11 +89,12 @@ export const DF_COLOURS = {
   16: '#ff6b6b',
   24: NEUTRAL,
 }
-const SOURCE_COLOURS = {
-  6: '#58a6ff',
-  5: '#3fb950',
-  4: '#d29922',
-  3: '#f78166',
+// By the server's source class: ADS-B, ADS-R or TIS-B, all-call, other Mode S, anything else.
+export const SOURCE_COLOURS = {
+  6: DF_COLOURS[17],
+  5: DF_COLOURS[18],
+  4: DF_COLOURS[11],
+  3: DF_COLOURS[20],
   0: NEUTRAL,
 }
 

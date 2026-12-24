@@ -27,6 +27,14 @@ test('a sector is named by what it covers', () => {
   assert.equal(sectorLabel(1, 32), '011–023°')
 })
 
+test('counts and maximum come from every match, percentiles from the sample', () => {
+  const [north] = coverageSectors([[5, 50, 9000, 0, 0, 0, 0, 0, 0]], [[0, 0, 1, 400, 90], [0, 1, 2, 100, 210]])
+  assert.deepEqual([north.count, north.direct, north.mlat, north.max, north.p95], [500, 400, 100, 210, 50])
+  const [empty] = coverageSectors([], [[0, 0, 0, 3, 12]])
+  assert.deepEqual([empty.max, empty.median], [12, null])
+  assert.equal(coverageSectors([], [])[0].max, null)
+})
+
 test('terrain interpolates receiver height and distinguishes north from east', () => {
   const grid = { grid_n: 4, step_nm: 1, elevations: [
     0, 500, 500, 0,

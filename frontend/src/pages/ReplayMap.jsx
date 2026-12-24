@@ -5,10 +5,13 @@ import { darkTiles } from '../utils/mapTiles'
 import { replaySegments } from '../utils/coverageReplay'
 import SkyView from './SkyView'
 import { replayFix, skyReplayFrame } from '../utils/mapReplay'
+import { CATEGORIES, flaggedCategory } from '../utils/category'
 import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
+
+const REPLAY_LEGEND = ['military', 'mlat', 'interesting', 'civil'].map(key => CATEGORIES[key])
 
 export default function ReplayMap({ window: period, receiver, onLive, onHistory, sky, onView }) {
   const [hour, setHour] = useUrlState('replay-hour', 0, text => wholeNumber(text) * 3600 < period.duration ? Number(text) : undefined)
@@ -86,9 +89,9 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
         markers.current.set(icao, marker)
       }
       marker.setLatLng(fix)
-      marker.setStyle({color: fix.mlat ? '#e3b341' : '#58a6ff'})
+      marker.setStyle({ color: CATEGORIES[flaggedCategory(track, fix.mlat)].color })
       marker.getTooltip().getContent().textContent =
-        [icao, type_code, operator, fix.altitude + ' ft'].filter(Boolean).join(' · ')
+        [icao, type_code, operator, fix.altitude.toLocaleString() + ' ft'].filter(Boolean).join(' · ')
     }
     for (const [icao, marker] of markers.current) {
       if (!visible.has(icao)) {
@@ -126,11 +129,11 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       onSelectIcao={icao => setSelected(icao === selected ? null : icao)} />
       : <div className={styles.mapWrap} ref={mount} />}
     <div className={styles.toolbar}>
-      {!sky && !receiver ? 'Waiting for the receiver location…' : runs === null ? 'Loading tracks…'
-        : runs === false ? <button onClick={() => setRetry(n => n + 1)}>Track request failed · Retry</button>
-        : !runs.length ? 'No usable recorded tracks in this window.'
-        : sky ? 'Recorded positions · Interpolated between fixes · Click an aircraft to highlight its pass'
-        : count + ' aircraft · Blue for direct positions, gold for MLAT · Interpolated between recorded fixes'}
+      {runs === null ? 'Loading…' : !sky && !receiver ? 'Receiver location not set. Replay needs it.'
+        : runs === false ? <>Could not load the replay. <button onClick={() => setRetry(n => n + 1)}>Retry</button></>
+        : !runs.length ? 'No flights recorded in this period.'
+        : !sky && <>{count} aircraft{REPLAY_LEGEND.map(({ label, color }) =>
+          <span key={label} className={styles.legendItem}><span style={{ color }}>●</span> {label}</span>)}</>}
     </div>
   </div>
 }

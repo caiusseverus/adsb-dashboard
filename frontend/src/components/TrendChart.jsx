@@ -1,3 +1,4 @@
+import { GOOD, MILITARY, MLAT, TEXT_SOFT } from '../utils/theme'
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
 import { useId } from 'react'
@@ -30,10 +31,10 @@ const CustomTooltip = ({ active, payload, label }) => {
       borderRadius: 6, padding: '0.4rem 0.75rem', fontSize: 12, color: '#c9d1d9',
     }}>
       <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{label}</div>
-      <div><span style={{ color: '#388bfd' }}>●</span> Total {byKey.total}</div>
-      <div><span style={{ color: '#3fb950' }}>●</span> Civil {byKey.civil}</div>
-      <div><span style={{ color: '#bc8cff' }}>●</span> Military {byKey.military}</div>
-      {byKey.mlat > 0 && <div><span style={{ color: '#58a6ff' }}>●</span> MLAT {byKey.mlat}</div>}
+      <div><span style={{ color: TEXT_SOFT }}>●</span> Total {byKey.total}</div>
+      <div><span style={{ color: GOOD }}>●</span> Civil {byKey.civil}</div>
+      <div><span style={{ color: MILITARY }}>●</span> Military {byKey.military}</div>
+      {byKey.mlat > 0 && <div><span style={{ color: MLAT }}>●</span> MLAT {byKey.mlat}</div>}
     </div>
   )
 }
@@ -72,17 +73,17 @@ export default function TrendChart() {
       ) : (
         <>
         <div className={styles.legend}>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#388bfd'}} /> Total</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#3fb950'}} /> Civil</span>
-          <span className={styles.legendItem}><span className={styles.dot} style={{background:'#bc8cff'}} /> Military</span>
-          {data.some(d => d.mlat > 0) && <span className={styles.legendItem}><span className={styles.dot} style={{background:'#58a6ff'}} /> MLAT</span>}
+          <span className={styles.legendItem}><span className={styles.dot} style={{background:TEXT_SOFT}} /> Total</span>
+          <span className={styles.legendItem}><span className={styles.dot} style={{background:GOOD}} /> Civil</span>
+          <span className={styles.legendItem}><span className={styles.dot} style={{background:MILITARY}} /> Military</span>
+          {data.some(d => d.mlat > 0) && <span className={styles.legendItem}><span className={styles.dot} style={{background:MLAT}} /> MLAT</span>}
         </div>
         <ResponsiveContainer width="100%" height={180}>
           <ComposedChart data={data} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%"  stopColor="#388bfd" stopOpacity={0.15} />
-                <stop offset="95%" stopColor="#388bfd" stopOpacity={0} />
+                <stop offset="5%"  stopColor={TEXT_SOFT} stopOpacity={0.15} />
+                <stop offset="95%" stopColor={TEXT_SOFT} stopOpacity={0} />
               </linearGradient>
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke="#21262d" vertical={false} />
@@ -111,7 +112,7 @@ export default function TrendChart() {
             <Line
               type="monotone"
               dataKey="total"
-              stroke="#388bfd"
+              stroke={TEXT_SOFT}
               strokeWidth={1.5}
               dot={false}
               isAnimationActive={false}
@@ -119,7 +120,7 @@ export default function TrendChart() {
             <Line
               type="monotone"
               dataKey="civil"
-              stroke="#3fb950"
+              stroke={GOOD}
               strokeWidth={1.5}
               dot={false}
               isAnimationActive={false}
@@ -127,7 +128,7 @@ export default function TrendChart() {
             <Line
               type="monotone"
               dataKey="military"
-              stroke="#bc8cff"
+              stroke={MILITARY}
               strokeWidth={1.5}
               dot={false}
               isAnimationActive={false}
@@ -136,7 +137,7 @@ export default function TrendChart() {
               <Line
                 type="monotone"
                 dataKey="mlat"
-                stroke="#58a6ff"
+                stroke={MLAT}
                 strokeWidth={1.5}
                 strokeDasharray="4 2"
                 dot={false}

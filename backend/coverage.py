@@ -185,11 +185,13 @@ async def coverage_points(
     bearing_to:         float | None = Query(default=None, ge=0, le=360),
     offset_days:          int        = Query(default=0, ge=0, le=365),
     anchor_ts:            int | None = Query(default=None, ge=0, le=253402300799),
+    sectors:              bool       = Query(default=False),
 ) -> dict:
     """Bounded positions and total matches in (anchor - offset - days, anchor - offset].
 
     Altitude bounds are in feet and range bounds are in nautical miles.
     Bearing bounds are inclusive degrees clockwise from north and may wrap.
+    ``sectors`` adds counts and furthest ranges of every match, by direction, source and height.
     """
     if direct and mlat:
         raise HTTPException(status_code=422, detail="Choose either direct or MLAT positions")
@@ -209,7 +211,7 @@ async def coverage_points(
         direct=direct, min_alt=min_alt, max_alt=max_alt,
         min_range=min_range, max_range=max_range,
         bearing_from=bearing_from, bearing_to=bearing_to,
-        offset_days=offset_days, anchor_ts=anchor_ts,
+        offset_days=offset_days, anchor_ts=anchor_ts, sectors=sectors,
     )
     result["receiver_alt_ft"] = config.RECEIVER_ALT_FT
     return result

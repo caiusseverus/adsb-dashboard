@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
-import { TEXT_MUTED, TEXT_SOFT } from './theme.js'
+import { GOOD, MLAT, TEXT_MUTED, TEXT_SOFT, WARN } from './theme.js'
 
 const src = new URL('..', import.meta.url)
 const css = readFileSync(new URL('index.css', src), 'utf8')
@@ -20,6 +20,9 @@ const contrast = (a, b) => {
 test('Canvas colours are those of the style sheet', () => {
   assert.equal(TEXT_MUTED, token('text-muted'))
   assert.equal(TEXT_SOFT, token('text-soft'))
+  assert.equal(GOOD, token('good'))
+  assert.equal(WARN, token('warn'))
+  assert.equal(MLAT, token('accent'))
 })
 
 test('Every text colour can be read on every surface', () => {

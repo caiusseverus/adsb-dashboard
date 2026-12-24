@@ -95,3 +95,30 @@ export function nearestCoveragePoint(obj, camera, rect, x, y, tolerance) {
   }
   return index
 }
+
+// The nearest drawn line to a place on the screen. `lines` holds two xyz ends for each.
+export function nearestCoverageLine(lines, camera, rect, x, y, tolerance) {
+  camera.updateMatrixWorld()
+  const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements
+  const halfW = rect.width / 2, halfH = rect.height / 2
+  let best = tolerance ** 2
+  let index = -1
+  for (let i = 0; i < lines.length; i += 6) {
+    const wa = m[3] * lines[i] + m[7] * lines[i + 1] + m[11] * lines[i + 2] + m[15]
+    const wb = m[3] * lines[i + 3] + m[7] * lines[i + 4] + m[11] * lines[i + 5] + m[15]
+    if (wa <= 0 || wb <= 0) continue   // behind the eye
+    const ax = ((m[0] * lines[i] + m[4] * lines[i + 1] + m[8] * lines[i + 2] + m[12]) / wa + 1) * halfW - x
+    const bx = ((m[0] * lines[i + 3] + m[4] * lines[i + 4] + m[8] * lines[i + 5] + m[12]) / wb + 1) * halfW - x
+    const ay = (1 - (m[1] * lines[i] + m[5] * lines[i + 1] + m[9] * lines[i + 2] + m[13]) / wa) * halfH - y
+    const by = (1 - (m[1] * lines[i + 3] + m[5] * lines[i + 4] + m[9] * lines[i + 5] + m[13]) / wb) * halfH - y
+    const dx = bx - ax, dy = by - ay
+    const length = dx * dx + dy * dy
+    const f = length ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length)) : 0
+    const d = (ax + f * dx) ** 2 + (ay + f * dy) ** 2
+    if (d < best) {
+      best = d
+      index = i / 6
+    }
+  }
+  return index
+}

@@ -3432,11 +3432,15 @@ class StatsDB:
         min_range: float | None = None, max_range: float | None = None,
         bearing_from: float | None = None, bearing_to: float | None = None,
         offset_days: int = 0, anchor_ts: int | None = None,
+        sectors: bool = False,
     ) -> dict:
         """Sample matching positions across time, keeping the full matching count.
 
         Points contain bearing, range, feet, military, interesting, operator index,
-        type group, type code index and MLAT. Index 10 is outside either top ten.
+        type group, type code index, MLAT and aircraft index. Name index 10 is outside either top ten.
+
+        With ``sectors``, also counts and furthest ranges of every match, not just the sample:
+        [10-degree sector, MLAT, height band, count, furthest nm]. Bands split at 3,000 and 10,000 ft.
         """
         if anchor_ts is None:
             anchor_ts = int(time.time())
@@ -3481,7 +3485,16 @@ class StatsDB:
         with self._connect() as conn:
             # Both queries must see the same snapshot even during ingestion.
             conn.execute("BEGIN")
-            total = conn.execute(f"SELECT COUNT(*) {matches}", params).fetchone()[0]
+            extremes = None
+            if sectors:
+                extremes = [list(row) for row in conn.execute(f"""
+                    SELECT CAST(cs.bearing_deg / 10 AS INTEGER) % 36, COALESCE(cs.mlat, 0),
+                           (cs.altitude >= 3000) + (cs.altitude >= 10000), COUNT(*), MAX(cs.range_nm)
+                    {matches} GROUP BY 1, 2, 3
+                """, params)]
+                total = sum(row[3] for row in extremes)
+            else:
+                total = conn.execute(f"SELECT COUNT(*) {matches}", params).fetchone()[0]
             if total > max_points:
                 # One deterministic pick per time-ordered bucket. Vary its
                 # offset so repeated aircraft order cannot alias a fixed stride.
@@ -3508,7 +3521,7 @@ class StatsDB:
             else:
                 source = f"FROM coverage_samples cs {registry} WHERE {' AND '.join(filters)}"
             rows = conn.execute(f"""
-                SELECT cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
+                SELECT cs.icao, cs.bearing_deg, cs.range_nm, cs.altitude, cs.mlat,
                        COALESCE(ar.military, 0) AS military,
                        COALESCE(ar.interesting, 0) AS interesting,
                        ar.operator, ar.type_code, ar.type_category
@@ -3517,6 +3530,7 @@ class StatsDB:
             """, [*params, max_points]).fetchall()
 
         top_ops, top_tcs, op_idx_map, tc_idx_map = _build_coverage_top10_indices(rows)
+        aircraft: dict[str, int] = {}
 
         TYPE_GROUP_LABELS = [
             'Widebody', 'Narrowbody', 'Regional', 'Biz Jet',
@@ -3530,22 +3544,26 @@ class StatsDB:
             "operators":   top_ops,
             "type_codes":  top_tcs,
             "type_groups": TYPE_GROUP_LABELS,
+            "sectors":     extremes,
             "points": [
                 [round(r["bearing_deg"], 1), round(r["range_nm"], 1),
                  int(r["altitude"]), int(r["military"]), int(r["interesting"]),
                  op_idx_map.get(r["operator"], 10),
                  self._get_type_group_idx(r["type_code"], r["type_category"]),
-                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"])]
+                 tc_idx_map.get(r["type_code"], 10), int(r["mlat"]),
+                 aircraft.setdefault(r["icao"], len(aircraft))]
                 for r in rows
             ],
+            "aircraft":    list(aircraft),
         }
 
     def query_timelapse_tracks(self, start_ts: int, end_ts: int) -> dict:
         """Per-aircraft position tracks for the timelapse player.
 
-        Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx,
+        Returns {start_ts, end_ts, tracks: [{icao, military, interesting, tg_idx, callsigns,
                  points: [[dt_s, bearing, range, alt, mlat], ...]}, ...]}
         dt_s is seconds since start_ts.  Only tracks with >= 2 points are included.
+        callsigns is [[dt_s, callsign], ...]: the one in use from each visit's start.
         """
         from collections import defaultdict
         raw: dict[str, list] = defaultdict(list)
@@ -3566,6 +3584,14 @@ class StatsDB:
                 SELECT icao, military, interesting, type_code, type_category, operator
                 FROM aircraft_registry WHERE icao IN (SELECT value FROM json_each(?))
             """, (json.dumps(list(raw)),))}
+            # A visit in the window can have begun earlier; none that matters is longer than a day.
+            callsigns: dict[str, list] = defaultdict(list)
+            for icao, visit_start, callsign in cursor.execute("""
+                SELECT icao, start_ts, callsign FROM visits
+                WHERE start_ts BETWEEN ? AND ? AND end_ts >= ? AND callsign IS NOT NULL
+                ORDER BY start_ts
+            """, (start_ts - 86400, end_ts, start_ts)):
+                callsigns[icao].append([visit_start - start_ts, callsign])
 
         tracks = []
         for icao in sorted(raw):
@@ -3580,6 +3606,7 @@ class StatsDB:
                 "tg_idx":      self._get_type_group_idx(type_code, type_category),
                 "type_code":   type_code,
                 "operator":    operator,
+                "callsigns":   callsigns.get(icao, []),
                 "mlat":        bool(points[0][4]),
                 "points":      points,
             })

@@ -6,6 +6,15 @@ export const emptyFilters = {
   bearing_from: '', bearing_to: '', min_alt: '', max_alt: '', min_range: '', max_range: '',
 }
 
+/** What is wrong with the limits, or ''. A bearing may run through north, so its order is free. */
+export function filterProblem(filters) {
+  for (const [name, key] of [['altitude', 'alt'], ['range', 'range']]) {
+    const low = filters['min_' + key], high = filters['max_' + key]
+    if (low !== '' && high !== '' && +low > +high) return `The lowest ${name} is above the highest.`
+  }
+  return ''
+}
+
 export function matchesAircraft(ac, filters) {
   const group = TYPE_GROUPS.find(g => g.value === filters.group)
   return (!filters.icao || ac.icao === filters.icao)
@@ -64,8 +73,4 @@ export function replayWindow(data) {
   const utc = dt => new Date((data.start_ts + dt) * 1000).toISOString().slice(5, 19).replace('T', ' ')
   return { ...data, tracks, first, last, label: utc(first) + ' – ' + utc(last) + ' UTC'
     + (data.interval_s ? ' · ' + data.interval_s + 's interval' : '') }
-}
-
-export function isMlatPosition(ac) {
-  return ac.pos_source ? ac.pos_source === 'mlat' : Boolean(ac.mlat)
 }

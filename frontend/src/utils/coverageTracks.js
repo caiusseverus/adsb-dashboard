@@ -101,3 +101,17 @@ export function shadowCells(density) {
     return [col, row, corner(col, row), corner(col + 1, row), corner(col + 1, row + 1), corner(col, row + 1)]
   })
 }
+
+/** The callsign a recorded track used at `time`, in its own seconds. */
+export function callsignAt(track, time) {
+  return track.callsigns?.findLast(([from]) => from <= time)?.[1]
+}
+
+/** Which line of pathSegments() a drawn line is, counting through all of them: { track, segment }. */
+export function pathLine(paths, index) {
+  if (index < 0) return
+  for (const { track, segments } of paths) {
+    if (index < segments.length) return { track, segment: segments[index] }
+    index -= segments.length
+  }
+}

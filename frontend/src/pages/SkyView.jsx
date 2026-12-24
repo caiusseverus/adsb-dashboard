@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import styles from './SkyView.module.css'
-import { EMERGENCY_SQUAWKS } from '../utils/squawks'
-import { AIRCRAFT_FILTERS, aircraftPassesFilter } from '../utils/aircraftFilter'
+import { CATEGORIES, categoryOf } from '../utils/category'
+import { TRAFFIC_CHOICES, acasThreats, filters, passesChoice, searchMatcher } from '../utils/liveFilters'
 import { plausibleMotion } from '../utils/coverageReplay'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { elevDeg as elevation } from '../utils/skyGeometry'
@@ -43,16 +43,11 @@ const SCALE_OPTIONS = [
   { value: 'log',    label: 'Log Scale' },
 ]
 
-const FILTERS = [
-  { value: 'all',         label: 'All' },
-  { value: 'military',    label: 'Military' },
-  { value: 'mlat',        label: 'MLAT' },
-  { value: 'interesting', label: 'Interesting' },
-  { value: 'emergency',   label: 'Emergency' },
-]
+// Recorded tracks say nothing of emergencies or advisories.
+const REPLAY_CHOICES = TRAFFIC_CHOICES.filter(key => key !== 'emergency' && key !== 'acas')
 
 const COLOR_MODES = [
-  { value: 'classification', label: 'Classification' },
+  { value: 'classification', label: 'Category' },
   { value: 'type_group',     label: 'Type' },
   { value: 'operator',       label: 'Operator' },
 ]
@@ -66,12 +61,7 @@ function acColor(ac, colorMode, operatorMap) {
   if (colorMode === 'operator') {
     return (ac.operator && operatorMap[ac.operator]) ? operatorMap[ac.operator] : TYPE_GROUP_OTHER_COLOR
   }
-  // classification (default)
-  if (ac.squawk && EMERGENCY_SQUAWKS[ac.squawk]) return '#f85149'
-  if (ac.military)    return '#bc8cff'
-  if (ac.mlat)        return '#388bfd'
-  if (ac.interesting) return '#d29922'
-  return '#3fb950'
+  return CATEGORIES[categoryOf(ac)].color
 }
 
 const LIMITS = [5, 10, 15, 30, 60, 90]
@@ -150,7 +140,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   // ── Component state ─────────────────────────────────────────────────
   const [hoverIcao, setHoverIcao] = useState(null)
   const [query, setQuery] = useUrlState('q', '')
-  const [filter, setFilter] = useUrlState('filter', 'all', AIRCRAFT_FILTERS)
+  const [filter, setFilter] = useUrlState('filter', 'all', TRAFFIC_CHOICES)
   const colorMode = COLOR_MODES.some(m => m.value === prefs.colorMode) ? prefs.colorMode : 'classification'
   const [typeGroup, setTypeGroup] = useUrlState('group', 'all')
   const [typeCode, setTypeCode] = useUrlState('type', 'all')
@@ -177,13 +167,13 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   // ── Filtered aircraft & operator colour map ──────────────────────────
   const baseAircraft = snapshot?.aircraft ?? []
   const aircraft = useMemo(() => {
-    const term = query.trim().toLowerCase()
+    const found = searchMatcher(query)
+    const threats = acasThreats(baseAircraft)
     return baseAircraft.filter(ac =>
-      aircraftPassesFilter(ac, filter) &&
+      passesChoice(ac, filter, threats) &&
       (typeGroup === 'all' || getTypeGroup(ac.type_code, ac.type_category)?.value === typeGroup) &&
       (typeCode === 'all' || ac.type_code === typeCode) &&
-      (!term || [ac.icao, ac.callsign, ac.registration, ac.operator, ac.type_code]
-        .some(value => value?.toLowerCase().includes(term))))
+      found(ac))
   }, [snapshot, filter, typeGroup, typeCode, query])
   const hoveredAc = aircraft.find(ac => ac.icao === hoverIcao)
 
@@ -542,7 +532,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
             onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
             {TRAIL_MINUTES.map(n => <option key={n} value={n}>{n ? `Trails · ${n}m` : 'Trails off'}</option>)}
           </select>
-          {onReplay && <button onClick={onReplay}>Replay 30m</button>}
+          {onReplay && <button onClick={onReplay}>Replay last 30 min</button>}
           {COLOR_MODES.map(m => (
             <button
               key={m.value} aria-pressed={colorMode === m.value}
@@ -551,11 +541,9 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
           ))}
         </div>
         <div className={styles.filterRow}>
-          {FILTERS.filter(f => !replay || f.value !== 'emergency').map(f => (
-            <button
-              key={f.value} aria-pressed={filter === f.value}
-              onClick={() => setFilter(f.value)}
-            >{f.label}</button>
+          {(replay ? REPLAY_CHOICES : TRAFFIC_CHOICES).map(key => (
+            <button key={key} aria-pressed={filter === key}
+              onClick={() => setFilter(key)}>{key === 'all' ? 'All' : filters[key][0]}</button>
           ))}
           <select aria-label="Aircraft group" value={typeGroup} onChange={e => { setTypeGroup(e.target.value); setTypeCode('all') }}>
             <option value="all">All types</option>
@@ -660,11 +648,9 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       {/* Legend — dynamic by colour mode */}
       {colorMode === 'classification' && (
         <div className={styles.legend}>
-          <span className={styles.legendItem} style={{ color: '#f85149' }}>● Emergency</span>
-          <span className={styles.legendItem} style={{ color: '#bc8cff' }}>● Military</span>
-          <span className={styles.legendItem} style={{ color: '#388bfd' }}>● MLAT</span>
-          <span className={styles.legendItem} style={{ color: '#d29922' }}>● Interesting</span>
-          <span className={styles.legendItem} style={{ color: '#3fb950' }}>● ADS-B</span>
+          {Object.entries(CATEGORIES).filter(([key]) => !replay || (key !== 'emergency' && key !== 'acas')).map(([key, { label, color }]) => (
+            <span key={key} className={styles.legendItem} style={{ color }}>● {label}</span>
+          ))}
         </div>
       )}
       {colorMode === 'type_group' && (
