@@ -1,0 +1,11 @@
+[Unit]
+Description=Undoes an update of ADS-B Dashboard that a power cut interrupted
+After=local-fs.target
+Before=adsb-dashboard.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/adsb-dashboard recover --boot
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Waits for an administrator to ask for an update of ADS-B Dashboard
+
+[Path]
+DirectoryNotEmpty=/var/lib/adsb-dashboard/update/request
+
+[Install]
+WantedBy=multi-user.target

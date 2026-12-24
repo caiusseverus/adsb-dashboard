@@ -8,7 +8,7 @@ timelapse player when data is available.
 
 Thread-safe: a single Lock guards all state.
 
-Memory controls (both configurable via .env):
+Memory controls (both in Settings):
   HIRES_MAX_AGE_S   — retention window (default 12 h)
   HIRES_MAX_POINTS  — global hard cap on total stored points (default: disabled).
                       When set, the oldest point is evicted whenever the cap is

@@ -31,6 +31,12 @@ def _env(name: str, default, read=str):
         return default
 
 
+def host_port() -> int:
+    """The port the dashboard answers on; a wrong value must not stop it."""
+    raw = os.getenv("HOST_PORT", "").strip()
+    return int(raw) if raw.isdecimal() and 0 < int(raw) < 65536 else 8000
+
+
 BEAST_HOST: str = "localhost"
 BEAST_PORT: int = 30005
 AIRCRAFT_TIMEOUT: int = 60
