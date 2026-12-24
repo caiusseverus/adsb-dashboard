@@ -1,38 +1,6 @@
-/* Overlay backdrop */
-.overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgba(1, 4, 9, 0.75);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  animation: fadeIn 0.15s ease-out;
-}
-
-@keyframes fadeIn {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-/* Modal card */
-.modal {
-  background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 10px;
-  width: min(860px, 100%);
-  max-height: 90vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  animation: slideUp 0.2s ease-out;
-}
-
-@keyframes slideUp {
-  from { transform: translateY(16px); opacity: 0; }
-  to   { transform: translateY(0);    opacity: 1; }
-}
+/* The table headings stay below the panel's own top edge, which is what scrolls. */
+.modal, .drawer { --table-top: 0; }
+dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
 
 /* Drawer mode — a column beside the map, which remains interactive */
 .drawer {
@@ -112,7 +80,7 @@
 }
 
 .milBadge {
-  font-size: 0.65rem;
+  font-size: 0.75rem;
   font-weight: 700;
   padding: 0.1rem 0.35rem;
   border-radius: 3px;
@@ -121,42 +89,14 @@
   letter-spacing: 0.04em;
 }
 
-.watchBtn {
-  background: transparent;
-  border: 1px solid var(--border-control);
-  color: var(--text-muted);
-  border-radius: 4px;
-  padding: 0.2rem 0.6rem;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-.watchBtn.watching {
-  background: #388bfd22;
-  border-color: #388bfd;
-  color: var(--accent);
-}
-.watchBtn:hover { border-color: #8b949e; color: var(--text-soft); }
-
-.iconBtn {
-  background: none;
-  border: 1px solid var(--border-control);
-  color: var(--text-muted);
-  font-size: 1rem;
-  cursor: pointer;
-  padding: 0.2rem 0.5rem;
-  border-radius: 4px;
-  line-height: 1;
-}
-.iconBtn:hover:not(:disabled) { color: var(--good); border-color: #3fb950; }
-.iconBtn:disabled { opacity: 0.5; cursor: default; }
-
 .closeBtn {
+  min-width: 2rem;
   background: none;
   border: none;
   color: var(--text-muted);
-  font-size: 1rem;
+  font-size: 1.3rem;
   cursor: pointer;
-  padding: 0.25rem 0.5rem;
+  padding: 0 0.5rem;
   border-radius: 4px;
   line-height: 1;
 }
@@ -177,7 +117,7 @@
 }
 
 .photoCredit {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   padding: 0.2rem 1.25rem;
   border-bottom: 1px solid var(--border);
@@ -200,11 +140,9 @@
 
 /* Section headings */
 .sectionTitle {
-  font-size: 0.68rem;
+  font-size: 0.875rem;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
+  color: var(--text);
   margin-bottom: 0.6rem;
 }
 
@@ -219,7 +157,7 @@
 .fieldLabel {
   font-size: 0.77rem;
   color: var(--text-muted);
-  min-width: 84px;
+  width: 7.6rem;
   flex-shrink: 0;
 }
 
@@ -244,7 +182,7 @@ a.fieldValue:hover { text-decoration: underline; }
 }
 
 .flag {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
@@ -282,92 +220,13 @@ a.fieldValue:hover { text-decoration: underline; }
 }
 
 .routeAirportName {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
 /* Visits section */
 .visitsSection {
   padding: 1rem 1.25rem;
-}
-
-.visitsTable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.82rem;
-  color: var(--text-soft);
-  margin-top: 0.5rem;
-}
-
-.visitsTable th {
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 0 0.5rem 0.5rem;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-  text-align: left;
-}
-
-.visitsTable th:last-child { text-align: right; }
-
-.visitsTable td {
-  padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid #161b22;
-  vertical-align: middle;
-}
-
-.visitsTable tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.visitRow {
-  cursor: pointer;
-}
-
-.visitRow:hover td {
-  background: #1c2128;
-}
-
-.visitRow.active td {
-  background: #1c2128;
-}
-
-.visitTime {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  white-space: nowrap;
-}
-
-.visitCallsign {
-  font-family: monospace;
-  font-weight: 600;
-  color: var(--text);
-  font-size: 0.84rem;
-}
-
-.visitRoute {
-  color: var(--accent);
-  font-size: 0.8rem;
-  font-family: monospace;
-  letter-spacing: 0.03em;
-}
-
-.visitAlt {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  font-size: 0.8rem;
-}
-
-.visitDur {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  font-size: 0.8rem;
 }
 
 /* Mini-map container */
@@ -396,7 +255,7 @@ a.fieldValue:hover { text-decoration: underline; }
 .acasEvent:last-child { border-bottom: none; }
 
 .acasEvTime {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   flex-shrink: 0;
   width: 100%;
@@ -409,7 +268,7 @@ a.fieldValue:hover { text-decoration: underline; }
   display: inline-block;
   padding: 1px 6px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.2);
   color: #f85149;
@@ -419,7 +278,7 @@ a.fieldValue:hover { text-decoration: underline; }
   display: inline-block;
   padding: 1px 6px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(188, 140, 255, 0.2);
   color: #bc8cff;
@@ -429,7 +288,7 @@ a.fieldValue:hover { text-decoration: underline; }
   display: inline-block;
   padding: 1px 5px;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   background: rgba(210, 153, 34, 0.2);
   color: var(--warn);
@@ -447,7 +306,6 @@ a.fieldValue:hover { text-decoration: underline; }
   color: #ff7b72;
   font-size: 0.8rem;
 }
-.watchBtn:disabled { opacity: 0.5; cursor: default; }
 
 /* Responsive: stack columns on narrow viewports */
 @media (max-width: 600px) {

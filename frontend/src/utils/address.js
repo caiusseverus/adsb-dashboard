@@ -6,6 +6,8 @@
  * address. Each page keeps its choices for this browser tab while others are open.
  */
 
+import { confirmAction } from './confirm.js'
+
 // What belongs to one visit to a page, and is not brought back with its filters.
 const PASSING = ['icao', 'visit', 'replay', 'replay-length', 'replay-hour', 'focus']
 const STORAGE_KEY = 'pages.v1'
@@ -71,23 +73,34 @@ function show(next) {
   for (const listener of listeners) listener()
 }
 
-let question = null
+const unsaved = new Set()
 
 /** Asks this before the page is left, while something on it is unsaved. Returns a function that stops asking. */
-export function askBeforeLeaving(text) {
+export function askBeforeLeaving(title) {
   const hold = event => event.preventDefault()
-  question = text
+  const entry = { title }
+  unsaved.add(entry)
   window.addEventListener('beforeunload', hold)
   return () => {
-    question = null
+    unsaved.delete(entry)
     window.removeEventListener('beforeunload', hold)
   }
 }
 
-const mayGo = next => !question || next.page === address().page || window.confirm(question)
+// Whether to go there now. If something would be lost it asks, and goes once the person agrees.
+function mayGo(next, step) {
+  if (!unsaved.size || next.page === address().page) return true
+  const [{ title }] = unsaved
+  confirmAction({ title, action: 'Discard', keep: 'Keep editing' }).then(agreed => {
+    if (!agreed) return
+    unsaved.clear()
+    write(next, step)
+  })
+  return false
+}
 
 function write(next, step) {
-  if (!mayGo(next)) return
+  if (!mayGo(next, step)) return
   const from = formatAddress(address())
   const hash = formatAddress(next)
   if (hash === from) return
@@ -101,7 +114,7 @@ function write(next, step) {
 function follow() {
   const next = parseAddress(window.location.hash)
   if (formatAddress(next) === formatAddress(address())) return
-  if (mayGo(next)) show(next)
+  if (mayGo(next, true)) show(next)
   else window.history.pushState(null, '', formatAddress(address()))
 }
 

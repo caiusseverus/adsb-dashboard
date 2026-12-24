@@ -1,10 +1,10 @@
 import { Fragment, useState } from 'react'
 import { useFleetData } from '../hooks/useFleetData'
+import Pager, { PAGE_SIZE } from './Pager'
 import { RequestState } from './RequestState'
 import { useUrlValues } from '../hooks/useUrlState'
 import s from './FleetTypesTable.module.css'
 
-const PAGE_SIZE = 15
 
 function fmtAge(ts) {
   if (!ts) return '—'
@@ -25,22 +25,6 @@ function WtcBadge({ wtc }) {
   const cls = { L: s.wtcL, M: s.wtcM, H: s.wtcH, J: s.wtcJ }[wtc] || ''
   const category = { L: 'Light', M: 'Medium', H: 'Heavy', J: 'Super' }[wtc]
   return <span title={'Wake turbulence category · ' + (category || wtc)} className={s.wtcBadge + ' ' + cls}>{wtc}</span>
-}
-
-function Pagination({ page, total, onPage, label }) {
-  const last = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1)
-  if (last === 0) return null
-  return (
-    <nav className={s.pagination} aria-label={label}>
-      <button aria-label="First page" disabled={page === 0} onClick={() => onPage(0)}>«</button>
-      <button aria-label="Previous page" disabled={page === 0} onClick={() => onPage(page - 1)}>‹</button>
-      <span aria-live="polite">
-        {fmtNum(page * PAGE_SIZE + 1)}–{fmtNum(Math.min((page + 1) * PAGE_SIZE, total))} of {fmtNum(total)}
-      </span>
-      <button aria-label="Next page" disabled={page >= last} onClick={() => onPage(page + 1)}>›</button>
-      <button aria-label="Last page" disabled={page >= last} onClick={() => onPage(last)}>»</button>
-    </nav>
-  )
 }
 
 const EXPLORER = { sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false, page: 0 }
@@ -65,7 +49,7 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
     <div className={s.subTableWrap}>
       <div className={s.header}>
         <span>{fmtNum(row.airframes)} airframes · {row.type_name || row.group_key} {!groupByMfr && <WtcBadge wtc={row.wtc} />}</span>
-        {!groupByMfr && <button className={s.btn} onClick={() => explore(filters)}>View in Sightings</button>}
+        {!groupByMfr && <button onClick={() => explore(filters)}>View in Sightings</button>}
       </div>
       <RequestState resource={result} name="airframes" />
       {!data ? null : !data.length ? <p className={s.empty}>No matching airframes.</p> : (
@@ -119,7 +103,7 @@ function AirframeRows({ row, since, milFilter, onSelectIcao, groupByMfr, explore
           </tbody>
         </table>
       )}
-      <Pagination page={page} total={row.airframes} onPage={setPage} label="Airframes" />
+      <Pager page={page} total={row.airframes} onPage={setPage} label="Airframes" />
     </div>
   )
 }
@@ -169,11 +153,11 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
           <input className={s.searchInput} type="search" maxLength={50} aria-label="Search type or manufacturer"
             placeholder="Type or manufacturer…" value={search} onChange={e => changeFilters({ search: e.target.value })} />
           {['all', 'civil', 'military'].map(f => (
-            <button key={f} className={s.btn} aria-pressed={milFilter === f} onClick={() => changeFilters({ milFilter: f })}>
+            <button key={f} aria-pressed={milFilter === f} onClick={() => changeFilters({ milFilter: f })}>
               {f.charAt(0).toUpperCase() + f.slice(1)}
             </button>
           ))}
-          <button className={s.btn} aria-pressed={groupByMfr} onClick={() => changeFilters({ groupByMfr: !groupByMfr })}>
+          <button aria-pressed={groupByMfr} onClick={() => changeFilters({ groupByMfr: !groupByMfr })}>
             Group by manufacturer
           </button>
         </div>
@@ -225,7 +209,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
           })}
         </tbody>
       </table>
-      <Pagination page={page} total={total} onPage={setPage} label="Aircraft types" />
+      <Pager page={page} total={total} onPage={setPage} label="Aircraft types" />
     </section>
   )
 }

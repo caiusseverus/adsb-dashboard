@@ -26,7 +26,7 @@
 .healthy { color: #5fdbc0; }
 .warning { color: #f4ba63; }
 .foot, .panel > header { justify-content: space-between; }
-.foot, .panel footer { color: var(--text-muted); margin-top: 8px; font-size: 11px; }
+.foot, .panel footer { color: var(--text-muted); margin-top: 8px; font-size: 12px; }
 .panel footer { text-align: right; }
 .summary, .panel {
   background: var(--surface);
@@ -44,8 +44,8 @@
 .summary > div { background: #141c25; padding: 12px 15px; }
 .summary strong, .summary span { display: block; }
 .summary strong { color: #eef6ff; font-size: 21px; font-weight: 600; margin: 3px 0; }
-.summary small { font-size: 11px; font-weight: 500; }
-.summary span:not(:first-child) { font-size: 11px; }
+.summary small { font-size: 12px; font-weight: 500; }
+.summary span:not(:first-child) { font-size: 12px; }
 .row, .daily, .chartPair, .boxes {
   display: grid;
   grid-template-columns: repeat(2,minmax(0, 1fr));
@@ -59,19 +59,9 @@
 .panel { padding: 16px 20px; }
 .panel > header { margin-bottom: 8px; }
 .panel p { margin: 7px 0; color: var(--text-muted); }
-.panel [role="alert"] { color: #ffaca5; }
-.panel :is(select, button) {
-  background: #0d131c;
-  border: 1px solid #344051;
-  border-radius: 5px;
-  padding: 4px 7px;
-  max-width: 100%;
-  color: #cedae8;
-  cursor: pointer;
-  font: inherit;
-}
+.panel [role="alert"] { color: #ffaca5; }.panel :is(select, button) { max-width: 100%; }
 .panel :is(select,button):hover { border-color: #479cf5; }
-.panel :global(.recharts-default-legend) { font-size: 11px; }
+.panel :global(.recharts-default-legend) { font-size: 12px; }
 .panel :global(.recharts-responsive-container) { min-width: 0; }
 .empty { text-align: center; padding: 28px 0; }
 .facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 20px; }
@@ -117,6 +107,6 @@
   .facts, .boxes { grid-template-columns: minmax(0,1fr); }
   .right { width: 100%; }
   .controls { gap: 4px; }
-  .df { grid-template-columns: 100px 1fr 55px 40px; font-size: 10px; }
+  .df { grid-template-columns: 100px 1fr 55px 40px; font-size: 12px; }
   .cloud { margin-bottom: 54px; height: 180px; }
 }

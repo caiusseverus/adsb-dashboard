@@ -540,12 +540,16 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     if (!fittedRef.current) fitAircraft()
   }, [aircraft, visible, colorFn, onSelectIcao, showLabels, selectedIcao])
 
+  const [options, setOptions] = useState(false)   // on a narrow screen, whether the controls are shown
   return (
     <div className={styles.page}>
       <div className={styles.toolbar}>
         <input type="search" className={styles.search} value={query} onChange={e => setQuery(e.target.value)}
           placeholder="Search aircraft" aria-label="Search aircraft" title="ICAO, callsign, registration, type or operator" />
-        <select className={styles.btn} aria-label="Aircraft filter" value={filter} onChange={e => setFilter(e.target.value)}>
+        <span className={styles.count}>{aircraft.length} aircraft</span>
+        <button className={styles.moreButton} aria-expanded={options} aria-controls="map-options" onClick={() => setOptions(!options)}>Filters</button>
+        <div id="map-options" className={options ? styles.options : styles.optionsClosed}>
+        <select aria-label="Aircraft filter" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="all">All aircraft</option>
           <option value="military">Military</option>
           <option value="interesting">Interesting</option>
@@ -553,49 +557,47 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
           <option value="emergency">Emergency</option>
           <option value="acas">ACAS RA</option>
         </select>
-        <span className={styles.count}>{aircraft.length} aircraft</span>
-        <button className={styles.btn} disabled={!aircraft.length} onClick={fitAircraft}>Fit aircraft</button>
-        {receiverPos && <button className={styles.btn} onClick={() => mapRef.current.setView(receiverPos, 9)}>Receiver</button>}
-        {onReplay && <button className={styles.btn} onClick={() => onReplay()}>Replay 30m</button>}
+        <button disabled={!aircraft.length} onClick={fitAircraft}>Fit aircraft</button>
+        {receiverPos && <button onClick={() => mapRef.current.setView(receiverPos, 9)}>Receiver</button>}
+        {onReplay && <button onClick={() => onReplay()}>Replay 30m</button>}
         <div className={styles.modeGroup}>
           {COLOR_MODES.map(m => (
             <button
               key={m.value} aria-pressed={colorMode === m.value}
-              className={colorMode === m.value ? styles.btnActive : styles.btn}
               onClick={() => setPrefs({ colorMode: m.value })}
             >{m.label}</button>
           ))}
         </div>
         <div className={styles.modeGroup}>
           <button
-            className={showTrails ? styles.btnActive : styles.btn}
             onClick={() => setPrefs({ showTrails: !showTrails })}
             title="Show trails for all matching aircraft" aria-pressed={showTrails}
           >Trails</button>
-          <select className={styles.btn} aria-label="Trail duration" title="Duration for selected and all aircraft"
+          <select aria-label="Trail duration" title="Duration for selected and all aircraft"
             value={trailMinutes} onChange={e => setPrefs({ trailMinutes: Number(e.target.value) })}>
             {TRAIL_MINUTES.map(min => <option key={min} value={min}>{min}m</option>)}
           </select>
           <button
-            aria-pressed={showLabels} className={showLabels ? styles.btnActive : styles.btn}
+            aria-pressed={showLabels}
             onClick={() => setPrefs({ showLabels: !showLabels })}
             title="Show registration, type, speed and altitude labels"
           >Labels</button>
         </div>
         {hasMlat && <>
         <button
-          aria-pressed={showMlatSources} className={showMlatSources ? styles.btnActive : styles.btn}
+          aria-pressed={showMlatSources}
           onClick={() => setShowMlatSources(v => !v)}
           title="Show the positions each MLAT source gave as dots"
         >MLAT sources</button>
         <button
-          aria-pressed={showResiduals} className={showResiduals ? styles.btnActive : styles.btn}
+          aria-pressed={showResiduals}
           onClick={() => setShowResiduals(v => !v)}
           title="Show MLAT cross-source residual quality overlay"
         >MLAT residuals</button>
         </>}
         {[[showMlatSources, 'sources'], [showResiduals, 'residuals']].map(([on, name]) => on && overlayFailed[name] &&
           <span key={name} className={styles.overlayError} role="status">MLAT {name} could not be updated. Trying again.</span>)}
+        </div>
       </div>
 
       <div className={styles.mapArea}>

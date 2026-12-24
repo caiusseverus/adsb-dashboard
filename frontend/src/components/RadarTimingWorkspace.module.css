@@ -23,14 +23,7 @@
 .state[data-tone='good'] { border-color: #3fb950; color: var(--good); }
 .state[data-tone='warn'] { border-color: #d29922; color: var(--warn); }
 
-.chooser { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.chooserButton {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  background: #0d1117; color: var(--text-soft);
-  border: 1px solid var(--border-control); border-radius: 6px;
-  padding: 0.3rem 0.65rem; font-size: 0.85rem; cursor: pointer;
-}
-.chooserButton[aria-selected='true'] { border-color: #388bfd; background: #102035; }
+.chooser { display: flex; flex-wrap: wrap; gap: 0.5rem; }.chooserButton { display: inline-flex; align-items: center; gap: 0.4rem; }
 .chooserState { color: var(--text-muted); font-size: 0.75rem; }
 
 .group { display: flex; flex-direction: column; gap: 0.6rem; border-top: 1px solid var(--border); padding-top: 1rem; }
@@ -44,7 +37,7 @@
 
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem; }
 .stat { display: flex; flex-direction: column; gap: 0.1rem; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.6rem; }
-.stat span { color: var(--text-muted); font-size: 0.72rem; }
+.stat span { color: var(--text-muted); font-size: 0.75rem; }
 .stat strong { color: var(--text-soft); font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .strip { position: relative; height: 14px; background: #0d1117; border-radius: 4px; overflow: hidden; }
@@ -58,4 +51,4 @@
 .table th { text-align: left; color: var(--text-muted); font-weight: 500; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border); }
 .table td { color: var(--text-soft); padding: 0.25rem 0.5rem; border-bottom: 1px solid #161b22; }
 .table tr[data-reference] td { color: var(--text); }
-.tag { margin-left: 0.4rem; font-size: 0.7rem; color: var(--accent); border: 1px solid #388bfd; border-radius: 999px; padding: 0 0.35rem; }
+.tag { margin-left: 0.4rem; font-size: 0.75rem; color: var(--accent); border: 1px solid #388bfd; border-radius: 999px; padding: 0 0.35rem; }

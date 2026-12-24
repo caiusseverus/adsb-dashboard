@@ -1,5 +1,4 @@
 .card {
-  overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--border);
   border-top: 3px solid #388bfd;
@@ -8,62 +7,18 @@
 }
 
 
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.82rem;
-  color: var(--text-soft);
-}
-
-.table th {
-  color: var(--text-muted);
-  font-size: 0.68rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 0 0.5rem 0.5rem;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.table td {
-  padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid #161b22;
-  vertical-align: middle;
-}
-
-.table tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.name {
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-}
-
-.right {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.quality {
-  width: 140px;
-  min-width: 120px;
-}
-
 .spikeCount {
   color: var(--text-muted);
 }
 
 .residualRange {
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
   margin-top: 1px;
 }
 
 .barTrack {
+  min-width: 7rem;
   position: relative;
   background: #0d1117;
   border-radius: 3px;

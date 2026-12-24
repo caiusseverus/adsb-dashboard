@@ -4,7 +4,7 @@
   border-radius: 8px;
   padding: 1rem;
 }
-.header, .controls, .pagination {
+.header, .controls {
   display: flex;
   gap: 0.4rem;
   flex-wrap: wrap;
@@ -29,17 +29,7 @@
   border-radius: 10px;
   padding: 0.1rem 0.5rem;
 }
-.btn, .searchInput, .pagination button {
-  padding: 0.35rem 0.55rem;
-  border-radius: 5px;
-  font-size: 0.78rem;
-  border: 1px solid #3e4651;
-  background: transparent;
-  color: var(--text-muted);
-}
-.btn:hover, .pagination button:hover:not(:disabled) { border-color: #657181; color: var(--text); }
-.btn[aria-pressed=true] { background: #388bfd22; color: var(--accent); border-color: #388bfd; }
-.searchInput { background: #0d1117; width: 190px; }
+.searchInput { width: 190px; }
 .searchInput::placeholder { color: var(--text-muted); }
 
 .table, .subTable {
@@ -89,7 +79,7 @@
   display: inline-block;
   padding: 1px 5px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
 }
@@ -98,15 +88,6 @@
 .wtcH { background: rgba(210,153,34,0.15); color: var(--warn); }
 .wtcJ, .milBadge { background: rgba(188,140,255,0.15); color: #bc8cff; }
 .milBadge { margin-left: 0.3rem; }
-.pagination {
-  justify-content: center;
-  margin-top: 0.75rem;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  font-variant-numeric: tabular-nums;
-}
-.pagination button { min-width: 32px; }
-.pagination button:disabled { opacity: 0.4; cursor: default; }
 .empty {
   color: var(--text-muted);
   font-size: 0.85rem;
@@ -123,8 +104,7 @@
   .subTableWrap { padding: 0.5rem; }
   .subTable th:first-child { width: 31%; }
   .table th, .table td { padding: 0.5rem 0.15rem; }
-  .table th { font-size: 0.68rem; letter-spacing: 0; }
+  .table th { font-size: 0.75rem; letter-spacing: 0; }
   .table td, .facts { font-size: 0.75rem; }
-  .btn, .pagination button, .searchInput, .sortable { min-height: 34px; }
   .typeCode, .icao, .more { padding-block: 0.35rem; }
 }

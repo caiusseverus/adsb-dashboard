@@ -1785,10 +1785,10 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
   return (
     <section className={styles.page}>
       <div className={styles.toolbar}>
-        <h2 className={styles.title}>3D Coverage</h2>
-        {['Analyse','Compare'].map(name => <button key={name} className={analysis === name ? styles.btnActive : styles.btn}
+        <h1 className={styles.title}>Coverage</h1>
+        {['Analyse','Compare'].map(name => <button key={name} aria-pressed={analysis === name}
           onClick={() => openAnalysis(name)}>{name}</button>)}
-        <button className={tlActive ? styles.btnActive : styles.btn}
+        <button aria-pressed={tlActive}
           onClick={() => { setAnalysis(''); setTlActive(v => !v) }}>Timelapse</button>
         {!tlActive && <select aria-label="Visible layers" value={showMode}
           onChange={e => { setShowMode(e.target.value); if (e.target.value === 'live') setAnalysis('') }}>
@@ -1812,45 +1812,45 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
             max={new Date().toISOString().slice(0,10)} value={periodEnd}
             onChange={e => setPeriodEnd(e.target.value)}/></label>}
         </>}
-        {needsHistory && <button className={styles.btn} onClick={() => setRefresh(v => v+1)}>Refresh</button>}
+        {needsHistory && <button onClick={() => setRefresh(v => v+1)}>Refresh</button>}
         <select aria-label="Colour" value={colorMode} onChange={e => setColorMode(e.target.value)}>
           <option value="type_group">By type</option><option value="type_code">By type code</option>
           <option value="altitude">By altitude</option><option value="operator">By operator</option><option value="tag">By tag</option><option value="source">By source</option>
         </select>
         {['Filters','Layers','View'].map(name => <button key={name} aria-expanded={drawer === name}
-          className={drawer === name ? styles.btnActive : styles.btn} onClick={() => toggleDrawer(name)}>{name}</button>)}
+          aria-pressed={drawer === name} onClick={() => toggleDrawer(name)}>{name}</button>)}
       </div>
       <CoverageFilters open={drawer === 'Filters'} filters={filters} setFilters={setFilters} options={options}/>
       {drawer === 'View' && <div className={styles.drawer}>
-        {['Top','North','Side','Fit'].map(name => <button key={name} className={styles.btn} disabled={receiverView}
+        {['Top','North','Side','Fit'].map(name => <button key={name} disabled={receiverView}
           onClick={() => preset(name)}>{name}</button>)}
-        <button className={receiverView ? styles.btnActive : styles.btn} onClick={() => setReceiverView(v => !v)}>Receiver</button>
-        <button className={styles.btn} onClick={() => { setReceiverView(false); resetCamera() }}>Reset view</button>
-        <button className={styles.btn} onClick={e => document.fullscreenElement ? document.exitFullscreen()
+        <button aria-pressed={receiverView} onClick={() => setReceiverView(v => !v)}>Receiver</button>
+        <button onClick={() => { setReceiverView(false); resetCamera() }}>Reset view</button>
+        <button onClick={e => document.fullscreenElement ? document.exitFullscreen()
           : e.currentTarget.closest('section').requestFullscreen?.()}>Fullscreen</button>
         <span>Drag to rotate · scroll to zoom · right-drag to pan</span>
       </div>}
       {drawer === 'Layers' && <div className={styles.drawer}>
-        <button className={showCoastline ? styles.btnActive : styles.btn} onClick={toggleCoastline}>Coastline</button>
-        <button className={showAirportsLarge  ? styles.btnActive : styles.btn} onClick={toggleAirportsLarge}>Airports</button>
-        <button className={showAirportsMedium ? styles.btnActive : styles.btn} onClick={toggleAirportsMedium}>Medium airports</button>
+        <button aria-pressed={showCoastline} onClick={toggleCoastline}>Coastline</button>
+        <button aria-pressed={showAirportsLarge } onClick={toggleAirportsLarge}>Airports</button>
+        <button aria-pressed={showAirportsMedium} onClick={toggleAirportsMedium}>Medium airports</button>
         <div className={styles.sep} />
 
         {/* Terrain — hidden when TERRAIN_ENABLED=false on the server */}
         {terrainEnabled && (<>
-          <button className={showTerrain ? styles.btnActive : styles.btn}
+          <button aria-pressed={showTerrain}
             onClick={() => setShowTerrain(v => !v)}>Terrain</button>
           {showTerrain && (<>
-            <button className={terrainWire ? styles.btnActive : styles.btn}
+            <button aria-pressed={terrainWire}
               onClick={() => setTerrainWire(v => !v)}>Wire</button>
-            <button className={terrainHiRes ? styles.btnActive : styles.btn}
+            <button aria-pressed={terrainHiRes}
               onClick={() => setTerrainHiRes(v => !v)}>Hi-res</button>
           </>)}
         </>)}
         <div className={styles.sep} />
 
         {/* Curved Earth */}
-        <button className={curveMode ? styles.btnActive : styles.btn}
+        <button aria-pressed={curveMode}
           onClick={() => {
             const next = !curveMode
             setCurveMode(next)
@@ -1860,7 +1860,7 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
 
         {/* Altitude scale slider */}
         <span className={styles.sliderLabel}>Alt ×{altScale}</span>
-        <input type="range" className={styles.sceneSlider}
+        <input type="range" aria-label="Height scale" className={styles.sceneSlider}
           min="1" max="20" step="1" value={altScale}
           onChange={e => {
             const v = +e.target.value
@@ -1872,7 +1872,7 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
 
         {needsLive && <>
         <span className={styles.sliderLabel}>Trail</span>
-        <select className={styles.select} value={maxTrailPts} onChange={e => {
+        <select aria-label="Trail" value={maxTrailPts} onChange={e => {
           const v = parseInt(e.target.value, 10)
           setMaxTrailPts(v)
           maxTrailPtsRef.current = v
@@ -1882,7 +1882,7 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
 
         </>}
         {needsHistory && <>
-          {needsPaths && <button className={showShadow ? styles.btnActive : styles.btn}
+          {needsPaths && <button aria-pressed={showShadow}
             onClick={() => setShowShadow(v => !v)}>Ground shadow</button>}
           {needsPaths && <label>Line width <input type="range" min="1" max="5" step="0.5" value={lineWidth} onChange={e => setLineWidth(+e.target.value)}/></label>}
           {needsPoints && <label>Points {pointSize || 'auto'} <input type="range" min="0" max="8" value={pointSize} onChange={e => setPointSize(+e.target.value)}/></label>}
@@ -1893,30 +1893,29 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
 
       {tlActive && (
         <div className={styles.tlBar}>
-          <button className={tlIsLive ? styles.btnActive : styles.tlBtn}
+          <button aria-pressed={tlIsLive}
             onClick={loadHires} disabled={tlLoading}>
             {tlLoading && tlIsLive ? '…' : 'Recent buffer'}
           </button>
           <div className={styles.sep} />
           <input
-            type="date"
+            type="date" aria-label="Day"
             className={styles.tlDate}
             value={tlDate}
             max={new Date().toISOString().slice(0, 10)}
             min={(() => { const d = new Date(); d.setDate(d.getDate() - 89); return d.toISOString().slice(0, 10) })()}
             onChange={e => setTlDate(e.target.value)}
           />
-          <button className={styles.tlBtn} onClick={loadHistorical} disabled={tlLoading || !tlDate}>
+          <button onClick={loadHistorical} disabled={tlLoading || !tlDate}>
             {tlLoading && !tlIsLive ? '…' : 'Load date'}
           </button>
           <div className={styles.sep} />
           <button
-            className={styles.tlBtn}
             onClick={() => setTlPlaying(v => !v)}
             disabled={!tlDataRef.current || tlLoading} aria-label={tlPlaying ? 'Pause' : 'Play'}
           >{tlPlaying ? '⏸' : '▶'}</button>
           <input
-            type="range" className={styles.tlScrubber}
+            type="range" aria-label="Time of day" className={styles.tlScrubber}
             ref={tlScrubberRef}
             min="0" max="86400" step="1" defaultValue="0"
             onChange={handleScrub}
@@ -1924,7 +1923,7 @@ export default function CoveragePage({ aircraft = [], connected = true }) {
           <span className={styles.tlTime} ref={tlTimeLabelRef}>--:-- UTC</span>
           <div className={styles.sep} />
           {TL_SPEEDS.map(s => (
-            <button key={s} className={tlSpeed === s ? styles.btnActive : styles.btn}
+            <button key={s} aria-pressed={tlSpeed === s}
               onClick={() => setTlSpeedAndRef(s)}>{s}×</button>
           ))}
           {tlError && <span className={styles.tlError}>{tlError}</span>}

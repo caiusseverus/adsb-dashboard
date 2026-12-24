@@ -125,27 +125,27 @@ export default function BeamProfile({ store, iid, timing, receiver, tracks, sele
       <div className={local.controls}>
         <strong>{codeName(iid)} · Beam profile</strong>
         {tracks.length > 0 && <label>Radar{' '}
-          <select aria-label="Beam profile radar" className={styles.select} value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
+          <select aria-label="Beam profile radar" value={chosen ? choice : ''} onChange={e => setChoice(e.target.value)}>
             <option value="">Auto ({radarLabel({ iid, number: automatic?.number })})</option>
             {tracks.map(t => <option key={t.id} value={t.id}>{radarLabel({ iid, number: t.number })} · {t.period_s.toFixed(4)} s</option>)}
           </select>
         </label>}
-        <select className={styles.select} aria-label="Beam profile view" value={view} onChange={e => setMode(e.target.value)}>
+        <select aria-label="Beam profile view" value={view} onChange={e => setMode(e.target.value)}>
           <option disabled={!spatial} value="range">Span vs range</option>
           <option disabled={!spatial} value="azimuth">Span vs azimuth</option>
           <option value="distribution">Span distribution</option>
         </select>
         <label>History{' '}
-          <select className={styles.select} value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
+          <select value={minutes} onChange={e => setMinutes(Number(e.target.value))}>
             {[5, 15, 30, 60, 120, 360].map(n => <option key={n} value={n}>{n < 60 ? `${n} min` : `${n / 60} h`}</option>)}
           </select>
         </label>
         <label>Min replies{' '}
-          <select className={styles.select} value={minimum} onChange={e => setMinimum(Number(e.target.value))}>
+          <select value={minimum} onChange={e => setMinimum(Number(e.target.value))}>
             {[2, 3, 4, 5, 6, 8, 10].map(n => <option key={n}>{n}</option>)}
           </select>
         </label>
-        {spatial && <select aria-label="Radar range band" className={styles.select} value={band} onChange={e => setBand(e.target.value)}>
+        {spatial && <select aria-label="Radar range band" value={band} onChange={e => setBand(e.target.value)}>
           <option value="all">All ranges</option>
           {['0–50 NM', '50–100 NM', '100–150 NM', '150+ NM'].map((label, i) => <option key={label} value={i}>{label}</option>)}
         </select>}

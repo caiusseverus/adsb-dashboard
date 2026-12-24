@@ -38,59 +38,6 @@
   justify-content: center;
 }
 
-.select {
-  background: var(--bg);
-  border: 1px solid var(--border-control);
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  padding: 0.2rem 0.4rem;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.btn {
-  padding: 0.2rem 0.65rem;
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.76rem;
-  cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
-}
-
-.btn:hover {
-  border-color: #8b949e;
-  color: var(--text-soft);
-}
-
-.btnActive {
-  padding: 0.2rem 0.65rem;
-  border: 1px solid #388bfd;
-  border-radius: 4px;
-  background: rgba(56, 139, 253, 0.1);
-  color: var(--accent);
-  font-size: 0.76rem;
-  cursor: pointer;
-}
-
-.btnSmall {
-  padding: 0.15rem 0.5rem;
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.72rem;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color 0.15s, color 0.15s;
-}
-
-.btnSmall:hover {
-  border-color: #8b949e;
-  color: var(--text-soft);
-}
-
 /* ── Canvas wrappers ─────────────────────────────────────────────────── */
 
 .canvasWrap {
@@ -163,12 +110,12 @@
 
 .tooltipMeta {
   color: var(--text-muted);
-  font-size: 0.74rem;
+  font-size: 0.75rem;
 }
 
 .tooltipHint {
   color: var(--text-muted);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   margin-top: 2px;
 }
 
@@ -250,3 +197,6 @@
   .analysis { padding: .75rem; }
   .legend { gap: .4rem .8rem; }
 }
+
+.polarBox { width: 100%; text-align: center; }
+.listed { width: 100%; max-width: 1520px; }

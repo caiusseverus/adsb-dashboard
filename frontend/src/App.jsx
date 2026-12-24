@@ -7,6 +7,7 @@ import StatsBar from './components/StatsBar'
 import MlatScorecard from './components/MlatScorecard'
 import MessageRateChart from './components/MessageRateChart'
 import AircraftTable from './components/AircraftTable'
+import ConfirmDialog from './components/ConfirmDialog'
 import AircraftDetailPanel from './components/AircraftDetailPanel'
 import styles from './App.module.css'
 import { useWatchlist } from './hooks/useWatchlist'
@@ -15,7 +16,7 @@ import ErrorBoundary from './components/ErrorBoundary'
 import { RequestState } from './components/RequestState'
 import SetupNotice from './components/SetupNotice'
 import Navigation from './components/Navigation'
-import { isDebugPage, pageFor } from './utils/navigation'
+import { isDebugPage, pageFor, pageTitle } from './utils/navigation'
 import { setupNotice } from './utils/setupNotice'
 
 // Page modules are lazy-loaded so heavy dependencies (Leaflet, Three.js,
@@ -49,6 +50,8 @@ const WS_URL = import.meta.env.PROD
 const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagefield', 'coverage', 'radar', 'localise'])
 
 // These fill the window below the header. The others scroll under it.
+// Pages that show their own h1.
+const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'sightings', 'events', 'receiver', 'status'])
 const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow'])
 
 function openReplay(period, view = 'map') {
@@ -278,6 +281,7 @@ export default function App() {
 
       {/* resetKey, not key: the replay keeps its place when it moves between Map and Sky. */}
       <ErrorBoundary resetKey={`${tab} ${!!replay}`}>
+      {!OWN_HEADING.has(tab) && <h1 className={styles.unseen}>{pageTitle(tab)}</h1>}
       {tab === 'live' && (
         <main className={notice ? `${styles.main} ${styles.old}` : styles.main}>
           {snapshot ? (
@@ -333,6 +337,7 @@ export default function App() {
       </ErrorBoundary>
 
       {!panelInMap && aircraftPanel}
+      <ConfirmDialog />
     </div>
   )
 }

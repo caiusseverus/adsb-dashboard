@@ -70,6 +70,9 @@ function buildGroupUrl(group, months) {
   return `/api/history/calendar/group?months=${months}&types=${group.types.join(',')}`
 }
 
+// Where the calendar is wider than the page, it opens at the latest week.
+const showLatest = element => { if (element) element.scrollLeft = element.scrollWidth }
+
 export default function CalendarHeatmap({ onSelectTime }) {
   const [metric, setMetric] = useUrlState('calendar', 'ac_peak', METRICS.map(m => m.value))
   const [groupName, setGroup] = useUrlState('calendar-group', '')
@@ -121,7 +124,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
         <h2 className={styles.heading}>Activity calendar</h2>
         <div className={styles.controls}>
           <select
-            className={styles.select}
+            aria-label="What to show"
             value={group ? `group:${group.value}` : metric}
             onChange={e => {
               const val = e.target.value
@@ -141,7 +144,7 @@ export default function CalendarHeatmap({ onSelectTime }) {
             </optgroup>
           </select>
           <select
-            className={styles.select}
+            aria-label="Period"
             value={months}
             onChange={e => setMonths(Number(e.target.value))}
           >
@@ -154,8 +157,8 @@ export default function CalendarHeatmap({ onSelectTime }) {
       {!chart.data ? null : data.length === 0 ? (
         <div className={styles.empty}>No data for this selection.</div>
       ) : (
-        <div className={styles.scrollWrap}>
-          <div className={styles.calWrap}>
+        <div className={styles.scrollWrap} ref={showLatest}>
+          <div className={styles.calWrap} style={{ '--weeks': weeks.length }}>
             {/* Month labels */}
             <div className={styles.monthRow}>
               <div className={styles.dayNameSpacer} />

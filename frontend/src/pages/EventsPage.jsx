@@ -7,6 +7,7 @@ import {
   duration, eventCsv, eventReader, eventStatus, eventTimeline, fmtDuration,
   isCandidate, selectEvents, timestamp, utcClock,
 } from '../utils/events'
+import Pager, { PAGE_SIZE } from '../components/Pager'
 import { RequestState } from '../components/RequestState'
 import { useResource } from '../utils/useResource'
 import EventTracks from './EventTracks'
@@ -15,7 +16,6 @@ import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
 
 const PERIODS = { 1: '24h', 7: '7d', 30: '30d', 90: '90d', 365: '1y', custom: 'Custom' }
-const PAGE_SIZE = 20
 const SQUAWKS = { '7700': 'General emergency', '7600': 'Radio failure', '7500': 'Hijack' }
 const ADVISORIES = { confirmed: 'All ACAS', corrective: 'Corrective', preventive: 'Preventive' }
 const COLORS = { '7700': '#ff918c', '7600': '#ecc46b', '7500': '#cda9ff',
@@ -251,11 +251,7 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
           })}
         </tbody>
       </table>
-      {matches.length > PAGE_SIZE && <div className={styles.pager}>
-        <span>{start + 1}–{Math.min(start + PAGE_SIZE, matches.length)} of {matches.length}</span>
-        <button disabled={!start} onClick={() => setPage(start / PAGE_SIZE - 1)}>Previous</button>
-        <button disabled={start + PAGE_SIZE >= matches.length} onClick={() => setPage(start / PAGE_SIZE + 1)}>Next</button>
-      </div>}
+      <Pager page={start / PAGE_SIZE} total={matches.length} onPage={setPage} label={title} />
     </>}
   </section>
 }

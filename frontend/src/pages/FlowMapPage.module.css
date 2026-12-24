@@ -28,20 +28,8 @@
   gap: 3px;
 }
 
-.btn, .btnActive {
-  padding: 0.15rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  border: 1px solid var(--border-control);
-  cursor: pointer;
-  background: transparent;
-  color: var(--text);
-}
-.btn:hover  { color: var(--text); }
-.btnActive  { background: #21262d; color: var(--text); border-color: #388bfd; }
-
 .meta {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
@@ -66,7 +54,7 @@
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 0;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 

@@ -44,8 +44,8 @@ export default function CoverageFilters({ filters, setFilters, options, open }) 
         aria-label={name} value={filters[key]} onChange={e => patch({[key]:e.target.value})}/></label>)}
     </div>}
     {active.length > 0 && <div className={styles.chips}>
-      {active.map(key => <button key={key} className={styles.btnActive} onClick={() => patch({[key]:emptyFilters[key]})}>{label(key)} ×</button>)}
-      <button className={styles.btn} onClick={() => setFilters(emptyFilters)}>Clear all</button>
+      {active.map(key => <button key={key} onClick={() => patch({[key]:emptyFilters[key]})}>{label(key)} ×</button>)}
+      <button onClick={() => setFilters(emptyFilters)}>Clear all</button>
     </div>}
   </>
 }

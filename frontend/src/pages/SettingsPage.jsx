@@ -4,6 +4,9 @@ import styles from './SettingsPage.module.css'
 import { fmtBytes } from '../utils/format'
 import { requestJson } from '../utils/serverError'
 import { readIcao, readLimit, readWhole } from '../utils/settingsInput'
+import { confirmAction } from '../utils/confirm'
+import { askBeforeLeaving } from '../utils/address'
+import DataTable from '../components/DataTable'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -40,7 +43,7 @@ function NotLoaded({ what, error, retry }) {
   if (!error) return <div className={styles.empty}>Loading…</div>
   return (
     <div className={styles.msgErr} role="alert">
-      Could not load {what}: {error}. <button className={styles.addBtn} onClick={retry}>Retry</button>
+      Could not load {what}: {error}. <button onClick={retry}>Retry</button>
     </div>
   )
 }
@@ -51,35 +54,47 @@ function Message({ msg }) {
 
 const failed = (e, what = 'Not saved') => ({ ok: false, text: `${what}: ${e.message}` })
 
-// A range that is saved on leaving the field or pressing Enter, and says so if it is not.
+// While a form holds unsaved edits, leaving the page asks first.
+function useUnsaved(unsaved, what) {
+  useEffect(() => unsaved ? askBeforeLeaving(`Discard the unsaved ${what}?`) : undefined, [unsaved, what])
+}
+
+// A range with its own Save button, there while the text differs from what is saved.
 function RangeField({ label, value, onSave, disabled }) {
   const saved = value == null ? '' : String(value)
   const [text, setText] = useState(saved)
   const [msg, setMsg] = useState(null)
+  const [saving, setSaving] = useState(false)
   useEffect(() => setText(saved), [saved])
+  const edited = text.trim() !== saved
+  useUnsaved(edited, 'range')
 
-  const save = async () => {
-    if (text.trim() === saved) return setMsg(null)
+  const save = async event => {
+    event.preventDefault()
+    if (!edited || saving) return
     const { value: range, error } = readLimit(text)
     if (error) return setMsg({ ok: false, text: error })
+    setSaving(true)
     try {
       await onSave(range)
       setMsg({ ok: true, text: 'Saved' })
     } catch (e) {
       setMsg(failed(e))
+    } finally {
+      setSaving(false)
     }
   }
 
   return (
-    <div className={styles.rangeGroup}>
-      <Message msg={msg} />
+    <form className={styles.rangeGroup} onSubmit={save}>
       <span className={styles.rangeLabel}>within</span>
       <input className={styles.rangeInput} inputMode="decimal" placeholder="any" aria-label={label}
         value={text} disabled={disabled} aria-invalid={msg?.ok === false}
-        onChange={e => { setText(e.target.value); setMsg(null) }}
-        onBlur={save} onKeyDown={e => e.key === 'Enter' && save()} />
+        onChange={e => { setText(e.target.value); setMsg(null) }} />
       <span className={styles.rangeUnit}>nm</span>
-    </div>
+      {edited && <button type="submit" data-kind="primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
+      <Message msg={msg} />
+    </form>
   )
 }
 
@@ -114,7 +129,7 @@ function TriggerRow({ label, prefKey, rangeKey, prefs, save }) {
 
   return (
     <div className={styles.triggerRow}>
-      <label className={styles.toggle}>
+      <label>
         <input type="checkbox" checked={enabled} aria-busy={busy} onChange={toggle} />
         <span className={styles.toggleLabel}>{label}</span>
         {busy ? <span className={styles.saving}>Saving…</span> : <Message msg={msg} />}
@@ -153,7 +168,7 @@ function Channels({ channels }) {
           <span key={key}>{name} <span className={channels[key] ? styles.badge : styles.badgeDim}>
             {channels[key] ? 'Set up' : 'Not set up'}</span></span>
         ))}
-        {any && <button className={styles.addBtn} onClick={test} disabled={sending}>{sending ? 'Sending…' : 'Send test'}</button>}
+        {any && <button onClick={test} disabled={sending}>{sending ? 'Sending…' : 'Send test'}</button>}
         {results.map(msg => <Message key={msg.text} msg={msg} />)}
       </div>
       {!any && (
@@ -253,57 +268,36 @@ function WatchlistSection() {
       </div>
       <p className={styles.hint}>Alerts when any of these aircraft is seen.</p>
       {!list || loadError ? <NotLoaded what="the watchlist" error={loadError} retry={load} /> : <>
-        <div className={styles.addRow}>
+        <form className={styles.form} onSubmit={event => { event.preventDefault(); add() }}>
           <label className={styles.field}>ICAO
             <input className={styles.icaoInput} value={newIcao} maxLength={6} spellCheck={false}
-              onChange={e => { setNewIcao(e.target.value.toUpperCase()); setMsg(null) }}
-              onKeyDown={e => e.key === 'Enter' && add()} />
+              onChange={e => { setNewIcao(e.target.value.toUpperCase()); setMsg(null) }} />
           </label>
           <label className={styles.field}>Range (nm)
             <input className={styles.rangeInput} inputMode="decimal" placeholder="any" value={newRange}
-              onChange={e => { setNewRange(e.target.value); setMsg(null) }}
-              onKeyDown={e => e.key === 'Enter' && add()} />
+              onChange={e => { setNewRange(e.target.value); setMsg(null) }} />
           </label>
-          <button className={styles.addBtn} onClick={add} disabled={adding}>{adding ? 'Adding…' : 'Add'}</button>
+          <button type="submit" disabled={adding}>{adding ? 'Adding…' : 'Add'}</button>
           <Message msg={msg} />
           {removed && <span className={styles.undo} role="status">{removed.icao} removed.{' '}
-            <button className={styles.addBtn} onClick={undo}>Undo</button></span>}
-        </div>
+            <button type="button" onClick={undo}>Undo</button></span>}
+        </form>
 
         {list.length === 0 ? (
           <div className={styles.empty}>No aircraft on the watchlist.</div>
         ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>ICAO</th>
-                <th>Registration</th>
-                <th>Type</th>
-                <th>Operator</th>
-                <th>Country</th>
-                <th>Added</th>
-                <th>Range limit</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map(ac => (
-                <tr key={ac.icao}>
-                  <td className={styles.icao}>{ac.icao}</td>
-                  <td>{ac.registration ?? '—'}</td>
-                  <td>{ac.type_code ?? '—'}</td>
-                  <td className={styles.operator}>{ac.operator ?? '—'}</td>
-                  <td>{ac.country ?? '—'}</td>
-                  <td className={styles.muted}>{fmtTs(ac.added_ts)}</td>
-                  <td><RangeField label={`${ac.icao}: range in nm`} value={ac.max_range_nm}
-                    onSave={async range => { await put(ac.icao, ac.label, range); await load() }} /></td>
-                  <td>
-                    <button className={styles.removeBtn} aria-label={`Remove ${ac.icao}`} onClick={() => remove(ac)}>Remove</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable label="Watchlist" rows={list} rowKey={ac => ac.icao} columns={[
+            { key: 'icao', label: 'ICAO', value: ac => ac.icao, cell: ac => <span className={styles.icao}>{ac.icao}</span> },
+            { key: 'registration', label: 'Registration', value: ac => ac.registration },
+            { key: 'type', label: 'Type', value: ac => ac.type_code },
+            { key: 'operator', label: 'Operator', value: ac => ac.operator },
+            { key: 'country', label: 'Country', value: ac => ac.country },
+            { key: 'added', label: 'Added', value: ac => ac.added_ts, cell: ac => fmtTs(ac.added_ts) },
+            { key: 'range', label: 'Range limit', cell: ac => <RangeField label={`${ac.icao}: range in nm`} value={ac.max_range_nm}
+              onSave={async range => { await put(ac.icao, ac.label, range); await load() }} /> },
+            { key: 'remove', label: '', cell: ac =>
+              <button data-kind="danger" aria-label={`Remove ${ac.icao}`} onClick={() => remove(ac)}>Remove</button> },
+          ]} />
         )}
       </>}
     </section>
@@ -319,11 +313,13 @@ function BackupSection() {
   const [saving, setSaving]   = useState(false)
   const [running, setRunning] = useState(false)
   const [msg, setMsg]         = useState(null)
+  useUnsaved(!!draft, 'backup settings')
 
   const form = draft ?? { path: saved?.path ?? '', retain: String(saved?.retain ?? '') }
   const edit = change => { setDraft({ ...form, ...change }); setMsg(null) }
 
-  const save = async () => {
+  const save = async event => {
+    event.preventDefault()
     const { value: retain, error } = readWhole(form.retain, 0)
     if (error) return setMsg({ ok: false, text: `Backups to keep: ${error}` })
     setSaving(true); setMsg(null)
@@ -366,7 +362,7 @@ function BackupSection() {
         <p className={styles.hint}>
           Backs up every night at midnight, server time. Leave the folder blank to turn off. 0 backups to keep means all.
         </p>
-        <div className={styles.backupForm}>
+        <form className={styles.form} onSubmit={save}>
           <label className={styles.field}>Backup folder on the server
             <input className={styles.pathInput} placeholder="/mnt/usb/adsb-backups" spellCheck={false}
               value={form.path} onChange={e => edit({ path: e.target.value })} />
@@ -375,13 +371,13 @@ function BackupSection() {
             <input className={styles.rangeInput} inputMode="numeric"
               value={form.retain} onChange={e => edit({ retain: e.target.value })} />
           </label>
-          <button className={styles.saveBtn} onClick={save} disabled={saving || !draft}>{saving ? 'Saving…' : 'Save'}</button>
+          <button type="submit" data-kind="primary" disabled={saving || !draft}>{saving ? 'Saving…' : 'Save'}</button>
           {saved.enabled && (
-            <button className={styles.backupBtn} onClick={runBackup} disabled={running || !!draft}>
+            <button type="button" onClick={runBackup} disabled={running || !!draft}>
               {running ? 'Backing up…' : 'Back up now'}
             </button>
           )}
-        </div>
+        </form>
         <Message msg={msg} />
         {saved.enabled && failure && msg?.ok !== false && (
           <p className={styles.msgErr} role="alert">
@@ -392,17 +388,10 @@ function BackupSection() {
         {saved.enabled && (saved.files.length === 0 ? (
           <div className={styles.empty}>No backups yet.</div>
         ) : (
-          <table className={styles.table}>
-            <thead><tr><th>File</th><th className={styles.num}>Size</th></tr></thead>
-            <tbody>
-              {saved.files.map(f => (
-                <tr key={f.name}>
-                  <td>{f.name}</td>
-                  <td className={styles.num}>{fmtBytes(f.size_bytes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable label="Backups" rows={saved.files} rowKey={f => f.name} columns={[
+            { key: 'name', label: 'File', value: f => f.name },
+            { key: 'size', label: 'Size', num: true, value: f => f.size_bytes, cell: f => fmtBytes(f.size_bytes) },
+          ]} />
         ))}
       </>}
     </section>
@@ -420,7 +409,9 @@ function MergeSection() {
   const run = async () => {
     const { value: minutes, error } = readWhole(gap, 1, 60)
     setMsg(error ? { ok: false, text: error } : null)
-    if (error || !window.confirm(`Merge visits less than ${minutes} minutes apart?\n\nThis cannot be undone.`)) return
+    if (error || !await confirmAction({
+      title: `Merge visits less than ${minutes} minutes apart?`, text: 'This cannot be undone.', action: 'Merge visits',
+    })) return
     setRunning(true)
     try {
       const { merged } = await requestJson(`${API_BASE}/api/history/visits/cleanup?max_gap_mins=${minutes}`, 'POST')
@@ -438,12 +429,12 @@ function MergeSection() {
       <p className={styles.hint}>
         Joins visits by the same aircraft when the gap between them is short and their callsigns match or one has none.
       </p>
-      <div className={styles.addRow}>
+      <div className={styles.form}>
         <label className={styles.field}>Longest gap (minutes)
           <input className={styles.rangeInput} inputMode="numeric" value={gap}
             onChange={e => { setGap(e.target.value); setMsg(null) }} />
         </label>
-        <button className={styles.saveBtn} onClick={run} disabled={running}>{running ? 'Merging…' : 'Merge visits'}</button>
+        <button onClick={run} disabled={running}>{running ? 'Merging…' : 'Merge visits'}</button>
         <Message msg={msg} />
       </div>
     </section>
@@ -454,7 +445,7 @@ function MergeSection() {
 // Cast section
 // ---------------------------------------------------------------------------
 const MATCH_TYPE_LABELS = {
-  icao:        'Specific ICAO',
+  icao:        'One aircraft (ICAO)',
   military:    'Military aircraft',
   watchlist:   'Watchlist aircraft',
   interesting: 'Interesting aircraft',
@@ -465,7 +456,7 @@ const MATCH_TYPES = Object.keys(MATCH_TYPE_LABELS)
 
 const NEW_RULE = { match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' }
 
-function CastRulesManager({ selectSt }) {
+function CastRules() {
   const { data, error: loadError, load: loadRules } = useSettings('/api/cast/rules')
   const rules = data?.rules
   const [newRule,   setNewRule]   = useState(NEW_RULE)
@@ -521,116 +512,83 @@ function CastRulesManager({ selectSt }) {
 
   if (!rules || loadError) return <NotLoaded what="the Chromecast rules" error={loadError} retry={loadRules} />
 
+  const edit = change => { setNewRule(rule => ({ ...rule, ...change })); setMsg(null) }
   return (
     <>
-      <div className={styles.cardHeader}
-        style={{ borderTop: '1px solid #21262d', paddingTop: '0.75rem', marginTop: '0.25rem' }}>
-        <span className={styles.cardTitle}>Cast rules</span>
+      <div className={styles.subHeader}>
+        <h3 className={styles.cardTitle}>Show on Chromecast when</h3>
         <span className={styles.count}>{rules.length}</span>
       </div>
-      <p className={styles.hint}>
-        Aircraft matching any enabled rule will trigger a cast. Leave range blank to match at any distance.
-      </p>
 
-      <div className={styles.addRow}>
-        <select style={selectSt}
-          value={newRule.match_type}
-          onChange={e => setNewRule(r => ({ ...r, match_type: e.target.value, match_value: '' }))}
-        >
-          {MATCH_TYPES.map(t => <option key={t} value={t}>{MATCH_TYPE_LABELS[t]}</option>)}
-        </select>
+      <form className={styles.form} onSubmit={event => { event.preventDefault(); addRule() }}>
+        <label className={styles.field}>Aircraft
+          <select value={newRule.match_type} onChange={e => edit({ match_type: e.target.value, match_value: '' })}>
+            {MATCH_TYPES.map(t => <option key={t} value={t}>{MATCH_TYPE_LABELS[t]}</option>)}
+          </select>
+        </label>
         {newRule.match_type === 'icao' && (
-          <input className={styles.icaoInput}
-            placeholder="ICAO" aria-label="ICAO"
-            value={newRule.match_value}
-            onChange={e => setNewRule(r => ({ ...r, match_value: e.target.value.toUpperCase().slice(0, 6) }))}
-            maxLength={6} spellCheck={false}
-          />
+          <label className={styles.field}>ICAO
+            <input className={styles.icaoInput} value={newRule.match_value} maxLength={6} spellCheck={false}
+              onChange={e => edit({ match_value: e.target.value.toUpperCase() })} />
+          </label>
         )}
-        <span className={styles.rangeLabel}>within</span>
-        <input inputMode="decimal" className={styles.rangeInput}
-          placeholder="any" aria-label="Range in nm"
-          value={newRule.max_range_nm}
-          onChange={e => setNewRule(r => ({ ...r, max_range_nm: e.target.value }))}
-        />
-        <span className={styles.rangeUnit}>nm</span>
-        <span className={styles.rangeLabel}>below</span>
-        <input inputMode="numeric" className={styles.rangeInput}
-          placeholder="any" aria-label="Height in feet"
-          value={newRule.max_altitude_ft}
-          onChange={e => setNewRule(r => ({ ...r, max_altitude_ft: e.target.value }))}
-        />
-        <span className={styles.rangeUnit}>ft</span>
-        <button className={styles.addBtn} onClick={addRule} disabled={addingRule}>
-          {addingRule ? 'Adding…' : 'Add rule'}
-        </button>
+        <label className={styles.field}>Within (nm)
+          <input inputMode="decimal" className={styles.rangeInput} placeholder="any" value={newRule.max_range_nm}
+            onChange={e => edit({ max_range_nm: e.target.value })} />
+        </label>
+        <label className={styles.field}>Below (ft)
+          <input inputMode="numeric" className={styles.rangeInput} placeholder="any" value={newRule.max_altitude_ft}
+            onChange={e => edit({ max_altitude_ft: e.target.value })} />
+        </label>
+        <button type="submit" disabled={addingRule}>{addingRule ? 'Adding…' : 'Add rule'}</button>
         <Message msg={msg} />
-        {removed && <span className={styles.undo} role="status">Rule removed. <button className={styles.addBtn} onClick={undo}>Undo</button></span>}
-      </div>
+        {removed && <span className={styles.undo} role="status">Rule removed. <button type="button" onClick={undo}>Undo</button></span>}
+      </form>
 
-      {rules.length === 0 ? (
-        <div className={styles.empty}>No cast rules configured.</div>
-      ) : (
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th>Match</th>
-              <th>Value</th>
-              <th className={styles.num}>Max range</th>
-              <th className={styles.num}>Max alt</th>
-              <th>On</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {rules.map(rule => (
-              <tr key={rule.id}>
-                <td>{MATCH_TYPE_LABELS[rule.match_type] ?? rule.match_type}</td>
-                <td className={styles.icao}>{rule.match_value || '—'}</td>
-                <td className={styles.num}>{rule.max_range_nm != null ? `${rule.max_range_nm} nm` : 'any'}</td>
-                <td className={styles.num}>{rule.max_altitude_ft != null ? `${rule.max_altitude_ft.toLocaleString()} ft` : 'any'}</td>
-                <td>
-                  <label className={styles.toggle}>
-                    <input type="checkbox" checked={!!rule.enabled} aria-label="Rule on" onChange={() => toggleRule(rule)} />
-                  </label>
-                </td>
-                <td>
-                  <button className={styles.removeBtn} onClick={() => deleteRule(rule)}>Remove</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {rules.length === 0 ? <div className={styles.empty}>No rules yet.</div> : (
+        <DataTable label="Chromecast rules" rows={rules} rowKey={rule => rule.id} columns={[
+          { key: 'match', label: 'Aircraft', cell: rule => MATCH_TYPE_LABELS[rule.match_type] ?? rule.match_type },
+          { key: 'icao', label: 'ICAO', cell: rule => rule.match_value || '—' },
+          { key: 'range', label: 'Within', num: true, cell: rule => rule.max_range_nm != null ? `${rule.max_range_nm} nm` : 'any' },
+          { key: 'altitude', label: 'Below', num: true, cell: rule => rule.max_altitude_ft != null ? `${rule.max_altitude_ft.toLocaleString()} ft` : 'any' },
+          { key: 'on', label: 'On', cell: rule => <label><input type="checkbox" checked={!!rule.enabled} aria-label="Rule on" onChange={() => toggleRule(rule)} /></label> },
+          { key: 'remove', label: '', cell: rule => <button data-kind="danger" onClick={() => deleteRule(rule)}>Remove</button> },
+        ]} />
       )}
     </>
   )
 }
 
+// This page's own address, unless only this computer can use it.
+const HERE = /^(localhost|127\.|\[::1\])/.test(window.location.hostname) ? null : window.location.origin
+
 function CastSection() {
   const { data: saved, setData: setSaved, error: loadError, load } = useSettings('/api/cast/config')
   const [draft, setDraft] = useState(null)   // unsaved edits
+  useUnsaved(!!draft, 'Chromecast settings')
   const cfg = { ...saved, ...draft }
   const setCfg = change => { setDraft(old => change({ ...saved, ...old })); setCfgMsg(null) }
-  const [devices,   setDevices]   = useState([])
+  const [devices,   setDevices]   = useState(null)   // null until looked for
   const [scanning,  setScanning]  = useState(false)
   const [cfgSaving, setCfgSaving] = useState(false)
   const [cfgMsg,    setCfgMsg]    = useState(null)
 
   const scan = async () => {
-    setScanning(true)
+    setScanning(true); setCfgMsg(null)
     try {
-      const r = await fetch(`${API_BASE}/api/cast/devices`)
-      const d = r.ok ? await r.json() : { devices: [] }
-      setDevices(d.devices || [])
+      setDevices((await requestJson(`${API_BASE}/api/cast/devices`)).devices ?? [])
+    } catch (e) {
+      setCfgMsg(failed(e, 'Could not look for devices'))
     } finally {
       setScanning(false)
     }
   }
 
-  const saveConfig = async () => {
+  const saveConfig = async event => {
+    event.preventDefault()
     const seconds = readWhole(cfg.display_seconds, 5), minutes = readWhole(cfg.cooldown_minutes, 1)
-    if (seconds.error) return setCfgMsg({ ok: false, text: `Display for: ${seconds.error}` })
-    if (minutes.error) return setCfgMsg({ ok: false, text: `Cooldown: ${minutes.error}` })
+    if (seconds.error) return setCfgMsg({ ok: false, text: `Show each aircraft for: ${seconds.error}` })
+    if (minutes.error) return setCfgMsg({ ok: false, text: `Show it again after: ${minutes.error}` })
     setCfgSaving(true); setCfgMsg(null)
     try {
       const next = { ...cfg, display_seconds: seconds.value, cooldown_minutes: minutes.value }
@@ -645,101 +603,58 @@ function CastSection() {
     }
   }
 
-  const inputSt  = { background: '#0b0c10', border: '1px solid #30363d', borderRadius: 6, color: '#c9d1d9', fontSize: '0.82rem', padding: '0.35rem 0.6rem' }
-  const selectSt = { ...inputSt, cursor: 'pointer' }
+  const field = name => ({ value: cfg[name] ?? '', onChange: e => setCfg(c => ({ ...c, [name]: e.target.value })) })
 
   return (
-    <div className={styles.card}>
+    <section className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Chromecast display</span>
-        {cfgSaving ? <span className={styles.saving}>Saving…</span>
-          : draft && <span className={styles.unsaved}>Unsaved changes</span>}
+        <h2 className={styles.cardTitle}>Chromecast</h2>
+        {draft && <span className={styles.unsaved}>Unsaved changes</span>}
       </div>
-      <p className={styles.hint}>
-        Cast an aircraft photo and details to a Chromecast when a rule matches.
-        The backend must be reachable by the Chromecast at the LAN URL configured below.
-      </p>
+      <p className={styles.hint}>Shows the photo and details of matching aircraft on a TV.</p>
 
-      {/* Config fields */}
-      {!saved ? <NotLoaded what="the Chromecast settings" error={loadError} retry={load} /> : <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginBottom: '1rem' }}>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.fieldLabel} style={{ minWidth: 120 }}>Device</label>
-          {devices.length > 0 ? (
-            <select style={{ ...selectSt, minWidth: 200 }}
-              value={cfg.device_name}
-              onChange={e => setCfg(c => ({ ...c, device_name: e.target.value }))}
-            >
-              <option value="">— select device —</option>
-              {devices.map(d => <option key={d} value={d}>{d}</option>)}
-            </select>
-          ) : (
-            <input style={{ ...inputSt, minWidth: 200 }}
-              placeholder="e.g. Living Room TV"
-              value={cfg.device_name}
-              onChange={e => setCfg(c => ({ ...c, device_name: e.target.value }))}
-            />
-          )}
-          <button className={styles.addBtn} onClick={scan} disabled={scanning}>
-            {scanning ? 'Scanning…' : 'Scan LAN'}
-          </button>
-          {devices.length > 0 && (
-            <span className={styles.saving}>{devices.length} device{devices.length !== 1 ? 's' : ''} found</span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.fieldLabel} style={{ minWidth: 120 }}>Backend LAN URL</label>
-          <input style={{ ...inputSt, minWidth: 260 }}
-            placeholder="http://192.168.1.x:8000"
-            value={cfg.lan_url}
-            onChange={e => setCfg(c => ({ ...c, lan_url: e.target.value }))}
-          />
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label className={styles.rangeLabel}>Display for</label>
-            <input type="number" className={styles.rangeInput} min={5} step={5}
-              value={cfg.display_seconds}
-              onChange={e => setCfg(c => ({ ...c, display_seconds: e.target.value }))}
-            />
-            <span className={styles.rangeUnit}>seconds</span>
+      {!saved ? <NotLoaded what="the Chromecast settings" error={loadError} retry={load} /> : (
+        <form className={styles.form} onSubmit={saveConfig}>
+          <label className={styles.field}>Device
+            {devices?.length ? (
+              <select {...field('device_name')}>
+                <option value="">Choose a device</option>
+                {cfg.device_name && !devices.includes(cfg.device_name) && <option>{cfg.device_name}</option>}
+                {devices.map(d => <option key={d} value={d}>{d}</option>)}
+              </select>
+            ) : <input placeholder="Living Room TV" {...field('device_name')} />}
+          </label>
+          <button type="button" onClick={scan} disabled={scanning}>{scanning ? 'Looking…' : 'Find devices'}</button>
+          {devices && !scanning && <span className={styles.saving} role="status">{devices.length
+            ? `${devices.length} device${devices.length === 1 ? '' : 's'} found` : 'No devices found'}</span>}
+          <div className={styles.wideField}>
+            <label htmlFor="cast-address">Dashboard address</label>
+            <input id="cast-address" className={styles.pathInput} inputMode="url" spellCheck={false} {...field('lan_url')} />
+            <small>The Chromecast must be able to reach it, so localhost will not work.</small>
+            {!cfg.lan_url && HERE && <button type="button" data-kind="text" onClick={() => setCfg(c => ({ ...c, lan_url: HERE }))}>Use {HERE}</button>}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <label className={styles.rangeLabel}>Cooldown</label>
-            <input type="number" className={styles.rangeInput} min={1} step={1}
-              value={cfg.cooldown_minutes}
-              onChange={e => setCfg(c => ({ ...c, cooldown_minutes: e.target.value }))}
-            />
-            <span className={styles.rangeUnit}>min / aircraft</span>
+          <label className={styles.field}>Show each aircraft for (seconds)
+            <input inputMode="numeric" className={styles.rangeInput} {...field('display_seconds')} />
+          </label>
+          <label className={styles.field}>Show it again after (minutes)
+            <input inputMode="numeric" className={styles.rangeInput} {...field('cooldown_minutes')} />
+          </label>
+          <label className={styles.field}>From
+            <input type="time" {...field('active_hours_start')} />
+          </label>
+          <label className={styles.field}>Until
+            <input type="time" {...field('active_hours_end')} />
+          </label>
+          <span className={styles.saving}>Blank: always</span>
+          <div className={styles.formEnd}>
+            <button type="submit" data-kind="primary" disabled={cfgSaving || !draft}>{cfgSaving ? 'Saving…' : 'Save'}</button>
+            <Message msg={cfgMsg} />
           </div>
-        </div>
+        </form>
+      )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <label className={styles.rangeLabel} style={{ minWidth: 120 }}>Active hours</label>
-          <input type="time" style={{ ...inputSt, width: 110 }}
-            value={cfg.active_hours_start}
-            onChange={e => setCfg(c => ({ ...c, active_hours_start: e.target.value }))}
-          />
-          <span className={styles.rangeUnit}>to</span>
-          <input type="time" style={{ ...inputSt, width: 110 }}
-            value={cfg.active_hours_end}
-            onChange={e => setCfg(c => ({ ...c, active_hours_end: e.target.value }))}
-          />
-          <span className={styles.rangeUnit}>(blank = always active)</span>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button className={styles.saveBtn} onClick={saveConfig} disabled={cfgSaving || !draft}>
-            Save
-          </button>
-          <Message msg={cfgMsg} />
-        </div>
-      </div>}
-
-      <CastRulesManager selectSt={selectSt} />
-    </div>
+      <CastRules />
+    </section>
   )
 }
 
@@ -778,7 +693,7 @@ function LocationSection({ onChange }) {
       </p>
       {!mode ? <NotLoaded what="the aircraft location setting" error={error} retry={load} /> : <>
         <div className={styles.triggerRow}>
-          <label className={styles.toggle}>
+          <label>
             <input type="checkbox" checked={mode.enabled} aria-busy={busy} onChange={toggle} />
             <span className={styles.toggleLabel}>Locate aircraft without ADS-B</span>
           </label>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatOperator } from '../utils/formatOperator'
 import { useResource } from '../utils/useResource'
+import Pager, { PAGE_SIZE } from './Pager'
 import { RequestState, Updated } from './RequestState'
 import {
   DEFAULT_SIGHTINGS, FLEET_FILTERS, sightingBadges, sightingsCsv, sightingsQuery,
@@ -9,7 +10,6 @@ import s from './NotableSightings.module.css'
 import { useUrlValues } from '../hooks/useUrlState'
 
 const API_BASE = '/api/history/notable'
-const PAGE_SIZE = 50
 
 const FLAGS = {
   all: 'All notable', all_aircraft: 'All aircraft', watchlist: 'Watchlist',
@@ -52,20 +52,6 @@ function fmtGap(seconds) {
   return seconds + 's'
 }
 
-function Pager({ page, total, onPage }) {
-  if (total <= PAGE_SIZE) return null
-  const last = Math.ceil(total / PAGE_SIZE) - 1
-  return (
-    <div className={s.pagination}>
-      <button aria-label="First page" disabled={!page} onClick={() => onPage(0)}>«</button>
-      <button aria-label="Previous page" disabled={!page} onClick={() => onPage(page - 1)}>‹</button>
-      <span>{(page * PAGE_SIZE + 1).toLocaleString()}–{Math.min((page + 1) * PAGE_SIZE, total).toLocaleString()} of {total.toLocaleString()}</span>
-      <button aria-label="Next page" disabled={page >= last} onClick={() => onPage(page + 1)}>›</button>
-      <button aria-label="Last page" disabled={page >= last} onClick={() => onPage(last)}>»</button>
-    </div>
-  )
-}
-
 function VisitHistory({ icao }) {
   const [page, setPage] = useState(0)
   const params = new URLSearchParams({ icao, limit: PAGE_SIZE, offset: page * PAGE_SIZE })
@@ -87,7 +73,7 @@ function VisitHistory({ icao }) {
           </li>
         ))}
       </ol>
-      <Pager page={page} total={data.total} onPage={setPage} />
+      <Pager page={page} total={data.total} onPage={setPage} label="Visits" />
     </>
   )
 }
@@ -213,7 +199,7 @@ export default function NotableSightings({
   return (
     <section className={s.container} aria-label="Sightings">
       <header className={s.header}>
-        <h2>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h2>
+        <h1>Sightings <span aria-live="polite">{total?.toLocaleString()}</span></h1>
         <div className={s.actions}>
           <Updated at={result.at} onRefresh={() => setRefresh(n => n + 1)} />
           <button onClick={() => setFilters(DEFAULTS)}>Reset filters</button>
@@ -299,7 +285,7 @@ export default function NotableSightings({
               ))}
             </tbody>
           </table>
-          <Pager page={page} total={total} onPage={setPage} />
+          <Pager page={page} total={total} onPage={setPage} label="Sightings" />
         </>
       )}
     </section>

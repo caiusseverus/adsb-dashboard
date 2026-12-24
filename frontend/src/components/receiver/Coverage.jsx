@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { ResponsiveContainer, ComposedChart, CartesianGrid, XAxis, YAxis, Line, Scatter, Cell, Tooltip, Legend } from 'recharts'
 import { Days, Panel, fmt, palette, tick, tip, useHistory } from './Panels'
+import PlotList from '../PlotList'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 import { SECTORS, sectorLabel } from '../../utils/coverageAnalysis'
@@ -59,6 +60,8 @@ export function Aircraft({ readsb, aircraft = [], fresh = 15, onSelect, antenna 
     {mode === 'source' ? <Keys items={[[palette[0], 'ADS-B'], [palette[3], 'MLAT']]}/>
       : mode === 'wtc' ? <Keys items={[[wtc.L, 'Light'], [wtc.M, 'Medium'], [wtc.H, 'Heavy'], [wtc.J, 'Super'], [UNKNOWN, 'Unknown']]}/>
         : <Ramp {...(mode === 'signal' ? signalRamp : mode === 'rate' ? rateRamp : ageRamp)}/>}
+    {onSelect && <PlotList label="Aircraft in the plot" onSelect={onSelect} items={[...points].sort((a, b) => b.range_nm - a.range_nm).map(a => ({
+      id: a.icao, text: a.callsign || a.icao, detail: fmt(a.range_nm, 0, ' nm') + ' · ' + fmt(a.altitude, 0, ' ft') }))} />}
     <p>Dashed: radio horizon for a receiver at {fmt(antenna)} ft</p>
   </Panel>
 }

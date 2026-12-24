@@ -176,21 +176,21 @@ export default function BurstPlot({ iid, timing, beamStore, liveTiming, persiste
     <section className={styles.card}>
       <div className={local.controls}>
         <strong>{codeName(iid)} · Reply bursts</strong>
-        <select className={styles.select} aria-label="Burst view" value={mode} onChange={e => setMode(e.target.value)}>
+        <select aria-label="Burst view" value={mode} onChange={e => setMode(e.target.value)}>
           <option value="overlay">Overlay</option>
           <option value="raster">Raster</option>
         </select>
-        <select className={styles.select} aria-label="Burst span" value={span} onChange={e => setSpan(Number(e.target.value))}>
+        <select aria-label="Burst span" value={span} onChange={e => setSpan(Number(e.target.value))}>
           {[20, 50, 100, 200].map(n => <option key={n} value={n}>{n} ms</option>)}
         </select>
         <label>Persistence{' '}
-          <select className={styles.select} value={persistence} onChange={e => onPersistence(Number(e.target.value))}>
+          <select value={persistence} onChange={e => onPersistence(Number(e.target.value))}>
             {persistenceOptions.map(seconds => <option key={seconds} value={seconds}>
               {seconds < 60 ? `${seconds} s` : `${seconds / 60} min`}
             </option>)}
           </select>
         </label>
-        <select className={styles.select} aria-label="Burst spacing match" value={active} onChange={e => setFilter(e.target.value)}>
+        <select aria-label="Burst spacing match" value={active} onChange={e => setFilter(e.target.value)}>
           <option value="">All spacings</option>
           {candidates.map(t => <option key={t.id} value={t.id}>Radar {radarLabel({ iid, number: t.number })} · {ms(t.fingerprint.spacing_ms)}</option>)}
           <option value="unknown">Unclassified</option>

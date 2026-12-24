@@ -27,3 +27,6 @@ export function visibleGroups(page, { debug, localise }) {
     views: group.views.filter(([id]) => id !== 'localise' || localise || page === 'localise'),
   }))
 }
+
+/** The words on a page's tab, which are also its heading. */
+export const pageTitle = page => PAGES.get(page)?.views.find(([id]) => id === page)?.[1] ?? 'Live'

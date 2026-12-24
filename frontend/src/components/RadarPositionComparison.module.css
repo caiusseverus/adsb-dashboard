@@ -14,15 +14,6 @@
 .panel header { justify-content: space-between; }
 .panel p { color: var(--text-muted); margin: 0.45rem 0 0; }
 .legend { margin: 0.7rem 0; }
-.panel select, .legend button {
-  color: inherit;
-  background: #161d25;
-  border: 1px solid #394551;
-  border-radius: 5px;
-  padding: 0.35rem 0.5rem;
-  cursor: pointer;
-  font: inherit;
-}
 .legend button:hover { border-color: #8b949e; }
 .legend button:disabled { cursor: default; }
 .legend button[aria-pressed="false"] { text-decoration: line-through; }

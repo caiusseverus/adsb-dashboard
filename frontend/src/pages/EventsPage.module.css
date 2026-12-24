@@ -13,26 +13,8 @@
 .page h1, .page h2 { font-size: 1rem; font-weight: 600; color: var(--text); }
 .page h1 { font-size: 1.35rem; }
 .page small, .page h2 span, .page p, .ends, .toolbar > span, .health { color: var(--text-muted); font-size: .78rem; }
-.page h2 span { margin-left: .5rem; }
-.page button, .page select, .page input {
-  font: inherit;
-  font-size: .8rem;
-  color: var(--text-soft);
-  background: #111820;
-  border: 1px solid #394655;
-  border-radius: 6px;
-  padding: .4rem .65rem;
-  max-width: 100%;
-  min-width: 0;
-  color-scheme: dark;
-}
+.page h2 span { margin-left: .5rem; }.page button, .page select, .page input { max-width: 100%; min-width: 0; }
 .page button, .page select, .health summary { cursor: pointer; }
-.page button:hover:not(:disabled), .page button[aria-pressed=true], .page button[aria-expanded=true] {
-  border-color: #5799df;
-  background: #1a3049;
-  color: #90caff;
-}
-.page button:disabled { cursor: default; opacity: .6; }
 .toolbar, .pager, .active, .health summary, .periods, .ends {
   display: flex;
   align-items: center;
@@ -86,7 +68,6 @@
 .entry:hover, .entry[data-open=true] { background: #1a2736; }
 .badge { color: var(--accent); background: color-mix(in srgb, var(--accent) 11%, transparent); border-radius: 4px; padding: .2rem .4rem; display: inline-block; font-weight: 600; }
 .page .candidates { margin-top: .6rem; }
-.pager { margin-top: .6rem; justify-content: flex-end; }
 .empty, .error { padding: 1rem 0; text-align: center; }
 .error button, .empty button { margin-left: .6rem; }
 .detail { background: #0e141c; border-radius: 6px; padding: .6rem 1rem; }
@@ -112,7 +93,7 @@
   .history th, .history thead { display: none; }
   .history tr.entry { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .55rem; padding: .8rem 0; border-top: 1px solid #394655; }
   .history td { border: none; padding: 0; overflow-wrap: anywhere; }
-  .history td[data-label]::before { content: attr(data-label); color: var(--text-muted); display: block; font-size: .72rem; }
+  .history td[data-label]::before { content: attr(data-label); color: var(--text-muted); display: block; font-size: 0.75rem; }
   .toolbar h2 { width: 100%; }
   .periods { margin-left: 0; }
   .charts { flex-direction: column; }
@@ -124,7 +105,6 @@
   .facts { grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); }
   .health summary { display: grid; }
   .link { margin: 0; }
-  .page button, .page select, .page input { padding: .45rem; }
   .history input { width: 100%; }
   .summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .page .bars button { padding: 0; }

@@ -46,10 +46,10 @@ function LatencyBar({ p50, p95, p99, target }) {
       <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${pct(p50)}%`, background: 'rgba(56,139,253,0.38)' }} />
       {/* target threshold line */}
       <div style={{ position: 'absolute', left: `${pct(target)}%`, top: 0, width: 1, height: '100%', background: '#3fb950', opacity: 0.75 }} />
-      <div style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.7rem', color: '#388bfd', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.75rem', color: '#388bfd', fontVariantNumeric: 'tabular-nums' }}>
         p50 {p50}µs
       </div>
-      <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.7rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.75rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
         p99 {p99}µs
       </div>
     </div>
@@ -68,13 +68,13 @@ function StageRow({ stage, data }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
           <span style={{ color: '#c9d1d9', fontSize: '0.87rem', fontWeight: 500 }}>{stage.label}</span>
-          <span style={{ color: 'var(--text-muted)', fontSize: '0.74rem', marginLeft: '0.55rem' }}>{stage.desc}</span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginLeft: '0.55rem' }}>{stage.desc}</span>
         </div>
         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexShrink: 0 }}>
-          <span style={{ fontSize: '0.74rem', color: pass ? '#3fb950' : '#f85149', fontWeight: 600 }}>
+          <span style={{ fontSize: '0.75rem', color: pass ? '#3fb950' : '#f85149', fontWeight: 600 }}>
             p95: {data.p95_us}µs {pass ? '✓' : `✗ >target ${stage.target}µs`}
           </span>
-          <span style={{ fontSize: '0.74rem', color: rateColor, fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>
+          <span style={{ fontSize: '0.75rem', color: rateColor, fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>
             ≤{data.max_sustained_rate.toLocaleString()} msg/s
           </span>
         </div>
@@ -82,11 +82,11 @@ function StageRow({ stage, data }) {
       <LatencyBar p50={data.p50_us} p95={data.p95_us} p99={data.p99_us} target={stage.target} />
       <div style={{ display: 'flex', gap: '1.2rem', marginTop: 4, flexWrap: 'wrap' }}>
         {[['mean', data.mean_us], ['p50', data.p50_us], ['p95', data.p95_us], ['p99', data.p99_us], ['max', data.max_us]].map(([lbl, val]) => (
-          <span key={lbl} style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+          <span key={lbl} style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
             <span style={{ color: 'var(--text-muted)' }}>{lbl} </span>{val}µs
           </span>
         ))}
-        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
           {data.samples.toLocaleString()} samples
         </span>
       </div>
@@ -242,7 +242,7 @@ export default function BenchmarkPanel() {
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           {result && !running && (
-            <span style={{ fontSize: '0.71rem', color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               {new Date(result.timestamp * 1000).toLocaleTimeString()} · {result.total_bench_time_s}s · {result.n_msgs.toLocaleString()} iters
             </span>
           )}
@@ -311,7 +311,7 @@ export default function BenchmarkPanel() {
           )}
 
           {/* Environment */}
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.5rem 0 0.2rem' }}>Environment</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.5rem 0 0.2rem' }}>Environment</div>
           <EnvRow label="Python"         value={result.python_version} />
           <EnvRow label="orjson"         value={result.orjson ? `✓ ${result.orjson_version}` : '✗ not installed'} ok={result.orjson} warn={!result.orjson} />
           <EnvRow label="Native C decoder" value={result.native_c_decoder ? '✓ decode_cffi active' : '✗ pyModeS fallback active'} ok={result.native_c_decoder} warn={!result.native_c_decoder} />
@@ -320,13 +320,13 @@ export default function BenchmarkPanel() {
           <EnvRow label="Warm aircraft"  value={result.warm_aircraft_count} />
 
           {/* Stages */}
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.9rem 0 0' }}>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.9rem 0 0' }}>
             Stage breakdown — target: sustain ≥3,500 msgs/s (≤286µs p95 end-to-end)
           </div>
           {STAGES.map(s => <StageRow key={s.key} stage={s} data={result[s.key]} />)}
 
           {/* Legend */}
-          <div style={{ display: 'flex', gap: '1.1rem', padding: '0.6rem 0 0.8rem', fontSize: '0.7rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', gap: '1.1rem', padding: '0.6rem 0 0.8rem', fontSize: '0.75rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
             {[['rgba(56,139,253,0.38)', 'p50'], ['rgba(210,153,34,0.22)', 'p95'], ['rgba(248,81,73,0.15)', 'p99']].map(([bg, lbl]) => (
               <span key={lbl} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <span style={{ display: 'inline-block', width: 10, height: 10, background: bg, borderRadius: 2 }} />{lbl}

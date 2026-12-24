@@ -25,18 +25,3 @@
   animation: spin 0.8s linear infinite;
   flex-shrink: 0;
 }
-
-.retryBtn {
-  background: transparent;
-  border: 1px solid var(--border-control);
-  color: var(--text-muted);
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-
-.retryBtn:hover {
-  border-color: #388bfd;
-  color: var(--accent);
-}

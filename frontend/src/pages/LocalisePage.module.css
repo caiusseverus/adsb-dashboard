@@ -17,16 +17,6 @@
   color: var(--text);
 }
 
-.main button {
-  padding: 0.3rem 0.75rem;
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  cursor: pointer;
-}
-
 .main button:hover:enabled,
 .main button:focus-visible {
   border-color: #388bfd;
@@ -64,11 +54,6 @@
 .views button:last-child {
   margin-left: -1px;
   border-radius: 0 4px 4px 0;
-}
-
-.views button[aria-pressed='true'] {
-  background: #1f2a38;
-  color: var(--text);
 }
 
 .main .notice {
@@ -132,6 +117,7 @@
 .list th button {
   padding: 0;
   border: 0;
+  background: none;
   color: var(--text);
   font-weight: 600;
 }
@@ -210,7 +196,7 @@
   background: rgba(13, 19, 26, 0.8);
   box-shadow: none;
   color: var(--text);
-  font-size: 0.72rem;
+  font-size: 0.75rem;
 }
 
 .radarLabel::before {
@@ -346,4 +332,10 @@
   .list td {
     padding: 0.4rem 0.35rem;
   }
+}
+
+/* A phone has no room for the altitude, which the details give. */
+@media (max-width: 600px) {
+  .list th, .list td { padding-inline: 0.35rem; }
+  .list tr > :nth-child(5) { display: none; }
 }

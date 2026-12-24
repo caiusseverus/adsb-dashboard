@@ -1,0 +1,7 @@
+.list { width: 100%; font-size: 0.8rem; color: var(--text-muted); }
+.list summary { display: flex; align-items: center; color: var(--accent); }
+.list summary::before { content: '▸'; margin-right: 0.4rem; }
+.list[open] summary::before { content: '▾'; }
+.list ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 0.35rem; max-height: 18rem; padding: 0.25rem; overflow-y: auto; list-style: none; }
+.list button { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 0.6rem; width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
+.list button span { color: var(--text-muted); }

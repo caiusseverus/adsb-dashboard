@@ -46,17 +46,6 @@
   letter-spacing: 0.06em;
   font-weight: 500;
 }
-.btn, .btnActive {
-  background: var(--surface);
-  border: 1px solid #3e4651;
-  color: var(--text);
-  font-size: 0.78rem;
-  padding: 0.35rem 0.6rem;
-  border-radius: 5px;
-  cursor: pointer;
-}
-.btn:hover { border-color: #657181; color: var(--text); }
-.btnActive { background: #388bfd22; border-color: #388bfd; color: var(--accent); }
 .empty {
   color: var(--text-muted);
   font-size: 0.85rem;
@@ -137,5 +126,4 @@
   .summaryGrid, .activity { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .activity .hint { grid-column: 1 / -1; }
   .bar { padding-block: 0.55rem; grid-template-columns: 42% 1fr 3.7rem; }
-  .btn, .btnActive { min-height: 34px; }
 }
