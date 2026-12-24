@@ -97,6 +97,7 @@ export default function App() {
   const replayStart = useAddressText('replay')
   const replayLength = useAddressText('replay-length')
   const replay = useMemo(() => periodOf(replayStart, replayLength), [replayStart, replayLength])
+  useEffect(() => { document.title = `${pageTitle(tab)} · ADS-B Dashboard` }, [tab])
   const watch = useWatchlist(tab, !!selectedIcao)
   const headerRef = useRef(null)
   useEffect(() => {

@@ -117,6 +117,14 @@ export function messageFieldPointColour(ev, colourMode) {
   return `hsl(${hue}, 85%, ${lightness}%)`
 }
 
+/** A sector from 350° to 10° crosses north. Its plot runs on past 360°. */
+const crossesNorth = (from, to) => from > to
+export const sectorEnd = (from, to) => crossesNorth(from, to) ? to + 360 : to
+const inSector = (bearing, from, to) =>
+  crossesNorth(from, to) ? bearing >= from || bearing <= to : bearing >= from && bearing <= to
+/** Where a bearing falls on an axis that starts at `from` and ends at sectorEnd. */
+export const onSector = (bearing, from, end) => end > 360 && bearing < from ? bearing + 360 : bearing
+
 export function fieldFrame(view, renderNowUs, {
   mode, persistenceUs, trafficFilter, iidFilter = 'all', icao = '', minBearing = 0,
   maxBearing = 360, maxRange = 0, minSignal = null, maxAge = 0, observedOnly = false,
@@ -149,7 +157,7 @@ export function fieldFrame(view, renderNowUs, {
     if ((needSignal && (ev.signal_dbfs < floor || ev.signal_dbfs > 0)) ||
         (maxRange > 0 && ev.range_nm > maxRange) ||
         (maxAge > 0 && ev.position_age_s > maxAge) ||
-        (needBearing && (ev.bearing_deg < minBearing || ev.bearing_deg > maxBearing))) {
+        (needBearing && !inSector(ev.bearing_deg, minBearing, maxBearing))) {
       outside++
       continue
     }
@@ -171,7 +179,7 @@ export const MESSAGE_RATE_BINS = 72
 export function rateBins(events, axis, min, max, seconds, count = MESSAGE_RATE_BINS) {
   const bins = new Float64Array(count)
   for (const ev of events) {
-    const value = axis === 'bearing' ? ev.bearing_deg : ev.range_nm
+    const value = axis === 'bearing' ? onSector(ev.bearing_deg, min, max) : ev.range_nm
     const index = Math.floor((value - min) / (max - min) * count)
     bins[Math.min(count - 1, index)]++
   }

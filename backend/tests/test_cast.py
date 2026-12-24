@@ -3,6 +3,8 @@ import os
 import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+import pytest
+
 import cast
 
 
@@ -126,3 +128,59 @@ class TestChromecastCacheLifecycle:
             "browser": fake_browser_new,
             "ts": 500.0,
         }
+
+
+class TestSendTest:
+    """No test here may reach a real device."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, monkeypatch):
+        self.config = {"device_name": "TV", "lan_url": "http://pi:8888/", "display_seconds": "0"}
+        self.ended = []
+        cast._tokens.clear()
+        monkeypatch.setattr(cast, "_get_config", lambda: self.config)
+        monkeypatch.setattr(cast, "_cast_busy", False)
+        monkeypatch.setattr(cast, "_TEST_FETCH_S", 0)
+        monkeypatch.setattr(cast, "_end_test", lambda *args: self.ended.append(args))
+
+    def _device(self, play):
+        return types.SimpleNamespace(media_controller=types.SimpleNamespace(play_media=play))
+
+    def test_succeeds_once_the_picture_is_collected(self, monkeypatch):
+        def play(url, *_args, **_kwargs):
+            assert url.startswith("http://pi:8888/api/cast/display/")
+            assert cast.consume_token(url.rsplit("/", 1)[1]) is not None
+        monkeypatch.setattr(cast, "_get_chromecast", lambda name: self._device(play))
+        assert cast.send_test() == "TV"
+        assert cast._cast_busy is True, "until the picture has been taken down"
+
+    @pytest.mark.parametrize("device, message", [
+        (None, "Could not find TV on the network"),
+        ("deaf", "TV could not reach the dashboard at http://pi:8888/"),
+        ("broken", "TV did not answer"),
+    ])
+    def test_says_what_went_wrong(self, monkeypatch, device, message):
+        def play(*_args, **_kwargs):
+            if device == "broken":
+                raise OSError("gone")
+        monkeypatch.setattr(cast, "_get_chromecast", lambda name: device and self._device(play))
+        with pytest.raises(cast.CastError, match=message):
+            cast.send_test()
+        assert not cast._tokens
+
+    def test_needs_the_settings_and_a_free_device(self, monkeypatch):
+        monkeypatch.setattr(cast, "_get_chromecast", lambda name: pytest.fail("must not look"))
+        monkeypatch.setattr(cast, "_cast_busy", True)
+        with pytest.raises(cast.CastError, match="already showing"):
+            cast.send_test()
+        self.config = {"device_name": "TV"}
+        with pytest.raises(cast.CastError, match="Save a device"):
+            cast.send_test()
+
+    def test_ending_frees_the_device(self, monkeypatch):
+        monkeypatch.undo()
+        monkeypatch.setattr(cast, "_cast_busy", True)
+        monkeypatch.setattr(cast, "_cast_pending", None)
+        stopped = []
+        cast._end_test(types.SimpleNamespace(quit_app=lambda: stopped.append(1)), "http://pi", "TV", 0, True)
+        assert stopped == [1] and cast._cast_busy is False

@@ -174,7 +174,8 @@ REGISTRY_FLUSH_SECONDS: float = float(os.getenv("REGISTRY_FLUSH_SECONDS", "300")
 
 # readsb aircraft JSON source for position QA checker.
 READSB_AIRCRAFT_JSON_PATH: str = os.getenv("READSB_AIRCRAFT_JSON_PATH", "/run/readsb/aircraft.json")
-READSB_AIRCRAFT_JSON_URL: str = os.getenv("READSB_AIRCRAFT_JSON_URL", "http://adsbpi.local/tar1090/data/aircraft.json")
+READSB_AIRCRAFT_JSON_URL: str = os.getenv(
+    "READSB_AIRCRAFT_JSON_URL", f"http://{BEAST_HOST}/tar1090/data/aircraft.json")
 
 # ---------------------------------------------------------------------------
 # Ingest mode (Phase 3)

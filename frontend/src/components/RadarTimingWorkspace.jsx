@@ -73,7 +73,7 @@ function RotationAlignment({ timing }) {
             <CartesianGrid stroke={GRID} strokeDasharray="3 3" />
             <ReferenceArea y1={-GATE_DEG} y2={GATE_DEG} fill="#3fb950" fillOpacity={0.06} />
             <ReferenceLine y={0} stroke="#6e7681" />
-            <XAxis type="number" dataKey="minutes" domain={[-windowMin, 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`}
+            <XAxis type="number" dataKey="minutes" domain={[-windowMin, 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`}
               label={{ value: 'minutes ago', position: 'insideBottom', offset: -8, fill: 'var(--text-muted)', fontSize: 11 }} />
             <YAxis type="number" dataKey="miss" domain={[-30, 30]} ticks={[-30, -20, -10, 0, 10, 20, 30]} tick={AXIS} width={58}
               tickFormatter={v => `${v}°`}
@@ -147,7 +147,7 @@ function SyncStatus({ timing, state }) {
             <ResponsiveContainer width="100%" height={170}>
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
-                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`} />
+                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`} />
                 <YAxis tick={AXIS} width={36} />
                 <Tooltip contentStyle={TOOLTIP} labelFormatter={v => `${Math.abs(v).toFixed(1)} min ago`} formatter={v => formatDeg(v, 2)} />
                 <Line dataKey="residual" name={model ? 'fit' : 'residual'} stroke="#388bfd" strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
@@ -164,7 +164,7 @@ function SyncStatus({ timing, state }) {
             <ResponsiveContainer width="100%" height={170}>
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: 0 }}>
                 <CartesianGrid stroke={GRID} strokeDasharray="3 3" vertical={false} />
-                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)}m`} />
+                <XAxis type="number" dataKey="minutes" domain={['dataMin', 0]} tick={AXIS} tickFormatter={v => `${Math.round(v)} min`} />
                 <YAxis tick={AXIS} width={44} />
                 <ReferenceLine y={0} stroke="#6e7681" />
                 <Tooltip contentStyle={TOOLTIP} labelFormatter={v => `${Math.abs(v).toFixed(1)} min ago`} formatter={v => `${Number(v).toFixed(3)} ms`} />

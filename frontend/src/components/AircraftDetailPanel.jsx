@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { closeMap } from '../utils/closeMap'
 import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
@@ -72,9 +73,13 @@ function MiniMap({ icao, visitId }) {
     if (!pts?.length) return
     const latlngs = pts.map(p => [p.lat, p.lon])
     L.polyline(latlngs, { color: '#388bfd', weight: 2, opacity: 0.8 }).addTo(map)
-    // Start/end markers
-    L.circleMarker(latlngs[0], { radius: 5, color: '#3fb950', fillColor: '#3fb950', fillOpacity: 1, weight: 0 }).addTo(map)
-    L.circleMarker(latlngs[latlngs.length - 1], { radius: 5, color: '#f85149', fillColor: '#f85149', fillOpacity: 1, weight: 0 }).addTo(map)
+    // Open where it was first seen, filled where it was last seen, and named.
+    const end = (at, name, fillColor, direction) => L.circleMarker(at, { radius: 5, color: '#388bfd', fillColor, fillOpacity: 1, weight: 2 })
+      .bindTooltip(name, { permanent: true, direction, offset: [direction === 'left' ? -6 : 6, 0], className: styles.mapLabel }).addTo(map)
+    const [first, last] = [latlngs[0], latlngs.at(-1)]
+    const eastward = last[1] >= first[1]
+    end(first, 'Start', '#0b0c10', eastward ? 'left' : 'right')
+    end(last, 'End', '#388bfd', eastward ? 'right' : 'left')
     // Re-measure again before fitting bounds in case the table row expansion
     // changed layout after the initial invalidateSize call above.
     map.invalidateSize()
@@ -86,7 +91,7 @@ function MiniMap({ icao, visitId }) {
   useEffect(() => {
     return () => {
       if (mapRef.current) {
-        mapRef.current.remove()
+        closeMap(mapRef.current)
         mapRef.current = null
       }
     }
@@ -101,6 +106,8 @@ function MiniMap({ icao, visitId }) {
 
 
 const NONE = []
+const VISITS_SHOWN = 50
+const VISITS_MAX = 1000   // the most the server gives
 
 const VISIT_COLUMNS = [
   { key: 'start', label: 'Time', value: v => v.start_ts, cell: v => fmtSpan(v.start_ts, v.end_ts) },
@@ -115,7 +122,8 @@ const VISIT_COLUMNS = [
 // one cancels its requests so that a late reply cannot be shown for another.
 export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefreshed, initialVisitTs, onOpenCoverage, mode = 'modal', liveWarning = null }) {
   const details = useResource(`${API_BASE}/api/aircraft/${icao}`)
-  const visitList = useResource(`${API_BASE}/api/aircraft/${icao}/visits`)
+  const [visitLimit, setVisitLimit] = useState(VISITS_SHOWN)
+  const visitList = useResource(`${API_BASE}/api/aircraft/${icao}/visits?limit=${visitLimit}`, { key: icao })
   const advisories = useResource(`${API_BASE}/api/acas/aircraft/${icao}?limit=10`)
   const watch = useResource(`${API_BASE}/api/notify/watchlist/${icao}`)
   const [refreshed, setRefreshed] = useState(null)   // the answer to the last refresh
@@ -128,7 +136,9 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
   const [route, setRoute] = useState(null)
 
   const data = refreshed ?? details.data
-  const visits = visitList.data ?? NONE
+  const visits = visitList.data?.items ?? NONE
+  const visitTotal = visitList.data?.total ?? 0
+  const showMoreVisits = () => setVisitLimit(n => Math.min(VISITS_MAX, n * 3))
   const acasEvents = advisories.data ?? NONE
   // Unknown until read. Adding an aircraft already listed would erase its label and range.
   const watched = toggled ?? watch.data?.watched
@@ -205,6 +215,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
     if (!initialVisitTs || !visits.length || activeVisitId) return
     const match = visits.find(v => v.start_ts <= initialVisitTs && initialVisitTs <= v.end_ts)
     if (match) setActiveVisitId(match.id)
+    // An event of long ago is in a visit further down the list.
+    else if (visits.at(-1).start_ts > initialVisitTs && visits.length < Math.min(visitTotal, VISITS_MAX)) showMoreVisits()
   }, [visits, initialVisitTs]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const panel = <>
@@ -257,27 +269,19 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
               {/* Left: airframe details */}
               <div className={styles.col}>
                 <h3 className={styles.sectionTitle}>Aircraft</h3>
-                <Field label="ICAO"        value={icao} />
-                <Field label="Registration" value={data.registration} />
-                <Field label="Operator"    value={opStr} />
                 <Field label="Country"     value={data.country} />
-                <Field label="Type"        value={data.type_code} />
-                <Field label="Name"   value={data.type_full_name} />
                 <Field label="Class"    value={describeCategory(data.type_category)} />
                 <Field label="Wake category"         value={wakeName(data.wtc)} />
-                <Field label="Model"     value={data.type_desc} />
+                <Field label="Model"     value={data.type_code ? data.type_desc : null} />
                 <Field label="Year"        value={data.year} />
                 {data.history && (
                   <>
                     <Field label="First seen"
                       value={fmtDateTime(data.history.first_seen)} />
-                    <Field label="Visits"
-                      value={data.history.sighting_count} />
                   </>
                 )}
                 {data.history && (
                   <div className={styles.flagsRow}>
-                    {data.military             && <span className={`${styles.flag} ${styles.flagMil}`}>Military</span>}
                     {data.history.rare         && <span className={`${styles.flag} ${styles.flagRare}`}>Rare type</span>}
                     {data.history.sighting_count === 1 && <span className={`${styles.flag} ${styles.flagNew}`}>First visit</span>}
                     {data.history.interesting  && <span className={`${styles.flag} ${styles.flagInt}`}>Interesting</span>}
@@ -296,8 +300,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                 {liveData ? (
                   <>
                     <Field label="Callsign"   value={liveData.callsign} />
-                    <Field label="Altitude"   value={fmtAlt(liveData.altitude)} />
-                    <Field label="Selected altitude"   value={fmtAlt(liveData.selected_alt)} />
+                    <Field label="Altitude"   value={liveData.altitude != null ? fmtAlt(liveData.altitude) : null} />
+                    <Field label="Selected altitude"   value={liveData.selected_alt != null ? fmtAlt(liveData.selected_alt) : null} />
                     <Field label="Ground speed" value={liveData.gs != null ? `${Math.round(liveData.gs)} kt` : null} />
                     <Field label="Track"      value={liveData.track != null ? direction(liveData.track) : null} />
                     <Field label="Airspeed"      value={
@@ -356,13 +360,17 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
 
             {/* Visits table */}
             <RequestState resource={visitList} name="visits" />
-            {visitList.data?.length === 0 && <p className={styles.noData}>No visits recorded.</p>}
+            {visitTotal === 0 && visitList.data && <p className={styles.noData}>No visits recorded.</p>}
             {visits.length > 0 && (
               <div className={styles.visitsSection}>
-                <h3 className={styles.sectionTitle}>Visits ({visits.length})</h3>
+                <h3 className={styles.sectionTitle}>Visits ({visitTotal.toLocaleString()})</h3>
                 <DataTable label="Visits" columns={VISIT_COLUMNS} rows={visits} rowKey={visit => visit.id}
                   open={activeVisitId} onOpen={setActiveVisitId}
                   detail={visit => <MiniMap icao={icao} visitId={visit.id} />} />
+                {visits.length < Math.min(visitTotal, VISITS_MAX) && <div className={styles.more}>
+                  <span>Latest {visits.length} of {visitTotal.toLocaleString()}</span>
+                  <button disabled={visits.length < visitLimit} onClick={showMoreVisits}>Show more</button>
+                </div>}
               </div>
             )}
 

@@ -606,6 +606,8 @@ function CoverageLegend({ mode, operators, typeCodes, altScale, live, onSelect }
 const PATH_PERIODS     = [{ label: '1h', hours: 1 }, { label: '3h', hours: 3 }, { label: '6h', hours: 6 }, { label: '12h', hours: 12 },
   { label: '24h', hours: 24 }, { label: '3d', hours: 72 }, { label: '7d', hours: 168 }]
 const DAY_OPTIONS      = [{ label: '24h', value: 1 }, { label: '7d', value: 7 }, { label: '30d', value: 30 }, { label: '90d', value: 90 }]
+// Positions are kept for 90 days, so there is nothing to compare the longest period with.
+const MAX_COMPARE_DAYS = 30
 const MAX_POINT_OPTIONS = [50000, 100000, 200000, 500000]
 const DETAIL_LABELS = ['Low', 'Medium', 'High', 'Maximum']
 const TRAIL_MINUTES = [1, 3, 5, 10]
@@ -658,9 +660,7 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
   const [refresh, setRefresh] = useState(0)
   const [backfill, setBackfill] = useState(0)
   const replayCount = useRef(null)
-  const restartRef = useRef(null)
   const requestRef = useRef(null)
-  const loopRef = useRef(null)
   const filterRef = useRef(filters)
   const trailsRef   = useRef({})     // live trail buffer: { icao: [{bearing,range,alt,...}] }
 
@@ -1225,41 +1225,13 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
       renderTlFrame(tlCurrentDtRef.current)
 
       if (tlCurrentDtRef.current >= maxDt) {
-        // End reached — pause 1.5 s then loop.  In live mode, silently refresh
-        // the hires buffer first so each loop plays the latest accumulated data.
-        tlLastRafRef.current = null
-        if (tlRafRef.current) { cancelAnimationFrame(tlRafRef.current); tlRafRef.current = null }
-        restartRef.current = setTimeout(async () => {
-          if (!tlPlayingRef.current || !tlActiveRef.current) return
-          if (tlIsLiveRef.current) {
-            const controller = new AbortController()
-            loopRef.current = controller
-            const end = Math.floor(Date.now() / 1000)
-            try {
-              const response = await fetch(`/api/coverage/timelapse_hires?start_ts=${end-86400}&end_ts=${end}`,
-                {signal:controller.signal})
-              if (!response.ok) throw new Error('Refresh failed')
-              const updated = replayWindow(await response.json())
-              if (controller.signal.aborted) return
-              if (!updated) throw new Error('Empty replay')
-              installReplay(updated)
-              setTlNote('')
-            } catch {
-              if (controller.signal.aborted) return
-              setTlNote('Could not refresh. Replaying earlier data.')
-            }
-          }
-          if (!tlPlayingRef.current || !tlActiveRef.current) return
-          tlCurrentDtRef.current = tlDataRef.current.first
-          tlLastRafRef.current = null
-          tlRafRef.current = requestAnimationFrame(tlAnimate)
-        }, 1500)
+        setTlPlaying(false)   // Play starts it again
         return
       }
     }
     tlLastRafRef.current = rafTs
     tlRafRef.current = requestAnimationFrame(tlAnimate)
-  }, [renderTlFrame, installReplay])
+  }, [renderTlFrame])
 
   // ── Timelapse: activate / deactivate ────────────────────────────────
   useEffect(() => {
@@ -1336,8 +1308,6 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
     }
     return () => {
       tlPlayingRef.current = false
-      loopRef.current?.abort()
-      clearTimeout(restartRef.current)
       cancelAnimationFrame(tlRafRef.current)
     }
   }, [tlPlaying, tlAnimate])
@@ -1740,6 +1710,12 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
       .catch(() => {})
   }, [])
 
+  const playOrPause = () => {
+    const data = tlDataRef.current
+    if (!tlPlaying && tlCurrentDtRef.current >= data.last) tlCurrentDtRef.current = data.first
+    setTlPlaying(!tlPlaying)
+  }
+
   const toggleDrawer = name => setDrawer(current => current === name ? '' : name)
   const toggleAnalysis = () => {
     setAnalysis(analysis ? '' : 'Analyse')
@@ -1747,6 +1723,10 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
     setHistoryStyle('dots')
     if (showMode === 'live') setShowMode('both')
   }
+
+  const credits = [showCoastline && 'Coastline: Natural Earth',
+    (showAirportsLarge || showAirportsMedium) && 'Airports: OurAirports',
+    showTerrain && 'Terrain: SRTM, courtesy of the U.S. Geological Survey, from Mapzen'].filter(Boolean).join(' · ')
 
   const retryHistory = () => setRefresh(v => v + 1)
   const nothing = filtered ? 'Nothing matches these filters.' : 'No positions recorded in this period.'
@@ -1757,7 +1737,8 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
         <h1 className={styles.title}>Coverage</h1>
         <button aria-pressed={Boolean(analysis)} onClick={toggleAnalysis}>Analyse</button>
         {analysis && <label className={styles.check}><input type="checkbox" checked={compare}
-          onChange={e => setAnalysis(e.target.checked ? 'Compare' : 'Analyse')}/> Compare with previous period</label>}
+          disabled={!compare && days > MAX_COMPARE_DAYS}
+          onChange={e => setAnalysis(e.target.checked ? 'Compare' : 'Analyse')}/> Compare with previous period{!compare && days > MAX_COMPARE_DAYS && ' (30 days or less)'}</label>}
         <button aria-pressed={tlActive}
           onClick={() => { setAnalysis(''); setTlActive(v => !v) }}>Timelapse</button>
         {!tlActive && <select aria-label="Visible layers" value={showMode}
@@ -1773,7 +1754,7 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
         </select>}
         {needsPoints && <>
           <select aria-label="History period" value={days} onChange={e => setDays(+e.target.value)}>
-            {DAY_OPTIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+            {DAY_OPTIONS.map(d => <option key={d.value} value={d.value} disabled={compare && d.value > MAX_COMPARE_DAYS}>{d.label}</option>)}
           </select>
           {compare && <label className={styles.check}>Period ends (UTC) <input type="date" className={styles.tlDate}
             max={new Date().toISOString().slice(0,10)} value={periodEnd}
@@ -1866,7 +1847,7 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
           </button>
           <div className={styles.sep} />
           <button
-            onClick={() => setTlPlaying(v => !v)}
+            onClick={playOrPause}
             disabled={!tlDataRef.current || tlLoading} aria-label={tlPlaying ? 'Pause' : 'Play'}
           >{tlPlaying ? '⏸' : '▶'}</button>
           <input
@@ -1927,6 +1908,7 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
             <div className={styles.compassNeedle} />
           </div>
         </div>
+        {credits && <div className={styles.credits}>{credits}</div>}
       </div>
       {analysis && history && <aside className={styles.analysis}>
         <CoverageAnalysis history={history} previous={previous} endDate={compare && periodEnd} terrain={terrain} days={days}

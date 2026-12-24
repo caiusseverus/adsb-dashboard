@@ -447,9 +447,10 @@ const MATCH_TYPES = Object.keys(MATCH_TYPE_LABELS)
 
 const NEW_RULE = { match_type: 'military', match_value: '', max_range_nm: '', max_altitude_ft: '' }
 
-function CastRules() {
+function CastRules({ onRules }) {
   const { data, error: loadError, load: loadRules } = useSettings('/api/cast/rules')
   const rules = data?.rules
+  useEffect(() => { if (rules) onRules(rules) }, [rules, onRules])
   const [newRule,   setNewRule]   = useState(NEW_RULE)
   const [addingRule, setAddingRule] = useState(false)
   const [msg,       setMsg]       = useState(null)
@@ -563,6 +564,8 @@ function CastSection() {
   const [scanning,  setScanning]  = useState(false)
   const [cfgSaving, setCfgSaving] = useState(false)
   const [cfgMsg,    setCfgMsg]    = useState(null)
+  const [testing,   setTesting]   = useState(false)
+  const [rules,     setRules]     = useState(null)
 
   const scan = async () => {
     setScanning(true); setCfgMsg(null)
@@ -572,6 +575,18 @@ function CastSection() {
       setCfgMsg(failed(e, 'Could not look for devices'))
     } finally {
       setScanning(false)
+    }
+  }
+
+  const test = async () => {
+    setTesting(true); setCfgMsg(null)
+    try {
+      const { device } = await requestJson(`${API_BASE}/api/cast/test`, 'POST')
+      setCfgMsg({ ok: true, text: `Test picture shown on ${device}` })
+    } catch (e) {
+      setCfgMsg(failed(e, 'Test not shown'))
+    } finally {
+      setTesting(false)
     }
   }
 
@@ -594,12 +609,19 @@ function CastSection() {
     }
   }
 
+  // Why nothing is shown with the saved settings, or null if it can be.
+  const off = !saved || !rules ? undefined
+    : !saved.device_name ? 'no device chosen'
+    : !saved.lan_url ? 'no dashboard address'
+    : !rules.some(rule => rule.enabled) ? 'no rule switched on' : null
+
   const field = name => ({ value: cfg[name] ?? '', onChange: e => setCfg(c => ({ ...c, [name]: e.target.value })) })
 
   return (
     <section className={styles.card}>
       <div className={styles.cardHeader}>
         <h2 className={styles.cardTitle}>Chromecast</h2>
+        {off !== undefined && <span className={off ? styles.badgeDim : styles.badge}>{off ? `Off: ${off}` : 'On'}</span>}
         {draft && <span className={styles.unsaved}>Unsaved changes</span>}
       </div>
       <p className={styles.hint}>Shows the photo and details of matching aircraft on a TV.</p>
@@ -639,12 +661,14 @@ function CastSection() {
           <span className={styles.saving}>Blank: always</span>
           <div className={styles.formEnd}>
             <button type="submit" data-kind="primary" disabled={cfgSaving || !draft}>{cfgSaving ? 'Saving…' : 'Save'}</button>
+            <button type="button" onClick={test} disabled={testing || !!draft || !saved.device_name || !saved.lan_url}>
+              {testing ? 'Sending…' : 'Send test'}</button>
             <Message msg={cfgMsg} />
           </div>
         </form>
       )}
 
-      <CastRules />
+      <CastRules onRules={setRules} />
     </section>
   )
 }

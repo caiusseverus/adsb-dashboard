@@ -49,3 +49,6 @@
   align-items: center;
   justify-content: center;
 }
+
+/* Another choice is loading. */
+.old { opacity: 0.45; }

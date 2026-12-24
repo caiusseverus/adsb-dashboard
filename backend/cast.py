@@ -836,6 +836,96 @@ def _try_cast_aircraft(
 
 
 # ---------------------------------------------------------------------------
+# Test picture (for the Settings page)
+# ---------------------------------------------------------------------------
+
+class CastError(Exception):
+    """Why a test picture was not shown, in words for the Settings page."""
+
+
+_TEST_FETCH_S = 15   # how long the Chromecast has to collect the picture
+
+
+def send_test() -> str:
+    """Show a test picture on the saved device now, whatever the rules, hours and waits say.
+
+    Returns the device's name once it has collected the picture, and raises CastError if it does not.
+    The picture stays for the usual time.
+    """
+    global _cast_busy
+    cfg = _get_config()
+    device_name = cfg.get("device_name", "").strip()
+    lan_url = cfg.get("lan_url", "").strip()
+    if not device_name or not lan_url:
+        raise CastError("Save a device and the dashboard address first")
+    try:
+        display_seconds = int(cfg.get("display_seconds", "30"))
+    except ValueError:
+        display_seconds = 30
+
+    with _cast_lock:
+        if _cast_busy:
+            raise CastError(f"{device_name} is already showing an aircraft")
+        _cast_busy = True
+
+    cc = None
+    token = None
+    shown = False
+    try:
+        try:
+            cc = _get_chromecast(device_name)
+        except ImportError:
+            raise CastError("Chromecast support is not installed on the server") from None
+        except Exception as exc:
+            log.warning("cast: test could not connect to %r: %s", device_name, exc)
+        if cc is None:
+            raise CastError(f"Could not find {device_name} on the network")
+        # A live aircraft makes the test look like the real thing.
+        aircraft = next(iter(_current_snapshot), None) or {
+            "icao": "", "callsign": "TEST", "registration": "Test picture"}
+        token = _store_token(aircraft)
+        try:
+            cc.media_controller.play_media(
+                f"{lan_url.rstrip('/')}/api/cast/display/{token}", "image/jpeg", stream_type="NONE")
+        except Exception as exc:
+            log.warning("cast: test could not send to %r: %s", device_name, exc)
+            _clear_cached_chromecast()
+            cc = None
+            raise CastError(f"{device_name} did not answer") from exc
+        deadline = time.monotonic() + _TEST_FETCH_S
+        while _token_waiting(token):
+            if time.monotonic() > deadline:
+                raise CastError(f"{device_name} could not reach the dashboard at {lan_url}")
+            time.sleep(0.25)
+        shown = True
+        return device_name
+    finally:
+        if token:
+            consume_token(token)
+        threading.Thread(target=_end_test, args=(cc, lan_url, device_name, display_seconds, shown),
+                         daemon=True, name="cast-test").start()
+
+
+def _token_waiting(token: str) -> bool:
+    with _token_lock:
+        return token in _tokens
+
+
+def _end_test(cc, lan_url: str, device_name: str, display_seconds: int, shown: bool) -> None:
+    """Take the test picture down, then show any aircraft that matched meanwhile."""
+    try:
+        if shown:
+            time.sleep(display_seconds)
+        if cc is not None:
+            cc.quit_app()
+    except Exception as exc:
+        log.warning("cast: could not end the test: %s", exc)
+        _clear_cached_chromecast()
+    # Shows what is waiting, if anything, and marks casting as idle.
+    _cast_worker(lan_url, device_name, display_seconds)
+
+
+# ---------------------------------------------------------------------------
 # Chromecast discovery (for UI device scan)
 # ---------------------------------------------------------------------------
 

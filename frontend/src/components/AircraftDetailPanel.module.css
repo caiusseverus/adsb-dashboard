@@ -28,6 +28,17 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   }
 }
 
+.more { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding-top: .6rem; font-size: .8rem; color: var(--text-muted); }
+
+.miniMap :global(.leaflet-tooltip).mapLabel {
+  padding: 1px 5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  box-shadow: none;
+}
+.miniMap :global(.leaflet-tooltip).mapLabel::before { display: none; }
+
 /* Header */
 .header {
   display: flex;
@@ -65,10 +76,6 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
 .headerOperator {
   font-size: 0.9rem;
   color: var(--text-muted);
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .headerActions {

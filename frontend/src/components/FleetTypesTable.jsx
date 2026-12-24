@@ -21,6 +21,7 @@ function WtcBadge({ wtc }) {
 
 const EXPLORER = { sortCol: 'airframes', sortDir: 'desc', milFilter: 'all', search: '', groupByMfr: false, page: 0 }
 const EXPLORER_CHOICES = { sortCol: ['type_code', 'airframes', 'flights', 'last_seen'], sortDir: ['asc', 'desc'], milFilter: ['all', 'military', 'civil'] }
+const TEXT_COLUMNS = new Set(['type_code'])
 const EXPLORER_NAMES = { sortCol: 'sort', sortDir: 'order', milFilter: 'types', groupByMfr: 'by-maker' }
 
 function useTableData(endpoint, page, since, milFilter, fields) {
@@ -119,7 +120,7 @@ export default function FleetTypesTable({ since, onSelectIcao, explore }) {
   }
 
   function toggleSort(col) {
-    changeFilters({ sortCol: col, sortDir: sortCol === col && sortDir === 'desc' ? 'asc' : 'desc' })
+    changeFilters({ sortCol: col, sortDir: sortCol === col ? (sortDir === 'desc' ? 'asc' : 'desc') : TEXT_COLUMNS.has(col) ? 'asc' : 'desc' })
   }
 
   function sortHeader(col, name, className) {

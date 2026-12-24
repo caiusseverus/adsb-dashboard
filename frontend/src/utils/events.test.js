@@ -16,6 +16,8 @@ test('candidates remain separate from totals, filters and timeline', () => {
   assert.equal(bins.length, 24)
   assert.equal(bins[0].squawks, 2)
   assert.equal(eventTimeline(rows, [], 0, 30)[0].squawks, 1)
+  assert.equal(eventTimeline(rows, [], 0, 86400, 12).length, 12)
+  assert.equal(eventTimeline(rows, [], 0, 30 * 86400, 12).length, 10)
 })
 
 test('missing altitude and long gaps break plotted lines', () => {

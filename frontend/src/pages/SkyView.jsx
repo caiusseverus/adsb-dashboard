@@ -15,6 +15,8 @@ import PlotList from '../components/PlotList'
 import { useWidth } from '../hooks/useWidth'
 import { useUrlState } from '../hooks/useUrlState'
 import { usePreferences } from '../hooks/usePreference'
+import { prepareCanvas } from '../utils/canvas'
+import { formatOperator } from '../utils/formatOperator'
 
 // Both plots are drawn at the size they are shown, so labels keep their size on a phone.
 const MAX_POLAR        = 600
@@ -89,16 +91,6 @@ function drawTrail(ctx, points, project, wrap, cutoff, color, selected, maxGap) 
   ctx.lineWidth = selected ? 2.5 : 1.5
   ctx.stroke()
   ctx.globalAlpha = 1
-}
-
-// Sizes a canvas for the screen's own pixels. What is drawn on it stays in CSS pixels.
-function prepare(canvas, width, height) {
-  const ratio = window.devicePixelRatio || 1
-  canvas.width = Math.round(width * ratio)
-  canvas.height = Math.round(height * ratio)
-  const ctx = canvas.getContext('2d')
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-  return ctx
 }
 
 function findNearestInList(list, mx, my) {
@@ -221,7 +213,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas || CANVAS_SIZE <= 2 * MARGIN) return
-    const ctx = prepare(canvas, CANVAS_SIZE, CANVAS_SIZE)
+    const ctx = prepareCanvas(canvas, CANVAS_SIZE, CANVAS_SIZE)
 
     const cx = CANVAS_SIZE / 2
     const cy = CANVAS_SIZE / 2
@@ -293,7 +285,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
   useEffect(() => {
     const canvas = horizonCanvasRef.current
     if (!canvas || HORIZON_W <= HORIZON_ML) return
-    const ctx = prepare(canvas, HORIZON_W, HORIZON_H)
+    const ctx = prepareCanvas(canvas, HORIZON_W, HORIZON_H)
 
     const plotW   = HORIZON_W - HORIZON_ML
     const plotH   = HORIZON_H - HORIZON_MB
@@ -487,6 +479,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
         <div>Bearing {hoveredAc.bearing_deg?.toFixed(1)}°</div>
         {elev                != null && <div>Elevation {elev.toFixed(1)}°</div>}
         {hoveredAc.type_desc && <div className={styles.tooltipMeta}>{hoveredAc.type_desc}</div>}
+        {hoveredAc.operator  && <div className={styles.tooltipMeta}>{formatOperator(hoveredAc.operator)}</div>}
       </div>
     )
   }
@@ -544,6 +537,10 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
             {visibleTypeCodes.map(tc => <option key={tc} value={tc}>{tc}</option>)}
           </select>
         </div>
+        {!aircraft.length && baseAircraft.length > 0 && <div className={styles.filterRow} role="status">
+          <span>No aircraft match these filters. <button data-kind="text"
+            onClick={() => { setQuery(''); setFilter('all'); setTypeGroup('all'); setTypeCode('all') }}>Clear filters</button></span>
+        </div>}
       </div>
 
       <div className={styles.plots}>
@@ -642,7 +639,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       {colorMode === 'operator' && topOperators.length > 0 && (
         <div className={styles.legend}>
           {topOperators.map(op => (
-            <span key={op.name} className={styles.legendItem} style={{ color: op.color }}>● {op.name}</span>
+            <span key={op.name} className={styles.legendItem} style={{ color: op.color }}>● {formatOperator(op.name)}</span>
           ))}
           <span className={styles.legendItem} style={{ color: TYPE_GROUP_OTHER_COLOR }}>● Other</span>
         </div>

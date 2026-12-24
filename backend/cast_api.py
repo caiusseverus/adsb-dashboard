@@ -82,6 +82,15 @@ async def put_cast_config(payload: CastConfigPayload):
     return {"ok": True}
 
 
+@router.post("/test")
+async def test_cast():
+    """Show a test picture on the saved device. Takes up to about 30 s if the device is not there."""
+    try:
+        return {"device": await asyncio.to_thread(cast.send_test)}
+    except cast.CastError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # Rules endpoints
 # ---------------------------------------------------------------------------

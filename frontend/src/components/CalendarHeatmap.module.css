@@ -139,3 +139,6 @@
   .calWrap { min-width: calc(var(--weeks) * 1.1rem + 34px); }
   .legend { justify-content: flex-start; }
 }
+
+/* Another choice is loading. */
+.old { opacity: 0.45; }

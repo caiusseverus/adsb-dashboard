@@ -89,6 +89,15 @@
   font-weight: 600;
 }
 
+/* The address stays in view when the table is scrolled sideways. The rows show through a tint,
+   so the cell draws the same tint on an opaque ground. */
+.table .icao {
+  position: sticky;
+  left: 0;
+  background: linear-gradient(var(--tint, transparent), var(--tint, transparent)), var(--surface);
+}
+.table th:first-child { left: 0; z-index: 2; }
+
 .callsign {
   color: var(--text) !important;
   font-weight: 500;
@@ -129,13 +138,13 @@
   padding: 2rem !important;
 }
 
-.militaryRow { background: rgba(188, 140, 255, 0.08); }
+.militaryRow { --tint: rgba(188, 140, 255, 0.08); background: var(--tint); }
 .militaryRow td:first-child { border-left: 2px solid #bc8cff; }
 
-.emergencyRow { background: rgba(248, 81, 73, 0.10); }
+.emergencyRow { --tint: rgba(248, 81, 73, 0.10); background: var(--tint); }
 .emergencyRow td:first-child { border-left: 2px solid #f85149; }
 
-.interestingRow { background: rgba(210, 153, 34, 0.07); }
+.interestingRow { --tint: rgba(210, 153, 34, 0.07); background: var(--tint); }
 .interestingRow td:first-child { border-left: 2px solid #d29922; }
 
 .emergencyBadge {
@@ -229,7 +238,7 @@
   vertical-align: middle;
 }
 
-.acasRow { background: rgba(248, 81, 73, 0.07); }
+.acasRow { --tint: rgba(248, 81, 73, 0.07); background: var(--tint); }
 .acasRow td:first-child { border-left: 2px solid #f85149; }
 
 .acasBadge {
@@ -280,6 +289,9 @@
 }
 .table td.old { color: var(--text-muted); }
 .old small { color: #e3b341; font-size: 0.75rem; }
+
+/* A long operator gives way before anything else is pushed out of view. */
+.compact .operator { width: 12%; max-width: 0; min-width: 6rem; }
 
 /* Compact mode prioritises movement and reception over metadata and totals. */
 .compact tr > :is(:nth-child(6), :nth-child(7), :nth-child(13), :nth-child(14), :nth-child(18)) {

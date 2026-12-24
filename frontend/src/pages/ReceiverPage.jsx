@@ -7,6 +7,7 @@ import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
 import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
+import { prepareCanvas } from '../utils/canvas'
 
 function formatAgeShort(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—'
@@ -181,10 +182,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
       const winUs  = data.window_s * 1_000_000
       const h      = Math.max(LANE_H * lanes.length, LANE_H)
       const w      = canvas.offsetWidth || 600
-      canvas.width  = w
-      canvas.height = h
-
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.clearRect(0, 0, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
@@ -324,10 +322,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       const w = canvas.offsetWidth
       const h = TLANE_H * laneOrder.length
       if (!w || !h) return
-      canvas.width  = w
-      canvas.height = h
-
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 

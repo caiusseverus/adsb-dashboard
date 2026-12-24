@@ -316,9 +316,9 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .side {
-    order: -1;
-  }
+  /* Map, list, details: opening one must not push the list away. */
+  .side { display: contents; }
+  .side > :first-child { order: -1; }
 
   .list {
     max-height: none;

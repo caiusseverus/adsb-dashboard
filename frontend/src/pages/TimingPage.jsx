@@ -25,6 +25,7 @@ import { DF_COLOURS, SOURCE_COLOURS } from '../utils/messageField'
 import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
+import { prepareCanvas } from '../utils/canvas'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const TIMING_PAGE_WS_URL = import.meta.env.PROD
@@ -54,6 +55,7 @@ const TIMING_BUFFER_MAX = 60_000
 const EMPTY_TIMING_VIEW = { nowUs: 0, events: [] }
 const SIGNAL_BUCKET_COUNT = 12
 const SIGNAL_BIN_US = 100_000
+const SCATTER_H = 210
 const SOURCE_BIN_US = 100_000
 const MICRO_TIMELINE_LANE_H = 22
 const MICRO_TIMELINE_LABEL_W = 84
@@ -225,14 +227,13 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
       const end = paused ? view.nowUs : getMonotonicRenderNowUs(nowUsRef, wallRef, RENDER_HOLDBACK_US)
       const start = end - timingWindowUs
       const width = canvas.clientWidth
-      if (canvas.width !== width) canvas.width = width
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, width, SCATTER_H)
       const left = 58
       const plotW = width - left - 8
-      const plotH = canvas.height - 40
+      const plotH = SCATTER_H - 40
       const bottom = plotH + 12
       ctx.fillStyle = '#0b0c10'
-      ctx.fillRect(0, 0, width, canvas.height)
+      ctx.fillRect(0, 0, width, SCATTER_H)
       ctx.font = '10px monospace'
       ctx.textAlign = 'right'
       const labels = gaps
@@ -273,7 +274,7 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
       <div className={styles.sourceKey}>
         {SOURCE_ORDER.map(id => <span key={id} style={{ color: SOURCE_COLOURS[id] }}>{SOURCE_LABELS[id]}</span>)}
       </div>
-      <canvas ref={canvasRef} height={210} style={{ width: '100%', display: 'block', borderRadius: 4 }} />
+      <canvas ref={canvasRef} style={{ width: '100%', height: SCATTER_H, display: 'block', borderRadius: 4 }} />
       {timingView.events.length < (gaps ? 2 : 1) && <p className={styles.iidNote}>No matching messages</p>}
     </Panel>
   )
@@ -298,9 +299,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
 
       const w = canvas.offsetWidth || 600
       const h = 190
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 
@@ -404,9 +403,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
 
       const w = canvas.offsetWidth || 600
       const h = 190
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 
@@ -550,9 +547,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         canvasHRef.current = h
         setCanvasH(h)
       }
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 
@@ -661,9 +656,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
 
       const w = canvas.offsetWidth || 600
       const h = 180
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 
@@ -812,9 +805,7 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
         canvasHRef.current = h
         setCanvasH(h)
       }
-      canvas.width = w
-      canvas.height = h
-      const ctx = canvas.getContext('2d')
+      const ctx = prepareCanvas(canvas, w, h)
       ctx.fillStyle = '#0b0c10'
       ctx.fillRect(0, 0, w, h)
 

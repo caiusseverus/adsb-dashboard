@@ -8,7 +8,7 @@ import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import {
   MESSAGE_FIELD_SIGNAL_MIN_DBFS,
   messageFieldPointColour,
-  advanceFieldClock, fieldFrame, DF_COLOURS, rateBins,
+  advanceFieldClock, fieldFrame, DF_COLOURS, onSector, rateBins, sectorEnd,
 } from '../utils/messageField'
 import { formatSignalDbfs } from '../utils/signal'
 import { NEUTRAL } from '../utils/theme'
@@ -190,6 +190,14 @@ function axis(key, label, min, max, value, steps = 4) {
     fraction: ev => (value(ev) - min) / span }
 }
 
+function bearingAxis(from, to) {
+  const end = sectorEnd(from, to)
+  const bearings = axis('bearing', 'Bearing (°)', from, end, ev => onSector(ev.bearing_deg, from, end))
+  if (end === to) return bearings
+  const { tick } = bearings
+  return { ...bearings, tick: f => String(Number((tick(f) % 360).toFixed(2))) }
+}
+
 function draw(ctx, width, height, frame, settings, range, highlight, coords) {
   const { mode, projection, colour, seconds, rendering, minBearing, maxBearing, minSignal } = settings
   const { events, renderNowUs, iids } = frame
@@ -199,7 +207,7 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
   const floor = minSignal ?? MESSAGE_FIELD_SIGNAL_MIN_DBFS
   const polarSignal = projection === 'polar' && mode === 'bearing-signal'
   const axes = {
-    bearing: axis('bearing', 'Bearing (°)', minBearing, maxBearing, ev => ev.bearing_deg),
+    bearing: bearingAxis(minBearing, maxBearing),
     range: axis('range', 'Range (nm)', 0, range, ev => ev.range_nm),
     signal: axis('signal', 'Signal (dBFS)', polarSignal ? 0 : floor, polarSignal ? floor : 0, ev => ev.signal_dbfs),
     time: axis('time', 'Age (s)', seconds, 0, ev => (renderNowUs - ev.arrival_us) / 1e6, 5),
@@ -378,6 +386,7 @@ function Limits({ settings, update }) {
         onChange={e => update({ [key]: e.target.value === '' ? DEFAULTS[key] : e.target.valueAsNumber })} />
         {!within(settings[key], min, max, DEFAULTS[key]) && <small role="alert">Must be between {min} and {max}</small>}</label>
     ))}
+    {settings.minBearing === settings.maxBearing && <small role="alert">The bearings must differ</small>}
     <label><input type="checkbox" checked={settings.observedOnly}
       onChange={e => update({ observedOnly: e.target.checked })} /> DF11 only</label>
   </div>
@@ -432,7 +441,7 @@ export default function MessageFieldPage() {
   const live = useFieldSnapshot(buffer)
   const { view, renderNowUs = 0, activeIids } = paused ?? live
   const { mode, projection, seconds, colour, trafficFilter, iidFilter, rendering } = settings
-  const valid = settings.minBearing >= 0 && settings.maxBearing <= 360 && settings.minBearing < settings.maxBearing &&
+  const valid = settings.minBearing >= 0 && settings.maxBearing <= 360 && settings.minBearing !== settings.maxBearing &&
     settings.maxRange >= 0 && settings.maxRange <= 2000 && settings.maxAge >= 0 && settings.maxAge <= 3600 &&
     (settings.minSignal == null || (settings.minSignal >= -127.5 && settings.minSignal < 0))
   const frame = useMemo(() => fieldFrame(valid ? view : { events: [] }, renderNowUs, {

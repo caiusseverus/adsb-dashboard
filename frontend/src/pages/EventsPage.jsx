@@ -61,6 +61,9 @@ function Summary({ rows, options, filter, onFilter }) {
   })
 }
 
+// Wide enough to press on a phone.
+const MOST_BARS = window.matchMedia('(max-width: 700px)').matches ? 12 : 31
+
 function Timeline({ bins, selected, setSelected }) {
   const max = Math.max(1, ...bins.map(bin => bin.squawks + bin.acas))
   const [highlight, setHighlight] = useState(null)
@@ -293,7 +296,7 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
   const sq = useResource(valid ? '/api/squawks/events?' + range : null, { refresh, timeoutMs: 30000, load: readSquawks })
   const ac = useResource(valid ? '/api/acas/events?' + range : null, { refresh, timeoutMs: 30000, load: readAcas })
   const bins = useMemo(() => valid && sq.data && ac.data
-    ? eventTimeline(sq.data, ac.data, start, end) : null, [sq.data, ac.data, start, end, valid])
+    ? eventTimeline(sq.data, ac.data, start, end, MOST_BARS) : null, [sq.data, ac.data, start, end, valid])
   const interval = selected && bins?.find(bin => bin.start === selected)
   const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
   const squawks = windowRows(sq.data)

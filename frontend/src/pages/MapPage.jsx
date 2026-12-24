@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { closeMap } from '../utils/closeMap'
 import { maplibreGL } from '@maplibre/maplibre-gl-leaflet'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
@@ -14,6 +15,7 @@ import { MAX_TRAIL_IMPLIED_SPEED_KT } from '../utils/coverageReplay'
 import styles from './MapPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { usePreferences } from '../hooks/usePreference'
+import { formatOperator } from '../utils/formatOperator'
 
 // ── Altitude colour gradient — matches polar/coverage charts ──────────────
 const ALT_STOPS = [
@@ -216,6 +218,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   }, [snapshot?.aircraft, filter, query])
   const visible = useMemo(() => new Set(aircraft.map(ac => ac.icao)), [aircraft])
 
+  const hidden = !aircraft.length && snapshot?.aircraft?.some(ac => ac.lat != null && ac.lon != null)
+
   function noteOverlay(name, failed) {
     setOverlayFailed(old => !!old[name] === failed ? old : { ...old, [name]: failed })
   }
@@ -259,7 +263,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     observer.observe(mountRef.current)
     return () => {
       observer.disconnect()
-      map.remove()
+      closeMap(map)
       mapRef.current = null
       markersRef.current.clear()
       hiresTrailsRef.current.clear()
@@ -460,7 +464,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       const { map: opMap, top } = buildNameColorMap(aircraft, 'operator')
       colorFn = ac => opMap[ac.operator] ?? TYPE_GROUP_OTHER_COLOR
       legendItems = top.concat([{ name: 'Other', color: TYPE_GROUP_OTHER_COLOR }])
-        .map(({ name, color }) => ({ label: name, color }))
+        .map(({ name, color }) => ({ key: name, label: formatOperator(name), color }))
     } else if (colorMode === 'country') {
       const { map: cMap, top } = buildNameColorMap(aircraft, 'country')
       colorFn = ac => cMap[ac.country] ?? TYPE_GROUP_OTHER_COLOR
@@ -506,7 +510,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       const icon    = makeIcon(color, ac.track ?? ac.heading_deg, srcType)
       let marker = markersRef.current.get(ac.icao)
       if (!marker) {
-        marker = L.marker([ac.lat, ac.lon], { icon, title: ac.icao })
+        marker = L.marker([ac.lat, ac.lon], { icon, alt: ac.callsign || ac.icao })
           .on('click', () => onSelectIcao?.(ac.icao))
           .addTo(map)
         markersRef.current.set(ac.icao, marker)
@@ -517,7 +521,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
 
       const permanent = showLabels || ac.icao === selectedIcao
       const content = permanent ? makeLabelContent(ac)
-        : escapeHtml([ac.callsign, ac.type_code, ac.operator].filter(Boolean).join(' · ') || ac.icao)
+        : escapeHtml([ac.callsign, ac.type_code, formatOperator(ac.operator)].filter(Boolean).join(' · ') || ac.icao)
       const previous = labelsRef.current.get(ac.icao)
       if (previous?.permanent !== permanent) {
         marker.unbindTooltip()
@@ -589,6 +593,9 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       </div>
 
       <div className={styles.mapArea}>
+        {hidden && <div className={styles.noMatch} role="status">
+          No aircraft match these filters. <button onClick={() => { setQuery(''); setFilter('all') }}>Clear filters</button>
+        </div>}
         <div className={old ? styles.mapOld : styles.mapWrap}><div className={styles.map} ref={mountRef} /></div>
         {children}
       </div>
@@ -605,8 +612,8 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
           <span style={{ color: residualColor(0.3) }}>0.3–&lt;1</span>
           <span style={{ color: residualColor(1) }}>≥1 nm</span>
         </span>}
-        {legendItems.map(({ label, color }) => (
-          <span key={label} className={styles.legendItem}>
+        {legendItems.map(({ key, label, color }) => (
+          <span key={key ?? label} className={styles.legendItem}>
             <svg width="10" height="10" viewBox="-5 -5 10 10" style={{ flexShrink: 0 }}>
               <circle cx="0" cy="0" r="4" fill={color} />
             </svg>

@@ -200,6 +200,17 @@
 .canvasWrap { min-width: 0; min-height: 0; }
 .canvasWrap canvas { display: block; position: absolute; inset: 0; }
 .compass { z-index: 2; }
+.credits {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  padding: 1px 6px;
+  color: var(--text-muted);
+  background: rgba(11, 12, 16, 0.75);
+  font-size: 0.75rem;
+  pointer-events: none;
+}
 .analysis { width: clamp(325px, 30vw, 460px); min-height: 0; }
 .hover {
   position: absolute;

@@ -10,6 +10,8 @@ import { utcDay, utcTime } from '../utils/trafficProfile'
 import styles from './MapPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
+import { closeMap } from '../utils/closeMap'
+import { formatOperator } from '../utils/formatOperator'
 
 const REPLAY_LEGEND = ['military', 'mlat', 'interesting', 'civil'].map(key => CATEGORIES[key])
 
@@ -41,7 +43,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
     observer.observe(mount.current)
     return () => {
       observer.disconnect()
-      view.remove()
+      closeMap(view)
       markers.current.clear()
       map.current = null
     }
@@ -85,13 +87,22 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       let marker = markers.current.get(icao)
       if (!marker) {
         marker = L.circleMarker(fix, { radius: 5, weight: 1, fillOpacity: .9 })
-          .bindTooltip(document.createElement('span')).addTo(map.current)
+          .on('click', () => setSelected(was => was === icao ? null : icao)).addTo(map.current)
         markers.current.set(icao, marker)
       }
+      const chosen = icao === selected
+      // The text goes in before the label is placed, which is by its width.
+      const label = marker.getTooltip()?.getContent() ?? document.createElement('span')
+      label.textContent =
+        [icao, type_code, formatOperator(operator), fix.altitude.toLocaleString() + ' ft'].filter(Boolean).join(' · ')
       marker.setLatLng(fix)
-      marker.setStyle({ color: CATEGORIES[flaggedCategory(track, fix.mlat)].color })
-      marker.getTooltip().getContent().textContent =
-        [icao, type_code, operator, fix.altitude.toLocaleString() + ' ft'].filter(Boolean).join(' · ')
+      const { color } = CATEGORIES[flaggedCategory(track, fix.mlat)]
+      marker.setStyle({ color: chosen ? '#fff' : color, fillColor: color, weight: chosen ? 3 : 1 }).setRadius(chosen ? 8 : 5)
+      // The chosen aircraft keeps its label open.
+      if (marker.getTooltip()?.options.permanent !== chosen) {
+        marker.unbindTooltip().bindTooltip(label, { permanent: chosen, direction: 'top', offset: [0, -8] })
+        if (chosen) marker.bringToFront()
+      }
     }
     for (const [icao, marker] of markers.current) {
       if (!visible.has(icao)) {
@@ -100,7 +111,7 @@ export default function ReplayMap({ window: period, receiver, onLive, onHistory,
       }
     }
     setCount(visible.size)
-  }, [runs, second, receiver, sky])
+  }, [runs, second, receiver, sky, selected])
 
   return <div className={styles.page}>
     <div className={styles.toolbar}>

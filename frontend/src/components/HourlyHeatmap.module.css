@@ -142,3 +142,6 @@
   /* The hours stay in sight while the days scroll. */
   .yAxis { position: sticky; left: 0; z-index: 2; background: var(--surface); }
 }
+
+/* Another choice is loading. */
+.old { opacity: 0.45; }

@@ -13,6 +13,7 @@ import {
   YAxis,
 } from 'recharts'
 import { utcClock } from '../utils/events'
+import { requestJson } from '../utils/serverError'
 import styles from './PositionQualityPage.module.css'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -25,6 +26,7 @@ const fmt = (value, digits = 1) => {
 export default function PositionQualityPage() {
   const [rows, setRows] = useState([])
   const [updatedAt, setUpdatedAt] = useState(null)
+  const [error, setError] = useState(null)
   const [selectedIcao, setSelectedIcao] = useState(null)
   const [detail, setDetail] = useState(null)
 
@@ -33,13 +35,15 @@ export default function PositionQualityPage() {
     let id = null
     const pull = async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/position-quality`)
-        const json = await res.json()
+        const json = await requestJson(`${API_BASE}/api/position-quality`)
         if (!alive) return
         setRows(json.aircraft ?? [])
         setUpdatedAt(json.updated_at ?? null)
-      } catch {
-        if (alive) setRows([])
+        setError(json.error ? `Could not read readsb: ${json.error}` : null)
+      } catch (e) {
+        if (!alive) return
+        setRows([])
+        setError(`Could not load the comparison: ${e.message}`)
       }
     }
     const start = () => { pull(); id = setInterval(pull, 1000) }
@@ -198,7 +202,7 @@ export default function PositionQualityPage() {
             ))}
             {!rows.length && (
               <tr>
-                <td colSpan={6} className={styles.empty}>No aircraft to compare. Is readsb running?</td>
+                <td colSpan={6} className={styles.empty}>{error ?? (updatedAt ? 'No aircraft with a position from both' : 'Loading…')}</td>
               </tr>
             )}
           </tbody>
