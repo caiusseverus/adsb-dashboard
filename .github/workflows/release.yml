@@ -1,0 +1,94 @@
+# A tag v1.2.3 builds and tests everything and leaves a draft release. Publishing the draft moves the
+# image tags (publish.yml). Tags with -rc. become pre-releases, which are never offered as an update.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  package:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: radar-core/go.mod, cache-dependency-path: radar-core/go.sum }
+      - uses: astral-sh/setup-uv@v6
+      - run: packaging/build.sh "${GITHUB_REF_NAME#v}" ${{ matrix.arch }} out
+      - uses: actions/upload-artifact@v4
+        with: { name: 'package-${{ matrix.arch }}', path: out/*.tar.gz, compression-level: 0 }
+
+  # On a new Debian of each kind, with systemd: install, repeat, and uninstall.
+  install:
+    needs: package
+    strategy:
+      matrix:
+        debian: ['12', '13']
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'package-${{ matrix.arch }}', path: out }
+      - run: packaging/test-install.sh ${{ matrix.debian }} out/*.tar.gz
+
+  image:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/adsb-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build
+        run: |
+          docker buildx build --load -t "$IMAGE:test" --build-arg VERSION="${GITHUB_REF_NAME#v}" \
+            --build-arg COMMIT="${GITHUB_SHA::7}" --build-arg BUILT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" .
+      - name: Start it
+        run: |
+          docker run -d --name test -p 8000:8000 "$IMAGE:test"
+          for _ in $(seq 60); do docker exec test adsb-dashboard ready && exit 0; sleep 2; done
+          docker logs test; exit 1
+      - uses: docker/login-action@v3
+        with: { username: '${{ secrets.DOCKERHUB_USERNAME }}', password: '${{ secrets.DOCKERHUB_TOKEN }}' }
+      # Under a name of its own until the release is published.
+      - run: |
+          docker tag "$IMAGE:test" "$IMAGE:candidate-${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+          docker push "$IMAGE:candidate-${GITHUB_REF_NAME#v}-${{ matrix.arch }}"
+
+  draft:
+    needs: [install, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'package-*', path: out, merge-multiple: true }
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp install.sh install-docker.sh docker-compose.yml docker/docker-compose.*.yml docker/updater.sh out/
+          (cd out && sha256sum -- * > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .)
+          pre=; [[ $GITHUB_REF_NAME != *-rc.* ]] || pre=--prerelease
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --generate-notes --title "${GITHUB_REF_NAME#v}" $pre
