@@ -1636,10 +1636,13 @@ async def _radar_core_position_loop() -> None:
             continue
         try:
             positions = state.get_positions_snapshot(for_radar=True)
-            _publish_radar_positions(_radar_core_client, positions, time.time(), now_mono=time.monotonic())
             locator = _locate_service.locator if _locate_service is not None else None
-            if locator is not None:
-                locator.add_positions(positions)
+            if locator is not None:  # it keeps a few aircraft from the worker, to check itself on
+                try:
+                    positions = locator.add_positions(positions)
+                except Exception:  # the radars do without the locator
+                    log.exception("Aircraft locator could not take positions")
+            _publish_radar_positions(_radar_core_client, positions, time.time(), now_mono=time.monotonic())
         except Exception:
             log.exception("_radar_core_position_loop: unhandled error — continuing")
 
