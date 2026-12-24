@@ -6,7 +6,6 @@ GET /api/coverage/max_range?days=30   — max range per bearing sector
 GET /api/coverage/coastline           — coastlines + borders projected to bearing/range
 """
 
-import asyncio
 import functools
 import json
 from pathlib import Path
@@ -15,6 +14,7 @@ import orjson
 from fastapi import APIRouter, HTTPException, Query, Response
 from db import stats_db
 import config
+import page_queries
 from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
 
 # ── Coastline helpers ────────────────────────────────────────────────────────
@@ -116,7 +116,7 @@ router = APIRouter(prefix="/api/coverage")
 
 @router.get("/polar")
 async def coverage_polar(days: int = Query(default=30, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_polar, days)
+    return await page_queries.run(stats_db.query_polar, days)
 
 
 @router.get("/polar_bins")
@@ -124,29 +124,29 @@ async def coverage_polar_bins(
     days: int = Query(default=30, ge=1, le=90),
     sectors: int = Query(default=32, ge=8, le=360),
 ) -> dict:
-    return await asyncio.to_thread(stats_db.query_polar_bins, days, sectors)
+    return await page_queries.run(stats_db.query_polar_bins, days, sectors)
 
 
 
 @router.get("/max_range")
 async def coverage_max_range(days: int = Query(default=30, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_max_range_by_bearing, days)
+    return await page_queries.run(stats_db.query_max_range_by_bearing, days)
 
 
 @router.get("/range_percentiles")
 async def coverage_range_percentiles(days: int = Query(default=30, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_range_percentiles, days)
+    return await page_queries.run(stats_db.query_range_percentiles, days)
 
 
 @router.get("/azimuth_elevation")
 async def coverage_azimuth_elevation(days: int = Query(default=30, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_azimuth_elevation, days)
+    return await page_queries.run(stats_db.query_azimuth_elevation, days)
 
 
 @router.get("/range_trend")
 async def coverage_range_trend(response: Response, days: int = Query(default=90, ge=7, le=365)) -> list[dict]:
     """Daily P95, P99, mean and sample count for the receiver range trend."""
-    rows, warming = await asyncio.to_thread(
+    rows, warming = await page_queries.run(
         stats_db.query_coverage_range_trend, days, include_warming=True, include_counts=True,
     )
     if warming:
@@ -163,7 +163,7 @@ async def coverage_flow(
     Reconstructs lat/lon from bearing_deg + range_nm + receiver coords.
     Returns {cells: [[lat, lon, count], ...], max_count, grid_deg,
              receiver_lat, receiver_lon}"""
-    return await asyncio.to_thread(stats_db.query_coverage_flow, days, grid_deg)
+    return await page_queries.run(stats_db.query_coverage_flow, days, grid_deg)
 
 
 @router.get("/points")
@@ -200,7 +200,7 @@ async def coverage_points(
     if min_range is not None and max_range is not None and min_range > max_range:
         raise HTTPException(status_code=422, detail="Minimum range exceeds maximum")
     tc_list = [c.strip() for c in type_codes.split(",") if c.strip()] if type_codes else None
-    result = await asyncio.to_thread(
+    result = await page_queries.run(
         stats_db.query_coverage_points, days, max_points,
         True if military else None,
         operator or None,
@@ -224,7 +224,7 @@ async def coverage_coastline(
     """Coastline + country borders projected to bearing/range from receiver.
     Returns {segments: [[bearing1, range1, bearing2, range2], ...]}
     Returns empty segments if receiver location is not configured or data file is missing."""
-    body = await asyncio.to_thread(_coastline_body, _receiver(), range_nm)
+    body = await page_queries.run(_coastline_body, _receiver(), range_nm)
     return Response(body, media_type="application/json")
 
 
@@ -235,7 +235,7 @@ async def coverage_airports(
 ) -> Response:
     """Airports projected to bearing/range from receiver.
     types: comma-separated — large_airport and/or medium_airport"""
-    body = await asyncio.to_thread(_airports_body, _receiver(), range_nm, types)
+    body = await page_queries.run(_airports_body, _receiver(), range_nm, types)
     return Response(body, media_type="application/json")
 
 
@@ -252,9 +252,15 @@ async def coverage_timelapse_hires(
         raise HTTPException(status_code=400, detail="Window exceeds 25 hours")
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
-    result = await asyncio.to_thread(hires_buffer.query_tracks, start_ts, end_ts)
+    result = await page_queries.run(hires_buffer.query_tracks, start_ts, end_ts)
     result["max_range_nm"] = config.MAX_RANGE_NM
     return result
+
+
+def _timelapse_body(start_ts: int, end_ts: int) -> bytes:
+    result = stats_db.query_timelapse_tracks(start_ts, end_ts)
+    result["max_range_nm"] = config.MAX_RANGE_NM
+    return orjson.dumps(result)
 
 
 @router.get("/timelapse")
@@ -269,11 +275,6 @@ async def coverage_timelapse(
     if end_ts - start_ts < 300:
         raise HTTPException(status_code=400, detail="Window too short (min 5 min)")
 
-    def build() -> bytes:
-        result = stats_db.query_timelapse_tracks(start_ts, end_ts)
-        result["max_range_nm"] = config.MAX_RANGE_NM
-        return orjson.dumps(result)
-
     # A day holds about a million values. Encode them in the worker thread:
     # FastAPI's own conversion runs on the event loop and stalls live updates.
-    return Response(await asyncio.to_thread(build), media_type="application/json")
+    return Response(await page_queries.run(_timelapse_body, start_ts, end_ts), media_type="application/json")

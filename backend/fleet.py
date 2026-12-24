@@ -10,6 +10,7 @@ from fastapi import APIRouter, Query
 
 from db import stats_db
 import enrichment
+import page_queries
 from coverage import _load_airports
 from utils import format_operator
 
@@ -161,12 +162,13 @@ def _airport_name(icao: str) -> str | None:
 def _since_ts(since_days: int | None) -> int | None:
     if since_days is None:
         return None
-    return int((datetime.now(timezone.utc) - timedelta(days=since_days)).timestamp())
+    # To the minute, so that pages opened together ask for the same thing and share one read.
+    return int((datetime.now(timezone.utc) - timedelta(days=since_days)).timestamp()) // 60 * 60
 
 
 @router.get("/summary")
 async def fleet_summary(since: Optional[int] = Query(None, ge=1)) -> dict:
-    return await asyncio.to_thread(stats_db.query_fleet_summary, _since_ts(since))
+    return await page_queries.run(stats_db.query_fleet_summary, _since_ts(since))
 
 
 @router.get("/types")
@@ -175,7 +177,7 @@ async def fleet_types(
     military: Optional[int] = Query(None, ge=0, le=1),
     since: Optional[int] = Query(None, ge=1),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_fleet_types, limit, military, _since_ts(since))
+    rows = await page_queries.run(stats_db.query_fleet_types, limit, military, _since_ts(since))
     for row in rows:
         tc = row["type_code"]
         ti = enrichment.db.get_type_info(tc)
@@ -191,7 +193,7 @@ async def fleet_operators(
     since: Optional[int] = Query(None, ge=1),
     military: Optional[int] = Query(None, ge=0, le=1),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_fleet_operators, limit, _since_ts(since), military)
+    rows = await page_queries.run(stats_db.query_fleet_operators, limit, _since_ts(since), military)
     for row in rows:
         row["operator_display"] = format_operator(row["operator"])
     return rows
@@ -203,7 +205,7 @@ async def fleet_countries(
     military: Optional[int] = Query(None, ge=0, le=1),
     since: Optional[int] = Query(None, ge=1),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_fleet_countries, limit, military, _since_ts(since))
+    return await page_queries.run(stats_db.query_fleet_countries, limit, military, _since_ts(since))
 
 
 @router.get("/categories")
@@ -211,12 +213,12 @@ async def fleet_categories(
     military: Optional[int] = Query(None, ge=0, le=1),
     since: Optional[int] = Query(None, ge=1),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_fleet_categories, military, _since_ts(since))
+    return await page_queries.run(stats_db.query_fleet_categories, military, _since_ts(since))
 
 
 @router.get("/ages")
 async def fleet_ages(since: Optional[int] = Query(None, ge=1)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_fleet_ages, _since_ts(since))
+    return await page_queries.run(stats_db.query_fleet_ages, _since_ts(since))
 
 
 @router.get("/top_aircraft")
@@ -225,7 +227,7 @@ async def fleet_top_aircraft(
     since: Optional[int] = Query(None, ge=1),
     military: Optional[int] = Query(None, ge=0, le=1),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_top_aircraft, limit, _since_ts(since), military)
+    rows = await page_queries.run(stats_db.query_top_aircraft, limit, _since_ts(since), military)
     for row in rows:
         row["operator_display"] = format_operator(row["operator"])
     return rows
@@ -236,7 +238,7 @@ async def fleet_top_routes(
     limit: int = Query(20, ge=1, le=100),
     since: Optional[int] = Query(None, ge=1),
 ) -> list[dict]:
-    rows = await asyncio.to_thread(stats_db.query_fleet_top_routes, limit, _since_ts(since))
+    rows = await page_queries.run(stats_db.query_fleet_top_routes, limit, _since_ts(since))
     for row in rows:
         row["origin_name"] = _airport_name(row["origin"])
         row["dest_name"]   = _airport_name(row["dest"])
@@ -251,7 +253,7 @@ async def fleet_top_airports(
 ) -> list[dict]:
     if direction not in ("origin", "dest"):
         direction = "origin"
-    rows = await asyncio.to_thread(stats_db.query_fleet_top_airports, limit, _since_ts(since), direction)
+    rows = await page_queries.run(stats_db.query_fleet_top_airports, limit, _since_ts(since), direction)
     for row in rows:
         row["name"] = _airport_name(row["airport"])
     return rows
@@ -273,8 +275,8 @@ async def fleet_types_table(
     if group_by == "manufacturer":
         # Fetch all type_codes and group in Python so we can normalise manufacturer names
         raw, user_overrides = await asyncio.gather(
-            asyncio.to_thread(stats_db.query_fleet_all_type_codes, ts, military),
-            asyncio.to_thread(stats_db.get_all_type_manufacturer_overrides),
+            page_queries.run(stats_db.query_fleet_all_type_codes, ts, military),
+            page_queries.run(stats_db.get_all_type_manufacturer_overrides),
         )
         # Aggregate by canonical manufacturer
         groups: dict[str, dict] = {}
@@ -319,7 +321,7 @@ async def fleet_types_table(
             row["type_name"] = None
             row["wtc"] = None
     else:
-        items, total = await asyncio.to_thread(
+        items, total = await page_queries.run(
             stats_db.query_fleet_types_table,
             limit, offset, ts, military, search, sort_col, sort_dir, None,
         )
@@ -341,7 +343,7 @@ async def fleet_type_airframes(
     military: Optional[int] = Query(None, ge=0, le=1),
 ) -> list[dict]:
     codes = [c.strip() for c in type_codes.split(",") if c.strip()]
-    rows = await asyncio.to_thread(
+    rows = await page_queries.run(
         stats_db.query_fleet_type_airframes, codes, _since_ts(since), military, limit, offset
     )
     for row in rows:

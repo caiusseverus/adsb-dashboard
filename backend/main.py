@@ -234,6 +234,9 @@ _watchlist_cache: dict[str, float | None] = {}   # icao → max_range_nm
 # Route lookup queue: (visit_id, callsign) pairs awaiting adsbdb.com resolution
 _route_queue: deque[tuple[int, str]] = deque(maxlen=2000)
 _route_queue_drops: int = 0   # count of visits evicted before enrichment
+_ROUTE_CATCH_UP_S = 86400     # at start, look up visits this recent that have no route
+# Finished visits, as rows for write_visits, that are not in the database yet
+_unsaved_visits: list[tuple] = []
 _watchlist_cache_ts: float = 0.0
 _cast_enabled_cache: bool = False
 _cast_enabled_cache_ts: float = 0.0
@@ -1194,31 +1197,53 @@ async def _db_writer() -> None:
         _db_writer_health.last_cycle_ts = time.time()
 
 
-async def _route_enricher() -> None:
-    """Resolve origin/destination airports for completed visits via adsbdb.com."""
+def _lookup_route(callsign: str) -> tuple[str | None, str | None]:
+    """Origin and destination from adsbdb.com, or neither if it cannot say."""
     import urllib.request
-    import urllib.error
+    try:
+        with urllib.request.urlopen(f"https://api.adsbdb.com/v0/callsign/{callsign}", timeout=15) as resp:
+            data = json.loads(resp.read())
+        route = data.get("response", {}).get("flightroute") or {}
+        return ((route.get("origin") or {}).get("icao_code") or None,
+                (route.get("destination") or {}).get("icao_code") or None)
+    except Exception:
+        return None, None
+
+
+def _queue_route(visit_id: int, callsign: str) -> None:
+    global _route_queue_drops
+    if len(_route_queue) == _route_queue.maxlen:
+        _route_queue_drops += 1
+        log.warning("route enrichment queue full — drop #%d (visit %d %s)",
+                    _route_queue_drops, visit_id, callsign)
+    _route_queue.append((visit_id, callsign))
+
+
+async def _route_enricher() -> None:
+    """Resolve origin/destination airports for completed visits via adsbdb.com.
+
+    New visits come first. Between them it catches up on the last day's visits that have
+    no route, since the queue is lost at a restart. No failure may end this loop.
+    """
+    backlog: deque[tuple[int, str]] = deque()
+    try:
+        backlog.extend(await asyncio.to_thread(
+            stats_db.visits_without_route, int(time.time()) - _ROUTE_CATCH_UP_S))
+    except Exception:
+        log.exception("Routes: could not read the visits that still lack one")
     while True:
-        if not _route_queue:
+        if not _route_queue and not backlog:
             await asyncio.sleep(10)
             continue
-        visit_id, callsign = _route_queue.popleft()
-
-        def _lookup(cs: str) -> tuple[str | None, str | None]:
-            url = f"https://api.adsbdb.com/v0/callsign/{cs}"
-            try:
-                with urllib.request.urlopen(url, timeout=15) as resp:
-                    data = json.loads(resp.read())
-                route = data.get("response", {}).get("flightroute") or {}
-                origin = (route.get("origin") or {}).get("icao_code") or None
-                dest   = (route.get("destination") or {}).get("icao_code") or None
-                return origin, dest
-            except Exception:
-                return None, None
-
-        origin, dest = await asyncio.to_thread(_lookup, callsign)
-        if origin or dest:
-            await asyncio.to_thread(stats_db.update_visit_route, visit_id, origin, dest)
+        visit_id, callsign = (_route_queue or backlog).popleft()
+        try:
+            origin, dest = await asyncio.to_thread(_lookup_route, callsign)
+            if origin or dest:
+                await asyncio.to_thread(stats_db.update_visit_route, visit_id, origin, dest)
+        except Exception:
+            log.exception("Routes: could not save the route of visit %d; trying again later", visit_id)
+            _queue_route(visit_id, callsign)
+            await asyncio.sleep(10)
         await asyncio.sleep(0.5)  # max 2 req/s — adsbdb is a free service
 
 
@@ -1244,26 +1269,31 @@ def _cast_enabled() -> bool:
 
 
 async def _close_expired_visits(expired: list) -> None:
-    """Persist timed-out visits and queue route enrichment when needed."""
-    global _route_queue_drops
-    if not expired:
-        return
-    credible = [ac for ac in expired if _credible_aircraft(ac)]
-    if not credible:
-        return
-    tuples = [
+    """Persist timed-out visits and queue route enrichment when needed.
+
+    The aircraft are already gone from the live state, so visits that cannot be saved are
+    kept here and tried again with the next call.
+    """
+    _unsaved_visits.extend(
         (ac.icao, int(ac.first_seen), int(ac.last_seen),
          ac.callsign, ac.squawk, ac.max_altitude, ac.msg_count + ac.uat_msg_count)
-        for ac in credible
-    ]
-    visit_ids = await asyncio.to_thread(stats_db.write_visits, tuples)
-    for ac, vid in zip(credible, visit_ids):
-        if ac.callsign:
-            if len(_route_queue) == _route_queue.maxlen:
-                _route_queue_drops += 1
-                log.warning("route enrichment queue full — drop #%d (visit %d %s)",
-                            _route_queue_drops, vid, ac.callsign)
-            _route_queue.append((vid, ac.callsign))
+        for ac in expired if _credible_aircraft(ac)
+    )
+    if not _unsaved_visits:
+        return
+    # Taken off the list first: if shutdown cancels this call, the write still finishes in
+    # its thread, and the final call must not write the same visits again.
+    visits = _unsaved_visits.copy()
+    _unsaved_visits.clear()
+    try:
+        visit_ids = await asyncio.to_thread(stats_db.write_visits, visits)
+    except Exception:
+        _unsaved_visits[:0] = visits
+        log.exception("Visits: could not save %d finished visit(s); keeping them to try again", len(visits))
+        return
+    for visit_id, visit in zip(visit_ids, visits):
+        if visit[3]:
+            _queue_route(visit_id, visit[3])
 
 
 def _record_track_point(ac: dict, now: float) -> None:

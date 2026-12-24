@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field, StrictInt, StringConstraints
 
 from db import RECEIVER_METRICS, stats_db
+import page_queries
 from signal_utils import raw_signal_to_dbfs
 
 router = APIRouter(prefix="/receiver")
@@ -145,18 +146,23 @@ def build_raster(db, days: int, metric: str, bucket: int, now: int,
     return result
 
 
+def _raster_body(compress: bool, days, metric, bucket, since, event_version) -> tuple[bytes, bool]:
+    # Encode here, in the worker thread. A 365-day response can contain 525,600 cells.
+    body = orjson.dumps(build_raster(stats_db, days, metric, bucket, int(time.time()), since, event_version))
+    compress = compress and len(body) > 4096
+    return (gzip.compress(body, compresslevel=1) if compress else body), compress
+
+
 @router.get("/raster")
-def receiver_raster(request: Request, days: int = Query(90, ge=1, le=365),
+async def receiver_raster(request: Request, days: int = Query(90, ge=1, le=365),
                     metric: str = "msgs", bucket: int = 1,
                     since: int | None = Query(None, ge=0),
                     event_version: str | None = Query(None, max_length=50)) -> Response:
-    data = build_raster(stats_db, days, metric, bucket, int(time.time()), since, event_version)
-    # Encode off the event loop. A 365-day response can contain 525,600 cells.
-    body = orjson.dumps(data)
     headers = {"Vary": "Accept-Encoding", "Cache-Control": "private, no-store"}
     encodings = {v.strip().lower() for v in request.headers.get("accept-encoding", "").split(",")}
-    if "gzip" in encodings and len(body) > 4096:
-        body = gzip.compress(body, compresslevel=1)
+    body, compressed = await page_queries.run(
+        _raster_body, "gzip" in encodings, days, metric, bucket, since, event_version)
+    if compressed:
         headers["Content-Encoding"] = "gzip"
     return Response(body, media_type="application/json", headers=headers)
 
