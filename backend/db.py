@@ -26,7 +26,7 @@ import numpy as np
 import config
 import enrichment as _enrichment
 from event_state import SAME_EMERGENCY_S
-from radar import fit_comparison, locate_record
+from radar import fit_comparison, locate_record, pulse_record
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
 from utils_geo import EARTH_RADIUS_NM
@@ -445,6 +445,7 @@ class StatsDB:
         with self._connect() as conn:
             fit_comparison.ensure_schema(conn)
             locate_record.ensure_schema(conn)
+            pulse_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -4550,6 +4551,13 @@ class StatsDB:
     def save_locate_checks(self, rows: list[dict]) -> None:
         with self._connect() as conn:
             locate_record.save(conn, rows)
+
+    def save_pulse_sequences(self, rows: list[dict]) -> None:
+        with self._connect() as conn:
+            pulse_record.save(conn, rows)
+
+    def pulse_sequences(self) -> list[dict]:
+        return pulse_record.load(self._connect())
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)

@@ -1118,6 +1118,7 @@ async def _save_locate_checks() -> None:
     locator = _locate_service.locator
     if locator is not None:
         await _db_step("locate_checks", locator.save_checks, stats_db.save_locate_checks)
+        await _db_step("pulse_sequences", locator.save_sequences, stats_db.save_pulse_sequences)
 
 
 async def _db_writer_cycle(last_day: str) -> str:

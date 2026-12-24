@@ -1,0 +1,383 @@
+"""Path lengths from a radar's own pulse sequence, for replies no other aircraft answered with.
+
+Many radars vary the time between their pulses, but by a fixed sequence that they repeat for ever: 64 to 256
+pulses in 0.4 to 1.7 s for the usual ones, the same from day to day. Replies of aircraft that send their position
+give the moments the pulses left (aircraft_ranging.py explains the path), and so the sequence. After that a single
+reply shows which pulse it answers, and how far the pulse and the reply travelled.
+
+The radar finder has already said which radar a burst answers and where that radar is. Its own clock follows the
+turning beam, to some ms. The pulses need µs, so each sequence has its own clock here.
+
+A radar goes through three stages: its cycle is unknown and looked for; the cycle is known but not the clock, as
+after a restart; or both are, and its pulses can be told in advance. Radars that never repeat stay at the first.
+
+One thread does all the learning. All times are the receiver's clock in µs.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from bisect import bisect_left, insort
+from collections import deque
+
+import numpy as np
+
+from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, Path, beam_at, ecef
+
+log = logging.getLogger(__name__)
+
+PULSES_KEPT, KEPT_US = 2500, 600e6
+SAME_PULSE_US = 100.0
+
+# Looking for the cycle: the shortest lag at which about every pulse comes back.
+CYCLE_US = 100e3, 12e6
+SEARCH_PULSES, SEARCH_US = 150, 180e6    # before the first try
+SEARCH_AGAIN_US = 120e6
+CAME_BACK, REPEATS = 0.45, 6
+BACK_US = 8.0
+AS_OFTEN = 0.6                           # as the longer cycle, for a part of it to be the true one
+
+# Finding the clock: how fast it runs against ours, then, for a sequence known before, where in it we are.
+LOCK_PULSES, LOCK_US = 40, 60e6
+LOCK_LATEST = 600
+CLOCK_PPM, CLOCK_STEP_PPM = 4.0, 0.02
+LOCK_PAIRS = 8
+HOPELESS_PULSES = 300                    # this many without a clock, or poorly foretold: not its sequence
+
+# Following it, as a Kalman filter of its offset (µs) and rate.
+NOISE_US2 = 1.0
+WANDER = 2.5e-23                         # of the rate, per µs: 0.05 ppm in 100 s
+FIT_US, FIT_MOST_US = 2.0, 40.0
+SURE_US = 7.0                            # an offset less certain than this tells no distance
+JUDGED = 40                              # the latest pulses it is judged by
+LOST = 0.4                               # share of its best score below which it has lost the clock
+
+SEEN = 2                                 # a place in the sequence counts once this many replies showed it
+ONCE_KEPT_US, SLOTS = 3600e6, 4000
+MOVED_KM = 0.3                           # a radar put elsewhere by more than this starts again
+
+
+def find_cycle(pulses: np.ndarray, refused=()) -> float | None:
+    """The length of the sequence in µs, from the times pulses left the radar. refused: lengths found wrong before."""
+    t = pulses
+    gaps = np.diff(t)
+    gaps = gaps[(gaps > 1500) & (gaps < 40e3)]
+    if len(gaps) < 20:
+        return None
+    gap = np.percentile(gaps, 20)            # about the time from one pulse to the next
+    lags = []
+    for k in range(1, len(t)):
+        lag = t[k:] - t[:-k]
+        inside = lag < CYCLE_US[1]
+        if not inside.any():
+            break
+        lags.append(lag[inside & (lag > CYCLE_US[0])])
+    lag = np.sort(np.concatenate(lags)) if lags else np.array([])
+    if not len(lag):
+        return None
+    def came_back(length, leave_out=0):
+        """Which share of the pulses came back after this length and its multiples, and by how much they missed.
+        Every leave_out-th multiple is not looked at."""
+        n = np.arange(1, int(CYCLE_US[1] / length) + 1)
+        if leave_out:
+            n = n[n % leave_out > 0]
+        first, last = np.searchsorted(lag, [n * length - BACK_US, n * length + BACK_US])
+        near = np.subtract(*np.searchsorted(lag, [n * length + 40e3, n * length - 40e3]))
+        misses = np.concatenate([(lag[a:b] - k * length) / k for k, a, b in zip(n, first, last)] or [lag[:0]])
+        return len(misses) / max(near.sum() / 80e3 * gap, 1.0), misses
+
+    def exactly(length):
+        for _ in range(4):
+            misses = came_back(length)[1]
+            if len(misses):
+                length += float(np.median(misses))
+        return length
+
+    count = np.searchsorted(lag, lag + BACK_US) - np.arange(len(lag))
+    tried, found = [], []
+    for i in np.argsort(-count, kind="stable")[:3000]:
+        if count[i] < REPEATS or len(tried) == 60:
+            break
+        length = float(np.median(lag[i:i + count[i]]))
+        if any(abs(length - t) < 40 for t in tried):
+            continue
+        tried.append(length)
+        length = exactly(length)
+        share = came_back(length)[0]
+        if share > CAME_BACK and all(abs(length - wrong) > SAME_PULSE_US for wrong in refused):
+            found.append((length, share))
+    if not found:
+        return None
+    cycle, share = min(found)
+    # Too few pulses may be this far apart to show the cycle itself, only some multiple of it.
+    for part in range(int(cycle / CYCLE_US[0]), 1, -1):
+        length = exactly(cycle / part)
+        own_share, own = came_back(length, leave_out=part)  # what the longer cycle does not explain
+        if (own_share > AS_OFTEN * share and len(own) >= REPEATS
+                and all(abs(length - wrong) > SAME_PULSE_US for wrong in refused)):
+            return length
+    return cycle
+
+
+class PulseTrain:
+    """One radar's sequence and its clock: a pulse leaves at start + off(us) + phase + a whole number of cycles."""
+
+    def __init__(self, code: int, site: tuple[float, float], cycle_us: float | None = None, slots=()):
+        self.code, self.site = code, site
+        self.cycle_us = cycle_us
+        self._slots = sorted([float(phase), int(seen), -math.inf] for phase, seen in slots)
+        self._pulses: deque[float] = deque()  # each once, however many aircraft answered it
+        self._refused: list[float] = []
+        self.stop_clock()
+
+    def stop_clock(self) -> None:
+        """The receiver's clock began again: only the sequence still holds."""
+        self._pulses.clear()
+        self._unlock()
+        self._next_us = -math.inf
+
+    def _unlock(self) -> None:
+        self.locked = False
+        self._due = LOCK_PULSES
+        self._fits: deque[bool] = deque(maxlen=JUDGED)
+        self._best = 0.0
+        self._tried = 0
+
+    # -- learning
+
+    def add(self, us: float) -> None:
+        if not self._pulses or us - self._pulses[-1] > SAME_PULSE_US:
+            self._pulses.append(us)
+        while len(self._pulses) > PULSES_KEPT or us - self._pulses[0] > KEPT_US:
+            self._pulses.popleft()
+        if not self.locked:
+            return
+        self._fits.append(self._take(us))
+        self._tried += 1
+        if self._tried == HOPELESS_PULSES and not self.trusted():
+            self._refuse()
+        elif len(self._fits) == JUDGED:
+            score = sum(self._fits)
+            if score < LOST * self._best:
+                self._unlock()
+                self._pulses.clear()         # already taken in: they would vouch for themselves
+            else:
+                self._best = max(0.999 * self._best, score)
+
+    def study(self) -> bool:
+        """The slower work, when there is reason to try again. True if it did any."""
+        if self.locked or not self._pulses:
+            return False
+        newest = self._pulses[-1]
+        heard_us = newest - self._pulses[0]
+        if self.cycle_us is None:
+            enough = len(self._pulses) == PULSES_KEPT or len(self._pulses) >= SEARCH_PULSES and heard_us >= SEARCH_US
+            if not enough or newest < self._next_us:
+                return False
+            self._next_us = newest + SEARCH_AGAIN_US
+            self.cycle_us = find_cycle(np.array(self._pulses), self._refused)
+            if self.cycle_us is None:
+                self._refused = []           # next time with other pulses
+                return True
+        elif len(self._pulses) < self._due or heard_us < LOCK_US:
+            return False
+        self._lock()
+        return True
+
+    def _refuse(self) -> None:
+        """This is not its sequence, or no longer."""
+        self._refused.append(self.cycle_us)
+        self.cycle_us, self._slots, self._next_us = None, [], -math.inf
+        self._unlock()
+
+    def _lock(self) -> None:
+        t = np.array(self._pulses)[-LOCK_LATEST:]
+        rate = self._rate(t)
+        start = float(t[0])
+        if rate is not None and self._slots:
+            shift = self._shift((t - start - rate * (t - start)) % self.cycle_us)
+            if shift is None:
+                rate = None
+            else:
+                start += shift
+        if rate is None:
+            if len(self._pulses) >= HOPELESS_PULSES:
+                self._refuse()
+            else:
+                self._due = int(1.25 * len(self._pulses)) + 1
+            return
+        self._start, self._at, self._off, self._rate_now = start, float(t[0]), 0.0, rate
+        self._var = 1.0, 0.0, (5e-8) ** 2    # offset, both, rate
+        self._fits.clear()
+        self._best = 0.0
+        self._tried = 0
+        self.locked = True
+        for us in t:
+            self._fits.append(self._take(float(us)))
+
+    def _rate(self, t: np.ndarray) -> float | None:
+        """How much faster our clock runs, as pulses a whole number of cycles apart show it."""
+        spans, misses = [], []
+        for k in range(1, len(t)):
+            lag = t[k:] - t[:-k]
+            span = np.round(lag / self.cycle_us) * self.cycle_us
+            miss = lag - span
+            near = (span > 0) & (np.abs(miss) < 5 + CLOCK_PPM * 1e-6 * lag)
+            spans.append(span[near])
+            misses.append(miss[near])
+        spans, misses = np.concatenate(spans), np.concatenate(misses)
+        rates = np.arange(-CLOCK_PPM, CLOCK_PPM + CLOCK_STEP_PPM / 2, CLOCK_STEP_PPM) * 1e-6
+        agree = np.array([np.count_nonzero(np.abs(misses - spans * r) < 3) for r in rates])
+        best, usual = int(np.argmax(agree)), float(np.median(agree))
+        if agree[best] < max(LOCK_PAIRS, usual + 5 * math.sqrt(usual + 1)):
+            return None
+        near = np.abs(misses - spans * rates[best]) < 4
+        return float(np.sum(spans[near] * misses[near]) / np.sum(spans[near] ** 2))
+
+    def _shift(self, phases: np.ndarray) -> float | None:
+        """How far the known sequence lies from these phases: the one shift that most pulses agree on."""
+        known = np.array([slot[0] for slot in self._slots if slot[1] >= SEEN])
+        if not len(known):
+            return None
+        shifts = np.sort(np.subtract.outer(phases, known).ravel() % self.cycle_us)
+        shifts = np.concatenate([shifts, shifts[shifts < 12] + self.cycle_us])
+        votes = np.searchsorted(shifts, shifts + 12) - np.arange(len(shifts))
+        best = int(np.argmax(votes))
+        apart = np.abs((shifts - shifts[best] + self.cycle_us / 2) % self.cycle_us - self.cycle_us / 2) > 24
+        rival = int(votes[apart].max(initial=0))
+        if votes[best] < max(LOCK_PAIRS, 2 * rival):
+            return None
+        return float(np.median(shifts[best:best + votes[best]]))
+
+    def _take(self, us: float) -> bool:
+        """Fit one pulse into the sequence. False if nothing was known there."""
+        phase = (us - self._start - self._offset(us)) % self.cycle_us
+        reach = min(FIT_MOST_US, 3 * math.sqrt(self._variance(us) + NOISE_US2) + FIT_US)
+        slot, miss = self._nearest(phase)
+        if slot is None or abs(miss) > reach:
+            if len(self._slots) >= SLOTS:
+                self._slots = [s for s in self._slots if s[1] >= SEEN or us - s[2] < ONCE_KEPT_US][:SLOTS - 1]
+            insort(self._slots, [phase, 1, us])
+            return False
+        self._follow(us, miss)
+        slot[1] += 1
+        slot[2] = us
+        return True
+
+    def _nearest(self, phase: float):
+        if not self._slots:
+            return None, 0.0
+        i, half = bisect_left(self._slots, [phase]), self.cycle_us / 2
+        near = (self._slots[j % len(self._slots)] for j in (i - 1, i))
+        return min(((s, (phase - s[0] + half) % self.cycle_us - half) for s in near), key=lambda m: abs(m[1]))
+
+    # -- the clock
+
+    def _offset(self, us: float) -> float:
+        return self._off + self._rate_now * (us - self._at)
+
+    def _variance(self, us: float) -> float:
+        dt = max(us - self._at, 0.0)
+        off, both, rate = self._var
+        return off + 2 * dt * both + dt * dt * rate + WANDER * dt ** 3 / 3
+
+    def _follow(self, us: float, miss: float) -> None:
+        dt = max(us - self._at, 0.0)
+        expected = self._off + self._rate_now * dt
+        off = self._variance(us)
+        _, both, rate = self._var
+        both += dt * rate + WANDER * dt ** 2 / 2
+        rate += WANDER * dt
+        gain, rate_gain = off / (off + NOISE_US2), both / (off + NOISE_US2)
+        self._off, self._rate_now, self._at = expected + gain * miss, self._rate_now + rate_gain * miss, self._at + dt
+        self._var = off * (1 - gain), both * (1 - gain), rate - rate_gain * both
+
+    # -- answers
+
+    def trusted(self) -> bool:
+        """Its latest pulses came when expected, far more often than any would by chance."""
+        if not self.locked or len(self._fits) < JUDGED / 2:
+            return False
+        chance = len(self._slots) * 2 * (3 + FIT_US) / self.cycle_us
+        return sum(self._fits) >= max(JUDGED / 4, 10 * chance * len(self._fits))
+
+    def expected(self, since: float, until: float, us: float) -> list[float]:
+        """The pulses known to leave from since to until, as told at us, or none if the clock is unsure."""
+        if not self.trusted() or self._variance(us) > SURE_US ** 2:
+            return []
+        first = (since - self._start - self._offset(us)) % self.cycle_us
+        i, out = bisect_left(self._slots, [first]), []
+        for j in range(len(self._slots)):
+            phase, seen, _ = self._slots[(i + j) % len(self._slots)]
+            later = (phase - first) % self.cycle_us
+            if later > until - since:
+                break
+            if seen >= SEEN:
+                out.append(since + later)
+        return out
+
+    def record(self) -> dict | None:
+        """The sequence, to be saved. The cycle is by our clock now, which may have drifted since it was found."""
+        slots = [[round(phase, 1), seen] for phase, seen, _ in self._slots if seen >= SEEN]
+        if self.cycle_us is None or not slots or self.locked and not self.trusted():
+            return None
+        return {"code": self.code, "lat": self.site[0], "lon": self.site[1], "cycle_us": self.cycle_us, "slots": slots}
+
+
+class PulseSequences:
+    """The sequences of all radars."""
+
+    def __init__(self, receiver_xyz):
+        self._receiver_xyz = receiver_xyz
+        self._trains: dict[int, PulseTrain] = {}
+        self._studied = 0
+
+    def load(self, rows: list[dict]) -> None:
+        for row in rows:
+            self._trains[row["radar_id"]] = PulseTrain(row["code"], (row["lat"], row["lon"]), row["cycle_us"], row["slots"])
+
+    def records(self) -> list[dict]:
+        return [{"radar_id": i, **record} for i, train in self._trains.items() if (record := train.record())]
+
+    def stop_clocks(self) -> None:
+        for train in self._trains.values():
+            train.stop_clock()
+
+    def learn(self, pulses: list[tuple]) -> None:
+        """(radar id, code, site, when it left) of each pulse answered by an aircraft whose place is known, in order."""
+        for radar_id, code, site, us in pulses:
+            train = self._trains.get(radar_id)
+            if train is None or train.code != code or math.dist(ecef(*train.site, 0), ecef(*site, 0)) > MOVED_KM:
+                train = self._trains[radar_id] = PulseTrain(code, site)
+            train.add(us)
+        # The slow part, for one radar a time: it shares the interpreter with the decoder.
+        order = sorted(self._trains)
+        for i in range(len(order)):
+            radar_id = order[(self._studied + i) % len(order)]
+            train = self._trains[radar_id]
+            if train.study():
+                self._studied = (self._studied + i + 1) % len(order)
+                if train.locked:
+                    log.info("Radar %d: pulse sequence of %.3f ms in step", radar_id, train.cycle_us / 1000)
+                break
+
+    def path_lengths(self, event: dict, radar_id: int, reports, measured: set[float]) -> list[Path]:
+        """A Path for each reply of a burst that is not in measured and that exactly one known pulse explains."""
+        train, us = self._trains.get(radar_id), event.get("first_us")
+        if train is None or not train.locked or not us:
+            return []
+        out = []
+        for gap in (0.0, *event.get("gaps_us", ())):
+            us += gap
+            beam = beam_at(reports, us) if us not in measured else None
+            if beam is None:
+                continue
+            least = math.dist(ecef(beam.lat, beam.lon, 0.05), self._receiver_xyz)
+            left = train.expected(us - MAX_PATH_KM / C_KM_PER_US, us - least / C_KM_PER_US, us)
+            if len(left) == 1:
+                out.append(Path(us, radar_id, (us - left[0]) * C_KM_PER_US, beam.azimuth(us), 1))
+        return out
+
+    def status(self) -> dict:
+        trains = list(self._trains.values())
+        return {"known": sum(t.cycle_us is not None for t in trains), "in_step": sum(t.trusted() for t in trains)}

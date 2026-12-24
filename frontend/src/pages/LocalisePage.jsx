@@ -330,6 +330,7 @@ export default function LocalisePage({ onSelectIcao }) {
       <div className={styles.bar}>
         <p>
           <strong>{counts.placed} of {rows.length}</strong> aircraft without ADS-B located, using {status.radars} radars
+          {status.pulse_sequences?.in_step > 0 && `, ${status.pulse_sequences.in_step} with a known pulse pattern`}
         </p>
         <div className={styles.views} role="group" aria-label="View">
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
