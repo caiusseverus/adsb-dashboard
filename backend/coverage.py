@@ -19,7 +19,7 @@ from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
 
 # ── Coastline helpers ────────────────────────────────────────────────────────
 
-_COASTLINE_PATH = Path(__file__).parent / "data" / "coastline.json"
+_COASTLINE_PATH = config.static_data("coastline.json")
 _coastline_cache: list | None = None
 
 
@@ -63,7 +63,7 @@ def _coastline_body(receiver: tuple, range_nm: float) -> bytes:
 
 # ── Airport helpers ──────────────────────────────────────────────────────────
 
-_AIRPORTS_PATH = Path(__file__).parent / "data" / "airports.json"
+_AIRPORTS_PATH = config.static_data("airports.json")
 _airports_cache: list | None = None
 
 

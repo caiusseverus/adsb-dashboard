@@ -595,12 +595,6 @@ func (s *IIDState) ApplyRotation(model *RotationModel) {
 	s.refreshSyncQualityLocked("apply_rotation")
 	s.LastRotationModel = model
 	s.LastUpdated = rcclock.Now()
-	if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID {
-		slog.Info("radar dominant period", "iid", s.IID,
-			"family_period_s", model.DominantPeriodS, "reinforced_period_s", s.PeriodS,
-			"df_base_s", s.BasePeriodS, "family_status", model.Status,
-			"family_direct_aircraft", model.PrimaryDirectCount)
-	}
 }
 
 // SetBasePeriod stores the Python DF-alignment-derived period used by

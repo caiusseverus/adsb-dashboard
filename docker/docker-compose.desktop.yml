@@ -1,0 +1,26 @@
+# ADS-B Dashboard for Docker Desktop on macOS and Windows. There is nothing to edit.
+# Open http://localhost:8000 and answer the questions there.
+services:
+  adsb-dashboard:
+    image: caiusseverus/adsb-dashboard:${ADSB_VERSION:-latest}
+    # To build it from source instead:  build: .
+    restart: unless-stopped
+    stop_grace_period: 1m
+    # A receiver program on this computer has the address host.docker.internal.
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    environment:
+      # Optional answers to the questions of the first start, from a file .env next to this one.
+      - BEAST_HOST=${BEAST_HOST:-}
+      - BEAST_PORT=${BEAST_PORT:-}
+      - RECEIVER_LAT=${RECEIVER_LAT:-}
+      - RECEIVER_LON=${RECEIVER_LON:-}
+      - HOME_COUNTRY=${HOME_COUNTRY:-}
+      # Advanced: https://github.com/caiusseverus/adsb-dashboard/blob/main/docs/advanced-settings.md
+    volumes:
+      - adsb-data:/app/backend/data
+      - adsb-backups:/backups      # enter /backups as the backup folder in Settings
+
+volumes:
+  adsb-data:
+  adsb-backups:

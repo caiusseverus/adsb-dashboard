@@ -146,7 +146,6 @@ class RadarCoreClient:
         on_search_status: Optional[Callable[[dict], None]] = None,
         connect_timeout_s: float = 5.0,
         reconnect_delay_s: float = 2.0,
-        replay_capture_path: Optional[str] = None,
         radar_event_batch_max: int = _RADAR_EVENT_BATCH_MAX,
         radar_event_batch_wait_s: float = _RADAR_EVENT_BATCH_WAIT_S,
         frame_ready_output_enabled: Optional[bool] = None,
@@ -169,7 +168,6 @@ class RadarCoreClient:
         self._tagged_worker = False
         self._connect_timeout_s = connect_timeout_s
         self._reconnect_delay_s = reconnect_delay_s
-        self._replay_capture = _ReplayCaptureWriter(replay_capture_path) if replay_capture_path else None
         self._radar_event_batch_max = max(1, int(radar_event_batch_max))
         self._radar_event_batch_wait_s = max(0.0, float(radar_event_batch_wait_s))
         self._frame_ready_output_enabled = (
@@ -308,8 +306,6 @@ class RadarCoreClient:
         self._discard_stale_events()
         if outstanding := self._outstanding_events():
             log.warning("Shutdown: %d radar events still unaccounted for", outstanding)
-        if self._replay_capture is not None:
-            self._replay_capture.close()
 
     def send_radar_event(
         self,
@@ -462,8 +458,6 @@ class RadarCoreClient:
                 self._drop_connection(generation)
                 return False
             self._forget_control(key, item)
-            if self._replay_capture is not None:
-                self._replay_capture.record(item)
             with self._stats_lock:
                 if item[0] == "config_update":
                     self._events_sent += 1
@@ -515,8 +509,6 @@ class RadarCoreClient:
             try:
                 with self._send_lock:
                     P.write_frame(wfile, P.config_update("POSITION_RESET_V1", reset))
-                if self._replay_capture is not None:
-                    self._replay_capture.record(("config_update", "POSITION_RESET_V1", reset, time.monotonic()))
             except (OSError, ValueError):
                 with self._stats_lock:
                     self._position_updates_dropped += len(batch)
@@ -553,9 +545,6 @@ class RadarCoreClient:
         with self._stats_lock:
             self._position_updates_sent += len(ready)
             self._position_updates_dropped += len(batch) - len(ready)
-        if self._replay_capture is not None:
-            for item, _ in ready:
-                self._replay_capture.record(item)
         return len(ready)
 
     def is_connected(self) -> bool:
@@ -901,8 +890,6 @@ class RadarCoreClient:
                     t_write_start = time.perf_counter()
                     with self._send_lock:
                         P.write_frame(wfile, payload)
-                    if self._replay_capture is not None:
-                        self._replay_capture.record(send_item)
                     write_us = (time.perf_counter() - t_write_start) * 1_000_000.0
                     with self._stats_lock:
                         self._events_sent += len(batch_items)
@@ -1319,100 +1306,3 @@ class RadarCoreClient:
     def _has_pending_positions(self) -> bool:
         with self._pending_positions_lock:
             return bool(self._pending_positions or self._position_reset_revision)
-
-
-class _ReplayCaptureWriter:
-    def __init__(self, path: str):
-        self._path = Path(path)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._fp = self._path.open("a", encoding="utf-8")
-        self._lock = threading.Lock()
-        self._header_written = False
-
-    def close(self) -> None:
-        with self._lock:
-            if self._fp is not None:
-                self._fp.close()
-                self._fp = None
-
-    def record(self, item: tuple) -> None:
-        record = self._record_for_item(item)
-        if record is None:
-            return
-        with self._lock:
-            if self._fp is None:
-                return
-            if not self._header_written:
-                self._fp.write(json.dumps({
-                    "version": 1,
-                    "description": "Radar-core protocol replay capture",
-                    "start_unix_s": time.time(),
-                    "steps": [],
-                }) + "\n")
-                self._header_written = True
-            self._fp.write(json.dumps(record, separators=(",", ":")) + "\n")
-            self._fp.flush()
-
-    @staticmethod
-    def _record_for_item(item: tuple) -> dict | None:
-        kind = item[0]
-        now = time.time()
-        if kind == "position_update":
-            _, icao, lat, lon, alt_ft, ts, *meta = item
-            if lat is None:
-                return {
-                    "kind": "config_update", "at_unix_s": now,
-                    "key": "POSITION_WITHDRAW_V1", "value": {"c": icao, "r": meta[0]["r"]},
-                    "capture_source": "python_sender",
-                }
-            return {
-                "kind": "position_update",
-                "at_unix_s": now,
-                "icao": int(icao),
-                "lat": float(lat),
-                "lon": float(lon),
-                "alt_ft": alt_ft,
-                "ts": float(ts),
-                **({"provenance": meta[0]} if meta else {}),
-                "capture_source": "python_sender",
-            }
-        if kind == "config_update":
-            _, key, value, _enqueue_mono = item
-            return {
-                "kind": "config_update",
-                "at_unix_s": now,
-                "key": key,
-                "value": value,
-                "capture_source": "python_sender",
-            }
-        if kind == "radar_event":
-            _, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type, *clock = item
-            return {
-                "kind": "radar_event",
-                "at_unix_s": now,
-                "iid": int(iid),
-                "icao": int(icao),
-                "arrival_us": float(arrival_us),
-                "signal_dbfs": signal_dbfs,
-                **({"clock": clock[0]} if clock else {}),
-                "capture_source": "python_sender",
-            }
-        if kind == "radar_event_batch":
-            _, batch_items, batch_wait_ms = item
-            return {
-                "kind": "radar_event_batch",
-                "at_unix_s": now,
-                "batch_wait_ms": float(batch_wait_ms),
-                "events": [
-                    {
-                        "iid": int(iid),
-                        "icao": int(icao),
-                        "arrival_us": float(arrival_us),
-                        "signal_dbfs": signal_dbfs,
-                        **({"clock": clock[0]} if clock else {}),
-                    }
-                    for _kind, arrival_us, iid, icao, signal_dbfs, _enqueue_mono, _df_type, *clock in batch_items
-                ],
-                "capture_source": "python_sender",
-            }
-        return None

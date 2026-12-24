@@ -1,0 +1,40 @@
+name: Test
+
+on:
+  workflow_call:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v6
+      - run: make -C backend/native
+      - run: uv run --python 3.13 pytest tests -q
+        working-directory: backend
+  radar-core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: radar-core/go.mod, cache-dependency-path: radar-core/go.sum }
+      - run: go vet ./... && go test ./...
+        working-directory: radar-core
+  pages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm ci --ignore-scripts && npm run build && node --test 'src/**/*.test.js'
+        working-directory: frontend
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -e SC1091,SC2046,SC1003 install.sh install-docker.sh docker/*.sh docker/adsb-dashboard packaging/*.sh packaging/adsb-dashboard

@@ -67,6 +67,7 @@ class RadarCoreWorker:
         debug_logging: bool = False,
         env_debug_flag: bool = False,
         observation_socket: str = "",
+        debug_tools: bool = False,
         clock=time.monotonic,
     ) -> None:
         self._binary_path = binary_path
@@ -76,6 +77,7 @@ class RadarCoreWorker:
         self._debug_logging = bool(debug_logging)
         self._env_debug_flag = bool(env_debug_flag)
         self._observation_socket = observation_socket
+        self._debug_tools = debug_tools
 
         self._process: subprocess.Popen | None = None
         self._started_by_backend = False
@@ -334,6 +336,7 @@ class RadarCoreWorker:
 
         env = os.environ.copy()
         env["RADAR_CORE_DEBUG"] = "1" if self._env_debug_flag else "0"
+        env["DEBUG_TOOLS"] = "1" if self._debug_tools else "0"
         if self._observation_socket:
             env["LOCALISE_OBSERVATION_SOCKET"] = self._observation_socket
 

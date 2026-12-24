@@ -1,0 +1,10 @@
+[Unit]
+Description=Updates ADS-B Dashboard to the latest release
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/adsb-dashboard helper
+# Only finds something to do if the update was cut short.
+ExecStopPost=/usr/local/bin/adsb-dashboard recover
+TimeoutStartSec=2h
+PrivateTmp=true

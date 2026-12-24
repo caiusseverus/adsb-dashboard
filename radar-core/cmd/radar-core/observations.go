@@ -125,11 +125,7 @@ type observationStream struct {
 func newObservationStream() *observationStream {
 	var token [16]byte
 	rand.Read(token[:])
-	receiver := os.Getenv("LOCALISE_RECEIVER_ID")
-	if receiver == "" || len(receiver) > 64 {
-		receiver = "local"
-	}
-	return &observationStream{session: hex.EncodeToString(token[:]), receiver: receiver, epoch: 1, generation: 1, queue: make(chan queuedObservation, observationQueueSize)}
+	return &observationStream{session: hex.EncodeToString(token[:]), receiver: "local", epoch: 1, generation: 1, queue: make(chan queuedObservation, observationQueueSize)}
 }
 
 func (s *observationStream) reset(clock bool) {

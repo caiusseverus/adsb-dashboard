@@ -120,28 +120,19 @@ type SnapshotReq struct {
 type BurstFired struct {
 	Clock *ClockGeneration `codec:"cg,omitempty"`
 
-	MsgType            uint8    `codec:"t"`
-	IID                uint8    `codec:"i"`
-	ICAO               uint32   `codec:"c"`
-	CentroidUS         float64  `codec:"cu"`
-	SimpleCentroidUS   *float64 `codec:"cs,omitempty"`
-	WeightedCentroidUS *float64 `codec:"cw,omitempty"`
-	CentroidDeltaUS    *float64 `codec:"cd,omitempty"`
-	FirstReplyUS       *float64 `codec:"cf,omitempty"`
-	StrongestReplyUS   *float64 `codec:"ct,omitempty"`
-	MidStrongWindowUS  *float64 `codec:"cm,omitempty"`
-	LastReplyUS        *float64 `codec:"cl,omitempty"`
-	SpanUS             *float64 `codec:"cp,omitempty"`
-	PeakAmplitude      *float32 `codec:"pk,omitempty"`
-	NReplies           uint8    `codec:"n"`
-	SignalDBFS         *float32 `codec:"s"`
-	Lat                *float64 `codec:"la"`
-	Lon                *float64 `codec:"lo"`
-	BearingDeg         *float32 `codec:"br"`
-	RangeNM            *float32 `codec:"rn"`
-	PosAgeS            *float32 `codec:"pa"`
-	DominantFamily     bool     `codec:"df"`
-	FamilyEligibility  string   `codec:"fe"`
+	MsgType           uint8    `codec:"t"`
+	IID               uint8    `codec:"i"`
+	ICAO              uint32   `codec:"c"`
+	CentroidUS        float64  `codec:"cu"`
+	NReplies          uint8    `codec:"n"`
+	SignalDBFS        *float32 `codec:"s"`
+	Lat               *float64 `codec:"la"`
+	Lon               *float64 `codec:"lo"`
+	BearingDeg        *float32 `codec:"br"`
+	RangeNM           *float32 `codec:"rn"`
+	PosAgeS           *float32 `codec:"pa"`
+	DominantFamily    bool     `codec:"df"`
+	FamilyEligibility string   `codec:"fe"`
 	// Route is how the code's radar lanes took the burst (stage 4b-1 of
 	// retiring the code-level sync): "sorted" (pulse pattern), "sole" (the
 	// code's only lane), "gated" (one usable lane's beam), "seeded" (every lane

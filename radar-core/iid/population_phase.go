@@ -1,7 +1,6 @@
 package iid
 
 import (
-	"log/slog"
 	"math"
 
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
@@ -116,20 +115,11 @@ func (s *SyncState) observePopulationPhase(epochUS float64, icao uint32, bearing
 		freshWindow := elapsed <= 3*windowUS
 		passed := freshWindow && hasFit && matches >= populationPhaseMinAircraft &&
 			matches*4 >= len(p.later)*3 && math.Abs(signedError) <= 4*float64(matches)
-		outcome := "inconclusive"
 		if passed {
 			drift := signedError / float64(matches) / (windowUS / 1e6)
 			p.verify(now, p.epochUS, center, drift, elapsed/1e6, false)
-			outcome = "verified"
 		} else if freshWindow && p.active(s.verifiedPeriodS, now) && p.laterContradictsVerified(sweepUS) {
 			p.verifiedAtS = 0
-			outcome = "verified_phase_contradicted"
-		}
-		if syncTraceIIDError == nil && uint8(syncTraceIID) == s.IID {
-			slog.Info("radar fixed-rate phase verification", "iid", s.IID, "period_s", p.periodS,
-				"trained_aircraft", len(p.training), "held_out_aircraft", len(p.later),
-				"held_out_inliers", matches, "passed", passed, "outcome", outcome,
-				"phase_usable", p.active(s.verifiedPeriodS, now))
 		}
 		clear(p.training)
 		clear(p.later)
