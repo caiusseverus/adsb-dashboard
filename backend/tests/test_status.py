@@ -13,13 +13,8 @@ def debug_tools(monkeypatch):
 
 
 def test_status_exposes_radar_flags(monkeypatch):
-    monkeypatch.setattr(status._config, "RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED", False)
-    monkeypatch.setattr(status._config, "RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
-    monkeypatch.setattr(status._config, "RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
     monkeypatch.setattr(status._config, "RADAR_CORE_ENABLED", True)
     monkeypatch.setattr(status._config, "RADAR_CORE_MANAGED", True)
-    monkeypatch.setattr(status._config, "RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED", False)
-    monkeypatch.setattr(status._config, "RADAR_CORE_PROFILE_METRICS_ENABLED", False)
 
     status.register_runtime_stats(
         lambda: {
@@ -39,15 +34,10 @@ def test_status_exposes_radar_flags(monkeypatch):
     payload = asyncio.run(status.get_status())
     cfg = payload["config"]
 
-    assert cfg["runtime_git_sha"] == status.RUNTIME_GIT_SHA
-    assert cfg["RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED"] is False
-    assert cfg["RADAR_SYNC_RESIDUAL_REPLAY_ENABLED"] is False
-    assert cfg["RADAR_SYNC_EVENT_HISTORY_ENABLED"] is False
+    assert cfg["version"] == status.version.VERSION
     assert cfg["RADAR_CORE_ENABLED"] is True
     assert cfg["RADAR_CORE_MANAGED"] is True
     assert cfg["radar_core_frame_owner"] == "go"
-    assert cfg["RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED"] is False
-    assert cfg["RADAR_CORE_PROFILE_METRICS_ENABLED"] is False
 
 
 def test_status_reports_radar_core_runtime_health(monkeypatch):
@@ -85,7 +75,7 @@ def test_status_payload_backward_compatible_keys_present():
     assert "config" in payload
     assert "radar_core" in payload
     assert "in_memory_state" in payload
-    assert "runtime_git_sha" in payload["config"]
+    assert "commit" in payload["config"]
     assert "radar_core_enabled" in payload["config"]
 
 

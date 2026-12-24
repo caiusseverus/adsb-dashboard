@@ -9,7 +9,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import logging
-from config import _parse_mlat_servers, radar_core_frame_ready_output_enabled
+from config import _parse_mlat_servers
 
 
 DEFAULT_HOST = "myreceiver"
@@ -74,21 +74,3 @@ class TestParseMlatServers:
     def test_explicit_host_with_ip_address(self):
         result = _parse_mlat_servers("Local@192.168.1.10:30158", DEFAULT_HOST)
         assert result == [("Local", "192.168.1.10", 30158)]
-
-
-def test_frame_ready_output_requires_explicit_diagnostics():
-    def enabled(**overrides):
-        values = {
-            "radar_diagnostics": False,
-            "deep_diagnostics": False,
-            "event_history": False,
-            "residual_replay": False,
-        }
-        values.update(overrides)
-        return radar_core_frame_ready_output_enabled(**values)
-
-    assert enabled() is False
-    assert enabled(radar_diagnostics=True) is True
-    assert enabled(deep_diagnostics=True) is True
-    assert enabled(event_history=True) is True
-    assert enabled(residual_replay=True) is True

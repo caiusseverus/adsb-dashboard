@@ -10,9 +10,7 @@ Endpoints:
 """
 
 import asyncio
-import pathlib
 import shutil
-import subprocess
 import time
 from collections.abc import Callable
 from fastapi import APIRouter
@@ -22,32 +20,15 @@ import config as _config
 import health
 import hires_buffer
 import memory_policy
+import settings_store
 import terrain
+import version
 from db import COVERAGE_RETENTION_DAYS, RECEIVER_MINUTES_RETENTION_DAYS, fault_reason, stats_db
 from radar.fit_comparison import WHOLE_DAYS as RADAR_FIT_DAYS
 
 # Callable registered by main.py at startup to avoid a circular import.
 _runtime_stats_fn: Callable[[], dict] | None = None
 _health_fn: Callable[[], dict] | None = None
-
-
-def _runtime_git_sha() -> str | None:
-    try:
-        return (
-            subprocess.check_output(
-                ["git", "rev-parse", "--short=8", "HEAD"],
-                cwd=pathlib.Path(__file__).resolve().parent.parent,
-                text=True,
-                stderr=subprocess.DEVNULL,
-            )
-            .strip()
-            or None
-        )
-    except Exception:
-        return None
-
-
-RUNTIME_GIT_SHA = _runtime_git_sha()
 
 
 def register_runtime_stats(fn: Callable[[], dict]) -> None:
@@ -125,13 +106,8 @@ async def _internals(runtime: dict) -> dict:
     )
     return {
         "config": {
-            "RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED": _config.RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED,
-            "RADAR_SYNC_RESIDUAL_REPLAY_ENABLED": _config.RADAR_SYNC_RESIDUAL_REPLAY_ENABLED,
-            "RADAR_SYNC_EVENT_HISTORY_ENABLED": _config.RADAR_SYNC_EVENT_HISTORY_ENABLED,
             "RADAR_CORE_ENABLED": _config.RADAR_CORE_ENABLED,
             "RADAR_CORE_MANAGED": _config.RADAR_CORE_MANAGED,
-            "RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED": _config.RADAR_CORE_TRANSPORT_DEEP_METRICS_ENABLED,
-            "RADAR_CORE_PROFILE_METRICS_ENABLED": _config.RADAR_CORE_PROFILE_METRICS_ENABLED,
             "native_decoder_error":        aircraft_state._NATIVE_DECODE_ERROR,
             "radar_core_enabled":          _config.RADAR_CORE_ENABLED,
             "radar_core_frame_owner":      "go",
@@ -183,11 +159,16 @@ async def get_status() -> dict:
     """Fast — what the pages need. No table scans. The internals are added with DEBUG_TOOLS."""
     notifications = await asyncio.to_thread(stats_db.query_status_notifications)
     localise = await asyncio.to_thread(stats_db.get_localise_enabled)
+    setup_needed = await asyncio.to_thread(settings_store.setup_needed, stats_db)
     runtime = await asyncio.to_thread(_runtime_stats_fn) if _runtime_stats_fn else {}
     radar_core = runtime.get("radar_core", {})
     payload = {
         "config": {
-            "runtime_git_sha":            RUNTIME_GIT_SHA,
+            "version":                    version.VERSION,
+            "release":                    version.IS_RELEASE,
+            "commit":                     version.BUILD["commit"],
+            "built":                      version.BUILD["built"],
+            "setup_needed":               setup_needed,
             "minute_stats_retention_days": _config.MINUTE_STATS_RETENTION_DAYS,
             "daily_aircraft_seen_retention_days": _config.DAILY_AIRCRAFT_SEEN_RETENTION_DAYS,
             "receiver_minutes_retention_days": RECEIVER_MINUTES_RETENTION_DAYS,

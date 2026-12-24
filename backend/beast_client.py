@@ -45,7 +45,8 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
 
 class BeastClient:
     def __init__(self, host: str, port: int, on_message: Callable[[dict], None] | None = None,
-                 name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None):
+                 name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None,
+                 connections: int = 0):
         if (on_message is None) == (on_batch is None):
             raise ValueError("Supply exactly one Beast message or batch handler")
         self._on_batch = on_batch
@@ -55,7 +56,8 @@ class BeastClient:
         self._on_message = on_message
         self._buf = bytearray()
         self._running = False
-        self.connections = 0
+        # A client that replaces another goes on counting, as the count tells streams apart.
+        self.connections = connections
         self.connected = False
         self._sequence = 0
         self._native_parser = None

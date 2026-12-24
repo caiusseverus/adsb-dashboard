@@ -52,11 +52,11 @@ class PositionQualityChecker:
 
         if payload is None:
             try:
-                with urllib.request.urlopen(config.READSB_AIRCRAFT_JSON_URL, timeout=1.5) as resp:
+                with urllib.request.urlopen(config.aircraft_json_url(), timeout=1.5) as resp:
                     payload = resp.read()
-                    src = config.READSB_AIRCRAFT_JSON_URL
+                    src = config.aircraft_json_url()
             except Exception as exc:
-                self._error = f"{config.READSB_AIRCRAFT_JSON_URL}: {getattr(exc, 'reason', None) or exc}"
+                self._error = f"{config.aircraft_json_url()}: {getattr(exc, 'reason', None) or exc}"
                 return None
 
         try:

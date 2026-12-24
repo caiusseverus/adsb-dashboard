@@ -152,30 +152,6 @@ def test_radar_core_client_batch_matches_equivalent_single_burst_callbacks():
     assert single_client.stats()["burst_fired_single_received"] == 2
 
 
-def test_replay_capture_records_protocol_batch(tmp_path):
-    capture_path = tmp_path / "replay.ndjson"
-    client = RadarCoreClient("/tmp/unused-radar-core.sock", replay_capture_path=str(capture_path))
-    assert client._replay_capture is not None
-    client._replay_capture.record((
-        "radar_event_batch",
-        [
-            ("radar_event", 100.0, 7, 0xAAAAAA, -18.5, 1.0, "df11"),
-            ("radar_event", 104.0, 7, 0xBBBBBB, None, 1.1, "df11"),
-        ],
-        3.5,
-    ))
-    client.stop()
-
-    lines = capture_path.read_text(encoding="utf-8").strip().splitlines()
-    header = json.loads(lines[0])
-    record = json.loads(lines[1])
-    assert header["version"] == 1
-    assert record["kind"] == "radar_event_batch"
-    assert record["events"][0]["iid"] == 7
-    assert record["events"][0]["icao"] == 0xAAAAAA
-    assert record["events"][1]["signal_dbfs"] is None
-
-
 def test_radar_core_client_encodes_position_update_with_nullable_altitude():
     payload = RadarCoreClient._encode_item((
         "position_update",

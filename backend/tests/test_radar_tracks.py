@@ -1596,16 +1596,13 @@ def test_a_merge_keeps_the_kept_radars_place(db):  # noqa: F811
     assert track.place == (49.37, 1.18)
 
 
-def test_place_method_setting(db, monkeypatch):  # noqa: F811
+def test_a_radar_is_placed_by_all_its_fits(db, monkeypatch):  # noqa: F811
     import main
 
     tracks, track = _saved_radar(db)
     monkeypatch.setattr(main, "radar_tracks", tracks)
     monkeypatch.setattr(main, "stats_db", db)
-    monkeypatch.setattr(main.config, "RADAR_PLACE_METHOD", "recent_fits")
-    main._refresh_radar_places()
     assert track.centre is None
-    monkeypatch.setattr(main.config, "RADAR_PLACE_METHOD", "all_fits")
     main._refresh_radar_places()
     assert track.centre == pytest.approx(WEST[1:], abs=1e-6)
 

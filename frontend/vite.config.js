@@ -18,6 +18,8 @@ const compressAssets = {
 }
 
 export default defineConfig({
+  // The release build names its version; otherwise the page has none of its own.
+  define: { __APP_VERSION__: JSON.stringify(process.env.ADSB_VERSION ?? '') },
   plugins: [react(), compressAssets],
   server: {
     proxy: {
