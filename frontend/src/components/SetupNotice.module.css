@@ -8,7 +8,6 @@
   flex-shrink: 0;
 }
 .notice span { color: var(--text-muted); }
-.notice code { color: var(--text-soft); overflow-wrap: anywhere; }
 .page {
   max-width: 40rem;
   margin: 2rem auto;
