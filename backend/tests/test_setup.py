@@ -67,8 +67,10 @@ async def _probe(send, close=False):
         if close:
             writer.close()
     server = await asyncio.start_server(answer, "127.0.0.1", 0)
-    async with server:
+    try:
         return await receiver_probe.test("127.0.0.1", server.sockets[0].getsockname()[1], 0.4)
+    finally:
+        server.close()  # "async with" would wait for the open connection, on Python 3.12 without end
 
 
 def test_the_connection_test_tells_the_cases_apart():
