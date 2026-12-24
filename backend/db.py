@@ -4356,11 +4356,22 @@ class StatsDB:
 
     def update_visit_route(self, visit_id: int, origin_icao: str | None,
                            dest_icao: str | None) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE visits SET origin_icao=?, dest_icao=? WHERE id=?",
-                (origin_icao, dest_icao, visit_id),
-            )
+        def _write() -> None:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE visits SET origin_icao=?, dest_icao=? WHERE id=?",
+                    (origin_icao, dest_icao, visit_id),
+                )
+
+        self._run_with_lock_retry("update_visit_route", _write)
+
+    def visits_without_route(self, since_ts: int) -> list[tuple[int, str]]:
+        """(id, callsign) of visits begun since then that have no route, newest first."""
+        return [tuple(r) for r in self._connect().execute("""
+            SELECT id, callsign FROM visits
+            WHERE start_ts >= ? AND callsign IS NOT NULL
+              AND origin_icao IS NULL AND dest_icao IS NULL ORDER BY id DESC
+        """, (since_ts,))]
 
     def merge_short_visits(self, max_gap_secs: int = 600) -> int:
         """Merge adjacent visits for the same ICAO that were likely split by a backend

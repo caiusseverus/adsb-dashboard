@@ -1,6 +1,6 @@
 """
 History API router — serves aggregated historical stats from SQLite.
-All DB calls are dispatched via asyncio.to_thread() to avoid blocking the event loop.
+All DB calls are dispatched via page_queries.run() to avoid blocking the event loop.
 """
 
 import asyncio
@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from db import StatsDB, stats_db
 import enrichment
+import page_queries
 from receiver_insights import router as insights_router
 from receiver_raster import router as raster_router
 
@@ -45,13 +46,13 @@ async def live_rates(
 ) -> list[dict]:
     if minutes not in (15, 60, 360, 1440):
         raise HTTPException(422, "Choose 15, 60, 360 or 1440 minutes")
-    return await asyncio.to_thread(stats_db.query_live_rates, end_minute, minutes)
+    return await page_queries.run(stats_db.query_live_rates, end_minute, minutes)
 
 
 @router.get("/profile")
 async def traffic_profile(day: date) -> list[dict]:
     start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp())
-    return await asyncio.to_thread(stats_db.query_traffic_profile, start)
+    return await page_queries.run(stats_db.query_traffic_profile, start)
 
 
 @router.get("/heatmap")
@@ -65,7 +66,7 @@ async def heatmap(
     if bucket not in _VALID_BUCKETS:
         raise HTTPException(400, f"Invalid bucket. Valid: {sorted(_VALID_BUCKETS)}")
     col = _HEATMAP_METRICS[metric]
-    return await asyncio.to_thread(stats_db.query_heatmap, col, days, bucket)
+    return await page_queries.run(stats_db.query_heatmap, col, days, bucket)
 
 
 @router.get("/heatmap/group")
@@ -79,7 +80,7 @@ async def heatmap_group(
         raise HTTPException(400, f"Invalid bucket. Valid: {sorted(_VALID_BUCKETS)}")
     type_codes = [t.strip().upper() for t in types.split(',') if t.strip()] if types else None
     cat_prefix = category.strip().upper() if category else None
-    return await asyncio.to_thread(
+    return await page_queries.run(
         stats_db.query_heatmap_group, type_codes, cat_prefix, days, bucket
     )
 
@@ -92,7 +93,7 @@ async def heatmap_type(
 ) -> list[dict]:
     if bucket not in _VALID_BUCKETS:
         raise HTTPException(400, f"Invalid bucket. Valid: {sorted(_VALID_BUCKETS)}")
-    return await asyncio.to_thread(
+    return await page_queries.run(
         stats_db.query_heatmap_type, type_code.upper(), days, bucket
     )
 
@@ -105,7 +106,7 @@ async def heatmap_operator(
 ) -> list[dict]:
     if bucket not in _VALID_BUCKETS:
         raise HTTPException(400, f"Invalid bucket. Valid: {sorted(_VALID_BUCKETS)}")
-    return await asyncio.to_thread(
+    return await page_queries.run(
         stats_db.query_heatmap_operator, operator, days, bucket
     )
 
@@ -118,19 +119,19 @@ async def calendar(
     if metric not in _CALENDAR_METRICS:
         raise HTTPException(400, f"Unknown metric. Valid: {sorted(_CALENDAR_METRICS)}")
     col = _CALENDAR_METRICS[metric]
-    return await asyncio.to_thread(stats_db.query_calendar, col, months)
+    return await page_queries.run(stats_db.query_calendar, col, months)
 
 
 @router.get("/trend")
 async def trend(
     days: int = Query(90, ge=7, le=365),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_trend, days)
+    return await page_queries.run(stats_db.query_trend, days)
 
 
 @router.get("/heatmap/options")
 async def heatmap_options() -> dict:
-    return await asyncio.to_thread(stats_db.heatmap_options)
+    return await page_queries.run(stats_db.heatmap_options)
 
 
 @router.get("/heatmap/df")
@@ -141,28 +142,28 @@ async def heatmap_df(
 ) -> list[dict]:
     if bucket not in _VALID_BUCKETS:
         raise HTTPException(400, f"Invalid bucket. Valid: {sorted(_VALID_BUCKETS)}")
-    return await asyncio.to_thread(stats_db.query_heatmap_df, df, days, bucket)
+    return await page_queries.run(stats_db.query_heatmap_df, df, days, bucket)
 
 
 @router.get("/calendar/new_aircraft")
 async def calendar_new_aircraft(
     months: int = Query(12, ge=1, le=24),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_new_aircraft_per_day, months)
+    return await page_queries.run(stats_db.query_new_aircraft_per_day, months)
 
 
 @router.get("/calendar/military_aircraft")
 async def calendar_military_aircraft(
     months: int = Query(12, ge=1, le=24),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_military_aircraft_per_day, months)
+    return await page_queries.run(stats_db.query_military_aircraft_per_day, months)
 
 
 @router.get("/calendar/notable_sightings")
 async def calendar_notable_sightings(
     months: int = Query(12, ge=1, le=24),
 ) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_notable_sightings_per_day, months)
+    return await page_queries.run(stats_db.query_notable_sightings_per_day, months)
 
 
 @router.get("/calendar/group")
@@ -173,50 +174,50 @@ async def calendar_group(
 ) -> list[dict]:
     type_codes = [t.strip().upper() for t in types.split(',') if t.strip()] if types else None
     cat_prefix = category.strip().upper() if category else None
-    return await asyncio.to_thread(
+    return await page_queries.run(
         stats_db.query_calendar_group, months, type_codes, cat_prefix
     )
 
 
 @router.get("/receiver/scatter")
 async def receiver_scatter(days: int = Query(7, ge=1, le=30)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_receiver_scatter, days)
+    return await page_queries.run(stats_db.query_receiver_scatter, days)
 
 
 @router.get("/receiver/signal")
 async def receiver_signal(days: int = Query(14, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_signal_percentiles, days)
+    return await page_queries.run(stats_db.query_signal_percentiles, days)
 
 
 @router.get("/receiver/df")
 async def receiver_df(days: int = Query(30, ge=1, le=90)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_df_breakdown, days)
+    return await page_queries.run(stats_db.query_df_breakdown, days)
 
 
 @router.get("/receiver/baseline")
 async def receiver_baseline() -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_receiver_baseline)
+    return await page_queries.run(stats_db.query_receiver_baseline)
 
 
 @router.get("/receiver/distributions")
 async def receiver_distributions(response: Response) -> dict:
     response.headers["Cache-Control"] = "private, max-age=15"
-    return await asyncio.to_thread(stats_db.query_distributions)
+    return await page_queries.run(stats_db.query_distributions)
 
 
 @router.get("/receiver/unique_aircraft")
 async def receiver_unique_aircraft(days: int = Query(90, ge=7, le=365)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_unique_aircraft_per_day, days)
+    return await page_queries.run(stats_db.query_unique_aircraft_per_day, days)
 
 
 @router.get("/receiver/completeness")
 async def receiver_completeness(days: int = Query(90, ge=7, le=365)) -> list[dict]:
-    return await asyncio.to_thread(stats_db.query_completeness, days)
+    return await page_queries.run(stats_db.query_completeness, days)
 
 
 @router.get("/receiver/position_decode_rate")
 async def receiver_position_decode_rate(response: Response, days: int = Query(30, ge=7, le=365)) -> list[dict]:
-    rows, warming = await asyncio.to_thread(stats_db.query_position_decode_rate, days, include_warming=True)
+    rows, warming = await page_queries.run(stats_db.query_position_decode_rate, days, include_warming=True)
     if warming:
         response.headers["X-History-Warming"] = "true"
     return rows
@@ -224,23 +225,23 @@ async def receiver_position_decode_rate(response: Response, days: int = Query(30
 
 @router.get("/alt_heatmap")
 async def alt_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await asyncio.to_thread(stats_db.query_alt_heatmap, hours)
+    return await page_queries.run(stats_db.query_alt_heatmap, hours)
 
 
 @router.get("/range_heatmap")
 async def range_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await asyncio.to_thread(stats_db.query_range_heatmap, hours)
+    return await page_queries.run(stats_db.query_range_heatmap, hours)
 
 
 @router.get("/signal_heatmap")
 async def signal_heatmap(hours: int = Query(24, ge=1, le=168)) -> dict:
-    return await asyncio.to_thread(stats_db.query_signal_heatmap, hours)
+    return await page_queries.run(stats_db.query_signal_heatmap, hours)
 
 
 @router.get("/skyview")
 async def skyview_history(hours: int = Query(24, ge=1, le=168)) -> dict:
     """Azimuth × elevation heatmap from coverage_samples for Sky View history mode."""
-    return await asyncio.to_thread(stats_db.query_skyview_history, hours)
+    return await page_queries.run(stats_db.query_skyview_history, hours)
 
 
 @router.get("/skyview/points")
@@ -250,12 +251,12 @@ async def skyview_history_points(hours: int = Query(24, ge=1, le=168)) -> dict:
     Returns points as [bearing_deg, range_nm, altitude_ft, signal_dbfs] for the
     last N hours. Downsampled to at most 20,000 points to keep payload manageable.
     """
-    return await asyncio.to_thread(stats_db.query_skyview_points, hours)
+    return await page_queries.run(stats_db.query_skyview_points, hours)
 
 
 @router.get("/notable/options")
 async def notable_options() -> dict:
-    return await asyncio.to_thread(stats_db.query_notable_options)
+    return await page_queries.run(stats_db.query_notable_options)
 
 
 @router.get("/notable/visits")
@@ -264,7 +265,7 @@ async def notable_visits(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> dict:
-    return await asyncio.to_thread(stats_db.query_notable_visits, icao, limit, offset)
+    return await page_queries.run(stats_db.query_notable_visits, icao, limit, offset)
 
 
 @router.get("/notable")
@@ -292,7 +293,7 @@ async def notable(
         raise HTTPException(400, "Invalid sort column")
     if sort_dir not in ("asc", "desc"):
         sort_dir = "desc"
-    rows, total = await asyncio.to_thread(
+    rows, total = await page_queries.run(
         stats_db.query_notable, flag, -1 if export else limit, 0 if export else offset,
         days, type_code, sort_col, sort_dir, search=search, military=military,
         operator=operator, country=country, type_category=type_category,
