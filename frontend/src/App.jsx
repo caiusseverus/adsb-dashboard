@@ -333,7 +333,7 @@ export default function App() {
         {tab === 'radar' && <RadarPage debugMode={!!debugMode} />}
         {tab === 'localise' && <LocalisePage onSelectIcao={handleSelectIcao} />}
         {tab === 'status' && <StatusPage />}
-        {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} />}
+        {tab === 'settings' && <SettingsPage onLocalise={setLocaliseOn} onReceiver={setReceiverPos} />}
       </Suspense>}
       </ErrorBoundary>
 

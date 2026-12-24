@@ -267,7 +267,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
       )}
       {notice && <div className={styles.error} role="status">{notice}</div>}
       {radars == null && !failed && <div className={pageStyles.empty}>Loading…</div>}
-      {radars && radars.length === 0 && <div className={pageStyles.empty}>No radars located yet. The first usually take an hour or two of traffic.</div>}
+      {radars && radars.length === 0 && <div className={pageStyles.empty}>No radars located yet. How long this takes depends on traffic: busy areas are quicker.</div>}
       {radars && (radars.length > 0 || receiver) && (
         <>
           <div className={styles.mapControls}>

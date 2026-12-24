@@ -255,8 +255,8 @@ RADAR_SYNC_DEEP_DIAGNOSTICS_ENABLED: bool = _bool("RADAR_SYNC_DEEP_DIAGNOSTICS_E
 RADAR_SYNC_RESIDUAL_REPLAY_ENABLED: bool = _bool("RADAR_SYNC_RESIDUAL_REPLAY_ENABLED", False)
 RADAR_SYNC_EVENT_HISTORY_ENABLED: bool = _bool("RADAR_SYNC_EVENT_HISTORY_ENABLED", False)
 
-# The worker's observations for aircraft location. Its switch is in Settings; until that is used,
-# setting this turns it on. Left empty, the socket goes beside the worker's own (below).
+# The worker's observations for aircraft location, whose switch is in Settings.
+# Left empty, the socket goes beside the worker's own (below).
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.

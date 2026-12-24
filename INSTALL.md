@@ -190,7 +190,7 @@ Common causes: a missing or malformed `.env` file; a Python dependency that fail
 
 ### The polar chart / range statistics are missing
 
-**Cause:** `RECEIVER_LAT` and `RECEIVER_LON` are not set (or are commented out) in your `.env`.
+**Cause:** the receiver location is not set. Enter it in the dashboard under Settings, or set `RECEIVER_LAT` and `RECEIVER_LON` in your `.env`. The one saved in Settings is used if both are set.
 
 These two values are optional but strongly recommended — without them the dashboard cannot calculate range and bearing, so the polar coverage chart, range percentiles, and azimuth/elevation scatter plot are all unavailable.
 

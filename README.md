@@ -53,7 +53,7 @@ Settings are in `backend/.env` (copy from `backend/.env.example`). With Docker, 
 |---|---|---|
 | `BEAST_HOST` | `localhost` | Hostname/IP of your receiver |
 | `BEAST_PORT` | `30005` | Beast TCP port |
-| `RECEIVER_LAT` | — | Receiver latitude (enables range/bearing/polar chart) |
+| `RECEIVER_LAT` | — | Receiver latitude (enables range/bearing/polar chart). A location saved in Settings is used instead |
 | `RECEIVER_LON` | — | Receiver longitude |
 | `HOME_COUNTRY` | — | Your country in English, e.g. `United Kingdom`. Tells home and foreign military aircraft apart |
 | `AIRCRAFT_TIMEOUT` | `60` | Seconds before removing an aircraft from the live table |
