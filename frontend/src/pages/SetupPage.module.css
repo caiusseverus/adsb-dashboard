@@ -1,0 +1,5 @@
+.page { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem; }
+.page h1 { font-size: 1.3rem; color: var(--text); margin-bottom: 1rem; }
+.page fieldset { padding: 1rem 1.25rem; margin-bottom: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
+.page legend { padding: 0 0.4rem; font-weight: 600; }
+.page p { margin-bottom: 0.75rem; font-size: 0.82rem; color: var(--text-muted); }
