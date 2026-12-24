@@ -1544,6 +1544,8 @@ class Aircraft:
     _field_receiver_refs: dict[str, _TimingRef] = field(default_factory=dict, repr=False)
     _event_reports: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
     _readsb_squawk_epoch: int | None = field(default=None, init=False, repr=False)
+    # A changed code heard once: (code, wall time, source, receiver time). See EventState.squawk.
+    _held_squawk: tuple | None = field(default=None, init=False, repr=False)
 
     def _observe_field(self, name: str, ts: float, timing_ref: _TimingRef | None = None) -> bool:
         if timing_ref is not None:

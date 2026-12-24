@@ -23,7 +23,7 @@ import health
 import hires_buffer
 import memory_policy
 import terrain
-from db import COVERAGE_RETENTION_DAYS, RECEIVER_MINUTES_RETENTION_DAYS, stats_db
+from db import COVERAGE_RETENTION_DAYS, RECEIVER_MINUTES_RETENTION_DAYS, fault_reason, stats_db
 from radar.fit_comparison import WHOLE_DAYS as RADAR_FIT_DAYS
 
 # Callable registered by main.py at startup to avoid a circular import.
@@ -83,14 +83,6 @@ def _host() -> dict:
     }
 
 
-_DB_FAULTS = (
-    ("full", "the disk is full"),
-    ("locked", "the database is busy"),
-    ("readonly", "the database cannot be written to"),
-    ("read-only", "the database cannot be written to"),
-    ("malformed", "the database is damaged"),
-    ("i/o", "the disk gave an error"),
-)
 _WRITER_LATE_S = 180  # it works every 60 s
 
 
@@ -115,8 +107,7 @@ def _recording(writer: dict, now: float) -> dict:
         state = "ok" if writer.get("last_cycle_ts") else "starting"
     reason = None
     if state in ("failing", "partial") and writer.get("last_error_step") in failing:
-        error = (writer.get("last_error") or "").lower()
-        reason = next((text for sign, text in _DB_FAULTS if sign in error), "the database gave an error")
+        reason = fault_reason(writer.get("last_error"))
     return {"state": state, "reason": reason,
             "saved_s_ago": None if saved is None else round(max(0, now - saved), 1)}
 

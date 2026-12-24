@@ -47,13 +47,8 @@
   padding: 1rem;
 }
 .health { padding: .8rem 1rem; }
-.health summary { gap: .5rem 1.3rem; }
-.health summary strong { color: var(--text); margin-left: .25rem; }
-.link { margin-left: auto; color: var(--accent); }
-.link::after { content: ' +'; }
-.health[open] .link::after { content: ' −'; }
-.good, .health .good { color: #70d996; }
-.warning, .health .warning, .error { color: #ff918c; }
+.good { color: #70d996; }
+.page .fault { margin: 0; padding: .7rem 1rem; color: #ff918c; font-size: .85rem; border: 1px solid #a05e3d; border-radius: 9px; }
 .active { border-color: #a05e3d; background: #251e1e; gap: 1rem; }
 .active small { margin-left: .45rem; }
 .active strong { color: #ffab83; }
