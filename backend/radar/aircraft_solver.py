@@ -105,8 +105,10 @@ class Fix:
     major_deg: float | None = None
     range_radars: int = 0
     bearing_radars: int = 0
+    reply_radars: int = 0          # of these, those known by the times of individual replies alone
+    tracked: bool = False          # a combined fit that used an earlier place
     evidence: list[dict] = field(default_factory=list)
-    basis: str = "measured"        # or followed, with an earlier place, or carried on from one
+    basis: str = "measured"        # or followed, with an earlier place, or carried on from one; clusters, combined
     carried_s: float | None = None
     spread: np.ndarray | None = field(default=None, repr=False, compare=False)  # covariance of east, north km and km/s
 

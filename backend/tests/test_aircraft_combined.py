@@ -1,0 +1,256 @@
+"""Places from everything known at once, for made-up radars and an aircraft they ask."""
+import math
+
+import numpy as np
+import pytest
+
+from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, ReplyClusters, each_radar, one_per_radar
+from radar.aircraft_combined import CLEAR_LEAD, LEAD, CombinedFit
+from radar.aircraft_ranging import Path, azimuth, ecef
+from radar.aircraft_solver import KM_PER_DEG, Bearing, Earlier, Hint, Radar
+from radar.localise_observations import Beam
+
+RX = (51.5, 0.2)
+START, UNTIL = 1e9, 1e9 + 30e6
+#        place, seconds per turn
+RADARS = [((52.4, 0.6), 4.0), ((51.0, -1.5), 5.02), ((50.6, 2.4), 6.01), ((52.1, -0.4), 4.51), ((51.2, 1.4), 7.98),
+          ((53.0, -0.9), 5.51)]
+PLACE, HEIGHT = (51.9, -0.6), 3.0
+
+
+def beams(radars=RADARS, turned=lambda i: 0.0):
+    return {i: [Beam(UNTIL, i, i, *place, True, period, START - 7e6 * i, 40.0 * i + turned(i), 0.3, 3.0)]
+            for i, (place, period) in enumerate(radars, 1)}
+
+
+def passes(place, start=START, until=UNTIL, asking=None, radars=RADARS, motion=(0.0, 0.0)):
+    """When each radar's beam is on the aircraft: a pair of replies each time."""
+    out = []
+    for i, (b,) in beams(radars).items():
+        if asking and i not in asking:
+            continue
+        us = start
+        while us < until:
+            s = (us - (START + UNTIL) / 2) / 1e6
+            at = place[0] + motion[0] * s, place[1] + motion[1] * s
+            to_go = (float(azimuth(b.lat, b.lon, *at)) - LATE_DEG - b.azimuth(us)) % 360
+            us += to_go / 360 * b.period_s * 1e6
+            if us < until:
+                out += [us - 4e3, us + 4e3]
+            us += 0.5 * b.period_s * 1e6
+    return sorted(out)
+
+
+class Heard:
+    """Replies, and the fit that looks for who sent them."""
+
+    def __init__(self, times, icao=1):
+        self.replies, self.fit = ReplyClusters(), CombinedFit(RX)
+        self.replies.add([(us, icao) for us in times])
+
+    def place(self, icao, until, beams, height, *measured):
+        times = self.replies.between(icao, until - 30e6, until)
+        return self.fit.place(icao, until, height, times, one_per_radar(beams, until), *measured)
+
+
+def heard(times, icao=1):
+    return Heard(times, icao)
+
+
+def km(fix, place):
+    return math.dist(ecef(fix.lat, fix.lon, 0), ecef(*place, 0))
+
+
+def test_an_aircraft_is_found_by_when_it_answers():
+    fix = heard(passes(PLACE)).place(1, UNTIL, beams(), HEIGHT)
+    assert km(fix, PLACE) < 1 and fix.grade == "rough" and fix.basis == "clusters"
+    assert fix.bearing_radars == len(RADARS) and fix.range_radars == 0
+    assert fix.reply_radars == len(RADARS) and not fix.tracked
+    assert fix.us == UNTIL and km(fix, PLACE) < fix.error_km
+    assert {e["radar_id"] for e in fix.evidence} == set(range(1, 7))
+    assert np.median([abs(e["miss"]) for e in fix.evidence]) < 0.1  # more where two beams passed at the same time
+
+
+def test_other_questions_in_between_do_not_hide_it():
+    noise = np.random.default_rng(2).uniform(START, UNTIL, 12).tolist()
+    fix = heard(sorted(passes(PLACE, asking={1, 2, 3, 4, 6}) + noise)).place(1, UNTIL, beams(), HEIGHT)
+    assert km(fix, PLACE) < 2
+
+
+def test_movement_is_part_of_the_place():
+    fix = heard(passes(PLACE, motion=(0.001, 0.0015))).place(1, UNTIL, beams(), HEIGHT)
+    assert km(fix, (PLACE[0] + 0.015, PLACE[1] + 0.0225)) < fix.error_km and fix.east_m_s > 10
+
+
+def test_beams_that_point_elsewhere_give_no_place():
+    turned = np.random.default_rng(1).uniform(20, 340, 7)
+    clusters = heard(passes(PLACE))
+    assert clusters.place(1, UNTIL, beams(turned=lambda i: turned[i]), HEIGHT) is None
+
+
+def test_too_few_replies_or_no_beams_give_no_place():
+    assert heard(passes(PLACE)[:FEWEST - 1]).place(1, UNTIL, beams(), HEIGHT) is None
+    clusters = heard(passes(PLACE))
+    assert clusters.place(1, UNTIL, {}, HEIGHT) is None and clusters.place(2, UNTIL, beams(), HEIGHT) is None
+    old = {i: [Beam(UNTIL - 60e6, *(getattr(b, f) for f in b.__slots__[1:]))] for i, (b,) in beams().items()}
+    assert clusters.place(1, UNTIL, old, HEIGHT) is None
+
+
+def test_a_low_aircraft_is_not_put_beyond_its_horizon():
+    far = (53.6, -1.4)
+    assert km(heard(passes(far)).place(1, UNTIL, beams(), 9.0), far) < 3
+    fix = heard(passes(far)).place(1, UNTIL, beams(), 0.3)
+    assert fix is None or km(fix, RX) < 4.12 * math.sqrt(300) + 45
+
+
+def test_a_radar_listed_on_two_codes_has_one_vote():
+    twice = beams([*RADARS, RADARS[0]])
+    b = twice[1][0]
+    twice[7] = [Beam(b.at_us, 7, 7, b.lat, b.lon, True, b.period_s, b.epoch_us, b.offset_deg, 0.3, 3.0)]
+    assert len(one_per_radar(twice, UNTIL)) == len(RADARS)
+    other = {**beams(), 7: [Beam(UNTIL, 7, 7, *RADARS[0][0], True, 9.7, START, 0.0, 0.3, 3.0)]}  # another on that site
+    assert len(one_per_radar(other, UNTIL)) == len(RADARS) + 1
+
+
+def test_a_small_lead_needs_an_earlier_place_that_agrees(monkeypatch):
+    monkeypatch.setattr("radar.aircraft_combined.CLEAR_LEAD", 1e9)
+    clusters = heard(passes(PLACE, until=UNTIL + 35e6))
+    assert clusters.place(1, UNTIL, beams(), HEIGHT) is None      # nothing earlier
+    assert clusters.place(1, UNTIL + 5e6, beams(), HEIGHT) is None  # shares replies with it
+    assert km(clusters.place(1, UNTIL + 31e6, {i: [Beam(UNTIL + 31e6, *(getattr(b, f) for f in b.__slots__[1:]))]
+                                             for i, (b,) in beams().items()}, HEIGHT), PLACE) < 1
+    clusters.fit._tried[1].clear()
+    clusters.fit._tried[1].append((START + 15e6, (300.0, 0.0)))
+    assert clusters.place(1, UNTIL + 31e6, beams(), HEIGHT) is None  # the earlier one was somewhere else
+
+
+def test_a_radar_scores_where_replies_come_on_each_turn():
+    radars = [b for (b,) in beams().values()]
+    times = np.array(passes(PLACE, asking={1})[::2]) + 4e3
+    parts = each_radar(times, radars, START, UNTIL)
+    towards = round(float(azimuth(*RADARS[0][0], *PLACE)) % 360)
+    assert parts.shape == (6, 360) and parts[0].argmax() in range(towards - 2, towards + 3) and parts[0].max() > 3
+    assert parts[0][(towards + 180) % 360] < 0 and LEAD < CLEAR_LEAD
+
+
+def test_old_replies_go_and_clearing_forgets_everything():
+    all_ = heard(passes(PLACE))
+    all_.place(1, UNTIL, beams(), HEIGHT)
+    replies, fit = all_.replies, all_.fit
+    assert replies.heard(START) == [1] and replies.heard(UNTIL) == []
+    replies.prune(UNTIL + KEEP_US)
+    fit.prune(UNTIL + KEEP_US)
+    assert replies.heard(START) == [] and replies._times == {} and fit._tried
+    fit.prune(UNTIL + KEEP_US + 130e6)
+    assert fit._tried == {}
+    replies.add([(START, 1)] * FEWEST)
+    replies.clear()
+    all_.place(1, UNTIL, beams(), HEIGHT)
+    fit.clear()
+    assert replies.heard(START) == [] and fit._tried == {}
+
+
+@pytest.mark.parametrize("height", [None, 3.0])
+def test_the_height_may_be_unknown(height):
+    assert km(heard(passes(PLACE)).place(1, UNTIL, beams(), height), PLACE) < 1
+
+
+# -- with measurements
+
+SITES = {i: Radar(*place, True, period) for i, (place, period) in enumerate(RADARS, 1)}
+
+
+def towards(i, place=PLACE):
+    return float(azimuth(*RADARS[i - 1][0], *place)) % 360
+
+
+def bearing(i, s, place=PLACE, off=0.0):
+    return Bearing(START + s * 1e6, i, towards(i, place) + off)
+
+
+def hint(ids, s, place=PLACE, elsewhere=77.0):
+    """A burst one of the ids sent, the first; the others pointed somewhere else."""
+    return Hint(START + s * 1e6, tuple((i, towards(i, place) if n == 0 else elsewhere) for n, i in enumerate(ids)))
+
+
+def path(i, s, place=PLACE, off=0.0, height=HEIGHT):
+    here = ecef(*place, height)
+    km_ = math.dist(here, ecef(*RADARS[i - 1][0], 0.05)) + math.dist(here, ecef(*RX, 0.05))
+    return Path(START + s * 1e6, i, km_ + off, towards(i, place), 1)
+
+
+def track(place=PLACE, s=-20, confirmed=True, km_off=1.0):
+    return Earlier(START + s * 1e6, *place, 0.0, 0.0, np.diag([km_off ** 2, km_off ** 2, 1e-4, 1e-4]), confirmed)
+
+
+def combined(bearings=(), paths=(), hints=(), earlier=None, over=None, times=(), beams=(), height=HEIGHT):
+    return CombinedFit(RX).place(1, UNTIL, height, np.array(times), beams, bearings, paths, SITES, hints, earlier, over)
+
+
+def test_weak_evidence_of_each_kind_adds_up():
+    """None of these is enough alone."""
+    asked = passes(PLACE, asking={6})
+    times = heard(asked).replies.between(1, START, UNTIL)
+    pointing = one_per_radar(beams(), UNTIL)
+    parts = {"bearings": [bearing(1, 5)], "paths": [path(2, 12)],
+             "hints": [hint((3, 4), 8), hint((3, 4), 20), hint((4,), 25)]}
+    assert all(combined(**{k: v}) is None for k, v in parts.items())
+    assert combined(times=times, beams=pointing) is None
+    fix = combined(**parts, times=times, beams=pointing)
+    assert km(fix, PLACE) < min(1.0, fix.error_km) and fix.basis == "combined" and fix.grade == "rough"
+    assert fix.range_radars == 1 and fix.bearing_radars >= 4 and fix.reply_radars >= 1 and not fix.tracked
+    kinds = {(e["kind"], e["hint"]) for e in fix.evidence if e["agrees"]}
+    assert kinds == {("bearing", False), ("bearing", True), ("path", False)}
+
+
+def test_an_earlier_place_helps_but_does_not_drag_it_along():
+    few = {"paths": [path(1, 5), path(2, 12)], "bearings": [bearing(3, 9), bearing(4, 14)]}
+    good = combined(**few, earlier=track())
+    assert km(good, PLACE) < 0.5 and good.tracked
+    beside = PLACE[0] + 8 / KM_PER_DEG, PLACE[1]   # it turned: the track is surer of itself than it should be
+    assert km(combined(**few, earlier=track(beside, km_off=0.3)), PLACE) < 4
+
+
+def test_what_contradicts_a_confirmed_track_is_no_place():
+    few = {"paths": [path(1, 5), path(2, 12)], "bearings": [bearing(3, 9), bearing(4, 14), bearing(5, 20), bearing(6, 22)]}
+    away = PLACE[0] + 60 / KM_PER_DEG, PLACE[1]
+    assert combined(**few, earlier=track(away)) is None
+    unsure = combined(**few, earlier=track(away, confirmed=False))
+    assert km(unsure, PLACE) < 1 and not unsure.tracked
+
+
+def test_a_place_most_distances_disagree_with_is_none():
+    bearings = [bearing(i, 4 * i) for i in range(1, 7)]
+    assert combined(bearings=bearings, paths=[path(1, 6), path(2, 9)]).range_radars == 2
+    assert combined(bearings=bearings, paths=[path(1, 6, off=25), path(2, 9, off=-20), path(3, 11)]) is None
+
+
+def test_a_fit_that_leaves_its_spot_on_the_map_is_no_place(monkeypatch):
+    few = {"bearings": [bearing(i, 4 * i) for i in range(1, 7)]}
+    assert combined(**few)
+    monkeypatch.setattr("radar.aircraft_combined.MOST_MOVED_KM", 0.0)
+    assert combined(**few) is None
+
+
+def test_it_replaces_a_place_only_if_it_states_less_error():
+    few = {"bearings": [bearing(i, 4 * i) for i in range(1, 7)]}
+    error = combined(**few).error_km
+    assert combined(**few, over=error * 1.01) and combined(**few, over=error * 0.99) is None
+
+
+def test_measurements_of_a_radar_no_longer_known_are_left_out():
+    few = {"bearings": [bearing(i, 4 * i) for i in range(1, 7)], "paths": [path(1, 6)], "hints": [hint((2, 3), 10)]}
+    known = {i: r for i, r in SITES.items() if i not in (1, 2)}
+    fix = CombinedFit(RX).place(1, UNTIL, HEIGHT, np.empty(0), [], few["bearings"], few["paths"], known, few["hints"])
+    assert km(fix, PLACE) < 1 and fix.range_radars == 0 and {e["radar_id"] for e in fix.evidence} == set(known)
+
+
+def test_nothing_to_go_on_gives_nothing():
+    assert combined() is None and combined(earlier=track()) is None
+    assert combined(bearings=[bearing(1, 5)]) is None
+
+
+def test_an_unknown_height_leaves_room_in_the_distances():
+    few = {"bearings": [bearing(i, 4 * i) for i in range(1, 5)], "paths": [path(1, 6, height=10.0), path(2, 9, height=10.0)]}
+    fix = combined(**few, height=None)
+    assert km(fix, PLACE) < fix.error_km
