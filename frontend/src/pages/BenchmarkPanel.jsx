@@ -12,14 +12,16 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react'
 
+import { fmtDateTime } from '../utils/format'
+
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
 // ─── Colours ─────────────────────────────────────────────────────────────────
 
 const VERDICT = {
-  PASS:     { bg: 'rgba(63,185,80,0.12)',  fg: '#3fb950', border: 'rgba(63,185,80,0.3)'  },
-  MARGINAL: { bg: 'rgba(210,153,34,0.12)', fg: '#d29922', border: 'rgba(210,153,34,0.3)' },
-  FAIL:     { bg: 'rgba(248,81,73,0.12)',  fg: '#f85149', border: 'rgba(248,81,73,0.3)'  },
+  PASS:     { label: 'Pass', bg: 'rgba(63,185,80,0.12)',  fg: '#3fb950', border: 'rgba(63,185,80,0.3)'  },
+  MARGINAL: { label: 'Marginal', bg: 'rgba(210,153,34,0.12)', fg: '#d29922', border: 'rgba(210,153,34,0.3)' },
+  FAIL:     { label: 'Fail', bg: 'rgba(248,81,73,0.12)',  fg: '#f85149', border: 'rgba(248,81,73,0.3)'  },
 }
 
 // ─── Stage definitions ────────────────────────────────────────────────────────
@@ -30,7 +32,7 @@ const STAGES = [
   { key: 'stage_new_aircraft',  label: 'New aircraft (cold)',  desc: 'process_message() — first frame, full enrichment',   target: 400 },
   { key: 'stage_get_snapshot',  label: 'get_snapshot()',       desc: 'Build broadcast dict under lock (1×/sec)',           target: 500 },
   { key: 'stage_json_serial',   label: 'JSON serialise',       desc: 'orjson/json snapshot → bytes (1×/sec)',              target: 200 },
-  { key: 'stage_full_pipeline', label: '★ Full pipeline',      desc: 'Beast parse + decode end-to-end — the key figure',   target: 400 },
+  { key: 'stage_full_pipeline', label: 'Full pipeline',      desc: 'Beast parse + decode end-to-end — the key figure',   target: 400 },
 ]
 
 // ─── Latency bar ─────────────────────────────────────────────────────────────
@@ -198,7 +200,7 @@ export default function BenchmarkPanel() {
         body: JSON.stringify({ n: 5000 }),
       })
         .then(r => {
-          if (r.status === 409) throw new Error('Benchmark already running — wait and retry')
+          if (r.status === 409) throw new Error('A benchmark is already running.')
           if (!r.ok) throw new Error(`HTTP ${r.status}`)
           return r.json()
         })
@@ -208,7 +210,7 @@ export default function BenchmarkPanel() {
           stopPolling()
         })
         .catch(e => {
-          setError(String(e))
+          setError(e.message)
           setRunning(false)
           stopPolling()
         })
@@ -218,7 +220,7 @@ export default function BenchmarkPanel() {
       clearTimeout(startTimeoutRef.current)
       startTimeoutRef.current = setTimeout(startPolling, 300)
     } catch (e) {
-      setError(String(e))
+      setError(e.message)
     }
   }, [startPolling, stopPolling])
 
@@ -233,17 +235,17 @@ export default function BenchmarkPanel() {
       {/* ── Header ── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1.25rem', borderBottom: '1px solid #21262d', flexWrap: 'wrap', gap: '0.5rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <span style={{ color: '#c9d1d9', fontWeight: 600, fontSize: '0.95rem' }}>Pipeline Benchmark</span>
+          <span style={{ color: '#c9d1d9', fontWeight: 600, fontSize: '0.95rem' }}>Decoder benchmark</span>
           {running && (
             <span style={{ display: 'flex', alignItems: 'center', fontSize: '0.78rem', color: '#388bfd' }}>
-              <Spinner />decoder paused · {elapsed}s elapsed
+              <Spinner />{elapsed} s
             </span>
           )}
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           {result && !running && (
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {new Date(result.timestamp * 1000).toLocaleTimeString()} · {result.total_bench_time_s}s · {result.n_msgs.toLocaleString()} iters
+              {fmtDateTime(result.timestamp)} · {result.total_bench_time_s} s · {result.n_msgs.toLocaleString()} messages
             </span>
           )}
           <button
@@ -271,18 +273,14 @@ export default function BenchmarkPanel() {
       {/* ── Empty state ── */}
       {!result && !running && !error && (
         <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.7 }}>
-          Click <strong style={{ color: 'var(--text-muted)' }}>Run benchmark</strong> to measure pipeline throughput across all stages.<br />
-          <span style={{ fontSize: '0.78rem' }}>
-            The live Beast decoder will be paused for the duration (~5–20s) so measurements are not contaminated by real traffic.
-          </span>
+          Stops live decoding for 5–20 seconds. Messages may be lost.
         </div>
       )}
 
       {/* ── Progress placeholder while running ── */}
       {running && !result && (
         <div style={{ padding: '2rem 1.25rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem', lineHeight: 1.8 }}>
-          Running 5,000-message benchmark…<br />
-          <span style={{ fontSize: '0.78rem' }}>Beast parse → warm decode → cold decode → snapshot → JSON → full pipeline</span>
+          Running…
         </div>
       )}
 
@@ -299,19 +297,12 @@ export default function BenchmarkPanel() {
             margin: '1rem 0',
             display: 'flex', alignItems: 'center', gap: '0.75rem',
           }}>
-            <span style={{ color: verdictStyle.fg, fontWeight: 700, fontSize: '0.92rem' }}>{verdict}</span>
+            <span style={{ color: verdictStyle.fg, fontWeight: 700, fontSize: '0.92rem' }}>{VERDICT[verdict].label}</span>
             <span style={{ color: verdictStyle.fg, fontSize: '0.83rem', opacity: 0.9 }}>{result.verdict_detail}</span>
           </div>
 
-          {/* Decoder pause notice */}
-          {result.decoder_paused_during_run === false && (
-            <div style={{ background: 'rgba(210,153,34,0.08)', border: '1px solid rgba(210,153,34,0.2)', borderRadius: 6, padding: '0.45rem 0.9rem', marginBottom: '0.75rem', fontSize: '0.78rem', color: '#d29922' }}>
-              ⚠ This result was captured without pausing the decoder — timings may be inflated by GIL contention from live traffic.
-            </div>
-          )}
-
           {/* Environment */}
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.5rem 0 0.2rem' }}>Environment</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0.5rem 0 0.2rem' }}>Environment</div>
           <EnvRow label="Python"         value={result.python_version} />
           <EnvRow label="orjson"         value={result.orjson ? `✓ ${result.orjson_version}` : '✗ not installed'} ok={result.orjson} warn={!result.orjson} />
           <EnvRow label="Native C decoder" value={result.native_c_decoder ? '✓ decode_cffi active' : '✗ pyModeS fallback active'} ok={result.native_c_decoder} warn={!result.native_c_decoder} />
@@ -320,8 +311,8 @@ export default function BenchmarkPanel() {
           <EnvRow label="Warm aircraft"  value={result.warm_aircraft_count} />
 
           {/* Stages */}
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.06em', padding: '0.9rem 0 0' }}>
-            Stage breakdown — target: sustain ≥3,500 msgs/s (≤286µs p95 end-to-end)
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', padding: '0.9rem 0 0' }}>
+            Stages (target 3,500 msg/s), times in µs
           </div>
           {STAGES.map(s => <StageRow key={s.key} stage={s} data={result[s.key]} />)}
 
@@ -335,7 +326,6 @@ export default function BenchmarkPanel() {
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <span style={{ display: 'inline-block', width: 1, height: 10, background: '#3fb950' }} />target threshold
             </span>
-            <span style={{ marginLeft: 'auto' }}>All times in µs. max sustained rate = 1 ÷ p95.</span>
           </div>
         </div>
       )}

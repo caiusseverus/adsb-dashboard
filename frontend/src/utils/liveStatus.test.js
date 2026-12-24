@@ -31,7 +31,7 @@ test('age advances from the snapshot and preserves missing values', () => {
 
 test('published coordinates and explicit position source take precedence', () => {
   const point = { lat: 0, lon: 0, pos_confident: true }
-  assert.equal(positionLabel({ mlat: true }), 'NO POS')
+  assert.equal(positionLabel({ mlat: true }), 'NO POSITION')
   assert.equal(positionLabel({ ...point, pos_source: 'mlat' }), 'MLAT')
   assert.equal(positionLabel({ ...point, pos_source: 'global_cpr', mlat: true }), 'ADS-B')
   assert.equal(positionLabel({ ...point, pos_confident: false }), 'EST')

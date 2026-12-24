@@ -3,6 +3,7 @@ import { QUALITY_SERIES } from './RadarFitQuality'
 import RadarPositionExplorer from './RadarPositionExplorer'
 import { useId, useMemo, useState } from 'react'
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { fmtDateTime } from '../utils/format'
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import styles from './RadarPositionComparison.module.css'
@@ -22,7 +23,8 @@ function ComparisonPlot({ points, visible, sampled, syncId, quality = false }) {
   }), [points, sampled])
   const first = points[0].ts
   const last = points.at(-1).ts
-  const tick = new Intl.DateTimeFormat(undefined, {
+  const tick = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'UTC',
     ...(last - first >= 86400 && { month: 'short', day: 'numeric' }),
     ...(last - first < 7 * 86400 && { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
     ...(last - first < 300 && { second: '2-digit' }),
@@ -35,7 +37,7 @@ function ComparisonPlot({ points, visible, sampled, syncId, quality = false }) {
           tickFormatter={ts => tick.format(ts * 1000)} minTickGap={30} stroke="#9baab9" fontSize={11} />
         <YAxis width={62} tickFormatter={format} domain={quality ? [0, 100] : undefined}
           ticks={quality ? [0, 25, 50, 75, 100] : undefined} stroke="#9baab9" fontSize={11} />
-        <Tooltip formatter={format} labelFormatter={ts => new Date(ts * 1000).toLocaleString()}
+        <Tooltip formatter={format} labelFormatter={ts => fmtDateTime(ts)}
           contentStyle={{ backgroundColor: '#101820', borderColor: '#394551', fontSize: 12 }}
           isAnimationActive={false} />
         {series.map(([key, name, color]) => visible.includes(key) && (
@@ -63,25 +65,22 @@ export default function RadarPositionComparison({ radarId, detail }) {
   const hasScores = data?.points.some(p => Number.isFinite(p.quality?.score))
   const [qualityVisible, setQualityVisible] = useState(QUALITY_SERIES.map(([key]) => key))
   return (
-    <section className={styles.panel} aria-label="Long-term position comparison">
+    <section className={styles.panel} aria-label="Position methods">
       <header>
-        <strong>Long-term position comparison</strong>
+        <strong>Position methods</strong>
         <select aria-label="Comparison period" value={hours} onChange={event => setHours(Number(event.target.value))}>
-          <option value={24}>24 hours</option>
-          <option value={168}>7 days</option>
-          <option value={720}>30 days</option>
-          <option value={0}>All history</option>
+          <option value={24}>24h</option>
+          <option value={168}>7d</option>
+          <option value={720}>30d</option>
+          <option value={0}>All</option>
         </select>
       </header>
       <RequestState resource={comparison} name="the comparison" />
       {!data ? null
-          : !latest ? <p>No comparison samples in this period.</p>
+          : !latest ? <p>No fits in this period.</p>
             : <>
               <RadarPositionExplorer key={hours} data={data} detail={detail} />
-              <h3 className={styles.scores}>Long-term distances</h3>
-              <p>{data.pinned
-                ? 'Distance to the current pin. Moving the pin rescores the whole history. An uncertain pin can change the ranking.'
-                : 'No pin. Distances show separation from rolling 20 at each update, not position error.'}</p>
+              <h3 className={styles.scores}>{data.pinned ? 'Distance to the pin' : 'No pin: distance from Rolling 20'}</h3>
               <div className={styles.legend}>
                 {SERIES.map(([key, label, color]) => (
                   <button key={key} type="button" aria-pressed={visible.includes(key)}
@@ -92,9 +91,9 @@ export default function RadarPositionComparison({ radarId, detail }) {
                 ))}
               </div>
               <ComparisonPlot points={data.points} visible={visible} sampled={data.sampled} syncId={syncId} />
-              <h3 className={styles.scores}>Local quality history · 0–100</h3>
+              <h3 className={styles.scores}>Quality, 0–100</h3>
               {hasScores ? <>
-                <p>Higher scores indicate better conditions relative to this radar’s recent fits. These scores do not measure absolute accuracy.</p>
+                <p>Relative to this radar’s recent fits, not accuracy.</p>
                 <div className={styles.legend}>
                   {QUALITY_SERIES.map(([key, label, color]) => (
                     <button key={key} type="button" aria-pressed={qualityVisible.includes(key)}
@@ -105,16 +104,8 @@ export default function RadarPositionComparison({ radarId, detail }) {
                   ))}
                 </div>
                 <ComparisonPlot points={data.points} visible={qualityVisible} sampled={data.sampled} syncId={syncId} quality />
-              </> : <p>{latest.quality?.status === 'warming' ? 'Waiting for six completed half-hours of fit evidence.' : 'No quality scores in this period.'}</p>}
-              <p>Latest shown {new Date(latest.ts * 1000).toLocaleString()} · {latest.n.toLocaleString()} fits
-                {latest.n < 100 && ' · Rolling 100 is warming up'}
-                {data.sampled && " · Sampled history · Gaps may be hidden"}
-                · History starts with recorded fits for the current fit model.</p>
-              <p>The information-weighted centre uses every fit, counting each for more in the directions its aircraft timing resolves well
-                and for less when it falls far from the rest. It is the fitted place shown elsewhere.</p>
-              <p>Hourly geometric medians give each hour with fits one vote, including the current partial hour.
-                Hours start at the first recorded fit for this model.</p>
-              <p>Quality Kalman slows updates in poor local conditions and limits recovery boosts. Both experimental Kalman methods estimate noise from successive fits.</p>
+              </> : <p>{latest.quality?.status === 'warming' ? 'Needs 3 hours of data.' : 'No data for this period.'}</p>}
+              <p>Latest {fmtDateTime(latest.ts)} · {latest.n.toLocaleString()} fits{data.sampled && ' · Sampled'}</p>
             </>}
     </section>
   )

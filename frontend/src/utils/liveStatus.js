@@ -32,7 +32,7 @@ export function measurementAge(age, elapsed) {
 }
 
 export function positionLabel(ac) {
-  if (ac.lat == null || ac.lon == null) return 'NO POS'
+  if (ac.lat == null || ac.lon == null) return 'NO POSITION'
   if (ac.pos_source === 'mlat' || (!ac.pos_source && ac.mlat)) return 'MLAT'
   return ac.pos_confident ? 'ADS-B' : 'EST'
 }

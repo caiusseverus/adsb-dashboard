@@ -23,7 +23,7 @@ test('a doubt about the place or the beam makes it partly understood, and says w
   assert.deepEqual([beam.level, beam.beam.label, beam.place.tone], [2, 'Acquiring', 'good'])
   const pin = understanding(radar({ pin: { distance_km: 9, agrees: false } }), NOW)
   assert.equal(pin.level, 2)
-  assert.match(pin.place.text, /^In doubt: the estimate is 9\.0 km/)
+  assert.match(pin.place.text, /^In doubt: the estimate is 4\.9 nm/)
   assert.equal(understanding(radar({ pin: null, spread_km: 12 }), NOW).level, 2, 'a wide spread')
   assert.match(understanding(radar({ pin: null, last_seen: NOW - 5 * 86400 }), NOW).place.text, /last located 5 days ago$/)
 })

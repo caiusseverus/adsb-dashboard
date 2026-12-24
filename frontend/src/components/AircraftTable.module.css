@@ -12,8 +12,6 @@
   gap: 0.6rem;
   font-size: 0.75rem;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   font-weight: 500;
   margin-bottom: 0.75rem;
 }
@@ -47,8 +45,6 @@
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.75rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
   font-weight: 500;
 }
 
@@ -59,7 +55,6 @@
   color: inherit;
   font-size: inherit;
   letter-spacing: inherit;
-  text-transform: inherit;
   background: none;
 }
 
@@ -178,13 +173,14 @@
   vertical-align: middle;
 }
 
-.queueHint {
+.key {
+  margin-left: -.2rem;
+  padding: 0 .35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   font-size: 0.75rem;
-  color: var(--text-muted);
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
 }
+@media (hover: none) { .key { display: none; } }
 
 .filterGroup {
   display: flex;
@@ -357,7 +353,6 @@
   order: 2;
   padding: .6rem;
   background: #10161e;
-  text-transform: none;
   letter-spacing: normal;
   color: var(--text-soft);
 }

@@ -1,4 +1,5 @@
-import { formatKm, radarLabel } from './radarList.js'
+import { fmtPeriod, formatKm } from './format.js'
+import { radarLabel } from './radarList.js'
 
 // What needs a look among the radars, built from the radar list as the page already reads it.
 //
@@ -8,11 +9,6 @@ import { formatKm, radarLabel } from './radarList.js'
 // 02:40, a "5 aircraft heard" test would have flagged 47 of 68 radars).
 
 export const STALE_FIT_S = 24 * 3600 // a confirmed radar without a usable fit for this long is listed
-
-export function hours(seconds) {
-  const h = Math.floor(seconds / 3600)
-  return h < 48 ? `${h} h` : `${Math.floor(h / 24)} days`
-}
 
 // What needs a look, one entry per radar, firmest first: pins the fits disagree with, then
 // radars gone quiet. A radar with both has both reasons in its entry (texts, in that order).
@@ -31,7 +27,7 @@ export function attentionItems(radars, now) {
     if (quiet > STALE_FIT_S) {
       items.push({
         radar, kind: 'stale', rank: 1, order: -quiet, quietS: quiet,
-        text: `Not located for ${hours(quiet)}. It may have stopped transmitting.`,
+        text: `Not located for ${fmtPeriod(quiet)}. It may have stopped transmitting.`,
       })
     }
   }

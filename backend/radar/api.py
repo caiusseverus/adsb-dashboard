@@ -57,7 +57,7 @@ def set_fit_scheduling(payload: FitSchedulingPayload):
     from db import stats_db
 
     if _fit_schedule_notify is None:
-        raise HTTPException(409, "radar worker disabled")
+        raise HTTPException(409, "Radar is off")
     # Two concurrent requests must persist and enqueue in the same order.
     with _fit_schedule_lock:
         stats_db.set_radar_fit_as_soon_as_eligible(payload.enabled)

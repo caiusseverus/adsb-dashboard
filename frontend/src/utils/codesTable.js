@@ -13,7 +13,7 @@ export function describeRadars(code) {
   return code.radars > 0 ? String(code.radars) : 'None'
 }
 
-// Pins are checked against the fits: a pin within 5 km of its radar's fitted place agrees.
+// Pins are checked against the fits: a pin within 2.7 nm (5 km) of its radar's estimated location agrees.
 export function describePins(code) {
   if (code.radars === 0) return { text: '—', tone: 'none' }
   if (code.pinned === 0) return { text: 'No pins', tone: 'none' }
@@ -41,12 +41,12 @@ export function shortName(note) {
 // The sync of each found radar on the code, as badges, from the radar list like everywhere else on
 // the page. A code has no sync of its own. radars is null until the list has been read.
 export function describeRadarSyncs(code, radars) {
-  if (!radars) return [{ key: 'none', label: '—', tone: 'none', title: 'The list of radars has not been read yet' }]
+  if (!radars) return [{ key: 'none', label: '—', tone: 'none', title: '' }]
   const mine = radars
     .filter(radar => radar.iid === code.iid && radar.confirmed && !radar.ghost_of)
     .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || a.id - b.id)
   if (mine.length === 0) {
-    return [{ key: 'none', label: '—', tone: 'none', title: 'No radar found on this code yet, so nothing to sync to' }]
+    return [{ key: 'none', label: '—', tone: 'none', title: '' }]
   }
   return mine.map(radar => {
     const { text, tone, title, reason } = describeSync(radar)
@@ -104,7 +104,7 @@ export function describeSearch(code, overall, now) {
   const minBursts = overall?.min_bursts
   const minSpan = overall?.min_span_s
   const search = code.search
-  if (!search) return { text: '—', tone: 'none', title: 'The radar search has not reported this code' }
+  if (!search) return { text: '—', tone: 'none', title: '' }
   const lines = [`${search.bursts} bursts held, over the last ${duration(search.span_s)}`]
   if (search.last) {
     const found = search.last.found.length === 0 ? 'no periods' : search.last.found
@@ -150,6 +150,6 @@ export function describePace(search) {
   if (!search) return null
   if (search.fit_as_soon_as_eligible === true) return 'Search last reported: fit pacing bypassed; CPU headroom not sampled'
   const share = 1 / (1 + search.idle_factor)
-  const free = search.free_cpu == null ? 'free CPU unknown' : `${Math.round(search.free_cpu * 100)} % CPU free`
-  return `Search: ${free}, working ${Math.round(share * 100)} % of the time`
+  const free = search.free_cpu == null ? 'free CPU unknown' : `${Math.round(search.free_cpu * 100)}% CPU free`
+  return `Search: ${free}, working ${Math.round(share * 100)}% of the time`
 }

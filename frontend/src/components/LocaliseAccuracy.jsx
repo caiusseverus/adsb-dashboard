@@ -4,15 +4,16 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles } from '../utils/mapTiles'
 import { BASES, MEASURES, MIN_CHECKS, describeFigures, formatKnown, formatShare, legend, shareOf, stepColor } from '../utils/localise'
+import { fmtDateTime } from '../utils/format'
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
 import styles from './LocaliseAccuracy.module.css'
 import { NEUTRAL } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 
-const PERIODS = { day: ['Last 24 hours', 'hours=24'], week: ['Last 7 days', 'hours=168'], month: ['Last 30 days', 'hours=720'],
-  change: ['Since the last change', 'hours=720&latest_version=true'] }
-const HEIGHTS = { low: 'Under 10,000 ft', middle: '10,000 to 25,000 ft', high: 'Above 25,000 ft', unknown: 'Not sent' }
+const PERIODS = { day: ['24h', 'hours=24'], week: ['7d', 'hours=168'], month: ['30d', 'hours=720'],
+  change: ['Current solver version', 'hours=720&latest_version=true'] }
+const HEIGHTS = { low: 'Under 10,000 ft', middle: '10,000 to 25,000 ft', high: 'Above 25,000 ft', unknown: 'Unknown' }
 const SOURCES = { adsb: 'ADS-B', mlat: 'MLAT' }
 
 function AccuracyMap({ receiver, cells, measure }) {
@@ -56,10 +57,10 @@ function AccuracyMap({ receiver, cells, measure }) {
     <figure className={styles.figure}>
       <div ref={container} className={styles.map} role="region" aria-label={`Map of ${MEASURES[measure].label.toLowerCase()} by area`} />
       <figcaption>
-        {MEASURES[measure].label} in squares of 50 km
+        {MEASURES[measure].label}, 27 nm squares
         <ul>
           {legend(measure).map(step => <li key={step.label}><i style={{ background: step.color }} />{step.label}</li>)}
-          <li><i className={styles.few} />under {MIN_CHECKS} checks</li>
+          <li><i className={styles.few} />Fewer than {MIN_CHECKS} checks</li>
         </ul>
       </figcaption>
     </figure>
@@ -72,8 +73,8 @@ function Figures({ caption, first, rows, extra, total }) {
     <table className={styles.figures}>
       <caption>{caption}</caption>
       <thead><tr>
-        <th scope="col">{first}</th><th scope="col">Checks</th><th scope="col">Placed</th><th scope="col">Typical error</th>
-        <th scope="col">At 90 %</th><th scope="col">Within expected</th>{extra && <th scope="col">{extra.label}</th>}
+        <th scope="col">{first}</th><th scope="col">Checks</th><th scope="col">Located</th><th scope="col">Median error</th>
+        <th scope="col">90% within</th><th scope="col">Within estimate</th>{extra && <th scope="col">{extra.label}</th>}
       </tr></thead>
       <tbody>
         {rows.map(row => (
@@ -124,32 +125,32 @@ export default function LocaliseAccuracy({ receiver }) {
         <Choice label="Compared with" value={source} onChange={setSource} options={SOURCES} />
         <Choice label="Period" value={period} onChange={setPeriod}
           options={Object.fromEntries(Object.entries(PERIODS).map(([key, [name]]) => [key, name]))} />
-        <Choice label="Height" value={height} onChange={setHeight}
-          options={{ all: 'All heights', low: HEIGHTS.low, middle: HEIGHTS.middle, high: HEIGHTS.high }} />
+        <Choice label="Altitude" value={height} onChange={setHeight}
+          options={{ all: 'All altitudes', low: HEIGHTS.low, middle: HEIGHTS.middle, high: HEIGHTS.high }} />
         <Choice label="Map shows" value={measure} onChange={setMeasure}
           options={{ error: MEASURES.error.label, placed: MEASURES.placed.label }} />
       </div>
-      {(error || !data) && <RequestState resource={record} name="the accuracy record" />}
+      {(error || !data) && <RequestState resource={record} name="accuracy data" />}
       {data && <div className={loading ? styles.loading : undefined} aria-busy={loading}>
         <p className={styles.total} role="status">
           {data.all.tried
-            ? <><strong>{describeFigures(data.all)}.</strong> First check {new Date(data.first * 1000).toLocaleString()}.</>
-            : `No checks against ${SOURCES[data.source]} for this choice yet. Checks are saved every minute while aircraft are being placed.`}
+            ? <><strong>{describeFigures(data.all)}.</strong> Since {fmtDateTime(data.first)}.</>
+            : 'No checks for this selection.'}
           {' '}{data.source === 'adsb'
-            ? 'These aircraft send a position and are placed as if they did not. They also help keep the radars in step, so the figures flatter a little.'
-            : 'These aircraft send no position. MLAT has an error of its own, which counts here as ours.'}
+            ? 'Real errors are slightly larger: these aircraft also help calibrate the radars.'
+            : 'Includes MLAT’s own error.'}
         </p>
         <div className={styles.work}>
           <AccuracyMap receiver={receiver} cells={data.cells} measure={measure} />
           <div className={styles.tables}>
-            <Figures caption="By radars giving range" first="Radars" rows={data.ranges.map(row => ({ ...row, name: row.radars }))} />
-            <Figures caption="By what the place rests on" first="Place" total={data.all.tried}
+            <Figures caption="By number of ranging radars" first="Radars" rows={data.ranges.map(row => ({ ...row, name: row.radars }))} />
+            <Figures caption="By method" first="Method" total={data.all.tried}
               rows={data.bases.map(row => ({ ...row, name: BASES[row.basis] }))} />
-            <Figures caption="By height" first="Height"
+            <Figures caption="By altitude" first="Altitude"
               rows={data.heights.filter(row => row.tried).map(row => ({ ...row, name: HEIGHTS[row.height] }))} />
-            <Figures caption="By hour, UTC. The last column is aircraft with neither ADS-B nor MLAT, whose error nobody knows."
+            <Figures caption="By hour (UTC)"
               first="Hour" rows={hours}
-              extra={{ label: 'Placed, neither', of: row => formatShare(unknown.has(row.hour) ? shareOf(unknown.get(row.hour)) : null) }} />
+              extra={{ label: 'Located, no ADS-B or MLAT', of: row => formatShare(unknown.has(row.hour) ? shareOf(unknown.get(row.hour)) : null) }} />
           </div>
         </div>
       </div>}

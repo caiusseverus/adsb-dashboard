@@ -99,7 +99,7 @@ export default function EventTracks({ event, tracks }) {
             </circle>)}
         </g>)}
         <line x1={x(event.ts)} x2={x(event.ts)} y1="17" y2="155" stroke="#ecc46b" strokeDasharray="5 3" />
-        <text x={x(event.ts)} y="13" textAnchor="middle" fill="#ecc46b">{event.squawk || 'RA'}</text>
+        <text x={x(event.ts)} y="13" textAnchor="middle" fill="#ecc46b">{event.squawk || 'ACAS'}</text>
         {change != null && <g>
           <title>{changeLabel} · {utcClock(change)} UTC</title>
           <line x1={x(change)} x2={x(change)} y1="17" y2="155" stroke="#64dcab" strokeDasharray="5 3" />

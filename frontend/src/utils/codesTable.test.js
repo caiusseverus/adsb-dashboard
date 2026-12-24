@@ -76,8 +76,8 @@ test('says in plain words where the search stands', () => {
 
 test('says how hard the search works for the free CPU', () => {
   assert.equal(describePace(null), null)
-  assert.equal(describePace({ free_cpu: 0.62, idle_factor: 3 }), 'Search: 62 % CPU free, working 25 % of the time')
-  assert.equal(describePace({ free_cpu: null, idle_factor: 1 }), 'Search: free CPU unknown, working 50 % of the time')
+  assert.equal(describePace({ free_cpu: 0.62, idle_factor: 3 }), 'Search: 62% CPU free, working 25% of the time')
+  assert.equal(describePace({ free_cpu: null, idle_factor: 1 }), 'Search: free CPU unknown, working 50% of the time')
 })
 
 const synced = (number, sync, extra = {}) => ({ id: number, iid: 14, number, confirmed: true, pin: null, sync: { present: true, sync_frames: 50, rejected_frames: 2, ...sync }, ...extra })

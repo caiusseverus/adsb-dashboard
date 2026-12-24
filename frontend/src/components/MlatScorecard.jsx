@@ -29,20 +29,20 @@ function qualityBar(q) {
 
 const COLUMNS = [
   { key: 'source', label: 'Network', value: row => row.source },
-  { key: 'aircraft', label: 'Aircraft sampled', num: true, value: row => row.aircraft_count },
-  { key: 'fixes', label: 'Accepted fixes', num: true, value: row => row.fixes, cell: row => row.fixes.toLocaleString() },
-  { key: 'spikes', label: 'Spike rate', num: true, value: row => row.spikeRate, cell: row => (
+  { key: 'aircraft', label: 'Aircraft', num: true, value: row => row.aircraft_count },
+  { key: 'fixes', label: 'Positions used', num: true, value: row => row.fixes, cell: row => row.fixes.toLocaleString() },
+  { key: 'spikes', label: 'Rejected', num: true, value: row => row.spikeRate, cell: row => (
     <span style={{ color: row.spikeRate > 0.05 ? '#f85149' : undefined }}>
       {(row.spikeRate * 100).toFixed(1)}%{row.spikes > 0 && <span className={styles.spikeCount}> ({row.spikes})</span>}
     </span>
   ) },
-  { key: 'delay', label: 'Delay', num: true, value: row => row.delay, cell: row => formatDelay(row.delay) },
-  { key: 'distance', label: 'Distance from others', num: true, value: row => row.medianRes, cell: row => <>
+  { key: 'delay', label: 'Delay', title: 'Seconds behind the other networks', num: true, value: row => row.delay, cell: row => formatDelay(row.delay) },
+  { key: 'distance', label: 'Difference', num: true, value: row => row.medianRes, cell: row => <>
     <span style={{ color: row.medianRes == null ? '#8b949e' : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
       {row.medianRes != null ? `${row.medianRes.toFixed(2)} nm` : '—'}
     </span>
     {row.compared > 0 && <div className={styles.residualRange}>{row.compared} aircraft compared</div>}
-    {row.p10Res != null && <div className={styles.residualRange}>P10–P90 {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)} nm</div>}
+    {row.p10Res != null && <div className={styles.residualRange}>Usual range {row.p10Res.toFixed(2)}–{row.p90Res.toFixed(2)} nm</div>}
   </> },
   { key: 'quality', label: 'Quality', value: row => row.quality, cell: row => qualityBar(row.quality) },
 ]
@@ -50,11 +50,11 @@ const COLUMNS = [
 export default function MlatScorecard({ aircraft }) {
   // useMemo must be called unconditionally — early return is on rows, not aircraft
   const rows = useMemo(() => aggregateSources(aircraft ?? []), [aircraft])
-  if (!rows.length) return <p className={styles.note}>No network samples available for tracked aircraft.</p>
+  if (!rows.length) return <p className={styles.note}>No MLAT data.</p>
 
   return (
     <div className={styles.card}>
-      <div className={styles.note}>Counts include tracked aircraft with samples from each network. An aircraft can appear on several networks even when its current position comes from ADS-B. Quality compares each network with the middle position of the others, leaving itself out, on aircraft that at least three networks place at the same time. Delay is how many seconds a network’s fixes arrive behind the others (negative means ahead); it does not lower the quality.</div>
+      <div className={styles.note}>Quality compares each network’s positions with those of the others, for aircraft placed by at least three networks.</div>
       <DataTable label="MLAT networks" columns={COLUMNS} rows={rows} rowKey={row => row.source} />
     </div>
   )

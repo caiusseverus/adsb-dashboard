@@ -1,5 +1,5 @@
 import { COLUMNS } from '../utils/radarTable'
-import { formatAgo } from '../utils/radarList'
+import { formatAgo } from '../utils/format'
 import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarTable.module.css'

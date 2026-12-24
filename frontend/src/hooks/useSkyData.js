@@ -18,11 +18,11 @@ export function useSkyData(url, history = false) {
         const valid = history ? Array.isArray(data?.points)
           : data?.profiles?.length === 4 && data.profiles.every(row => row?.length === 360)
         if (!response.ok || !valid) {
-          const error = typeof data?.detail === 'string' ? data.detail : 'Data unavailable'
+          const error = typeof data?.detail === 'string' ? data.detail : 'failed'
           setResult({ url, error, receiverAlt: data?.receiver_alt_ft })
         } else setResult({ url, data, receiverAlt: data.receiver_alt_ft })
       } catch {
-        if (!signal.aborted) setResult({ url, error: 'Request failed' })
+        if (!signal.aborted) setResult({ url, error: 'failed' })
       }
       if (history && !signal.aborted) timer = setTimeout(load, 300000)
     }

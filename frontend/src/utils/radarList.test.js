@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatAgo, formatKm, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
+import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
   assert.equal(radarLabel({ iid: 14, number: null }), 'II-14')
 })
 
-test('formats distances and ages', () => {
-  assert.deepEqual([null, 0.24, 7.4].map(formatKm), ['—', '240 m', '7.4 km'])
-  const now = 1_000_000
-  assert.deepEqual([-5, 59, 60, 3600, 47 * 3600, 48 * 3600].map(age => formatAgo(now - age, now)),
-    ['just now', 'just now', '1 min ago', '1 h ago', '47 h ago', '2 days ago'])
-})
-
 test('says whether a pin agrees, disagrees or is missing', () => {
   assert.deepEqual(describePin({ pin: null }), { text: 'None', tone: 'none' })
   assert.deepEqual(describePin({ pin: { distance_km: 0.2, agrees: true } }), { text: '200 m away', tone: 'good' })
-  assert.deepEqual(describePin({ pin: { distance_km: 7.4, agrees: false } }), { text: '7.4 km away · check', tone: 'warn' })
-  assert.deepEqual(describePin({ pin: { distance_km: 1.9, agrees: true, fits_elsewhere: true } }), { text: '1.9 km away · check', tone: 'warn' })
+  assert.deepEqual(describePin({ pin: { distance_km: 7.4, agrees: false } }), { text: '4.0 nm away · check', tone: 'warn' })
+  assert.deepEqual(describePin({ pin: { distance_km: 1.9, agrees: true, fits_elsewhere: true } }), { text: '1.0 nm away · check', tone: 'warn' })
 })
 
 test('counts located and possible radars', () => {
@@ -62,17 +55,17 @@ test('says how each radar is synced', () => {
   }
   assert.deepEqual(describeSync({ confirmed: true, sync: lane }), {
     text: 'Locked', tone: 'good',
-    title: 'jitter ±1.5° · period 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts placed, 280 while starting',
+    title: 'jitter ±1.5° · rotation 3.9309 s · residual 1.0° · 57 sync frames · reference 4070E9 · 1820 bursts placed, 280 while starting',
   })
   const own = { ...lane, usable: false, jitter_deg: null, ref_icao: null, gated: 0, seeded: 0 }
   assert.deepEqual(describeSync({ confirmed: true, sync: own }), {
-    text: 'Acquiring', tone: 'warn', title: 'period 3.9309 s · residual 1.0° · 57 sync frames',
+    text: 'Acquiring', tone: 'warn', title: 'rotation 3.9309 s · residual 1.0° · 57 sync frames',
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, holdover: true } }).text, 'Holding')
   const thin = { ...own, holdover: true, sync_frames: 4, rejected_frames: 96, bursts: 201 }
   assert.deepEqual(describeSync({ confirmed: true, sync: thin }), {
     text: 'Holding', tone: 'warn',
-    title: 'period 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held',
+    title: 'rotation 3.9309 s · residual 1.0° · 4 of 100 frames agreed · 201 bursts held',
   })
   assert.equal(describeSync({ confirmed: true, sync: { ...own, present: false } }).text, 'Searching')
 })
@@ -130,7 +123,7 @@ test('writes a place picked on the map as text the pin editor reads back', () =>
 test('reported origin is separate from a newly requested pin or place', () => {
   const pinned = { iid: 14, number: 1, lat: 50, lon: 1, pin: { lat: 50.01, lon: 1 }, sync: SYNC }
   assert.equal(timingReference(pinned).source, 'pin')
-  assert.match(timingReference(pinned).text, /49.00000, 1.00000.*4611686018427387905.*2023-11-14.*differs from the current pin/)
+  assert.match(timingReference(pinned).text, /49.00000, 1.00000.*4611686018427387905.*14 Nov 2023.*differs from the current pin/)
   assert.equal(timingReference({ ...pinned, pin: { lat: 49, lon: 1 } }).mismatch, false)
   assert.equal(timingReference({ ...pinned, pin: null }).mismatch, true)
   assert.equal(timingReference({ ...pinned, sync: null }).source, null)
@@ -146,9 +139,9 @@ test('reported origin is separate from a newly requested pin or place', () => {
 
 test('distance and bearing from the receiver', () => {
   const receiver = { lat: 52, lon: 0 }
-  assert.equal(fromReceiver(receiver, 53, 0).short, '111 km N')
-  assert.equal(fromReceiver(receiver, 52, 0.1).short, '6.8 km E')
-  assert.equal(fromReceiver(receiver, 51.5, -0.8).short, '78 km SW')
+  assert.equal(fromReceiver(receiver, 53, 0).short, '60 nm N')
+  assert.equal(fromReceiver(receiver, 52, 0.1).short, '3.7 nm E')
+  assert.equal(fromReceiver(receiver, 51.5, -0.8).short, '42 nm SW')
   assert.equal(fromReceiver(null, 53, 0), null)
   assert.equal(fromReceiver(receiver, null, 0), null)
 })
@@ -200,7 +193,7 @@ test('all confirmed placed radars keep stable numbered colours beyond the origin
 test('a copy without a sync is called a copy, not a radar the worker has lost', () => {
   const copy = { confirmed: true, sync: null, ghost_of: { id: 12, iid: 58, number: 1 } }
   assert.deepEqual(describeSync(copy), {
-    text: 'Copy', tone: 'none', title: `A copy of radar ${radarLabel(copy.ghost_of)}, so the worker does not follow it`,
+    text: 'Copy', tone: 'none', title: `Copy of ${radarLabel(copy.ghost_of)}`,
   })
   assert.equal(describeSync({ ...copy, ghost_of: null }).text, 'No data')
 })

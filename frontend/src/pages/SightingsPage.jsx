@@ -11,8 +11,8 @@ export default function SightingsPage({ onSelectIcao, notableRefreshKey, watch, 
         watchlist={watch.watchlist}
         watchBusy={watch.watchBusy} onToggleWatch={watch.onToggleWatch} />
       <p className={styles.note}>
-        Star aircraft to watch for their return. The watchlist is shared with this receiver.
-        {' '}<button onClick={onSettings}>Manage ranges and notifications in Settings</button>
+        Starred aircraft trigger an alert when seen.
+        {' '}<button onClick={onSettings}>Alert settings</button>
       </p>
     </main>
   )

@@ -6,7 +6,7 @@ const GROUPS = [
   { label: 'Receiver', views: [['receiver', 'Now'], ['history', 'History']] },
   { label: 'Radar', views: [['radar', 'Radars'], ['localise', 'Located aircraft']] },
   { label: 'Settings', views: [['settings', 'Settings'], ['status', 'Status']] },
-  { label: 'Debug', debug: true, views: [['timing', 'Timing'], ['messagefield', 'Message field'],
+  { label: 'Debug', debug: true, views: [['timing', 'Timing'], ['messagefield', 'Message plot'],
     ['positionqa', 'Position QA'], ['tools', 'Tools']] },
 ]
 

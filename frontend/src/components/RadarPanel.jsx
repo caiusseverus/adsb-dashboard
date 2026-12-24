@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
 import { useRadarHistory } from '../hooks/useRadarEvents'
-import { formatAgo, formatKm, radarLabel } from '../utils/radarList'
+import { formatAgo, formatKm } from '../utils/format'
+import { radarLabel } from '../utils/radarList'
 import { describeEvent, formatEventTime, shownEvents } from '../utils/radarHistory'
 import { codeName } from '../utils/codeName'
 import { TONES } from './RadarTable'
 import LiveBeam from './LiveBeam'
-import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarPanel.module.css'
 
 function History({ radarId, now }) {
@@ -60,7 +60,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
       <header>
         <h3>Radar {label}{name && <span>{name}</span>}</h3>
         {open
-          ? <button type="button" className={styles.close} onClick={close} aria-label="Close radar">✕</button>
+          ? <button type="button" className={styles.close} onClick={close} aria-label="Close radar">×</button>
           : <button type="button" onClick={onOpen} aria-label={`Details of radar ${label}`}>Details</button>}
       </header>
       {radar.ghost_of ? <p>Copy of {radarLabel(radar.ghost_of)}</p> : !radar.confirmed && <p>Possible: fewer than three fits so far.</p>}

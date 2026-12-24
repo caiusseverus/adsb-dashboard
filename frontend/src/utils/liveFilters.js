@@ -7,11 +7,11 @@ export const filters = {
   emergency: ['Emergency', emergencyLabel],
   acas: ['ACAS', (ac, ctx) => ac.acas_ra_active || ctx.threats.has(ac.icao)],
   watched: ['Watchlist', (ac, ctx) => ctx.watched.has(ac.icao.toUpperCase())],
-  position: ['Positioned', ac => ac.lat != null && ac.lon != null],
+  position: ['Has position', ac => ac.lat != null && ac.lon != null],
   missing: ['No position', ac => ac.lat == null || ac.lon == null],
   climbing: ['Climbing', ac => ac.vertical_rate_fpm > 0],
   descending: ['Descending', ac => ac.vertical_rate_fpm < 0],
-  new: ['New (<5 min)', (ac, ctx) => ac.tracked_s != null && ac.tracked_s + ctx.elapsed < 300],
+  new: ['Appeared <5 min', (ac, ctx) => ac.tracked_s != null && ac.tracked_s + ctx.elapsed < 300],
   first: ['First visit', ac => ac.sighting_count === 1],
 }
 

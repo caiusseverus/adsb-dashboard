@@ -6,9 +6,20 @@ import { drawChanged } from '../utils/mapLayers'
 import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
 import { drawComparison, mapPoints } from './RadarMapPositions'
 import { radarSpread, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
+import { kmToNm } from '../utils/format'
 import { OSM_MARKS, markSvg } from '../utils/osmTowers'
 import { fromReceiver, radarLabel } from '../utils/radarList'
 import styles from './RadarListPanel.module.css'
+
+// Leaflet's scale in nautical miles, or in metres when it would be under a kilometre.
+const NauticalScale = L.Control.Scale.extend({
+  _updateMetric(maxMeters) {
+    if (maxMeters < 1000) return L.Control.Scale.prototype._updateMetric.call(this, maxMeters)
+    const most = kmToNm(maxMeters / 1000)
+    const nm = most < 1 ? 0.5 : this._getRoundNum(most)
+    this._updateScale(this._mScale, `${nm} nm`, nm / most)
+  },
+})
 
 const RADAR_COLOUR = '#bc8cff'
 const OPEN_COLOUR = '#f0883e'
@@ -117,7 +128,7 @@ export default function RadarMap({ radars, shown, method, snapshot, showFits, fo
     if (node) {
       const at = receiverRef.current
       const map = at ? L.map(node, { center: [at.lat, at.lon], zoom: 7 }) : L.map(node, { center: [30, 0], zoom: 2 })
-      L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map)
+      new NauticalScale({ imperial: false, position: 'bottomleft' }).addTo(map)
       spreadLayerRef.current = L.layerGroup().addTo(map)
       layerRef.current = L.layerGroup().addTo(map)
       osmLayerRef.current = L.layerGroup().addTo(map)

@@ -257,5 +257,5 @@ def test_the_page_is_told_why_radar_is_off():
     assert main._radar_availability(True, _Client(True), {}) == {"available": True, "unavailable_reason": None}
     off = main._radar_availability(True, _Client(False), {"last_error": "radar-core binary not found", "next_restart_in_s": 79.6})
     assert off == {"available": False, "unavailable_reason": "radar-core binary not found; next restart in 80 s"}
-    assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar worker is not connected"
-    assert main._radar_availability(False, None, {})["unavailable_reason"] == "radar is turned off in the configuration"
+    assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar service is not running"
+    assert main._radar_availability(False, None, {})["unavailable_reason"] == "turned off in the server settings"

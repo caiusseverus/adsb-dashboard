@@ -1,5 +1,5 @@
 // Aircraft that send no ADS-B position, with or without MLAT, placed from their replies to radars. The answers stay on this page.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import LocaliseAccuracy from '../components/LocaliseAccuracy'
@@ -7,6 +7,7 @@ import { createPollingStore } from '../hooks/pollingStore'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { darkTiles } from '../utils/mapTiles'
 import { codeName } from '../utils/codeName'
+import { fmtClock } from '../utils/format'
 import { radarLabel } from '../utils/radarList'
 import {
   GRADES, countGrades, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy, errorEllipse,
@@ -17,7 +18,6 @@ import styles from './LocalisePage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { icaoAddress } from '../utils/address'
 
-const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const POLL_MS = 5000
 const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681', known: '#e6edf3' }
 const CHECKS_SHOWN = 10
@@ -106,11 +106,11 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
           color: COLOR.known, weight: 1.5, dashArray: '2 4', interactive: false,
         }).addTo(aircraft)
         L.marker([known.lat, known.lon], { icon: KNOWN_ICON, zIndexOffset: 400, keyboard: false, alt: '' })
-          .bindTooltip(`${describeSource(known)} position, ${formatKnown(known.off_km)} away`, { direction: 'right', offset: [8, 0] })
+          .bindTooltip(`${describeSource(known)} position, ${formatKnown(known.off_km)} from estimate`, { direction: 'right', offset: [8, 0] })
           .addTo(aircraft)
       }
       const label = document.createElement('span')
-      label.textContent = `${name(row)}, expected error ${formatError(place.error_km)}`
+      label.textContent = `${name(row)}, ±${formatError(place.error_km)}`
       L.marker(at, {
         icon: markerIcon(place, place.grade, chosen, now - place.ts > 30), title: name(row), alt: name(row),
         zIndexOffset: chosen ? 500 : 0,
@@ -154,7 +154,7 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     }
   }, [selected])
 
-  return <div ref={container} className={styles.map} role="region" aria-label="Map of placed aircraft" />
+  return <div ref={container} className={styles.map} role="region" aria-label="Map of located aircraft" />
 }
 
 function MeasuredErrors({ label, check, children }) {
@@ -164,14 +164,14 @@ function MeasuredErrors({ label, check, children }) {
       <div className={styles.checkGrade}>
         <dt>{GRADES[key].label}</dt>
         <dd>{row.n
-          ? <><strong>{formatKnown(row.median_km)}</strong> typical, {formatKnown(row.p90_km)} at 90 %, from {row.n}</>
-          : 'none yet'}</dd>
+          ? <>Median <strong>{formatKnown(row.median_km)}</strong>, 90% within {formatKnown(row.p90_km)} ({row.n.toLocaleString()} checks)</>
+          : '—'}</dd>
       </div>
     )
   }
   return (
     <section className={styles.check} aria-label={label}>
-      <p><strong>{label}, last hour.</strong> {children}</p>
+      <p><strong>{label}, last hour:</strong> {children}</p>
       <dl>{grade('good')}{grade('rough')}</dl>
     </section>
   )
@@ -183,49 +183,46 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
   const compared = lastCompared(row)
   const evidence = detail ? radarEvidence(detail, radarName) : []
   return (
-    <section className={styles.detail} aria-label={`Evidence for ${name(row)}`}>
+    <section className={styles.detail} aria-label={`Details for ${name(row)}`}>
       <header>
         <h2>{name(row)}</h2>
         <button type="button" onClick={() => onOpen(row.icao)}>Aircraft details</button>
         <button type="button" onClick={onClose}>Close</button>
       </header>
-      {failed && detail && <p className={styles.notice} role="status">This evidence is not being updated. Trying again every 5 seconds.</p>}
+      {failed && detail && <p className={styles.notice} role="status">Not updating. Retrying.</p>}
       <dl className={styles.facts}>
-        <div><dt>Address</dt><dd>{row.icao}</dd></div>
-        <div><dt>Why it is here</dt><dd>{describeWhy(row.why)}</dd></div>
+        <div><dt>ICAO</dt><dd>{row.icao}</dd></div>
+        <div><dt>ADS-B status</dt><dd>{describeWhy(row.why)}</dd></div>
         <div>
-          <dt>Place</dt>
-          <dd>{place ? `${place.lat.toFixed(3)}, ${place.lon.toFixed(3)}, ${formatAge(now - place.ts)} ago` : 'None yet'}</dd>
+          <dt>Position</dt>
+          <dd>{place ? `${place.lat.toFixed(3)}, ${place.lon.toFixed(3)}, ${formatAge(now - place.ts)} ago` : '—'}</dd>
         </div>
-        <div><dt>Expected error</dt><dd>{place ? formatError(place.error_km) : '—'}</dd></div>
+        <div><dt>Estimated error</dt><dd>{place ? formatError(place.error_km) : '—'}</dd></div>
         <div>
-          <dt>Known error</dt>
+          <dt>Measured error</dt>
           <dd>{compared
             ? `${formatKnown(compared.known.off_km)} from ${describeSource(compared.known)}, ${formatAge(now - compared.ts)} ago`
-            : place && row.why === 'mlat' ? 'Waiting for the next MLAT position' : 'No other position to compare'}</dd>
+            : place && row.why === 'mlat' ? 'Waiting for MLAT' : '—'}</dd>
         </div>
         <div>
           <dt>Altitude</dt>
           <dd>{row.altitude_ft != null
-            ? `${row.altitude_ft.toLocaleString()} ft${row.maybe_ground ? ', possibly on the ground' : ''}`
-            : row.height_km != null ? `Not sent, about ${Math.round(row.height_km / 0.3048) * 1000} ft worked out` : 'Not sent'}</dd>
+            ? `${row.altitude_ft.toLocaleString()} ft${row.maybe_ground ? ', may be on the ground' : ''}`
+            : row.height_km != null ? `About ${(Math.round(row.height_km / 0.3048) * 1000).toLocaleString()} ft (estimated)` : '—'}</dd>
         </div>
         <div><dt>Motion</dt><dd>{place ? `${Math.round(speedKt(place))} kt towards ${Math.round(headingDeg(place))}°` : '—'}</dd></div>
       </dl>
       {current && place.basis === 'carried' && <p className={styles.reason}>
-        Nothing new has placed it for {formatAge(place.carried_s)}. It is carried on along its last course.
+        Projected from its last course for {formatAge(place.carried_s)}.
       </p>}
-      {current && place.basis === 'followed' && <p>
-        Placed with its earlier track as well as the radars below.
-      </p>}
-      {!current && <p className={styles.reason}>{describeReason(row.reason)}{place ? '. The place shown is the last one found.' : '.'}</p>}
+      {!current && <p className={styles.reason}>{describeReason(row.reason)}{place ? '. Last known position shown.' : '.'}</p>}
       <table className={styles.evidence}>
         <caption>
-          What each radar said in the last half minute, and how far that is from {current ? 'the place' : 'the best attempt'}
+          Radars used in the last 30 s, with difference from the position
         </caption>
         <thead><tr>
           <th scope="col">Radar</th>
-          <th scope="col">Passes</th>
+          <th scope="col">Sweeps</th>
           <th scope="col"><i style={{ background: COLOR.bearing }} />Bearing</th>
           <th scope="col"><i style={{ background: COLOR.path }} />Range</th>
         </tr></thead>
@@ -236,13 +233,13 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
               <td>{item.passes}</td>
               {[['bearing', 'deg'], ['path', 'km']].map(([kind, unit]) => (
                 <td key={kind} className={item[kind]?.agrees === false ? styles.off : undefined}>
-                  {describeMiss(item[kind], unit)}{item[kind]?.agrees === false ? ', left out' : ''}
+                  {describeMiss(item[kind], unit)}{item[kind]?.agrees === false ? ', not used' : ''}
                 </td>
               ))}
             </tr>
           ))}
-          {!evidence.length && <tr><td colSpan={4}>{detail ? 'No reply matched to a radar in the last half minute'
-            : failed ? 'Could not load the evidence. Trying again every 5 seconds.' : 'Loading…'}</td></tr>}
+          {!evidence.length && <tr><td colSpan={4}>{detail ? 'No radar replies in the last 30 s'
+            : failed ? 'Could not load the radars used. Retrying.' : 'Loading…'}</td></tr>}
         </tbody>
       </table>
     </section>
@@ -260,7 +257,7 @@ function Row({ row, selected, onSelect }) {
         <button type="button" aria-pressed={selected} onClick={() => onSelect(selected ? null : row.icao)}>{name(row)}</button>
         <small>{about.filter(Boolean).join(', ')}</small>
       </th>
-      <td title={GRADES[row.grade].meaning}>
+      <td>
         <span className={placed ? styles[row.grade] : styles.unplaced}>{GRADES[row.grade].label}</span>
         <small>{placed ? describeSources(row) : describeReason(row.reason)}</small>
       </td>
@@ -293,7 +290,7 @@ export default function LocalisePage({ onSelectIcao }) {
 
   if (!status) {
     return <main className={styles.main}><p className={styles.notice} role="status">
-      {failed ? 'Could not read the aircraft location service. Trying again every 5 seconds.' : 'Loading…'}
+      {failed ? 'Cannot reach the dashboard server. Retrying.' : 'Loading…'}
     </p></main>
   }
   const notice = describeState(status)
@@ -305,8 +302,7 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          <strong>{counts.placed} placed</strong>{counts.carried > 0 && ` (${counts.carried} carried on)`} of {rows.length} aircraft without ADS-B, using {status.radars} radars
-          {status.cycle.skipped > 0 && `. ${status.cycle.skipped} waiting their turn`}
+          <strong>{counts.placed} of {rows.length}</strong> aircraft without ADS-B located, using {status.radars} radars
         </p>
         <div className={styles.views} role="group" aria-label="View">
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
@@ -314,25 +310,25 @@ export default function LocalisePage({ onSelectIcao }) {
         </div>
       </div>
       {(notice || failed) && <p className={styles.notice} role="status">
-        {failed ? `No update since ${new Date(loadedAt).toLocaleTimeString()}. Trying again every 5 seconds.` : notice}
+        {failed ? `Not updated since ${fmtClock(loadedAt / 1000)}. Retrying.` : notice}
       </p>}
       {view === 'accuracy' ? <LocaliseAccuracy receiver={status.receiver} /> : <>
       <div className={styles.work}>
         <div className={styles.list}>
           <table>
             <thead><tr>
-              <th scope="col">Aircraft</th><th scope="col">Place</th><th scope="col">Expected error</th>
-              <th scope="col">Known error</th><th scope="col">Altitude</th>
+              <th scope="col">Aircraft</th><th scope="col">Position</th><th scope="col">Estimated error</th>
+              <th scope="col">Measured error</th><th scope="col">Altitude</th>
             </tr></thead>
             <tbody>
               {rows.map(r => <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={setSelected} />)}
               {!rows.length && <tr><td colSpan={5} className={styles.empty}>
-                Every aircraft heard now sends ADS-B.
+                No aircraft without ADS-B
               </td></tr>}
             </tbody>
             {checks?.length > 0 && <tbody>
               <tr><th scope="rowgroup" colSpan={5} className={styles.group}>
-                Latest checks: aircraft with ADS-B, placed without it
+                Accuracy checks
               </th></tr>
               {checks.slice(0, CHECKS_SHOWN).map(r =>
                 <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={setSelected} />)}
@@ -344,18 +340,14 @@ export default function LocalisePage({ onSelectIcao }) {
             radarName={radarName} onSelect={setSelected} now={now} />
           {row
             ? <Detail row={row} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
-            : <p className={styles.hint}>Choose an aircraft to see the bearings and ranges behind its place.</p>}
+            : null}
         </div>
       </div>
-      <MeasuredErrors label="Known error against ADS-B" check={status.self_check}>
-        Aircraft that do send a position are placed as if they did not, and compared. {status.self_check.tried
-          ? `${status.self_check.all.n} of ${status.self_check.tried} tries gave a place.`
-          : 'No tries yet.'}
+      <MeasuredErrors label="Accuracy against ADS-B" check={status.self_check}>
+        {status.self_check.tried ? `${status.self_check.all.n.toLocaleString()} of ${status.self_check.tried.toLocaleString()} located` : 'No checks yet'}
       </MeasuredErrors>
-      <MeasuredErrors label="Known error against MLAT" check={status.mlat_check}>
-        Places of aircraft without ADS-B, compared with MLAT at the same moment. {status.mlat_check.all.n
-          ? `From ${status.mlat_check.aircraft} aircraft. MLAT has an error of its own.`
-          : 'None compared yet.'}
+      <MeasuredErrors label="Difference from MLAT" check={status.mlat_check}>
+        {status.mlat_check.all.n ? `${status.mlat_check.aircraft} aircraft` : 'No checks yet'}
       </MeasuredErrors>
       </>}
     </main>

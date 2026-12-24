@@ -16,7 +16,7 @@ test('requested policy and worker observation are independent, with legacy and s
 test('bypassed pacing is not labelled 100% working with no CPU sample', () => {
   assert.equal(describePace({ fit_as_soon_as_eligible: true, free_cpu: null, idle_factor: 0 }),
     'Search last reported: fit pacing bypassed; CPU headroom not sampled')
-  assert.match(describePace({ free_cpu: .93, idle_factor: 1 / .47 - 1 }), /93 % CPU free, working 47 %/)
+  assert.match(describePace({ free_cpu: .93, idle_factor: 1 / .47 - 1 }), /93% CPU free, working 47%/)
 })
 
 

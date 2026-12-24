@@ -41,7 +41,7 @@ export default function DataTable({ label, columns, rows, rowKey, sort: initial 
             {columns.map(column => {
               const active = column.key === key
               return (
-                <th key={column.key} role="columnheader" scope="col" className={column.num ? styles.num : undefined}
+                <th key={column.key} role="columnheader" scope="col" title={column.title} className={column.num ? styles.num : undefined}
                   aria-sort={active && by ? (descending ? 'descending' : 'ascending') : undefined}>
                   {sortable && column.value
                     ? <button type="button" onClick={() => choose(active && !descending ? `-${key}` : column.key)}>

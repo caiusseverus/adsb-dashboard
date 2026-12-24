@@ -11,7 +11,7 @@ function ActivityRow({ event, status, onSelect }) {
       {status && <span className={styles.state}>{status}</span>}
       <b>{event.label}</b>
       <span>{event.description}</span>
-      <time dateTime={date} title="Dashboard observation time">{date.slice(11, 19)} UTC</time>
+      <time dateTime={date}>{date.slice(11, 19)} UTC</time>
     </button>
   )
 }
@@ -58,7 +58,7 @@ export default function LiveActivity({ frame, entries, live, connected, warning,
                 {expanded ? 'Show latest' : 'Show all'}
               </button>
             )}
-            <button onClick={() => setDismissed(activity.time)}>Clear recent</button>
+            <button onClick={() => setDismissed(activity.time)}>Clear</button>
           </div>
           <div className={styles.recent}>
             {recent.slice(0, expanded ? recent.length : 1).map(event =>

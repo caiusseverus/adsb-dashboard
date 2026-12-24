@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { degSuffix, describeRotation, msToDeg, rotationFacts } from './rotation.js'
+import { degSuffix, msToDeg, rotationFacts } from './rotation.js'
 
 test('a turn of 4.8264 s in rpm, degrees a second and ms per degree', () => {
-  assert.equal(describeRotation(4.8264), '12.43 rpm · 74.6°/s · 13.4 ms per degree')
+  const { rpm, degPerS, msPerDeg } = rotationFacts(4.8264)
+  assert.deepEqual([rpm.toFixed(2), degPerS.toFixed(1), msPerDeg.toFixed(1)], ['12.43', '74.6', '13.4'])
   assert.equal(rotationFacts(0), null)
-  assert.equal(describeRotation(null), null)
 })
 
 test('timing errors as angles, as in the audit table', () => {

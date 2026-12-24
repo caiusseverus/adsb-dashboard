@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import styles from './StatusPage.module.css'
 import BenchmarkPanel from './BenchmarkPanel'
 import { responseError } from '../utils/serverError'
+import { wakeName } from '../utils/typeCategory'
 import { confirmAction } from '../utils/confirm'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
@@ -66,7 +67,7 @@ const SOURCES = [
   { key: 'adsbexchange', label: 'ADSBExchange',  overrideable: true  },
   { key: 'hexdb',        label: 'hexdb.io',       overrideable: true  },
   { key: 'tar1090',      label: 'tar1090-db',     overrideable: true  },
-  { key: 'registry',     label: 'Registry (current)', overrideable: false },
+  { key: 'registry',     label: 'Recorded', overrideable: false },
 ]
 
 function AircraftDebug() {
@@ -80,7 +81,7 @@ function AircraftDebug() {
   const lookup = useCallback(async () => {
     const icao = input.trim().toUpperCase()
     if (!/^[0-9A-F]{6}$/.test(icao)) {
-      setError('Enter a 6-character hex ICAO (e.g. 3C6444)')
+      setError('Enter 6 characters, 0–9 and A–F.')
       return
     }
     setLoading(true); setError(null); setResult(null); setLive(null); setOverride(null)
@@ -93,7 +94,7 @@ function AircraftDebug() {
       setResult(await r.json())
       if (rl.ok) setLive(await rl.json())
     } catch (e) {
-      setError(String(e))
+      setError(`Could not look it up: ${e.message}.`)
     } finally {
       setLoading(false)
     }
@@ -128,7 +129,7 @@ function AircraftDebug() {
   return (
     <div className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Aircraft data source debug</span>
+        <span className={styles.cardTitle}>Compare aircraft data sources</span>
       </div>
       <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', alignItems: 'center' }}>
         <input
@@ -149,11 +150,11 @@ function AircraftDebug() {
 
       {override?.status === 'ok' && (
         <div className={styles.debugOk}>
-          Override saved: {override.field} = {String(override.value)}
+          Saved
         </div>
       )}
       {override?.status === 'error' && (
-        <div className={styles.debugError}>Override failed: {override.msg}</div>
+        <div className={styles.debugError}>Not saved: {override.msg}</div>
       )}
 
       {live && (
@@ -162,15 +163,15 @@ function AircraftDebug() {
           <table className={styles.debugTable}>
             <tbody>
               {[
-                ['Pos source',     live.pos_source ?? '—'],
-                ['Rejected count', live.pos_rejected_count],
+                ['Position source',     live.pos_source ?? '—'],
+                ['Rejected positions', live.pos_rejected_count],
                 ['Reliable odd',   live.pos_reliable_odd],
                 ['Reliable even',  live.pos_reliable_even],
-                ['Pos confident',  String(live.pos_confident)],
-                ['Pos global',     String(live.pos_global)],
+                ['Position confirmed',  String(live.pos_confident)],
+                ['Global decode',     String(live.pos_global)],
                 ['MLAT',           String(live.mlat)],
                 ['MLAT source',    live.mlat_source ?? '—'],
-                ['Last pos age',   live.last_pos_age != null ? `${live.last_pos_age}s` : '—'],
+                ['Position age',   live.last_pos_age != null ? `${live.last_pos_age} s` : '—'],
               ].map(([label, val]) => (
                 <tr key={label}>
                   <td className={styles.debugFieldName}>{label}</td>
@@ -218,9 +219,6 @@ function AircraftDebug() {
               ))}
             </tbody>
           </table>
-          <div style={{ marginTop: '0.6rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Use writes that value to the registry.
-          </div>
         </div>
       )}
     </div>
@@ -250,7 +248,7 @@ function TypeManufacturerDebug() {
       setResult(data)
       setMfrInput(data.override ?? '')
     } catch (e) {
-      setError(String(e))
+      setError(`Could not look it up: ${e.message}.`)
     } finally {
       setLoading(false)
     }
@@ -268,7 +266,7 @@ function TypeManufacturerDebug() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`)
       setResult(prev => ({ ...prev, override: mfrInput.trim() }))
       setSaveStatus('ok')
-    } catch (e) {
+    } catch {
       setSaveStatus('error')
     }
   }, [result, mfrInput])
@@ -284,7 +282,7 @@ function TypeManufacturerDebug() {
       setResult(prev => ({ ...prev, override: null }))
       setMfrInput('')
       setSaveStatus('deleted')
-    } catch (e) {
+    } catch {
       setSaveStatus('error')
     }
   }, [result])
@@ -292,7 +290,7 @@ function TypeManufacturerDebug() {
   return (
     <div className={styles.card}>
       <div className={styles.cardHeader}>
-        <span className={styles.cardTitle}>Type code manufacturer assignment</span>
+        <span className={styles.cardTitle}>Set a type’s manufacturer</span>
       </div>
       <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', alignItems: 'center' }}>
         <input
@@ -323,19 +321,19 @@ function TypeManufacturerDebug() {
                 <td>{result.type_name ?? <span className={styles.debugMissing}>—</span>}</td>
               </tr>
               <tr>
-                <td className={styles.debugFieldName}>WTC</td>
-                <td>{result.wtc ?? <span className={styles.debugMissing}>—</span>}</td>
+                <td className={styles.debugFieldName}>Wake category</td>
+                <td>{wakeName(result.wtc) ?? <span className={styles.debugMissing}>—</span>}</td>
               </tr>
               <tr>
-                <td className={styles.debugFieldName}>Airframes seen</td>
+                <td className={styles.debugFieldName}>Aircraft seen</td>
                 <td>{result.airframe_count}</td>
               </tr>
               <tr>
-                <td className={styles.debugFieldName}>DB manufacturer</td>
+                <td className={styles.debugFieldName}>Recorded manufacturer</td>
                 <td>{result.db_manufacturer ?? <span className={styles.debugMissing}>—</span>}</td>
               </tr>
               <tr>
-                <td className={styles.debugFieldName}>Current override</td>
+                <td className={styles.debugFieldName}>Set to</td>
                 <td>
                   {result.override
                     ? <><strong>{result.override}</strong> <span className={styles.debugApplyable}>(active)</span></>
@@ -356,19 +354,19 @@ function TypeManufacturerDebug() {
               onKeyDown={e => e.key === 'Enter' && save()}
             />
             <button onClick={save} disabled={saveStatus === 'saving' || !mfrInput.trim()}>
-              Save override
+              Save
             </button>
             {result.override && (
               <button onClick={clear} disabled={saveStatus === 'saving'}
                 style={{ background: 'transparent', borderColor: '#f85149', color: '#f85149' }}>
-                Clear override
+                Clear
               </button>
             )}
           </div>
 
-          {saveStatus === 'ok'      && <div className={styles.debugOk} style={{ marginTop: '0.5rem' }}>Override saved.</div>}
-          {saveStatus === 'deleted' && <div className={styles.debugOk} style={{ marginTop: '0.5rem' }}>Override cleared.</div>}
-          {saveStatus === 'error'   && <div className={styles.debugError} style={{ marginTop: '0.5rem' }}>Save failed.</div>}
+          {saveStatus === 'ok'      && <div className={styles.debugOk} style={{ marginTop: '0.5rem' }}>Saved</div>}
+          {saveStatus === 'deleted' && <div className={styles.debugOk} style={{ marginTop: '0.5rem' }}>Cleared</div>}
+          {saveStatus === 'error'   && <div className={styles.debugError} style={{ marginTop: '0.5rem' }}>Not saved. Try again.</div>}
         </div>
       )}
     </div>

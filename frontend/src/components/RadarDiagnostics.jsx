@@ -1,11 +1,11 @@
 import RadarPositionComparison from './RadarPositionComparison'
 import { useState } from 'react'
 import {
-  beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeFitEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
+  beamIsUncertain, describeBeam, describeEvidence, describeOffset, describePeaks, describePinCheck, describeSpacing, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks,
 } from '../utils/radarDetail'
-import { describePlace, describeSync, formatAgo, formatKm, radarLabel, timingReference } from '../utils/radarList'
+import { KM_PER_NM, fmtClock, fmtDateTime, formatAgo, formatKm } from '../utils/format'
+import { describeSync, radarLabel } from '../utils/radarList'
 import { radarSpread, shiftEllipse } from '../utils/radarEllipses'
-import { describeRotation } from '../utils/rotation'
 import { useRadarDetail } from '../hooks/useRadarDetail'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import pageStyles from '../pages/RadarPage.module.css'
@@ -21,14 +21,12 @@ const PLACE = '#f0883e'
 
 const CONFIDENCE_TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
 
-function timeLabel(ts, spanS) {
-  const date = new Date(ts * 1000)
-  return spanS < 86400
-    ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : date.toLocaleDateString([], { day: 'numeric', month: 'short' })
-}
+// Times and distances on these charts, which are too small for a full date.
+const timeLabel = (ts, spanS) => spanS < 86400 ? fmtClock(ts) : fmtDateTime(ts).split(' ').slice(0, 2).join(' ')
+// Everything in one chart is in one unit: metres when it all lies within 1 km, else nautical miles.
+const chartUnit = km => km < 1 ? { km: 0.001, name: 'm' } : { km: KM_PER_NM, name: 'nm' }
 
-// Fits around the pin (or the fitted place), in km. North is up.
+// Fits around the pin (or the estimated location). North is up.
 function FitScatter({ detail, ellipse }) {
   const size = 260
   const pad = 28
@@ -42,29 +40,28 @@ function FitScatter({ detail, ellipse }) {
   const scale = (size - 2 * pad) / (2 * half)
   const x = east => size / 2 + east * scale
   const y = north => size / 2 - north * scale
-  const ticks = niceTicks(-half, half, 4).filter(value => Math.abs(value) <= half)
-  const reference = detail.relative_to === 'pin' ? 'Pin' : 'Fitted place'
+  const unit = chartUnit(half)
+  const ticks = niceTicks(-half / unit.km, half / unit.km, 4).map(value => value * unit.km).filter(value => Math.abs(value) <= half)
+  const reference = detail.relative_to === 'pin' ? 'Pin' : 'Estimated location'
   return (
     <figure className={styles.figure}>
-      <figcaption>Recent fits, km from the {detail.relative_to === 'pin' ? 'pin' : 'fitted place'}</figcaption>
+      <figcaption>Recent fits, {unit.name} from the {reference.toLowerCase()}</figcaption>
       {trail.length > 0 && <label>
         <input type="checkbox" checked={showTrail} onChange={event => setShowTrail(event.target.checked)} />
-        {' '}Show fitted place trail
+        {' '}Show how the estimate moved
       </label>}
       <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} role="img" aria-label={`${detail.recent.length} recent fits around the ${reference.toLowerCase()}`}>
         {ticks.map(value => (
           <g key={value}>
             <line x1={x(value)} x2={x(value)} y1={pad} y2={size - pad} stroke={value === 0 ? INK.axis : INK.grid} />
             <line x1={pad} x2={size - pad} y1={y(value)} y2={y(value)} stroke={value === 0 ? INK.axis : INK.grid} />
-            <text x={x(value)} y={size - pad + 14} fill={INK.muted} fontSize="10" textAnchor="middle">{value}</text>
-            <text x={pad - 4} y={y(value) + 3} fill={INK.muted} fontSize="10" textAnchor="end">{value}</text>
+            <text x={x(value)} y={size - pad + 14} fill={INK.muted} fontSize="10" textAnchor="middle">{Number((value / unit.km).toPrecision(6))}</text>
+            <text x={pad - 4} y={y(value) + 3} fill={INK.muted} fontSize="10" textAnchor="end">{Number((value / unit.km).toPrecision(6))}</text>
           </g>
         ))}
-        <text x={size - pad} y={pad - 8} fill={INK.muted} fontSize="10" textAnchor="end">km · N up</text>
+        <text x={size - pad} y={pad - 8} fill={INK.muted} fontSize="10" textAnchor="end">{unit.name} · N up</text>
         {detail.pin && (
-          <circle cx={x(0)} cy={y(0)} r={AGREE_KM * scale} fill="none" stroke={INK.muted} strokeDasharray="3 4">
-            <title>Within {AGREE_KM} km of the pin, a radar's place agrees with it</title>
-          </circle>
+          <circle cx={x(0)} cy={y(0)} r={AGREE_KM * scale} fill="none" stroke={INK.muted} strokeDasharray="3 4" />
         )}
         {ellipse && (
           <polygon
@@ -74,9 +71,7 @@ function FitScatter({ detail, ellipse }) {
             stroke={FIT}
             strokeOpacity={0.7}
             strokeWidth={2}
-          >
-            <title>{`Where about 9 in 10 of these fits land: ${ellipse.inside} of ${ellipse.total} inside.\nShaped by the bulk of the fits, so a stray one doesn't stretch it.\nThe spread of single fits, not how well their middle is known.`}</title>
-          </polygon>
+          />
         )}
         {shown.length > 0 && <path
           d={shown.map((point, index) => `${breaks[index] ? 'M' : 'L'}${x(point.east_km).toFixed(1)},${y(point.north_km).toFixed(1)}`).join(' ')}
@@ -86,18 +81,16 @@ function FitScatter({ detail, ellipse }) {
           <g key={fit.ts}>
             <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={4} fill={FIT} fillOpacity={0.75} stroke={INK.surface} strokeWidth={2} />
             <circle cx={x(fit.east_km)} cy={y(fit.north_km)} r={9} fill="transparent">
-              <title>{`${new Date(fit.ts * 1000).toLocaleString()}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts${describeEvidence(fit) ? `\n${describeEvidence(fit)}` : ''}`}</title>
+              <title>{`${fmtDateTime(fit.ts)}\n${formatKm(fit.distance_km)} from the ${reference.toLowerCase()}\n${fit.period_s.toFixed(4)} s · ${fit.bursts} bursts${describeEvidence(fit) ? `\n${describeEvidence(fit)}` : ''}`}</title>
             </circle>
           </g>
         ))}
         {shown.map((point, index) => (
           <circle key={index} cx={x(point.east_km)} cy={y(point.north_km)} r={2.5} fill={PLACE}>
-            <title>{`Fitted place observed ${new Date(point.ts * 1000).toLocaleString()}`}</title>
+            <title>{`Estimate at ${fmtDateTime(point.ts)}`}</title>
           </circle>
         ))}
-        <circle cx={x(detail.place_offset.east_km)} cy={y(detail.place_offset.north_km)} r={7} fill="none" stroke={PLACE} strokeWidth={2}>
-          <title>{`Fitted place: ${describePlace(detail)}`}</title>
-        </circle>
+        <circle cx={x(detail.place_offset.east_km)} cy={y(detail.place_offset.north_km)} r={7} fill="none" stroke={PLACE} strokeWidth={2} />
         {detail.pin && (
           <g stroke={INK.text} strokeWidth={2}>
             <line x1={x(0) - 6} x2={x(0) + 6} y1={y(0)} y2={y(0)} />
@@ -108,11 +101,11 @@ function FitScatter({ detail, ellipse }) {
       </svg>
       <div className={styles.legend}>
         <span><i style={{ background: FIT }} /> fit</span>
-        <span><i style={{ border: `2px solid ${PLACE}` }} /> fitted place</span>
-        {ellipse && <span><i style={{ border: `2px solid ${FIT}`, borderRadius: '50%' }} /> fit spread</span>}
-        {shown.length > 0 && <span><i style={{ borderTop: `2px dashed ${PLACE}` }} /> observed fitted place trail</span>}
+        <span><i style={{ border: `2px solid ${PLACE}` }} /> estimated location</span>
+        {ellipse && <span><i style={{ border: `2px solid ${FIT}`, borderRadius: '50%' }} /> uncertainty area</span>}
+        {shown.length > 0 && <span><i style={{ borderTop: `2px dashed ${PLACE}` }} /> how the estimate moved</span>}
 
-        {detail.pin && <span><b style={{ color: INK.text }}>+</b> pin{half >= AGREE_KM ? `, dashed circle ${AGREE_KM} km` : ''}</span>}
+        {detail.pin && <span><b style={{ color: INK.text }}>+</b> pin{half >= AGREE_KM ? `, dashed circle ${formatKm(AGREE_KM)}` : ''}</span>}
       </div>
     </figure>
   )
@@ -130,8 +123,6 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
   const t1 = Math.max(...times)
   const values = points.map(point => point.value)
   const { low, high } = historyScale([...values, ...rolling.map(point => point.value), ...references.map(line => line.value)], { zero, minSpan })
-  const flat = points.length > 1 && values.every(value => value === values[0])
-    && rolling.every(point => point.value === rolling[0].value)
   const ticks = niceTicks(low, high, 3)
   const yMin = ticks[0]
   const yMax = ticks[ticks.length - 1]
@@ -139,15 +130,12 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
   const y = value => height - pad.bottom - (value - yMin) / (yMax - yMin) * (height - pad.top - pad.bottom)
   const breaks = historyBreaks(points)
   const path = points.map((point, index) => `${breaks[index] ? 'M' : 'L'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
-  const gaps = breaks.filter(Boolean).length - 1
   const rollingBreaks = rollingPlaceBreaks(rolling)
   const rollingPath = rolling.map((point, index) => `${rollingBreaks[index] ? 'M' : 'L'}${x(point.ts).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ')
   return (
     <figure className={styles.figure}>
       <figcaption>
         {title}
-        {flat && <span className={styles.detailMuted}> · no measurable variation</span>}
-        {!dotsOnly && gaps > 0 && <span className={styles.detailMuted}>{` · line broken at ${gaps === 1 ? 'a gap' : `${gaps} gaps`} without fits`}</span>}
       </figcaption>
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" style={{ maxWidth: width }} role="img" aria-label={title}>
         {ticks.map(value => (
@@ -160,7 +148,7 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
         <text x={width - pad.right} y={height - 6} fill={INK.muted} fontSize="10" textAnchor="end">{timeLabel(t1, t1 - t0)}</text>
         {references.map(({ label, value, colour, dash }) => (
           <line key={label} x1={pad.left} x2={width - pad.right} y1={y(value)} y2={y(value)} stroke={colour} strokeDasharray={dash}>
-            <title>{`${label}: ${pointFormat(value)} (snapshot)`}</title>
+            <title>{`${label}: ${pointFormat(value)}`}</title>
           </line>
         ))}
         {!dotsOnly && <path d={path} fill="none" stroke={FIT} strokeWidth={2} strokeOpacity={0.5} />}
@@ -168,7 +156,7 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
           <g key={`${point.ts}:${index}`}>
             <circle cx={x(point.ts)} cy={y(point.value)} r={4} fill={FIT} stroke={INK.surface} strokeWidth={2} />
             <circle cx={x(point.ts)} cy={y(point.value)} r={9} fill="transparent">
-              <title>{`${new Date(point.ts * 1000).toLocaleString()}\n${pointFormat(point.value)}`}</title>
+              <title>{`${fmtDateTime(point.ts)}\n${pointFormat(point.value)}`}</title>
             </circle>
           </g>
         ))}
@@ -176,20 +164,16 @@ function FitHistory({ title, points, format, pointFormat = format, minSpan, zero
           <path d={rollingPath} fill="none" stroke={PLACE} strokeWidth={2} />
           {rolling.map((point, index) => (
             <circle key={index} cx={x(point.ts)} cy={y(point.value)} r={3} fill={PLACE}>
-              <title>{`Fitted place observed at ${new Date(point.ts * 1000).toLocaleString()}: ${pointFormat(point.value)} from the current pin`}</title>
+              <title>{`Estimate at ${fmtDateTime(point.ts)}: ${pointFormat(point.value)} from the pin`}</title>
             </circle>
           ))}
         </>}
       </svg>
       {rolling.length > 0 && <>
         <div className={styles.legend}>
-          <span><i style={{ background: FIT }} /> Individual fit distance</span>
-          <span><i style={{ background: PLACE }} /> Recorded fitted-place distance</span>
+          <span><i style={{ background: FIT }} /> Each fit</span>
+          <span><i style={{ background: PLACE }} /> Estimated location</span>
         </div>
-        <p className={styles.detailMuted}>
-          Both use the current pin. Orange starts when recording began; times are when the centre was observed.
-          Orange lines break across restarts, backward clock steps, changes in the fit models used, and gaps longer than two hours.
-        </p>
       </>}
       {references.length > 0 && <div className={styles.legend}>{references.map(({ label, value, colour, dash }) => (
         <span key={label}>
@@ -210,17 +194,13 @@ export function SignedFitHistory({ detail }) {
   }
   return (
     <details>
-      <summary>Signed fit offsets from the pin</summary>
-      <p className={styles.detailMuted}>
-        Zero is the current pin on both charts. Positive means east or north; negative means west or south.
-        Dots are individual fits at their recorded times. Dashed lines show current estimates only.
-      </p>
+      <summary>Fits east and north of the pin</summary>
       <div className={styles.detailCharts}>
         {series.map(({ axis, points, references }) => (
           <div key={axis}>
             {points.length > 0
-              ? <FitHistory title={`Signed ${axis} offset`} points={points} references={references} format={format} minSpan={0.03} zero dotsOnly />
-              : <p className={styles.detailMuted}>No signed {axis} observations available.</p>}
+              ? <FitHistory title={axis === 'east' ? 'East (+) or west (−) of the pin' : 'North (+) or south (−) of the pin'} points={points} references={references} format={format} minSpan={0.03} zero dotsOnly />
+              : <p className={styles.detailMuted}>No data.</p>}
           </div>
         ))}
       </div>
@@ -232,20 +212,19 @@ function Fingerprint({ fp, now }) {
   if (!fp) {
     return (
       <>
-        <dt>Pulses</dt>
-        <dd className={styles.detailMuted}>Not reported yet: the worker sends them after each period search.</dd>
+        <dt>Interrogations</dt>
+        <dd className={styles.detailMuted}>Not measured yet</dd>
       </>
     )
   }
   const stagger = staggerPeaks(fp)
   return (
     <>
-      <dt title="The commonest time between one aircraft's replies. 'Above chance' is the share of gaps at its multiples, less what chance would put there; short spacings score lower even when every gap fits">Pulse spacing</dt>
+      <dt>Interrogations</dt>
       <dd>
         {describeSpacing(fp)}
-        {fp.above_chance != null && <span className={styles.detailMuted}> · fits {Math.round(fp.above_chance * 100)} % of gaps above chance</span>}
+        {fp.above_chance != null && <span className={styles.detailMuted}> · fits {Math.round(fp.above_chance * 100)}% of gaps above chance</span>}
         {fp.steady === false && <span style={{ color: '#d29922' }}> · was {fp.previous_spacing_ms.toFixed(2)} ms last search</span>}
-        {fp.steady === true && <span className={styles.detailMuted}> · same as last search</span>}
       </dd>
       <dt title="The most common gaps between replies and their share; whole multiples of the spacing are missed replies">Common gaps</dt>
       <dd>
@@ -270,16 +249,16 @@ export default function RadarDiagnostics({ radarId }) {
   const listed = radars?.find(radar => radar.id === radarId)
   const detail = read && listed ? { ...read, sync: listed.sync } : read
   if (failed && !detail) {
-    return <div className={styles.error} role="status">This radar's detail could not be loaded. It is tried again when the list of radars next refreshes.</div>
+    return <div className={styles.error} role="status">Could not load this radar. Retrying.</div>
   }
-  if (!detail) return <div className={pageStyles.empty}>Loading radar…</div>
+  if (!detail) return <div className={pageStyles.empty}>Loading…</div>
   const now = Date.now() / 1000
   const recent = detail.recent
   const ppm = periodPpm(recent)
   const ppmSpread = median(ppm.map(point => Math.abs(point.value)))
-  const bursts = median(recent.map(fit => fit.bursts))
-  const reference = detail.relative_to === 'pin' ? 'pin' : 'fitted place'
+  const reference = detail.relative_to === 'pin' ? 'pin' : 'estimated location'
   const rolling = rollingPlacePoints(detail)
+  const away = chartUnit(Math.max(0, ...recent.map(fit => fit.distance_km), ...rolling.map(point => point.value)))
   const pinCheck = detail.pin && describePinCheck(detail.pin)
   // The same spread as the map's and the KML's (from the fitted place), drawn around the pin.
   const spread = radarSpread(detail)
@@ -293,25 +272,16 @@ export default function RadarDiagnostics({ radarId }) {
           <span className={styles.detailMuted}> · IID {detail.iid} · Track {radarId}</span>
           {detail.pin?.note && <span> · {detail.pin.note}</span>}
           <span className={styles.detailMuted}>
-            {' '}· {detail.ghost_of ? `copy of ${radarLabel(detail.ghost_of)}` : detail.confirmed ? 'confirmed' : 'tentative'}
+            {' '}· {detail.ghost_of ? `copy of ${radarLabel(detail.ghost_of)}` : detail.confirmed ? 'located' : 'possible'}
           </span>
         </div>
       </div>
       {failed && (
         <div className={styles.error} role="status">
-          {`Not refreshed: this is the detail as read at ${new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. It is tried again when the list of radars next refreshes.`}
+          Not updated since {fmtClock(loadedAt / 1000)}. Retrying.
         </div>
       )}
-      {(() => {
-        const evidence = describeFitEvidence(detail)
-        const timing = `${timingReference(detail).text}.`
-        return (
-          <p className={styles.evidence} title="Recent fits are the ones charted below. Spread is the median distance of those fits from their own median: half lie within it">
-            {evidence.length ? `${evidence.join(' · ')}. ` : 'No usable fits yet. '}{timing}
-          </p>
-        )
-      })()}
-      <ul className={styles.confidence} aria-label="Confidence, by what it is in">
+      <ul className={styles.confidence} aria-label="Confidence">
         {confidenceRows(detail, now).map(item => (
           <li key={item.label}>
             <span className={styles.confidenceLabel}>{item.label}</span>
@@ -321,7 +291,7 @@ export default function RadarDiagnostics({ radarId }) {
         ))}
       </ul>
       <dl className={styles.facts}>
-        <dt>Fitted place</dt>
+        <dt>Location</dt>
         <dd>
           <a
             className={styles.place}
@@ -333,57 +303,46 @@ export default function RadarDiagnostics({ radarId }) {
             {detail.lat.toFixed(4)}, {detail.lon.toFixed(4)} ↗
           </a>
         </dd>
-        <dt title="This radar's own sync, from the worker">Sync</dt>
+        <dt>Sync</dt>
         <dd>
           <span style={{ color: { good: '#3fb950', warn: '#d29922', none: '#8b949e' }[sync.tone] }}>{sync.text}</span>
-          {detail.sync && <span className={styles.detailMuted}> · {sync.title}</span>}
+          {sync.title && <span className={styles.detailMuted}> · {sync.title}</span>}
         </dd>
-        <dt>Against the pin</dt>
+        <dt>Pin</dt>
         <dd>
           {detail.pin
             ? <span style={{ color: pinCheck.tone === 'good' ? '#3fb950' : '#d29922' }}>{describeOffset(detail.place_offset, 'pin')}{pinCheck.text}</span>
-            : 'No pin. Set one from satellite imagery to check the fit.'}
+            : 'None'}
         </dd>
-        <dt title="Half of the recent fits lie within this distance of their own median">Spread</dt>
+        <dt>Uncertainty</dt>
         <dd>{formatKm(detail.spread_km)}</dd>
-        <dt title="The spread of the recent fits: where about 9 in 10 of them land, shaped by the bulk so a stray fit does not stretch it. It says where one fit tends to fall, not how well their middle is known">Fit spread</dt>
+        <dt>Rotation</dt>
         <dd>
-          {ellipse ? describeEllipse(ellipse) : spread?.noSpread ?? 'No fits'}
-          {spread?.pin?.inside === true && <span className={styles.detailMuted}> · {spread.pin.text}</span>}
-          {spread?.pin?.inside === false && <span style={{ color: '#d29922' }}> · {spread.pin.text}: the fits sit to one side of it</span>}
-        </dd>
-        <dt>Period</dt>
-        <dd>
-          <span title="A timing error of 1 ms is 1/(ms per degree) degrees of this radar's sweep">{detail.period_s.toFixed(4)} s ({describeRotation(detail.period_s)})</span>
+          {detail.period_s.toFixed(4)} s ({(60 / detail.period_s).toFixed(1)} rpm)
           {ppmSpread != null && recent.length > 2 && <span className={styles.detailMuted}> · fits vary by a median {Math.round(ppmSpread)} ppm</span>}
         </dd>
         <dt>Fits</dt>
         <dd>
-          {detail.fits} in all, the last {recent.length} shown · median {Math.round(bursts)} bursts each · last {formatAgo(detail.last_seen, now)}
-          {detail.set_aside_fits > 0 && (
-            <span className={styles.detailMuted} title="Fits from before the latest change to the site fitter are left out of the place, spread and charts once the new fitter has made 10">
-              {' '}· {detail.set_aside_fits} older-fitter {detail.set_aside_fits === 1 ? 'fit' : 'fits'} set aside
-            </span>
-          )}
+          {detail.fits}, last {formatAgo(detail.last_seen, now)}
         </dd>
         <Fingerprint fp={detail.fingerprint} now={now} />
       </dl>
       <RadarPositionComparison radarId={radarId} detail={detail} />
       <details className={styles.recentDiagnostics}>
-        <summary>Recent fits, fitted place and rotation period</summary>
+        <summary>Recent fits and rotation</summary>
         <div className={styles.detailCharts}>
           <FitScatter detail={detail} ellipse={ellipse} />
           <div>
             <FitHistory
-              title={rolling.length > 0 ? 'Fit and fitted-place distance from the current pin' : `Each fit's distance from the ${reference}`}
-              rolling={rolling}
-              points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km }))}
-              format={value => (value < 1 && value > 0 ? `${Math.round(value * 1000)} m` : `${value.toFixed(1)} km`)}
-              minSpan={0.03}
+              title={`Distance from the ${reference}`}
+              rolling={rolling.map(point => ({ ...point, value: point.value / away.km }))}
+              points={recent.map(fit => ({ ts: fit.ts, value: fit.distance_km / away.km }))}
+              format={value => `${Number(value.toFixed(away.name === 'm' ? 0 : 1))} ${away.name}`}
+              minSpan={0.03 / away.km}
               zero
             />
             <FitHistory
-              title="Each fit's period, ppm from the median"
+              title="Rotation of each fit, ppm from the median"
               points={ppm}
               format={value => `${value > 0 ? '+' : ''}${Math.round(value)}`}
               pointFormat={value => `${value > 0 ? '+' : ''}${value.toFixed(1)} ppm`}
@@ -394,11 +353,6 @@ export default function RadarDiagnostics({ radarId }) {
         </div>
       </details>
       <SignedFitHistory detail={detail} />
-      <p className={styles.detailMuted}>
-        Only usable fits reach this page. A gap means this radar had none then: no search ran, the search did not
-        find it, or its fit was refused; the page cannot tell which. The pulse figures come from the bursts that fit
-        this radar's period and no other, in the latest search.
-      </p>
     </section>
   )
 }
