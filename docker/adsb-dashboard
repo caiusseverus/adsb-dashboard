@@ -1,0 +1,2 @@
+#!/bin/sh
+cd /app/backend && exec .venv/bin/python3 command.py "$@"
