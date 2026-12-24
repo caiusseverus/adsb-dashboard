@@ -40,6 +40,7 @@ test('a place says what it rests on', () => {
   assert.equal(on({ basis: 'measured' }), 'range from 1, bearing from 2')
   assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, previous track')
   assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'projected for 41 s')
+  assert.equal(on({ basis: 'clusters' }), 'reply timing, 2 radars')
 })
 
 test('a trail is split where it is carried on, without gaps', () => {

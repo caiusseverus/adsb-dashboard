@@ -80,3 +80,22 @@ def test_validated_df11_iid_reaches_timing_and_radar(receiver, monkeypatch, nati
     assert [e[:3] for e in events] == [(TICKS_PER_S, 7, ICAO)]
     assert [e[-1] for e in receiver.get_timing_events(0)] == [0, 7, 7, None]
     assert receiver.get_iid_timeline(60)[1][7]["arrivals_us"] == [1_000_000]
+
+
+@pytest.mark.parametrize("df", [4, 5, 20, 21])
+def test_individual_replies_are_handed_on_while_wanted(receiver, monkeypatch, df):
+    monkeypatch.setattr(state, "_NATIVE_DECODE", True)
+    report(receiver, 300, iid=0)
+    report(receiver, 301, df=df)
+    assert receiver.individual_replies is None
+    receiver.individual_replies = state.deque(maxlen=2)
+    report(receiver, 302, iid=7)
+    assert not receiver.individual_replies
+    for second in (303, 304, 305):
+        report(receiver, second, df=df)
+    assert list(receiver.individual_replies) == [(4 * TICKS_PER_S, 0x40621D), (5 * TICKS_PER_S, 0x40621D)]
+    receiver._decode(bytes(7), 40, 100.0, 306 * TICKS_PER_S, stream_name="other",
+                     native_decoded={"df": df, "addr": 0x40621D, "iid": None, "correctedbits": 0})
+    assert len(receiver.individual_replies) == 2 and receiver.individual_replies[-1][0] == 5 * TICKS_PER_S
+    report(receiver, 1, iid=0)  # the receiver started again
+    assert not receiver.individual_replies

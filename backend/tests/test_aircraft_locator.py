@@ -29,6 +29,7 @@ class Aircraft:
 
     def __init__(self):
         self.age = 1.0
+        self.individual_replies = None
 
     def get_aircraft_live(self, icao):
         known = int(icao, 16) != HIDDEN
@@ -501,3 +502,92 @@ def test_an_aircraft_held_back_reaches_no_radar_and_teaches_no_sequence(monkeypa
     locator.cycle()
     (check,) = locator.checks()
     assert check["icao"] == f"{held:06X}"
+
+
+def reply_place(core, off=0.0, error_km=4.0):
+    lat, lon = SKY[HIDDEN]
+    return Fix("rough", us=core.newest_us - 20e6, lat=lat + off, lon=lon, east_m_s=0.0, north_m_s=0.0, error_km=error_km,
+               minor_km=2.0, major_deg=0.0, bearing_radars=5, basis="clusters", spread=np.diag([4.0, 16.0, 0.01, 0.01]))
+
+
+def answers(locator, icao, seconds=30):
+    """Individual replies up to now, as the decoder hands them over."""
+    newest = locator.core.newest_us
+    locator._aircraft.individual_replies = aircraft_locator.deque(
+        (int((newest - s * 1e6) * 12), icao) for s in range(seconds, -1, -1))
+
+
+def test_reply_times_only_fill_gaps(locator, monkeypatch):
+    core, asked = locator.core, []
+    monkeypatch.setattr(core, "from_clusters", lambda *a: asked.append(a) or reply_place(core))
+    assert core.locate(HIDDEN, HEIGHT).basis == "measured" and not asked
+    quiet(locator, 45)
+    carried = core.locate(HIDDEN, HEIGHT)
+    assert asked and carried.basis == ("carried" if carried.error_km <= 4.0 else "clusters")
+    monkeypatch.setattr(core, "from_clusters", lambda *a: reply_place(core, error_km=1e-6))
+    assert core.locate(HIDDEN, HEIGHT).basis == "clusters"
+    assert core.locate(HIDDEN, HEIGHT, use_clusters=False).basis == "carried"
+
+
+def test_nothing_is_built_on_a_place_from_reply_times(locator, monkeypatch):
+    core = locator.core
+    core._bursts.clear()
+    monkeypatch.setattr(core, "from_clusters", lambda *a: reply_place(core))
+    assert core.locate(HIDDEN, HEIGHT).basis == "clusters"
+    assert core.followed() == [] or not core._past[HIDDEN]
+    monkeypatch.setattr(core, "from_clusters", lambda *a: None)
+    assert core.locate(HIDDEN, HEIGHT).lat is None
+
+
+def test_an_aircraft_that_only_answers_questions_is_tried(locator, minutes, monkeypatch):
+    core = locator.core
+    core._bursts.pop(HIDDEN)
+    locator.cycle()
+    assert locator.aircraft() == []
+    answers(locator, HIDDEN)
+    monkeypatch.setattr(core.clusters, "place", lambda icao, *a: reply_place(core))
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["place"]["basis"] == "clusters" and row["bursts"] == 0 and len(locator._aircraft.individual_replies) == 0
+    minutes[0] += 60
+    locator.cycle()
+    assert [r["reason"] for r in saved(locator) if r["source"] == "none"] == ["clusters"]
+
+
+def test_one_with_adsb_that_only_answers_questions_is_no_check(locator):
+    other = next(i for i in SKY if i != HIDDEN)
+    for icao in SKY:
+        if icao != HIDDEN:
+            locator.core._bursts.pop(icao)
+    answers(locator, other)
+    locator.cycle()
+    assert locator.status()["self_check"]["tried"] == 0 and [r["icao"] for r in locator.aircraft()] == ["401ABC"]
+
+
+def test_checks_by_reply_times_are_kept_apart(locator, monkeypatch):
+    core = locator.core
+    monkeypatch.setattr(core.clusters, "place", lambda icao, *a: replace(reply_place(core), lat=SKY[icao][0] + 0.02, lon=SKY[icao][1]))
+    monkeypatch.setattr(core, "questioned", lambda: [i for i in SKY if i != HIDDEN])
+    locator.cycle()
+    status = locator.status()
+    assert status["self_check"]["tried"] == status["cluster_check"]["tried"] == 1
+    assert status["self_check"]["good"]["p90_km"] is None or status["self_check"]["good"]["n"] == 1
+    assert status["cluster_check"]["rough"]["median_km"] is None or status["cluster_check"]["rough"]["n"] == 1
+    rows = {r["source"]: r for r in saved(locator)}
+    assert rows["adsb"]["error_km"] < 0.1 and rows["clusters"]["error_km"] == pytest.approx(2.2, abs=0.1)
+
+
+def test_replies_from_another_clock_are_not_taken(locator):
+    newest = locator.core.newest_us
+    locator.core.add_replies([(newest - 3600e6, 1)] * 5 + [(newest - 1e6, 2)] * 5 + [(newest + 3600e6, 3)] * 5)
+    assert locator.core.questioned() == [2]
+    locator.core.clear()
+    locator.core.add_replies([(newest, 2)] * 5)  # nothing heard yet to go by
+    assert locator.core.questioned() == []
+
+
+def test_replies_are_collected_only_while_it_runs(locator):
+    locator.start()
+    assert locator._aircraft.individual_replies.maxlen == aircraft_locator.REPLIES_WAITING
+    locator.stop()
+    assert locator._aircraft.individual_replies is None
