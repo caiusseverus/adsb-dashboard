@@ -26,7 +26,7 @@ export function describePattern({ kind, gaps_ms: gaps, turns_ms: turns, cycle_ms
   if (kind === 'steady') return `Steady, every ${ms(cycle / gaps.length)} ms`
   if (gaps.length === turns.length) return waitsInTurn(turns)
   const repeat = `${gaps.length} pulses, repeating every ${ms(cycle / 1000)} s`
-  if (parts.length === 2) return `Two rhythms, taking turns. ${repeat}`
+  if (parts.length === 2) return `Two rhythms, interleaved pulse by pulse. ${repeat}`
   if (kind === 'turns') return `${waitsInTurn(turns)}. ${repeat}`
   if (kind === 'irregular') return `Irregular, ${ms(Math.min(...gaps))} to ${ms(Math.max(...gaps))} ms apart. ${repeat}`
   const [short, long] = twoWaits(gaps)
@@ -98,20 +98,31 @@ export const colour = (share, rhythm = 0) => {
 }
 export const scale = rhythm => `linear-gradient(to right,${colour(0, rhythm)},${colour(1, rhythm)})`
 
-const TAPS_HZ = [1700, 850], TAP_FADE_S = [0.00032, 0.0006], TAP_S = 0.004, EDGE_S = 0.03, LOUDNESS = 0.3
+// How a pulse sounds: pitch, time to rise and to fade, length and loudness. Two rhythms need tones far apart to be told apart.
+const TAP = { hz: 1700, rise: 0, fade: 0.00032, length: 0.0025, loud: 1 }
+const HIGH = { hz: 3000, rise: 0.0003, fade: 0.0021, length: 0.009, loud: 0.55 }
+const LOW = { hz: 500, rise: 0.0008, fade: 0.0045, length: 0.019, loud: 1 }
+const EDGE_S = 0.03, LOUDNESS = 0.35
+const SLOW_TAPS_PER_S = 8, SLOW_LONGER = 3.3 // each tap rings longer when there is time for it
 
-/** The pulses at real speed as sound samples. Only their timing is real: each is a short made-up tap, a lower one for
-    the second of two rhythms. Those pulses are given in low. */
-export function pulseSound(gaps, sampleRate, seconds, low = []) {
+/** How many times slower the pulses must come to be heard one by one. */
+export const slowness = pattern => Math.max(2, Math.round(pulseRate(pattern) / SLOW_TAPS_PER_S))
+
+const tap = ({ hz, rise, fade, length, loud }, sampleRate) => Float32Array.from({ length: Math.round(length * sampleRate) }, (_, i) => {
+  const t = i / sampleRate
+  return loud * Math.min(1, rise ? t / rise : 1, (length - t) / 0.001) * Math.exp(-t / fade) * Math.sin(2 * Math.PI * hz * t)
+})
+
+/** The pulses as sound samples, at real speed or so many times slower. Only their timing is real; the tones are made up.
+    low: the pulses of the second of two rhythms, or undefined if there is one. */
+export function pulseSound(gaps, sampleRate, seconds, { low, slower = 1 } = {}) {
   const samples = new Float32Array(Math.round(seconds * sampleRate))
-  const taps = TAPS_HZ.map((hz, kind) => Float32Array.from({ length: Math.round(TAP_S * sampleRate) }, (_, i) => {
-    const t = i / sampleRate
-    return Math.exp(-t / TAP_FADE_S[kind]) * Math.sin(2 * Math.PI * hz * t)
-  }))
+  const longer = slower > 1 ? SLOW_LONGER : 1
+  const [first, second] = (low ? [HIGH, LOW] : [TAP]).map(sound => tap({ ...sound, fade: sound.fade * longer, length: sound.length * longer }, sampleRate))
   const isLow = new Set(low)
-  for (let t = 0, k = 0; t < seconds * 1000; t += gaps[k++ % gaps.length]) {
-    const start = Math.round(t * sampleRate / 1000), tap = taps[isLow.has(k % gaps.length) ? 1 : 0]
-    for (let i = 0; i < tap.length && start + i < samples.length; i++) samples[start + i] += tap[i]
+  for (let t = 0, k = 0; t < seconds * 1000; t += slower * gaps[k++ % gaps.length]) {
+    const start = Math.round(t * sampleRate / 1000), sound = isLow.has(k % gaps.length) ? second : first
+    for (let i = 0; i < sound.length && start + i < samples.length; i++) samples[start + i] += sound[i]
   }
   const loudest = samples.reduce((most, value) => Math.max(most, Math.abs(value)), 0)
   const edge = EDGE_S * sampleRate // faded in and out, so that it does not click
