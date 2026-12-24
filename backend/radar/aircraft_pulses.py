@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from bisect import bisect_left, insort
 from collections import deque
 
 import numpy as np
 
 from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, Path, beam_at, ecef
+from .pulse_cycle import cycle_from_beat, merge_copies
 
 log = logging.getLogger(__name__)
 
@@ -31,8 +33,11 @@ SAME_PULSE_US = 100.0
 
 # Looking for the cycle: the shortest lag at which about every pulse comes back.
 CYCLE_US = 100e3, 12e6
-SEARCH_PULSES, SEARCH_US = 150, 180e6    # before the first try
-SEARCH_AGAIN_US = 120e6
+FIRST_PULSES, FIRST_US = 40, 60e6        # before the first try, by the beat alone
+SEARCH_PULSES, SEARCH_US = 150, 180e6    # before pulses that come back are looked for too
+SEARCH_AGAIN_US, SEARCH_LATEST_US = 120e6, 600e6  # twice as long after each full try, up to the second
+TURN_S = 0.02                            # no other radar is begun after this
+MERGE_US = 60e6
 CAME_BACK, REPEATS = 0.45, 6
 BACK_US = 8.0
 AS_OFTEN = 0.6                           # as the longer cycle, for a part of it to be the true one
@@ -128,13 +133,16 @@ class PulseTrain:
         self._slots = sorted([float(phase), int(seen), -math.inf] for phase, seen in slots)
         self._pulses: deque[float] = deque()  # each once, however many aircraft answered it
         self._refused: list[float] = []
+        self._wait_us = SEARCH_AGAIN_US
         self.stop_clock()
+        self._merge()
 
     def stop_clock(self) -> None:
         """The receiver's clock began again: only the sequence still holds."""
         self._pulses.clear()
         self._unlock()
-        self._next_us = -math.inf
+        self.slow_next = False               # no beat was found: the slower search is due
+        self._next_us = self._merge_us = -math.inf
 
     def _unlock(self) -> None:
         self.locked = False
@@ -166,16 +174,34 @@ class PulseTrain:
 
     def study(self) -> bool:
         """The slower work, when there is reason to try again. True if it did any."""
-        if self.locked or not self._pulses:
+        if not self._pulses:
             return False
         newest = self._pulses[-1]
+        if self.locked:
+            if newest >= self._merge_us and self.trusted():
+                self._merge_us = newest + MERGE_US
+                self._merge()
+            return False
         heard_us = newest - self._pulses[0]
         if self.cycle_us is None:
-            enough = len(self._pulses) == PULSES_KEPT or len(self._pulses) >= SEARCH_PULSES and heard_us >= SEARCH_US
+            enough = len(self._pulses) == PULSES_KEPT or len(self._pulses) >= FIRST_PULSES and heard_us >= FIRST_US
             if not enough or newest < self._next_us:
                 return False
-            self._next_us = newest + SEARCH_AGAIN_US
-            self.cycle_us = find_cycle(np.array(self._pulses), self._refused)
+            pulses, again_us = np.array(self._pulses), SEARCH_AGAIN_US
+            if not self.slow_next:
+                self.cycle_us = cycle_from_beat(pulses)
+                if any(abs((self.cycle_us or 0) - wrong) <= SAME_PULSE_US for wrong in self._refused):
+                    self.cycle_us = None
+                self.slow_next = self.cycle_us is None and (
+                    len(pulses) == PULSES_KEPT or len(pulses) >= SEARCH_PULSES and heard_us >= SEARCH_US)
+                if self.slow_next:
+                    return True              # the other search has its turn next time: both at once take too long
+            else:
+                self.slow_next = False
+                self.cycle_us = find_cycle(pulses, self._refused)
+                if self.cycle_us is None:
+                    again_us, self._wait_us = self._wait_us, min(2 * self._wait_us, SEARCH_LATEST_US)
+            self._next_us = newest + again_us
             if self.cycle_us is None:
                 self._refused = []           # next time with other pulses
                 return True
@@ -184,10 +210,15 @@ class PulseTrain:
         self._lock()
         return True
 
+    def _merge(self) -> None:
+        """The cycle found may hold several copies of the true one, each learnt on its own."""
+        if self.cycle_us is not None:
+            self._slots, self.cycle_us = merge_copies(self._slots, self.cycle_us)
+
     def _refuse(self) -> None:
         """This is not its sequence, or no longer."""
         self._refused.append(self.cycle_us)
-        self.cycle_us, self._slots, self._next_us = None, [], -math.inf
+        self.cycle_us, self._slots, self._next_us, self._wait_us = None, [], -math.inf, SEARCH_AGAIN_US
         self._unlock()
 
     def _lock(self) -> None:
@@ -196,10 +227,16 @@ class PulseTrain:
         start = float(t[0])
         if rate is not None and self._slots:
             shift = self._shift((t - start - rate * (t - start)) % self.cycle_us)
-            if shift is None:
-                rate = None
-            else:
+            if shift is not None:
                 start += shift
+            elif len(self._pulses) >= HOPELESS_PULSES:
+                # The length holds, though it may be that of several copies: learn the pulses again.
+                self._slots, length = [], cycle_from_beat(np.array(self._pulses))
+                if length is not None:
+                    self.cycle_us = length
+                    rate = self._rate(t)
+            else:
+                rate = None
         if rate is None:
             if len(self._pulses) >= HOPELESS_PULSES:
                 self._refuse()
@@ -330,7 +367,8 @@ class PulseSequences:
     def __init__(self, receiver_xyz):
         self._receiver_xyz = receiver_xyz
         self._trains: dict[int, PulseTrain] = {}
-        self._studied = 0
+        self._studied: dict[int, int] = {}   # radar id: its last turn
+        self._turn = 0
 
     def load(self, rows: list[dict]) -> None:
         for row in rows:
@@ -350,16 +388,20 @@ class PulseSequences:
             if train is None or train.code != code or math.dist(ecef(*train.site, 0), ecef(*site, 0)) > MOVED_KM:
                 train = self._trains[radar_id] = PulseTrain(code, site)
             train.add(us)
-        # The slow part, for one radar a time: it shares the interpreter with the decoder.
-        order = sorted(self._trains)
-        for i in range(len(order)):
-            radar_id = order[(self._studied + i) % len(order)]
+        # The slow part, for a few radars a time: it shares the interpreter with the decoder. Those with a sequence come
+        # first, then those that have waited longest.
+        began = time.perf_counter()
+        for radar_id in sorted(self._trains, key=lambda i: (self._trains[i].cycle_us is None, self._studied.get(i, 0))):
             train = self._trains[radar_id]
+            if train.slow_next and time.perf_counter() - began > TURN_S / 10:
+                break                        # first thing next time
             if train.study():
-                self._studied = (self._studied + i + 1) % len(order)
+                self._turn += 1
+                self._studied[radar_id] = self._turn
                 if train.locked:
                     log.info("Radar %d: pulse sequence of %.3f ms in step", radar_id, train.cycle_us / 1000)
-                break
+                if time.perf_counter() - began > TURN_S:
+                    break
 
     def path_lengths(self, event: dict, radar_id: int, reports, measured: set[float]) -> list[Path]:
         """A Path for each reply of a burst that is not in measured and that exactly one known pulse explains."""
