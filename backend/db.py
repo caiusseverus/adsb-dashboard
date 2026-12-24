@@ -33,7 +33,10 @@ from utils_geo import EARTH_RADIUS_NM
 
 log = logging.getLogger(__name__)
 
-_LOCK_RETRY_ATTEMPTS = 5
+# How long a writer waits for another. No write here holds the lock for as much as a second,
+# but one caught by a busy disk has held it for over 50 s, and what waited 10 s was lost.
+_LOCK_WAIT_S = 60
+_LOCK_RETRY_ATTEMPTS = 2
 _LOCK_RETRY_BASE_DELAY_S = 0.05
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
@@ -406,9 +409,8 @@ class StatsDB:
         ever shared between threads — threading.local() enforces that."""
         conn = getattr(self._local, "conn", None)
         if conn is None:
-            conn = sqlite3.connect(str(config.DB_PATH), timeout=10, check_same_thread=False)
+            conn = sqlite3.connect(str(config.DB_PATH), timeout=_LOCK_WAIT_S, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=10000")
             conn.execute(f"PRAGMA synchronous={config.SQLITE_SYNCHRONOUS}")
             conn.execute("PRAGMA cache_size=-8000")   # 8 MB page cache per thread
             conn.execute("PRAGMA temp_store=MEMORY")  # temp tables in RAM, not SD card
@@ -1375,14 +1377,14 @@ class StatsDB:
         today = utc_today()
         cutoff = (today - timedelta(days=365)).isoformat()
         token = uuid4().hex
+        # Usually there is nothing to do, so look before taking the write lock.
+        days = self._missing_receiver_days(
+            self._connect(), cutoff, today.isoformat(), 1, ranges=True, positions=True,
+        )
+        if not days:
+            return False
+        day = days[0]
         with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            days = self._missing_receiver_days(
-                conn, cutoff, today.isoformat(), 1, ranges=True, positions=True,
-            )
-            if not days:
-                return False
-            day = days[0]
             conn.execute("""
                 INSERT INTO receiver_daily_history (date, pending_token) VALUES (?, ?)
                 ON CONFLICT(date) DO UPDATE SET pending_token = excluded.pending_token

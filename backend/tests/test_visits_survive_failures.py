@@ -100,7 +100,7 @@ def test_route_lookups_outlive_a_locked_database(db, monkeypatch):
 
 def test_a_short_lock_is_ridden_out_while_saving_a_route(db, monkeypatch):
     [visit] = db.write_visits([("AAAAAA", 1, 2, "TEST1", None, 0, 5)])
-    monkeypatch.setattr(db, "_connect", failing(db._connect, 2))
+    monkeypatch.setattr(db, "_connect", failing(db._connect, 1))
     db.update_visit_route(visit, "EGLL", "LFPG")
     assert visits(db) == [("AAAAAA", "EGLL", "LFPG")]
 
