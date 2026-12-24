@@ -6,10 +6,13 @@ import { Coverage, Aircraft } from './Coverage'
 import s from './Receiver.module.css'
 
 const cards = [
-  ['msgs', 'Local msg/s', 0], ['aircraft', 'Tracked', 0], ['per_aircraft', 'Msg/s per aircraft', 1],
-  ['fresh_adsb', 'Fresh ADS-B', 0], ['fresh_mlat', 'Fresh MLAT', 0], ['range', 'P95 range', 1, ' nm'],
-  ['weak', 'P10 signal', 1, ' dBFS'], ['rejected', 'Rejected', 2, '%'],
+  ['msgs', 'Messages/s', 0], ['aircraft', 'Aircraft', 0], ['per_aircraft', 'Messages/s per aircraft', 1],
+  ['fresh_adsb', 'ADS-B positions', 0], ['fresh_mlat', 'MLAT positions', 0], ['range', 'Range (95%)', 1, ' nm'],
+  ['weak', 'Weakest 10% signal', 1, ' dBFS'], ['rejected', 'Rejected messages', 2, '%'],
 ]
+// readsb hands over aircraft, not messages, so nothing about single messages can be measured.
+const fromReadsb = r => r.mode === 'readsb'
+const needMessages = new Set(['per_aircraft', 'weak', 'rejected'])
 
 const Trend = memo(function Trend({ points, metric }) {
   const values = points.map(p => p[metric]).filter(Number.isFinite)
@@ -29,10 +32,12 @@ function Summary({ r, reference, connected, snapshot }) {
   const age = r.last_message_age_s
   const stale = !connected || age == null || age > 10
   const state = !connected ? 'Cannot reach the dashboard server' : !r.mode ? 'Waiting for data'
-    : age == null ? 'No receiver data' : stale ? 'Receiver silent' : 'Receiving'
+    : age == null ? 'No receiver data' : stale ? 'No messages from receiver' : 'Receiving'
+  const readsb = fromReadsb(r)
+  const shown = cards.filter(([key]) => !readsb || !needMessages.has(key))
   const rate = r.local_input != null && r.window_s ? r.local_input / r.window_s : null
   const values = {
-    msgs: rate, aircraft: r.tracked ?? snapshot?.aircraft_count,
+    msgs: readsb ? snapshot?.msg_per_sec : rate, aircraft: r.tracked ?? snapshot?.aircraft_count,
     per_aircraft: rate != null && r.tracked ? rate / r.tracked : null,
     fresh_adsb: r.fresh_adsb, fresh_mlat: r.fresh_mlat, range: r.range_p95_nm,
     weak: r.signal_p10_dbfs, rejected: r.local_input ? 100 * r.rejected / r.local_input : null,
@@ -42,11 +47,11 @@ function Summary({ r, reference, connected, snapshot }) {
     <div className={s.status}>
       <h1>Receiver</h1>
       <strong className={stale ? s.warning : s.healthy}>● {state}</strong>
-      {connected && age != null && <span>{r.mode === 'readsb' ? 'Last message' : 'Last local frame'} {fmt(age, 1)} s ago</span>}
-      <span className={s.right}>{r.mode?.toUpperCase()} · {fmt(r.window_s)} s window · UTC</span>
+      {connected && age != null && <span>Last message {fmt(age, 1)} s ago</span>}
+      <span className={s.right}>{r.window_s != null && fmt(r.window_s) + ' s average'}</span>
     </div>
-    <div className={s.summary}>
-      {cards.map(([key, label, digits, unit]) => {
+    <div className={s.summary} style={{ '--cards': shown.length }}>
+      {shown.map(([key, label, digits, unit]) => {
         const b = ref?.bands[key]
         const value = connected ? values[key] : null
         const outside = b?.n >= 4 && value != null && (value < b.low || value > b.high)
@@ -54,24 +59,24 @@ function Summary({ r, reference, connected, snapshot }) {
           <span>{label}</span>
           <strong>{fmt(value, digits)}<small>{value != null && unit}</small></strong>
           {ref?.trend && <Trend points={ref.trend} metric={key}/>}
-          <span className={outside ? s.warning : ''} title={b && b.n + ' sampled days'}>
-            {b ? 'Median ' + fmt(b.median, digits) : 'No reference'}
-          </span>
-          {b?.n >= 4 && <span>{fmt(b.low, digits)} – {fmt(b.high, digits)}</span>}
+          {ref && <span className={outside ? s.warning : ''}>
+            {b ? 'Usual ' + fmt(b.median, digits) + (b.n >= 4 ? ' (' + fmt(b.low, digits) + ' to ' + fmt(b.high, digits) + ')' : '')
+              : !(readsb && key === 'msgs') && 'Not enough history'}
+          </span>}
         </div>
       })}
     </div>
     <div className={s.foot}>
-      {reference.error ? <button onClick={reference.retry}>Retry reference</button>
-        : ref ? 'Traces show the past hour · Same UTC hour · ' + ref.days + ' of 30 prior days' + (ref.split ? ' · matching weekday/weekend' : '') +
-          ' · P10–P90 band from 4+ days · amber outside band' : 'Loading hourly reference…'}
-      <span>Queue drops since start {fmt(r.drops_total)}</span>
+      {reference.error ? <span>Could not load usual values. <button onClick={reference.retry}>Retry</button></span>
+        : ref ? 'Lines show the past hour. “Usual” is this hour over the past 30 days; amber is outside it.' : 'Loading…'}
     </div>
+    {readsb && <p className={s.foot}>This station is fed by readsb, which does not pass on single messages. Signal, rejected messages and message types are left out.</p>}
   </section>
 }
 
+// An entry's third value is false where this station cannot measure it.
 function Facts({ entries }) {
-  return <dl className={s.facts}>{entries.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+  return <dl className={s.facts}>{entries.filter(([, , measured = true]) => measured).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
 }
 
 function Health({ r, connected }) {
@@ -81,53 +86,56 @@ function Health({ r, connected }) {
   const seconds = v => fmt(v, 1, ' s')
   const signal = v => fmt(v, 1, ' dBFS')
   const rows = Object.entries(r.df_counts || {}).sort((a,b) => b[1] - a[1])
+  const messages = !fromReadsb(r)
+  const hardware = Boolean(r.stats_enabled)
   const labels = { 0: 'ACAS', 4: 'Altitude', 5: 'Identity', 11: 'All-call', 16: 'ACAS', 17: 'ADS-B', 18: 'Extended squitter', 20: 'Comm-B altitude', 21: 'Comm-B ID', 24: 'Comm-D' }
   return <div className={s.row}>
-    <Panel title="Signal & receiver hardware" subtitle="Local signal percentiles from accepted frames with a signal reading">
+    <Panel title={messages ? 'Signal and receiver hardware' : 'Receiver hardware'}>
       <Facts entries={[
-        ['Signal samples', fmt(r.signal_samples)], ['Strong ≥ −3 dBFS', fmt(r.strong_pct, 2, '%')],
-        ['Median signal', signal(r.signal_p50_dbfs)], ['P90 signal', signal(r.signal_p90_dbfs)],
-        ['Noise floor', signal(stats.noise_dbfs)], ['Airspy SNR', fmt(stats.airspy_snr?.median, 1, ' dB')],
-        ['Gain', fmt(stats.gain_db ?? stats.airspy_gain, 1)], ['SDR blocks dropped', fmt(stats.blocks_dropped)],
+        ['Messages with a signal reading', fmt(r.signal_samples), messages], ['Too strong (≥ −3 dBFS)', fmt(r.strong_pct, 2, '%'), messages],
+        ['Typical signal', signal(r.signal_p50_dbfs), messages], ['Strongest 10% signal', signal(r.signal_p90_dbfs), messages],
+        ['Noise floor', signal(stats.noise_dbfs), hardware], ['Airspy SNR', fmt(stats.airspy_snr?.median, 1, ' dB'), stats.airspy_snr != null],
+        ['Gain', fmt(stats.gain_db ?? stats.airspy_gain, 1), hardware], ['Radio data blocks lost', fmt(stats.blocks_dropped), hardware],
       ]}/>
       <p>{!connected ? 'Cannot reach the dashboard server' : !r.mode ? 'Waiting for data'
-        : !r.stats_enabled ? 'Hardware statistics disabled. Enable READSB_STATS_ENABLED with a stats source.'
-        : r.stats?.age_s > 120 ? 'Hardware sample stale · ' + seconds(r.stats.age_s) : stats.age_s == null ? 'Waiting for receiver statistics' : 'Hardware sample age ' + seconds(stats.age_s)}</p>
+        : !r.stats_enabled ? <>Receiver hardware statistics are off. To show noise and gain, set <code>READSB_STATS_ENABLED=true</code> in the server’s <code>backend/.env</code>.</>
+        : r.stats?.age_s > 120 ? 'Hardware statistics last updated ' + seconds(r.stats.age_s) + ' ago'
+          : stats.age_s == null && 'Waiting for hardware statistics'}</p>
     </Panel>
-    <Panel title="Decoder & transport" subtitle="Local rates exclude network and forwarded frames">
+    {messages && <Panel title="Decoder">
       <Facts entries={[
         ['Accepted', rate(r.accepted)], ['Rejected', rate(r.rejected)],
-        ['Corrected frames', fmt(r.corrected)], ['SDR samples dropped', fmt(stats.samples_dropped)],
-        ['Synthetic MLAT', rate(r.synthetic_input)], ['Forwarded', rate(r.forwarded_input)],
-        ['Queue depth', fmt(r.queue_depth) + ' / ' + fmt(r.queue_capacity)], ['P95 decode', fmt(r.decode_p95_ms, 2, ' ms')],
-        ['Drops since start', fmt(r.drops_total)], ['Reconnects', fmt(r.reconnects_total)],
+        ['Repaired', fmt(r.corrected)], ['Radio samples lost', fmt(stats.samples_dropped), hardware],
+        ['MLAT results', rate(r.synthetic_input)], ['From other stations', rate(r.forwarded_input)],
+        ['Waiting to be decoded', fmt(r.queue_depth) + ' of ' + fmt(r.queue_capacity)], ['Decoding time (95%)', fmt(r.decode_p95_ms, 2, ' ms')],
+        ['Dropped since start', fmt(r.drops_total)], ['Reconnections', fmt(r.reconnects_total)],
       ]}/>
-      {Object.entries(r.rejected_reasons || {}).map(([key, count]) => <p key={key}>{key.replaceAll('_',' ')} · {fmt(count)}</p>)}
-    </Panel>
-    <Panel title="Position continuity" subtitle={'Fresh within ' + seconds(r.pos_fresh_s) + ' · gaps count resumed tracks'}>
+      {Object.entries(r.rejected_reasons || {}).map(([key, count]) => <p key={key}>{key.replaceAll('_',' ')}: {fmt(count)}</p>)}
+    </Panel>}
+    <Panel title="Position quality" subtitle={r.pos_fresh_s != null && 'Positions in the last ' + fmt(r.pos_fresh_s) + ' s'}>
       <Facts entries={[
-        ['Fresh positions', fmt(r.tracked ? fresh / r.tracked * 100 : null, 1, '%')],
-        ['Stale / missing', fmt(r.stale_positions) + ' / ' + fmt(r.no_position)],
-        ['Median age', seconds(r.position_age_p50_s)], ['P95 age', seconds(r.position_age_p95_s)],
-        ['Median first fix', seconds(r.first_fix_p50_s)], ['MLAT fallbacks', fmt(r.fallbacks)],
-        ['Track gaps', fmt(r.gaps)], ['CPR filtered', fmt(stats.cpr_filtered)],
-        ['Global CPR OK / bad', fmt(stats.cpr_global_ok) + ' / ' + fmt(stats.cpr_global_bad)],
-        ['Local CPR OK', fmt(stats.cpr_local_ok)],
+        ['Aircraft with a position', fmt(r.tracked ? fresh / r.tracked * 100 : null, 1, '%')],
+        ['Old / no position', fmt(r.stale_positions) + ' / ' + fmt(r.no_position)],
+        ['Typical age', seconds(r.position_age_p50_s)], ['Oldest 5%', seconds(r.position_age_p95_s)],
+        ['Typical time to first position', seconds(r.first_fix_p50_s)], ['Changed to MLAT', fmt(r.fallbacks)],
+        ['Interrupted tracks', fmt(r.gaps)], ['Positions ruled out by readsb', fmt(stats.cpr_filtered), hardware],
+        ['Full positions good / bad', fmt(stats.cpr_global_ok) + ' / ' + fmt(stats.cpr_global_bad), hardware],
+        ['Short-range positions good', fmt(stats.cpr_local_ok), hardware],
       ]}/>
     </Panel>
-    <Panel title="Local message types" subtitle={'Accepted frames · last ' + fmt(r.window_s) + ' complete seconds'}>
-      {!rows.length && <p>No local frames in this window</p>}
+    {messages && <Panel title="Message types" subtitle={r.window_s != null && 'Last ' + fmt(r.window_s) + ' s'}>
+      {!rows.length && <p>No messages received</p>}
       {rows.map(([df, n]) => <div key={df} className={s.df}>
         <span>DF{df} {labels[df]}</span><meter min="0" max={r.accepted || 1} value={n}/>
         <span>{rate(n)}</span><span>{fmt(100 * n / r.accepted, 1, '%')}</span>
       </div>)}
-    </Panel>
+    </Panel>}
   </div>
 }
 
-const History = memo(function History() {
+const History = memo(function History({ readsb }) {
   return <>
-    <Deferred><Guard name="timelines"><Timeline /></Guard></Deferred>
+    <Deferred><Guard name="timelines"><Timeline readsb={readsb} /></Guard></Deferred>
     <Deferred><Guard name="daily records"><Daily /></Guard></Deferred>
   </>
 })
@@ -138,17 +146,17 @@ export default function ReceiverDashboard({ snapshot, connected, onSelectIcao })
   const r = connected ? snapshot?.receiver ?? {} : {}
   return <main className={s.main}>
     <Guard name="receiver summary"><Summary r={r} connected={connected} snapshot={snapshot} reference={reference} /></Guard>
-    <Guard name="activity raster"><ReceiverRaster /></Guard>
+    <Guard name="activity by time of day"><ReceiverRaster readsb={fromReadsb(r)} noise={Boolean(r.stats_enabled)} /></Guard>
     <Guard name="receiver diagnostics"><Health r={r} connected={connected} /></Guard>
-    <History />
+    <History readsb={fromReadsb(r)} />
     <Deferred>
       <Guard name="directional coverage"><Coverage /></Guard>
-      <Guard name="aircraft positions"><Aircraft aircraft={connected ? snapshot?.aircraft : []} onSelect={onSelectIcao}
+      <Guard name="aircraft positions"><Aircraft readsb={fromReadsb(r)} aircraft={connected ? snapshot?.aircraft : []} onSelect={onSelectIcao}
         fresh={r.pos_fresh_s} antenna={reference.data?.antenna_ft} /></Guard>
     </Deferred>
     <details className={s.details} onToggle={e => setDetails(e.currentTarget.open)}>
-      <summary>Detailed diagnostics · Traffic scatter, distributions and signal heatmap</summary>
-      {details && <Guard name="detailed diagnostics"><Diagnostics snapshot={connected ? snapshot : null} /></Guard>}
+      <summary>More charts</summary>
+      {details && <Guard name="more charts"><Diagnostics snapshot={connected ? snapshot : null} /></Guard>}
     </details>
   </main>
 }

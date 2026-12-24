@@ -7,8 +7,8 @@ import styles from '../pages/HistoryPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 
 const metrics = [
-  ['mean', 'Avg aircraft'], ['peak', 'Peak aircraft'], ['military', 'Avg military'],
-  ['rate', 'Messages/s'], ['perAircraft', 'Msg/s per aircraft'], ['completeness', 'Observed time'],
+  ['mean', 'Average aircraft'], ['peak', 'Most aircraft'], ['military', 'Average military'],
+  ['rate', 'Messages/s'], ['perAircraft', 'Messages/s per aircraft'], ['completeness', 'Time recorded'],
 ]
 const format = n => n == null ? '—' : n.toLocaleString(undefined, { maximumFractionDigits: 1 })
 
@@ -44,8 +44,8 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
       {duration < DAY && <button onClick={() => onSelect({start: midnight, duration: DAY})}>Full day</button>}
       <span>{utcTime(start)}–{end === midnight + DAY ? '24:00' : utcTime(end)} UTC</span>
       <select aria-label="Compare against" value={mode} onChange={e => setMode(e.target.value)}>
-        <option value="typical">Same weekday · 4-week median</option>
-        <option value="1">Previous day</option><option value="7">Previous week</option>
+        <option value="typical">Usual for this weekday</option>
+        <option value="1">Previous day</option><option value="7">Same day last week</option>
       </select>
       <button className={styles.primary} disabled={start >= now} onClick={() => onReplay(selection)}>Replay on map</button>
     </div>
@@ -63,15 +63,12 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
           </div>
         })}
       </div>
-      <div className={styles.note}>
-        All traffic · {count} reference {count === 1 ? 'day' : 'days'} with ≥90% observations.
-        {!actual ? ' No minute records for this period.' : !comparable ? ' Insufficient coverage for percentage changes.' : ''}
-      </div>
+      {(!actual || !comparable) && <div className={styles.note}>{!actual ? 'No data for this period.' : 'Not enough data to compare.'}</div>}
       <div className={styles.hours}>
         {hours.map((h, i) => {
           const ts = midnight + i * 3600
           const label = utcTime(ts) + ' UTC · ' + format(h.actual?.mean) + ' aircraft · ' +
-            (h.actual?.minutes ?? 0) + '/60 min · baseline ' + format(h.baseline.mean)
+            (h.actual?.minutes > 0 && h.actual.minutes < 54 ? 'partly recorded · ' : '') + 'usual ' + format(h.baseline.mean)
           return <button key={ts} disabled={ts >= now} title={label} aria-label={label}
             aria-pressed={duration < DAY && start >= ts && start < ts + 3600}
             onClick={() => onSelect({start: ts, duration: 3600})}>
@@ -82,9 +79,9 @@ export default function TrafficProfile({ selection, now, onSelect, onReplay }) {
           </button>
         })}
       </div>
-      <div className={styles.note}>Hourly average aircraft · blue bars show observations, faded below 90%. Gold marks show the baseline. Select an hour or a heatmap cell below to inspect its time window.</div>
+      <div className={styles.note}>Average aircraft per hour · gold: usual · faded: partly recorded · select an hour for details</div>
       {changes.length > 0 && <div className={styles.controls}>
-        <span>Largest departures from weekday median (≥30% and ≥10 aircraft)</span>
+        <span>Unusual hours</span>
         {changes.slice(0, 3).map(({hour, change}) =>
           <button key={hour} onClick={() => onSelect({ start: midnight + hour * 3600, duration: 3600 })}>
             {utcTime(midnight + hour * 3600)} UTC · {change > 0 ? '+' : ''}{format(change)}
@@ -101,12 +98,12 @@ function Weekdays({ rows, midnight }) {
   const max = Math.max(1, ...cells.map(cell => cell.value ?? 0))
   const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
   return <details className={styles.weekdays}>
-    <summary>Weekday patterns · preceding 28 days</summary>
+    <summary>By weekday · last 28 days</summary>
     <div className={styles.controls}>
       <select value={metric} aria-label="Weekday metric" onChange={e => setMetric(e.target.value)}>
         {metrics.slice(0, -1).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
       </select>
-      <span>Hourly median · UTC · ≥54 observed minutes per hour · brighter cells indicate higher values</span>
+      <span>Hourly median · UTC</span>
     </div>
     <div style={{ overflowX: 'auto' }}>
       <table>
@@ -114,7 +111,7 @@ function Weekdays({ rows, midnight }) {
         <tbody>{labels.map((label, d) => <tr key={label}>
           <th>{label}</th>
           {cells.slice(d * 24, (d + 1) * 24).map(({value, count}, hour) =>
-            <td key={hour} title={label + ' ' + hour + ':00 UTC · ' + count + ' samples · ' + format(value)}
+            <td key={hour} title={label + ' ' + hour + ':00 UTC · ' + (count ? format(value) : 'No data')}
               style={{ background: count ? 'rgba(37, 115, 200,' + (.12 + .78 * value / max) + ')' : '#0d1117' }}>
               {format(value)}
             </td>)}

@@ -1,28 +1,32 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { mergeRaster } from '../utils/receiverRasterData'
+import { autoLimits, mergeRaster } from '../utils/receiverRasterData'
+import { responseError } from '../utils/serverError'
 import styles from './ReceiverRaster.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 
 const API = '/api/history/receiver'
 const METRICS = {
-  msgs: ['Messages', 'msg/s', 0, 3500],
-  aircraft: ['Aircraft tracked', 'aircraft', 0, 350],
-  per_aircraft: ['Messages per aircraft', 'msg/s/ac', 0, 30],
+  msgs: ['Messages', 'messages/s', 0, 3500],
+  aircraft: ['Aircraft', 'aircraft', 0, 350],
+  per_aircraft: ['Messages per aircraft', 'messages/s each', 0, 30],
   signal: ['Signal strength', 'dBFS', -50, 0],
-  weak: ['Weak signal P10', 'dBFS', -50, 0],
-  p90: ['Signal P90', 'dBFS', -50, 0],
-  strong_pct: ['Signal ≥ −3 dBFS', '%', 0, 100],
+  weak: ['Weakest 10% signal', 'dBFS', -50, 0],
+  p90: ['Strongest 10% signal', 'dBFS', -50, 0],
+  strong_pct: ['Too strong (≥ −3 dBFS)', '%', 0, 100],
   noise: ['Noise floor', 'dBFS', -80, 0],
-  position: ['Fresh ADS-B share', '%', 0, 100],
-  fresh_adsb: ['Fresh ADS-B', 'aircraft', 0, 350],
-  fresh_mlat: ['Fresh MLAT', 'aircraft', 0, 20],
-  range: ['P95 range', 'nm', 0, 250],
-  mlat: ['MLAT messages', 'msg/s', 0, 100],
+  position: ['Aircraft with ADS-B position', '%', 0, 100],
+  fresh_adsb: ['ADS-B positions', 'aircraft', 0, 350],
+  fresh_mlat: ['MLAT positions', 'aircraft', 0, 20],
+  range: ['Range (95%)', 'nm', 0, 250],
+  mlat: ['MLAT messages', 'messages/s', 0, 100],
   rejected: ['Rejected messages', '%', 0, 100],
-  drops: ['Queue drops', 'drops', 0, 100],
+  drops: ['Dropped messages', 'dropped', 0, 100],
   ...Object.fromEntries([17, 11, 4, 5, 18, 20, 21, 0, 16, 24].map(df =>
-    ['df' + df, ['DF' + df, 'msg/s', 0, [17, 11].includes(df) ? 1000 : 300]])),
+    ['df' + df, ['DF' + df, 'messages/s', 0, [17, 11].includes(df) ? 1000 : 300]])),
 }
+// The measures that do not need single messages, which readsb does not pass on.
+const FROM_READSB = ['aircraft', 'position', 'fresh_adsb', 'fresh_mlat', 'range']
+const SCALES = { Auto: 'Auto scale', Absolute: 'Fixed scale', Deviation: 'Difference from usual' }
 const INFERNO = ['#000004','#160b39','#420a68','#6a176e','#932667','#bc3754','#dd513a','#f37819','#fca50a','#f6d746','#fcffa4']
 const DIFFERENCE = ['#3696ff','#305999','#101420','#aa4524','#ffb657']
 const MISSING = '#343d49'
@@ -53,10 +57,7 @@ function limitsFor(data, mode, metric) {
     const bound = Math.max(1, ...data.stats.map(row => row.deviation))
     return [-bound, bound]
   }
-  const low = Math.min(...data.stats.map(row => row.low))
-  const high = Math.max(...data.stats.map(row => row.high))
-  if (!Number.isFinite(low)) return METRICS[metric].slice(2)
-  return low === high ? [low - 1, high + 1] : [low, high]
+  return autoLimits(data.rows) ?? METRICS[metric].slice(2)
 }
 
 // Retain a small number of views across tab and metric switches.
@@ -141,7 +142,7 @@ function drawRaster(canvas, data, updated, bucket, start, end, low, high, log, d
 
 const DailyTrace = memo(function DailyTrace({ row, baseline, start, end, unit }) {
   const values = row.slice(start, end).concat(baseline.slice(start, end)).filter(Number.isFinite)
-  if (!values.length) return <div className={styles.empty}>No samples for this interval</div>
+  if (!values.length) return <div className={styles.empty}>No data for this period</div>
   const top = Math.max(...values)
   const bottom = Math.min(...values)
   function path(series) {
@@ -182,7 +183,7 @@ function Annotations({ events, instant, refresh }) {
         ? { method: 'DELETE' }
         : { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ label: label.trim(), ts: Date.parse((date || instant) + 'Z') / 1000 }) })
-      if (!response.ok) throw new Error(`Could not update events (HTTP ${response.status})`)
+      if (!response.ok) throw new Error('Could not save. ' + await responseError(response))
       setDate('')
       setLabel('')
       refresh()
@@ -194,18 +195,18 @@ function Annotations({ events, instant, refresh }) {
   }
   return (
     <details className={styles.events}>
-      <summary>Receiver events ({events.length})</summary>
+      <summary>Your notes ({events.length})</summary>
       <form className={styles.group} onSubmit={e => { e.preventDefault(); save() }}>
         <label>UTC <input type="datetime-local" required max={utc(Date.now() / 1000)} value={date || instant} onChange={e => setDate(e.target.value)} /></label>
-        <input type="text" aria-label="Event label" placeholder="Antenna, gain or software change" required maxLength={120} value={label} onChange={e => setLabel(e.target.value)} />
-        <button disabled={busy || !label.trim()}>Add event</button>
+        <input type="text" aria-label="Note" placeholder="Antenna, gain or software change" required maxLength={120} value={label} onChange={e => setLabel(e.target.value)} />
+        <button disabled={busy || !label.trim()}>Add note</button>
         {error && <span role="alert">{error}</span>}
       </form>
       {events.map(item => (
         <div key={item.id} className={styles.event}>
           <time>{utc(item.ts).replace('T', ' ')} UTC</time>
           <span>{item.label}</span>
-          <button disabled={busy} onClick={() => { if (window.confirm('Delete event “' + item.label + '”?')) save(item.id) }}>Delete</button>
+          <button disabled={busy} onClick={() => { if (window.confirm('Delete note “' + item.label + '”?')) save(item.id) }}>Delete</button>
         </div>
       ))}
     </details>
@@ -248,8 +249,8 @@ function RasterField({ days, metric, bucket, mode }) {
   }, [data, updated, bucket, start, end, low, high, valid, log, deviation])
 
   if (!data) return <div role="status" className={styles.empty}>{error
-    ? <>Raster unavailable ({error}) <button onClick={refresh}>Retry</button></>
-    : 'Loading receiver history…'}</div>
+    ? <>Could not load. <button onClick={refresh}>Retry</button></>
+    : 'Loading…'}</div>
 
   const { dates, rows, references, events = [] } = data
   const rowIndex = Math.max(0, dates.indexOf(selected?.date))
@@ -309,14 +310,13 @@ function RasterField({ days, metric, bucket, mode }) {
           <input type="number" aria-label="Colour scale maximum" step="any" placeholder={fmt(defaults[1])} value={bounds[1]} onChange={e => setBounds([bounds[0], e.target.value])} />
           <label><input type="checkbox" checked={log} onChange={e => setLog(e.target.checked)} /> Log</label>
           {bounds.some(Boolean) && <button onClick={() => setBounds(['', ''])}>Reset limits</button>}
-          {!valid && <span role="alert">{deviation ? 'Limits must span zero' : 'Minimum must be below maximum'}</span>}
+          {!valid && <span role="alert">{deviation ? 'Minimum must be below 0 and maximum above 0' : 'Minimum must be below maximum'}</span>}
         </div>
         <div className={styles.group}>
-          <span><i style={{ background: MISSING }} />{deviation ? 'Missing value or median' : 'No data'}</span>
+          <span><i style={{ background: MISSING }} />No data</span>
           <span><i style={{ background: FUTURE }} />Future</span>
-          <span>{represented} of {days} days with data</span>
           <span>Updated {utc(updated / 1000).slice(11)} UTC</span>
-          {error && <button role="alert" onClick={refresh}>Refresh failed · Retry</button>}
+          {error && <button role="alert" onClick={refresh}>Could not update. Retry</button>}
         </div>
       </div>
       <div className={styles.plot}>
@@ -328,7 +328,7 @@ function RasterField({ days, metric, bucket, mode }) {
         </div>
         <div className={styles.field} style={{ height }}>
           <canvas ref={canvas} width={width} height={days} tabIndex={0}
-            aria-label="Receiver history in UTC. Use arrows to inspect, Enter for the daily trace and Escape to reset zoom."
+            aria-label="Receiver history in UTC. Use arrows to inspect, Enter for the day’s line and Escape to reset zoom."
             onPointerDown={e => {
               if (e.button !== 0) return
               e.currentTarget.setPointerCapture(e.pointerId)
@@ -368,56 +368,55 @@ function RasterField({ days, metric, bucket, mode }) {
           {hovered ? <>
             <strong>{dates[hovered.y]} · {clock(hovered.x * bucket)}–{clock((hovered.x + 1) * bucket)} UTC</strong>
             <span>{future ? 'Future' : value == null ? 'No data' : fmt(value) + ' ' + unit}</span>
-            {reference != null && <span>Median {fmt(reference)} {unit}</span>}
+            {reference != null && <span>Usual {fmt(reference)} {unit}</span>}
             {delta != null && <span>Δ {delta > 0 ? '+' : ''}{fmt(delta)} {unit === '%' ? 'pp' : unit}</span>}
-          </> : 'Select a day for its trace · Drag horizontally to zoom'}
+          </> : 'Select a day to see its line · drag sideways to zoom'}
         </div>
         <div className={styles.group}>
           {zoom && <button onClick={() => setZoom(null)}>Reset zoom</button>}
-          <button aria-expanded={trace} onClick={() => setTrace(!trace)}>{trace ? 'Hide' : 'Show'} daily trace</button>
+          <button aria-expanded={trace} onClick={() => setTrace(!trace)}>{trace ? 'Hide' : 'Show'} day</button>
         </div>
       </div>
       {trace && <>
         <div className={styles.group}>
           <strong className={styles.selected}>{day} · {METRICS[metric][0]}</strong>
-          <span>Dashed line shows the median for each UTC interval across prior days</span>
+          <span>Dashed: usual value at this time</span>
         </div>
         <DailyTrace row={rows[rowIndex]} baseline={references[rowIndex]} start={start} end={end} unit={unit} />
       </>}
       <div className={styles.note}>
-        {deviation && <span>Deviation from the median at the same UTC time on prior days, calculated separately for local and older data. </span>}
-        {!represented ? 'No observations in this period.' :
-          metric === 'signal' ? 'Signal uses the median for local samples and the mean for older mixed feeds. ' : null}
+        {!represented && 'No data for this period.'}
         {represented > 0 && (metric === 'msgs' || metric === 'per_aircraft' || metric === 'signal' || metric.startsWith('df')) &&
-          (!data.local_from_ts ? 'Historical samples may include MLAT.' :
-            Date.parse(dates.at(-1)) < data.local_from_ts * 1000 && 'Samples before ' + utc(data.local_from_ts).replace('T', ' ') + ' UTC may include MLAT.')}
+          (!data.local_from_ts ? 'Includes MLAT.' :
+            Date.parse(dates.at(-1)) < data.local_from_ts * 1000 && 'Before ' + utc(data.local_from_ts).slice(0, 10) + ', includes MLAT.')}
       </div>
       <Annotations events={events} instant={instant} refresh={refresh} />
     </>
   )
 }
 
-export default memo(function ReceiverRaster() {
-  const [metric, setMetric] = useUrlState('raster', 'msgs', Object.keys(METRICS))
+export default memo(function ReceiverRaster({ readsb, noise }) {
+  const names = readsb ? [...FROM_READSB, ...(noise ? ['noise'] : [])] : Object.keys(METRICS)
+  const [metric, setMetric] = useUrlState('raster', readsb ? 'aircraft' : 'msgs', names)
   const [days, setDays] = useUrlState('raster-days', 90, [7, 30, 90, 180, 365])
   const [bucket, setBucket] = useUrlState('raster-step', 1, [1, 2, 5, 10, 15])
-  const [mode, setMode] = useUrlState('raster-scale', 'Absolute', ['Absolute', 'Auto', 'Deviation'])
+  const [mode, setMode] = useUrlState('raster-scale', 'Auto', Object.keys(SCALES))
   return (
-    <section className={styles.card} aria-label="Receiver activity raster">
+    <section className={styles.card} aria-label="Activity by time of day">
       <div className={styles.bar}>
-        <h2>Receiver activity raster</h2>
+        <h2>Activity by time of day</h2>
         <div className={styles.group}>
-          <select aria-label="Raster metric" value={metric} onChange={e => setMetric(e.target.value)}>
-            {Object.entries(METRICS).map(([key, [name]]) => <option key={key} value={key}>{name}</option>)}
+          <select aria-label="Measure" value={metric} onChange={e => setMetric(e.target.value)}>
+            {names.map(key => <option key={key} value={key}>{METRICS[key][0]}</option>)}
           </select>
-          <select aria-label="Raster history" value={days} onChange={e => setDays(Number(e.target.value))}>
+          <select aria-label="Period" value={days} onChange={e => setDays(Number(e.target.value))}>
             {[7, 30, 90, 180, 365].map(n => <option key={n} value={n}>{n} days</option>)}
           </select>
-          <select aria-label="Raster bucket" value={bucket} onChange={e => setBucket(Number(e.target.value))}>
+          <select aria-label="Time step" value={bucket} onChange={e => setBucket(Number(e.target.value))}>
             {[1, 2, 5, 10, 15].map(n => <option key={n} value={n}>{n} min</option>)}
           </select>
-          <select aria-label="Raster colour scale" value={mode} onChange={e => setMode(e.target.value)}>
-            {['Absolute', 'Auto', 'Deviation'].map(name => <option key={name}>{name}</option>)}
+          <select aria-label="Colour scale" value={mode} onChange={e => setMode(e.target.value)}>
+            {Object.entries(SCALES).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
           </select>
         </div>
       </div>

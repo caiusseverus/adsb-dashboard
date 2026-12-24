@@ -1,6 +1,6 @@
 import { memo, useRef, useEffect, useState, useMemo } from 'react'
 import { Days, Panel, useHistory, fmt } from './Panels'
-import { signalColour } from './Coverage'
+import { Ramp, signalColour, signalRamp } from './Colours'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 
@@ -51,13 +51,15 @@ const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
       aria-label="Messages per second by tracked aircraft"/>
     <p>{hover ? new Date(hover.ts*1000).toISOString().slice(0,16).replace('T',' ') + ' UTC · ' +
       hover.ac + ' aircraft · ' + fmt(hover.msgs,1,' msg/s') + ' · ' + fmt(hover.signal,1,' dBFS') :
-      'White line · median with P10–P90 shading for groups of 4+ observations'}</p>
+      'White line: typical rate'}</p>
   </>
 })
 
 export function TrafficScatter({ receiver }) {
   const [days, set] = useUrlState('scatter-days', 1, [1, 3, 7, 14, 30])
-  const [legacy, useCombined] = useUrlState('scatter-combined', false)
+  const [combined, useCombined] = useUrlState('scatter-combined', false)
+  const readsb = receiver?.mode === 'readsb'
+  const legacy = combined || readsb
   const [age, byAge] = useUrlState('scatter-age', false)
   const q = useHistory('/api/history/receiver/' + (legacy ? 'scatter' : 'traffic') + '?days=' + days)
   const points = useMemo(() => (q.data || []).map(p => ({...p, msgs: p.msgs / (legacy ? 60 : 1)})), [q.data,legacy])
@@ -65,34 +67,36 @@ export function TrafficScatter({ receiver }) {
     [Math.max(x, Math.ceil(p.ac/10)*10), Math.max(y, Math.ceil(p.msgs/100)*100)], [10,100]), [points])
   const rate = receiver?.window_s && receiver.local_input != null ? receiver.local_input / receiver.window_s : null
   const current = !legacy && rate != null && receiver.tracked != null
-  return <Panel title="Traffic vs throughput" resource={q} subtitle={fmt(points.length) + ' minutes · ' +
-    (age ? 'Blue to orange · oldest to newest' : 'Red to teal · −40 to −5 dBFS')}
+  return <Panel title="Messages by aircraft count" resource={q}
     controls={<>
-      <select aria-label="Traffic source" value={+legacy} onChange={e => useCombined(Boolean(+e.target.value))}>
-        <option value="0">Local</option><option value="1">Combined feeds</option>
+      {!readsb && <select aria-label="Traffic source" value={+legacy} onChange={e => useCombined(Boolean(+e.target.value))}>
+        <option value="0">Your receiver</option><option value="1">All feeds</option>
+      </select>}
+      <select aria-label="Dot colour" value={+age} onChange={e => byAge(Boolean(+e.target.value))}>
+        <option value="0">Colour: Signal</option><option value="1">Colour: Time</option>
       </select>
-      <button onClick={() => byAge(!age)}>Colour by {age ? 'signal' : 'age'}</button>
       <Days value={days} set={set} choices={[1,3,7,14,30]}/>
     </>}>
+    {age ? <Ramp stops={[0, .25, .5, .75, 1].map(t => 'hsl(' + (210 - 185 * t) + ',80%,65%)')} from="Oldest" to="Newest"/>
+      : <Ramp {...signalRamp}/>}
     <div className={s.cloud}>
       <Cloud points={points} age={age} xMax={xMax} yMax={yMax}/>
       {current && rate <= yMax && receiver.tracked <= xMax &&
         <i title="Live" style={{left: receiver.tracked/xMax*99.4+'%', top: (1-rate/yMax)*98+'%'}}/>}
     </div>
-    <div className={s.foot}><span>X · 0–{xMax} aircraft</span><span>Y · 0–{yMax} msg/s</span>
-      {current && <span>Live · {receiver.tracked} aircraft / {fmt(rate)} msg/s</span>}</div>
+    <div className={s.foot}><span>Across: 0 to {xMax} aircraft</span><span>Up: 0 to {fmt(yMax)} messages/s</span>
+      {current && <span>Now: {receiver.tracked} aircraft, {fmt(rate)} messages/s</span>}</div>
   </Panel>
 }
 
 export function Distributions() {
   const q = useHistory('/api/history/receiver/distributions', 300000)
-  return <Panel title="Performance distributions" resource={q}
-    subtitle="Combined feeds · line median, dot mean, box P25–P75, whiskers P5–P95">
+  return <Panel title="Spread by period" resource={q}
+    subtitle="Line: median · dot: mean · box: middle half · whiskers: 5–95%">
     <div className={s.boxes}>
       {[['msgs','Messages/s'],['aircraft','Aircraft'],['range','Range · nm'],['signal','Mean signal · dBFS']].map(([key,label]) =>
         <div key={key}><h3>{label}</h3>
           <BoxPlotSVG data={q.data?.[key]} minZero={key !== 'signal'} formatVal={v => fmt(v,1)}/>
-          <p>{key === 'range' ? 'Samples' : 'Minutes'} · {BP_WINDOWS.map(w => fmt(q.data?.[key]?.[w]?.n)).join(' / ')}</p>
         </div>)}
     </div>
   </Panel>

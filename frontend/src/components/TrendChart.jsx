@@ -54,7 +54,7 @@ export default function TrendChart() {
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <span className={styles.heading}>Unique Airframes per Day</span>
+        <h2 className={styles.heading}>Aircraft per day</h2>
         <div className={styles.controls}>
           {DAY_OPTIONS.map(d => (
             <button
@@ -68,7 +68,7 @@ export default function TrendChart() {
 
       <RequestState resource={chart} name="the chart" />
       {!chart.data ? null : data.length === 0 ? (
-        <div className={styles.empty}>No data yet.</div>
+        <div className={styles.empty}>No data for this period.</div>
       ) : (
         <>
         <div className={styles.legend}>

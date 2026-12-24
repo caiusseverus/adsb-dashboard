@@ -4,7 +4,6 @@ import styles from './CoverageAnalysis.module.css'
 
 const metrics = { p95: 'P95', p99: 'P99', median: 'Median', max: 'Maximum' }
 const format = n => n == null ? '—' : n.toFixed(1)
-const heading = n => String(n).padStart(3, '0') + '°'
 
 function Profile({ terrain, sector }) {
   const [antenna, setAntenna] = useState('10')
@@ -31,7 +30,7 @@ function Profile({ terrain, sector }) {
       <label><input type="checkbox" checked={refract} onChange={e => setRefract(e.target.checked)} /> 4/3 Earth refraction</label>
     </div>
     {valid ? <>
-      <svg viewBox="0 0 300 106" role="img" aria-label={'Terrain and minimum line-of-sight altitude at ' + heading(sector.bearing)}>
+      <svg viewBox="0 0 300 106" role="img" aria-label={'Terrain and minimum line-of-sight altitude at ' + sector.label}>
         <polygon points={'0,106 ' + line('groundFt') + ' 300,106'} fill="#347d55" />
         <polyline points={line('requiredFt')} fill="none" stroke="#ffbe68" strokeWidth="1.4" />
         <line x2="300" y1={y(target)} y2={y(target)} stroke="#e6edf3" strokeDasharray="4 3" />
@@ -91,7 +90,7 @@ export default function CoverageAnalysis({ points, previous, terrain, onEnvelope
     <p>{days}d ending {endDate ? endDate + ' 00:00 UTC' : 'now'}{before && ' vs preceding ' + days + 'd'} · 10° sectors · displayed history only. Traffic patterns and sampling affect range.</p>
     <div className={styles.row}>
       <label>Profile bearing <select value={index} onChange={e => setIndex(+e.target.value)}>
-        {sectors.map((s, i) => <option key={i} value={i}>{heading(s.bearing)}</option>)}
+        {sectors.map((s, i) => <option key={i} value={i}>{s.label}</option>)}
       </select></label>
       <strong>{metrics[metric]} {format(sector[metric])} nm</strong>
     </div>
@@ -104,7 +103,7 @@ export default function CoverageAnalysis({ points, previous, terrain, onEnvelope
         const old = before?.[i]
         const delta = s.count && old?.count ? s[metric] - old[metric] : null
         return <tr key={i} className={i === index ? styles.selected : ''}>
-          <td><button type="button" aria-pressed={i === index} onClick={() => setIndex(i)}>{heading(s.bearing)}</button></td>
+          <td><button type="button" aria-pressed={i === index} onClick={() => setIndex(i)}>{s.label}</button></td>
           {[s, old].filter(Boolean).map((entry, j) => <td key={j}>
             {format(entry[metric])} <small>({entry.count})</small>
             {entry.count > 0 && entry.count < 20 && <span className={styles.amber}>*</span>}

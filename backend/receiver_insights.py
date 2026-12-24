@@ -98,10 +98,10 @@ def reference(response: Response):
 
 
 def _direction_bins(db, start, end, band):
-    """5 nm histograms by UTC day and bearing, excluding network positions."""
+    """5 nm histograms by 24-hour period from start and bearing, excluding network positions."""
     with db._connect() as conn:
         rows = conn.execute("""
-            SELECT ts / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
+            SELECT (ts - ?) / 86400 AS day, CAST(bearing_deg / 10 AS INTEGER) AS sector,
                    CAST(range_nm / 5 AS INTEGER) AS bucket, COUNT(*) AS n
             FROM coverage_samples
             WHERE ts >= ? AND ts < ? AND mlat = 0 AND range_nm > 0 AND range_nm <= ?
@@ -109,7 +109,7 @@ def _direction_bins(db, start, end, band):
               AND (? = 'all' OR (? = 'low' AND altitude < 10000)
                    OR (? = 'high' AND altitude >= 25000))
             GROUP BY day, sector, bucket ORDER BY day, sector, bucket
-        """, (start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
+        """, (start, start, end, config.MAX_RANGE_NM, band, band, band)).fetchall()
     bins = defaultdict(list)
     for day, sector, bucket, n in rows:
         bins[day, sector].append((bucket * 5 + 2.5, n))
@@ -132,9 +132,11 @@ def _prior_directions(db, midnight, band):
 
 @lru_cache(maxsize=6)
 def _directions(db, end, band):
-    midnight = end // _DAY * _DAY
-    previous = _prior_directions(db, midnight, band)
-    current = _direction_bins(db, midnight, end, band)
+    # Whole periods only: part of today against full days looks like a loss of range every
+    # morning. The earlier days end where the last 24 hours cannot reach them.
+    start = end - _DAY
+    previous = _prior_directions(db, start // _DAY * _DAY, band)
+    current = _direction_bins(db, start, end, band)
     result = []
     for sector in range(36):
         value, samples = current.get(sector, [(None, 0)])[0]

@@ -36,7 +36,7 @@
 }
 .summary {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0,1fr));
+  grid-template-columns: repeat(var(--cards, 8), minmax(0,1fr));
   overflow: hidden;
   background: #29323e;
   gap: 1px;
@@ -87,8 +87,10 @@
 .details { display: block; }
 .details > summary { cursor: pointer; font-size: 14px; color: #bcdafe; padding: 12px 0; }
 .details > section { margin-top: 12px; }
-.signal { display: flex; align-items: flex-start; }
-.signal canvas:last-child { width: calc(100% - 60px); height: 222px; image-rendering: pixelated; }
+/* Written as .panel .key so the paragraph rules above do not win. */
+.panel .key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.key span i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+.key .ramp { width: 140px; height: 10px; border-radius: 2px; }
 .cloud { position: relative; height: 230px; margin: 12px 0 38px; }
 .cloud canvas {
   width: 100%;
