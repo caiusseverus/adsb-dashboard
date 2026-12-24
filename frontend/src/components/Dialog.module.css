@@ -13,8 +13,9 @@
 .dialog[open] { display: flex; flex-direction: column; }
 .dialog::backdrop { background: rgba(1, 4, 9, 0.75); }
 
-/* Fills the window, so that a press on the dialog element itself is one outside it. */
-.content { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+/* Fills the window, so that a press on the dialog element itself is one outside it.
+   auto, not 0: the window is as high as this, and Safari up to at least 18 would make it 0 high. */
+.content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
 
 .question { padding: 1.1rem 1.25rem; }
 .question h2 { font-size: 1rem; font-weight: 600; color: var(--text); }

@@ -1,5 +1,5 @@
 # A tag v1.2.3 builds and tests everything and leaves a draft release. Publishing the draft moves the
-# image tags (publish.yml). Tags with -rc. become pre-releases, which are never offered as an update.
+# image tags (publish.yml). Tags with -rc. become pre-releases, which are offered only where test versions are on.
 name: Release
 
 on:

@@ -1,13 +1,14 @@
 """Versions: the check for a new release, the administrator's sign-in, and asking for an update.
 
 This process cannot install anything. It leaves an empty file in the request folder; a separate
-helper, which reads nothing from here, installs the latest official release and writes its progress
-in the status folder (see docs/updates.md).
+helper installs the newest official release, or the newest test version if the file is named "test".
+It finds that version itself, reads nothing else from here, and writes its progress in the status folder.
 
 GET  /api/ready              whether this version works; an updater waits for it
 GET  /api/update             version, last check, progress of an update, and how this copy is updated
 POST /api/update/check       asks GitHub now, at most once a minute
 PUT  /api/update/daily       {"enabled": bool} the daily check
+PUT  /api/update/tests       (administrator) {"enabled": bool} also offer test versions, then asks GitHub
 POST /api/update/start       (administrator) asks the helper for the update
 POST /api/admin/password     sets the first password, or changes it with the old one
 POST /api/admin/sign-in, /api/admin/sign-out
@@ -37,6 +38,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["updates"])
 
 LATEST = "https://api.github.com/repos/caiusseverus/adsb-dashboard/releases/latest"
+RELEASES = "https://api.github.com/repos/caiusseverus/adsb-dashboard/releases?per_page=30"
 _TIMEOUT_S = 5
 _LARGEST = 2_000_000
 _DAY_S = 86400
@@ -88,15 +90,19 @@ def is_newer(offered: str, installed: str) -> bool:
     return new is not None and (old is None or new > old)
 
 
-def _fetch_latest() -> dict:
-    request = urllib.request.Request(LATEST, headers={
+def _fetch_latest(tests: bool) -> dict:
+    """The newest release; with `tests`, the newest of releases and release candidates."""
+    request = urllib.request.Request(RELEASES if tests else LATEST, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "adsb-dashboard"})
     with urllib.request.urlopen(request, timeout=_TIMEOUT_S) as answer:
         found = json.loads(answer.read(_LARGEST))
-    tag = str(found["tag_name"])
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or found.get("draft") or found.get("prerelease"):
+    tag = r"v\d+\.\d+\.\d+" + (r"(-rc\.\d+)?" if tests else "")
+    offered = [r for r in (found if tests else [found]) if re.fullmatch(tag, str(r["tag_name"]))
+               and not r.get("draft") and (tests or not r.get("prerelease"))]
+    if not offered:
         raise ValueError("not a release")
-    return {"version": tag[1:], "notes": str(found.get("body") or "")[:50_000],
+    found = max(offered, key=lambda r: _parts(r["tag_name"]))
+    return {"version": found["tag_name"][1:], "notes": str(found.get("body") or "")[:50_000],
             "published": str(found.get("published_at") or "")}
 
 
@@ -123,16 +129,32 @@ def _daily() -> bool:
     return stats_db.get_saved_setting("update_check_daily") != "false"
 
 
-async def check() -> dict:
-    """Ask GitHub. A failure keeps the last answer."""
+def _can_test() -> bool:
+    """Whether the helper knows test versions. The one of a package always fits this version of the
+    dashboard; Docker's is a file of its own, which may be older and says so itself."""
+    if _method() != "button":
+        return False
+    try:
+        return config.INSTALLED_AS == "package" or "test" in (config.UPDATE_DIR / "status" / "updater").read_text()
+    except (OSError, ValueError):
+        return False
+
+
+def _tests() -> bool:
+    return stats_db.get_saved_setting("update_tests") == "true" and _can_test()
+
+
+async def check(*, afresh: bool = False) -> dict:
+    """Ask GitHub. A failure keeps the last answer, unless `afresh`: then that was to another question."""
     global _last_asked
     async with _checking:
-        if time.monotonic() - _last_asked < 60 and _last_asked:
+        if time.monotonic() - _last_asked < 60 and _last_asked and not afresh:
             return await asyncio.to_thread(_last_check)
         _last_asked = time.monotonic()
-        kept = await asyncio.to_thread(_last_check)
+        kept = {} if afresh else await asyncio.to_thread(_last_check)
         try:
-            latest = await asyncio.wait_for(asyncio.to_thread(_fetch_latest), _TIMEOUT_S * 3)
+            tests = await asyncio.to_thread(_tests)
+            latest = await asyncio.wait_for(asyncio.to_thread(_fetch_latest, tests), _TIMEOUT_S * 3)
             kept = {"latest": latest, "at": time.time(), "tried": time.time(), "error": None}
         except Exception as exc:
             log.info("The check for a new version failed: %s", exc)
@@ -183,7 +205,8 @@ def _overview(token: str | None) -> dict:
         **version.BUILD, "release": version.IS_RELEASE,
         "latest": latest, "newer": bool(latest and is_newer(latest["version"], version.VERSION)),
         "checked": checked.get("at"), "tried": checked.get("tried"), "error": checked.get("error"),
-        "daily": _daily(), "method": _method(), "progress": _progress(),
+        "daily": _daily(), "tests": _tests(), "can_test": _can_test(),
+        "method": _method(), "progress": _progress(),
         "previous": pre_update.about().get("from"),
         "password_set": admin.is_set(), "signed_in": admin.signed_in(token),
     }
@@ -204,20 +227,34 @@ async def check_now(_: Empty, request: Request) -> dict:
     return await get_update(request)
 
 
-class Daily(BaseModel):
+class Switch(BaseModel):
     enabled: bool
 
 
 @router.put("/update/daily")
-async def set_daily(body: Daily) -> dict:
+async def set_daily(body: Switch) -> dict:
     await asyncio.to_thread(stats_db.set_notify_pref, "update_check_daily", "true" if body.enabled else "false")
     return {"enabled": body.enabled}
 
 
-@router.post("/update/start")
-async def start(_: Empty, request: Request) -> dict:
+async def _administrator(request: Request) -> None:
     if not await asyncio.to_thread(admin.signed_in, request.cookies.get(admin.COOKIE)):
         raise HTTPException(401, "Sign in first")
+
+
+@router.put("/update/tests")
+async def set_tests(body: Switch, request: Request) -> dict:
+    await _administrator(request)
+    if body.enabled and not await asyncio.to_thread(_can_test):
+        raise HTTPException(409, "This installation cannot install test versions from here")
+    await asyncio.to_thread(stats_db.set_notify_pref, "update_tests", "true" if body.enabled else "false")
+    await check(afresh=True)
+    return await get_update(request)
+
+
+@router.post("/update/start")
+async def start(_: Empty, request: Request) -> dict:
+    await _administrator(request)
     overview = await get_update(request)
     if overview["method"] != "button":
         raise HTTPException(409, "This installation is updated on the server")
@@ -229,8 +266,8 @@ async def start(_: Empty, request: Request) -> dict:
     if short:
         raise HTTPException(409, f"{short // 1_000_000 + 1} MB more free space is needed for a copy of the database")
     try:
-        # Empty on purpose: the helper takes nothing from here but that it was asked.
-        (config.UPDATE_DIR / "request" / "update").touch()
+        # Empty on purpose: the helper takes nothing from here but which of the two it was asked for.
+        (config.UPDATE_DIR / "request" / ("test" if overview["tests"] else "update")).touch()
     except OSError as exc:
         raise HTTPException(500, "The update could not be asked for") from exc
     log.warning("An administrator asked for the update to %s", overview["latest"]["version"])

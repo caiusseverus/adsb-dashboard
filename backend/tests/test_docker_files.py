@@ -1,4 +1,5 @@
 """The compose files, install scripts and updater, without Docker: what must hold whatever runs them."""
+import json
 import os
 import re
 import subprocess
@@ -55,7 +56,8 @@ def _sh(script: str, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.mark.parametrize("offered, installed, newer", [
     ("1.0.1", "1.0.0", True), ("1.10.0", "1.9.9", True), ("1.0.0", "1.0.0", False), ("1.0.0", "1.0.1", False),
-    ("1.0.0", "1.0.0-rc.2", True), ("1.0.0", "1.0.0-dev.3+gabc", False), ("1.0.0", "0.0.0-dev.940+g5ec35f2", True)])
+    ("1.0.0", "1.0.0-rc.2", True), ("1.0.0-rc.10", "1.0.0-rc.9", True), ("1.0.0-rc.1", "1.0.0-rc.1", False),
+    ("1.0.0-rc.1", "1.0.0", False), ("1.1.0-rc.1", "1.0.0", True), ("1.0.0", "1.0.0-dev.3+gabc", False), ("1.0.0", "0.0.0-dev.940+g5ec35f2", True)])
 def test_the_updater_compares_versions_as_the_page_does(offered, installed, newer):
     assert (_sh('newer "$1" "$2"', offered, installed).returncode == 0) is newer
 
@@ -68,6 +70,15 @@ def test_the_updater_compares_versions_as_the_page_does(offered, installed, newe
 def test_the_updater_takes_a_version_only_from_our_releases(location, found):
     fake = f"timeout() {{ printf '  HTTP/1.1 302 Found\\r\\n  Location: {location}\\r\\n' >&2; }}\nlatest"
     assert _sh(fake).stdout.strip() == found
+
+
+def test_the_updater_finds_the_newest_test_version():
+    releases = [{"tag_name": tag, "body": 'see "tag_name": "v7.7.7"'} for tag in
+                ("v1.1.0-rc.9", "v1.1.0-rc.10", "v1.0.0", "v9.0.0-dev.1", "nightly", "v8.0.0;id")]
+    for separators in ((",", ":"), (", ", ": ")):
+        fake = "timeout() { printf %s \"$answer\"; }\nlatest_test"
+        assert _sh(f'answer=$1\nRELEASES=x\n{fake}', json.dumps(releases, separators=separators)).stdout.strip() == "1.1.0-rc.10"
+    assert _sh("RELEASES=x\ntimeout() { return 1; }\nlatest_test").stdout.strip() == ""
 
 
 def test_what_the_updater_reports_is_always_readable():

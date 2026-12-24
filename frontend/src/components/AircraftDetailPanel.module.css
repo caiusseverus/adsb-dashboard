@@ -109,9 +109,10 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
 }
 .closeBtn:hover { color: var(--text); background: #21262d; }
 
-/* Scrollable body */
+/* Scrollable body. auto for the same reason as in Dialog.module.css. */
 .body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
