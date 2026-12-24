@@ -14,6 +14,9 @@ from typing import Annotated, Callable, Optional, TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
+
+import page_queries
+from . import pulse_pattern
 from .codes import summarise_codes
 from .tracks import Pin
 
@@ -143,6 +146,19 @@ async def get_track_timing(
         _radar_timing.timing, track_id, since_seq=since_seq, cursor_epoch=cursor_epoch,
         window_s=window_s, history_s=history_s,
     )
+
+
+def _pulse_pattern(track_id: int) -> dict:
+    from db import stats_db
+    return pulse_pattern.describe(stats_db.pulse_sequences(), track_id)
+
+
+@router.get("/tracks/{track_id}/pulses")
+async def get_track_pulses(track_id: int):
+    """One radar's pulse pattern as last saved (every ten minutes), and the radars that share it."""
+    if _tracks is None or _tracks.detail(track_id) is None:
+        raise HTTPException(404, "no such radar")
+    return await page_queries.run(_pulse_pattern, track_id)
 
 
 @router.get("/tracks/{track_id}")

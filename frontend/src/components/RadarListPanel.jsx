@@ -349,7 +349,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
       )}
       {live && (
         <RadarPanel row={live} open={openRow != null} receiver={receiver} radars={radars} current={!failed} now={now} takeFocus={openedHere}
-          editing={editing != null} onClose={closeRadar} onOpen={() => openRadar(live.radar.id)}
+          editing={editing != null} onClose={closeRadar} onOpen={() => openRadar(live.radar.id)} onOpenRadar={id => openRadar(id, true)}
           onEditPin={editingId === radarId || saving ? null : () => editPin(live.radar)} />
       )}
       {radars?.length > 0 && (

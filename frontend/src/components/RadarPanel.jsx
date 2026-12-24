@@ -1,11 +1,14 @@
 import { useEffect, useRef } from 'react'
+import { useEachMinute } from '../hooks/useEachMinute'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import { formatAgo, formatKm } from '../utils/format'
+import { pulseRate } from '../utils/pulsePattern'
 import { radarLabel } from '../utils/radarList'
 import { describeEvent, formatEventTime, shownEvents } from '../utils/radarHistory'
 import { codeName } from '../utils/codeName'
 import { TONES } from './RadarTable'
 import LiveBeam from './LiveBeam'
+import PulsePattern from './PulsePattern'
 import styles from './RadarPanel.module.css'
 
 function History({ radarId, now }) {
@@ -34,7 +37,7 @@ function History({ radarId, now }) {
  * Otherwise it is one picked to show the system working, and sits in the page there.
  * takeFocus: whether it was opened on this visit, rather than by the address.
  */
-export default function RadarPanel({ row, open, receiver, radars, current, now, takeFocus, editing, onEditPin, onOpen, onClose }) {
+export default function RadarPanel({ row, open, receiver, radars, current, now, takeFocus, editing, onEditPin, onOpen, onOpenRadar, onClose }) {
   const { radar, label, name, from, pin } = row
   const panel = useRef(null)
   const opener = useRef(null)
@@ -53,7 +56,9 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
   }
 
   const place = radar.place ?? radar
-  const perSecond = radar.fingerprint?.spacing_ms ? Math.round(1000 / radar.fingerprint.spacing_ms) : null
+  const pulses = useEachMinute(open ? `/api/radar/tracks/${radar.id}/pulses` : null)
+  // The estimate takes the commonest wait for every wait, which a radar with two of them does not have.
+  const perSecond = pulseRate(pulses.data) ?? (radar.fingerprint?.spacing_ms ? Math.round(1000 / radar.fingerprint.spacing_ms) : null)
   return (
     <aside ref={panel} className={styles.panel} data-radar-panel data-open={open || undefined} data-editing={editing || undefined} tabIndex={-1} aria-label={`Radar ${label}`}
       onKeyDown={event => { if (open && event.key === 'Escape') close() }}>
@@ -90,6 +95,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         <dd>{formatAgo(radar.last_seen, now)}, {radar.fits} {radar.fits === 1 ? 'fit' : 'fits'} in all</dd>
         {radar.also_on.length > 0 && <><dt>Other codes</dt><dd>{radar.also_on.map(codeName).join(', ')}</dd></>}
       </dl>
+      <PulsePattern key={`pulses-${radar.id}`} {...pulses} radars={radars} onOpen={onOpenRadar} />
       <History key={radar.id} radarId={radar.id} now={now} /></>}
     </aside>
   )
