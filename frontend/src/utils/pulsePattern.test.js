@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  colour, describePattern, describePulse, families, gridLayout, hops, nth, pulseAfterKey, pulseAt, pulseRate, pulseSound, rhythms,
-  sentAt, shares, slowness,
+  colour, describePattern, describePulse, families, gridLayout, nth, pulseAfterKey, pulseAt, pulseRate, pulseSound, rhythms,
+  shares, slowness, timeline,
 } from './pulsePattern.js'
 
 const pattern = (kind, gaps, turns = [], parts = [{ start: 0, shared: [] }]) => (
   { state: 'complete', kind, pulses: gaps.length, gaps_ms: gaps, turns_ms: turns, parts, cycle_ms: gaps.reduce((a, b) => a + b, 0) })
+const mean = values => values.reduce((a, b) => a + b, 0) / values.length
 const two = [{ start: 0, shared: [] }, { start: 3, shared: [] }]
 
 test('each kind of pattern in words', () => {
@@ -27,7 +28,8 @@ test('the rate counts every pulse, seen yet or not', () => {
 })
 
 test('hops cover the span and go round a short pattern again', () => {
-  const found = hops([10, 20], 95)
+  const { larger, rows: [found] } = timeline(pattern('turns', [10, 20], [10, 20]), 95)
+  assert.equal(larger, 1)
   assert.deepEqual(found.map(({ i, from, to }) => [i, from, to]), [[0, 0, 10], [1, 10, 30], [0, 30, 40], [1, 40, 60], [0, 60, 70], [1, 70, 90]])
   assert.deepEqual(found.slice(0, 2).map(hop => hop.share), [0, 1])
   assert.deepEqual(shares([6.43, 6.44]), [0.5, 0.5]) // no wait of a steady radar stands out
@@ -38,8 +40,32 @@ test('two rhythms are taken apart, each begun at its own pulse', () => {
   assert.deepEqual(rhythms(pattern('irregular', gaps, [], two)), [{ pulses: [0, 2, 4], gaps: [3, 7, 11] }, { pulses: [3, 5, 1], gaps: [9, 7, 5] }])
   assert.deepEqual(rhythms(pattern('irregular', gaps)), [{ pulses: [0, 1, 2, 3, 4, 5], gaps }])
   // Pulses are sent at 0, 1, 3, 6, 10 and 15; the second rhythm has those at 1, 6 and 15.
-  assert.equal(sentAt(gaps, 3), 6)
-  assert.deepEqual(hops([9, 7, 5], 30, sentAt(gaps, 3)).map(({ i, from, to }) => [i, from, to]), [[2, 1, 6], [0, 6, 15], [1, 15, 22], [2, 22, 27]])
+  const [first, second] = timeline(pattern('two_waits', gaps, [], two), 30).rows.map(row => row.map(({ i, from, to }) => [i, +from.toFixed(6), +to.toFixed(6)]))
+  assert.deepEqual(first, [[0, 0, 3], [1, 3, 10], [2, 10, 21], [0, 21, 24]])
+  assert.deepEqual(second, [[2, 1, 6], [0, 6, 15], [1, 15, 22], [2, 22, 27]])
+})
+
+test('small differences are magnified against a regular beat', () => {
+  const near = (value, due) => assert.ok(Math.abs(value - due) < 1e-6, `${value}, not ${due}`)
+  const shift = [0.1, -0.1, 0.05, -0.05], gaps = shift.map((s, i) => 10 + shift[(i + 1) % 4] - s)
+  const { larger, rows: [arcs] } = timeline(pattern('irregular', gaps), 75)
+  assert.equal(larger, 10)
+  assert.deepEqual(arcs.map(arc => arc.i), [0, 1, 2, 3, 0, 1, 2])
+  arcs.forEach(({ i, from, to, beat }, k) => {
+    near(from - beat, 10 * shift[i])
+    near(beat - arcs[0].beat, 10 * k)
+    if (k) near(from, arcs[k - 1].to)
+  })
+  // Not so far that one pulse passes the next.
+  assert.equal(timeline(pattern('irregular', gaps.map(gap => 10 + 4 * (gap - 10))), 75).larger, 5)
+  assert.equal(timeline(pattern('irregular', gaps.map(gap => 10 + 30 * (gap - 10))), 75).larger, 1)
+  assert.equal(timeline(pattern('steady', gaps), 75).larger, 1)
+  // Waits that take turns keep their real lengths: here 5 and 15 ms, a little uneven.
+  const turned = shift.map((s, i) => (i % 2 ? 15 : 5) + shift[(i + 1) % 4] - s)
+  const uneven = timeline(pattern('turns', turned, [5, 15]), 75)
+  assert.equal(uneven.larger, 10)
+  near(uneven.rows[0][1].beat - uneven.rows[0][0].beat, mean([turned[0], turned[2]]))
+  near(uneven.rows[0][2].beat - uneven.rows[0][0].beat, 20)
 })
 
 test('a point of the grid finds its pulse, and past the last one finds none', () => {

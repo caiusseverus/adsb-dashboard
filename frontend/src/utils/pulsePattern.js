@@ -50,21 +50,40 @@ export function shares(gaps) {
   return gaps.map(gap => (range > 0.1 ? (gap - low) / range : 0.5))
 }
 
-/** The waits of one rhythm that fit in the first spanMs, going round again if it is shorter: { i, from, to, share }.
-    i counts within the rhythm; delay is when its first pulse is sent. */
-export function hops(gaps, spanMs, delay = 0) {
-  const share = shares(gaps), length = gaps.reduce((sum, gap) => sum + gap, 0), found = []
-  // From the round before, for the pulses sent before the first one.
-  for (let from = delay - length, k = 0; from + gaps[k % gaps.length] <= spanMs; k++) {
-    const i = k % gaps.length, to = from + gaps[i]
-    if (from > -1e-6) found.push({ i, from: Math.max(0, from), to, share: share[i] })
-    from = to
-  }
-  return found
-}
+const LARGER = [10, 5, 2] // how many times differences may be magnified
+const KEEPS = 0.25 // of each wait at least, so that no pulse passes the next
 
-/** When a pulse of the whole pattern is sent, after the first. */
-export const sentAt = (gaps, pulse) => gaps.slice(0, pulse).reduce((sum, gap) => sum + gap, 0)
+/** The first spanMs as a drawing: { larger, rows }, a row of arcs for each rhythm: { i, from, to, share, beat }.
+    i counts within the rhythm. Waits often differ by too little to see, so pulses are drawn larger times as far from
+    their regular beat as they are; waits that take turns keep their real lengths. */
+export function timeline(pattern, spanMs) {
+  const { gaps_ms: gaps, kind, turns_ms: turnsMs, parts } = pattern
+  const count = gaps.length, cycle = gaps.reduce((sum, gap) => sum + gap, 0), wait = cycle / count
+  const waits = turnsMs.length || 1, turns = waits % parts.length ? waits * parts.length : waits
+  let sum = 0
+  const off = gaps.map((gap, i) => { const at = sum - i * wait; sum += gap; return at })
+  const middle = Array.from({ length: turns }, (_, k) => mean(off.filter((_, i) => i % turns === k)))
+  const beat = off.map((_, i) => i * wait + middle[i % turns])
+  const drawnAt = larger => off.map((at, i) => beat[i] + larger * (at - middle[i % turns]))
+  const inOrder = larger => {
+    const at = drawnAt(larger)
+    return gaps.every((gap, i) => (i + 1 < count ? at[i + 1] : at[0] + cycle) - at[i] >= KEEPS * gap)
+  }
+  const varies = (kind === 'irregular' || kind === 'turns') && off.some((at, i) => Math.abs(at - middle[i % turns]) > 1e-3)
+  const larger = (varies && LARGER.find(inOrder)) || 1
+  const at = drawnAt(larger), origin = larger > 1 ? Math.min(at[0], beat[0]) : 0
+  const rows = rhythms(pattern).map(({ pulses, gaps: own }) => {
+    const share = shares(own), arcs = []
+    const place = (list, k) => list[pulses[k % pulses.length]] - origin
+      + cycle * (Math.floor(k / pulses.length) - 1 + (pulses[k % pulses.length] < pulses[0])) // from the round before
+    for (let k = 0; place(at, k + 1) <= spanMs; k++) {
+      const from = place(at, k), i = k % pulses.length
+      if (from > -1e-6) arcs.push({ i, from: Math.max(0, from), to: place(at, k + 1), share: share[i], beat: place(beat, k) })
+    }
+    return arcs
+  })
+  return { larger, rows }
+}
 
 /** Where the squares go, one a pulse, in a width: read like text. */
 export function gridLayout(count, width) {

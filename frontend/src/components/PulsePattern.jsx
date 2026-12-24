@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useWidth } from '../hooks/useWidth'
 import {
-  colour, describePattern, describePulse, families, gridLayout, hops, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
-  sentAt, shares, slowness,
+  colour, describePattern, describePulse, families, gridLayout, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
+  shares, slowness, timeline,
 } from '../utils/pulsePattern'
 import { radarLabel } from '../utils/radarList'
 import styles from './PulsePattern.module.css'
@@ -14,10 +14,10 @@ const NAMED = 2 // radars named before the rest are only counted
 
 // The pulses on a time line, each arc a jump to the next one; of two rhythms, the second jumps below the line.
 // chosen and onChoose: [which rhythm, which of its pulses].
-function Hops({ list, gaps, chosen, onChoose }) {
+function Hops({ pattern, chosen, onChoose }) {
   const [ref, width] = useWidth()
-  const two = list.length === 2, span = two ? SPAN_OF_TWO_MS : SPAN_MS
-  const arcs = useMemo(() => list.map(rhythm => hops(rhythm.gaps, span, sentAt(gaps, rhythm.pulses[0]))), [list, gaps, span])
+  const two = pattern.parts.length === 2, span = two ? SPAN_OF_TWO_MS : SPAN_MS, varies = pattern.kind !== 'steady'
+  const { larger, rows: arcs } = useMemo(() => timeline(pattern, span), [pattern, span])
   const x = t => 3 + t / span * (width - 6)
   const base = HOPS_HEIGHT - 4
   const find = event => {
@@ -32,6 +32,9 @@ function Hops({ list, gaps, chosen, onChoose }) {
       <svg width={width} height={two ? 2 * base : HOPS_HEIGHT} role="img" aria-label={`The waits between the pulses of the first ${span} ms`}
         onPointerMove={find} onPointerDown={find} onPointerLeave={event => { if (event.pointerType === 'mouse') onChoose(null) }}>
         <line className={styles.axis} x1="0" x2={width} y1={base} y2={base} />
+        {width > 0 && larger > 1 && arcs.map((own, rhythm) => own.map(({ beat }) => (
+          <line key={`${rhythm} ${beat}`} className={styles.beat} x1={x(beat)} x2={x(beat)} y1={base - 7} y2={two ? base + 7 : base + 4} />
+        )))}
         {width > 0 && arcs.map((own, rhythm) => own.map(({ i, from, to, share }) => (
           <path key={`${rhythm} ${from}`} className={styles.arc} data-rhythm={rhythm} data-chosen={(chosen?.[0] === rhythm && chosen[1] === i) || undefined}
             d={`M${x(from)},${base} Q${(x(from) + x(to)) / 2},${base + (rhythm ? 1 : -1) * (28 + 2 * (base - 18) * share)} ${x(to)},${base}`} />
@@ -41,6 +44,10 @@ function Hops({ list, gaps, chosen, onChoose }) {
         )))}
       </svg>
       <div className={styles.ends}><span>0 ms</span><span>{span} ms</span></div>
+      <p className={styles.note}>
+        Each arc is the wait to the next pulse{two && ' of the same rhythm'}{varies && `: the ${two ? 'taller' : 'higher'}, the longer`}.
+        {larger > 1 && ` Small differences are drawn ${larger} times larger, against the grey marks of a regular beat.`}
+      </p>
     </div>
   )
 }
@@ -180,10 +187,7 @@ function Drawing({ pattern, radars, onOpen }) {
   const squares = varies && gaps.length > pattern.turns_ms.length // a few waits in turn are said in words
   return (
     <>
-      <Hops list={list} gaps={gaps} chosen={varies ? chosen : null} onChoose={setPicked} />
-      <p className={styles.note}>
-        Each arc is the wait to the next pulse{two && ' of the same rhythm'}{varies && `: the ${two ? 'taller' : 'higher'}, the longer`}.
-      </p>
+      <Hops pattern={pattern} chosen={varies ? chosen : null} onChoose={setPicked} />
       {squares && list.map((rhythm, k) => {
         const own = chosen?.[0] === k ? chosen[1] : null
         return (

@@ -32,6 +32,10 @@
   stroke: var(--radar-border);
 }
 
+.beat {
+  stroke: #6e7681;
+}
+
 .arc {
   fill: none;
   stroke: var(--accent);
