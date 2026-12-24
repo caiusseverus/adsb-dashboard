@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      - run: npm ci --ignore-scripts && npm run build && node --test 'src/**/*.test.js'
+      - run: npm ci --ignore-scripts && npm run build && node --test $(find src -name '*.test.js')
         working-directory: frontend
   scripts:
     runs-on: ubuntu-24.04
