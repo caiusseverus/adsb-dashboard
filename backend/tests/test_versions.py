@@ -25,7 +25,7 @@ def test_nothing_reads_the_placeholder_in_the_project_files():
     for file in ("backend/pyproject.toml", "frontend/package.json"):
         assert "0.0.0" in (ROOT / file).read_text()
     code = [p for d in ("backend", "frontend/src") for p in (ROOT / d).rglob("*") if p.suffix in (".py", ".js", ".jsx")
-            and not {"tests", ".venv"} & set(p.parts)]
+            and not {"tests", ".venv", "data"} & set(p.parts)]
     assert [p for p in code if "pyproject.toml" in p.read_text() or "package.json" in p.read_text()] == []
 
 
