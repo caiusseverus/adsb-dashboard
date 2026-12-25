@@ -144,9 +144,9 @@ def collect(heard, listed=SITE, blocks=None, sequences=None, radar_id=1):
     order = np.argsort(sent)
     steps = np.searchsorted(sent[order], np.arange(sent.min(), sent.max() + 5e6, 5e6))
     for a, b in zip(steps, steps[1:]):
-        part = [(radar_id, 5, float(sent[i]), int(heard[i, 2]), tuple(heard[i, 3:6]), float(heard[i, 1]), TURN)
+        part = [(radar_id, 5, listed, float(sent[i]), int(heard[i, 2]), tuple(heard[i, 3:6]), float(heard[i, 1]), TURN)
                 for i in order[a:b]]
-        sequences.learn([(p[0], p[1], listed, p[2]) for p in part])
+        sequences.learn([p[:4] for p in part])
         blocks.add(part, sequences)
     return blocks, sequences
 
@@ -180,6 +180,27 @@ def test_a_block_is_never_of_two_learnings():
     collect(heard[:3000] + [5e9, 5e9, 0, 0, 0, 0, 0], blocks=blocks, sequences=sequences)
     assert blocks.status()["to_solve"] == 1
     assert len({b.learnt for b in (blocks._ready[0][1], blocks._open[1])}) == 2
+
+
+@pytest.mark.parametrize("east_km, before_s", ((0.25, 0), (-0.25, 900), (0.35, 900)))
+def test_a_radar_listed_elsewhere_is_placed_from_there(east_km, before_s):
+    """A small move keeps the sequence, which was learnt from the old place: before the block, or half way through."""
+    heard = replies(2700, aircraft=60)
+    old = moved(SITE, east_km, 0.0)
+    learnt = heard[:, 1] < 700e6
+    blocks, sequences = collect(heard[learnt], old)
+    blocks.finish()
+    blocks = PlaceBlocks(RX)
+    for listed, since, until in ((old, 700, 700 + before_s), (SITE, 700 + before_s, 2700)):
+        part = heard[(heard[:, 1] >= since * 1e6) & (heard[:, 1] < until * 1e6)]
+        if len(part):
+            collect(part, listed, blocks, sequences)
+    blocks.finish()
+    while blocks.solve_next():
+        pass
+    saved = []
+    blocks.take(saved.extend)
+    assert saved and all(off_km(SITE, (b["lat"], b["lon"])) < 0.05 for b in saved)
 
 
 def test_a_sequence_refused_before_its_block_is_solved_does_no_harm():
