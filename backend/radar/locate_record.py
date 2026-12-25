@@ -20,10 +20,10 @@ COLUMNS = ("ts", "source", "lat", "lon", "altitude_ft", "grade", "reason", "rang
            "error_km", "expected_km", "version")
 HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_000, math.inf)}  # ft, lower edge in
 RANGES = {"0": (0, 0), "1": (1, 1), "2": (2, 2), "3-4": (3, 4), "5+": (5, 99)}  # radars giving range
-BASES = "measured", "followed", "carried", "clusters"  # a placed check's reason; none is measured
+BASES = "measured", "followed", "carried", "clusters", "combined"  # a placed check's reason; none is measured
 CELL_DEG = 0.45  # of latitude, 50 km
 METHOD_FILES = ("aircraft_pulses", "pulse_cycle", "aircraft_ranging", "aircraft_solver", "aircraft_clusters",
-                "aircraft_locator")
+                "aircraft_combined", "aircraft_locator")
 
 
 def method_version() -> str:
@@ -74,11 +74,12 @@ def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | No
         where, args = where + " AND altitude_ft >= ? AND altitude_ft < ?", [*args, low, high]
     cursor = conn.cursor()
     cursor.row_factory = None
+    kinds = " ".join(f"WHEN '{name}' THEN {i}" for i, name in enumerate(BASES) if i)
     # Missing numbers come as infinity: the array is then filled without a step in Python for each one.
     rows = cursor.execute(f"""
         SELECT ts, lat, lon, IFNULL(altitude_ft, 9e999), grade IN ('good', 'rough'), range_radars,
                IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999),
-               CASE reason WHEN 'followed' THEN 1 WHEN 'carried' THEN 2 WHEN 'clusters' THEN 3 ELSE 0 END
+               CASE reason {kinds} ELSE 0 END
         FROM locate_checks WHERE source = ? AND {where}""", [source, *args])
     table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 9)
     table[np.isinf(table)] = np.nan

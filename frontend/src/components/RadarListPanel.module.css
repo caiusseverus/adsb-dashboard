@@ -290,12 +290,6 @@
   line-height: 1.3;
 }
 
-.recentDiagnostics > summary {
-  cursor: pointer;
-  color: #b7cbe0;
-  padding-block: 0.65rem;
-}
-
 .methodMarker {
   display: grid;
   place-items: center;

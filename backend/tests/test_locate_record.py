@@ -63,10 +63,11 @@ def test_groups_and_filters(conn):
 
 def test_what_a_place_rests_on(conn):
     save(conn, [check(0.1), check(0.2, reason="followed"), check(0.4, reason="followed"), check(2.0, reason="carried"),
-                check(3.0, reason="clusters"),
+                check(3.0, reason="clusters"), check(1.5, reason="combined"),
                 check(grade="none", reason="no_measurement")])
     found = {r["basis"]: (r["tried"], r["median_km"]) for r in accuracy(conn, "adsb", 24)["bases"]}
-    assert found == {"measured": (1, 0.1), "followed": (2, 0.3), "carried": (1, 2.0), "clusters": (1, 3.0)}
+    assert found == {"measured": (1, 0.1), "followed": (2, 0.3), "carried": (1, 2.0), "clusters": (1, 3.0),
+                     "combined": (1, 1.5)}
 
 
 def test_cells_are_squares_that_hold_their_checks(conn):

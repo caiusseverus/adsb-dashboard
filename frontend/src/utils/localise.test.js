@@ -41,6 +41,9 @@ test('a place says what it rests on', () => {
   assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, previous track')
   assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'projected for 41 s')
   assert.equal(on({ basis: 'clusters' }), 'reply timing, 2 radars')
+  const combined = { place: { basis: 'combined' }, range_radars: 1, bearing_radars: 7, reply_radars: 5 }
+  assert.equal(describeSources({ ...combined, tracked: true }), 'range from 1, bearing from 2, reply timing from 5, previous track')
+  assert.equal(describeSources({ ...combined, range_radars: 0, bearing_radars: 5 }), 'reply timing from 5')
 })
 
 test('a trail is split where it is carried on, without gaps', () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { describeEvent, eventSubject, formatEventTime, recentEvents } from './radarHistory.js'
+import { describeEvent, formatEventTime, shownEvents } from './radarHistory.js'
 
 const event = (kind, detail = {}, extra = {}) => ({ ts: 1000, radar_id: 11, iid: 8, number: 2, kind, detail, ...extra })
 
@@ -34,18 +34,9 @@ test('pin changes say what changed', () => {
   assert.equal(describeEvent(event('pin', { old: null, new: at('A'), moved_km: null, fits: 'on' })), 'Pin set: A.')
 })
 
-test('who an event is about', () => {
-  assert.equal(eventSubject(event('found')), 'II-8/2')
-  assert.equal(eventSubject(event('dropped', {}, { number: null, iid: 17 })), 'SI-1 (possible)')
-  assert.equal(eventSubject(event('restarted', {}, { radar_id: null })), null)
-})
-
-test('recent events are those of the last week', () => {
-  const now = 10 * 86400
-  const events = [event('found', {}, { ts: now - 3600 }), event('found', {}, { ts: now - 8 * 86400 })]
-  assert.equal(recentEvents(events, now).length, 1)
-  assert.equal(recentEvents([event('timing_switch', {}, { ts: now })], now).length, 0, 'a kind no longer meant for anyone')
-  assert.deepEqual(recentEvents(null, now), [])
+test('events of a kind no longer meant for anyone are left out', () => {
+  const found = event('found')
+  assert.deepEqual(shownEvents([event('timing_switch'), found]), [found])
 })
 
 test('an event has its time, with the date when it is over a day old', () => {
