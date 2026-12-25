@@ -16,7 +16,7 @@
 .legend { margin: 0.7rem 0; }
 .legend button:hover { border-color: #8b949e; }
 .legend button:disabled { cursor: default; }
-.legend button[aria-pressed="false"] { text-decoration: line-through; }
+.legend button[aria-pressed="false"]:not([data-choice]) { text-decoration: line-through; }
 .legend button[aria-pressed="false"] span { opacity: 0.4; }
 .legend span { width: 0.8rem; height: 3px; }
 .legend b { font-variant-numeric: tabular-nums; }
