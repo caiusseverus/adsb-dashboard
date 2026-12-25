@@ -80,24 +80,55 @@ def one_per_radar(beams: dict, us: float) -> list:
     return out
 
 
-def each_radar(times, radars, since_us, until_us) -> np.ndarray:
-    """Per radar and whole degree: how much better the clusters fit a radar that asks an aircraft in that
-    direction on most turns than one that does not ask it."""
-    period = np.array([b.period_s * 1e6 for b in radars])[:, None]
-    epoch, offset = np.array([b.epoch_us for b in radars])[:, None], np.array([b.offset_deg for b in radars])[:, None]
-    first, last = offset + 360 * (since_us - epoch) / period, offset + 360 * (until_us - epoch) / period
-    base = 360 * (np.floor(first / 360) - 1)      # whole turns, so that a column is a direction
-    pointed = offset + 360 * (times - epoch) / period + LATE_DEG - base
-    turns = int(np.ceil((last - base).max() / 360)) + 1
-    seen = np.zeros((len(radars), turns * 360), bool)
-    row = np.broadcast_to(np.arange(len(radars))[:, None], pointed.shape)
-    for d in range(-math.floor(HALF_DEG), math.floor(HALF_DEG) + 1):
-        column = np.rint(pointed).astype(int) + d
-        near = np.abs(column - pointed) <= HALF_DEG
-        seen[row[near], column[near]] = True
-    directions = np.arange(360)
-    passes = np.floor((last - base - directions) / 360) - np.floor((first - base - directions) / 360)
-    hits = np.minimum(seen.reshape(len(radars), turns, 360).sum(1), passes)
-    by_chance = np.clip(1 - np.exp(-len(times) / (until_us - since_us) * period * 2 * HALF_DEG / 360), 0.01, 0.95)
-    fits = hits * np.log(HITS / by_chance) + (passes - hits) * np.log((1 - HITS) / (1 - by_chance))
-    return np.where((passes > 0) & (by_chance < HITS), np.log(1 - ASKS + ASKS * np.exp(fits)), 0.0)
+class Asking:
+    """How well each radar fits as one that asked, per whole degree from it: how much better the clusters fit a radar
+    that asks an aircraft in that direction on most turns than one that does not ask it."""
+
+    def __init__(self, times, radars, since_us, until_us):
+        self.radars = radars
+        period = np.array([b.period_s * 1e6 for b in radars])[:, None]
+        epoch, offset = np.array([b.epoch_us for b in radars])[:, None], np.array([b.offset_deg for b in radars])[:, None]
+        first, last = offset + 360 * (since_us - epoch) / period, offset + 360 * (until_us - epoch) / period
+        degrees = np.arange(360)
+        self._passes = np.floor((last - degrees) / 360) - np.floor((first - degrees) / 360)
+        pointed = offset + 360 * (times - epoch) / period + LATE_DEG
+        self._on = np.zeros((len(radars), 360, len(times)), bool)  # whether a cluster came with the beam there
+        radar, cluster = np.indices(pointed.shape)
+        for d in range(-math.ceil(HALF_DEG), math.ceil(HALF_DEG) + 1):
+            degree = np.rint(pointed).astype(int) + d
+            near = np.abs(degree - pointed) <= HALF_DEG
+            self._on[radar[near], degree[near] % 360, cluster[near]] = True
+        by_chance = np.clip(1 - np.exp(-len(times) / (until_us - since_us) * period[:, 0] * 2 * HALF_DEG / 360), 0.01, 0.95)
+        self._hit, self._miss = np.log(HITS / by_chance), np.log((1 - HITS) / (1 - by_chance))
+        may = by_chance < HITS
+        self.alone = np.where(may[:, None], self._score(self._on.sum(2), self._passes,
+                                                              self._hit[:, None], self._miss[:, None]), 0.0)
+
+    @staticmethod
+    def _score(on, passes, hit, miss):
+        hits = np.minimum(on, passes)
+        return np.where(passes > 0, np.log(1 - ASKS + ASKS * np.exp(hits * hit + (passes - hits) * miss)), 0.0)
+
+    def together(self, degrees, near):
+        """The radars' scores for aircraft in these directions from them, each cluster counted for one radar only: the
+        one that fits best alone. For the others it speaks neither for nor against. Radars that turn alike all fit the
+        same clusters somewhere, so counted for each they would make a place of what one radar asked.
+
+        degrees, near (is the radar near enough to ask?): per radar and place. None scores more than alone.
+        """
+        rows, places = np.arange(len(self.radars)), np.arange(degrees.shape[1])
+        out = np.where(near, self.alone[rows[:, None], degrees], 0.0)
+        free = np.ones((degrees.shape[1], self._on.shape[2]), bool)
+        for radar in np.argsort(-out, 0, kind="stable"):
+            fits = out[radar, places] > 0
+            if not fits.any():
+                break
+            at, r = places[fits], radar[fits]
+            towards = degrees[r, at]
+            on, passes = self._on[r, towards], self._passes[r, towards]
+            its = on & free[at]
+            others = np.minimum((on & ~its).sum(1), passes)
+            score = self._score(its.sum(1), passes - others, self._hit[r], self._miss[r])
+            out[r, at] = score
+            free[at] &= ~(its & (score > 0)[:, None])
+        return out
