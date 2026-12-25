@@ -154,9 +154,9 @@ def test_a_cluster_counts_for_one_radar_only():
     asking = Asking(np.array(passes(PLACE, asking={1}, radars=ALIKE)[::2]) + 4e3, radars, START, UNTIL)
     best = asking.alone.argmax(1)[:, None]    # where each radar fits best: all by the same clusters
     assert (asking.alone.max(1) > 3).all()
-    scores = asking.together(best, np.ones((4, 1), bool))[:, 0]
+    scores = asking.together(best, np.ones((4, 1), bool))[0][:, 0]
     assert (scores > 3).sum() == 1 and scores.max() == asking.alone.max()
-    far = asking.together(best, np.array([[False], [True], [False], [False]]))[:, 0]  # out of reach: it takes none
+    far = asking.together(best, np.array([[False], [True], [False], [False]]))[0][:, 0]  # out of reach: it takes none
     assert far[1] == asking.alone[1].max() and far[[0, 2, 3]].tolist() == [0, 0, 0]
 
 
@@ -174,7 +174,47 @@ def test_no_place_scores_more_than_with_each_radar_alone():
     asking = Asking(np.random.default_rng(3).uniform(START, UNTIL, 40), radars, START, UNTIL)
     degrees = np.random.default_rng(4).integers(0, 360, (6, 500))
     alone = asking.alone[np.arange(6)[:, None], degrees]
-    assert (asking.together(degrees, np.ones(degrees.shape, bool)) <= alone + 1e-9).all()
+    assert (asking.together(degrees, np.ones(degrees.shape, bool))[0] <= alone + 1e-9).all()
+
+
+def test_two_clusters_of_one_turn_are_one_hit():
+    slow = [Beam(UNTIL, 1, 1, 52.4, 0.6, True, 10.0, START, 0.0, 0.3, 3.0)]
+    def best(*seconds):
+        return Asking(START + np.array(seconds) * 1e6, slow, START, UNTIL).alone.max()
+    assert best(0.96, 1.04, 11) == pytest.approx(best(1, 11, 11.0001))  # equally many clusters, two of three turns
+    assert best(0.96, 1.04, 11) < best(1, 11, 21) - 3
+
+
+def test_a_turn_heard_at_the_edge_of_the_time_does_not_hide_a_missed_one():
+    slow = [Beam(UNTIL, 1, 1, 52.4, 0.6, True, 10.0, START, 0.0, 0.3, 3.0)]
+    # Towards 359 degrees the beam is there at 9.97, 19.97 and 29.97 s, and was just before the start.
+    missed = Asking(START + np.array([0.0, 9.96, 19.96]) * 1e6, slow, START, UNTIL).alone[0, 359]
+    assert missed < Asking(START + np.array([9.96, 19.96, 29.96]) * 1e6, slow, START, UNTIL).alone[0, 359] - 1
+
+
+def test_the_fit_uses_each_cluster_once():
+    radars = [(RADARS[0][0], 4.0), (RADARS[1][0], 5.0), (RADARS[2][0], 6.0), (RADARS[3][0], 4.5)]
+    placed = 0
+    for north in np.arange(-0.6, 0.6, 0.2):
+        for east in np.arange(-1.2, 1.2, 0.3):
+            fix = heard(passes((RX[0] + north, RX[1] + east), radars=radars)).place(1, UNTIL, beams(radars), HEIGHT)
+            if fix:
+                placed += 1
+                used = [e["us"] for e in fix.evidence]
+                assert len(used) == len(set(used))
+    assert placed > 10
+
+
+@pytest.mark.parametrize("off, enough", [(0, True), (4, False)])
+def test_three_radars_must_agree_with_the_place_itself(off, enough):
+    asked = []
+    for (b,) in list(beams(turned=lambda i: off * (i == 3)).values())[:3]:
+        true = beams()[b.radar_id][0]
+        turn = (float(azimuth(b.lat, b.lon, *PLACE)) - LATE_DEG - true.azimuth(START)) % 360 / 360
+        asked.append((b, START + (turn + np.arange(4)) * b.period_s * 1e6))
+    fit = CombinedFit(RX)
+    fix, _ = fit._refine(*fit._xy(*PLACE), UNTIL, asked, (), (), (), {}, None, HEIGHT, False)
+    assert (fix is not None) == enough and (not enough or fix.reply_radars == 3)
 
 
 def test_old_replies_go_and_clearing_forgets_everything():

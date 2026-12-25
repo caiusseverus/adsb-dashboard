@@ -31,7 +31,7 @@ requires-dist = [
     { name = "cffi", specifier = ">=2.0.0" },
     { name = "fastapi", specifier = ">=0.110.0" },
     { name = "msgpack", specifier = ">=1.1.2" },
-    { name = "numpy", specifier = ">=1.24" },
+    { name = "numpy", specifier = ">=2.0" },
     { name = "orjson", specifier = ">=3.9" },
     { name = "pillow", specifier = ">=10.0" },
     { name = "pychromecast", specifier = ">=14.0" },
