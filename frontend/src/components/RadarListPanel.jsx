@@ -12,7 +12,6 @@ import { radarsKml } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, countCopies, formatPosition, parsePosition, radarLabel } from '../utils/radarList'
 import { fmtClock } from '../utils/format'
-import { attentionItems } from '../utils/radarOverview'
 import { listedRadars, radarRow, SORTS } from '../utils/radarTable'
 import { syncState } from '../utils/radarTiming'
 import { liveRadar } from '../utils/radarUnderstanding'
@@ -150,7 +149,6 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   const now = Date.now() / 1000
   const confirmed = (radars ?? []).filter(radar => radar.confirmed)
   const locked = confirmed.filter(radar => syncState(radar.sync).key === 'locked').length
-  const toCheck = attentionItems(radars, now).length
 
   const fromMapRef = useRef(false)
   const openOnMap = useCallback(radar => {
@@ -237,7 +235,6 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
         {radars && (
           <span className={pageStyles.cardSub}>
             {countRadars(radars)}{confirmed.length > 0 && ` · ${locked} locked`}
-            {toCheck > 0 && <button type="button" className={styles.textButton} onClick={() => glideTo(document.querySelector('[data-slot="changes"]'))}>{toCheck} to check</button>}
             {copies?.length > 0 && (
               <button type="button" className={styles.textButton} aria-expanded={showCopies} onClick={() => setShowCopies(open => !open)}>
                 {countCopies(copies)}

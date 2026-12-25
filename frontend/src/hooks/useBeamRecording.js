@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 const SECOND = 1e6
-export const RECORDING_US = 120 * SECOND
+const RECORDING_US = 120 * SECOND
 
 // Keep model revisions by receiver time, including periods without a usable list.
 // Replaying old replies with today's site or phase would change their attribution.

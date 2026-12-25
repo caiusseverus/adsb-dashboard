@@ -43,19 +43,6 @@ export function radarSpread(radar, count = 72) {
   }
 }
 
-// The ellipse moved by (east, north) km, for drawing it in another frame (the
-// detail panel plots around the pin).
-export function shiftEllipse(ellipse, east, north) {
-  return {
-    ...ellipse,
-    centre: { east_km: ellipse.centre.east_km + east, north_km: ellipse.centre.north_km + north },
-    contains: (e, n) => ellipse.contains(e - east, n - north),
-    distance: (e, n) => ellipse.distance(e - east, n - north),
-    along: (e, n) => ellipse.along(e - east, n - north),
-    points: count => ellipse.points(count).map(p => ({ east_km: p.east_km + east, north_km: p.north_km + north })),
-  }
-}
-
 // The map tooltip's lines, as plain text.
 export function spreadTooltipLines(radar, spread, from = null) {
   const name = radar.pin?.note ? ` · ${radar.pin.note}` : ''

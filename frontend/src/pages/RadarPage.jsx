@@ -1,4 +1,4 @@
-/** RadarPage — the radars around the receiver: where they are, what changed, and the codes they use. */
+/** RadarPage — the radars around the receiver: where they are, how the system is doing, and the codes they use. */
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import styles from './RadarPage.module.css'
@@ -6,14 +6,11 @@ import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { useRadarCodes } from '../hooks/useRadarCodes'
-import RadarChanges from '../components/RadarChanges'
+import RadarOverview from '../components/RadarOverview'
 import RadarDiagnostics from '../components/RadarDiagnostics'
-import PositionVerification from '../components/PositionVerification'
 import { codeRadars } from '../utils/radarList'
 import RadarTimingWorkspace from '../components/RadarTimingWorkspace'
 import { chooseRadar } from '../utils/radarTiming'
-import { useTimingEventStream } from '../hooks/useTimingEventStream'
-import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import { describeEventLosses, describeRadarOff, stillLosing } from '../utils/radarEventLosses'
 import { codeName } from '../utils/codeName'
 import { glideTo } from '../utils/theme'
@@ -22,7 +19,6 @@ import { changeAddress, wholeNumber } from '../utils/address'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 const RADAR_SYNC_SCHEMA_VERSION = 1
-const RADAR_FIELD_BUFFER_MAX = 60_000
 // A code counts as heard while it has replied within this long: the codes list's activity
 // window, so a code it shows replies for is never called quiet.
 const QUIET_AFTER_S = 300
@@ -207,18 +203,6 @@ function EventLossNotice({ losses, debug }) {
   )
 }
 
-// The page's shared radar list (useRadarTracks), refreshed often enough that each radar's beam
-// model stays current: every confirmed radar on the code. failed and loaded say whether the list
-// could be read.
-function useCodeRadars(iid) {
-  const { radars, failed, loadedAt } = useRadarTracks()
-  return useMemo(() => ({
-    radars: codeRadars(radars, iid),
-    confirmedCount: radars?.filter(row => row.iid === iid && row.confirmed).length ?? 0,
-    loaded: radars != null, failed, loadedAt,
-  }), [radars, iid, failed, loadedAt])
-}
-
 // Until 15 Dec 2026 the code-level timing panels lived here (the code's own sync, chart history,
 // sweep frames, rotation alignment, phase anchor, population monitor, sync mode status and
 // endpoint diagnostics). Each radar's own timing (RadarTimingWorkspace) replaced them; see git
@@ -226,60 +210,6 @@ function useCodeRadars(iid) {
 
 const MemoCodesPanel = memo(CodesPanel)
 const MemoRadarListPanel = memo(RadarListPanel)
-
-// Position verification: every radar on the code, each judged by its own sync. Until 15 Dec 2026
-// this also held the code-level rotation alignment.
-function RadarTimingPanels({
-  iid,
-  header,
-  modelsAvailable,
-  confirmedCount,
-  codeRadars,
-  receiverPosition,
-}) {
-  const timingPacket = useTimingEventStream({
-    enabled: iid != null,
-    iid,
-    df11Only: true,
-    messageField: true,
-    debugLabel: 'radar_page_df11',
-  })
-  const timingView = useTimingEventBuffer(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX)
-
-  return (
-    <section className={styles.card} data-slot="position-verification">
-      {header}
-      <PositionVerification
-        key={timingView.epoch ?? iid}
-        iid={iid}
-        radars={codeRadars}
-        modelsAvailable={modelsAvailable}
-        confirmedCount={confirmedCount}
-        receiver={receiverPosition}
-        view={timingView}
-        capacity={RADAR_FIELD_BUFFER_MAX}
-      />
-    </section>
-  )
-}
-
-const MemoRadarTimingPanels = memo(RadarTimingPanels)
-
-function VerificationHeader({ iid, radars, loaded, failed }) {
-  const locked = radars.filter(r => r.beam?.usable).length
-  return (
-    <header className={styles.verificationHeader} data-view="operator-workspace">
-      <div className={styles.verificationLine}>
-        <h3 className={styles.cardTitle}>Beam check</h3>
-        <span>
-          {!loaded ? (failed ? 'Could not load radars. Retrying.' : 'Loading…')
-            : radars.length === 0 ? 'No radar located on this code yet'
-              : `${radars.length} radar${radars.length === 1 ? '' : 's'} on code ${codeName(iid)}, ${locked} locked`}
-        </span>
-      </div>
-    </header>
-  )
-}
 
 // A section whose contents, and what they load, exist only while it is open.
 function Fold({ title, slot, children }) {
@@ -293,11 +223,9 @@ function Fold({ title, slot, children }) {
 }
 
 // Debug mode only: how the radars of one code were found and are followed.
-function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
-  const {
-    radars: codeRadarList, confirmedCount,
-    loaded: radarsLoaded, failed: radarsFailed, loadedAt: radarsLoadedAt,
-  } = useCodeRadars(iid)
+function SelectedIidWorkspace({ iid, radarId }) {
+  const { radars } = useRadarTracks()
+  const codeRadarList = useMemo(() => codeRadars(radars, iid), [radars, iid])
   const [timingId, setTimingId] = useUrlState('timing', null, wholeNumber) // the radar whose timing is shown, if not the open one
   const chosenRadarId = chooseRadar(codeRadarList, timingId ?? radarId)
 
@@ -309,17 +237,7 @@ function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
         </Fold>
       )}
       <Fold title={`Timing of the radars on code ${codeName(iid)}`} slot="radar-timing">
-        <RadarTimingWorkspace radars={codeRadarList} chosenId={chosenRadarId} onChoose={setTimingId} debugMode />
-      </Fold>
-      <Fold title={`Beam check of code ${codeName(iid)}`} slot="beam-check">
-        <MemoRadarTimingPanels
-          iid={iid}
-          confirmedCount={confirmedCount}
-          modelsAvailable={radarsLoaded && !radarsFailed && Date.now() - radarsLoadedAt < 30_000}
-          header={<VerificationHeader iid={iid} radars={codeRadarList} loaded={radarsLoaded} failed={radarsFailed} />}
-          codeRadars={codeRadarList}
-          receiverPosition={receiverPosition}
-        />
+        <RadarTimingWorkspace radars={codeRadarList} chosenId={chosenRadarId} onChoose={setTimingId} />
       </Fold>
     </section>
   )
@@ -327,7 +245,7 @@ function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
 
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
-export default function RadarPage({ debugMode = false }) {
+export default function RadarPage({ debugMode = false, localise = false }) {
   const { codes } = useRadarCodes()
   const { radars, copies } = useRadarTracks()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
@@ -360,8 +278,8 @@ export default function RadarPage({ debugMode = false }) {
               radarId={radarId} receiver={receiverPosition} debugMode={debugMode} />
           </div>
           <div className={styles.side}>
-            <div data-slot="changes">
-              <RadarChanges />
+            <div data-slot="overview">
+              <RadarOverview heard={isHeard} locating={localise && !radarOff} />
             </div>
             <div data-slot="codes">
               <MemoCodesPanel selectedIid={iid} onSelectIid={selectCode} debugMode={debugMode} />
@@ -369,7 +287,7 @@ export default function RadarPage({ debugMode = false }) {
           </div>
         </div>
         {debugMode && debugIid != null && (
-          <MemoSelectedIidWorkspace key={`workspace-${debugIid}`} iid={debugIid} radarId={radarId} receiverPosition={receiverPosition} />
+          <MemoSelectedIidWorkspace key={`workspace-${debugIid}`} iid={debugIid} radarId={radarId} />
         )}
       </div>
     </main>

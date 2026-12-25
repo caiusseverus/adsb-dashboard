@@ -1,19 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { beamIsUncertain, describeBeam, describeEllipse, describeEvidence, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyBreaks, historyScale, median, niceTicks, periodPpm, scatterExtentKm, staggerPeaks } from './radarDetail.js'
+import { beamIsUncertain, describeBeam, describeEllipse, describeNoSpread, describeOffset, describePeaks, describePinAgainstEllipse, describePinCheck, describeSpacing, fitEllipse, fitSpread, historyScale, median, niceTicks, periodPpm, staggerPeaks } from './radarDetail.js'
 
 test('says where the estimate lies from the pin', () => {
   assert.equal(describeOffset({ east_km: 0.01, north_km: 0.02 }, 'pin'), 'on the pin')
   assert.equal(describeOffset({ east_km: 0.3, north_km: 0.3 }, 'pin'), '424 m NE of the pin')
   assert.equal(describeOffset({ east_km: -2, north_km: 0 }, 'place'), '1.1 nm W of the estimated location')
-})
-
-test('the scatter holds every fit and, with a pin, its 5 km circle once fits come near it', () => {
-  const detail = (east, pin = null) => ({ pin, recent: [{ east_km: east, north_km: 0 }], place_offset: { east_km: 0, north_km: 0 } })
-  assert.equal(scatterExtentKm(detail(0.1)), 0.575)
-  assert.equal(scatterExtentKm(detail(1, {})), 1.15, 'a tight cluster near the pin is not shrunk by the circle')
-  assert.equal(scatterExtentKm(detail(4, {})), 5.5)
-  assert.ok(Math.abs(scatterExtentKm(detail(-8, {})) - 9.2) < 1e-9)
 })
 
 test('periods are shown as ppm from their median', () => {
@@ -55,12 +47,6 @@ test('says when good fits sit away from the pin', () => {
   const elsewhere = describePinCheck({ agrees: true, fits_elsewhere: true })
   assert.equal(elsewhere.tone, 'warn')
   assert.match(elsewhere.text, /another radar nearby/)
-})
-
-test("describes a fit's evidence when it has any", () => {
-  assert.equal(describeEvidence({ loss_s: 0.0083, halves_km: 0.4 }), 'residual 8.3 ms · halves 400 m apart')
-  assert.equal(describeEvidence({ loss_s: null, halves_km: 4.7 }), 'halves 2.5 nm apart')
-  assert.equal(describeEvidence({}), '')
 })
 
 // n fits spread evenly over an ellipse-shaped cloud: long along bearingDeg, round a centre.
@@ -147,14 +133,6 @@ test("the pin is measured in the ellipse's own reach, along and across its long 
   assert.match(along.text, /^pin inside \(0\.\d\d of the way to the edge; 0\.5 nm along the long axis, 0 m across\)$/)
 })
 
-test('the scatter also holds the fit ellipse', () => {
-  const fits = cloud(8, 0.2, 0.2, 0)
-  const base = { recent: fits, place_offset: { east_km: 0, north_km: 0 }, pin: null }
-  const wide = { centre: { east_km: 0, north_km: 0 }, a_km: 3, b_km: 1, axisDeg: 90 }
-  assert.ok(Math.abs(scatterExtentKm(base, 5, wide) - 3 * 1.15) < 1e-9)
-  assert.equal(scatterExtentKm(base, 5), scatterExtentKm(base, 5, null))
-})
-
 test('a flat or nearly flat fit history gets a range its labels can show', () => {
   assert.deepEqual(historyScale([5, 5, 5], { zero: true, minSpan: 3 }), { low: 0, high: 5, flat: true })
   assert.deepEqual(historyScale([0, 0], { zero: true, minSpan: 3 }), { low: 0, high: 3, flat: true })
@@ -162,16 +140,4 @@ test('a flat or nearly flat fit history gets a range its labels can show', () =>
   assert.equal(near.high - near.low, 3)
   assert.equal(near.flat, false)
   assert.deepEqual(historyScale([2, 10], { minSpan: 3 }), { low: 2, high: 10, flat: false })
-})
-
-test('a fit history line breaks across a long gap', () => {
-  const at = hours => ({ ts: hours * 3600, value: 1 })
-  assert.deepEqual(historyBreaks([at(0), at(0.5), at(1), at(9), at(9.5)]), [true, false, false, true, false])
-  assert.deepEqual(historyBreaks([at(0), at(1), at(2.5)]), [true, false, false], 'under 2 h is never a gap')
-  // Too few gaps to learn a spacing from: the long gap would be most of the median.
-  assert.deepEqual(historyBreaks([at(0), at(24)]), [true, true])
-  assert.deepEqual(historyBreaks([at(0), at(0.5), at(24)]), [true, false, true])
-  const sixHourly = [0, 6, 12, 18, 24, 30].map(at)
-  assert.deepEqual(historyBreaks(sixHourly), [true, false, false, false, false, false], 'a steady 6-hour cadence is learnt')
-  assert.deepEqual(historyBreaks([...sixHourly, at(60)]), [true, false, false, false, false, false, true])
 })

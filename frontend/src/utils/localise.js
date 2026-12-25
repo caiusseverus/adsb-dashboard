@@ -65,7 +65,7 @@ export function formatAge(seconds) {
   return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`
 }
 
-export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected', clusters: 'Reply timing' }
+export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected', clusters: 'Reply timing', combined: 'Combined' }
 
 // What the place of a row rests on.
 export function describeSources(row) {
@@ -73,8 +73,11 @@ export function describeSources(row) {
   if (row.place?.basis === 'clusters') return `reply timing, ${row.bearing_radars} radars`
   const parts = []
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
-  if (row.bearing_radars) parts.push(`bearing from ${row.bearing_radars}`)
-  if (row.place?.basis === 'followed') parts.push('previous track')
+  // Those known only by when the aircraft answers are among the bearings.
+  const measured = row.bearing_radars - (row.reply_radars ?? 0)
+  if (measured) parts.push(`bearing from ${measured}`)
+  if (row.reply_radars) parts.push(`reply timing from ${row.reply_radars}`)
+  if (row.place?.basis === 'followed' || row.tracked) parts.push('previous track')
   return parts.length ? parts.join(', ') : '—'
 }
 

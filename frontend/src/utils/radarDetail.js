@@ -35,18 +35,6 @@ export function halvesShift(fits) {
   return { km: Math.hypot(newEast - oldEast, newNorth - oldNorth), east: newEast - oldEast, north: newNorth - oldNorth }
 }
 
-// Half-width of a square plot that holds every fit, the place and (if there is one) the pin's 5 km circle.
-// With an ellipse (from fitEllipse) the plot holds that too.
-export function scatterExtentKm(detail, agreeKm = 5, ellipse = null) {
-  const reach = [
-    ...detail.recent.flatMap(fit => [Math.abs(fit.east_km), Math.abs(fit.north_km)]),
-    Math.abs(detail.place_offset.east_km), Math.abs(detail.place_offset.north_km),
-    ...(ellipse ? ellipseBox(ellipse) : []),
-  ]
-  const needed = Math.max(0.5, ...reach) * 1.15
-  return detail.pin && needed > agreeKm * 0.6 ? Math.max(needed, agreeKm * 1.1) : needed
-}
-
 // Each fit's period as parts per million from the median of the recent fits: how steady the rotation is.
 export function periodPpm(recent) {
   const middle = median(recent.map(fit => fit.period_s))
@@ -83,19 +71,6 @@ export function historyScale(values, { zero = false, minSpan }) {
     }
   }
   return { low, high, flat: most - least === 0 }
-}
-
-// Which points start a new stretch of a fit-history line: the first, and any after a gap of
-// more than 3 times the usual spacing between fits, and at least minGapS. A line drawn across
-// such a gap would suggest a measurement that was not made. With few gaps the long ones are
-// themselves most of the median (two fits a day apart give a "usual" spacing of a day), so
-// the spacing is only learnt from CADENCE_MIN_GAPS gaps or more; below that minGapS alone decides.
-const CADENCE_MIN_GAPS = 5
-export function historyBreaks(points, minGapS = 7200) {
-  const gaps = points.slice(1).map((point, index) => point.ts - points[index].ts)
-  const usual = gaps.length >= CADENCE_MIN_GAPS ? median(gaps) : 0
-  const limit = Math.max(minGapS, 3 * usual)
-  return points.map((point, index) => index === 0 || gaps[index - 1] > limit)
 }
 
 // --- Fingerprint: what a radar's replies look like, from the worker's latest period search.
@@ -145,14 +120,6 @@ export function describePinCheck(pin) {
     }
   }
   return pin.agrees ? { text: '', tone: 'good' } : { text: '. Check the pin', tone: 'warn' }
-}
-
-// One fit's evidence, for its tooltip; older fits have none.
-export function describeEvidence(fit) {
-  const parts = []
-  if (fit.loss_s != null) parts.push(`residual ${(fit.loss_s * 1000).toFixed(1)} ms`)
-  if (fit.halves_km != null) parts.push(`halves ${formatKm(fit.halves_km)} apart`)
-  return parts.join(' · ')
 }
 
 export const ELLIPSE_MIN_FITS = 10 // with fewer, the long axis is mostly noise (review 2026-12-13: 90th-percentile axis error 62 deg at 6 fits, 33 deg at 10)
@@ -296,15 +263,6 @@ export function describeNoSpread(spreadResult) {
     case 'line': return `The recent fits lie along a line about ${formatKm(spreadResult.length_km)} long, with no measurable width`
     default: return 'The recent fits give no usable spread'
   }
-}
-
-// The furthest east/west and north/south the ellipse reaches from the plot's centre.
-function ellipseBox(ellipse) {
-  const t = (90 - ellipse.axisDeg) * Math.PI / 180
-  const halfE = Math.hypot(ellipse.a_km * Math.cos(t), ellipse.b_km * Math.sin(t))
-  const halfN = Math.hypot(ellipse.a_km * Math.sin(t), ellipse.b_km * Math.cos(t))
-  const { east_km: e, north_km: n } = ellipse.centre
-  return [Math.abs(e) + halfE, Math.abs(n) + halfN]
 }
 
 // "18 of 20 fits within 1.3 nm × 600 m, long axis 35°–215°": full axis lengths.

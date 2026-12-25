@@ -5,14 +5,13 @@ import test from 'node:test'
 // The radar page's structure. Until 15 Dec 2026 the selected code's workspace showed the code's own
 // sync (operator summary, rotation alignment, sync mode status, phase anchor, population monitor,
 // sweep residuals, with a diagnostics view); stage 4b-4 of retiring the code-level sync removed
-// them. The workspace now shows Position Verification and the chosen radar's own timing.
+// them. The workspace now shows the open radar's position diagnostics and the chosen radar's own timing.
 
 const radarPage = readFileSync(new URL('../pages/RadarPage.jsx', import.meta.url), 'utf8')
 const radarCss = readFileSync(new URL('../pages/RadarPage.module.css', import.meta.url), 'utf8')
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
 const codesPanel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
 const listPanel = readFileSync(new URL('../components/RadarListPanel.jsx', import.meta.url), 'utf8')
-const radarTiming = readFileSync(new URL('../components/RadarTimingWorkspace.jsx', import.meta.url), 'utf8')
 
 const sourceOf = (start, end) => {
   const from = radarPage.indexOf(start)
@@ -39,18 +38,17 @@ test("what the search and the sync work from is shown in debug mode only, and lo
   assert.match(app, /<RadarPage debugMode=\{!!debugMode\}/)
   assert.match(root, /\{debugMode && debugIid != null && \(\s*<MemoSelectedIidWorkspace/)
   assert.match(radarPage, /\{open && children\}/)
-  assert.equal(controller.match(/<Fold /g).length, 3)
-  for (const name of ['RadarDiagnostics', 'RadarTimingWorkspace', 'MemoRadarTimingPanels']) {
+  assert.equal(controller.match(/<Fold /g).length, 2)
+  for (const name of ['RadarDiagnostics', 'RadarTimingWorkspace']) {
     assert.match(controller, new RegExp(`<Fold [^\\n]*>\\s*<${name}\\b`), name)
     assert.doesNotMatch(root, new RegExp(`<${name}\\b`), name)
   }
   assert.match(listPanel, /\{debugMode && !editing && \(\s*<PositionControls/)
-  assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
 })
 
-test('the map and the list come first, then what changed, then the codes', () => {
+test('the map and the list come first, then the overview, then the codes', () => {
   const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
-  assert.deepEqual([...root.matchAll(/data-slot="([\w-]+)">/g)].map(m => m[1]), ['radar-list', 'changes', 'codes'])
+  assert.deepEqual([...root.matchAll(/data-slot="([\w-]+)">/g)].map(m => m[1]), ['radar-list', 'overview', 'codes'])
 })
 
 test('controls that did nothing or are gone stay gone', () => {

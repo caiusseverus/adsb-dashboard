@@ -41,27 +41,16 @@ test('root page no longer owns selected-IID or timing subscriptions', () => {
   assert.doesNotMatch(root, /useChartHistory/)
 })
 
-test("the selected code's workspace has a narrow timing boundary and no code-level polling", () => {
-  const timingPanels = sourceSlice(radarPage, 'function RadarTimingPanels(', 'const MemoRadarTimingPanels')
-  assert.match(timingPanels, /useTimingEventStream/)
-  assert.match(timingPanels, /useTimingEventBuffer\(timingPacket, 121_000_000, RADAR_FIELD_BUFFER_MAX\)/)
-  assert.match(timingPanels, /view=\{timingView\}/)
-  assert.match(timingPanels, /<PositionVerification/)
-  assert.doesNotMatch(timingPanels, /<MemoSweepFrameStrips|<MemoEvidenceMapPanel|RotationAlignment/)
-
+test("the selected code's workspace reads no replies and no code-level sync", () => {
   // Since 15 Dec 2026 (stage 4b-4) the workspace reads no code-level sync: each radar's own timing
   // is read by RadarTimingWorkspace (useRadarTiming).
   const controller = sourceSlice(radarPage, 'function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
   assert.doesNotMatch(controller, /useSweepFrames\(|useIidSyncSnapshot\(|useChartHistory\(|CodeLevelTiming/)
   assert.match(controller, /<RadarTimingWorkspace/)
-  assert.match(controller, /useCodeRadars\(iid\)/)
   assert.doesNotMatch(controller, /FMStatusPanel|useFmDiagnostics|useFmLocation|useIidControl|MemoEvidenceMapPanel|MemoSweepFrameStrips/)
-  assert.match(controller, /<MemoRadarTimingPanels/)
   assert.doesNotMatch(controller, /useTimingEventStream/)
-
-  const radarField = readFileSync(new URL('../components/PositionVerification.jsx', import.meta.url), 'utf8')
-  assert.doesNotMatch(radarField, /useTimingEventBuffer\(/)
-  assert.equal((radarPage.match(/useTimingEventBuffer\(/g) ?? []).length, 1)
+  // The replies are read by LiveBeam, beside the map.
+  assert.doesNotMatch(radarPage, /useTimingEventBuffer|useTimingEventStream/)
 })
 
 test('dead radar panels and their private polling paths stay removed', () => {
