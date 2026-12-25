@@ -46,7 +46,7 @@
 .tooltip { padding: 0.4rem 0.6rem; background: #161b22; border: 1px solid #30363d; font-size: 12px; color: var(--text-soft); }
 
 .details > summary { color: var(--accent); cursor: pointer; font-size: 0.85rem; }
-.details[open] { display: flex; flex-direction: column; gap: 1rem; }
+.details > :not(summary) { margin-top: 1rem; }
 
 .scroll { overflow-x: auto; }
 .scroll tbody tr { cursor: pointer; }
