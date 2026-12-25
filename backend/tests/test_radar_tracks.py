@@ -1253,6 +1253,48 @@ def test_far_entries_need_their_beams_and_two_places_pinned_are_never_joined():
     assert every_minute(tracks, 20, offset=1.0) == []
 
 
+# A distant radar's halves lie further apart than its join distance (25 Dec 2026, Gavere and Geneva from Germany).
+
+def test_a_half_that_never_keeps_a_sync_joins_from_further_than_the_join_distance():
+    tracks, south, north = halves(north_km=20.0)
+    assert max(south.join_km, north.join_km) < 20.0
+    assert every_minute(tracks, 10, usable=(True, False)) == []
+    [merge] = every_minute(tracks, 1, start=5600.0, usable=(True, False))
+    assert (merge["how"], merge["kept"], merge["gone"]) == ("site", 1, 2)
+
+
+def test_halves_at_a_steady_angle_their_places_explain_are_joined():
+    tracks, *_ = halves(north_km=20.0)
+    [merge] = every_minute(tracks, 12, offset=17.0)
+    assert merge["how"] == "beam"
+    tracks, *_ = halves(north_km=20.0)
+    assert every_minute(tracks, 3, offset=17.0) == []
+    [merge] = every_minute(tracks, 12, start=5180.0, offset=17.0, usable=(True, False))  # nor does it veto the place rule
+    assert merge["how"] == "site"
+
+
+@pytest.mark.parametrize("north_km, offset", [
+    (20.0, 45.0),  # more than 20 km can explain
+    (40.0, 17.0),  # too far apart to be halves by place: the plain beam limit holds
+])
+def test_a_wider_angle_or_distance_keeps_entries_apart(north_km, offset):
+    tracks, *_ = halves(north_km=north_km)
+    assert every_minute(tracks, 20, offset=offset) == []
+    assert every_minute(tracks, 20, start=9000.0, usable=(True, False)) == []
+
+
+def test_radars_on_one_code_with_their_own_pulse_spacing_stay_two_however_close():
+    tracks, south, north = halves(north_km=20.0)
+    south.fingerprint, north.fingerprint = ({"spacing_ms": s, "ts": 1.0, "period_s": 4.0} for s in (6.95, 6.76))
+    assert every_minute(tracks, 20, usable=(True, False)) == []
+
+
+def test_two_unconfirmed_entries_do_not_join_from_afar():
+    tracks, south, north = halves(north_km=20.0)
+    south.fits = north.fits = 1
+    assert every_minute(tracks, 20, usable=(True, False)) == []
+
+
 @pytest.mark.parametrize("sync, how", [
     ({"offset": 1.0}, "beam"),
     ({"usable": (True, False)}, "site"),

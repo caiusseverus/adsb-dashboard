@@ -91,6 +91,12 @@ _APART_BEAM_DEG = 20.0    # beams this far apart are two radars
 _SAME_BEAM_SAMPLES = 5    # the beams must agree this many times in a row (once a minute)
 _SAME_BEAM_S = 600.0      # over at least this long
 _SAME_BEAM_KM = 100.0     # and their places at most this far apart
+# Real radars that share a code and very nearly a period stand at least 60 km apart (ten stations,
+# 25 Dec 2026; Volkel and Soesterberg are the closest); the split halves of a distant one are mostly
+# 14 to 26 km apart. A half placed wrongly also turns with its beam at a steady angle to the other's:
+# 7 to 25 degrees, up to about one for each km between the places.
+_SPLIT_KM = 30.0
+_SPLIT_DEG_PER_KM = 1.0
 _APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
 # Pins this close mark one place, so they do not keep two entries apart. SI-36's Brizlee Wood radar was
 # listed twice, its pins 2 m apart (21 Dec 2026). Pins further apart are the operator's word for two radars.
@@ -346,10 +352,10 @@ def _load_place_history(text: str | None) -> list[tuple[float, float, float, boo
 @dataclass
 class _PairBeams:
     """What the syncs of two radars on one code have shown of their beams, sampled once a minute."""
-    agree: int = 0                   # samples in a row within _SAME_BEAM_DEG and turning as one
+    agree: int = 0                   # samples in a row pointing (``_same_radar``) and turning as one
     agree_since: float | None = None
     apart: int = 0                   # samples beyond _APART_BEAM_DEG or turning differently, ever
-    differed: bool = False           # ever compared and not within _SAME_BEAM_DEG
+    differed: bool = False           # ever compared and not agreeing
     watched_since: float | None = None  # first sampled; the place rule waits _SAME_BEAM_S from here
 
 
@@ -1043,8 +1049,10 @@ class RadarTracks:
           samples in a row over _SAME_BEAM_S, with places within _SAME_BEAM_KM; or
         - "site": the two have never pointed apart in _SAME_BEAM_S of watching (so after a restart
           their syncs can arrive and veto first), at least one has no usable sync now, and their
-          places are within the larger of their join distances (``join_km``).
+          places are within the larger of their join distances (``join_km``), or within _SPLIT_KM
+          if either is confirmed.
         A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is never joined.
+        With places within _SPLIT_KM both beam limits are _SPLIT_DEG_PER_KM wider for each km between them.
         Entries whose periods are _PERIODS_APART to _SPEED_APART apart are one radar at two speeds
         ("speed", ``_same_radar_two_speeds``) when both have a fingerprint and the spacings agree.
         The pinned entry is kept, else the confirmed one numbered first, else the older; the
@@ -1078,23 +1086,25 @@ class RadarTracks:
 
     def _same_radar(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
         pair = self._pairs.setdefault((a.id, b.id), _PairBeams(watched_since=now))
+        apart_km = _distance_km(*a.site, *b.site)
+        near = apart_km < _SPLIT_KM
+        misplaced_deg = _SPLIT_DEG_PER_KM * apart_km if near else 0.0
         beams = _beams_apart(a.current_sync(now), b.current_sync(now))
         if beams is not None:
             apart, same_turn = beams
-            if apart <= _SAME_BEAM_DEG and same_turn:
+            if apart <= _SAME_BEAM_DEG + misplaced_deg and same_turn:
                 pair.agree += 1
                 pair.agree_since = pair.agree_since or now
             else:
                 pair.agree, pair.agree_since, pair.differed = 0, None, True
-                if apart > _APART_BEAM_DEG or not same_turn:
+                if apart > _APART_BEAM_DEG + misplaced_deg or not same_turn:
                     pair.apart += 1
         if pair.apart >= _APART_SAMPLES:
             return None
-        apart_km = _distance_km(*a.site, *b.site)
         if pair.agree >= _SAME_BEAM_SAMPLES and now - pair.agree_since >= _SAME_BEAM_S and apart_km < _SAME_BEAM_KM:
             return "beam"
         if (beams is None and not pair.differed and now - pair.watched_since >= _SAME_BEAM_S
-                and apart_km < max(a.join_km, b.join_km)):
+                and (apart_km < max(a.join_km, b.join_km) or near and (a.confirmed or b.confirmed))):
             return "site"
         return None
 
