@@ -309,7 +309,7 @@ function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
         </Fold>
       )}
       <Fold title={`Timing of the radars on code ${codeName(iid)}`} slot="radar-timing">
-        <RadarTimingWorkspace radars={codeRadarList} chosenId={chosenRadarId} onChoose={setTimingId} debugMode />
+        <RadarTimingWorkspace radars={codeRadarList} chosenId={chosenRadarId} onChoose={setTimingId} />
       </Fold>
       <Fold title={`Beam check of code ${codeName(iid)}`} slot="beam-check">
         <MemoRadarTimingPanels

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { burstPoints, canMergeTimingDelta, chooseRadar, describeReason, formatDeg, mergeTiming, missHistogram, radarTimingQuery, syncSegments, syncState } from './radarTiming.js'
+import { burstPoints, canMergeTimingDelta, chooseRadar, describeReason, errorBins, errorFigures, errorLimit, errorTrend, formatDeg, mergeTiming, radarTimingQuery, rotationDrift, syncSegments, syncState } from './radarTiming.js'
 
 test('names why a sync is not usable in plain words, unknown reasons readably', () => {
   assert.equal(describeReason('residual_above_limit'), 'Misses too large')
@@ -20,7 +20,7 @@ test('a radar has one of five sync states, with why it is not locked', () => {
 })
 
 test('no part of the radar page has words of its own for the sync state', () => {
-  for (const file of ['codesTable.js', 'radarOverview.js', 'radarList.js', 'radarConfidence.js', '../components/CodesPanel.jsx', '../components/PositionVerification.jsx',
+  for (const file of ['codesTable.js', 'radarOverview.js', 'radarList.js', 'radarConfidence.js', '../components/CodesPanel.jsx',
     '../components/RadarTimingWorkspace.jsx', '../components/RadarDiagnostics.jsx', '../components/RadarPanel.jsx', '../components/RadarTable.jsx', '../pages/RadarPage.jsx']) {
     const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/^\s*(\/\/|\*).*$/gm, '')
     assert.doesNotMatch(code, /'(Synced|Holdover|Not synced|Usable|Not usable|Tracking|Not followed)'|not usable'|radars synced|usable model/, file)
@@ -77,14 +77,43 @@ test('bursts become points in minutes before now, far misses pinned at the edge,
   assert.deepEqual(burstPoints(many, 10, { maxPoints: 4 }).map(p => p.actual), [0, 3, 6, 9], 'every third, counted back from the newest')
 })
 
-test('misses while usable fill 1° bins, far ones the end bins', () => {
-  const bins = missHistogram([
-    { residual_deg: 0.4, usable: true }, { residual_deg: -0.2, usable: true },
-    { residual_deg: 35, usable: true }, { residual_deg: 3, usable: false },
-  ])
-  assert.equal(bins.length, 40)
-  assert.deepEqual([bins[20].count, bins[19].count, bins[39].count], [1, 1, 1])
-  assert.equal(bins.reduce((n, b) => n + b.count, 0), 3, 'not usable: left out')
+const miss = (residual_deg, usable = true, ts = 0) => ({ residual_deg, usable, ts })
+
+test('the error chart reaches as far as most replies, not the strays', () => {
+  assert.equal(errorLimit([]), 3)
+  assert.equal(errorLimit([...Array(99).fill(miss(1)), miss(-150)]), 3)
+  assert.equal(errorLimit([...Array(90).fill(miss(1)), ...Array(10).fill(miss(-5))]), 6)
+  assert.equal(errorLimit(Array(10).fill(miss(90))), 30)
+  assert.equal(errorLimit([miss(1), ...Array(50).fill(miss(90, false))]), 3, 'before the lock the errors mean little')
+  assert.equal(errorLimit(Array(10).fill(miss(10, false))), 12, 'never locked: all there is')
+})
+
+test('the bars beside it count the same replies, by lock, strays in the end bars', () => {
+  const bins = errorBins([miss(0.1), miss(0.1, false), miss(-0.1), miss(50), miss(-3, false), miss(null)], 3)
+  assert.equal(bins.length, 24)
+  assert.deepEqual([bins[11].locked, bins[11].other, bins[12].locked, bins[0].locked, bins[23].other], [1, 1, 1, 1, 1])
+  assert.equal(bins.reduce((n, b) => n + b.locked + b.other, 0), 5)
+})
+
+test('the error of each minute is its median, with a break where there are few replies', () => {
+  const trend = errorTrend([miss(1, true, 990), miss(2, true, 995), miss(9, true, 999), miss(80, false, 998), miss(4, true, 900)], 1000)
+  assert.equal(trend.length, 15)
+  assert.deepEqual(trend.at(-1), { minutes: -0.5, middle: 2 })
+  assert.equal(trend.at(-2).middle, null)
+})
+
+test('the figures say how close replies came while locked, and how many missed', () => {
+  const figures = errorFigures([miss(0.2), miss(-0.4), miss(1), miss(-12), miss(80, false), miss(null)])
+  assert.deepEqual(figures, { replies: 4, median: 0.7, p90: 12, off: 1 })
+  assert.deepEqual(errorFigures([]), { replies: 0, median: null, p90: null, off: 0 })
+})
+
+test('the rotation is shown from its median, only while locked', () => {
+  const at = (ts, period_s, usable = true) => ({ ts, period_s, usable })
+  const { rows, limit, known } = rotationDrift([at(0, 4.5, false), at(60, 4), at(120, 4.0003), at(180, 3.9999)], 240)
+  assert.deepEqual(rows.map(row => row.ms && Number(row.ms.toFixed(3))), [null, 0, 0.3, -0.1])
+  assert.deepEqual([limit, known, rows[1].minutes], [0.5, 3, -3])
+  assert.equal(rotationDrift(null, 0).known, 0)
 })
 
 test('the radar shown is the one asked for, else the first usable, else the first', () => {

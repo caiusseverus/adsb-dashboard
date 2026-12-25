@@ -1,3 +1,5 @@
+import { median } from './radarDetail.js'
+
 // One radar's own timing, as /api/radar/tracks/{id}/timing serves it (stage 4b-3 of retiring
 // the code-level sync): its sync history, the misses of the bursts placed to it against its own
 // beam, how they spread, and the aircraft they agree best on. Pure helpers for the radar page.
@@ -38,10 +40,10 @@ export function timingSource(sync) {
 // How the code's lanes took a burst: by its pulse pattern, as the code's only listed radar, by this
 // radar's beam, or while it was starting (no usable radar claimed it).
 export const ROUTES = [
-  { key: 'sorted', label: 'Pulse pattern', colour: '#bc8cff' },
-  { key: 'sole', label: 'Only listed radar', colour: '#388bfd' },
-  { key: 'gated', label: 'On its beam', colour: '#3fb950' },
-  { key: 'seeded', label: 'While starting', colour: '#8b949e' },
+  { key: 'sorted', label: 'Pulse pattern' },
+  { key: 'sole', label: 'Only listed radar' },
+  { key: 'gated', label: 'On its beam' },
+  { key: 'seeded', label: 'While starting' },
 ]
 
 export const GATE_DEG = 10 // the worker's lane gate: beyond it a burst is off the beam
@@ -103,35 +105,81 @@ export function syncSegments(history, now) {
   return segments
 }
 
-// Bursts as chart points: minutes before now against the miss, misses beyond limitDeg pinned at
+const located = bursts => (bursts ?? []).filter(b => Number.isFinite(b.residual_deg))
+const niceLimit = (value, steps) => steps.find(step => step >= value) ?? steps.at(-1)
+
+// How far the error chart reaches either side of the beam: enough for 98 in 100 of the replies while
+// locked (of all, if it never was), so that strays do not flatten the rest. Those beyond it are drawn
+// at its edge.
+export function errorLimit(bursts) {
+  const rows = located(bursts)
+  const locked = rows.filter(b => b.usable)
+  const misses = (locked.length ? locked : rows).map(b => Math.abs(b.residual_deg)).sort((a, b) => a - b)
+  return niceLimit(misses[Math.max(0, Math.ceil(0.98 * misses.length) - 1)] ?? 0, [3, 6, 12, 30])
+}
+
+// Bursts as chart points: minutes before now against the error, those beyond limitDeg held at
 // the edge (and marked), at most maxPoints kept evenly through the window, the newest always.
 export function burstPoints(bursts, now, { limitDeg = 30, maxPoints = 2000 } = {}) {
-  const located = (bursts ?? []).filter(b => Number.isFinite(b.residual_deg))
-  const step = Math.max(1, Math.ceil(located.length / maxPoints))
+  const rows = located(bursts)
+  const step = Math.max(1, Math.ceil(rows.length / maxPoints))
   const points = []
-  for (let i = located.length - 1; i >= 0; i -= step) {
-    const b = located[i]
+  for (let i = rows.length - 1; i >= 0; i -= step) {
+    const b = rows[i]
     const clipped = Math.abs(b.residual_deg) > limitDeg
     points.push({
       minutes: (b.ts - now) / 60,
       miss: clipped ? Math.sign(b.residual_deg) * limitDeg : b.residual_deg,
-      actual: b.residual_deg, clipped, route: b.route, usable: b.usable, icao: b.icao,
+      actual: b.residual_deg, clipped, usable: b.usable, icao: b.icao,
     })
   }
   return points.reverse()
 }
 
-// Misses while usable as a histogram of binDeg bins from -limitDeg to +limitDeg; misses beyond
-// fall in the end bins.
-export function missHistogram(bursts, { binDeg = 1, limitDeg = 20, usableOnly = true } = {}) {
-  const n = Math.round(2 * limitDeg / binDeg)
-  const bins = Array.from({ length: n }, (_, i) => ({ from: -limitDeg + i * binDeg, count: 0 }))
-  for (const b of bursts ?? []) {
-    if (!Number.isFinite(b.residual_deg) || (usableOnly && !b.usable)) continue
-    const index = Math.min(n - 1, Math.max(0, Math.floor((b.residual_deg + limitDeg) / binDeg)))
-    bins[index].count += 1
+// The median error of each minute while locked, null in one with fewer than three replies, so the line
+// breaks. Before a lock the beam is a guess, and so are the errors from it.
+export function errorTrend(bursts, now, minutes = 15) {
+  const groups = Array.from({ length: minutes }, () => [])
+  for (const b of located(bursts)) {
+    if (!b.usable) continue
+    const ago = Math.floor((now - b.ts) / 60)
+    if (ago >= 0 && ago < minutes) groups[minutes - 1 - ago].push(b.residual_deg)
   }
-  return bins.map(bin => ({ ...bin, centre: bin.from + binDeg / 2 }))
+  return groups.map((values, i) => ({ minutes: i + 0.5 - minutes, middle: values.length < 3 ? null : median(values) }))
+}
+
+// The errors in equal bins from +limitDeg down to -limitDeg, as they lie beside the chart, with
+// those beyond in the end bins; split by whether the radar was locked.
+export function errorBins(bursts, limitDeg, count = 24) {
+  const width = 2 * limitDeg / count
+  const bins = Array.from({ length: count }, (_, i) => ({ from: limitDeg - (i + 1) * width, to: limitDeg - i * width, locked: 0, other: 0 }))
+  for (const b of located(bursts)) {
+    const index = Math.min(count - 1, Math.max(0, Math.floor((limitDeg - b.residual_deg) / width)))
+    bins[index][b.usable ? 'locked' : 'other'] += 1
+  }
+  return bins
+}
+
+// How close the replies came to the beam while the radar was locked, and how many of them missed it.
+export function errorFigures(bursts) {
+  const misses = located(bursts).filter(b => b.usable).map(b => Math.abs(b.residual_deg)).sort((a, b) => a - b)
+  return {
+    replies: misses.length,
+    median: median(misses),
+    p90: misses[Math.max(0, Math.ceil(0.9 * misses.length) - 1)] ?? null,
+    off: misses.filter(miss => miss > GATE_DEG).length,
+  }
+}
+
+// The rotation while locked, in ms from its median, and how far its chart reaches. Entries
+// without a lock have none, so the line breaks there.
+export function rotationDrift(history, now) {
+  const middle = median((history ?? []).filter(h => h.usable && Number.isFinite(h.period_s)).map(h => h.period_s))
+  const rows = (history ?? []).map(h => ({
+    minutes: (h.ts - now) / 60, ms: h.usable && Number.isFinite(h.period_s) ? (h.period_s - middle) * 1000 : null,
+  }))
+  const most = Math.max(0, ...rows.map(row => Math.abs(row.ms ?? 0)))
+  return { rows, limit: niceLimit(most, [0.5, 1, 2, 5, 10, 20, 50, 100]), known: rows.filter(row => row.ms != null).length }
 }
 
 // The radar the workspace shows for a code: the one asked for if it is on the code, else the

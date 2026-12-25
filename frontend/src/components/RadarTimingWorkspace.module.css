@@ -23,9 +23,6 @@
 .state[data-tone='good'] { border-color: #3fb950; color: var(--good); }
 .state[data-tone='warn'] { border-color: #d29922; color: var(--warn); }
 
-.chooser { display: flex; flex-wrap: wrap; gap: 0.5rem; }.chooserButton { display: inline-flex; align-items: center; gap: 0.4rem; }
-.chooserState { color: var(--text-muted); font-size: 0.75rem; }
-
 .group { display: flex; flex-direction: column; gap: 0.6rem; border-top: 1px solid var(--border); padding-top: 1rem; }
 .group h4 { font-size: 0.9rem; font-weight: 650; color: var(--text-soft); }
 .lead, .empty, .muted { color: var(--text-muted); font-size: 0.82rem; }
@@ -38,17 +35,30 @@
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem; }
 .stat { display: flex; flex-direction: column; gap: 0.1rem; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.6rem; }
 .stat span { color: var(--text-muted); font-size: 0.75rem; }
-.stat strong { color: var(--text-soft); font-size: 0.9rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat strong { color: var(--text); font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .strip { position: relative; height: 14px; background: #0d1117; border-radius: 4px; overflow: hidden; }
-.stripSegment { position: absolute; top: 0; bottom: 0; border-right: 2px solid #0d1117; }
+.strip span { position: absolute; top: 0; bottom: 0; border-right: 2px solid #0d1117; }
 
-.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; }
-.pair figure { margin: 0; min-width: 0; }
-.pair figcaption { color: var(--text-muted); font-size: 0.8rem; margin-bottom: 0.3rem; }
+/* The replies over time, and beside them how many had each error, on one scale. */
+.error { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 14%); }
+.line { display: inline-block; width: 14px; height: 2px; flex: none; }
+.tooltip { padding: 0.4rem 0.6rem; background: #161b22; border: 1px solid #30363d; font-size: 12px; color: var(--text-soft); }
+
+.details > summary { color: var(--accent); cursor: pointer; font-size: 0.85rem; }
+.details[open] { display: flex; flex-direction: column; gap: 1rem; }
+
+.scroll { overflow-x: auto; }
+.scroll tbody tr { cursor: pointer; }
+.scroll tr[data-chosen] td { background: #388bfd18; }
+.scroll td button { padding: 0.2rem 0; border: 0; background: none; color: var(--accent); }
+
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 1rem; align-items: start; overflow-x: auto; }
+.group figure { margin: 0; min-width: 0; }
+.group figcaption { color: var(--text-muted); font-size: 0.8rem; margin-bottom: 0.3rem; }
 
 .table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.table caption { padding-bottom: 0.3rem; color: var(--text-muted); font-size: 0.8rem; text-align: left; }
 .table th { text-align: left; color: var(--text-muted); font-weight: 500; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border); }
 .table td { color: var(--text-soft); padding: 0.25rem 0.5rem; border-bottom: 1px solid #161b22; }
-.table tr[data-reference] td { color: var(--text); }
 .tag { margin-left: 0.4rem; font-size: 0.75rem; color: var(--accent); border: 1px solid #388bfd; border-radius: 999px; padding: 0 0.35rem; }
