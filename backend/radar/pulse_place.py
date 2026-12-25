@@ -44,9 +44,10 @@ RADAR_LEAST_KM, RECEIVER_LEAST_KM = 15.0, 5.0  # nearer aircraft: a small error 
 ROUNDS, WEIGH, NEAR_KM, LOST_KM = 4, 14, 0.05, 40.0
 LEAST_LEFT_US = 0.3
 
-# Putting blocks together. All were set on recordings of two stations and held on four others (24 Dec 2026).
+# Putting blocks together. All were set on recordings of two stations and held on others (24 and 25 Dec 2026).
 BLOCKS, TOGETHER_S = 4, 6900
-WINDOWS_IN_STEP, AIRCRAFT, DIRECTIONS_DEG = 0.9, 100, 40
+WINDOWS_IN_STEP, AIRCRAFT, DIRECTIONS_DEG = 0.9, 20, 40
+WEAK_KM, HALVES_KM = 0.15, 0.40          # of a block: how well it tells its worst direction; its halves apart
 AGREE_KM, FAR_KM, TURN_OFF = 1.0, 25.0, 0.005
 FLOOR_KM, TIMES = 0.10, 2.0              # of the stated error: what stays however steady, and times the scatter
 STEADY_KM, RADARS = 0.15, 3              # radars that tell of the receiver, and how many it takes
@@ -330,8 +331,7 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         radars.setdefault(block["radar_id"], []).append(block)
     answers, chosen = {}, {}
     for radar_id, own in radars.items():
-        good = [b for b in own if b["in_step"] >= WINDOWS_IN_STEP and b["aircraft"] >= AIRCRAFT
-                and b["directions_deg"] >= DIRECTIONS_DEG]
+        good = [b for b in own if _tells(b)]
         refused = _refused(good)
         if refused:
             answers[radar_id] = {"refused": refused, "blocks": len(good), "of": len(own)}
@@ -357,8 +357,31 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         by_receiver = float(np.sqrt(((goes * unsure[:, None]) ** 2).sum()))
         lat, lon = moved(centre, *place)
         answers[radar_id] = {"lat": float(lat), "lon": float(lon), "blocks": len(equations), "of": len(radars[radar_id]),
-                             "error_km": math.sqrt(FLOOR_KM ** 2 + (TIMES * scatter) ** 2 + by_receiver ** 2)}
+                             "error_km": math.sqrt(FLOOR_KM ** 2 + (TIMES * scatter) ** 2 + by_receiver ** 2
+                                                   + np.median([_halves_km(e) for e in equations]) ** 2)}
     return answers, {"east_km": float(off[0]), "north_km": float(off[1]), "radars": len(found)}
+
+
+def _tells(block: dict) -> bool:
+    """Whether a block can be trusted with a place: few aircraft can, if well spread and of one mind."""
+    return (block["in_step"] >= WINDOWS_IN_STEP and block["aircraft"] >= AIRCRAFT
+            and block["directions_deg"] >= DIRECTIONS_DEG
+            and _weak_km(block) <= WEAK_KM and _halves_km(block["equations"]) <= HALVES_KM)
+
+
+def _weak_km(block: dict) -> float:
+    """How far off the place may be in the direction told least, by what the replies leave over. Not all of its error:
+    replies of one aircraft go wrong together."""
+    east_north, others = [EAST, NORTH], [LAG, HEIGHT]
+    whole = block["equations"][0]
+    cross = whole[np.ix_(east_north, others)]
+    told = whole[np.ix_(east_north, east_north)] - cross @ np.linalg.pinv(whole[np.ix_(others, others)]) @ cross.T
+    return block["left_us"] / math.sqrt(max(np.linalg.eigvalsh(told)[0], 1e-20))
+
+
+def _halves_km(equations: np.ndarray) -> float:
+    """How far apart the even and the odd aircraft put the radar."""
+    return float(np.hypot(*(_answer(equations[1])[:2] - _answer(equations[2])[:2])))
 
 
 def _scatter(at: np.ndarray) -> float:
@@ -382,6 +405,4 @@ def _refused(good: list[dict]) -> str | None:
     equations = [_around(good[0], b) for b in good]
     if _scatter(np.array([_answer(e[0])[:2] for e in equations])) > AGREE_KM:
         return "blocks_disagree"
-    if np.median([np.hypot(*(_answer(e[1])[:2] - _answer(e[2])[:2])) for e in equations]) > AGREE_KM:
-        return "aircraft_disagree"
     return "far" if np.median([b["from_listed_km"] for b in good]) > FAR_KM else None

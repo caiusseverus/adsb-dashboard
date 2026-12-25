@@ -54,7 +54,7 @@ def table(heard, listed, rx=RX):
 
 
 def thinned(rows):
-    return rows[::len(rows) // pulse_place.REPLIES]
+    return rows[::max(1, len(rows) // pulse_place.REPLIES)]
 
 
 def off_km(a, b):
@@ -91,9 +91,10 @@ def test_the_equations_are_those_of_a_full_fit():
     assert np.allclose(pulse_place._reduced(slot, window, x, columns, weight), left.T @ left)
 
 
-def block(radar_id=1, site=SITE, rx=RX, listed=None, seed=1, thought_rx=RX, **changes):
+def block(radar_id=1, site=SITE, rx=RX, listed=None, seed=1, thought_rx=RX, heard=None, **changes):
     listed = listed or site
-    found = solve(thinned(table(replies(site=site, rx=rx, seed=seed), listed, thought_rx)), listed, thought_rx, TURN)
+    heard = replies(site=site, rx=rx, seed=seed) if heard is None else heard
+    found = solve(thinned(table(heard, listed, thought_rx)), listed, thought_rx, TURN)
     return {"radar_id": radar_id, "code": 5, "length_s": 1800, "in_step": 1.0, "aircraft": 130, **found, **changes}
 
 
@@ -109,12 +110,31 @@ def test_blocks_give_a_place_with_its_error(four):
 
 
 @pytest.mark.parametrize("changes, reason", [
-    ({"in_step": 0.6}, "too_little"), ({"aircraft": 60}, "too_little"), ({"directions_deg": 30}, "too_little"),
-    ({"length_s": 700}, "too_little"), ({"turn_off": 0.013}, "turn"), ({"turn_off": None}, "turn"),
+    ({"in_step": 0.6}, "too_little"), ({"aircraft": 19}, "too_little"), ({"left_us": 400.0}, "too_little"),
+    ({"directions_deg": 30}, "too_little"), ({"length_s": 700}, "too_little"), ({"turn_off": 0.013}, "turn"), ({"turn_off": None}, "turn"),
     ({"from_listed_km": 30.0}, "far")])
 def test_weak_or_doubtful_ones_are_refused(four, changes, reason):
     assert places([{**b, **changes} for b in four])[0][1]["refused"] == reason
     assert places(four[:3])[0][1]["refused"] == "too_little"
+
+
+def test_few_aircraft_will_do_if_they_tell_enough():
+    few = [block(seed=s, heard=replies(aircraft=25, seed=s), aircraft=25) for s in range(4)]
+    answer = places(few)[0][1]
+    assert answer["blocks"] == 4 and off_km(SITE, (answer["lat"], answer["lon"])) < answer["error_km"]
+
+
+def halves_apart(b, km):
+    """The odd aircraft put the radar km further east than they did."""
+    equations = b["equations"].copy()
+    equations[2, :, -1] += equations[2, :, pulse_place.EAST] * km
+    return {**b, "equations": equations}
+
+
+def test_halves_that_disagree_are_refused_or_told_in_the_error(four):
+    assert places([halves_apart(b, 0.6) for b in four])[0][1]["refused"] == "too_little"
+    told, before = (places(blocks)[0][1]["error_km"] for blocks in ([halves_apart(b, 0.3) for b in four], four))
+    assert math.sqrt(told ** 2 - before ** 2) == pytest.approx(0.3, abs=0.05)
 
 
 def test_blocks_that_disagree_are_refused(four):
