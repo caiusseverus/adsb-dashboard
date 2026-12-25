@@ -1,4 +1,4 @@
-/** RadarPage — the radars around the receiver: where they are, what changed, and the codes they use. */
+/** RadarPage — the radars around the receiver: where they are, how the system is doing, and the codes they use. */
 
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import styles from './RadarPage.module.css'
@@ -6,7 +6,7 @@ import CodesPanel from '../components/CodesPanel'
 import RadarListPanel from '../components/RadarListPanel'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { useRadarCodes } from '../hooks/useRadarCodes'
-import RadarChanges from '../components/RadarChanges'
+import RadarOverview from '../components/RadarOverview'
 import RadarDiagnostics from '../components/RadarDiagnostics'
 import PositionVerification from '../components/PositionVerification'
 import { codeRadars } from '../utils/radarList'
@@ -327,7 +327,7 @@ function SelectedIidWorkspace({ iid, radarId, receiverPosition }) {
 
 const MemoSelectedIidWorkspace = memo(SelectedIidWorkspace)
 
-export default function RadarPage({ debugMode = false }) {
+export default function RadarPage({ debugMode = false, localise = false }) {
   const { codes } = useRadarCodes()
   const { radars, copies } = useRadarTracks()
   const { receiverPosition, eventLosses, radarOff } = useRadarStatus()
@@ -360,8 +360,8 @@ export default function RadarPage({ debugMode = false }) {
               radarId={radarId} receiver={receiverPosition} debugMode={debugMode} />
           </div>
           <div className={styles.side}>
-            <div data-slot="changes">
-              <RadarChanges />
+            <div data-slot="overview">
+              <RadarOverview heard={isHeard} locating={localise && !radarOff} />
             </div>
             <div data-slot="codes">
               <MemoCodesPanel selectedIid={iid} onSelectIid={selectCode} debugMode={debugMode} />

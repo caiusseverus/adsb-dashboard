@@ -48,9 +48,9 @@ test("what the search and the sync work from is shown in debug mode only, and lo
   assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
 })
 
-test('the map and the list come first, then what changed, then the codes', () => {
+test('the map and the list come first, then the overview, then the codes', () => {
   const root = radarPage.slice(radarPage.indexOf('export default function RadarPage('))
-  assert.deepEqual([...root.matchAll(/data-slot="([\w-]+)">/g)].map(m => m[1]), ['radar-list', 'changes', 'codes'])
+  assert.deepEqual([...root.matchAll(/data-slot="([\w-]+)">/g)].map(m => m[1]), ['radar-list', 'overview', 'codes'])
 })
 
 test('controls that did nothing or are gone stay gone', () => {
