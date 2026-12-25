@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, ReplyClusters, each_radar, one_per_radar
+from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, Asking, ReplyClusters, one_per_radar
 from radar.aircraft_combined import CLEAR_LEAD, LEAD, CombinedFit
 from radar.aircraft_ranging import Path, azimuth, ecef
 from radar.aircraft_solver import KM_PER_DEG, Bearing, Earlier, Hint, Radar
@@ -127,10 +127,54 @@ def test_a_small_lead_needs_an_earlier_place_that_agrees(monkeypatch):
 def test_a_radar_scores_where_replies_come_on_each_turn():
     radars = [b for (b,) in beams().values()]
     times = np.array(passes(PLACE, asking={1})[::2]) + 4e3
-    parts = each_radar(times, radars, START, UNTIL)
+    parts = Asking(times, radars, START, UNTIL).alone
     towards = round(float(azimuth(*RADARS[0][0], *PLACE)) % 360)
     assert parts.shape == (6, 360) and parts[0].argmax() in range(towards - 2, towards + 3) and parts[0].max() > 3
     assert parts[0][(towards + 180) % 360] < 0 and LEAD < CLEAR_LEAD
+
+
+# Four radars that turn alike, as around San Francisco: what one of them asked fits all the others somewhere.
+ALIKE = [(place, period) for (place, _), period in zip(RADARS, (4.617, 4.616, 4.6163, 4.622))]
+
+
+def test_what_one_radar_asked_is_no_place_for_radars_that_turn_alike():
+    for i in range(1, 5):
+        assert heard(passes(PLACE, asking={i}, radars=ALIKE)).place(1, UNTIL, beams(ALIKE), HEIGHT) is None
+
+
+def test_two_radars_are_not_enough_but_more_are():
+    for radars in (ALIKE, RADARS):
+        assert heard(passes(PLACE, asking={1, 4}, radars=radars)).place(1, UNTIL, beams(radars), HEIGHT) is None
+    fix = heard(passes(PLACE, asking={1, 2, 3, 4}, radars=ALIKE)).place(1, UNTIL, beams(ALIKE), HEIGHT)
+    assert km(fix, PLACE) < 2 and fix.reply_radars == 4
+
+
+def test_a_cluster_counts_for_one_radar_only():
+    radars = [b for (b,) in beams(ALIKE).values()]
+    asking = Asking(np.array(passes(PLACE, asking={1}, radars=ALIKE)[::2]) + 4e3, radars, START, UNTIL)
+    best = asking.alone.argmax(1)[:, None]    # where each radar fits best: all by the same clusters
+    assert (asking.alone.max(1) > 3).all()
+    scores = asking.together(best, np.ones((4, 1), bool))[:, 0]
+    assert (scores > 3).sum() == 1 and scores.max() == asking.alone.max()
+    far = asking.together(best, np.array([[False], [True], [False], [False]]))[:, 0]  # out of reach: it takes none
+    assert far[1] == asking.alone[1].max() and far[[0, 2, 3]].tolist() == [0, 0, 0]
+
+
+def test_a_cluster_fits_over_the_whole_width_of_the_beam():
+    radar = [beams()[1][0]]
+    for off in np.arange(0, 1, 0.1):
+        alone = Asking(np.array([START + (100 + off) / 360 * 4e6 + i * 4e6 for i in range(7)]), radar, START, UNTIL).alone[0]
+        fits = np.flatnonzero(alone > 0)
+        pointed = float(radar[0].azimuth(START + (100 + off) / 360 * 4e6)) + LATE_DEG
+        assert fits.tolist() == [d for d in range(360) if abs(d - pointed % 360) <= 1.75]
+
+
+def test_no_place_scores_more_than_with_each_radar_alone():
+    radars = [b for (b,) in beams().values()]
+    asking = Asking(np.random.default_rng(3).uniform(START, UNTIL, 40), radars, START, UNTIL)
+    degrees = np.random.default_rng(4).integers(0, 360, (6, 500))
+    alone = asking.alone[np.arange(6)[:, None], degrees]
+    assert (asking.together(degrees, np.ones(degrees.shape, bool)) <= alone + 1e-9).all()
 
 
 def test_old_replies_go_and_clearing_forgets_everything():

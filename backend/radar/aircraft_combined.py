@@ -16,7 +16,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from .aircraft_clusters import LATE_DEG, SURE, each_radar
+from .aircraft_clusters import LATE_DEG, SURE, Asking
 from .aircraft_ranging import azimuth, ecef, wrap
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, KM_PER_DEG, PATH_FITTED_KM, PATH_KM, ROUGH_KM, WINDOW_US, Fix,
                               _ellipse, _new_hints, _per_turn)
@@ -27,6 +27,8 @@ BEYOND_KM = 40.0          # past the horizon: for the antennas' own height
 MARGIN_KM = 30.0          # and for a radar that did measure something
 SITES_KEPT = 150          # each takes 0.4 MB
 FEWEST_CLUSTERS = 3
+FEWEST_ASKED = 3          # where nothing else is known: two lines cross somewhere, whoever asked
+FIRST_CELLS = 500         # the most likely ones, looked at first
 SAME_US = 0.1e6           # a reply this near a burst whose radar is known says nothing more
 # The share of measurements that are not what they seem, and of bursts from a radar we know.
 WRONG, WRONG_TRACK, WRONG_START, KNOWN = 0.1, 0.1, 0.4, 0.35
@@ -108,22 +110,24 @@ class CombinedFit:
         if not (asking or bearings or paths or hints):
             return None
         score = np.zeros(n, np.float32)
-        for beam, part in asking:
-            bins, distance = self._site(beam)
-            score += _over(np.broadcast_to(part, (_CLASSES, 360)), bins[:n]) * (distance[:n] < radar_reach)
         self._add_measured(score, bearings, paths, hints, radars, height, radar_reach + MARGIN_KM)
         track = earlier and earlier.at(middle)
         if track:
             score += self._track(track, earlier.confirmed, n, reach)
+        if asking:
+            score = self._add_asking(score, asking, radar_reach)
 
-        best = int(np.argmax(score))
+        # Far away many cells score the same: the middle one, so that its neighbours do not count as another place.
+        same = np.flatnonzero(score == score.max())
+        best = int(same[np.hypot(self._x[same] - self._x[same].mean(), self._y[same] - self._y[same].mean()).argmin()])
         x, y = float(self._x[best]), float(self._y[best])
         others = score[np.hypot(self._x[:n] - x, self._y[:n] - y) > RIVAL_KM]
         lead = float(score[best] - others.max()) if len(others) else 0.0
         if lead < LEAD:
             return None
-        fix, here = self._refine(x, y, until_us, asking, times, bearings, paths, hints, radars, track, radar_reach,
-                                 height, height_km is None)
+        asked = self._asked(best, asking, radar_reach) if asking else []
+        fix, here = self._refine(x, y, until_us, asked, times, bearings, paths, hints, radars, track, height,
+                                 height_km is None)
         if fix is None:
             return None
         if over is not None:
@@ -155,16 +159,42 @@ class CombinedFit:
             self._sites[key] = (np.minimum(steps.astype(np.intp), _CLASSES - 1) * 360 + towards, distance.astype(np.float32))
         return self._sites[key]
 
-    def _asking(self, times, beams, bearings, paths, since_us, until_us) -> list:
-        """(beam, its score per degree) of the radars that measured nothing themselves."""
+    def _asking(self, times, beams, bearings, paths, since_us, until_us) -> Asking | None:
+        """The radars that measured nothing themselves."""
         if bearings and len(times):
             known = np.array([b.us for b in bearings])
             times = times[np.abs(times[:, None] - known).min(1) > SAME_US]
         measured = {m.radar_id for m in (*bearings, *paths)}
         beams = [b for b in beams if b.radar_id not in measured]
         if len(times) < FEWEST_CLUSTERS or not beams:
-            return []
-        return list(zip(beams, each_radar(times, beams, since_us, until_us)))
+            return None
+        return Asking(times, beams, since_us, until_us)
+
+    def _seen_from(self, asking: Asking, cells, reach):
+        """Each cell's direction from each radar, and whether it is within reach."""
+        sites = [self._site(b) for b in asking.radars]
+        return np.stack([bins[cells] % 360 for bins, _ in sites]), np.stack([km[cells] < reach for _, km in sites])
+
+    def _add_asking(self, score, asking: Asking, reach) -> np.ndarray:
+        """The score with what the clusters say. Each may count once only, which takes long to work out, so only for the
+        cells that could still lead or come near: no cell has more than with each radar scored alone. Others get none."""
+        n = len(score)
+        most = score.copy()
+        for radar, alone in zip(asking.radars, asking.alone):
+            bins, distance = self._site(radar)
+            most += _over(np.broadcast_to(alone, (_CLASSES, 360)), bins[:n]) * (distance[:n] < reach)
+        out = np.full(n, -np.inf, np.float32)
+        cells = np.argpartition(-most, FIRST_CELLS)[:FIRST_CELLS] if n > FIRST_CELLS else np.arange(n)
+        for _ in range(2):  # the likeliest, then all that these leave a chance
+            if len(cells):
+                out[cells] = score[cells] + asking.together(*self._seen_from(asking, cells, reach)).sum(0)
+            cells = np.flatnonzero((most > out.max() - CLEAR_LEAD) & np.isneginf(out))
+        return out
+
+    def _asked(self, cell: int, asking: Asking, reach) -> list:
+        """The radars that asked an aircraft there."""
+        scores = asking.together(*self._seen_from(asking, [cell], reach))
+        return [b for b, score in zip(asking.radars, scores[:, 0]) if score > SURE]
 
     def _add_measured(self, score, bearings, paths, hints, radars, height, reach) -> None:
         """Adds what the measurements say to the score. Those of one radar share its errors, so each counts for less."""
@@ -213,7 +243,7 @@ class CombinedFit:
 
     # -- the fit
 
-    def _directions(self, x, y, asking, times, bearings, paths, hints, radars, radar_reach):
+    def _directions(self, x, y, asked, times, bearings, paths, hints, radars):
         """What says in which direction from a radar the aircraft was: (radar id, its place, time, degrees, usual miss,
         miss from which it counts less, and at all, kind)."""
         rows = []
@@ -234,19 +264,17 @@ class CombinedFit:
                                       for i, deg in h.options)
             if miss < FAR_DEG:
                 add(radar_id, radars[radar_id], h.us, deg, h.usual_deg * HINT_DOUBT, FAR_DEG, _HINT)
-        for beam, part in asking:
-            towards = int(round(float(azimuth(beam.lat, beam.lon, *place)))) % 360
-            if part[towards] > SURE and math.dist(self._xy(beam.lat, beam.lon), (x, y)) < radar_reach:
-                pointed = beam.azimuth(times) + LATE_DEG
-                for i in np.flatnonzero(np.abs(wrap(pointed - towards)) < 2.4 * CLUSTER_FAR_DEG):
-                    add(beam.radar_id, beam, times[i], pointed[i], CLUSTER_DEG, CLUSTER_FAR_DEG, _REPLIES, CLUSTER_MISS_DEG)
+        for beam in asked:
+            pointed = beam.azimuth(times) + LATE_DEG
+            for i in np.flatnonzero(np.abs(wrap(pointed - azimuth(beam.lat, beam.lon, *place))) < 2.4 * CLUSTER_FAR_DEG):
+                add(beam.radar_id, beam, times[i], pointed[i], CLUSTER_DEG, CLUSTER_FAR_DEG, _REPLIES, CLUSTER_MISS_DEG)
         return rows
 
-    def _refine(self, x, y, until_us, asking, times, bearings, paths, hints, radars, track, radar_reach, height, unsure):
+    def _refine(self, x, y, until_us, asked, times, bearings, paths, hints, radars, track, height, unsure):
         """The best cell moved to where all that agrees with it misses least, with the aircraft's movement.
         Its Fix, and its place in the middle of the time; None twice if there is none."""
         middle = until_us - WINDOW_US / 2
-        rows = self._directions(x, y, asking, times, bearings, paths, hints, radars, radar_reach)
+        rows = self._directions(x, y, asked, times, bearings, paths, hints, radars)
         ids, lat, lon, us, deg, usual, less, far, kind = (np.array(c) for c in (zip(*rows) if rows else [[]] * 9))
         site_x, site_y = self._xy(lat, lon) if rows else (lat, lon)
         s = (us - middle) / 1e6
@@ -320,6 +348,8 @@ class CombinedFit:
         by_replies = {ids[i].item() for i in range(len(rows)) if near[i] and kind[i] == _REPLIES}
         pointing = {ids[i].item() for i in range(len(rows)) if near[i]}
         alone = not (bearings or paths or hints or before is not None)
+        if alone and len(asked) < FEWEST_ASKED:
+            return None, None
         lat, lon = self._latlon(*(on @ state)[:2])
         fix = Fix("rough", us=until_us, lat=float(lat), lon=float(lon), east_m_s=float(state[2] * 1000),
                   north_m_s=float(state[3] * 1000), error_km=major, minor_km=minor, major_deg=axis,
