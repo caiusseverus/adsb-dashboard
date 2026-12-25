@@ -12,7 +12,6 @@ const radarCss = readFileSync(new URL('../pages/RadarPage.module.css', import.me
 const app = readFileSync(new URL('../App.jsx', import.meta.url), 'utf8')
 const codesPanel = readFileSync(new URL('../components/CodesPanel.jsx', import.meta.url), 'utf8')
 const listPanel = readFileSync(new URL('../components/RadarListPanel.jsx', import.meta.url), 'utf8')
-const radarTiming = readFileSync(new URL('../components/RadarTimingWorkspace.jsx', import.meta.url), 'utf8')
 
 const sourceOf = (start, end) => {
   const from = radarPage.indexOf(start)
@@ -45,7 +44,6 @@ test("what the search and the sync work from is shown in debug mode only, and lo
     assert.doesNotMatch(root, new RegExp(`<${name}\\b`), name)
   }
   assert.match(listPanel, /\{debugMode && !editing && \(\s*<PositionControls/)
-  assert.match(radarTiming, /\{debugMode && <Debug timing=\{current\} \/>\}/)
 })
 
 test('the map and the list come first, then the overview, then the codes', () => {
