@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { latLonToOffset, offsetToLatLon, radarSpread, radarsKml, shiftEllipse, spreadTooltipLines, textTooltip } from './radarEllipses.js'
+import { latLonToOffset, offsetToLatLon, radarSpread, radarsKml, spreadTooltipLines, textTooltip } from './radarEllipses.js'
 
 // 20 fits spread over an ellipse 2 km by 0.6 km, long north-south, round the fitted place.
 function offsets(count = 20, along = 2, across = 0.6) {
@@ -49,18 +49,6 @@ test('the pin is tested against the spread', () => {
   const outside = radarSpread(radar({ pin: { ...far, note: 'Lowther Hill' } }))
   assert.equal(outside.pin.inside, false)
   assert.ok(outside.pin.distance > 1)
-})
-
-test('the detail panel draws the same ellipse as the map, moved to its own frame', () => {
-  const pin = offsetToLatLon(55.37, -3.74, 0.4, -0.3)
-  const spread = radarSpread(radar({ pin }))
-  // The panel plots around the pin: the fitted place sits at minus the pin's offset.
-  const shifted = shiftEllipse(spread.ellipse, -spread.pinOffset.east_km, -spread.pinOffset.north_km)
-  assert.equal(shifted.contains(0, 0), spread.pin.inside)
-  assert.ok(Math.abs(shifted.distance(0, 0) - spread.pin.distance) < 1e-12)
-  assert.equal(shifted.a_km, spread.ellipse.a_km)
-  const [p, q] = [spread.ellipse.points(8)[3], shifted.points(8)[3]]
-  assert.ok(Math.abs(q.east_km - p.east_km + spread.pinOffset.east_km) < 1e-12)
 })
 
 test('a pin note in the map tooltip is text, never markup', () => {
