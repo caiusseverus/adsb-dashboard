@@ -128,22 +128,7 @@
   color: var(--radar-text-secondary);
 }
 
-.verificationHeader {
-  padding: 1rem 1.2rem 0;
-  line-height: 1.65;
-  font-size: var(--radar-control-text);
-  color: var(--radar-text-secondary);
-}
-
-.verificationHeader summary { cursor: pointer; }
-.verificationHeader [role="status"] { color: #e3b65e; }
-.verificationLine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: .25rem 1rem;
-}
-.verificationLine h3 { margin: 0 auto 0 0; }.controlInput { width: 100%; }
+.controlInput { width: 100%; }
 
 .table {
   width: 100%;
@@ -189,12 +174,6 @@
   color: var(--text-soft);
   border-bottom: 1px solid #21262d22;
   white-space: nowrap;
-}
-
-.monoCell {
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 0.8rem;
-  color: var(--text-soft);
 }
 
 .statusBadge {
