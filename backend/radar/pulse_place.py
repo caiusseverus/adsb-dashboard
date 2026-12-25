@@ -56,8 +56,9 @@ RECEIVER_KM, RECEIVER_UNKNOWN_KM = 0.03, 0.20
 class _Block:
     """One radar's replies while its sequence stays as it was learnt."""
 
-    def __init__(self, train, code: int, us: float):
-        self.train, self.learnt, self.code, self.site = train, train.learnt, code, train.site
+    def __init__(self, train, code: int, site: tuple[float, float], us: float):
+        self.train, self.learnt, self.code = train, train.learnt, code
+        self.site = site                     # where the radar is listed; the way to an aircraft is counted from here
         self.cycle_us = train.cycle_us       # the train may have dropped it by the time this is solved
         self.first_us = self.last_us = us
         self.turn_s = 0.0
@@ -69,8 +70,11 @@ class _Block:
         self._clock: Clock | None = None
         self._window_us = 0.0
 
-    def add(self, sent_us: float, icao: int, place, us: float, clock: Clock) -> None:
+    def add(self, site, sent_us: float, icao: int, place, us: float, clock: Clock) -> None:
         self.last_us = us
+        if site != self.site:                # listed elsewhere since: one block, one place to count from
+            at = ecef(*place)
+            sent_us += (math.dist(at, ecef(*site, SITE_KM)) - math.dist(at, ecef(*self.site, SITE_KM))) / C_KM_PER_US
         held = self._clock
         if held is None or (held.start, held.cycle_us) != (clock.start, clock.cycle_us) or us - self._window_us > WINDOW_US:
             self._clock = held = clock       # followed no further, so that nothing of its fit enters this one
@@ -116,10 +120,10 @@ class PlaceBlocks:
         self._solved: deque[dict] = deque(maxlen=10 * WAITING)
 
     def add(self, replies, sequences: PulseSequences) -> None:
-        """(radar id, code, when the pulse left, aircraft, its (lat, lon, height), received, turn period) of each
-        reply, in order, after the sequences have learnt from them."""
+        """(radar id, code, where it is listed, when the pulse left as told from there, aircraft, its (lat, lon,
+        height), received, turn period) of each reply, in order, after the sequences have learnt from them."""
         clocks: dict[int, tuple] = {}
-        for radar_id, code, sent_us, icao, place, us, turn_s in replies:
+        for radar_id, code, site, sent_us, icao, place, us, turn_s in replies:
             if radar_id not in clocks:
                 train = sequences.train(radar_id)
                 clocks[radar_id] = train, train.clock() if train else None
@@ -131,9 +135,9 @@ class PlaceBlocks:
             if clock is None:
                 continue
             if block is None:
-                block = self._open[radar_id] = _Block(train, code, us)
+                block = self._open[radar_id] = _Block(train, code, site, us)
             block.turn_s = turn_s
-            block.add(sent_us, icao, place, us, clock)
+            block.add(site, sent_us, icao, place, us, clock)
 
     def _close(self, radar_id: int) -> None:
         block = self._open.pop(radar_id)

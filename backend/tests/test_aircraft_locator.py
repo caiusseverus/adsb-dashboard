@@ -660,13 +660,22 @@ def test_radar_places_are_learnt_from_aircraft_that_teach(locator):
     places = locator.core.radar_places = Places()
     locator.core.held = frozenset({0x402000})
     locator.cycle()
-    assert {r[3] for r in places.rows} == {0x403000} and places.turns
-    for radar_id, code, sent, icao, place, us, turn_s in places.rows:
+    assert {r[4] for r in places.rows} == {0x403000} and places.turns
+    for radar_id, code, site, sent, icao, place, us, turn_s in places.rows:
+        assert site == RADARS[radar_id]
         assert place[:2] == pytest.approx(SKY[icao]) and turn_s == 4.0 and code == radar_id
         assert us - sent == pytest.approx(path_km(RADARS[radar_id], SKY[icao]) / C_KM_PER_US, abs=0.5)
     saved = []
     locator.save_radar_places(saved.extend)
     assert saved
+
+
+def test_the_time_of_a_cycle_has_the_radar_places_in_it(locator):
+    places = locator.core.radar_places = Places()
+    places.solve_next = lambda: time.sleep(0.05)
+    locator.cycle()
+    cycle = locator.status()["cycle"]
+    assert cycle["whole_ms"] >= cycle["ms"] + 49
 
 
 def test_a_fault_with_radar_places_stops_no_aircraft_and_is_told_once(locator, caplog):

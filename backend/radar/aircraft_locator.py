@@ -166,8 +166,8 @@ class LocatorCore:
         self.pulses.learn([(event["radar_id"], event["code"], site, sent) for sent, event, site, _, _ in replies])
         if self.radar_places:
             self._for_places(lambda: self.radar_places.add(
-                ((event["radar_id"], event["code"], sent, event["icao"], place, us, event["period_s"])
-                 for sent, event, _, place, us in replies), self.pulses))
+                ((event["radar_id"], event["code"], site, sent, event["icao"], place, us, event["period_s"])
+                 for sent, event, site, place, us in replies), self.pulses))
 
     def place_a_radar(self) -> None:
         if self.radar_places:
@@ -424,6 +424,8 @@ class AircraftLocator:
                     checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
             self._adsb = {i: t for i, t in self._adsb.items() if now - t < ADSB_S}
+            if self._cycle:                  # ms is of the aircraft alone
+                self._cycle["whole_ms"] = round((time.perf_counter() - began) * 1000)
 
     def _take_replies(self) -> None:
         waiting = self._aircraft.individual_replies
