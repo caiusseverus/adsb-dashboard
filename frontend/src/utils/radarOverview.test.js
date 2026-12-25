@@ -1,32 +1,47 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { STALE_FIT_S, attentionItems } from './radarOverview.js'
+import { describeActivity, radarOverview } from './radarOverview.js'
 
 const NOW = 2_000_000_000
-const radar = (iid, number, extra = {}) => ({ id: iid * 10 + number, iid, number, confirmed: true, last_seen: NOW - 600, pin: null, sync: null, ...extra })
-const pin = (extra = {}) => ({ note: null, distance_km: 0.2, agrees: true, fits_elsewhere: false, overridden: false, ...extra })
+const radar = (id, extra = {}) => ({ id, iid: 1, number: id, confirmed: true, first_seen: NOW - 30 * 86400, last_seen: NOW - 600, pin: null, sync: null, ...extra })
+const pin = (distance_km, extra = {}) => ({ note: null, distance_km, agrees: true, fits_elsewhere: false, overridden: false, ...extra })
 
-test('only pin disagreements and long-quiet radars need a look, pins first', () => {
-  const radars = [
-    radar(1, 1, { pin: pin(), sync: { usable: false, present: true, holdover: true } }), // holding on a busy code: counted, not listed
-    radar(8, 2, { pin: pin({ distance_km: 4.7, fits_elsewhere: true, note: 'Debden' }) }),
-    radar(9, 1, { pin: pin({ distance_km: 9.1, fits_elsewhere: true, agrees: false }) }),
-    radar(42, 2, { last_seen: NOW - 62 * 3600 }),
-    radar(14, 1, { last_seen: NOW - 88 * 3600 }),
-    radar(42, 3, { confirmed: false, last_seen: NOW - 99 * 3600 }), // tentative radars are not listed
-  ]
-  const items = attentionItems(radars, NOW)
-  assert.deepEqual(items.map(item => [item.label, item.kinds]), [['II-9/1', ['pin']], ['II-8/2', ['pin']], ['II-14/1', ['stale']], ['SI-26/2', ['stale']]])
-  assert.deepEqual(items[0].texts, ["Estimated 4.9 nm from its pin. Check the pin."])
-  assert.deepEqual(items[1].texts, ['Estimated 2.5 nm from its pin. Check the pin.'])
-  assert.equal(items[1].note, 'Debden')
-  assert.deepEqual(items[2].texts, ['Not located for 3 days. It may have stopped transmitting.'])
-  assert.deepEqual(items[3].texts, ['Not located for 2 days. It may have stopped transmitting.'])
-  // One radar with both findings is one entry with both reasons, pin first.
-  const both = attentionItems([radar(8, 3, { last_seen: NOW - 30 * 3600, pin: pin({ distance_km: 6, agrees: false }) })], NOW)
-  assert.equal(both.length, 1)
-  assert.deepEqual(both[0].kinds, ['pin', 'stale'])
-  assert.deepEqual(attentionItems([radar(5, 1, { last_seen: NOW - STALE_FIT_S + 60 })], NOW), [], 'just under a day is not stale')
+test('counts the located radars, and only those', () => {
+  const figures = radarOverview([
+    radar(1, { sync: { usable: true, present: true }, first_seen: NOW - 86400 }),
+    radar(2, { sync: { usable: false, present: true, holdover: true }, last_seen: NOW - 5 * 3600 }),
+    radar(3, { sync: { usable: false, present: true }, last_seen: NOW - 40 * 3600 }),
+    radar(4, { sync: { usable: false, present: false } }),
+    radar(5), // no sync data: its beam is not known either
+    radar(6, { confirmed: false, first_seen: NOW, sync: { usable: true, present: true }, pin: pin(50) }),
+  ], NOW)
+  assert.deepEqual([figures.located, figures.possible, figures.newThisWeek, figures.lastDay, figures.lastHour], [5, 1, 1, 4, 3])
+  assert.deepEqual(figures.states, { locked: 1, holding: 1, acquiring: 1, searching: 2 })
+  assert.equal(figures.pins.count, 0)
 })
 
-test('nothing is listed until the radars are read', () => assert.deepEqual(attentionItems(null, NOW), []))
+test('the pinned radars give the accuracy: middle, 90 % and how many at each distance', () => {
+  const { pins } = radarOverview([0.05, 0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 1.5, 9].map((km, i) => radar(i + 1, { pin: pin(km) })), NOW)
+  assert.deepEqual([pins.count, pins.median_km, pins.p90_km], [10, 0.4, 1.5])
+  assert.deepEqual(pins.bins.map(bin => bin.count), [1, 2, 2, 4, 1])
+  assert.deepEqual(pins.doubtful, [])
+})
+
+test('without pins there is no accuracy, and before the list is read nothing', () => {
+  const { pins } = radarOverview([radar(1)], NOW)
+  assert.deepEqual([pins.count, pins.median_km, pins.p90_km], [0, null, null])
+  assert.equal(radarOverview(null, NOW), null)
+})
+
+test('pins the estimate disagrees with are named, furthest first', () => {
+  const { pins } = radarOverview([
+    radar(1, { pin: pin(4.7, { fits_elsewhere: true, note: 'Debden' }) }), radar(2, { pin: pin(9.1, { agrees: false }) }), radar(3, { pin: pin(0.2) }),
+  ], NOW)
+  assert.deepEqual(pins.doubtful, [{ id: 2, label: 'II-1/2', note: null, km: 9.1 }, { id: 1, label: 'II-1/1', note: 'Debden', km: 4.7 }])
+})
+
+test('says what it is doing', () => {
+  const figures = radarOverview([radar(1, { sync: { usable: true } })], NOW)
+  assert.equal(describeActivity(figures, 79, true), 'Listening to 79 codes, following 1 radar, locating aircraft.')
+  assert.equal(describeActivity(figures, null, false), 'Following 1 radar.')
+})

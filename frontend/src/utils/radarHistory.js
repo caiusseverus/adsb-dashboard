@@ -32,13 +32,6 @@ function fitsAgainst(fits) {
   return ''
 }
 
-// Who the event is about, as the list labels it: a radar, a code, or nothing (a restart).
-export function eventSubject(event) {
-  if (event.radar_id == null) return null
-  if (event.number == null) return `${codeName(event.iid)} (possible)`
-  return radarLabel(event)
-}
-
 export function describeEvent(event) {
   const d = event.detail ?? {}
   switch (event.kind) {
@@ -71,10 +64,5 @@ export function describeEvent(event) {
 
 // Without those of a kind recorded until 15 Dec 2026, while each code's timing followed one of its radars.
 export const shownEvents = events => events.filter(event => event.kind !== 'timing_switch')
-
-// Events within the last `days`, newest first, as the API gives them.
-export function recentEvents(events, now, days = 7) {
-  return shownEvents(events ?? []).filter(event => now - event.ts <= days * 86400)
-}
 
 export const formatEventTime = (ts, now) => now - ts < 86400 ? fmtClock(ts) : fmtDateTime(ts)

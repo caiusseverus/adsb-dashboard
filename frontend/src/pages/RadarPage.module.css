@@ -28,7 +28,7 @@
   .columns > * { width: 100%; }
 }
 
-/* What changed and the codes go beside the map and the list. */
+/* The overview and the codes go beside the map and the list. */
 @media (min-width: 2000px) {
   .columns {
     display: grid;
@@ -224,99 +224,6 @@
   }
 }
 
-.attentionList {
-  margin: 0.75rem 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--radar-control-text);
-  color: var(--radar-text-secondary);
-}
-
-.attentionList li {
-  display: flex;
-  gap: 0.6rem;
-  align-items: baseline;
-  padding: 0.3rem 0;
-  border-top: 1px solid var(--radar-border);
-}
-
-.attentionList button {
-  flex: 0 0 auto;
-  max-width: 16rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0.1rem 0.5rem;
-  border: 1px solid var(--radar-border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.attentionKind {
-  flex: 0 0 auto;
-}
-
-.attentionChips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
-}
-
-.attentionChips button {
-  padding: 0 0.4rem;
-  font-size: 0.85em;
-}
-
-.recentChanges summary {
-  cursor: pointer;
-}
-
-.attentionList button:hover,
-.attentionList button:focus-visible {
-  border-color: #388bfd;
-}
-
-.overviewTerms {
-  margin-top: 0.75rem;
-  font-size: var(--radar-control-text);
-  color: var(--radar-text-secondary);
-}
-
-.overviewTerms summary {
-  cursor: pointer;
-  color: var(--accent);
-}
-
-.overviewTerms dl {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
-  gap: 0.4rem 1.5rem;
-  margin: 0.5rem 0 0;
-}
-
-.overviewTerms dt {
-  color: var(--radar-text);
-  font-weight: 600;
-}
-
-.overviewTerms dd {
-  margin: 0;
-  line-height: 1.4;
-}
-
-.recentChanges {
-  margin-top: 0.9rem;
-}
-
-.eventTime {
-  flex: 0 0 auto;
-  min-width: 6.5rem;
-  color: var(--radar-text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
 .linkButton {
   margin-top: 0.4rem;
   padding: 0;
@@ -325,4 +232,3 @@
   color: var(--accent);
   cursor: pointer;
 }
-
