@@ -85,29 +85,34 @@ class Asking:
     that asks an aircraft in that direction on most turns than one that does not ask it."""
 
     def __init__(self, times, radars, since_us, until_us):
-        self.radars = radars
+        self.radars, self.times = radars, times
         period = np.array([b.period_s * 1e6 for b in radars])[:, None]
         epoch, offset = np.array([b.epoch_us for b in radars])[:, None], np.array([b.offset_deg for b in radars])[:, None]
         first, last = offset + 360 * (since_us - epoch) / period, offset + 360 * (until_us - epoch) / period
         degrees = np.arange(360)
-        self._passes = np.floor((last - degrees) / 360) - np.floor((first - degrees) / 360)
+        # Turns are bits: the beam's passes over a direction in this time are bits 1 to n. One whose middle is just
+        # outside, bit 0 or n + 1, is a pass too if a cluster came with it.
+        before = np.floor((first - degrees) / 360).astype(int)
+        self._turns = (np.uint64(2) << (np.floor((last - degrees) / 360).astype(int) - before).astype(np.uint64)) - np.uint64(2)
         pointed = offset + 360 * (times - epoch) / period + LATE_DEG
-        self._on = np.zeros((len(radars), 360, len(times)), bool)  # whether a cluster came with the beam there
+        self._on = np.zeros((len(radars), 360, len(times)), np.uint64)  # the turn a cluster came with, if the beam was there
         radar, cluster = np.indices(pointed.shape)
         for d in range(-math.ceil(HALF_DEG), math.ceil(HALF_DEG) + 1):
             degree = np.rint(pointed).astype(int) + d
             near = np.abs(degree - pointed) <= HALF_DEG
-            self._on[radar[near], degree[near] % 360, cluster[near]] = True
+            r, towards = radar[near], degree[near] % 360
+            self._on[r, towards, cluster[near]] = np.uint64(1) << (degree[near] // 360 - before[r, towards]).astype(np.uint64)
         by_chance = np.clip(1 - np.exp(-len(times) / (until_us - since_us) * period[:, 0] * 2 * HALF_DEG / 360), 0.01, 0.95)
         self._hit, self._miss = np.log(HITS / by_chance), np.log((1 - HITS) / (1 - by_chance))
         may = by_chance < HITS
-        self.alone = np.where(may[:, None], self._score(self._on.sum(2), self._passes,
-                                                              self._hit[:, None], self._miss[:, None]), 0.0)
+        hits = np.bitwise_or.reduce(self._on, 2)
+        self.alone = np.where(may[:, None], self._score(hits, self._turns | hits, self._hit[:, None], self._miss[:, None]), 0.0)
 
     @staticmethod
-    def _score(on, passes, hit, miss):
-        hits = np.minimum(on, passes)
-        return np.where(passes > 0, np.log(1 - ASKS + ASKS * np.exp(hits * hit + (passes - hits) * miss)), 0.0)
+    def _score(hits, turns, hit, miss):
+        """hits: the turns a cluster came with, however many came. turns: all that count."""
+        hits, turns = np.bitwise_count(hits).astype(int), np.bitwise_count(turns).astype(int)
+        return np.where(turns > 0, np.log(1 - ASKS + ASKS * np.exp(hits * hit + (turns - hits) * miss)), 0.0)
 
     def together(self, degrees, near):
         """The radars' scores for aircraft in these directions from them, each cluster counted for one radar only: the
@@ -115,20 +120,21 @@ class Asking:
         same clusters somewhere, so counted for each they would make a place of what one radar asked.
 
         degrees, near (is the radar near enough to ask?): per radar and place. None scores more than alone.
+        Also, per place and cluster, which radar has it: its number in radars, or -1.
         """
         rows, places = np.arange(len(self.radars)), np.arange(degrees.shape[1])
         out = np.where(near, self.alone[rows[:, None], degrees], 0.0)
-        free = np.ones((degrees.shape[1], self._on.shape[2]), bool)
+        whose = np.full((degrees.shape[1], self._on.shape[2]), -1, np.int16)
         for radar in np.argsort(-out, 0, kind="stable"):
             fits = out[radar, places] > 0
             if not fits.any():
                 break
             at, r = places[fits], radar[fits]
             towards = degrees[r, at]
-            on, passes = self._on[r, towards], self._passes[r, towards]
-            its = on & free[at]
-            others = np.minimum((on & ~its).sum(1), passes)
-            score = self._score(its.sum(1), passes - others, self._hit[r], self._miss[r])
+            on = self._on[r, towards]
+            its = np.where(whose[at] < 0, on, np.uint64(0))
+            hits, any_ = np.bitwise_or.reduce(its, 1), np.bitwise_or.reduce(on, 1)
+            score = self._score(hits, (self._turns[r, towards] | any_) & ~(any_ & ~hits), self._hit[r], self._miss[r])
             out[r, at] = score
-            free[at] &= ~(its & (score > 0)[:, None])
-        return out
+            whose[at] = np.where((its > 0) & (score > 0)[:, None], r[:, None], whose[at])
+        return out, whose
