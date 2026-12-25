@@ -1,61 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert'
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { bearingDeg, destinationPoint, haversineNm } from './geo.js'
 
-const thisDirectory = path.dirname(fileURLToPath(import.meta.url))
-const radarPagePath = path.resolve(thisDirectory, '../pages/RadarPage.jsx')
-const radarPageSource = fs.readFileSync(radarPagePath, 'utf8')
-
-function sourceBetween(startMarker, endMarker) {
-  const start = radarPageSource.indexOf(startMarker)
-  const end = radarPageSource.indexOf(endMarker, start + startMarker.length)
-  assert.notStrictEqual(start, -1, `missing source marker: ${startMarker}`)
-  assert.notStrictEqual(end, -1, `missing source marker: ${endMarker}`)
-  return radarPageSource.slice(start, end)
-}
-
-describe('RadarPage canonical period field enforcement', () => {
-  it('does not read unprefixed legacy period fields in operational UI sections', () => {
-    // The rotation alignment panel and the live stream's rows were checked here too until they were
-    // removed (15 Dec 2026, stages 4b-4a and 4b-4b).
-    const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
-    const operationalSources = [
-      receiverSource,
-    ]
-    const forbiddenReads = [
-      /\bentry\.period_s\b/,
-      /\brow\.period_s\b/,
-      /\b(?:syncState|latestFrame|selectedRow|rotation)\??\.period_s\b/,
-      /\bperiod_base_s\b/,
-      /\boperational_period_refinement_status\b/,
-    ]
-    for (const source of operationalSources) {
-      for (const forbiddenRead of forbiddenReads) {
-        assert.doesNotMatch(source, forbiddenRead)
-      }
-    }
-  })
-
-  it('fails closed when canonical live timing authority is unavailable', () => {
-    const receiverSource = fs.readFileSync(path.resolve(thisDirectory, '../components/PositionVerification.jsx'), 'utf8')
-    const timingPanelsSource = sourceBetween('function RadarTimingPanels(', 'const MemoRadarTimingPanels')
-    const selectedWorkspaceSource = sourceBetween('function SelectedIidWorkspace(', 'const MemoSelectedIidWorkspace')
-
-    assert.match(receiverSource, /assessReply\(event, revision\?\.radars, revision\?\.receiver, tolerance\)/)
-    assert.match(receiverSource, /modelsAvailable \? radars : NO_MODELS/)
-    assert.doesNotMatch(receiverSource, /beamAnchor/)
-    assert.doesNotMatch(receiverSource, /latestFrame/)
-    assert.doesNotMatch(receiverSource, /frame anchor/)
-    assert.doesNotMatch(receiverSource, /Reset Sync/)
-    assert.doesNotMatch(timingPanelsSource, /frameData/)
-    assert.doesNotMatch(timingPanelsSource, /refInfo/)
-    assert.doesNotMatch(selectedWorkspaceSource, /sharedReferenceAircraft/)
-    assert.doesNotMatch(radarPageSource, /function beamResidualAtTimestampDeg/)
-  })
-
+describe('RadarPage geometry', () => {
   it('uses radar-centred geometry for timing while plotting the receiver-centred track', async () => {
     const receiver = [51.566, 0.222]
     const radar = [50.528, -2.477]

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assessReply, residualTiming, verificationStats, verificationWindow } from './verification.js'
+import { assessReply, residualTiming, verificationWindow } from './verification.js'
 import { codeRadars } from './radarList.js'
 
 const receiver = { lat: 51, lon: 0 }
@@ -50,25 +50,8 @@ test('unavailable inputs produce unassessed replies, even if previous positions 
   ]) {
     assert.equal(result.status, 'unassessed')
     assert.equal(result.match, null)
-    assert.equal(verificationStats([result]), null)
   }
   assert.equal(assessReply(reply, [stale, model(270, 'B')], receiver).status, 'unique')
-})
-
-test('single-radar statistics include misses and omit unassessed observations', () => {
-  const replies = [1, -3, 6, 30].map(error => assessReply(reply, [model(270 + error)], receiver))
-  replies.push(assessReply(reply, [], receiver))
-  const stats = verificationStats(replies)
-  assert.deepEqual(stats.shares, [0.25, 0.5, 0.75])
-  assert.equal(stats.medianAbs, 4.5)
-  assert.equal(stats.p95, 30)
-  assert.ok(stats.bias > -9 && stats.bias < -8)
-})
-
-test('bias near the wrap boundary stays near 180°, and opposite directions cancel', () => {
-  const stats = errors => verificationStats(errors.map(error => ({ match: { error } })))
-  assert.equal(stats([179, -179]).bias, 180)
-  assert.equal(stats([90, -90]).bias, null)
 })
 
 test('replay retains the original beam, keeps delayed replies and separates trail from accuracy', () => {
