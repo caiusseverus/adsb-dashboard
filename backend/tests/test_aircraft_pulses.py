@@ -358,3 +358,53 @@ def test_a_radar_searched_in_vain_says_so():
     sent = np.cumsum(np.random.default_rng(4).uniform(6e3, 9e3, 80_000))
     train = taught(START + sent[np.random.default_rng(5).random(len(sent)) < .05][:1500])
     assert train.none_found and train.cycle_us is None and len(train.latest()) > 1000
+
+
+def test_a_radar_seldom_heard_sorts_out_a_sequence_saved_in_several_copies():
+    """It never has 300 pulses in the ten minutes that are kept."""
+    phases, cycle = np.arange(16) * 6_430.0, 16 * 6_430.0
+    copies = [[p + d, 300] for p in phases for d in (0, 302, 1014, 1265)]
+    train = taught(heard(phases, cycle, 5400, share=.002), PulseTrain(5, SITE, cycle, copies))
+    assert train.trusted() and len(train.record()["slots"]) == 16
+
+
+def test_a_radar_seldom_heard_is_tried_again_and_keeps_its_sequence_meanwhile():
+    """Few other pulses at first, in no order: they tell nothing about the sequence, which holds once it is heard."""
+    phases, cycle = sequence()
+    others = START + np.sort(np.random.default_rng(3).uniform(0, 7200e6, 1500))
+    train = taught(others, PulseTrain(5, SITE, cycle, [[p, 50] for p in phases]))
+    assert not train.trusted() and train.cycle_us == cycle
+    train = taught(heard(phases, cycle, 1500, start=START + 7800e6, share=.003), train)
+    assert train.trusted() and len(train.record()["slots"]) == 64
+
+
+def on_a_loose_beat(seconds, share, spread_us=18, seed=7):
+    """Each pulse up to spread_us early or late about an even beat of 13.7 ms, and never the same again."""
+    rng = np.random.default_rng(seed)
+    sent = np.arange(int(seconds * 1e6 / 13_700)) * 13_700.0
+    sent += rng.integers(-spread_us // 2, spread_us // 2 + 1, len(sent)) * 2.0
+    return START + sent[rng.random(len(sent)) < share]
+
+
+@pytest.mark.parametrize("share", [.003, .01, .05])
+def test_a_sequence_must_prove_itself_before_it_is_used(share):
+    sequences = PulseSequences(RX_XYZ)
+    sequences.load([{"radar_id": 1, "code": 5, "lat": SITE[0], "lon": SITE[1], "cycle_us": 31 * 13_700.0,
+                     "slots": [[k * 13_700.0, 50] for k in range(31)]}])
+    in_step, times = 0, on_a_loose_beat(10_800, share)
+    for us in times:
+        sequences.learn([(i, 5, SITE, float(us)) for i in (1, 2)])         # one saved before this was asked, and one new
+        in_step += sequences.train(2).trusted()
+    assert in_step == 0 and not sequences.train(1).trusted()
+    if share > .003:                                                       # fewer do not tell that the saved one is wrong
+        assert sequences.records() == [] and sequences.without() == [1, 2]
+
+
+def test_a_radar_listed_far_off_proves_its_sequence_by_pulses_close_together():
+    """Each aircraft then moves its pulses its own way, by some µs: all those of one burst alike."""
+    phases, cycle = sequence()
+    times = heard(phases, cycle, 1200, share=.3)
+    burst = np.floor((times - START) / 60e3).astype(int)
+    times = times[burst % 10 == 0] + np.random.default_rng(8).uniform(-14, 14, burst.max() + 1)[burst[burst % 10 == 0]]
+    train = taught(np.sort(times))
+    assert np.median(train._missed) > 5 and train.proven
