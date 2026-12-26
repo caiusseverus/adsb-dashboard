@@ -7,6 +7,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import asyncio
 import json
 import time
+import warnings
 import math
 import traceback
 import sys
@@ -113,6 +114,8 @@ if not config.DEBUG_LOG:
     # The web server's own lines for each request and each page that connects.
     for _name in ("uvicorn.access", "uvicorn.error"):
         logging.getLogger(_name).setLevel(logging.WARNING)
+    # Uvicorn's own use of websockets, which nothing here can change: two lines for each page that connects.
+    warnings.filterwarnings("ignore", "remove second argument of ws_handler", DeprecationWarning)
 if config.RADAR_CORE_DEBUG_LOG:
     logging.getLogger("radar_core").setLevel(logging.DEBUG)
 

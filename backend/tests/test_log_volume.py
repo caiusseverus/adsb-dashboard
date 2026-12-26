@@ -32,9 +32,9 @@ asyncio.run(run())
 
 @pytest.mark.parametrize("debug", [False, True])
 def test_requests_are_logged_only_with_debug_log(tmp_path, debug):
-    env = {**os.environ, "DEBUG_LOG": str(debug).lower(), "DEBUG_TOOLS": "false", "DB_PATH": str(tmp_path / "test.db")}
+    env = {**os.environ, "DEBUG_LOG": str(debug).lower(), "PYTHONWARNINGS": "always::DeprecationWarning", "DEBUG_TOOLS": "false", "DB_PATH": str(tmp_path / "test.db")}
     done = subprocess.run([sys.executable, "-c", SCRIPT], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     log = done.stdout + done.stderr
-    for line in ("http_start", '"GET /api/radar/pins-of-nothing', "WebSocket client connected", "connection open"):
+    for line in ("http_start", '"GET /api/radar/pins-of-nothing', "WebSocket client connected", "connection open", "ws_handler"):
         assert (line in log) == debug, log
