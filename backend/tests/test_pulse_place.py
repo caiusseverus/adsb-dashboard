@@ -124,6 +124,26 @@ def test_few_aircraft_will_do_if_they_tell_enough():
     assert answer["blocks"] == 4 and off_km(SITE, (answer["lat"], answer["lon"])) < answer["error_km"]
 
 
+def test_a_half_that_tells_nothing_does_not_agree():
+    """With only even addresses the odd half has no equations, and so puts the radar where the whole does."""
+    blocks = []
+    for s in range(4):
+        heard = replies(aircraft=25, seed=s)
+        heard[:, 2] *= 2
+        blocks.append(block(seed=s, heard=heard, aircraft=25))
+    assert not blocks[0]["equations"][2].any()
+    assert places(blocks)[0][1]["refused"] == "too_little"
+
+
+def test_the_limits_of_a_block_are_where_they_were_set(four):
+    b = four[0]
+    at = lambda km: {**b, "left_us": b["left_us"] * km / pulse_place._weak_km(b)}
+    assert pulse_place._tells(at(0.149)) and not pulse_place._tells(at(0.151))
+    apart_km = lambda km: next(c for d in np.arange(0, 1, 0.001) if pulse_place._halves_km((c := halves_apart(b, d))["equations"]) >= km)
+    assert pulse_place._tells(apart_km(0.397)) and not pulse_place._tells(apart_km(0.402))
+    assert pulse_place._tells({**b, "aircraft": 20, "directions_deg": 40, "in_step": 0.9})
+
+
 def halves_apart(b, km):
     """The odd aircraft put the radar km further east than they did."""
     equations = b["equations"].copy()
@@ -221,6 +241,8 @@ def test_a_radar_listed_elsewhere_is_placed_from_there(east_km, before_s):
     saved = []
     blocks.take(saved.extend)
     assert saved and all(off_km(SITE, (b["lat"], b["lon"])) < 0.05 for b in saved)
+    # Each is counted from where the radar was listed as it began, not from where the sequence was learnt.
+    assert saved[0]["from_listed_km"] == pytest.approx(abs(east_km) if before_s else 0, abs=0.05)
 
 
 def test_a_sequence_refused_before_its_block_is_solved_does_no_harm():
