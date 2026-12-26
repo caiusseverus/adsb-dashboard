@@ -8,7 +8,7 @@ import pytest
 
 from radar import aircraft_pulses, pulse_record
 from radar.aircraft_pulses import PulseSequences, PulseTrain, find_cycle
-from radar.aircraft_ranging import C_KM_PER_US, ecef
+from radar.aircraft_ranging import C_KM_PER_US, USUAL_HEIGHT_KM, ecef, slowed
 
 RX, SITE = (51.5, 0.2), (52.4, 0.6)
 RX_XYZ, SITE_XYZ = ecef(*RX, 0.05), ecef(*SITE, 0.05)
@@ -332,3 +332,40 @@ def test_a_whole_saved_sequence_is_checked_once_and_kept(monkeypatch):
     phases, cycle = on_a_beat()
     train = taught(heard(phases, cycle, 900), PulseTrain(5, SITE, cycle, [[p, 50] for p in phases]))
     assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=1) and len(asked) == 1
+
+
+def test_a_sequence_from_before_the_radar_moved_tells_nothing():
+    sequences, phases, cycle, times = known_sequences()
+    event = burst(phases, cycle, times, 321.0)
+    now = beam(event["first_us"])
+    for change in ({"code": 6}, {"lat": SITE[0] + 0.02}):
+        assert sequences.path_lengths(event, 1, [SimpleNamespace(**{**vars(now), **change})], set()) == []
+
+
+def test_the_limits_of_a_path_allow_for_the_air():
+    sequences, phases, cycle, times = known_sequences()
+    straight = math.dist(SITE_XYZ, RX_XYZ)
+    for km, found in ((straight - 0.15, 0), (straight + 0.15, 1), (899.8, 1), (900.2, 0)):
+        event = burst(phases, cycle, times, km * slowed(USUAL_HEIGHT_KM))
+        event["gaps_us"] = []
+        assert len(sequences.path_lengths(event, 1, [beam(event["first_us"])], set())) == found, km
+
+
+def test_a_changed_pulse_replaces_the_old_one():
+    phases, cycle = sequence()
+    train = PulseTrain(5, SITE)
+    taught(heard(phases, cycle, 700), train)
+    moved = np.where(np.arange(len(phases)) % 4 == 0, phases + 400, phases)
+    start = START + math.ceil(700e6 / cycle) * cycle
+    for minutes, places in ((8, 80), (22, 64)):
+        taught(heard(moved, cycle, minutes * 60, start=start), train)
+        start += math.ceil(minutes * 60e6 / cycle) * cycle
+        assert train.trusted() and len(train.record()["slots"]) == places
+
+
+def test_a_stray_beside_a_pulse_goes_but_two_as_common_stay():
+    train = PulseTrain(5, SITE, 1e6, [(100.0, 2000), (300.0, 2), (40e3, 900), (40.4e3, 800), (999_900.0, 3), (80e3, 2)])
+    train._drop_rivals()
+    assert [s[0] for s in train._slots] == [100.0, 40e3, 40.4e3, 80e3]
+    train._drop_rivals()                     # not seen since: neither is the better one
+    assert len(train._slots) == 4

@@ -209,3 +209,10 @@ def test_endpoint(monkeypatch):
     with pytest.raises(HTTPException) as failed:
         asyncio.run(radar_api.get_track_pulses(9))
     assert failed.value.status_code == 404
+
+
+def test_a_known_table_with_many_pulses_missing_is_not_complete():
+    table = pp.KNOWN[0]
+    every_tenth, whole = (pp.describe([row(1, table, 10e3, missing=m)], 1) for m in (range(5, 128, 10), ()))
+    assert (whole["state"], whole["pulses"]) == ("complete", 128)
+    assert (every_tenth["state"], every_tenth["pulses"]) == ("learning", 128)

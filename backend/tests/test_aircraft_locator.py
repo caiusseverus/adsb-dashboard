@@ -719,3 +719,16 @@ def test_a_place_from_before_a_restart_is_not_kept(locator, monkeypatch):
     monkeypatch.setattr(aircraft_locator, "solve", restarted)
     locator.cycle()
     assert locator.aircraft() == [] and locator.core.followed() == [] and locator.checks() == []
+
+
+def test_a_code_without_radars_any_more_says_nothing(locator, monkeypatch):
+    asked = []
+    monkeypatch.setattr(aircraft_locator, "solve", lambda b, p, radars, rx, height, hints=(): asked.append((b, p, hints)) or Fix("none"))
+    core = locator.core
+    for reason in ("waiting", "unlisted"):
+        for event in core._bursts[HIDDEN]:
+            event.update(reason=reason, usable=False)
+        core._paths.clear()
+        core.locate(HIDDEN, HEIGHT)
+    (_, paths, hints), after = asked
+    assert paths and hints and after == ([], [], [])

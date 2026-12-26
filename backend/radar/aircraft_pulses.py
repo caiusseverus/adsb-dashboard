@@ -63,6 +63,10 @@ ALIKE_US, ALIKE_LEAST = 5.0, 20
 CLOSE_US = 50e3
 LOST = 0.4                               # share of its best score below which it has lost the clock
 
+# No radar sends two pulses this close, so of two such places in a sequence one is a stray, or from before the radar
+# changed that pulse. A reply then fits both, and tells no distance: the one hardly seen any more goes.
+PULSES_APART_US = 1000.0
+RIVALS_US, RIVAL_SEEN, RIVAL_TIMES = 600e6, 10, 10
 SEEN = 2                                 # a place in the sequence counts once this many replies showed it
 ONCE_KEPT_US, SLOTS = 3600e6, 4000
 MOVED_KM = 0.3                           # a radar put elsewhere by more than this starts again
@@ -156,6 +160,10 @@ class PulseTrain:
         self.stop_clock()
         self._merge()
 
+    def of(self, code: int, site: tuple[float, float]) -> bool:
+        """Whether it was learnt from the radar where it is listed now."""
+        return self.code == code and math.dist(ecef(*self.site, 0), ecef(*site, 0)) <= MOVED_KM
+
     def stop_clock(self) -> None:
         """The receiver's clock began again: only the sequence still holds."""
         self.learnt += 1
@@ -163,6 +171,8 @@ class PulseTrain:
         self._unlock()
         self.slow_next = False               # no beat was found: the slower search is due
         self._next_us = self._merge_us = -math.inf
+        self._rivals_us = -math.inf          # when to compare places too close together next,
+        self._counted: list[tuple[list, int]] = []  # and how often each was seen before
         self._check_us = -math.inf           # when to see next whether the cycle is a part of the true one
 
     def _unlock(self) -> None:
@@ -206,6 +216,9 @@ class PulseTrain:
                 if self._false():
                     self._refuse(newest + SEARCH_LATEST_US)
                     return True
+                if newest >= self._rivals_us:
+                    self._rivals_us = newest + RIVALS_US
+                    self._drop_rivals()
                 self._merge()
                 if newest >= self._check_us and len(self._pulses) >= HOPELESS_PULSES:
                     self._check_us = newest + KEPT_US if self._lengthen() is None else math.inf
@@ -245,6 +258,22 @@ class PulseTrain:
             before = self.cycle_us
             self._slots, self.cycle_us = merge_copies(self._slots, self.cycle_us)
             self.learnt += self.cycle_us != before
+
+    def _drop_rivals(self) -> None:
+        """Of places closer together than two pulses can be, keep those seen since the last time."""
+        before, slots, n = {id(slot): seen for slot, seen in self._counted}, self._slots, len(self._slots)
+        lately = [slot[1] - before.get(id(slot), 0) for slot in slots]
+        beaten = set()
+        for i in range(n):
+            for k in range(1, n):
+                j = (i + k) % n
+                if (slots[j][0] - slots[i][0]) % self.cycle_us >= PULSES_APART_US:
+                    break
+                less, more = sorted((i, j), key=lately.__getitem__)
+                if lately[more] >= max(RIVAL_SEEN, RIVAL_TIMES * lately[less]):
+                    beaten.add(less)
+        self._slots = [slot for i, slot in enumerate(slots) if i not in beaten]
+        self._counted = [(slot, slot[1]) for slot in self._slots]
 
     def _lengthen(self) -> float | None:
         """The cycle may be a part of the true one, its halves nearly alike: then its pulses are learnt again.
@@ -473,7 +502,7 @@ class PulseSequences:
         """(radar id, code, site, when it left) of each pulse answered by an aircraft whose place is known, in order."""
         for radar_id, code, site, us in pulses:
             train = self._trains.get(radar_id)
-            if train is None or train.code != code or math.dist(ecef(*train.site, 0), ecef(*site, 0)) > MOVED_KM:
+            if train is None or not train.of(code, site):
                 train = self._trains[radar_id] = PulseTrain(code, site)
             train.add(us)
         # The slow part, for a few radars a time: it shares the interpreter with the decoder. Those with a sequence come
@@ -502,10 +531,10 @@ class PulseSequences:
         for gap in (0.0, *event.get("gaps_us", ())):
             us += gap
             beam = beam_at(reports, us) if us not in measured else None
-            if beam is None:
-                continue
+            if beam is None or not train.of(beam.code, (beam.lat, beam.lon)):
+                continue                     # its sequence can be from before it changed place or code
             least = math.dist(ecef(beam.lat, beam.lon, 0.05), self._receiver_xyz)
-            left = train.expected(us - MAX_PATH_KM / C_KM_PER_US, us - least / C_KM_PER_US, us)
+            left = train.expected(us - MAX_PATH_KM / speed, us - least / speed, us)
             if len(left) == 1:
                 out.append(Path(us, radar_id, (us - left[0]) * speed, beam.azimuth(us), 1))
         return out

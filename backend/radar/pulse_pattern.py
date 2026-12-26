@@ -124,7 +124,18 @@ def _number(slots: np.ndarray, cycle: float) -> tuple[int, np.ndarray, np.ndarra
     times = slots[:, 0]
     waits = _waits(times, cycle)
     if waits.max() <= min(_usual(waits), LONGEST_WAIT_US):
+        # With many pulses missing the long waits look usual too. Only a table known before tells that apart.
+        if waits.max() > MISSED * np.median(waits) and (found := _on_beat(slots, cycle)) and found[0] > len(times):
+            sequence = _shifted(0, cycle, *found)
+            if any(_known(part) for part in (sequence.whole, *sequence.halves)):
+                return found
         return len(times), times, np.arange(len(times))
+    return _on_beat(slots, cycle)
+
+
+def _on_beat(slots: np.ndarray, cycle: float) -> tuple[int, np.ndarray, np.ndarray] | None:
+    """The same, for pulses that keep near an even beat, some of them missing."""
+    times = slots[:, 0]
     most = int(cycle / LEAST_WAIT_US)
     if most <= len(times):
         return None
@@ -142,17 +153,19 @@ def _number(slots: np.ndarray, cycle: float) -> tuple[int, np.ndarray, np.ndarra
     return (n, times[order][first], number) if len(number) >= (1 - STRAYS) * len(times) else None
 
 
+def _shifted(radar_id: int, cycle: float, n: int, times: np.ndarray, number: np.ndarray) -> _Sequence:
+    wait = cycle / n
+    whole = np.full(n, np.nan)
+    whole[number] = times - number * wait
+    return _Sequence(radar_id, n, wait, whole)
+
+
 def _sequence(row: dict) -> _Sequence | None:
     merged, cycle = merge_copies(row["slots"], row["cycle_us"])      # first: a pulse is seen often in all copies together
     slots = _places({**row, "slots": merged, "cycle_us": cycle})
     if slots is None or (numbered := _number(slots, cycle)) is None:
         return None
-    n, times, number = numbered
-    wait = cycle / n
-    shift = times - number * wait
-    whole = np.full(n, np.nan)
-    whole[number] = shift
-    return _Sequence(row["radar_id"], n, wait, whole)
+    return _shifted(row["radar_id"], cycle, *numbered)
 
 
 @dataclass

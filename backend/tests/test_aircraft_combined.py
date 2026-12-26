@@ -8,7 +8,7 @@ from radar import aircraft_combined
 from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, Asking, ReplyClusters, one_per_radar
 from radar.aircraft_combined import CLEAR_LEAD, LEAD, CombinedFit
 from radar.aircraft_ranging import Path, azimuth, ecef
-from radar.aircraft_solver import KM_PER_DEG, Bearing, Earlier, Hint, Radar
+from radar.aircraft_solver import KM_PER_DEG, Bearing, Earlier, Hint, Radar, solve
 from radar.localise_observations import Beam
 
 RX = (51.5, 0.2)
@@ -127,7 +127,7 @@ def test_a_small_lead_needs_an_earlier_place_that_agrees(monkeypatch):
     assert km(clusters.place(1, UNTIL + 31e6, {i: [Beam(UNTIL + 31e6, *(getattr(b, f) for f in b.__slots__[1:]))]
                                              for i, (b,) in beams().items()}, HEIGHT), PLACE) < 1
     clusters.fit._tried[1].clear()
-    clusters.fit._tried[1].append((START + 15e6, (300.0, 0.0)))
+    clusters.fit._tried[1].append((START + 15e6, (300.0, 0.0), START + 29e6))
     assert clusters.place(1, UNTIL + 31e6, beams(), HEIGHT) is None  # the earlier one was somewhere else
 
 
@@ -345,3 +345,74 @@ def test_an_unknown_height_leaves_room_in_the_distances():
     few = {"bearings": [bearing(i, 4 * i) for i in range(1, 5)], "paths": [path(1, 6, height=10.0), path(2, 9, height=10.0)]}
     fix = combined(**few, height=None)
     assert km(fix, PLACE) < fix.error_km
+
+
+def test_a_hint_that_points_elsewhere_makes_replies_no_surer():
+    def place(asking, *hints):
+        clusters = heard(passes(PLACE, asking=asking))
+        return clusters.place(1, UNTIL, {i: b for i, b in beams().items() if i in asking}, HEIGHT, (), (), sites, hints)
+    sites = {i: Radar(*at, seconds) for i, (at, seconds) in enumerate(RADARS, 1)}
+    astray = Hint(START + 12e6, ((1, float(azimuth(*RADARS[0][0], *PLACE)) + 90),))
+    for two in ({1, 2}, {2, 3}, {3, 4}, {1, 5}, {4, 6}):
+        assert place(two) is None and place(two, astray) is None
+    alone, with_it = place({2, 3, 4, 5}), place({2, 3, 4, 5}, astray)
+    assert with_it.error_km == pytest.approx(alone.error_km) and with_it.basis == alone.basis == "clusters"
+
+
+def test_what_agrees_is_judged_where_the_fit_ended():
+    rng, fit = np.random.default_rng(5), CombinedFit(RX)
+    sites = {i: Radar(*fit._latlon(x, y)) for i, (x, y) in enumerate([(90, 50), (30, -60), (-90, 40), (40, 60)])}
+    found = 0
+    for key in range(120):
+        bearings, paths = [], []
+        for i, r in sites.items():
+            s = rng.uniform(0, 30)
+            at = fit._latlon(60 + .18 * s, 45 - .1 * s)
+            deg = float(azimuth(r.lat, r.lon, *at)) + rng.normal() * 2
+            if i:
+                bearings.append(Bearing(s * 1e6, i, deg))
+            else:
+                xyz = ecef(*at, 8)
+                km_ = math.dist(xyz, ecef(*RX, .05)) + math.dist(xyz, ecef(r.lat, r.lon, .05)) + rng.normal() * 3
+                paths.append(Path(s * 1e6, i, km_, deg, 1))
+        if (fix := fit.place(key, 30e6, 8, np.array([]), [], bearings, paths, sites)) is None:
+            continue
+        found += 1
+        x, y = fit._xy(fix.lat, fix.lon)
+        for e in (e for e in fix.evidence if e["kind"] == "bearing"):
+            s, r = (e["us"] - 30e6) / 1e9, sites[e["radar_id"]]
+            off = e["value"] - float(azimuth(r.lat, r.lon, *fit._latlon(x + s * fix.east_m_s, y + s * fix.north_m_s)))
+            assert (off + 180) % 360 - 180 == pytest.approx(e["miss"], abs=0.02)
+    assert found > 20
+
+
+def test_the_same_bursts_do_not_confirm_their_own_place():
+    fit = CombinedFit(RX)
+    at = fit._latlon(30, 30)
+    sites = {i: Radar(*fit._latlon(30 + 40 * x, 30 + 40 * y)) for i, (x, y) in enumerate([(0, -1), (-1, 0), (0, 1), (1, 0)])}
+
+    def place(until, *since):
+        hints = [Hint(us + i * 1e5, ((i, float(azimuth(r.lat, r.lon, *at))),)) for us in since for i, r in sites.items()]
+        return fit.place(1, until, 8, np.array([]), [], radars=sites, hints=hints)
+    assert place(30e6, 29.6e6) is None and place(59.5e6, 29.6e6) is None
+    assert km(place(75e6, 74e6), at) < 5     # new ones that agree do
+
+
+def test_measurements_of_a_radar_without_a_beam_are_left_out():
+    sites = {i: Radar(i / 10, 1, 5.0) for i in range(1, 6)}
+    hints = [Hint(i * 1e6, ((i, 90.0),)) for i in sites]
+    gone = [Bearing(6e6, 9, 15.0)], [Path(6e6, 9, 300.0, 15.0, 1)]
+    assert solve(*gone, sites, (0.0, 0.0), hints=hints) == solve([], [], sites, (0.0, 0.0), hints=hints)
+
+
+def test_a_place_across_the_date_line():
+    def turned(lon):
+        return (lon + 179.5 - PLACE[1] + 180) % 360 - 180          # the aircraft at 179.5 or, below, at -179.9
+    for more in (0.0, 0.6):
+        def place(at):
+            return at[0], turned(at[1] + more)
+        there = [(place(at), seconds) for at, seconds in RADARS]
+        clusters = heard(passes(place(PLACE), radars=there))
+        clusters.fit = CombinedFit(place(RX))
+        fix = clusters.place(1, UNTIL, beams(there), HEIGHT)
+        assert km(fix, place(PLACE)) < 1 and -180 <= fix.lon < 180

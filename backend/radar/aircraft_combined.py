@@ -38,7 +38,7 @@ PATHS_KM = 600.0          # path lengths found by chance spread over this much
 # shares nothing with it. Where the usual fit has a rough one: by BETTER_LEAD, and state less error.
 CLEAR_LEAD, LEAD, BETTER_LEAD = 8.0, 4.0, 6.0
 RIVAL_KM = 20.0
-APART_US, RECENT_US = 29e6, 125e6
+RECENT_US = 125e6
 NEAR_KM, NEAR_KM_S = 6.0, 0.2
 MOST_MOVED_KM = 12.0      # a fit that ends further than this from its cell found something else
 LEAST_PATHS = 0.5         # the share of path lengths that must agree
@@ -66,7 +66,7 @@ class CombinedFit:
         self._receiver_xyz = ecef(*receiver, 0.05)
         self._per_lon = KM_PER_DEG * math.cos(math.radians(receiver[0]))
         self._lock = threading.Lock()
-        self._tried: dict[tuple, deque[tuple]] = {}   # per aircraft: (time, place) of tries with some lead
+        self._tried: dict[tuple, deque[tuple]] = {}   # per aircraft: tries with some lead: (time, place, last measured)
         steps = np.arange(-MAP_KM, MAP_KM + 1, CELL_KM)
         x, y = np.meshgrid(steps, steps)
         far = np.hypot(x, y)
@@ -133,20 +133,21 @@ class CombinedFit:
             return None
         if over is not None:
             return fix if lead >= BETTER_LEAD and fix.error_km < over else None
+        last = max((*(m.us for m in (*bearings, *paths, *hints)), *times[-1:]))
         with self._lock:
             tried = book.setdefault(key, deque())
             agrees = any(math.dist(here, there) < NEAR_KM + NEAR_KM_S * (middle - us) / 1e6
-                         for us, there in tried if APART_US < middle - us < RECENT_US)
-            tried.append((middle, here))
+                         for us, there, latest in tried if latest < since_us and middle - us < RECENT_US)
+            tried.append((middle, here, last))
         return fix if lead >= CLEAR_LEAD or agrees else None
 
     # -- the map
 
     def _latlon(self, x, y):
-        return self._receiver[0] + y / KM_PER_DEG, self._receiver[1] + x / self._per_lon
+        return self._receiver[0] + y / KM_PER_DEG, wrap(self._receiver[1] + x / self._per_lon)
 
     def _xy(self, lat, lon):
-        return (lon - self._receiver[1]) * self._per_lon, (lat - self._receiver[0]) * KM_PER_DEG
+        return wrap(lon - self._receiver[1]) * self._per_lon, (lat - self._receiver[0]) * KM_PER_DEG
 
     def _site(self, radar) -> tuple[np.ndarray, np.ndarray]:
         key = radar.lat, radar.lon
@@ -301,7 +302,7 @@ class CombinedFit:
                 if track.confirmed:
                     return None, None
                 before = None
-        for step in range(STEPS):
+        for step in range(STEPS + 1):    # the last only says how well all agrees where it ended
             design, misses = [], []
             if rows:
                 east, north = state[0] + state[2] * s, state[1] + state[3] * s
@@ -326,13 +327,16 @@ class CombinedFit:
             known = hold @ ((before if before is not None else np.array([*state[:2], 0.0, 0.0])) - state)
             weight = (1 + known @ known / (2 * TRACK_MISS) ** 2) ** -0.5 if before is not None else 1.0
             jacobian = np.vstack([*design, hold * weight])
+            if step == STEPS:
+                break
             state += np.clip(np.linalg.lstsq(jacobian, np.concatenate([*misses, known * weight]), rcond=None)[0],
                              [-8, -8, -0.3, -0.3], [8, 8, 0.3, 0.3])
             state[2:] = np.clip(state[2:], -FASTEST_KM_S, FASTEST_KM_S)
         agree = np.abs(off) / may < PATH_MISS if paths else np.empty(0, bool)
         if math.dist(state[:2], (x, y)) > MOST_MOVED_KM or (paths and agree.mean() < LEAST_PATHS):
             return None, None
-        alone = not (bearings or paths or hints or before is not None)
+        # Only what is used counts: a hint that points elsewhere makes two radars' replies no surer.
+        alone = before is None and not paths and not (rows and (near & (kind != _REPLIES)).any())
         on = np.eye(4)
         on[0, 2] = on[1, 3] = WINDOW_US / 2e6
         try:

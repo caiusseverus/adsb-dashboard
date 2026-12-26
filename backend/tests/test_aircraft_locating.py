@@ -308,9 +308,9 @@ def test_logs_keep_order_and_forget():
     replies.add(dict(icao=1, code=7, first_us=10.0, gaps_us=[5000.0]))
     replies.add(dict(icao=2, code=7, first_us=20.0, gaps_us=[]))
     replies.add(dict(icao=3, code=7, gaps_us=[]))
-    assert [i for _, i in replies.near(7, 15.0)] == [1, 2] and replies.near(8, 15.0) == []
+    assert [i for _, i, _ in replies.near(7, 15.0)] == [1, 2] and replies.near(8, 15.0) == []
     replies.prune(100.0)
-    assert [i for _, i in replies.near(7, 5000.0)] == [1]
+    assert [i for _, i, _ in replies.near(7, 5000.0)] == [1]
 
 
 def test_beam_report_in_force():
@@ -332,3 +332,14 @@ def test_a_reply_just_past_the_last_beam_report_has_no_path():
     for us, n in ((end - 5, 1), (end + 40, 0)):
         event = {"code": 7, "icao": 1, "first_us": us}
         assert len(path_lengths(event, replies, beams, positions, RX_XYZ, HEIGHT)) == n
+
+
+def test_a_burst_known_to_answer_one_radar_is_not_measured_from_another():
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    beams = {i: [beam(i, 1e6, bearing(RADARS[i], *PARTNER[1:]) + (0 if i == 2 else 90))] for i in (1, 2)}
+    (path,) = ranging(beams, events, [PARTNER])(events[1])
+    assert path.radar_id == 2, "nothing says which radar was answered, and only 2 points there"
+    mine, theirs = (dict(usable=True, radar_id=i) for i in (1, 2))
+    assert ranging(beams, events, [PARTNER])({**events[1], **mine}) == []
+    assert len(ranging(beams, events, [PARTNER])({**events[1], **theirs})) == 1
+    assert ranging(beams, [{**events[0], **mine}, events[1]], [PARTNER])(events[1]) == []

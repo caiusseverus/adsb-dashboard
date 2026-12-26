@@ -234,6 +234,7 @@ def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float 
     Hints are first left out. Then those that agree with the place join the fit; with no place, the hints
     that agree best with each other and the rest propose one.
     """
+    bearings, paths = ([m for m in kind if m.radar_id in radars] for kind in (bearings, paths))
     fix = _solve(bearings, paths, radars, receiver, height_km)
     if fix.grade == "good":
         return fix
