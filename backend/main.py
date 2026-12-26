@@ -176,6 +176,7 @@ if config.RADAR_CORE_ENABLED:
         env_debug_flag=(config.DEBUG_LOG or config.RADAR_CORE_DEBUG_LOG),
         observation_socket=config.localise_socket(),
         debug_tools=config.DEBUG_TOOLS,
+        client_connected=lambda: _radar_core_client is not None and _radar_core_client.is_connected(),
     )
     def _on_burst_fired(event: dict) -> None:
         # Each radar's misses. Until 15 Dec 2026 the burst also went to the code-level sync.

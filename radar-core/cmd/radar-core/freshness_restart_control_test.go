@@ -130,6 +130,7 @@ func runFreshnessArm(t *testing.T, in *controlInput, expiry, restartAt int) cont
 	}
 	r := controlResult{firstUsableS: -1, recoveryS: -1}
 	stop := func() {
+		e.expireIdleBurstsAt(clock.Now().Add(burstExpiryIdleGrace)) // what has gone quiet but still waits
 		n, p, old := collectControlBursts(t, e, wire, expiry)
 		r.olderThan15 += old
 		r.bursts += n

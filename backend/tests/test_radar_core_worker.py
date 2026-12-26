@@ -238,6 +238,40 @@ def test_a_worker_that_will_not_start_is_retried_ever_more_slowly(tmp_path):
     assert "not found" in stats["last_error"]
 
 
+def test_restarts_go_on_after_days_of_failures(tmp_path):
+    clock = _Clock()
+    worker = RadarCoreWorker(binary_path=str(tmp_path / "no-such"), socket_path=str(tmp_path / "s.sock"), managed=True, clock=clock)
+    worker._failures = 5000
+    worker.supervise_once()
+    clock.now = 300.0
+    assert worker.supervise_once() is True
+    assert worker.stats()["next_restart_in_s"] == 300.0
+
+
+def test_a_worker_found_running_counts_as_running_while_it_answers(tmp_path, monkeypatch):
+    import radar_core.worker as module
+    probes = []
+    monkeypatch.setattr(module, "_socket_is_listening", lambda path: probes.append(path) or True)
+    clock, connected = _Clock(), [True]
+    worker = RadarCoreWorker(binary_path=str(tmp_path / "no-such"), socket_path=str(tmp_path / "s.sock"), managed=True,
+                             clock=clock, client_connected=lambda: connected[0])
+    try:
+        assert worker.start() is True
+        for clock.now in range(1, 20):
+            assert worker.supervise_once() is False
+        assert worker.stats()["restarts"] == 0 and worker.stats()["socket_ready"] is True
+        assert len(probes) == 1, "no more probes while the client is connected"
+    finally:
+        worker._socket_ready_stop.set()
+        worker._socket_ready_thread.join(5)
+    worker._socket_ready_cache = False  # it went away
+    monkeypatch.setattr(module, "_socket_is_listening", lambda path: False)
+    clock.now = 100.0
+    assert worker.supervise_once() is False
+    clock.now = 105.0
+    assert worker.supervise_once() is True
+
+
 def test_an_external_worker_is_not_restarted(tmp_path):
     worker = RadarCoreWorker(binary_path="unused", socket_path=str(tmp_path / "s.sock"), managed=False, startup_timeout_s=0.2)
     assert worker.supervise_once() is False
@@ -267,3 +301,48 @@ def test_the_page_is_told_why_radar_is_off(monkeypatch):
     assert "panic" in main._radar_availability(True, None, crashed)["unavailable_reason"]
     assert main._radar_availability(True, None, {})["unavailable_reason"] == "the radar service is not running"
     assert main._radar_availability(False, None, {})["unavailable_reason"] == "turned off in the server settings"
+
+
+def test_stopping_during_a_restart_leaves_no_worker_behind(tmp_path, monkeypatch):
+    import threading
+
+    import radar_core.worker as module
+    binary = tmp_path / "worker"
+    binary.write_text("")
+    binary.chmod(0o755)
+    clock = _Clock(10.0)
+    worker = RadarCoreWorker(binary_path=str(binary), socket_path=str(tmp_path / "s.sock"), managed=True, clock=clock)
+    worker._retry_at = 9.0
+    monkeypatch.setattr(module, "_socket_is_listening", lambda path: False)
+    monkeypatch.setattr(worker, "_start_socket_ready_prober", lambda: None)
+    launching, stopped, ended = threading.Event(), threading.Event(), []
+
+    class _Child:
+        pid = None
+        stdout = stderr = None
+
+        def poll(self):
+            return 0 if ended else None
+
+        def terminate(self):
+            ended.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    def _launch(*args, **kwargs):
+        launching.set()
+        stopped.wait(5)
+        return _Child()
+
+    monkeypatch.setattr(module.subprocess, "Popen", _launch)
+    worker.start_supervisor(interval_s=0.01)
+    assert launching.wait(5)
+    stopper = threading.Thread(target=worker.stop)
+    stopper.start()
+    while not worker._stopping:
+        time.sleep(0.005)
+    stopped.set()
+    stopper.join(5)
+    assert not stopper.is_alive() and ended
+    assert worker.stats()["running"] is False

@@ -977,11 +977,11 @@ func TestIdleBurstExpiryRunsDownstreamExactlyOnce(t *testing.T) {
 		t.Fatalf("active before expiry=%v", builder)
 	}
 	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
-	e.expireIdleBurstsAt(received.Add(gap))
+	e.expireIdleBurstsAt(received.Add(burstExpiryIdleGrace + gap))
 	if builder.ActiveICAOs() != 1 {
 		t.Fatal("burst fired at exact strict-gap boundary")
 	}
-	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
+	e.expireIdleBurstsAt(received.Add(burstExpiryIdleGrace + gap + time.Microsecond))
 	if builder.ActiveICAOs() != 0 {
 		t.Fatalf("active after expiry=%d want 0", builder.ActiveICAOs())
 	}
@@ -990,7 +990,7 @@ func TestIdleBurstExpiryRunsDownstreamExactlyOnce(t *testing.T) {
 		t.Fatalf("bursts fired=%d want 1", got)
 	}
 
-	e.expireIdleBurstsAt(received.Add(2 * gap))
+	e.expireIdleBurstsAt(received.Add(burstExpiryIdleGrace + 2*gap))
 	if got := e.burstsFired.Load(); got != 1 {
 		t.Fatalf("duplicate idle expiry increased fired count to %d", got)
 	}
@@ -1010,7 +1010,7 @@ func TestIdleExpiryThenEventClosesOldBurstWithoutLosingNewReply(t *testing.T) {
 	e.burstMu.Unlock()
 
 	gap := time.Duration(rcconfig.Get().BurstGapUS) * time.Microsecond
-	e.expireIdleBurstsAt(received.Add(gap + time.Microsecond))
+	e.expireIdleBurstsAt(received.Add(burstExpiryIdleGrace + gap + time.Microsecond))
 	second := *first
 	second.ArrivalUS = rcconfig.Get().BurstGapUS + 1
 	e.burstMu.Lock()
@@ -1022,6 +1022,31 @@ func TestIdleExpiryThenEventClosesOldBurstWithoutLosingNewReply(t *testing.T) {
 	}
 	if got := e.builders[11].ActiveICAOs(); got != 1 {
 		t.Fatalf("new active replies=%d want 1", got)
+	}
+}
+
+func TestADeliveryPauseDoesNotSplitABurst(t *testing.T) {
+	e := newEngine()
+	defer e.writer.Close()
+	at := time.Unix(1_000, 0)
+	reply := func(us float64, icao uint32, iid uint8) {
+		e.burstMu.Lock()
+		defer e.burstMu.Unlock()
+		e.onRadarEventLocked(&protocol.RadarEvent{MsgType: protocol.MsgRadarEvent, IID: iid, ICAO: icao, ArrivalUS: us}, at)
+	}
+	reply(1_000_000, 0xABCDEF, 7)
+	reply(1_010_000, 0xABCDEF, 7)
+	at = at.Add(300 * time.Millisecond)
+	e.expireIdleBurstsAt(at)
+	reply(1_020_000, 0xABCDEF, 7)
+	if got := e.burstsFired.Load(); got != 0 {
+		t.Fatalf("a pause of 300 ms in the delivery closed %d bursts", got)
+	}
+	// Another code's reply shows that the receiver's time has passed the gap.
+	reply(1_020_000+rcconfig.Get().BurstGapUS+burstExpiryLateUS+1, 0x123456, 9)
+	e.expireIdleBurstsAt(at)
+	if got := e.burstsFired.Load(); got != 1 {
+		t.Fatalf("bursts closed by the receiver's time=%d want 1", got)
 	}
 }
 

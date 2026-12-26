@@ -128,7 +128,7 @@ func TestFamilyNativeBracketsSurviveHostWallStepAtEngineClosure(t *testing.T) {
 				} else {
 					f.event(domainTestIID, domainTestAircraft, 131-0.000080)
 					f.event(domainTestIID, domainTestAircraft, 131+0.000080)
-					f.setTime(131.3)
+					f.setTime(131.3 + burstExpiryIdleGrace.Seconds())
 					f.e.expireIdleBurstsAt(f.wall.Now())
 				}
 				track(132)

@@ -724,7 +724,8 @@ func (f famFix) detached() detachedFamilyFix {
 
 func interpolateBracket(a, b detachedFamilyFix, t float64) (lat, lon float64) {
 	f := (t - a.observationS) / max(b.observationS-a.observationS, 1e-9)
-	return a.lat + f*(b.lat-a.lat), a.lon + f*(b.lon-a.lon)
+	east := math.Remainder(b.lon-a.lon, 360) // the short way, also across the date line
+	return a.lat + f*(b.lat-a.lat), math.Remainder(a.lon+f*east, 360)
 }
 
 // due returns the IID with enough bursts that has waited longest, one not

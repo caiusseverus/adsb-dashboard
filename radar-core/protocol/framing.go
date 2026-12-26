@@ -1,7 +1,7 @@
 // Package protocol implements length-prefixed framing over net.Conn.
 //
 // Wire format: 4-byte big-endian uint32 length, followed by that many bytes of
-// msgpack-encoded payload. Maximum frame size is 1 MiB; anything larger is
+// msgpack-encoded payload. Maximum frame size is maxFrameBytes; anything larger is
 // rejected with ErrFrameTooLarge to prevent runaway allocation.
 package protocol
 

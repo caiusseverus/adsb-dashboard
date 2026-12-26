@@ -577,3 +577,10 @@ func TestAQuietCodeKeepsItsBurstsLonger(t *testing.T) {
 		t.Fatalf("a busy code keeps only %v; oldest burst is from %.0f s", famRingAge, oldest)
 	}
 }
+
+func TestAnAircraftCrossingTheDateLineStaysThere(t *testing.T) {
+	lat, lon := interpolateBracket(detachedFamilyFix{10, 0, 179.995}, detachedFamilyFix{16, 0, -179.995}, 14)
+	if lat != 0 || math.Abs(lon+179.998333) > 1e-5 {
+		t.Fatalf("at 14 s: %v, %v; want longitude -179.998", lat, lon)
+	}
+}

@@ -764,6 +764,9 @@ class RadarCoreClient:
             self._wfile = sock.makefile("wb", buffering=0)
             if self._conn_generation:
                 self._discard_reconnect_backlog()
+            else:
+                # Replies that waited for the worker to start would reach it as if just heard.
+                self._discard_stale_events()
             self._conn_generation += 1
             self._connected.set()
             log.debug("RadarCoreClient: connected to %s", self._socket_path)

@@ -86,6 +86,16 @@ func (l *Listener) Run(stop <-chan struct{}) error {
 
 func (l *Listener) serveConn(conn net.Conn, stop <-chan struct{}) {
 	defer conn.Close()
+	// A read waits for the client, so stopping has to close the connection.
+	served := make(chan struct{})
+	defer close(served)
+	go func() {
+		select {
+		case <-stop:
+			conn.Close()
+		case <-served:
+		}
+	}()
 
 	// Register this conn as the outbound writer target.
 	// The output goroutine drains the outbound channel and writes to conn.
