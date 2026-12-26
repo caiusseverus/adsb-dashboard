@@ -148,6 +148,7 @@ type familyIID struct {
 	oldestS       float64
 	lastReceipt   time.Time
 	nextDue       time.Time
+	settledOn     []float64 // the periods it was settled on, see search_pace.go
 	generation    uint64
 	radars        []*spacingRadar // known by their pulse spacing, see spacing_shadow.go
 	lastRadar     int             // id of the newest of them
@@ -163,7 +164,6 @@ type familyJob struct {
 	// split-off, or ambiguous); a successful site fit can still discover it.
 	attributedTrack int64
 
-	guarded       bool
 	receiverEpoch uint64
 	iid           uint8
 	generation    uint64
@@ -238,6 +238,10 @@ type familyShadow struct {
 	// queue is guarded by mu; reset also discards queued work.
 	queue []familyJob
 	send  func(*protocol.SiteFit) // reports usable fits; nil when nobody listens
+	// connected says whether what is sent now has anywhere to go; nil means
+	// always. Fits made meanwhile wait in unsent.
+	connected func() bool
+	unsent    []unsentFit
 	// sendPrint reports each radar's fingerprint after a search; nil when nobody listens.
 	sendPrint func(*protocol.RadarFingerprint)
 	// The backend's radars on each code, and the codes settled on them; see
@@ -731,11 +735,6 @@ func interpolateBracket(a, b detachedFamilyFix, t float64) (lat, lon float64) {
 // due returns the IID with enough bursts that has waited longest, one not
 // settled on its known radars first.
 func (s *familyShadow) due(now time.Time) (uint8, bool) {
-	iid, _, ok := s.dueInMode(now)
-	return iid, ok
-}
-
-func (s *familyShadow) dueInMode(now time.Time) (iid uint8, guarded, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var chosen uint8
@@ -749,29 +748,33 @@ func (s *familyShadow) dueInMode(now time.Time) (iid uint8, guarded, ok bool) {
 		}
 	}
 	if found == nil {
-		return 0, s.fitASAP, false
+		return 0, false
 	}
 	found.nextDue = now.Add(famInterval)
 	found.lastAttempt = now
-	return chosen, s.fitASAP, true
+	return chosen, true
 }
 
 // dueLocked preserves the normal cooldown unless the user explicitly opts out.
+// Either way a code is searched again only once enough new bursts have come: a
+// radar gone silent would otherwise be found again and again in its old ones.
 func (s *familyShadow) dueLocked(st *familyIID, now time.Time) bool {
 	if !st.ready(now) {
 		return false
 	}
 	if !s.fitASAP {
-		return !now.Before(st.nextDue)
+		return !now.Before(st.nextDue) && (!st.searchedInput || s.freshLocked(st))
 	}
-	// Count genuinely new positioned bursts still in the retained buffer,
-	// excluding everything through the last positioned input watermark.
 	st.trim()
-	if !st.ready(now) {
-		return false
-	}
+	return st.ready(now) && s.freshLocked(st)
+}
+
+// freshLocked says whether a code has enough new bursts for a family: placed
+// ones still held, after the newest its last search took in.
+func (s *familyShadow) freshLocked(st *familyIID) bool {
 	fresh := 0
-	for _, b := range st.bursts {
+	for i := len(st.bursts) - 1; i >= 0; i-- {
+		b := &st.bursts[i]
 		if st.searchedInput && b.centroidUS <= st.inputEndUS {
 			continue
 		}
@@ -851,7 +854,9 @@ func (s *familyShadow) updateReceiverLocked(rx [2]float64) {
 	s.rx, s.rxSet = rx, true
 }
 
-// Receiver updates and opted-in publications share mu. The socket writer's
+// applyReceiverConfig takes a new receiver position. What was gathered and
+// queued for the old one goes at once: its delays are wrong for the new one.
+// Receiver updates and publications share mu. The socket writer's
 // callbacks queue messages only, and never perform a socket write here.
 func (s *familyShadow) applyReceiverConfig(key string, value interface{}) {
 	s.mu.Lock()
@@ -863,10 +868,10 @@ func (s *familyShadow) applyReceiverConfig(key string, value interface{}) {
 	if changed {
 		s.receiverEpoch++
 	}
-	wake := changed && s.fitASAP
-	if wake && s.rxSet {
+	if changed && s.rxSet {
 		s.updateReceiverLocked(rx)
 	}
+	wake := changed && s.fitASAP
 	s.mu.Unlock()
 	if wake {
 		s.wakeFit()
@@ -877,20 +882,17 @@ func (s *familyShadow) applyReceiverConfig(key string, value interface{}) {
 // also returns those bursts, the generation and the number of bursts it
 // started from.
 func (s *familyShadow) snapshot(iid uint8, rx [2]float64) (obs []sitefit.Obs, kept []famBurst, total int, generation uint64) {
-	obs, kept, total, scope := s.snapshotForSearch(iid, rx, false)
+	obs, kept, total, scope := s.snapshotForSearch(iid, rx)
 	return obs, kept, total, scope.generation
 }
 
-func (s *familyShadow) snapshotForSearch(iid uint8, rx [2]float64, forceGuard bool) (obs []sitefit.Obs, kept []famBurst, total int, scope familyJob) {
+func (s *familyShadow) snapshotForSearch(iid uint8, rx [2]float64) (obs []sitefit.Obs, kept []famBurst, total int, scope familyJob) {
 	s.mu.Lock()
 
-	scope = familyJob{iid: iid, rx: rx, guarded: s.fitASAP || forceGuard, receiverEpoch: s.receiverEpoch}
-	if scope.guarded {
-		cfg := rcconfig.Get()
-		if !cfg.HasReceiver || rx != [2]float64{cfg.ReceiverLat, cfg.ReceiverLon} {
-			s.mu.Unlock()
-			return nil, nil, 0, scope
-		}
+	scope = familyJob{iid: iid, rx: rx, receiverEpoch: s.receiverEpoch}
+	if cfg := rcconfig.Get(); cfg.HasReceiver && rx != [2]float64{cfg.ReceiverLat, cfg.ReceiverLon} {
+		s.mu.Unlock() // the receiver was moved since the caller looked
+		return nil, nil, 0, scope
 	}
 	input := s.captureSnapshotLocked(iid, rx)
 	s.mu.Unlock()
@@ -995,12 +997,8 @@ func sortPositionedSnapshot(obs []sitefit.Obs, bursts []famBurst) {
 // prepare searches an IID for periods and queues one fit job for each usable
 // family, plus a discovery record.
 func (s *familyShadow) prepare(iid uint8, rx [2]float64, now time.Time) {
-	s.prepareInMode(iid, rx, now, false)
-}
-
-func (s *familyShadow) prepareInMode(iid uint8, rx [2]float64, now time.Time, forceGuard bool) {
-	obs, kept, total, scope := s.snapshotForSearch(iid, rx, forceGuard)
-	if obs == nil && scope.guarded { // e.g. receiver changed since due
+	obs, kept, total, scope := s.snapshotForSearch(iid, rx)
+	if obs == nil { // e.g. receiver changed since due
 		return
 	}
 	record := discoveryRecord{Generation: scope.generation, At: now.UTC(), Kind: "discovery", IID: iid, Bursts: total, Positioned: len(obs)}
@@ -1031,7 +1029,7 @@ func (s *familyShadow) prepareInMode(iid uint8, rx [2]float64, now time.Time, fo
 			continue
 		}
 		qualified++
-		job.guarded, job.receiverEpoch = scope.guarded, scope.receiverEpoch
+		job.receiverEpoch = scope.receiverEpoch
 		job.outcome = i
 		if !s.recordFitInput(job) {
 			outcomes[i] = "unchanged fit input"
@@ -1148,8 +1146,7 @@ func (s *familyShadow) current(job familyJob) bool {
 
 func (s *familyShadow) currentLocked(job familyJob) bool {
 	state := s.iids[job.iid]
-	return state != nil && state.generation == job.generation &&
-		(!job.guarded || s.receiverEpoch == job.receiverEpoch)
+	return state != nil && state.generation == job.generation && s.receiverEpoch == job.receiverEpoch
 }
 
 // fit evaluates one job and logs it, unless the IID was cleared meanwhile.
@@ -1174,7 +1171,7 @@ func (s *familyShadow) fit(job familyJob) {
 			}
 		}
 	}
-	if job.guarded && !s.current(job) {
+	if !s.current(job) {
 		return
 	}
 	aircraft := make([]int, len(job.sweeps))
@@ -1260,13 +1257,45 @@ func (s *familyShadow) publishFit(job familyJob, fit *protocol.SiteFit, pending 
 	}
 	if fit != nil {
 		fit.Clock = s.clock
-		s.iids[job.iid].long.notePlaced(fit.PeriodS, time.Now())
-		s.send(fit)
+		s.iids[job.iid].long.notePlaced(fit.PeriodS, fit.Lat, fit.Lon, time.Now())
+		s.sendFitLocked(job, fit)
 	}
 	if fp := pending.forSavedPatterns(s.known[job.iid].saved); fp != nil {
 		fp.Clock = s.clock
 		s.sendPrint(fp)
 	}
+}
+
+// unsentFit is a fit made while the backend was away.
+type unsentFit struct {
+	job familyJob // its scope only
+	fit *protocol.SiteFit
+}
+
+const famMaxUnsent = 256 // more than a full round of every code finds
+
+// sendFitLocked sends a fit, or keeps it for when the backend is back: the next
+// of this radar may be hours away. The caller holds s.mu.
+func (s *familyShadow) sendFitLocked(job familyJob, fit *protocol.SiteFit) {
+	if s.connected == nil || s.connected() {
+		s.send(fit)
+	} else if len(s.unsent) < famMaxUnsent {
+		scope := familyJob{iid: job.iid, generation: job.generation, receiverEpoch: job.receiverEpoch}
+		s.unsent = append(s.unsent, unsentFit{scope, fit})
+	}
+}
+
+// sendUnsentLocked sends the kept fits that a reset has not overtaken.
+func (s *familyShadow) sendUnsentLocked() {
+	if len(s.unsent) == 0 || !s.connected() {
+		return
+	}
+	for _, kept := range s.unsent {
+		if s.currentLocked(kept.job) {
+			s.send(kept.fit)
+		}
+	}
+	s.unsent = nil
 }
 
 // refit fits the radar's own bursts at its own period.
@@ -1315,7 +1344,7 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 	for _, family := range sitefit.FindFamilies(bursts, famMaxFamilies) {
 		strict := sitefit.StrictMembers(bursts, family)
 		if next, skipped := newFamilyJob(job.iid, job.generation, family, strict, obs, kept, job.rx, true); skipped == "" {
-			next.guarded, next.receiverEpoch = job.guarded, job.receiverEpoch
+			next.receiverEpoch = job.receiverEpoch
 			next.searchWindow = job.searchWindow
 			next.depth = job.depth + 1
 			next.ancestors = append(slices.Clone(job.ancestors), [2]float64{placed.Lat, placed.Lon})
@@ -1343,12 +1372,11 @@ func (s *familyShadow) searchSplitOff(job familyJob, split sitefit.Split, placed
 func (s *familyShadow) step(now time.Time) time.Duration {
 	started := time.Now()
 	s.mu.Lock()
+	s.sendUnsentLocked()
 	if len(s.queue) > 0 {
 		job := s.queue[0]
 		s.queue[0] = familyJob{}
 		s.queue = s.queue[1:]
-
-		job.guarded = job.guarded || s.fitASAP
 		if !s.currentLocked(job) {
 			s.mu.Unlock()
 			s.fitted(job, "superseded fit")
@@ -1374,13 +1402,13 @@ func (s *familyShadow) step(now time.Time) time.Duration {
 		s.searchLong(iid, rx, now)
 		return time.Since(started)
 	}
-	iid, forceGuard, ok := s.dueInMode(now)
+	iid, ok := s.due(now)
 	if !ok {
 		return 0
 	}
 	s.working(iid, false)
 	defer s.done()
-	s.prepareInMode(iid, rx, now, forceGuard)
+	s.prepare(iid, rx, now)
 	return time.Since(started)
 }
 

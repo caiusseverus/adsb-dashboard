@@ -83,7 +83,7 @@ func SplitByPhase(obs []Obs, fit Fit, period float64) (Split, bool) {
 			bestP, best = p, s
 		}
 	}
-	share, peak := score(bestP)
+	_, peak := score(bestP)
 	centre := (float64(peak) + float64(splitWindow)/2) / splitBins
 	// A whole plateau of periods lines the bursts up; the drift of the
 	// lined-up bursts' phases over time gives the middle of it.
@@ -107,16 +107,23 @@ func SplitByPhase(obs []Obs, fit Fit, period float64) (Split, bool) {
 		centre += (sr - slope*st) / n
 		bestP = 1 / (1/bestP - slope)
 	}
-	out := Split{PeriodS: bestP, Share: share}
+	out := Split{PeriodS: bestP}
+	within := 0
 	for i, o := range obs {
 		phase := (o.T-first)/bestP - turn[i] - centre
 		phase -= math.Round(phase)
-		switch d := math.Abs(phase); {
+		d := math.Abs(phase)
+		if d <= window {
+			within++
+		}
+		switch {
 		case d <= splitOnTurn:
 			out.On = append(out.On, i)
 		case d > splitOffTurn:
 			out.Off = append(out.Off, i)
 		}
 	}
+	// At the final period and phase, not at those they were refined from.
+	out.Share = float64(within) / float64(len(obs))
 	return out, true
 }

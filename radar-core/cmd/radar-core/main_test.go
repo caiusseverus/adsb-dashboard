@@ -182,6 +182,7 @@ func TestBuildBurstContextCopiesInputsAndPreservesFreshnessBoundaries(t *testing
 	e.positions.Update(icao, 51.61, -0.21, nil, float64(now.Add(-2*time.Second).UnixNano())/1e9)
 	copied := e.buildBurstContext(s, fired, 29)
 	e.positions.Update(icao, 60.0, 10.0, nil, float64(now.UnixNano())/1e9)
+	t.Cleanup(rcconfig.SetForTest(rcconfig.Get()))
 	rcconfig.Apply("RECEIVER_LAT", 40.0)
 	s.ApplyRotation(&iid.RotationModel{
 		DominantPeriodS: &periodS,
@@ -694,13 +695,9 @@ func tryDecodeSnapshotResponses(data []byte) []map[string]interface{} {
 
 func TestMaybeObserveDF11VerificationExcludesStalePosition(t *testing.T) {
 	e := newEngine()
+	t.Cleanup(rcconfig.SetForTest(rcconfig.Get()))
 	rcconfig.Apply("RECEIVER_LAT", 51.5)
 	rcconfig.Apply("RECEIVER_LON", -0.1)
-	t.Cleanup(func() {
-		cfg := rcconfig.Defaults()
-		rcconfig.Apply("RECEIVER_LAT", cfg.ReceiverLat)
-		rcconfig.Apply("RECEIVER_LON", cfg.ReceiverLon)
-	})
 
 	s := iid.NewIIDState(8)
 	base := 4.0
@@ -901,6 +898,7 @@ func TestEmissionKeepsTheBurstContext(t *testing.T) {
 			ResidualICAOs: map[uint32]struct{}{icao: {}},
 		},
 	})
+	t.Cleanup(rcconfig.SetForTest(rcconfig.Get()))
 	rcconfig.Apply("RECEIVER_LAT", 40.0)
 
 	e.emitBurstFired(fired, &ctx)
