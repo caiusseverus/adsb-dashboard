@@ -4,6 +4,7 @@ import math
 import numpy as np
 import pytest
 
+from radar import aircraft_combined
 from radar.aircraft_clusters import FEWEST, KEEP_US, LATE_DEG, Asking, ReplyClusters, one_per_radar
 from radar.aircraft_combined import CLEAR_LEAD, LEAD, CombinedFit
 from radar.aircraft_ranging import Path, azimuth, ecef
@@ -59,6 +60,12 @@ def heard(times, icao=1):
 
 def km(fix, place):
     return math.dist(ecef(fix.lat, fix.lon, 0), ecef(*place, 0))
+
+
+def test_a_place_by_replies_alone_is_stated_less_sure(monkeypatch):
+    stated = heard(passes(PLACE)).place(1, UNTIL, beams(), HEIGHT).error_km
+    monkeypatch.setattr(aircraft_combined, "ALONE", 1.0)
+    assert stated == pytest.approx(1.4 * heard(passes(PLACE)).place(1, UNTIL, beams(), HEIGHT).error_km)
 
 
 def test_an_aircraft_is_found_by_when_it_answers():

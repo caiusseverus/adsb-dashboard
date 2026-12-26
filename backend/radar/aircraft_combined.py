@@ -44,6 +44,7 @@ MOST_MOVED_KM = 12.0      # a fit that ends further than this from its cell foun
 LEAST_PATHS = 0.5         # the share of path lengths that must agree
 PATH_MISS = 4.0           # in usual misses: past this one does not
 CLUSTER_DEG = 5.0         # so that nine places in ten are within the error given: set on two recordings, held on others
+ALONE = 1.4               # with nothing but clusters, this much further: of 5,600 live checks 9 % are then outside
 CLUSTER_MISS_DEG, CLUSTER_FAR_DEG, FAR_DEG, BEAM_FAR_DEG = 1.0, 2.5, 5.0, 6.0
 HINT_DOUBT = 1.5
 UNSURE_HEIGHT_KM = 0.4    # how far a path length may miss where the height is not known
@@ -330,6 +331,7 @@ class CombinedFit:
         agree = np.abs(off) / may < PATH_MISS if paths else np.empty(0, bool)
         if math.dist(state[:2], (x, y)) > MOST_MOVED_KM or (paths and agree.mean() < LEAST_PATHS):
             return None, None
+        alone = not (bearings or paths or hints or before is not None)
         on = np.eye(4)
         on[0, 2] = on[1, 3] = WINDOW_US / 2e6
         try:
@@ -339,6 +341,8 @@ class CombinedFit:
             return None, None
         if major > ROUGH_KM:
             return None, None
+        if alone:
+            spread, minor, major = spread * ALONE ** 2, minor * ALONE, major * ALONE
         evidence = [{"kind": "bearing", "us": float(us[i]), "radar_id": ids[i].item(), "value": float(deg[i] % 360),
                      "hint": bool(kind[i] in (_HINT, _REPLIES)), "miss": float(miss[i]), "agrees": bool(near[i])}
                     for i in range(len(rows)) if near[i] or kind[i] != _REPLIES]
@@ -346,7 +350,6 @@ class CombinedFit:
                       "miss": float(-m), "agrees": bool(ok)} for p, m, ok in zip(paths, off if paths else (), agree)]
         by_replies = {ids[i].item() for i in range(len(rows)) if near[i] and kind[i] == _REPLIES}
         pointing = {ids[i].item() for i in range(len(rows)) if near[i]}
-        alone = not (bearings or paths or hints or before is not None)
         if alone and len(by_replies) < FEWEST_ASKED:
             return None, None
         lat, lon = self._latlon(*(on @ state)[:2])
