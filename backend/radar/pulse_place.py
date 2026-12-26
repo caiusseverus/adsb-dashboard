@@ -367,14 +367,15 @@ def _tells(block: dict) -> bool:
     """Whether a block can be trusted with a place: few aircraft can, if well spread and of one mind."""
     return (block["in_step"] >= WINDOWS_IN_STEP and block["aircraft"] >= AIRCRAFT
             and block["directions_deg"] >= DIRECTIONS_DEG
-            and _weak_km(block) <= WEAK_KM and _halves_km(block["equations"]) <= HALVES_KM)
+            and _weak_km(block) <= WEAK_KM and _halves_km(block["equations"]) <= HALVES_KM
+            and all(_weak_km(block, half) <= HALVES_KM for half in (1, 2)))  # one that tells nothing seems to agree
 
 
-def _weak_km(block: dict) -> float:
+def _weak_km(block: dict, part: int = 0) -> float:
     """How far off the place may be in the direction told least, by what the replies leave over. Not all of its error:
-    replies of one aircraft go wrong together."""
+    replies of one aircraft go wrong together. part: 0 for all aircraft, 1 and 2 for its halves."""
     east_north, others = [EAST, NORTH], [LAG, HEIGHT]
-    whole = block["equations"][0]
+    whole = block["equations"][part]
     cross = whole[np.ix_(east_north, others)]
     told = whole[np.ix_(east_north, east_north)] - cross @ np.linalg.pinv(whole[np.ix_(others, others)]) @ cross.T
     return block["left_us"] / math.sqrt(max(np.linalg.eigvalsh(told)[0], 1e-20))
