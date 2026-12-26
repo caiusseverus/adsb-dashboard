@@ -68,7 +68,9 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
           ? <button type="button" className={styles.close} onClick={close} aria-label="Close radar">×</button>
           : <button type="button" onClick={onOpen} aria-label={`Details of radar ${label}`}>Details</button>}
       </header>
-      {radar.ghost_of ? <p>Copy of {radarLabel(radar.ghost_of)}</p> : !radar.confirmed && <p>Possible: fewer than three fits so far.</p>}
+      {radar.ghost_of ? <p>Copy of {radarLabel(radar.ghost_of)}</p> : !radar.confirmed && <p>{radar.held
+        ? 'Possible: it may be a known radar nearby, placed wrongly. It counts once a search finds both.'
+        : 'Possible: fewer than three fits so far.'}</p>}
       <LiveBeam key={`beam-${radar.iid}`} radar={radar} radars={radars} current={current} receiver={receiver} now={now} />
       {!open && <p className={styles.hint}>Select any radar on the map or in the list to see it here.</p>}
       {open && <><dl>

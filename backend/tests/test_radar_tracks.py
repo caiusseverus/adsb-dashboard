@@ -1330,6 +1330,59 @@ def test_a_far_copy_is_watched_ten_minutes_before_it_is_joined():
     assert every_minute(far_copy(), 10, start=40_000.0, usable=(True, False)) == []
 
 
+def known_and_new(north_km=33.0, spacing=6.823, together=None):
+    """A known radar, and fits of another entry every 15 min after it was last found."""
+    tracks = RadarTracks()
+    for ts in range(1_000, 9_900, 900):
+        known = tracks.add(14, fit(EAST, ts))
+    known.fingerprint = {"spacing_ms": 6.849, "ts": 1.0, "period_s": 4.0}
+    for n in range(4):
+        new = tracks.add(14, fit(EAST, 10_500.0 + 900 * n, north_km=north_km))
+        new.fingerprint = {"spacing_ms": spacing, "ts": 1.0, "period_s": 4.0} if spacing else None
+        if together == n:
+            tracks.add(14, fit(EAST, 10_560.0 + 900 * n))
+    for n, track in enumerate(tracks._tracks, 1):
+        track.id, track.place_history = n, []  # recorded at today's time, not the fits'
+    return tracks, known, new
+
+
+@pytest.mark.parametrize("spacing", [6.823, None])
+def test_a_new_entry_that_may_be_a_known_radar_is_held_back(spacing):
+    tracks, known, new = known_and_new(spacing=spacing)
+    assert new.fits == 4 and new.held and not new.confirmed and new.number is None
+    assert [(row["held"], row["confirmed"]) for row in tracks.snapshot()] == [(False, True), (True, False)]
+    assert RadarTrack.from_row(new.to_row()).held and not RadarTrack.from_row(known.to_row()).held
+
+
+@pytest.mark.parametrize("other", [
+    {"together": 0},           # one search found both
+    {"together": 3},
+    {"spacing": 6.76},         # its own pulse spacing
+    {"north_km": 55.0},
+])
+def test_a_radar_told_from_its_neighbour_is_listed(other):
+    tracks, known, new = known_and_new(**other)
+    tracks.merge_splits(14_000.0)
+    assert new.confirmed and new.number == 2
+
+
+def test_a_held_radar_is_listed_when_the_known_one_has_been_gone_for_a_day():
+    tracks, known, new = known_and_new()
+    for ts in (50_000.0, 90_000.0):
+        tracks.add(14, fit(EAST, ts, north_km=33.0))
+        assert new.held
+    tracks.add(14, fit(EAST, 97_000.0, north_km=33.0))
+    assert new.confirmed and new.number == 2
+
+
+def test_a_held_copy_joins_its_radar_once_that_is_found_again():
+    tracks, known, new = known_and_new()
+    assert every_minute(tracks, 12, start=14_000.0, usable=(True, False)) == []
+    tracks.add(14, fit(EAST, 14_800.0))
+    [merge] = every_minute(tracks, 2, start=14_820.0, usable=(True, False))
+    assert (merge["kept"], merge["gone"], merge["gone_fits"]) == (1, 2, 4) and len(tracks._tracks) == 1
+
+
 def test_two_unconfirmed_entries_do_not_join_from_afar():
     tracks, south, north = halves(north_km=20.0)
     south.fits = north.fits = 1
