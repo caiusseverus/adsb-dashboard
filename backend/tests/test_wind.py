@@ -204,3 +204,29 @@ def test_a_half_hour_that_could_not_be_saved_is_saved_later(monkeypatch):
         asyncio.run(main._wind_loop())
     assert tries == [0, 0, 1800, 3600] and [row[0] for row in saved] == [0, 1800, 3600]
     assert all(cells == 2 and aircraft == 20 for _, cells, aircraft in saved)
+
+
+def test_the_page_gets_its_readings(monkeypatch):
+    import asyncio
+    import json
+    import wind_api
+
+    # As the server sends it: only plain values can be written as JSON.
+    get = lambda ts=None: json.loads(json.dumps(asyncio.run(wind_api.wind(ts))))  # noqa: E731
+    recorder = wind.WindRecorder()
+    monkeypatch.setattr(wind_api, "recorder", recorder)
+    monkeypatch.setattr(wind_api.config, "RECEIVER_LAT", HERE[0])
+    monkeypatch.setattr(wind_api.config, "RECEIVER_LON", HERE[1])
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    wind_record.ensure_schema(conn)
+    monkeypatch.setattr(wind_api.stats_db, "_connect", lambda: conn)
+
+    assert get()["status"]["on"] is False
+    recorder.start(None, HERE)
+    answer = get()
+    assert answer["ts"] is None and answer["cells"] == [] and answer["status"]["learned"] is False
+    wind_record.save(conn, 1800, recorder.finish(1800, traffic((60, -25))), recorder.model, range(60))
+    answer = get()
+    assert answer["ts"] == 1800 and len(answer["cells"]) == 2 and answer["receiver"] == list(HERE)
+    assert answer["status"]["learned"] is True and answer["status"]["last"]["learned"] is True
+    assert get(0)["cells"] == [] and asyncio.run(wind_api.wind_times()) == {"times": [1800]}

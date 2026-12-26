@@ -48,7 +48,7 @@ class Model:
 
     @property
     def known(self) -> bool:
-        return self.shared_var[0] < _KNOWN_SD ** 2
+        return bool(self.shared_var[0] < _KNOWN_SD ** 2)
 
 
 def _temperature(tas, mach):
