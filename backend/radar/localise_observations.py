@@ -66,6 +66,7 @@ class TargetEligibility:
     altitude_ft: int | None = None
     altitude_source: str | None = None
     maybe_ground: bool = False
+    adsb_age_s: float | None = None  # of one left out for the position it sent
 
 
 def _finite(value):
@@ -87,9 +88,9 @@ def target_eligibility(icao: int, aircraft: dict | None,
     Those that send no ADS-B position are eligible, with or without MLAT. One
     ADS-B position is enough to be left out, trusted yet or not.
 
-    get_aircraft_live already masks unreliable barometric altitudes. Optional
-    per-source ages are independently accepted fixes. The ordinary snapshot
-    has just the latest fix, so use its source and age together.
+    get_aircraft_live already masks unreliable barometric altitudes. Its position
+    is the latest fix alone, so use that with its source; adsb_age_s is of the last
+    one the aircraft sent itself, which MLAT may have replaced since.
     """
     if not aircraft:
         return TargetEligibility(False, "not_tracked")
@@ -122,7 +123,7 @@ def target_eligibility(icao: int, aircraft: dict | None,
         else:
             adsb_age = last
     if _fresh(adsb_age, policy.adsb_s):
-        return TargetEligibility(False, "fresh_adsb")
+        return TargetEligibility(False, "fresh_adsb", adsb_age_s=adsb_age)
     if _fresh(mlat_age, policy.mlat_s):
         reason = "mlat"
     elif mlat or mlat_age is not None:

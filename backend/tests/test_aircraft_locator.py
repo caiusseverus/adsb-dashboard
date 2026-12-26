@@ -753,3 +753,60 @@ def test_checks_waiting_for_mlat_are_kept_when_it_stops(locator):
     locator._unmatched.append(({"known": None}, {"source": "mlat"}))
     locator.stop()
     assert [r["source"] for r in saved(locator)] == ["mlat"]
+
+
+def test_adsb_sent_before_mlat_took_over_counts_even_if_never_seen_here(locator, monkeypatch):
+    live = locator._aircraft.get_aircraft_live
+    say = dict(pos_source="mlat", mlat=True, pos_confident=True, last_pos_age=2.0, adsb_age_s=25.0)
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {**live(icao), **say})
+    locator.cycle()
+    assert locator.aircraft() == [] and locator.status()["cycle"]["targets"] == 0
+    say.update(adsb_age_s=None)              # remembered from its own time, not from when it was looked at
+    now = aircraft_locator.time.monotonic()
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: now + 280)
+    locator.cycle()
+    assert [r["why"] for r in locator.aircraft()] == ["mlat"]
+
+
+def test_a_listed_aircraft_gone_quiet_leaves_once_it_sends_adsb(locator, monkeypatch):
+    locator.cycle()
+    del locator.core._bursts[HIDDEN]
+    locator.core._past.clear()
+    locator.cycle()                          # nothing new, but it stays a while
+    assert len(locator.aircraft()) == 1 and locator.status()["cycle"]["targets"] == 0
+    live = locator._aircraft.get_aircraft_live
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **live(icao), "pos_source": "adsb", "pos_confident": True, "last_pos_age": 1.0})
+    locator.cycle()
+    assert locator.aircraft() == []
+
+
+def test_one_aircraft_that_fails_stops_no_other_work(locator, monkeypatch, caplog):
+    real = locator.core.locate
+
+    def locate(icao, *a, **k):
+        if icao == HIDDEN:
+            raise KeyError(1)
+        return real(icao, *a, **k)
+    monkeypatch.setattr(locator.core, "locate", locate)
+    locator.cycle()
+    assert locator.checks() and locator.status()["cycle"]["checked"] == 1 and "401ABC" in caplog.text
+
+
+def test_a_place_by_a_clock_since_restarted_is_not_dated(locator):
+    fix = locator.core.locate(HIDDEN, HEIGHT)
+    assert locator._place(fix)
+    for newest in (1e6, fix.us + 1e9):
+        locator.core._newest_us = newest
+        assert locator._place(fix) is None
+
+
+def test_lines_of_an_aircraft_at_zero_feet_are_drawn_there(locator, monkeypatch):
+    locator.cycle()
+    row, heights = locator._rows[HIDDEN], []
+    real = aircraft_locator.path_outline
+    monkeypatch.setattr(aircraft_locator, "path_outline", lambda *a: heights.append(a[3]) or real(*a))
+    row["fix"] = replace(row["fix"], height_km=None)
+    for row["altitude_ft"] in (0, None):
+        locator.detail(HIDDEN)
+    assert set(heights) == {0.0, 20000 * 0.3048e-3} and heights[0] == 0

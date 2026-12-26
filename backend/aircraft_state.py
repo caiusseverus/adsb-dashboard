@@ -943,7 +943,7 @@ def _accept_adsb_position(ac: "Aircraft", lat: float, lon: float,
     ac.lon = round(lon, 5)
     # The latest fix may be remapped earlier in wall time. Keep its actual
     # wall estimate, plus a conservative cross-domain ordering watermark.
-    ac.last_pos_ts = now
+    ac.last_pos_ts = ac._own_pos_ts = now
     ac._position_wall_watermark = max(ac._position_wall_watermark, now)
     ac._position_sequence += 1
     ac.position_origin = origin
@@ -1520,6 +1520,7 @@ class Aircraft:
     mlat_source: Optional[str] = None    # name of the MLAT server that established the position
     mlat_msg_count: int = 0              # Beast frames with the MLAT timestamp marker
     last_pos_ts: float = 0.0             # unix ts of last accepted position update (snapshot)
+    _own_pos_ts: float = field(default=0.0, repr=False)  # the same of the last it sent itself: MLAT leaves this alone
     _position_sequence: int = field(default=0, repr=False)
     _position_ref: _TimingRef | None = field(default=None, repr=False)
     _position_received_wall: float | None = field(default=None, repr=False)
@@ -2228,6 +2229,7 @@ class AircraftState:
                 if ac._position_wall_watermark > wall or ac.last_pos_ts > wall:
                     ac._position_wall_watermark = min(ac._position_wall_watermark, wall)
                     ac.last_pos_ts = min(ac.last_pos_ts, wall)
+                ac._own_pos_ts = min(ac._own_pos_ts, wall)
             self._receiver_lag_since = None
         elif self._timing_anchor == (timing_ref[1], mono):
             # Only advancing counter samples can discipline the wall mapping.
@@ -2741,6 +2743,7 @@ class AircraftState:
                 "readsb_msg_count": ac.readsb_msg_count,
                 "readsb_signal": ac.readsb_signal,
                 "age":           round(_aircraft_age(ac, now, mono), 1),
+                "adsb_age_s":    round(max(0.0, now - ac._own_pos_ts), 1) if ac._own_pos_ts else None,
                 "registration":  ac.registration,
                 "type_code":     ac.type_code,
                 "type_desc":     ac.type_desc,
@@ -3987,6 +3990,8 @@ class AircraftState:
                 ac.lat = lat
                 ac.lon = lon
                 ac.last_pos_ts = ac._position_wall_watermark = now - (seen_pos if valid_seen_pos else 0)
+                if not is_mlat:
+                    ac._own_pos_ts = ac.last_pos_ts
                 self.receiver.current.position(ac, ac.last_pos_ts)
                 # Trust readsb's CPR decode: set reliability to max
                 ac.pos_reliable_odd  = _POS_RELIABLE_MAX
