@@ -99,22 +99,23 @@ class PositionLog:
 
 
 class ReplyLog:
-    """Recent all-call replies of every aircraft, by code."""
+    """Recent all-call replies of every aircraft, by code: when, whose, and the radar answered (0: not known)."""
 
     def __init__(self):
-        self._codes: dict[int, list[tuple[float, int]]] = {}
+        self._codes: dict[int, list[tuple[float, int, int]]] = {}
 
     def add(self, event: dict) -> None:
         us = event.get("first_us")
         if not us:
             return  # contract 1: no arrival times
         log = self._codes.setdefault(event["code"], [])
+        radar = event["radar_id"] if event.get("usable") else 0
         for gap in (0.0, *event.get("gaps_us", ())):
             us += gap
             if not log or us >= log[-1][0]:
-                log.append((us, event["icao"]))
+                log.append((us, event["icao"], radar))
             else:
-                insort(log, (us, event["icao"]))
+                insort(log, (us, event["icao"], radar))
 
     def near(self, code: int, us: float, span_us: float = PAIR_US):
         log = self._codes.get(code, [])
@@ -155,14 +156,15 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
     code, us = event["code"], event.get("first_us")
     if not us:
         return []
-    radars = [r for r in beams.values() if r and r[-1].code == code]
+    answered = event["radar_id"] if event.get("usable") else 0
+    radars = [r for i, r in beams.items() if r and r[-1].code == code and answered in (0, i)]
     own = slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
     out = []
     for gap in (0.0, *event.get("gaps_us", ())):
         us += gap
         found: dict[int, list[float]] = {}
-        for partner_us, icao in replies.near(code, us):
-            if icao == event["icao"]:
+        for partner_us, icao, theirs in replies.near(code, us):
+            if icao == event["icao"] or answered and theirs not in (0, answered):
                 continue
             place = positions.at(icao, partner_us)
             if place is None:
@@ -170,7 +172,7 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
             xyz = ecef(*place)
             for reports in radars:
                 beam = beam_at(reports, partner_us)
-                if beam is None or abs(wrap(azimuth(beam.lat, beam.lon, place[0], place[1])
+                if beam is None or theirs not in (0, beam.radar_id) or abs(wrap(azimuth(beam.lat, beam.lon, place[0], place[1])
                                             - beam.azimuth(partner_us))) > BEAM_DEG:
                     continue
                 site = ecef(beam.lat, beam.lon, 0.05)

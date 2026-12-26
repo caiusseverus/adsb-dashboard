@@ -198,8 +198,8 @@ class LocatorCore:
             bearings, hints = [], []
             for event in self._bursts.get(icao, ()):
                 us = event["centroid_us"]
-                if not since <= us <= until:
-                    continue
+                if not since <= us <= until or event.get("reason") == "unlisted":
+                    continue              # unlisted: no radar on its code now, whatever beams are still kept
                 if event.get("usable"):
                     bearings.append(Bearing(us, event["radar_id"], event["bearing_deg"]))
                 elif use_hints:
