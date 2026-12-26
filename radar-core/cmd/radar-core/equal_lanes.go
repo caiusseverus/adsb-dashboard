@@ -243,7 +243,8 @@ func laneResidual(lane *radarLane, position iid.PositionSnapshot, arrivalUS floa
 
 // A known track is authoritative, including when it has no lane. A provisional
 // pattern can name a lane by period only when there is no plausible rival.
-// Keep the period gates in step with RadarTracks._fingerprint_track.
+// Keep the period gates in step with RadarTracks._fingerprint_track: any of a
+// radar's speeds makes it a candidate, rivals are compared by their listed one.
 func matchingLane(lanes []*radarLane, match sorterRadar) (*radarLane, bool) {
 	var chosen, rival *radarLane
 	err := func(l *radarLane) float64 { return math.Abs(l.radar.periodS - match.period) }
@@ -254,7 +255,7 @@ func matchingLane(lanes []*radarLane, match sorterRadar) (*radarLane, bool) {
 			}
 			continue
 		}
-		if math.Abs(match.period/lane.radar.periodS-1) >= 0.01 {
+		if !lane.radar.turnsAt(match.period) {
 			continue
 		}
 		if chosen == nil || err(lane) < err(chosen) {

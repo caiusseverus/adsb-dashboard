@@ -190,7 +190,7 @@ func (h *Histogram) Spacing() (ms, excess float64) {
 	// scores the longest spacing wins, as the period search does.
 	for i, t := range trial {
 		if scores[i] >= spacingNearBest*best && t > ms {
-			ms, excess = t, scores[i]
+			ms = t
 		}
 	}
 	if ms == 0 {
@@ -207,7 +207,25 @@ func (h *Histogram) Spacing() (ms, excess float64) {
 			ms = num / den
 		}
 	}
-	return ms, excess
+	return ms, max(0, h.beyondChance(ms))
+}
+
+// beyondChance is the share of gaps near multiples of ms, less the share that
+// gaps spread evenly up to the longest one would have there.
+func (h *Histogram) beyondChance(ms float64) float64 {
+	last := bins - 1
+	for h.counts[last] == 0 {
+		last--
+	}
+	const first = int(minGapUS / binUS)
+	near, covered := 0.0, 0.0
+	h.eachMultiple(ms, func(_, gapMS, count float64) {
+		near += count
+		if bin := int(gapMS * 1000 / binUS); bin >= first && bin <= last {
+			covered++
+		}
+	})
+	return near/h.total - covered/float64(last-first+1)
 }
 
 // spacingNearBest is how close to the best score a longer spacing must come to win.

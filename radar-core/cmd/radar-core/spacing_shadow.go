@@ -251,13 +251,7 @@ func lookAlike(patterns []*spacing.Pattern) bool {
 // name and takes the newer saved pattern.
 func (st *familyIID) seed(saved []savedPattern, now time.Time) {
 	for _, sp := range saved {
-		var radar *spacingRadar
-		for _, r := range st.radars {
-			if r.track == sp.track {
-				radar = r
-				break
-			}
-		}
+		radar := st.named(sp.track)
 		if radar == nil {
 			// A provisional family must map uniquely in both directions.
 			// Otherwise retain distinct saved identities, without naming it.
@@ -278,6 +272,16 @@ func (st *familyIID) seed(saved []savedPattern, now time.Time) {
 		}
 		radar.track, radar.saved = sp.track, sp.pattern
 	}
+}
+
+// named is the remembered radar with a backend id; nil if there is none.
+func (st *familyIID) named(track int64) *spacingRadar {
+	for _, r := range st.radars {
+		if r.track == track {
+			return r
+		}
+	}
+	return nil
 }
 
 // forgetUnlisted drops the radars named after a backend radar that is not listed
@@ -317,6 +321,16 @@ func (st *familyIID) associateFamilies(saved []savedPattern, patterns []*spacing
 		for _, sp := range saved {
 			if !sameFamily(rows[i].PeriodS, p, sp.period, sp.pattern) {
 				continue
+			}
+			if matches[i] == nil {
+				// Its radar may only be remembered at another speed.
+				if r := st.named(sp.track); r != nil && p.Match(r.latest) >= spacingSamePattern {
+					matches[i] = r
+					if prev, ok := claimed[r]; ok {
+						rows[i].Ambiguous, rows[prev].Ambiguous = true, true
+					}
+					claimed[r] = i
+				}
 			}
 			if matches[i] == nil || matches[i].track != sp.track {
 				rows[i].Ambiguous = true

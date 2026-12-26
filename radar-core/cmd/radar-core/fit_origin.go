@@ -25,6 +25,10 @@ const fitOriginGenerationBit = uint64(1) << 62
 // moves are adopted immediately and have their own revision.
 const fitOriginMoveM = 1000.0
 
+// laneBasePeriodReach is how far a lane's sync can follow its radar's period
+// from its base, relative.
+const laneBasePeriodReach = 0.005
+
 func distanceM(lat1, lon1, lat2, lon2 float64) float64 {
 	const rad = math.Pi / 180
 	dLon := math.Remainder(lon2-lon1, 360) * rad
@@ -45,6 +49,12 @@ func (e *engine) beamOrigin(s *iid.IIDState) iid.BeamOrigin {
 func (e *engine) adoptLaneOrigin(lane *radarLane, radar listedRadar) {
 	changed := lane.origin.Generation == 0 || lane.origin.Lat != radar.lat || lane.origin.Lon != radar.lon || lane.radar.pinned != radar.pinned
 	lane.radar = radar
+	// The sync refines its base period by up to 0.5 %. A radar that turns at
+	// another speed now needs that one as its base; smaller changes would only
+	// disturb a sync that follows them by itself.
+	if base := lane.state.BasePeriodSnapshot(); base > 0 && math.Abs(radar.periodS/base-1) > laneBasePeriodReach {
+		lane.state.SetBasePeriod(radar.periodS)
+	}
 	if !changed {
 		return
 	}

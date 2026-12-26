@@ -57,7 +57,12 @@ func (e *engine) laneModel(lane *radarLane) *disciplinedModel {
 // in the disciplined mode its model's. The caller holds burstMu.
 func (e *engine) laneUsableNow(lane *radarLane) bool {
 	if e.syncMode != syncDisciplined {
-		return laneUsable(lane.state)
+		if !laneUsable(lane.state) {
+			return false
+		}
+		// Not after a long silence: see disciplinedModel.silentAt.
+		_, epochUS, _, _, ok := lane.state.BeamPhase()
+		return !ok || e.latestArrivalUS-epochUS <= disciplinedGapS*1e6
 	}
 	m := e.laneModel(lane)
 	return m != nil && m.usableAt(e.latestArrivalUS/1e6)

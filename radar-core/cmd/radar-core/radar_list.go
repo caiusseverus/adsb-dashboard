@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,12 @@ import (
 // radar list has them: its permanent id, period and position (pin, else the
 // median of its fits). Per-radar sync gives each one a lane, keyed by that id,
 // so that worker and backend always mean the same radar.
+
+// turnsAt says whether a period can be this radar's, as RadarTrack.turns_at does.
+func (r listedRadar) turnsAt(periodS float64) bool {
+	near := func(s float64) bool { return math.Abs(periodS/s-1) < 0.01 }
+	return near(r.periodS) || slices.ContainsFunc(r.otherSpeedsS, near)
+}
 
 const radarListKeyPrefix = "IID_RADARS:"
 
