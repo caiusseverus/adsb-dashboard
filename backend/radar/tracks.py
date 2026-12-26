@@ -104,6 +104,10 @@ _SPLIT_DEG_PER_KM = 1.0
 _FAR_SPLIT_KM = 50.0
 _TOGETHER_S = 480.0       # found in one search; the Pi needs up to 470 s for one
 _FOUND_ALONE = 3          # fits of the lesser entry, while the other was known, that must show it
+# Two radars of nearly one turn time point the same way for a while every few hours. A search then takes both for one,
+# placed between them: Twente's copies, while Volkel and Twente were not found at all. So a new entry is not listed as
+# a radar while it may be a known one, until a search finds both or the known one has not been found for this long.
+_HOLD_S = 86400.0
 _APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
 # Pins this close mark one place, so they do not keep two entries apart. SI-36's Brizlee Wood radar was
 # listed twice, its pins 2 m apart (21 Dec 2026). Pins further apart are the operator's word for two radars.
@@ -422,9 +426,23 @@ def _never_together(a: RadarTrack, b: RadarTrack) -> bool:
     if a.fingerprint is None or b.fingerprint is None or not _spacings_agree(a, b):
         return False
     lesser, other = sorted((a, b), key=lambda t: t.fits)
-    known = [f.ts for f in other.recent] + [place[0] for place in other.place_history]
+    known = other.found_at
     found = [f.ts for f in lesser.recent if known and min(known) <= f.ts <= max(known)]
-    return len(found) >= _FOUND_ALONE and all(abs(ts - k) > _TOGETHER_S for ts in found for k in known)
+    return len(found) >= _FOUND_ALONE and not _found_together(lesser, other)
+
+
+def _found_together(a: RadarTrack, b: RadarTrack) -> bool:
+    """Whether one search found both, as far as their kept fits tell."""
+    known = b.found_at
+    return any(abs(f.ts - ts) <= _TOGETHER_S for f in a.recent for ts in known)
+
+
+def _may_be(new: RadarTrack, known: RadarTrack) -> bool:
+    """Whether a new entry may be a misplaced copy of a known radar on its code."""
+    return (known is not new and known.iid == new.iid and known.confirmed
+            and new.last_seen - known.last_seen < _HOLD_S
+            and abs(new.fit_period_s / known.fit_period_s - 1) < _PERIODS_APART and _spacings_agree(new, known)
+            and _distance_km(*new.site, *known.site) < _FAR_SPLIT_KM and not _found_together(new, known))
 
 
 def _pins_differ(a: RadarTrack, b: RadarTrack) -> bool:
@@ -447,6 +465,7 @@ class RadarTrack:
     first_seen: float = 0.0
     last_seen: float = 0.0
     recent: list[Fit] = field(default_factory=list)
+    held: bool = False         # may be a misplaced copy of a known radar: not confirmed yet; see RadarTracks._hold
     pin: Pin | None = None  # the operator's check of this radar's place
     # What its replies look like, from the worker's latest period search, about
     # every 30 minutes; saved, so the page has it straight after a restart.
@@ -474,7 +493,7 @@ class RadarTrack:
 
     @property
     def confirmed(self) -> bool:
-        return self.fits >= _CONFIRMED_FITS
+        return self.fits >= _CONFIRMED_FITS and not self.held
 
     @property
     def period_s(self) -> float:
@@ -533,6 +552,11 @@ class RadarTrack:
 
     def distance_km(self, fit: Fit) -> float:
         return _distance_km(*self.site, fit.lat, fit.lon)
+
+    @property
+    def found_at(self) -> list[float]:
+        """When it was found: its recent fits, and further back when its place was recorded."""
+        return [f.ts for f in self.recent] + [place[0] for place in self.place_history]
 
     @property
     def join_km(self) -> float:
@@ -604,6 +628,7 @@ class RadarTrack:
             fingerprint=_json_or_none(row.get("fingerprint")),
             pattern=_json_or_none(row.get("pattern")),
             place_history=_load_place_history(row.get("place_history")),
+            held=row["number"] is None and row["fits"] >= _CONFIRMED_FITS,
         )
 
 
@@ -747,7 +772,7 @@ class RadarTracks:
         with self._lock:
             return [
                 {
-                    **track.page_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                    **track.page_row(), "confirmed": track.confirmed, "held": track.held, "fingerprint": track.fingerprint,
                     "median_loss_s": track.median_loss_s, "sync": track.current_sync(now),
                 }
                 for track in self._tracks
@@ -764,7 +789,7 @@ class RadarTracks:
             if track is None:
                 return None
             row = {
-                **track.page_row(), "confirmed": track.confirmed, "fingerprint": track.fingerprint,
+                **track.page_row(), "confirmed": track.confirmed, "held": track.held, "fingerprint": track.fingerprint,
                 "median_loss_s": track.median_loss_s, "sync": track.current_sync(time.time()),
             }
             recent = track.used
@@ -1093,13 +1118,21 @@ class RadarTracks:
             if track.centre is None:  # else once the save has worked out its new centre
                 track.observe_place(time.time())
             self._take_held_prints(iid, fit.ts)
-            if track.confirmed and track.number is None:
-                track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == iid), default=0)
+            self._hold(track)
             self._unsaved.add(track)
             return track
 
+    def _hold(self, track: RadarTrack) -> None:
+        """Number an entry with fits enough to be a radar, unless it may be a copy of one: then it is held back."""
+        if track.fits < _CONFIRMED_FITS or track.number is not None:
+            return
+        track.held = track.pin is None and any(_may_be(track, known) for known in self._tracks)
+        if not track.held:
+            track.number = 1 + max((t.number or 0 for t in self._tracks if t.iid == track.iid), default=0)
+            self._unsaved.add(track)
+
     def merge_splits(self, now: float) -> list[dict]:
-        """Join entries that are one radar split in two; call once a minute.
+        """Join entries that are one radar split in two, and look again at those held back; call once a minute.
 
         Two entries on one code, both saved, are one radar when their fitted periods are within
         _PERIODS_APART, their pulse spacings agree and their pins, if both have one, mark one place, and either
@@ -1124,6 +1157,9 @@ class RadarTracks:
             done: set[int] = set()
             live = {t.id for t in self._tracks if t.id is not None}
             self._pairs = {k: v for k, v in self._pairs.items() if k[0] in live and k[1] in live}
+            for track in self._tracks:
+                if track.held:  # its pulse spacing may have come, or its neighbour's next fit
+                    self._hold(track)
             tracks = sorted((t for t in self._tracks if t.id is not None), key=lambda t: t.id)
             for i, a in enumerate(tracks):
                 for b in tracks[i + 1:]:
