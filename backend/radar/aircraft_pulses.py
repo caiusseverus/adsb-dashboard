@@ -24,7 +24,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, Path, beam_at, ecef
+from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, beam_at, ecef, slowed
 from .pulse_cycle import cycle_from_beat, merge_copies
 
 log = logging.getLogger(__name__)
@@ -461,11 +461,13 @@ class PulseSequences:
                 if time.perf_counter() - began > TURN_S:
                     break
 
-    def path_lengths(self, event: dict, radar_id: int, reports, measured: set[float]) -> list[Path]:
+    def path_lengths(self, event: dict, radar_id: int, reports, measured: set[float],
+                     height_km: float | None = None) -> list[Path]:
         """A Path for each reply of a burst that is not in measured and that exactly one known pulse explains."""
         train, us = self._trains.get(radar_id), event.get("first_us")
         if train is None or not train.locked or not us:
             return []
+        speed = C_KM_PER_US / slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
         out = []
         for gap in (0.0, *event.get("gaps_us", ())):
             us += gap
@@ -475,7 +477,7 @@ class PulseSequences:
             least = math.dist(ecef(beam.lat, beam.lon, 0.05), self._receiver_xyz)
             left = train.expected(us - MAX_PATH_KM / C_KM_PER_US, us - least / C_KM_PER_US, us)
             if len(left) == 1:
-                out.append(Path(us, radar_id, (us - left[0]) * C_KM_PER_US, beam.azimuth(us), 1))
+                out.append(Path(us, radar_id, (us - left[0]) * speed, beam.azimuth(us), 1))
         return out
 
     def status(self) -> dict:

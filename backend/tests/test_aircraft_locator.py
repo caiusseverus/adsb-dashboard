@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from radar import aircraft_locator
 from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
                                     AircraftLocator, HeldBack)
-from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef
+from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef, slowed
 from radar.aircraft_solver import Fix
 from radar.locate_api import get_localise, get_localised_aircraft
 

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from radar.aircraft_ranging import (C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
-                                    path_lengths)
+                                    path_lengths, slowed)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, carry, follow, solve
 from radar.localise_observations import Beam
 
@@ -234,7 +234,7 @@ def beam(radar_id, at_us=0.0, deg=0.0, code=7, period=4.0):
 def pulse(radar_id, sent_us, *aircraft):
     """The replies of aircraft (icao, lat, lon) to one pulse."""
     return [dict(icao=icao, code=7, gaps_us=[],
-                 first_us=sent_us + 128 + path_km(RADARS[radar_id], lat, lon) / C_KM_PER_US)
+                 first_us=sent_us + 128 + path_km(RADARS[radar_id], lat, lon) * slowed(HEIGHT) / C_KM_PER_US)
             for icao, lat, lon in aircraft]
 
 
@@ -245,7 +245,14 @@ def ranging(beams, events, places):
     for icao, lat, lon in places:
         for us in (0, 2e6, 4e6):
             positions.add(icao, us, lat, lon, HEIGHT)
-    return lambda event: path_lengths(event, replies, beams, positions, RX_XYZ)
+    return lambda event: path_lengths(event, replies, beams, positions, RX_XYZ, HEIGHT)
+
+
+def test_air_slows_a_signal_less_the_higher_it_goes():
+    assert slowed(0) == pytest.approx(1 + 315e-6, abs=1e-6)
+    # 315 ppm falling to 1/e in 7.35 km, averaged up to 11 km in small steps
+    assert slowed(11) - 1 == pytest.approx(315e-6 * np.exp(-np.linspace(0, 11, 100001) / 7.35).mean(), rel=1e-4)
+    assert slowed(np.array([1.0, 11.0])).shape == (2,)
 
 
 PARTNER = (100, 51.8, -0.2)

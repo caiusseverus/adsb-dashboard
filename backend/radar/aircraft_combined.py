@@ -17,7 +17,7 @@ from functools import lru_cache
 import numpy as np
 
 from .aircraft_clusters import LATE_DEG, SURE, Asking
-from .aircraft_ranging import azimuth, ecef, wrap
+from .aircraft_ranging import USUAL_HEIGHT_KM, azimuth, ecef, wrap
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, KM_PER_DEG, PATH_FITTED_KM, PATH_KM, ROUGH_KM, WINDOW_US, Fix,
                               _ellipse, _new_hints, _per_turn)
 
@@ -34,7 +34,6 @@ SAME_US = 0.1e6           # a reply this near a burst whose radar is known says 
 WRONG, WRONG_TRACK, WRONG_START, KNOWN = 0.1, 0.1, 0.4, 0.35
 BLUR_KM = 2.5             # a cell's size, and how far the aircraft moves in half the time
 PATHS_KM = 600.0          # path lengths found by chance spread over this much
-USUAL_HEIGHT_KM = 7.0
 # A place must lead every other over RIVAL_KM away by CLEAR_LEAD, or by LEAD and agree with an earlier place that
 # shares nothing with it. Where the usual fit has a rough one: by BETTER_LEAD, and state less error.
 CLEAR_LEAD, LEAD, BETTER_LEAD = 8.0, 4.0, 6.0
