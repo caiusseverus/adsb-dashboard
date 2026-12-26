@@ -27,6 +27,7 @@ import config
 import pre_update
 import startup_phase
 import enrichment as _enrichment
+import wind_record
 from event_state import SAME_EMERGENCY_S
 from radar import fit_comparison, locate_record, pulse_place_record, pulse_record
 from signal_utils import raw_signal_to_dbfs
@@ -454,6 +455,7 @@ class StatsDB:
             locate_record.ensure_schema(conn)
             pulse_record.ensure_schema(conn)
             pulse_place_record.ensure_schema(conn)
+            wind_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -1540,6 +1542,7 @@ class StatsDB:
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
             pulse_place_record.prune(conn)
+            wind_record.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
@@ -4603,6 +4606,23 @@ class StatsDB:
 
     def radar_pulse_blocks(self, receiver: tuple[float, float]) -> list[dict]:
         return pulse_place_record.load(self._connect(), receiver)
+
+    def save_wind(self, ts: int, cells: list[tuple], model, icaos) -> None:
+        with self._connect() as conn:
+            wind_record.save(conn, ts, cells, model, icaos)
+
+    def load_wind_model(self):
+        return wind_record.load(self._connect())
+
+    def clear_wind_model(self) -> None:
+        with self._connect() as conn:
+            wind_record.clear_learned(conn)
+
+    def wind_times(self) -> list[int]:
+        return wind_record.times(self._connect())
+
+    def wind_cells(self, ts: int | None) -> tuple[int | None, list[dict]]:
+        return wind_record.cells(self._connect(), ts)
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)

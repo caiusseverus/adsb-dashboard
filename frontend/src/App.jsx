@@ -32,6 +32,7 @@ const FleetPage          = lazy(() => import('./pages/FleetPage'))
 const CoveragePage       = lazy(() => import('./pages/CoveragePage'))
 const MapPage            = lazy(() => import('./pages/MapPage'))
 const FlowMapPage        = lazy(() => import('./pages/FlowMapPage'))
+const WindPage           = lazy(() => import('./pages/WindPage'))
 const EventsPage         = lazy(() => import('./pages/EventsPage'))
 const SightingsPage      = lazy(() => import('./pages/SightingsPage'))
 const StatusPage         = lazy(() => import('./pages/StatusPage'))
@@ -54,8 +55,8 @@ const LIVE_TABS = new Set(['live', 'sky', 'map', 'receiver', 'timing', 'messagef
 
 // These fill the window below the header. The others scroll under it.
 // Pages that show their own h1.
-const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'sightings', 'events', 'receiver', 'status'])
-const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow'])
+const OWN_HEADING = new Set(['sky', 'coverage', 'flow', 'wind', 'sightings', 'events', 'receiver', 'status'])
+const FULL_HEIGHT = new Set(['map', 'sky', 'coverage', 'flow', 'wind'])
 
 function openReplay(period, view = 'map') {
   const { start, duration } = period ?? { start: Math.floor(Date.now() / 1000) - 1800, duration: 1800 }
@@ -333,6 +334,7 @@ export default function App() {
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
         {tab === 'coverage' && <CoveragePage onSelectIcao={handleSelectIcao} connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}
+        {tab === 'wind' && <WindPage />}
         {tab === 'fleet' && <FleetPage onSelectIcao={handleSelectIcao} onExplore={filters => {
           openPageWith('sightings', { ...filters, days: filters.days ?? 'all' })
           window.scrollTo(0, 0)

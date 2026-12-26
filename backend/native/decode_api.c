@@ -232,9 +232,9 @@ int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
     /* TC19 uses the corrected message, including the subtype validity checks. */
     if (velocity) {
         velocity->tc19 = mm.metype == 19 && mm.accuracy.nac_v_valid;
+        velocity->gs_valid = mm.gs_valid && (velocity->tc19 || mm.commb_format == COMMB_TRACK_TURN);
+        velocity->gs = mm.gs.selected;
         if (velocity->tc19) {
-            velocity->gs_valid = mm.gs_valid;
-            velocity->gs = mm.gs.selected;
             velocity->geom_rate_valid = mm.geom_rate_valid;
             velocity->geom_rate = mm.geom_rate;
             velocity->nac_v = mm.accuracy.nac_v;

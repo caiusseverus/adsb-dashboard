@@ -1608,6 +1608,10 @@ class Aircraft:
 
     on_ground:        bool            = False  # its last ADS-B position report was a surface one
 
+    # The last BDS 5,0 (time, roll, track, ground speed, airspeed) and 6,0 (time, heading, Mach), for wind.py.
+    _wind_ground: tuple | None = field(default=None, repr=False)
+    _wind_air: tuple | None = field(default=None, repr=False)
+
     # When ADS-B last gave a value that Comm-B also carries, see _apply_details.
     _adsb_intent_ts: dict[str, float] = field(default_factory=dict, repr=False)
 
@@ -1971,6 +1975,10 @@ def _decode_ehs(
                     ac.roll = round(_nd["roll"], 2)
                 if "track_rate" in _nd and ac._observe_field("track_rate", now, timing_ref):
                     ac.track_rate = round(_nd["track_rate"], 2)
+                if "tas" in _nd and "gs" in _nd and "heading" in _nd:
+                    ac._wind_ground = (now, _nd["roll"], _nd["heading"], _nd["gs"], _nd["tas"])
+            elif "mach" in _nd and _nd.get("heading_type") == 3:  # BDS 6,0
+                ac._wind_air = (now, _nd["heading"], _nd["mach"])
             elif "nav_altitude_mcp" in _nd or "nav_altitude_fms" in _nd or "nav_qnh" in _nd:  # BDS 4,0
                 _apply_details(ac, _nd, False, now, timing_ref)
         nd_tas              = _nd.get('tas')
@@ -3060,6 +3068,22 @@ class AircraftState:
             last_receipt = self._last_local_receipt_mono if config.INGEST_MODE != "readsb" else None
             last_message = self.receiver.last_message
         return self._message_age(last_receipt, last_message, time.time(), time.monotonic())
+
+    def wind_values(self, since: float, now: float) -> list[tuple]:
+        """For wind.py, aircraft that answered both BDS 5,0 and 6,0 since the last call: time, address, lat, lon,
+        altitude, track, ground speed, airspeed, magnetic heading, Mach. Only in level flight at a sure place."""
+        out = []
+        with self._lock:
+            for icao, ac in self._aircraft.items():
+                ground, air = ac._wind_ground, ac._wind_air
+                if (ground is None or air is None or not since < max(ground[0], air[0]) <= now
+                        or abs(ground[0] - air[0]) >= 3 or abs(ground[1]) >= 3 or ground[4] <= 120 or air[2] <= 0.2
+                        or ac._pos_source == "mlat" or not _pos_reliable(ac)
+                        or not 0 <= now - ac.last_pos_ts < 12
+                        or ac.altitude is None or not _alt_baro_reliable(ac) or not 0 <= now - ac._alt_ts < 12):
+                    continue
+                out.append((ground[0], int(icao, 16), ac.lat, ac.lon, ac.altitude, *ground[2:], *air[1:]))
+        return out
 
     def get_snapshot(self, mode: str = "full") -> dict:
         now, mono = time.time(), time.monotonic()

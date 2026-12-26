@@ -1,7 +1,7 @@
 /** The tabs, and the views inside each: [page in the address, label]. */
 const GROUPS = [
   { label: 'Live', views: [['live', 'Live']] },
-  { label: 'Map', views: [['map', 'Map'], ['sky', 'Sky'], ['coverage', 'Coverage'], ['flow', 'Traffic flow']] },
+  { label: 'Map', views: [['map', 'Map'], ['sky', 'Sky'], ['coverage', 'Coverage'], ['flow', 'Traffic flow'], ['wind', 'Wind']] },
   { label: 'Aircraft', views: [['fleet', 'Fleet'], ['sightings', 'Sightings'], ['events', 'Events']] },
   { label: 'Receiver', views: [['receiver', 'Now'], ['history', 'History']] },
   { label: 'Radar', views: [['radar', 'Radars'], ['localise', 'Located aircraft']] },

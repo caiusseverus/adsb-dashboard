@@ -237,6 +237,8 @@ def _decode_result_to_dict(r, velocity=None, details=None) -> dict:
                 out["gs"] = float(velocity.gs)
             if velocity.geom_rate_valid:
                 out["geom_rate"] = velocity.geom_rate
+    elif velocity is not None and velocity.gs_valid:  # BDS 5,0
+        out["gs"] = float(velocity.gs)
 
     if r.heading_valid:
         out["heading"]      = float(r.heading)

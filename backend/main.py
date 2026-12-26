@@ -59,11 +59,13 @@ from history import router as history_router
 from aircraft import router as aircraft_router
 from fleet import router as fleet_router
 from coverage import router as coverage_router
+from wind_api import router as wind_router
 from terrain import router as terrain_router, prewarm_cache as terrain_prewarm
 from acas import router as acas_router
 from squawks import router as squawks_router
 import notifications
 import hires_buffer
+import wind
 import memory_policy
 from status import router as status_router, register_health, register_runtime_stats
 from debug import router as debug_router
@@ -1750,6 +1752,32 @@ async def _hires_writer() -> None:
         hires_buffer.record(samples)
 
 
+async def _wind_loop() -> None:
+    """Collect what the aircraft say about the wind, and save each half hour when it is over (wind.py)."""
+    recorder = wind.recorder
+    unsaved: deque[tuple] = deque(maxlen=8)
+    while True:
+        await asyncio.sleep(wind.SAMPLE_S)
+        receiver = config.RECEIVER_LAT, config.RECEIVER_LON
+        if None in receiver:
+            continue
+        try:
+            if recorder.model is None:
+                recorder.start(await asyncio.to_thread(stats_db.load_wind_model), receiver)
+            if recorder.moved(receiver):
+                await asyncio.to_thread(stats_db.clear_wind_model)
+                recorder.start(None, receiver)
+            done = await asyncio.to_thread(recorder.collect, state, time.time())
+            if done is not None:
+                ts, rows = done
+                cells = await asyncio.to_thread(recorder.finish, ts, rows)
+                unsaved.append((ts, cells, recorder.model, {row[1] for row in rows}))
+                while unsaved and await _db_step("wind", stats_db.save_wind, *unsaved[0]):
+                    unsaved.popleft()
+        except Exception:
+            log.exception("Wind: this round failed, going on with the next")
+
+
 def _apply_memory_policy(level: str) -> None:
     policy = memory_policy.get_policy()
     # The limit in Settings holds until memory is short; the shorter of the two then.
@@ -2198,6 +2226,8 @@ async def lifespan(app: FastAPI):
     _bg(_hexdb_task())
     _bg(_backup_runner())  # runs nightly; path resolved from DB/env at runtime
     _bg(_hires_writer())
+    if config.INGEST_MODE == "beast":
+        _bg(_wind_loop())
     if config.MEMORY_POLICY_ENABLED:
         _bg(_memory_guard())
     _bg(_route_enricher())
@@ -2279,6 +2309,7 @@ mlat_module._state = state
 app.include_router(mlat_router)
 app.include_router(fleet_router)
 app.include_router(coverage_router)
+app.include_router(wind_router)
 app.include_router(terrain_router)
 app.include_router(acas_router)
 app.include_router(squawks_router)

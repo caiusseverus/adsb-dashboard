@@ -3,7 +3,7 @@
 A live web dashboard for your ADS-B receiver. It connects to readsb, dump1090-fa or any program with a Beast output, and shows what you receive now and what you received before.
 
 - **Live**: aircraft heard now, with signal, altitude, speed, callsign and message rate
-- **Map**: live map, sky view, coverage and traffic flow
+- **Map**: live map, sky view, coverage, traffic flow, and wind and temperature aloft
 - **Aircraft**: the fleet seen, notable sightings, emergencies and ACAS events
 - **Receiver**: range, signal and reception, now and over time
 - **Radar**: the radars heard, and aircraft without ADS-B located from them
