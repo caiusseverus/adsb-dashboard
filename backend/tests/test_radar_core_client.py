@@ -80,6 +80,7 @@ def test_radar_core_client_uses_one_bidirectional_socket(tmp_path):
     )
     client.start()
     try:
+        assert client.wait_until_connected(2.0)  # what is sent before is dropped: it would arrive late
         client.send_radar_event(123.0, 7, 0xABCDEF, None)
         assert got_callback.wait(2.0)
         time.sleep(0.2)

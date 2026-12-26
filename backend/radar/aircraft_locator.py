@@ -466,7 +466,8 @@ class AircraftLocator:
                 heard.setdefault(icao, 0)
         at = self.core.newest_us - LAG_US
         targets, checks, settled = [], [], self._held.settled(now)
-        for icao in (*heard, *(quiet - heard.keys())):
+        listed = self._rows.keys() - heard.keys() - quiet  # nothing to solve, but some may send ADS-B by now
+        for icao in (*heard, *(quiet - heard.keys()), *listed):
             if self.core.position(icao, at) is not None:
                 self._adsb[icao] = now
                 if icao in settled and icao in heard:
@@ -476,9 +477,10 @@ class AircraftLocator:
             aircraft = self._aircraft.get_aircraft_live(f"{icao:06X}")
             what = self.core.store.target(icao, aircraft)
             if what.reason == "fresh_adsb":
-                self._adsb[icao] = now - (aircraft.get("last_pos_age") or 0)
+                self._adsb[icao] = now - what.adsb_age_s
             if what.eligible and now - self._adsb.get(icao, -math.inf) >= ADSB_S:
-                targets.append((icao, aircraft, what))
+                if icao not in listed:
+                    targets.append((icao, aircraft, what))
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
                 self._drop(icao)
                 self.core.forget(icao)
@@ -500,9 +502,15 @@ class AircraftLocator:
             if solved and time.perf_counter() - began > BUDGET_S:
                 break
             height = what.altitude_ft * FT_KM if what.altitude_ft is not None else None
-            fix = self.core.locate(icao, height, use_combined=time.perf_counter() - began < COMBINE_S)
-            self._show(icao, aircraft, what, fix, heard.get(icao, 0), now)
             solved += 1
+            try:
+                fix = self.core.locate(icao, height, use_combined=time.perf_counter() - began < COMBINE_S)
+            except EvidenceCleared:
+                raise
+            except Exception:             # the others still get their turn
+                log.exception("Aircraft %06X could not be placed", icao)
+                continue
+            self._show(icao, aircraft, what, fix, heard.get(icao, 0), now)
         for icao in checks[:MAX_CHECKS]:
             if time.perf_counter() - began > BUDGET_S:
                 break
@@ -576,7 +584,7 @@ class AircraftLocator:
 
     def _place(self, fix: Fix) -> dict | None:
         newest = self.core.newest_us
-        if fix.lat is None or not newest:
+        if fix.lat is None or not 0 <= newest - fix.us <= LAG_US + FOLLOW_US:  # outside it, the clock restarted since
             return None
         ago_s = self.core.store.silent_s() + (newest - fix.us) / 1e6
         return {"ts": time.time() - ago_s, "lat": fix.lat, "lon": fix.lon,
@@ -700,7 +708,8 @@ class AircraftLocator:
                 return None
             out, fix = self._summary(row), row["fix"]
         latest = {(e["kind"], e["radar_id"]): e for e in fix.evidence}
-        height = fix.height_km if fix.height_km is not None else (out["altitude_ft"] or 20000) * FT_KM
+        feet = out["altitude_ft"] if out["altitude_ft"] is not None else 20000
+        height = fix.height_km if fix.height_km is not None else feet * FT_KM
         radars, rows = {}, []
         for e in fix.evidence:
             reports = beams.get(e["radar_id"])

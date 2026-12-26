@@ -12,7 +12,7 @@ import { NEUTRAL } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 
 const PERIODS = { day: ['24h', 'hours=24'], week: ['7d', 'hours=168'], month: ['30d', 'hours=720'],
-  change: ['Current solver version', 'hours=720&latest_version=true'] }
+  change: ['Latest solver version checked', 'hours=720&latest_version=true'] }
 const HEIGHTS = { low: 'Under 10,000 ft', middle: '10,000 to 25,000 ft', high: 'Above 25,000 ft', unknown: 'Unknown' }
 const SOURCES = { adsb: 'ADS-B', mlat: 'MLAT' }
 

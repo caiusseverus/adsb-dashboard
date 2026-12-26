@@ -105,3 +105,16 @@ def test_accepted_history_and_publication_are_batch_independent(monkeypatch):
         assert history == [(i, wall + 500 + i * 8) for i in range(1, 132)]
         assert published == history[2:]
         assert ac.pos_rejected_count == 0
+
+
+@pytest.mark.parametrize("sent_first", [True, False])
+def test_the_age_of_its_own_last_position_outlives_mlat(monkeypatch, sent_first):
+    receiver = state.AircraftState()
+    ac = receiver._aircraft["ABC123"] = state.Aircraft(icao="ABC123")
+    now = state.time.time()
+    if sent_first:
+        assert state._accept_adsb_position(ac, 51, 0, True, False, now - 60)
+    assert state._record_mlat_fix(ac, "network", 51.01, 0, now - 2)
+    live = receiver.get_aircraft_live("ABC123")
+    assert live["pos_source"] == "mlat" and live["last_pos_age"] == pytest.approx(2, abs=0.5)
+    assert live["adsb_age_s"] == (pytest.approx(60, abs=0.5) if sent_first else None)
