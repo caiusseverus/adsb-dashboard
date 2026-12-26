@@ -86,6 +86,17 @@ typedef struct {
 } velocity_result_t;
 
 typedef struct {
+    unsigned present;
+    float    roll;
+    float    track_rate;
+    float    qnh;
+    unsigned nac_p;
+    unsigned sil;
+    unsigned version;
+    int      geom_delta;
+} details_result_t;
+
+typedef struct {
     uint8_t  msg_type;
     uint64_t timestamp;
     uint8_t  signal;
@@ -111,6 +122,13 @@ int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
 int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_count,
                                         decode_result_t *results, int *statuses,
                                         velocity_result_t *velocities);
+int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
+                                uint8_t signal, uint64_t timestamp,
+                                decode_result_t *result, velocity_result_t *velocity,
+                                details_result_t *details);
+int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_count,
+                                       decode_result_t *results, int *statuses,
+                                       velocity_result_t *velocities, details_result_t *details);
 void beast_parser_init(beast_parser_t *parser);
 int  beast_parse_chunk(beast_parser_t *parser,
                        const uint8_t *chunk, uint32_t chunk_len,
@@ -185,7 +203,7 @@ def has_beast_parser() -> bool:
 
 # ── Public API ─────────────────────────────────────────────────────────────
 
-def _decode_result_to_dict(r, velocity=None) -> dict:
+def _decode_result_to_dict(r, velocity=None, details=None) -> dict:
     out: dict = {
         "df":           r.df,
         "addr":         r.addr,
@@ -257,6 +275,22 @@ def _decode_result_to_dict(r, velocity=None) -> dict:
     if r.emergency_valid:
         out["emergency"] = r.emergency
 
+    if details is not None and (present := details.present):
+        # DETAIL_ bits of decode_api.h
+        if present & 1:
+            out["roll"] = details.roll
+        if present & 2:
+            out["track_rate"] = details.track_rate
+        if present & 4:
+            out["nav_qnh"] = details.qnh
+        if present & 8:
+            out["nac_p"] = details.nac_p
+            out["sil"] = details.sil
+        if present & 16:
+            out["adsb_version"] = details.version
+        if present & 32:
+            out["geom_delta"] = details.geom_delta
+
     # DF11 interrogator identifier (0 for all other DFs)
     out["iid"] = int(r.iid)
 
@@ -297,8 +331,11 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     buf    = _ffi.from_buffer(msg_bytes)
 
     args = (buf, msg_len, signal & 0xFF, timestamp & 0xFFFFFFFFFFFF, result)
-    velocity = None
-    if hasattr(lib, "decode_message_with_velocity"):
+    velocity = details = None
+    if hasattr(lib, "decode_message_with_details"):
+        velocity, details = _ffi.new("velocity_result_t *"), _ffi.new("details_result_t *")
+        rc = lib.decode_message_with_details(*args, velocity, details)
+    elif hasattr(lib, "decode_message_with_velocity"):
         velocity = _ffi.new("velocity_result_t *")
         rc = lib.decode_message_with_velocity(*args, velocity)
     else:
@@ -306,7 +343,7 @@ def decode_message(msg_bytes: bytes, signal: int = 0,
     if rc != 0:
         return _REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None
 
-    return _decode_result_to_dict(result, velocity)
+    return _decode_result_to_dict(result, velocity, details)
 
 
 class DecodeBatcher:
@@ -318,6 +355,7 @@ class DecodeBatcher:
         lib = _get_lib()
         self._has_native_batch = hasattr(lib, "decode_messages_batch")
         self._has_velocity = hasattr(lib, "decode_messages_batch_with_velocity")
+        self._has_details = hasattr(lib, "decode_messages_batch_with_details")
         self._max_messages = 0
         self._ensure_capacity(max_messages)
 
@@ -330,6 +368,7 @@ class DecodeBatcher:
         self._results = _ffi.new("decode_result_t[]", new_max)
         self._statuses = _ffi.new("int[]", new_max)
         self._velocities = _ffi.new("velocity_result_t[]", new_max) if self._has_velocity else None
+        self._details = _ffi.new("details_result_t[]", new_max) if self._has_details else None
         self._max_messages = new_max
 
     def decode_batch(self, messages: list[tuple[bytes, int, int]], *,
@@ -363,7 +402,9 @@ class DecodeBatcher:
 
         lib = _get_lib()
         args = (self._frames, len(messages), self._results, self._statuses)
-        if self._has_velocity:
+        if self._has_details:
+            lib.decode_messages_batch_with_details(*args, self._velocities, self._details)
+        elif self._has_velocity:
             lib.decode_messages_batch_with_velocity(*args, self._velocities)
         else:
             lib.decode_messages_batch(*args)
@@ -375,7 +416,10 @@ class DecodeBatcher:
                 out.append(_REJECTION_REASONS.get(rc, "native_rejected") if explain_rejections else None)
             else:
                 velocity = self._velocities[i] if self._has_velocity else None
-                out.append(_decode_result_to_dict(self._results[i], velocity))
+                result = self._results[i]
+                # Only ADS-B and Comm-B have details; most messages are neither.
+                details = self._details[i] if self._has_details and result.df >= 17 else None
+                out.append(_decode_result_to_dict(result, velocity, details))
         return out
 
 

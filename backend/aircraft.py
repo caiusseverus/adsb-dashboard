@@ -173,6 +173,9 @@ async def aircraft_detail(icao: str) -> dict:
             "vertical_rate_fpm": live.get("vertical_rate_fpm"),
             "mach":              live.get("mach"),
             "selected_alt":      live.get("selected_alt"),
+            **{name: live.get(name) for name in (
+                "alt_geom", "nav_altitude_fms", "nav_heading", "nav_qnh", "nav_modes",
+                "roll", "track_rate", "nac_p", "adsb_version", "emitter_category")},
         }
     else:
         result["live"] = None

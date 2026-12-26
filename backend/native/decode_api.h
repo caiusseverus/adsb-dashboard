@@ -89,6 +89,26 @@ typedef struct {
     int      geom_rate;
 } velocity_result_t;
 
+/* Further ADS-B and Comm-B values, separate for the same reason. */
+enum {
+    DETAIL_ROLL       = 1,
+    DETAIL_TRACK_RATE = 2,
+    DETAIL_QNH        = 4,
+    DETAIL_ACCURACY   = 8,    /* nac_p and sil */
+    DETAIL_VERSION    = 16,
+    DETAIL_GEOM_DELTA = 32
+};
+typedef struct {
+    unsigned present;         /* DETAIL_ bits: which values below are set */
+    float    roll;            /* degrees, right wing down is positive */
+    float    track_rate;      /* degrees a second, right is positive */
+    float    qnh;             /* selected pressure setting, hPa */
+    unsigned nac_p;
+    unsigned sil;
+    unsigned version;         /* ADS-B version */
+    int      geom_delta;      /* GNSS height minus pressure altitude, ft */
+} details_result_t;
+
 typedef struct {
     uint8_t  msg_type;        /* Beast frame type: 0x31/0x32/0x33 */
     uint64_t timestamp;       /* 48-bit Beast timestamp */
@@ -159,6 +179,14 @@ int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
 int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_count,
                                         decode_result_t *results, int *statuses,
                                         velocity_result_t *velocities);
+/* As above, with an optional details buffer. */
+int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
+                                uint8_t signal, uint64_t timestamp,
+                                decode_result_t *result, velocity_result_t *velocity,
+                                details_result_t *details);
+int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_count,
+                                       decode_result_t *results, int *statuses,
+                                       velocity_result_t *velocities, details_result_t *details);
 
 /* Stateful Beast stream parser.
  *

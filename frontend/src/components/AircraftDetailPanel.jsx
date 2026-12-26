@@ -6,6 +6,7 @@ import { darkTiles } from '../utils/mapTiles'
 import styles from './AircraftDetailPanel.module.css'
 import { formatOperator } from '../utils/formatOperator'
 import { direction, verticalSpeed } from '../utils/liveTraffic'
+import { autopilotModes, emitterCategory, gpsAccuracy, rollAngle, selectedAltitude, turnRate } from '../utils/flightDetails'
 import { emergencyLabel } from '../utils/category'
 import { fmtAlt, fmtDateTime, fmtPeriod, fmtSpan } from '../utils/format'
 import { formatSignalDbfs } from '../utils/signal'
@@ -38,6 +39,28 @@ function Field({ label, value, href }) {
         ? <a className={styles.fieldValue} href={href} target="_blank" rel="noopener noreferrer">{value}</a>
         : <span className={styles.fieldValue}>{value}</span>
       }
+    </div>
+  )
+}
+
+// What the crew has set and how the aircraft moves. No heading while the aircraft sends none of it.
+function FlightDetails({ live }) {
+  const rows = [
+    ['FMS altitude', live.nav_altitude_fms != null ? fmtAlt(selectedAltitude(live.nav_altitude_fms)) : null],
+    ['Selected heading', live.nav_heading != null ? direction(live.nav_heading) : null],
+    ['Pressure setting', live.nav_qnh != null ? `${Math.round(live.nav_qnh)} hPa` : null],
+    ['Autopilot modes', autopilotModes(live.nav_modes)],
+    ['Roll', rollAngle(live.roll)],
+    ['Turn rate', turnRate(live.track_rate)],
+    ['GPS altitude', live.alt_geom != null ? fmtAlt(live.alt_geom) : null],
+    ['GPS accuracy', gpsAccuracy(live.nac_p)],
+    ['ADS-B version', live.adsb_version],
+  ].filter(([, value]) => value != null)
+  if (!rows.length) return null
+  return (
+    <div style={{ marginTop: '0.5rem' }}>
+      <h3 className={styles.sectionTitle} style={{ marginBottom: '0.3rem' }}>Flight details</h3>
+      {rows.map(([label, value]) => <Field key={label} label={label} value={value} />)}
     </div>
   )
 }
@@ -272,6 +295,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                 <Field label="Country"     value={data.country} />
                 <Field label="Class"    value={describeCategory(data.type_category)} />
                 <Field label="Wake category"         value={wakeName(data.wtc)} />
+                <Field label="Reported category" value={emitterCategory(liveData?.emitter_category)} />
                 <Field label="Model"     value={data.type_code ? data.type_desc : null} />
                 <Field label="Year"        value={data.year} />
                 {data.history && (
@@ -301,7 +325,7 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                   <>
                     <Field label="Callsign"   value={liveData.callsign} />
                     <Field label="Altitude"   value={liveData.altitude != null ? fmtAlt(liveData.altitude) : null} />
-                    <Field label="Selected altitude"   value={liveData.selected_alt != null ? fmtAlt(liveData.selected_alt) : null} />
+                    <Field label="Selected altitude"   value={liveData.selected_alt != null ? fmtAlt(selectedAltitude(liveData.selected_alt)) : null} />
                     <Field label="Ground speed" value={liveData.gs != null ? `${Math.round(liveData.gs)} kt` : null} />
                     <Field label="Track"      value={liveData.track != null ? direction(liveData.track) : null} />
                     <Field label="Airspeed"      value={
@@ -329,6 +353,8 @@ export default function AircraftDetailPanel({ icao, snapshot, onClose, onRefresh
                     <Field label="Signal"     value={formatSignalDbfs(liveData.signal)} />
                     <Field label="Messages"   value={liveData.msg_count?.toLocaleString()} />
                     <Field label="Last seen"  value={liveData.age != null ? `${liveData.age} s ago` : null} />
+
+                    <FlightDetails live={liveData} />
 
                     {/* Route from most-recent visit or live hexdb lookup */}
                     {route && (
