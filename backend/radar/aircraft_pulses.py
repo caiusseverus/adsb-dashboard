@@ -9,7 +9,8 @@ The radar finder has already said which radar a burst answers and where that rad
 turning beam, to some ms. The pulses need µs, so each sequence has its own clock here.
 
 A radar goes through three stages: its cycle is unknown and looked for; the cycle is known but not the clock, as
-after a restart; or both are, and its pulses can be told in advance. Radars that never repeat stay at the first.
+after a restart; or both are, and its pulses can be told in advance. Radars that never repeat stay at the first, or
+are sent back to it: some shift each pulse by up to 18 µs about an even beat, near enough to look like a repeat.
 
 One thread does all the learning. All times are the receiver's clock in µs.
 """
@@ -56,6 +57,10 @@ WANDER = 2.5e-23                         # of the rate, per µs: 0.05 ppm in 100
 FIT_US, FIT_MOST_US = 2.0, 40.0
 SURE_US = 7.0                            # an offset less certain than this tells no distance
 JUDGED = 40                              # the latest pulses it is judged by
+# Whether pulses close together come back alike a cycle later. What is wrong with the radar's place or our clock moves
+# both the same. In a true sequence they differ by 0.1 to 2 µs, in the false ones found by 12 or more (26 Dec 2026).
+ALIKE_US, ALIKE_LEAST = 5.0, 20
+CLOSE_US = 50e3
 LOST = 0.4                               # share of its best score below which it has lost the clock
 
 SEEN = 2                                 # a place in the sequence counts once this many replies showed it
@@ -166,6 +171,8 @@ class PulseTrain:
         self._fits: deque[bool] = deque(maxlen=JUDGED)
         self._best = 0.0
         self._tried = 0
+        self._apart: deque[float] = deque(maxlen=200)  # by how much pulses close together came back differently
+        self._apart_us = -math.inf           # compared up to this one
 
     # -- learning
 
@@ -196,6 +203,9 @@ class PulseTrain:
         if self.locked:
             if newest >= self._merge_us and self.trusted():
                 self._merge_us = newest + MERGE_US
+                if self._false():
+                    self._refuse(newest + SEARCH_LATEST_US)
+                    return True
                 self._merge()
                 if newest >= self._check_us and len(self._pulses) >= HOPELESS_PULSES:
                     self._check_us = newest + KEPT_US if self._lengthen() is None else math.inf
@@ -255,11 +265,11 @@ class PulseTrain:
                 self._lock()
         return length
 
-    def _refuse(self) -> None:
-        """This is not its sequence, or no longer."""
+    def _refuse(self, again_us: float = -math.inf) -> None:
+        """This is not its sequence, or no longer. Another is looked for from again_us on."""
         self._refused.append(self.cycle_us)
         self.learnt += 1
-        self.cycle_us, self._slots, self._next_us, self._wait_us = None, [], -math.inf, SEARCH_AGAIN_US
+        self.cycle_us, self._slots, self._next_us, self._wait_us = None, [], again_us, SEARCH_AGAIN_US
         self._unlock()
 
     def _lock(self) -> None:
@@ -293,6 +303,22 @@ class PulseTrain:
         self.locked = True
         for us in t:
             self._fits.append(self._take(float(us)))
+        if self._false():
+            self._refuse(float(t[-1]) + SEARCH_LATEST_US)  # it will hardly have another
+
+    def _false(self) -> bool:
+        """Whether its pulses only seem to come back."""
+        t = np.array(self._pulses)
+        for lag in np.arange(1, max(CYCLE_US[1] // self.cycle_us, 1) + 1) * self.cycle_us:
+            again = np.searchsorted(t, t + lag - SAME_PULSE_US)
+            first = np.flatnonzero(again < len(t))
+            miss = t[again[first]] - t[first] - lag
+            back = np.abs(miss) < SAME_PULSE_US
+            later, miss = t[again[first[back]]], miss[back]
+            new = (np.diff(later) < CLOSE_US) & (later[1:] > self._apart_us)
+            self._apart.extend(np.abs(np.diff(miss)[new]).tolist())
+        self._apart_us = float(t[-1])
+        return len(self._apart) >= ALIKE_LEAST and float(np.median(self._apart)) > ALIKE_US
 
     def _rate(self, t: np.ndarray) -> float | None:
         """How much faster our clock runs, as pulses a whole number of cycles apart show it."""
@@ -431,6 +457,10 @@ class PulseSequences:
 
     def records(self) -> list[dict]:
         return [{"radar_id": i, **record} for i, train in self._trains.items() if (record := train.record())]
+
+    def without(self) -> list[int]:
+        """The radars with no sequence now: one saved before was refused, or is of where the radar was listed then."""
+        return [i for i, train in self._trains.items() if train.cycle_us is None]
 
     def train(self, radar_id: int) -> PulseTrain | None:
         return self._trains.get(radar_id)
