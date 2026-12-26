@@ -24,6 +24,40 @@ func (r listedRadar) turnsAt(periodS float64) bool {
 
 const radarListKeyPrefix = "IID_RADARS:"
 
+// radarCodesKey names every code with a list, sent with the lists on connecting.
+const radarCodesKey = "RADAR_CODES"
+
+// keepRadarLists clears the lists of codes the backend no longer has one for:
+// one that reconnects or restarts does not know which this worker still holds.
+// The caller holds burstMu.
+func (e *engine) keepRadarLists(value interface{}) {
+	codes, ok := value.([]interface{})
+	if !ok {
+		slog.Warn("radar-core: invalid list of radar codes")
+		return
+	}
+	var kept [256]bool
+	for _, v := range codes {
+		if code, ok := numericConfigValue(v); ok && code >= 0 && code < 256 {
+			kept[int(code)] = true
+		}
+	}
+	for iid := range kept {
+		if !kept[iid] && e.holdsList(uint8(iid)) {
+			e.setRadarList(&protocol.ConfigUpdate{Key: radarListKeyPrefix + strconv.Itoa(iid)})
+		}
+	}
+}
+
+// holdsList says whether the backend has told this worker of radars on a code,
+// confirmed or not.
+func (e *engine) holdsList(iid uint8) bool {
+	if _, ok := e.radarLists[iid]; ok || e.observations != nil && e.observations.tentative[iid] > 0 {
+		return true
+	}
+	return e.siteFamilies != nil && e.siteFamilies.knows(iid)
+}
+
 type listedRadar struct {
 	id       int64
 	periodS  float64

@@ -96,6 +96,7 @@ class CombinedFit:
         times: of its clusters of individual replies, for beams, one per radar. earlier: a place from before all this.
         over: the error of the place there is already; without one, tries are remembered under key.
         """
+        book = self._tried                # clear() makes a new one
         since_us, middle = until_us - WINDOW_US, until_us - WINDOW_US / 2
         radars = radars or {}
         bearings = [b for b in bearings if b.radar_id in radars]
@@ -133,7 +134,7 @@ class CombinedFit:
         if over is not None:
             return fix if lead >= BETTER_LEAD and fix.error_km < over else None
         with self._lock:
-            tried = self._tried.setdefault(key, deque())
+            tried = book.setdefault(key, deque())
             agrees = any(math.dist(here, there) < NEAR_KM + NEAR_KM_S * (middle - us) / 1e6
                          for us, there in tried if APART_US < middle - us < RECENT_US)
             tried.append((middle, here))

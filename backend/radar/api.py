@@ -37,7 +37,7 @@ _tracks: Optional["RadarTracks"] = None
 _radar_timing: Optional["RadarTiming"] = None  # each radar's own sync history, misses and frames
 _code_activity: Optional["CodeActivity"] = None
 _search_status: Optional["SearchStatus"] = None
-_on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's copy of its radar's pin
+_on_pins_changed: Optional[Callable[[int], object]] = None  # refreshes each code's copy of its radar's pin, given the code edited
 _radar_core_stats_provider: Optional[Callable[[], dict]] = None
 
 _fit_schedule_notify: Optional[Callable[[str, str], None]] = None
@@ -89,7 +89,7 @@ class ManualPositionPayload(BaseModel):
 @router.get("/events")
 async def get_radar_events(
     since: Optional[float] = Query(None, description="Only events at or after this time (Unix seconds)"),
-    radar: Optional[int] = Query(None, description="Only this radar's events"),
+    radar: Optional[int] = Query(None, ge=1, le=2**63 - 1, description="Only this radar's events"),
     limit: int = Query(100, ge=1, le=200),
 ):
     """The radar change history (radar/history.py), newest first."""
@@ -213,17 +213,19 @@ async def _set_track_pin(track_id: int, pin: Pin | None) -> dict:
 
     if _tracks is None or not _tracks.set_pin(track_id, pin):
         raise HTTPException(status_code=404, detail="no such radar")
+    copied = True
     if _on_pins_changed is not None:
         try:
-            _on_pins_changed()
+            await asyncio.to_thread(_on_pins_changed, _tracks.detail(track_id)["iid"])
         except Exception:
+            copied = False  # tried again every minute; until then a restart could bring the old pin back
             log.exception("radar pin: failed to refresh the codes' pins after radar %d", track_id)
     try:
         await asyncio.to_thread(_tracks.save, stats_db.save_radar_tracks)
     except Exception:
         log.exception("radar pin: failed to save radar %d; the next regular save will retry", track_id)
         return {"id": track_id, "persisted": False}
-    return {"id": track_id, "persisted": True}
+    return {"id": track_id, "persisted": copied}
 
 
 # ---------------------------------------------------------------------------

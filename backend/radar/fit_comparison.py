@@ -84,15 +84,15 @@ def compact(conn: sqlite3.Connection) -> None:
     _ensure_indexes(conn)
 
 
-def _fits(conn: sqlite3.Connection, key: tuple, last: int):
-    """(seq, ts, lat, lon, evidence, result) of a series' fits up to ``last``, in sequence. Of an old
+def _fits(conn: sqlite3.Connection, key: tuple, last: int = 2**62, after: int = 0):
+    """(seq, ts, lat, lon, evidence, result) of a series' fits ``after`` one and up to ``last``, in sequence. Of an old
     fit the result is None and the evidence is what infoWeighted uses."""
     old = ((*row[:4], dict(zip(EVIDENCE_FIELDS, row[4:])), None) for row in conn.execute(
         f"""SELECT seq, ts, lat, lon, {", ".join(EVIDENCE_FIELDS)} FROM radar_fit_old
-            WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, last)))
+            WHERE track_id=? AND model=? AND seq>? AND seq<=? ORDER BY seq""", (*key, after, last)))
     whole = ((*row[:4], json.loads(row[4]) if row[4] else None, row[5]) for row in conn.execute(
         """SELECT seq, ts, lat, lon, evidence, result FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND seq<=? ORDER BY seq""", (*key, last)))
+           WHERE track_id=? AND model=? AND seq>? AND seq<=? ORDER BY seq""", (*key, after, last)))
     return heapq.merge(old, whole, key=lambda fit: fit[0])
 
 
@@ -199,6 +199,31 @@ def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
               for sample in samples))
 
 
+def join(conn: sqlite3.Connection, track_id: int, gone: list[int], last: int) -> None:
+    """Give the fits of radars merged into this one to it, in the order they were heard.
+
+    ``last`` is how many fits the radar now has: the next one is numbered from there. The estimates
+    are worked out again over all of them (``advance``).
+    """
+    def numbered(track: int, table: str):
+        return conn.execute(f"SELECT ts, model, seq FROM {table} WHERE track_id=? ORDER BY seq", (track,)).fetchall()
+
+    tables = ("radar_fit_comparison", "radar_fit_old")
+    # Each radar's own sequence holds, even where its times do not.
+    fits = list(heapq.merge(*(
+        heapq.merge(*([(seq, ts, model, track, table) for ts, model, seq in numbered(track, table)] for table in tables))
+        for track in (track_id, *gone)
+    ), key=lambda fit: fit[1]))
+    first = max(last, len(fits)) - len(fits) + 1
+    for table in tables:
+        # Negative until all have moved, as two radars' numbers overlap.
+        conn.executemany(f"UPDATE {table} SET track_id=?, seq=? WHERE track_id=? AND model=? AND seq=?", (
+            (track_id, -n, track, model, seq)
+            for n, (seq, _, model, track, name) in enumerate(fits, first) if name == table))
+        conn.execute(f"UPDATE {table} SET seq=-seq WHERE track_id=? AND seq<0", (track_id,))
+    conn.execute("UPDATE radar_fit_comparison SET n=NULL, result=NULL WHERE track_id=?", (track_id,))
+
+
 class _Series:
     """One radar's completed fits of one model, as the estimators need them for the next fit."""
 
@@ -249,9 +274,8 @@ def _advance_series(conn: sqlite3.Connection, key: tuple, running: dict) -> None
     series = running.pop(key, None)
     newest = conn.execute("""SELECT MAX(seq) FROM radar_fit_comparison
                              WHERE track_id=? AND model=? AND result IS NOT NULL""", key).fetchone()[0] or 0
-    pending = conn.execute(
-        """SELECT seq, ts, lat, lon, evidence FROM radar_fit_comparison
-           WHERE track_id=? AND model=? AND seq>? ORDER BY seq""", (*key, newest)).fetchall()
+    # With old fits among them after a join: they count too.
+    pending = [(*row[:4], _dumps(row[4]) if row[4] else None) for row in _fits(conn, key, after=newest)]
     if not pending:
         return
     # Only the fits within reach of the pending ones count for quality. A clock

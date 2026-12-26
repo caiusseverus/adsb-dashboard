@@ -42,6 +42,10 @@ KEEP_US = WINDOW_US + LAG_US + 5e6
 FOLLOW_US = 120e6         # an earlier place this old says nothing any more
 
 
+class EvidenceCleared(Exception):
+    """All evidence was cleared (a new receiver clock or worker) while an aircraft was being placed from it."""
+
+
 class LocatorCore:
     def __init__(self, receiver: tuple[float, float]):
         self.receiver = receiver
@@ -185,6 +189,7 @@ class LocatorCore:
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
                use_past: bool = True, use_combined: bool = True) -> Fix:
         """The aircraft's place LAG_US ago. A use_ that is False leaves that out, to compare."""
+        kept = self._past                 # clear() makes a new one
         beams, moved = self.store.beams(), self.store.moved()
         until = self._newest_us - LAG_US
         since = until - WINDOW_US
@@ -221,18 +226,24 @@ class LocatorCore:
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
         fix = solve(bearings, paths, radars, self.receiver, height_km, hints)
         if use_past:
-            fix = self._follow(icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
+            fix = self._follow(kept, icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
         if use_combined and fix.grade != "good":
             with self._lock:  # one from before all that is measured here, so the two share nothing
-                past = self._past.get(icao, ()) if use_past else ()
+                past = kept.get(icao, ()) if use_past else ()
                 earlier = next((e for e in reversed(past) if e.us <= since), None)
             fix = self._combine(icao, until, height_km, bearings, paths, radars, hints, earlier,
                                 None if fix.lat is None else fix.error_km) or fix
+        if self._past is not kept:
+            raise EvidenceCleared
         return fix
 
     def by_replies(self, icao: int, height_km: float | None = None) -> Fix | None:
         """Its place by the times of its individual replies alone."""
-        return self._combine(("replies", icao), self._newest_us - LAG_US, height_km)
+        kept = self._past
+        fix = self._combine(("replies", icao), self._newest_us - LAG_US, height_km)
+        if self._past is not kept:
+            raise EvidenceCleared
+        return fix
 
     def _combine(self, key, until: float, height_km, *measured) -> Fix | None:
         moved, since = self.store.moved(), until - WINDOW_US
@@ -240,10 +251,9 @@ class LocatorCore:
         beams = one_per_radar({i: r for i, r in self.store.beams().items() if moved.get(i, 0) <= since}, until)
         return self.combined.place(key, until, height_km, times, beams, *measured)
 
-    def _follow(self, icao, fix: Fix, until: float, moved, measured, height_km, hints) -> Fix:
+    def _follow(self, kept: dict, icao, fix: Fix, until: float, moved, measured, height_km, hints) -> Fix:
         """The fix, helped by earlier places unless it is good; and it is kept to help later ones."""
         with self._lock:
-            kept = self._past
             past = deque(e for e in kept.get(icao, ()) if until - e.us <= FOLLOW_US
                          and all(moved.get(i, 0) <= e.us for i in e.radars))
         confirmed, radars = fix.grade == "good", frozenset()
@@ -274,6 +284,7 @@ class LocatorCore:
 
 
 EVERY_S = 5.0
+SILENT_S = 2 * EVERY_S    # with no burst for this long nothing is solved: every answer would be the last one again
 SEQUENCES_S = 600         # how often the pulse sequences are saved
 MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
 MAX_QUIET = 20            # and of those that only answer questions put to them: these take little time each
@@ -405,10 +416,16 @@ class AircraftLocator:
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
         self._take_replies()
-        if self.core.newest_us:
+        silent_s = self.core.store.silent_s()
+        if self.core.newest_us and silent_s * 1e6 > FOLLOW_US:
+            self.core.store.reconnect()   # nothing kept says anything about now
+        elif self.core.newest_us and silent_s < SILENT_S:  # else there is nothing new to solve from
             self.core.learn()
             self.core.prune()
-            self._solve_all(began, now)
+            try:
+                self._solve_all(began, now)
+            except EvidenceCleared:
+                pass                      # its answers would be about the time before
             if time.perf_counter() - began < BUDGET_S:
                 self.core.place_a_radar()
             if now >= self._sequences_due:
@@ -561,9 +578,11 @@ class AircraftLocator:
                 "military": bool(aircraft.get("military")), "bursts": bursts, "fix": fix}
 
     def _place(self, fix: Fix) -> dict | None:
-        if fix.lat is None:
+        newest = self.core.newest_us
+        if fix.lat is None or not newest:
             return None
-        return {"ts": time.time() - (self.core.newest_us - fix.us) / 1e6, "lat": fix.lat, "lon": fix.lon,
+        ago_s = self.core.store.silent_s() + (newest - fix.us) / 1e6
+        return {"ts": time.time() - ago_s, "lat": fix.lat, "lon": fix.lon,
                 "grade": fix.grade, "basis": fix.basis, "carried_s": fix.carried_s, "error_km": fix.error_km,
                 "minor_km": fix.minor_km, "major_deg": fix.major_deg, "east_m_s": fix.east_m_s, "north_m_s": fix.north_m_s}
 

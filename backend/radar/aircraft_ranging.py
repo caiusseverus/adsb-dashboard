@@ -180,5 +180,6 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
                     found.setdefault(beam.radar_id, []).append(km)
         if len(found) == 1:
             (radar_id, km), = found.items()
-            out.append(Path(us, radar_id, median(km), beam_at(beams[radar_id], us).azimuth(us), len(km)))
+            if beam := beam_at(beams[radar_id], us):  # the partner's reply can be the last one it covers
+                out.append(Path(us, radar_id, median(km), beam.azimuth(us), len(km)))
     return out

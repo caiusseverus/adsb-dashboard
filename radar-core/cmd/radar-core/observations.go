@@ -207,6 +207,8 @@ func (e *engine) observedPhase(lane *radarLane) iid.ObservationPhase {
 			p.Reason = "rejects_most_frames"
 		} else if p.Reason == "" && p.Timing.Origin != lane.origin {
 			p.Reason = "origin_changed"
+		} else if p.Reason == "" && e.latestArrivalUS-p.Timing.EpochUS > disciplinedGapS*1e6 {
+			p.Reason = modelWaiting // see disciplinedModel.silentAt
 		}
 		return p
 	}

@@ -31,7 +31,7 @@ func TestARadarBackFromALongSilenceIsFoundAgain(t *testing.T) {
 		t.Fatal("not usable to begin with")
 	}
 	e.latestArrivalUS = (160 + disciplinedGapS + 1) * 1e6
-	if msg := lane.syncMessage(time.Now()); e.laneUsableNow(lane) || m.holdsBeam(e.latestArrivalUS/1e6) {
+	if msg := lane.syncMessage(time.Now()); e.laneUsableNow(lane) || e.observedPhase(lane).Reason != modelWaiting || m.holdsBeam(e.latestArrivalUS/1e6) {
 		t.Fatal("still usable after the silence")
 	} else if e.fromModel(lane, msg); msg.Usable || msg.NotUsable != modelWaiting {
 		t.Fatalf("sent as usable: %+v", msg)

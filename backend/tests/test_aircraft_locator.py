@@ -684,3 +684,38 @@ def test_a_fault_with_radar_places_stops_no_aircraft_and_is_told_once(locator, c
     locator.cycle()
     assert any(row["place"] for row in locator.aircraft())
     assert sum("Radar places" in r.message for r in caplog.records) == 1
+
+
+@pytest.fixture
+def silence(locator, monkeypatch):
+    """Both clocks go on while the worker sends nothing."""
+    wall, passed = 1e9, [0.0]
+    began = locator.core.store._latest_at
+    locator.core.store._clock = lambda: began + passed[0]
+    monkeypatch.setattr("radar.aircraft_locator.time.time", lambda: wall + passed[0])
+    return passed
+
+
+def test_a_silent_worker_gives_no_new_places(locator, silence):
+    locator.cycle()
+    (row,), checks = locator.aircraft(), locator.status()["self_check"]["tried"]
+    for silence[0] in (5.0, 60.0):
+        locator.cycle()
+    (later,) = locator.aircraft()
+    assert [p["ts"] for p in later["trail"]] == [p["ts"] for p in row["trail"]]
+    assert later["place"]["ts"] == pytest.approx(row["place"]["ts"]), "not made to look newer"
+    assert locator.status()["self_check"]["tried"] <= checks + 1
+    silence[0] = 130.0
+    locator.cycle()
+    assert locator.status()["state"] == "waiting" and not locator.core.followed() and not locator.core.store.beams()
+
+
+def test_a_place_from_before_a_restart_is_not_kept(locator, monkeypatch):
+    real = aircraft_locator.solve
+
+    def restarted(*a):
+        locator.core.store.reconnect()
+        return real(*a)
+    monkeypatch.setattr(aircraft_locator, "solve", restarted)
+    locator.cycle()
+    assert locator.aircraft() == [] and locator.core.followed() == [] and locator.checks() == []

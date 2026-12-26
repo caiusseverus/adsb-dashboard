@@ -38,7 +38,7 @@ def test_observations_in_event_order_bounded_lateness_and_sequence_gaps():
 
 def test_rejections_without_phase_are_retained_and_nested_fields_are_detached():
     store = ObservationStore()
-    failed = dict(seq=1, burst_id=1, icao=123, reason="unlisted", centroid_us=0, candidates=[])
+    failed = dict(seq=1, burst_id=1, icao=123, code=7, replies=1, reason="unlisted", centroid_us=0, candidates=[])
     ok = event(2)
     assert store.ingest_batch(batch(failed, ok)) == 2
     failed["candidates"].append(1)
@@ -218,3 +218,13 @@ def test_version_two_carries_arrivals_and_beams():
     assert [b.lat for b in store.beams()[101]] == [52.0]  # a moved radar's old beams go
     store.ingest_batch(batch(version=2, epoch=2))
     assert store.beams() == {}
+
+
+@pytest.mark.parametrize("change", [
+    {"code": None}, {"code": 256}, {"replies": None}, {"reason": "waiting", "lat": None}, {"reason": "waiting", "period_s": None},
+])
+def test_an_event_the_locator_could_not_read_is_refused(change):
+    seen = []
+    store = ObservationStore(on_event=seen.append)
+    assert store.ingest_batch(batch({**event(1), **change}, event(2))) == 1
+    assert [e["seq"] for e in seen] == [2] and store.stats()["invalid"] == 1

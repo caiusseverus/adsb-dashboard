@@ -239,3 +239,10 @@ def test_cursor_epoch_also_changes_when_one_radar_is_forgotten():
     restored = timing.timing(2, since_seq=cursor["seq"], cursor_epoch=cursor["epoch"])
     assert restored["cursor"]["reset"] and restored["cursor"]["epoch"] != cursor["epoch"]
     assert [b["icao"] for b in restored["bursts"]] == ["000002"]
+
+
+def test_a_burst_without_a_beam_to_miss_still_had_a_position():
+    timing = RadarTiming(Clock())
+    timing.on_burst(burst(1, "sole", (2, None, False)) | {"la": 1.0, "lo": 2.0})
+    timing.on_burst(burst(2, "sole", (2, None, False)))
+    assert timing.timing(2)["population"]["no_position"] == 1
