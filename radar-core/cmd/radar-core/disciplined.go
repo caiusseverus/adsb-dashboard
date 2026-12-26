@@ -248,7 +248,7 @@ func (m *disciplinedModel) looseRestartDeg() float64 {
 // scoring warm-up instead kept models unusable for 6-9 % of the time their sync
 // was usable: routing replay, 19 Dec.)
 func (m *disciplinedModel) usableAt(nowS float64) bool {
-	if !m.on {
+	if !m.on || m.silentAt(nowS) {
 		return false
 	}
 	if fit, ok := m.fitDeg(); ok {
@@ -256,6 +256,11 @@ func (m *disciplinedModel) usableAt(nowS float64) bool {
 	}
 	return m.fromSync && nowS-m.startedS < disciplinedSyncTrustS
 }
+
+// silentAt says whether the model has had no burst of its own for so long that
+// its beam means nothing any more. Routing must then give it bursts again,
+// wherever they lie: it starts again from them (observeBurst).
+func (m *disciplinedModel) silentAt(nowS float64) bool { return nowS-m.lastS > disciplinedGapS }
 
 // Why a model is not usable, for RADAR_SYNC's NotUsable in the disciplined
 // sync mode; "" when it is.
@@ -267,7 +272,7 @@ const (
 
 func (m *disciplinedModel) notUsable(nowS float64) string {
 	switch {
-	case !m.on:
+	case !m.on || m.silentAt(nowS):
 		return modelWaiting
 	case m.usableAt(nowS):
 		return ""
@@ -545,7 +550,9 @@ func (e *engine) discipline(lane *radarLane, f *burst.FiredBurst, sorted bool) {
 	var own *[3]float64
 	if laneUsable(lane.state) {
 		if periodS, epochUS, offsetDeg, _, ok := lane.state.BeamPhase(); ok && periodS > 0 {
-			own = &[3]float64{periodS, epochUS, offsetDeg}
+			if f.CentroidUS-epochUS <= disciplinedGapS*1e6 { // else from before a long silence
+				own = &[3]float64{periodS, epochUS, offsetDeg}
+			}
 		}
 	}
 	model := &e.equalCounts[lane].disciplined

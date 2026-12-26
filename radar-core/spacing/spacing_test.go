@@ -202,3 +202,16 @@ func TestAHistogramSurvivesItsSparseForm(t *testing.T) {
 		}
 	}
 }
+
+// Gaps spread evenly have no spacing, however far they reach.
+func TestEvenlySpreadGapsAreNotPeriodic(t *testing.T) {
+	for _, limitMS := range []int{15, 30, 60} {
+		var h Histogram
+		for us := minGapUS; us < float64(limitMS)*1000; us += binUS {
+			h.Add(NewGaps([]float64{us}))
+		}
+		if ms, excess := h.Spacing(); excess > 0.02 {
+			t.Errorf("up to %d ms: %.3f beyond chance at %.2f ms", limitMS, excess, ms)
+		}
+	}
+}

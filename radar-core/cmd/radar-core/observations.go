@@ -148,6 +148,11 @@ func (s *observationStream) capture(e *engine, f *burst.FiredBurst) {
 		s.wasIdle = false
 		s.reset(false)
 	}
+	if s.replaySink != nil { // nobody empties the queue then
+		s.seq++
+		s.replaySink(e, f, s.decide(e, f))
+		return
+	}
 	s.captureBeams(e, f.CentroidUS)
 	s.seq++
 	// Advance sequence even on loss. Never wait for encoding, disk or a reader.
@@ -156,10 +161,6 @@ func (s *observationStream) capture(e *engine, f *burst.FiredBurst) {
 		return
 	}
 	event := s.decide(e, f)
-	if s.replaySink != nil {
-		s.replaySink(e, f, event)
-		return
-	}
 	select {
 	case s.queue <- queuedObservation{epoch: s.epoch, generation: s.generation, event: event}:
 	default:
