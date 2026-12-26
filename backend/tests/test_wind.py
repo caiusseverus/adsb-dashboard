@@ -133,14 +133,19 @@ def test_the_recorder_ends_each_half_hour_once():
     recorder, source = wind.WindRecorder(), _State()
     recorder.start(None, HERE)
     source.next = traffic((60, -25))
-    assert recorder.collect(source, 1000.0) is None
+    assert not recorder.collect(source, 1000.0)
     assert recorder.status()["aircraft_now"] == 60 and recorder.status()["ready_ts"] == 1800
-    source.next = [(1801.0, *traffic((60, -25), aircraft=1)[0][1:])]
-    ts, rows = recorder.collect(source, 1805.0)
-    assert ts == 0 and len(rows) == 600 and len(recorder.finish(ts, rows)) == 2
-    assert recorder.status()["last"] == {"ts": 0, "aircraft": 60, "learned": True}
-    assert recorder.collect(source, 1815.0) is None and len(recorder.rows) == 1
-    assert not recorder.moved((51.9, 0.2)) and recorder.moved((53.0, 0.2))
+    # Values are put in the half hour they were heard in, not the one they are collected in.
+    late, early = ((t, 77, *traffic((60, -25), aircraft=1)[0][2:]) for t in (1799.0, 1801.0))
+    source.next = [late, early]
+    assert recorder.collect(source, 1805.0)
+    (ts, cells, model), = recorder.unsaved
+    assert ts == 0 and len(cells) == 2 and sum(c[6] for c in cells) >= 61 and recorder.rows == [early]
+    assert recorder.status()["last"] == {"ts": 0, "aircraft": 61, "learned": True}
+    assert not recorder.collect(source, 1815.0) and len(recorder.rows) == 1
+    # Moved: the winds are still saved, but not what was learned there.
+    recorder.start(None, (0.0, 0.0))
+    assert [(ts, model) for ts, _, model in recorder.unsaved] == [(0, None)] and recorder.status()["last"] is None
 
 
 def test_saved_and_read_back(monkeypatch):
@@ -150,7 +155,7 @@ def test_saved_and_read_back(monkeypatch):
     model = wind.Model(*HERE)
     cells = wind.process(model, traffic((60, -25)))
     for ts in (0, 1800, 5400):
-        wind_record.save(conn, ts, cells, model, range(60))
+        wind_record.save(conn, ts, cells, model)
     assert wind_record.times(conn) == [0, 1800, 5400]
     ts, found = wind_record.cells(conn, None)
     assert ts == 5400 and len(found) == 2 and found[0]["east"] == cells[0][3]
@@ -178,32 +183,36 @@ def test_a_half_hour_that_could_not_be_saved_is_saved_later(monkeypatch):
     class Stop(BaseException):
         pass
 
-    clock, saved, tries = [0.0], [], []
+    clock, mono, saved, tries = [0.0], [100.0], [], []
 
     async def sleep(_):
         clock[0] += 600
+        mono[0] += 60
         if clock[0] > 6000:
             raise Stop
 
-    def save(ts, cells, model, icaos):
+    def save(ts, cells, model):
         tries.append(ts)
         if len(tries) == 1:
             raise sqlite3.OperationalError("database is locked")
-        saved.append((ts, len(cells), len(icaos)))
+        saved.append((ts, len(cells), len(model.aircraft), model.aircraft[0][4]))
 
-    source = type("Source", (), {"wind_values": lambda self, since, now: traffic((60, -25), aircraft=20, t0=now)})()
+    source = type("Source", (), {"wind_values": lambda self, since, now: traffic((60, -25), aircraft=20, t0=now - 599)})()
     monkeypatch.setattr(main.asyncio, "sleep", sleep)
     monkeypatch.setattr(main.time, "time", lambda: clock[0])
+    monkeypatch.setattr(main.time, "monotonic", lambda: mono[0])
     monkeypatch.setattr(main, "state", source)
     monkeypatch.setattr(wind, "recorder", wind.WindRecorder())
     monkeypatch.setattr(main.stats_db, "load_wind_model", lambda: None)
+    monkeypatch.setattr(main.stats_db, "clear_wind_model", lambda: None)
     monkeypatch.setattr(main.stats_db, "save_wind", save)
     monkeypatch.setattr(main.config, "RECEIVER_LAT", HERE[0])
     monkeypatch.setattr(main.config, "RECEIVER_LON", HERE[1])
     with pytest.raises(Stop):
         asyncio.run(main._wind_loop())
     assert tries == [0, 0, 1800, 3600] and [row[0] for row in saved] == [0, 1800, 3600]
-    assert all(cells == 2 and aircraft == 20 for _, cells, aircraft in saved)
+    assert all(cells == 2 and aircraft == 20 for _, cells, aircraft, _ in saved)
+    assert all(ts <= learned < ts + 1800 for ts, _, _, learned in saved)  # each with what was known then
 
 
 def test_the_page_gets_its_readings(monkeypatch):
@@ -225,8 +234,82 @@ def test_the_page_gets_its_readings(monkeypatch):
     recorder.start(None, HERE)
     answer = get()
     assert answer["ts"] is None and answer["cells"] == [] and answer["status"]["learned"] is False
-    wind_record.save(conn, 1800, recorder.finish(1800, traffic((60, -25))), recorder.model, range(60))
+    recorder.block, recorder.rows = 1800, traffic((60, -25))
+    recorder.finish()
+    wind_record.save(conn, *recorder.unsaved[0])
     answer = get()
     assert answer["ts"] == 1800 and len(answer["cells"]) == 2 and answer["receiver"] == list(HERE)
     assert answer["status"]["learned"] is True and answer["status"]["last"]["learned"] is True
     assert get(0)["cells"] == [] and asyncio.run(wind_api.wind_times()) == {"times": [1800]}
+
+
+def test_the_same_few_aircraft_teach_only_so_much():
+    # Three aircraft at one place, east of the receiver: they fix a sum of two errors, and share their own.
+    model = wind.Model(0.0, 0.0)
+    for block in range(12):
+        rows = [(1800.0 * block + 60 * k, i, 0.0, 1.5, 35000, h, 450, 450, h, 0.78)
+                for k in range(5) for i, h in enumerate((0, 120, 240))]
+        assert wind.process(model, rows) == []
+    assert model.shared_cov[0, 0] > 5 and not model.known
+
+
+def test_a_place_where_the_correction_is_poorly_known_is_less_certain():
+    model = wind.Model(*HERE)
+    wind.process(model, traffic((60, -25)))
+    far = [(*row[:3], row[3] + 12, *row[4:]) for row in traffic((60, -25), aircraft=12, first=900, t0=1800.0)]
+    model.shared_cov[1, 1] = 1.0
+    assert all(c[8] for c in wind.process(model, [row for row in far if row[1] < 902]))
+
+
+def test_across_180_degrees():
+    model = wind.Model(-17.0, 179.9)
+    rows = [(t, i, lat - 68.5, (lon + 178.5 + 180) % 360 - 180, *rest) for t, i, lat, lon, *rest in traffic((60, -25))]
+    cells = wind.process(model, rows)
+    assert {c[2] for c in cells} == {119, -120} and not any(c[8] for c in cells)
+    assert all(c[3] == pytest.approx(60, abs=2) for c in cells)
+    assert not model.moved((-17.0, -179.9)) and model.moved((-17.0, -178.0))
+
+
+def test_a_value_that_is_no_number_does_no_harm():
+    rows = traffic((60, -25))
+    rows[5] = (*rows[5][:5], math.nan, *rows[5][6:])
+    model = wind.Model(*HERE)
+    assert len(wind.process(model, rows)) == 2 and np.isfinite(model.shared).all()
+
+
+def test_an_aircraft_not_heard_for_long_is_forgotten():
+    model = wind.Model(*HERE)
+    wind.process(model, traffic((60, -25), aircraft=20))
+    wind.process(model, traffic((60, -25), aircraft=20, first=100, t0=91 * 86400.0))
+    assert min(model.aircraft) == 100 and len(model.aircraft) == 20
+
+
+def test_what_waits_to_be_saved_does_not_change_and_parts_keep_the_better_cell():
+    conn = sqlite3.connect(":memory:")
+    wind_record.ensure_schema(conn)
+    recorder = wind.WindRecorder()
+    recorder.start(None, HERE)
+    for ts, aircraft in ((0, 60), (0, 12)):  # the second as after a restart
+        recorder.block, recorder.rows = ts, traffic((60, -25), aircraft=aircraft)
+        recorder.finish()
+    first, second = recorder.unsaved
+    assert len(first[2].aircraft) == 60 and len(second[2].aircraft) == 12
+    assert first[2].aircraft[0] != second[2].aircraft[0]
+    for item in (first, second):
+        wind_record.save(conn, *item)
+    assert sorted(c["aircraft"] for c in wind_record.cells(conn, 0)[1]) == sorted(c[6] for c in first[1])
+    again = wind_record.load(conn)
+    assert again.aircraft[0] == second[2].aircraft[0] and again.aircraft[59] == first[2].aircraft[59]
+    wind_record.save(conn, 1800, first[1], None)
+    assert wind_record.times(conn) == [0, 1800]
+
+
+@pytest.mark.skipif(not state._NATIVE_DECODE, reason="native library unavailable")
+def test_an_older_library_leaves_no_ground_speed_of_another_aircraft():
+    import decode_cffi
+    velocity = decode_cffi._ffi.new("velocity_result_t *")
+    result = decode_cffi._ffi.new("decode_result_t *")
+    result.df, velocity.tc19, velocity.gs_valid, velocity.gs = 17, True, True, 510
+    assert decode_cffi._decode_result_to_dict(result, velocity)["gs"] == 510
+    result.df, velocity.tc19 = 20, False  # the older library touches nothing else
+    assert "gs" not in decode_cffi._decode_result_to_dict(result, velocity)

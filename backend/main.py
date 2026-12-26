@@ -1752,28 +1752,31 @@ async def _hires_writer() -> None:
         hires_buffer.record(samples)
 
 
+async def _save_wind() -> None:
+    unsaved = wind.recorder.unsaved
+    while unsaved and await _db_step("wind", stats_db.save_wind, *unsaved[0]):
+        unsaved.popleft()
+
+
 async def _wind_loop() -> None:
     """Collect what the aircraft say about the wind, and save each half hour when it is over (wind.py)."""
-    recorder = wind.recorder
-    unsaved: deque[tuple] = deque(maxlen=8)
+    recorder, tried = wind.recorder, 0.0
     while True:
         await asyncio.sleep(wind.SAMPLE_S)
         receiver = config.RECEIVER_LAT, config.RECEIVER_LON
         if None in receiver:
             continue
         try:
-            if recorder.model is None:
-                recorder.start(await asyncio.to_thread(stats_db.load_wind_model), receiver)
-            if recorder.moved(receiver):
+            model = recorder.model or await asyncio.to_thread(stats_db.load_wind_model)
+            if model is None or model.moved(receiver):
                 await asyncio.to_thread(stats_db.clear_wind_model)
                 recorder.start(None, receiver)
-            done = await asyncio.to_thread(recorder.collect, state, time.time())
-            if done is not None:
-                ts, rows = done
-                cells = await asyncio.to_thread(recorder.finish, ts, rows)
-                unsaved.append((ts, cells, recorder.model, {row[1] for row in rows}))
-                while unsaved and await _db_step("wind", stats_db.save_wind, *unsaved[0]):
-                    unsaved.popleft()
+            elif recorder.model is None:
+                recorder.start(model, receiver)
+            over = await asyncio.to_thread(recorder.collect, state, time.time())
+            if over or time.monotonic() - tried >= 60:
+                tried = time.monotonic()
+                await _save_wind()
         except Exception:
             log.exception("Wind: this round failed, going on with the next")
 
@@ -1991,6 +1994,12 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
         await _save_locate_checks()
     except Exception:
         log.exception("Shutdown: final DB write failed")
+
+    try:
+        await asyncio.to_thread(wind.recorder.finish)
+        await _save_wind()
+    except Exception:
+        log.exception("Shutdown: final write of the wind failed")
 
     # Until 15 Dec 2026 every code's model was written here; a code's row is now written when changed.
 

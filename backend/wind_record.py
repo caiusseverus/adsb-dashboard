@@ -22,29 +22,36 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS wind_aircraft (
             icao INTEGER PRIMARY KEY, heading REAL NOT NULL, airspeed REAL NOT NULL,
-            heading_var REAL NOT NULL, airspeed_var REAL NOT NULL, ts INTEGER NOT NULL
+            heading_var REAL NOT NULL, airspeed_var REAL NOT NULL, ts REAL NOT NULL
         )""")
     conn.execute("CREATE TABLE IF NOT EXISTS wind_shared (id INTEGER PRIMARY KEY CHECK (id = 1), model TEXT NOT NULL)")
 
 
-def save(conn: sqlite3.Connection, ts: int, cells: list[tuple], model, icaos) -> None:
-    conn.executemany(f"REPLACE INTO wind_cells VALUES ({', '.join('?' * 10)})", [(ts, *cell) for cell in cells])
+def save(conn: sqlite3.Connection, ts: int, cells: list[tuple], model) -> None:
+    """model holds the aircraft learned from in this half hour; None saves only the winds. After a restart or a
+    change of the clock a half hour comes in parts: each cell keeps the one with more aircraft."""
+    conn.executemany(f"""
+        INSERT INTO wind_cells VALUES ({', '.join('?' * 10)}) ON CONFLICT DO UPDATE SET
+            {', '.join(f'{name} = excluded.{name}' for name in _COLUMNS[3:])}
+        WHERE excluded.aircraft >= wind_cells.aircraft""", [(ts, *cell) for cell in cells])
+    if model is None:
+        return
     conn.executemany("REPLACE INTO wind_aircraft VALUES (?, ?, ?, ?, ?, ?)",
-                     [(i, *model.aircraft[i], ts) for i in icaos if i in model.aircraft])
+                     [(i, *known) for i, known in model.aircraft.items()])
     conn.execute("REPLACE INTO wind_shared VALUES (1, ?)", (json.dumps({
-        "lat": model.lat, "lon": model.lon, "shared": list(model.shared), "shared_var": list(model.shared_var)}),))
+        "lat": model.lat, "lon": model.lon, "shared": list(model.shared), "shared_cov": model.shared_cov.tolist()}),))
 
 
 def load(conn: sqlite3.Connection):
     from wind import Model
     import numpy as np
     row = conn.execute("SELECT model FROM wind_shared").fetchone()
-    if row is None:
+    saved = json.loads(row[0]) if row else {}
+    if "shared_cov" not in saved:  # nothing yet, or from the first two builds
         return None
-    saved = json.loads(row[0])
     aircraft = {r[0]: r[1:] for r in conn.execute(
-        "SELECT icao, heading, airspeed, heading_var, airspeed_var FROM wind_aircraft").fetchall()}
-    return Model(saved["lat"], saved["lon"], np.array(saved["shared"]), np.array(saved["shared_var"]), aircraft)
+        "SELECT icao, heading, airspeed, heading_var, airspeed_var, ts FROM wind_aircraft").fetchall()}
+    return Model(saved["lat"], saved["lon"], np.array(saved["shared"]), np.array(saved["shared_cov"]), aircraft)
 
 
 def clear_learned(conn: sqlite3.Connection) -> None:

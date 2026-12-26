@@ -210,9 +210,15 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
     monkeypatch.setattr(main, "_write_receiver_minutes", lambda: order.append("receiver"))
     monkeypatch.setattr(main, "radar_tracks", Mock())
     monkeypatch.setattr(main.enrichment, "db", Mock())
+    # The half hour that has begun is worked out and saved, after one still waiting.
+    wind = main.wind.WindRecorder()
+    wind.unsaved.append((0, [], None))
+    wind.finish = lambda: wind.unsaved.append((1800, [], None))
+    monkeypatch.setattr(main.wind, "recorder", wind)
+    store.save_wind.side_effect = lambda ts, cells, model: order.append(("wind", ts))
     await main._graceful_shutdown([])
     assert order == ["pause", "workers", ("events", True), "visits",
-                     ("minute", {"wanted": True}), "receiver", "registry",
+                     ("minute", {"wanted": True}), "receiver", "registry", ("wind", 0), ("wind", 1800),
                      "PRAGMA wal_checkpoint(TRUNCATE)"]
 
 

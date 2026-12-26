@@ -235,6 +235,8 @@ def _decode_result_to_dict(r, velocity=None, details=None) -> dict:
             out["nac_v"] = velocity.nac_v
             if velocity.gs_valid:
                 out["gs"] = float(velocity.gs)
+                # A library from before BDS 5,0 had one leaves this in the reused slot for the next message.
+                velocity.gs_valid = False
             if velocity.geom_rate_valid:
                 out["geom_rate"] = velocity.geom_rate
     elif velocity is not None and velocity.gs_valid:  # BDS 5,0

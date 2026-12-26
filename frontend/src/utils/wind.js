@@ -27,6 +27,9 @@ export function heightToShow(list, chosen) {
     || (entry.sure === best.sure && entry.places > best.places) ? entry : best, null)?.height ?? null
 }
 
+/** The longitude on the side of the map where the receiver is drawn, for a receiver near 180°. */
+export const besideReceiver = (lon, receiverLon = lon) => lon + 360 * Math.round((receiverLon - lon) / 360)
+
 /** All heights at one place, highest first. */
 export const column = (cells, lat, lon) =>
   cells.filter(cell => cell.lat === lat && cell.lon === lon).sort((a, b) => b.height - a.height)
@@ -48,13 +51,14 @@ export function days(times) {
 }
 
 /** Why there is no wind to show, or null. `clock` writes a time. */
-export function emptyReason({ beast, receiver, cells, status }, clock) {
+export function emptyReason({ beast, decoder, receiver, cells, status }, clock) {
   if (cells.length) return null
   if (!beast) return 'Wind needs the raw Beast connection. This dashboard reads its aircraft from readsb.'
+  if (!decoder) return 'Wind needs the fast decoder, which is missing from this installation.'
   if (!receiver) return 'Wind needs the receiver’s location. Set it in Settings.'
   const { last, ready_ts: ready, aircraft_now: now } = status
   if (last && !last.aircraft && !now) {
-    return 'No aircraft here sends its heading and airspeed. They do so only when a radar asks, and in some countries none does.'
+    return 'No aircraft in level flight gave its heading and airspeed. They do so only when a radar asks, and in some countries none does.'
   }
   if (last?.aircraft && !last.learned) {
     return 'Still learning the compass correction. This needs aircraft flying in different directions at the same height.'

@@ -4607,9 +4607,9 @@ class StatsDB:
     def radar_pulse_blocks(self, receiver: tuple[float, float]) -> list[dict]:
         return pulse_place_record.load(self._connect(), receiver)
 
-    def save_wind(self, ts: int, cells: list[tuple], model, icaos) -> None:
+    def save_wind(self, ts: int, cells: list[tuple], model) -> None:
         with self._connect() as conn:
-            wind_record.save(conn, ts, cells, model, icaos)
+            wind_record.save(conn, ts, cells, model)
 
     def load_wind_model(self):
         return wind_record.load(self._connect())

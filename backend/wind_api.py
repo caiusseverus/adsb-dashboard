@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query
 
 import config
 import page_queries
+from aircraft_state import _NATIVE_DECODE
 from db import stats_db
 from wind import BAND_FT, BLOCK_S, CELL_LAT, CELL_LON, recorder
 
@@ -31,7 +32,7 @@ async def wind(ts: int | None = Query(None, ge=0)) -> dict:
     return {
         "ts": found, "length_s": BLOCK_S, "band_ft": BAND_FT, "cell": [CELL_LAT, CELL_LON],
         "receiver": [config.RECEIVER_LAT, config.RECEIVER_LON] if config.RECEIVER_LAT is not None else None,
-        "beast": config.INGEST_MODE == "beast",
+        "beast": config.INGEST_MODE == "beast", "decoder": _NATIVE_DECODE,
         "cells": [_public(cell) for cell in cells], "status": recorder.status(),
     }
 

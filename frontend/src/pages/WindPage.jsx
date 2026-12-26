@@ -7,7 +7,7 @@ import { useResource } from '../utils/useResource'
 import { fmtClock, fmtSpan } from '../utils/format'
 import { RequestState } from '../components/RequestState'
 import { useUrlState } from '../hooks/useUrlState'
-import { bandLabel, column, days, emptyReason, heights, heightToShow, speedColour, speedLabel, SPEEDS,
+import { bandLabel, besideReceiver, column, days, emptyReason, heights, heightToShow, speedColour, speedLabel, SPEEDS,
   temperatureText, windText } from '../utils/wind'
 import styles from './WindPage.module.css'
 
@@ -60,14 +60,13 @@ export default function WindPage() {
   const mountRef = useRef(null)
   const mapRef = useRef(null)
   const layerRef = useRef(null)
-  const fittedRef = useRef(false)
   const [labels, setLabels] = useState(true)
   const [place, setPlace] = useState(null)
   const [chosenHeight, setHeight] = useUrlState('height', -1)  // -1 is the best covered
   const [at, setAt] = useUrlState('at', 0)  // 0 is the latest
 
   const wind = useResource(at ? `/api/wind?ts=${at}` : '/api/wind', { pollMs: at ? 0 : POLL_MS })
-  const history = useResource('/api/wind/times', { refresh: at ? 0 : wind.data?.ts ?? 0, key: 'wind times' })
+  const history = useResource('/api/wind/times', { refresh: at ? 0 : wind.data?.ts ?? 0, key: 'wind times', pollMs: POLL_MS })
   // While another half hour is being read the old one stays on the map.
   const shownRef = useRef(null)
   if (wind.data) shownRef.current = wind.data
@@ -81,7 +80,6 @@ export default function WindPage() {
   const all = history.data?.times ?? []
   const index = all.indexOf(now)
   const latest = all.length > 0 && index === all.length - 1
-  const go = ts => setAt(ts === all.at(-1) ? 0 : ts)
 
   useEffect(() => {
     const map = L.map(mountRef.current, { center: [30, 0], zoom: 2, minZoom: 2, maxZoom: 11 })
@@ -95,7 +93,6 @@ export default function WindPage() {
       observer.disconnect()
       closeMap(map)
       mapRef.current = null
-      fittedRef.current = false
     }
   }, [])
 
@@ -103,10 +100,7 @@ export default function WindPage() {
   const [lat, lon] = receiver ?? []
   useEffect(() => {
     if (lat == null) return
-    if (!fittedRef.current) {
-      mapRef.current.setView([lat, lon], 7)
-      fittedRef.current = true
-    }
+    mapRef.current.setView([lat, lon], 7)
     const marker = L.circleMarker([lat, lon], { radius: 5, color: '#0b0c10', weight: 2, fillColor: '#d29922', fillOpacity: 1 })
       .bindTooltip('Receiver').addTo(mapRef.current)
     return () => { marker.remove() }
@@ -120,12 +114,12 @@ export default function WindPage() {
       if (cell.height !== height) continue
       const chosen = place?.lat === cell.lat && place?.lon === cell.lon
       const words = `Wind from ${windText(cell)}, ${temperatureText(cell.temperature)}, ${cell.aircraft} aircraft${cell.weak ? ', less certain' : ''}`
-      L.marker([cell.lat + high / 2, cell.lon + wide / 2], { icon: arrowIcon(cell, chosen, labels), title: words, alt: words })
+      L.marker([cell.lat + high / 2, besideReceiver(cell.lon + wide / 2, lon)], { icon: arrowIcon(cell, chosen, labels), title: words, alt: words })
         .on('click', () => setPlace({ lat: cell.lat, lon: cell.lon }))
         .addTo(layer)
     }
     return () => { layer.clearLayers() }
-  }, [data, height, place, labels])
+  }, [data, height, place, labels, lon])
 
   const empty = data && !at ? emptyReason(data, fmtClock) : null
 
@@ -147,20 +141,20 @@ export default function WindPage() {
         {day && (
           <>
             <label>Day{' '}
-              <select value={day.day} onChange={event => go(byDay.find(entry => entry.day === event.target.value).times.at(-1))}>
+              <select value={day.day} onChange={event => setAt(byDay.find(entry => entry.day === event.target.value).times.at(-1))}>
                 {byDay.map(entry => <option key={entry.day}>{entry.day}</option>)}
               </select>
             </label>
             <div className={styles.steps}>
-              <button type="button" aria-label="Earlier half hour" disabled={index <= 0} onClick={() => go(all[index - 1])}>‹</button>
+              <button type="button" aria-label="Earlier half hour" disabled={index <= 0} onClick={() => setAt(all[index - 1])}>‹</button>
               <input type="range" aria-label="Time of day" min={0} max={day.times.length - 1} value={day.times.indexOf(now)}
                 aria-valuetext={fmtClock(now)} disabled={day.times.length < 2}
-                onChange={event => go(day.times[Number(event.target.value)])} />
-              <button type="button" aria-label="Later half hour" disabled={index < 0 || latest} onClick={() => go(all[index + 1])}>›</button>
-              <button type="button" aria-pressed={!at} onClick={() => setAt(0)}>Latest</button>
+                onChange={event => setAt(day.times[Number(event.target.value)])} />
+              <button type="button" aria-label="Later half hour" disabled={index < 0 || latest} onClick={() => setAt(all[index + 1])}>›</button>
             </div>
           </>
         )}
+        {(day || at > 0) && <button type="button" aria-pressed={!at} onClick={() => setAt(0)}>Latest</button>}
         {data?.ts > 0 && <span className={styles.when}>{fmtSpan(data.ts, data.ts + data.length_s)}</span>}
         {(!data || wind.error) && <RequestState resource={wind} name="the wind" />}
         {history.error && <RequestState resource={history} name="the times on record" />}

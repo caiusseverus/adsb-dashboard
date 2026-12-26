@@ -10,14 +10,13 @@ improved, and each cell's wind is saved (wind_record.py). Nothing here reaches t
 """
 from __future__ import annotations
 
-import logging
 import math
+import threading
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.sparse as sp
-
-log = logging.getLogger(__name__)
 
 BLOCK_S = 1800
 BAND_FT = 2000
@@ -32,7 +31,10 @@ _AIRCRAFT_SD = (1.5, 1.5)  # a new aircraft's heading error (degrees) and airspe
 _LEAST_SD = 0.3           # an aircraft's correction never counts as better known than this
 _SHARED_SD = (30.0, 3.0, 3.0, 2.0)  # heading error here, per 120 nm east and north; airspeed error in %
 _SHARED_DRIFT = (0.05, 0.05, 0.05, 0.05)
-_KNOWN_SD = 1.0           # nothing is published before the shared heading error is known this well, in degrees
+_KNOWN_SD = 1.0           # nothing is published before the shared heading error is known this well, in degrees,
+_KNOWN_AIRCRAFT = 10      # and from this many aircraft: the same few heard again and again share their own errors
+_FORGET_S = 90 * 86400    # what was learned about an aircraft is kept this long
+_UNSAVED = 48             # half hours kept for later when the database cannot be written
 _ODD_C = 30.0            # further than this from the standard atmosphere is a bad reply
 _MOVED_DEG = 1.0          # a receiver moved further than this starts again
 
@@ -43,12 +45,28 @@ class Model:
     lat: float
     lon: float
     shared: np.ndarray = field(default_factory=lambda: np.zeros(4))
-    shared_var: np.ndarray = field(default_factory=lambda: np.square(_SHARED_SD))
-    aircraft: dict[int, tuple[float, float, float, float]] = field(default_factory=dict)  # errors, then variances
+    # With the covariances: aircraft in one place only fix a sum of the errors, however often they are heard.
+    shared_cov: np.ndarray = field(default_factory=lambda: np.diag(np.square(_SHARED_SD)))
+    # Heading and airspeed error, their variances, and when they were learned.
+    aircraft: dict[int, tuple[float, float, float, float, float]] = field(default_factory=dict)
 
     @property
     def known(self) -> bool:
-        return bool(self.shared_var[0] < _KNOWN_SD ** 2)
+        return bool(self.shared_cov[0, 0] < _KNOWN_SD ** 2) and len(self.aircraft) >= _KNOWN_AIRCRAFT
+
+    def part(self, icaos) -> Model:
+        """A copy with these aircraft, which later learning does not change."""
+        return Model(self.lat, self.lon, self.shared.copy(), self.shared_cov.copy(),
+                     {i: self.aircraft[i] for i in icaos if i in self.aircraft})
+
+    def moved(self, receiver: tuple[float, float]) -> bool:
+        """Whether the receiver is too far from where this was learned."""
+        return max(abs(self.lat - receiver[0]), abs(_turn(self.lon - receiver[1]))) > _MOVED_DEG
+
+
+def _turn(degrees):
+    """The same angle between -180 and 180."""
+    return (degrees + 180) % 360 - 180
 
 
 def _temperature(tas, mach):
@@ -57,6 +75,7 @@ def _temperature(tas, mach):
 
 def _believable(rows: np.ndarray) -> np.ndarray:
     """Without the replies misread or mixed up, whose airspeed and Mach number give an impossible temperature."""
+    rows = rows[np.isfinite(rows).all(1)]
     standard = np.maximum(15 - 1.98 * rows[:, 4] / 1000, -56.5)
     return rows[np.abs(_temperature(rows[:, 7], rows[:, 9]) - standard) < _ODD_C]
 
@@ -88,16 +107,17 @@ def _vectors(rows: np.ndarray) -> tuple[np.ndarray, ...]:
         mean(gs * np.cos(track * _RAD)), np.arctan2(east, north), mean(tas), mean(mach)))
 
 
-def _learn(model: Model, icao, x, y, ground, heading, tas, cell, share, use) -> None:
+def _learn(model: Model, ts: float, icao, x, y, ground, heading, tas, cell, share, use) -> None:
     """Improve the corrections from one block. The wind of each cell is unknown too, and is eliminated."""
     ids, who = np.unique(icao[use], return_inverse=True)
     n, rows = len(ids), np.arange(len(who))
     _, cell = np.unique(cell[use], return_inverse=True)
     x, y, heading, tas, share, ground = x[use], y[use], heading[use], tas[use], share[use], ground[:, use]
     new = (0.0, 0.0, _AIRCRAFT_SD[0] ** 2, _AIRCRAFT_SD[1] ** 2)
-    own = np.array([model.aircraft.get(int(i), new) for i in ids])
+    own = np.array([model.aircraft.get(int(i), new)[:4] for i in ids])
     before = np.r_[model.shared, own[:, 0], own[:, 1]]
-    trust = 1 / np.r_[model.shared_var, own[:, 2], own[:, 3]]
+    trust = np.diag(np.r_[np.zeros(4), 1 / own[:, 2], 1 / own[:, 3]])
+    trust[:4, :4] = np.linalg.inv(model.shared_cov)
     theta, weight = before.copy(), np.ones(len(rows))
     members = sp.csr_matrix((np.ones(len(rows)), (cell, rows)))
     for _ in range(8):
@@ -107,7 +127,7 @@ def _learn(model: Model, icao, x, y, ground, heading, tas, cell, share, use) -> 
         rest = ground - speed * ahead
         w = weight * share / _NOISE_KT ** 2
         total = members @ w
-        normal, right, terms = np.diag(trust), -trust * (theta - before), []
+        normal, right, terms = trust.copy(), -trust @ (theta - before), []
         for part, turned in ((0, ahead[1]), (1, -ahead[0])):
             by_heading, by_speed = speed * _RAD * turned, tas * 0.01 * ahead[part]
             design = sp.csr_matrix((
@@ -124,11 +144,14 @@ def _learn(model: Model, icao, x, y, ground, heading, tas, cell, share, use) -> 
         left = np.stack([rest[p] - terms[p] @ step for p in (0, 1)])
         left -= np.stack([(members @ (w * left[p]) / total)[cell] for p in (0, 1)])
         weight = 1 / np.maximum(1, np.hypot(*left) / 8)
-    var = np.diag(np.linalg.inv(normal))
+    cov = np.linalg.inv(normal)
+    var = np.diag(cov)
     model.shared = theta[:4]
-    model.shared_var = np.minimum(var[:4] + np.square(_SHARED_DRIFT), np.square(_SHARED_SD))
-    own = np.stack([theta[4:4 + n], theta[4 + n:], *np.maximum(var[4:], _LEAST_SD ** 2).reshape(2, n)], 1)
+    model.shared_cov = (cov[:4, :4] + cov[:4, :4].T) / 2 + np.diag(np.square(_SHARED_DRIFT))
+    own = np.stack([theta[4:4 + n], theta[4 + n:], *np.maximum(var[4:], _LEAST_SD ** 2).reshape(2, n),
+                    np.full(n, ts)], 1)
     model.aircraft.update(zip(ids.tolist(), map(tuple, own.tolist())))
+    model.aircraft = {i: known for i, known in model.aircraft.items() if known[4] >= ts - _FORGET_S}
 
 
 def process(model: Model, rows: list[tuple]) -> list[tuple]:
@@ -137,11 +160,13 @@ def process(model: Model, rows: list[tuple]) -> list[tuple]:
     values = _believable(np.array(rows, dtype=float).reshape(-1, 10))
     if not len(values):
         return []
+    # Counted on past 180 degrees where needed, so that neighbours stay neighbours.
+    values[:, 3] = model.lon + _turn(values[:, 3] - model.lon)
     icao, lat, lon, alt, east, north, heading, tas, mach = _vectors(values)
     if not len(icao):
         return []
     ground = np.stack([east, north])
-    x = ((lon - model.lon + 180) % 360 - 180) * math.cos(model.lat * _RAD) / 2  # in units of 120 nm
+    x = (lon - model.lon) * math.cos(model.lat * _RAD) / 2  # in units of 120 nm
     y = (lat - model.lat) / 2
     keys = np.stack([alt // BAND_FT, lat // CELL_LAT, lon // CELL_LON], 1).astype(int)
     places, cell = np.unique(keys, axis=0, return_inverse=True)
@@ -151,7 +176,7 @@ def process(model: Model, rows: list[tuple]) -> list[tuple]:
     aircraft = np.bincount(cell, share).round().astype(int)
     use = aircraft[cell] >= _FIT_AIRCRAFT
     if use.any():
-        _learn(model, icao, x, y, ground, heading, tas, cell, share, use)
+        _learn(model, float(values[:, 0].max()), icao, x, y, ground, heading, tas, cell, share, use)
     if not model.known:
         return []
 
@@ -171,14 +196,18 @@ def process(model: Model, rows: list[tuple]) -> list[tuple]:
     # Where all fly the same way an error in the heading correction would not show, unless
     # aircraft cross close by.
     alike = np.hypot(*(np.bincount(cell, share * part) for part in ahead)) / aircraft
+    count = np.bincount(cell)
+    where = np.stack([np.ones(len(count)), np.bincount(cell, x) / count, np.bincount(cell, y) / count])
+    unsure = np.einsum("ic,ij,jc->c", where, model.shared_cov[:3, :3], where) > _KNOWN_SD ** 2
     crossed = {tuple(p) for p in places[(aircraft >= 3) & (alike < 0.9)][:, 1:].tolist()}
     out = []
     for i, (band, row, column) in enumerate(places.tolist()):
         checked = alike[i] < 0.95 or any(
             (row + a, column + b) in crossed for a in (-1, 0, 1) for b in (-1, 0, 1))
-        out.append((band, row, column, round(float(mean[0, i]), 1), round(float(mean[1, i]), 1),
+        around = round(360 / CELL_LON)
+        out.append((band, row, (column + around // 2) % around - around // 2, round(float(mean[0, i]), 1), round(float(mean[1, i]), 1),
                     round(float(temperature[i]), 1), int(aircraft[i]), round(float(spread[i]), 1),
-                    int(aircraft[i] < 3 or not checked)))
+                    int(aircraft[i] < 3 or unsure[i] or not checked)))
     return out
 
 
@@ -190,31 +219,39 @@ class WindRecorder:
         self.block: int | None = None
         self.rows: list[tuple] = []
         self.last: dict | None = None  # the half hour finished last: when, aircraft, whether it could be used
+        self.unsaved: deque[tuple] = deque(maxlen=_UNSAVED)  # what save_wind takes
         self._since = 0.0
+        self._working = threading.Lock()
 
     def start(self, model: Model | None, receiver: tuple[float, float]) -> None:
         """Go on with a saved model, or with nothing learned."""
-        self.model, self.rows = model or Model(*receiver), []
+        self.model, self.rows, self.last = model or Model(*receiver), [], None
+        # What was learned elsewhere must not be saved beside this; the winds found there stay.
+        self.unsaved = deque(((ts, cells, None) for ts, cells, _ in self.unsaved), _UNSAVED)
 
-    def moved(self, receiver: tuple[float, float]) -> bool:
-        """Whether the receiver is too far from where the model was learned."""
-        model = self.model
-        return max(abs(model.lat - receiver[0]), abs(model.lon - receiver[1])) > _MOVED_DEG
-
-    def collect(self, state, now: float) -> tuple[int, list[tuple]] | None:
-        """Add the newest values. Returns the half hour just ended with its values, for finish()."""
-        block, done = int(now // BLOCK_S) * BLOCK_S, None
-        if self.block is not None and block != self.block:
-            done, self.rows = (self.block, self.rows), []
-        self.block = block
-        self.rows += state.wind_values(self._since, now)
+    def collect(self, state, now: float) -> bool:
+        """Add the newest values. When a half hour is over it is worked out, and waits in `unsaved`."""
+        block = int(now // BLOCK_S) * BLOCK_S
+        values = state.wind_values(min(self._since, now), now)  # the clock may have been set back
         self._since = now
-        return done
+        over = self.block is not None and block != self.block
+        if over:
+            self.finish([value for value in values if value[0] < block])
+            values = [value for value in values if value[0] >= block]
+        self.block = block
+        self.rows += values
+        return over
 
-    def finish(self, ts: int, rows: list[tuple]) -> list[tuple]:
-        cells = process(self.model, rows)
-        self.last = {"ts": ts, "aircraft": len({row[1] for row in rows}), "learned": self.model.known}
-        return cells
+    def finish(self, more: list[tuple] = ()) -> None:
+        """Work out what there is of the present half hour. At shutdown this is a part; the rest may follow."""
+        with self._working:
+            if self.model is None or self.block is None:
+                return
+            rows, self.rows = [*self.rows, *more], []
+            cells, icaos = process(self.model, rows), {row[1] for row in rows}
+            self.last = {"ts": self.block, "aircraft": len(icaos), "learned": self.model.known}
+            if rows:
+                self.unsaved.append((self.block, cells, self.model.part(icaos)))
 
     def status(self) -> dict:
         model = self.model

@@ -16,7 +16,7 @@ A value is **less certain**, and drawn faint, when it comes from fewer than thre
 
 ## When there is no wind
 
-- The dashboard must read the raw Beast stream, and know where the receiver is.
+- The dashboard must read the raw Beast stream with its fast (native) decoder, and know where the receiver is.
 - Aircraft answer only when a radar asks for these registers. In the United States almost none do.
 
 Each value covers 2,000 ft of height by 1° of latitude by 1.5° of longitude. A busy station stores about 35 MB in 30 days.
