@@ -27,6 +27,7 @@ import config
 import pre_update
 import startup_phase
 import enrichment as _enrichment
+import gps_record
 import wind_record
 from event_state import SAME_EMERGENCY_S
 from radar import fit_comparison, locate_record, pulse_place_record, pulse_record
@@ -456,6 +457,7 @@ class StatsDB:
             pulse_record.ensure_schema(conn)
             pulse_place_record.ensure_schema(conn)
             wind_record.ensure_schema(conn)
+            gps_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
             columns = ", ".join(f"{name} REAL" for name in RECEIVER_METRICS)
             conn.execute(f"CREATE TABLE IF NOT EXISTS receiver_minutes (ts INTEGER PRIMARY KEY, {columns})")
@@ -1543,6 +1545,7 @@ class StatsDB:
             locate_record.prune(conn)
             pulse_place_record.prune(conn)
             wind_record.prune(conn)
+            gps_record.prune(conn)
             fit_comparison.thin(conn)
         with self._connect() as conn:
             conn.execute("INSERT OR REPLACE INTO database_sizes VALUES (?, ?)",
@@ -4623,6 +4626,16 @@ class StatsDB:
 
     def wind_cells(self, ts: int | None) -> tuple[int | None, list[dict]]:
         return wind_record.cells(self._connect(), ts)
+
+    def save_gps(self, drops: list[tuple], hours: list[tuple]) -> None:
+        with self._connect() as conn:
+            gps_record.save(conn, drops, hours)
+
+    def load_gps(self, now: float) -> tuple:
+        return gps_record.load(self._connect(), now)
+
+    def gps_events(self, start: float, end: float) -> tuple[int | None, list[dict]]:
+        return gps_record.events(self._connect(), start, end)
 
     def locate_accuracy(self, source: str, hours: int, height: str | None, latest_version: bool) -> dict:
         return locate_record.accuracy(self._connect(), source, hours, height, latest_version)

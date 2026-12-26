@@ -11,6 +11,7 @@ import Pager, { PAGE_SIZE } from '../components/Pager'
 import { RequestState } from '../components/RequestState'
 import { useResource } from '../utils/useResource'
 import EventTracks from './EventTracks'
+import GpsEvents from './GpsEvents'
 import styles from './EventsPage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
@@ -295,6 +296,7 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
   const health = useResource('/api/events/health', { refresh, timeoutMs: 12000 })
   const sq = useResource(valid ? '/api/squawks/events?' + range : null, { refresh, timeoutMs: 30000, load: readSquawks })
   const ac = useResource(valid ? '/api/acas/events?' + range : null, { refresh, timeoutMs: 30000, load: readAcas })
+  const gps = useResource(valid ? '/api/gps/events?' + range : null, { refresh, timeoutMs: 30000 })
   const bins = useMemo(() => valid && sq.data && ac.data
     ? eventTimeline(sq.data, ac.data, start, end, MOST_BARS) : null, [sq.data, ac.data, start, end, valid])
   const interval = selected && bins?.find(bin => bin.start === selected)
@@ -333,6 +335,7 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
       <History key={period + (interval?.start || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
+      <GpsEvents resource={gps} start={start} onSelectIcao={onSelectIcao} />
     </>}
   </main>
 }

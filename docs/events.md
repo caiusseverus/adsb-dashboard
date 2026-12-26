@@ -1,6 +1,6 @@
 # Events
 
-The Events page shows emergency squawks and received ACAS resolution advisories. All times on the page are UTC. The page refreshes every 15 seconds while visible. Active records stay visible above the historical filters. Select a summary card to filter one table or an activity bar to restrict both. Search, sort and CSV export operate on the entire matching history across pages.
+The Events page shows emergency squawks, received ACAS resolution advisories and possible GPS interference. All times on the page are UTC. The page refreshes every 15 seconds while visible. Active records stay visible above the historical filters. Select a summary card to filter one table or an activity bar to restrict both. Search, sort and CSV export operate on the entire matching history across pages.
 
 ## Interpreting the records
 
@@ -16,6 +16,14 @@ In hybrid mode, Beast supplies event observations. A JSON feed may omit advisory
 
 A different squawk closes an emergency. Its duration ends at the last observation of that code. An ACAS termination closes an encounter. Advisory changes within an active encounter appear as stages. The table classifies an encounter by its latest advisory. A new, distinct reported threat starts a separate record. If an active record has no fresh reports for over 60 seconds it becomes signal lost. This does not establish that the emergency ended or a conflict resolved.
 
+## Possible GPS interference
+
+ADS-B position messages say how sure an aircraft is of its place. Once a minute the dashboard looks for aircraft that were sure for at least three minutes and then either say they are unsure (not known within about 0.2 nm), or stop sending a position for two minutes while their other ADS-B messages are still well heard. Aircraft that were never sure while heard are left out, as are aircraft on the ground.
+
+One such aircraft is taken as a fault of its own and is not shown. When three or more lose their GPS within 5 minutes and 60 nm of each other, the page shows an event, and others nearby join it while it is on. The place given is the average of where they were last sure. An event stays active until every aircraft in it has recovered, landed or not been heard for five minutes.
+
+An event suggests interference but does not prove it. These limits have been tested on recordings without any interference and on made-up events, not yet on a real one. False positions sent by spoofing are not detected if the aircraft still says it is sure. This needs the raw Beast stream (INGEST_MODE=beast).
+
 ## Diagnostics and storage
 
 Expand Diagnostics to see input timestamps, decoder counters since startup, queued event writes and database errors. Recorder status describes the writer task. Input freshness and reception coverage are separate. A quiet receiver may never capture both aircraft in an encounter.
@@ -28,6 +36,7 @@ Set EVENT_RETENTION_DAYS to a positive number of days to change event and track 
 
 ## Endpoints
 
+- GET `/api/gps/events` accepts days, or start and end, and returns the possible GPS interference with the aircraft affected.
 - GET `/api/events/health` returns writer and reception diagnostics.
 - GET `/api/events/summary?days=30` returns confirmed and legacy counts.
 - GET `/api/squawks/events` and `/api/acas/events` accept days, limit, offset, search and filter. Without a filter the list includes candidates. Use confirmed, active, unconfirmed, a squawk code or an advisory category to narrow the list.

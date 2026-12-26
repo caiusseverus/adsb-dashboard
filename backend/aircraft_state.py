@@ -35,6 +35,7 @@ except Exception as _exc:
         "'make -C backend/native'. Reason: %s", _NATIVE_DECODE_ERROR)
 
 import acas as acas_decoder
+from gps_watch import KIND as _GPS_KIND
 from event_state import EventState, EMERGENCY_STATES
 from event_state import LOSS_TIMEOUT as _EVENT_LOSS_TIMEOUT
 import config
@@ -1611,6 +1612,7 @@ class Aircraft:
     # The last BDS 5,0 (time, roll, track, ground speed, airspeed) and 6,0 (time, heading, Mach), for wind.py.
     _wind_ground: tuple | None = field(default=None, repr=False)
     _wind_air: tuple | None = field(default=None, repr=False)
+    _gps_counts: list[int] = field(default_factory=lambda: [0, 0, 0, 0], repr=False)  # for gps_watch.py
 
     # When ADS-B last gave a value that Comm-B also carries, see _apply_details.
     _adsb_intent_ts: dict[str, float] = field(default_factory=dict, repr=False)
@@ -1895,6 +1897,8 @@ def _decode_df17_18(
     timing_ref: _TimingRef | None = None,
 ) -> None:
     """Apply ADS-B identity, altitude, velocity and source-specific CPR."""
+    if df == 17 and crc_clean and not mlat and len(raw) == 14:
+        ac._gps_counts[_GPS_KIND[raw[4] >> 3]] += 1
     callsign = altitude = surface = None
     if _nd is not None:
         callsign = _nd.get("callsign")
@@ -3083,6 +3087,21 @@ class AircraftState:
                         or ac.altitude is None or not _alt_baro_reliable(ac) or not 0 <= now - ac._alt_ts < 12):
                     continue
                 out.append((ground[0], int(icao, 16), ac.lat, ac.lon, ac.altitude, *ground[2:], *air[1:]))
+        return out
+
+    def gps_values(self, now: float) -> list[tuple]:
+        """For gps_watch.py, aircraft that sent ADS-B since the last call: address, messages of each kind, and a
+        sure and recent place and altitude or None."""
+        out = []
+        with self._lock:
+            for icao, ac in self._aircraft.items():
+                if not any(ac._gps_counts):
+                    continue
+                counts, ac._gps_counts = ac._gps_counts, [0, 0, 0, 0]
+                placed = ac._pos_source != "mlat" and _pos_reliable(ac) and 0 <= now - ac.last_pos_ts <= _VALUE_EXPIRY_S
+                high = ac.altitude is not None and _alt_baro_reliable(ac) and 0 <= now - ac._alt_ts <= _VALUE_EXPIRY_S
+                out.append((int(icao, 16), counts, *((ac.lat, ac.lon) if placed else (None, None)),
+                            ac.altitude if high else None))
         return out
 
     def get_snapshot(self, mode: str = "full") -> dict:

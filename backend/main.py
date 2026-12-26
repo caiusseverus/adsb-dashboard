@@ -60,12 +60,15 @@ from aircraft import router as aircraft_router
 from fleet import router as fleet_router
 from coverage import router as coverage_router
 from wind_api import router as wind_router
+from gps_api import router as gps_router
 from terrain import router as terrain_router, prewarm_cache as terrain_prewarm
 from acas import router as acas_router
 from squawks import router as squawks_router
 import notifications
 import hires_buffer
 import wind
+import gps_record
+import gps_watch
 import memory_policy
 from status import router as status_router, register_health, register_runtime_stats
 from debug import router as debug_router
@@ -1781,6 +1784,31 @@ async def _wind_loop() -> None:
             log.exception("Wind: this round failed, going on with the next")
 
 
+async def _save_gps() -> None:
+    watch = gps_watch.watch
+    drops, hours = list(watch.changed.values()), [(ts, *n) for ts, n in watch.hours.items()]
+    if (drops or hours) and await _db_step("gps", stats_db.save_gps, [gps_record.row(d) for d in drops], hours):
+        watch.changed.clear()
+        watch.hours.clear()
+
+
+async def _gps_loop() -> None:
+    """Once a minute, look for aircraft that lost their GPS (gps_watch.py)."""
+    resumed = False
+    while True:
+        await asyncio.sleep(gps_watch.SAMPLE_S)
+        now = time.time()
+        try:
+            if not resumed:
+                gps_watch.watch.resume(*await asyncio.to_thread(stats_db.load_gps, now), now)
+                resumed = True
+            values = await asyncio.to_thread(state.gps_values, now)
+            gps_watch.watch.step(now, values)
+            await _save_gps()
+        except Exception:
+            log.exception("GPS: this round failed, going on with the next")
+
+
 def _apply_memory_policy(level: str) -> None:
     policy = memory_policy.get_policy()
     # The limit in Settings holds until memory is short; the shorter of the two then.
@@ -2237,6 +2265,7 @@ async def lifespan(app: FastAPI):
     _bg(_hires_writer())
     if config.INGEST_MODE == "beast":
         _bg(_wind_loop())
+        _bg(_gps_loop())
     if config.MEMORY_POLICY_ENABLED:
         _bg(_memory_guard())
     _bg(_route_enricher())
@@ -2319,6 +2348,7 @@ app.include_router(mlat_router)
 app.include_router(fleet_router)
 app.include_router(coverage_router)
 app.include_router(wind_router)
+app.include_router(gps_router)
 app.include_router(terrain_router)
 app.include_router(acas_router)
 app.include_router(squawks_router)
