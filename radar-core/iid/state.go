@@ -779,7 +779,7 @@ func (s *IIDState) RefreshReference(records []BurstRecord, nowUS float64, positi
 			} else {
 				ageS := rcclock.Since(posRaw.TS).Seconds()
 				s.LastRefSelPositionAgeS = ageS
-				if ageS <= refinementStalePositionMaxS {
+				if usableReferencePosition(positions, chosen, rcclock.Now()) {
 					s.LastRefSelHasPosition = true
 					s.LastRefSelMissingReason = ""
 				} else {

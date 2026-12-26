@@ -54,6 +54,10 @@ _RESTART_MAX_S = 300.0
 _RESTART_STABLE_S = 600.0
 
 
+def _restart_wait_s(failures: int) -> float:
+    return min(_RESTART_MAX_S, _RESTART_FIRST_S * 2 ** min(failures, 10))  # bounded: failures can go on for days
+
+
 class RadarCoreWorker:
     """Manage the radar-core subprocess lifecycle for backend-owned mode."""
 
@@ -68,6 +72,7 @@ class RadarCoreWorker:
         env_debug_flag: bool = False,
         observation_socket: str = "",
         debug_tools: bool = False,
+        client_connected=lambda: False,
         clock=time.monotonic,
     ) -> None:
         self._binary_path = binary_path
@@ -78,6 +83,7 @@ class RadarCoreWorker:
         self._env_debug_flag = bool(env_debug_flag)
         self._observation_socket = observation_socket
         self._debug_tools = debug_tools
+        self._client_connected = client_connected
 
         self._process: subprocess.Popen | None = None
         self._started_by_backend = False
@@ -101,6 +107,7 @@ class RadarCoreWorker:
         self._up_since: float | None = None  # monotonic
         self._supervisor: threading.Thread | None = None
         self._supervisor_stop = threading.Event()
+        self._stopping = False  # stop() was called: a restart under way must not leave a worker behind
         self._clock = clock  # for restart timing; tests pass their own
 
     @staticmethod
@@ -138,7 +145,9 @@ class RadarCoreWorker:
             return
         def _probe_loop() -> None:
             while not self._socket_ready_stop.is_set():
-                self._socket_ready_cache = _socket_is_listening(self._socket_path)
+                # The worker serves one client and leaves other connections waiting, so
+                # each probe would stay in its queue until that is full.
+                self._socket_ready_cache = self._client_connected() or _socket_is_listening(self._socket_path)
                 self._socket_ready_stop.wait(timeout=2.0)
         t = threading.Thread(target=_probe_loop, daemon=True, name="rc-socket-probe")
         t.start()
@@ -146,6 +155,11 @@ class RadarCoreWorker:
 
     def start(self) -> bool:
         """Start worker in managed mode, or wait for external readiness."""
+        with self._lock:
+            self._stopping = False
+        return self._start()
+
+    def _start(self) -> bool:
         with self._lock:
             self._update_process_state_locked()
             if self._process is not None and self._process.poll() is None:
@@ -185,7 +199,9 @@ class RadarCoreWorker:
         now = self._clock()
         with self._lock:
             self._update_process_state_locked()
-            alive = self._process is not None and self._process.poll() is None
+            alive = (self._process is not None and self._process.poll() is None) or (
+                # Someone else's worker, found running at the start: there while its socket answers.
+                self._process is None and self._state == "ready_external_socket" and self._socket_ready_cache)
             if alive:
                 if self._up_since is None:
                     self._up_since = now
@@ -195,19 +211,19 @@ class RadarCoreWorker:
                 return False
             self._up_since = None
             if self._retry_at is None:
-                self._retry_at = now + min(_RESTART_MAX_S, _RESTART_FIRST_S * 2 ** self._failures)
+                self._retry_at = now + _restart_wait_s(self._failures)
                 return False
             if now < self._retry_at:
                 return False
             self._retry_at = None
             self._restarts += 1
-        ok = self.start()
+        ok = self._start()
         with self._lock:
             if ok:
                 self._up_since = now
             else:
                 self._failures += 1
-                self._retry_at = now + min(_RESTART_MAX_S, _RESTART_FIRST_S * 2 ** self._failures)
+                self._retry_at = now + _restart_wait_s(self._failures)
         log.warning("radar-core worker restart %s: %s", "succeeded" if ok else "failed",
                     "running" if ok else (self._last_error or "unknown error"))
         return True
@@ -232,6 +248,10 @@ class RadarCoreWorker:
         """Stop only if backend started the subprocess."""
         self._supervisor_stop.set()
         self._socket_ready_stop.set()
+        with self._lock:
+            self._stopping = True
+        if self._supervisor is not None:
+            self._supervisor.join(timeout=10.0)
 
         with self._lock:
             process = self._process
@@ -356,16 +376,21 @@ class RadarCoreWorker:
             return False
 
         with self._lock:
-            self._process = process
-            self._started_by_backend = True
-            self._state = "launching"
+            stopping = self._stopping
+            if not stopping:
+                self._process = process
+                self._started_by_backend = True
+                self._state = "launching"
+        if stopping:
+            self._terminate_process(process)
+            return False
 
         self._start_stream_reader_threads(process)
         return self._wait_for_managed_ready(process)
 
     def _wait_for_managed_ready(self, process: subprocess.Popen) -> bool:
         deadline = time.monotonic() + self._startup_timeout_s
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._stopping:
             if _socket_is_listening(self._socket_path):
                 with self._lock:
                     self._state = "running"

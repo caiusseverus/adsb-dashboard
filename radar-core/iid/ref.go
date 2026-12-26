@@ -3,6 +3,7 @@ package iid
 import (
 	"math"
 	"sort"
+	"time"
 
 	rcclock "github.com/caiusseverus/adsb-dashboard/radar-core/clock"
 )
@@ -89,9 +90,9 @@ func SelectReference(records []BurstRecord, periodS float64, currentRef uint32, 
 	withFreshPos := map[uint32]bool{}
 	anyWithFreshPos := false
 	if positions != nil {
+		now := rcclock.Now()
 		for icao := range candidates {
-			posRaw, exists := positions.GetRaw(icao)
-			if exists && posRaw != nil && rcclock.Since(posRaw.TS).Seconds() <= refinementStalePositionMaxS {
+			if usableReferencePosition(positions, icao, now) {
 				withFreshPos[icao] = true
 				anyWithFreshPos = true
 			}
@@ -125,6 +126,13 @@ func SelectReference(records []BurstRecord, periodS float64, currentRef uint32, 
 	}
 
 	return bestICAO
+}
+
+// usableReferencePosition reports whether the cache would give this aircraft's
+// position, and a recent one, to whoever uses it as the reference.
+func usableReferencePosition(positions *PositionCache, icao uint32, now time.Time) bool {
+	p := positions.SnapshotAt(icao, now)
+	return p.Fresh && p.AgeS >= 0 && p.AgeS <= refinementStalePositionMaxS
 }
 
 func maxSlice(vals []float64) float64 {

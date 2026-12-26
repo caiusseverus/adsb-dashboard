@@ -340,3 +340,20 @@ func TestListenerServeConnPreservesPerIIDOrderAcrossBatchAndSingleEvent(t *testi
 		t.Fatalf("iid8 order=%v", byIID[8])
 	}
 }
+
+func TestStopEndsAConnectionWhoseClientSendsNothing(t *testing.T) {
+	listener := NewListener("/tmp/unused.sock", Handlers{}, nil)
+	server, client := net.Pipe()
+	defer client.Close()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		listener.serveConn(server, stop)
+	}()
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting for the client after stop")
+	}
+}

@@ -8,6 +8,7 @@ import io
 import queue
 import threading
 import time
+from unittest.mock import MagicMock
 
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
@@ -266,3 +267,14 @@ def test_position_write_failure_does_not_send_radar_batch_on_dead_connection(mon
     assert stats["position_updates_dropped"] == 1
     assert stats["radar_events_dropped_total"] == 1
     assert stats["radar_events_write_failed_total"] == 0
+
+
+def test_replies_from_before_the_worker_was_there_are_not_sent_as_new(monkeypatch):
+    client = RadarCoreClient("/tmp/unused-radar-core.sock")
+    client.send_config_update("RECEIVER_LAT", 1.0)
+    client.send_radar_events([(float(i), 1, 1, None) for i in range(50)])
+    monkeypatch.setattr("radar_core.client.socket.socket", lambda *a: MagicMock())
+    assert client._ensure_connection() is not None
+    assert client._send_queue.qsize() == 0
+    assert client._outstanding_events() == 0
+    assert client._pending_control, "settings still go"

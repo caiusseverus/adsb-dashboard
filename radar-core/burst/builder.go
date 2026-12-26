@@ -2,6 +2,7 @@ package burst
 
 import (
 	"container/heap"
+	"slices"
 	"sort"
 	"time"
 )
@@ -113,6 +114,9 @@ func (b *Builder) OnEvent(arrivalUS float64, icao uint32, signalDBFS *float64, b
 
 	// Step 2: append reply to pending burst for this ICAO.
 	pb, ok := b.pending[icao]
+	if ok && arrivalUS+b.burstGapUS < pb.replies[0].ArrivalUS {
+		return fired // so late that it belongs to a burst already closed
+	}
 	if !ok {
 		pb = &pendingBurst{icao: icao, heapIndex: -1}
 		b.pending[icao] = pb
@@ -121,9 +125,15 @@ func (b *Builder) OnEvent(arrivalUS float64, icao uint32, signalDBFS *float64, b
 	if signalDBFS != nil {
 		r.SignalDBFS = *signalDBFS
 	}
-	pb.replies = append(pb.replies, r)
-	pb.lastArrivalUS = arrivalUS
-	pb.deadlineUS = arrivalUS + b.burstGapUS
+	// A reply can come late. It takes its place by receiver time and never
+	// brings the deadline forward.
+	at := len(pb.replies)
+	for at > 0 && pb.replies[at-1].ArrivalUS > arrivalUS {
+		at--
+	}
+	pb.replies = slices.Insert(pb.replies, at, r)
+	pb.lastArrivalUS = pb.replies[len(pb.replies)-1].ArrivalUS
+	pb.deadlineUS = pb.lastArrivalUS + b.burstGapUS
 	if pb.heapIndex < 0 {
 		heap.Push(&b.deadlines, pb)
 	} else {

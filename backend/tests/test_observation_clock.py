@@ -72,6 +72,16 @@ def test_wrap_reconnect_and_wall_adjustment_do_not_reset_time(receiver):
     assert receiver._aircraft["4840D6"].last_seen == 1200
 
 
+def test_a_receiver_that_restarts_soon_after_its_start_is_noticed(receiver):
+    receiver.process_message(message(10 * TICKS_PER_S, connection_generation=1))
+    receiver.process_message(message(20 * TICKS_PER_S, 1010, 110, connection_generation=1))
+    receiver.process_message(message(5 * TICKS_PER_S, 1010, 110, connection_generation=7), "forwarded")
+    receiver.process_message(message(19 * TICKS_PER_S, 1010, 110, connection_generation=1))
+    assert receiver._timing_epoch == 0
+    receiver.process_message(message(1 * TICKS_PER_S, 1012, 112, connection_generation=2))
+    assert receiver._timing_epoch == 1
+
+
 @pytest.mark.parametrize("secondary", [None, "forwarded"])
 def test_cpr_does_not_pair_across_epoch_or_stream(receiver, secondary):
     receiver.process_message(message(60 * TICKS_PER_S, raw=ODD))
@@ -109,3 +119,15 @@ def test_delayed_read_catchup_and_late_frame_keep_original_times(receiver):
     for delta in (0, 3, 6):
         receiver.process_message(message(103 * TICKS_PER_S, 1010+delta, 110+delta))
     assert receiver._aircraft["4840D6"].last_seen == 1010
+
+
+def test_a_receiver_restart_after_the_clock_was_put_back_does_not_hold_positions(receiver):
+    receiver.process_message(message(100 * TICKS_PER_S, raw=EVEN, connection_generation=1))
+    receiver.process_message(message(101 * TICKS_PER_S, 1001, 101, raw=ODD, connection_generation=1))
+    aircraft = receiver._aircraft["40621D"]
+    assert aircraft.lat is not None
+    # 300 s back, and the receiver's counter from the start again.
+    for i, raw in enumerate([EVEN, ODD, EVEN]):
+        receiver.process_message(message((1 + 6*i) * TICKS_PER_S, 703 + 6*i, 103 + 6*i, raw=raw, connection_generation=2))
+    assert receiver._timing_epoch == 1
+    assert aircraft._position_ref[0] == 1 and aircraft.last_pos_ts < 720

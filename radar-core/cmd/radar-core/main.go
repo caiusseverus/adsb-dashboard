@@ -64,10 +64,16 @@ type burstContext struct {
 }
 
 const (
-	rotationAnalysisInterval   = 5 * time.Second
-	healthInterval             = 10 * time.Second
-	positionPruneInterval      = 60 * time.Second
-	burstExpiryPollInterval    = 10 * time.Millisecond
+	rotationAnalysisInterval = 5 * time.Second
+	healthInterval           = 10 * time.Second
+	positionPruneInterval    = 60 * time.Second
+	burstExpiryPollInterval  = 10 * time.Millisecond
+	// A burst closes when the receiver's own time has passed its gap. Replies of
+	// different aircraft come up to 55 ms out of order at some stations.
+	burstExpiryLateUS = 100_000.0
+	// Local time closes one only when nothing at all is heard: a pause in the
+	// delivery is not a gap between the replies.
+	burstExpiryIdleGrace       = time.Second
 	snapshotRequestQueueSize   = 64
 	snapshotWaitersPerScopeMax = 64
 	fullSnapshotCacheMaxAge    = 30 * time.Second
@@ -1361,11 +1367,9 @@ func (e *engine) expireIdleBurstsAt(now time.Time) {
 			continue
 		}
 		target.builder.ConfigureGap(cfg.BurstGapUS)
-		elapsed := now.Sub(anchor.received)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		cutoffUS := anchor.arrivalUS + float64(elapsed)/float64(time.Microsecond)
+		elapsed := max(0, now.Sub(anchor.received)-burstExpiryIdleGrace)
+		cutoffUS := max(anchor.arrivalUS+float64(elapsed)/float64(time.Microsecond),
+			e.latestArrivalUS-burstExpiryLateUS)
 		fired := target.builder.ExpireThrough(cutoffUS)
 		if len(fired) == 0 {
 			continue

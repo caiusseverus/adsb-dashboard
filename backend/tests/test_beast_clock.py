@@ -67,6 +67,26 @@ def test_counter_wrap_is_not_a_restart():
     assert clock.epoch == 0
 
 
+def test_second_restart_within_half_a_minute():
+    """The receiver starts, runs 20 s and starts again: a small step back, but over a new connection."""
+    clock = BeastClock()
+    _read(clock, 10.0, 0.0)
+    _read(clock, 20.0, 10.0)
+    clock.reconnected()
+    assert [_read(clock, raw, raw + 11.0) for raw in (1.0, 2.0, 9.0, 10.0, 20.0)] == [12.0, 13.0, 20.0, 21.0, 31.0]
+    assert clock.epoch == 1
+
+
+def test_reconnecting_to_the_same_receiver_is_not_a_restart():
+    clock = BeastClock()
+    _read(clock, 10.0, 0.0)
+    clock.reconnected()
+    assert _read(clock, 9.5, 5.0) == 0.0  # what was on its way still counts
+    assert _read(clock, 15.0, 5.0) == pytest.approx(5.0)
+    assert _read(clock, 5.0, 5.0) == 0.0  # caught up: late messages have their usual time again
+    assert clock.epoch == 0
+
+
 def test_impossible_jump_forward_is_a_restart():
     clock = BeastClock()
     _read(clock, 10.0, 0.0)

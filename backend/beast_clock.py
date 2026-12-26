@@ -35,6 +35,9 @@ _HALF = _MODULUS // 2
 # Messages can arrive a little out of order. A larger step back is a restart.
 MAX_LATE_US = 30_000_000
 _MAX_LATE_TICKS = MAX_LATE_US * TICKS_PER_US
+# After a new connection a step back means the receiver started again, also when
+# it had run for less than that. Until its counter has caught up, allow only this.
+_MAX_LATE_NEW_CONNECTION_TICKS = TICKS_PER_S
 # A held-up feed catches up at once, but never overtakes local time. Allow for
 # a backlog at the first message and for the two clocks drifting apart.
 _MAX_LEAD_TICKS = 120 * TICKS_PER_S
@@ -68,6 +71,11 @@ class BeastClock:
         self._ticks = 0
         self._local_ticks = 0
         self._lead = 0  # furthest the counter has been ahead of local time
+        self._max_late = _MAX_LATE_TICKS
+
+    def reconnected(self) -> None:
+        """The next message comes over a new connection to the receiver."""
+        self._max_late = _MAX_LATE_NEW_CONNECTION_TICKS
 
     def read(self, raw: int, now_s: float) -> int:
         """Return the time of a message handled at monotonic time `now_s`."""
@@ -83,7 +91,7 @@ class BeastClock:
                 step -= _MODULUS
             ticks = self._ticks + step
             lead = ticks - local_ticks
-            if step < -_MAX_LATE_TICKS or lead > self._lead + _MAX_LEAD_TICKS:
+            if step < -self._max_late or lead > self._lead + _MAX_LEAD_TICKS:
                 ticks = self._ticks + max(0, local_ticks - self._local_ticks)
                 self._lead = ticks - local_ticks
                 self.epoch += 1
@@ -98,6 +106,7 @@ class BeastClock:
             elif lead > self._lead:
                 self._lead = lead
             self._ticks = ticks
+        self._max_late = _MAX_LATE_TICKS
         self._raw = raw
         self._local_ticks = local_ticks
         # Only a message older than the very first one can be below zero.

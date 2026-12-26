@@ -2113,6 +2113,7 @@ class AircraftState:
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
         self._beast_clock = BeastClock()
+        self._receiver_connection: int | None = None  # number of the one the last message came over
         # (receiver ticks, address) of replies to a question put to one aircraft, for the aircraft locator,
         # which empties it. None while there is no locator.
         self.individual_replies: deque[tuple[int, int]] | None = None
@@ -2221,6 +2222,12 @@ class AircraftState:
         offset = wall - elapsed
         if self._observation_origin is None or gap:
             self._observation_origin = offset
+            # The computer's clock can have been put back since the last positions.
+            # Left ahead of it, they would keep every new one out until it caught up.
+            for ac in self._aircraft.values():
+                if ac._position_wall_watermark > wall or ac.last_pos_ts > wall:
+                    ac._position_wall_watermark = min(ac._position_wall_watermark, wall)
+                    ac.last_pos_ts = min(ac.last_pos_ts, wall)
             self._receiver_lag_since = None
         elif self._timing_anchor == (timing_ref[1], mono):
             # Only advancing counter samples can discipline the wall mapping.
@@ -2253,6 +2260,10 @@ class AircraftState:
         received_wall = msg.get("received_wall")
         if received_wall is not None and received_mono is not None and config.INGEST_MODE != "readsb":
             self._align_chart_wall(received_wall, received_mono, now)
+        connection = msg.get("connection_generation")
+        if stream_name is None and connection is not None and connection != self._receiver_connection:
+            self._receiver_connection = connection
+            self._beast_clock.reconnected()
         timing_ref = self._timing_arrival_ref(timestamp, stream_name, mono)
         observed = self._observation_time(msg, timing_ref, msg.get("received_wall", now), mono)
         # An MLAT feed can also forward genuine ADS-B. Only the marker
@@ -2862,8 +2873,8 @@ class AircraftState:
         if ac.position_origin != "adsb":
             return None
         if ac._pos_source == "readsb":
-            if not ac._readsb_position_time_known:
-                return None
+            if not ac._readsb_position_time_known or ac._readsb_epoch != self._readsb_epoch:
+                return None  # from before readsb's clock was put back or it restarted: its age is not known
             meta = {"source": "readsb_adsb", "time_basis": "seen_pos_estimate"}
         else:
             meta = {"source": "beast_adsb", "time_basis": "host_receipt"}
@@ -3843,11 +3854,15 @@ class AircraftState:
         )
 
         # ── Per-aircraft update ────────────────────────────────────────────
+        real_icaos = {str(row.get("hex", "")).upper() for row in aircraft_list}
         for ac_data in aircraft_list:
             raw_icao = ac_data.get("hex", "")
             if not raw_icao:
                 continue
-            # TIS-B addresses carry a '~' prefix — strip it but still track them
+            # TIS-B addresses carry a '~' prefix — strip it but still track them,
+            # unless an aircraft really has that address: it is another one.
+            if raw_icao.startswith("~") and raw_icao.lstrip("~").upper() in real_icaos:
+                continue
             icao = raw_icao.lstrip("~").upper()
             if not _ICAO_HEX_RE.fullmatch(icao):
                 continue
