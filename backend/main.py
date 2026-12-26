@@ -1786,23 +1786,29 @@ async def _wind_loop() -> None:
 
 async def _save_gps() -> None:
     watch = gps_watch.watch
-    drops, hours = list(watch.changed.values()), [(ts, *n) for ts, n in watch.hours.items()]
-    if (drops or hours) and await _db_step("gps", stats_db.save_gps, [gps_record.row(d) for d in drops], hours):
-        watch.changed.clear()
-        watch.hours.clear()
+    drops, hours = watch.changed, watch.hours
+    if not drops and not hours:
+        return
+    # Taken out first: a save that shutdown interrupts still finishes, and the hours must not be added twice.
+    watch.changed, watch.hours = {}, {}
+    if not await _db_step("gps", stats_db.save_gps, [gps_record.row(d) for d in drops.values()],
+                          [(ts, *n) for ts, n in hours.items()]):
+        watch.changed, watch.hours = drops, hours
 
 
 async def _gps_loop() -> None:
     """Once a minute, look for aircraft that lost their GPS (gps_watch.py)."""
-    resumed = False
+    resumed, due = False, time.monotonic()
     while True:
-        await asyncio.sleep(gps_watch.SAMPLE_S)
-        now = time.time()
+        # By the clock, so that slow saves do not add up; after a long hold-up from now on.
+        due = max(due + gps_watch.SAMPLE_S, time.monotonic())
+        await asyncio.sleep(due - time.monotonic())
         try:
+            values = await asyncio.to_thread(state.gps_values)
+            now = time.time()
             if not resumed:
                 gps_watch.watch.resume(*await asyncio.to_thread(stats_db.load_gps, now), now)
                 resumed = True
-            values = await asyncio.to_thread(state.gps_values, now)
             gps_watch.watch.step(now, values)
             await _save_gps()
         except Exception:
@@ -1987,6 +1993,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
     for t in bg_tasks:
         t.cancel()
     await asyncio.gather(*bg_tasks, return_exceptions=True)
+    await _save_gps()
 
     stopped = await asyncio.to_thread(_stop_ingestion)
     if not stopped.quiescent:

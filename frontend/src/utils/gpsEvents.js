@@ -11,3 +11,7 @@ export function gpsPlace({ lat, lon, range_nm: range, bearing_deg: bearing }) {
 /** Said only when watching began after the start of the period shown. */
 export const watchedSince = (since, start) =>
   since == null ? 'Watching has just begun.' : since > start ? 'Watched since ' + timestamp(since).slice(0, 16) + ' UTC.' : ''
+
+/** The events that were on in the chosen bar of the activity chart, or all without one. */
+export const eventsDuring = (events, interval) =>
+  interval ? events.filter(event => event.ts < interval.end && event.ts_last >= interval.start) : events

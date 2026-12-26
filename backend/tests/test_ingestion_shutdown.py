@@ -216,8 +216,13 @@ async def test_graceful_shutdown_persists_normally_after_quiescence(monkeypatch)
     wind.finish = lambda: wind.unsaved.append((1800, [], None))
     monkeypatch.setattr(main.wind, "recorder", wind)
     store.save_wind.side_effect = lambda ts, cells, model: order.append(("wind", ts))
+    # A loss of GPS that could not be saved before.
+    watch = main.gps_watch.Watch(hours={1800: [5, 0, 0, 1860]})
+    monkeypatch.setattr(main.gps_watch, "watch", watch)
+    store.save_gps.side_effect = lambda drops, hours: order.append(("gps", hours))
     await main._graceful_shutdown([])
-    assert order == ["pause", "workers", ("events", True), "visits",
+    assert watch.hours == {}
+    assert order == ["pause", ("gps", [(1800, 5, 0, 0, 1860)]), "workers", ("events", True), "visits",
                      ("minute", {"wanted": True}), "receiver", "registry", ("wind", 0), ("wind", 1800),
                      "PRAGMA wal_checkpoint(TRUNCATE)"]
 

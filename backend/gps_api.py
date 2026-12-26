@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/gps", tags=["gps"])
 
 
 def _on(drop: dict, now: float) -> bool:
-    return not drop["over"] and now - drop["ts_last"] <= EVENT_S
+    return not drop["over"] and 0 <= now - drop["ts_last"] <= EVENT_S
 
 
 def _event(number: int, drops: list[dict], now: float) -> dict:

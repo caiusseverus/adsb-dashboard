@@ -3089,11 +3089,12 @@ class AircraftState:
                 out.append((ground[0], int(icao, 16), ac.lat, ac.lon, ac.altitude, *ground[2:], *air[1:]))
         return out
 
-    def gps_values(self, now: float) -> list[tuple]:
+    def gps_values(self) -> list[tuple]:
         """For gps_watch.py, aircraft that sent ADS-B since the last call: address, messages of each kind, and a
         sure and recent place and altitude or None."""
         out = []
         with self._lock:
+            now = time.time()
             for icao, ac in self._aircraft.items():
                 if not any(ac._gps_counts):
                     continue

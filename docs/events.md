@@ -1,6 +1,6 @@
 # Events
 
-The Events page shows emergency squawks, received ACAS resolution advisories and possible GPS interference. All times on the page are UTC. The page refreshes every 15 seconds while visible. Active records stay visible above the historical filters. Select a summary card to filter one table or an activity bar to restrict both. Search, sort and CSV export operate on the entire matching history across pages.
+The Events page shows emergency squawks, received ACAS resolution advisories and possible GPS interference. All times on the page are UTC. The page refreshes every 15 seconds while visible. Active squawks and advisories stay visible above the historical filters. Select a summary card to filter one table or an activity bar to restrict both. Search, sort and CSV export operate on the entire matching history across pages.
 
 ## Interpreting the records
 
@@ -20,7 +20,9 @@ A different squawk closes an emergency. Its duration ends at the last observatio
 
 ADS-B position messages say how sure an aircraft is of its place. Once a minute the dashboard looks for aircraft that were sure for at least three minutes and then either say they are unsure (not known within about 0.2 nm), or stop sending a position for two minutes while their other ADS-B messages are still well heard. Aircraft that were never sure while heard are left out, as are aircraft on the ground.
 
-One such aircraft is taken as a fault of its own and is not shown. When three or more lose their GPS within 5 minutes and 60 nm of each other, the page shows an event, and others nearby join it while it is on. The place given is the average of where they were last sure. An event stays active until every aircraft in it has recovered, landed or not been heard for five minutes.
+One such aircraft is taken as a fault of its own and is not shown. When three or more lose their GPS within 5 minutes and 60 nm of each other, the page shows an event, and others nearby join it while it is on or within five minutes of its losses. The page lists every event that was on at some time in the chosen period. The place given is the average of where they were last sure. An event stays active until every aircraft in it has recovered, landed or not been heard for five minutes.
+
+After a restart of the dashboard it takes three minutes before a new loss can be noticed.
 
 An event suggests interference but does not prove it. These limits have been tested on recordings without any interference and on made-up events, not yet on a real one. False positions sent by spoofing are not detected if the aircraft still says it is sure. This needs the raw Beast stream (INGEST_MODE=beast).
 

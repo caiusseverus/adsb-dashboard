@@ -7,6 +7,7 @@ Aircraft that were never sure while heard here are left out: that is their equip
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import combinations
 
 from utils_geo import haversine_nm
 
@@ -45,7 +46,9 @@ class _Aircraft:
     sure: int = 0
     sure_ts: float = 0.0
     place: tuple | None = None
+    place_ts: float = 0.0
     silent: int = 0
+    silent_round: int = 0
     seen: float = 0.0
     drop: Drop | None = None
 
@@ -55,8 +58,10 @@ class Watch:
     aircraft: dict[int, _Aircraft] = field(default_factory=dict)
     recent: list[Drop] = field(default_factory=list)      # open, or begun in the last EVENT_S, or of an open event
     changed: dict[tuple[int, int], Drop] = field(default_factory=dict)  # to be saved
-    hours: dict[int, list[int]] = field(default_factory=dict)  # to be added: minutes of aircraft sure, unsure, lost
+    hours: dict[int, list[int]] = field(default_factory=dict)  # to be added: minutes sure, unsure, lost; first minute
     last_event: int = 0
+    last_ts: int | None = None
+    round: int = 0
 
     def resume(self, drops: list[Drop], last_event: int, now: float) -> None:
         """After a restart: go on with the losses that were open a moment ago."""
@@ -69,7 +74,17 @@ class Watch:
     def step(self, now: float, values: list[tuple]) -> None:
         """One minute: address, numbers of messages of each kind, and latitude, longitude, altitude or None."""
         now = int(now)
-        total = self.hours.setdefault(now // 3600 * 3600, [0, 0, 0])
+        if self.last_ts is not None and now < self.last_ts:  # the clock was set back: no time from before is any use
+            for known in self.aircraft.values():
+                self._end(known.drop)
+            self.aircraft, self.recent, self.last_ts = {}, [], None
+        minutes = max(1, (now - self.last_ts) / 60) if self.last_ts is not None else 1  # more when a round was late
+        self.last_ts, self.round = now, self.round + 1
+        for known in self.aircraft.values():
+            if known.drop and now - known.drop.ts_last > _QUIET_S:
+                self._end(known.drop)
+                known.drop = None
+        total = self.hours.setdefault(now // 3600 * 3600, [0, 0, 0, now])
         begun = []
         for icao, counts, *place in values:
             known = self.aircraft.setdefault(icao, _Aircraft())
@@ -85,22 +100,20 @@ class Watch:
                 else:
                     total[1] += 1
                     begun += self._unsure(known, icao, now, "poor")
-            elif counts[OTHER] >= _SILENT_MESSAGES:
-                known.silent += 1
+            elif counts[OTHER] >= _SILENT_MESSAGES * minutes:
+                known.silent = known.silent + 1 if known.silent_round == self.round - 1 else 1
+                known.silent_round = self.round
                 if known.drop or known.silent >= _SILENT_MINUTES and known.sure:
                     total[2] += 1
                     begun += self._unsure(known, icao, now, "lost")
             else:
                 known.silent = 0
         for icao, known in list(self.aircraft.items()):
-            if known.drop and now - known.drop.ts_last > _QUIET_S:
-                self._end(known.drop)
-                known.drop = None
             if now - known.seen > 2 * _QUIET_S:
                 del self.aircraft[icao]
         for drop in begun:
             self.recent.append(drop)
-            self._join(drop)
+            self._join(drop, now)
         live = {d.event for d in self.recent if d.event and not d.over}
         self.recent = [d for d in self.recent if not d.over or now - d.ts <= EVENT_S + SAMPLE_S or d.event in live]
 
@@ -109,21 +122,22 @@ class Watch:
             known.drop.recovered = True
             self._end(known.drop)
             known.drop = None
-        known.sure = known.sure + 1 if 0 <= now - known.sure_ts <= _SURE_AGE_S else 1
+        known.sure = known.sure + 1 if now - known.sure_ts <= _SURE_AGE_S else 1
         known.sure_ts = now
         if place[0] is not None:
-            known.place = tuple(place)
+            known.place, known.place_ts = tuple(place), now
 
     def _unsure(self, known: _Aircraft, icao: int, now: int, kind: str) -> list[Drop]:
         if known.drop:
             known.drop.ts_last = now
             self._change(known.drop)
             return []
-        if known.sure < _SURE_MINUTES or known.place is None or not 0 <= now - known.sure_ts <= _SURE_AGE_S:
+        sure, known.sure = known.sure, 0
+        if (sure < _SURE_MINUTES or known.place is None
+                or now - min(known.sure_ts, known.place_ts) > _SURE_AGE_S):
             return []
         begin = now - SAMPLE_S * (_SILENT_MINUTES if kind == "lost" else 1)
         known.drop = Drop(icao, begin, now, kind, *known.place)
-        known.sure = 0
         self._change(known.drop)
         return [known.drop]
 
@@ -135,23 +149,28 @@ class Watch:
             drop.over = True
             self._change(drop)
 
-    def _join(self, drop: Drop) -> None:
-        """Put a new loss with an event that is still on, or begin one with the others near it."""
-        near = [d for d in self.recent if d.icao != drop.icao and _near(d, drop)]
+    def _join(self, drop: Drop, now: int) -> None:
+        """Put a new loss with an event near it that is still on or began just now, or begin one with others."""
         live = {d.event for d in self.recent if d.event and not d.over}
-        event = next((d.event for d in near if d.event in live or d.event and abs(d.ts - drop.ts) <= EVENT_S), None)
-        members = [drop]
+        near = [d for d in self.recent if d.icao != drop.icao and _near(d, drop)]
+        event = min((d.event for d in near if d.event and (d.event in live or _together(d, drop))), default=None)
         if event is None:
-            for other in near:
-                if (abs(other.ts - drop.ts) <= EVENT_S and all(_near(other, m) for m in members)
-                        and all(other.icao != m.icao for m in members)):
-                    members.append(other)
-            if len(members) < EVENT_AIRCRAFT:
+            free = [d for d in near if d.event is None and _together(d, drop)]
+            if not any(len({d.icao for d in some}) == len(some) and all(_near(a, b) and _together(a, b)
+                       for a, b in combinations(some, 2)) for some in combinations(free, EVENT_AIRCRAFT - 1)):
                 return
-            self.last_event = event = self.last_event + 1
-        for member in members:
+            # Numbered by the time, so that a number is not used again when old events have been deleted.
+            self.last_event = event = max(self.last_event + 1, now)
+        joined = [drop]
+        for member in joined:  # grows: also those near the ones that join
             member.event = event
             self._change(member)
+            joined += [d for d in self.recent if d.event is None and d not in joined
+                       and _near(d, member) and _together(d, member)]
+
+
+def _together(a: Drop, b: Drop) -> bool:
+    return abs(a.ts - b.ts) <= EVENT_S
 
 
 def _near(a: Drop, b: Drop) -> bool:

@@ -303,7 +303,7 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
   const windowRows = rows => rows?.filter(e => e.ts >= (interval?.start ?? start) && e.ts < (interval?.end ?? end))
   const squawks = windowRows(sq.data)
   const acas = windowRows(ac.data)
-  const updated = Math.min(sq.at, ac.at) / 1000
+  const updated = Math.min(sq.at, ac.at, gps.at) / 1000
   return <main className={styles.page}>
     <div className={styles.toolbar}>
       <h1>Events <small>UTC</small></h1>
@@ -335,7 +335,7 @@ export default function EventsPage({ onSelectIcao, debugMode }) {
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
       <History key={period + (interval?.start || "") + from + to + "ra"} kind="acas" resource={ac} rows={acas} filter={ra} onFilter={setRa}
         onSelectIcao={onSelectIcao} refresh={refresh} debug={debugMode} />
-      <GpsEvents resource={gps} start={start} onSelectIcao={onSelectIcao} />
+      <GpsEvents resource={gps} start={start} interval={interval} onSelectIcao={onSelectIcao} />
     </>}
   </main>
 }
