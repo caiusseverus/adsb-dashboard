@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  colour, describePattern, describePulse, families, gridLayout, nth, pulseAfterKey, pulseAt, pulseRate, pulseSound, rhythms,
+  colour, describePattern, describePulse, describeWaits, families, gridLayout, laterLine, nth, pulseAfterKey, pulseAt, pulseRate, pulseSound, rhythms,
   shares, slowness, timeline,
 } from './pulsePattern.js'
 
@@ -135,4 +135,26 @@ test('a longer wait is brighter', () => {
   assert.equal(colour(0), 'rgb(30,58,98)')
   assert.equal(colour(1), 'rgb(190,222,255)')
   assert.equal(colour(1, 1), 'rgb(255,214,176)')
+})
+
+test('a radar without a repeating pattern in words', () => {
+  const waits = (order, addsUp, upTo, state = 'none') => describeWaits({ state, order_ms: order, adds_up: addsUp, up_to_us: upTo }).join(' ')
+  assert.equal(waits([2.728, 7.964, 7.964, 7.964], true, 34), 'Does not repeat exactly. Waits in a fixed order, over and over: one of 2.73 and three of 7.96 ms. '
+    + 'Each wait is up to about 34 µs longer or shorter, at random. These differences add up, so it keeps no beat.')
+  assert.match(waits([6.802], false, 150), /One pulse about every 6\.80 ms\. Each pulse comes up to about 150 µs early or late, at random, but the beat/)
+  assert.match(waits([3.78, 9.12], null, null, 'looking'), /^Still looking for a repeating pattern\. Alternating, about 3\.78 ms, then 9\.12 ms\. How much the waits vary is not clear yet\.$/)
+  assert.match(waits([], null, null), /in no clear order/)
+  assert.deepEqual(describeWaits({ state: 'few' }), ['Too few pulses heard in the last ten minutes to describe its pattern.'])
+  assert.deepEqual(describeWaits({ state: 'looking' }), ['Still looking for a repeating pattern.'])
+  assert.deepEqual(describeWaits(null), ['No repeating pattern found yet.'])
+})
+
+test('the rate counts every wait of an order, not the commonest', () => {
+  assert.equal(pulseRate({ pulses: null, waits: { order_ms: [2.728, 7.964, 7.964, 7.964] } }), 150)
+  assert.equal(pulseRate({ pulses: null, waits: { state: 'few' } }), null)
+  assert.equal(pulseRate({ pulses: null, waits: { order_ms: [] } }), null)
+})
+
+test('the line of later pulses fills the width', () => {
+  assert.deepEqual(laterLine({ later: [0, 4, 2], bin_ms: 0.1 }, 30, 12), { end: 0.30000000000000004, path: 'M5,12 L15,2 L25,7' })
 })

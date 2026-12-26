@@ -80,7 +80,7 @@ def _join(into: list, slot: list) -> None:
     seen = into[1] + slot[1]
     into[0] += (slot[0] - into[0]) * slot[1] / seen
     into[1] = seen
-    into[2:] = map(max, into[2:], slot[2:])
+    into[2:3], into[3:] = map(max, into[2:3], slot[2:3]), map(min, into[3:], slot[3:])     # last and first seen
 
 
 def _on_beat(times: np.ndarray, rates: np.ndarray) -> np.ndarray:

@@ -47,9 +47,11 @@ AS_OFTEN = 0.6                           # as the longer cycle, for a part of it
 # Finding the clock: how fast it runs against ours, then, for a sequence known before, where in it we are.
 LOCK_PULSES, LOCK_US = 40, 60e6
 LOCK_LATEST = 600
+LOCK_AGAIN_US = KEPT_US / 2              # after this even without more pulses: seldom heard, a radar never has many
 CLOCK_PPM, CLOCK_STEP_PPM = 4.0, 0.02
 LOCK_PAIRS = 8
 HOPELESS_PULSES = 300                    # this many without a clock, or poorly foretold: not its sequence
+AMBIGUOUS_TRIES, MOST_FIT = 12, 0.5      # its pulses fit, but where in it we are stays open: an hour of such tries
 
 # Following it, as a Kalman filter of its offset (µs) and rate.
 NOISE_US2 = 1.0
@@ -57,18 +59,19 @@ WANDER = 2.5e-23                         # of the rate, per µs: 0.05 ppm in 100
 FIT_US, FIT_MOST_US = 2.0, 40.0
 SURE_US = 7.0                            # an offset less certain than this tells no distance
 JUDGED = 40                              # the latest pulses it is judged by
-# Whether pulses close together come back alike a cycle later. What is wrong with the radar's place or our clock moves
-# both the same. In a true sequence they differ by 0.1 to 2 µs, in the false ones found by 12 or more (26 Dec 2026).
+# Whether the pulses do come back a cycle later: in a true sequence to 0.1 to 2 µs, in the false ones found to 10 or
+# more (26 Dec 2026). Pulses close together tell it even of a radar listed some km off, which moves both the same: then
+# by how differently they come back. A new sequence must prove itself before it is used.
 ALIKE_US, ALIKE_LEAST = 5.0, 20
+PROOF_US, PROOF_LEAST, PROOF_SHARE = 4.0, 8, 0.75
+PROOF_LATER_US, PROOF_CYCLES = 60e6, 120 # so much later at most, and after so many cycles, or CYCLE_US's longest
+PROOF_AGAIN_US = 15e6                    # looked at so often until then, and each MERGE_US after
 CLOSE_US = 50e3
 LOST = 0.4                               # share of its best score below which it has lost the clock
 
-# No radar sends two pulses this close, so of two such places in a sequence one is a stray, or from before the radar
-# changed that pulse. A reply then fits both, and tells no distance: the one hardly seen any more goes.
-PULSES_APART_US = 1000.0
-RIVALS_US, RIVAL_SEEN, RIVAL_TIMES = 600e6, 10, 10
 SEEN = 2                                 # a place in the sequence counts once this many replies showed it
-ONCE_KEPT_US, SLOTS = 3600e6, 4000
+SLOTS, ONCE_KEPT = 4000, 5000            # when there are too many, those seen once go after this many pulses
+GONE = 20                                # a place is forgotten once the others came this often without it
 MOVED_KM = 0.3                           # a radar put elsewhere by more than this starts again
 
 
@@ -152,10 +155,14 @@ class PulseTrain:
     def __init__(self, code: int, site: tuple[float, float], cycle_us: float | None = None, slots=()):
         self.code, self.site = code, site
         self.cycle_us = cycle_us
-        self._slots = sorted([float(phase), int(seen), -math.inf] for phase, seen in slots)
+        # Where in the cycle, how often seen, and at which pulse of all those heard last and first.
+        self._slots = sorted([float(phase), int(seen), 0, -math.inf] for phase, seen in slots)
+        self._heard = 0
         self._pulses: deque[float] = deque()  # each once, however many aircraft answered it
         self._refused: list[float] = []
+        self.proven = cycle_us is not None   # those saved had proved themselves
         self._wait_us = SEARCH_AGAIN_US
+        self.none_found = False              # looked for in full, and there was none
         self.learnt = 0                      # goes up when the places of its pulses no longer hold
         self.stop_clock()
         self._merge()
@@ -169,20 +176,24 @@ class PulseTrain:
         self.learnt += 1
         self._pulses.clear()
         self._unlock()
+        self._ambiguous, self._ambiguous_us = 0, -math.inf   # tries since its clock was found, and the last
+        self._new_length()
         self.slow_next = False               # no beat was found: the slower search is due
-        self._next_us = self._merge_us = -math.inf
-        self._rivals_us = -math.inf          # when to compare places too close together next,
-        self._counted: list[tuple[list, int]] = []  # and how often each was seen before
+        self._next_us = self._merge_us = self._judge_us = -math.inf
         self._check_us = -math.inf           # when to see next whether the cycle is a part of the true one
+
+    def _new_length(self) -> None:
+        """What was seen of the last one says nothing about this."""
+        self._missed: deque[float] = deque(maxlen=200)  # by how much pulses came back too early or late,
+        self._apart: deque[float] = deque(maxlen=200)   # and how differently those close together did
+        self._apart_us = -math.inf           # compared up to this one
 
     def _unlock(self) -> None:
         self.locked = False
-        self._due = LOCK_PULSES
+        self._due, self._due_us = LOCK_PULSES, math.inf
         self._fits: deque[bool] = deque(maxlen=JUDGED)
         self._best = 0.0
         self._tried = 0
-        self._apart: deque[float] = deque(maxlen=200)  # by how much pulses close together came back differently
-        self._apart_us = -math.inf           # compared up to this one
 
     # -- learning
 
@@ -195,11 +206,13 @@ class PulseTrain:
             return
         self._fits.append(self._take(us))
         self._tried += 1
-        if self._tried == HOPELESS_PULSES and not self.trusted():
+        if self._tried == HOPELESS_PULSES and not self._foretold():
             self._refuse()
         elif len(self._fits) == JUDGED:
             score = sum(self._fits)
             if score < LOST * self._best:
+                # Some radars' clocks jump by 0.2 ms or so. What was learnt since is the same sequence a second time.
+                self._slots = [s for s in self._slots if self._established(s)]
                 self._unlock()
                 self._pulses.clear()         # already taken in: they would vouch for themselves
             else:
@@ -211,14 +224,14 @@ class PulseTrain:
             return False
         newest = self._pulses[-1]
         if self.locked:
-            if newest >= self._merge_us and self.trusted():
-                self._merge_us = newest + MERGE_US
+            if newest >= self._judge_us:
                 if self._false():
                     self._refuse(newest + SEARCH_LATEST_US)
                     return True
-                if newest >= self._rivals_us:
-                    self._rivals_us = newest + RIVALS_US
-                    self._drop_rivals()
+                self._judge_us = newest + (MERGE_US if self.proven else PROOF_AGAIN_US)
+            if newest >= self._merge_us and self.trusted():
+                self._merge_us = newest + MERGE_US
+                self._forget()
                 self._merge()
                 if newest >= self._check_us and len(self._pulses) >= HOPELESS_PULSES:
                     self._check_us = newest + KEPT_US if self._lengthen() is None else math.inf
@@ -241,13 +254,15 @@ class PulseTrain:
             else:
                 self.slow_next = False
                 self.cycle_us = find_cycle(pulses, self._refused)
+                self.none_found = self.cycle_us is None
                 if self.cycle_us is None:
                     again_us, self._wait_us = self._wait_us, min(2 * self._wait_us, SEARCH_LATEST_US)
             self._next_us = newest + again_us
             if self.cycle_us is None:
                 self._refused = []           # next time with other pulses
                 return True
-        elif len(self._pulses) < self._due or heard_us < LOCK_US:
+        elif (len(self._pulses) < self._due and newest < self._due_us
+              or len(self._pulses) < LOCK_PULSES or heard_us < LOCK_US):
             return False
         self._lock()
         return True
@@ -259,21 +274,10 @@ class PulseTrain:
             self._slots, self.cycle_us = merge_copies(self._slots, self.cycle_us)
             self.learnt += self.cycle_us != before
 
-    def _drop_rivals(self) -> None:
-        """Of places closer together than two pulses can be, keep those seen since the last time."""
-        before, slots, n = {id(slot): seen for slot, seen in self._counted}, self._slots, len(self._slots)
-        lately = [slot[1] - before.get(id(slot), 0) for slot in slots]
-        beaten = set()
-        for i in range(n):
-            for k in range(1, n):
-                j = (i + k) % n
-                if (slots[j][0] - slots[i][0]) % self.cycle_us >= PULSES_APART_US:
-                    break
-                less, more = sorted((i, j), key=lately.__getitem__)
-                if lately[more] >= max(RIVAL_SEEN, RIVAL_TIMES * lately[less]):
-                    beaten.add(less)
-        self._slots = [slot for i, slot in enumerate(slots) if i not in beaten]
-        self._counted = [(slot, slot[1]) for slot in self._slots]
+    def _forget(self) -> None:
+        """Places that no longer come back: strays, and those from before the radar's clock jumped."""
+        usual = sum(s[1] >= SEEN for s in self._slots)
+        self._slots = [s for s in self._slots if self._heard - s[2] <= GONE * usual]
 
     def _lengthen(self) -> float | None:
         """The cycle may be a part of the true one, its halves nearly alike: then its pulses are learnt again.
@@ -285,11 +289,13 @@ class PulseTrain:
             slots, short = self._slots, self.cycle_us
             self._slots, self.cycle_us = [], length
             self.learnt += 1
+            self._new_length()
             self._unlock()
             self._lock()
             # Copies all the same, or no clock for it: what was known still serves.
             if not self.locked or merge_copies(self._slots, length)[1] < length:
                 self._slots, self.cycle_us = slots, short
+                self._new_length()
                 self._unlock()
                 self._lock()
         return length
@@ -297,57 +303,83 @@ class PulseTrain:
     def _refuse(self, again_us: float = -math.inf) -> None:
         """This is not its sequence, or no longer. Another is looked for from again_us on."""
         self._refused.append(self.cycle_us)
+        self.proven = False
+        self.none_found = again_us > -math.inf
         self.learnt += 1
         self.cycle_us, self._slots, self._next_us, self._wait_us = None, [], again_us, SEARCH_AGAIN_US
+        self._new_length()
         self._unlock()
 
     def _lock(self) -> None:
         t = np.array(self._pulses)[-LOCK_LATEST:]
         rate = self._rate(t)
-        start = float(t[0])
+        start, newest = float(t[0]), float(t[-1])
+        hopeless = len(self._pulses) >= HOPELESS_PULSES
         if rate is not None and self._slots:
             shift = self._shift((t - start - rate * (t - start)) % self.cycle_us)
             if shift is not None:
                 start += shift
-            elif len(self._pulses) >= HOPELESS_PULSES:
+            elif hopeless or self._still_ambiguous(newest):
                 # The length holds, though it may be that of several copies: learn the pulses again.
                 self._slots, length = [], cycle_from_beat(np.array(self._pulses))
                 self.learnt += 1
                 if length is not None:
+                    if abs(length - self.cycle_us) > SAME_PULSE_US:
+                        self._new_length()
                     self.cycle_us = length
                     rate = self._rate(t)
             else:
                 rate = None
         if rate is None:
-            if len(self._pulses) >= HOPELESS_PULSES:
+            if hopeless:
                 self._refuse()
-            else:
-                self._due = int(1.25 * len(self._pulses)) + 1
+                return
+            self._due, self._due_us = int(1.25 * len(self._pulses)) + 1, newest + LOCK_AGAIN_US
             return
+        self._ambiguous = 0
         self._start, self._at, self._off, self._rate_now = start, float(t[0]), 0.0, rate
         self._var = 1.0, 0.0, (5e-8) ** 2    # offset, both, rate
         self._fits.clear()
         self._best = 0.0
         self._tried = 0
-        self.locked = True
+        self.locked, self._found = True, math.inf
         for us in t:
             self._fits.append(self._take(float(us)))
+        self._found = self._heard
         if self._false():
             self._refuse(float(t[-1]) + SEARCH_LATEST_US)  # it will hardly have another
 
+    def _still_ambiguous(self, us: float) -> bool:
+        """Most pulses fit, but in more than one way, and that for long: it was saved in several copies."""
+        if self._votes < MOST_FIT * min(len(self._pulses), LOCK_LATEST):
+            return False
+        if us >= self._ambiguous_us + LOCK_AGAIN_US:
+            self._ambiguous, self._ambiguous_us = self._ambiguous + 1, us
+        return self._ambiguous >= AMBIGUOUS_TRIES
+
     def _false(self) -> bool:
-        """Whether its pulses only seem to come back."""
+        """Whether its pulses only seem to come back. Sees too whether they have proved that they do."""
         t = np.array(self._pulses)
-        for lag in np.arange(1, max(CYCLE_US[1] // self.cycle_us, 1) + 1) * self.cycle_us:
+        cycles = max(CYCLE_US[1] // self.cycle_us, min(PROOF_LATER_US // self.cycle_us, PROOF_CYCLES), 1)
+        for lag in np.arange(1, cycles + 1) * self.cycle_us:
             again = np.searchsorted(t, t + lag - SAME_PULSE_US)
             first = np.flatnonzero(again < len(t))
             miss = t[again[first]] - t[first] - lag
             back = np.abs(miss) < SAME_PULSE_US
             later, miss = t[again[first[back]]], miss[back]
-            new = (np.diff(later) < CLOSE_US) & (later[1:] > self._apart_us)
+            new = later > self._apart_us
+            self._missed.extend(np.abs(miss - self._rate_now * lag)[new].tolist())
+            new = (np.diff(later) < CLOSE_US) & new[1:]
             self._apart.extend(np.abs(np.diff(miss)[new]).tolist())
         self._apart_us = float(t[-1])
-        return len(self._apart) >= ALIKE_LEAST and float(np.median(self._apart)) > ALIKE_US
+
+        def wrong(misses):
+            return len(misses) >= ALIKE_LEAST and float(np.median(misses)) > ALIKE_US
+        if any(len(m) >= PROOF_LEAST and np.mean(np.array(m) <= PROOF_US) >= PROOF_SHARE for m in (self._missed, self._apart)):
+            self.proven = True
+        elif wrong(self._missed):
+            self.proven = False              # or it is listed far off: the others will tell
+        return wrong(self._apart)
 
     def _rate(self, t: np.ndarray) -> float | None:
         """How much faster our clock runs, as pulses a whole number of cycles apart show it."""
@@ -371,12 +403,14 @@ class PulseTrain:
     def _shift(self, phases: np.ndarray) -> float | None:
         """How far the known sequence lies from these phases: the one shift that most pulses agree on."""
         known = np.array([slot[0] for slot in self._slots if slot[1] >= SEEN])
+        self._votes = 0
         if not len(known):
             return None
         shifts = np.sort(np.subtract.outer(phases, known).ravel() % self.cycle_us)
         shifts = np.concatenate([shifts, shifts[shifts < 12] + self.cycle_us])
         votes = np.searchsorted(shifts, shifts + 12) - np.arange(len(shifts))
         best = int(np.argmax(votes))
+        self._votes = int(votes[best])
         apart = np.abs((shifts - shifts[best] + self.cycle_us / 2) % self.cycle_us - self.cycle_us / 2) > 24
         rival = int(votes[apart].max(initial=0))
         if votes[best] < max(LOCK_PAIRS, 2 * rival):
@@ -384,19 +418,25 @@ class PulseTrain:
         return float(np.median(shifts[best:best + votes[best]]))
 
     def _take(self, us: float) -> bool:
-        """Fit one pulse into the sequence. False if nothing was known there."""
+        """Fit one pulse into the sequence. False if nothing was established there."""
+        self._heard += 1
         phase = (us - self._start - self._offset(us)) % self.cycle_us
         reach = min(FIT_MOST_US, 3 * math.sqrt(self._variance(us) + NOISE_US2) + FIT_US)
         slot, miss = self._nearest(phase)
         if slot is None or abs(miss) > reach:
             if len(self._slots) >= SLOTS:
-                self._slots = [s for s in self._slots if s[1] >= SEEN or us - s[2] < ONCE_KEPT_US][:SLOTS - 1]
-            insort(self._slots, [phase, 1, us])
+                self._slots = [s for s in self._slots if s[1] >= SEEN or self._heard - s[2] < ONCE_KEPT][:SLOTS - 1]
+            insort(self._slots, [phase, 1, self._heard, self._heard])
             return False
         self._follow(us, miss)
         slot[1] += 1
-        slot[2] = us
-        return True
+        slot[2] = self._heard
+        return self._established(slot)
+
+    def _established(self, slot: list) -> bool:
+        """Whether this place was known when the clock was found, or before the pulses it is now judged by. A short
+        sequence is learnt anew within a second of a jump: without this it would never seem lost."""
+        return slot[3] <= max(self._found, self._heard - JUDGED)
 
     def _nearest(self, phase: float):
         if not self._slots:
@@ -432,6 +472,10 @@ class PulseTrain:
 
     # -- answers
 
+    def latest(self) -> np.ndarray:
+        """When its latest pulses left. Any thread may ask."""
+        return np.array(list(self._pulses))
+
     def nearest(self, us: float) -> tuple[float | None, float]:
         """The known pulse nearest to one that left at us: its place in the sequence, and how much later us is."""
         phase, half = (us - self._start - self._offset(us)) % self.cycle_us, self.cycle_us / 2
@@ -442,7 +486,11 @@ class PulseTrain:
         return place, off
 
     def trusted(self) -> bool:
-        """Its latest pulses came when expected, far more often than any would by chance."""
+        """It has proved itself, and its latest pulses came when expected."""
+        return self.proven and self._foretold()
+
+    def _foretold(self) -> bool:
+        """Far more of its latest pulses came when expected than would by chance."""
         if not self.locked or len(self._fits) < JUDGED / 2:
             return False
         chance = len(self._slots) * 2 * (3 + FIT_US) / self.cycle_us
@@ -455,7 +503,7 @@ class PulseTrain:
         first = (since - self._start - self._offset(us)) % self.cycle_us
         i, out = bisect_left(self._slots, [first]), []
         for j in range(len(self._slots)):
-            phase, seen, _ = self._slots[(i + j) % len(self._slots)]
+            phase, seen, *_ = self._slots[(i + j) % len(self._slots)]
             later = (phase - first) % self.cycle_us
             if later > until - since:
                 break
@@ -465,8 +513,8 @@ class PulseTrain:
 
     def record(self) -> dict | None:
         """The sequence, to be saved. The cycle is by our clock now, which may have drifted since it was found."""
-        slots = [[round(phase, 1), seen] for phase, seen, _ in self._slots if seen >= SEEN]
-        if self.cycle_us is None or not slots or self.locked and not self.trusted():
+        slots = [[round(phase, 1), seen] for phase, seen, *_ in self._slots if seen >= SEEN]
+        if self.cycle_us is None or not slots or not self.proven or self.locked and not self.trusted():
             return None
         return {"code": self.code, "lat": self.site[0], "lon": self.site[1], "cycle_us": self.cycle_us, "slots": slots}
 
@@ -488,8 +536,9 @@ class PulseSequences:
         return [{"radar_id": i, **record} for i, train in self._trains.items() if (record := train.record())]
 
     def without(self) -> list[int]:
-        """The radars with no sequence now: one saved before was refused, or is of where the radar was listed then."""
-        return [i for i, train in self._trains.items() if train.cycle_us is None]
+        """The radars with no proven sequence now: one saved before was found wrong, or is of where the radar was listed
+        then."""
+        return [i for i, train in self._trains.items() if not train.proven]
 
     def train(self, radar_id: int) -> PulseTrain | None:
         return self._trains.get(radar_id)

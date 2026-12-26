@@ -2135,7 +2135,7 @@ async def lifespan(app: FastAPI):
 
     global _locate_service
     from radar.locate_service import LocateService
-    _locate_service = app.state.locate_service = LocateService(state, has_worker=_radar_core_client is not None)
+    _locate_service = app.state.locate_service = radar_api._locate_service = LocateService(state, has_worker=_radar_core_client is not None)
     try:
         await asyncio.to_thread(_locate_service.load)
     except Exception:
