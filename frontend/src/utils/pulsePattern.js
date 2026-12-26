@@ -5,6 +5,8 @@ const mean = values => values.reduce((sum, value) => sum + value, 0) / values.le
 
 /** Pulses a second, or null while the pattern does not tell. */
 export function pulseRate(pattern) {
+  const order = pattern?.waits?.order_ms
+  if (order?.length) return Math.round(1000 / mean(order))
   return pattern?.pulses ? Math.round(1000 * pattern.pulses / pattern.cycle_ms) : null
 }
 
@@ -31,6 +33,37 @@ export function describePattern({ kind, gaps_ms: gaps, turns_ms: turns, cycle_ms
   if (kind === 'irregular') return `Irregular, ${ms(Math.min(...gaps))} to ${ms(Math.max(...gaps))} ms apart. ${repeat}`
   const [short, long] = twoWaits(gaps)
   return `Two waits, about ${ms(short)} and ${ms(long)} ms, in a fixed order. ${repeat}`
+}
+
+const andLast = words => (words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0])
+
+// The waits in turn, those alike counted together: 2.73, 7.96, 7.96, 7.96 is one of 2.73 and three of 7.96.
+function inOrder(order) {
+  if (order.length === 1) return `One pulse about every ${ms(order[0])} ms`
+  if (order.length === 2) return waitsInTurn(order)
+  const runs = []
+  for (const wait of order) runs.at(-1)?.wait === wait ? runs.at(-1).count++ : runs.push({ wait, count: 1 })
+  return `Waits in a fixed order, over and over: ${andLast(runs.map(({ wait, count }) => `${(COUNT[count] || 'One').toLowerCase()} of ${ms(wait)}`))} ms`
+}
+
+/** The spacing of a radar without a repeating pattern, in sentences: the waits of /api/radar/tracks/{id}/pulses. */
+export function describeWaits(waits) {
+  if (!waits) return ['No repeating pattern found yet.']
+  const { state, order_ms: order, adds_up: addsUp, up_to_us: upTo } = waits
+  if (state === 'few') return ['Too few pulses heard in the last ten minutes to describe its pattern.']
+  const first = state === 'looking' ? 'Still looking for a repeating pattern.' : 'Does not repeat exactly.'
+  if (!order) return [first]
+  if (!order.length) return [first, 'Its waits are irregular, in no clear order. Another radar’s pulses may be mixed in.']
+  const amount = addsUp == null ? 'How much the waits vary is not clear yet.'
+    : addsUp ? `Each wait is up to about ${upTo} µs longer or shorter, at random. These differences add up, so it keeps no beat.`
+      : `Each pulse comes up to about ${upTo} µs early or late, at random, but the beat behind it stays even.`
+  return [first, `${inOrder(order)}.`, amount]
+}
+
+/** When pulses follow one another, as a line from 0 to 1 at each step of the width: { path, end }. end: the last ms. */
+export function laterLine({ later, bin_ms: bin }, width, height) {
+  const most = Math.max(...later, 1), step = width / later.length
+  return { end: later.length * bin, path: later.map((n, i) => `${i ? 'L' : 'M'}${(i + 0.5) * step},${height - n / most * (height - 2)}`).join(' ') }
 }
 
 /** The rhythms of a complete pattern, one or two: the number of each pulse in the whole, and its wait to the next of the same rhythm. */

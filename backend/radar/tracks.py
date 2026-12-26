@@ -97,6 +97,13 @@ _SAME_BEAM_KM = 100.0     # and their places at most this far apart
 # 7 to 25 degrees, up to about one for each km between the places.
 _SPLIT_KM = 30.0
 _SPLIT_DEG_PER_KM = 1.0
+# Copies stand further off too: Twente's stood 33 km away (II-7 from Germany, 26 Dec 2026). A search finds every radar
+# heard on its code, so two real radars are mostly found within minutes of each other, a copy only in searches that
+# missed its radar. Up to this distance entries of one pulse spacing that were never found together are one radar.
+# (Four stations have 51 pairs of real radars that could be compared at least three times: all were found together.)
+_FAR_SPLIT_KM = 50.0
+_TOGETHER_S = 480.0       # found in one search; the Pi needs up to 470 s for one
+_FOUND_ALONE = 3          # fits of the lesser entry, while the other was known, that must show it
 _APART_SAMPLES = 3        # this many samples apart and the pair is never joined (until restart)
 # Pins this close mark one place, so they do not keep two entries apart. SI-36's Brizlee Wood radar was
 # listed twice, its pins 2 m apart (21 Dec 2026). Pins further apart are the operator's word for two radars.
@@ -408,6 +415,16 @@ def _spacings_agree(a: RadarTrack, b: RadarTrack) -> bool:
     if a.fingerprint is None or b.fingerprint is None:
         return True
     return abs(a.fingerprint["spacing_ms"] - b.fingerprint["spacing_ms"]) <= _SAME_SPACING_MS
+
+
+def _never_together(a: RadarTrack, b: RadarTrack) -> bool:
+    """Whether two entries with one pulse spacing were never found in one search, though often enough to tell."""
+    if a.fingerprint is None or b.fingerprint is None or not _spacings_agree(a, b):
+        return False
+    lesser, other = sorted((a, b), key=lambda t: t.fits)
+    known = [f.ts for f in other.recent] + [place[0] for place in other.place_history]
+    found = [f.ts for f in lesser.recent if known and min(known) <= f.ts <= max(known)]
+    return len(found) >= _FOUND_ALONE and all(abs(ts - k) > _TOGETHER_S for ts in found for k in known)
 
 
 def _pins_differ(a: RadarTrack, b: RadarTrack) -> bool:
@@ -1092,7 +1109,10 @@ class RadarTracks:
           their syncs can arrive and veto first), at least one has no usable sync now, and their
           places are within the larger of their join distances (``join_km``), or within _SPLIT_KM
           if either is confirmed.
-        A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is never joined.
+        A pair whose beams were _APART_BEAM_DEG apart _APART_SAMPLES times is not joined in either way.
+        Whatever the beams, two watched for _SAME_BEAM_S are one ("site") when their places are within
+        _FAR_SPLIT_KM and they were ``_never_together``: a copy takes its radar's bursts, so that the
+        radar's own sync wanders off.
         With places within _SPLIT_KM both beam limits are _SPLIT_DEG_PER_KM wider for each km between them.
         Entries whose periods are _PERIODS_APART to _SPEED_APART apart are one radar at two speeds
         ("speed", ``_same_radar_two_speeds``) when both have a fingerprint and the spacings agree.
@@ -1128,6 +1148,8 @@ class RadarTracks:
     def _same_radar(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
         pair = self._pairs.setdefault((a.id, b.id), _PairBeams(watched_since=now))
         apart_km = _distance_km(*a.site, *b.site)
+        if apart_km < _FAR_SPLIT_KM and now - pair.watched_since >= _SAME_BEAM_S and _never_together(a, b):
+            return "site"
         near = apart_km < _SPLIT_KM
         misplaced_deg = _SPLIT_DEG_PER_KM * apart_km if near else 0.0
         beams = _beams_apart(a.current_sync(now), b.current_sync(now))

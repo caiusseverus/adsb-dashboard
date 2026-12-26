@@ -42,6 +42,18 @@
   stroke-width: 1.5;
 }
 
+.at {
+  fill: var(--radar-text-secondary);
+  font-size: 0.8rem;
+}
+
+.later {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.2;
+  stroke-linejoin: round;
+}
+
 .arc[data-chosen] {
   stroke: var(--radar-text);
   stroke-width: 3;

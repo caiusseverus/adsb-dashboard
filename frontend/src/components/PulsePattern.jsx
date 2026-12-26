@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useWidth } from '../hooks/useWidth'
 import {
-  colour, describePattern, describePulse, families, gridLayout, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
+  colour, describePattern, describePulse, describeWaits, families, gridLayout, laterLine, nth, pulseAfterKey, pulseAt, pulseSound, rhythms, scale,
   shares, slowness, timeline,
 } from '../utils/pulsePattern'
 import { radarLabel } from '../utils/radarList'
 import styles from './PulsePattern.module.css'
 
 const SPAN_MS = 100, SPAN_OF_TWO_MS = 160
-const HOPS_HEIGHT = 84
+const HOPS_HEIGHT = 84, LATER_HEIGHT = 70
 const LISTEN_S = 3, SLOW_S = 6
 const NAMED = 2 // radars named before the rest are only counted
 
@@ -205,6 +205,24 @@ function Drawing({ pattern, radars, onOpen }) {
   )
 }
 
+// How long after a pulse others come: where the line peaks, a wait ends, or several together.
+function Later({ waits }) {
+  const [ref, width] = useWidth()
+  const { path, end } = useMemo(() => laterLine(waits, width, LATER_HEIGHT), [waits, width])
+  return (
+    <div ref={ref}>
+      <svg width={width} height={LATER_HEIGHT + 16} role="img" aria-label={`How often another pulse comes so long after one, up to ${end} ms`}>
+        <line className={styles.axis} x1="0" x2={width} y1={LATER_HEIGHT - 0.5} y2={LATER_HEIGHT - 0.5} />
+        {width > 0 && <path className={styles.later} d={path} />}
+        {[0, 1, 2, 3, 4].map(k => (
+          <text key={k} className={styles.at} x={k * width / 4} y={LATER_HEIGHT + 13} textAnchor={k === 0 ? 'start' : k === 4 ? 'end' : 'middle'}>{k * end / 4}{k === 4 && ' ms'}</text>
+        ))}
+      </svg>
+      <p className={styles.note}>How long after one pulse the next ones come, from its latest {waits.pulses} pulses. Each peak is one wait, or several in a row. The wider a peak, the more they vary.</p>
+    </div>
+  )
+}
+
 /** The pulse pattern of one radar: its /api/radar/tracks/{id}/pulses as useEachMinute gives it. Give it a key of the radar. */
 export default function PulsePattern({ data: pattern, failed, radars, onOpen }) {
   const complete = pattern?.state === 'complete'
@@ -216,7 +234,8 @@ export default function PulsePattern({ data: pattern, failed, radars, onOpen }) 
         {complete && <Listen pattern={pattern} low={low} />}
       </div>
       {!pattern && <p role="status">{failed ? 'Could not load. Retrying.' : 'Loading…'}</p>}
-      {pattern?.state === 'none' && <p>No repeating pattern found yet.</p>}
+      {pattern?.state === 'none' && <p>{describeWaits(pattern.waits).join(' ')}</p>}
+      {pattern?.waits?.later && <Later waits={pattern.waits} />}
       {pattern?.state === 'learning' && <p>Repeats every {(pattern.cycle_ms / 1000).toFixed(2)} s. Still learning its pulses.</p>}
       {complete && <><p>{describePattern(pattern)}.</p><Drawing pattern={pattern} radars={radars} onOpen={onOpen} /></>}
       {pattern && !low && pattern.parts.map((part, k) => <Shared key={k} list={part.shared} radars={radars} onOpen={onOpen} />)}

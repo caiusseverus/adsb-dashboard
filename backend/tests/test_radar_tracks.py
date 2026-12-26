@@ -1289,6 +1289,47 @@ def test_radars_on_one_code_with_their_own_pulse_spacing_stay_two_however_close(
     assert every_minute(tracks, 20, usable=(True, False)) == []
 
 
+def far_copy(north_km=33.0, spacing=6.823, found_with=None):
+    """A radar found every 15 min but for two hours, and another entry found three times in those hours."""
+    tracks, radar, copy = halves(north_km=north_km)
+    radar.fingerprint, copy.fingerprint = ({"spacing_ms": s, "ts": 1.0, "period_s": 4.0} for s in (6.849, spacing))
+    radar.recent = [fit(EAST, 10_000.0 + 900 * n) for n in (*range(10), *range(18, 28))]
+    copy.recent = [fit(EAST, 21_000.0 + 1500 * n, north_km=north_km) for n in range(3)]
+    if found_with is not None:
+        copy.recent.append(fit(EAST, 10_000.0 + 900 * 20 + found_with, north_km=north_km))
+    radar.fits, copy.fits = 264, len(copy.recent)
+    return tracks
+
+
+@pytest.mark.parametrize("sync", [
+    {"usable": (True, False)}, {"usable": (False, True)}, {"offset": 25.0},
+    {"offset": 70.0, "period": 1.0003},  # it took the radar's bursts, whose own sync wandered off
+])
+def test_a_far_copy_found_only_while_its_radar_was_not_is_joined(sync):
+    [merge] = every_minute(far_copy(), 12, start=40_000.0, **sync)
+    assert (merge["kept"], merge["gone"]) == (1, 2)
+
+
+@pytest.mark.parametrize("other", [
+    {"found_with": 60.0},   # both found in one search: two radars
+    {"found_with": 470.0},  # and in one that took long
+    {"spacing": 6.76},      # its own pulse spacing
+    {"north_km": 55.0},     # as far off as real radars may stand
+])
+def test_a_far_radar_of_its_own_is_not_joined(other):
+    assert every_minute(far_copy(**other), 30, start=40_000.0, usable=(True, False)) == []
+
+
+def test_a_far_entry_found_too_seldom_is_not_joined():
+    tracks = far_copy()
+    del tracks._tracks[1].recent[0]
+    assert every_minute(tracks, 30, start=40_000.0, usable=(True, False)) == []
+
+
+def test_a_far_copy_is_watched_ten_minutes_before_it_is_joined():
+    assert every_minute(far_copy(), 10, start=40_000.0, usable=(True, False)) == []
+
+
 def test_two_unconfirmed_entries_do_not_join_from_afar():
     tracks, south, north = halves(north_km=20.0)
     south.fits = north.fits = 1
