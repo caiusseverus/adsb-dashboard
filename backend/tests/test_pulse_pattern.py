@@ -205,7 +205,7 @@ def test_endpoint(monkeypatch):
     monkeypatch.setattr(db, "stats_db", SimpleNamespace(pulse_sequences=lambda: [row(1, TABLE_A, 6400)]))
     monkeypatch.setattr(radar_api, "_tracks", SimpleNamespace(detail=lambda i: {"id": i} if i < 3 else None))
     assert asyncio.run(radar_api.get_track_pulses(1))["state"] == "complete"
-    assert asyncio.run(radar_api.get_track_pulses(2)) == pp.NOTHING
+    assert asyncio.run(radar_api.get_track_pulses(2)) == {**pp.NOTHING, "waits": None}      # no pulses are timed
     with pytest.raises(HTTPException) as failed:
         asyncio.run(radar_api.get_track_pulses(9))
     assert failed.value.status_code == 404
