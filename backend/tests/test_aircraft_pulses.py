@@ -106,6 +106,36 @@ def test_a_radar_that_changes_its_sequence_is_learnt_again():
     assert train.trusted() and train.cycle_us == pytest.approx(longer, abs=0.5)
 
 
+def shaken(minutes, beat=13_700.0, seed=6, share=0.4):
+    """An even beat, each pulse up to nine steps of 2.03 µs early or late: heard for 60 ms of every 4 s."""
+    rng = np.random.default_rng(seed)
+    n = np.arange(int(minutes * 60e6 / beat))
+    times = n * beat + 2.03125 * rng.integers(-9, 10, len(n))
+    return START + times[((times % 4e6) < 400e3) & (rng.random(len(n)) < share)]
+
+
+@pytest.mark.parametrize("saved_beats", (None, 31))
+def test_an_even_beat_shaken_at_random_is_no_sequence(saved_beats):
+    train = PulseTrain(5, SITE)
+    if saved_beats:                              # as learnt before false ones were told apart
+        train = PulseTrain(5, SITE, saved_beats * 13_700.0, [(k * 13_700.0, 9) for k in range(saved_beats)])
+    trusted = 0
+    for us in shaken(12):
+        train.add(float(us))
+        train.study()
+        trusted += train.trusted()
+    assert not trusted and (train.cycle_us is None or not train.locked)
+
+
+def test_a_true_sequence_is_kept_however_wrong_the_radars_place():
+    """5 km off, the pulses seem up to 17 µs early or late as the beam goes round, those close together all alike."""
+    phases, cycle = sequence()
+    times = heard(phases, cycle, 600, share=0.4)
+    train = taught(times + 12 * np.sin((times - START) / 4e6 * math.tau))
+    times_longer = round(train.cycle_us / cycle)
+    assert train.cycle_us == pytest.approx(times_longer * cycle, abs=5) and not train._false() and len(train._apart) >= 20
+
+
 def beam(us):
     return SimpleNamespace(at_us=us, radar_id=1, code=5, lat=SITE[0], lon=SITE[1], azimuth=lambda _: 90.0)
 
@@ -167,6 +197,10 @@ def test_sequences_are_saved_and_read_back(monkeypatch, tmp_path):
     with stats._connect() as conn:
         pulse_record.ensure_schema(conn)            # again, at the next start
     assert stats.pulse_sequences() == rows
+    train = sequences.train(1)
+    train._refuse()                                 # found false: it must not come back at the next start
+    stats.save_pulse_sequences(sequences.records(), sequences.without())
+    assert stats.pulse_sequences() == []
 
 
 def on_a_beat(pulses=64, seed=4, mean=12_000):

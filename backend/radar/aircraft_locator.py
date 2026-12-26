@@ -353,7 +353,7 @@ class AircraftLocator:
         self._record = deque(maxlen=RECORD_WAITING)  # checks for the database, see locate_record
         self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
         self._sequences_due = 0.0
-        self._sequences: list[dict] | None = None  # the pulse sequences, waiting to be saved
+        self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
         self._version = method_version()
         self._cycle = {}
         self._stop = threading.Event()
@@ -413,7 +413,7 @@ class AircraftLocator:
                 self.core.place_a_radar()
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
-                self._sequences = self.core.pulses.records()
+                self._sequences = self.core.pulses.records(), self.core.pulses.without()
         with self._lock:
             for icao in [i for i, row in self._rows.items() if now - row["heard"] > FORGET_S]:
                 del self._rows[icao]
@@ -543,11 +543,11 @@ class AircraftLocator:
                     self._record.popleft()
 
     def save_sequences(self, save) -> None:
-        """Hand the pulse sequences to save(rows) if there are newer ones."""
-        rows = self._sequences
-        if rows:
-            save(rows)
-            if self._sequences is rows:
+        """Hand the pulse sequences to save(rows, radars without) if there are newer ones."""
+        latest = self._sequences
+        if latest and any(latest):
+            save(*latest)
+            if self._sequences is latest:
                 self._sequences = None
 
     def save_radar_places(self, save) -> None:

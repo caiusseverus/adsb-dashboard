@@ -4585,9 +4585,9 @@ class StatsDB:
         with self._connect() as conn:
             locate_record.save(conn, rows)
 
-    def save_pulse_sequences(self, rows: list[dict]) -> None:
+    def save_pulse_sequences(self, rows: list[dict], without=()) -> None:
         with self._connect() as conn:
-            pulse_record.save(conn, rows)
+            pulse_record.save(conn, rows, without)
 
     def pulse_sequences(self) -> list[dict]:
         return pulse_record.load(self._connect())

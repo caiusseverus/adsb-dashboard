@@ -14,11 +14,13 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         )""")
 
 
-def save(conn: sqlite3.Connection, rows: list[dict]) -> None:
+def save(conn: sqlite3.Connection, rows: list[dict], without=()) -> None:
+    """without: ids of radars that have no sequence now; what was saved for them goes."""
     now = int(time.time())
     conn.executemany("REPLACE INTO radar_pulse_sequences VALUES (?, ?, ?, ?, ?, ?, ?)",
                      [(r["radar_id"], r["code"], r["lat"], r["lon"], r["cycle_us"], json.dumps(r["slots"]), now)
                       for r in rows])
+    conn.executemany("DELETE FROM radar_pulse_sequences WHERE radar_id = ?", [(i,) for i in without])
     conn.execute("DELETE FROM radar_pulse_sequences WHERE radar_id NOT IN (SELECT id FROM radar_tracks)")
 
 
