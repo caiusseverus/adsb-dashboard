@@ -47,8 +47,8 @@ def test_the_whole_worlds_coastline_is_not_kept(tmp_path, monkeypatch):
     path.write_text("[[[50.0, 1.0], [50.5, 1.0]], [[-40.0, 170.0], [-41.0, 170.0]]]")
 
     def load(f):
-        world = World(json.loads(f.read()))
-        read.append(weakref.ref(world))
+        world = World(World(line) for line in json.loads(f.read()))
+        read.extend(weakref.ref(part) for part in (world, *world))
         return world
 
     monkeypatch.setattr(coverage, "_COASTLINE_PATH", path)
@@ -61,7 +61,21 @@ def test_the_whole_worlds_coastline_is_not_kept(tmp_path, monkeypatch):
             body = json.loads(asyncio.run(coverage.coverage_coastline(400)).body)
             assert body == {"segments": [[0.0, 0.0, 0.0, 30.0]]}
         gc.collect()
-        assert [world() for world in read] == [None]
+        assert [part() for part in read] == [None] * 3   # read once, and nothing of it left
+    finally:
+        coverage._coastline_body.cache_clear()
+
+
+def test_a_missing_coastline_is_looked_for_again(tmp_path, monkeypatch):
+    path = tmp_path / "coastline.json"
+    monkeypatch.setattr(coverage, "_COASTLINE_PATH", path)
+    monkeypatch.setattr(coverage.config, "RECEIVER_LAT", 50.)
+    monkeypatch.setattr(coverage.config, "RECEIVER_LON", 1.)
+    coverage._coastline_body.cache_clear()
+    try:
+        assert json.loads(asyncio.run(coverage.coverage_coastline(400)).body) == {"segments": []}
+        path.write_text("[[[50.0, 1.0], [50.5, 1.0]]]")
+        assert json.loads(asyncio.run(coverage.coverage_coastline(400)).body) == {"segments": [[0.0, 0.0, 0.0, 30.0]]}
     finally:
         coverage._coastline_body.cache_clear()
 

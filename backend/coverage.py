@@ -24,8 +24,6 @@ _COASTLINE_PATH = config.static_data("coastline.json")
 
 def _load_coastline() -> list:
     """The whole world's: some 80 MB once read, so it is not kept. The finished outlines are."""
-    if not _COASTLINE_PATH.exists():
-        return []
     with open(_COASTLINE_PATH) as f:
         return json.load(f)
 
@@ -219,7 +217,10 @@ async def coverage_coastline(
     """Coastline + country borders projected to bearing/range from receiver.
     Returns {segments: [[bearing1, range1, bearing2, range2], ...]}
     Returns empty segments if receiver location is not configured or data file is missing."""
-    body = await page_queries.run(_coastline_body, _receiver(), range_nm)
+    try:
+        body = await page_queries.run(_coastline_body, _receiver(), range_nm)
+    except FileNotFoundError:   # not remembered: the file may be back next time
+        body = b'{"segments":[]}'
     return Response(body, media_type="application/json")
 
 
