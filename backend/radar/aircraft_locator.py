@@ -29,7 +29,7 @@ from statistics import quantiles
 from .aircraft_clusters import ReplyClusters, one_per_radar
 from .aircraft_combined import CombinedFit
 from .aircraft_pulses import PulseSequences
-from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths
+from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths, slowed
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, carry, follow,
                               path_outline, ray, solve)
 from .locate_record import method_version
@@ -159,7 +159,7 @@ class LocatorCore:
                     if place:
                         xyz = ecef(*place)
                         km = math.dist(xyz, ecef(*site, 0.05)) + math.dist(xyz, self._receiver_xyz)
-                        replies.append((us - km / C_KM_PER_US, event, site, place, us))
+                        replies.append((us - km * slowed(place[2]) / C_KM_PER_US, event, site, place, us))
         if stopped:
             self.pulses.stop_clocks()
         replies.sort(key=lambda r: r[0])
@@ -203,14 +203,15 @@ class LocatorCore:
                     if options:
                         hints.append(Hint(us, options, BEARING_DEG if event["replies"] > 1 else BEAM_ONLY_DEG))
                 if use_paths and us > done_us:
-                    found = path_lengths(event, self._replies, beams, self._positions, self._receiver_xyz)
+                    found = path_lengths(event, self._replies, beams, self._positions, self._receiver_xyz, height_km)
                     if event.get("usable"):
                         answered = event["radar_id"]
                     else:  # the code's only radar, or not known
                         answered, *others = [i for i, r in beams.items() if r and r[-1].code == event["code"]] or [None]
                         answered = None if others else answered
                     if beams.get(answered):
-                        found += self.pulses.path_lengths(event, answered, beams[answered], {p.us for p in found})
+                        found += self.pulses.path_lengths(event, answered, beams[answered], {p.us for p in found},
+                                                           height_km)
                     paths.extend(sorted(found, key=lambda p: p.us))
             if use_paths:
                 while paths and paths[0].us < since:

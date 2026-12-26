@@ -20,6 +20,8 @@ from statistics import median
 import numpy as np
 
 C_KM_PER_US = 0.299792458
+AIR, AIR_KM = 315e-6, 7.35   # how much air slows a signal at the ground, and the height by which that falls to 1/e (ITU-R P.453)
+USUAL_HEIGHT_KM = 7.0      # of an aircraft whose height is not known
 PAIR_US = 3000.0          # path lengths differ by at most MAX_PATH_KM, or 3 ms
 MAX_PATH_KM = 900.0
 BEAM_DEG = 4.0            # how far from the beam's centre a partner may be
@@ -34,6 +36,13 @@ def ecef(lat, lon, height_km):
     n = _A / np.sqrt(1 - _E2 * np.sin(la) ** 2)
     return np.stack([(n + height_km) * np.cos(la) * np.cos(lo), (n + height_km) * np.cos(la) * np.sin(lo),
                      (n * (1 - _E2) + height_km) * np.sin(la)], -1)
+
+
+def slowed(height_km):
+    """How much longer than in a vacuum a signal takes between the ground and this height, as a factor: the same for
+    radar to aircraft as for aircraft to receiver. Takes a number or an array."""
+    h = np.maximum(height_km, 0.01) / AIR_KM
+    return 1 + AIR * -np.expm1(-h) / h
 
 
 def azimuth(lat, lon, to_lat, to_lon):
@@ -138,14 +147,16 @@ class Path:
     partners: int
 
 
-def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: PositionLog, receiver_xyz) -> list[Path]:
+def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: PositionLog, receiver_xyz,
+                 height_km: float | None = None) -> list[Path]:
     """One burst's path lengths, a Path per reply that has a partner. The aircraft's own position is never
-    used, even if known. A reply that fits pulses of two radars at once is dropped.
+    used, even if known; its height is, for the air on the way. A reply that fits pulses of two radars at once is dropped.
     """
     code, us = event["code"], event.get("first_us")
     if not us:
         return []
     radars = [r for r in beams.values() if r and r[-1].code == code]
+    own = slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
     out = []
     for gap in (0.0, *event.get("gaps_us", ())):
         us += gap
@@ -163,7 +174,8 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
                                             - beam.azimuth(partner_us))) > BEAM_DEG:
                     continue
                 site = ecef(beam.lat, beam.lon, 0.05)
-                km = (math.dist(xyz, site) + math.dist(xyz, receiver_xyz) + (us - partner_us) * C_KM_PER_US)
+                km = ((math.dist(xyz, site) + math.dist(xyz, receiver_xyz)) * slowed(place[2])
+                      + (us - partner_us) * C_KM_PER_US) / own
                 if math.dist(site, receiver_xyz) < km <= MAX_PATH_KM:
                     found.setdefault(beam.radar_id, []).append(km)
         if len(found) == 1:
