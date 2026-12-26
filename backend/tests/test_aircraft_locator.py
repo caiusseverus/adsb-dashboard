@@ -162,7 +162,7 @@ def minutes(monkeypatch):
 
 def saved(locator):
     rows = []
-    locator.save_checks(rows.extend)
+    locator.record.save(rows.extend)
     return rows
 
 
@@ -219,7 +219,7 @@ def test_checks_wait_when_they_cannot_be_saved(locator):
         raise OSError("database is locked")
 
     with pytest.raises(OSError):
-        locator.save_checks(fail)
+        locator.record.save(fail)
     assert len(saved(locator)) == 1
 
 
@@ -732,3 +732,24 @@ def test_a_code_without_radars_any_more_says_nothing(locator, monkeypatch):
         core.locate(HIDDEN, HEIGHT)
     (_, paths, hints), after = asked
     assert paths and hints and after == ([], [], [])
+
+
+def test_an_aircraft_with_replies_only_leaves_nothing_behind(locator):
+    core = locator.core
+    core.locate(0xABCDEF, HEIGHT)
+    assert 0xABCDEF not in core._paths
+    core.locate(HIDDEN, HEIGHT)
+    assert HIDDEN in core._paths
+
+
+def test_aircraft_held_back_stay_so_while_the_evidence_is_cleared(locator):
+    positions = [{"icao": f"{i:06X}"} for i in (1, 2, 3)]
+    locator._held._since = {2: 0.0}
+    locator.core.clear()
+    assert [p["icao"] for p in locator.add_positions(positions)] == ["000001", "000003"]
+
+
+def test_checks_waiting_for_mlat_are_kept_when_it_stops(locator):
+    locator._unmatched.append(({"known": None}, {"source": "mlat"}))
+    locator.stop()
+    assert [r["source"] for r in saved(locator)] == ["mlat"]

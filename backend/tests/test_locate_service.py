@@ -125,3 +125,14 @@ def test_a_lost_input_is_started_again(make):
     first._thread.join(5)
     service.apply()
     assert service._input is not first and service._input.stats()["running"] and service.reason() is None
+
+
+def test_checks_outlast_the_locator_that_made_them(make, monkeypatch):
+    service, rows = make(), []
+    service.locator.record.append({"n": 1})
+    monkeypatch.setattr(config, "RECEIVER_LAT", 48.0)
+    service.receiver_moved()
+    service.locator.record.append({"n": 2})
+    service.set_enabled(False)
+    service.checks.save(rows.extend)
+    assert rows == [{"n": 1}, {"n": 2}]

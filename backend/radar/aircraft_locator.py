@@ -32,7 +32,7 @@ from .aircraft_pulses import PulseSequences
 from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths, slowed
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, carry, follow,
                               path_outline, ray, solve)
-from .locate_record import method_version
+from .locate_record import WaitingChecks, method_version
 from .localise_observations import Freshness, ObservationStore
 
 log = logging.getLogger(__name__)
@@ -221,7 +221,8 @@ class LocatorCore:
             if use_paths:
                 while paths and paths[0].us < since:
                     paths.popleft()
-                self._paths[icao] = (until, paths)
+                if icao in self._bursts:     # pruned with them
+                    self._paths[icao] = (until, paths)
             bearings, paths = ([e for e in kind if e.us >= moved.get(e.radar_id, 0)] for kind in (bearings, paths))
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
         fix = solve(bearings, paths, radars, self.receiver, height_km, hints)
@@ -297,7 +298,6 @@ COMBINE_S = 0.7           # after this only the usual fit is made, so that the t
 FORGET_S = 120            # an aircraft unheard this long leaves the list
 TRAIL = 60
 CHECKS_KEPT_S = 3600
-RECORD_WAITING = 20_000    # most checks held for the database: about half a day
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
 MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
@@ -347,7 +347,7 @@ class AircraftLocator:
     Places of aircraft that MLAT has are compared with it afterwards; MLAT plays no part in finding them.
     """
 
-    def __init__(self, aircraft, receiver: tuple[float, float]):
+    def __init__(self, aircraft, receiver: tuple[float, float], record: WaitingChecks | None = None):
         self.core = LocatorCore(receiver)
         self._aircraft = aircraft
         self._lock = threading.Lock()
@@ -361,7 +361,7 @@ class AircraftLocator:
         self._held = HeldBack()
         self._again: dict[int, float] = {}  # when to look at a checked aircraft once more
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
-        self._record = deque(maxlen=RECORD_WAITING)  # checks for the database, see locate_record
+        self.record = record or WaitingChecks()  # checks for the database
         self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
         self._sequences_due = 0.0
         self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
@@ -376,8 +376,8 @@ class AircraftLocator:
         """The dashboard's positions for the radar worker (get_positions_snapshot(for_radar=True)).
         Returns those the worker may have: all but the aircraft held back."""
         newest = self.core.newest_us
-        if not newest:
-            return positions
+        if not newest:                       # after a clear: those held stay held
+            return self._not_held(positions)
         sending = set()
         for ac in positions:
             meta, feet = ac.get("radar_position"), ac.get("altitude")
@@ -389,8 +389,11 @@ class AircraftLocator:
                 sending.add(int(ac["icao"], 16))
                 self.core.add_position(int(ac["icao"], 16), us, ac["lat"], ac["lon"], feet * FT_KM)
         self._held.choose(sending, time.monotonic())
-        self.core.held = held = self._held.held()
-        names = {f"{i:06X}" for i in held}
+        self.core.held = self._held.held()
+        return self._not_held(positions)
+
+    def _not_held(self, positions: list[dict]) -> list[dict]:
+        names = {f"{i:06X}" for i in self._held.held()}
         return [ac for ac in positions if ac["icao"] not in names]
 
     # -- solving
@@ -405,6 +408,10 @@ class AircraftLocator:
         self._aircraft.individual_replies = None
         if self._thread:
             self._thread.join(timeout=2)
+        with self._lock:                     # MLAT will not be compared with these any more
+            unmatched, self._unmatched = self._unmatched, []
+        for _, check in unmatched:
+            self.record.append(check)
 
     def _run(self) -> None:
         while not self._stop.wait(EVERY_S):
@@ -539,7 +546,7 @@ class AircraftLocator:
         if source == "mlat" and step:
             self._unmatched.append((step, check))
         else:
-            self._record.append(check)
+            self.record.append(check)
 
     def _outcome(self, source: str, lat, lon, altitude_ft, fix: Fix, error=None) -> dict:
         known = source != "none"
@@ -548,16 +555,6 @@ class AircraftLocator:
                 "reason": fix.reason or ("" if fix.basis == "measured" else fix.basis), "range_radars": fix.range_radars,
                 "bearing_radars": fix.bearing_radars, "error_km": error, "expected_km": fix.error_km,
                 "version": self._version}
-
-    def save_checks(self, save) -> None:
-        """Hand the checks waiting to save(rows). They are kept for the next time if it fails."""
-        with self._lock:
-            rows = list(self._record)
-        if rows:
-            save(rows)
-            with self._lock:
-                for _ in range(min(len(rows), len(self._record))):
-                    self._record.popleft()
 
     def save_sequences(self, save) -> None:
         """Hand the pulse sequences to save(rows, radars without) if there are newer ones."""
@@ -611,7 +608,7 @@ class AircraftLocator:
             elif step["ts"] * 1e6 >= wall_us - MLAT_KEPT_US:
                 waiting.append((step, check))
                 continue
-            self._record.append(check)
+            self.record.append(check)
         self._unmatched = waiting
 
     def _check(self, icao: int, bursts: int, at: float, now: float) -> None:
@@ -634,7 +631,7 @@ class AircraftLocator:
                                       "trail": [self._step(place, where)] if place else []}
             self._checks.append((now, icao, fix.grade, error, fix.error_km))
             there = truth if where else known
-            self._record.append(self._outcome("adsb", there[0], there[1], round(there[2] / FT_KM), fix, error))
+            self.record.append(self._outcome("adsb", there[0], there[1], round(there[2] / FT_KM), fix, error))
         self._check_clusters(icao, known, now)
 
     def _check_clusters(self, icao: int, known, now: float) -> None:
@@ -649,7 +646,7 @@ class AircraftLocator:
             error = off_km((fix.lat, fix.lon), truth[:2])
         with self._lock:
             self._cluster_checks.append((now, icao, fix.grade, error, fix.error_km))
-            self._record.append(self._outcome("clusters", known[0], known[1], round(known[2] / FT_KM), fix, error))
+            self.record.append(self._outcome("clusters", known[0], known[1], round(known[2] / FT_KM), fix, error))
 
     # -- answers
 

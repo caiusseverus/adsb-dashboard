@@ -1190,9 +1190,9 @@ async def _save_locate_checks() -> None:
     if _locate_service is None:
         return
     await _db_step("locate_switch", _locate_service.apply)
+    await _db_step("locate_checks", _locate_service.checks.save, stats_db.save_locate_checks)
     locator = _locate_service.locator
     if locator is not None:
-        await _db_step("locate_checks", locator.save_checks, stats_db.save_locate_checks)
         await _db_step("pulse_sequences", locator.save_sequences, stats_db.save_pulse_sequences)
         await _db_step("radar_pulse_blocks", locator.save_radar_places, stats_db.save_radar_pulse_blocks)
 
