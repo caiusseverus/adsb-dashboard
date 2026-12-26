@@ -52,10 +52,9 @@ static CommBDecoderFn comm_b_decoders[] = {
 void decodeCommB(struct modesMessage *mm) {
     mm->commb_format = COMMB_UNKNOWN;
 
-    // If DR or UM are set, this message is _probably_ noise
-    // as nothing really seems to use the multisite broadcast stuff?
-    // Also skip anything that had errors corrected
-    if (mm->DR != 0 || mm->UM != 0 || mm->correctedbits > 0) {
+    // DR 4 and 5 say that a Comm-B broadcast is waiting, which many aircraft do for a while.
+    // Any other DR, or UM, is _probably_ noise. Also skip anything that had errors corrected
+    if ((mm->DR != 0 && mm->DR != 4 && mm->DR != 5) || mm->UM != 0 || mm->correctedbits > 0) {
         return;
     }
 
@@ -391,6 +390,9 @@ static int decodeBDS40(struct modesMessage *mm, bool store) {
         fms_alt = fms_raw * 16;
         if (fms_alt >= 1000 && fms_alt <= 50000) {
             score += 13;
+        } else if (fms_alt < 1000 && mcp_valid && baro_valid) {
+            // A descent planned to near the ground. Seldom enough to count for little by itself.
+            score += 1;
         } else {
             // unlikely altitude
             return 0;
@@ -846,101 +848,43 @@ static int decodeBDS44(struct modesMessage *mm, bool store) {
     unsigned humidity_valid = getbit(msg, 50);
     unsigned humidity_raw = getbits(msg, 51, 56);
 
-    /*
-    if (!wind_valid || !temperature_valid || !pressure_valid || !turbulence_valid && !humidity_valid){
-       return 0;
-    }
-    */
+    // Most registers fit this format, so take only what the specification allows. Seen without
+    // it: ADS-B positions (BDS 0,5) that a radar read back, as reports from source 5.
     int met_source = source;
-    int score = 0;
-    int wind_speed = 0;
-    float wind_direction = 0;
-    float temperature = 0;
-    int static_pressure = 0;
-    int turbulence = 0;
-    float humidity = 0;
-    if (met_source >= 0 && met_source <= 6) {
-        score += 4;
-    }
-    else {
+    if (met_source < 1 || met_source > 4) { // 0 is no valid report, the rest are reserved
         return 0;
     }
-    if (wind_valid){
-        wind_speed = (int)wind_speed_raw;
-        if (wind_speed <= 511 && wind_speed >= 0){
-            score += 9;
-        }
-        else {
-            return 0;
-        }
-        wind_direction = wind_direction_raw * (180 / 256);
-        if (wind_direction >= 0 && wind_direction <= 360){
-            score += 9;
-        }
-        else {
-            return 0;
-        }
-    }
-    else if (wind_speed == 0) {
-        score += 2;
-    }
-    if (temperature_sign){
-        temperature = (static_air_temperature_raw - pow(2, 10)) * 0.25;
-    }
-    else {
-        temperature = static_air_temperature_raw * 0.25;
-    }
-    if (temperature >= -128 && temperature <= 128){
-        score += 10;
-    }
-    else {
+    if (!wind_valid || wind_speed_raw > 250) {
         return 0;
     }
-    if (pressure_valid){
-        static_pressure = (int)static_pressure_raw;
-        if (static_pressure >= 0 && static_pressure <= 2048){
-            score += 11;
-        }
-        else {
-            return 0;
-        }
+    if ((!pressure_valid && static_pressure_raw != 0)
+            || (!turbulence_valid && turbulence_raw != 0)
+            || (!humidity_valid && humidity_raw != 0)) {
+        return 0;
     }
-    else if (static_pressure == 0) {
-        score += 1;
+
+    int wind_speed = (int)wind_speed_raw;
+    float wind_direction = wind_direction_raw * 180.0f / 256;
+    float temperature = ((int)static_air_temperature_raw - (temperature_sign ? 1024 : 0)) * 0.25f;
+    if (temperature < -80 || temperature > 60) {
+        return 0;
     }
-    if (turbulence_valid){
-        turbulence = (int)turbulence_raw;
-        if (turbulence >= 0 && turbulence <= 3) {
-            score += 2;
-        }
-        else {
-            return 0;
-        }
-    }
-    else if (turbulence == 0) {
-        score += 1;
-    }
-    if (humidity_valid) {
-        humidity = humidity_raw * (100.0f / 64);
-        if (humidity >= 0 && humidity <= 100){
-            score += 6;
-        }
-        else {
-            return 0;
-        }
-    }
-    else if (humidity == 0) {
-        score += 1;
-    }
+    int static_pressure = (int)static_pressure_raw;
+    int turbulence = (int)turbulence_raw;
+    float humidity = humidity_raw * (100.0f / 64);
+
+    int score = 4 + 9 + 9 + 10;
+    score += pressure_valid ? 11 : 1;
+    score += turbulence_valid ? 2 : 1;
+    score += humidity_valid ? 6 : 1;
+
     if (store) {
         mm->commb_format = COMMB_METEOROLOGICAL_ROUTINE;
         mm->met_source_valid = 1;
         mm->met_source = met_source;
-        if (wind_valid) { 
-            mm->wind_valid = 1;
-            mm->wind_speed = wind_speed;
-            mm->wind_direction = wind_direction;
-        }
+        mm->wind_valid = 1;
+        mm->wind_speed = wind_speed;
+        mm->wind_direction = wind_direction;
         mm->oat_valid = 1;
         mm->oat = temperature;
         if (pressure_valid) {
