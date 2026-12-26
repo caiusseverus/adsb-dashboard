@@ -709,6 +709,11 @@ int decodeModesMessage(struct modesMessage *mm) {
         mm->KE = getbit(msg, 4);
     }
 
+    // UM (Utility Message), before decodeCommB, which checks it
+    if (mm->msgtype == 4 || mm->msgtype == 5 || mm->msgtype == 20 || mm->msgtype == 21) {
+        mm->UM = getbits(msg, 14, 19);
+    }
+
     // MB (messsage, Comm-B)
     if (mm->msgtype == 20 || mm->msgtype == 21) {
         memcpy(mm->MB, &msg[4], 7);
@@ -747,11 +752,6 @@ int decodeModesMessage(struct modesMessage *mm) {
     // SL (Sensitivity level, ACAS)
     if (mm->msgtype == 0 || mm->msgtype == 16) {
         mm->SL = getbits(msg, 9, 11);
-    }
-
-    // UM (Utility Message)
-    if (mm->msgtype == 4 || mm->msgtype == 5 || mm->msgtype == 20 || mm->msgtype == 21) {
-        mm->UM = getbits(msg, 14, 19);
     }
 
     // VS (Vertical Status)
