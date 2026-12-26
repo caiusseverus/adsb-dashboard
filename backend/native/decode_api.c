@@ -118,6 +118,44 @@ int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
                                  uint8_t signal, uint64_t timestamp,
                                  decode_result_t *result, velocity_result_t *velocity)
 {
+    return decode_message_with_details(msg_bytes, msg_len, signal, timestamp, result, velocity, NULL);
+}
+
+static void fill_details(const struct modesMessage *mm, details_result_t *d)
+{
+    memset(d, 0, sizeof(*d));
+    if (mm->roll_valid) {
+        d->present |= DETAIL_ROLL;
+        d->roll = mm->roll;
+    }
+    if (mm->track_rate_valid) {
+        d->present |= DETAIL_TRACK_RATE;
+        d->track_rate = mm->track_rate;
+    }
+    if (mm->nav.qnh_valid) {
+        d->present |= DETAIL_QNH;
+        d->qnh = mm->nav.qnh;
+    }
+    if (mm->accuracy.nac_p_valid) {
+        d->present |= DETAIL_ACCURACY;
+        d->nac_p = mm->accuracy.nac_p;
+        d->sil = mm->accuracy.sil;
+    }
+    if (mm->opstatus.valid) {
+        d->present |= DETAIL_VERSION;
+        d->version = mm->opstatus.version;
+    }
+    if (mm->geom_delta_valid) {
+        d->present |= DETAIL_GEOM_DELTA;
+        d->geom_delta = mm->geom_delta;
+    }
+}
+
+int decode_message_with_details(const uint8_t *msg_bytes, int msg_len,
+                                uint8_t signal, uint64_t timestamp,
+                                decode_result_t *result, velocity_result_t *velocity,
+                                details_result_t *details)
+{
     if (!msg_bytes || !result) return -1;
     if (msg_len != MODES_SHORT_MSG_BYTES && msg_len != MODES_LONG_MSG_BYTES)
         return -1;
@@ -203,6 +241,8 @@ int decode_message_with_velocity(const uint8_t *msg_bytes, int msg_len,
         }
     }
 
+    if (details) fill_details(&mm, details);
+
     /* ── EHS: BDS 5,0 / 6,0 and TC19 ── */
     if (mm.heading_valid) {
         result->heading_valid = true;
@@ -280,18 +320,26 @@ int decode_messages_batch_with_velocity(const beast_frame_t *frames, int frame_c
                                         decode_result_t *results, int *statuses,
                                         velocity_result_t *velocities)
 {
+    return decode_messages_batch_with_details(frames, frame_count, results, statuses, velocities, NULL);
+}
+
+int decode_messages_batch_with_details(const beast_frame_t *frames, int frame_count,
+                                       decode_result_t *results, int *statuses,
+                                       velocity_result_t *velocities, details_result_t *details)
+{
     if (!frames || !results || !statuses || frame_count < 0) return -1;
 
     int decoded_count = 0;
     for (int i = 0; i < frame_count; i++) {
         const beast_frame_t *frame = &frames[i];
-        int rc = decode_message_with_velocity(
+        int rc = decode_message_with_details(
             frame->payload,
             (int)frame->msg_len,
             frame->signal,
             frame->timestamp,
             &results[i],
-            velocities ? &velocities[i] : NULL
+            velocities ? &velocities[i] : NULL,
+            details ? &details[i] : NULL
         );
         statuses[i] = rc;
         if (rc == 0) decoded_count++;

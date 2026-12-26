@@ -790,6 +790,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "type_full_name":    ac.type_full_name,
         "type_category":     ac.type_category,
         "wtc":               ac.wtc,
+        "emitter_category":  ac.emitter_category,
         "military":          ac.military,
         "operator":          ac.operator,
         "country":           ac.country,
@@ -1474,6 +1475,7 @@ class Aircraft:
     type_full_name: Optional[str] = None  # long name from icao_aircraft_types2
     type_category: Optional[str] = None   # desc code e.g. "L1J", "H1T"
     wtc: Optional[str] = None             # wake turbulence category: L/M/H/J
+    emitter_category: Optional[str] = None  # what the aircraft says it is in ADS-B, e.g. "A3"
     military: bool = False
     operator: Optional[str] = None
     country: Optional[str] = None
@@ -1606,6 +1608,9 @@ class Aircraft:
 
     on_ground:        bool            = False  # its last ADS-B position report was a surface one
 
+    # When ADS-B last gave a value that Comm-B also carries, see _apply_details.
+    _adsb_intent_ts: dict[str, float] = field(default_factory=dict, repr=False)
+
     # Keep primary ordering even if the selected field came from a fallback.
     _field_times: dict[str, tuple[float, _TimingRef | None]] = field(default_factory=dict, repr=False)
     _field_receipts: dict[str, float | None] = field(default_factory=dict, repr=False)  # host monotonic, if known
@@ -1719,6 +1724,44 @@ def _apply_tc19(ac: Aircraft, fields: dict, now: float,
         ac._vrate_geom_ref = timing_ref
     if "nac_v" in fields and ac._observe_field("nac_v", now, timing_ref):
         ac.nac_v = fields["nac_v"]
+
+
+# Bits of nav_modes_t (decode_types.h), named as readsb names them.
+_NAV_MODES = ((1, "autopilot"), (2, "vnav"), (4, "althold"), (8, "approach"), (16, "lnav"), (32, "tcas"))
+_GEOM_ALT_BASE_AGE_S = 10.0  # a difference is only added to a pressure altitude this recent
+
+
+def _apply_details(ac: Aircraft, fields: dict, adsb: bool, now: float, timing_ref: _TimingRef | None) -> None:
+    """Crew settings and position accuracy, only shown. In the other ingest modes readsb's JSON fills them."""
+    for name in ("nac_p", "sil", "adsb_version", "nav_heading", "nav_altitude_fms"):
+        if name in fields and ac._observe_field(name, now, timing_ref):
+            value = fields[name]
+            setattr(ac, name, round(value, 2) if name == "nav_heading" else value)
+
+    # ADS-B gives all the autopilot modes and Comm-B three of them, so taking both in turn would flicker.
+    for name in ("nav_qnh", "nav_modes"):
+        if name not in fields or (
+                not adsb and 0 <= now - ac._adsb_intent_ts.get(name, -math.inf) <= _VALUE_EXPIRY_S):
+            continue
+        if ac._observe_field(name, now, timing_ref):
+            if adsb:
+                ac._adsb_intent_ts[name] = now
+            value = fields[name]
+            setattr(ac, name, round(value, 1) if name == "nav_qnh"
+                    else [label for bit, label in _NAV_MODES if value & bit])
+
+    if adsb:  # Comm-B's selected altitude is taken in _decode_ehs
+        if "nav_altitude_mcp" in fields and ac._observe_field("selected_alt", now, timing_ref):
+            ac.selected_alt = fields["nav_altitude_mcp"]
+        if "category" in fields:
+            ac.emitter_category = f"{fields['category']:02X}"
+
+
+def _apply_geom_altitude(ac: Aircraft, difference: int, now: float, timing_ref: _TimingRef | None) -> None:
+    if (ac.altitude is not None and _alt_baro_reliable(ac)
+            and abs(_measurement_interval(timing_ref, ac._alt_ref, now - ac._alt_ts)) <= _GEOM_ALT_BASE_AGE_S
+            and ac._observe_field("alt_geom", now, timing_ref)):
+        ac.alt_geom = ac.altitude + difference
 
 
 def _solve_cpr(pair: _CprPair, odd: int, now: float, native: bool):
@@ -1892,6 +1935,12 @@ def _decode_df17_18(
     if velocity and not mlat:
         fields = _nd if _nd and _nd.get("tc19") else _tc19_fields(raw)
         _apply_tc19(ac, fields, now, timing_ref)
+    if _nd is not None and not mlat and config.INGEST_MODE == "beast":
+        if velocity:
+            if "geom_delta" in _nd:
+                _apply_geom_altitude(ac, _nd["geom_delta"], now, timing_ref)
+        elif surface is None:  # a position carries none of them
+            _apply_details(ac, _nd, True, now, timing_ref)
     if surface is not None:
         if not mlat:
             if surface:
@@ -1916,6 +1965,14 @@ def _decode_ehs(
     Mutates *ac* in place; no return value.
     """
     if _nd is not None:
+        if not mlat and config.INGEST_MODE == "beast":
+            if "roll" in _nd:  # BDS 5,0
+                if ac._observe_field("roll", now, timing_ref):
+                    ac.roll = round(_nd["roll"], 2)
+                if "track_rate" in _nd and ac._observe_field("track_rate", now, timing_ref):
+                    ac.track_rate = round(_nd["track_rate"], 2)
+            elif "nav_altitude_mcp" in _nd or "nav_altitude_fms" in _nd or "nav_qnh" in _nd:  # BDS 4,0
+                _apply_details(ac, _nd, False, now, timing_ref)
         nd_tas              = _nd.get('tas')
         nd_heading_type     = _nd.get('heading_type')
         nd_heading          = _nd.get('heading')
@@ -2750,6 +2807,7 @@ class AircraftState:
                 "type_full_name": ac.type_full_name,
                 "type_category": ac.type_category,
                 "wtc":           ac.wtc,
+                "emitter_category": ac.emitter_category,
                 "military":      ac.military,
                 "operator":      ac.operator,
                 "country":       ac.country,
