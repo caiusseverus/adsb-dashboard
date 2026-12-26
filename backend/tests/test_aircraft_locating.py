@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from radar.aircraft_ranging import (C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
+from radar.aircraft_ranging import (BEAM_AGE_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
                                     path_lengths, slowed)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, carry, follow, solve
 from radar.localise_observations import Beam
@@ -318,3 +318,17 @@ def test_beam_report_in_force():
     assert beam_at(reports, 11e6).at_us == 10e6 and beam_at(reports, 13e6).at_us == 12e6
     assert beam_at(reports, 9e6).at_us == 10e6
     assert beam_at(reports, 40e6) is None and beam_at([], 1) is None
+
+
+def test_a_reply_just_past_the_last_beam_report_has_no_path():
+    # The partner's reply is the last the beam still covers; the aircraft's comes 50 us later.
+    end = BEAM_AGE_US
+    at = (51.9, -0.9)
+    beams = {2: [beam(2, deg=bearing(RADARS[2], *at) - 360 * end / 4e6)]}
+    replies, positions = ReplyLog(), PositionLog()
+    replies.add({"code": 7, "icao": 5, "first_us": end - 10})
+    for us in (end - 1e6, end + 1e6):
+        positions.add(5, us, *at, HEIGHT)
+    for us, n in ((end - 5, 1), (end + 40, 0)):
+        event = {"code": 7, "icao": 1, "first_us": us}
+        assert len(path_lengths(event, replies, beams, positions, RX_XYZ, HEIGHT)) == n

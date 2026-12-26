@@ -21,12 +21,12 @@ class CodeActivity:
 
     def add(self, events, *, observed_at=None) -> None:
         """Count validated replies independently of delivery; use observation wall time."""
-        now = self._clock()
-        minute = int(now // 60)
-        oldest = minute - WINDOW_MIN
         if observed_at is not None and len(events) != len(observed_at):
             raise ValueError("DF11 event and observation time counts differ")
-        with self._lock:
+        with self._lock:  # and then the time, or a call that waited would prune a newer minute
+            now = self._clock()
+            minute = int(now // 60)
+            oldest = minute - WINDOW_MIN
             self._prune(minute)
             for i, event in enumerate(events):
                 iid, icao = event[1], event[2]
@@ -55,10 +55,9 @@ class CodeActivity:
 
     def summary(self) -> dict[int, dict]:
         """Reply rate, distinct aircraft and most recent observation within the window."""
-        now = self._clock()
-        minute = int(now // 60)
         with self._lock:
-            self._prune(minute)
+            now = self._clock()
+            self._prune(int(now // 60))
             # Whole minutes kept, plus the part of this one that has gone.
             minutes = min(WINDOW_MIN * 60 + now % 60, now - self._started) / 60
             totals: dict[int, int] = defaultdict(int)

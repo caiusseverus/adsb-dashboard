@@ -133,6 +133,7 @@ class RadarTiming:
         route = str(event.get("rt") or "")
         arrival_us = float(event.get("cu") or 0.0)
         icao = int(event.get("c") or 0)
+        placed = event.get("la") is not None and event.get("lo") is not None
         with self._lock:
             self.counts["bursts"] += 1
             for lane in lanes:
@@ -147,7 +148,7 @@ class RadarTiming:
                         miss = None
                 radar = self._radar(radar_id, now)
                 radar.seq += 1
-                radar.bursts.append((radar.seq, now, arrival_us, icao, miss, route, bool(lane.get("u"))))
+                radar.bursts.append((radar.seq, now, arrival_us, icao, miss, route, bool(lane.get("u")), placed))
                 self.counts["burst_lanes"] += 1
                 bursts = radar.bursts
                 while bursts and (len(bursts) > MAX_BURSTS or bursts[0][1] < now - BURST_WINDOW_S):
@@ -254,7 +255,7 @@ class RadarTiming:
         return {
             "all": spread([b[4] for b in bursts if b[4] is not None]),
             "while_usable": spread([b[4] for b in bursts if b[4] is not None and b[6]]),
-            "no_position": sum(1 for b in bursts if b[4] is None),
+            "no_position": sum(1 for b in bursts if not b[7]),  # a miss can also lack a beam to miss
         }
 
     @staticmethod

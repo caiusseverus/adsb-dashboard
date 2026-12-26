@@ -46,7 +46,7 @@ def test_transport_socket_matches_offline(tmp_path):
     live = ObservationReceiver(str(tmp_path / "input"), aircraft)
     offline = ObservationReceiver("", aircraft)
     batch = dict(version=1, receiver="local", session="abc", epoch=1, generation=2,
-                 dropped=0, events=[dict(icao=101, seq=1, burst_id=1, reason="unlisted",
+                 dropped=0, events=[dict(icao=101, code=7, replies=1, seq=1, burst_id=1, reason="unlisted",
                                          centroid_us=123.0)])
     raw = json.dumps(batch).encode()
     live.start()

@@ -294,6 +294,11 @@ class ObservationStore:
             while reports[0].at_us < at - self._history_us:
                 reports.popleft()
 
+    def silent_s(self) -> float:
+        """How long ago the newest burst came."""
+        with self._lock:
+            return self._clock() - self._latest_at
+
     def beams(self) -> dict[int, list[Beam]]:
         """Each radar's beam reports of the last history_s, oldest first."""
         with self._lock:
@@ -325,6 +330,7 @@ class ObservationStore:
                 or not all(map(_uint, candidates))
                 or not isinstance(gaps, list) or len(gaps) > max_gaps or not all(map(_finite, gaps))
                 or not isinstance(reason, str) or not reason
+                or not _uint(event.get("code")) or event["code"] > 255 or not _uint(event.get("replies"))
                 or not _finite(event.get("first_us", 0))):
             self._counts["invalid"] += 1
             return False
@@ -338,8 +344,8 @@ class ObservationStore:
         lat, lon = event.get("lat"), event.get("lon")
         origin = (_finite(lat) and _finite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180)
         bearing = event.get("bearing_deg")
-        if reason == "used" and (not radar or not origin or not all(map(_uint, version))
-                or event.get("usable") is not True or not _finite(bearing) or not 0 <= bearing < 360):
+        if (reason == "used" or event.get("usable")) and (not radar or not origin or not all(map(_uint, version))
+                or event.get("usable") is not True or not _finite(event.get("period_s")) or not _finite(bearing) or not 0 <= bearing < 360):
             self._counts["invalid"] += 1
             return False
         try:

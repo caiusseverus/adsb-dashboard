@@ -39,6 +39,14 @@ type knownRadars struct {
 	saved     []savedPattern // the listed radars' saved pulse patterns, for the spacing learner
 }
 
+// knows says whether the backend has told of radars on a code.
+func (s *familyShadow) knows(iid uint8) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.known[iid]
+	return ok
+}
+
 // setKnown records the backend's radars on a code; nil forgets them. A radar no
 // longer among them, such as one merged into another, loses its remembered pattern.
 func (s *familyShadow) setKnown(iid uint8, known *knownRadars) {

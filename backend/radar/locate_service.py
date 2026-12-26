@@ -30,23 +30,31 @@ class LocateService:
         self.apply()
 
     def set_enabled(self, enabled: bool) -> None:
-        stats_db.set_localise_enabled(enabled)
-        self.enabled = enabled
-        self.apply()
+        with self._lock:  # all of it, or two requests at once could leave it running with Off saved
+            stats_db.set_localise_enabled(enabled)
+            self.enabled = enabled
+            self._apply()
 
     def apply(self) -> None:
-        """Start or stop as the switch says. Called again each minute: the receiver location can come late."""
+        """Start or stop as the switch says. Called again each minute: the receiver location can come late,
+        and the input can fail."""
         with self._lock:
-            if not self.enabled:
-                self._stop()
-            elif self.locator is None and self._has_worker and _receiver() is not None:
-                self._start()
+            self._apply()
+
+    def _apply(self) -> None:
+        if self.locator is not None and not self._input.stats()["running"]:
+            log.error("Aircraft location lost its input; starting again")
+            self._stop()
+        if not self.enabled:
+            self._stop()
+        elif self.locator is None and self._has_worker and _receiver() is not None:
+            self._start()
 
     def receiver_moved(self) -> None:
         """Start again from the new place: the solver works around the receiver it was started with."""
         with self._lock:
             self._stop()
-        self.apply()
+            self._apply()
 
     def close(self) -> None:
         with self._lock:

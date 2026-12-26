@@ -4567,6 +4567,10 @@ class StatsDB:
                         conn.execute(update, [*values, row["id"]])
                         ids.append(row["id"])
                     fit_comparison.record(conn, ids[-1], row.get("comparison", ()))
+                    if joined := row.get("joined"):
+                        for gone, samples in joined:
+                            fit_comparison.record(conn, gone, samples)
+                        fit_comparison.join(conn, ids[-1], [gone for gone, _ in joined], row["fits"])
                 conn.executemany("DELETE FROM radar_tracks WHERE id = ?", [(i,) for i in dropped_ids])
                 fit_comparison.drop(conn, dropped_ids)
             return ids
@@ -4574,7 +4578,8 @@ class StatsDB:
         # The authoritative save is complete. Expensive estimates run outside
         # the transaction, and unfinished prefixes can resume on the next save.
         try:
-            for key in [key for key in self._fit_series if key[0] in dropped_ids]:
+            stale = {*dropped_ids, *(row["id"] for row in rows if row.get("joined"))}
+            for key in [key for key in self._fit_series if key[0] in stale]:
                 del self._fit_series[key]
             fit_comparison.advance(self._connect(), self._fit_series)
         except Exception:

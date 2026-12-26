@@ -86,7 +86,7 @@ from radar.code_models import CodeModels
 from radar.activity import CodeActivity
 from radar.history import RadarHistory
 from radar.search_status import SearchStatus
-from radar.tracks import Pin, RadarListUpdates, RadarTracks, code_pin_changes
+from radar.tracks import RADARS_KEY, Pin, RadarListUpdates, RadarTracks, code_pin_changes
 from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a radar keeps it
 from radar.radar_timing import RadarTiming
 from radar import api as radar_api
@@ -126,18 +126,27 @@ radar_lists = RadarListUpdates(radar_tracks)
 # _adopt_code_pins, which reads the copies at every start: they must follow the radars' pins).
 _code_pins_ready = False
 _code_pins_kept: set[int] = set()  # codes whose old pin no radar could take; left as they were
+_code_pins_lock = threading.Lock()  # the page's edits and the radar loop both refresh them
 
 
-def _refresh_code_pins() -> int:
-    """Bring each code's pin into line with the radar list. Returns how many changed."""
+def _refresh_code_pins(edited: int | None = None) -> int:
+    """Bring each code's pin into line with the radar list. Returns how many changed.
+
+    ``edited`` is a code one of whose radars was just pinned or unpinned: what the operator says
+    now replaces an old pin that no radar could take.
+    """
     if not _code_pins_ready:
         return 0
-    changes = code_pin_changes(code_models.all(), radar_tracks.code_pins({}), _code_pins_kept)
-    for iid, pin in changes.items():
-        model = code_models.set_pin(iid, *(pin if pin is not None else (None, None, None)))
-        # Rare (only when a pin changes), so written here rather than queued.
-        stats_db.set_radar_iid_pin(iid, model.manual_lat, model.manual_lon, model.manual_note, model.manual_updated_ts)
-        log.info("Radar: code %d pin -> %s", iid, "none" if pin is None else f"{pin.note or ''} {pin.lat:.4f},{pin.lon:.4f}")
+    with _code_pins_lock:
+        _code_pins_kept.discard(edited)
+        changes = code_pin_changes(code_models.all(), radar_tracks.code_pins({}), _code_pins_kept)
+        for iid, pin in changes.items():
+            values = pin if pin is not None else (None, None, None)
+            # Rare (only when a pin changes), so written here rather than queued. Written first: if
+            # that fails, the change is still seen, and made, the next time.
+            stats_db.set_radar_iid_pin(iid, *values, None if pin is None else time.time())
+            code_models.set_pin(iid, *values)
+            log.info("Radar: code %d pin -> %s", iid, "none" if pin is None else f"{pin.note or ''} {pin.lat:.4f},{pin.lon:.4f}")
     return len(changes)
 
 
@@ -227,7 +236,10 @@ if config.RADAR_CORE_ENABLED:
         }
         # Until 15 Dec 2026 each code's verified period (IID_VERIFIED_MODEL, IID_BASE_PERIOD_S) and
         # beam origin (IID_FIT_ORIGIN) were sent too, to seed the worker's code-level sync.
-        return receiver | radar_lists.all() | {
+        lists = radar_lists.all()
+        return receiver | lists | {
+            # A worker that kept running may still have others' lists: these are all there are.
+            "RADAR_CODES": [int(key.removeprefix(RADARS_KEY)) for key in lists],
             "FIT_AS_SOON_AS_ELIGIBLE": "true" if stats_db.get_radar_fit_as_soon_as_eligible() else "false",
         }
 
@@ -1978,6 +1990,24 @@ def _refresh_radar_places(now: float | None = None) -> None:
     radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
 
 
+async def _load_radars() -> None:
+    """Read the saved radars. If that fails no fits are taken, and the radar loop tries again."""
+    try:
+        radar_tracks.load(await asyncio.to_thread(stats_db.load_radar_tracks))
+    except Exception:
+        radar_tracks.hold()
+        log.exception("Radar: failed to load the list of radars; trying again in a minute")
+        return
+    try:
+        await asyncio.to_thread(_refresh_radar_places)
+    except Exception:
+        log.exception("Radar: failed to load the radars' places; using their recent fits until the next save")
+    try:
+        await _adopt_code_pins()
+    except Exception:
+        log.exception("Radar: failed to move code pins to radars; code pins stay as they are")
+
+
 async def _radar_loop() -> None:
     """Background task: every 60 s save the radar list, send changed radar lists to the worker,
     refresh the codes' pin copies and record the radar history.
@@ -1996,6 +2026,10 @@ async def _radar_loop() -> None:
                 "skipped_for_backlog": True,
             })
             continue
+        if radar_tracks.held:
+            await _load_radars()
+            if radar_tracks.held:
+                continue
         try:
             merges = radar_tracks.merge_splits(time.time())
             radar_history.merged(merges)
@@ -2091,19 +2125,7 @@ async def lifespan(app: FastAPI):
         code_models.load(await asyncio.to_thread(stats_db.load_radar_iids))
     except Exception:
         log.exception("Radar: failed to load persisted IID models")
-    try:
-        radar_tracks.load(await asyncio.to_thread(stats_db.load_radar_tracks))
-    except Exception:
-        log.exception("Radar: failed to load the list of radars; code pins stay as they are")
-    else:
-        try:
-            await asyncio.to_thread(_refresh_radar_places)
-        except Exception:
-            log.exception("Radar: failed to load the radars' places; using their recent fits until the next save")
-        try:
-            await _adopt_code_pins()
-        except Exception:
-            log.exception("Radar: failed to move code pins to radars; code pins stay as they are")
+    await _load_radars()
 
     _bg_tasks: list[asyncio.Task] = []
     def _bg(coro):

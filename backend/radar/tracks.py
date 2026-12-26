@@ -262,10 +262,19 @@ def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 1.852 * _haversine_nm_simple(lat1, lon1, lat2, lon2)
 
 
+def _middle(fits: list[Fit]) -> tuple[float, float]:
+    """The median latitude and longitude, also of fits either side of the 180th meridian."""
+    lons = [f.lon for f in fits]
+    if max(lons) - min(lons) > 180.0:
+        lon = median(lon % 360.0 for lon in lons)
+        return median(f.lat for f in fits), lon - 360.0 if lon > 180.0 else lon
+    return median(f.lat for f in fits), median(lons)
+
+
 def _offset_km(lat0: float, lon0: float, lat: float, lon: float) -> dict:
     """East and north of (lat0, lon0) in km; flat, which is fine over the tens of km that matter here."""
     return {
-        "east_km": (lon - lon0) * 111.32 * math.cos(math.radians(lat0)),
+        "east_km": (lon - lon0 - 360.0 * round((lon - lon0) / 360.0)) * 111.32 * math.cos(math.radians(lat0)),
         "north_km": (lat - lat0) * 111.2,
     }
 
@@ -437,6 +446,8 @@ class RadarTrack:
     centre: tuple[float, float] | None = None
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
+    # Entries merged into this one since the last save: their stored fits become this radar's then.
+    _joined: list[RadarTrack] = field(default_factory=list, init=False, repr=False)
 
     def current_sync(self, now: float) -> dict | None:
         """Its sync if the worker sent it lately, with its age."""
@@ -483,8 +494,7 @@ class RadarTrack:
     def site(self) -> tuple[float, float]:
         """The median of its recent fits. It follows new fits quickly, so it decides which fits
         and entries belong together; ``place`` is the better estimate of where the radar is."""
-        used = self.used
-        return median(f.lat for f in used), median(f.lon for f in used)
+        return _middle(self.used)
 
     @property
     def spread_km(self) -> float | None:
@@ -498,6 +508,11 @@ class RadarTrack:
     def median_loss_s(self) -> float | None:
         losses = [f.loss_s for f in self.used if f.loss_s is not None]
         return median(losses) if losses else None
+
+    @property
+    def model_changing(self) -> bool:
+        """Whether its place is already that of a new fit model's fits, but its spread and loss are not yet."""
+        return self.centre is not None and len({_model(f) for f in self.used}) > 1
 
     def distance_km(self, fit: Fit) -> float:
         return _distance_km(*self.site, fit.lat, fit.lon)
@@ -524,7 +539,7 @@ class RadarTrack:
             if isinstance(fit, _ObservedFit):
                 evidence.update(fit.evidence)
             self._comparison.append((self.fits, _model(fit), fit.ts, fit.lat, fit.lon,
-                                     median(f.lat for f in used), median(f.lon for f in used), evidence))
+                                     *_middle(used), evidence))
 
     def observe_place(self, now: float) -> None:
         """Record the actual displayed place, without using the pin."""
@@ -560,18 +575,31 @@ class RadarTrack:
         row = self.to_row(include_place_history=False)
         del row["pattern"]
         row["fitted_by"] = "recent_fits" if self.centre is None else "all_fits"
+        row["model_changing"] = self.model_changing
         return row
 
     @classmethod
     def from_row(cls, row: dict) -> RadarTrack:
         return cls(
             iid=row["iid"], id=row["id"], number=row["number"], fits=row["fits"], first_seen=row["first_seen"],
-            last_seen=row["last_seen"], recent=[Fit(*f) for f in json.loads(row["recent_fits"])],
+            last_seen=row["last_seen"], recent=_load_fits(row),
             pin=None if row["pin_lat"] is None else Pin(row["pin_lat"], row["pin_lon"], row["pin_note"]),
             fingerprint=_json_or_none(row.get("fingerprint")),
             pattern=_json_or_none(row.get("pattern")),
             place_history=_load_place_history(row.get("place_history")),
         )
+
+
+def _load_fits(row: dict) -> list[Fit]:
+    """A saved radar's recent fits. If they cannot be read, one at its saved place, so that the
+    radar and its pin are kept."""
+    try:
+        fits = [Fit(*f) for f in json.loads(row["recent_fits"])]
+        _middle(fits), median(f.period_s for f in fits)
+        return fits
+    except (ValueError, TypeError):
+        logging.getLogger(__name__).warning("Radar %s: its recent fits cannot be read; kept at its saved place", row["id"])
+        return [Fit(row["last_seen"], row["period_s"], row["lat"], row["lon"], 0)]
 
 
 def _json_or_none(text: str | None) -> dict | None:
@@ -630,13 +658,14 @@ def _compare(pin: Pin, row: dict) -> dict:
     """The pin and how the radar's fitted place compares with it.
 
     ``fits_elsewhere`` marks a confirmed radar whose fits are good and agree with
-    each other, yet sit clearly away from the pin. The legacy ``overridden``
+    each other, yet sit clearly away from the pin (not while its place and its
+    spread come from different fit models). The legacy ``overridden``
     field remains false for older clients: disagreement only prompts review.
     """
     distance = _distance_km(pin.lat, pin.lon, row["lat"], row["lon"])
     loss = row.get("median_loss_s")
     elsewhere = (
-        row["confirmed"] and distance >= _PIN_ELSEWHERE_KM
+        row["confirmed"] and not row["model_changing"] and distance >= _PIN_ELSEWHERE_KM
         and distance > _PIN_ELSEWHERE_SPREADS * (row["spread_km"] or 0)
         and (loss is None or loss < _GOOD_LOSS_S)
     )
@@ -665,10 +694,17 @@ class RadarTracks:
         self._copy_beams: dict[tuple[int, int], list[tuple[float, float, float]]] = {}
         self._copies: dict[int, int] = {}
         self._no_sync_since: dict[int, float] = {}  # by radar id, while it has no usable sync; see follow_code_changes
+        self.held = False  # the saved radars could not be read: take no fits until they are
 
     def load(self, rows: list[dict]) -> None:
         with self._lock:
             self._tracks = [RadarTrack.from_row(row) for row in rows]
+            self.held = False
+
+    def hold(self) -> None:
+        """Take no fits until ``load``: they would make a second list beside the saved one."""
+        with self._lock:
+            self.held = True
 
     def use_centres(self, positions: list[dict], now: float | None = None) -> None:
         """Take each radar's place from the stored estimates (``fit_comparison.latest_positions``).
@@ -768,6 +804,9 @@ class RadarTracks:
             if track is None:
                 return False
             track.pin = pin
+            # Whether it copies another radar is judged afresh.
+            self._copies.pop(track_id, None)
+            self._copy_beams = {k: v for k, v in self._copy_beams.items() if k[0] != track_id}
             self._unsaved.add(track)
             return True
 
@@ -1015,6 +1054,8 @@ class RadarTracks:
     def add(self, iid: int, fit: Fit) -> RadarTrack | None:
         """Use the closest compatible site, refusing an exact distance tie."""
         with self._lock:
+            if self.held:
+                return None
             self._drop_old_tentative(fit.ts)
             near = [
                 (track.distance_km(fit), index) for index, track in enumerate(self._tracks)
@@ -1161,9 +1202,10 @@ class RadarTracks:
                                   "source_iid": source["iid"], "km": km, "samples": len(seen), "agree": agree})
                     break
         self._copy_beams = watched
-        live = {row["id"] for row in rows}
+        by_id = {row["id"]: row for row in rows}
         self._copies = {
-            **{copy: source for copy, source in self._copies.items() if copy in live and source in live},
+            **{copy: source for copy, source in self._copies.items()
+               if copy in by_id and source in by_id and _may_copy(by_id[copy], by_id[source])},
             **{f["radar"]: f["source"] for f in found},
         }
         return found
@@ -1248,6 +1290,7 @@ class RadarTracks:
         if keep.confirmed and keep.number is None:
             keep.number = gone.number or 1 + max((t.number or 0 for t in self._tracks if t.iid == keep.iid), default=0)
         keep.observe_place(now)
+        keep._joined += [*gone._joined, gone]
         self._tracks.remove(gone)
         self._unsaved.discard(gone)
         self._unsaved.add(keep)
@@ -1291,7 +1334,11 @@ class RadarTracks:
         with self._lock:
             tracks = [track for track in self._tracks if track in self._unsaved]
             dropped = self._dropped
-            rows = [dict(track.to_row(), comparison=track._comparison.copy()) for track in tracks]
+            rows = [
+                dict(track.to_row(), comparison=track._comparison.copy(),
+                     joined=[(gone.id, gone._comparison.copy()) for gone in track._joined])
+                for track in tracks
+            ]
             self._unsaved, self._dropped = set(), set()
         if not rows and not dropped:
             return 0
@@ -1306,6 +1353,7 @@ class RadarTracks:
             for track, row_id, row in zip(tracks, ids, rows, strict=True):
                 track.id = row_id
                 del track._comparison[:len(row["comparison"])]
+                del track._joined[:len(row["joined"])]
         return len(rows)
 
 
@@ -1445,11 +1493,11 @@ def code_pin_changes(models: dict, pins: dict[int, Pin], keep: set[int]) -> dict
     Codes in ``keep`` are left alone: their old pin could not be given to a radar.
     """
     changes: dict[int, Pin | None] = {}
-    for iid, model in models.items():
+    for iid in sorted(models.keys() | pins.keys()):
         if iid in keep:
             continue
-        current = None
-        if model.manual_lat is not None and model.manual_lon is not None:
+        model, current = models.get(iid), None
+        if model is not None and model.manual_lat is not None and model.manual_lon is not None:
             current = Pin(model.manual_lat, model.manual_lon, model.manual_note)
         wanted = pins.get(iid)
         if current != wanted:

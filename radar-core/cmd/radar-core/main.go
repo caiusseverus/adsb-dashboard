@@ -898,6 +898,10 @@ func (e *engine) onConfigUpdate(msg *protocol.ConfigUpdate) {
 		e.setRadarList(msg)
 		return
 	}
+	if msg.Key == radarCodesKey {
+		e.keepRadarLists(msg.Value)
+		return
+	}
 	if msg.Key == "FIT_AS_SOON_AS_ELIGIBLE" {
 		switch v := msg.Value.(type) {
 		case bool:

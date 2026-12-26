@@ -1,4 +1,5 @@
 """The switch of aircraft location: saved, and starting and stopping everything at once."""
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -93,3 +94,34 @@ def test_radar_places_are_recorded_unless_switched_off(make, monkeypatch):
     monkeypatch.setattr(config, "RECORD_RADAR_PLACES", False)
     service.receiver_moved()
     assert service.locator.core.radar_places is None
+
+
+def test_two_requests_at_once_leave_it_as_saved(make, monkeypatch):
+    service = make()
+    service.set_enabled(False)
+    write, written, go = locate_service.stats_db.set_localise_enabled, threading.Event(), threading.Event()
+
+    def slow(enabled):
+        write(enabled)
+        if enabled:
+            written.set()
+            go.wait(5)
+    monkeypatch.setattr(locate_service.stats_db, "set_localise_enabled", slow)
+    on = threading.Thread(target=service.set_enabled, args=(True,))
+    on.start()
+    written.wait(5)
+    off = threading.Thread(target=service.set_enabled, args=(False,))
+    off.start()
+    off.join(0.2)
+    go.set()
+    on.join(5), off.join(5)
+    assert service.enabled is locate_service.stats_db.get_localise_enabled() is False and service.locator is None
+
+
+def test_a_lost_input_is_started_again(make):
+    service = make()
+    first = service._input
+    first._stop.set()
+    first._thread.join(5)
+    service.apply()
+    assert service._input is not first and service._input.stats()["running"] and service.reason() is None
