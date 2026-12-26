@@ -332,3 +332,29 @@ def test_a_whole_saved_sequence_is_checked_once_and_kept(monkeypatch):
     phases, cycle = on_a_beat()
     train = taught(heard(phases, cycle, 900), PulseTrain(5, SITE, cycle, [[p, 50] for p in phases]))
     assert train.trusted() and train.cycle_us == pytest.approx(cycle, abs=1) and len(asked) == 1
+
+
+def test_a_clock_that_jumps_leaves_no_second_copy():
+    """Some radars' clocks jump by 200 or 250 µs, a few times a day. A short sequence is learnt anew in a second."""
+    phases, cycle = np.arange(16) * 6_430.0, 16 * 6_430.0
+    times = heard(phases, cycle, 1200, share=.04)
+    times[times > START + 400e6] += 200
+    times[times > START + 800e6] += 250
+    train = taught(times)
+    assert train.trusted() and len([s for s in train.record()["slots"] if s[1] > 5]) == 16
+    known, true = told(train, phases, cycle, times[-1])
+    assert known and np.abs((np.array(known) - 450 - START) % 6_430 - 3_215).min() > 3_200
+
+
+def test_places_that_no_longer_come_back_are_forgotten():
+    """As saved before jumps were noticed: every pulse twice."""
+    phases, cycle = np.arange(16) * 6_430.0, 16 * 6_430.0
+    saved = PulseTrain(5, SITE, cycle, [[p, 500] for p in phases] + [[p + 1265, 200] for p in phases])
+    train = taught(heard(phases, cycle, 900, share=.05), saved)
+    assert train.trusted() and len(train.record()["slots"]) == 16
+
+
+def test_a_radar_searched_in_vain_says_so():
+    sent = np.cumsum(np.random.default_rng(4).uniform(6e3, 9e3, 80_000))
+    train = taught(START + sent[np.random.default_rng(5).random(len(sent)) < .05][:1500])
+    assert train.none_found and train.cycle_us is None and len(train.latest()) > 1000
