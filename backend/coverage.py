@@ -20,19 +20,14 @@ from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
 # ── Coastline helpers ────────────────────────────────────────────────────────
 
 _COASTLINE_PATH = config.static_data("coastline.json")
-_coastline_cache: list | None = None
 
 
 def _load_coastline() -> list:
-    global _coastline_cache
-    if _coastline_cache is None:
-        if _COASTLINE_PATH.exists():
-            with open(_COASTLINE_PATH) as f:
-                _coastline_cache = json.load(f)
-        else:
-            _coastline_cache = []
-    return _coastline_cache
-
+    """The whole world's: some 80 MB once read, so it is not kept. The finished outlines are."""
+    if not _COASTLINE_PATH.exists():
+        return []
+    with open(_COASTLINE_PATH) as f:
+        return json.load(f)
 
 
 def _project_coastline(range_nm: float) -> dict:

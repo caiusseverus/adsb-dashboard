@@ -1,7 +1,10 @@
 """Work that is done once, in the background or only when somebody looks."""
 import asyncio
+import gc
+import json
 import logging
 import threading
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +37,33 @@ def test_map_outlines_are_projected_once_for_each_place(monkeypatch):
     finally:
         coverage._coastline_body.cache_clear()
         coverage._airports_body.cache_clear()
+
+
+def test_the_whole_worlds_coastline_is_not_kept(tmp_path, monkeypatch):
+    class World(list):
+        """A list that can be watched."""
+
+    path, read = tmp_path / "coastline.json", []
+    path.write_text("[[[50.0, 1.0], [50.5, 1.0]], [[-40.0, 170.0], [-41.0, 170.0]]]")
+
+    def load(f):
+        world = World(json.loads(f.read()))
+        read.append(weakref.ref(world))
+        return world
+
+    monkeypatch.setattr(coverage, "_COASTLINE_PATH", path)
+    monkeypatch.setattr(coverage.json, "load", load)
+    monkeypatch.setattr(coverage.config, "RECEIVER_LAT", 50.)
+    monkeypatch.setattr(coverage.config, "RECEIVER_LON", 1.)
+    coverage._coastline_body.cache_clear()
+    try:
+        for _ in range(2):
+            body = json.loads(asyncio.run(coverage.coverage_coastline(400)).body)
+            assert body == {"segments": [[0.0, 0.0, 0.0, 30.0]]}
+        gc.collect()
+        assert [world() for world in read] == [None]
+    finally:
+        coverage._coastline_body.cache_clear()
 
 
 def test_heatmap_lists_are_read_once_and_refreshed_behind_the_page(tmp_path, monkeypatch):
