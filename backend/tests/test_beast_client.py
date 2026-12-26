@@ -202,3 +202,70 @@ def test_log_lines_name_the_stream(monkeypatch, caplog):
 
     assert "feed-a" in caplog.text
     assert "timed out" in caplog.text
+
+
+def _log_of(monkeypatch, caplog, steps, **options):
+    """Runs a client against a clock and a stream that does each step: an exception, or (seconds, data)."""
+    import asyncio
+    import logging
+
+    import beast_client
+
+    now, steps = [1000.0], list(steps)
+    client = BeastClient("localhost", 30005, lambda msg: None, name="feed-a", **options)
+
+    class Reader:
+        async def read(self, _size):
+            if len(steps) == 1:
+                client._running = False
+            step = steps.pop(0)
+            if isinstance(step, Exception):
+                now[0] += 30 if isinstance(step, asyncio.TimeoutError) else 5
+                raise step
+            now[0] += step
+            return b"\x00"
+
+    class Writer:
+        def close(self):
+            pass
+
+        async def wait_closed(self):
+            pass
+
+    async def connect(*_):
+        return Reader(), Writer()
+
+    async def no_wait(_s):
+        pass
+
+    monkeypatch.setattr(beast_client.asyncio, "open_connection", connect)
+    monkeypatch.setattr(beast_client.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(beast_client.time, "monotonic", lambda: now[0])
+    with caplog.at_level(logging.INFO, logger="beast_client"):
+        asyncio.run(client.run())
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_a_silent_stream_is_logged_once_and_once_when_it_is_back(monkeypatch, caplog):
+    import asyncio
+    lines = _log_of(monkeypatch, caplog, [1, *[asyncio.TimeoutError() for _ in range(20)], 2, 1, asyncio.TimeoutError()])
+    assert lines == ["Beast stream timed out: feed-a (no data for 30 s) – retrying",
+                     "Beast stream is back: feed-a, after 602 s without data",
+                     "Beast stream timed out: feed-a (no data for 30 s) – retrying"]
+
+
+def test_a_stream_that_is_often_quiet_is_logged_only_after_its_time(monkeypatch, caplog):
+    import asyncio
+    quiet = [asyncio.TimeoutError() for _ in range(9)]
+    assert _log_of(monkeypatch, caplog, [*quiet, 5, *quiet, 5], silent_after_s=300) == []
+    caplog.clear()
+    lines = _log_of(monkeypatch, caplog, [*quiet, *quiet, 5], silent_after_s=300)
+    assert lines == ["Beast stream timed out: feed-a (no data for 300 s) – retrying",
+                     "Beast stream is back: feed-a, after 545 s without data"]
+
+
+def test_a_failing_connection_is_logged_once_for_each_reason(monkeypatch, caplog):
+    refused = [ConnectionRefusedError("refused") for _ in range(4)]
+    lines = _log_of(monkeypatch, caplog, [*refused, OSError("no route"), ConnectionRefusedError("refused"), 1])
+    assert [line.split("): ")[-1].split(" –")[0] for line in lines[:2]] == ["refused", "no route"]
+    assert lines[2:] == ["Beast stream is back: feed-a, after 31 s without data"]

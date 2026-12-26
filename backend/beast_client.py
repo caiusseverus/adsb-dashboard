@@ -46,7 +46,7 @@ def _record_chunk_timing(sample: dict[str, float | int | str]) -> None:
 class BeastClient:
     def __init__(self, host: str, port: int, on_message: Callable[[dict], None] | None = None,
                  name: str = "Beast", *, on_batch: Callable[[list[dict]], None] | None = None,
-                 connections: int = 0):
+                 connections: int = 0, silent_after_s: float = 0.0):
         if (on_message is None) == (on_batch is None):
             raise ValueError("Supply exactly one Beast message or batch handler")
         self._on_batch = on_batch
@@ -60,6 +60,9 @@ class BeastClient:
         self.connections = connections
         self.connected = False
         self._sequence = 0
+        self._silent_after_s = silent_after_s  # no data for less than this is usual, and not worth a line
+        self._data_mono = time.monotonic()     # when data last came
+        self._told: set[str] = set()           # what the log says is wrong; each once until data comes again
         self._native_parser = None
         if _decode_cffi is not None:
             try:
@@ -70,25 +73,33 @@ class BeastClient:
 
     async def run(self) -> None:
         self._running = True
+        self._data_mono = time.monotonic()
         while self._running:
             try:
                 await self._connect_and_read()
             except asyncio.TimeoutError:
-                log.warning("Beast stream timed out: %s (no data for 30s) – retrying", self._name)
+                silent_s = time.monotonic() - self._data_mono
+                if silent_s >= self._silent_after_s:
+                    self._tell("silent", "Beast stream timed out: %s (no data for %.0f s) – retrying", self._name, silent_s)
             except (ConnectionRefusedError, OSError) as exc:
-                log.warning("Beast connection failed: %s (%s:%s): %s – retrying in 5 s",
-                            self._name, self._host, self._port, exc)
+                self._tell(str(exc), "Beast connection failed: %s (%s:%s): %s – retrying every 5 s",
+                           self._name, self._host, self._port, exc)
                 await asyncio.sleep(5)
             except Exception as exc:
                 log.error("Unexpected error in Beast client: %s: %s – retrying in 5 s", self._name, exc)
                 await asyncio.sleep(5)
 
+    def _tell(self, what: str, *line) -> None:
+        if what not in self._told:
+            self._told.add(what)
+            log.warning(*line)
+
     async def _connect_and_read(self) -> None:
-        log.info("Connecting to Beast stream: %s at %s:%s", self._name, self._host, self._port)
+        log.debug("Connecting to Beast stream: %s at %s:%s", self._name, self._host, self._port)
         reader, writer = await asyncio.open_connection(self._host, self._port)
         self.connections += 1
         self.connected = True
-        log.info("Beast stream connected: %s", self._name)
+        log.debug("Beast stream connected: %s", self._name)
         global reconnect_discarded_bytes
         reconnect_discarded_bytes += len(self._buf)
         self._buf.clear()
@@ -108,6 +119,11 @@ class BeastClient:
                     "connection_generation": self.connections,
                     "source": self._name,
                 }
+                if self._told:
+                    log.info("Beast stream is back: %s, after %.0f s without data",
+                             self._name, receipt["received_mono"] - self._data_mono)
+                    self._told.clear()
+                self._data_mono = receipt["received_mono"]
                 t_parse_start = time.perf_counter()
                 t_parse_cpu_start = time.thread_time()
                 if self._native_parser is not None:

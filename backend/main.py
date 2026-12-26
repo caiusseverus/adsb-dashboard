@@ -111,6 +111,7 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG if config.DEBUG_LOG else logging.INFO)
 if not config.DEBUG_LOG:
+    logging.getLogger("beast_client").setLevel(logging.INFO)  # a stream that was gone is back
     # The web server's own lines for each request and each page that connects.
     for _name in ("uvicorn.access", "uvicorn.error"):
         logging.getLogger(_name).setLevel(logging.WARNING)
@@ -815,7 +816,7 @@ async def _beast_runner() -> None:
 
 
 async def _mlat_runner(name: str, host: str, port: int) -> None:
-    client = BeastClient(host, port, name=f"MLAT {name}",
+    client = BeastClient(host, port, name=f"MLAT {name}", silent_after_s=300,  # often nothing for a minute or two
                          on_batch=lambda frames: _enqueue_frames(frames, name))
     log.info("MLAT runner starting: %s (%s:%s)", name, host, port)
     await client.run()
