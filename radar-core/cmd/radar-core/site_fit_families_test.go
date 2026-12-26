@@ -154,7 +154,7 @@ func TestFamilyInterpolate(t *testing.T) {
 }
 
 func TestFamilyShadowBoundsMemory(t *testing.T) {
-	s := newFamilyShadow("unused", "1", nil)
+	s := newFamilyShadow("", "1", nil)
 	now := time.Now()
 	for i := 0; i < famRingMax+10; i++ {
 		s.observeBurst(3, 1, float64(i), 0, now, nil)
@@ -175,7 +175,7 @@ func TestFamilyShadowBoundsMemory(t *testing.T) {
 }
 
 func TestFamilyShadowForgetsSilentAircraft(t *testing.T) {
-	s := newFamilyShadow("unused", "1", nil)
+	s := newFamilyShadow("", "1", nil)
 	for icao := uint32(1); icao <= 500; icao++ {
 		s.observePosition(icao, 50, 10, 100)
 	}
@@ -284,7 +284,7 @@ func TestFamilyShadowSendsOnlyUsableFits(t *testing.T) {
 	// The second half sees the radar elsewhere, so the halves disagree.
 	job := s.queue[0]
 	half := len(job.sweeps) / 2
-	s2 := newFamilyShadow("unused", "1", nil)
+	s2 := newFamilyShadow("", "1", nil)
 	feedSharedCode(s2, 7, []famRadar{{49.2, 8.4, 4.0, nil}}, 300, base)
 	s2.path = s.path
 	s2.due(base)
@@ -318,7 +318,7 @@ func TestARefusedFitIsTriedAgainOnStrictMembers(t *testing.T) {
 		t.Fatalf("expected one job, got %d", len(s.queue))
 	}
 	job := s.queue[0]
-	s2 := newFamilyShadow("unused", "1", nil)
+	s2 := newFamilyShadow("", "1", nil)
 	feedSharedCode(s2, 7, []famRadar{{49.2, 8.4, 4.0, nil}}, 300, base)
 	s2.due(base)
 	s2.prepare(7, famRx, base)
@@ -358,7 +358,7 @@ func TestEngineFitsEachCodeOnceAndReportsRadars(t *testing.T) {
 }
 
 func TestFamilyShadowReceiverChangeDropsBursts(t *testing.T) {
-	s := newFamilyShadow("unused", "1", nil)
+	s := newFamilyShadow("", "1", nil)
 	base := time.Unix(1_800_000_000, 0)
 	feedSharedCode(s, 7, []famRadar{{51.3, 11.7, 4.0, nil}}, 60, base)
 	s.snapshot(7, famRx)

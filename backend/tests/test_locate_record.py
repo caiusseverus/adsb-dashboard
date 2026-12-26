@@ -1,4 +1,5 @@
 """The accuracy record: what is kept, for how long, and the figures made from it."""
+import threading
 import asyncio
 import json
 import math
@@ -123,3 +124,38 @@ def test_route_reads_what_the_dashboard_saved():
     assert found["all"]["median_km"] == 0.3 and found["unknown"][0]["tried"] == 1
     assert asyncio.run(get_accuracy("mlat", 24, None, True))["all"]["tried"] == 0
     json.dumps(found, allow_nan=False)
+
+
+def test_two_saves_at_once_write_each_check_once():
+    checks, wrote, writing, go = locate_record.WaitingChecks(), [], threading.Event(), threading.Event()
+
+    def slowly(rows):
+        writing.set()
+        assert go.wait(5)
+        wrote.extend(rows)
+    checks.append(1)
+    first = threading.Thread(target=checks.save, args=(slowly,))
+    first.start()
+    assert writing.wait(5)
+    second = threading.Thread(target=checks.save, args=(wrote.extend,))
+    second.start()
+    checks.append(2)
+    go.set()
+    first.join(5), second.join(5)
+    checks.save(wrote.extend)
+    assert wrote == [1, 2]
+
+
+def test_checks_that_could_not_be_written_wait_and_the_oldest_go_first(monkeypatch):
+    monkeypatch.setattr(locate_record, "WAITING", 3)
+    checks, wrote = locate_record.WaitingChecks(), []
+
+    def fail(rows):
+        checks.append(4)                     # made during the write
+        raise OSError("locked")
+    for n in (1, 2, 3):
+        checks.append(n)
+    with pytest.raises(OSError):
+        checks.save(fail)
+    checks.save(wrote.extend)
+    assert wrote == [2, 3, 4]

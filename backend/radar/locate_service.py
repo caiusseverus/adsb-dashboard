@@ -7,6 +7,7 @@ import threading
 import config
 from db import stats_db
 
+from .locate_record import WaitingChecks
 from .observation_transport import ObservationReceiver
 from .pulse_place import PlaceBlocks
 
@@ -18,6 +19,7 @@ class LocateService:
 
     def __init__(self, aircraft, *, has_worker: bool):
         self.locator = None
+        self.checks = WaitingChecks()   # kept here, so that what a stopped locator found is still saved
         self.enabled = False
         self._aircraft = aircraft
         self._has_worker = has_worker
@@ -63,7 +65,7 @@ class LocateService:
 
     def _start(self) -> None:
         from .aircraft_locator import AircraftLocator
-        locator = AircraftLocator(self._aircraft, _receiver())
+        locator = AircraftLocator(self._aircraft, _receiver(), self.checks)
         try:
             locator.core.pulses.load(stats_db.pulse_sequences())
         except Exception:

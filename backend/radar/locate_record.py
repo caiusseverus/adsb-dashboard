@@ -9,13 +9,16 @@ from __future__ import annotations
 import hashlib
 import math
 import sqlite3
+import threading
 import time
+from collections import deque
 from itertools import chain
 from pathlib import Path
 
 import numpy as np
 
 RECORD_DAYS = 30
+WAITING = 20_000           # most checks held for the database: about half a day
 COLUMNS = ("ts", "source", "lat", "lon", "altitude_ft", "grade", "reason", "range_radars", "bearing_radars",
            "error_km", "expected_km", "version")
 HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_000, math.inf)}  # ft, lower edge in
@@ -31,6 +34,33 @@ def method_version() -> str:
     here = Path(__file__).parent
     source = b"".join((here / f"{name}.py").read_bytes() for name in METHOD_FILES)
     return hashlib.sha1(source).hexdigest()[:8]
+
+
+class WaitingChecks:
+    """Checks on their way to the database. Any thread may add; they outlast the locator that made them."""
+
+    def __init__(self):
+        self._rows: deque[dict] = deque(maxlen=WAITING)
+        self._lock = threading.Lock()
+        self._saving = threading.Lock()
+
+    def append(self, row: dict) -> None:
+        with self._lock:
+            self._rows.append(row)
+
+    def save(self, write) -> None:
+        """Hand those waiting to write(rows). They wait for the next time if it fails."""
+        with self._saving:  # a write that shutdown gave up on can still be at work
+            with self._lock:
+                rows, self._rows = list(self._rows), deque(maxlen=WAITING)
+            if not rows:
+                return
+            try:
+                write(rows)
+            except BaseException:
+                with self._lock:
+                    self._rows = deque((*rows, *self._rows), maxlen=WAITING)
+                raise
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
