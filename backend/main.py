@@ -108,7 +108,11 @@ logging.basicConfig(
     format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
 )
 log = logging.getLogger(__name__)
-log.setLevel(logging.INFO)  # main module always logs at INFO regardless of DEBUG_LOG
+log.setLevel(logging.DEBUG if config.DEBUG_LOG else logging.INFO)
+if not config.DEBUG_LOG:
+    # The web server's own lines for each request and each page that connects.
+    for _name in ("uvicorn.access", "uvicorn.error"):
+        logging.getLogger(_name).setLevel(logging.WARNING)
 if config.RADAR_CORE_DEBUG_LOG:
     logging.getLogger("radar_core").setLevel(logging.DEBUG)
 
@@ -2412,7 +2416,7 @@ async def _request_timing_middleware(request, call_next):
     wall_start = time.time()
     _http_inflight_requests += 1
     req_id = f"{int(wall_start * 1000)}-{_http_inflight_requests}"
-    log.info("http_start id=%s method=%s path=%s inflight=%d", req_id, request.method, request.url.path, _http_inflight_requests)
+    log.debug("http_start id=%s method=%s path=%s inflight=%d", req_id, request.method, request.url.path, _http_inflight_requests)
     status_code = 500
     error = None
     try:
@@ -2458,7 +2462,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     send_queue: asyncio.Queue = asyncio.Queue(maxsize=2)
     _clients[ws] = send_queue
-    log.info("WebSocket client connected  (total: %d)", len(_clients))
+    log.debug("WebSocket client connected  (total: %d)", len(_clients))
 
     async def _sender() -> None:
         """Drain the per-client send queue; runs independently of _push_updates."""
@@ -2511,7 +2515,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 await sender_task
             except (asyncio.CancelledError, Exception):
                 pass
-        log.info("WebSocket client disconnected (total: %d)", len(_clients))
+        log.debug("WebSocket client disconnected (total: %d)", len(_clients))
 
 
 _HF_DF_FAMILIES = {

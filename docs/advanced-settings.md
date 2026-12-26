@@ -77,7 +77,7 @@ The Status page lists lines that have no effect.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `DEBUG_LOG` | false | Everything in the log. |
+| `DEBUG_LOG` | false | Everything in the log, each page request included. |
 | `DEBUG_TOOLS` | false | Developer pages, open to anyone who can open the dashboard, and detailed radar figures. |
 | `DEBUG_ENRICHMENT` | 0 | Log lookups of aircraft details: 1 for all, 2 for ACAS only. |
 | `LIBDECODE_PATH` | the one supplied | Path of the native decoder. |
