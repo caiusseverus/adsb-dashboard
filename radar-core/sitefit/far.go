@@ -58,10 +58,11 @@ func solveFar(sweeps []Sweep) Fit {
 		point, value := nelderMead(func(p [2]float64) float64 { return loss(sweeps, p[0], p[1], 1) },
 			[3][2]float64{{c.lat, c.lon}, {c.lat + 0.05, c.lon}, {c.lat, c.lon + 0.08}})
 		if value < best.LossS {
-			best = Fit{Lat: point[0], Lon: point[1], Dir: 1, LossS: value}
+			best = Fit{Dir: 1, LossS: value}
+			best.Lat, best.Lon = onGlobe(point[0], point[1])
 		}
 	}
-	best.AtBound = math.Abs(best.Lat-rlat) > halfLat || math.Abs(best.Lon-rlon) > halfLon
+	best.AtBound = math.Abs(best.Lat-rlat) > halfLat || lonApart(best.Lon, rlon) > halfLon
 	return best
 }
 
@@ -76,6 +77,6 @@ func evaluateFar(sweeps []Sweep) Result {
 	r.TimingShare = timingShare(sweeps, r.Fit)
 	rxLat, rxLon := sweeps[0].Receiver()
 	r.Usable = r.Fit.LossS < widenLossS &&
-		halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
+		r.halvesAgree(rxLat, rxLon)
 	return r
 }

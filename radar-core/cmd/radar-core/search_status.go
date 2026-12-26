@@ -61,8 +61,7 @@ func (s *familyShadow) done() {
 func (s *familyShadow) fitted(job familyJob, outcome string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Clearing an IID discards its pending count. A receiver edit while
-	// ASAP is off retires guarded work but leaves the same queue in place.
+	// Clearing an IID discards its pending count.
 	if state := s.iids[job.iid]; state == nil || state.generation != job.generation {
 		return
 	}
@@ -121,7 +120,7 @@ func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 			IID: iid, Bursts: uint32(len(state.bursts)), Settled: s.settled[iid],
 			Pending: uint16(min(s.pending[iid], math.MaxUint16)), DueS: state.nextDue.Sub(now).Seconds(),
 		}
-		if state.nextDue.IsZero() || s.fitASAP {
+		if state.nextDue.IsZero() || s.fitASAP || code.DueS < 0 {
 			code.DueS = 0
 		}
 		code.SpanS = state.spanS(now)
@@ -143,7 +142,7 @@ func (s *familyShadow) statusLocked(now time.Time) *protocol.SearchStatus {
 			code.Periods = slices.Clone(last.periods)
 			code.Outcomes = slices.Clone(last.outcomes)
 		}
-		state.addLongOutcomes(&code)
+		state.addLongOutcomes(&code, now)
 		msg.Codes = append(msg.Codes, code)
 	}
 	slices.SortFunc(msg.Codes, func(a, b protocol.CodeSearch) int { return int(a.IID) - int(b.IID) })

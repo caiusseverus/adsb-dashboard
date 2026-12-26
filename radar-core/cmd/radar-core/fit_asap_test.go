@@ -201,7 +201,7 @@ func TestFitASAPPublicationAndDiscoveryFenceAfterDisable(t *testing.T) {
 	s.iids[7] = &familyIID{generation: 9}
 	s.known[7] = knownRadars{periods: []float64{4}}
 	sendConfig(t, e, "FIT_AS_SOON_AS_ELIGIBLE", true)
-	_, _, _, old := s.snapshotForSearch(7, famRx, false)
+	_, _, _, old := s.snapshotForSearch(7, famRx)
 	report, fp := &protocol.SiteFit{}, &pendingFitFingerprint{message: &protocol.RadarFingerprint{FitLat: new(float64), FitLon: new(float64)}}
 	sent := 0
 	count := func() {
@@ -237,7 +237,7 @@ func TestFitASAPRetiredJobAccounting(t *testing.T) {
 	s.receiverEpoch = 2
 	s.pending[7] = 1
 	s.last[7] = &lastSearch{}
-	job := familyJob{iid: 7, generation: 8, guarded: true, receiverEpoch: 1}
+	job := familyJob{iid: 7, generation: 8, receiverEpoch: 1}
 	s.fitted(job, "superseded fit")
 	if s.pending[7] != 1 {
 		t.Fatal("retired IID consumed new work")

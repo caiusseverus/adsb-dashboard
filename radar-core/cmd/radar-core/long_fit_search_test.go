@@ -99,7 +99,7 @@ func TestALongFitPlacesARadarOnAQuietCode(t *testing.T) {
 	b := newLongBench(t, "1")
 	b.hold(7, quietBursts(1, longLat, longLon, b.base, 7200, 4))
 	now := b.base.Add(2 * time.Hour)
-	if _, _, ok := b.dueInMode(now); ok {
+	if _, ok := b.due(now); ok {
 		t.Fatal("the ordinary search should not want so quiet a code")
 	}
 	if b.step(now) == 0 || len(b.sent) != 1 {
@@ -153,8 +153,15 @@ func TestLongFitsOnOneCodeAreSpacedOut(t *testing.T) {
 		t.Fatalf("%d fits within the interval", len(b.sent))
 	}
 	b.step(now.Add(famLongInterval))
+	if len(b.sent) != 1 {
+		t.Fatalf("%d fits: a second one on the very same bursts", len(b.sent))
+	}
+	// Three more hours of the radar, of which the ring keeps the last two.
+	later := quietBursts(1, longLat, longLon, b.base, 5*3600, 4)
+	b.iids[7].bursts = slices.DeleteFunc(later, func(x famBurst) bool { return x.wall < float64(b.base.Unix())+3*3600 })
+	b.step(b.base.Add(5 * time.Hour))
 	if len(b.sent) != 2 {
-		t.Fatalf("%d fits after it", len(b.sent))
+		t.Fatalf("%d fits once there are new bursts", len(b.sent))
 	}
 }
 
@@ -173,14 +180,14 @@ func TestALongFitDoesNotRepeatARadarTheOrdinaryFitPlaced(t *testing.T) {
 	b := newLongBench(t, "1")
 	b.hold(7, quietBursts(1, longLat, longLon, b.base, 7200, 4))
 	now := b.base.Add(2 * time.Hour)
-	b.publishFit(familyJob{iid: 7}, &protocol.SiteFit{IID: 7, PeriodS: 4.003}, nil)
+	b.publishFit(familyJob{iid: 7}, &protocol.SiteFit{IID: 7, PeriodS: 4.003, Lat: longLat, Lon: longLon + 0.1}, nil)
 	b.sent = nil
 	b.iids[7].long.placed[0].at = now.Add(-time.Hour)
 	b.step(now)
 	if log := b.logged(t); len(b.sent) != 0 || len(log) != 1 || !strings.Contains(log[0].Outcome, "placed already") {
 		t.Fatalf("sent %d, log %+v", len(b.sent), log)
 	}
-	b.iids[7].long = longState{placed: []placedPeriod{{4.003, now.Add(-famLongPlacedFor)}}}
+	b.iids[7].long = longState{placed: []placedRadar{{4.003, longLat, longLon, now.Add(-famLongPlacedFor)}}}
 	b.step(now)
 	if len(b.sent) != 1 {
 		t.Fatal("a placing long ago should not count")

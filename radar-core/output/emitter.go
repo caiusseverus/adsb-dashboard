@@ -312,6 +312,13 @@ func (w *Writer) SetConn(conn net.Conn) {
 	w.cond.Broadcast()
 }
 
+// Connected says whether there is a connection; without one, messages are dropped.
+func (w *Writer) Connected() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.conn != nil && !w.closed
+}
+
 func (w *Writer) Send(msg interface{}) {
 	if msg == nil {
 		return

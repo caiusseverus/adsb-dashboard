@@ -121,3 +121,38 @@ func TestPlacesFoundOverAPoleAreWrittenInOrdinaryCoordinates(t *testing.T) {
 		}
 	}
 }
+
+func TestTheLongFitKeepsToItsBurstLimitWhereTrafficIsUneven(t *testing.T) {
+	const lat, lon, period = 51.2, 11.4, 4.0
+	rng := rand.New(rand.NewSource(1))
+	at := newSite(lat, lon)
+	var bursts []longBurst
+	for stretch := range 40 {
+		each := 4 // aircraft answering every turn, in every other stretch
+		if stretch%2 == 1 {
+			each = 1
+		}
+		for turn := range 40 {
+			if each == 1 && turn >= 6 {
+				break
+			}
+			for range each {
+				pLat, pLon := destination(rxLat, rxLon, rng.Float64()*360, 60+rng.Float64()*240)
+				pos := unit(pLat, pLon)
+				phase := at.turnAt(ellipsoid(pLat, pLon))
+				t := (float64(stretch*40+turn)+phase-math.Floor(phase))*period + chordKM(pos, at.up)/lightKMS
+				bursts = append(bursts, longBurst{aircraft{pos, ellipsoid(pLat, pLon), t}, 1, 0, pLat, pLon})
+			}
+		}
+	}
+	slices.SortFunc(bursts, func(a, b longBurst) int {
+		if a.t < b.t {
+			return -1
+		}
+		return 1
+	})
+	fit, ok := longSolve(bursts, period, rxLat, rxLon, longStarts, nil)
+	if km := DistanceKM(fit.fit.Lat, fit.fit.Lon, lat, lon); len(bursts) <= longMaxBursts || !ok || fit.bursts > longMaxBursts || fit.bursts < longMaxBursts*8/10 || km > 1 {
+		t.Fatalf("%d of %d bursts used, %.1f km away", fit.bursts, len(bursts), km)
+	}
+}

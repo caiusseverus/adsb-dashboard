@@ -59,6 +59,7 @@ test('says where the radar search stands on a code', () => {
   assert.equal(describeSearch(search({ state: 'searching' }), overall, now).text, 'Searching')
   assert.equal(describeSearch(search({ state: 'fitting', pending_fits: 2 }), overall, now).text, 'Fitting · 2 left')
   assert.equal(describeSearch(search(), overall, now).text, 'Waiting · next in 25 min')
+  assert.equal(describeSearch(search({ due_in_s: 0 }), overall, now).text, 'Waiting · for new traffic')
   const settled = describeSearch(search({ settled: true, due_in_s: 9000 }), overall, now)
   assert.equal(settled.text, 'Settled · next in 2 h 30 min')
   assert.match(settled.title, /every 3 h/)

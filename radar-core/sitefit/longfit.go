@@ -36,7 +36,8 @@ const (
 	// Aircraft this close to the radar mostly answer outside its beam.
 	longNearKM = 30.0
 
-	// LongMinBursts is how many bursts a fit needs.
+	// LongMinBursts is how many bursts a fit must be given. It uses fewer: those
+	// in stretches too thin are left out.
 	LongMinBursts = 150
 
 	longFollowS     = 0.06 // a burst this near its predicted time follows the radar
@@ -247,11 +248,17 @@ func longSolve(bursts []longBurst, period, rxLat, rxLon float64, count int, near
 		return longFit{}, false
 	}
 	if used > longMaxBursts {
-		every := (used + longMaxBursts - 1) / longMaxBursts
 		kept := groups[:0:0]
+		share, seen := float64(longMaxBursts)/float64(used), 0
 		used = 0
-		for i := 0; i < len(groups); i += every {
-			kept, used = append(kept, groups[i]), used+len(groups[i])
+		for _, group := range groups {
+			seen += len(group)
+			if float64(used+len(group)) <= share*float64(seen) {
+				kept, used = append(kept, group), used+len(group)
+			}
+		}
+		if len(kept) < longMinGroups {
+			return longFit{}, false
 		}
 		groups = kept
 	}
@@ -287,7 +294,7 @@ func longSolve(bursts []longBurst, period, rxLat, rxLon float64, count int, near
 			out.fit.LossS = value
 		}
 	}
-	out.fit.AtBound = math.Abs(out.fit.Lat-rxLat) > halfLat || math.Abs(out.fit.Lon-rxLon) > halfLon
+	out.fit.AtBound = math.Abs(out.fit.Lat-rxLat) > halfLat || lonApart(out.fit.Lon, rxLon) > halfLon
 	at, follow, found := newSite(out.fit.Lat, out.fit.Lon), 0, make([]float64, len(groups))
 	for i, group := range groups {
 		found[i] = longResiduals(at, group, periods, period, turn, res)

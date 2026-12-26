@@ -74,7 +74,6 @@ func TestPublishedEvidenceFollowsPhaseSelection(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(decoded, m) {
 			t.Fatalf("wire round trip: %v %+v", err, decoded)
 		}
-		job.guarded = true
 		job.receiverEpoch = s.receiverEpoch
 		s.receiverEpoch++
 		s.publishFit(job, m, nil)

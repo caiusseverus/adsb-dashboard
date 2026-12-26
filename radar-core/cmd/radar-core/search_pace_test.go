@@ -46,6 +46,7 @@ func TestSettledCodesAreSearchedLessOftenAndLast(t *testing.T) {
 
 	// A tentative radar appearing on a settled code brings its search back.
 	s.mu.Lock()
+	s.iids[3].lastAttempt = time.Now()
 	s.settleLocked(3, []float64{4.0}, time.Now())
 	s.mu.Unlock()
 	s.setKnown(3, &knownRadars{periods: []float64{4.0}, tentative: 1})

@@ -251,7 +251,7 @@ func newEngine() *engine {
 		siteFamilies.sendStatus = writer.SendSearchStatus
 	}
 	if siteFamilies.fits() {
-		siteFamilies.send = writer.SendSiteFit
+		siteFamilies.send, siteFamilies.connected = writer.SendSiteFit, writer.Connected
 	}
 	return &engine{
 		writer:                writer,

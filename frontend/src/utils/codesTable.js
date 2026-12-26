@@ -137,7 +137,8 @@ export function describeSearch(code, overall, now) {
     case 'fitting':
       return { text: search.pending_fits > 1 ? `Fitting · ${search.pending_fits} left` : 'Fitting', tone: 'good', title }
     default: {
-      const next = `next in ${duration(search.due_in_s)}`
+      // Its time has come, but it holds nothing new to search.
+      const next = search.due_in_s > 0 ? `next in ${duration(search.due_in_s)}` : 'for new traffic'
       return search.settled
         ? { text: `Settled · ${next}`, tone: 'none', title }
         : { text: `Waiting · ${next}`, tone: 'none', title }

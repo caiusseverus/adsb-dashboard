@@ -444,7 +444,8 @@ func solveStarts(sweeps []Sweep, candidates []candidate) Fit {
 		point, value := nelderMead(func(p [2]float64) float64 { return loss(sweeps, p[0], p[1], c.dir) },
 			[3][2]float64{{c.lat, c.lon}, {c.lat + 0.05, c.lon}, {c.lat, c.lon + 0.08}})
 		if value < best.LossS {
-			best = Fit{Lat: point[0], Lon: point[1], Dir: c.dir, LossS: value}
+			best = Fit{Dir: c.dir, LossS: value}
+			best.Lat, best.Lon = onGlobe(point[0], point[1])
 		}
 	}
 	// The refinement is not held inside the search area, so a radar beyond it
@@ -452,7 +453,7 @@ func solveStarts(sweeps []Sweep, candidates []candidate) Fit {
 	// Spangdahlem, inside the outer 0.25 deg of longitude, was refused for being
 	// near the edge on every fit, though each lay within 3 km of it.
 	best.AtBound = math.Abs(best.Lat-sweeps[0].rxLat) > halfLat ||
-		math.Abs(best.Lon-sweeps[0].rxLon) > halfLon
+		lonApart(best.Lon, sweeps[0].rxLon) > halfLon
 	return best
 }
 
@@ -507,7 +508,7 @@ type Result struct {
 	HalvesKM    float64 `json:"halves_km"`
 	TimingShare float64 `json:"timing_share"`
 	// Usable means repeatable, not proven accurate: the two chronological
-	// halves agree, within more for a distant radar than a near one, and the
+	// halves agree with each other and with the whole, within more for a distant radar than a near one, and the
 	// estimate is inside the search area or, with a good loss, not far beyond it.
 	Usable bool `json:"usable"`
 	// Far marks a fit from the far search, which replaced an anticlockwise
@@ -534,7 +535,7 @@ func Evaluate(sweeps []Sweep) (Result, bool) {
 	// Radars turn clockwise (owner decision, 2026-12-10); an anticlockwise fit
 	// is a mirror and never usable.
 	r.Usable = r.Fit.Dir > 0 && withinReach(r.Fit, rxLat, rxLon) &&
-		halvesAgree(r.HalvesKM, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
+		r.halvesAgree(rxLat, rxLon)
 	if FarSearch && r.Fit.Dir < 0 {
 		if far := evaluateFar(sweeps); far.Fit.LossS < r.Fit.LossS {
 			return far, true
@@ -558,10 +559,22 @@ func withinReach(fit Fit, rxLat, rxLon float64) bool {
 	return !fit.AtBound || fit.LossS < widenLossS && beyondEdgeKM(fit.Lat, fit.Lon, rxLat, rxLon) <= beyondKM
 }
 
+// lonApart is how many degrees lie between two longitudes, the short way round.
+func lonApart(a, b float64) float64 { return math.Abs(math.Remainder(a-b, 360)) }
+
 // beyondEdgeKM is how far a position lies outside the search area, km;
 // negative inside it.
 func beyondEdgeKM(lat, lon, rxLat, rxLon float64) float64 {
-	return max((math.Abs(lat-rxLat)-halfLat)*111.2, (math.Abs(lon-rxLon)-halfLon)*111.2*math.Cos(rxLat*math.Pi/180))
+	return max((math.Abs(lat-rxLat)-halfLat)*111.2, (lonApart(lon, rxLon)-halfLon)*111.2*math.Cos(rxLat*math.Pi/180))
+}
+
+// halvesAgree says whether the whole and both halves give one place. Two halves
+// of a code with several radars can agree on one of them and the whole be another.
+func (r Result) halvesAgree(rxLat, rxLon float64) bool {
+	apart := max(r.HalvesKM,
+		DistanceKM(r.Fit.Lat, r.Fit.Lon, r.FirstHalf.Lat, r.FirstHalf.Lon),
+		DistanceKM(r.Fit.Lat, r.Fit.Lon, r.SecondHalf.Lat, r.SecondHalf.Lon))
+	return halvesAgree(apart, r.Fit.LossS, DistanceKM(rxLat, rxLon, r.Fit.Lat, r.Fit.Lon))
 }
 
 // halvesAgree says whether the fits of two halves are close enough for a radar

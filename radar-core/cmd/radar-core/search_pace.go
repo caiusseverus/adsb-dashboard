@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,45 +55,45 @@ func (s *familyShadow) setKnown(iid uint8, known *knownRadars) {
 	}
 	if known == nil {
 		delete(s.known, iid)
-		delete(s.settled, iid)
-		return
+	} else {
+		s.known[iid] = *known
 	}
-	s.known[iid] = *known
-	if known.tentative > 0 && s.settled[iid] {
-		// A new radar to confirm: back to the usual interval.
+	if state := s.iids[iid]; s.settled[iid] && (state == nil || !s.known[iid].explain(state.settledOn)) {
+		// A new radar to confirm, or one it was settled on is gone: back to
+		// the usual interval.
 		delete(s.settled, iid)
-		if state := s.iids[iid]; state != nil {
-			if soon := time.Now().Add(famInterval); state.nextDue.After(soon) {
-				state.nextDue = soon
+		if state != nil {
+			if usual := state.lastAttempt.Add(famInterval); state.nextDue.After(usual) {
+				state.nextDue = usual
 			}
 		}
 	}
 }
 
+// explain says whether the periods a search found are all those of confirmed
+// radars, with none left to confirm.
+func (k knownRadars) explain(found []float64) bool {
+	if k.tentative > 0 || len(k.periods) == 0 || len(found) == 0 {
+		return false
+	}
+	for _, period := range found {
+		if !slices.ContainsFunc(k.periods, func(confirmed float64) bool { return math.Abs(period/confirmed-1) < famSamePeriod }) {
+			return false
+		}
+	}
+	return true
+}
+
 // settle notes whether a search of a code found only its confirmed radars, and
 // if so pushes its next search out. The caller holds s.mu.
 func (s *familyShadow) settleLocked(iid uint8, found []float64, now time.Time) {
-	known, ok := s.known[iid]
-	settled := ok && known.tentative == 0 && len(known.periods) > 0 && len(found) > 0
-	for _, period := range found {
-		if !settled {
-			break
-		}
-		settled = false
-		for _, confirmed := range known.periods {
-			if math.Abs(period/confirmed-1) < famSamePeriod {
-				settled = true
-				break
-			}
-		}
-	}
-	if !settled {
+	if !s.known[iid].explain(found) {
 		delete(s.settled, iid)
 		return
 	}
 	s.settled[iid] = true
 	if state := s.iids[iid]; state != nil {
-		state.nextDue = now.Add(famSettledInterval)
+		state.nextDue, state.settledOn = now.Add(famSettledInterval), slices.Clone(found)
 	}
 }
 

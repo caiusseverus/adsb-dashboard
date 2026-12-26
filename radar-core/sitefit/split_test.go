@@ -114,3 +114,47 @@ func TestSplitByPhaseFindsNothingToSplitInOneRadar(t *testing.T) {
 		t.Fatal("no direction")
 	}
 }
+
+// The share that a split is trusted by is that of the period and phase it ends
+// with: bursts within the window are all among its own.
+func TestASplitsShareIsThatOfItsOwnPhase(t *testing.T) {
+	at := newSite(51.3, 11.7)
+	for seed := range int64(60) {
+		rng := rand.New(rand.NewSource(seed))
+		obs := make([]Obs, 400)
+		for i := range obs {
+			lat, lon := 49+rng.Float64()*4, 8+rng.Float64()*6
+			phase := rng.Float64()
+			if i%10 == 0 {
+				phase = at.turnAt(ellipsoid(lat, lon)) + rng.NormFloat64()*0.009
+			}
+			obs[i] = Obs{uint32(i), (float64(i) + phase) * 4, lat, lon}
+		}
+		split, ok := SplitByPhase(obs, Fit{Lat: 51.3, Lon: 11.7, Dir: 1}, 4)
+		if on := float64(len(split.On)) / float64(len(obs)); !ok || split.Share > on {
+			t.Errorf("seed %d: share %.4f, but only %.4f are its own", seed, split.Share, on)
+		}
+	}
+}
+
+// Two radars taking turns: the halves agree on one, the whole is the other.
+func TestHalvesThatAgreeOnAnotherRadarDoNotVouchForTheFit(t *testing.T) {
+	seen := false
+	for seed := range int64(15) {
+		rng := rand.New(rand.NewSource(seed + 1))
+		var s []Sweep
+		for _, lat := range []float64{51.292, 51.308} {
+			s = append(s, synthetic(rng, lat, 11.7, 1, 16, 0)...)
+			s = append(s, synthetic(rng, 49.2, 8.4, 1, 16, 0)...)
+		}
+		r, _ := Evaluate(s)
+		apart := DistanceKM(r.Fit.Lat, r.Fit.Lon, r.FirstHalf.Lat, r.FirstHalf.Lon)
+		seen = seen || r.HalvesKM < agreeKM && apart > 50
+		if r.Usable && apart > 50 {
+			t.Errorf("seed %d: usable, though its first half lies %.0f km off", seed, apart)
+		}
+	}
+	if !seen {
+		t.Fatal("no such mixture among the seeds")
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	rcconfig "github.com/caiusseverus/adsb-dashboard/radar-core/config"
@@ -29,9 +30,13 @@ const (
 	famLongRadars   = 3                   // looked for on one code
 	// Bursts of one reply are left out: many are another code's, one bit wrong.
 	famLongMinReplies = 2
-	// A period an ordinary fit has placed this lately is not reported again.
+	// A radar an ordinary fit has placed this lately is not reported again: one
+	// of this period, this near. Fits of a distant radar can lie 30 km apart.
 	famLongPlacedFor  = famSettledInterval
 	famLongSamePeriod = 0.003 // relative
+	famLongSameSiteKM = 30.0
+	// Its result is shown on the Codes panel until the next should have come.
+	famLongShownFor = 2 * famLongInterval
 )
 
 type longFitMode uint8
@@ -52,36 +57,38 @@ func parseLongFitMode(v string) longFitMode {
 	return longFitOff
 }
 
-// placedPeriod is a period an ordinary fit placed, and when.
-type placedPeriod struct {
-	period float64
-	at     time.Time
+// placedRadar is a radar an ordinary fit placed, and when.
+type placedRadar struct {
+	period, lat, lon float64
+	at               time.Time
+}
+
+func (p placedRadar) same(period, lat, lon float64) bool {
+	return samePeriod(p.period, period) && sitefit.DistanceKM(p.lat, p.lon, lat, lon) < famLongSameSiteKM
 }
 
 // longState is what the second search knows of one code.
 type longState struct {
 	nextDue  time.Time
-	placed   []placedPeriod // by ordinary fits
-	at       time.Time      // of the last long search
+	placed   []placedRadar // by ordinary fits
+	at       time.Time     // of the last long search
+	inputEnd float64       // the newest burst it took in, receiver µs
 	bursts   int
 	periods  []float64 // it fitted
 	outcomes []string
 }
 
-// notePlaced remembers that an ordinary fit placed a period. The caller holds s.mu.
-func (l *longState) notePlaced(period float64, now time.Time) {
-	for i, p := range l.placed {
-		if samePeriod(p.period, period) {
-			l.placed[i] = placedPeriod{period, now}
-			return
-		}
-	}
-	l.placed = append(l.placed, placedPeriod{period, now})
+// notePlaced remembers that an ordinary fit placed a radar. The caller holds s.mu.
+func (l *longState) notePlaced(period, lat, lon float64, now time.Time) {
+	l.placed = slices.DeleteFunc(l.placed, func(p placedRadar) bool {
+		return p.same(period, lat, lon) || now.Sub(p.at) >= famLongPlacedFor
+	})
+	l.placed = append(l.placed, placedRadar{period, lat, lon, now})
 }
 
-func (l *longState) placedLately(period float64, now time.Time) bool {
+func (l *longState) placedLately(period, lat, lon float64, now time.Time) bool {
 	for _, p := range l.placed {
-		if samePeriod(p.period, period) && now.Sub(p.at) < famLongPlacedFor {
+		if p.same(period, lat, lon) && now.Sub(p.at) < famLongPlacedFor {
 			return true
 		}
 	}
@@ -104,7 +111,8 @@ type longRecord struct {
 	sitefit.LongResult
 }
 
-// longReady says whether a code is quiet and holds enough for a long fit.
+// longReady says whether a code is quiet and holds enough for a long fit, with
+// enough of it new: a steady code renews half of what it holds between two.
 func (st *familyIID) longReady(now time.Time) bool {
 	if len(st.bursts) < sitefit.LongMinBursts || st.spanS(now) < famLongMinSpan.Seconds() {
 		return false
@@ -115,16 +123,19 @@ func (st *familyIID) longReady(now time.Time) bool {
 		at = func(b famBurst) float64 { return b.centroidUS / 1e6 }
 		newest = st.latestS
 	}
-	recent, full := 0, 0
+	recent, full, fresh := 0, 0, 0
 	for _, b := range st.bursts {
 		if at(b) >= newest-famRingAge.Seconds() {
 			recent++
 		}
 		if b.replies >= famLongMinReplies {
 			full++
+			if st.long.at.IsZero() || b.centroidUS > st.long.inputEnd {
+				fresh++
+			}
 		}
 	}
-	return recent < famBusyBursts && full >= sitefit.LongMinBursts
+	return recent < famBusyBursts && full >= sitefit.LongMinBursts && fresh >= sitefit.LongMinBursts/2
 }
 
 // longDue picks the code that has waited longest for a long fit.
@@ -165,7 +176,7 @@ func (s *familyShadow) searchLong(iid uint8, rx [2]float64, now time.Time) {
 		return
 	}
 	input := s.captureSnapshotLocked(iid, rx)
-	scope := familyJob{iid: iid, rx: rx, guarded: true, receiverEpoch: s.receiverEpoch}
+	scope := familyJob{iid: iid, rx: rx, receiverEpoch: s.receiverEpoch}
 	s.mu.Unlock()
 	all, kept, _, generation := input.resolve()
 	scope.generation = generation
@@ -214,6 +225,9 @@ func (s *familyShadow) searchLong(iid uint8, rx [2]float64, now time.Time) {
 	if s.currentLocked(scope) {
 		l := &s.iids[iid].long
 		l.at, l.bursts, l.periods, l.outcomes = now, held, periods, outcomes
+		if len(kept) > 0 {
+			l.inputEnd = kept[len(kept)-1].centroidUS
+		}
 	}
 }
 
@@ -230,7 +244,7 @@ func (s *familyShadow) reportLong(scope familyJob, result sitefit.LongResult, at
 	if !s.currentLocked(scope) {
 		return "superseded fit", false
 	}
-	if s.iids[scope.iid].long.placedLately(result.PeriodS, now) {
+	if s.iids[scope.iid].long.placedLately(result.PeriodS, result.Fit.Lat, result.Fit.Lon, now) {
 		return "usable (long fit), placed already", false
 	}
 	if s.long != longFitOn {
@@ -241,7 +255,7 @@ func (s *familyShadow) reportLong(scope familyJob, result sitefit.LongResult, at
 	}
 	// No evidence block goes with it: the backend then weighs it in the radar's
 	// place as one typical fit.
-	s.send(&protocol.SiteFit{
+	s.sendFitLocked(scope, &protocol.SiteFit{
 		Clock: s.clock, MsgType: protocol.MsgSiteFit, IID: scope.iid, PeriodS: result.PeriodS,
 		Lat: result.Fit.Lat, Lon: result.Fit.Lon, Bursts: uint32(result.Bursts), At: float64(at.UnixMilli()) / 1e3,
 		LossS: result.Fit.LossS, HalvesKM: result.HalvesKM(), Model: sitefit.ModelVersion,
@@ -249,30 +263,23 @@ func (s *familyShadow) reportLong(scope familyJob, result sitefit.LongResult, at
 	return "usable (long fit)", true
 }
 
-// addLongOutcomes puts the last long search in a code's status: in place of what
-// the ordinary search made of the same period, unless it was usable there.
-func (st *familyIID) addLongOutcomes(code *protocol.CodeSearch) {
-	if len(st.long.periods) == 0 {
+// addLongOutcomes adds what a recent long search found to a code's status, as
+// rows of their own; a period the ordinary search has a usable fit of is left out.
+func (st *familyIID) addLongOutcomes(code *protocol.CodeSearch, now time.Time) {
+	if len(st.long.periods) == 0 || now.Sub(st.long.at) >= famLongShownFor {
 		return
 	}
 	if code.LastAt == 0 {
 		code.LastAt, code.LastBursts = float64(st.long.at.UnixMilli())/1e3, uint32(st.long.bursts)
 	}
+	ordinary := len(code.Periods)
 	for i, period := range st.long.periods {
-		row := -1
-		for j, other := range code.Periods {
-			if samePeriod(period, other) {
-				row = j
-				if code.Outcomes[j] == "usable" {
-					break
-				}
-			}
+		known := false
+		for j := range ordinary {
+			known = known || code.Outcomes[j] == "usable" && samePeriod(period, code.Periods[j])
 		}
-		switch {
-		case row < 0:
+		if !known {
 			code.Periods, code.Outcomes = append(code.Periods, period), append(code.Outcomes, st.long.outcomes[i])
-		case code.Outcomes[row] != "usable":
-			code.Outcomes[row] = st.long.outcomes[i]
 		}
 	}
 }
