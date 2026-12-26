@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
 import page_queries
-from . import pulse_pattern
+from . import pulse_pattern, pulse_waits
 from .codes import summarise_codes
 from .tracks import Pin
 
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .activity import CodeActivity
     from .search_status import SearchStatus
     from .code_models import CodeModels
+    from .locate_service import LocateService
     from .tracks import RadarTracks
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/api/radar", tags=["radar"])
 _state: Optional["CodeModels"] = None  # each code's stored row (a copy of its radar's pin)
 _tracks: Optional["RadarTracks"] = None
 _radar_timing: Optional["RadarTiming"] = None  # each radar's own sync history, misses and frames
+_locate_service: Optional["LocateService"] = None  # its locator learns the pulses
 _code_activity: Optional["CodeActivity"] = None
 _search_status: Optional["SearchStatus"] = None
 _on_pins_changed: Optional[Callable[[], None]] = None  # refreshes each code's copy of its radar's pin
@@ -150,12 +152,29 @@ async def get_track_timing(
 
 def _pulse_pattern(track_id: int) -> dict:
     from db import stats_db
-    return pulse_pattern.describe(stats_db.pulse_sequences(), track_id)
+    pattern = pulse_pattern.describe(stats_db.pulse_sequences(), track_id)
+    return {**pattern, "waits": _pulse_waits(track_id) if pattern["state"] == "none" else None}
+
+
+def _pulse_waits(track_id: int) -> dict | None:
+    """How a radar without a repeating pattern spaces its pulses. None while aircraft are not being located: only then
+    are pulses timed. state: few (heard too few lately), looking (it may repeat yet) or none (it does not)."""
+    locator = _locate_service.locator if _locate_service is not None else None
+    if locator is None:
+        return None
+    train = locator.core.pulses.train(track_id)
+    if train is not None and train.cycle_us is not None:
+        return {"state": "looking"}         # one is being learnt
+    waits = pulse_waits.describe(train.latest()) if train is not None else None
+    if waits is None:
+        return {"state": "few"}
+    return {"state": "none" if train.none_found else "looking", **waits}
 
 
 @router.get("/tracks/{track_id}/pulses")
 async def get_track_pulses(track_id: int):
-    """One radar's pulse pattern as last saved (every ten minutes), and the radars that share it."""
+    """One radar's pulse pattern as last saved (every ten minutes), and the radars that share it. For a radar without
+    one, waits: how its pulses of the last ten minutes are spaced (pulse_waits.py)."""
     if _tracks is None or _tracks.detail(track_id) is None:
         raise HTTPException(404, "no such radar")
     return await page_queries.run(_pulse_pattern, track_id)
