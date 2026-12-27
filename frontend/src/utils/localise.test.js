@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
-  formatShare, headingDeg, lastCompared, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
+  countGrades, describeMeasured, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  formatShare, headingDeg, labelSides, lastCompared, measuredAge, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
 } from './localise.js'
 
 const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: error == null ? null : { error_km: error } })
@@ -10,9 +10,9 @@ const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: e
 test('placed aircraft come first, best first, then the most heard', () => {
   const rows = [row('C', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2)]
   assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'A', 'B', 'D', 'C'])
-  assert.deepEqual(countGrades(rows), { placed: 3, carried: 0, good: 2, trying: 2 })
+  assert.deepEqual(countGrades(rows), { located: 3, projected: 0, unplaced: 2 })
   rows[2].place.basis = 'carried'
-  assert.equal(countGrades(rows).carried, 1)
+  assert.deepEqual(countGrades(rows), { located: 2, projected: 1, unplaced: 2 })
 })
 
 test('states say what to do', () => {
@@ -39,11 +39,31 @@ test('a place says what it rests on', () => {
   const on = place => describeSources({ range_radars: 1, bearing_radars: 2, place })
   assert.equal(on({ basis: 'measured' }), 'range from 1, bearing from 2')
   assert.equal(on({ basis: 'followed' }), 'range from 1, bearing from 2, previous track')
-  assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'projected for 41 s')
+  assert.equal(on({ basis: 'carried', carried_s: 41.2 }), 'from its last course')
   assert.equal(on({ basis: 'clusters' }), 'reply timing, 2 radars')
   const combined = { place: { basis: 'combined' }, range_radars: 1, bearing_radars: 7, reply_radars: 5 }
   assert.equal(describeSources({ ...combined, tracked: true }), 'range from 1, bearing from 2, reply timing from 5, previous track')
   assert.equal(describeSources({ ...combined, range_radars: 0, bearing_radars: 5 }), 'reply timing from 5')
+})
+
+test('the age is that of the last measurement', () => {
+  const measured = { ts: 100, basis: 'measured', carried_s: null }, carried = { ts: 100, basis: 'carried', carried_s: 40 }
+  assert.deepEqual([measuredAge(measured, 110), measuredAge(carried, 110), measuredAge(measured, 99)], [10, 50, 0])
+  assert.equal(describeMeasured(measured, 110), '10 s ago')
+  assert.equal(describeMeasured(carried, 110), 'Projected for 50 s')
+})
+
+test('labels do not cover each other or a marker', () => {
+  const at = (x, y) => ({ x, y, width: 100 })
+  assert.deepEqual(labelSides([at(0, 0)]), ['right'])
+  assert.deepEqual(labelSides([at(250, 50), at(250, 150)], { x: 300, y: 200 }), ['left', 'left'])
+  assert.deepEqual(labelSides([at(20, 50)], { x: 60, y: 100 }), ['right'])
+  assert.deepEqual(labelSides([at(0, 0), at(50, 0)]), ['left', 'right'])
+  assert.deepEqual(labelSides([at(0, 0), at(0, 0), at(0, 0), at(0, 0), at(0, 0)]), ['right', 'left', 'top', 'bottom', null])
+})
+
+test('only none is 0% and only all is 100%', () => {
+  assert.deepEqual([0, 0.002, 0.5, 0.998, 1, null].map(formatShare), ['0%', '<1%', '50%', '>99%', '100%', '—'])
 })
 
 test('a trail is split where it is carried on, without gaps', () => {
@@ -80,6 +100,7 @@ test('squares are coloured only with enough checks, brighter for better', () => 
   assert.equal(formatShare(shareOf(figures(0, 0, null))), '—')
   assert.equal(describeFigures(figures(20, 15, 0.25)), '15 of 20 located, median error 250 m, 90% within 1.1 nm')
   assert.equal(describeFigures(figures(20, 15, 0.25, 12)), '15 of 20 located, 12 compared, median error 250 m, 90% within 1.1 nm')
+  assert.match(describeFigures({ ...figures(20, 15, 0.25), within_expected: 12 }), /90% within 1.1 nm, 80% within their estimated error$/)
   assert.equal(describeFigures(figures(3, 0, null)), '0 of 3 located')
 })
 

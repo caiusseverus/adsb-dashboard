@@ -108,8 +108,13 @@
   white-space: nowrap;
 }
 
+.list thead th:nth-child(2) {
+  width: 36%;
+}
+
 .list small {
   display: block;
+  white-space: normal;
   color: var(--text-muted);
   font-size: 0.78rem;
 }
@@ -133,8 +138,7 @@
 }
 
 .good,
-.rough,
-.unplaced {
+.rough {
   white-space: nowrap;
 }
 
@@ -161,13 +165,23 @@
   color: var(--warn);
 }
 
-.unplaced {
-  color: var(--text-muted);
+.list .group {
+  padding-block: 0.6rem;
 }
 
-.list .group {
-  padding-top: 1.25rem;
+.list .group button {
   color: var(--text-muted);
+  font-weight: 400;
+}
+
+.list .group button::before {
+  content: '▸';
+  display: inline-block;
+  width: 1.1rem;
+}
+
+.list .group button[aria-expanded='true']::before {
+  content: '▾';
 }
 
 .list .empty {
@@ -189,6 +203,41 @@
   background: #0d131a;
 }
 
+.mapBox {
+  scroll-margin-top: 0.5rem;
+}
+
+.controls,
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1.1rem;
+}
+
+.controls {
+  margin-bottom: 0.5rem;
+}
+
+.controls button {
+  margin-left: auto;
+}
+
+.legend {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  list-style: none;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.mapLabel,
 .radarLabel {
   padding: 0 0.25rem;
   border: 0;
@@ -199,6 +248,7 @@
   font-size: 0.75rem;
 }
 
+.mapLabel::before,
 .radarLabel::before {
   display: none;
 }
@@ -316,9 +366,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Map, list, details: opening one must not push the list away. */
+  /* Map, details, list: the details of an aircraft picked on the map must not end up below a long list. */
   .side { display: contents; }
-  .side > :first-child { order: -1; }
+  .side > * { order: -1; }
+  .detail { margin-top: 0; }
 
   .list {
     max-height: none;
@@ -337,5 +388,6 @@
 /* A phone has no room for the altitude, which the details give. */
 @media (max-width: 600px) {
   .list th, .list td { padding-inline: 0.35rem; }
-  .list tr > :nth-child(5) { display: none; }
+  .list .altitude { display: none; }
+  .list td:nth-child(n + 3) { white-space: normal; }
 }

@@ -73,7 +73,8 @@ function Figures({ caption, first, rows, extra, total }) {
     <table className={styles.figures}>
       <caption>{caption}</caption>
       <thead><tr>
-        <th scope="col">{first}</th><th scope="col">Checks</th><th scope="col">Located</th><th scope="col">Median error</th>
+        <th scope="col">{first}</th><th scope="col">{total ? 'Located' : 'Checks'}</th>
+        <th scope="col">{total ? 'Share of checks' : 'Located'}</th><th scope="col">Median error</th>
         <th scope="col">90% within</th><th scope="col">Within estimate</th>{extra && <th scope="col">{extra.label}</th>}
       </tr></thead>
       <tbody>

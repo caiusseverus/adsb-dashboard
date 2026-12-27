@@ -68,9 +68,17 @@ export function formatAge(seconds) {
 
 export const BASES = { measured: 'Measured', followed: 'Measured with track', carried: 'Projected', clusters: 'Reply timing', combined: 'Combined' }
 
+// Seconds since the aircraft was last measured. A place carried on is newer than the measurement it started from.
+export const measuredAge = (place, now) => Math.max(0, now - place.ts + (place.basis === 'carried' ? place.carried_s : 0))
+
+export function describeMeasured(place, now) {
+  const age = formatAge(measuredAge(place, now))
+  return place.basis === 'carried' ? `Projected for ${age}` : `${age} ago`
+}
+
 // What the place of a row rests on.
 export function describeSources(row) {
-  if (row.place?.basis === 'carried') return `projected for ${formatAge(row.place.carried_s)}`
+  if (row.place?.basis === 'carried') return 'from its last course'
   if (row.place?.basis === 'clusters') return `reply timing, ${row.bearing_radars} radars`
   const parts = []
   if (row.range_radars) parts.push(`range from ${row.range_radars}`)
@@ -123,7 +131,12 @@ export const MEASURES = {
 }
 
 export const shareOf = figures => figures.tried ? figures.placed / figures.tried : null
-export const formatShare = share => share == null ? '—' : `${Math.round(share * 100)}%`
+// Only none is 0% and only all is 100%.
+export function formatShare(share) {
+  if (share == null) return '—'
+  if (share > 0 && share < 0.01) return '<1%'
+  return share > 0.99 && share < 1 ? '>99%' : `${Math.round(share * 100)}%`
+}
 
 // The colour of a square, or null when it has too few checks for one.
 export function stepColor(measure, figures) {
@@ -139,6 +152,7 @@ export function describeFigures(figures) {
   if (figures.compared) {
     if (figures.compared !== figures.placed) parts.push(`${figures.compared.toLocaleString()} compared`)
     parts.push(`median error ${formatKnown(figures.median_km)}`, `90% within ${formatKnown(figures.p90_km)}`)
+    if (figures.within_expected != null) parts.push(`${formatShare(figures.within_expected / figures.compared)} within their estimated error`)
   }
   return parts.join(', ')
 }
@@ -151,9 +165,39 @@ export function sortAircraft(rows) {
     || a.icao.localeCompare(b.icao))
 }
 
+export const isPlaced = row => row.grade in RANK
+
+// Those only carried on count apart: nothing has measured them lately.
 export function countGrades(rows) {
-  const placed = rows.filter(row => row.grade in RANK).length
-  return { placed, carried: rows.filter(row => row.grade in RANK && row.place.basis === 'carried').length, good: rows.filter(row => row.grade === 'good').length, trying: rows.length - placed }
+  const placed = rows.filter(isPlaced)
+  const projected = placed.filter(row => row.place.basis === 'carried').length
+  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length }
+}
+
+const SIDES = ['right', 'left', 'top', 'bottom']
+
+// The side of its marker each label goes on so that none covers another, or null where there is no room.
+// marks: { x, y, width } in pixels, the most important first. size: { x, y } of the map, if labels should stay on it where they can.
+export function labelSides(marks, size = null, height = 20, gap = 12) {
+  const taken = marks.map(({ x, y }) => [x - 7, y - 7, x + 7, y + 7])
+  return marks.map(({ x, y, width }, i) => {
+    const boxes = {
+      right: [x + gap, y - height / 2, x + gap + width, y + height / 2],
+      left: [x - gap - width, y - height / 2, x - gap, y + height / 2],
+      top: [x - width / 2, y - gap - height, x + width / 2, y - gap],
+      bottom: [x - width / 2, y + gap, x + width / 2, y + gap + height],
+    }
+    const free = SIDES.filter(name => {
+      const [west, north, east, south] = boxes[name]
+      return taken.every(([w, n, e, s], j) => j === i || east <= w || west >= e || south <= n || north >= s)
+    })
+    const side = free.find(name => {
+      const [west, north, east, south] = boxes[name]
+      return !size || west >= 0 && north >= 0 && east <= size.x && south <= size.y
+    }) ?? free[0]
+    if (side) taken.push(boxes[side])
+    return side ?? null
+  })
 }
 
 // The expected-error ellipse as a closed line. major_deg is clockwise from north.

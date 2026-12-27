@@ -1,5 +1,5 @@
 // Aircraft that send no ADS-B position, with or without MLAT, placed from their replies to radars. The answers stay on this page.
-import { forwardRef, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { closeMap } from '../utils/closeMap'
@@ -11,9 +11,8 @@ import { codeName } from '../utils/codeName'
 import { fmtClock } from '../utils/format'
 import { radarLabel } from '../utils/radarList'
 import {
-  GRADES, countGrades, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy, errorEllipse,
-  formatAge, formatError, formatKnown,
-  headingDeg, lastCompared, radarEvidence, sortAircraft, speedKt, splitTrail,
+  GRADES, countGrades, describeMeasured, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy,
+  errorEllipse, formatAge, formatError, formatKnown, headingDeg, isPlaced, labelSides, lastCompared, measuredAge, radarEvidence, sortAircraft, speedKt, splitTrail,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
@@ -39,13 +38,13 @@ function markerIcon(place, grade, selected, old) {
   const turn = speedKt(place) > 40 ? headingDeg(place) : null
   const shape = turn == null
     ? '<circle r="5"/>'
-    : `<path transform="rotate(${Math.round(turn)})" d="M0,-9 L6,7 L0,3.5 L-6,7 Z"/>`
+    : `<path transform="rotate(${Math.round(turn)})" d="${ARROW}"/>`
   return L.divIcon({
     className: '', iconSize: [28, 28], iconAnchor: [14, 14],
     html: `<svg viewBox="-14 -14 28 28" width="28" height="28" opacity="${old ? 0.45 : 1}">
       ${selected ? '<circle r="12.5" fill="none" stroke="#e6edf3" stroke-width="1.5"/>' : ''}
       <g fill="${grade === 'good' ? color : '#0d131a'}" stroke="${grade === 'good' ? '#0b0c10' : color}"
-        stroke-width="${grade === 'good' ? 1 : 2}" ${place.basis === 'carried' ? 'stroke-dasharray="3 2.5"' : ''} stroke-linejoin="round">${shape}</g></svg>`,
+        stroke-width="${grade === 'good' ? 1 : 2}" ${place.basis === 'carried' ? 'stroke-dasharray="5 1.8"' : ''} stroke-linejoin="round">${shape}</g></svg>`,
   })
 }
 
@@ -57,12 +56,38 @@ const KNOWN_ICON = L.divIcon({
 })
 
 const name = row => row.callsign || row.icao
+const altitude = row => row.altitude_ft != null ? `${row.altitude_ft.toLocaleString()} ft` : null
+const LABEL_PX = 6.6  // about the width of a letter on the map
+const ARROW = 'M0,-9 L6,7 L0,3.5 L-6,7 Z'
+
+function Legend() {
+  const arrow = (color, open, dashed) => <path d={ARROW} transform="rotate(45)" fill={open ? '#0d131a' : color} stroke={color}
+    strokeWidth={open ? 2 : 0} strokeDasharray={dashed ? '5 1.8' : undefined} />
+  const entries = [
+    ['Good', arrow(COLOR.good)],
+    ['Rough', arrow(COLOR.rough, true)],
+    ['Projected', arrow(COLOR.rough, true, true)],
+    ['ADS-B or MLAT position', <rect x="-4.5" y="-4.5" width="9" height="9" fill="#0d131a" stroke={COLOR.known} strokeWidth="2" />],
+  ]
+  return <ul className={styles.legend} aria-label="Map symbols">
+    {entries.map(([label, shape]) => <li key={label}>
+      <svg viewBox="-12 -12 24 24" width="20" height="20" aria-hidden="true">{shape}</svg>{label}
+    </li>)}
+  </ul>
+}
 
 function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, now }) {
   const container = useRef(null)
   const layers = useRef(null)
   const markers = useRef(new Map())   // kept between reads, so an open label stays open
   const framed = useRef(false)
+  const [names, setNames] = useUrlState('names', 'on', ['on', 'off'])
+  const [trails, setTrails] = useUrlState('trails', 'on', ['on', 'off'])
+  const [radars, setRadars] = useUrlState('radars', 'off', ['on', 'off'])
+  const [follow, setFollow] = useState(false)
+  const [moved, setMoved] = useState(0)  // labels are placed anew when the map has moved
+  const place = rows.find(row => row.icao === selected)?.place
+  const following = follow && !!place
 
   useEffect(() => {
     const map = L.map(container.current, { center: [receiver.lat, receiver.lon], zoom: 7 })
@@ -70,6 +95,9 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     L.circleMarker([receiver.lat, receiver.lon], { radius: 5, color: '#388bfd', weight: 2, fillOpacity: 0.3 })
       .bindTooltip('Receiver').addTo(map)
     layers.current = { map, evidence: L.layerGroup().addTo(map), aircraft: L.layerGroup().addTo(map) }
+    map.on('moveend', () => setMoved(count => count + 1))
+    map.on('dragstart', () => setFollow(false))
+    map.on('keydown', event => { if (event.originalEvent.key.startsWith('Arrow')) setFollow(false) })
     const placed = markers.current
     const resize = new ResizeObserver(() => map.invalidateSize())
     resize.observe(container.current)
@@ -85,12 +113,19 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     const { map, aircraft } = layers.current
     aircraft.clearLayers()
     const gone = new Set(markers.current.keys())
-    const mark = (key, at, icon, label, options, onClick) => {
+    const mark = (key, at, icon, label, side, options, onClick) => {
       gone.delete(key)
       let marker = markers.current.get(key)
       if (!marker) {
-        marker = L.marker(at, { icon, ...options }).bindTooltip('', { direction: 'right', offset: [10, 0] }).addTo(map)
+        marker = L.marker(at, { icon, ...options }).addTo(map)
         markers.current.set(key, marker)
+      }
+      // side: where the label stays, or null for one that shows only under the pointer.
+      if (marker.side !== side) {
+        const direction = side ?? 'right'
+        const offset = { right: [10, 0], left: [-10, 0], top: [0, -10], bottom: [0, 10] }[direction]
+        marker.unbindTooltip().bindTooltip('', { direction, offset, permanent: !!side, className: side ? styles.mapLabel : '' })
+        marker.side = side
       }
       marker.setLatLng(at).setZIndexOffset(options.zIndexOffset)
       if (marker.options.icon.options.html !== icon.options.html) marker.setIcon(icon)
@@ -98,54 +133,63 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
       if (onClick) marker.on('click', onClick)
     }
     const placed = rows.filter(row => row.place)
-    for (const row of placed) {
+    // A place shown after the aircraft was lost says how old it is.
+    const labels = placed.map(row => [name(row), altitude(row), !isPlaced(row) && `${formatAge(measuredAge(row.place, now))} ago`].filter(Boolean).join(', '))
+    const order = placed.map((_, i) => i).sort((a, b) => (placed[b].icao === selected) - (placed[a].icao === selected))
+    const sides = new Map()
+    if (names === 'on') {
+      labelSides(order.map(i => {
+        const { x, y } = map.latLngToContainerPoint([placed[i].place.lat, placed[i].place.lon])
+        return { x, y, width: labels[i].length * LABEL_PX + 12 }
+      }), map.getSize()).forEach((side, k) => sides.set(order[k], side))
+    }
+    placed.forEach((row, i) => {
       const { place } = row
       const chosen = row.icao === selected
       const at = [place.lat, place.lon]
-      for (const { carried, points } of splitTrail(row.trail)) {
+      for (const { carried, points } of trails === 'on' ? splitTrail(row.trail) : []) {
         L.polyline(points.map(p => [p.lat, p.lon]), {
           color: COLOR[place.grade], weight: chosen ? 2 : 1, opacity: (chosen ? 0.9 : 0.4) * (carried ? 0.6 : 1),
           dashArray: carried ? '3 5' : null, interactive: false,
         }).addTo(aircraft)
       }
-      L.polygon(errorEllipse(place), {
+      if (chosen) L.polygon(errorEllipse(place), {
         dashArray: place.basis === 'carried' ? '3 5' : null,
-        color: COLOR[place.grade], weight: 1, opacity: chosen ? 0.9 : 0.35, fillOpacity: chosen ? 0.12 : 0.04, interactive: false,
+        color: COLOR[place.grade], weight: 1, opacity: 0.9, fillOpacity: 0.12, interactive: false,
       }).addTo(aircraft)
       const compared = chosen ? lastCompared(row) : null
       if (compared) {
         const { known } = compared
         const track = row.trail.filter(p => p.known).map(p => [p.known.lat, p.known.lon])
-        if (track.length > 1) {
+        if (track.length > 1 && trails === 'on') {
           L.polyline(track, { color: COLOR.known, weight: 1, opacity: 0.6, interactive: false }).addTo(aircraft)
         }
         L.polyline([[compared.lat, compared.lon], [known.lat, known.lon]], {
           color: COLOR.known, weight: 1.5, dashArray: '2 4', interactive: false,
         }).addTo(aircraft)
         mark('known', [known.lat, known.lon], KNOWN_ICON,
-          `${describeSource(known)} position, ${formatKnown(known.off_km)} from estimate`,
+          `${describeSource(known)} position, ${formatKnown(known.off_km)} from estimate`, null,
           { zIndexOffset: 400, keyboard: false, alt: '' })
       }
       const label = document.createElement('span')
-      label.textContent = `${name(row)}, ±${formatError(place.error_km)}`
-      mark(row.icao, at, markerIcon(place, place.grade, chosen, now - place.ts > 30), label,
+      label.textContent = labels[i]
+      mark(row.icao, at, markerIcon(place, place.grade, chosen, now - place.ts > 30), label, sides.get(i) ?? null,
         { alt: name(row), zIndexOffset: chosen ? 500 : 0 }, () => onSelect(row.icao))
-    }
+    })
     for (const key of gone) {
       markers.current.get(key).remove()
       markers.current.delete(key)
     }
     if (!framed.current && placed.length) {
       framed.current = true
-      map.fitBounds(L.latLngBounds([[receiver.lat, receiver.lon], ...placed.map(r => [r.place.lat, r.place.lon])]),
-        { padding: [40, 40], maxZoom: 9, animate: false })
+      fit(map, receiver, placed)
     }
-  }, [rows, selected, receiver, onSelect, now])
+  }, [rows, selected, receiver, onSelect, now, names, trails, moved])
 
   useEffect(() => {
     const { evidence } = layers.current
     evidence.clearLayers()
-    if (!detail) return
+    if (!detail || radars === 'off') return
     for (const item of detail.evidence) {
       if (!item.line) continue
       const agrees = item.agrees !== false
@@ -160,10 +204,9 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
       L.circleMarker([radar.lat, radar.lon], { radius: 4, color: '#e6edf3', weight: 1.5, fillColor: '#0d131a', fillOpacity: 1 })
         .bindTooltip(label, { permanent: true, direction: 'top', className: styles.radarLabel }).addTo(evidence)
     }
-  }, [detail, radarName])
+  }, [detail, radarName, radars])
 
   // Bring a newly chosen aircraft into view, once.
-  const place = rows.find(row => row.icao === selected)?.place
   const target = useRef(null)
   target.current = place
   useEffect(() => {
@@ -173,7 +216,33 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     }
   }, [selected])
 
-  return <div ref={container} className={styles.map} role="region" aria-label="Map of located aircraft" />
+  useEffect(() => { if (!selected) setFollow(false) }, [selected])
+  useEffect(() => {
+    if (following) layers.current.map.panTo([place.lat, place.lon])
+  }, [following, place?.lat, place?.lon])
+
+  const choice = (label, value, set) =>
+    <label><input type="checkbox" checked={value === 'on'} onChange={e => set(e.target.checked ? 'on' : 'off')} /> {label}</label>
+  const fitAll = () => {
+    setFollow(false)
+    fit(layers.current.map, receiver, rows.filter(row => row.place))
+  }
+  return <>
+    <div className={styles.controls} role="group" aria-label="Map options">
+      {choice('Names', names, setNames)}
+      {choice('Trails', trails, setTrails)}
+      {selected && choice('Show radars used', radars, setRadars)}
+      {place && <label><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)} /> Follow</label>}
+      <button type="button" onClick={fitAll}>Fit all</button>
+    </div>
+    <div ref={container} className={styles.map} role="region" aria-label="Map of located aircraft" />
+    <Legend />
+  </>
+}
+
+function fit(map, receiver, placed) {
+  map.fitBounds(L.latLngBounds([[receiver.lat, receiver.lon], ...placed.map(r => [r.place.lat, r.place.lon])]),
+    { padding: [40, 40], maxZoom: 9, animate: false })
 }
 
 function MeasuredErrors({ label, check, children }) {
@@ -196,13 +265,13 @@ function MeasuredErrors({ label, check, children }) {
   )
 }
 
-const Detail = forwardRef(function Detail({ row, detail, failed, radarName, onOpen, onClose, now }, ref) {
+function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
   const { place } = row
-  const current = row.grade in { good: 1, rough: 1 }
+  const current = isPlaced(row)
   const compared = lastCompared(row)
   const evidence = detail ? radarEvidence(detail, radarName) : []
   return (
-    <section ref={ref} className={styles.detail} aria-label={`Details for ${name(row)}`}>
+    <section className={styles.detail} aria-label={`Details for ${name(row)}`}>
       <header>
         <h2>{name(row)}</h2>
         <button type="button" onClick={() => onOpen(row.icao)}>Aircraft details</button>
@@ -214,13 +283,14 @@ const Detail = forwardRef(function Detail({ row, detail, failed, radarName, onOp
         <div><dt>ADS-B status</dt><dd>{describeWhy(row.why)}</dd></div>
         <div>
           <dt>Position</dt>
-          <dd>{place ? `${place.lat.toFixed(3)}, ${place.lon.toFixed(3)}, ${formatAge(now - place.ts)} ago` : '—'}</dd>
+          <dd>{place ? `${place.lat.toFixed(3)}, ${place.lon.toFixed(3)}` : '—'}</dd>
         </div>
+        <div><dt>Last measured</dt><dd>{place ? describeMeasured(place, now) : '—'}</dd></div>
         <div><dt>Estimated error</dt><dd>{place ? formatError(place.error_km) : '—'}</dd></div>
         <div>
-          <dt>Measured error</dt>
+          <dt>{row.why === 'check' ? 'Error against ADS-B' : 'Difference from MLAT'}</dt>
           <dd>{compared
-            ? `${formatKnown(compared.known.off_km)} from ${describeSource(compared.known)}, ${formatAge(now - compared.ts)} ago`
+            ? `${formatKnown(compared.known.off_km)}, ${formatAge(now - compared.ts)} ago`
             : place && row.why === 'mlat' ? 'Waiting for MLAT' : '—'}</dd>
         </div>
         <div>
@@ -232,7 +302,7 @@ const Detail = forwardRef(function Detail({ row, detail, failed, radarName, onOp
         <div><dt>Motion</dt><dd>{place ? `${Math.round(speedKt(place))} kt towards ${Math.round(headingDeg(place))}°` : '—'}</dd></div>
       </dl>
       {current && place.basis === 'carried' && <p className={styles.reason}>
-        Projected from its last course for {formatAge(place.carried_s)}.
+        Projected from its last course. Nothing has measured it for {formatAge(measuredAge(place, now))}.
       </p>}
       {current && place.basis === 'clusters' && <p className={styles.reason}>
         Located by when it answers as each radar’s beam passes. Usually 1 to 3 nm off; about one in fifty is far off.
@@ -269,28 +339,41 @@ const Detail = forwardRef(function Detail({ row, detail, failed, radarName, onOp
       </table>
     </section>
   )
-})
+}
 
-function Row({ row, selected, onSelect }) {
-  const placed = row.grade === 'good' || row.grade === 'rough'
-  const compared = placed ? lastCompared(row) : null
-  const about = [row.type_code, row.military && 'military',
-    row.why === 'check' ? `checked ${formatAge(row.solved_s)} ago` : row.heard_s > 15 && `heard ${formatAge(row.heard_s)} ago`]
+function Row({ row, selected, onSelect, now }) {
+  const compared = isPlaced(row) ? lastCompared(row) : null
+  const about = [row.type_code, row.military && 'military', row.heard_s > 15 && row.why !== 'check' && `heard ${formatAge(row.heard_s)} ago`]
   return (
     <tr className={selected ? styles.selected : undefined}>
       <th scope="row">
         <button type="button" aria-pressed={selected} onClick={() => onSelect(selected ? null : row.icao)}>{name(row)}</button>
         <small>{about.filter(Boolean).join(', ')}</small>
       </th>
-      <td>
-        <span className={placed ? styles[row.grade] : styles.unplaced}>{GRADES[row.grade].label}</span>
-        <small>{placed ? describeSources(row) : describeReason(row.reason)}</small>
-      </td>
-      <td>{placed ? formatError(row.place.error_km) : '—'}</td>
-      <td>{compared ? <>{formatKnown(compared.known.off_km)}<small>from {describeSource(compared.known)}</small></> : '—'}</td>
-      <td>{row.altitude_ft != null ? `${row.altitude_ft.toLocaleString()} ft` : '—'}</td>
+      {isPlaced(row) ? <>
+        <td>
+          <span className={styles[row.grade]}>{formatError(row.place.error_km)}</span>
+          <small>{GRADES[row.grade].label}, {describeSources(row)}</small>
+        </td>
+        <td>{describeMeasured(row.place, now)}</td>
+        <td>{compared ? <>{formatKnown(compared.known.off_km)}
+          <small>from {describeSource(compared.known)}, {formatAge(now - compared.ts)} ago</small></> : '—'}</td>
+      </> : <td colSpan={3}>{describeReason(row.reason)}</td>}
+      <td className={styles.altitude}>{altitude(row) ?? '—'}</td>
     </tr>
   )
+}
+
+// Rows behind one line that says how many there are.
+function Group({ label, rows, selected, onSelect, now }) {
+  const [open, setOpen] = useState(false)
+  if (!rows.length) return null
+  return <tbody>
+    <tr><th scope="rowgroup" colSpan={5} className={styles.group}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>{label}</button>
+    </th></tr>
+    {open && rows.map(r => <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={onSelect} now={now} />)}
+  </tbody>
 }
 
 export default function LocalisePage({ onSelectIcao }) {
@@ -298,7 +381,7 @@ export default function LocalisePage({ onSelectIcao }) {
   const { radars } = useRadarTracks()
   const [selected, setSelected] = useUrlState('aircraft', null, icaoAddress)
   const [view, setView] = useUrlState('view', 'live', ['live', 'accuracy'])
-  const details = useRef(null)
+  const mapBox = useRef(null)
   const read = useDetail(selected)
   const detail = read?.data ?? null
 
@@ -324,19 +407,19 @@ export default function LocalisePage({ onSelectIcao }) {
     return <main className={styles.main}><p className={styles.notice}>{notice}</p></main>
   }
   const counts = countGrades(rows)
-  // The details open below the list on a narrow screen, out of sight.
+  const placed = rows.filter(isPlaced)
+  // On a narrow screen the list is below the map and the details, which may be out of sight.
   const choose = icao => {
     setSelected(icao)
     if (icao && window.matchMedia('(max-width: 1000px)').matches) {
-      requestAnimationFrame(() => details.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+      requestAnimationFrame(() => mapBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
     }
   }
   return (
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          <strong>{counts.placed} of {rows.length}</strong> aircraft without ADS-B located, using {status.radars} radars
-          {status.pulse_sequences?.in_step > 0 && `, ${status.pulse_sequences.in_step} with a known pulse pattern`}
+          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position
         </p>
         <div className={styles.views} role="group" aria-label="View">
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
@@ -351,29 +434,29 @@ export default function LocalisePage({ onSelectIcao }) {
         <div className={styles.list}>
           <table>
             <thead><tr>
-              <th scope="col">Aircraft</th><th scope="col">Position</th><th scope="col">Estimated error</th>
-              <th scope="col">Measured error</th><th scope="col">Altitude</th>
+              <th scope="col">Aircraft</th><th scope="col">Estimated error</th><th scope="col">Last measured</th>
+              <th scope="col">Difference</th><th scope="col" className={styles.altitude}>Altitude</th>
             </tr></thead>
             <tbody>
-              {rows.map(r => <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={choose} />)}
-              {!rows.length && !notice && !failed && <tr><td colSpan={5} className={styles.empty}>
-                No aircraft without ADS-B
+              {placed.map(r => <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={choose} now={now} />)}
+              {!placed.length && !notice && !failed && <tr><td colSpan={5} className={styles.empty}>
+                {rows.length ? 'No aircraft located now' : 'No aircraft without ADS-B'}
               </td></tr>}
             </tbody>
-            {checks?.length > 0 && <tbody>
-              <tr><th scope="rowgroup" colSpan={5} className={styles.group}>
-                Accuracy checks
-              </th></tr>
-              {checks.slice(0, CHECKS_SHOWN).map(r =>
-                <Row key={r.icao} row={r} selected={r.icao === selected} onSelect={choose} />)}
-            </tbody>}
+            <Group label={`${counts.unplaced} without a position`} rows={rows.filter(r => !isPlaced(r))}
+              selected={selected} onSelect={choose} now={now} />
+            <Group label={`Accuracy checks (${Math.min(checks?.length ?? 0, CHECKS_SHOWN)})`} rows={(checks ?? []).slice(0, CHECKS_SHOWN)}
+              selected={selected} onSelect={choose} now={now} />
           </table>
+          <p className={styles.hint}>In checks against ADS-B, about nine in ten positions are within their estimated error.</p>
         </div>
         <div className={styles.side}>
-          <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={row ? detail : null}
-            radarName={radarName} onSelect={setSelected} now={now} />
+          <div ref={mapBox} className={styles.mapBox}>
+            <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={row ? detail : null}
+              radarName={radarName} onSelect={setSelected} now={now} />
+          </div>
           {row
-            ? <Detail ref={details} row={row} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
+            ? <Detail row={row} detail={detail} failed={read?.failed} radarName={radarName} onOpen={onSelectIcao} onClose={() => setSelected(null)} now={now} />
             : null}
         </div>
       </div>
@@ -383,6 +466,10 @@ export default function LocalisePage({ onSelectIcao }) {
       <MeasuredErrors label="Difference from MLAT" check={status.mlat_check}>
         {status.mlat_check.all.n ? `${status.mlat_check.aircraft} aircraft` : 'No checks yet'}
       </MeasuredErrors>
+      <p className={styles.hint}>
+        {status.radars} radars available
+        {status.pulse_sequences?.in_step > 0 && `, ${status.pulse_sequences.in_step} with a known pulse pattern`}
+      </p>
       </>}
     </main>
   )
