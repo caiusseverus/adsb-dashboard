@@ -22,6 +22,11 @@ func (r listedRadar) turnsAt(periodS float64) bool {
 	return near(r.periodS) || slices.ContainsFunc(r.otherSpeedsS, near)
 }
 
+// speedsS is every period (s) it is known to turn at, the listed one first.
+func (r listedRadar) speedsS() []float64 {
+	return append([]float64{r.periodS}, r.otherSpeedsS...)
+}
+
 const radarListKeyPrefix = "IID_RADARS:"
 
 // radarCodesKey names every code with a list, sent with the lists on connecting.

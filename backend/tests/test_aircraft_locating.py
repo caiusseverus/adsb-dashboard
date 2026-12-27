@@ -69,6 +69,18 @@ def test_one_radar_with_range_is_enough():
     assert (alone.grade, alone.reason, alone.lat) == ("direction", "one_radar", None)
 
 
+@pytest.mark.parametrize("apart_km_", [0.0, 1.0])
+def test_radars_on_one_airfield_are_one_place(apart_km_):
+    """Two ids for what one radar measured make it no surer."""
+    b, p = sky(ids=(1,), bearing_error=0.5)
+    one = solve(b, p, RADARS, RX, HEIGHT)
+    radars = {**RADARS, 9: Radar(RADARS[1].lat + apart_km_ / 111.195, RADARS[1].lon)}
+    split = [[replace(m, radar_id=9) if k % 2 else m for k, m in enumerate(kind)] for kind in (b, p)]
+    two = solve(*split, radars, RX, HEIGHT)
+    assert two.grade == one.grade == "rough" and two.error_km > 0.95 * one.error_km
+    assert two.range_radars == 2, "both are still named as what it rests on"
+
+
 def test_bearings_alone_still_cross_but_are_never_good():
     b, _ = sky(paths=False)
     fix = solve(b, [], RADARS, RX)

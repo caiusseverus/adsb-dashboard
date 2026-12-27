@@ -137,7 +137,7 @@ export default function LocaliseAccuracy({ receiver }) {
             ? <><strong>{describeFigures(data.all)}.</strong> Since {fmtDateTime(data.first)}.</>
             : 'No checks for this selection.'}
           {' '}{data.source === 'adsb'
-            ? 'Real errors are slightly larger: these aircraft also help calibrate the radars.'
+            ? 'Aircraft being checked are held back from calibrating the radars.'
             : 'Includes MLAT’s own error.'}
         </p>
         <div className={styles.work}>

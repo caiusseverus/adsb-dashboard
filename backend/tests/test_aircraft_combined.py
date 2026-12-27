@@ -310,6 +310,25 @@ def test_what_contradicts_a_confirmed_track_is_no_place():
     assert km(unsure, PLACE) < 1 and not unsure.tracked
 
 
+def test_an_earlier_place_that_nothing_new_agrees_with_is_not_shown_as_a_new_one():
+    elsewhere = PLACE[0] - 1.5, PLACE[1] + 1
+    before = {"earlier": track(s=-1), "over": 50.0}
+    assert combined(hints=[hint((1,), 10, elsewhere)], **before) is None
+    assert combined(hints=[hint((1,), 10)], **before).tracked
+
+
+def test_no_place_moves_faster_than_aircraft_do():
+    def seen(speed):
+        """Its speed when all that is measured says so many km/s to the north-east."""
+        def at(s):
+            km_ = speed * (s - 15) / math.sqrt(2)
+            return PLACE[0] + km_ / KM_PER_DEG, PLACE[1] + km_ / KM_PER_DEG / math.cos(math.radians(PLACE[0]))
+        fix = combined(bearings=[bearing(i, s, at(s)) for i, s in ((3, 6), (4, 12), (5, 20), (6, 26))],
+                       paths=[path(i, s, at(s)) for i in (1, 2) for s in (2, 9, 16, 23, 29)])
+        return math.hypot(fix.east_m_s, fix.north_m_s)
+    assert seen(0.35) == pytest.approx(350, abs=15) and seen(0.45) < 400.001
+
+
 def test_a_place_most_distances_disagree_with_is_none():
     bearings = [bearing(i, 4 * i) for i in range(1, 7)]
     assert combined(bearings=bearings, paths=[path(1, 6), path(2, 9)]).range_radars == 2

@@ -79,6 +79,7 @@ test('squares are coloured only with enough checks, brighter for better', () => 
   assert.equal(stepColor('placed', figures(9, 9, 0.05)), null)
   assert.equal(formatShare(shareOf(figures(0, 0, null))), '—')
   assert.equal(describeFigures(figures(20, 15, 0.25)), '15 of 20 located, median error 250 m, 90% within 1.1 nm')
+  assert.equal(describeFigures(figures(20, 15, 0.25, 12)), '15 of 20 located, 12 compared, median error 250 m, 90% within 1.1 nm')
   assert.equal(describeFigures(figures(3, 0, null)), '0 of 3 located')
 })
 

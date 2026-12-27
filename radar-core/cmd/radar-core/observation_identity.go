@@ -144,15 +144,21 @@ func (s *observationIdentity) match(radars []listedRadar, f *burst.FiredBurst, t
 	}
 
 	winner := spacing.Sort(gaps, patterns[:len(radars)])
-	recurring := -1
+	recurring, recurringS := -1, 0.0
 	for i, r := range radars {
 		if support&(1<<i) == 0 {
 			continue
 		}
-		n := h.turns(f.CentroidUS, r.periodS, 1<<i)
+		// Some radars turn at one of a few known speeds, not always the listed one.
+		n, periodS := 0, 0.0
+		for _, s := range r.speedsS() {
+			if m := h.turns(f.CentroidUS, s, 1<<i); m > n {
+				n, periodS = m, s
+			}
+		}
 		if n >= 2 {
 			if recurring == -1 {
-				recurring = i
+				recurring, recurringS = i, periodS
 				out.Recurrences = n
 			} else {
 				recurring = -2
@@ -185,13 +191,22 @@ func (s *observationIdentity) match(radars []listedRadar, f *burst.FiredBurst, t
 		out.Method = "code_spacing"
 	}
 	chosen := radars[winner]
+	chosenS := chosen.speedsS()
+	if recurring >= 0 {
+		chosenS = []float64{recurringS} // it is known to turn at this one now
+	}
 	for i, r := range radars {
 		if i == winner {
 			continue
 		}
 		// Historical ownership was attached by nearest period within 1%.
 		// Do not resolve periods inside normal wander by a spacing win.
-		delta := math.Abs(chosen.periodS-r.periodS) / math.Max(chosen.periodS, r.periodS)
+		delta := math.Inf(1)
+		for _, a := range chosenS {
+			for _, b := range r.speedsS() {
+				delta = min(delta, math.Abs(a-b)/math.Max(a, b))
+			}
+		}
 		if delta <= spacingSamePeriod || (delta <= 0.01 && recurring < 0) {
 			out.Reason = "period_conflict"
 			return out
@@ -201,6 +216,6 @@ func (s *observationIdentity) match(radars []listedRadar, f *burst.FiredBurst, t
 			return out
 		}
 	}
-	out.ID, out.PeriodS, out.Reason = chosen.id, chosen.periodS, "matched"
+	out.ID, out.PeriodS, out.Reason = chosen.id, chosenS[0], "matched"
 	return out
 }

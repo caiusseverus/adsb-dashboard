@@ -11,15 +11,15 @@ from __future__ import annotations
 
 import math
 import threading
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from functools import lru_cache
 
 import numpy as np
 
 from .aircraft_clusters import LATE_DEG, SURE, Asking
 from .aircraft_ranging import USUAL_HEIGHT_KM, azimuth, ecef, wrap
-from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, KM_PER_DEG, PATH_FITTED_KM, PATH_KM, ROUGH_KM, WINDOW_US, Fix,
-                              _ellipse, _new_hints, _per_turn)
+from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, FASTEST_M_S, KM_PER_DEG, PATH_FITTED_KM, PATH_KM, ROUGH_KM,
+                              WINDOW_US, Fix, _ellipse, _new_hints, _per_turn, places)
 
 CELL_KM, MAP_KM = 3.0, 300.0
 RADAR_KM = 400.0          # a radar further off than this is not taken to ask
@@ -48,7 +48,7 @@ ALONE = 1.4               # with nothing but clusters, this much further: of 5,6
 CLUSTER_MISS_DEG, CLUSTER_FAR_DEG, FAR_DEG, BEAM_FAR_DEG = 1.0, 2.5, 5.0, 6.0
 HINT_DOUBT = 1.5
 UNSURE_HEIGHT_KM = 0.4    # how far a path length may miss where the height is not known
-PLACE_KM, SPEED_KM_S, FASTEST_KM_S = 50.0, 0.2, 0.35
+PLACE_KM, SPEED_KM_S = 50.0, 0.2
 TRACK_KM, TRACK_MISS = 30.0, 2.0  # an earlier track this far off does not count; and how many spreads off it counts less
 STEPS_KM = 4.0, 2.0, 1.0, 0.5     # path lengths and a track draw the fit in gently: how far each may miss, step by step
 STEPS = 9
@@ -201,7 +201,7 @@ class CombinedFit:
     def _add_measured(self, score, bearings, paths, hints, radars, height, reach) -> None:
         """Adds what the measurements say to the score. Those of one radar share its errors, so each counts for less."""
         n, tables = len(score), defaultdict(lambda: np.zeros((_CLASSES, 360), np.float32))
-        count, count_paths = _count(bearings), _count(paths)
+        count, count_paths = _count(bearings, radars), _count(paths, radars)
         for b in bearings:
             tables[b.radar_id] += np.log(WRONG + (1 - WRONG) * _pointing(b.deg, BEARING_DEG)) / math.sqrt(count[b.radar_id])
         for p in paths:
@@ -251,7 +251,7 @@ class CombinedFit:
         rows = []
         def add(radar_id, radar, us, deg, usual, far, kind, less=None):
             rows.append((radar_id, radar.lat, radar.lon, us, deg, usual, less or 2 * usual, far, kind))
-        count, count_paths = _count(bearings), _count(paths)
+        count, count_paths = _count(bearings, radars), _count(paths, radars)
         turns = defaultdict(list)
         for b in bearings:
             turns[b.radar_id].append(b.us)
@@ -281,7 +281,7 @@ class CombinedFit:
         site_x, site_y = self._xy(lat, lon) if rows else (lat, lon)
         s = (us - middle) / 1e6
         if paths:
-            count = _count(paths)
+            count = _count(paths, radars)
             path_s = np.array([(p.us - middle) / 1e6 for p in paths])
             path_km = np.array([p.km for p in paths])
             path_lat, path_lon = (np.array([getattr(radars[p.radar_id], k) for p in paths]) for k in ("lat", "lon"))
@@ -331,10 +331,12 @@ class CombinedFit:
                 break
             state += np.clip(np.linalg.lstsq(jacobian, np.concatenate([*misses, known * weight]), rcond=None)[0],
                              [-8, -8, -0.3, -0.3], [8, 8, 0.3, 0.3])
-            state[2:] = np.clip(state[2:], -FASTEST_KM_S, FASTEST_KM_S)
+            state[2:] *= min(1.0, FASTEST_M_S / 1000 / max(math.hypot(*state[2:]), 1e-9))
         agree = np.abs(off) / may < PATH_MISS if paths else np.empty(0, bool)
         if math.dist(state[:2], (x, y)) > MOST_MOVED_KM or (paths and agree.mean() < LEAST_PATHS):
             return None, None
+        if not (rows and near.any()) and not agree.any():
+            return None, None  # only where the earlier place leads: that is known already, and how old it is
         # Only what is used counts: a hint that points elsewhere makes two radars' replies no surer.
         alone = before is None and not paths and not (rows and (near & (kind != _REPLIES)).any())
         on = np.eye(4)
@@ -369,11 +371,11 @@ class CombinedFit:
 _BEARING, _BEAM, _HINT, _REPLIES = range(4)
 
 
-def _count(measured) -> dict:
-    count = defaultdict(int)
-    for m in measured:
-        count[m.radar_id] += 1
-    return count
+def _count(measured, radars) -> dict:
+    """For each radar that measured, how many measurements came from its place."""
+    place = places({m.radar_id for m in measured}, radars)
+    count = Counter(place[m.radar_id] for m in measured)
+    return {i: count[at] for i, at in place.items()}
 
 
 @lru_cache

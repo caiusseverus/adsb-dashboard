@@ -41,6 +41,7 @@ REPEAT_SHARE = 0.5
 SPEED_KM_S = 0.25
 HEIGHT_KNOWN_KM, HEIGHT_USUAL_KM, HEIGHT_SPREAD_KM = 0.1, 7.0, 3.5
 
+ONE_PLACE_KM = 2.0        # radars nearer than this stand on one airfield: seen from the aircraft they are one place
 GOOD_KM, ROUGH_KM = 2.0, 15.0
 MAX_MISS_BEARING, MAX_MISS_PATH = 3.0, 4.0   # in usual misses: past this a measurement disagrees
 MIN_AGREE, MIN_TURNS = 0.65, 2               # share, and number, of radar turns that must agree
@@ -438,17 +439,18 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
 
     known = height_km is not None
     height = height_km if known else HEIGHT_USUAL_KM
+    place = places({m.radar_id for m in (*bearings, *paths)}, radars)
     rx = ecef(*receiver, 0.05)
     bt = np.array([(b.us - newest) / 1e6 for b in bearings])
     bdeg = np.array([b.deg for b in bearings])
-    usual_b = np.array([b.usual_deg for b in bearings]) * _repeats([(b.radar_id, b.hint) for b in bearings])
+    usual_b = np.array([b.usual_deg for b in bearings]) * _repeats([(place[b.radar_id], b.hint) for b in bearings])
     blat = np.array([radars[b.radar_id].lat for b in bearings])
     blon = np.array([radars[b.radar_id].lon for b in bearings])
     if paths:
         pt = np.array([(p.us - newest) / 1e6 for p in paths])
         pkm = np.array([p.km for p in paths])
         usual_p = (np.array([PATH_KM if radars[p.radar_id].pinned else PATH_FITTED_KM for p in paths])
-                   * _repeats([p.radar_id for p in paths]))
+                   * _repeats([place[p.radar_id] for p in paths]))
         sites = np.array([ecef(radars[p.radar_id].lat, radars[p.radar_id].lon, 0.05) for p in paths])
 
     def misses(x, at):
@@ -513,6 +515,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
     hint_turns = sum(bool(ok) for b, ok in zip(bearings, ok_b) if b.hint)
     ranges = {radar_id for radar_id, ok, ranged in turns if ok and ranged}
     pointing = {radar_id for radar_id, ok, _ in turns if ok} | hinted
+    ranging, seeing = (len({place[i] for i in ids}) for ids in (ranges, pointing))
     result = Fix("rough", us=newest, lat=float(lat), lon=float(lon), height_km=float(height + fit.x[4]), height_reported=known,
                  east_m_s=float(fit.x[2] * 1000), north_m_s=float(fit.x[3] * 1000),
                  range_radars=len(ranges), bearing_radars=len(pointing),
@@ -526,7 +529,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
     agree = sum(ok for _, ok, _ in turns)
     if agree + hint_turns < (MIN_TURNS if earlier is None else 1):
         return refuse("too_few_turns")
-    if agree < MIN_AGREE * len(turns) or (earlier is None and not ranges and len(pointing) < 2):
+    if agree < MIN_AGREE * len(turns) or (earlier is None and not ranges and seeing < 2):
         return refuse("measurements_disagree")
     if _apart((lat, lon), receiver) > _hearing_km(height_km):
         return refuse("out_of_range")
@@ -538,7 +541,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
     turn[:len(bearings) + len(paths)] = _turn_numbers([*bearings, *paths], radars)
     try:
         result.spread = np.linalg.inv(fit.jac.T @ fit.jac)[:4, :4]
-        close = len(ranges) >= 2 and _ellipse(result.spread)[1] <= GOOD_KM
+        close = ranging >= 2 and _ellipse(result.spread)[1] <= GOOD_KM
         result.spread = _widened(result.spread, _swayed(slopes(fit.x, at), residuals(fit.x, at), turn)[:, :4])
         result.minor_km, result.error_km, result.major_deg = _ellipse(result.spread)
     except np.linalg.LinAlgError:
@@ -599,8 +602,19 @@ def _turn_numbers(measured, radars):
     return out
 
 
+def places(ids, radars) -> dict:
+    """For each of these radars, the one that stands for its place."""
+    out, first = {}, []
+    for i in sorted(ids):
+        at = radars[i].lat, radars[i].lon
+        out[i] = next((j for j, there in first if _apart(at, there) < ONE_PLACE_KM), i)
+        if out[i] == i:
+            first.append((i, at))
+    return out
+
+
 def _repeats(ids):
-    """How much wider to take each measurement when its radar gave several."""
+    """How much wider to take each measurement when its place gave several."""
     count = defaultdict(int)
     for i in ids:
         count[i] += 1

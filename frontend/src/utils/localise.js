@@ -137,6 +137,7 @@ export const legend = measure => MEASURES[measure].steps.map(([, label], i) => (
 export function describeFigures(figures) {
   const parts = [`${figures.placed.toLocaleString()} of ${figures.tried.toLocaleString()} located`]
   if (figures.compared) {
+    if (figures.compared !== figures.placed) parts.push(`${figures.compared.toLocaleString()} compared`)
     parts.push(`median error ${formatKnown(figures.median_km)}`, `90% within ${formatKnown(figures.p90_km)}`)
   }
   return parts.join(', ')

@@ -73,6 +73,35 @@ func TestObservationIdentityRecurrence(t *testing.T) {
 	}
 }
 
+// A radar that turns at one of its other known speeds is matched as at its
+// listed one; two radars that may turn alike stay apart from neither.
+func TestObservationIdentityOtherSpeeds(t *testing.T) {
+	a := listedRadar{id: 101, periodS: 7.78, otherSpeedsS: []float64{7.855}, pattern: steadyPattern(9.83)}
+	alike := listedRadar{id: 102, periodS: 5, otherSpeedsS: []float64{7.856}, pattern: a.pattern}
+	other := listedRadar{id: 102, periodS: 5, otherSpeedsS: []float64{7.856}, pattern: steadyPattern(6.8)}
+	last := func(periodS float64, list ...listedRadar) (m observationMatch) {
+		var s observationIdentity
+		for i := range 5 {
+			m = s.match(list, observationBurstAt(1+float64(i)*periodS), 0)
+		}
+		return m
+	}
+	for _, periodS := range []float64{7.78, 7.855} {
+		if m := last(periodS, a); m.ID != a.id || m.PeriodS != periodS || m.Method != "code_spacing_rotation" {
+			t.Errorf("turning in %v s: %+v", periodS, m)
+		}
+	}
+	if m := last(7.855, a, alike); m.ID != 0 || m.Reason != "rotation_conflict" {
+		t.Errorf("either could turn so: %+v", m)
+	}
+	if m := last(7.855, a, other); m.ID != 0 || m.Reason != "period_conflict" {
+		t.Errorf("told apart by the pulses alone: %+v", m)
+	}
+	if m := last(7.78, a, other); m.ID != a.id {
+		t.Errorf("the other never turns so: %+v", m)
+	}
+}
+
 func TestObservationIdentityUnresolvedRotations(t *testing.T) {
 	a := listedRadar{id: 101, periodS: 4, pattern: steadyPattern(9.83)}
 	for _, period := range []float64{4, 4.00008, 4.02, 2} {
