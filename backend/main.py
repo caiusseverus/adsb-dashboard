@@ -2086,8 +2086,12 @@ def _refresh_pulse_places() -> None:
         read, before = _pulse_places_read
         if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
             return
-    radar_tracks.use_pulse_places(stats_db.radar_pulse_places(receiver) if receiver else {})
+    changes = radar_tracks.use_pulse_places(
+        stats_db.radar_pulse_places(receiver) if receiver else {}, stats_db.get_pulse_places_enabled())
     _pulse_places_read = now, receiver
+    for c in changes:
+        log.info("Radar: radar %s code %s is placed by its %s now, %.2f km from before",
+                 c["radar"], c["iid"], "pulses" if c["to"] else "fits", c["km"])
 
 
 async def _load_radars() -> None:

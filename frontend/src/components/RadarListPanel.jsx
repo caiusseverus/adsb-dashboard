@@ -190,7 +190,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   // (MIN_ZOOM, as for the tower search): the antenna may have been found there.
   const editPin = async radar => {
     if (saving) return
-    const at = radar.pin ?? radar
+    const at = radar.pin ?? radar.pulse ?? radar
     if (editingId === radar.id) {
       // Already open: show it again, keeping whatever has been typed or picked.
       setFocus({ lat: at.lat, lon: at.lon, zoom: PIN_ZOOM })

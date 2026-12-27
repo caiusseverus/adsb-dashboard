@@ -214,3 +214,10 @@ test('where its pulses put a radar is told against its pin, else its estimate', 
   assert.match(describePulsePlace({ pulse, pin: {} }).text, /from your pin/)
   assert.equal(describePulsePlace({ pulse: { ...pulse, check_pin: true }, pin: {} }).checkPin, true)
 })
+
+test('timing worked out from where the pulses put a radar does not differ from its place', () => {
+  const origin = { lat: 51.0049, lon: 0, source: 'fits', generation: '7', adopted_at: 1000 }
+  const radar = { lat: 51, lon: 0, pin: null, place: { lat: 51.00489, lon: 0, source: 'pulses' }, sync: { origin } }
+  assert.equal(timingReference(radar).mismatch, false)
+  assert.equal(timingReference({ ...radar, place: { lat: 51, lon: 0, source: 'fits' } }).mismatch, true)
+})

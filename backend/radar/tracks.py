@@ -51,6 +51,12 @@ _PIN_ELSEWHERE_SPREADS = 2.0
 # it placed were within two, the furthest 0.33 km off; it found Spangdahlem's old pin 0.59 km off the mast.
 _PULSE_PIN_KM = 0.3
 _PULSE_PIN_ERRORS = 2.0
+# A radar without a pin is taken to stand where its pulses put it once that is known this well, and better than its
+# fits agree. It stays there until it is known worse than _PULSE_DROP_KM, and moves only for more than
+# _PULSE_MOVE_KM: a move sends the radar's place to the worker again, and over 0.3 km its pulses are learnt afresh.
+_PULSE_TAKE_KM = 0.3
+_PULSE_DROP_KM = 0.5
+_PULSE_MOVE_KM = 0.1
 # A DF11 reply's code is the low 7 bits of its parity, which a listener cannot check: a bit error
 # there moves the reply to a code one bit away, still timed by the first code's radar. Every
 # station sampled shows it (about 0.5-1 % of a code's replies per neighbour code, more counting
@@ -525,6 +531,7 @@ class RadarTrack:
     centre: tuple[float, float] | None = None
     # Where its pulses put it (``use_pulse_places``): lat, lon, error_km, blocks, of, ts. In memory only.
     pulse: dict | None = None
+    pulse_site: tuple[float, float] | None = None  # there, once taken as its place (``take_pulse_place``)
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
     # When searches found it, in order, also those that found only known bursts. From the stored fits at a start.
@@ -673,14 +680,27 @@ class RadarTrack:
         row["pulse"] = self._pulse_row()
         return row
 
+    def take_pulse_place(self, in_use: bool) -> None:
+        """Whether its pulses give it a place good enough to use, and where."""
+        found, at = self.pulse, self.pulse_site
+        if not in_use or found is None or found["error_km"] > (_PULSE_TAKE_KM if at is None else _PULSE_DROP_KM):
+            self.pulse_site = None
+        elif at is None:
+            if self.spread_km is not None and found["error_km"] < self.spread_km:
+                self.pulse_site = found["lat"], found["lon"]
+        elif _distance_km(*at, found["lat"], found["lon"]) > _PULSE_MOVE_KM:
+            self.pulse_site = found["lat"], found["lon"]
+
     def _pulse_row(self) -> dict | None:
-        """Where its pulses put it, and how far that is from its pin, else from its fits."""
+        """Where its pulses put it, and how far that is from its pin, else from its fits. used: where it is taken to
+        stand by them, [lat, lon]; None while it has a pin or its fits are used."""
         if self.pulse is None:
             return None
         lat, lon = (self.pin.lat, self.pin.lon) if self.pin else self.place
         distance = _distance_km(self.pulse["lat"], self.pulse["lon"], lat, lon)
         doubtful = distance > max(_PULSE_PIN_KM, _PULSE_PIN_ERRORS * self.pulse["error_km"])
-        return {**self.pulse, "distance_km": distance, "check_pin": self.pin is not None and doubtful}
+        return {**self.pulse, "distance_km": distance, "check_pin": self.pin is not None and doubtful,
+                "used": list(self.pulse_site) if self.pulse_site and not self.pin else None}
 
     @classmethod
     def from_row(cls, row: dict) -> RadarTrack:
@@ -721,10 +741,13 @@ def _json_or_none(text: str | None) -> dict | None:
 
 
 def _place(row: dict) -> tuple[float, float, str]:
-    """Manual satellite pins remain authoritative until edited or removed."""
-    if row["pin_lat"] is None:
-        return row["lat"], row["lon"], "fits"
-    return row["pin_lat"], row["pin_lon"], "pin"
+    """Where a radar is taken to be: its pin, else where its pulses put it if that is in use, else its fits.
+    Manual satellite pins remain authoritative until edited or removed."""
+    if row["pin_lat"] is not None:
+        return row["pin_lat"], row["pin_lon"], "pin"
+    if row["pulse"] and row["pulse"]["used"]:
+        return *row["pulse"]["used"], "pulses"
+    return row["lat"], row["lon"], "fits"
 
 
 def _may_copy(row: dict, source: dict) -> bool:
@@ -802,6 +825,7 @@ class RadarTracks:
         self._copies: dict[int, int] = {}
         self._no_sync_since: dict[int, float] = {}  # by radar id, while it has no usable sync; see follow_code_changes
         self.held = False  # the saved radars could not be read: take no fits until they are
+        self._pulses_in_use = False  # the switch in Settings; see use_pulse_places
 
     def load(self, rows: list[dict]) -> None:
         with self._lock:
@@ -832,12 +856,35 @@ class RadarTracks:
                     track.observe_place(now)
                     self._unsaved.add(track)
 
-    def use_pulse_places(self, answers: dict[int, dict]) -> None:
-        """Take where each radar's pulses put it (``pulse_place.places``). One without a place there has none."""
+    def use_pulse_places(self, answers: dict[int, dict], in_use: bool | None = None) -> list[dict]:
+        """Take where each radar's pulses put it (``pulse_place.places``). One without a place there has none.
+
+        ``in_use`` turns the use of them on or off (None: as it was): then a radar without a pin stands there, on the
+        page and for the worker. New fits still join radars by the fits alone. Returns one record per radar whose use
+        of its place changed.
+        """
         with self._lock:
             for track in self._tracks:
                 found = answers.get(track.id)
                 track.pulse = found if found and "lat" in found else None
+            return self._take_pulse_places(in_use)
+
+    def set_pulses_in_use(self, in_use: bool) -> list[dict]:
+        """The switch in Settings, at once with the places known now."""
+        with self._lock:
+            return self._take_pulse_places(in_use)
+
+    def _take_pulse_places(self, in_use: bool | None) -> list[dict]:
+        if in_use is not None:
+            self._pulses_in_use = in_use
+        changes = []
+        for track in self._tracks:
+            before = track.pulse_site
+            track.take_pulse_place(self._pulses_in_use)
+            if track.pulse_site != before and track.pin is None:
+                changes.append({"radar": track.id, "iid": track.iid, "from": before, "to": track.pulse_site,
+                                "km": _distance_km(*(before or track.place), *(track.pulse_site or track.place))})
+        return changes
 
     def snapshot(self, now: float | None = None) -> list[dict]:
         now = time.time() if now is None else now
@@ -928,7 +975,7 @@ class RadarTracks:
         """Every radar for display, by code.
 
         ``also_on`` lists other codes with a confirmed radar of the same period and place, copies left out;
-        ``place`` is where the radar is taken to be (``_place``: its pin, else its fits);
+        ``place`` is where the radar is taken to be (``_place``: its pin, else by its pulses, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
         (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
         ``fitted_by`` says which fits that place comes from (``page_row``);
@@ -955,7 +1002,7 @@ class RadarTracks:
     def radar_lists(self) -> dict[int, list[dict]]:
         """Every confirmed radar on each code, by id, for the worker's per-radar sync.
 
-        Preserve the pin exactly. Round only fit locations, so that very small
+        Preserve the pin exactly. Round only the other locations, so that very small
         changes in the fits are not sent on every fit. A radar seen at more than one
         speed also sends ``speeds_s``, its current one first; one whose beam width is
         known sends ``beam_deg``. Copies of a radar on a
@@ -972,7 +1019,7 @@ class RadarTracks:
             if not row["confirmed"] or row["id"] is None or row["id"] in ghosts:
                 continue
             lat, lon, source = _place(row)
-            if source == "fits":
+            if source != "pin":
                 lat, lon = round(lat, 4), round(lon, 4)
             lists.setdefault(row["iid"], []).append({
                 "id": row["id"], "period_s": round(row["period_s"], 5),
@@ -999,7 +1046,7 @@ class RadarTracks:
         within 1 %. If others are too close in period to tell apart by their fits, the one of them
         with a pin is chosen; if none or several have one, the one whose sync period (else fit period)
         is clearly closest to the code's (see ``_closest_by_sync``), and if none is, there is none.
-        Its position is given by ``_place``: its pin, else where its fits put it.
+        Its position is given by ``_place``: its pin, else where its pulses or its fits put it.
         Copies of a radar on a code one bit away (``_ghosts``) are never chosen.
         """
         snapshot = self.snapshot()
@@ -1384,7 +1431,7 @@ class RadarTracks:
             ]
             if not pairs:
                 return []
-            ghosts = _ghosts([{**t.to_row(include_place_history=False), "confirmed": True} for t in tracks], self._copies)
+            ghosts = _ghosts([{**t.page_row(), "confirmed": True} for t in tracks], self._copies)
             pairs = [
                 (old, new) for old, new in pairs
                 if old.id not in ghosts and (new.id not in ghosts or ghosts[new.id]["id"] == old.id)

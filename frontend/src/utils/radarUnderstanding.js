@@ -13,6 +13,7 @@ function place(radar, now) {
   const age = now - radar.last_seen
   const old = age > STALE_FIT_S ? `, last located ${formatAgo(radar.last_seen, now)}` : ''
   if (pin) return { tone: 'good', text: `Known: the estimate is ${formatKm(pin.distance_km)} from your pin${old}` }
+  if (radar.pulse?.used) return { tone: 'good', text: `Known to about ${formatKm(radar.pulse.error_km)}, from pulse timing${old}` }
   if (radar.spread_km == null) return { tone: 'warn', text: `Estimated${old}` }
   const known = radar.spread_km <= GOOD_SPREAD_KM
   return { tone: known && !old ? 'good' : 'warn', text: `Estimated to about ${formatKm(radar.spread_km)}${old}` }

@@ -18,6 +18,13 @@ test('a radar with a known place and a followed beam is well understood', () => 
   assert.equal(understanding(radar({ pin: null }), NOW).place.text, 'Estimated to about 400 m')
 })
 
+test('a radar placed by its pulses is known as well as they tell', () => {
+  const pulse = { error_km: 0.14, distance_km: 0.6, used: [51, 0] }
+  const place = extra => understanding(radar({ pin: null, spread_km: 12, ...extra }), NOW).place
+  assert.deepEqual(place({ pulse }), { tone: 'good', text: 'Known to about 140 m, from pulse timing' })
+  assert.equal(place({ pulse: { ...pulse, used: null } }).tone, 'warn')
+})
+
 test('a doubt about the place or the beam makes it partly understood, and says which', () => {
   const beam = understanding(radar({ sync: { present: true, usable: false } }), NOW)
   assert.deepEqual([beam.level, beam.beam.label, beam.place.tone], [2, 'Acquiring', 'good'])

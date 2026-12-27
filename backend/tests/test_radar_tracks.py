@@ -1905,3 +1905,84 @@ def test_the_pulse_places_are_read_every_ten_minutes_and_for_a_new_receiver_posi
     monkeypatch.setattr(main.config, "RECEIVER_LAT", None)
     main._refresh_pulse_places()
     assert len(asked) == 3 and track.pulse is None
+
+
+def pulse_timed(db, *, pinned=False, km=0.54, error_km=0.12):  # noqa: F811
+    """A radar whose fits scatter by 1 km, and what its pulses say: km north of its fits' place."""
+    tracks = RadarTracks()
+    for n in range(4):
+        track = tracks.add(14, fit(WEST, 1000.0 + n, north_km=(-1) ** n))
+    tracks.save(db.save_radar_tracks)
+    if pinned:
+        tracks.set_pin(track.id, Pin(WEST[1] + 1, WEST[2]))
+    lat, lon = track.place
+    return tracks, track, {track.id: by_pulses(lat + km / 111.2, lon, error_km)}
+
+
+def test_a_radar_without_a_pin_stands_where_its_pulses_put_it_while_that_is_on(db):  # noqa: F811
+    import json
+
+    tracks, track, answers = pulse_timed(db)
+    before = tracks.overview(), tracks.radar_lists(), tracks.origins({14: WEST[0]})
+    assert tracks.use_pulse_places(answers) == []                   # off: shown only
+    assert tracks.overview()[0]["pulse"]["used"] is None
+    assert (tracks.radar_lists(), tracks.origins({14: WEST[0]})) == before[1:]
+    changes = tracks.use_pulse_places(answers, True)
+    at = answers[track.id]["lat"], answers[track.id]["lon"]
+    assert [(c["radar"], c["from"], c["to"]) for c in changes] == [(track.id, None, at)]
+    assert changes[0]["km"] == pytest.approx(0.54, abs=0.01)
+    row = tracks.overview()[0]
+    assert row["place"] == {"lat": at[0], "lon": at[1], "source": "pulses"} and row["pulse"]["used"] == list(at)
+    json.dumps(row)
+    listed = tracks.radar_lists()[14][0]
+    assert (listed["lat"], listed["lon"], listed["source"]) == (round(at[0], 4), round(at[1], 4), "pulses")
+    assert tracks.origins({14: WEST[0]})[14]["lat"] == at[0]
+    assert (row["lat"], row["lon"]) == (before[0][0]["lat"], before[0][0]["lon"])           # its fits' place stays
+    assert (track.site, track.join_km) == (RadarTrack.from_row(track.to_row()).site, track.join_km)
+    tracks.set_pulses_in_use(False)
+    assert (tracks.radar_lists(), tracks.origins({14: WEST[0]})) == before[1:]
+
+
+def test_a_pin_comes_before_the_pulses(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db, pinned=True)
+    assert tracks.use_pulse_places(answers, True) == []
+    assert tracks.overview()[0]["place"]["source"] == tracks.radar_lists()[14][0]["source"] == "pin"
+    assert tracks.overview()[0]["pulse"]["used"] is None
+    tracks.set_pin(track.id, None)
+    assert tracks.overview()[0]["place"]["source"] == "pulses"      # at once, when the pin goes
+
+
+def test_a_pulse_place_is_taken_when_good_held_when_steady_and_dropped_when_poor(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db, error_km=0.31)
+    assert track.spread_km == pytest.approx(1, abs=0.01)
+    first = answers[track.id]
+
+    def now(**changes):
+        tracks.use_pulse_places({track.id: {**first, **changes}}, True)
+        return track.pulse_site
+
+    assert now() is None                                            # not known well enough
+    at = now(error_km=0.29)
+    assert at == (first["lat"], first["lon"])
+    assert now(error_km=0.49, lat=first["lat"] + 0.09 / 111.2) == at    # less sure, and a small step
+    assert now(lat=first["lat"] + 0.12 / 111.2) == (first["lat"] + 0.12 / 111.2, first["lon"])
+    assert now(error_km=0.51) is None
+    assert now(error_km=0.1) is not None
+    assert tracks.use_pulse_places({track.id: {"refused": "moved", "blocks": 9, "of": 9}})[0]["to"] is None
+    track.recent = [f._replace(lat=WEST[1]) for f in track.recent]
+    assert now(error_km=0.1) is None                                # its fits agree better than that
+
+
+def test_the_switch_for_pulse_places_is_saved_and_works_at_once(db, monkeypatch):  # noqa: F811
+    import db as db_module
+    from radar import api
+
+    tracks, _, answers = pulse_timed(db)
+    tracks.use_pulse_places(answers)
+    monkeypatch.setattr(api, "_tracks", tracks)
+    monkeypatch.setattr(db_module, "stats_db", db)
+    assert api.get_pulse_places_mode() == {"enabled": False}
+    for enabled, source in (True, "pulses"), (False, "fits"):
+        assert api.set_pulse_places_mode(api.PulsePlacesPayload(enabled=enabled)) == {"enabled": enabled}
+        assert api.get_pulse_places_mode() == {"enabled": enabled}
+        assert asyncio.run(api.get_tracks())["tracks"][0]["place"]["source"] == source

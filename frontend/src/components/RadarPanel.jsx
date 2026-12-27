@@ -79,7 +79,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         <dd>
           <a href={`https://www.google.com/maps?q=${place.lat},${place.lon}&t=k`} target="_blank" rel="noopener noreferrer">
             {place.lat.toFixed(4)}, {place.lon.toFixed(4)} ↗
-          </a> {radar.pin ? 'your pin' : 'estimated'}
+          </a> {radar.pin ? 'your pin' : radar.pulse?.used ? 'from pulse timing' : 'estimated'}
         </dd>
         {from && <><dt>From receiver</dt><dd>{from.short} ({Math.round(from.deg) % 360}°)</dd></>}
         <dt>Rotation</dt>

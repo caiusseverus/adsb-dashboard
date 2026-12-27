@@ -30,8 +30,9 @@ const RECEIVER_COLOUR = '#1f6feb'
 const PIN_RING = '#ffffff'
 
 function drawSpread(layer, radar, { showSpreads, editing, receiver, select }) {
-  if (radar.pin) {
-    L.circleMarker([radar.pin.lat, radar.pin.lon], {
+  // Where it is taken to stand, if not where its fits put it.
+  if (radar.pin || radar.pulse?.used) {
+    L.circleMarker(radar.pin ? [radar.pin.lat, radar.pin.lon] : radar.pulse.used, {
       radius: 3, color: PIN_RING, weight: 1.5, fill: false, interactive: false,
     }).addTo(layer)
   }

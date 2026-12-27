@@ -646,6 +646,39 @@ function CastSection() {
 // ---------------------------------------------------------------------------
 // Aircraft location
 // ---------------------------------------------------------------------------
+function PulsePlacesSwitch() {
+  const { data: mode, setData, error, load } = useSettings('/api/radar/pulse-places')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState(null)
+
+  const toggle = async () => {
+    if (busy) return
+    setBusy(true); setMsg(null)
+    try {
+      setData(await requestJson(`${API_BASE}/api/radar/pulse-places`, 'PUT', { enabled: !mode.enabled }))
+      setMsg({ ok: true, text: 'Saved' })
+    } catch (e) {
+      setMsg(failed(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!mode) return <NotLoaded what="the pulse timing setting" error={error} retry={load} />
+  return <>
+    <div className={styles.triggerRow}>
+      <label>
+        <input type="checkbox" checked={mode.enabled} aria-busy={busy} onChange={toggle} />
+        <span className={styles.toggleLabel}>Use pulse timing for radars without a pin</span>
+      </label>
+      <Message msg={msg} />
+    </div>
+    <p className={styles.hint}>
+      Some radars repeat the timing of their pulses, which shows where they are, often within 200 m. Your pins always come first.
+    </p>
+  </>
+}
+
 function LocationSection({ onChange }) {
   const { data: mode, setData, error, load } = useSettings('/api/localise/mode')
   const [busy, setBusy] = useState(false)
@@ -683,6 +716,7 @@ function LocationSection({ onChange }) {
         </div>
         {mode.enabled && mode.reason && <p className={styles.hint} role="status">{describeUnavailable(mode.reason)}</p>}
       </>}
+      <PulsePlacesSwitch />
     </section>
   )
 }

@@ -17,7 +17,7 @@ export function describePulsePlace(radar) {
   const pulse = radar.pulse
   if (!pulse) return null
   return {
-    text: `${formatKm(pulse.distance_km)} from ${radar.pin ? 'your pin' : 'the estimate'}, good to ${formatKm(pulse.error_km)}`,
+    text: `${formatKm(pulse.distance_km)} from ${radar.pin ? 'your pin' : pulse.used ? 'the estimate by its beam' : 'the estimate'}, good to ${formatKm(pulse.error_km)}`,
     checkPin: pulse.check_pin,
   }
 }
@@ -76,7 +76,7 @@ function reportedOrigin(sync) {
 export function timingReference(radar) {
   const origin = reportedOrigin(radar.sync)
   if (!origin) return { source: null, text: 'No timing yet' }
-  const requested = radar.pin ?? radar
+  const requested = radar.pin ?? radar.place ?? radar
   // The backend sends fitted sites rounded to four decimals, pins at full precision.
   const tolerance = radar.pin ? 0 : 0.00005 + Number.EPSILON * 180
   const mismatch = (origin.source === 'pin') !== Boolean(radar.pin)
