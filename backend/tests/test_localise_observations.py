@@ -220,6 +220,14 @@ def test_version_two_carries_arrivals_and_beams():
     assert store.beams() == {}
 
 
+def test_a_beam_says_when_a_burst_last_agreed_with_it():
+    store = ObservationStore(history_s=5, clock=lambda: 0)
+    beams = [beam(), beam(radar_id=102, agreed_us=4e5), beam(radar_id=103, agreed_us="soon")]
+    store.ingest_batch(batch(version=2, beams_at_us=1e6, beams=beams))
+    assert {i: r[-1].agreed_us for i, r in store.beams().items()} == {101: None, 102: 4e5}
+    assert store.stats()["invalid_beams"] == 1
+
+
 @pytest.mark.parametrize("change", [
     {"code": None}, {"code": 256}, {"replies": None}, {"reason": "waiting", "lat": None}, {"reason": "waiting", "period_s": None},
 ])

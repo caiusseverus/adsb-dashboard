@@ -115,3 +115,39 @@ func TestAReplayIsNotStoppedByBeamReports(t *testing.T) {
 		t.Fatalf("%d of %d bursts replayed, %d lost", n, seconds, s.lost.Load())
 	}
 }
+
+// A code's only radar jumps by a quarter turn: its bursts are refused as off
+// its beam, but they agree with each other, so the model starts from them.
+func TestABeamThatJumpedIsFoundAgainFromTheBurstsItRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		everyS float64 // between the refused bursts
+		found  bool
+	}{{"its own turn", 4, true}, {"another radar's", 5.3, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEngine()
+			t.Cleanup(e.writer.Close)
+			e.syncMode = syncDisciplined
+			lane := listRadar7(t, e, 4)
+			m := e.laneModel(lane)
+			for i := 1; i <= 40; i++ {
+				m.observe(float64(i*4), 0, 4, nil)
+			}
+			e.positions.Update(1, 0, 1, nil, float64(time.Now().UnixNano())/1e9) // due east
+			foundAfterS := 0.0
+			for tS := 160 + c.everyS; tS < 160+300; tS += c.everyS {
+				e.latestArrivalUS = tS * 1e6
+				e.routeEqual(7, &burst.FiredBurst{IID: 7, ICAO: 1, CentroidUS: tS * 1e6, NReplies: 3}, 1)
+				if off := m.beamOff(90, tS*1e6); foundAfterS == 0 && off < 1 && off > -1 && m.restartsBy.Strayed > 0 {
+					foundAfterS = tS - 160
+				}
+			}
+			if c.found && (foundAfterS == 0 || foundAfterS > 90 || !e.laneUsableNow(lane)) {
+				t.Fatalf("found again after %v s, usable %v, restarts %+v", foundAfterS, e.laneUsableNow(lane), m.restartsBy)
+			}
+			if !c.found && m.restarts > 0 {
+				t.Fatalf("started again from another radar's bursts: %+v", m.restartsBy)
+			}
+		})
+	}
+}

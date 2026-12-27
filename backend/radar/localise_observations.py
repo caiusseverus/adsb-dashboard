@@ -44,6 +44,7 @@ class Beam:
     offset_deg: float
     fit_deg: float
     beam_deg: float
+    agreed_us: float | None = None  # when a burst last agreed with it; None from a worker that does not say
 
     def azimuth(self, us: float) -> float:
         return (self.offset_deg + 360 * (us - self.epoch_us) / (self.period_s * 1e6)) % 360
@@ -267,13 +268,15 @@ class ObservationStore:
         for row in beams:
             try:
                 beam = Beam(at, row["radar_id"], row["code"], row["lat"], row["lon"], bool(row["pinned"]),
-                            row["period_s"], row["epoch_us"], row["offset_deg"], row["fit_deg"], row["beam_deg"])
+                            row["period_s"], row["epoch_us"], row["offset_deg"], row["fit_deg"], row["beam_deg"],
+                            row.get("agreed_us"))
             except (KeyError, TypeError):
                 self._counts["invalid_beams"] += 1
                 continue
             if (not _uint(beam.radar_id) or not beam.radar_id or not _uint(beam.code)
                     or not all(map(_finite, (beam.lat, beam.lon, beam.period_s, beam.epoch_us,
                                              beam.offset_deg, beam.fit_deg, beam.beam_deg)))
+                    or beam.agreed_us is not None and not _finite(beam.agreed_us)
                     or not -90 <= beam.lat <= 90 or not -180 <= beam.lon <= 180 or beam.period_s <= 0):
                 self._counts["invalid_beams"] += 1
                 continue

@@ -149,7 +149,12 @@ func (e *engine) routeEqual(iidNum uint8, f *burst.FiredBurst, activeAircraft in
 			// Without this, a code's unlisted radars fed its only lane every
 			// burst: II-11/70 and SI-59/69 were usable far less often than
 			// the old lanes (replay of 12 Dec, II-11/70 16 % against 70 %).
+			// They are kept aside, in case it is the beam that is wrong.
 			e.equalCounts[lanes[0]].offBeam++
+			if m := e.laneModel(lanes[0]); located && e.syncMode == syncDisciplined && m != nil {
+				m.otherSpeedsS = lanes[0].radar.otherSpeedsS
+				m.strayed(f.CentroidUS/1e6, bearingDeg(lanes[0].origin.Lat, lanes[0].origin.Lon, position.Lat, position.Lon), lanes[0].radar.periodS)
+			}
 			return burstRoute{how: "off_beam"}
 		}
 		e.equalCounts[lanes[0]].sole++

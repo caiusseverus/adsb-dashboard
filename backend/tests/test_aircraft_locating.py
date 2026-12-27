@@ -5,8 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from radar.aircraft_ranging import (BEAM_AGE_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
-                                    path_lengths, slowed)
+from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at,
+                                    ecef, path_lengths, slowed)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, carry, follow, solve
 from radar.localise_observations import Beam
 
@@ -355,6 +355,15 @@ def test_beam_report_in_force():
     assert beam_at(reports, 11e6).at_us == 10e6 and beam_at(reports, 13e6).at_us == 12e6
     assert beam_at(reports, 9e6).at_us == 10e6
     assert beam_at(reports, 40e6) is None and beam_at([], 1) is None
+
+
+def test_a_beam_that_nothing_confirms_is_not_used():
+    # The worker goes on sending a beam for half an hour after the last burst that agreed with it.
+    events = pulse(1, 1e6, PARTNER, TARGET)
+    for agreed_us, used in ((None, True), (1e6 - BEAM_TRUST_US + 1e6, True), (1e6 - BEAM_TRUST_US - 1e6, False)):
+        report = replace(beam(1, 1e6, bearing(RADARS[1], *PARTNER[1:])), agreed_us=agreed_us)
+        assert (beam_at([report], 1e6) is report) == used
+        assert len(ranging({1: [report]}, events, [PARTNER])(events[1])) == used
 
 
 def test_a_reply_just_past_the_last_beam_report_has_no_path():

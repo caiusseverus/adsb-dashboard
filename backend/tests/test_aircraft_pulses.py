@@ -137,7 +137,7 @@ def test_a_true_sequence_is_kept_however_wrong_the_radars_place():
 
 
 def beam(us):
-    return SimpleNamespace(at_us=us, radar_id=1, code=5, lat=SITE[0], lon=SITE[1], azimuth=lambda _: 90.0)
+    return SimpleNamespace(agreed_us=None, at_us=us, radar_id=1, code=5, lat=SITE[0], lon=SITE[1], azimuth=lambda _: 90.0)
 
 
 def known_sequences():

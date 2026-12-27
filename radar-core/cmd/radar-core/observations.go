@@ -82,6 +82,8 @@ type observationBeam struct {
 	Offset  float64 `json:"offset_deg"`
 	FitDeg  float64 `json:"fit_deg"`  // the model's own spread
 	BeamDeg float64 `json:"beam_deg"` // the radar's beam width; 0 if not known
+	// When a burst last agreed with this beam; left out in the reference sync mode, which does not keep it.
+	AgreedUS float64 `json:"agreed_us,omitempty"`
 }
 type observationBatch struct {
 	Version    int                `json:"version"`
@@ -182,9 +184,13 @@ func (s *observationStream) captureBeams(e *engine, nowUS float64) {
 			if p.Reason != "" {
 				continue
 			}
+			agreedUS := 0.0
+			if m := e.laneModel(lane); m != nil && e.syncMode == syncDisciplined {
+				agreedUS = m.lastGoodS * 1e6
+			}
 			beams = append(beams, observationBeam{RadarID: lane.radar.id, Code: code, Lat: lane.origin.Lat, Lon: lane.origin.Lon,
 				Pinned: lane.radar.pinned, PeriodS: p.Timing.PeriodS, EpochUS: p.Timing.EpochUS, Offset: p.Timing.Phase,
-				FitDeg: p.JitterDeg, BeamDeg: lane.radar.beamDeg})
+				FitDeg: p.JitterDeg, BeamDeg: lane.radar.beamDeg, AgreedUS: agreedUS})
 		}
 	}
 	slices.SortFunc(beams, func(a, b observationBeam) int { return cmp.Compare(a.RadarID, b.RadarID) })

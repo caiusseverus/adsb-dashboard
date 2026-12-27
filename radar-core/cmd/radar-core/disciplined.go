@@ -150,7 +150,8 @@ type restartReasons struct {
 	Lost           uint64 `json:"lost,omitempty"`  // disciplinedLose misses in a row, none within the gate for disciplinedLoseS
 	LostSyncUsable uint64 `json:"lost_sync_usable,omitempty"`
 	LostWarm       uint64 `json:"lost_warm,omitempty"`
-	Moved          uint64 `json:"moved,omitempty"` // its radar's place moved by fitOriginMoveM or more
+	Strayed        uint64 `json:"strayed,omitempty"` // refused bursts agreed on another beam, and none on its own
+	Moved          uint64 `json:"moved,omitempty"`   // its radar's place moved by fitOriginMoveM or more
 }
 
 // seedBurst is a burst a waiting model may start from: receiver s, deg.
@@ -197,6 +198,23 @@ func (m *disciplinedModel) acquire(tS, bearing, listedPeriodS float64, own *[3]f
 	}
 	m.candidates = m.candidates[:0]
 	m.start(tS, wrapDeg(bearing+bestOff), bestPeriodS)
+	return true
+}
+
+// strayed keeps a burst that was refused for lying off the beam, and says whether the model started again from
+// those: once nothing has agreed with it for disciplinedLoseS and they pass a start's own tests at the listed
+// period. Refused bursts never reach observe, so without this a beam that jumped was held until the model fell
+// silent (disciplinedGapS). Another radar's bursts seldom pass: they turn at their own period.
+func (m *disciplinedModel) strayed(tS, bearing, listedPeriodS float64) bool {
+	if tS-m.lastGoodS < disciplinedLoseS {
+		m.candidates = m.candidates[:0]
+		return false
+	}
+	if !m.acquire(tS, bearing, listedPeriodS, nil) {
+		return false
+	}
+	m.restarts++
+	m.restartsBy.Strayed++
 	return true
 }
 

@@ -228,7 +228,7 @@ func TestObservationsFollowTheRoutingModel(t *testing.T) {
 		t.Fatalf("beams: %+v", report)
 	}
 	b := report.beams[0]
-	if b.RadarID != 9 || b.Code != 7 || !b.Pinned || b.PeriodS != 4 || b.EpochUS != 1e6 || b.Offset != 350 || b.BeamDeg != 3.5 {
+	if b.RadarID != 9 || b.Code != 7 || !b.Pinned || b.PeriodS != 4 || b.EpochUS != 1e6 || b.Offset != 350 || b.BeamDeg != 3.5 || b.AgreedUS != 1e6 {
 		t.Fatalf("beam: %+v", b)
 	}
 	got := (<-stream.queue).event

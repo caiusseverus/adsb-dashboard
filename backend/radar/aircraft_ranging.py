@@ -26,6 +26,7 @@ PAIR_US = 3000.0          # path lengths differ by at most MAX_PATH_KM, or 3 ms
 MAX_PATH_KM = 900.0
 BEAM_DEG = 4.0            # how far from the beam's centre a partner may be
 BEAM_AGE_US = 20e6        # how old a beam report may be
+BEAM_TRUST_US = 60e6      # how long a beam is used after the last burst that agreed with it
 POSITION_GAP_US = 6e6     # longest gap a partner's position is interpolated across
 _A, _E2 = 6378.137, 6.69437999014e-3
 
@@ -130,12 +131,15 @@ class ReplyLog:
 
 
 def beam_at(reports, us: float):
-    """The report in force at us: the latest not after it, else the first soon after."""
+    """The report in force at us: the latest not after it, else the first soon after. None if its radar was not heard
+    where it says for BEAM_TRUST_US: the worker sends a beam for half an hour after the last burst that agreed."""
     if not reports:
         return None
     i = bisect_right(reports, us, key=lambda b: b.at_us)
     beam = reports[i - 1] if i else reports[0]
-    return beam if abs(us - beam.at_us) <= BEAM_AGE_US else None
+    if abs(us - beam.at_us) > BEAM_AGE_US or beam.agreed_us is not None and us - beam.agreed_us > BEAM_TRUST_US:
+        return None
+    return beam
 
 
 @dataclass(frozen=True, slots=True)
