@@ -99,6 +99,8 @@ def test_clock_only_and_native_payload_have_identical_assignment_and_position(db
     for i in range(32):
         msg = wire()
         msg.update(ts=msg["ts"] + i, la=msg["la"] + i * .0001)
+        for window in ("search_s", "cohort_s", "support_s"):  # each from bursts of its own
+            msg["ev"][window] = [t + 1000 * i for t in msg["ev"][window]]
         tracks.on_site_fit(msg)
         msg.pop("ev")
         tracks.on_site_fit(dict(msg, i=2))
@@ -119,3 +121,35 @@ def test_clock_only_and_native_payload_have_identical_assignment_and_position(db
             point.pop("infoWeighted")
         assert a["positions"].pop("infoWeighted") == pytest.approx(b["positions"].pop("infoWeighted"), abs=1e-8)
         assert a == b
+
+
+def fit_of(ts, start, end, epoch=0):
+    """A site fit made at ts, whose bursts came from start to end (s) on the receiver clock."""
+    msg = wire()
+    msg["cg"]["epoch"] = epoch
+    msg["ev"].update(search_s=[start, end], cohort_s=[start, end], support_s=[start, end])
+    return dict(msg, ts=ts)
+
+
+def listed(*fits):
+    tracks = RadarTracks()
+    for ts, fit in enumerate(fits, 1000):
+        tracks.on_site_fit(fit_of(float(ts), *fit))
+    row, = tracks.snapshot(2000.)
+    return row["fits"], row["confirmed"], row["last_seen"]
+
+
+def test_the_same_bursts_found_again_do_not_confirm_a_radar():
+    """It went silent while others on its code went on: each search found it in the bursts still held."""
+    assert listed((0., 600.), (0., 600.), (0., 600.)) == (1, False, 1000.)
+
+
+def test_a_fit_counts_once_half_its_bursts_are_new():
+    assert listed((0., 1800.), (600., 2400.)) == (1, False, 1000.)
+    assert listed((0., 1800.), (600., 2400.), (900., 2700.)) == (2, False, 1002.)
+    # A fit over a long time is not new for reaching back before the others, if they cover most of it.
+    assert listed((1800., 3600.), (3600., 5400.), (0., 5400.)) == (2, False, 1001.)
+
+
+def test_a_restarted_receiver_clock_makes_every_burst_new():
+    assert listed((0., 1800.), (0., 1800., 1), (1900., 3600., 1)) == (3, True, 1002.)

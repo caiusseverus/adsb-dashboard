@@ -32,6 +32,11 @@ _SAME_SITE_KM = 12.0
 _KEPT_FITS = 20       # the recent site is the median of these
 _CENTRE_MIN_FITS = 3  # all-fits centres of fewer are not used; the recent site is
 _CONFIRMED_FITS = 3
+# A fit counts only if at least this share of the time its bursts span is new for its radar. Searches of one code
+# overlap: with other radars on it still heard, one that had gone silent was found again and again in its old bursts,
+# and a radar on SI-10 was confirmed in 18 minutes by three fits of the very same ones (23 Dec 2026).
+_NEW_SHARE = 0.5
+_KEPT_SPANS = 200  # per radar; a clock restart makes the older ones void
 _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 # A confirmed radar whose fits, with good evidence, sit this far from its pin
@@ -320,6 +325,27 @@ class _ObservedFit(Fit):
     evidence: dict
 
 
+def _span(fit: Fit) -> tuple[tuple[str, int], float, float] | None:
+    """The receiver clock and the times on it (s) that a fit's own bursts span; None if the worker did not say."""
+    evidence = getattr(fit, "evidence", None) or {}
+    clock, support = evidence.get("clock"), evidence.get("support_s")
+    if not clock or not support:
+        return None
+    return (clock["src"], clock["epoch"]), support[0], support[1]
+
+
+def _new_share(span: tuple, known: list[tuple]) -> float:
+    """How much of a span, from 0 to 1, none of the known ones covers."""
+    clock, start, end = span
+    if end <= start:
+        return 0.0 if any(k == clock and a <= start <= b for k, a, b in known) else 1.0
+    new, at = 0.0, start
+    for a, b in sorted((a, b) for k, a, b in known if k == clock and b > start and a < end):
+        new += max(0.0, a - at)
+        at = max(at, b)
+    return (new + max(0.0, end - at)) / (end - start)
+
+
 def _model(fit: Fit) -> int:
     return fit.model or 1
 
@@ -482,6 +508,9 @@ class RadarTrack:
     centre: tuple[float, float] | None = None
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
+    # When the bursts of its counted fits came (``_span``). In memory only: the receiver clock they are on
+    # does not outlast the worker.
+    _spans: list[tuple] = field(default_factory=list, init=False, repr=False)
     # Entries merged into this one since the last save: their stored fits become this radar's then.
     _joined: list[RadarTrack] = field(default_factory=list, init=False, repr=False)
 
@@ -568,7 +597,12 @@ class RadarTrack:
         """The median period of the fits that place it: steadier than the newest fit's."""
         return median(f.period_s for f in self.used)
 
-    def add(self, fit: Fit) -> None:
+    def add(self, fit: Fit) -> bool:
+        """Take a fit, unless most of its bursts are those of fits it already has (_NEW_SHARE). Says whether it did."""
+        if (span := _span(fit)) is not None:
+            if _new_share(span, self._spans) < _NEW_SHARE:
+                return False
+            self._spans = [*self._spans, span][-_KEPT_SPANS:]
         self.first_seen = self.first_seen or fit.ts
         self.last_seen = fit.ts
         self.fits += 1
@@ -581,6 +615,7 @@ class RadarTrack:
                 evidence.update(fit.evidence)
             self._comparison.append((self.fits, _model(fit), fit.ts, fit.lat, fit.lon,
                                      *_middle(used), evidence))
+        return True
 
     def observe_place(self, now: float) -> None:
         """Record the actual displayed place, without using the pin."""
@@ -1094,7 +1129,8 @@ class RadarTracks:
         return near[0], "site" if "fit_lat" in fp else "period"
 
     def add(self, iid: int, fit: Fit) -> RadarTrack | None:
-        """Use the closest compatible site, refusing an exact distance tie."""
+        """Give the fit to the radar with the closest compatible site, refusing an exact distance tie.
+        One that mostly repeats bursts the radar was already fitted from changes nothing."""
         with self._lock:
             if self.held:
                 return None
@@ -1114,8 +1150,7 @@ class RadarTracks:
             else:
                 track = RadarTrack(iid)
                 self._tracks.append(track)
-            track.add(fit)
-            if track.centre is None:  # else once the save has worked out its new centre
+            if track.add(fit) and track.centre is None:  # else once the save has worked out its new centre
                 track.observe_place(time.time())
             self._take_held_prints(iid, fit.ts)
             self._hold(track)
@@ -1340,6 +1375,7 @@ class RadarTracks:
         }
         keep.recent = sorted([*keep.recent, *gone.recent], key=lambda f: f.ts)[-_KEPT_FITS:]
         keep.fits += gone.fits
+        keep._spans = [*keep._spans, *gone._spans][-_KEPT_SPANS:]
         keep.first_seen = min((t for t in (keep.first_seen, gone.first_seen) if t), default=0.0)
         keep.last_seen = max(keep.last_seen, gone.last_seen)
         keep.pin = keep.pin or gone.pin
