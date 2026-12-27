@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describeSync, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
+import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describePulsePlace, describeSync, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -204,4 +204,13 @@ test('a save does not end map picking, only holds the clicks', () => {
   const panel = readFileSync(new URL('../components/RadarListPanel.jsx', import.meta.url), 'utf8')
   assert.match(panel, /onPick=\{editing \? pick : null\}/)
   assert.match(panel, /const pick = useCallback\(\(lat, lon\) => \{\s*if \(!savingRef\.current\) setPinText/)
+})
+
+test('where its pulses put a radar is told against its pin, else its estimate', () => {
+  const pulse = { lat: 51, lon: 0, error_km: 0.11, distance_km: 0.54, check_pin: false }
+  assert.equal(describePulsePlace({ pulse: null }), null)
+  assert.equal(describePulsePlace({}), null)
+  assert.match(describePulsePlace({ pulse }).text, /^540 m from the estimate, good to 110 m$/)
+  assert.match(describePulsePlace({ pulse, pin: {} }).text, /from your pin/)
+  assert.equal(describePulsePlace({ pulse: { ...pulse, check_pin: true }, pin: {} }).checkPin, true)
 })

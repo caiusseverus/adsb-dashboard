@@ -95,7 +95,8 @@ def block(radar_id=1, site=SITE, rx=RX, listed=None, seed=1, thought_rx=RX, hear
     listed = listed or site
     heard = replies(site=site, rx=rx, seed=seed) if heard is None else heard
     found = solve(thinned(table(heard, listed, thought_rx)), listed, thought_rx, TURN)
-    return {"radar_id": radar_id, "code": 5, "length_s": 1800, "in_step": 1.0, "aircraft": 130, **found, **changes}
+    return {"radar_id": radar_id, "code": 5, "length_s": 1800, "in_step": 1.0, "aircraft": 130, "ts": 1000 + seed, **found,
+            **changes}
 
 
 @pytest.fixture(scope="module")
@@ -160,6 +161,17 @@ def test_halves_that_disagree_are_refused_or_told_in_the_error(four):
 def test_blocks_that_disagree_are_refused(four):
     spread = [{**b, "lat": b["lat"] + i * 0.05} for i, b in enumerate(four)]
     assert places(spread)[0][1]["refused"] == "blocks_disagree"
+
+
+def test_a_radar_that_moved_has_no_place_until_its_new_blocks_are_most(four):
+    there = [{**b, "lat": b["lat"] + 0.006} for b in four]                # 0.67 km north
+    assert places([*four, *four, *there])[0][1] == {"refused": "moved", "blocks": 12, "of": 12}
+    answer = places([*four, *there, *there, *there])[0][1]
+    assert off_km(answer_at(answer), (SITE[0] + 0.006, SITE[1])) < 0.1
+
+
+def answer_at(answer):
+    return answer["lat"], answer["lon"]
 
 
 def test_a_receiver_entered_wrongly_shows_in_three_radars_not_in_two():
@@ -274,15 +286,52 @@ def test_pulses_at_random_give_no_block():
 
 # -- the record
 
-def test_blocks_are_kept_for_this_receiver_and_pruned(monkeypatch, tmp_path, four):
+@pytest.fixture
+def db(monkeypatch, tmp_path):
+    """With radar 1 on code 5."""
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "s.db")
     db = StatsDB()
-    row = {**four[0], "ts": 2_000_000_000, "turn_s": TURN, "cycle_us": CYCLE, "replies": 900, "rx_lat": RX[0], "rx_lon": RX[1]}
-    db.save_radar_pulse_blocks([row, {**row, "ts": 5}, {**row, "rx_lat": 50.0}])
+    with db._connect() as conn:
+        listed(conn, 1, 5)
+    return db
+
+
+def listed(conn, radar_id, code):
+    conn.execute("INSERT INTO radar_tracks (id, iid, period_s, lat, lon, fits, first_seen, last_seen, recent_fits) "
+                 "VALUES (?, ?, 5, 52, 0, 3, 0, 0, '[]')", (radar_id, code))
+
+
+def saved(block, **changes):
+    return {**block, "ts": 2_000_000_000, "turn_s": TURN, "cycle_us": CYCLE, "replies": 900,
+            "rx_lat": RX[0], "rx_lon": RX[1], **changes}
+
+
+def test_blocks_are_kept_for_this_receiver_and_code(db, four):
+    row = saved(four[0])
+    db.save_radar_pulse_blocks([row, {**row, "ts": 5}, {**row, "rx_lat": 50.0}, {**row, "code": 6}, {**row, "radar_id": 2}])
     kept = db.radar_pulse_blocks(RX)
     assert [b["ts"] for b in kept] == [5, 2_000_000_000] and np.allclose(kept[0]["equations"], row["equations"])
     assert all(kept[0][c] == row[c] for c in pulse_place_record.COLUMNS if c != "ts")
+
+
+def test_the_newest_blocks_of_each_radar_are_kept(monkeypatch, db, four):
+    monkeypatch.setattr(pulse_place_record, "KEPT", 3)
+    monkeypatch.setattr(pulse_place_record.time, "time", lambda: 2_000_000_100)
+    row, week = saved(four[0]), 7 * 86400
     with db._connect() as conn:
-        monkeypatch.setattr(pulse_place_record.time, "time", lambda: 2_000_000_100)
+        listed(conn, 2, 5)
+    db.save_radar_pulse_blocks([{**row, "ts": row["ts"] - n} for n in range(5)] + [
+        {**row, "radar_id": 2, "ts": row["ts"] - 10 * week}, {**row, "radar_id": 2, "ts": row["ts"] - 13 * week}, {**row, "radar_id": 9}])
+    newest = [row["ts"] - n for n in (2, 1, 0)]
+    assert [b["ts"] for b in db.radar_pulse_blocks(RX) if b["radar_id"] == 1] == newest      # before the pruning too
+    with db._connect() as conn:
         pulse_place_record.prune(conn)
-    assert db.radar_pulse_blocks(RX) == []       # one too old, the other of no listed radar
+        left = conn.execute("SELECT radar_id, ts FROM radar_pulse_blocks ORDER BY radar_id, ts").fetchall()
+    assert [tuple(r) for r in left] == [*((1, ts) for ts in newest), (2, row["ts"] - 10 * week)]
+
+
+def test_the_places_are_worked_out_from_the_saved_blocks(db, four):
+    assert db.radar_pulse_places(RX) == {}
+    db.save_radar_pulse_blocks([saved(b, ts=1000 + n) for n, b in enumerate(four)])
+    answer = db.radar_pulse_places(RX)[1]
+    assert answer["ts"] == 1003 and off_km(SITE, answer_at(answer)) < answer["error_km"]

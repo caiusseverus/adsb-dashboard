@@ -12,6 +12,16 @@ export function describePin(radar) {
   return { text: `${formatKm(radar.pin.distance_km)} away${good ? '' : ' · check'}`, tone: good ? 'good' : 'warn' }
 }
 
+// Where a radar's pulses put it, against its pin or else its estimate. Null for most radars: few repeat their pulses.
+export function describePulsePlace(radar) {
+  const pulse = radar.pulse
+  if (!pulse) return null
+  return {
+    text: `${formatKm(pulse.distance_km)} from ${radar.pin ? 'your pin' : 'the estimate'}, good to ${formatKm(pulse.error_km)}`,
+    checkPin: pulse.check_pin,
+  }
+}
+
 // The radars worth showing, apart from the copies: a busy radar's replies, damaged in reception,
 // can put it on a second code as well (ghost_of names the radar copied).
 export function splitCopies(tracks) {

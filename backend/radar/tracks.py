@@ -47,6 +47,10 @@ _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
 # sits within 1.15 km of its pin.
 _PIN_ELSEWHERE_KM = 1.5
 _PIN_ELSEWHERE_SPREADS = 2.0
+# Pulse timing doubts a pin this far from its place, and this many stated errors. On 27 Dec 2026 all 19 pinned radars
+# it placed were within two, the furthest 0.33 km off; it found Spangdahlem's old pin 0.59 km off the mast.
+_PULSE_PIN_KM = 0.3
+_PULSE_PIN_ERRORS = 2.0
 # A DF11 reply's code is the low 7 bits of its parity, which a listener cannot check: a bit error
 # there moves the reply to a code one bit away, still timed by the first code's radar. Every
 # station sampled shows it (about 0.5-1 % of a code's replies per neighbour code, more counting
@@ -519,6 +523,8 @@ class RadarTrack:
     _observed_place_models: tuple[frozenset[int], bool] | None = field(default=None, init=False, repr=False)
     # The information-weighted centre of all its fits (``use_centres``); None until worked out.
     centre: tuple[float, float] | None = None
+    # Where its pulses put it (``use_pulse_places``): lat, lon, error_km, blocks, of, ts. In memory only.
+    pulse: dict | None = None
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
     # When searches found it, in order, also those that found only known bursts. From the stored fits at a start.
@@ -664,7 +670,17 @@ class RadarTrack:
         del row["pattern"]
         row["fitted_by"] = "recent_fits" if self.centre is None else "all_fits"
         row["model_changing"] = self.model_changing
+        row["pulse"] = self._pulse_row()
         return row
+
+    def _pulse_row(self) -> dict | None:
+        """Where its pulses put it, and how far that is from its pin, else from its fits."""
+        if self.pulse is None:
+            return None
+        lat, lon = (self.pin.lat, self.pin.lon) if self.pin else self.place
+        distance = _distance_km(self.pulse["lat"], self.pulse["lon"], lat, lon)
+        doubtful = distance > max(_PULSE_PIN_KM, _PULSE_PIN_ERRORS * self.pulse["error_km"])
+        return {**self.pulse, "distance_km": distance, "check_pin": self.pin is not None and doubtful}
 
     @classmethod
     def from_row(cls, row: dict) -> RadarTrack:
@@ -815,6 +831,13 @@ class RadarTracks:
                 if now is not None:
                     track.observe_place(now)
                     self._unsaved.add(track)
+
+    def use_pulse_places(self, answers: dict[int, dict]) -> None:
+        """Take where each radar's pulses put it (``pulse_place.places``). One without a place there has none."""
+        with self._lock:
+            for track in self._tracks:
+                found = answers.get(track.id)
+                track.pulse = found if found and "lat" in found else None
 
     def snapshot(self, now: float | None = None) -> list[dict]:
         now = time.time() if now is None else now

@@ -3,7 +3,7 @@ import { useEachMinute } from '../hooks/useEachMinute'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import { formatAgo, formatKm } from '../utils/format'
 import { pulseRate } from '../utils/pulsePattern'
-import { radarLabel } from '../utils/radarList'
+import { describePulsePlace, radarLabel } from '../utils/radarList'
 import { describeEvent, formatEventTime, shownEvents } from '../utils/radarHistory'
 import { codeName } from '../utils/codeName'
 import { TONES } from './RadarTable'
@@ -56,6 +56,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
   }
 
   const place = radar.place ?? radar
+  const byPulses = describePulsePlace(radar)
   const pulses = useEachMinute(open ? `/api/radar/tracks/${radar.id}/pulses` : null)
   // The estimate takes the commonest wait for every wait, which a radar with two of them does not have.
   const perSecond = pulseRate(pulses.data) ?? (radar.fingerprint?.spacing_ms ? Math.round(1000 / radar.fingerprint.spacing_ms) : null)
@@ -91,6 +92,12 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
           {pin.tone === 'warn' && ' Check the pin: this may be another radar nearby.'}
           {' '}{onEditPin && <button type="button" onClick={onEditPin}>{radar.pin ? 'Edit pin' : 'Set pin'}</button>}
         </dd>
+        {byPulses && <><dt>Pulse timing</dt>
+          <dd>
+            <a href={`https://www.google.com/maps?q=${radar.pulse.lat},${radar.pulse.lon}&t=k`} target="_blank" rel="noopener noreferrer"
+              title="Where the timing of its pulses puts this radar, without using its beam">{byPulses.text} ↗</a>
+            {byPulses.checkPin && <span style={{ color: TONES.warn }}> Check the pin: the pulses come from elsewhere.</span>}
+          </dd></>}
         <dt>Uncertainty</dt>
         <dd>{radar.spread_km == null ? 'Not known yet' : `Half of recent estimates fall within ${formatKm(radar.spread_km)}`}</dd>
         <dt>Last located</dt>

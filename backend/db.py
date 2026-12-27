@@ -30,7 +30,7 @@ import enrichment as _enrichment
 import gps_record
 import wind_record
 from event_state import SAME_EMERGENCY_S
-from radar import fit_comparison, locate_record, pulse_place_record, pulse_record
+from radar import fit_comparison, locate_record, pulse_place, pulse_place_record, pulse_record
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
 from utils_geo import EARTH_RADIUS_NM
@@ -4609,6 +4609,10 @@ class StatsDB:
 
     def radar_pulse_blocks(self, receiver: tuple[float, float]) -> list[dict]:
         return pulse_place_record.load(self._connect(), receiver)
+
+    def radar_pulse_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
+        """Where each radar's pulses put it, or why nowhere (pulse_place.places). A quarter of a second for 30 radars."""
+        return pulse_place.places(self.radar_pulse_blocks(receiver))[0]
 
     def save_wind(self, ts: int, cells: list[tuple], model) -> None:
         with self._connect() as conn:

@@ -2072,6 +2072,24 @@ def _refresh_radar_places(now: float | None = None) -> None:
     radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
 
 
+_PULSE_PLACES_EVERY_S = 600  # a radar's block of pulses takes half an hour or more
+_pulse_places_read: tuple[float, tuple | None] | None = None  # when (monotonic), and for which receiver position
+
+
+def _refresh_pulse_places() -> None:
+    """Take where the radars' pulses put them, every ten minutes and when the receiver location changes."""
+    global _pulse_places_read
+    placed = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
+    receiver = (config.RECEIVER_LAT, config.RECEIVER_LON) if placed else None
+    now = time.monotonic()
+    if _pulse_places_read is not None:
+        read, before = _pulse_places_read
+        if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
+            return
+    radar_tracks.use_pulse_places(stats_db.radar_pulse_places(receiver) if receiver else {})
+    _pulse_places_read = now, receiver
+
+
 async def _load_radars() -> None:
     """Read the saved radars. If that fails no fits are taken, and the radar loop tries again."""
     try:
@@ -2084,6 +2102,10 @@ async def _load_radars() -> None:
         await asyncio.to_thread(_refresh_radar_places)
     except Exception:
         log.exception("Radar: failed to load the radars' places; using their recent fits until the next save")
+    try:
+        await asyncio.to_thread(_refresh_pulse_places)
+    except Exception:
+        log.exception("Radar: failed to place the radars by their pulses; trying again in a minute")
     try:
         await _adopt_code_pins()
     except Exception:
@@ -2143,6 +2165,10 @@ async def _radar_loop() -> None:
             await asyncio.to_thread(_refresh_radar_places, time.time())
         except Exception:
             log.exception("Radar: updating the radars' places failed")
+        try:
+            await asyncio.to_thread(_refresh_pulse_places)
+        except Exception:
+            log.exception("Radar: placing the radars by their pulses failed")
         flush_ms = (time.perf_counter() - t_flush) * 1000
         if _radar_core_client is not None:
             try:

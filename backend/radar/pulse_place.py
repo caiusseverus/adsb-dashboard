@@ -8,7 +8,7 @@ the half hour, and one fit finds the moment of each pulse, our clock and the rad
 Of each block only the equations left for the few unknowns that matter are kept. places() puts the blocks of all
 radars together: they share one receiver, and what its own place is off shows in all of them.
 
-The places are recorded only. Nothing uses them yet.
+The radar list shows the places (tracks.py, use_pulse_places).
 """
 from __future__ import annotations
 
@@ -49,6 +49,7 @@ BLOCKS, TOGETHER_S = 4, 6900
 WINDOWS_IN_STEP, AIRCRAFT, DIRECTIONS_DEG = 0.9, 20, 40
 WEAK_KM, HALVES_KM = 0.15, 0.40          # of a block: how well it tells its worst direction; its halves apart
 AGREE_KM, FAR_KM, TURN_OFF = 1.0, 25.0, 0.005
+NEWEST_OFF = 2.0                         # stated errors the newest BLOCKS may be off all together, or the radar moved
 FLOOR_KM, TIMES = 0.10, 2.0              # of the stated error: what stays however steady, and times the scatter
 STEADY_KM, RADARS = 0.15, 3              # radars that tell of the receiver, and how many it takes
 RECEIVER_KM, RECEIVER_UNKNOWN_KM = 0.03, 0.20
@@ -326,11 +327,11 @@ def _left(late, slot, window, x, weight, rounds=6) -> np.ndarray:
 
 def places(blocks: list[dict]) -> tuple[dict, dict]:
     """The place of each radar that has one, with its error; and why the others have none. All blocks are of one
-    receiver position. Second: how far off that is, and by how many radars."""
+    receiver position, oldest first. Second: how far off that is, and by how many radars."""
     radars: dict[int, list[dict]] = {}
     for block in blocks:
         radars.setdefault(block["radar_id"], []).append(block)
-    answers, chosen = {}, {}
+    answers, chosen, newest = {}, {}, {}
     for radar_id, own in radars.items():
         good = [b for b in own if _tells(b)]
         refused = _refused(good)
@@ -338,6 +339,7 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
             answers[radar_id] = {"refused": refused, "blocks": len(good), "of": len(own)}
         else:
             chosen[radar_id] = (good[0]["lat"], good[0]["lon"]), [_around(good[0], b) for b in good]
+            newest[radar_id] = good[-1]["ts"]
     found = []
     for _, equations in chosen.values():
         at = np.array([_answer(e[0])[:2] for e in equations])
@@ -356,10 +358,14 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         goes = np.mean([[_answer(e[0], fixed={i: 1.0})[:2] - _answer(e[0])[:2] for i in (RX_EAST, RX_NORTH)]
                         for e in equations], 0)
         by_receiver = float(np.sqrt(((goes * unsure[:, None]) ** 2).sum()))
+        error = math.sqrt(FLOOR_KM ** 2 + (TIMES * scatter) ** 2 + by_receiver ** 2
+                          + np.median([_halves_km(e) for e in equations]) ** 2)
+        counts = {"blocks": len(equations), "of": len(radars[radar_id])}
+        if np.hypot(*(np.median(at[-BLOCKS:], 0) - place)) > NEWEST_OFF * error:
+            answers[radar_id] = {"refused": "moved", **counts}
+            continue
         lat, lon = moved(centre, *place)
-        answers[radar_id] = {"lat": float(lat), "lon": float(lon), "blocks": len(equations), "of": len(radars[radar_id]),
-                             "error_km": math.sqrt(FLOOR_KM ** 2 + (TIMES * scatter) ** 2 + by_receiver ** 2
-                                                   + np.median([_halves_km(e) for e in equations]) ** 2)}
+        answers[radar_id] = {"lat": float(lat), "lon": float(lon), "error_km": error, "ts": newest[radar_id], **counts}
     return answers, {"east_km": float(off[0]), "north_km": float(off[1]), "radars": len(found)}
 
 

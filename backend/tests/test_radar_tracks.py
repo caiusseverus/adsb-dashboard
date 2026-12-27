@@ -1848,3 +1848,60 @@ def test_a_usable_sync_starts_the_watch_for_a_copy_again():
     assert watched(tracks, 40) == []
     assert watched(tracks, 1, start=5000.0 + 40 * 60.0, usable=True) == []
     assert watched(tracks, 40, start=5000.0 + 41 * 60.0) == []
+
+
+# Where a radar's pulses put it (pulse_place.py)
+
+def by_pulses(lat, lon, error_km=0.12):
+    return {"lat": lat, "lon": lon, "error_km": error_km, "blocks": 5, "of": 6, "ts": 1000}
+
+
+def test_where_the_pulses_put_a_radar_is_shown_beside_its_place(db):  # noqa: F811
+    import json
+
+    tracks, track = _saved_radar(db)
+    plain = tracks.overview()[0]
+    assert plain["pulse"] is None
+    tracks.use_pulse_places({track.id: by_pulses(WEST[1] + 0.54 / 111.2, WEST[2]), 99: by_pulses(1, 1)})
+    row = tracks.overview()[0]
+    assert row["pulse"]["distance_km"] == pytest.approx(0.54, abs=0.01) and row["pulse"]["check_pin"] is False  # no pin
+    assert {**row, "pulse": None} == plain and tracks.detail(track.id)["pulse"] == row["pulse"]
+    json.dumps(tracks.overview())
+    tracks.save(db.save_radar_tracks)                       # not stored with the radar
+    tracks.use_pulse_places({track.id: {"refused": "too_little", "blocks": 1, "of": 6}})
+    assert tracks.overview()[0]["pulse"] is None
+
+
+@pytest.mark.parametrize("km, error_km, check", [(0.29, 0.11, False), (0.35, 0.2, False), (0.59, 0.15, True)])
+def test_a_pin_the_pulses_contradict_is_to_be_checked(db, km, error_km, check):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    tracks.use_pulse_places({track.id: by_pulses(WEST[1] + km / 111.2, WEST[2], error_km)})
+    row = tracks.overview()[0]
+    assert row["pulse"]["check_pin"] is check and row["place"]["source"] == "pin"
+
+
+def test_the_pulse_places_are_read_every_ten_minutes_and_for_a_new_receiver_position(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track = _saved_radar(db)
+    asked, clock = [], [100.0]
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main, "_pulse_places_read", None)
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(db, "radar_pulse_places", lambda rx: asked.append(rx) or {track.id: by_pulses(49.36, 1.17)})
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.0)
+    main._refresh_pulse_places()
+    clock[0] += 599
+    main._refresh_pulse_places()
+    assert asked == [(51.0, 0.0)] and track.pulse is not None
+    clock[0] += 1
+    main._refresh_pulse_places()
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.5)
+    main._refresh_pulse_places()
+    assert asked == [(51.0, 0.0), (51.0, 0.0), (51.0, 0.5)]
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", None)
+    main._refresh_pulse_places()
+    assert len(asked) == 3 and track.pulse is None
