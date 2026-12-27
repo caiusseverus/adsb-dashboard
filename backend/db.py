@@ -4257,8 +4257,8 @@ class StatsDB:
         self.set_notify_pref("localise_enabled", "true" if enabled else "false")
 
     def get_pulse_places_enabled(self) -> bool:
-        """The switch in Settings: radars without a pin stand where their pulses put them. Off until switched on."""
-        return self.get_saved_setting("pulse_places_enabled") == "true"
+        """The switch in Settings: radars without a pin stand where their pulses put them. On until switched off there."""
+        return self.get_saved_setting("pulse_places_enabled") in (None, "true")
 
     def set_pulse_places_enabled(self, enabled: bool) -> None:
         self.set_notify_pref("pulse_places_enabled", "true" if enabled else "false")

@@ -1981,7 +1981,7 @@ def test_the_switch_for_pulse_places_is_saved_and_works_at_once(db, monkeypatch)
     tracks.use_pulse_places(answers)
     monkeypatch.setattr(api, "_tracks", tracks)
     monkeypatch.setattr(db_module, "stats_db", db)
-    assert api.get_pulse_places_mode() == {"enabled": False}
+    assert api.get_pulse_places_mode() == {"enabled": True}
     for enabled, source in (True, "pulses"), (False, "fits"):
         assert api.set_pulse_places_mode(api.PulsePlacesPayload(enabled=enabled)) == {"enabled": enabled}
         assert api.get_pulse_places_mode() == {"enabled": enabled}
