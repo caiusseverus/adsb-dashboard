@@ -18,6 +18,7 @@ import logging
 import math
 import threading
 import time
+from bisect import bisect_left, insort
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ _CONFIRMED_FITS = 3
 # overlap: with other radars on it still heard, one that had gone silent was found again and again in its old bursts,
 # and a radar on SI-10 was confirmed in 18 minutes by three fits of the very same ones (23 Dec 2026).
 _NEW_SHARE = 0.5
+_KEPT_FOUND = 2000  # times it was found, per radar: about two months of searches each half hour
 _KEPT_SPANS = 200  # per radar; a clock restart makes the older ones void
 _PIN_AGREES_KM = 5.0
 _PIN_SHOWN_KM = 25.0  # further away, the pin is probably another radar's
@@ -95,6 +97,9 @@ _SAME_BEAM_DEG = 5.0      # and their beams this close point as one
 _APART_BEAM_DEG = 20.0    # beams this far apart are two radars
 _SAME_BEAM_SAMPLES = 5    # the beams must agree this many times in a row (once a minute)
 _SAME_BEAM_S = 600.0      # over at least this long
+_SAME_BEAM_GAP_S = 180.0  # no longer than this between two of them: later they are other evidence
+# Beams are measured from the places the worker was given: one moved this far makes them other beams (its fitOriginMoveM).
+_MOVED_KM = 1.0
 _SAME_BEAM_KM = 100.0     # and their places at most this far apart
 # Real radars that share a code and very nearly a period stand at least 60 km apart (ten stations,
 # 25 Dec 2026; Volkel and Soesterberg are the closest); the split halves of a distant one are mostly
@@ -400,9 +405,14 @@ class _PairBeams:
     """What the syncs of two radars on one code have shown of their beams, sampled once a minute."""
     agree: int = 0                   # samples in a row pointing (``_same_radar``) and turning as one
     agree_since: float | None = None
+    agree_last: float | None = None
+    places: tuple | None = None      # where the two stood when they began to agree
     apart: int = 0                   # samples beyond _APART_BEAM_DEG or turning differently, ever
     differed: bool = False           # ever compared and not agreeing
     watched_since: float | None = None  # first sampled; the place rule waits _SAME_BEAM_S from here
+
+    def forget_agreement(self) -> None:
+        self.agree, self.agree_since, self.agree_last, self.places = 0, None, None, None
 
 
 def _beams_apart(a: dict | None, b: dict | None) -> tuple[float, bool] | None:
@@ -452,15 +462,18 @@ def _never_together(a: RadarTrack, b: RadarTrack) -> bool:
     if a.fingerprint is None or b.fingerprint is None or not _spacings_agree(a, b):
         return False
     lesser, other = sorted((a, b), key=lambda t: t.fits)
-    known = other.found_at
-    found = [f.ts for f in lesser.recent if known and min(known) <= f.ts <= max(known)]
+    known = other.found
+    found = [f.ts for f in lesser.recent if known and known[0] <= f.ts <= known[-1]]
     return len(found) >= _FOUND_ALONE and not _found_together(lesser, other)
 
 
 def _found_together(a: RadarTrack, b: RadarTrack) -> bool:
-    """Whether one search found both, as far as their kept fits tell."""
-    known = b.found_at
-    return any(abs(f.ts - ts) <= _TOGETHER_S for f in a.recent for ts in known)
+    """Whether one search found both, as far as is kept of when they were found."""
+    for ts in (f.ts for f in a.recent):
+        i = bisect_left(b.found, ts - _TOGETHER_S)
+        if i < len(b.found) and b.found[i] <= ts + _TOGETHER_S:
+            return True
+    return False
 
 
 def _may_be(new: RadarTrack, known: RadarTrack) -> bool:
@@ -508,6 +521,8 @@ class RadarTrack:
     centre: tuple[float, float] | None = None
     # Drained only after a successful save. Never included in page or worker snapshots.
     _comparison: list[tuple] = field(default_factory=list, init=False, repr=False)
+    # When searches found it, in order, also those that found only known bursts. From the stored fits at a start.
+    found: list[float] = field(default_factory=list, repr=False)
     # When the bursts of its counted fits came (``_span``). In memory only: the receiver clock they are on
     # does not outlast the worker.
     _spans: list[tuple] = field(default_factory=list, init=False, repr=False)
@@ -583,11 +598,6 @@ class RadarTrack:
         return _distance_km(*self.site, fit.lat, fit.lon)
 
     @property
-    def found_at(self) -> list[float]:
-        """When it was found: its recent fits, and further back when its place was recorded."""
-        return [f.ts for f in self.recent] + [place[0] for place in self.place_history]
-
-    @property
     def join_km(self) -> float:
         """How far from its place a fit, or another entry of the same radar, still belongs to it."""
         return max(_SAME_SITE_KM, _JOIN_SPREADS * (self.spread_km or 0.0))
@@ -599,6 +609,8 @@ class RadarTrack:
 
     def add(self, fit: Fit) -> bool:
         """Take a fit, unless most of its bursts are those of fits it already has (_NEW_SHARE). Says whether it did."""
+        insort(self.found, fit.ts)
+        del self.found[:-_KEPT_FOUND]
         if (span := _span(fit)) is not None:
             if _new_share(span, self._spans) < _NEW_SHARE:
                 return False
@@ -656,14 +668,16 @@ class RadarTrack:
 
     @classmethod
     def from_row(cls, row: dict) -> RadarTrack:
+        recent = _load_fits(row)
         return cls(
             iid=row["iid"], id=row["id"], number=row["number"], fits=row["fits"], first_seen=row["first_seen"],
-            last_seen=row["last_seen"], recent=_load_fits(row),
+            last_seen=row["last_seen"], recent=recent,
             pin=None if row["pin_lat"] is None else Pin(row["pin_lat"], row["pin_lon"], row["pin_note"]),
             fingerprint=_json_or_none(row.get("fingerprint")),
             pattern=_json_or_none(row.get("pattern")),
             place_history=_load_place_history(row.get("place_history")),
             held=row["number"] is None and row["fits"] >= _CONFIRMED_FITS,
+            found=sorted({*row.get("found", ()), *(f.ts for f in recent)})[-_KEPT_FOUND:],
         )
 
 
@@ -1064,6 +1078,8 @@ class RadarTracks:
             for track in self._tracks:
                 track.sync = None
             self._held_prints.clear()
+            for pair in self._pairs.values():
+                pair.forget_agreement()
 
     def on_radar_sync(self, message: dict) -> bool:
         """Take a RADAR_SYNC message from the worker. False if it names no radar on its code.
@@ -1172,7 +1188,8 @@ class RadarTracks:
         Two entries on one code, both saved, are one radar when their fitted periods are within
         _PERIODS_APART, their pulse spacings agree and their pins, if both have one, mark one place, and either
         - "beam": their syncs turn as one and point within _SAME_BEAM_DEG, _SAME_BEAM_SAMPLES
-          samples in a row over _SAME_BEAM_S, with places within _SAME_BEAM_KM; or
+          samples in a row over _SAME_BEAM_S up to now, never _SAME_BEAM_GAP_S apart and from the same
+          places, with those places within _SAME_BEAM_KM; or
         - "site": the two have never pointed apart in _SAME_BEAM_S of watching (so after a restart
           their syncs can arrive and veto first), at least one has no usable sync now, and their
           places are within the larger of their join distances (``join_km``), or within _SPLIT_KM
@@ -1219,23 +1236,29 @@ class RadarTracks:
     def _same_radar(self, a: RadarTrack, b: RadarTrack, now: float) -> str | None:
         pair = self._pairs.setdefault((a.id, b.id), _PairBeams(watched_since=now))
         apart_km = _distance_km(*a.site, *b.site)
+        places = [(t.pin.lat, t.pin.lon) if t.pin else t.place for t in (a, b)]
         if apart_km < _FAR_SPLIT_KM and now - pair.watched_since >= _SAME_BEAM_S and _never_together(a, b):
             return "site"
         near = apart_km < _SPLIT_KM
         misplaced_deg = _SPLIT_DEG_PER_KM * apart_km if near else 0.0
         beams = _beams_apart(a.current_sync(now), b.current_sync(now))
+        if pair.agree and (now - pair.agree_last > _SAME_BEAM_GAP_S
+                           or any(_distance_km(*was, *is_) >= _MOVED_KM for was, is_ in zip(pair.places, places))):
+            pair.forget_agreement()
         if beams is not None:
             apart, same_turn = beams
             if apart <= _SAME_BEAM_DEG + misplaced_deg and same_turn:
                 pair.agree += 1
-                pair.agree_since = pair.agree_since or now
+                pair.agree_since, pair.agree_last = pair.agree_since or now, now
+                pair.places = pair.places or places
             else:
-                pair.agree, pair.agree_since, pair.differed = 0, None, True
+                pair.forget_agreement()
+                pair.differed = True
                 if apart > _APART_BEAM_DEG + misplaced_deg or not same_turn:
                     pair.apart += 1
         if pair.apart >= _APART_SAMPLES:
             return None
-        if pair.agree >= _SAME_BEAM_SAMPLES and now - pair.agree_since >= _SAME_BEAM_S and apart_km < _SAME_BEAM_KM:
+        if beams is not None and pair.agree >= _SAME_BEAM_SAMPLES and now - pair.agree_since >= _SAME_BEAM_S and apart_km < _SAME_BEAM_KM:
             return "beam"
         if (beams is None and not pair.differed and now - pair.watched_since >= _SAME_BEAM_S
                 and (apart_km < max(a.join_km, b.join_km) or near and (a.confirmed or b.confirmed))):
@@ -1375,6 +1398,7 @@ class RadarTracks:
         }
         keep.recent = sorted([*keep.recent, *gone.recent], key=lambda f: f.ts)[-_KEPT_FITS:]
         keep.fits += gone.fits
+        keep.found = sorted({*keep.found, *gone.found})[-_KEPT_FOUND:]
         keep._spans = [*keep._spans, *gone._spans][-_KEPT_SPANS:]
         keep.first_seen = min((t for t in (keep.first_seen, gone.first_seen) if t), default=0.0)
         keep.last_seen = max(keep.last_seen, gone.last_seen)

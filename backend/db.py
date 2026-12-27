@@ -4678,8 +4678,11 @@ class StatsDB:
         return [{**dict(row), "detail": json.loads(row["detail"])} for row in rows]
 
     def load_radar_tracks(self) -> list[dict]:
+        """The saved radars, each with the times it was found (``found``)."""
         with self._connect() as conn:
-            return [dict(row) for row in conn.execute("SELECT * FROM radar_tracks ORDER BY id")]
+            found = fit_comparison.found_times(conn)
+            return [{**dict(row), "found": found.get(row["id"], [])}
+                    for row in conn.execute("SELECT * FROM radar_tracks ORDER BY id")]
 
 
 # Module-level singleton. A new version's first start copies the database before it changes it.

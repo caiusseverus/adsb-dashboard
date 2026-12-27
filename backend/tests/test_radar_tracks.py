@@ -8,7 +8,8 @@ import time
 import msgpack
 import pytest
 
-from radar.tracks import Fit, OriginUpdates, Pin, RadarListUpdates, RadarTrack, RadarTracks, code_pin_changes
+from radar.tracks import (Fit, OriginUpdates, Pin, RadarListUpdates, RadarTrack, RadarTracks, _found_together,
+                          code_pin_changes)
 from radar_core import protocol as P
 from radar_core.client import RadarCoreClient
 from tests.test_db import db  # noqa: F401
@@ -1263,6 +1264,44 @@ def test_a_half_that_never_keeps_a_sync_joins_from_further_than_the_join_distanc
     assert (merge["how"], merge["kept"], merge["gone"]) == ("site", 1, 2)
 
 
+@pytest.mark.parametrize("stop", ["silence", "reset", "moved"])
+def test_beams_that_agreed_before_do_not_join(stop):
+    """Five samples agreed, then came nothing more to say so: the two may be 60 km apart by now."""
+    tracks, south, north = halves(north_km=60.0)
+    assert every_minute(tracks, 6) == []
+    if stop == "reset":
+        tracks.reset_timing()
+    elif stop == "moved":
+        north.pin = Pin(north.site[0] + 0.02, north.site[1], None)
+    if stop == "silence":
+        assert not any(tracks.merge_splits(5300.0 + 60 * m) for m in range(1, 12))
+        assert every_minute(tracks, 9, start=6000.0) == []
+    else:
+        assert every_minute(tracks, 9, start=5360.0) == []
+    [merge] = every_minute(tracks, 12, start=6540.0 if stop == "silence" else 5900.0)  # agreeing again for ten minutes
+    assert merge["how"] == "beam"
+
+
+def test_a_place_shown_again_is_not_a_find():
+    """The known radar's last result arrived late, just before the new entry's first: still no search found both."""
+    tracks, radar, copy = halves(north_km=33.0)
+    for n, t in enumerate((radar, copy)):
+        t.recent = [fit(EAST, 1000.0 + 5400 * n + 1800 * k, north_km=33.0 * n) for k in range(3)]
+        t.found = [f.ts for f in t.recent]
+    radar.place_history = [(6390.0, *radar.site, False)]
+    assert not _found_together(copy, radar)
+
+
+def test_when_a_radar_was_found_outlasts_a_restart(db):  # noqa: F811
+    tracks = RadarTracks()
+    for n in range(25):  # more than are kept as recent fits
+        track = tracks.add(14, fit(EAST, 1000.0 + 1800 * n))
+    tracks.save(db.save_radar_tracks)
+    again = RadarTracks()
+    again.load(db.load_radar_tracks())
+    assert again._tracks[0].found == track.found == [1000.0 + 1800 * n for n in range(25)]
+
+
 def test_halves_at_a_steady_angle_their_places_explain_are_joined():
     tracks, *_ = halves(north_km=20.0)
     [merge] = every_minute(tracks, 12, offset=17.0)
@@ -1298,6 +1337,7 @@ def far_copy(north_km=33.0, spacing=6.823, found_with=None):
     if found_with is not None:
         copy.recent.append(fit(EAST, 10_000.0 + 900 * 20 + found_with, north_km=north_km))
     radar.fits, copy.fits = 264, len(copy.recent)
+    radar.found, copy.found = ([f.ts for f in t.recent] for t in (radar, copy))
     return tracks
 
 

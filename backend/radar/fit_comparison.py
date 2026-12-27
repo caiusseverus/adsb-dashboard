@@ -199,6 +199,15 @@ def record(conn: sqlite3.Connection, track_id: int, samples: list) -> None:
               for sample in samples))
 
 
+def found_times(conn: sqlite3.Connection) -> dict[int, list[float]]:
+    """When each radar's stored fits were made, by radar."""
+    found: dict[int, list[float]] = {}
+    for track_id, ts in conn.execute("SELECT track_id, ts FROM radar_fit_comparison "
+                                     "UNION SELECT track_id, ts FROM radar_fit_old ORDER BY 1, 2"):
+        found.setdefault(track_id, []).append(ts)
+    return found
+
+
 def join(conn: sqlite3.Connection, track_id: int, gone: list[int], last: int) -> None:
     """Give the fits of radars merged into this one to it, in the order they were heard.
 
