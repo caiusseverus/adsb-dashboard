@@ -1907,11 +1907,18 @@ def test_the_pulse_places_are_read_every_ten_minutes_and_for_a_new_receiver_posi
     assert len(asked) == 3 and track.pulse is None
 
 
-def test_a_refresh_does_not_undo_the_switch(db, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("failed_before", [False, True])
+def test_a_refresh_does_not_undo_the_switch(db, monkeypatch, failed_before):  # noqa: F811
+    import threading
+
+    import db as db_module
     import main
+    from radar import api
 
     tracks, track, answers = pulse_timed(db)
     clock = [100.0]
+    monkeypatch.setattr(api, "_tracks", tracks)
+    monkeypatch.setattr(db_module, "stats_db", db)
     monkeypatch.setattr(main, "radar_tracks", tracks)
     monkeypatch.setattr(main, "stats_db", db)
     monkeypatch.setattr(main, "_pulse_places_read", None)
@@ -1922,17 +1929,22 @@ def test_a_refresh_does_not_undo_the_switch(db, monkeypatch):  # noqa: F811
     main._refresh_pulse_places()
     assert track.pulse_site is not None                             # on, as saved
 
-    def switched_off_meanwhile(rx):
-        db.set_pulse_places_enabled(False)
-        tracks.set_pulses_in_use(False)
-        return answers
+    saved, turning = db.get_pulse_places_enabled, []
 
-    # What a refresh read of the switch before it was turned must not count after it.
-    monkeypatch.setattr(db, "get_pulse_places_enabled", lambda: True)
-    monkeypatch.setattr(db, "radar_pulse_places", switched_off_meanwhile)
+    def turned_off_right_after():
+        was = saved()
+        turning.append(threading.Thread(target=api.set_pulse_places_mode, args=[api.PulsePlacesPayload(enabled=False)]))
+        turning[-1].start()
+        turning[-1].join(0.3)
+        return was
+
+    monkeypatch.setattr(db, "get_pulse_places_enabled", turned_off_right_after)
+    if failed_before:
+        monkeypatch.setattr(main, "_pulse_places_read", None)       # the first read of the places failed
     clock[0] += 600
     main._refresh_pulse_places()
-    assert track.pulse is not None and track.pulse_site is None
+    turning[-1].join(5)
+    assert not saved() and track.pulse is not None and track.pulse_site is None
 
 
 def test_places_for_another_receiver_position_must_be_good_enough_anew(db):  # noqa: F811

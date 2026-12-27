@@ -46,7 +46,7 @@ _fit_schedule_notify: Optional[Callable[[str, str], None]] = None
 _fit_schedule_lock = Lock()
 
 
-_pulse_places_lock = Lock()
+pulse_places_lock = Lock()
 
 
 class FitSchedulingPayload(BaseModel):
@@ -70,7 +70,7 @@ def set_pulse_places_mode(payload: PulsePlacesPayload):
     """The switch in Settings. The page follows at once, the worker within a minute."""
     from db import stats_db
 
-    with _pulse_places_lock:  # two requests at once must be saved and used in the same order
+    with pulse_places_lock:  # two requests at once must be saved and used in the same order
         stats_db.set_pulse_places_enabled(payload.enabled)
         if _tracks is not None:
             _tracks.set_pulses_in_use(payload.enabled)
