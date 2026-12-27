@@ -4,9 +4,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import least_squares
 
 from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at,
                                     ecef, path_lengths, slowed)
+from radar import aircraft_solver
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, borne_out, carry, follow, solve, solve_with
 from radar.localise_observations import Beam
 
@@ -414,6 +416,15 @@ def test_guessed_path_lengths_make_a_rough_place_better():
     better = solve_with(guessed(sky()[1]), fix, b, [], RADARS, RX, HEIGHT)
     assert better.range_radars == 3 and better.error_km < fix.error_km
     assert apart_km(better, *moving(better.us)) < min(0.5, apart_km(fix, *moving(fix.us)))
+
+
+def test_guesses_that_fit_cost_one_more_fit(monkeypatch):
+    """The place is known by then, so it is refined and not looked for again: solving time is short."""
+    b, p = sky()
+    fix, fits = solve(b, [], RADARS, RX, HEIGHT), []
+    monkeypatch.setattr(aircraft_solver, "least_squares", lambda *a, **k: fits.append(1) or least_squares(*a, **k))
+    better = solve_with(guessed(p), fix, b, [], RADARS, RX, HEIGHT)
+    assert better.grade == "good" and len(fits) == 1
 
 
 @pytest.mark.parametrize("off_km, turn_deg", [(150.0, 0.0), (0.0, 40.0)])

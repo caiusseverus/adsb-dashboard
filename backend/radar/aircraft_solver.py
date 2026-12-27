@@ -286,15 +286,21 @@ def solve_with(guesses, fix: Fix, bearings, paths, radars, receiver, height_km: 
     """The place with those guessed path lengths that fit in, or fix, the one without any, if none does.
 
     A place found without them tells which are right. With none, all are tried together with the rest, and those that
-    disagree with what comes out are left out."""
+    disagree with what comes out are left out. Those left agree with the place, so it is refined from there: no other
+    place is looked for, which would take three times as long."""
     if fix.grade == "good" or not guesses:
         return fix
     place = fix if fix.lat is not None else _solve(bearings, [*paths, *guesses], radars, receiver, height_km)
     chosen = borne_out(guesses, place, radars, receiver, height_km) if place.lat is not None else []
     if not chosen:
         return fix
-    better = solve(bearings, [*paths, *chosen], radars, receiver, height_km, hints)
-    return better if better.lat is not None else fix
+    paths = [*paths, *chosen]
+    better = _solve(bearings, paths, radars, receiver, height_km, (place.lat, place.lon))
+    if better.lat is None or better.grade == "good":
+        return better if better.lat is not None else fix
+    hints = [h for h in _new_hints(hints, bearings, paths, radars) if 0 <= better.us - h.us <= WINDOW_US]
+    hinted = _with_hints(better, hints, bearings, paths, radars, receiver, height_km) if hints else None
+    return hinted if hinted is not None and hinted.lat is not None else better
 
 
 def follow(bearings, paths, radars, receiver, earlier: Earlier, height_km: float | None = None, hints=()) -> Fix:
