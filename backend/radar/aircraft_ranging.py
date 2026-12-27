@@ -25,12 +25,14 @@ USUAL_HEIGHT_KM = 7.0      # of an aircraft whose height is not known
 PAIR_US = 3000.0          # path lengths differ by at most MAX_PATH_KM, or 3 ms
 MAX_PATH_KM = 900.0
 BEAM_DEG = 4.0            # how far from the beam's centre a partner may be
+BEAM_WIDEST_DEG = BEAM_DEG + 1.0  # with what its height and the curve of the earth add
 BEAM_AGE_US = 20e6        # how old a beam report may be
 BEAM_TRUST_US = 60e6      # how long a beam is used after the last burst that agreed with it
 POSITION_GAP_US = 6e6     # longest gap a partner's position is interpolated across
 MAX_RANGE_KM = 700.0
 BEYOND_HORIZON_KM = 50.0  # for the antenna's own height and bending; 3 in 100,000 ADS-B positions lie over 32 km beyond
 STRAY_US = 70e3           # a reply this far from the rest of its burst was mostly asked for by another radar: 13 of 19
+RADAR_HIGHER_KM = 150.0   # how much further a radar on a mountain sees than a receiver hears
 AGREE_KM = 1.0            # partners that heard the same pulse agree far better than this
 _A, _E2 = 6378.137, 6.69437999014e-3
 
@@ -68,17 +70,16 @@ def hearing_km(height_km: float | None) -> float:
 
 
 def arrivals(event: dict) -> list[float]:
-    """When each reply of a burst came, without those far from all others of it."""
+    """When each reply of a burst came, without those far from all others of it. Where all are, a slow radar's beam with
+    most replies missed, nothing tells which are astray."""
     us = event.get("first_us")
     if not us:
         return []
     times = [us]
     for gap in event.get("gaps_us", ()):
         times.append(times[-1] + gap)
-    if len(times) == 1:
-        return times
-    gaps = [math.inf, *event["gaps_us"], math.inf]
-    return [t for t, before, after in zip(times, gaps, gaps[1:]) if min(before, after) <= STRAY_US]
+    gaps = [math.inf, *event.get("gaps_us", ()), math.inf]
+    return [t for t, before, after in zip(times, gaps, gaps[1:]) if min(before, after) <= STRAY_US] or times
 
 
 class PositionLog:
@@ -178,7 +179,7 @@ class Path:
 
 
 def _can_be(km: float, site, beam, us: float, receiver_xyz, farthest: float) -> bool:
-    """Whether a path is that long to a place on the beam that both the radar and the receiver can hear."""
+    """Whether a path is that long to a place in the beam that both the radar and the receiver can hear."""
     to_rx = receiver_xyz - site
     base = float(np.linalg.norm(to_rx))
     if not base < km <= MAX_PATH_KM:
@@ -186,8 +187,11 @@ def _can_be(km: float, site, beam, us: float, receiver_xyz, farthest: float) -> 
     la, lo, t = math.radians(beam.lat), math.radians(beam.lon), math.radians(beam.azimuth(us))
     north = np.array([-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)])
     east = np.array([-math.sin(lo), math.cos(lo), 0.0])
-    out = (km * km - base * base) / (2 * (km - float(to_rx @ (north * math.cos(t) + east * math.sin(t)))))
-    return max(out, km - out) <= farthest
+    # Near the line to the receiver a degree moves the place by many km, so all of the beam's width counts.
+    off = math.degrees(math.acos(max(-1.0, min(1.0, float(to_rx @ (north * math.cos(t) + east * math.sin(t))) / max(base, 1e-6)))))
+    far, near = ((km * km - base * base) / (2 * (km - base * math.cos(math.radians(deg))))
+                 for deg in (max(0.0, off - BEAM_WIDEST_DEG), min(180.0, off + BEAM_WIDEST_DEG)))
+    return max(near, km - farthest) <= min(far, farthest + RADAR_HIGHER_KM)
 
 
 def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: PositionLog, receiver_xyz,

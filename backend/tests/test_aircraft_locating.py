@@ -4,9 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from scipy.optimize import least_squares
 
-from radar import aircraft_solver
 from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, STRAY_US, Path, PositionLog,
                                     ReplyLog, arrivals, azimuth, beam_at, ecef, path_lengths, slowed)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, borne_out, carry, follow, solve, solve_with
@@ -349,7 +347,8 @@ def test_later_replies_of_a_burst_are_paired_too():
 def test_a_reply_far_from_the_rest_of_its_burst_is_left_out():
     far = STRAY_US + 1
     assert arrivals(dict(first_us=5.0, gaps_us=[])) == [5.0], "one alone has nothing to be far from"
-    assert arrivals(dict(gaps_us=[])) == []
+    assert arrivals(dict(first_us=5.0)) == [5.0] and arrivals(dict(gaps_us=[])) == []
+    assert arrivals(dict(first_us=10.0, gaps_us=[far, far])) == [10.0, 10.0 + far, 10.0 + 2 * far], "none is the odd one"
     assert arrivals(dict(first_us=10.0, gaps_us=[5000.0, far])) == [10.0, 5010.0]
     assert arrivals(dict(first_us=10.0, gaps_us=[far, 5000.0])) == [10.0 + far, 5010.0 + far]
     assert arrivals(dict(first_us=10.0, gaps_us=[5000.0, far, 5000.0])) == [10.0, 5010.0, 5010.0 + far, 10010.0 + far]
@@ -369,6 +368,39 @@ def test_a_path_to_where_nothing_can_be_heard_is_refused():
     for late_us, n in ((0, 1), (2200, 0)):  # 660 km further: beyond the horizon of the radar and the receiver
         events = pulse(1, 1e6, PARTNER) + pulse(1, 1e6 + late_us, TARGET)
         assert len(ranging({1: [beam(1, 1e6, deg)]}, events, [PARTNER])(events[1])) == n
+
+
+@pytest.mark.parametrize("radar, rx, target, partner, height, turn_deg", [
+    ((51.0, 0.0), (54.0, 0.0), (52.5, 0.0), (52.48, 0.0), 1.0, 2.0),  # between radar and receiver, a degree is many km
+    ((51.0, 0.0), (49.5, 0.0), (48.7, 0.0), (48.72, 0.0), 0.6, 0.0),  # a radar on a mountain, 256 km off
+    ((51.5, 0.2), (51.5, 0.2), (52.0, 0.2), (52.02, 0.2), 1.0, 2.0),  # a radar where the receiver is
+])
+def test_a_path_that_can_be_is_kept(radar, rx, target, partner, height, turn_deg):
+    rx_xyz, site = ecef(*rx, 0.05), ecef(*radar, 0.05)
+    away = lambda at: sum(math.dist(ecef(*at, height), x) for x in (site, rx_xyz))
+    first = [1e6 + away(at) * slowed(height) / C_KM_PER_US for at in (partner, target)]
+    deg = float(azimuth(*radar, *partner)) + turn_deg
+    report = replace(beam(1, first[0], deg), lat=radar[0], lon=radar[1])
+    replies, positions = ReplyLog(), PositionLog()
+    replies.add(dict(icao=5, code=7, first_us=first[0]))
+    for us in (0, 2e6):
+        positions.add(5, us, *partner, height)
+    (path,) = path_lengths(dict(icao=6, code=7, first_us=first[1]), replies, {1: [report]}, positions, rx_xyz, height)
+    assert path.km == pytest.approx(away(target), abs=0.01)
+
+
+def test_a_path_longer_than_both_can_hear_is_refused_in_a_wide_beam():
+    # One edge of the beam suits the receiver and the other the radar, but no place suits both.
+    rx, site, partner, low = ecef(53.7, 0, 0.05), ecef(51, 0, 0.05), (52, 0.6, HEIGHT), 0.15
+    report = replace(beam(1, 1e6, 21), lat=51, lon=0)
+    replies, positions = ReplyLog(), PositionLog()
+    replies.add(dict(icao=5, code=7, first_us=1e6))
+    for us in (0, 2e6):
+        positions.add(5, us, *partner)
+    theirs = (math.dist(ecef(*partner), site) + math.dist(ecef(*partner), rx)) * slowed(HEIGHT)
+    for km, n in ((340, 1), (370, 0)):       # at most 351 km together
+        event = dict(icao=6, code=7, first_us=1e6 + (km * slowed(low) - theirs) / C_KM_PER_US)
+        assert len(path_lengths(event, replies, {1: [report]}, positions, rx, low)) == n
 
 
 def test_logs_keep_order_and_forget():
@@ -443,13 +475,60 @@ def test_guessed_path_lengths_make_a_rough_place_better():
     assert apart_km(better, *moving(better.us)) < min(0.5, apart_km(fix, *moving(fix.us)))
 
 
-def test_guesses_that_fit_cost_one_more_fit(monkeypatch):
-    """The place is known by then, so it is refined and not looked for again: solving time is short."""
-    b, p = sky()
-    fix, fits = solve(b, [], RADARS, RX, HEIGHT), []
-    monkeypatch.setattr(aircraft_solver, "least_squares", lambda *a, **k: fits.append(1) or least_squares(*a, **k))
-    better = solve_with(guessed(p), fix, b, [], RADARS, RX, HEIGHT)
-    assert better.grade == "good" and len(fits) == 1
+def test_guesses_make_no_place_good_that_a_start_near_it_leads_away_from():
+    radars, rx, b, p = {1: Radar(53.2, 0.0), 2: Radar(50.8, 0.0), 3: Radar(52.0, -1.0)}, (52.15, 0.0), [], []
+    here = ecef(52.0, 0.08, HEIGHT)
+    for s in (10, 14, 18):
+        for i in (1, 2):
+            r, us = radars[i], s * 1e6 + i * 1e5
+            b.append(Bearing(us, i, bearing(r, 52.0, -0.025 if s == 18 else 0.025)))
+            km = math.dist(here, ecef(r.lat, r.lon, 0.05)) + math.dist(here, ecef(*rx, 0.05))
+            p.append(Path(us - 2e6, i, km, bearing(r, 52.0, -0.02 if i == 1 else 0.02), 1, guess=True))
+        b.append(Bearing(s * 1e6, 3, bearing(radars[3], 52.0, 0.0)))
+    fix = solve(b, [], radars, rx, HEIGHT)
+    assert len(borne_out(p, fix, radars, rx, HEIGHT)) == 6 and solve(b, p, radars, rx, HEIGHT).reason == "two_places_fit"
+    assert solve_with(p, fix, b, [], radars, rx, HEIGHT) is fix
+
+
+def test_a_rough_place_is_kept_where_guesses_fit_two():
+    radars, rx, b, p = {1: Radar(54.5, 0.0), 2: Radar(49.5, 0.0), 3: Radar(52.0, -1.0)}, (52.15, 0.0), [], []
+    here = ecef(52.0, -0.12, HEIGHT)
+    km = math.dist(here, ecef(49.5, 0.0, 0.05)) + math.dist(here, ecef(*rx, 0.05))
+    for s in (10, 14, 18):
+        for i, lon in enumerate((0.01, -0.06 if s == 18 else 0.06, 0.0), 1):
+            us, deg = s * 1e6 + i * 1e5, bearing(radars[i], 52.0, lon)
+            b.append(Bearing(us, i, deg))
+            if i == 2:
+                p.append(Path(us, i, km, deg, 0, guess=True))
+    fix = solve(b, [], radars, rx, HEIGHT)
+    assert solve(b, p, radars, rx, HEIGHT).reason == "two_places_fit"
+    assert solve_with(p, fix, b, [], radars, rx, HEIGHT) is fix
+
+
+def test_a_hint_makes_no_place_good_where_another_fits_as_well():
+    radars = {1: Radar(54.5, 0.0), 2: Radar(49.5, 0.0), 3: Radar(52.0, -1.0), 4: Radar(54.0, 0.0)}
+    rx, here, b, p = (52.15, 0.0), ecef(52.0, 0.095, HEIGHT), [], []
+    for s in (10, 14, 18):
+        for i in (1, 2):
+            r, us = radars[i], s * 1e6 + i * 1e5
+            b.append(Bearing(us, i, bearing(r, 52.0, -0.025 if s == 18 else 0.025)))
+            km = math.dist(here, ecef(r.lat, r.lon, 0.05)) + math.dist(here, ecef(*rx, 0.05))
+            p.append(Path(us - 2e6, i, km, bearing(r, 52.0, -0.08 if i == 1 else 0.08), 0, guess=True))
+        b.append(Bearing(s * 1e6, 3, bearing(radars[3], 52.0, 0.0)))
+    b.append(Bearing(24e6, 3, bearing(radars[3], 52.0, 0.0)))
+    hints = [Hint(24.1e6, ((4, bearing(radars[4], 52.0, 0.02)),))]
+    fix = solve(b, [], radars, rx, HEIGHT, hints)
+    assert len(borne_out(p, fix, radars, rx, HEIGHT)) == 6
+    assert solve_with(p, fix, b, [], radars, rx, HEIGHT, hints).grade == "rough"
+
+
+def test_a_hint_newer_than_the_rest_still_counts_with_guesses():
+    b, p = sky(turns=2, ids=(1, 2))
+    at = moving(31e6)
+    hints = [Hint(31e6, ((3, bearing(RADARS[3], *at)),))]
+    fix = solve(b, [], RADARS, RX, HEIGHT, hints)
+    better = solve_with(guessed([x for x in p if x.radar_id == 1]), fix, b, [], RADARS, RX, HEIGHT, hints)
+    assert fix.us == better.us == 31e6 and better.bearing_radars == 3
 
 
 @pytest.mark.parametrize("off_km, turn_deg", [(150.0, 0.0), (0.0, 40.0)])
