@@ -15,6 +15,7 @@ const REASONS = {
   too_uncertain: 'Too uncertain (over 8 nm)',
   out_of_range: 'Result out of receiver range',
   off_track: 'Does not match its track',
+  too_fast: 'Speed not possible',
   unbounded: 'Too uncertain',
   no_convergence: 'No position found',
 }

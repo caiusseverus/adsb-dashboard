@@ -1,12 +1,13 @@
 """Path lengths and the position solver, on a made-up sky with exact answers."""
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from radar.aircraft_ranging import (BEAM_AGE_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at, ecef,
                                     path_lengths, slowed)
-from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, carry, follow, solve
+from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, carry, follow, solve
 from radar.localise_observations import Beam
 
 RX = (51.5, 0.2)
@@ -165,6 +166,42 @@ def test_only_the_latest_window_counts():
     b, p = sky(turns=2)
     old = [Bearing(-60e6, 2, 10.0)]
     assert len(solve(b + old, p, RADARS, RX, HEIGHT).evidence) == len(b) + len(p)
+
+
+def mistimed(km, k=2):
+    """Two turns of two radars, one of the four ranges km too long: a partner's reply was timed wrongly."""
+    b, p = sky(turns=2, ids=(1, 3))
+    p[k] = replace(p[k], km=p[k].km + km)
+    return solve(b, p, RADARS, RX, HEIGHT)
+
+
+def test_an_impossible_speed_is_no_place():
+    fix = mistimed(10)      # agreed with every measurement, 11 km off at 2,500 m/s
+    assert (fix.grade, fix.reason, fix.lat, fix.east_m_s) == ("direction", "too_fast", None, None)
+
+
+def test_the_error_grows_when_one_turn_decides_the_answer():
+    """At this speed it could be right, so only what one turn does to the answer shows that it is not."""
+    sure, unsure = mistimed(0), mistimed(1)
+    off = math.hypot(unsure.east_m_s - 200, unsure.north_m_s + 100) / 1000
+    assert off > 0.2 and unsure.error_km > 1.2 * sure.error_km
+    minute = [carry(Earlier.of(f, True), f.us + 60e6) for f in (sure, unsure)]
+    truth = moving(unsure.us + 60e6)
+    assert minute[0].error_km < 10 and (minute[1] is None or apart_km(minute[1], *truth) < 1.5 * minute[1].error_km)
+
+
+def test_many_turns_that_agree_keep_their_small_error():
+    b, p = sky()
+    assert solve(b, p, RADARS, RX, HEIGHT).error_km < 0.3
+
+
+def test_what_one_turn_does_is_worked_out_as_if_solved_without_it():
+    rng = np.random.default_rng(1)
+    slope, miss, turn = rng.normal(size=(12, 3)), rng.normal(size=12) * 1e-3, np.repeat([-1, 0, 1, 2], 3)
+    miss -= slope @ np.linalg.lstsq(slope, miss, rcond=None)[0]   # as at a fit's answer
+    for k, moved in enumerate(_swayed(slope, miss, turn)):
+        kept = turn != k
+        assert moved == pytest.approx(np.linalg.lstsq(slope[kept], -miss[kept], rcond=None)[0], rel=1e-3)
 
 
 def later(us, ids=(2,), paths=False):

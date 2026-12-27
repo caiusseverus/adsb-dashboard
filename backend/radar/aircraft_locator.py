@@ -228,7 +228,7 @@ class LocatorCore:
         fix = solve(bearings, paths, radars, self.receiver, height_km, hints)
         if use_past:
             fix = self._follow(kept, icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
-        if use_combined and fix.grade != "good":
+        if use_combined and fix.grade != "good" and not fix.doubted:  # a doubted one is still the better of the two
             with self._lock:  # one from before all that is measured here, so the two share nothing
                 past = kept.get(icao, ()) if use_past else ()
                 earlier = next((e for e in reversed(past) if e.us <= since), None)
@@ -253,15 +253,23 @@ class LocatorCore:
         return self.combined.place(key, until, height_km, times, beams, *measured)
 
     def _follow(self, kept: dict, icao, fix: Fix, until: float, moved, measured, height_km, hints) -> Fix:
-        """The fix, helped by earlier places unless it is good; and it is kept to help later ones."""
+        """The fix, helped by earlier places unless it is good; and it is kept to help later ones.
+
+        A good place away from where a confirmed track leads is rough, and the track stays, until a place it shares no
+        measurement with agrees with it. Mostly it is the track that is wrong, so it is shown."""
         with self._lock:
             past = deque(e for e in kept.get(icao, ()) if until - e.us <= FOLLOW_US
                          and all(moved.get(i, 0) <= e.us for i in e.radars))
         confirmed, radars = fix.grade == "good", frozenset()
         newest = max((m.us for kind in measured[:2] for m in kind), default=None)
-        if not confirmed:
-            # From before the oldest measurement in this fit, so the two share none.
-            earlier = next((e for e in reversed(past) if newest and e.confirmed and e.us <= newest - WINDOW_US), None)
+        # From before the oldest measurement in this fit, so the two share none.
+        earlier = next((e for e in reversed(past) if newest and e.confirmed and e.us <= newest - WINDOW_US), None)
+        apart = next((e for e in reversed(past) if fix.lat is not None and e.us <= fix.us - WINDOW_US), None)
+        repeated = apart is not None and apart.agrees(fix)
+        if confirmed:
+            if earlier and not repeated and not earlier.agrees(fix):
+                fix.grade, fix.doubted, confirmed = "rough", True, False
+        else:
             joined = follow(*measured, earlier, height_km, hints) if earlier else fix
             if earlier and joined.lat is not None and earlier.agrees(joined):
                 fix, confirmed, radars = joined, True, earlier.radars
@@ -269,9 +277,8 @@ class LocatorCore:
                 # Few measurements can agree on a wrong place, so the known track counts for more.
                 fix = Fix("direction", "off_track", us=fix.us, bearing_radars=fix.bearing_radars,
                           range_radars=fix.range_radars, evidence=fix.evidence)
-            elif fix.lat is not None:
-                apart = next((e for e in reversed(past) if e.us <= fix.us - WINDOW_US), None)
-                confirmed = apart is not None and apart.agrees(fix)
+            else:
+                confirmed = repeated
         if fix.lat is not None:
             radars |= {e["radar_id"] for e in fix.evidence if e["agrees"]}
             if past and past[-1].us >= fix.us:

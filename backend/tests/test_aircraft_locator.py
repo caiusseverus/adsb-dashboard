@@ -269,6 +269,27 @@ def test_a_rough_place_far_off_a_confirmed_track_is_not_believed(locator, monkey
     assert core.locate(HIDDEN, HEIGHT).grade == "rough"
 
 
+def test_a_good_place_away_from_its_track_is_rough_until_another_agrees(locator, monkeypatch):
+    core = locator.core
+    core.locate(HIDDEN, HEIGHT)
+    track = core._past[HIDDEN][-1]
+    away = lambda *a: replace(far_place(core), grade="good", error_km=0.5, spread=np.diag([0.1, 0.25, 1e-4, 1e-4]))
+    monkeypatch.setattr(aircraft_locator, "solve", away)
+    monkeypatch.setattr(aircraft_locator, "path_lengths", lambda *a: [])
+
+    def heard_later(seconds):
+        quiet(locator, seconds)
+        monkeypatch.setattr(core, "_bursts", {HIDDEN: [{"centroid_us": core.newest_us - 5e6, "usable": True,
+                                                        "radar_id": 1, "bearing_deg": 0.0}]})
+        fix = core.locate(HIDDEN, HEIGHT)
+        assert km((fix.lat, fix.lon), SKY[HIDDEN]) > 190      # shown all the same
+        return fix.grade, core._past[HIDDEN][-1].confirmed
+
+    assert heard_later(40) == ("rough", False) and track in core._past[HIDDEN]
+    assert heard_later(10) == ("rough", False)                # it shares measurements with the one before
+    assert heard_later(25) == ("good", True)
+
+
 def test_an_unconfirmed_place_is_not_carried(locator):
     core = locator.core
     core.locate(HIDDEN, HEIGHT)
@@ -538,6 +559,14 @@ def test_the_combined_fit_never_touches_a_good_place(locator, monkeypatch):
     combined_place(monkeypatch, core, error_km=1e-6)
     assert core.locate(HIDDEN, HEIGHT).basis == "clusters"
     assert core.locate(HIDDEN, HEIGHT, use_combined=False).basis == "carried"
+
+
+def test_the_combined_fit_never_touches_a_doubted_place(locator, monkeypatch):
+    """It would come from the same measurements, and say less error than is known of them."""
+    core, asked = locator.core, []
+    combined_place(monkeypatch, core, asked, error_km=1e-6)
+    monkeypatch.setattr(aircraft_locator, "solve", lambda *a: replace(far_place(core), doubted=True))
+    assert core.locate(HIDDEN, HEIGHT).doubted and not asked
 
 
 def test_nothing_is_built_on_a_combined_place(locator, monkeypatch):

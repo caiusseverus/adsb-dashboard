@@ -55,10 +55,15 @@ HINT_APART_US = 0.3e6                        # nearer in time than this, two bur
 HINT_TURNS, HINT_SHARE = 5, 0.4              # hints that must agree, and their share, to make a place on their own
 HINT_SITES = 5                               # and from this many places, unless there is a range as well
 HINT_LEAD, HINT_PLACES = 2, 4                # and by how many hints they must beat a place elsewhere
-FASTEST_M_S = 400.0
+FASTEST_M_S = 400.0       # over the ground: every place on recordings that seemed faster was over 2.5 km off
 # Earlier places. True tracks carried straight on for 30, 60 and 120 s were 0.3, 1.3 and 5 km off at 90 %: as if
 # speeding up, or turning, this much all the time.
 TURN_KM_S2 = 0.33e-3
+# On recordings (13,000 tries) counting this much of what leaving a turn out shows took the good places over 2 km off
+# from 43 to 26, and those over 10 km off a minute later from 85 to 45; 6 in 100 good ones, half of them under 0.4 km
+# off, became rough.
+SWAY_SHARE = 0.5
+ROBUST = 1.5              # a miss this many times the usual one counts less, and ever less beyond
 DOUBT = 2.0               # how much more to doubt an earlier place (variance): a radar's errors last, so it shares some
 AGREE_SQ = 9.0            # two places agree within three of their joint spreads
 _STEP = np.array([1e-3, 1e-3, 1e-5, 1e-5, 1e-3])
@@ -106,6 +111,7 @@ class Fix:
     range_radars: int = 0
     bearing_radars: int = 0
     reply_radars: int = 0          # of these, those known by the times of individual replies alone
+    doubted: bool = False          # good but for what one turn does to it, or where its track leads
     tracked: bool = False          # a combined fit that used an earlier place
     evidence: list[dict] = field(default_factory=list)
     basis: str = "measured"        # or followed, with an earlier place, or carried on from one; clusters, combined
@@ -264,7 +270,7 @@ def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float 
         return fix
     found.sort(key=lambda f: (-f[0], f[1].error_km))
     most, best = found[0]
-    if most < HINT_TURNS or most < HINT_SHARE * len(hints) or math.hypot(best.east_m_s, best.north_m_s) > FASTEST_M_S:
+    if most < HINT_TURNS or most < HINT_SHARE * len(hints):
         return fix
     # Few radars share few codes, so a wrong set of them can agree as well as the right one.
     sites = {(radars[e["radar_id"]].lat, radars[e["radar_id"]].lon) for e in best.evidence if e["agrees"]}
@@ -490,7 +496,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
             break
     fits = []
     for at in starts:
-        fit = least_squares(residuals, np.zeros(5), slopes, args=(at,), loss="cauchy", f_scale=1.5, max_nfev=30)
+        fit = least_squares(residuals, np.zeros(5), slopes, args=(at,), loss="cauchy", f_scale=ROBUST, max_nfev=30)
         if np.isfinite(fit.x).all():
             fits.append((fit.cost, at, fit))
     if not fits:
@@ -524,18 +530,52 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
         return refuse("measurements_disagree")
     if _apart((lat, lon), receiver) > _hearing_km(height_km):
         return refuse("out_of_range")
+    if math.hypot(result.east_m_s, result.north_m_s) > FASTEST_M_S:
+        return refuse("too_fast")
     if any(c - cost < RIVAL_COST and _apart(_place(a, f.x), (lat, lon)) > RIVAL_KM for c, a, f in fits[1:]):
         return refuse("two_places_fit")
+    turn = np.full(len(fit.fun), -1)
+    turn[:len(bearings) + len(paths)] = _turn_numbers([*bearings, *paths], radars)
     try:
         result.spread = np.linalg.inv(fit.jac.T @ fit.jac)[:4, :4]
+        close = len(ranges) >= 2 and _ellipse(result.spread)[1] <= GOOD_KM
+        result.spread = _widened(result.spread, _swayed(slopes(fit.x, at), residuals(fit.x, at), turn)[:, :4])
         result.minor_km, result.error_km, result.major_deg = _ellipse(result.spread)
     except np.linalg.LinAlgError:
         return refuse("unbounded")
     if result.error_km > ROUGH_KM:
         return refuse("too_uncertain")
-    if len(ranges) >= 2 and result.error_km <= GOOD_KM:
-        result.grade = "good"
+    if close:
+        result.grade, result.doubted = ("good", False) if result.error_km <= GOOD_KM else ("rough", True)
     return result
+
+
+def _swayed(slope, miss, turn):
+    """How a fit's place and speed move when one radar turn is left out: a row per turn, in the units of x.
+
+    slope and miss are the fit's, each measurement scaled by its usual miss; turn numbers them, below 0 for what is
+    known beforehand, which is never left out. Worked out from the slopes at the answer, so nothing is solved again."""
+    weight = 1 / (1 + (miss / ROBUST) ** 2)
+    n = int(turn.max()) + 1
+    pull, held = np.zeros((n, slope.shape[1])), np.zeros((n, slope.shape[1], slope.shape[1]))
+    each = slope * weight[:, None]
+    ours = turn >= 0
+    np.add.at(pull, turn[ours], each[ours] * miss[ours, None])
+    np.add.at(held, turn[ours], each[ours, :, None] * slope[ours, None, :])
+    return np.linalg.solve(each.T @ slope - held, pull[..., None])[..., 0]
+
+
+def _widened(spread, sway):
+    """The spread, made larger in the directions where leaving a turn out moves the answer further than it says.
+
+    The spread supposes that every measurement misses by its usual amount. One that does not, a reply timed wrongly
+    say, can bend place and speed to suit itself where there are few others, and then it seems to agree."""
+    n = len(sway)
+    root = np.linalg.cholesky(spread)
+    seen = np.linalg.solve(root, sway.T) * math.sqrt((n - 1) / n * SWAY_SHARE)
+    sizes, axes = np.linalg.eigh(seen @ seen.T)
+    out = root @ axes
+    return out * np.maximum(1.0, sizes) @ out.T
 
 
 def _place(at, x):
@@ -545,6 +585,18 @@ def _place(at, x):
 
 def _apart(a, b):
     return math.dist(ecef(*a, 0.0), ecef(*b, 0.0))
+
+
+def _turn_numbers(measured, radars):
+    """Which turn of which radar each belongs to, numbered from 0."""
+    order = sorted(range(len(measured)), key=lambda i: (measured[i].radar_id, measured[i].us))
+    out, last, n = np.zeros(len(measured), int), None, -1
+    for i in order:
+        m = measured[i]
+        if last is None or last.radar_id != m.radar_id or m.us - last.us >= radars[m.radar_id].period_s * 0.5e6:
+            n += 1
+        out[i], last = n, m
+    return out
 
 
 def _repeats(ids):
