@@ -29,7 +29,7 @@ from statistics import quantiles
 from .aircraft_clusters import ReplyClusters, one_per_radar
 from .aircraft_combined import CombinedFit
 from .aircraft_pulses import PulseSequences
-from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths, slowed
+from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, arrivals, beam_at, ecef, path_lengths, slowed
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
                               carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
@@ -156,9 +156,8 @@ class LocatorCore:
             for event in ready:
                 if event["icao"] in self.held:
                     continue
-                us, site = event["first_us"], (event["lat"], event["lon"])
-                for gap in (0.0, *event.get("gaps_us", ())):
-                    us += gap
+                site = event["lat"], event["lon"]
+                for us in arrivals(event):
                     place = self._positions.at(event["icao"], us)
                     if place:
                         xyz = ecef(*place)

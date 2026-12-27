@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 from scipy.optimize import least_squares
 
-from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at,
-                                    ecef, path_lengths, slowed)
 from radar import aircraft_solver
+from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, STRAY_US, Path, PositionLog,
+                                    ReplyLog, arrivals, azimuth, beam_at, ecef, path_lengths, slowed)
 from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, borne_out, carry, follow, solve, solve_with
 from radar.localise_observations import Beam
 
@@ -344,6 +344,31 @@ def test_later_replies_of_a_burst_are_paired_too():
     first = dict(events[1], first_us=events[1]["first_us"] - 9830.0, gaps_us=[9830.0])
     paths = ranging({1: [beam(1, 1e6, deg)]}, [events[0], first], [PARTNER])(first)
     assert [round(p.km, 2) for p in paths] == [round(path_km(RADARS[1], *TARGET[1:]), 2)]
+
+
+def test_a_reply_far_from_the_rest_of_its_burst_is_left_out():
+    far = STRAY_US + 1
+    assert arrivals(dict(first_us=5.0, gaps_us=[])) == [5.0], "one alone has nothing to be far from"
+    assert arrivals(dict(gaps_us=[])) == []
+    assert arrivals(dict(first_us=10.0, gaps_us=[5000.0, far])) == [10.0, 5010.0]
+    assert arrivals(dict(first_us=10.0, gaps_us=[far, 5000.0])) == [10.0 + far, 5010.0 + far]
+    assert arrivals(dict(first_us=10.0, gaps_us=[5000.0, far, 5000.0])) == [10.0, 5010.0, 5010.0 + far, 10010.0 + far]
+
+
+def test_a_partner_that_heard_another_pulse_does_not_count():
+    # Three heard this pulse, one the radar's next, 2.2 ms later: 330 km less by that one.
+    deg = bearing(RADARS[1], *PARTNER[1:])
+    others = [(100 + i, PARTNER[1] + i * 1e-3, PARTNER[2]) for i in range(3)]
+    events = pulse(1, 1e6, *others, TARGET) + pulse(1, 1e6 + 1000, (110, *PARTNER[1:]))
+    (path,) = ranging({1: [beam(1, 1e6, deg)]}, events, [*others, (110, *PARTNER[1:])])(events[3])
+    assert path.partners == 3 and path.km == pytest.approx(path_km(RADARS[1], *TARGET[1:]), abs=0.01)
+
+
+def test_a_path_to_where_nothing_can_be_heard_is_refused():
+    deg = bearing(RADARS[1], *PARTNER[1:])
+    for late_us, n in ((0, 1), (2200, 0)):  # 660 km further: beyond the horizon of the radar and the receiver
+        events = pulse(1, 1e6, PARTNER) + pulse(1, 1e6 + late_us, TARGET)
+        assert len(ranging({1: [beam(1, 1e6, deg)]}, events, [PARTNER])(events[1])) == n
 
 
 def test_logs_keep_order_and_forget():

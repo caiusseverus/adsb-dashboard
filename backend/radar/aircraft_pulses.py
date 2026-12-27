@@ -26,7 +26,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, beam_at, ecef, slowed
+from .aircraft_ranging import C_KM_PER_US, MAX_PATH_KM, USUAL_HEIGHT_KM, Path, arrivals, beam_at, ecef, slowed
 from .pulse_cycle import cycle_from_beat, merge_copies
 
 log = logging.getLogger(__name__)
@@ -573,13 +573,12 @@ class PulseSequences:
     def path_lengths(self, event: dict, radar_id: int, reports, measured: set[float],
                      height_km: float | None = None) -> list[Path]:
         """A Path for each reply of a burst that is not in measured and that exactly one known pulse explains."""
-        train, us = self._trains.get(radar_id), event.get("first_us")
-        if train is None or not train.locked or not us:
+        train = self._trains.get(radar_id)
+        if train is None or not train.locked:
             return []
         speed = C_KM_PER_US / slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
         out = []
-        for gap in (0.0, *event.get("gaps_us", ())):
-            us += gap
+        for us in arrivals(event):
             beam = beam_at(reports, us) if us not in measured else None
             if beam is None or not train.of(beam.code, (beam.lat, beam.lon)):
                 continue                     # its sequence can be from before it changed place or code

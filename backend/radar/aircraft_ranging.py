@@ -28,6 +28,10 @@ BEAM_DEG = 4.0            # how far from the beam's centre a partner may be
 BEAM_AGE_US = 20e6        # how old a beam report may be
 BEAM_TRUST_US = 60e6      # how long a beam is used after the last burst that agreed with it
 POSITION_GAP_US = 6e6     # longest gap a partner's position is interpolated across
+MAX_RANGE_KM = 700.0
+BEYOND_HORIZON_KM = 50.0  # for the antenna's own height and bending; 3 in 100,000 ADS-B positions lie over 32 km beyond
+STRAY_US = 70e3           # a reply this far from the rest of its burst was mostly asked for by another radar: 13 of 19
+AGREE_KM = 1.0            # partners that heard the same pulse agree far better than this
 _A, _E2 = 6378.137, 6.69437999014e-3
 
 
@@ -54,6 +58,27 @@ def azimuth(lat, lon, to_lat, to_lon):
 
 def wrap(deg):
     return (deg + 180) % 360 - 180
+
+
+def hearing_km(height_km: float | None) -> float:
+    """How far off an aircraft at this height can be heard: radio reaches a little past the horizon."""
+    if height_km is None:
+        return MAX_RANGE_KM
+    return min(MAX_RANGE_KM, 4.12 * math.sqrt(max(height_km, 0.0) * 1000) + BEYOND_HORIZON_KM)
+
+
+def arrivals(event: dict) -> list[float]:
+    """When each reply of a burst came, without those far from all others of it."""
+    us = event.get("first_us")
+    if not us:
+        return []
+    times = [us]
+    for gap in event.get("gaps_us", ()):
+        times.append(times[-1] + gap)
+    if len(times) == 1:
+        return times
+    gaps = [math.inf, *event["gaps_us"], math.inf]
+    return [t for t, before, after in zip(times, gaps, gaps[1:]) if min(before, after) <= STRAY_US]
 
 
 class PositionLog:
@@ -106,13 +131,12 @@ class ReplyLog:
         self._codes: dict[int, list[tuple[float, int, int]]] = {}
 
     def add(self, event: dict) -> None:
-        us = event.get("first_us")
-        if not us:
+        times = arrivals(event)
+        if not times:
             return  # contract 1: no arrival times
         log = self._codes.setdefault(event["code"], [])
         radar = event["radar_id"] if event.get("usable") else 0
-        for gap in (0.0, *event.get("gaps_us", ())):
-            us += gap
+        for us in times:
             if not log or us >= log[-1][0]:
                 log.append((us, event["icao"], radar))
             else:
@@ -153,20 +177,31 @@ class Path:
     guess: bool = False       # which radar it is of was read from its pulses alone
 
 
+def _can_be(km: float, site, beam, us: float, receiver_xyz, farthest: float) -> bool:
+    """Whether a path is that long to a place on the beam that both the radar and the receiver can hear."""
+    to_rx = receiver_xyz - site
+    base = float(np.linalg.norm(to_rx))
+    if not base < km <= MAX_PATH_KM:
+        return False
+    la, lo, t = math.radians(beam.lat), math.radians(beam.lon), math.radians(beam.azimuth(us))
+    north = np.array([-math.sin(la) * math.cos(lo), -math.sin(la) * math.sin(lo), math.cos(la)])
+    east = np.array([-math.sin(lo), math.cos(lo), 0.0])
+    out = (km * km - base * base) / (2 * (km - float(to_rx @ (north * math.cos(t) + east * math.sin(t)))))
+    return max(out, km - out) <= farthest
+
+
 def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: PositionLog, receiver_xyz,
                  height_km: float | None = None) -> list[Path]:
     """One burst's path lengths, a Path per reply that has a partner. The aircraft's own position is never
     used, even if known; its height is, for the air on the way. A reply that fits pulses of two radars at once is dropped.
     """
-    code, us = event["code"], event.get("first_us")
-    if not us:
-        return []
+    code = event["code"]
     answered = event["radar_id"] if event.get("usable") else 0
     radars = [r for i, r in beams.items() if r and r[-1].code == code and answered in (0, i)]
     own = slowed(USUAL_HEIGHT_KM if height_km is None else height_km)
+    farthest = hearing_km(height_km)
     out = []
-    for gap in (0.0, *event.get("gaps_us", ())):
-        us += gap
+    for us in arrivals(event):
         found: dict[int, list[float]] = {}
         for partner_us, icao, theirs in replies.near(code, us):
             if icao == event["icao"] or answered and theirs not in (0, answered):
@@ -183,10 +218,13 @@ def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: Positio
                 site = ecef(beam.lat, beam.lon, 0.05)
                 km = ((math.dist(xyz, site) + math.dist(xyz, receiver_xyz)) * slowed(place[2])
                       + (us - partner_us) * C_KM_PER_US) / own
-                if math.dist(site, receiver_xyz) < km <= MAX_PATH_KM:
+                if _can_be(km, site, beam, partner_us, receiver_xyz, farthest):
                     found.setdefault(beam.radar_id, []).append(km)
         if len(found) == 1:
             (radar_id, km), = found.items()
-            if beam := beam_at(beams[radar_id], us):  # the partner's reply can be the last one it covers
+            # One that heard another pulse, where a radar sends two within PAIR_US, is hundreds of km out.
+            usual = median(km)
+            km = [x for x in km if abs(x - usual) <= AGREE_KM]
+            if km and (beam := beam_at(beams[radar_id], us)):  # the partner's reply can be the last one it covers
                 out.append(Path(us, radar_id, median(km), beam.azimuth(us), len(km)))
     return out
