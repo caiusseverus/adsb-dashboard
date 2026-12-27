@@ -6,7 +6,6 @@ RADAR_CORE_TEST_BINARY names the worker. Without it, the one here is built if Go
 skipped only where neither is possible, and never where CI names one.
 """
 
-import math
 import os
 import shutil
 import socket
@@ -93,7 +92,7 @@ class RC:
 
 
 class TestBurstCentroidAgreement:
-    """BURST_FIRED centroids must match the C algorithm to ±2µs."""
+    """BURST_FIRED centroids must be the mean reply time to ±2µs."""
 
     def test_single_icao_no_signal(self, radar_core_proc):
         rc = RC(radar_core_proc)
@@ -110,13 +109,11 @@ class TestBurstCentroidAgreement:
         assert msg["s"] is None
         rc.close()
 
-    def test_signal_weighted_centroid(self, radar_core_proc):
+    def test_signal_does_not_move_the_centroid(self, radar_core_proc):
         rc = RC(radar_core_proc)
         sig1, sig2 = -30.0, -20.0
-        w1 = math.pow(10, sig1 / 20)
-        w2 = math.pow(10, sig2 / 20)
         t1, t2 = 0.0, 1000.0
-        want = (t1 * w1 + t2 * w2) / (w1 + w2)
+        want = 500.0
 
         rc.send_event(t1,        5, 0xCC, sig1)
         rc.send_event(t2,        5, 0xCC, sig2)

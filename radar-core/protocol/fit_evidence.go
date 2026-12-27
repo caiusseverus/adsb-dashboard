@@ -2,7 +2,7 @@ package protocol
 
 // FitEvidence describes a published site solution. The three inclusive
 // windows contain burst centroid seconds on SiteFit.Clock, never Unix time.
-// Weighted centroids can lie between hardware ticks. Without Clock their
+// Centroids can lie between hardware ticks. Without Clock their
 // epoch is unknown and windows cannot be compared across searches.
 type FitEvidence struct {
 	Version  int         `codec:"v"`

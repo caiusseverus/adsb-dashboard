@@ -9,23 +9,20 @@ import (
 
 // FiredBurst is emitted when a burst window closes.
 type FiredBurst struct {
-	IID                uint8
-	ICAO               uint32
-	CentroidUS         float64
-	NReplies           int
-	SignalDBFS         *float64 // nil if no signal in any reply
-	SimpleCentroidUS   float64
-	WeightedCentroidUS *float64
-	CentroidDeltaUS    float64
-	FirstReplyUS       float64
-	StrongestReplyUS   *float64
-	MidStrongWindowUS  *float64
-	LastReplyUS        float64
-	SpanUS             float64
-	PeakAmplitude      *float64
-	FiredAt            time.Time
-	ReplyGapsUS        []float64 `json:"-"` // only when EnableReplyGaps is set
-	FirstArrivalUS     float64   `json:"-"` // the first reply's arrival, which ReplyGapsUS counts from; set with it
+	IID               uint8
+	ICAO              uint32
+	CentroidUS        float64
+	NReplies          int
+	SignalDBFS        *float64 // nil if no signal in any reply
+	FirstReplyUS      float64
+	StrongestReplyUS  *float64
+	MidStrongWindowUS *float64
+	LastReplyUS       float64
+	SpanUS            float64
+	PeakAmplitude     *float64
+	FiredAt           time.Time
+	ReplyGapsUS       []float64 `json:"-"` // only when EnableReplyGaps is set
+	FirstArrivalUS    float64   `json:"-"` // the first reply's arrival, which ReplyGapsUS counts from; set with it
 }
 
 // pendingBurst tracks in-flight replies for one (IID, ICAO) pair.
@@ -183,21 +180,18 @@ func (b *Builder) expireThrough(cutoffUS float64, firedAt time.Time) []FiredBurs
 func (b *Builder) fire(pb *pendingBurst, firedAt time.Time) FiredBurst {
 	summary := summarize(pb.replies, b.captureDiagnostics)
 	result := FiredBurst{
-		IID:                b.iid,
-		ICAO:               pb.icao,
-		CentroidUS:         summary.CentroidUS,
-		NReplies:           summary.NReplies,
-		SignalDBFS:         summary.SignalDBFS,
-		SimpleCentroidUS:   summary.SimpleCentroidUS,
-		WeightedCentroidUS: summary.WeightedCentroidUS,
-		CentroidDeltaUS:    summary.CentroidDeltaUS,
-		FirstReplyUS:       summary.FirstReplyUS,
-		StrongestReplyUS:   summary.StrongestReplyUS,
-		MidStrongWindowUS:  summary.MidStrongWindowUS,
-		LastReplyUS:        summary.LastReplyUS,
-		SpanUS:             summary.SpanUS,
-		PeakAmplitude:      summary.PeakAmplitude,
-		FiredAt:            firedAt,
+		IID:               b.iid,
+		ICAO:              pb.icao,
+		CentroidUS:        summary.CentroidUS,
+		NReplies:          summary.NReplies,
+		SignalDBFS:        summary.SignalDBFS,
+		FirstReplyUS:      summary.FirstReplyUS,
+		StrongestReplyUS:  summary.StrongestReplyUS,
+		MidStrongWindowUS: summary.MidStrongWindowUS,
+		LastReplyUS:       summary.LastReplyUS,
+		SpanUS:            summary.SpanUS,
+		PeakAmplitude:     summary.PeakAmplitude,
+		FiredAt:           firedAt,
 	}
 	if b.captureReplyGaps {
 		result.FirstArrivalUS = pb.replies[0].ArrivalUS

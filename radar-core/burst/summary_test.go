@@ -9,38 +9,30 @@ import (
 	"github.com/caiusseverus/adsb-dashboard/radar-core/burst"
 )
 
-func legacyBurstSummary(replies []burst.Reply) burst.BurstSummary {
-	centroidUS, signalDBFS, nReplies := legacyCentroid(replies)
+func separateBurstSummary(replies []burst.Reply) burst.BurstSummary {
+	centroidUS, signalDBFS, nReplies := separateCentroid(replies)
 	return burst.BurstSummary{
 		CentroidUS:  centroidUS,
 		SignalDBFS:  signalDBFS,
 		NReplies:    nReplies,
-		Diagnostics: legacyDiagnostics(replies),
+		Diagnostics: separateDiagnostics(replies),
 	}
 }
 
-func legacyCentroid(replies []burst.Reply) (float64, *float64, int) {
+func separateCentroid(replies []burst.Reply) (float64, *float64, int) {
 	if len(replies) == 0 {
 		return 0, nil, 0
 	}
-	var totalWeight, weightedSum, bestSignal float64
+	var sum, bestSignal float64
 	hasSignal := false
 	for _, reply := range replies {
-		weight := 1.0
-		if reply.HasSignal {
-			weight = math.Pow(10, reply.SignalDBFS/20)
-			if !hasSignal || reply.SignalDBFS > bestSignal {
-				bestSignal = reply.SignalDBFS
-				hasSignal = true
-			}
+		sum += reply.ArrivalUS
+		if reply.HasSignal && (!hasSignal || reply.SignalDBFS > bestSignal) {
+			bestSignal = reply.SignalDBFS
+			hasSignal = true
 		}
-		weightedSum += reply.ArrivalUS * weight
-		totalWeight += weight
 	}
-	centroidUS := replies[len(replies)-1].ArrivalUS
-	if totalWeight > 0 {
-		centroidUS = weightedSum / totalWeight
-	}
+	centroidUS := sum / float64(len(replies))
 	if !hasSignal {
 		return centroidUS, nil, len(replies)
 	}
@@ -48,18 +40,14 @@ func legacyCentroid(replies []burst.Reply) (float64, *float64, int) {
 	return centroidUS, &signal, len(replies)
 }
 
-func legacyDiagnostics(replies []burst.Reply) burst.Diagnostics {
+func separateDiagnostics(replies []burst.Reply) burst.Diagnostics {
 	if len(replies) == 0 {
 		return burst.Diagnostics{}
 	}
 	arrivals := make([]float64, len(replies))
-	var simple float64
 	for i, reply := range replies {
 		arrivals[i] = reply.ArrivalUS
-		simple += reply.ArrivalUS
 	}
-	simple /= float64(len(replies))
-	var weightedSum, weightSum float64
 	var strongestSignal, strongestReply *float64
 	for _, reply := range replies {
 		if !reply.HasSignal {
@@ -71,16 +59,6 @@ func legacyDiagnostics(replies []burst.Reply) burst.Diagnostics {
 			strongestSignal = &signal
 			strongestReply = &arrival
 		}
-		weight := math.Pow(10, reply.SignalDBFS/20)
-		if weight > 0 {
-			weightedSum += reply.ArrivalUS * weight
-			weightSum += weight
-		}
-	}
-	var weighted *float64
-	if len(replies) >= 2 && weightSum > 0 {
-		value := weightedSum / weightSum
-		weighted = &value
 	}
 	var midStrong *float64
 	if strongestSignal != nil {
@@ -104,20 +82,13 @@ func legacyDiagnostics(replies []burst.Reply) burst.Diagnostics {
 			midStrong = &value
 		}
 	}
-	delta := 0.0
-	if weighted != nil {
-		delta = *weighted - simple
-	}
 	return burst.Diagnostics{
-		SimpleCentroidUS:   simple,
-		WeightedCentroidUS: weighted,
-		CentroidDeltaUS:    delta,
-		FirstReplyUS:       arrivals[0],
-		StrongestReplyUS:   strongestReply,
-		MidStrongWindowUS:  midStrong,
-		LastReplyUS:        arrivals[len(arrivals)-1],
-		SpanUS:             arrivals[len(arrivals)-1] - arrivals[0],
-		PeakAmplitude:      strongestSignal,
+		FirstReplyUS:      arrivals[0],
+		StrongestReplyUS:  strongestReply,
+		MidStrongWindowUS: midStrong,
+		LastReplyUS:       arrivals[len(arrivals)-1],
+		SpanUS:            arrivals[len(arrivals)-1] - arrivals[0],
+		PeakAmplitude:     strongestSignal,
 	}
 }
 
@@ -145,9 +116,6 @@ func assertBurstSummary(t *testing.T, got, want burst.BurstSummary) {
 	if got.NReplies != want.NReplies {
 		t.Fatalf("reply count=%d want %d", got.NReplies, want.NReplies)
 	}
-	assertFloatBits(t, "simple", got.SimpleCentroidUS, want.SimpleCentroidUS)
-	assertOptionalFloatBits(t, "weighted", got.WeightedCentroidUS, want.WeightedCentroidUS)
-	assertFloatBits(t, "delta", got.CentroidDeltaUS, want.CentroidDeltaUS)
 	assertFloatBits(t, "first", got.FirstReplyUS, want.FirstReplyUS)
 	assertOptionalFloatBits(t, "strongest", got.StrongestReplyUS, want.StrongestReplyUS)
 	assertOptionalFloatBits(t, "mid strong", got.MidStrongWindowUS, want.MidStrongWindowUS)
@@ -156,7 +124,7 @@ func assertBurstSummary(t *testing.T, got, want burst.BurstSummary) {
 	assertOptionalFloatBits(t, "peak", got.PeakAmplitude, want.PeakAmplitude)
 }
 
-func TestSummarizeMatchesLegacyAlgorithms(t *testing.T) {
+func TestSummarizeMatchesSeparateAlgorithms(t *testing.T) {
 	cases := [][]burst.Reply{
 		nil,
 		{{ArrivalUS: 100}},
@@ -181,7 +149,7 @@ func TestSummarizeMatchesLegacyAlgorithms(t *testing.T) {
 	}
 	for i, replies := range cases {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
-			assertBurstSummary(t, burst.Summarize(replies), legacyBurstSummary(replies))
+			assertBurstSummary(t, burst.Summarize(replies), separateBurstSummary(replies))
 		})
 	}
 }
@@ -201,10 +169,10 @@ func TestBuilderDiagnosticCaptureModePreservesCanonicalFields(t *testing.T) {
 	if compactFired.NReplies != detailedFired.NReplies {
 		t.Fatalf("reply count=%d want %d", compactFired.NReplies, detailedFired.NReplies)
 	}
-	if detailedFired.WeightedCentroidUS == nil {
-		t.Fatal("detailed burst omitted weighted centroid")
+	if detailedFired.StrongestReplyUS == nil {
+		t.Fatal("detailed burst omitted strongest reply")
 	}
-	if compactFired.WeightedCentroidUS != nil || compactFired.StrongestReplyUS != nil || compactFired.PeakAmplitude != nil {
+	if compactFired.StrongestReplyUS != nil || compactFired.PeakAmplitude != nil {
 		t.Fatal("compact burst retained alternate diagnostics")
 	}
 }

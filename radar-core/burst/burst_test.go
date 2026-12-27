@@ -26,8 +26,8 @@ func TestCentroidSingleReplyNoSignal(t *testing.T) {
 	}
 }
 
-func TestCentroidEqualWeights(t *testing.T) {
-	// No signals → equal weights → simple mean.
+func TestCentroidNoSignals(t *testing.T) {
+	// Without signals: the mean.
 	replies := []burst.Reply{
 		{ArrivalUS: 1000.0, HasSignal: false},
 		{ArrivalUS: 2000.0, HasSignal: false},
@@ -39,19 +39,15 @@ func TestCentroidEqualWeights(t *testing.T) {
 	}
 }
 
-func TestCentroidSignalWeighted(t *testing.T) {
-	// w = 10^(dbfs/20). Two replies at -20dBFS and -40dBFS.
-	// w1 = 10^(-20/20) = 0.1,  w2 = 10^(-40/20) = 0.01
-	// centroid = (1000*0.1 + 2000*0.01) / (0.1+0.01) = (100+20)/0.11 = 1090.909...
+func TestCentroidIgnoresSignal(t *testing.T) {
+	// A strong and a weak reply count the same; the signal is the strongest.
 	replies := []burst.Reply{
 		{ArrivalUS: 1000.0, SignalDBFS: -20.0, HasSignal: true},
 		{ArrivalUS: 2000.0, SignalDBFS: -40.0, HasSignal: true},
 	}
 	c, sig, _ := burst.Centroid(replies)
-	want := (1000.0*math.Pow(10, -20.0/20) + 2000.0*math.Pow(10, -40.0/20)) /
-		(math.Pow(10, -20.0/20) + math.Pow(10, -40.0/20))
-	if math.Abs(c-want) > 1e-6 {
-		t.Errorf("centroid: got %v want %v", c, want)
+	if c != 1500.0 {
+		t.Errorf("centroid: got %v want 1500.0", c)
 	}
 	if sig == nil || math.Abs(*sig-(-20.0)) > 1e-9 {
 		t.Errorf("signal: got %v want -20.0", sig)
@@ -59,17 +55,17 @@ func TestCentroidSignalWeighted(t *testing.T) {
 }
 
 func TestCentroidMixedSignal(t *testing.T) {
-	// One reply has signal, one does not. No-signal reply gets w=1.0.
+	// One reply has signal, one does not: both count the same.
 	replies := []burst.Reply{
-		{ArrivalUS: 0.0, HasSignal: false},                    // w=1.0
-		{ArrivalUS: 1000.0, SignalDBFS: 0.0, HasSignal: true}, // w=10^0=1.0
+		{ArrivalUS: 0.0, HasSignal: false},
+		{ArrivalUS: 1000.0, SignalDBFS: -30.0, HasSignal: true},
 	}
 	c, sig, _ := burst.Centroid(replies)
 	if math.Abs(c-500.0) > 1e-9 {
 		t.Errorf("centroid: got %v want 500.0", c)
 	}
-	if sig == nil || *sig != 0.0 {
-		t.Errorf("signal: got %v want 0.0", sig)
+	if sig == nil || *sig != -30.0 {
+		t.Errorf("signal: got %v want -30.0", sig)
 	}
 }
 
@@ -149,10 +145,7 @@ func TestBuilderFiredCentroidWithSignal(t *testing.T) {
 	if fb.SignalDBFS == nil || math.Abs(*fb.SignalDBFS-(-20.0)) > 1e-9 {
 		t.Errorf("SignalDBFS: got %v want -20.0", fb.SignalDBFS)
 	}
-	// Centroid: w1=10^(-30/20)=0.03162, w2=10^(-20/20)=0.1
-	w1 := math.Pow(10, -30.0/20)
-	w2 := math.Pow(10, -20.0/20)
-	want := (0.0*w1 + 100.0*w2) / (w1 + w2)
+	want := 50.0 // the mean, whatever the signals
 	if math.Abs(fb.CentroidUS-want) > 1e-6 {
 		t.Errorf("CentroidUS: got %v want %v", fb.CentroidUS, want)
 	}

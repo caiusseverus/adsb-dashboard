@@ -868,24 +868,20 @@ func TestEmissionKeepsTheBurstContext(t *testing.T) {
 	source := now.Add(-5 * time.Second)
 	e.positions.Update(icao, 51.61, -0.21, nil, float64(source.UnixNano())/1e9)
 	signal := -12.5
-	weighted := 1_005.0
 	strongest := 1_004.0
 	midStrong := 1_005.0
 	fired := &burst.FiredBurst{
-		IID:                7,
-		ICAO:               icao,
-		CentroidUS:         1_006.0,
-		NReplies:           3,
-		SignalDBFS:         &signal,
-		SimpleCentroidUS:   1_004.0,
-		WeightedCentroidUS: &weighted,
-		CentroidDeltaUS:    1.0,
-		FirstReplyUS:       1_000.0,
-		StrongestReplyUS:   &strongest,
-		MidStrongWindowUS:  &midStrong,
-		LastReplyUS:        1_010.0,
-		SpanUS:             10.0,
-		PeakAmplitude:      &signal,
+		IID:               7,
+		ICAO:              icao,
+		CentroidUS:        1_006.0,
+		NReplies:          3,
+		SignalDBFS:        &signal,
+		FirstReplyUS:      1_000.0,
+		StrongestReplyUS:  &strongest,
+		MidStrongWindowUS: &midStrong,
+		LastReplyUS:       1_010.0,
+		SpanUS:            10.0,
+		PeakAmplitude:     &signal,
 	}
 	ctx := e.buildBurstContext(s, fired, 9)
 

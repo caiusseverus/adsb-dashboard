@@ -174,7 +174,7 @@ class BurstRecord:
     # Core — set when burst fires
     iid: int
     icao: str
-    centroid_us: float       # Weighted centroid of reply timestamps (µs, Beast monotonic)
+    centroid_us: float       # Mean of the reply timestamps (µs, Beast monotonic)
     n_replies: int
     signal_dbfs: Optional[float] = None
 
