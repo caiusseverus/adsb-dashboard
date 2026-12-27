@@ -3,10 +3,10 @@ const GROUPS = [
   { label: 'Live', views: [['live', 'Live']] },
   { label: 'Map', views: [['map', 'Map'], ['sky', 'Sky'], ['coverage', 'Coverage'], ['flow', 'Traffic flow'], ['wind', 'Wind']] },
   { label: 'Aircraft', views: [['fleet', 'Fleet'], ['sightings', 'Sightings'], ['events', 'Events']] },
-  { label: 'Receiver', views: [['receiver', 'Now'], ['history', 'History']] },
+  { label: 'Receiver', views: [['receiver', 'Now'], ['history', 'History'], ['messagefield', 'Message plot']] },
   { label: 'Radar', views: [['radar', 'Radars'], ['localise', 'Located aircraft']] },
   { label: 'Settings', views: [['settings', 'Settings'], ['status', 'Status']] },
-  { label: 'Debug', debug: true, views: [['timing', 'Timing'], ['messagefield', 'Message plot'],
+  { label: 'Debug', debug: true, views: [['timing', 'Timing'],
     ['positionqa', 'Position QA'], ['tools', 'Tools']] },
 ]
 

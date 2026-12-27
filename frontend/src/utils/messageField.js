@@ -1,3 +1,4 @@
+import { intervals, metrics } from './messageMetrics.js'
 import { NEUTRAL } from './theme.js'
 
 export const MESSAGE_FIELD_RENDER_HOLDBACK_US = 650_000
@@ -125,17 +126,31 @@ const inSector = (bearing, from, to) =>
 /** Where a bearing falls on an axis that starts at `from` and ends at sectorEnd. */
 export const onSector = (bearing, from, end) => end > 360 && bearing < from ? bearing + 360 : bearing
 
-export function fieldFrame(view, renderNowUs, {
-  mode, persistenceUs, trafficFilter, iidFilter = 'all', icao = '', minBearing = 0,
-  maxBearing = 360, maxRange = 0, minSignal = null, maxAge = 0, observedOnly = false,
-}) {
+export function fieldFrame(view, renderNowUs, settings) {
+  const { x, y, projection, mode, bounds = {}, persistenceUs, trafficFilter,
+    iidFilter = 'all', icao = '', minSignal, observedOnly = false } = settings
   const window = selectMessageFieldEvents({ events: view.events, renderNowUs, persistenceUs, trafficFilter })
   const events = []
   const iids = new Set()
-  const needBearing = mode.includes('bearing') || minBearing > 0 || maxBearing < 360
-  const needRange = mode.includes('range') || maxRange > 0
-  const needSignal = mode.includes('signal') || minSignal != null
-  const floor = minSignal ?? MESSAGE_FIELD_SIGNAL_MIN_DBFS
+  const axes = (mode ? mode.split('-') : [x, y]).filter(key => key !== 'rate')
+  const required = new Set(axes)
+  const filters = []
+  for (const { key, read, from, to, lower, upper } of intervals) {
+    const a = settings[from] ?? lower
+    const b = settings[to] ?? upper
+    if (a === lower && b === upper) continue
+    required.add(key)
+    const lo = a ?? -Infinity
+    const hi = b === upper && !metrics[key].angle ? Infinity : b
+    filters.push(ev => !inSector(read(ev, renderNowUs), lo, hi))
+  }
+  const readers = [...required].map(key => metrics[key].read)
+  const limits = axes.filter(key => bounds[key] && !(projection === 'polar' && metrics[key].angle)).map(key => ({ read: metrics[key].read, limits: bounds[key] }))
+  // The old fixed plots used a hard signal floor. Configurable axes can expand to weaker signals.
+  const floor = minSignal ?? (mode && axes.includes('signal') ? MESSAGE_FIELD_SIGNAL_MIN_DBFS : -Infinity)
+  let weakest = MESSAGE_FIELD_SIGNAL_MIN_DBFS
+  let ageMax = 0
+  let clipped = 0
   let strongest = null
   let rangeMax = 0
   let missing = 0
@@ -146,21 +161,24 @@ export function fieldFrame(view, renderNowUs, {
     if (iidFilter === 'exclude-zero' ? ev.iid === 0 : iidFilter !== 'all' && ev.iid !== iidFilter) continue
     if (icao && !ev.icao.startsWith(icao)) continue
     if (observedOnly && (ev.df !== 11 || ev.iid == null)) continue
-    if ((needBearing && !Number.isFinite(ev.bearing_deg)) ||
-        (needRange && !Number.isFinite(ev.range_nm)) ||
-        (needSignal && !Number.isFinite(ev.signal_dbfs)) ||
-        (mode === 'iid-time' && ev.iid == null) ||
-        (maxAge > 0 && ev.position_age_s == null)) {
+    if (readers.some(read => !Number.isFinite(read(ev, renderNowUs)))) {
       missing++
       continue
     }
-    if ((needSignal && (ev.signal_dbfs < floor || ev.signal_dbfs > 0)) ||
-        (maxRange > 0 && ev.range_nm > maxRange) ||
-        (maxAge > 0 && ev.position_age_s > maxAge) ||
-        (needBearing && !inSector(ev.bearing_deg, minBearing, maxBearing))) {
+    if ((required.has('signal') && (ev.signal_dbfs < floor || ev.signal_dbfs > 0)) ||
+        (filters.length && filters.some(reject => reject(ev)))) {
       outside++
       continue
     }
+    if (limits.length && limits.some(({ read, limits: [lo, hi] }) => {
+      const v = read(ev, renderNowUs)
+      return v < lo || v > hi
+    })) {
+      clipped++
+      continue
+    }
+    if (ev.signal_dbfs < weakest) weakest = ev.signal_dbfs
+    if (ev.position_age_s > ageMax) ageMax = ev.position_age_s
     events.push(ev)
     if (ev.arrival_us > renderNowUs - 1_000_000) recent++
     if (ev.iid != null) {
@@ -170,7 +188,7 @@ export function fieldFrame(view, renderNowUs, {
     if (Number.isFinite(ev.range_nm)) rangeMax = Math.max(rangeMax, ev.range_nm)
     if (Number.isFinite(ev.signal_dbfs) && (strongest == null || ev.signal_dbfs > strongest)) strongest = ev.signal_dbfs
   }
-  return { events, renderNowUs, strongest, rangeMax, missing, outside, recent, inferred,
+  return { events, renderNowUs, strongest, weakest, rangeMax, ageMax, clipped, missing, outside, recent, inferred,
     iids: [...iids].sort((a, b) => a - b) }
 }
 

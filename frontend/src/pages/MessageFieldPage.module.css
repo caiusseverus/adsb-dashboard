@@ -1,7 +1,9 @@
 .controlBar {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 0.9rem;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.65rem;
+  margin-bottom: 0.65rem;
+  align-items: end;
 }
 
 .controlGroup {
@@ -31,7 +33,7 @@
 
 .canvas {
   width: 100%;
-  height: clamp(320px, 100dvh - 340px, 1100px);
+  height: clamp(320px, 100dvh - 465px, 1100px);
   display: block;
   border-radius: 8px;
   background: var(--bg);
@@ -65,7 +67,7 @@
   }
 
   .canvas {
-    height: max(320px, 100dvh - 410px);
+    height: max(320px, 100dvh - 590px);
   }
 }
 
@@ -86,7 +88,7 @@
   background: var(--bg);
   z-index: 2000;
 }
-.expanded .canvas { height: max(320px, 100dvh - 240px); }
+.expanded .canvas { height: max(320px, 100dvh - 325px); }
 .controlGroup { min-width: 0; }
 .controlGroup select { width: 100%; }
 .limits {
@@ -125,3 +127,16 @@
   .main > div, .expanded > div { padding: 0.65rem; }
   .buttons { width: 100%; }
 }
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+.presets select { max-width: 100%; }
+.legend { max-height: 6rem; overflow: auto; }
+.limits input[aria-invalid=true] { border-color: #e3b341; }
+.limits small { color: #e3b341; }
+.controlBar > label { font-size: 0.8rem; }

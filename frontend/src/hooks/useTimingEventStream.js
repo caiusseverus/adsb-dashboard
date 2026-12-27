@@ -38,7 +38,7 @@ export function messageFieldResume(cursor) {
 }
 
 export function useTimingEventStream(options = {}) {
-  const { enabled = true, messageField = false, iid = null, df11Only = false, debugLabel = null } = options
+  const { enabled = true, messageField = false, motion = false, iid = null, df11Only = false, debugLabel = null } = options
   const [packet, setPacket] = useState(null)
   const retryRef = useRef(null)
   const pollRef = useRef(null)
@@ -84,6 +84,7 @@ export function useTimingEventStream(options = {}) {
     let fallbackInFlight = false
     const params = new URLSearchParams()
     if (messageField) params.set('message_field', '1')
+    if (messageField && motion) params.set('motion', '1')
     if (iid != null) params.set('iid', String(iid))
     if (df11Only) params.set('df11_only', '1')
     const query = params.toString()
@@ -176,7 +177,7 @@ export function useTimingEventStream(options = {}) {
       clearInterval(pollRef.current)
       ws?.close()
     }
-  }, [df11Only, enabled, iid, ingestPacket, messageField])
+  }, [df11Only, enabled, iid, ingestPacket, messageField, motion])
 
   return packet
 }

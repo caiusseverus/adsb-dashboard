@@ -2592,6 +2592,7 @@ async def timing_websocket_endpoint(ws: WebSocket) -> None:
         timing_iid_filter = None
     timing_df11_only = str(ws.query_params.get("df11_only", "")).lower() in {"1", "true", "yes"}
     message_field = ws.query_params.get("message_field") == "1"
+    motion = ws.query_params.get("motion") == "1"
     epoch = ws.query_params.get("epoch") if message_field else None
     since_seq = 0
     if epoch:
@@ -2605,7 +2606,7 @@ async def timing_websocket_endpoint(ws: WebSocket) -> None:
             now = time.time()
             loop_t0 = time.perf_counter()
             if message_field:
-                packet = message_field_batch(state, since_seq, epoch, _TIMING_WS_BATCH_LIMIT)
+                packet = message_field_batch(state, since_seq, epoch, _TIMING_WS_BATCH_LIMIT, motion=motion)
                 events_raw = packet["events"]
                 epoch, since_seq = packet["epoch"], packet["seq"]
             else:

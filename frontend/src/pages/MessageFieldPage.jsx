@@ -6,58 +6,23 @@ import styles from './MessageFieldPage.module.css'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { useTimingEventBuffer } from '../hooks/useTimingEventBuffer'
 import {
-  MESSAGE_FIELD_SIGNAL_MIN_DBFS,
-  messageFieldPointColour,
-  advanceFieldClock, fieldFrame, DF_COLOURS, onSector, rateBins, sectorEnd,
+  advanceFieldClock, fieldFrame, rateBins,
 } from '../utils/messageField'
+import { metrics } from '../utils/messageMetrics'
+import { inward, plotAxis, colourScale, presets, restorePlot } from '../utils/messagePlot'
+import MessagePlotFilters, { FILTER_DEFAULTS, TRAFFIC_OPTIONS, validFilters } from './MessagePlotFilters'
+import PlotSettings from './PlotSettings'
 import { formatSignalDbfs } from '../utils/signal'
-import { NEUTRAL } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 import { icaoAddress } from '../utils/address'
 
 const PERSISTENCE_OPTIONS_S = [1, 3, 5, 10, 30]
 const MESSAGE_FIELD_BUFFER_MAX = 240_000
-const MODE_OPTIONS = [
-  { value: 'bearing-time', label: 'Bearing over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'bearing-range', label: 'Bearing and range', geometries: ['polar', 'cartesian'], defaultGeometry: 'polar' },
-  { value: 'bearing-signal', label: 'Bearing and signal', geometries: ['cartesian', 'polar'], defaultGeometry: 'cartesian' },
-  { value: 'range-signal', label: 'Range and signal', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'signal-time', label: 'Signal over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'range-time', label: 'Range over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'iid-time', label: 'Radar code over time', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'bearing-rate', label: 'Messages by bearing', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-  { value: 'range-rate', label: 'Messages by range', geometries: ['cartesian'], defaultGeometry: 'cartesian' },
-]
-const GEOMETRY_OPTIONS = [
-  { value: 'polar', label: 'Polar' },
-  { value: 'cartesian', label: 'Grid' },
-]
-const COLOUR_OPTIONS = [
-  { value: 'df', label: 'Message type' },
-  { value: 'source', label: 'Source' },
-  { value: 'iid', label: 'Radar code' },
-  { value: 'signal', label: 'Signal' },
-]
-const TRAFFIC_OPTIONS = [
-  { value: 'all', label: 'All traffic' },
-  { value: 'df11', label: 'DF11' },
-  { value: 'adsb', label: 'DF17 ADS-B' },
-  { value: 'tisb', label: 'DF18 ADS-R/TIS-B' },
-  { value: 'commb', label: 'DF20/21 Comm-B' },
-  { value: 'surveillance', label: 'DF4/5 Surveillance' },
-  { value: 'acas', label: 'DF0/16 ACAS' },
-  { value: 'other', label: 'Other DF' },
-]
-const SOURCE_LABELS = {
-  6: 'ADS-B',
-  5: 'ADS-R/TIS-B',
-  4: 'All-Call',
-  3: 'Mode S',
-  0: 'Other',
-}
+const metricOptions = Object.entries(metrics).map(([value, { label }]) => ({ value, label }))
+const axes = metricOptions.filter(o => !metrics[o.value].colourOnly)
+const shapes = ['Cartesian', 'Polar', 'Histogram'].map(label => ({ label, value: label.toLowerCase() }))
 const MAX_PERSISTENCE_US = Math.max(...PERSISTENCE_OPTIONS_S) * 1_000_000
 const IID_OPTION_STICKY_US = 60_000_000
-const MODE_CONFIG = Object.fromEntries(MODE_OPTIONS.map(option => [option.value, option]))
 const AXIS_HEADROOM = 1.08
 const AXIS_SHRINK_HOLD_MS = 45_000
 const AXIS_SHRINK_TIME_CONSTANT_MS = 12_000
@@ -98,55 +63,63 @@ function Panel({ title, controls, children }) {
   )
 }
 
-function buildLegend(mode, iids) {
-  if (mode === 'source') {
-    return Object.entries(SOURCE_LABELS).map(([source_class, label]) =>
-      [label, messageFieldPointColour({ source_class }, mode)])
-  }
-  if (mode === 'iid') {
-    return [...iids.map(iid => [codeName(iid), messageFieldPointColour({ iid }, mode)]), ['Unknown code', NEUTRAL]]
-  }
-  return [...Object.entries(DF_COLOURS).map(([df, colour]) => [`DF${df}`, colour]), ['Other', NEUTRAL]]
-}
-
-function Legend({ settings, frame }) {
-  const { mode, colour, rendering } = settings
-  if (mode.endsWith('-rate')) return null
+function Legend({ settings, frame, scale }) {
+  const { colour, rendering } = settings
+  if (settings.projection === 'histogram') return null
   if (rendering === 'density') return <div className={styles.legend}>1 <span className={styles.heat} /> 64+ messages</div>
-  if (colour === 'signal') {
-    const gradient = Array.from({ length: 10 }, (_, i) => messageFieldPointColour({ signal_dbfs: -45 + 5 * i }, 'signal'))
-    return <div className={styles.legend}>−45 or weaker <span className={styles.heat} style={{ background: `linear-gradient(to right, ${gradient.join(',')})` }} /> 0 dBFS · grey = unknown</div>
+  const metric = metrics[colour]
+  if (scale.palette) {
+    const stops = scale.palette.filter((_, i) => i % 20 === 0)
+    return <div className={styles.legend}>{metric.label} · {scale.min}
+      <span className={styles.heat} style={{ background: `linear-gradient(to right, ${stops.join(',')})` }} />
+      {scale.max} {metric.unit} · grey = unknown
+    </div>
+  }
+  if (colour === 'fixed') return null
+  const items = new Map()
+  for (const ev of frame.events) {
+    const v = metric.read(ev)
+    if (!items.has(v)) items.set(v, scale.point(ev))
   }
   return <div className={styles.legend}>
-    {buildLegend(colour, frame.iids).map(([label, background]) => (
-      <span key={label} className={styles.legendItem}><span className={styles.legendSwatch} style={{ background }} />{label}</span>
+    {[...items].sort(([a], [b]) => colour === 'icao' ? a.localeCompare(b) : a - b).map(([v, background]) => (
+      <span key={String(v)} className={styles.legendItem}><span className={styles.legendSwatch} style={{ background }} />
+        {v == null || v === '' ? 'Unknown' : metric.format ? metric.format(v) : v}</span>
     ))}
   </div>
 }
 
+function ticks(axis, pixels, spacing) {
+  if (axis.labels) {
+    const stride = Math.max(1, Math.ceil(axis.labels.length * spacing / pixels))
+    return axis.labels.flatMap((label, i) => i % stride ? [] : [[(i + 0.5) / axis.labels.length, label]])
+  }
+  const divisions = metrics[axis.key]?.angle ? 4 : 5
+  const steps = Math.max(1, Math.min(divisions, Math.floor(pixels / spacing)))
+  return Array.from({ length: steps + 1 }, (_, i) => [i / steps, axis.tick(i / steps)])
+}
+
 function drawCartesianAxes(ctx, width, height, x, y) {
-  const left = 60
+  const left = y.labels ? 104 : 72
   const bottom = height - 42
-  const w = width - left - 24
+  const w = width - left - 36
   const h = bottom - 16
   ctx.strokeStyle = '#26303c'
   ctx.textAlign = 'center'
   ctx.beginPath()
-  for (let i = 0; i <= x.steps; i++) {
-    const f = i / x.steps
+  for (const [f, label] of ticks(x, w, x.labels ? 88 : 54)) {
     const px = left + f * w
     ctx.moveTo(px, 16)
     ctx.lineTo(px, bottom)
-    ctx.fillText(x.tick(f), px, bottom + 15)
+    ctx.fillText(label, px, bottom + 15)
   }
   ctx.fillText(x.label, left + w / 2, height - 7)
   ctx.textAlign = 'right'
-  for (let i = 0; i <= y.steps; i++) {
-    const f = i / y.steps
+  for (const [f, label] of ticks(y, h, 16)) {
     const py = bottom - f * h
     ctx.moveTo(left, py)
     ctx.lineTo(left + w, py)
-    ctx.fillText(y.tick(f), left - 6, py + 4)
+    ctx.fillText(label, left - 6, py + 4)
   }
   ctx.stroke()
   ctx.save()
@@ -168,7 +141,7 @@ function drawPolarField(ctx, width, height, axis) {
     ctx.beginPath()
     ctx.arc(cx, cy, radius * i / 4, 0, Math.PI * 2)
     ctx.stroke()
-    ctx.fillText(axis.tick(i / 4) + (axis.key === 'signal' ? ' dBFS' : ' nm'), cx + 32, cy - radius * i / 4 - 3)
+    ctx.fillText(axis.tick(i / 4) + ' ' + axis.unit, cx + 32, cy - radius * i / 4 - 3)
   }
   const labels = ['N 0°', '45°', 'E 90°', '135°', 'S 180°', '225°', 'W 270°', '315°']
   labels.forEach((label, i) => {
@@ -183,46 +156,19 @@ function drawPolarField(ctx, width, height, axis) {
   return { cx, cy, radius }
 }
 
-function axis(key, label, min, max, value, steps = 4) {
-  const span = max - min
-  return { key, label, min, max, steps,
-    tick: f => String(Number((min + f * span).toFixed(2))),
-    fraction: ev => (value(ev) - min) / span }
-}
-
-function bearingAxis(from, to) {
-  const end = sectorEnd(from, to)
-  const bearings = axis('bearing', 'Bearing (°)', from, end, ev => onSector(ev.bearing_deg, from, end))
-  if (end === to) return bearings
-  const { tick } = bearings
-  return { ...bearings, tick: f => String(Number((tick(f) % 360).toFixed(2))) }
-}
-
-function draw(ctx, width, height, frame, settings, range, highlight, coords) {
-  const { mode, projection, colour, seconds, rendering, minBearing, maxBearing, minSignal } = settings
-  const { events, renderNowUs, iids } = frame
+function draw(ctx, width, height, frame, settings, range, highlight, coords, scale) {
+  const { projection, seconds, rendering, dotSize, opacity } = settings
+  const { events, renderNowUs } = frame
   const duration = seconds * 1e6
-  const [first, second] = mode.split('-')
-  const lanes = new Map(iids.map((iid, i) => [iid, i]))
-  const floor = minSignal ?? MESSAGE_FIELD_SIGNAL_MIN_DBFS
-  const polarSignal = projection === 'polar' && mode === 'bearing-signal'
-  const axes = {
-    bearing: bearingAxis(minBearing, maxBearing),
-    range: axis('range', 'Range (nm)', 0, range, ev => ev.range_nm),
-    signal: axis('signal', 'Signal (dBFS)', polarSignal ? 0 : floor, polarSignal ? floor : 0, ev => ev.signal_dbfs),
-    time: axis('time', 'Age (s)', seconds, 0, ev => (renderNowUs - ev.arrival_us) / 1e6, 5),
-    iid: axis('iid', 'Code', -0.5, Math.max(0.5, iids.length - 0.5), ev => lanes.get(ev.iid)),
-  }
-  const x = axes[second === 'time' ? second : first]
-  if (width < 380) x.steps = 2
-  let y = axes[second === 'time' ? first : second]
+  const x = plotAxis(settings.x, settings, frame, range)
   ctx.fillStyle = '#0b0c10'
   ctx.fillRect(0, 0, width, height)
   ctx.fillStyle = '#a6b3c3'
   ctx.font = '11px monospace'
-  if (second === 'rate') {
-    const bins = rateBins(events, first, x.min, x.max, seconds)
-    y = axis('rate', 'Messages/s', 0, Math.max(1, Math.ceil(Math.max(...bins))), v => v)
+  if (projection === 'histogram') {
+    const bins = rateBins(events, x.key, x.min, x.max, seconds)
+    const max = Math.max(1, Math.ceil(Math.max(...bins)))
+    const y = { label: 'Messages/s', tick: f => String(Number((f * max).toFixed(2))), fraction: v => v / max }
     const { left, bottom, w, h } = drawCartesianAxes(ctx, width, height, x, y)
     ctx.fillStyle = '#58a6ff'
     const step = w / bins.length
@@ -230,24 +176,16 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
     bins.forEach((v, i) => ctx.fillRect(left + i * step, bottom, step - gap, -h * y.fraction(v)))
     return
   }
-  if (y.key === 'iid') {
-    y.steps = Math.max(1, iids.length)
-    y.tick = () => ''
-  }
+  const y = plotAxis(settings.y, settings, frame, range)
+  const angleDegrees = metrics[settings.x].read
   const polar = projection === 'polar' ? drawPolarField(ctx, width, height, y) : null
   const rect = polar ? null : drawCartesianAxes(ctx, width, height, x, y)
-  if (y.key === 'iid') {
-    const stride = Math.max(1, Math.ceil(iids.length * 14 / rect.h))
-    iids.forEach((iid, i) => {
-      if (i % stride === 0) ctx.fillText(codeName(iid), rect.left - 6, rect.bottom - rect.h * y.fraction({ iid }) + 4)
-    })
-  }
   const columns = Math.ceil(width / 5)
   const cells = rendering === 'density' ? new Map() : null
   for (let i = 0; i < events.length; i++) {
     const ev = events[i]
     const fraction = y.fraction(ev)
-    const angle = polar ? ev.bearing_deg * Math.PI / 180 : 0
+    const angle = polar ? angleDegrees(ev) * Math.PI / 180 : 0
     const px = polar ? polar.cx + polar.radius * fraction * Math.sin(angle) : rect.left + x.fraction(ev) * rect.w
     const py = polar ? polar.cy - polar.radius * fraction * Math.cos(angle) : rect.bottom - fraction * rect.h
     coords[2 * i] = px
@@ -258,10 +196,10 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
       continue
     }
     const selected = highlight && ev.icao === highlight
-    const size = selected ? 4 : ev.msg_len >= 14 ? 2.6 : 1.8
+    const size = selected ? Math.max(4, dotSize + 1) : dotSize
     const age = (renderNowUs - ev.arrival_us) / duration
-    ctx.globalAlpha = selected ? 1 : highlight ? 0.09 : rendering === 'fade' ? 0.98 - 0.84 * age : 0.9
-    ctx.fillStyle = selected ? '#fff' : messageFieldPointColour(ev, colour)
+    ctx.globalAlpha = selected ? 1 : highlight ? 0.09 : opacity * (rendering === 'fade' ? 1 - 0.86 * age : 1)
+    ctx.fillStyle = selected ? '#fff' : scale.point(ev, renderNowUs)
     ctx.fillRect(px - size / 2, py - size / 2, size, size)
   }
   ctx.globalAlpha = 1
@@ -273,13 +211,13 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords) {
   }
 }
 
-function MessageFieldCanvas({ frame, settings, highlight, onHighlight, empty }) {
+function MessageFieldCanvas({ colour, frame, settings, highlight, onHighlight, empty }) {
   const canvasRef = useRef(null)
   const coords = useRef(new Float32Array(0))
   const scale = useRef(null)
   const [size, setSize] = useState(0)
   const [hover, setHover] = useState(null)
-  const rate = settings.mode.endsWith('-rate')
+  const rate = settings.projection === 'histogram'
   useEffect(() => {
     const observer = new ResizeObserver(() => setSize(n => n + 1))
     observer.observe(canvasRef.current)
@@ -303,8 +241,8 @@ function MessageFieldCanvas({ frame, settings, highlight, onHighlight, empty }) 
     if (!rate && coords.current.length < frame.events.length * 2) {
       coords.current = new Float32Array(frame.events.length * 2 + 4096)
     }
-    draw(ctx, w, h, frame, settings, settings.maxRange || scale.current.value, highlight, coords.current)
-  }, [frame, settings, highlight, size, rate])
+    draw(ctx, w, h, frame, settings, settings.maxRange || scale.current.value, highlight, coords.current, colour)
+  }, [frame, settings, highlight, size, rate, colour])
 
   function inspect(e) {
     if (rate) return
@@ -326,33 +264,35 @@ function MessageFieldCanvas({ frame, settings, highlight, onHighlight, empty }) 
     frame.renderNowUs - hover.arrival_us <= settings.seconds * 1e6 ? hover : null
   return <>
     <div className={styles.canvasWrap}>
-      <canvas ref={canvasRef} className={styles.canvas} aria-label={MODE_CONFIG[settings.mode].label}
+      <canvas ref={canvasRef} className={styles.canvas} aria-label={`${metrics[settings.x].label} and ${rate ? 'messages per second' : metrics[settings.y].label}`}
         onPointerMove={inspect} onPointerLeave={() => setHover(null)} onClick={inspect} />
       {!frame.events.length && <div role="status" className={styles.empty}>{empty}</div>}
     </div>
     {!rate && <div className={styles.inspect}>
       {ev ? <>
-        <b>{ev.icao || 'Unknown'}</b> · DF{ev.df} · {ev.iid == null ? 'code unknown' : codeName(ev.iid)}
+        <b>{ev.icao || 'Unknown'}</b> · DF{ev.df} · {ev.msg_len} B · {metrics.source.format(ev.source_class)} · {ev.iid == null ? 'code unknown' : codeName(ev.iid)}
         {ev.iid != null && [4, 5].includes(ev.df) && ' (estimated)'}
         {' · '}{ev.bearing_deg?.toFixed(1) ?? '—'}° · {ev.range_nm?.toFixed(1) ?? '—'} nm · {formatSignalDbfs(ev.signal_dbfs)}
         {' · '}{Math.round((frame.renderNowUs - ev.arrival_us) / 1000)} ms ago · position age {ev.position_age_s?.toFixed(1) ?? '—'} s
+        <br />
+        Altitude {ev.altitude_ft ?? '—'} ft · Ground speed {ev.ground_speed_kt?.toFixed(1) ?? '—'} kt
+        {' · '}Ground track {ev.track_deg?.toFixed(1) ?? '—'}° · Vertical rate {ev.vertical_rate_fpm ?? '—'} ft/min
+        {' · '}Elevation {ev.elevation_deg?.toFixed(2) ?? '—'}° · Slant range {ev.slant_range_nm?.toFixed(2) ?? '—'} nm
+        {' · '}Since previous message from this aircraft {metrics.interval.read(ev)?.toFixed(6) ?? '—'} ms
       </> : 'Select a point to highlight its aircraft'}
     </div>}
   </>
 }
 
 const DEFAULTS = {
-  mode: 'bearing-time', projection: 'cartesian', seconds: 3, colour: 'df', rendering: 'fade',
-  trafficFilter: 'all', iidFilter: 'all', minBearing: 0, maxBearing: 360, maxRange: 0,
-  minSignal: null, maxAge: 0, observedOnly: false, icao: '',
+  ...FILTER_DEFAULTS, ...presets[0].settings, seconds: 3, rendering: 'fade',
+  bounds: {}, colours: {}, dotSize: 2.5, opacity: 0.95, fixed: '#58a6ff',
 }
-const LIMIT_KEYS = ['minBearing', 'maxBearing', 'maxRange', 'minSignal', 'maxAge', 'observedOnly', 'icao']
-const STORAGE_KEY = 'message-field.settings.v1'
+const STORAGE_KEY = 'message-field.settings.v2'
 function loadSettings() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY))
-    if (MODE_CONFIG[saved?.mode]?.geometries.includes(saved.projection) &&
-        PERSISTENCE_OPTIONS_S.includes(saved.seconds)) return { ...DEFAULTS, ...saved }
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem('message-field.settings.v1'))
+    if (PERSISTENCE_OPTIONS_S.includes(saved?.seconds)) return restorePlot(saved, DEFAULTS)
   } catch { /* Storage may be unavailable. */ }
   return DEFAULTS
 }
@@ -365,31 +305,6 @@ function FieldSelect({ label, options, value, onChange, disabled }) {
       {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
   </label>
-}
-
-const within = (value, min, max, unset) => value === unset || (value >= min && value <= max)
-
-function Limits({ settings, update }) {
-  return <div className={styles.limits}>
-    <label>ICAO <input value={settings.icao} maxLength={6} placeholder="All"
-      onChange={e => update({ icao: e.target.value.toUpperCase().replace(/[^0-9A-F]/g, '') })} /></label>
-    {[
-      ['minBearing', 'Bearing from (°)', 0, 359, '0'],
-      ['maxBearing', 'To (°)', 1, 360, '360'],
-      ['maxRange', 'Maximum range (nm)', 1, 2000, 'Auto'],
-      ['minSignal', 'Minimum signal (dBFS)', -127.5, -0.1, '−45'],
-      ['maxAge', 'Maximum position age (s)', 0.1, 3600, 'Any'],
-    ].map(([key, label, min, max, placeholder]) => (
-      <label key={key}>{label} <input type="number" step="any" min={min} max={max}
-        placeholder={placeholder} value={settings[key] === DEFAULTS[key] ? '' : settings[key]}
-        aria-invalid={!within(settings[key], min, max, DEFAULTS[key])}
-        onChange={e => update({ [key]: e.target.value === '' ? DEFAULTS[key] : e.target.valueAsNumber })} />
-        {!within(settings[key], min, max, DEFAULTS[key]) && <small role="alert">Must be between {min} and {max}</small>}</label>
-    ))}
-    {settings.minBearing === settings.maxBearing && <small role="alert">The bearings must differ</small>}
-    <label><input type="checkbox" checked={settings.observedOnly}
-      onChange={e => update({ observedOnly: e.target.checked })} /> DF11 only</label>
-  </div>
 }
 
 function useFieldSnapshot(view) {
@@ -434,16 +349,15 @@ export default function MessageFieldPage() {
   const [paused, setPaused] = useState(null)
   const [expanded, setExpanded] = useState(false)
   const [highlight, setHighlight] = useUrlState('aircraft', '', icaoAddress)
-  const custom = LIMIT_KEYS.some(key => settings[key] !== DEFAULTS[key])
-  const [limits, setLimits] = useState(custom)
-  const packet = useTimingEventStream({ messageField: true })
+  const [limits, setLimits] = useState(false)
+  const [options, setOptions] = useState(false)
+  const scale = useMemo(() => colourScale(settings), [settings])
+  const packet = useTimingEventStream({ messageField: true, motion: true })
   const buffer = useTimingEventBuffer(packet, MAX_PERSISTENCE_US, MESSAGE_FIELD_BUFFER_MAX)
   const live = useFieldSnapshot(buffer)
   const { view, renderNowUs = 0, activeIids } = paused ?? live
-  const { mode, projection, seconds, colour, trafficFilter, iidFilter, rendering } = settings
-  const valid = settings.minBearing >= 0 && settings.maxBearing <= 360 && settings.minBearing !== settings.maxBearing &&
-    settings.maxRange >= 0 && settings.maxRange <= 2000 && settings.maxAge >= 0 && settings.maxAge <= 3600 &&
-    (settings.minSignal == null || (settings.minSignal >= -127.5 && settings.minSignal < 0))
+  const { x, y, projection, seconds, colour, trafficFilter, iidFilter, rendering } = settings
+  const valid = validFilters(settings)
   const frame = useMemo(() => fieldFrame(valid ? view : { events: [] }, renderNowUs, {
     ...settings, persistenceUs: seconds * 1_000_000,
   }), [view, renderNowUs, settings, seconds, valid])
@@ -462,8 +376,18 @@ export default function MessageFieldPage() {
     setSettings(old => ({ ...old, ...patch }))
     setHighlight('')
   }
-  const geometries = MODE_CONFIG[mode].geometries
-  const isRate = mode.endsWith('-rate')
+  const isRate = projection === 'histogram'
+  const polar = projection === 'polar'
+  const xOptions = axes.filter(o => polar ? metrics[o.value].angle : !isRate || ['range', 'bearing'].includes(o.value))
+  const yOptions = axes.filter(o => polar ? metrics[o.value].radius : o.value !== x)
+  function shape(next) {
+    if (next === 'histogram') update({ projection: next, x: x === 'range' ? x : 'bearing', y: 'rate' })
+    else if (next === 'polar') {
+      const radius = [y, x].find(key => metrics[key]?.radius) ?? 'range'
+      const angle = [x, y].find(key => metrics[key]?.angle) ?? 'bearing'
+      update({ projection: next, x: angle, y: radius, reverse: inward(radius) })
+    } else update({ projection: next, y: isRate ? (x === 'range' ? 'signal' : 'range') : y })
+  }
   const iids = activeIids.map(iid => ({ value: iid, label: codeName(iid) }))
   if (Number.isInteger(iidFilter) && !activeIids.includes(iidFilter)) {
     iids.push({ value: iidFilter, label: `${codeName(iidFilter)} (not heard)` })
@@ -476,46 +400,61 @@ export default function MessageFieldPage() {
   }
   const heard = [...new Set(frame.events.map(ev => ev.icao).filter(Boolean))].sort()
   const empty = !valid ? 'Correct the marked filter' :
-    !paused && state !== 'Live' ? state : frame.missing ? 'These messages have no position or signal' :
+    !paused && state !== 'Live' ? state : frame.missing ? 'Missing values for the selected axes or filters' :
     !received && !view.events.length ? 'Waiting for messages…' : 'No matching messages'
   return (
     <main className={expanded ? styles.expanded : `${receiverStyles.main} ${styles.main}`}>
       <Panel title="Message plot" controls={<>
         <button onClick={() => setPaused(paused ? null : live)}>{paused ? 'Resume' : 'Pause'}</button>
-        <button aria-expanded={limits} onClick={() => setLimits(!limits)}>Filters{custom ? ' •' : ''}</button>
-        <button onClick={() => update(DEFAULTS)}>Reset</button>
+        <button aria-expanded={limits} onClick={() => setLimits(!limits)}>Filters</button>
+        <button aria-expanded={options} onClick={() => setOptions(!options)}>Display</button>
+        <button onClick={() => { update(DEFAULTS); setOptions(false) }}>Reset</button>
         <button onClick={() => setExpanded(!expanded)}>{expanded ? 'Close' : 'Expand'}</button>
       </>}>
         <div className={styles.controlBar}>
-          <FieldSelect label="Plot" options={MODE_OPTIONS} value={mode}
-            onChange={mode => update({ mode, projection: MODE_CONFIG[mode].defaultGeometry })} />
-          <FieldSelect label="Shape" options={GEOMETRY_OPTIONS.filter(o => geometries.includes(o.value))}
-            value={projection} disabled={geometries.length === 1} onChange={projection => update({ projection })} />
+          <FieldSelect label="Shape" options={shapes} value={projection} onChange={shape} />
+          <FieldSelect label={polar ? 'Angle (θ)' : isRate ? 'Group by' : 'X axis'} options={xOptions}
+            value={x} onChange={key => update({ x: key, y: key === y ? x : y })} />
+          {!isRate && <FieldSelect label={polar ? 'Radius' : 'Y axis'} options={yOptions}
+            value={y} onChange={y => update(polar ? { y, reverse: inward(y) } : { y })} />}
+          {!polar && !isRate && <button onClick={() => update({ x: y, y: x })}>⇄ Swap axes</button>}
+          {polar && <label><input type="checkbox" checked={settings.reverse}
+            onChange={e => update({ reverse: e.target.checked })} /> Reverse radius</label>}
+          {!isRate && <FieldSelect label="Colour" options={metricOptions} value={colour} disabled={rendering === 'density'}
+            onChange={colour => update({ colour })} />}
+          {!isRate && colour === 'fixed' && rendering !== 'density' && <input type="color" aria-label="Fixed colour"
+            value={settings.fixed} onChange={e => update({ fixed: e.target.value })} />}
+        </div>
+        <div className={styles.controlBar}>
           <FieldSelect label="Show last" options={PERSISTENCE_OPTIONS_S.map(value => ({ value, label: value + ' s' }))}
             value={seconds} onChange={s => update({ seconds: Number(s) })} />
-          <FieldSelect label="Colour" options={COLOUR_OPTIONS} value={colour} disabled={isRate || rendering === 'density'}
-            onChange={colour => update({ colour })} />
           <FieldSelect label="Traffic" options={TRAFFIC_OPTIONS} value={trafficFilter} onChange={trafficFilter => update({ trafficFilter })} />
           <FieldSelect label="Radar code" options={[{ value: 'all', label: 'All codes' }, { value: 'exclude-zero', label: 'Hide II-0' }, ...iids]}
             value={iidFilter} onChange={v => update({ iidFilter: Number.isNaN(Number(v)) ? v : Number(v) })} />
-          <FieldSelect label="Draw as" options={[{ value: 'fade', label: 'Fading' }, { value: 'points', label: 'Points' }, { value: 'density', label: 'Density' }]}
-            disabled={isRate} value={rendering} onChange={rendering => update({ rendering })} />
+          {!isRate && <FieldSelect label="Draw as" options={[{ value: 'fade', label: 'Fading' }, { value: 'points', label: 'Points' }, { value: 'density', label: 'Density' }]}
+            value={rendering} onChange={rendering => update({ rendering })} />}
         </div>
-        {limits && <Limits settings={settings} update={update} />}
+        <PlotSettings settings={settings} update={update} open={options} valid={valid} defaults={DEFAULTS} />
+        <MessagePlotFilters settings={settings} update={update} open={limits} />
         <div className={styles.meta}>
           <strong>{paused ? 'Paused' : state}</strong>
           <span>{frame.events.length.toLocaleString()} messages shown</span>
+          <span>{heard.length} aircraft · {frame.recent.toLocaleString()} msg/s</span>
+          {frame.missing > 0 && <span>{frame.missing.toLocaleString()} missing required values</span>}
+          {frame.clipped > 0 && <span>{frame.clipped.toLocaleString()} outside axes</span>}
+          {view.skipped > 0 && <span>{view.skipped.toLocaleString()} skipped since connection</span>}
+          {view.sampledOut > 0 && <span>{view.sampledOut.toLocaleString()} sampled out since connection</span>}
           <span>Strongest: {formatSignalDbfs(frame.strongest)}</span>
           {highlight && <button onClick={() => setHighlight('')}>Clear {highlight} ×</button>}
         </div>
-        <MessageFieldCanvas empty={empty} frame={frame} settings={settings} highlight={highlight}
+        <MessageFieldCanvas colour={scale} empty={empty} frame={frame} settings={settings} highlight={highlight}
           onHighlight={icao => {
             if (icao && rendering === 'density') update({ rendering: 'points' })
             setHighlight(icao)
           }} />
+        <Legend scale={scale} settings={settings} frame={frame} />
         {!isRate && <PlotList label="Aircraft in the plot" onSelect={icao => setHighlight(icao === highlight ? '' : icao)}
           items={heard.map(icao => ({ id: icao, text: icao, pressed: icao === highlight }))} />}
-        <Legend settings={settings} frame={frame} />
       </Panel>
     </main>
   )

@@ -6,6 +6,10 @@ GET /api/timing/events?since_seq=<int>
   Designed for polling at 200 ms intervals; each response is compact.
   Opt in with message_field=1 for an extra position_age_s column and
   per-packet skipped (batch gap) and sampled_out (stride) counts.
+  Adding motion=1 appends altitude_ft, ground_speed_kt, track_deg,
+  vertical_rate_fpm, interval_us, elevation_deg and slant_range_nm.
+  Unknown values are null. The interval is between decoded primary
+  messages from the same aircraft, before any display filtering.
 
 Response:
   {
@@ -24,12 +28,14 @@ _MAX_EVENTS = 5000   # hard cap per response (~2.5s at 2000 msg/s)
 _TIMING_STREAM_ID = uuid4().hex
 
 
-def message_field_batch(state, since_seq: int, epoch: str | None, limit: int) -> dict:
+def message_field_batch(state, since_seq: int, epoch: str | None, limit: int, *, motion: bool = False) -> dict:
     stream, _, number = (epoch or "").partition(":")
     if epoch and (stream != _TIMING_STREAM_ID or not number.isdecimal()):
         since_seq = 0
     source_epoch = int(number) if number.isdecimal() and len(number) <= 20 else None
-    now_us, current_epoch, seq, skipped, events = state.get_message_field_batch(since_seq, source_epoch, limit)
+    now_us, current_epoch, seq, skipped, events = state.get_message_field_batch(
+        since_seq, source_epoch, limit, motion=motion,
+    )
     return {
         "now_us": now_us,
         "epoch": f"{_TIMING_STREAM_ID}:{current_epoch}",
@@ -85,12 +91,13 @@ async def timing_events(
     iid: int | None = Query(None, description="Optional IID filter"),
     df11_only: bool = Query(False, description="Return only DF11 events"),
     message_field: bool = False,
+    motion: bool = False,
     epoch: str | None = None,
 ) -> dict:
     iid_filter = iid if isinstance(iid, int) else None
     df11_filter = df11_only if isinstance(df11_only, bool) else False
     if message_field:
-        packet = message_field_batch(router._state, since_seq, epoch, _MAX_EVENTS)
+        packet = message_field_batch(router._state, since_seq, epoch, _MAX_EVENTS, motion=motion)
         events_raw = packet["events"]
     else:
         events_raw = router._state.get_timing_events(since_seq)

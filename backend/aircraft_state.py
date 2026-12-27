@@ -16,7 +16,7 @@ from enum import IntEnum
 from typing import NamedTuple, Optional
 
 import pyModeS as pms
-from utils_geo import haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
+from utils_geo import EARTH_RADIUS_NM, haversine_nm as _haversine_nm, bearing_deg as _bearing_deg
 from pyModeS.decoder.bds import bds40 as _bds40, bds50 as _bds50, bds60 as _bds60
 
 # Native C decode library (Phase 2 acceleration).  Falls back to pyModeS if
@@ -2086,6 +2086,47 @@ def _mean_signal(histogram: Counter) -> float | None:
     return round(sum(raw * n for raw, n in histogram.items()) / histogram.total(), 1)
 
 
+def _plot_field(ac: Aircraft, name: str, now: float, ref: _TimingRef):
+    """A late reply cannot inherit a value measured later on the receiver clock."""
+    value = getattr(ac, name)
+    if value is None or not math.isfinite(value):
+        return None
+    heard = ac._field_times.get(name)
+    if heard is None:
+        age = now - ac._readsb_seen_ts if ac._readsb_seen_ts is not None else 0
+    else:
+        age = _measurement_interval(ref, heard[1], now - heard[0])
+    return value if 0 <= age <= _VALUE_EXPIRY_S else None
+
+
+def _plot_motion(ac: Aircraft, now: float, ref: _TimingRef):
+    altitude = None
+    if _plot_field(ac, "on_ground", now, ref):
+        altitude = 0
+    elif ac.altitude is not None and _alt_baro_reliable(ac):
+        measured = ac._readsb_seen_ts if ac._altitude_cached_readsb else ac.last_alt_ts
+        if measured and 0 <= _measurement_interval(ref, ac._alt_ref, now - measured) <= _VALUE_EXPIRY_S:
+            altitude = ac.altitude
+    rate = _plot_field(ac, "vertical_rate_fpm", now, ref)
+    if rate is None:
+        rate = _plot_field(ac, "geom_rate", now, ref)
+    return altitude, _plot_field(ac, "gs", now, ref), _plot_field(ac, "track", now, ref), rate
+
+
+def _plot_geometry(range_nm, age, altitude, receiver_ft):
+    """Project the ground arc into the receiver tangent plane, as in Sky."""
+    if (altitude is None or range_nm is None or range_nm < 0
+            or age is None or not 0 <= age <= _VALUE_EXPIRY_S):
+        return None, None
+    arc = range_nm / EARTH_RADIUS_NM
+    radius = EARTH_RADIUS_NM * 1852 + altitude * 0.3048
+    up = (altitude - receiver_ft) * 0.3048 - 2 * radius * math.sin(arc / 2) ** 2
+    horizontal = radius * math.sin(arc)
+    distance = math.hypot(up, horizontal)
+    elevation = round(math.degrees(math.atan2(up, horizontal)), 3) if distance else None
+    return elevation, round(distance / 1852, 3)
+
+
 class AircraftState:
     def __init__(self, aircraft_timeout: int = 60):
         self._timeout = aircraft_timeout
@@ -2178,7 +2219,9 @@ class AircraftState:
         # Needs to cover timing_window_s (up to 10 s) + render holdback (0.65 s) + margin.
         self._timing_events: deque[tuple[int, int, int, int, float | None, int, str, float | None, float | None, int | None]] = deque(maxlen=60_000)
         # Slot 1 retains full ticks in this epoch. Convert only at the API boundary.
-        self._timing_position_ages: deque[float | None] = deque(maxlen=self._timing_events.maxlen)
+        # Parallel to the timing ring. Snapshot values, never mutable Aircraft objects.
+        self._plot_samples: deque[tuple] = deque(maxlen=self._timing_events.maxlen)
+        self._plot_last_ticks: OrderedDict[str, int] = OrderedDict()
         self._timing_seq: int = 0
         # The only place the receiver's counter is unwrapped; the radar events
         # returned by process_message() carry its time.
@@ -2528,18 +2571,30 @@ class AircraftState:
         events.reverse()
         return events
 
-    def get_message_field_batch(self, since_seq: int, epoch: int | None, limit: int) -> tuple[int, int, int, int, list]:
+    def get_message_field_batch(self, since_seq: int, epoch: int | None, limit: int, *,
+                                motion: bool = False) -> tuple[int, int, int, int, list]:
         """Read clock, epoch, cursor, gap and event-time position ages atomically."""
         with self._lock:
             if (epoch is not None and epoch != self._timing_epoch) or since_seq > self._timing_seq:
                 since_seq = 0
             events = []
-            for event, age in zip(reversed(self._timing_events), reversed(self._timing_position_ages)):
+            for event, sample in zip(reversed(self._timing_events), reversed(self._plot_samples)):
                 if event[0] <= since_seq or len(events) >= limit:
                     break
-                events.append((*self._timing_wire_event(event), age))
+                events.append((event, sample))
             now_us, epoch, seq = self.get_timing_now_us(), self._timing_epoch, self._timing_seq
-        events.reverse()
+        # Projection and wire conversion run outside the decoder lock and only
+        # clients asking for motion pay for the trigonometry.
+        rows = []
+        for event, sample in reversed(events):
+            row = self._timing_wire_event(event)
+            if motion:
+                age, altitude, speed, track, rate, interval, receiver_ft = sample
+                geometry = _plot_geometry(event[8], age, altitude, receiver_ft)
+                rows.append((*row, age, altitude, speed, track, rate, interval, *geometry))
+            else:
+                rows.append((*row, sample[0]))
+        events = rows
         skipped = events[0][0] - since_seq - 1 if since_seq and events else 0
         return now_us, epoch, seq, skipped, events
 
@@ -3424,7 +3479,8 @@ class AircraftState:
         if clock.epoch != self._timing_epoch:
             # Receiver restart: the page starts its window again.
             self._timing_events.clear()
-            self._timing_position_ages.clear()
+            self._plot_samples.clear()
+            self._plot_last_ticks.clear()
             self._timing_seq = 0
             if (replies := self.individual_replies) is not None:
                 replies.clear()
@@ -3457,6 +3513,7 @@ class AircraftState:
         range_nm: float | None,
         iid: int | None,
         position_age_s: float | None = None,
+        motion: tuple = (None, None, None, None),
     ) -> float | None:
         """Record a primary timing event and return its signal for radar delivery."""
         if timing_ref is None:
@@ -3476,7 +3533,17 @@ class AircraftState:
             range_nm,
             iid,
         ))
-        self._timing_position_ages.append(position_age_s)
+        # Measure before sampling, cursor truncation or any display filters.
+        previous = self._plot_last_ticks.get(icao)
+        interval = None
+        if previous is None or ticks >= previous:
+            if previous is not None:
+                interval = round((ticks - previous) / TICKS_PER_US, 3)
+            self._plot_last_ticks[icao] = ticks
+            self._plot_last_ticks.move_to_end(icao)
+            if len(self._plot_last_ticks) > _CONFIRMED_ICAO_MAX:
+                self._plot_last_ticks.popitem(last=False)
+        self._plot_samples.append((position_age_s, *motion, interval, config.RECEIVER_ALT_FT))
         return signal_dbfs
 
     def _decode(self, raw: bytes, signal: int, now: float, timestamp: int,
@@ -3751,13 +3818,18 @@ class AircraftState:
                 timing_iid = None
         else:
             timing_iid = None
-        position_age_s = max(0.0, now - ac.last_pos_ts) if _pub_lat is not None and ac.last_pos_ts > 0 else None
-        signal_dbfs = self._record_timing_event(
-            timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
-        )
-
         if timing_ref is None:
             return None
+        position_age_s = None
+        if _pub_lat is not None and ac.last_pos_ts > 0:
+            position_age_s = _measurement_interval(timing_ref, ac._position_ref, now - ac.last_pos_ts)
+            if position_age_s < 0:
+                position_age_s = bearing_deg = range_nm = None
+        signal_dbfs = self._record_timing_event(
+            timing_ref, df, raw_len, signal, icao, bearing_deg, range_nm, timing_iid, position_age_s,
+            _plot_motion(ac, now, timing_ref),
+        )
+
         if df in (4, 5, 20, 21) and (replies := self.individual_replies) is not None:
             replies.append((timing_ref[2], int(icao, 16)))
         if df == 11 and timing_iid not in (None, 0):

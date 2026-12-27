@@ -16,6 +16,13 @@ export function normalizeTimingEvent(ev) {
     range_nm,
     iid,
     position_age_s,
+    altitude_ft,
+    ground_speed_kt,
+    track_deg,
+    vertical_rate_fpm,
+    interval_us,
+    elevation_deg,
+    slant_range_nm,
   ] = ev
 
   const numericBearing = bearing_deg == null ? null : Number(bearing_deg)
@@ -30,6 +37,13 @@ export function normalizeTimingEvent(ev) {
     signal_dbfs,
     source_class,
     position_age_s: Number.isFinite(position_age_s) ? position_age_s : null,
+    altitude_ft: Number.isFinite(altitude_ft) ? altitude_ft : null,
+    ground_speed_kt: Number.isFinite(ground_speed_kt) ? ground_speed_kt : null,
+    track_deg: Number.isFinite(track_deg) ? track_deg : null,
+    vertical_rate_fpm: Number.isFinite(vertical_rate_fpm) ? vertical_rate_fpm : null,
+    interval_us: Number.isFinite(interval_us) ? interval_us : null,
+    elevation_deg: Number.isFinite(elevation_deg) ? elevation_deg : null,
+    slant_range_nm: Number.isFinite(slant_range_nm) ? slant_range_nm : null,
     icao: `${icao ?? ''}`.toUpperCase(),
     bearing_deg: Number.isFinite(numericBearing) ? numericBearing : null,
     range_nm: Number.isFinite(numericRange) ? numericRange : null,

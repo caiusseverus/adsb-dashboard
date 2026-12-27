@@ -332,6 +332,7 @@ export default function App() {
         {tab === 'sightings' && <SightingsPage onSelectIcao={handleSelectIcao} notableRefreshKey={notableRefreshKey}
           watch={watch} onSettings={() => openPage('settings')} />}
         {tab === 'receiver' && <ReceiverPage connected={connected} snapshot={snapshot} onSelectIcao={handleSelectIcao} />}
+        {tab === 'messagefield' && <MessageFieldPage />}
         {tab === 'coverage' && <CoveragePage onSelectIcao={handleSelectIcao} connected={connected} aircraft={snapshot?.aircraft ?? []} />}
         {tab === 'flow' && <FlowMapPage />}
         {tab === 'wind' && <WindPage />}
@@ -344,7 +345,6 @@ export default function App() {
         {isDebugPage(tab) && !debugMode && <RequestState resource={{}} name="the page" />}
         {debugMode && <>
           {tab === 'timing' && <TimingPage onSelectIcao={handleSelectIcao} receiver={receiverPos} />}
-          {tab === 'messagefield' && <MessageFieldPage />}
           {tab === 'positionqa' && <PositionQualityPage />}
           {tab === 'tools' && <DebugToolsPage />}
         </>}
