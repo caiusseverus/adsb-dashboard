@@ -1,8 +1,8 @@
-import { SERIES, qualitySlots } from '../utils/radarPosition'
+import { qualitySlots } from '../utils/radarPosition'
 import { QUALITY_SERIES } from './RadarFitQuality'
 import RadarPositionExplorer from './RadarPositionExplorer'
 import { useMemo, useState } from 'react'
-import { Area, CartesianGrid, ComposedChart, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { fmtDateTime } from '../utils/format'
 import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
@@ -10,13 +10,11 @@ import styles from './RadarPositionComparison.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
-const distance = value => Number.isFinite(value) ? Math.round(value).toLocaleString() + ' m' : '—'
 
 const GRID = '#27313b'
 const AXIS = { stroke: '#9baab9', fontSize: 11 }
 const TOOLTIP = { backgroundColor: '#101820', borderColor: '#394551', fontSize: 12 }
 
-// The time axis both charts share, so that they line up.
 function timeAxis(points) {
   const first = points[0].ts
   const last = points.at(-1).ts
@@ -32,30 +30,6 @@ function timeAxis(points) {
   }
 }
 
-function ComparisonPlot({ points, visible, sampled }) {
-  // Match the gap rule on the fitted place trail. Keep isolated samples visible.
-  const rows = useMemo(() => points.flatMap((point, index) => {
-    const previous = points[index - 1]
-    return previous && !sampled && (point.new_segment || point.ts - previous.ts > 7200)
-      ? [{ ts: (point.ts + previous.ts) / 2 }, point] : [point]
-  }), [points, sampled])
-  return (
-    <ResponsiveContainer width="100%" height={225}>
-      <LineChart data={rows} margin={{ top: 10, right: 40, bottom: 2, left: 0 }} accessibilityLayer>
-        <CartesianGrid stroke={GRID} vertical={false} />
-        <XAxis {...timeAxis(points)} />
-        <YAxis width={62} tickFormatter={distance} {...AXIS} />
-        <Tooltip formatter={distance} labelFormatter={ts => fmtDateTime(ts)} contentStyle={TOOLTIP} isAnimationActive={false} />
-        {SERIES.map(([key, name, color]) => visible.includes(key) && (
-          <Line key={key} dataKey={key} name={name} stroke={color} strokeWidth={2.2}
-            dot={!sampled && { r: points.length < 60 ? 2.5 : 1, fill: color, strokeWidth: 0 }}
-            activeDot={{ r: 4 }} isAnimationActive={false} />
-        ))}
-      </LineChart>
-    </ResponsiveContainer>
-  )
-}
-
 const score = value => Array.isArray(value) ? value.map(Math.round).join(' to ') : Math.round(value)
 
 // One measure at a time, steadied: the fits' own values jump about too much to follow.
@@ -68,7 +42,7 @@ function QualityPlot({ points }) {
     <>
       <div className={styles.legend} role="group" aria-label="Quality measure">
         {QUALITY_SERIES.map(([key, label]) => (
-          <button key={key} type="button" aria-pressed={key === measure} data-choice onClick={() => setMeasure(key)}>
+          <button key={key} type="button" aria-pressed={key === measure} onClick={() => setMeasure(key)}>
             {label} <b>{Number.isFinite(latest?.[key]) ? Math.round(latest[key]) : '—'}</b>
           </button>
         ))}
@@ -92,42 +66,30 @@ function QualityPlot({ points }) {
 
 export default function RadarPositionComparison({ radarId, detail }) {
   const [hours, setHours] = useUrlState('compared', 168, [24, 168, 720, 0])
-  const [visible, setVisible] = useState(SERIES.map(([key]) => key))
   const url = `${API_BASE}/api/radar/tracks/${radarId}/comparison?hours=${hours}`
   // Every distance is measured from the pin, so one that moved makes the old answer wrong.
-  const comparison = useResource(url, {
+  const history = useResource(url, {
     key: [url, detail.pin?.lat, detail.pin?.lon].join('|'), refresh: detail.fits, pollMs: 60_000, timeoutMs: 20_000,
   })
-  const { data } = comparison
+  const { data } = history
   const latest = data?.points.at(-1)
   const hasScores = data?.points.some(p => Number.isFinite(p.quality?.score))
   return (
-    <section className={styles.panel} aria-label="Position methods">
+    <section className={styles.panel} aria-label="Position history">
       <header>
-        <strong>Position methods</strong>
-        <select aria-label="Comparison period" value={hours} onChange={event => setHours(Number(event.target.value))}>
+        <strong>Position history</strong>
+        <select aria-label="Period" value={hours} onChange={event => setHours(Number(event.target.value))}>
           <option value={24}>24h</option>
           <option value={168}>7d</option>
           <option value={720}>30d</option>
           <option value={0}>All</option>
         </select>
       </header>
-      <RequestState resource={comparison} name="the comparison" />
+      <RequestState resource={history} name="the position history" />
       {!data ? null
           : !latest ? <p>No fits in this period.</p>
             : <>
               <RadarPositionExplorer key={hours} data={data} detail={detail} />
-              <h3 className={styles.scores}>{data.pinned ? 'Distance to the pin' : 'No pin: distance from Rolling 20'}</h3>
-              <div className={styles.legend}>
-                {SERIES.map(([key, label, color]) => (
-                  <button key={key} type="button" aria-pressed={visible.includes(key)}
-                    disabled={visible.length === 1 && visible.includes(key)}
-                    onClick={() => setVisible(old => old.includes(key) ? old.filter(k => k !== key) : [...old, key])}>
-                    <span style={{ background: color }} />{label} <b>{distance(latest[key])}</b>
-                  </button>
-                ))}
-              </div>
-              <ComparisonPlot points={data.points} visible={visible} sampled={data.sampled} />
               <h3 className={styles.scores}>Quality, 0–100</h3>
               {hasScores ? <QualityPlot points={data.points} />
                 : <p>{latest.quality?.status === 'warming' ? 'Needs 3 hours of data.' : 'No data for this period.'}</p>}

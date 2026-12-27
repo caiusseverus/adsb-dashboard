@@ -7,14 +7,9 @@ export const QUALITY_SERIES = [
   ['consistency', 'Fit consistency', '#70dcb4'],
 ]
 
-const percent = value => (value * 100).toFixed(1) + '%'
-
 export default function RadarFitQuality({ point }) {
   const { quality: q, evidence: e } = point
   const ready = q?.status === 'ready' && Number.isFinite(q.score)
-  const response = q?.boosted ? 'Recovery boost active'
-    : q?.boostBlocked ? 'Recovery boost blocked by quality'
-    : ready && q.factor < 1 ? 'Reduced responsiveness' : 'Normal response'
 
   return (
     <div className={styles.quality} aria-label="Local fit quality">
@@ -32,9 +27,6 @@ export default function RadarFitQuality({ point }) {
         </div>
       ))}
       {e?.v === 1 && <p>{e.aircraft} aircraft · {e.sweeps} sweeps · {e.median_arc_deg.toFixed(1)}° median sweep arc</p>}
-      {Number.isFinite(q?.gain) && <p><b>Quality Kalman</b> · {response}
-        {ready && q.factor < 1 && <> · {percent(q.factor)} of normal gain</>}
-        {' · '}{percent(q.gain)} applied gain</p>}
       <small>50 is typical for this radar.</small>
     </div>
   )

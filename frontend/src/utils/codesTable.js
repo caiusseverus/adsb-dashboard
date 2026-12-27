@@ -13,15 +13,6 @@ export function describeRadars(code) {
   return code.radars > 0 ? String(code.radars) : 'None'
 }
 
-// Pins are checked against the fits: a pin within 2.7 nm (5 km) of its radar's estimated location agrees.
-export function describePins(code) {
-  if (code.radars === 0) return { text: '—', tone: 'none' }
-  if (code.pinned === 0) return { text: 'No pins', tone: 'none' }
-  const off = code.pinned - code.pin_checked
-  const text = `${code.pin_checked} of ${code.radars} agree${off > 0 ? ` · ${off} off` : ''}`
-  return { text, tone: off > 0 ? 'warn' : code.pin_checked === code.radars ? 'good' : 'none' }
-}
-
 // A pin note cut to a name for a badge: up to the first comma, semicolon or bracket, at most 16
 // characters, cut after a whole word where one fits.
 const NAME_MAX = 16
@@ -72,13 +63,6 @@ export function splitCodes(codes, selectedIid) {
     ;(keep ? shown : folded).push(code)
   }
   return { shown, folded }
-}
-
-// Each found radar's pulse spacing: radars on one code differ here.
-export function describeSpacings(code) {
-  const spacings = code.spacings || []
-  if (spacings.length === 0) return '—'
-  return spacings.map(s => `${s.number == null ? '' : `${s.number}: `}${s.spacing_ms.toFixed(2)}`).join(' · ') + ' ms'
 }
 
 function duration(seconds) {

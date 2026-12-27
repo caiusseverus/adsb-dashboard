@@ -43,7 +43,6 @@ test("what the search and the sync work from is shown in debug mode only, and lo
     assert.match(controller, new RegExp(`<Fold [^\\n]*>\\s*<${name}\\b`), name)
     assert.doesNotMatch(root, new RegExp(`<${name}\\b`), name)
   }
-  assert.match(listPanel, /\{debugMode && !editing && \(\s*<PositionControls/)
 })
 
 test('the map and the list come first, then the overview, then the codes', () => {

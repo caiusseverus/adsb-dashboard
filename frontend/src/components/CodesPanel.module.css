@@ -2,10 +2,6 @@
   container-type: inline-size;
 }
 
-.wrap[data-debug] {
-  overflow-x: auto;
-}
-
 .syncs span {
   white-space: nowrap;
 }
@@ -16,11 +12,25 @@
   gap: 4px;
 }
 
-@container (max-width: 780px) {
+/* These may take a second line, so that every column fits beside the map. */
+.wrap .radars,
+.wrap .search { white-space: normal; }
+.wrap .search { min-width: 7rem; } /* so that a time is not split */
+
+@container (max-width: 800px) {
+  .wrap th,
+  .wrap td { padding-inline: 0.4rem; }
+}
+
+@container (max-width: 620px) {
   .search { display: none; }
 }
 
-@container (max-width: 660px) {
+@container (max-width: 540px) {
   .rate,
   .located { display: none; }
+}
+
+@container (max-width: 420px) {
+  .syncs span { white-space: normal; }
 }

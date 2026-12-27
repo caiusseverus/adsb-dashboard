@@ -1,22 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, searchWord, shortName, splitCodes } from './codesTable.js'
+import { describePace, describeRadarSyncs, describeRadars, describeSearch, formatRate, searchWord, shortName, splitCodes } from './codesTable.js'
 
-const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, pinned: 0, pin_checked: 0, ...fields })
+const code = (fields = {}) => ({ iid: 14, radars: 2, tentative: 0, ...fields })
 
 test('counts radars located and possible', () => {
   assert.equal(describeRadars(code({ radars: 0 })), 'None')
   assert.equal(describeRadars(code()), '2')
   assert.equal(describeRadars(code({ radars: 0, tentative: 1 })), '0 · 1 possible')
-})
-
-test('says how many pins agree with their radars and flags those that do not', () => {
-  assert.deepEqual(describePins(code({ radars: 0 })), { text: '—', tone: 'none' })
-  assert.deepEqual(describePins(code()), { text: 'No pins', tone: 'none' })
-  assert.deepEqual(describePins(code({ pinned: 2, pin_checked: 2 })), { text: '2 of 2 agree', tone: 'good' })
-  assert.deepEqual(describePins(code({ pinned: 1, pin_checked: 1 })), { text: '1 of 2 agree', tone: 'none' })
-  assert.deepEqual(describePins(code({ pinned: 2, pin_checked: 1 })), { text: '1 of 2 agree · 1 off', tone: 'warn' })
 })
 
 test('formats rates', () => {
@@ -31,15 +23,6 @@ test('the codes table shows no place or period: those belong to radars', () => {
   assert.match(panel, /useRadarCodes/)
   assert.match(readFileSync(new URL('../hooks/useRadarCodes.js', import.meta.url), 'utf8'), /\/api\/radar\/codes/)
   assert.doesNotMatch(panel, /period_s|\.lat\b|\.lon\b|manual_/)
-})
-
-test('lists the pulse spacing of each found radar', () => {
-  assert.equal(describeSpacings({ spacings: [] }), '—')
-  assert.equal(describeSpacings({}), '—')
-  assert.equal(
-    describeSpacings({ spacings: [{ number: 1, spacing_ms: 6.13 }, { number: 2, spacing_ms: 6.45 }] }),
-    '1: 6.13 · 2: 6.45 ms',
-  )
 })
 
 test('says where the radar search stands on a code', () => {

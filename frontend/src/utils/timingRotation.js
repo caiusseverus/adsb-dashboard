@@ -1,4 +1,5 @@
 import { BURST_GAP_US } from './timingBursts.js'
+import { radarPeriod } from './radarList.js'
 
 // Each code's found radars, as radarChoices gives them, for the codes a fold can be drawn for.
 // Until 15 Dec 2026 each code had one period of its own, from /api/radar/iids (rotationPeriods).
@@ -84,8 +85,8 @@ export function radarChoices(tracks, iid) {
   return tracks.filter(track => track.iid === iid && track.confirmed && track.id != null &&
     Number.isFinite(track.period_s) && track.period_s >= 0.1)
     .map(track => {
-      const synced = track.sync?.usable && Number.isFinite(track.sync.period_s) && track.sync.period_s >= 0.1
-      return { ...track, fit_period_s: track.period_s, period_s: synced ? track.sync.period_s : track.period_s, period_source: synced ? 'sync' : 'fit' }
+      const { seconds, source } = radarPeriod(track)
+      return { ...track, fit_period_s: track.period_s, period_s: seconds, period_source: source }
     })
 }
 

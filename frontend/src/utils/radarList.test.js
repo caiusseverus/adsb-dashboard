@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describePulsePlace, describeSync, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
+import { splitCopies, countCopies, fromReceiver, countRadars, describePin, describePulsePlace, radarPeriod, describeSync, formatPosition, parsePosition, pinRequest, radarLabel, timingReference, codeRadars, beamBearingDeg, attributeReply, signedBearingResidual, RADAR_COLOURS } from './radarList.js'
 
 test('labels a confirmed radar by code and number, a tentative one by code', () => {
   assert.equal(radarLabel({ iid: 14, number: 2 }), 'II-14/2')
@@ -10,9 +10,24 @@ test('labels a confirmed radar by code and number, a tentative one by code', () 
 
 test('says whether a pin agrees, disagrees or is missing', () => {
   assert.deepEqual(describePin({ pin: null }), { text: 'None', tone: 'none' })
-  assert.deepEqual(describePin({ pin: { distance_km: 0.2, agrees: true } }), { text: '200 m away', tone: 'good' })
-  assert.deepEqual(describePin({ pin: { distance_km: 7.4, agrees: false } }), { text: '4.0 nm away · check', tone: 'warn' })
-  assert.deepEqual(describePin({ pin: { distance_km: 1.9, agrees: true, fits_elsewhere: true } }), { text: '1.0 nm away · check', tone: 'warn' })
+  assert.deepEqual(describePin({ pin: { distance_km: 0.2, agrees: true } }), { text: '200 m', tone: 'good' })
+  assert.deepEqual(describePin({ pin: { distance_km: 7.4, agrees: false } }), { text: '4.0 nm · check', tone: 'warn' })
+  assert.deepEqual(describePin({ pin: { distance_km: 1.9, agrees: true, fits_elsewhere: true } }), { text: '1.0 nm · check', tone: 'warn' })
+})
+
+test('a pin is checked against the pulse timing too, where that gives a place', () => {
+  const pin = { distance_km: 0.026, agrees: true }
+  assert.deepEqual(describePin({ pin, pulse: { distance_km: 0.012, check_pin: false } }), { text: '26 m · pulses 12 m', tone: 'good' })
+  assert.deepEqual(describePin({ pin, pulse: { distance_km: 1.2, check_pin: true } }), { text: '26 m · pulses 0.6 nm · check', tone: 'warn' })
+  assert.equal(describePin({ pin: null, pulse: { distance_km: 2.6, check_pin: false } }).text, 'None', 'without a pin there is no pin error')
+})
+
+test('the period is the one the radar is followed at: its sync while usable, else its fits', () => {
+  const at = sync => radarPeriod({ period_s: 4.0012, sync })
+  assert.deepEqual(at({ usable: true, period_s: 4.0009 }), { seconds: 4.0009, source: 'sync' })
+  assert.deepEqual(at({ usable: false, period_s: 4.3 }), { seconds: 4.0012, source: 'fit' })
+  assert.deepEqual(at({ usable: true, period_s: null }), { seconds: 4.0012, source: 'fit' })
+  assert.deepEqual(at(null), { seconds: 4.0012, source: 'fit' })
 })
 
 test('counts located and possible radars', () => {

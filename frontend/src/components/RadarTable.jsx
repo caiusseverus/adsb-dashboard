@@ -1,5 +1,6 @@
 import { COLUMNS } from '../utils/radarTable'
 import { formatAgo } from '../utils/format'
+import { radarPeriod } from '../utils/radarList'
 import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarTable.module.css'
@@ -43,7 +44,7 @@ export default function RadarTable({ rows, openId, sort, onSort, onOpen, now }) 
                 </td>
                 <td>{from ? from.short : '—'}</td>
                 <td style={{ color: TONES[sync.tone] }}>{sync.text}</td>
-                <td className={styles.rotation}>{radar.period_s.toFixed(2)} s</td>
+                <td className={styles.rotation}>{radarPeriod(radar).seconds.toFixed(4)} s</td>
                 <td className={styles.located}>{formatAgo(radar.last_seen, now)}</td>
                 <td className={styles.pin} style={{ color: TONES[pin.tone] }}>{pin.text}</td>
               </tr>

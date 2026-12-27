@@ -6,10 +6,23 @@ export function radarLabel(radar) {
   return radar.number == null ? codeName(radar.iid) : `${codeName(radar.iid)}/${radar.number}`
 }
 
-export function describePin(radar) {
-  if (!radar.pin) return { text: 'None', tone: 'none' }
-  const good = radar.pin.agrees && !radar.pin.fits_elsewhere
-  return { text: `${formatKm(radar.pin.distance_km)} away${good ? '' : ' · check'}`, tone: good ? 'good' : 'warn' }
+// The rotation period a radar is followed at: its sync's while that is usable, else its fits'.
+export function radarPeriod(radar) {
+  const synced = radar.sync?.usable && Number.isFinite(radar.sync.period_s) && radar.sync.period_s >= 0.1
+  return synced ? { seconds: radar.sync.period_s, source: 'sync' } : { seconds: radar.period_s, source: 'fit' }
+}
+
+// Whether the estimate by its beam puts a radar somewhere other than its pin.
+export const pinDoubted = pin => pin != null && (!pin.agrees || Boolean(pin.fits_elsewhere))
+
+// How far a radar's estimate is from its pin, and its pulse timing where that gives a place too.
+export function describePin({ pin, pulse }) {
+  if (!pin) return { text: 'None', tone: 'none' }
+  const check = pinDoubted(pin) || Boolean(pulse?.check_pin)
+  return {
+    text: `${formatKm(pin.distance_km)}${pulse ? ` · pulses ${formatKm(pulse.distance_km)}` : ''}${check ? ' · check' : ''}`,
+    tone: check ? 'warn' : 'good',
+  }
 }
 
 // Where a radar's pulses put it, against its pin or else its estimate. Null for most radars: few repeat their pulses.

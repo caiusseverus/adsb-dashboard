@@ -1,11 +1,11 @@
-import { describePin, describeSync, fromReceiver, radarLabel } from './radarList.js'
+import { describePin, describeSync, fromReceiver, radarLabel, radarPeriod } from './radarList.js'
 import { SYNC_STATES, syncState } from './radarTiming.js'
 
 // The rows of the radar list: which are shown, in what order.
 
 export const COLUMNS = [
   ['radar', 'Radar'], ['distance', 'Distance'], ['sync', 'Sync'], ['rotation', 'Rotation'],
-  ['located', 'Last located'], ['pin', 'Pin'],
+  ['located', 'Last located'], ['pin', 'Pin error'],
 ]
 // As kept in the address: a column, with a minus for the other way round.
 export const SORTS = COLUMNS.flatMap(([key]) => [key, `-${key}`])
@@ -15,9 +15,10 @@ const VALUE = {
   radar: () => 0, // the order of codes and numbers, which also settles ties
   distance: row => row.from?.km,
   sync: row => SYNC_ORDER.indexOf(syncState(row.radar.sync).key),
-  rotation: row => row.radar.period_s,
+  rotation: row => radarPeriod(row.radar).seconds,
   located: row => -row.radar.last_seen,
-  pin: row => row.radar.pin?.distance_km,
+  // by the better place, where there are two
+  pin: ({ radar: { pin, pulse } }) => pin && (pulse ?? pin).distance_km,
 }
 
 export function radarRow(radar, receiver) {

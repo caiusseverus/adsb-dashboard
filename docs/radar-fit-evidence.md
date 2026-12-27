@@ -6,11 +6,13 @@ The worker adds optional version 1 diagnostics (`ev`) to a usable site fit after
 
 A radar's shown place is the information-weighted centre of all its fits for the current fit model. The diagnostics give each fit a weight in every direction: aircraft timing resolves the place well along some directions and poorly along others, and a fit far from the rest counts for less. No fit counts for more than three times the radar's typical fit along either of its two axes, so one that looks far too exact cannot take over. Fits without diagnostics count equally in all directions. With fewer than three recorded fits, or with `RADAR_PLACE_METHOD=recent_fits`, the shown place is the median of the newest 20 fits. That median (Rolling 20) still decides which radar a fit belongs to, and a manual pin still sets the timing reference.
 
+The position explorer shows that estimate and the fits it rests on. The server still works out the other position methods named below, and the comparison endpoint still returns them, but no page shows them.
+
 The experimental Quality Kalman also uses the diagnostics. The other position methods and track assignment do not. A pin changes distance scores only. There is no new rejection threshold, per-fit covariance, aircraft identifier list or archive of discarded candidates.
 
 ## Local quality and Quality Kalman
 
-Scrub the position explorer to see the selected fit's conditions and applied gain. The quality history below the long-term distances shares its time axis and period selector. Both work without a pin. On the map, selecting Quality Kalman changes the displayed estimate only.
+Scrub the position explorer to see the selected fit's conditions. The quality history below it uses the same period. Both work without a pin.
 
 Each track and fit model has its own baseline. Each measurement is ranked against the medians of occupied, completed UTC half-hours in the previous 24 hours. Each interval gets one vote, and ties count half. The score is the mean of three subscores.
 

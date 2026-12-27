@@ -196,7 +196,7 @@ export default function RadarDiagnostics({ radarId }) {
         <dd>{formatKm(detail.spread_km)}</dd>
         <dt>Rotation</dt>
         <dd>
-          {detail.period_s.toFixed(4)} s ({(60 / detail.period_s).toFixed(1)} rpm)
+          {detail.period_s.toFixed(4)} s from its fits ({(60 / detail.period_s).toFixed(1)} rpm)
           {ppmSpread != null && recent.length > 2 && <span className={styles.detailMuted}> · fits vary by a median {Math.round(ppmSpread)} ppm</span>}
         </dd>
         <dt>Fits</dt>

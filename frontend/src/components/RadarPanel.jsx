@@ -3,7 +3,7 @@ import { useEachMinute } from '../hooks/useEachMinute'
 import { useRadarHistory } from '../hooks/useRadarEvents'
 import { formatAgo, formatKm } from '../utils/format'
 import { pulseRate } from '../utils/pulsePattern'
-import { describePulsePlace, radarLabel } from '../utils/radarList'
+import { describePulsePlace, pinDoubted, radarLabel, radarPeriod } from '../utils/radarList'
 import { describeEvent, formatEventTime, shownEvents } from '../utils/radarHistory'
 import { codeName } from '../utils/codeName'
 import { TONES } from './RadarTable'
@@ -38,7 +38,7 @@ function History({ radarId, now }) {
  * takeFocus: whether it was opened on this visit, rather than by the address.
  */
 export default function RadarPanel({ row, open, receiver, radars, current, now, takeFocus, editing, onEditPin, onOpen, onOpenRadar, onClose }) {
-  const { radar, label, name, from, pin } = row
+  const { radar, label, name, from } = row
   const panel = useRef(null)
   const opener = useRef(null)
   useEffect(() => {
@@ -56,6 +56,8 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
   }
 
   const place = radar.place ?? radar
+  const period = radarPeriod(radar).seconds
+  const doubted = pinDoubted(radar.pin)
   const byPulses = describePulsePlace(radar)
   const pulses = useEachMinute(open ? `/api/radar/tracks/${radar.id}/pulses` : null)
   // The estimate takes the commonest wait for every wait, which a radar with two of them does not have.
@@ -83,13 +85,13 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         </dd>
         {from && <><dt>From receiver</dt><dd>{from.short} ({Math.round(from.deg) % 360}°)</dd></>}
         <dt>Rotation</dt>
-        <dd>{radar.period_s.toFixed(2)} s ({(60 / radar.period_s).toFixed(1)} rpm)</dd>
+        <dd>{period.toFixed(4)} s ({(60 / period).toFixed(1)} rpm)</dd>
         <dt>Interrogations</dt>
         <dd>{perSecond ? `${perSecond} a second` : 'Not measured yet'}</dd>
         <dt>Pin</dt>
         <dd>
-          <span style={{ color: TONES[pin.tone] }}>{radar.pin ? `${formatKm(radar.pin.distance_km)} from the estimate` : 'None'}</span>
-          {pin.tone === 'warn' && ' Check the pin: this may be another radar nearby.'}
+          <span style={{ color: TONES[!radar.pin ? 'none' : doubted ? 'warn' : 'good'] }}>{radar.pin ? `${formatKm(radar.pin.distance_km)} from the estimate` : 'None'}</span>
+          {doubted && ' Check the pin: this may be another radar nearby.'}
           {' '}{onEditPin && <button type="button" onClick={onEditPin}>{radar.pin ? 'Edit pin' : 'Set pin'}</button>}
         </dd>
         {byPulses && <><dt>Pulse timing</dt>

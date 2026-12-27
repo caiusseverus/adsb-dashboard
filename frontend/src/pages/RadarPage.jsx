@@ -275,7 +275,7 @@ export default function RadarPage({ debugMode = false, localise = false }) {
         <div className={styles.columns}>
           <div data-slot="radar-list">
             <MemoRadarListPanel iid={iid} quiet={codes != null && !isHeard(code, Date.now() / 1000)} onAllCodes={allCodes}
-              radarId={radarId} receiver={receiverPosition} debugMode={debugMode} />
+              radarId={radarId} receiver={receiverPosition} />
           </div>
           <div className={styles.side}>
             <div data-slot="overview">

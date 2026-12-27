@@ -3,10 +3,8 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { darkTiles, satelliteTiles } from '../utils/mapTiles'
 import { drawChanged } from '../utils/mapLayers'
-import { DEFAULT_METHOD, SERIES, mapCentres, methodPoint } from '../utils/radarPosition'
-import { drawComparison, mapPoints } from './RadarMapPositions'
 import { radarSpread, spreadTooltipLines, textTooltip } from '../utils/radarEllipses'
-import { kmToNm } from '../utils/format'
+import { formatKm, kmToNm } from '../utils/format'
 import { OSM_MARKS, markSvg } from '../utils/osmTowers'
 import { fromReceiver, radarLabel } from '../utils/radarList'
 import styles from './RadarListPanel.module.css'
@@ -26,8 +24,17 @@ const RADAR_COLOUR = '#bc8cff'
 const OPEN_COLOUR = '#f0883e'
 const OUTSIDE_COLOUR = '#d29922'
 const DRAFT_COLOUR = '#39d0d8'
+const PULSE_COLOUR = '#7ee787'
 const RECEIVER_COLOUR = '#1f6feb'
 const PIN_RING = '#ffffff'
+
+// Where a radar's pulse timing puts it, and how far off that may be. Clicks go through to the map, to place a pin there.
+function drawPulsePlace(layer, { lat, lon, error_km: errorKm }) {
+  L.circle([lat, lon], { radius: errorKm * 1000, color: PULSE_COLOUR, weight: 1.5, dashArray: '5 5', fill: false, interactive: false }).addTo(layer)
+  L.circleMarker([lat, lon], { radius: 5, color: PULSE_COLOUR, weight: 2, fillColor: PULSE_COLOUR, fillOpacity: 0.5, interactive: false })
+    .bindTooltip(`Pulse timing, good to ${formatKm(errorKm)}`, { permanent: true, direction: 'left', offset: [-6, 0], className: `${styles.label} ${styles.pulseLabel}` })
+    .addTo(layer)
+}
 
 function drawSpread(layer, radar, { showSpreads, editing, receiver, select }) {
   // Where it is taken to stand, if not where its fits put it.
@@ -36,6 +43,7 @@ function drawSpread(layer, radar, { showSpreads, editing, receiver, select }) {
       radius: 3, color: PIN_RING, weight: 1.5, fill: false, interactive: false,
     }).addTo(layer)
   }
+  if (editing && radar.pulse) drawPulsePlace(layer, radar.pulse)
   if (!showSpreads && !editing) return
   const spread = radarSpread(radar)
   if (editing) {
@@ -57,19 +65,15 @@ function drawSpread(layer, radar, { showSpreads, editing, receiver, select }) {
     .addTo(layer)
 }
 
-function drawRadar(layer, radar, { centres, method, open, showFits, history, select }) {
-  const key = method === 'compare' ? DEFAULT_METHOD : method
-  const missing = !centres[key]
-  const point = methodPoint(radar, key, centres)
-  const colour = method === DEFAULT_METHOD ? (open ? OPEN_COLOUR : RADAR_COLOUR)
-    : missing ? '#9baab9' : SERIES.find(([id]) => id === key)[2]
+function drawRadar(layer, radar, { open, select }) {
+  const point = [radar.lat, radar.lon]
+  const colour = open ? OPEN_COLOUR : RADAR_COLOUR
   const dashed = !radar.confirmed
-  if (method !== DEFAULT_METHOD) drawComparison(layer, radar, centres, method, select, showFits, history, open)
   L.circleMarker(point, {
     radius: open ? 8 : 6, color: colour, weight: 2, fillColor: colour, fillOpacity: dashed ? 0.1 : 0.35,
     dashArray: dashed ? '3 3' : null,
   })
-    .bindTooltip(radarLabel(radar) + (dashed ? ' (possible)' : '') + (missing && method !== DEFAULT_METHOD ? ' · R20' : ''), {
+    .bindTooltip(radarLabel(radar) + (dashed ? ' (possible)' : ''), {
       permanent: true, direction: 'right', offset: [6, 0],
       className: open ? `${styles.label} ${styles.labelSelected}` : styles.label,
     })
@@ -82,12 +86,14 @@ function drawRadar(layer, radar, { centres, method, open, showFits, history, sel
   }
 }
 
-export function MapLegend() {
+// pulse: whether a radar's pulse place is drawn, as it is while that radar is pinned.
+export function MapLegend({ pulse }) {
   return (
     <div className={styles.mapLegend}>
       <span><i style={{ background: RADAR_COLOUR }} /> Radar</span>
       <span><i style={{ background: OPEN_COLOUR, outline: `2px solid ${PIN_RING}` }} /> Open radar</span>
       <span><i style={{ border: `1.5px solid ${PIN_RING}` }} /> Pin</span>
+      {pulse && <span><i style={{ border: `1.5px dashed ${PULSE_COLOUR}` }} /> Pulse timing</span>}
       <span><i style={{ border: `2px solid ${OUTSIDE_COLOUR}` }} /> Pin outside the uncertainty area</span>
       <span><i style={{ background: RECEIVER_COLOUR, border: `1.5px solid ${PIN_RING}` }} /> Receiver</span>
     </div>
@@ -105,7 +111,7 @@ export function MapLegend() {
 // open, dashed, since its place rests on one or two fits.
 // receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
 // fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.
-export default function RadarMap({ radars, shown, method, snapshot, showFits, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
+export default function RadarMap({ radars, shown, focus, onSelect, showSpreads, satellite, onPick, draft, draftLabel, editingId, osmFeatures, viewRef, onZoom, receiver, fitRequest }) {
   const mapRef = useRef(null)
   const layerRef = useRef(null)
   const drawnRef = useRef(new Map())
@@ -181,7 +187,7 @@ export default function RadarMap({ radars, shown, method, snapshot, showFits, fo
       const editing = radar.id != null && radar.id === editingId
       return {
         key: radar.id ?? `${radar.iid}:${radar.first_seen}`,
-        sign: [radar.number, radar.lat, radar.lon, radar.place, radar.pin, radar.fit_offsets_km, showSpreads, editing, receiver],
+        sign: [radar.number, radar.lat, radar.lon, radar.place, radar.pin, radar.pulse, radar.fit_offsets_km, showSpreads, editing, receiver],
         draw: layer => drawSpread(layer, radar, { showSpreads, editing, receiver, select }),
       }
     }), () => L.layerGroup())
@@ -190,20 +196,18 @@ export default function RadarMap({ radars, shown, method, snapshot, showFits, fo
   useEffect(() => {
     const tentative = shown && !shown.confirmed && shown.lat != null ? [shown] : []
     drawChanged(layerRef.current, drawnRef.current, [...radars, ...tentative].map(radar => {
-      const centres = mapCentres(radar, snapshot.rows)
       const open = shown != null && radar.id === shown.id
       return {
         key: radar.id ?? `${radar.iid}:${radar.first_seen}`,
-        sign: [radar.number, radar.confirmed, centres, method, open,
-          method !== DEFAULT_METHOD && [radar.pin, radar.fit_offsets_km, showFits, open && snapshot.history]],
-        draw: layer => drawRadar(layer, radar, { centres, method, open, showFits, history: snapshot.history, select }),
+        sign: [radar.number, radar.confirmed, radar.lat, radar.lon, open],
+        draw: layer => drawRadar(layer, radar, { open, select }),
       }
     }), () => L.layerGroup())
     if (!fittedRef.current && radars.length > 0) {
-      mapRef.current.fitBounds(radars.flatMap(radar => mapPoints(radar, method, snapshot.rows)), { padding: [30, 30], maxZoom: 9 })
+      mapRef.current.fitBounds(radars.map(radar => [radar.lat, radar.lon]), { padding: [30, 30], maxZoom: 9 })
       fittedRef.current = true
     }
-  }, [radars, shown, select, method, snapshot, showFits])
+  }, [radars, shown, select])
 
   // Before the focus effect, so that the view kept is the one from before the editor zoomed in.
   useEffect(() => {
@@ -223,7 +227,7 @@ export default function RadarMap({ radars, shown, method, snapshot, showFits, fo
   useEffect(() => {
     const points = fitRequest?.points ?? []
     if (points.length === 0) return
-    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: fitRequest.maxZoom ?? 9 })
+    mapRef.current.fitBounds(points, { padding: [30, 30], maxZoom: 9 })
   }, [fitRequest])
 
   useEffect(() => {

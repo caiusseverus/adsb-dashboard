@@ -4,10 +4,8 @@ import RadarPanel from './RadarPanel'
 import CodePanel from './CodePanel'
 import RadarTable from './RadarTable'
 import PinEditor from './PinEditor'
-import { mapPoints, PositionControls, useMapPositions } from './RadarMapPositions'
 import { reloadRadarTracks, useRadarTracks } from '../hooks/useRadarTracks'
 import { useUrlState } from '../hooks/useUrlState'
-import { DEFAULT_METHOD } from '../utils/radarPosition'
 import { radarsKml } from '../utils/radarEllipses'
 import { MAX_FEATURES, MIN_ZOOM, OSM_MARKS, OVERPASS_URL, countFeatures, markSvg, overpassQuery, parseOverpass, summariseFeatures } from '../utils/osmTowers'
 import { countRadars, countCopies, formatPosition, parsePosition, radarLabel } from '../utils/radarList'
@@ -92,7 +90,7 @@ function downloadKml(radars) {
  * The map, the list of radars and the open radar. iid: the code whose radars are shown, or null for
  * all; quiet: whether that code has not been heard lately; onAllCodes shows all again.
  */
-export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiver = null, debugMode = false }) {
+export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiver = null }) {
   const { radars, copies, failed, loadedAt } = useRadarTracks()
   const [showCopies, setShowCopies] = useState(false)
   const [showSpreads, setShowSpreads] = useState(true)
@@ -104,9 +102,6 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   const [focus, setFocus] = useState(null)
   const [editingId, setEditingId] = useState(null)
   const [pinText, setPinText] = useState('')
-  const [selectedMethod, setMethod] = useState(DEFAULT_METHOD)
-  const [showFits, setShowFits] = useState(false)
-  const [trails, setTrails] = useState(false)
   // The radars listed, and any copy open for a look or a pin: that one is shown like the rest meanwhile.
   const known = useMemo(() => radars && [...radars, ...(copies ?? []).filter(copy => copy.id != null && (copy.id === radarId || copy.id === editingId))],
     [radars, copies, radarId, editingId])
@@ -122,8 +117,6 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
   // On the map: located radars only, of the chosen code or all, and always the open one and the one being pinned.
   const drawn = useMemo(() => (known ?? []).filter(radar => radar.confirmed && (iid == null || radar.iid === iid || radar.id === radarId || radar.id === editingId)),
     [known, iid, radarId, editingId])
-  const method = debugMode && editingId == null ? selectedMethod : DEFAULT_METHOD
-  const snapshot = useMapPositions(method, trails && method !== DEFAULT_METHOD ? shown?.id : null)
   // The radar being pinned as it was when the editor opened: a poll that drops it from the list
   // must not lose the editor or its draft.
   const [editTarget, setEditTarget] = useState(null)
@@ -169,13 +162,12 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
     setOpenedHere(true)
     const radar = known?.find(item => item.id === radarId)
     if (radar && !fromMapRef.current && editingIdRef.current !== radarId) {
-      const [lat, lon] = mapPoints(radar, method, snapshot.rows)[0]
-      setFocus({ lat, lon })
+      setFocus({ lat: radar.lat, lon: radar.lon })
     }
     fromMapRef.current = false
-  }, [radarId, known, method, snapshot.rows])
+  }, [radarId, known])
 
-  const zoomTo = list => setFitRequest(previous => ({ points: list.flatMap(radar => mapPoints(radar, method, snapshot.rows)), n: (previous?.n ?? 0) + 1 }))
+  const zoomTo = list => setFitRequest(previous => ({ points: list.map(radar => [radar.lat, radar.lon]), n: (previous?.n ?? 0) + 1 }))
   const zoomToRef = useRef(zoomTo)
   zoomToRef.current = zoomTo
   const iidRef = useRef(iid)
@@ -268,6 +260,9 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
       {radars && (radars.length > 0 || receiver) && (
         <>
           <div className={styles.mapControls}>
+            <button type="button" disabled={!shown || editingId === radarId || saving} title={shown ? undefined : 'Open a radar first'} onClick={() => editPin(shown)}>
+              {shown ? `${shown.pin ? 'Edit' : 'Set'} pin ${radarLabel(shown)}` : 'Edit pin'}
+            </button>
             <label>
               <input type="checkbox" checked={showSpreads} onChange={event => setShowSpreads(event.target.checked)} /> Uncertainty areas
             </label>
@@ -311,17 +306,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
               viewing={shown && shown.id !== editingId ? radarLabel(shown) : null}
             />
           )}
-          {debugMode && !editing && (
-            <PositionControls
-              method={method} setMethod={setMethod} snapshot={snapshot} shown={shown} radars={radars}
-              showFits={showFits} setShowFits={setShowFits} trails={trails} setTrails={setTrails}
-              zoom={points => setFitRequest({ points, maxZoom: 17 })}
-            />
-          )}
           <RadarMap
-            method={method}
-            snapshot={snapshot}
-            showFits={showFits}
             radars={drawn}
             shown={shown}
             focus={focus}
@@ -338,7 +323,7 @@ export default function RadarListPanel({ iid, quiet, onAllCodes, radarId, receiv
             receiver={receiver}
             fitRequest={fitRequest}
           />
-          <MapLegend />
+          <MapLegend pulse={Boolean(editing?.pulse)} />
         </>
       )}
       {radars && iid != null && !openRow && (

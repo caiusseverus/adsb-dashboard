@@ -2,7 +2,7 @@ import { useState } from 'react'
 import RadarFitScheduling from './RadarFitScheduling'
 import { useRadarCodes } from '../hooks/useRadarCodes'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { describePace, describePins, describeRadarSyncs, describeRadars, describeSearch, describeSpacings, formatRate, searchWord, splitCodes } from '../utils/codesTable'
+import { describePace, describeRadarSyncs, describeRadars, describeSearch, formatRate, searchWord, splitCodes } from '../utils/codesTable'
 import { formatAgo } from '../utils/format'
 import { useRowKeys } from '../hooks/useRowKeys'
 import pageStyles from '../pages/RadarPage.module.css'
@@ -42,23 +42,21 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
       ) : codes.length === 0 ? (
         <div className={pageStyles.empty}>No codes heard yet.</div>
       ) : (
-        <div className={styles.wrap} data-debug={debugMode || undefined}>
+        <div className={styles.wrap}>
           <table className={pageStyles.table}>
             <thead>
               <tr>
                 <th>Code</th>
                 <th className={styles.rate}>Replies/min</th>
                 <th>Aircraft</th>
-                <th>Radars</th>
+                <th className={styles.radars}>Radars</th>
                 <th>Sync</th>
                 <th className={styles.search}>Search</th>
                 <th className={styles.located}>Last located</th>
-                {debugMode && <><th>Pulse spacing</th><th>Pins agree</th></>}
               </tr>
             </thead>
             <tbody {...keys}>
               {rows.map(code => {
-                const pins = describePins(code)
                 const searchState = describeSearch(code, search, now)
                 const chosen = code.iid === selectedIid
                 // The whole row can be clicked; its button does the same for the keyboard.
@@ -68,7 +66,7 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
                       aria-label={`Show the radars on code ${codeName(code.iid)}`}>{codeName(code.iid)}</button></td>
                     <td className={styles.rate}>{formatRate(code.replies_per_min)}</td>
                     <td>{code.aircraft}</td>
-                    <td>{describeRadars(code)}</td>
+                    <td className={styles.radars}>{describeRadars(code)}</td>
                     <td className={styles.syncs}>
                       <span>
                         {describeRadarSyncs(code, radars).map(sync => <Badge key={sync.key} tone={sync.tone} title={debugMode ? sync.title : undefined}>{sync.label}</Badge>)}
@@ -76,7 +74,6 @@ export default function CodesPanel({ selectedIid, onSelectIid, debugMode = false
                     </td>
                     <td className={styles.search} title={debugMode ? searchState.title : undefined}>{debugMode ? searchState.text : searchWord(code)}</td>
                     <td className={styles.located}>{code.last_fit ? formatAgo(code.last_fit, now) : '—'}</td>
-                    {debugMode && <><td>{describeSpacings(code)}</td><td style={{ color: TONES[pins.tone] }}>{pins.text}</td></>}
                   </tr>
                 )
               })}

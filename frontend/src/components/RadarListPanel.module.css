@@ -115,6 +115,10 @@
   color: #39d0d8;
 }
 
+.pulseLabel {
+  color: #7ee787;
+}
+
 .editorButtons {
   display: flex;
   gap: 0.5rem;
@@ -288,31 +292,6 @@
   color: var(--text-muted);
   font-size: 0.78rem;
   line-height: 1.3;
-}
-
-.methodMarker {
-  display: grid;
-  place-items: center;
-  font-size: 16px;
-  line-height: 1;
-  text-shadow: 0 0 2px black, 0 0 4px black;
-}
-
-.methodKey {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 18px;
-  width: 100%;
-  color: var(--text-muted);
-}
-
-.methodKey a {
-  color: #d5e4f4;
-  text-decoration: none;
-}
-
-.methodKey a:hover {
-  text-decoration: underline;
 }
 
 .mapLegend,

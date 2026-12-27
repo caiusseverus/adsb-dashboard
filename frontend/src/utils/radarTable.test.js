@@ -28,6 +28,14 @@ test('every column sorts both ways, and radars without a value come last', () =>
   for (const sort of SORTS) assert.equal(order(sort).length, 4, sort)
 })
 
+test('the pin error sorts by the pulse timing where there is one, and the rotation by the period in use', () => {
+  const byPulses = make(5, 9, 1, 1, { pin: pin('Gatwick', 0.9), pulse: { distance_km: 0.02 }, sync: { usable: true, period_s: 12 } })
+  assert.deepEqual(ids(sortRows([...ROWS, byPulses], 'pin')), [5, 3, 1, 2, 4])
+  const unpinned = make(6, 9, 2, 1, { pulse: { distance_km: 0.01 } })
+  assert.equal(ids(sortRows([unpinned, ...ROWS], 'pin')).indexOf(6) > 1, true)
+  assert.equal(ids(sortRows([byPulses, ...ROWS], 'rotation')).at(-1), 5)
+})
+
 test('without a receiver the list is in the order of the codes', () => {
   assert.deepEqual(ids(sortRows(ROWS.map(row => radarRow(row.radar, null)), 'distance')), [2, 3, 1, 4])
 })
