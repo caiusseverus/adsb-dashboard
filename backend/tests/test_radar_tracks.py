@@ -1907,6 +1907,54 @@ def test_the_pulse_places_are_read_every_ten_minutes_and_for_a_new_receiver_posi
     assert len(asked) == 3 and track.pulse is None
 
 
+def test_a_refresh_does_not_undo_the_switch(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track, answers = pulse_timed(db)
+    clock = [100.0]
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main, "_pulse_places_read", None)
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.0)
+    monkeypatch.setattr(db, "radar_pulse_places", lambda rx: answers)
+    main._refresh_pulse_places()
+    assert track.pulse_site is not None                             # on, as saved
+
+    def switched_off_meanwhile(rx):
+        db.set_pulse_places_enabled(False)
+        tracks.set_pulses_in_use(False)
+        return answers
+
+    # What a refresh read of the switch before it was turned must not count after it.
+    monkeypatch.setattr(db, "get_pulse_places_enabled", lambda: True)
+    monkeypatch.setattr(db, "radar_pulse_places", switched_off_meanwhile)
+    clock[0] += 600
+    main._refresh_pulse_places()
+    assert track.pulse is not None and track.pulse_site is None
+
+
+def test_places_for_another_receiver_position_must_be_good_enough_anew(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    tracks.use_pulse_places(answers, True)
+    poorer = {track.id: {**answers[track.id], "error_km": 0.45}}
+    tracks.use_pulse_places(poorer)
+    assert track.pulse_site is not None                             # held, by the same receiver position
+    [change] = tracks.use_pulse_places(poorer, receiver_moved=True)
+    assert track.pulse_site is None and change["to"] is None
+
+
+def test_a_radar_on_another_code_leaves_the_place_of_its_old_pulses():
+    tracks, old, _ = changed()
+    old.recent = [f._replace(lat=f.lat + (-1) ** n * 0.006) for n, f in enumerate(old.recent)]
+    at = old.place
+    tracks.use_pulse_places({1: by_pulses(at[0] + 0.004, at[1], 0.05)}, True)
+    assert old.pulse_site is not None
+    assert len(follow(tracks)) == 1
+    assert old.pulse is None and old.pulse_site is None and tracks.radar_lists()[39][0]["source"] == "fits"
+
+
 def pulse_timed(db, *, pinned=False, km=0.54, error_km=0.12):  # noqa: F811
     """A radar whose fits scatter by 1 km, and what its pulses say: km north of its fits' place."""
     tracks = RadarTracks()

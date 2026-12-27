@@ -856,30 +856,34 @@ class RadarTracks:
                     track.observe_place(now)
                     self._unsaved.add(track)
 
-    def use_pulse_places(self, answers: dict[int, dict], in_use: bool | None = None) -> list[dict]:
+    def use_pulse_places(self, answers: dict[int, dict], in_use: bool | None = None,
+                         receiver_moved: bool = False) -> list[dict]:
         """Take where each radar's pulses put it (``pulse_place.places``). One without a place there has none.
 
         ``in_use`` turns the use of them on or off (None: as it was): then a radar without a pin stands there, on the
-        page and for the worker. New fits still join radars by the fits alone. Returns one record per radar whose use
-        of its place changed.
+        page and for the worker. New fits still join radars by the fits alone. ``receiver_moved``: they are worked out for
+        another receiver position than those before, so each must be good enough to be taken anew. Returns one record per
+        radar whose use of its place changed.
         """
         with self._lock:
             for track in self._tracks:
                 found = answers.get(track.id)
                 track.pulse = found if found and "lat" in found else None
-            return self._take_pulse_places(in_use)
+            return self._take_pulse_places(in_use, receiver_moved)
 
     def set_pulses_in_use(self, in_use: bool) -> list[dict]:
         """The switch in Settings, at once with the places known now."""
         with self._lock:
             return self._take_pulse_places(in_use)
 
-    def _take_pulse_places(self, in_use: bool | None) -> list[dict]:
+    def _take_pulse_places(self, in_use: bool | None, afresh: bool = False) -> list[dict]:
         if in_use is not None:
             self._pulses_in_use = in_use
         changes = []
         for track in self._tracks:
             before = track.pulse_site
+            if afresh:
+                track.pulse_site = None
             track.take_pulse_place(self._pulses_in_use)
             if track.pulse_site != before and track.pin is None:
                 changes.append({"radar": track.id, "iid": track.iid, "from": before, "to": track.pulse_site,
@@ -1456,6 +1460,7 @@ class RadarTracks:
         }
         self._merge(old, new, "code", now)
         old.iid, old.number, old.sync = new.iid, new.number, None
+        old.pulse = old.pulse_site = None  # from pulses on the old code
         # What was seen of its beam against others was on the old code.
         self._pairs = {k: v for k, v in self._pairs.items() if old.id not in k}
         return record

@@ -2082,12 +2082,13 @@ def _refresh_pulse_places() -> None:
     placed = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
     receiver = (config.RECEIVER_LAT, config.RECEIVER_LON) if placed else None
     now = time.monotonic()
-    if _pulse_places_read is not None:
-        read, before = _pulse_places_read
-        if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
-            return
+    read, before = _pulse_places_read or (-math.inf, receiver)
+    if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
+        return
+    # The switch is read at the start alone: Settings turns it from then on, and what is read here could be from before.
+    in_use = stats_db.get_pulse_places_enabled() if _pulse_places_read is None else None
     changes = radar_tracks.use_pulse_places(
-        stats_db.radar_pulse_places(receiver) if receiver else {}, stats_db.get_pulse_places_enabled())
+        stats_db.radar_pulse_places(receiver) if receiver else {}, in_use, receiver_moved=receiver != before)
     _pulse_places_read = now, receiver
     for c in changes:
         log.info("Radar: radar %s code %s is placed by its %s now, %.2f km from before",

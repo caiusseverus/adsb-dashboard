@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from radar import aircraft_locator
-from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
+from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_LONGEST_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
                                     AircraftLocator, HeldBack)
 from radar.aircraft_ranging import C_KM_PER_US, Path, azimuth, ecef, slowed
 from radar.aircraft_solver import Fix
@@ -524,6 +524,17 @@ def test_once_settled_there_is_always_one_to_check():
     assert len(seen) > 60, "they still take turns"
 
 
+def test_none_is_held_for_ever_where_others_keep_leaving():
+    # A new one every 3 s, each for one to three minutes: one of those held back has always just come.
+    held = HeldBack()
+    held._since = {1: 0.0}
+    for now in range(0, 3000, 10):
+        held.choose({1, *(i for i in range(2, 1200) if 0 <= now + 180 - 3 * i < 60 + i % 5 * 30)}, float(now))
+        if 1 not in held.held():
+            break
+    assert HOLD_S <= now <= HOLD_LONGEST_S
+
+
 def test_checks_have_their_share_in_a_busy_sky(locator, monkeypatch):
     # Every fit takes a second: the budget is gone after one, so the check must come before.
     clock, live = [0.0], locator.core.locate
@@ -557,6 +568,10 @@ def test_a_failing_check_does_not_stop_the_rest(locator, monkeypatch):
     monkeypatch.setattr(locator.core, "locate", locate)
     locator.cycle()
     assert [r["icao"] for r in locator.aircraft()] == ["401ABC"]
+    first = set(locator._checked)
+    locator.cycle()
+    assert len(first) == 1 and set(locator._checked) - first, "the other's turn, not the failing one's again"
+    assert not locator._again
 
 
 def test_none_is_held_back_when_none_can_be_spared():

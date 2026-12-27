@@ -308,6 +308,7 @@ MAX_QUIET = 20            # and of those that only answer questions put to them:
 REPLIES_WAITING = 60_000  # most individual replies held between two cycles: over half a minute of the busiest seen
 HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share: the radars need the others
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
+HOLD_LONGEST_S = 1560     # above what five taken at once come to: 780 s and four times 180
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
 CHECK_S = 0.1             # of it for checks, before all else: left to the end, a busy sky would leave them out
@@ -335,6 +336,7 @@ class HeldBack:
     aircraft none can be spared: once those already held are let go, nothing is checked.
 
     They are let go one at a time, once the last to come has settled: all at once would leave none to check meanwhile.
+    Where others keep leaving, the last to come is always new: then after HOLD_LONGEST_S.
     """
 
     def __init__(self):
@@ -344,8 +346,10 @@ class HeldBack:
     def choose(self, sending: set[int], now: float) -> None:
         """sending: the aircraft with a position now."""
         since = {i: t for i, t in self._since.items() if i in sending}
-        if since and now - max(since.values()) >= SETTLE_S and now - min(since.values()) >= HOLD_S:
-            del since[min(since, key=since.get)]
+        if since:
+            first, last = min(since.values()), max(since.values())
+            if now - first >= (HOLD_S if now - last >= SETTLE_S else HOLD_LONGEST_S):
+                del since[min(since, key=since.get)]
         self._before = {i: t for i, t in self._before.items() if i in sending}
         self._before.update((i, now) for i in self._since if i in sending and i not in since)
         room = min(HOLD_MOST, len(sending) // HOLD_ONE_IN) - len(since)  # below 0 when some left: the held stay
@@ -553,6 +557,9 @@ class AircraftLocator:
                 raise
             except Exception:             # the aircraft without ADS-B still get their turn
                 log.exception("Aircraft %06X could not be checked", icao)
+                self._checked[icao] = now     # the others first
+                self._again.pop(icao, None)
+                continue
             if self._again.pop(icao, None) is None:
                 self._again[icao] = now + random.uniform(*AGAIN_S)
         return len(checks[:MAX_CHECKS])
