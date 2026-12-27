@@ -310,6 +310,7 @@ HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
+CHECK_S = 0.1             # of it for checks, before all else: left to the end, a busy sky would leave them out
 COMBINE_S = 0.7           # after this only the usual fit is made, so that the time left does for more aircraft
 FORGET_S = 120            # an aircraft unheard this long leaves the list
 TRAIL = 60
@@ -332,6 +333,8 @@ class HeldBack:
     the help of its own answer: on a quiet night that made places look better than they are. Those held back teach
     neither. They still serve as partners for others, which tells nothing about themselves. With under HOLD_ONE_IN
     aircraft none can be spared: once those already held are let go, nothing is checked.
+
+    They are let go one at a time, once the last to come has settled: all at once would leave none to check meanwhile.
     """
 
     def __init__(self):
@@ -340,7 +343,9 @@ class HeldBack:
 
     def choose(self, sending: set[int], now: float) -> None:
         """sending: the aircraft with a position now."""
-        since = {i: t for i, t in self._since.items() if i in sending and now - t < HOLD_S}
+        since = {i: t for i, t in self._since.items() if i in sending}
+        if since and now - max(since.values()) >= SETTLE_S and now - min(since.values()) >= HOLD_S:
+            del since[min(since, key=since.get)]
         self._before = {i: t for i, t in self._before.items() if i in sending}
         self._before.update((i, now) for i in self._since if i in sending and i not in since)
         room = min(HOLD_MOST, len(sending) // HOLD_ONE_IN) - len(since)  # below 0 when some left: the held stay
@@ -375,6 +380,7 @@ class AircraftLocator:
         self._mlat = PositionLog(MLAT_GAP_US)  # by wall clock: MLAT has no receiver time
         self._checked: dict[int, float] = {}
         self._held = HeldBack()
+        self._check_left = 0.0            # seconds checks may take now; below 0 after a slow one
         self._again: dict[int, float] = {}  # when to look at a checked aircraft once more
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self.record = record or WaitingChecks()  # checks for the database
@@ -514,6 +520,11 @@ class AircraftLocator:
             if aircraft.get("pos_source") == "mlat" and None not in (lat, lon, age):
                 self._mlat.add(icao, (time.time() - age - MLAT_LATE_S) * 1e6, lat, lon, 0.0)
         solved = checked = 0
+        self._check_left = min(self._check_left + CHECK_S, CHECK_S)
+        if self._check_left > 0:
+            started = time.perf_counter()
+            checked = self._check_some(checks, heard, at, now)
+            self._check_left -= time.perf_counter() - started
         for icao, aircraft, what in chosen:
             if solved and time.perf_counter() - began > BUDGET_S:
                 break
@@ -527,17 +538,24 @@ class AircraftLocator:
                 log.exception("Aircraft %06X could not be placed", icao)
                 continue
             self._show(icao, aircraft, what, fix, heard.get(icao, 0), now)
-        for icao in checks[:MAX_CHECKS]:
-            if time.perf_counter() - began > BUDGET_S:
-                break
-            self._check(icao, heard[icao], at, now)
-            if self._again.pop(icao, None) is None:
-                self._again[icao] = now + random.uniform(*AGAIN_S)
-            checked += 1
+        if not checked and time.perf_counter() - began <= BUDGET_S:
+            checked = self._check_some(checks, heard, at, now)
         with self._lock:
             self._cycle = {"at": time.time(), "ms": round((time.perf_counter() - began) * 1000),
                            "targets": len(targets), "solved": solved, "skipped": len(targets) - solved,
                            "checked": checked}
+
+    def _check_some(self, checks: list[int], heard: dict, at: float, now: float) -> int:
+        for icao in checks[:MAX_CHECKS]:
+            try:
+                self._check(icao, heard[icao], at, now)
+            except EvidenceCleared:
+                raise
+            except Exception:             # the aircraft without ADS-B still get their turn
+                log.exception("Aircraft %06X could not be checked", icao)
+            if self._again.pop(icao, None) is None:
+                self._again[icao] = now + random.uniform(*AGAIN_S)
+        return len(checks[:MAX_CHECKS])
 
     def _drop(self, icao: int) -> None:
         """It sends ADS-B after all."""

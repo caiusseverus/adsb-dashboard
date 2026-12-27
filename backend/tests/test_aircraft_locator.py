@@ -505,10 +505,58 @@ def test_a_few_aircraft_are_held_back_in_turn():
     held.choose(sky, HOLD_S - 1)
     assert held.held() == first
     held.choose(sky, HOLD_S)
-    assert len(held.held()) == HOLD_MOST and not held.held() & first
+    assert len(held.held()) == HOLD_MOST and len(held.held() & first) == HOLD_MOST - 1
+    held.choose(sky, HOLD_S + SETTLE_S - 1)
+    assert len(held.held() & first) == HOLD_MOST - 1, "the new one must settle before the next goes"
+    held.choose(sky, HOLD_S + SETTLE_S)
+    assert len(held.held()) == HOLD_MOST and len(held.held() & first) == HOLD_MOST - 2
     gone = next(iter(held.held()))
-    held.choose(sky - {gone}, HOLD_S + 1)
+    held.choose(sky - {gone}, HOLD_S + SETTLE_S + 1)
     assert gone not in held.held() and len(held.held()) == HOLD_MOST
+
+
+def test_once_settled_there_is_always_one_to_check():
+    sky, held, seen = set(range(1, 101)), HeldBack(), set()
+    for now in range(0, 4 * 3600, 2):
+        held.choose(sky, float(now))
+        seen |= held.held()
+        assert now < SETTLE_S or len(held.settled(now)) >= HOLD_MOST - 1
+    assert len(seen) > 60, "they still take turns"
+
+
+def test_checks_have_their_share_in_a_busy_sky(locator, monkeypatch):
+    # Every fit takes a second: the budget is gone after one, so the check must come before.
+    clock, live = [0.0], locator.core.locate
+    monkeypatch.setattr("radar.aircraft_locator.time.perf_counter", lambda: clock[0])
+    def slow(took):
+        def locate(icao, *args, **more):
+            clock[0] += took if icao != HIDDEN else 1.1
+            return live(icao, *args, **more)
+        return locate
+    def checked(cycles):
+        out = []
+        for _ in range(cycles):
+            locator._again.clear()
+            locator.cycle()
+            cycle = locator.status()["cycle"]
+            assert cycle["solved"] == 1, "the others still get their turn"
+            out.append(cycle["checked"])
+        return out
+    monkeypatch.setattr(locator.core, "locate", slow(0.05))
+    assert checked(4) == [1, 1, 1, 1]
+    monkeypatch.setattr(locator.core, "locate", slow(0.35))  # a slow machine: a tenth of the time all the same
+    assert sum(checked(20)) in (5, 6)
+
+
+def test_a_failing_check_does_not_stop_the_rest(locator, monkeypatch):
+    live = locator.core.locate
+    def locate(icao, *args, **more):
+        if icao != HIDDEN:
+            raise ValueError("broken")
+        return live(icao, *args, **more)
+    monkeypatch.setattr(locator.core, "locate", locate)
+    locator.cycle()
+    assert [r["icao"] for r in locator.aircraft()] == ["401ABC"]
 
 
 def test_none_is_held_back_when_none_can_be_spared():
