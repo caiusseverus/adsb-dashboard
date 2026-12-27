@@ -42,6 +42,8 @@ uv run --directory backend uvicorn main:app --reload                   # http://
 (cd frontend && npm ci && npm run dev)                                 # http://localhost:5173
 ```
 
+The backend builds the radar worker again at its start when the worker's source is newer. Run the decoder line again after pulling.
+
 Tests: `uv run --directory backend pytest`, `go test ./...` in `radar-core`, and `node --test 'src/**/*.test.js'` in `frontend`.
 
 - `backend/`: FastAPI and SQLite. `beast_client.py` reads the stream, `aircraft_state.py` keeps the aircraft, `main.py` sends them to the pages.

@@ -97,6 +97,7 @@ from radar.tracks import _radar_sync as radar_sync_record  # a RADAR_SYNC as a r
 from radar.radar_timing import RadarTiming
 from radar import api as radar_api
 from radar.locate_api import router as locate_router
+from radar_core.build import rebuild_if_old
 from radar_core.client import RadarCoreClient
 from radar_core.losses import event_losses, worker_load
 from radar_core.writer_metrics import project_writer_profile
@@ -110,6 +111,7 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 log.setLevel(logging.DEBUG if config.DEBUG_LOG else logging.INFO)
+logging.getLogger("radar_core.build").setLevel(logging.INFO)  # why a start takes a minute
 if not config.DEBUG_LOG:
     logging.getLogger("beast_client").setLevel(logging.INFO)  # a stream that was gone is back
     # The web server's own lines for each request and each page that connects.
@@ -2226,6 +2228,8 @@ async def lifespan(app: FastAPI):
     # settings on connecting, and the radar page says why radar is off.
     worker_ready = True
     if _radar_core_worker is not None:
+        if config.RADAR_CORE_MANAGED:
+            await asyncio.to_thread(rebuild_if_old, config.RADAR_CORE_BINARY)
         worker_ready = _radar_core_worker.start()
         if not worker_ready:
             log.error(
