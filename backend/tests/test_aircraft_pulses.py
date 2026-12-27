@@ -166,6 +166,19 @@ def test_a_lone_reply_gives_the_path_length():
     assert sequences.path_lengths(event, 2, [beam(us)], set()) == []
 
 
+def test_the_pulses_tell_which_radar_on_the_code_was_answered():
+    sequences, phases, cycle, times = known_sequences()
+    event = {**burst(phases, cycle, times, 321.0), "code": 5}
+    us = event["first_us"]
+    beams = {1: [beam(us)], 2: [beam(us)]}
+    paths = sequences.guesses(event, beams, set())  # radar 2 has no known pulses
+    assert [(p.radar_id, p.guess) for p in paths] == [(1, True)] * 2
+    assert [p.km for p in paths] == pytest.approx([321.0, 321.0], abs=0.6)
+    sequences._trains[2] = sequences._trains[1]     # two that explain it equally well say nothing
+    assert sequences.guesses(event, beams, set()) == []
+    assert sequences.guesses({**event, "code": 6}, beams, set()) == []
+
+
 def test_no_path_shorter_than_the_way_from_radar_to_receiver():
     sequences, phases, cycle, times = known_sequences()
     straight = math.dist(SITE_XYZ, RX_XYZ)

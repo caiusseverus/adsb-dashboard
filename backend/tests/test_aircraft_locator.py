@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from radar import aircraft_locator
 from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
                                     AircraftLocator, HeldBack)
-from radar.aircraft_ranging import C_KM_PER_US, azimuth, ecef, slowed
+from radar.aircraft_ranging import C_KM_PER_US, Path, azimuth, ecef, slowed
 from radar.aircraft_solver import Fix
 from radar.locate_api import get_localise, get_localised_aircraft
 
@@ -473,6 +473,28 @@ def test_bursts_the_worker_could_not_sort_reach_the_solver_as_hints(locator, mon
         assert abs(deg - float(azimuth(*RADARS[i], *SKY[HIDDEN])) % 360) < 1
     locator.core.locate(HIDDEN, HEIGHT, use_hints=False)
     assert seen[1][1] == []
+
+
+def test_a_burst_of_a_shared_code_gets_its_distance_from_the_pulses(locator, monkeypatch):
+    core = locator.core
+    for bursts in core._bursts.values():
+        for b in bursts:
+            b.update(usable=False, reason="no_spacing", radar_id=0, code=9)
+    monkeypatch.setattr(core.store, "beams", lambda: {i: [SimpleNamespace(
+        code=9, lat=lat, lon=lon, pinned=True, period_s=4.0, agreed_us=None, at_us=core.newest_us, radar_id=i,
+        azimuth=lambda us: (us - START) / 4e6 * 360 % 360)] for i, (lat, lon) in RADARS.items()})
+    monkeypatch.setattr(core.store, "moved", dict)
+
+    def path_lengths(event, radar_id, reports, measured, height_km=None):
+        """The pulses explain a burst only as that of the radar pointing at the aircraft."""
+        deg, there = reports[-1].azimuth(event["first_us"]), float(azimuth(*RADARS[radar_id], *SKY[HIDDEN])) % 360
+        return [Path(event["first_us"], radar_id, path_km(RADARS[radar_id], SKY[HIDDEN]), deg, 1)] if abs(deg - there) < 1 else []
+    without = core.locate(HIDDEN, HEIGHT)
+    core._paths.clear(), core._past.clear()
+    monkeypatch.setattr(core.pulses, "path_lengths", path_lengths)
+    fix = core.locate(HIDDEN, HEIGHT)
+    assert without.range_radars == 0 and fix.range_radars == 3
+    assert km((fix.lat, fix.lon), SKY[HIDDEN]) < 0.5
 
 
 def test_a_few_aircraft_are_held_back_in_turn():

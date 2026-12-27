@@ -30,8 +30,8 @@ from .aircraft_clusters import ReplyClusters, one_per_radar
 from .aircraft_combined import CombinedFit
 from .aircraft_pulses import PulseSequences
 from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, beam_at, ecef, path_lengths, slowed
-from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, carry, follow,
-                              path_outline, ray, solve)
+from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
+                              carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
 from .localise_observations import Freshness, ObservationStore
 
@@ -213,7 +213,9 @@ class LocatorCore:
                         answered = event["radar_id"]
                     else:  # the code's only radar, or not known
                         answered, *others = [i for i, r in beams.items() if r and r[-1].code == event["code"]] or [None]
-                        answered = None if others else answered
+                        if others:
+                            found += self.pulses.guesses(event, beams, {p.us for p in found}, height_km)
+                            answered = None
                     if beams.get(answered):
                         found += self.pulses.path_lengths(event, answered, beams[answered], {p.us for p in found},
                                                            height_km)
@@ -224,10 +226,15 @@ class LocatorCore:
                 if icao in self._bursts:     # pruned with them
                     self._paths[icao] = (until, paths)
             bearings, paths = ([e for e in kind if e.us >= moved.get(e.radar_id, 0)] for kind in (bearings, paths))
+        guesses, paths = [p for p in paths if p.guess and p.radar_id in beams], [p for p in paths if not p.guess]
         radars = {i: Radar(r[-1].lat, r[-1].lon, r[-1].pinned, r[-1].period_s) for i, r in beams.items() if r}
         fix = solve(bearings, paths, radars, self.receiver, height_km, hints)
+        fix = solve_with(guesses, fix, bearings, paths, radars, self.receiver, height_km, hints)
         if use_past:
-            fix = self._follow(kept, icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints)
+            fix = self._follow(kept, icao, fix, until, moved, (bearings, paths, radars, self.receiver), height_km, hints,
+                               guesses)
+        if guesses and fix.lat is not None and fix.basis != "carried":
+            paths = paths + borne_out(guesses, fix, radars, self.receiver, height_km)
         if use_combined and fix.grade != "good" and not fix.doubted:  # a doubted one is still the better of the two
             with self._lock:  # one from before all that is measured here, so the two share nothing
                 past = kept.get(icao, ()) if use_past else ()
@@ -252,7 +259,7 @@ class LocatorCore:
         beams = one_per_radar({i: r for i, r in self.store.beams().items() if moved.get(i, 0) <= since}, until)
         return self.combined.place(key, until, height_km, times, beams, *measured)
 
-    def _follow(self, kept: dict, icao, fix: Fix, until: float, moved, measured, height_km, hints) -> Fix:
+    def _follow(self, kept: dict, icao, fix: Fix, until: float, moved, measured, height_km, hints, guesses=()) -> Fix:
         """The fix, helped by earlier places unless it is good; and it is kept to help later ones.
 
         A good place away from where a confirmed track leads is rough, and the track stays, until a place it shares no
@@ -270,6 +277,9 @@ class LocatorCore:
             if earlier and not repeated and not earlier.agrees(fix):
                 fix.grade, fix.doubted, confirmed = "rough", True, False
         else:
+            if earlier and guesses:
+                bearings, paths, *rest = measured
+                measured = bearings, paths + borne_out(guesses, earlier, *rest, height_km), *rest
             joined = follow(*measured, earlier, height_km, hints) if earlier else fix
             if earlier and joined.lat is not None and earlier.agrees(joined):
                 fix, confirmed, radars = joined, True, earlier.radars

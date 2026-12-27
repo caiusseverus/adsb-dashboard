@@ -21,6 +21,7 @@ import math
 import time
 from bisect import bisect_left, insort
 from collections import deque
+from dataclasses import replace
 from typing import NamedTuple
 
 import numpy as np
@@ -587,6 +588,19 @@ class PulseSequences:
             if len(left) == 1:
                 out.append(Path(us, radar_id, (us - left[0]) * speed, beam.azimuth(us), 1))
         return out
+
+    def guesses(self, event: dict, beams: dict, measured: set[float], height_km: float | None = None) -> list[Path]:
+        """The same for a burst that several radars of beams may have asked for: those of the one radar whose pulses
+        explain the most of its replies. Often right, but a pulse of another radar can fit by chance."""
+        found = {}
+        for radar_id, reports in beams.items():
+            if reports and reports[-1].code == event["code"]:
+                paths = self.path_lengths(event, radar_id, reports, measured, height_km)
+                if paths:
+                    found[radar_id] = paths
+        most = max(map(len, found.values()), default=0)
+        best = [paths for paths in found.values() if len(paths) == most]
+        return [replace(p, guess=True) for p in best[0]] if len(best) == 1 else []
 
     def status(self) -> dict:
         trains = list(self._trains.values())

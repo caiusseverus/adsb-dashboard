@@ -150,6 +150,7 @@ class Path:
     km: float
     beam_deg: float
     partners: int
+    guess: bool = False       # which radar it is of was read from its pulses alone
 
 
 def path_lengths(event: dict, replies: ReplyLog, beams: dict, positions: PositionLog, receiver_xyz,

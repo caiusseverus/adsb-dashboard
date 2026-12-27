@@ -282,6 +282,21 @@ def solve(bearings, paths, radars: dict[int, Radar], receiver, height_km: float 
     return best
 
 
+def solve_with(guesses, fix: Fix, bearings, paths, radars, receiver, height_km: float | None = None, hints=()) -> Fix:
+    """The place with those guessed path lengths that fit in, or fix, the one without any, if none does.
+
+    A place found without them tells which are right. With none, all are tried together with the rest, and those that
+    disagree with what comes out are left out."""
+    if fix.grade == "good" or not guesses:
+        return fix
+    place = fix if fix.lat is not None else _solve(bearings, [*paths, *guesses], radars, receiver, height_km)
+    chosen = borne_out(guesses, place, radars, receiver, height_km) if place.lat is not None else []
+    if not chosen:
+        return fix
+    better = solve(bearings, [*paths, *chosen], radars, receiver, height_km, hints)
+    return better if better.lat is not None else fix
+
+
 def follow(bearings, paths, radars, receiver, earlier: Earlier, height_km: float | None = None, hints=()) -> Fix:
     """The place with an earlier one as one more measurement: one radar turn is then enough.
 
@@ -298,6 +313,32 @@ def follow(bearings, paths, radars, receiver, earlier: Earlier, height_km: float
             fix = better
     fix.basis = "followed"
     return fix
+
+
+def borne_out(guesses, place: Fix | Earlier, radars, receiver, height_km: float | None = None) -> list[Path]:
+    """The guessed path lengths that a place found without them agrees with, in length and in where the beam was."""
+    if isinstance(place, Fix):
+        place = Earlier.of(place, False)
+    height, height_spread = (HEIGHT_USUAL_KM, HEIGHT_SPREAD_KM) if height_km is None else (height_km, HEIGHT_KNOWN_KM)
+    rx, out = ecef(*receiver, 0.05), []
+    for p in guesses:
+        radar, here = radars[p.radar_id], place.at(p.us)
+        per_lon = KM_PER_DEG * math.cos(math.radians(here.lat))
+        # There, and 1 km east, north and up of it: how much its own uncertainty changes the length and the direction.
+        lat = here.lat + np.array([0, 0, 1, 0]) / KM_PER_DEG
+        lon = here.lon + np.array([0, 1, 0, 0]) / per_lon
+        xyz = ecef(lat, lon, height + np.array([0, 0, 0, 1]))
+        km = np.linalg.norm(xyz - ecef(radar.lat, radar.lon, 0.05), axis=1) + np.linalg.norm(xyz - rx, axis=1)
+        deg = azimuth(radar.lat, radar.lon, lat, lon)
+        spread = np.zeros((3, 3))
+        spread[:2, :2], spread[2, 2] = here.spread[:2, :2], height_spread ** 2
+        for off, each, usual in ((km[0] - p.km, km[1:] - km[0], PATH_KM if radar.pinned else PATH_FITTED_KM),
+                                 (wrap(deg[0] - p.beam_deg), wrap(deg[1:] - deg[0]), BEAM_ONLY_DEG)):
+            if off ** 2 > AGREE_SQ * (each @ spread @ each + usual ** 2):
+                break
+        else:
+            out.append(p)
+    return out
 
 
 def carry(earlier: Earlier, us: float) -> Fix | None:

@@ -7,7 +7,7 @@ import pytest
 
 from radar.aircraft_ranging import (BEAM_AGE_US, BEAM_TRUST_US, C_KM_PER_US, Path, PositionLog, ReplyLog, azimuth, beam_at,
                                     ecef, path_lengths, slowed)
-from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, carry, follow, solve
+from radar.aircraft_solver import Bearing, Earlier, Hint, Radar, _swayed, borne_out, carry, follow, solve, solve_with
 from radar.localise_observations import Beam
 
 RX = (51.5, 0.2)
@@ -401,3 +401,32 @@ def test_a_burst_known_to_answer_one_radar_is_not_measured_from_another():
     assert ranging(beams, events, [PARTNER])({**events[1], **mine}) == []
     assert len(ranging(beams, events, [PARTNER])({**events[1], **theirs})) == 1
     assert ranging(beams, [{**events[0], **mine}, events[1]], [PARTNER])(events[1]) == []
+
+
+def guessed(paths, off_km=0.0, turn_deg=0.0):
+    return [replace(p, km=p.km + off_km, beam_deg=p.beam_deg + turn_deg, guess=True) for p in paths]
+
+
+def test_guessed_path_lengths_make_a_rough_place_better():
+    b, _ = sky(bearing_error=1.0)
+    fix = solve(b, [], RADARS, RX, HEIGHT)
+    assert fix.grade == "rough"
+    better = solve_with(guessed(sky()[1]), fix, b, [], RADARS, RX, HEIGHT)
+    assert better.range_radars == 3 and better.error_km < fix.error_km
+    assert apart_km(better, *moving(better.us)) < min(0.5, apart_km(fix, *moving(fix.us)))
+
+
+@pytest.mark.parametrize("off_km, turn_deg", [(150.0, 0.0), (0.0, 40.0)])
+def test_a_guess_that_does_not_fit_changes_nothing(off_km, turn_deg):
+    b, p = sky()
+    fix = solve(b, [], RADARS, RX, HEIGHT)
+    wrong = guessed(p, off_km, turn_deg)
+    assert fix.lat is not None and borne_out(wrong, fix, RADARS, RX, HEIGHT) == []
+    assert solve_with(wrong, fix, b, [], RADARS, RX, HEIGHT) is fix
+
+
+def test_guesses_never_touch_a_good_place():
+    b, p = sky()
+    fix = solve(b, p, RADARS, RX, HEIGHT)
+    assert fix.grade == "good"
+    assert solve_with(guessed(p), fix, b, p, RADARS, RX, HEIGHT) is fix
