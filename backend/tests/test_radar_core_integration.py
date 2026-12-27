@@ -2,38 +2,48 @@
 Integration test: start radar-core binary, send RADAR_EVENT messages from Python,
 verify BURST_FIRED messages come back with correct centroids.
 
-Requires the radar-core binary at /tmp/radar-core (built by the Go module).
-Skipped automatically if the binary is not present.
+RADAR_CORE_TEST_BINARY names the worker. Without it, the one here is built if Go is installed; the tests are
+skipped only where neither is possible, and never where CI names one.
 """
 
 import math
 import os
+import shutil
 import socket
 import subprocess
 import tempfile
 import time
-import io
+from collections import deque
+from pathlib import Path
 
 import pytest
 
 from radar_core import protocol as P
 
-BINARY = "/tmp/radar-core"
-BURST_GAP_US = 200_000.0
+WORKER = Path(__file__).resolve().parents[2] / "radar-core"
 
 
 @pytest.fixture(scope="module")
-def radar_core_proc():
-    """Start radar-core with a temp socket path, yield the path, then stop."""
-    if not os.path.exists(BINARY):
-        pytest.skip("radar-core binary not found at /tmp/radar-core")
+def binary(tmp_path_factory):
+    if named := os.environ.get("RADAR_CORE_TEST_BINARY"):
+        assert os.path.exists(named), f"no worker at {named}"
+        return named
+    if shutil.which("go") is None:
+        pytest.skip("no Go to build the worker with")
+    path = tmp_path_factory.mktemp("worker") / "radar-core"
+    subprocess.run(["go", "build", "-o", path, "./cmd/radar-core"], cwd=WORKER, check=True)
+    return str(path)
 
+
+@pytest.fixture
+def radar_core_proc(binary):
+    """A worker of its own for each test: yields its socket path, then stops it."""
     with tempfile.TemporaryDirectory() as tmpdir:
         sock_path = os.path.join(tmpdir, "radar-core.sock")
         proc = subprocess.Popen(
-            [BINARY, "--socket", sock_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            [binary, "--socket", sock_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         deadline = time.monotonic() + 5.0
         while not os.path.exists(sock_path):
@@ -59,6 +69,7 @@ class RC:
         self._sock.connect(sock_path)
         self._wfile = self._sock.makefile("wb", buffering=0)
         self._rfile = self._sock.makefile("rb", buffering=0)
+        self._bursts = deque()
 
     def send(self, payload: bytes):
         P.write_frame(self._wfile, payload)
@@ -67,9 +78,15 @@ class RC:
         self.send(P.radar_event(arrival_us, iid, icao, signal_dbfs))
 
     def recv(self, timeout: float = 2.0) -> dict:
+        """The next message; a batch of bursts comes as single ones, as the client handles them."""
+        if self._bursts:
+            return self._bursts.popleft()
         self._sock.settimeout(timeout)
-        payload = P.read_frame(self._rfile)
-        return P.dispatch(payload)
+        message = P.dispatch(P.read_frame(self._rfile))
+        if message["t"] != P.MSG_BURST_FIRED_BATCH:
+            return message
+        self._bursts.extend({**burst, "t": P.MSG_BURST_FIRED} for burst in message["e"])
+        return self._bursts.popleft()
 
     def close(self):
         self._sock.close()
