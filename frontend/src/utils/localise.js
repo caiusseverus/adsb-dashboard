@@ -22,6 +22,7 @@ const REASONS = {
 
 const WHY = {
   never_positioned: 'No position sent',
+  incomplete_adsb: 'ADS-B heard, no complete position yet',
   stale_adsb: 'No position for over 5 minutes',
   mlat: 'No ADS-B position; MLAT available',
   intermittent_mlat: 'No ADS-B position; MLAT lost',
@@ -74,6 +75,13 @@ export const measuredAge = (place, now) => Math.max(0, now - place.ts + (place.b
 export function describeMeasured(place, now) {
   const age = formatAge(measuredAge(place, now))
   return place.basis === 'carried' ? `Projected for ${age}` : `${age} ago`
+}
+
+// The altitude the aircraft last reported, with its age once it is too old to locate it by.
+export function describeAltitude(row, now) {
+  if (row.altitude_ft != null) return { text: `${row.altitude_ft.toLocaleString()} ft`, age: null }
+  const last = row.reported_altitude
+  return last ? { text: `${last.ft.toLocaleString()} ft`, age: `${formatAge(Math.max(0, now - last.ts))} ago` } : null
 }
 
 // What the place of a row rests on.

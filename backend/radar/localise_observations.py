@@ -131,6 +131,8 @@ def target_eligibility(icao: int, aircraft: dict | None,
         reason = "intermittent_mlat"
     elif adsb_age is not None:
         reason = "stale_adsb"
+    elif aircraft.get("adsb_position_heard"):  # one half of it, or halves too far apart
+        reason = "incomplete_adsb"
     else:
         reason = "never_positioned"
     # readsb exposes its "ground" altitude as zero in AircraftState, but a low

@@ -109,6 +109,19 @@ def test_places_the_hidden_one_and_checks_itself_on_the_others(locator):
     assert check["good"]["within_estimate"] == 2
 
 
+def test_an_altitude_too_old_to_solve_by_is_still_reported(locator):
+    live = locator._aircraft.get_aircraft_live
+    age = [40.0, FEET]
+    locator._aircraft.get_aircraft_live = lambda icao: {**live(icao), "last_alt_age": age[0], "altitude": age[1]}
+    locator.cycle()
+    (row,) = locator.aircraft()
+    assert row["altitude_ft"] is None and row["reported_altitude"]["ft"] == FEET
+    assert time.time() - row["reported_altitude"]["ts"] == pytest.approx(40, abs=5)
+    age[:] = None, None  # over a minute old: the dashboard no longer has it, the row does
+    locator.cycle()
+    assert locator.aircraft()[0]["reported_altitude"]["ft"] == FEET
+
+
 def test_a_check_shows_where_the_aircraft_really_was(locator):
     locator.cycle()
     (check,) = locator.checks()

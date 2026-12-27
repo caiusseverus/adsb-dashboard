@@ -11,7 +11,7 @@ import { codeName } from '../utils/codeName'
 import { fmtClock } from '../utils/format'
 import { radarLabel } from '../utils/radarList'
 import {
-  GRADES, countGrades, describeMeasured, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy,
+  GRADES, countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy,
   errorEllipse, formatAge, formatError, formatKnown, headingDeg, isPlaced, labelSides, lastCompared, measuredAge, radarEvidence, sortAircraft, speedKt, splitTrail,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
@@ -56,7 +56,6 @@ const KNOWN_ICON = L.divIcon({
 })
 
 const name = row => row.callsign || row.icao
-const altitude = row => row.altitude_ft != null ? `${row.altitude_ft.toLocaleString()} ft` : null
 const LABEL_PX = 6.6  // about the width of a letter on the map
 const ARROW = 'M0,-9 L6,7 L0,3.5 L-6,7 Z'
 
@@ -134,7 +133,7 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     }
     const placed = rows.filter(row => row.place)
     // A place shown after the aircraft was lost says how old it is.
-    const labels = placed.map(row => [name(row), altitude(row), !isPlaced(row) && `${formatAge(measuredAge(row.place, now))} ago`].filter(Boolean).join(', '))
+    const labels = placed.map(row => [name(row), describeAltitude(row, now)?.text, !isPlaced(row) && `${formatAge(measuredAge(row.place, now))} ago`].filter(Boolean).join(', '))
     const order = placed.map((_, i) => i).sort((a, b) => (placed[b].icao === selected) - (placed[a].icao === selected))
     const sides = new Map()
     if (names === 'on') {
@@ -269,6 +268,7 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
   const { place } = row
   const current = isPlaced(row)
   const compared = lastCompared(row)
+  const height = describeAltitude(row, now)
   const evidence = detail ? radarEvidence(detail, radarName) : []
   return (
     <section className={styles.detail} aria-label={`Details for ${name(row)}`}>
@@ -295,8 +295,8 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
         </div>
         <div>
           <dt>Altitude</dt>
-          <dd>{row.altitude_ft != null
-            ? `${row.altitude_ft.toLocaleString()} ft${row.maybe_ground ? ', may be on the ground' : ''}`
+          <dd>{height
+            ? `${height.text}${height.age ? `, ${height.age}` : ''}${row.maybe_ground ? ', may be on the ground' : ''}`
             : row.height_km != null ? `About ${(Math.round(row.height_km / 0.3048) * 1000).toLocaleString()} ft (estimated)` : '—'}</dd>
         </div>
         <div><dt>Motion</dt><dd>{place ? `${Math.round(speedKt(place))} kt towards ${Math.round(headingDeg(place))}°` : '—'}</dd></div>
@@ -343,6 +343,7 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
 
 function Row({ row, selected, onSelect, now }) {
   const compared = isPlaced(row) ? lastCompared(row) : null
+  const height = describeAltitude(row, now)
   const about = [row.type_code, row.military && 'military', row.heard_s > 15 && row.why !== 'check' && `heard ${formatAge(row.heard_s)} ago`]
   return (
     <tr className={selected ? styles.selected : undefined}>
@@ -359,7 +360,7 @@ function Row({ row, selected, onSelect, now }) {
         <td>{compared ? <>{formatKnown(compared.known.off_km)}
           <small>from {describeSource(compared.known)}, {formatAge(now - compared.ts)} ago</small></> : '—'}</td>
       </> : <td colSpan={3}>{describeReason(row.reason)}</td>}
-      <td className={styles.altitude}>{altitude(row) ?? '—'}</td>
+      <td className={styles.altitude}>{height ? <>{height.text}{height.age && <small>{height.age}</small>}</> : '—'}</td>
     </tr>
   )
 }

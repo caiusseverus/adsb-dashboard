@@ -239,6 +239,11 @@ _ADSB_POSITION_HISTORY_MAXLEN = 3600
 _ADSB_POSITION_MIN_SAMPLE_INTERVAL_S = 0.4
 
 # CPR duplicate detection constants
+# How long a position serves as the reference for a single CPR half, also through silence. Half a cell is 180 nm
+# in the air, further than an aircraft flies in it. Past the first limit the new place must also be reachable.
+_POSITION_MEMORY_S  = 600.0
+_REFERENCE_PLAIN_S  = 180.0
+_REACHABLE_KT       = 800.0
 _CPR_DUP_WINDOW_S   = 2.0    # window for considering identical frames as duplicates
 _CPR_DUP_CACHE_LEN  = 6      # max recent CPR frames cached per aircraft
 
@@ -618,7 +623,7 @@ def _is_cpr_duplicate(pair: _CprPair, raw: bytes, oe: int, now: float) -> bool:
 def _cpr_reference(pair: _CprPair, now: float) -> tuple[float | None, float | None]:
     """Single-frame CPR needs a same-source anchor or coverage within half a cell."""
     if pair.anchor is not None:
-        if 0 <= now - pair.anchor[2] <= 180:
+        if 0 <= now - pair.anchor[2] <= (_REFERENCE_PLAIN_S if pair.surface else _POSITION_MEMORY_S):
             return pair.anchor[:2]
         pair.anchor = None
     if config.MAX_RANGE_NM <= (45 if pair.surface else 180):
@@ -854,6 +859,36 @@ def _add_to_discard_cache(ac: "Aircraft", lat: float, lon: float, now: float) ->
     ac._discard_cache.append((round(lat, 5), round(lon, 5), now))
     if len(ac._discard_cache) > _DISCARD_CACHE_LEN:
         ac._discard_cache.pop(0)
+
+
+def _reachable(pair: _CprPair, lat: float, lon: float, now: float) -> bool:
+    """Whether a place from a single half can be where the aircraft got to since its reference.
+
+    Two aircraft can share an address: the half of one, read near the other, gives a place that neither is at.
+    """
+    if pair.anchor is None or (elapsed := now - pair.anchor[2]) <= _REFERENCE_PLAIN_S:
+        return True
+    return _haversine_nm(*pair.anchor[:2], lat, lon) <= _REACHABLE_KT * elapsed / 3600
+
+
+# What an aircraft that comes back after a silence takes up again.
+_POSITION_FIELDS = (
+    "lat", "lon", "range_nm", "bearing_deg", "last_pos_ts", "_own_pos_ts", "_position_ref", "_position_received_wall",
+    "_radar_pos_observed_mono", "_position_wall_watermark", "_position_sequence", "pos_global", "pos_by_ref",
+    "pos_reliable_odd", "pos_reliable_even", "_pos_source", "position_origin", "_cpr_pairs",
+)
+
+
+def _position_to_keep(ac: "Aircraft") -> dict | None:
+    """The position state of an aircraft that goes off the list, if it is a trusted one that it sent itself."""
+    if ac.position_origin != "adsb" or ac.last_pos_ts != ac._own_pos_ts or not ac.pos_global or not _pos_reliable(ac):
+        return None
+    # Halves heard before the silence must not pair with later ones; only the references stay.
+    pairs = {key: _CprPair(pair.surface, anchor=pair.anchor, receiver_epoch=pair.receiver_epoch)
+             for key, pair in ac._cpr_pairs.items() if key[0] is None and pair.anchor is not None}
+    if not pairs:
+        return None
+    return {name: getattr(ac, name) for name in _POSITION_FIELDS} | {"_cpr_pairs": pairs}
 
 
 def _reset_cpr_state(ac: "Aircraft") -> None:
@@ -1873,6 +1908,8 @@ def _apply_cpr(ac: Aircraft, df: int, raw: bytes, nd: dict | None, surface: bool
     if (config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
             and _haversine_nm(config.RECEIVER_LAT, config.RECEIVER_LON, lat, lon) > config.MAX_RANGE_NM):
         return
+    if not paired and not _reachable(pair, lat, lon, measured):
+        return
     if mlat_source is not None:
         accepted = _record_mlat_fix(ac, mlat_source, lat, lon, now)
     else:
@@ -2210,6 +2247,7 @@ class AircraftState:
         # IID recency cache for DF4/5 attribution: icao → (iid, arrival_us).
         # Updated on every DF11; used to attribute DF4/5 in the same or previous dwell.
         self._last_iid_by_icao: dict[str, tuple[int, int]] = {}
+        self._kept_positions: dict[str, tuple[float, dict]] = {}  # of aircraft off the list: (monotonic time it goes, state)
 
         # High-frequency message timing buffer for the timing page/stream.
         # Stores
@@ -2730,8 +2768,14 @@ class AircraftState:
         with self._lock:
             stale = [icao for icao, ac in self._aircraft.items()
                      if _aircraft_age(ac, now, mono) > self._timeout]
+            self._kept_positions = {i: kept for i, kept in self._kept_positions.items() if kept[0] > mono}
             for icao in stale:
-                expired.append(self._aircraft.pop(icao))
+                ac = self._aircraft.pop(icao)
+                expired.append(ac)
+                if (kept := _position_to_keep(ac)) is not None:
+                    age = now - _measurement_wall(ac.last_pos_ts, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
+                    if 0 <= age < _POSITION_MEMORY_S:
+                        self._kept_positions[icao] = mono + _POSITION_MEMORY_S - age, kept
                 # Remove auxiliary ICAO-keyed state so it does not accumulate
                 # indefinitely as aircraft churn through the tracked set.
                 self._last_iid_by_icao.pop(icao, None)
@@ -2762,6 +2806,7 @@ class AircraftState:
             return {
                 "aircraft":            len(self._aircraft),
                 "last_iid_by_icao":    len(self._last_iid_by_icao),
+                "kept_positions":      len(self._kept_positions),
                 "acas_candidates":     sum(r["kind"] == "acas" and r["status"] == "pending" for r in self._events.open.values()),
                 "last_acas_ts":        sum(r["kind"] == "acas" for r in self._events.open.values()),
                 "readsb_msg_counts":   len(self._readsb_msg_counts),
@@ -2868,6 +2913,7 @@ class AircraftState:
                 "readsb_signal": ac.readsb_signal,
                 "age":           round(_aircraft_age(ac, now, mono), 1),
                 "adsb_age_s":    round(max(0.0, now - ac._own_pos_ts), 1) if ac._own_pos_ts else None,
+                "adsb_position_heard": any(key[:2] == (None, 17) for key in ac._cpr_pairs),
                 "registration":  ac.registration,
                 "type_code":     ac.type_code,
                 "type_desc":     ac.type_desc,
@@ -3496,6 +3542,7 @@ class AircraftState:
                     if key[0] is None and key[-1]:
                         del aircraft._cpr_pairs[key]
             self._last_iid_by_icao.clear()
+            self._kept_positions.clear()
             self._timing_anchor = None
         arrival_us = ticks // TICKS_PER_US
         if self._timing_anchor is None or arrival_us > self._timing_anchor[0]:
@@ -3659,6 +3706,12 @@ class AircraftState:
             # ADSBx enrichment (SQLite) is deferred to _adsbx_task so the decode
             # thread is never blocked on I/O.
             self._adsbx_queue.add(icao)
+
+            until, kept = self._kept_positions.pop(icao, (0.0, None))
+            # One from the future is of before the clock was put back, and would keep new ones out.
+            if kept and (time.monotonic() if received_mono is None else received_mono) < until and kept["last_pos_ts"] < now:
+                for name, value in kept.items():
+                    setattr(ac, name, value)
 
             self._aircraft[icao] = ac
 

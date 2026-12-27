@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeMeasured, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
   formatShare, headingDeg, labelSides, lastCompared, measuredAge, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
 } from './localise.js'
 
@@ -51,6 +51,13 @@ test('the age is that of the last measurement', () => {
   assert.deepEqual([measuredAge(measured, 110), measuredAge(carried, 110), measuredAge(measured, 99)], [10, 50, 0])
   assert.equal(describeMeasured(measured, 110), '10 s ago')
   assert.equal(describeMeasured(carried, 110), 'Projected for 50 s')
+})
+
+test('an old altitude is shown with its age', () => {
+  const reported_altitude = { ft: 16500, ts: 100 }
+  assert.deepEqual(describeAltitude({ altitude_ft: 17000, reported_altitude }, 125), { text: '17,000 ft', age: null })
+  assert.deepEqual(describeAltitude({ altitude_ft: null, reported_altitude }, 125), { text: '16,500 ft', age: '25 s ago' })
+  assert.equal(describeAltitude({ altitude_ft: null, reported_altitude: null }, 125), null)
 })
 
 test('labels do not cover each other or a marker', () => {

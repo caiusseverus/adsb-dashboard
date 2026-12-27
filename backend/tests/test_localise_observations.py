@@ -160,6 +160,8 @@ def test_eligibility_live_restore_and_intermittent_mlat():
     never = store.target(icao, aircraft())
     assert never.eligible and never.reason == "never_positioned"
     assert never.altitude_ft == 9100 and never.altitude_source == "barometric"
+    half = store.target(icao, aircraft(adsb_position_heard=True))
+    assert half.eligible and half.reason == "incomplete_adsb"
     for mlat, limit in [(False, 300), (True, 15)]:
         row = aircraft(mlat=mlat, last_pos_age=limit+1, pos_confident=True, lat=51.2, lon=0.0)
         stale = store.target(icao, row)

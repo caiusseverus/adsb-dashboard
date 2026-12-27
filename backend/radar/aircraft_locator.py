@@ -575,6 +575,9 @@ class AircraftLocator:
             row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None, "noted": minute})
             row.update(self._facts(icao, aircraft, bursts, fix, now), altitude_ft=what.altitude_ft,
                        maybe_ground=what.maybe_ground, why=what.reason)
+            if aircraft.get("altitude") is not None and aircraft.get("last_alt_age") is not None:
+                # Older than the solver takes, but still what the aircraft last said.
+                row["reported"] = {"ft": aircraft["altitude"], "ts": time.time() - aircraft["last_alt_age"]}
             place = self._place(fix)
             newer = place and (not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1)
             if place:
@@ -725,6 +728,7 @@ class AircraftLocator:
         fix = row["fix"]
         return {**{k: row[k] for k in ("icao", "callsign", "type_code", "military", "altitude_ft", "maybe_ground",
                                        "why", "bursts", "place")},
+                "reported_altitude": row.get("reported"),
                 "grade": fix.grade, "reason": fix.reason, "height_km": fix.height_km,
                 "range_radars": fix.range_radars, "bearing_radars": fix.bearing_radars,
                 "reply_radars": fix.reply_radars, "tracked": fix.tracked,

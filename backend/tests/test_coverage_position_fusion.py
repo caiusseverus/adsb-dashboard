@@ -53,9 +53,13 @@ def test_cpr_reference_requires_recent_anchor_for_wide_coverage(monkeypatch):
     assert state._cpr_reference(pair, 12) == (None, None)
     pair.anchor = (51.9, 1.0, 10)
     assert state._cpr_reference(pair, 12) == (51.9, 1.0)
-    assert state._cpr_reference(pair, 500) == (None, None)
+    assert state._cpr_reference(pair, 500) == (51.9, 1.0)
+    assert state._cpr_reference(pair, 700) == (None, None)
+    ground = state._CprPair(surface=True, anchor=(51.9, 1.0, 10))  # its cells are a quarter of the size
+    assert state._cpr_reference(ground, 180) == (51.9, 1.0)
+    assert state._cpr_reference(ground, 500) == (None, None)
     monkeypatch.setattr(state.config, "MAX_RANGE_NM", 100)
-    assert state._cpr_reference(pair, 500) == (52.0, 0.0)
+    assert state._cpr_reference(pair, 700) == (52.0, 0.0)
 
 
 def test_both_decoders_wait_for_pair_then_allow_relative_updates(monkeypatch):

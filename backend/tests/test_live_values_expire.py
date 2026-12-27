@@ -85,7 +85,7 @@ class Receiver:
     def shown(self):
         live = self.state.get_aircraft_live(KEY)
         entry, = self.state.get_snapshot()["aircraft"]
-        shared = live.keys() - {"signal", "adsb_age_s"}  # the second is for the aircraft locator alone
+        shared = live.keys() - {"signal", "adsb_age_s", "adsb_position_heard"}  # these last are for the aircraft locator alone
         assert {k: live[k] for k in shared} == {k: entry[k] for k in shared}
         return live
 
