@@ -360,3 +360,11 @@ def test_blocks_that_may_be_of_a_radar_no_longer_listed_are_not_read(db, two):
     db.save_radar_pair_blocks([two[0], {**two[1], "alike": 99}])
     with db._connect() as conn:
         assert [b["ts"] for b in pair_place_record.load(conn, RX)] == [two[0]["ts"]]
+
+
+def test_radars_that_never_agree_on_whom_to_trust_do_not_tell_of_the_receiver(monkeypatch, two):
+    monkeypatch.setattr(pair_place, "RADARS", 3)
+    three = [b for i in (1, 2, 3) for b in without(two, radar_id=i)]
+    offs = iter([0.1, 0.0] * 9)
+    monkeypatch.setattr(pair_place, "_receiver_off", lambda radars: (np.array([next(offs), 0.0]), 3))
+    assert places(three)[1]["radars"] == 0

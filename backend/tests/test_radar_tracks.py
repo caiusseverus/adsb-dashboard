@@ -2293,12 +2293,14 @@ def test_a_radar_named_by_older_blocks_counts_too(db):  # noqa: F811
     assert track.pulse_site is None
 
 
-def test_two_look_alikes_are_weighed_the_same_in_any_order(db):  # noqa: F811
+@pytest.mark.parametrize("code, km", [(14, 4), (15, 8)])           # it may go further once on another code
+def test_two_look_alikes_are_weighed_the_same_in_any_order(db, code, km):  # noqa: F811
     for turned in False, True:
         tracks, track, twin, shared = with_look_alike(db, 62)
         if turned:
             tracks._tracks.reverse()
         lat, lon = twin.place
-        toward = by_shared(lat - 4 / 111.2, lon, alike=track.id)
+        twin.iid = code
+        toward = by_shared(lat - km / 111.2, lon, alike=track.id if code == 14 else None, code=code)
         tracks.use_pulse_places({}, True, shared={**shared, twin.id: toward})
         assert track.pulse_site is None                             # 58 km from where the other may stand

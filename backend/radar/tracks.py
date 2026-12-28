@@ -725,15 +725,17 @@ class RadarTrack:
         if not alike:
             return off <= _SHARED_KM
         return off <= _SHARED_ALIKE_KM and all(
-            _distance_km(*self.place, *at) > _ALIKE_APART_KM for t in alike for at in t.may_stand())
+            _distance_km(*self.place, *at) > _ALIKE_APART_KM for t in alike for at in t.may_stand(self))
 
-    def may_stand(self) -> list[tuple[float, float]]:
-        """Where it may be taken to stand, now or once its newest pulse place is weighed."""
+    def may_stand(self, beside: RadarTrack) -> list[tuple[float, float]]:
+        """Where it may be taken to stand, now or once its newest pulse place is weighed. ``beside``: the radar that asks,
+        which keeps this one's shared place nearer its fits if they turn alike."""
         if self.pin:
             return [(self.pin.lat, self.pin.lon)]
         said = [(a["lat"], a["lon"]) for a in (self.pulse, self.shared_said) if a]
-        if self.shared_said and _distance_km(*self.place, *said[-1]) > _SHARED_ALIKE_KM:
-            said.pop()                       # not taken with a look-alike; perhaps that one's own place
+        alike = self.iid == beside.iid and beside.confirmed and abs(self.period_s / beside.period_s - 1) <= _ALIKE
+        if self.shared_said and _distance_km(*self.place, *said[-1]) > (_SHARED_ALIKE_KM if alike else _SHARED_KM):
+            said.pop()                       # never taken; perhaps the other's own place
         return [self.place, *said, *([self.pulse_site] if self.pulse_site else [])]
 
     def _pulse_row(self) -> dict | None:

@@ -371,6 +371,8 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         off = new
         if still:
             break
+    else:
+        told = 0                             # they do not agree on who is to be trusted
 
     answers = {}
     for radar_id, own in radars.items():
