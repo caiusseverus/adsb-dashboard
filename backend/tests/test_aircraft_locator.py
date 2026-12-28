@@ -797,6 +797,58 @@ def test_radar_places_are_learnt_from_aircraft_that_teach(locator):
     assert saved
 
 
+class Pairs:
+    def __init__(self, fails=False):
+        self.rows, self.fails, self.worked, self.stopped = [], fails, 0, 0
+
+    def add(self, replies):
+        self.rows += replies
+        if self.fails:
+            raise ValueError("not this either")
+
+    def work(self, seconds):
+        self.worked += 1
+
+    def stop(self):
+        self.stopped += 1
+
+    def take(self, save):
+        save(self.rows)
+
+
+def test_pairs_come_from_every_burst_of_aircraft_that_teach_sorted_or_not(locator):
+    core = locator.core
+    pairs = core.pair_places = Pairs()
+    bursts = [e for own in core._bursts.values() for e in own]
+    core._unpaired = [{**e, "usable": False} for e in bursts]
+    core.held = frozenset({0x402000})
+    locator.cycle()
+    assert pairs.worked == 1 and {r[1] for r in pairs.rows} == {0x403000}
+    us, icao, lat, lon, height, code = pairs.rows[0]
+    assert (lat, lon) == pytest.approx(SKY[icao]) and code in RADARS and [r[0] for r in pairs.rows] == sorted(r[0] for r in pairs.rows)
+    saved = []
+    locator.save_pair_places(saved.extend)
+    assert saved == pairs.rows
+    before = pairs.stopped
+    core.clear()
+    core.learn()
+    core.learn()
+    assert pairs.stopped == before + 1 and not core._unpaired
+
+
+def test_nothing_is_kept_for_pairs_when_they_are_off(locator):
+    locator.cycle()
+    assert locator.core.pair_places is None and not locator.core._unpaired
+
+
+def test_faults_of_both_are_told_once_each(locator, caplog):
+    locator.core.radar_places, locator.core.pair_places = Places(fails=True), Pairs(fails=True)
+    for _ in range(3):
+        locator.cycle()
+    assert any(row["place"] for row in locator.aircraft())
+    assert sum("Radar places" in r.message for r in caplog.records) == 2
+
+
 def test_the_time_of_a_cycle_has_the_radar_places_in_it(locator):
     places = locator.core.radar_places = Places()
     places.solve_next = lambda: time.sleep(0.05)

@@ -30,7 +30,8 @@ import enrichment as _enrichment
 import gps_record
 import wind_record
 from event_state import SAME_EMERGENCY_S
-from radar import fit_comparison, locate_record, pulse_place, pulse_place_record, pulse_record
+from radar import (fit_comparison, locate_record, pair_place, pair_place_record, pulse_place, pulse_place_record,
+                   pulse_record)
 from signal_utils import raw_signal_to_dbfs
 from utils import ONE_LETTER_COUNTRIES, utc_today
 from utils_geo import EARTH_RADIUS_NM
@@ -482,6 +483,7 @@ class StatsDB:
             locate_record.ensure_schema(conn)
             pulse_record.ensure_schema(conn)
             pulse_place_record.ensure_schema(conn)
+            pair_place_record.ensure_schema(conn)
             wind_record.ensure_schema(conn)
             gps_record.ensure_schema(conn)
             # Keep local receiver counters separate from legacy mixed-stream rates.
@@ -1570,6 +1572,7 @@ class StatsDB:
                     conn.execute(f"DELETE FROM {table} WHERE ts < ?", (event_cutoff,))
             locate_record.prune(conn)
             pulse_place_record.prune(conn)
+            pair_place_record.prune(conn)
             wind_record.prune(conn)
             gps_record.prune(conn)
             fit_comparison.thin(conn)
@@ -4652,6 +4655,14 @@ class StatsDB:
     def radar_pulse_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
         """Where each radar's pulses put it, or why nowhere (pulse_place.places). A quarter of a second for 30 radars."""
         return pulse_place.places(self.radar_pulse_blocks(receiver))[0]
+
+    def save_radar_pair_blocks(self, rows: list[dict]) -> None:
+        with self._connect() as conn:
+            pair_place_record.save(conn, rows)
+
+    def radar_pair_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
+        """Where the pulses it shares put each radar, or why nowhere (pair_place.places)."""
+        return pair_place.places(pair_place_record.load(self._connect(), receiver))[0]
 
     def save_wind(self, ts: int, cells: list[tuple], model) -> None:
         with self._connect() as conn:

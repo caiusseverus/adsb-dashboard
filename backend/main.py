@@ -1210,6 +1210,7 @@ async def _save_locate_checks() -> None:
     if locator is not None:
         await _db_step("pulse_sequences", locator.save_sequences, stats_db.save_pulse_sequences)
         await _db_step("radar_pulse_blocks", locator.save_radar_places, stats_db.save_radar_pulse_blocks)
+        await _db_step("radar_pair_blocks", locator.save_pair_places, stats_db.save_radar_pair_blocks)
 
 
 async def _db_writer_cycle(last_day: str) -> str:
@@ -2248,7 +2249,8 @@ async def lifespan(app: FastAPI):
 
     global _locate_service
     from radar.locate_service import LocateService
-    _locate_service = app.state.locate_service = radar_api._locate_service = LocateService(state, has_worker=_radar_core_client is not None)
+    _locate_service = app.state.locate_service = radar_api._locate_service = LocateService(
+        state, has_worker=_radar_core_client is not None, radars=radar_tracks.radar_lists)
     try:
         await asyncio.to_thread(_locate_service.load)
     except Exception:

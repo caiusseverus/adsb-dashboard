@@ -61,8 +61,10 @@ class LocatorCore:
         self.combined = CombinedFit(receiver)
         self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
         self.radar_places = None  # a PlaceBlocks (pulse_place.py): learns where the radars are, for the record only
-        self._places_failed = ""
+        self.pair_places = None   # a PairBlocks (pair_place.py): the same from every burst, sorted or not
+        self._places_failed: set[str] = set()
         self._unlearnt: list[dict] = []   # bursts the pulse sequences have yet to learn from
+        self._unpaired: list[dict] = []   # all bursts, for pair_places
         self._clock_stopped = False
         self.held: frozenset[int] = frozenset()  # aircraft whose positions teach nothing, see HeldBack
         # Events are kept here, so the store needs only its checks and its beams.
@@ -77,6 +79,7 @@ class LocatorCore:
             self._past = {}               # a new one: a solve under way keeps the old
             self._newest_us = 0.0
             self._unlearnt.clear()
+            self._unpaired.clear()
             self._clock_stopped = True
         self.clusters.clear()
         self.combined.clear()
@@ -88,6 +91,8 @@ class LocatorCore:
             self._bursts.setdefault(event["icao"], deque()).append(event)
             if event.get("usable") and event.get("first_us"):
                 self._unlearnt.append(event)
+            if self.pair_places and event.get("first_us"):
+                self._unpaired.append(event)
 
     def add_position(self, icao: int, us: float, lat: float, lon: float, height_km: float) -> None:
         with self._lock:
@@ -163,26 +168,43 @@ class LocatorCore:
                         xyz = ecef(*place)
                         km = math.dist(xyz, ecef(*site, 0.05)) + math.dist(xyz, self._receiver_xyz)
                         replies.append((us - km * slowed(place[2]) / C_KM_PER_US, event, site, place, us))
+            pairs = self._to_pair(until) if self.pair_places else []
         if stopped:
             self.pulses.stop_clocks()
+            if self.pair_places:
+                self._for_places(self.pair_places.stop)
         replies.sort(key=lambda r: r[0])
         self.pulses.learn([(event["radar_id"], event["code"], site, sent) for sent, event, site, _, _ in replies])
         if self.radar_places:
             self._for_places(lambda: self.radar_places.add(
                 ((event["radar_id"], event["code"], site, sent, event["icao"], place, us, event["period_s"])
                  for sent, event, site, place, us in replies), self.pulses))
+        if self.pair_places:
+            self._for_places(lambda: self.pair_places.add(pairs))
+
+    def _to_pair(self, until: float) -> list[tuple]:
+        """Every reply up to then of aircraft whose position is known, in order: received µs, aircraft, lat, lon, height,
+        code. The worker leaves a burst of one reply unsorted, but its pulse may be another's too. Call with the lock."""
+        ready = [e for e in self._unpaired if e["centroid_us"] <= until]
+        self._unpaired = [e for e in self._unpaired if e["centroid_us"] > until]
+        return sorted((us, e["icao"], *place, e["code"]) for e in ready if e["icao"] not in self.held
+                      for us in arrivals(e) if (place := self._positions.at(e["icao"], us)))
 
     def place_a_radar(self) -> None:
         if self.radar_places:
             self._for_places(self.radar_places.solve_next)
+
+    def place_by_pairs(self, seconds: float) -> None:
+        if self.pair_places:
+            self._for_places(lambda: self.pair_places.work(seconds))
 
     def _for_places(self, work) -> None:
         """Radar places are only recorded: whatever fails there must not stop aircraft being placed."""
         try:
             work()
         except Exception as e:
-            if repr(e) != self._places_failed:   # each cause once
-                self._places_failed = repr(e)
+            if repr(e) not in self._places_failed:   # each cause once
+                self._places_failed.add(repr(e))
                 log.exception("Radar places from pulses: a step failed")
 
     def locate(self, icao: int, height_km: float | None = None, use_paths: bool = True, use_hints: bool = True,
@@ -310,6 +332,7 @@ HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
 HOLD_LONGEST_S = 1560     # above what five taken at once come to: 780 s and four times 180
 AGAIN_S = 30, 90          # a checked aircraft is looked at once more this much later, to see how following does
+PAIRS_S = 0.05            # of it, for placing radars by shared pulses: the last of the cycle
 BUDGET_S = 1.0            # most solving per cycle: it shares the interpreter with the decoder
 CHECK_S = 0.1             # of it for checks, before all else: left to the end, a busy sky would leave them out
 COMBINE_S = 0.7           # after this only the usual fit is made, so that the time left does for more aircraft
@@ -461,6 +484,8 @@ class AircraftLocator:
                 pass                      # its answers would be about the time before
             if time.perf_counter() - began < BUDGET_S:
                 self.core.place_a_radar()
+            if time.perf_counter() - began < BUDGET_S:
+                self.core.place_by_pairs(PAIRS_S)
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
                 self._sequences = self.core.pulses.records(), self.core.pulses.without()
@@ -619,6 +644,10 @@ class AircraftLocator:
     def save_radar_places(self, save) -> None:
         if self.core.radar_places:
             self.core.radar_places.take(save)
+
+    def save_pair_places(self, save) -> None:
+        if self.core.pair_places:
+            self.core.pair_places.take(save)
 
     @staticmethod
     def _facts(icao, aircraft, bursts: int, fix: Fix, now: float) -> dict:

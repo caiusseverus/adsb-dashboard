@@ -9,6 +9,7 @@ from db import stats_db
 
 from .locate_record import WaitingChecks
 from .observation_transport import ObservationReceiver
+from .pair_place import PairBlocks
 from .pulse_place import PlaceBlocks
 
 log = logging.getLogger(__name__)
@@ -17,12 +18,14 @@ log = logging.getLogger(__name__)
 class LocateService:
     """Runs while the switch in Settings is on. Off, there is no input socket, so the worker sends nothing."""
 
-    def __init__(self, aircraft, *, has_worker: bool):
+    def __init__(self, aircraft, *, has_worker: bool, radars=None):
+        """radars: gives the list of radars by code (RadarTracks.radar_lists)."""
         self.locator = None
         self.checks = WaitingChecks()   # kept here, so that what a stopped locator found is still saved
         self.enabled = False
         self._aircraft = aircraft
         self._has_worker = has_worker
+        self._radars = radars
         self._input = None
         self._failed = False
         self._lock = threading.Lock()
@@ -72,6 +75,8 @@ class LocateService:
             log.exception("Saved pulse sequences could not be read; learning them again")
         if config.RECORD_RADAR_PLACES:
             locator.core.radar_places = PlaceBlocks(_receiver())
+        if config.RECORD_PAIR_PLACES and self._radars:
+            locator.core.pair_places = PairBlocks(_receiver(), self._radars)
         source = ObservationReceiver(config.localise_socket(), self._aircraft, store=locator.core.store)
         source.start()
         self._failed = not source.stats()["running"]

@@ -96,6 +96,15 @@ def test_radar_places_are_recorded_unless_switched_off(make, monkeypatch):
     assert service.locator.core.radar_places is None
 
 
+def test_places_by_pairs_are_recorded_only_when_switched_on(make, monkeypatch):
+    service = make()
+    assert not config.RECORD_PAIR_PLACES and service.locator.core.pair_places is None
+    monkeypatch.setattr(config, "RECORD_PAIR_PLACES", True)
+    service._radars = dict
+    service.receiver_moved()
+    assert service.locator.core.pair_places.receiver == (51.5, -0.1)
+
+
 def test_two_requests_at_once_leave_it_as_saved(make, monkeypatch):
     service = make()
     service.set_enabled(False)
