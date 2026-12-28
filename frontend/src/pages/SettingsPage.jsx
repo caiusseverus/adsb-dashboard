@@ -675,7 +675,7 @@ function PulsePlacesSwitch() {
       <Message msg={msg} />
     </div>
     <p className={styles.hint}>
-      Some radars repeat the timing of their pulses, which shows where they are, often within 200 m. Your pins always come first.
+      The timing of a radar's pulses can show where it is, often within 200 m. Your pins always come first.
     </p>
   </>
 }

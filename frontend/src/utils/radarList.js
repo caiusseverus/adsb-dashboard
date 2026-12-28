@@ -25,13 +25,18 @@ export function describePin({ pin, pulse }) {
   }
 }
 
-// Where a radar's pulses put it, against its pin or else its estimate. Null for most radars: few repeat their pulses.
+// Where a radar's pulses put it, against its pin or else its estimate, and by which. Null where they give no place.
 export function describePulsePlace(radar) {
   const pulse = radar.pulse
   if (!pulse) return null
   return {
     text: `${formatKm(pulse.distance_km)} from ${radar.pin ? 'your pin' : pulse.used ? 'the estimate by its beam' : 'the estimate'}, good to ${formatKm(pulse.error_km)}`,
     checkPin: pulse.check_pin,
+    source: pulse.by === 'shared' ? 'shared pulses' : 'pulse timing',
+    title: pulse.by === 'shared'
+      ? 'Where aircraft that answer the same pulse put this radar'
+      : 'Where the timing of its pulses puts this radar, without using its beam',
+    alike: pulse.alike ?? null,
   }
 }
 

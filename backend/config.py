@@ -276,10 +276,10 @@ RADAR_DIAGNOSTICS: bool = _bool("RADAR_DIAGNOSTICS", False)
 # Left empty, the socket goes beside the worker's own (below).
 LOCALISE_OBSERVATION_SOCKET = os.getenv("LOCALISE_OBSERVATION_SOCKET", "").strip()
 
-# Work out where radars are from their pulses, and record it. Nothing uses the places yet.
+# Work out where radars are from their pulses, and record it. Which places are used: radar/tracks.py, take_pulse_place.
 RECORD_RADAR_PLACES: bool = _bool("RECORD_RADAR_PLACES", True)
 
-# The same from aircraft that answer one pulse, which needs no repeating sequence. On trial: recorded, not used.
+# The same from aircraft that answer one pulse, which needs no repeating sequence. On trial.
 RECORD_PAIR_PLACES: bool = _bool("RECORD_PAIR_PLACES", False)
 
 # Queue-depth thresholds for CPU-pressure-triggered snapshot degradation.

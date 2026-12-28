@@ -1964,7 +1964,7 @@ def test_a_radar_on_another_code_leaves_the_place_of_its_old_pulses():
     tracks.use_pulse_places({1: by_pulses(at[0] + 0.004, at[1], 0.05)}, True)
     assert old.pulse_site is not None
     assert len(follow(tracks)) == 1
-    assert old.pulse is None and old.pulse_site is None and tracks.radar_lists()[39][0]["source"] == "fits"
+    assert old.pulse is None and old.pulse_site is None and old.pulse_by is None and tracks.radar_lists()[39][0]["source"] == "fits"
 
 
 def pulse_timed(db, *, pinned=False, km=0.54, error_km=0.12):  # noqa: F811
@@ -2046,3 +2046,177 @@ def test_the_switch_for_pulse_places_is_saved_and_works_at_once(db, monkeypatch)
         assert api.set_pulse_places_mode(api.PulsePlacesPayload(enabled=enabled)) == {"enabled": enabled}
         assert api.get_pulse_places_mode() == {"enabled": enabled}
         assert asyncio.run(api.get_tracks())["tracks"][0]["place"]["source"] == source
+
+
+def by_shared(lat, lon, error_km=0.12, **changes):
+    return {"lat": lat, "lon": lon, "error_km": error_km, "blocks": 5, "pairs": 9000, "ts": 1000, "alike": None,
+            "day_before": None, **changes}
+
+
+def test_shared_pulses_place_a_radar_that_has_no_sequence(db):  # noqa: F811
+    import json
+
+    tracks, track, answers = pulse_timed(db)
+    shared = {track.id: by_shared(answers[track.id]["lat"] + 0.3 / 111.2, answers[track.id]["lon"])}
+    assert tracks.use_pulse_places({}, shared=shared) == []         # off: shown only
+    row = tracks.overview()[0]["pulse"]
+    assert (row["by"], row["used"]) == ("shared", None) and "day_before" not in row
+    [change] = tracks.use_pulse_places({}, True, shared=shared)
+    assert change["by"] == "shared" and change["km"] == pytest.approx(0.84, abs=0.01)
+    row = tracks.overview()[0]
+    assert row["place"]["source"] == tracks.radar_lists()[14][0]["source"] == "pulses"
+    json.dumps(row)
+    [change] = tracks.use_pulse_places(answers, shared=shared)      # a sequence comes first
+    assert change["by"] == "sequence" and tracks.overview()[0]["pulse"]["by"] == "sequence"
+    [change] = tracks.use_pulse_places({}, shared=shared)           # and when it goes, those take over
+    assert change["by"] == "shared" and track.pulse_site == (shared[track.id]["lat"], shared[track.id]["lon"])
+    [change] = tracks.set_pulses_in_use(False)
+    assert change["by"] is None and tracks.overview()[0]["place"]["source"] == "fits"
+
+
+def test_a_change_from_one_kind_to_the_other_needs_a_good_place_but_no_small_move(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    tracks.use_pulse_places(answers, True)
+    at, lat, lon = track.pulse_site, answers[track.id]["lat"], answers[track.id]["lon"]
+    assert tracks.use_pulse_places({}, shared={track.id: by_shared(lat + 0.05 / 111.2, lon)}) == []
+    assert (track.pulse_site, track.pulse_by) == (at, "shared")
+    assert tracks.use_pulse_places({}, shared={track.id: by_shared(lat, lon, 0.45)}) == []      # held
+    tracks.use_pulse_places(answers, shared={track.id: by_shared(lat, lon, 0.45)})
+    assert track.pulse_by == "sequence"
+    tracks.use_pulse_places({}, shared={track.id: by_shared(lat, lon, 0.45)})
+    assert track.pulse_site is None                                 # not good enough to be taken anew
+
+
+@pytest.mark.parametrize("km, taken", [(14, True), (16, False)])
+def test_shared_pulses_far_from_the_fits_are_not_used(db, km, taken):  # noqa: F811
+    tracks, track, _ = pulse_timed(db)
+    lat, lon = track.place
+    tracks.use_pulse_places({}, True, shared={track.id: by_shared(lat + km / 111.2, lon)})
+    assert (track.pulse_site is not None) is taken and (tracks.overview()[0]["pulse"] is not None) is taken
+
+
+def test_shared_pulses_do_not_lead_a_radar_away_step_by_step(db):  # noqa: F811
+    tracks, track, _ = pulse_timed(db)
+    lat, lon = track.place
+    for km in range(4, 40, 4):                                      # each step from where it was taken to stand
+        tracks.use_pulse_places({}, True, shared={track.id: by_shared(lat + km / 111.2, lon)})
+        assert (track.pulse_site is not None) is (km <= 15)
+
+
+@pytest.mark.parametrize("apart_km, off_km, pinned_km, taken", [
+    (100, 4, None, True), (100, 6, None, False), (50, 0.5, None, False), (100, 100, None, False),
+    (50, 0.5, 100, True), (100, 0.5, 50, False)])
+def test_with_a_look_alike_the_fits_must_bear_it_out(db, apart_km, off_km, pinned_km, taken):  # noqa: F811
+    tracks, track, _ = pulse_timed(db)
+    lat, lon = track.place
+    for n in range(4):
+        twin = tracks.add(14, fit(WEST, 2000.0 + n, north_km=apart_km + (-1) ** n))
+    tracks.save(db.save_radar_tracks)
+    assert twin is not track
+    if pinned_km:
+        tracks.set_pin(twin.id, Pin(lat + pinned_km / 111.2, lon))
+    tracks.use_pulse_places({}, True, shared={track.id: by_shared(lat + off_km / 111.2, lon, alike=twin.id)})
+    assert (track.pulse_site is not None) is taken
+
+
+def test_a_look_alike_no_longer_listed_leaves_the_fits(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    place = answers[track.id]
+    tracks.use_pulse_places({}, True, shared={track.id: by_shared(place["lat"], place["lon"], alike=99)})
+    assert track.pulse_site is None
+
+
+@pytest.mark.parametrize("before_km, check", [(None, False), (0.1, False), (0.6, True)])
+def test_shared_pulses_doubt_a_pin_only_a_day_long(db, before_km, check):  # noqa: F811
+    tracks, track = _saved_radar(db)
+    tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
+    before = before_km and {"lat": WEST[1] + before_km / 111.2, "lon": WEST[2], "error_km": 0.2}
+    tracks.use_pulse_places({}, shared={track.id: by_shared(WEST[1] + 0.58 / 111.2, WEST[2], 0.2, day_before=before)})
+    row = tracks.overview()[0]
+    assert row["pulse"]["check_pin"] is check and row["place"]["source"] == "pin" and row["pulse"]["used"] is None
+
+
+def test_shared_places_are_read_only_while_they_are_recorded(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track, answers = pulse_timed(db)
+    place = answers[track.id]
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.0)
+    monkeypatch.setattr(db, "radar_pulse_places", lambda rx: {})
+    monkeypatch.setattr(db, "radar_pair_places", lambda rx: {track.id: by_shared(place["lat"], place["lon"])})
+    for recorded in (False, True, False):
+        monkeypatch.setattr(main.config, "RECORD_PAIR_PLACES", recorded)
+        monkeypatch.setattr(main, "_pulse_places_read", None)
+        main._refresh_pulse_places()
+        assert (track.pulse_site is not None) is recorded
+
+
+def with_look_alike(db, apart_km=100):  # noqa: F811
+    """A radar placed by the pulses it shares, and one that turns alike apart_km from it."""
+    tracks, track, _ = pulse_timed(db)
+    for n in range(4):
+        twin = tracks.add(14, fit(WEST, 2000.0 + n, north_km=apart_km + (-1) ** n))
+    tracks.save(db.save_radar_tracks)
+    lat, lon = track.place
+    return tracks, track, twin, {track.id: by_shared(lat + 0.5 / 111.2, lon, alike=twin.id)}
+
+
+def test_a_look_alike_is_where_its_pulses_put_it_too(db):  # noqa: F811
+    tracks, track, twin, shared = with_look_alike(db, 65)
+    tracks.use_pulse_places({}, True, shared=shared)
+    assert track.pulse_site is not None
+    far, near = ({twin.id: by_pulses(track.place[0] + km / 111.2, track.place[1])} for km in (66, 55))
+    tracks.use_pulse_places(far, shared=shared)
+    assert track.pulse_site is not None and twin.pulse_site is not None
+    tracks.use_pulse_places(near, shared=shared)                    # it moves in the round that looks at it
+    assert track.pulse_site is None and twin.pulse_site is not None
+    tracks.use_pulse_places(near, shared=shared)
+    assert track.pulse_site is None
+
+
+def test_a_pin_on_the_look_alike_counts_at_once(db):  # noqa: F811
+    tracks, track, twin, shared = with_look_alike(db, 50)
+    lat, lon = track.place
+    tracks.use_pulse_places({}, True, shared=shared)
+    assert track.pulse_site is None
+    tracks.set_pin(twin.id, Pin(lat + 100 / 111.2, lon))
+    assert track.pulse_site is not None
+    tracks.set_pin(twin.id, None)
+    assert track.pulse_site is None and tracks.overview()[0]["pulse"] is None
+
+
+def test_shared_pulses_of_the_code_it_had_before_are_not_its_own():
+    tracks, old, _ = changed()
+    old.recent = [f._replace(lat=f.lat + (-1) ** n * 0.006) for n, f in enumerate(old.recent)]
+    at = old.place
+    said = {1: by_shared(at[0] + 0.004, at[1], 0.05, code=old.iid)}
+    tracks.use_pulse_places({}, True, shared=said)
+    assert old.pulse_by == "shared"
+    assert len(follow(tracks)) == 1
+    assert old.shared is None and old.pulse_site is None
+    tracks.use_pulse_places({}, shared=said)                        # as saved, the change of code not yet
+    assert old.shared is None and old.pulse_site is None
+
+
+def test_places_read_while_the_receiver_is_moved_are_not_used(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track, answers = pulse_timed(db)
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main, "_pulse_places_read", None)
+    monkeypatch.setattr(main.config, "RECORD_PAIR_PLACES", False)
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.0)
+
+    def moved_meanwhile(receiver):
+        main.config.RECEIVER_LON = 0.5
+        return answers if receiver == (51.0, 0.0) else {}
+    monkeypatch.setattr(db, "radar_pulse_places", moved_meanwhile)
+    main._refresh_pulse_places()
+    assert track.pulse is None and main._pulse_places_read is None
+    main._refresh_pulse_places()
+    assert main._pulse_places_read[1] == (51.0, 0.5) and track.pulse is None

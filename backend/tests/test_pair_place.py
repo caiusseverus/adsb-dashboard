@@ -147,6 +147,16 @@ def test_blocks_that_disagree_are_refused(two):
     assert places([two[0], {**two[1], "lat": lat, "lon": lon}])[0][1]["refused"] == "unsure"
 
 
+def test_blocks_that_scatter_make_it_less_sure_though_its_halves_agree(two):
+    def shifted(north_km):
+        lat, lon = moved((two[0]["lat"], two[0]["lon"]), 0, north_km)
+        return {**two[0], "lat": lat, "lon": lon}
+    steady = places([shifted(0)] * 4)[0][1]
+    scattered = places([shifted(km) for km in (0.6, -0.6, 0.6, -0.6)])[0][1]
+    assert steady["error_km"] < 0.25
+    assert scattered["error_km"] == pytest.approx(0.6 / math.sqrt(3), rel=0.05)
+
+
 def test_a_radar_that_moved_has_no_place(two):
     lat, lon = moved((two[1]["lat"], two[1]["lon"]), 0.9, 0)
     before = [{**two[0], "ts": n} for n in range(30)]
@@ -183,10 +193,10 @@ def test_a_block_ends_when_the_radar_is_listed_elsewhere(rows):
     blocks = PairBlocks(RX, lambda: {CODE: place})
     first, last = np.array_split(rows[: len(rows) // 3], 2)
     collect(first, blocks=blocks)
-    place[0] = radar(moved(SITE, 0.2, 0))    # near enough
+    place[0] = radar(moved(SITE, 2.5, 0))    # near enough: its place was taken from its pulses
     collect(last[: len(last) // 2], blocks=blocks)
     assert not solved(blocks, finish=False)
-    place[0] = radar(moved(SITE, 0.5, 0))
+    place[0] = radar(moved(SITE, 3.5, 0))
     collect(last[len(last) // 2:], blocks=blocks)
     assert len(solved(blocks, finish=False)) == 1
 
@@ -229,11 +239,49 @@ def db(monkeypatch, tmp_path):
     return db
 
 
-def test_saved_blocks_give_the_same_place(db, two):
+def test_saved_blocks_give_the_same_place(monkeypatch, db, two):
+    monkeypatch.setattr(pair_place, "RADARS", 1)
     assert db.radar_pair_places(RX) == {}
     db.save_radar_pair_blocks([*two, *without(two, rx_lat=50.0), *without(two, code=6), *without(two, radar_id=2)])
+    answer = db.radar_pair_places(RX)[1]
+    assert answer.pop("day_before") is None and answer == pytest.approx(places(two)[0][1])
+
+
+def test_too_few_radars_to_tell_the_receiver_give_no_places(db, two):
+    assert "lat" in places(two)[0][1]
+    db.save_radar_pair_blocks(two)
+    assert db.radar_pair_places(RX) == {}
+
+
+def test_what_the_blocks_of_a_day_ago_said_comes_with_the_place(monkeypatch, db, two):
+    monkeypatch.setattr(pair_place, "RADARS", 1)
+    now = two[-1]["ts"]
+    db.save_radar_pair_blocks([*({**b, "ts": now - 90000 + n} for n, b in enumerate(two)), {**two[-1], "ts": now}])
+    before = db.radar_pair_places(RX)[1]["day_before"]
+    assert before == {k: pytest.approx(places(two)[0][1][k]) for k in ("lat", "lon", "error_km")}
+
+
+def test_a_radar_silent_for_two_days_has_been_read_once(monkeypatch, db, two):
+    monkeypatch.setattr(pair_place, "RADARS", 1)
+    with db._connect() as conn:
+        listed(conn, 2, CODE)
+    now = two[-1]["ts"]
+    db.save_radar_pair_blocks([*({**b, "ts": now - 200000 + n} for n, b in enumerate(two)),
+                               *({**b, "radar_id": 2, "ts": now + n} for n, b in enumerate(two))])
     answers = db.radar_pair_places(RX)
-    assert answers == {1: pytest.approx(places(two)[0][1])}
+    assert "lat" in answers[1] and answers[1]["day_before"] is None
+
+
+def test_a_day_ago_counts_only_if_the_receiver_was_told_then(monkeypatch, db, two):
+    monkeypatch.setattr(pair_place, "RADARS", 2)
+    with db._connect() as conn:
+        listed(conn, 2, CODE)
+    now = two[-1]["ts"]
+    old = [{**b, "ts": now - 90000 + n} for n, b in enumerate(two)]
+    db.save_radar_pair_blocks([*old, *({**b, "radar_id": i, "ts": now + n} for i in (1, 2) for n, b in enumerate(two))])
+    assert db.radar_pair_places(RX)[1]["day_before"] is None
+    db.save_radar_pair_blocks([{**b, "radar_id": 2} for b in old])
+    assert db.radar_pair_places(RX)[1]["day_before"] is not None
 
 
 def test_the_newest_blocks_are_kept(monkeypatch, db, two):

@@ -228,6 +228,11 @@ test('where its pulses put a radar is told against its pin, else its estimate', 
   assert.match(describePulsePlace({ pulse }).text, /^540 m from the estimate, good to 110 m$/)
   assert.match(describePulsePlace({ pulse, pin: {} }).text, /from your pin/)
   assert.equal(describePulsePlace({ pulse: { ...pulse, check_pin: true }, pin: {} }).checkPin, true)
+  assert.match(describePulsePlace({ pulse }).title, /timing of its pulses/)
+  const shared = describePulsePlace({ pulse: { ...pulse, by: 'shared', alike: 7 } })
+  assert.match(shared.title, /answer the same pulse/)
+  assert.equal(shared.alike, 7)
+  assert.deepEqual([shared.source, describePulsePlace({ pulse }).source], ['shared pulses', 'pulse timing'])
 })
 
 test('timing worked out from where the pulses put a radar does not differ from its place', () => {

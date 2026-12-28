@@ -59,6 +59,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
   const period = radarPeriod(radar).seconds
   const doubted = pinDoubted(radar.pin)
   const byPulses = describePulsePlace(radar)
+  const twin = byPulses?.alike && radars.find(other => other.id === byPulses.alike)
   const pulses = useEachMinute(open ? `/api/radar/tracks/${radar.id}/pulses` : null)
   // The estimate takes the commonest wait for every wait, which a radar with two of them does not have.
   const perSecond = pulseRate(pulses.data) ?? (radar.fingerprint?.spacing_ms ? Math.round(1000 / radar.fingerprint.spacing_ms) : null)
@@ -81,7 +82,7 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         <dd>
           <a href={`https://www.google.com/maps?q=${place.lat},${place.lon}&t=k`} target="_blank" rel="noopener noreferrer">
             {place.lat.toFixed(4)}, {place.lon.toFixed(4)} ↗
-          </a> {radar.pin ? 'your pin' : radar.pulse?.used ? 'from pulse timing' : 'estimated'}
+          </a> {radar.pin ? 'your pin' : radar.pulse?.used ? `from ${byPulses.source}` : 'estimated'}
         </dd>
         {from && <><dt>From receiver</dt><dd>{from.short} ({Math.round(from.deg) % 360}°)</dd></>}
         <dt>Rotation</dt>
@@ -97,8 +98,9 @@ export default function RadarPanel({ row, open, receiver, radars, current, now, 
         {byPulses && <><dt>Pulse timing</dt>
           <dd>
             <a href={`https://www.google.com/maps?q=${radar.pulse.lat},${radar.pulse.lon}&t=k`} target="_blank" rel="noopener noreferrer"
-              title="Where the timing of its pulses puts this radar, without using its beam">{byPulses.text} ↗</a>
+              title={byPulses.title}>{byPulses.text} ↗</a>
             {byPulses.checkPin && <span style={{ color: TONES.warn }}> Check the pin: the pulses come from elsewhere.</span>}
+            {twin && ` Its pulses alone could be those of radar ${radarLabel(twin)}, which turns alike.`}
           </dd></>}
         <dt>Uncertainty</dt>
         <dd>{radar.spread_km == null ? 'Not known yet' : `Half of recent estimates fall within ${formatKm(radar.spread_km)}`}</dd>

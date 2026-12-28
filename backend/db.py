@@ -4661,8 +4661,20 @@ class StatsDB:
             pair_place_record.save(conn, rows)
 
     def radar_pair_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
-        """Where the pulses it shares put each radar, or why nowhere (pair_place.places)."""
-        return pair_place.places(pair_place_record.load(self._connect(), receiver))[0]
+        """Where the pulses it shares put each radar, or why nowhere (pair_place.places), with ``day_before``: what its
+        blocks at least a day older than its newest said, if they gave a place. None at all while too few radars tell where the receiver is:
+        one entered wrongly would move them all."""
+        blocks = pair_place_record.load(self._connect(), receiver)
+        answers, off = pair_place.places(blocks)
+        if not off["radars"]:
+            return {}
+        before, off = pair_place.places([b for b in blocks if b["ts"] <= blocks[-1]["ts"] - 86400])
+        for radar_id, answer in answers.items():
+            then = before.get(radar_id, {})
+            if "lat" in answer:
+                a_day = off["radars"] and "lat" in then and answer["ts"] - then["ts"] >= 86400
+                answer["day_before"] = {k: then[k] for k in ("lat", "lon", "error_km")} if a_day else None
+        return answers
 
     def save_wind(self, ts: int, cells: list[tuple], model) -> None:
         with self._connect() as conn:

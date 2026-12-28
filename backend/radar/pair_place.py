@@ -1,4 +1,4 @@
-"""Where a radar is, from aircraft that answer the same pulse. For the record only: nothing uses these places.
+"""Where a radar is, from aircraft that answer the same pulse. Which of these places are used: tracks.py, bears_out.
 
 pulse_place.py needs a radar that repeats a sequence of pulses. Here none is needed: two aircraft in the beam at once
 answer one pulse, and what is left between their replies, once the ways there and back are taken out, tells how far
@@ -40,7 +40,8 @@ SAME_US, SAME_DEG = 0.4, 6.0            # as near as this, and in one direction,
 # Blocks
 BLOCK_US, BLOCK_MOST_US = 1800e6, 5400e6  # longer than the first only while pairs are few
 PAIRS_FULL, PAIRS_LEAST, PAIRS_KEPT = 4000, 1000, 10000  # more than the last tell nothing new
-LISTED_KM = 0.3                         # listed further off than this since: another block
+LISTED_KM = 3.0                         # listed further off than this since: another block. Less, as when its place is
+                                        # taken from here, and the block goes on from where it began
 WAITING = 20                            # blocks to be saved; the oldest goes
 WAITING_WINDOWS = 2                     # not yet picked from; then the oldest goes
 _COLUMNS = 6                            # of a reply: received µs, aircraft, lat, lon, height, code or pulse
@@ -366,7 +367,7 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         error = _error_km(own, equations, off)
         near = sum(b["near"] for b in own)
         answer = {"blocks": len(own), "pairs": sum(b["pairs"] for b in own),
-                  "alike": own[-1]["alike"]}
+                  "alike": own[-1]["alike"], "code": own[-1]["code"]}
         turns = [b["turn_off"] for b in own if b["turn_off"] is not None]
         newest = _answer(sum(e[0] for e in equations[-NEWEST:]), off)
         refused = (
@@ -427,7 +428,9 @@ def _receiver_off(radars: list[list[np.ndarray]]) -> np.ndarray:
 
 
 def _error_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) -> float:
-    """Half of how far apart the halves put the radar, by aircraft and by time, and what stays however well they agree."""
+    """Half of how far apart the halves put the radar, by aircraft and by time, and what stays however well they agree.
+    Not less than its blocks scatter: two halves can agree by chance. On 28 Dec 2026 they said 0.20 km of a radar that
+    was 0.89 km off, whose four blocks lay up to 1.8 km apart."""
     def apart_km(a, b):
         return float(np.hypot(*(_answer(a, off) - _answer(b, off))[:2]))
     by_aircraft = by_time = apart_km(sum(e[1] for e in equations), sum(e[2] for e in equations))
@@ -435,7 +438,19 @@ def _error_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) 
         kept = np.cumsum([b["kept"] for b in blocks])
         cut = min(len(blocks) - 1, int(np.searchsorted(kept, kept[-1] / 2)) + 1)
         by_time = apart_km(sum(e[0] for e in equations[:cut]), sum(e[0] for e in equations[cut:]))
-    return math.sqrt(FLOOR_KM ** 2 + (by_aircraft / 2) ** 2 + (by_time / 2) ** 2)
+    return max(math.sqrt(FLOOR_KM ** 2 + (by_aircraft / 2) ** 2 + (by_time / 2) ** 2), _scatter_km(blocks, equations, off))
+
+
+def _scatter_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) -> float:
+    """How well the mean of the places the blocks give, each alone, is known by how they scatter; 0 for one block."""
+    if len(blocks) < 2:
+        return 0.0
+    share = np.array([b["pairs"] for b in blocks], float)
+    share /= share.sum()
+    each = np.array([_answer(e[0], off)[:2] for e in equations])
+    squares = share @ ((each - share @ each) ** 2).sum(axis=1)
+    alike = share @ share                    # one over how many blocks there would be, were all alike
+    return float(math.sqrt(squares * alike / (1 - alike)))
 
 
 def _left_km(block: dict, equations: np.ndarray, off: np.ndarray) -> float:

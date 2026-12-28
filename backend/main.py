@@ -2080,20 +2080,27 @@ _pulse_places_read: tuple[float, tuple | None] | None = None  # when (monotonic)
 def _refresh_pulse_places() -> None:
     """Take where the radars' pulses put them, every ten minutes and when the receiver location changes."""
     global _pulse_places_read
-    placed = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
-    receiver = (config.RECEIVER_LAT, config.RECEIVER_LON) if placed else None
+
+    def entered() -> tuple[float, float] | None:
+        placed = config.RECEIVER_LAT is not None and config.RECEIVER_LON is not None
+        return (config.RECEIVER_LAT, config.RECEIVER_LON) if placed else None
+    receiver = entered()
     now = time.monotonic()
     read, before = _pulse_places_read or (-math.inf, receiver)
     if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
         return
     places = stats_db.radar_pulse_places(receiver) if receiver else {}
+    shared = stats_db.radar_pair_places(receiver) if receiver and config.RECORD_PAIR_PLACES else {}
     with radar_api.pulse_places_lock:  # Settings must not turn the switch between reading and using it
+        in_use = stats_db.get_pulse_places_enabled()
+        if entered() != receiver:
+            return                       # moved meanwhile: these are for the old position; the next round reads anew
         changes = radar_tracks.use_pulse_places(
-            places, stats_db.get_pulse_places_enabled(), receiver_moved=receiver != before)
+            places, in_use, receiver_moved=receiver != before, shared=shared)
     _pulse_places_read = now, receiver
     for c in changes:
         log.info("Radar: radar %s code %s is placed by its %s now, %.2f km from before",
-                 c["radar"], c["iid"], "pulses" if c["to"] else "fits", c["km"])
+                 c["radar"], c["iid"], {"sequence": "pulses", "shared": "shared pulses"}.get(c["by"], "fits"), c["km"])
 
 
 async def _load_radars() -> None:
