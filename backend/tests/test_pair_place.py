@@ -98,6 +98,38 @@ def test_the_wrong_one_of_two_alike_is_marked(rows):
     assert {b["alike"] for b in solved(collect(rows, here, unlike)) if b["radar_id"] == 1} == {None}
 
 
+def test_one_aircraft_heard_twice_tells_nothing(rows):
+    alone = rows[rows[:, 1] == rows[0, 1]]
+    copies = np.repeat(alone, 30, axis=0)
+    copies[:, 0] += np.tile(np.arange(30) * 0.05, len(alone))
+    blocks = collect(copies, radar())
+    assert blocks._open[1].visits and not blocks._open[1].pairs
+
+
+def test_few_directions_give_no_place(rows, two):
+    far = (np.abs(rows[:, 3] - SITE[1]) < 0.05) & (np.abs(rows[:, 2] - SITE[0]) > 0.5)
+    (block,) = solved(collect(rows[far], radar(moved(SITE, 0, 5))))   # all north or south of it, none near
+    assert places([{**block, "pairs": 5000, "aircraft": 50}])[0][1]["refused"] == "weak"
+    flat = np.zeros_like(two[0]["equations"])
+    bad = [{**two[0], "radar_id": n, "equations": flat} for n in range(3)]
+    assert {a["refused"] for a in places(bad)[0].values()} == {"weak"}
+    assert places(without(two, aircraft=19))[0][1]["refused"] == "weak"
+
+
+def test_the_mark_goes_with_the_radar_it_names(two):
+    assert places([{**two[0], "alike": 8}, two[1]])[0][1]["alike"] is None
+
+
+def test_blocks_solved_while_others_are_saved_are_not_lost(two):
+    blocks = PairBlocks(RX, dict)
+    blocks._solved.extend({"n": n} for n in range(blocks._solved.maxlen))
+
+    def save(rows):
+        blocks._solved.append({"n": "new"})
+    blocks.take(save)
+    assert list(blocks._solved) == [{"n": "new"}]
+
+
 def without(two, **changes):
     return [{**b, **changes} for b in two]
 

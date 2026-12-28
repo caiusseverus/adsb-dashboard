@@ -55,6 +55,7 @@ ROUNDS, WEIGH, NEAR_KM, LOST_KM, LEAST_LEFT_KM = 6, 12, 0.005, 40.0, 0.005
 PAIRS, ERROR_KM, FLOOR_KM, FAR_KM = 4000, 0.5, 0.20, 15.0
 LEFT_KM, SHARE = 0.05, 0.8              # what pairs may leave over; and of the pairs on the code, how many are in the beam
 ALIKE = 0.005                           # turns this near each other, as a share, cannot be told apart
+AIRCRAFT, WEAK_KM, WEAK_HALF_KM = 20, 0.15, 0.40  # how well the direction told least is told, by all and by each half
 RADARS = 3                              # it takes to find the receiver
 NEWEST, NEWEST_OFF = 4, 2.0             # blocks, and stated errors they may be off all together, or the radar moved
 
@@ -127,7 +128,10 @@ class _Block:
         window, us, icao, sent, bearing = window[mine], us[mine], icao[mine], sent[mine], bearing[mine]
         self._meet(us, icao, bearing)
         pulse = np.cumsum(np.append(0, np.diff(sent) > ONE_PULSE_US))
-        shared = np.bincount(pulse)[pulse] > 1
+        lowest, highest = np.full(pulse[-1] + 1, np.inf), np.zeros(pulse[-1] + 1)
+        np.minimum.at(lowest, pulse, icao)
+        np.maximum.at(highest, pulse, icao)
+        shared = (lowest < highest)[pulse]   # by two aircraft: one heard twice tells nothing
         pulse = np.unique(pulse[shared], return_inverse=True)[1]
         if not len(pulse):
             return
@@ -258,7 +262,8 @@ class PairBlocks:
         rows = list(self._solved)
         if rows:
             save(rows)
-            for _ in range(min(len(rows), len(self._solved))):
+            saved = {id(row) for row in rows}
+            while self._solved and id(self._solved[0]) in saved:  # some may have gone, and others come, since
                 self._solved.popleft()
 
 
@@ -340,12 +345,13 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         centre = middle["lat"], middle["lon"]
         around[radar_id] = centre, [_around(centre, b) for b in own]
     enough = {i for i, own in radars.items() if sum(b["pairs"] for b in own) >= PAIRS}
+    strong = {i for i in enough if _tells(radars[i], around[i][1])}
 
     # The first look is with all, for while the receiver is thought elsewhere the good ones seem unsure too.
-    off = _receiver_off([around[i][1] for i in enough]) if len(enough) >= RADARS else np.zeros(2)
+    off = _receiver_off([around[i][1] for i in strong]) if len(strong) >= RADARS else np.zeros(2)
     told = 0
     for _ in range(6):
-        tell = [e for i in enough if _error_km(radars[i], e := around[i][1], off) <= ERROR_KM]
+        tell = [e for i in strong if _error_km(radars[i], e := around[i][1], off) <= ERROR_KM]
         told = len(tell)
         new = _receiver_off(tell) if told >= RADARS else np.zeros(2)
         still = np.hypot(*(new - off)) < 0.002
@@ -360,11 +366,12 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
         error = _error_km(own, equations, off)
         near = sum(b["near"] for b in own)
         answer = {"blocks": len(own), "pairs": sum(b["pairs"] for b in own),
-                  "alike": next((b["alike"] for b in reversed(own) if b["alike"]), None)}
+                  "alike": own[-1]["alike"]}
         turns = [b["turn_off"] for b in own if b["turn_off"] is not None]
         newest = _answer(sum(e[0] for e in equations[-NEWEST:]), off)
         refused = (
             "too_little" if radar_id not in enough
+            else "weak" if radar_id not in strong
             else "unsure" if error > ERROR_KM
             else "far" if np.median([b["from_listed_km"] for b in own]) > FAR_KM
             else "loose" if np.median([_left_km(b, e, off) for b, e in zip(own, equations)]) > LEFT_KM
@@ -391,6 +398,19 @@ def _answer(equations: np.ndarray, off: np.ndarray) -> np.ndarray:
     """The radar's unknowns, with the receiver off by so much."""
     right = -equations[FREE, -1] - equations[np.ix_(FREE, SHARED)] @ off
     return np.linalg.lstsq(equations[np.ix_(FREE, FREE)], right, rcond=1e-12)[0]
+
+
+def _tells(blocks: list[dict], equations: list[np.ndarray]) -> bool:
+    """Whether its aircraft were enough and spread enough. If not the place may slide along a line, and halves that tell
+    nothing seem to agree."""
+    def weak_km(part):
+        whole = sum(e[part] for e in equations)
+        place = [EAST, NORTH]
+        by_height = whole[place, HEIGHT]
+        told = whole[np.ix_(place, place)] - np.outer(by_height, by_height) / max(whole[HEIGHT, HEIGHT], 1e-9)
+        return 1 / math.sqrt(max(np.linalg.eigvalsh(told)[0], 1e-20))
+    return (max(b["aircraft"] for b in blocks) >= AIRCRAFT and weak_km(0) <= WEAK_KM
+            and max(weak_km(1), weak_km(2)) <= WEAK_HALF_KM)
 
 
 def _receiver_off(radars: list[list[np.ndarray]]) -> np.ndarray:
