@@ -319,6 +319,7 @@ function BackupSection() {
       {!saved || loadError ? <NotLoaded what="the backup settings" error={loadError} retry={load} /> : <>
         <p className={styles.hint}>
           Backs up every night at midnight, server time. Leave the folder blank to turn off. 0 backups to keep means all.
+          The copy is made slowly to spare the network: about two minutes for each GB.
         </p>
         <form className={styles.form} onSubmit={save}>
           <label className={styles.field}>Backup folder on the server

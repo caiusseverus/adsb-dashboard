@@ -3,12 +3,15 @@ import asyncio
 import json
 import smtplib
 import sqlite3
+import threading
+import time
 
 import pytest
 from fastapi import HTTPException
 
 import cast_api
 import config
+import db
 import notifications
 import notify_settings
 from db import BackupError, StatsDB
@@ -111,3 +114,36 @@ def test_a_failed_backup_is_kept_on_view_until_one_works(storage, tmp_path, monk
     assert storage.query_backup_status()["last_error"] is None
     with sqlite3.connect(good) as copy:
         assert copy.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_a_backup_keeps_to_its_speed_and_finishes_while_the_database_is_written(storage, tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "_BACKUP_BYTES_PER_S", 4_000_000)
+    monkeypatch.setattr(db, "_BACKUP_STEP_BYTES", 200_000)
+    storage.set_backup_config(str(tmp_path / "backups"), 3)
+    with sqlite3.connect(config.DB_PATH) as conn:
+        conn.execute("CREATE TABLE filler (n INTEGER, data BLOB)")
+        conn.executemany("INSERT INTO filler VALUES (?, randomblob(100000))", [(n,) for n in range(40)])
+    stop, written = threading.Event(), []
+
+    def write():
+        conn = sqlite3.connect(config.DB_PATH, timeout=10)
+        while not stop.wait(0.02):
+            with conn:
+                conn.execute("INSERT INTO filler VALUES (-1, NULL)")
+            written.append(1)
+        conn.close()
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    began = time.monotonic()
+    try:
+        copy = storage.run_backup()
+    finally:
+        took = time.monotonic() - began
+        stop.set()
+        writer.join()
+    assert took >= 0.8 * 4_000_000 / 4_000_000
+    assert len(written) > 10
+    with sqlite3.connect(copy) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT COUNT(*) FROM filler WHERE n >= 0").fetchone()[0] == 40

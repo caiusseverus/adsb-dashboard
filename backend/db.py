@@ -42,6 +42,10 @@ log = logging.getLogger(__name__)
 _LOCK_WAIT_S = 60
 _LOCK_RETRY_ATTEMPTS = 2
 _LOCK_RETRY_BASE_DELAY_S = 0.05
+# A backup is kept to this speed. At full speed the nightly one filled the Pi's Wi-Fi for minutes, and
+# twice in December 2026 the Wi-Fi stopped passing traffic until the Pi was restarted.
+_BACKUP_BYTES_PER_S = 8_000_000
+_BACKUP_STEP_BYTES = 2_000_000
 _HEATMAP_HOUR_S = 3600
 _HEATMAP_CACHE_HOURS = 24
 COVERAGE_RETENTION_DAYS = 90
@@ -378,6 +382,28 @@ _STORAGE_KINDS = {
 
 def _storage_kind(table: str) -> str:
     return next((kind for kind, starts in _STORAGE_KINDS.items() if table.startswith(starts)), "other")
+
+
+def _paced(path: Path, step_bytes: int):
+    """A progress callback for a backup into `path` that keeps it to _BACKUP_BYTES_PER_S.
+
+    Each step is sent to the disk before the wait. Otherwise the system would gather the steps
+    in memory and send them over the network together, at full speed."""
+    began = time.monotonic()
+
+    def progress(_status: int, remaining: int, _total: int) -> None:
+        nonlocal began
+        with open(path, "rb+") as file:
+            os.fsync(file.fileno())
+        if remaining:
+            began += step_bytes / _BACKUP_BYTES_PER_S
+            wait = began - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            else:
+                began -= wait  # a slow disk is not made up for by a faster stretch later
+
+    return progress
 
 
 class StatsDB:
@@ -3991,7 +4017,7 @@ class StatsDB:
     def backup(self, dest_dir: "Path", retain: int) -> "Path":
         """Hot-backup the database to dest_dir/adsb_backup_YYYY-MM-DD.db.
 
-        Uses SQLite's native backup API — safe while the DB is live.
+        Uses SQLite's native backup API — safe while the DB is live, and slowed to _BACKUP_BYTES_PER_S.
         Written beside its place and then moved, so a failure leaves the last good file alone.
         Returns the path of the written file.
         Prunes all but the newest `retain` backups; 0 keeps every one.
@@ -4005,9 +4031,15 @@ class StatsDB:
             try:
                 src  = sqlite3.connect(str(config.DB_PATH))
                 try:
+                    # One view of the database throughout: without it, every write by the dashboard
+                    # between two steps would start the copy again from the first page.
+                    src.execute("BEGIN")
+                    page_bytes = src.execute("PRAGMA page_size").fetchone()[0]
+                    src.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
                     dest = sqlite3.connect(str(part))
                     try:
-                        src.backup(dest)
+                        pages = max(1, _BACKUP_STEP_BYTES // page_bytes)
+                        src.backup(dest, pages=pages, progress=_paced(part, pages * page_bytes))
                     finally:
                         dest.close()
                 finally:
