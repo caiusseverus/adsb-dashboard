@@ -64,6 +64,7 @@ _PULSE_MOVE_KM = 0.1
 _SHARED_KM = 15.0
 _SHARED_ALIKE_KM = 5.0
 _ALIKE_APART_KM = 60.0
+_ALIKE = 0.005                               # turns this near each other, as a share, as in pair_place.py
 # A DF11 reply's code is the low 7 bits of its parity, which a listener cannot check: a bit error
 # there moves the reply to a code one bit away, still timed by the first code's radar. Every
 # station sampled shows it (about 0.5-1 % of a code's replies per neighbour code, more counting
@@ -710,22 +711,27 @@ class RadarTrack:
                 self.pulse_by = kind
                 return
 
-    def bears_out(self, found: dict, alike: RadarTrack | None) -> bool:
-        """Whether its fits put it where the pulses it shares do. ``alike``: the radar named there, if still listed."""
+    def bears_out(self, found: dict, tracks: list[RadarTrack]) -> bool:
+        """Whether its fits put it where the pulses it shares do, and no other radar of its code can be meant."""
         off = _distance_km(*self.place, found["lat"], found["lon"])
-        if found["alike"] is None:
-            return off <= _SHARED_KM
-        if alike is None:
+        if abs(found.get("turn_s", self.period_s) / self.period_s - 1) > _ALIKE:
+            return False                     # from a radar that stood here before
+        named = found["alike"]
+        alike = [t for t in tracks if t is not self and t.iid == self.iid
+                 and (t.id == named or t.confirmed and abs(t.period_s / self.period_s - 1) <= _ALIKE)]
+        if named is not None and all(t.id != named for t in alike):
             return False                     # it cannot be told how far off that one is
-        listed = [alike.place]
-        if alike.pin:
-            listed = [(alike.pin.lat, alike.pin.lon)]
-        else:
-            if alike.pulse_site:
-                listed.append(alike.pulse_site)
-            if alike.pulse:                  # to be taken in this same round, perhaps
-                listed.append((alike.pulse["lat"], alike.pulse["lon"]))
-        return off <= _SHARED_ALIKE_KM and min(_distance_km(*self.place, *at) for at in listed) > _ALIKE_APART_KM
+        if not alike:
+            return off <= _SHARED_KM
+        return off <= _SHARED_ALIKE_KM and all(
+            _distance_km(*self.place, *at) > _ALIKE_APART_KM for t in alike for at in t.may_stand())
+
+    def may_stand(self) -> list[tuple[float, float]]:
+        """Where it may be taken to stand, now or once its newest pulse place is weighed."""
+        if self.pin:
+            return [(self.pin.lat, self.pin.lon)]
+        found = [(self.pulse["lat"], self.pulse["lon"])] if self.pulse else []
+        return [self.place, *found, *([self.pulse_site] if self.pulse_site else [])]
 
     def _pulse_row(self) -> dict | None:
         """Where its pulses put it, by which ("sequence" or "shared"), and how far that is from its pin, else from its
@@ -739,11 +745,11 @@ class RadarTrack:
         def doubtful(answer: dict) -> bool:
             off = _distance_km(answer["lat"], answer["lon"], lat, lon)
             return off > max(_PULSE_PIN_KM, _PULSE_PIN_ERRORS * answer["error_km"])
-        # One reading by shared pulses can be off: those of a day before must have said so too.
-        before = found.get("day_before") if by == "shared" else found
-        return {**{k: v for k, v in found.items() if k != "day_before"}, "by": by,
+        # One reading by shared pulses can be off: those of a day before, and those since, must each say so alone.
+        readings = [found, found.get("day_before"), found.get("day_since")] if by == "shared" else [found]
+        return {**{k: v for k, v in found.items() if k not in ("day_before", "day_since")}, "by": by,
                 "distance_km": _distance_km(found["lat"], found["lon"], lat, lon),
-                "check_pin": self.pin is not None and before is not None and doubtful(found) and doubtful(before),
+                "check_pin": self.pin is not None and all(r is not None and doubtful(r) for r in readings),
                 "used": list(self.pulse_site) if self.pulse_site and not self.pin else None}
 
     @classmethod
@@ -881,12 +887,13 @@ class RadarTracks:
         with self._lock:
             self.held = True
 
-    def use_centres(self, positions: list[dict], now: float | None = None) -> None:
+    def use_centres(self, positions: list[dict], now: float | None = None) -> list[dict]:
         """Take each radar's place from the stored estimates (``fit_comparison.latest_positions``).
 
         Call after loading and after each save, which works the estimates out. With ``now``, places
         that changed are recorded in the radars' place history. A radar without an estimate, or with
         fewer than _CENTRE_MIN_FITS fits of its newest fit model, keeps the median of its recent fits.
+        The pulse places are weighed anew against them. Returns what changed by that, as ``use_pulse_places``.
         """
         centres = {row["id"]: tuple(row["positions"]["infoWeighted"])
                    for row in positions if row["n"] >= _CENTRE_MIN_FITS}
@@ -899,11 +906,12 @@ class RadarTracks:
                 if now is not None:
                     track.observe_place(now)
                     self._unsaved.add(track)
+            return self._take_pulse_places(None)
 
     def use_pulse_places(self, answers: dict[int, dict], in_use: bool | None = None,
                          receiver_moved: bool = False, shared: dict[int, dict] | None = None) -> list[dict]:
         """Take where each radar's pulses put it (``pulse_place.places``), and where those it shares do
-        (``pair_place.places``). One without a place there has none.
+        (``pair_place.places``; None: as they were). One without a place there has none.
 
         ``in_use`` turns the use of them on or off (None: as it was): then a radar without a pin stands there, on the
         page and for the worker. New fits still join radars by the fits alone. ``receiver_moved``: they are worked out for
@@ -914,7 +922,9 @@ class RadarTracks:
             for track in self._tracks:
                 found = answers.get(track.id)
                 track.pulse = found if found and "lat" in found else None
-                found = (shared or {}).get(track.id)
+                if shared is None:
+                    continue
+                found = shared.get(track.id)
                 # From pulses on the code it had before, while the change of it could not be saved: not its own.
                 track.shared_said = (
                     found if found and "lat" in found and found.get("code", track.iid) == track.iid else None)
@@ -929,13 +939,12 @@ class RadarTracks:
         if in_use is not None:
             self._pulses_in_use = in_use
         changes = []
-        by_id = {track.id: track for track in self._tracks if track.id is not None}
         for track in self._tracks:
             before = track.pulse_site
             if afresh:
                 track.pulse_site = track.pulse_by = None
             said = track.shared_said
-            track.shared = said if said and track.bears_out(said, by_id.get(said["alike"])) else None
+            track.shared = said if said and track.bears_out(said, self._tracks) else None
             track.take_pulse_place(self._pulses_in_use)
             if track.pulse_site != before and track.pin is None:
                 changes.append({"radar": track.id, "iid": track.iid, "from": before, "to": track.pulse_site,

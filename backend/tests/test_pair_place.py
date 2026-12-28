@@ -244,7 +244,7 @@ def test_saved_blocks_give_the_same_place(monkeypatch, db, two):
     assert db.radar_pair_places(RX) == {}
     db.save_radar_pair_blocks([*two, *without(two, rx_lat=50.0), *without(two, code=6), *without(two, radar_id=2)])
     answer = db.radar_pair_places(RX)[1]
-    assert answer.pop("day_before") is None and answer == pytest.approx(places(two)[0][1])
+    assert answer.pop("day_before") is answer.pop("day_since") is None and answer == pytest.approx(places(two)[0][1])
 
 
 def test_too_few_radars_to_tell_the_receiver_give_no_places(db, two):
@@ -293,3 +293,35 @@ def test_the_newest_blocks_are_kept(monkeypatch, db, two):
         pair_place_record.prune(conn)
         left = [tuple(r) for r in conn.execute("SELECT radar_id, ts FROM radar_pair_blocks ORDER BY ts")]
     assert left == [(1, now - 2), (1, now - 1), (1, now)]
+
+
+def test_a_radar_that_may_be_another_does_not_tell_of_the_receiver(monkeypatch, two):
+    monkeypatch.setattr(pair_place, "RADARS", 3)
+    three = [b for i in (1, 2, 3) for b in without(two, radar_id=i)]
+    assert places(three)[1]["radars"] == 3
+    for wrong in {"turn_off": 0.02}, {"near_mine": 0}, {"from_listed_km": 30.0}:
+        answers, off = places([{**b, **wrong} if b["radar_id"] == 3 else b for b in three])
+        assert off["radars"] == 0 and "refused" in answers[3]
+
+
+def test_radars_that_leave_a_direction_open_do_not_tell_where_the_receiver_is(two):
+    def blind(block):
+        equations = block["equations"].copy()
+        equations[:, pair_place.RX_EAST] = equations[:, :, pair_place.RX_EAST] = 0
+        return {**block, "equations": equations}
+    three = [blind(b) for i in (1, 2, 3) for b in without(two, radar_id=i)]
+    assert places(three)[1] == {"east_km": 0.0, "north_km": 0.0, "radars": 0}
+
+
+def test_a_few_blocks_that_weigh_most_do_not_hide_what_the_others_say(two):
+    lat, lon = moved((two[0]["lat"], two[0]["lon"]), 0, 1.0)
+    heavy = {**two[0], "lat": lat, "lon": lon, "equations": two[0]["equations"] * 100}
+    answer = places([heavy, *[two[0]] * 8, heavy])[0][1]
+    assert answer.get("error_km", 9) > 0.5
+
+
+def test_a_block_saved_twice_counts_once(db, two):
+    db.save_radar_pair_blocks(two)
+    db.save_radar_pair_blocks(two[-1:])
+    with db._connect() as conn:
+        assert len(pair_place_record.load(conn, RX)) == len(two)

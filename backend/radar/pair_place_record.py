@@ -1,4 +1,4 @@
-"""The blocks radars are placed by from shared pulses (pair_place.py) in the database. Nothing uses them yet."""
+"""The blocks radars are placed by from shared pulses (pair_place.py) in the database."""
 from __future__ import annotations
 
 import sqlite3
@@ -38,13 +38,17 @@ def prune(conn: sqlite3.Connection) -> None:
 
 def load(conn: sqlite3.Connection, receiver: tuple[float, float]) -> list[dict]:
     """The newest of each radar on the code it has now, oldest first, solved around this receiver position."""
-    out = []
+    out, seen = [], set()
     for *row, blob in conn.execute(
             f"SELECT {','.join(COLUMNS)}, equations FROM radar_pair_blocks WHERE rx_lat = ? AND rx_lon = ? "
             f"AND rowid IN (SELECT rowid FROM ({_NUMBERED}) WHERE n <= ?) "
             "AND code = (SELECT iid FROM radar_tracks WHERE id = radar_id) ORDER BY ts", (*receiver, KEPT)):
         equations = np.zeros((3, 6, 6))
         equations[:, *_UPPER] = np.frombuffer(blob, "<f8").reshape(3, -1)
-        out.append({**dict(zip(COLUMNS, row)),
+        block = dict(zip(COLUMNS, row))
+        if (key := (block["radar_id"], block["ts"], blob)) in seen:
+            continue                         # saved twice, as when the server stops while it saves
+        seen.add(key)
+        out.append({**block,
                     "equations": equations + np.triu(equations, 1).transpose(0, 2, 1)})
     return out

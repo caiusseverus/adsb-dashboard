@@ -2070,7 +2070,7 @@ async def _graceful_shutdown(bg_tasks: list) -> None:
 
 def _refresh_radar_places(now: float | None = None) -> None:
     """Take each radar's place from the estimates the last save worked out."""
-    radar_tracks.use_centres(stats_db.radar_estimated_positions(), now)
+    _log_pulse_changes(radar_tracks.use_centres(stats_db.radar_estimated_positions(), now))
 
 
 _PULSE_PLACES_EVERY_S = 600  # a radar's block of pulses takes half an hour or more
@@ -2090,7 +2090,13 @@ def _refresh_pulse_places() -> None:
     if receiver == before and now - read < _PULSE_PLACES_EVERY_S:
         return
     places = stats_db.radar_pulse_places(receiver) if receiver else {}
-    shared = stats_db.radar_pair_places(receiver) if receiver and config.RECORD_PAIR_PLACES else {}
+    shared = {}
+    if receiver and config.RECORD_PAIR_PLACES:
+        try:
+            shared = stats_db.radar_pair_places(receiver)
+        except Exception:                # on trial: it must not keep the places by sequence from being read
+            log.exception("The places by shared pulses could not be worked out")
+            shared = None if receiver == before else {}
     with radar_api.pulse_places_lock:  # Settings must not turn the switch between reading and using it
         in_use = stats_db.get_pulse_places_enabled()
         if entered() != receiver:
@@ -2098,6 +2104,10 @@ def _refresh_pulse_places() -> None:
         changes = radar_tracks.use_pulse_places(
             places, in_use, receiver_moved=receiver != before, shared=shared)
     _pulse_places_read = now, receiver
+    _log_pulse_changes(changes)
+
+
+def _log_pulse_changes(changes: list[dict]) -> None:
     for c in changes:
         log.info("Radar: radar %s code %s is placed by its %s now, %.2f km from before",
                  c["radar"], c["iid"], {"sequence": "pulses", "shared": "shared pulses"}.get(c["by"], "fits"), c["km"])

@@ -4662,18 +4662,23 @@ class StatsDB:
 
     def radar_pair_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
         """Where the pulses it shares put each radar, or why nowhere (pair_place.places), with ``day_before``: what its
-        blocks at least a day older than its newest said, if they gave a place. None at all while too few radars tell where the receiver is:
+        blocks at least a day older than its newest said, and ``day_since``: what those since then say alone. Each only
+        if they gave a place. None at all while too few radars tell where the receiver is:
         one entered wrongly would move them all."""
         blocks = pair_place_record.load(self._connect(), receiver)
         answers, off = pair_place.places(blocks)
         if not off["radars"]:
             return {}
-        before, off = pair_place.places([b for b in blocks if b["ts"] <= blocks[-1]["ts"] - 86400])
+        cut = blocks[-1]["ts"] - 86400
+        before, off = pair_place.places([b for b in blocks if b["ts"] <= cut])
+        since, now_off = pair_place.places([b for b in blocks if b["ts"] > cut])
         for radar_id, answer in answers.items():
-            then = before.get(radar_id, {})
             if "lat" in answer:
-                a_day = off["radars"] and "lat" in then and answer["ts"] - then["ts"] >= 86400
-                answer["day_before"] = {k: then[k] for k in ("lat", "lon", "error_km")} if a_day else None
+                both = before.get(radar_id, {}), since.get(radar_id, {})
+                a_day = (off["radars"] and now_off["radars"] and all("lat" in a for a in both)
+                         and both[1]["ts"] - both[0]["ts"] >= 86400)
+                for name, a in zip(("day_before", "day_since"), both):
+                    answer[name] = {k: a[k] for k in ("lat", "lon", "error_km")} if a_day else None
         return answers
 
     def save_wind(self, ts: int, cells: list[tuple], model) -> None:

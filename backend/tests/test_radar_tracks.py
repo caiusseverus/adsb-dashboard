@@ -2126,12 +2126,14 @@ def test_a_look_alike_no_longer_listed_leaves_the_fits(db):  # noqa: F811
     assert track.pulse_site is None
 
 
-@pytest.mark.parametrize("before_km, check", [(None, False), (0.1, False), (0.6, True)])
-def test_shared_pulses_doubt_a_pin_only_a_day_long(db, before_km, check):  # noqa: F811
+@pytest.mark.parametrize("before_km, since_km, check", [
+    (None, None, False), (0.1, 0.6, False), (0.6, 0.1, False), (0.6, 0.6, True)])
+def test_shared_pulses_doubt_a_pin_only_a_day_long(db, before_km, since_km, check):  # noqa: F811
     tracks, track = _saved_radar(db)
     tracks.set_pin(track.id, Pin(WEST[1], WEST[2]))
-    before = before_km and {"lat": WEST[1] + before_km / 111.2, "lon": WEST[2], "error_km": 0.2}
-    tracks.use_pulse_places({}, shared={track.id: by_shared(WEST[1] + 0.58 / 111.2, WEST[2], 0.2, day_before=before)})
+    before, since = (km and {"lat": WEST[1] + km / 111.2, "lon": WEST[2], "error_km": 0.2} for km in (before_km, since_km))
+    tracks.use_pulse_places({}, shared={
+        track.id: by_shared(WEST[1] + 0.58 / 111.2, WEST[2], 0.2, day_before=before, day_since=since)})
     row = tracks.overview()[0]
     assert row["pulse"]["check_pin"] is check and row["place"]["source"] == "pin" and row["pulse"]["used"] is None
 
@@ -2220,3 +2222,56 @@ def test_places_read_while_the_receiver_is_moved_are_not_used(db, monkeypatch): 
     assert track.pulse is None and main._pulse_places_read is None
     main._refresh_pulse_places()
     assert main._pulse_places_read[1] == (51.0, 0.5) and track.pulse is None
+
+
+def test_every_radar_that_turns_alike_counts_not_only_the_one_named(db):  # noqa: F811
+    tracks, track, twin, shared = with_look_alike(db)
+    tracks.use_pulse_places({}, True, shared=shared)
+    assert track.pulse_site is not None
+    for n in range(4):
+        near = tracks.add(14, fit(WEST, 3000.0 + n, north_km=40 + (-1) ** n))
+    near.held = False                                               # not a copy
+    assert near not in (track, twin) and near.confirmed
+    tracks.use_pulse_places({}, shared=shared)
+    assert track.pulse_site is None
+    tracks.use_pulse_places({}, shared={track.id: {**shared[track.id], "alike": None}})
+    assert track.pulse_site is None                                 # nor when the blocks named none
+
+
+def test_a_shared_place_goes_at_once_when_the_fits_leave_it(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    place = answers[track.id]
+    tracks.use_pulse_places({}, True, shared={track.id: by_shared(place["lat"], place["lon"])})
+    lat, lon = track.place
+    [change] = tracks.use_centres([{"id": track.id, "n": 99, "positions": {"infoWeighted": [lat - 20 / 111.2, lon]}}])
+    assert change["to"] is None and tracks.radar_lists()[14][0]["source"] == "fits"
+
+
+def test_blocks_of_another_turn_are_not_this_radars(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    place = answers[track.id]
+    for off, taken in (0.004, True), (0.006, False):
+        said = by_shared(place["lat"], place["lon"], turn_s=track.period_s * (1 + off))
+        tracks.use_pulse_places({}, True, shared={track.id: said})
+        assert (track.pulse_site is not None) is taken
+
+
+def test_shared_places_that_fail_leave_those_by_sequence(db, monkeypatch):  # noqa: F811
+    import main
+
+    tracks, track, answers = pulse_timed(db)
+    monkeypatch.setattr(main, "radar_tracks", tracks)
+    monkeypatch.setattr(main, "stats_db", db)
+    monkeypatch.setattr(main, "_pulse_places_read", None)
+    monkeypatch.setattr(main.config, "RECORD_PAIR_PLACES", True)
+    monkeypatch.setattr(main.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(main.config, "RECEIVER_LON", 0.0)
+    said = {track.id: by_shared(answers[track.id]["lat"], answers[track.id]["lon"])}
+    tracks.use_pulse_places({}, shared=said)
+
+    def fails(receiver):
+        raise ValueError
+    monkeypatch.setattr(db, "radar_pulse_places", lambda rx: answers)
+    monkeypatch.setattr(db, "radar_pair_places", fails)
+    main._refresh_pulse_places()
+    assert track.pulse_by == "sequence" and track.shared is not None  # and those known before stay
