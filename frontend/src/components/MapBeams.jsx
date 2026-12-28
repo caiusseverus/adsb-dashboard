@@ -236,9 +236,9 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
           </span>)}
         </> : <span>This aircraft has not answered a located radar with its code in the last minute. Radars may still see it.</span>
           : <span title="Aircraft that a radar has told to stop answering its general calls do not light up, though it still sees them. The length of a beam is not the radar’s range.">
-            {drawn.length} radar beams{altitude && ` · End: line of sight at ${altitude}, a rough guide`} · Ring: aircraft answers · No ring does not mean unseen
+            {drawn.length} radar beams{altitude && ` · End: line of sight at ${altitude} (rough, often too short when low)`} · Ring: aircraft answers · No ring does not mean unseen
           </span>}
-      {!problem && others != null && <span>{answers.length ? count(others, 'other located radar has', 'other located radars have') : count(others, 'located radar has', 'located radars have')} a clear line to it at {altitude} (a rough guide). No answer does not mean unseen.</span>}
+      {!problem && others != null && <span>{answers.length ? count(others, 'other located radar has', 'other located radars have') : count(others, 'located radar has', 'located radars have')} a clear line to it at {altitude} (rough, often too few when low). No answer does not mean unseen.</span>}
       {!problem && sight && <span role="status">{sight}</span>}
     </span>
   )

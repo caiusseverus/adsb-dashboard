@@ -15,7 +15,9 @@ With an aircraft selected, its own altitude is used, and the number of other loc
 
 The first time you choose an altitude, the dashboard downloads elevation data for the ground around the radars and works out each one. The data can be several hundred megabytes, and the work takes some minutes, or longer on a small computer. Until a radar is ready, its beam is as long as heard. This needs terrain to be switched on in Settings.
 
-The line of sight is a rough guide, above all at low altitude:
+The line of sight is a rough guide. At low altitude it is often too short: in a 25-minute test, half of the answers from aircraft below 3,000 feet, and three in ten from 3,000 to 6,000 feet, came from beyond it. An aircraft past the end of a beam may well be in sight.
+
+Why it is rough:
 
 - Antennas are taken to stand 20 metres above the ground. Their real heights are not known.
 - Buildings, trees, and the radar's power and range settings are left out.
