@@ -108,6 +108,13 @@ export function sightAltitude(chosenFt, aircraftFt) {
   return Number.isFinite(aircraftFt) ? Math.max(SIGHT_STEP_FT, Math.floor(aircraftFt / SIGHT_STEP_FT) * SIGHT_STEP_FT) : chosenFt
 }
 
+// The hits to light up. radarId: only this radar's; limitFt: only aircraft known to be at or below
+// this. Null leaves either out. aircraft: those on the map, by capital ICAO address.
+export function litHits(hits, aircraft, { radarId = null, limitFt = null }) {
+  return hits.filter(({ icao, drawId }) => (radarId == null || drawId === radarId)
+    && (limitFt == null || (aircraft.get(icao)?.altitude ?? Infinity) <= limitFt))
+}
+
 const inDirection = (distances, deg) => distances[((Math.round(deg) % 360) + 360) % 360]
 
 // How far to draw a beam towards a bearing: to the end of its clear line of sight where that is

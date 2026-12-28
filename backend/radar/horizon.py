@@ -28,12 +28,13 @@ ALTITUDES_FT = np.arange(STEP_FT, 45_001, STEP_FT)
 _M_PER_NM = 1852.0
 _EARTH_M = _R_NM * _M_PER_NM
 _BENT_M = _EARTH_M * 4 / 3  # radio waves bend with the air: the usual larger Earth stands for it
-_ANTENNA_M = 20.0  # above the ground; the real heights are not known
+_ANTENNA_M = 30.0  # above the ground; the real heights are not known (owner's choice, 28 Dec 2026)
 _SAMPLE_M = 100.0
 _WALK_NM = 100  # ground farther off almost never sets the limit (0.1 % of directions, 28 Dec 2026)
 _SAME_PLACE_NM = 200 / _M_PER_NM
 _RETRY_S = 600.0  # before a radar whose tiles could not be read is tried again
-_PREFIX = "radar_horizon_v1_"
+_FILES = "radar_horizon_"
+_PREFIX = _FILES + "v2_"  # raise when the calculation changes; v1 had the antenna at 20 m
 
 Place = tuple[float, float]
 
@@ -210,6 +211,9 @@ class Horizons:
         for known in [known for known in self._tables if not any(_near(known, place) for place in self._wanted)]:
             del self._tables[known]
             self._file(known).unlink(missing_ok=True)
+        for path in self._dir().glob(f"{_FILES}*.bin.gz"):
+            if not path.name.startswith(_PREFIX):  # an earlier calculation's
+                path.unlink(missing_ok=True)
 
 
 horizons = Horizons()

@@ -24,7 +24,7 @@ def reach(table, alt_ft, degree):
     return table[list(ALTITUDES_FT).index(alt_ft), degree] / 10
 
 
-def smooth_earth_nm(alt_ft, antenna_m=20.0):
+def smooth_earth_nm(alt_ft, antenna_m=30.0):
     earth = 3440.065 * 1852 * 4 / 3
     return (math.sqrt(2 * earth * antenna_m) + math.sqrt(2 * earth * alt_ft * 0.3048)) / 1852
 
@@ -46,11 +46,11 @@ def test_a_ridge_cuts_off_what_is_below_its_line_and_nothing_else():
 
     table = compute(0.5, 0.5, tile)
     wall_nm = (3000 / 3600 - 0.5) * 60
-    # Its top is 500 m up at 20 nm, seen from 20 m. A line over it passes each height farther out.
+    # Its top is 500 m up at 20 nm, seen from 30 m. A line over it passes each height farther out.
     earth = 3440.065 * 1852 * 4 / 3
-    slope = 480 / (wall_nm * 1852) - wall_nm * 1852 / (2 * earth)
+    slope = 470 / (wall_nm * 1852) - wall_nm * 1852 / (2 * earth)
     for alt_ft in (3000, 10000, 40000):
-        beyond = earth * (math.sqrt(slope ** 2 + 2 * (alt_ft * 0.3048 - 20) / earth) - slope) / 1852
+        beyond = earth * (math.sqrt(slope ** 2 + 2 * (alt_ft * 0.3048 - 30) / earth) - slope) / 1852
         assert reach(table, alt_ft, 90) == pytest.approx(beyond, abs=0.4)
     assert reach(table, 1000, 90) == pytest.approx(wall_nm, abs=0.3)  # below the top: ends at the wall
     assert reach(table, 3000, 270) == pytest.approx(smooth_earth_nm(3000), abs=0.3)  # the open side
@@ -131,7 +131,7 @@ def test_radars_are_worked_out_once_and_kept(tmp_path):
     settle(again)
     assert calls == [(51.0, 0.0), (52.0, 0.0), (51.01, 0.0)]
     assert sorted(path.name for path in tmp_path.iterdir()) == [
-        "radar_horizon_v1_51.01000_0.00000.bin.gz", "radar_horizon_v1_52.00000_0.00000.bin.gz"]
+        "radar_horizon_v2_51.01000_0.00000.bin.gz", "radar_horizon_v2_52.00000_0.00000.bin.gz"]
 
 
 def test_missing_ground_is_told_and_tried_again_later(tmp_path, monkeypatch):
@@ -156,7 +156,7 @@ def test_missing_ground_is_told_and_tried_again_later(tmp_path, monkeypatch):
 
 
 def test_one_worker_however_many_ask_and_a_broken_file_is_replaced(tmp_path):
-    (tmp_path / "radar_horizon_v1_51.00000_0.00000.bin.gz").write_bytes(b"broken")
+    (tmp_path / "radar_horizon_v2_51.00000_0.00000.bin.gz").write_bytes(b"broken")
     go = threading.Event()
     calls = []
 
@@ -194,3 +194,15 @@ def test_the_endpoint_asks_for_located_radars_only(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         asyncio.run(api.get_horizons(alt_ft=3000))
     assert refused.value.status_code == 503
+
+
+def test_files_of_an_earlier_calculation_are_not_used_and_go(tmp_path):
+    old = tmp_path / "radar_horizon_v1_51.00000_0.00000.bin.gz"
+    old.write_bytes(gzip.compress(table_of(10).tobytes()))
+    other = tmp_path / "grid_1.bin.gz"
+    other.write_bytes(b"not ours")
+    store = Horizons(tmp_path, lambda lat, lon: table_of(20))
+    assert store.at([(1, 51.0, 0.0)], 500)["left"] == 1
+    settle(store)
+    assert store.at([(1, 51.0, 0.0)], 500)["ranges"][1][0] == 2
+    assert not old.exists() and other.exists()

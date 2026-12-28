@@ -9,17 +9,20 @@ Select an aircraft to see only the radars it answered in the last minute. They a
 Choose the length beside the **Radar beams** button:
 
 - **As heard:** as far as the farthest aircraft seen answering that radar, from 60 to 250 nautical miles.
-- **Line of sight at** an altitude: to where hills or the Earth's curve hide an aircraft at that altitude, up to 250 nautical miles. Point at or tap a radar to see the outline of all it has in sight.
+- **Line of sight at** an altitude: to where hills or the Earth's curve hide an aircraft at that altitude, up to 250 nautical miles. Only aircraft known to be at or below that altitude get a ring.
+
+Point at a radar to see the outline of all it has in sight. **Click or tap it** to keep the outline and show only that radar, with rings only on the aircraft that answer it. Click it again, or an empty part of the map, to show all radars.
 
 With an aircraft selected, its own altitude is used, and the number of other located radars with a clear line to it is shown.
 
 The first time you choose an altitude, the dashboard downloads elevation data for the ground around the radars and works out each one. The data can be several hundred megabytes, and the work takes some minutes, or longer on a small computer. Until a radar is ready, its beam is as long as heard. This needs terrain to be switched on in Settings.
 
-The line of sight is a rough guide. At low altitude it is often too short: in a 25-minute test, half of the answers from aircraft below 3,000 feet, and three in ten from 3,000 to 6,000 feet, came from beyond it. An aircraft past the end of a beam may well be in sight.
+The line of sight is a rough guide. At low altitude it is often too short: in a 25-minute test, over four in ten answers from aircraft below 3,000 feet, and two in ten from 3,000 to 6,000 feet, came from beyond it. An aircraft past the end of a beam may well be in sight.
 
 Why it is rough:
 
-- Antennas are taken to stand 20 metres above the ground. Their real heights are not known.
+- Radio waves are taken to bend as they usually do. In some weather they are carried much farther.
+- Antennas are taken to stand 30 metres above the ground. Their real heights are not known.
 - Buildings, trees, and the radar's power and range settings are left out.
 - Aircraft report altitude by air pressure, which can differ from true height by some hundreds of feet.
 - A radar without a pin may be placed on the wrong side of a nearby hill.

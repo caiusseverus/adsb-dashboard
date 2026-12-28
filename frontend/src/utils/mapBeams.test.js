@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, matchReply, reachNm, sightAltitude, sightOutline, sitesByCode } from './mapBeams.js'
+import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, litHits, matchReply, reachNm, sightAltitude, sightOutline, sitesByCode } from './mapBeams.js'
 import { bearingDeg, haversineNm } from './geo.js'
 
 const receiver = { lat: 51, lon: 0 }
@@ -138,4 +138,14 @@ test('the outline goes all the way round', () => {
   assert.equal(points.length, 360)
   assert.ok(Math.abs(haversineNm(51, 0, ...points[180]) - 80) < 0.01)
   assert.ok(points[90][1] > 0 && points[270][1] < 0)
+})
+
+test('lights up only aircraft at or below the altitude, and only for the radar chosen', () => {
+  const hits = [['LOW', 1], ['LEVEL', 2], ['HIGH', 1], ['UNKNOWN', 1], ['GONE', 1]].map(([icao, drawId]) => ({ icao, drawId }))
+  const aircraft = new Map([['LOW', { altitude: 900 }], ['LEVEL', { altitude: 3000 }], ['HIGH', { altitude: 3025 }], ['UNKNOWN', { altitude: null }]])
+  const names = choice => litHits(hits, aircraft, choice).map(hit => hit.icao)
+  assert.deepEqual(names({}), ['LOW', 'LEVEL', 'HIGH', 'UNKNOWN', 'GONE'])
+  assert.deepEqual(names({ limitFt: 3000 }), ['LOW', 'LEVEL'])
+  assert.deepEqual(names({ radarId: 1 }), ['LOW', 'HIGH', 'UNKNOWN', 'GONE'])
+  assert.deepEqual(names({ radarId: 1, limitFt: 3000 }), ['LOW'])
 })
