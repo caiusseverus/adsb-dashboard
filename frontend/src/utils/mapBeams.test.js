@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addHits, answeredBy, beamOutline, beamSites, growReach, matchReply, reachNm, sitesByCode } from './mapBeams.js'
+import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, matchReply, reachNm, sightAltitude, sightOutline, sitesByCode } from './mapBeams.js'
 import { bearingDeg, haversineNm } from './geo.js'
 
 const receiver = { lat: 51, lon: 0 }
@@ -87,14 +87,55 @@ test('a beam grows to the farthest aircraft that answered twice, and no farther 
 test('the outline runs out along the beam at every latitude and time', () => {
   for (const lat of [-38, 0, 51, 70]) for (const us of [0, 0.7e6, 3.9e6, 401e6]) {
     const [site] = beamSites([radar(1, 5, 30, { lat })])
-    const points = beamOutline(site, us, 100)
+    const points = beamOutline(site, us, () => 100)
     const pointing = (us / 4e6 * 360 + 30) % 360
     assert.deepEqual(points[0], [lat, 0])
-    assert.equal(points.length, 11)
-    for (const [index, side] of [[5, -2.5], [6, 2.5]]) {
+    assert.equal(points.length, 15)
+    for (const [index, side] of [[5, -2.5], [10, 2.5]]) {
       const off = (bearingDeg(lat, 0, ...points[index]) - pointing - side + 540) % 360 - 180
       assert.ok(Math.abs(off) < 1e-6, `${lat} ${us} ${off}`)
       assert.ok(Math.abs(haversineNm(lat, 0, ...points[index]) - 100) < 0.01)
     }
   }
+})
+
+// In sight 20 nm to the north half, 80 nm to the south half.
+const uneven = Array.from({ length: 360 }, (_, deg) => (deg < 90 || deg >= 270 ? 20 : 80))
+
+test('a beam ends where each direction does', () => {
+  const [site] = beamSites([radar(1, 5, 90)])
+  const points = beamOutline(site, 0, beamLength(uneven, 60)).slice(5, 11)
+  const far = points.map(point => Math.round(haversineNm(51, 0, ...point)))
+  assert.deepEqual(far, [20, 20, 80, 80, 80, 80]) // 87.5, 88.5, 89.5 (counts as 90), ... 92.5
+})
+
+test('without known distances a beam is as long as heard, and never over 250 nm', () => {
+  assert.equal(beamLength(undefined, 70)(10), 70)
+  assert.equal(beamLength(Array(360).fill(300), 70)(10), 250)
+  assert.equal(beamLength(uneven, 70)(-0.4), 20)
+  assert.equal(beamLength(uneven, 70)(359.8), 20)
+  assert.equal(beamLength(uneven, 70)(540), 80)
+})
+
+test('the altitude is the selected aircraft’s own, in steps, else the one chosen', () => {
+  assert.equal(sightAltitude(null, 12000), null)
+  assert.equal(sightAltitude(3000, undefined), 3000)
+  assert.equal(sightAltitude(3000, 12499), 12000)
+  assert.equal(sightAltitude(3000, -75), 500)
+})
+
+test('counts the radars with a clear line to an aircraft, each once', () => {
+  const sites = beamSites([radar(1, 5, 0, { also_on: [6] }), radar(2, 6, 0, { also_on: [5] }), radar(3, 7, 0, { lat: 53 }), radar(4, 8, 0)])
+  const ranges = { 1: uneven, 2: uneven, 3: uneven }
+  assert.deepEqual(inSight(sites, ranges, { lat: 51.5, lon: 0 }), []) // 30 nm north of 1, 90 nm south of 3
+  assert.deepEqual(inSight(sites, ranges, { lat: 50.5, lon: 0 }), [1])
+  assert.deepEqual(inSight(sites, ranges, { lat: 52, lon: 0 }), [3])
+  assert.deepEqual(inSight(sites, null, { lat: 52, lon: 0 }), [])
+})
+
+test('the outline goes all the way round', () => {
+  const points = sightOutline({ lat: 51, lon: 0 }, uneven)
+  assert.equal(points.length, 360)
+  assert.ok(Math.abs(haversineNm(51, 0, ...points[180]) - 80) < 0.01)
+  assert.ok(points[90][1] > 0 && points[270][1] < 0)
 })

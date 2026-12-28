@@ -3,6 +3,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { closeMap } from '../utils/closeMap'
 import MapBeams from '../components/MapBeams'
+import { SIGHT_ALTITUDES_FT } from '../utils/mapBeams'
 import { maplibreGL } from '@maplibre/maplibre-gl-leaflet'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
@@ -208,10 +209,22 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   const showTrails = prefs.showTrails === true
   const showLabels = prefs.showLabels === true
   const showBeams = prefs.showBeams === true
+  const [terrainOff, setTerrainOff] = useState(false)
+  const beamAltFt = !terrainOff && SIGHT_ALTITUDES_FT.includes(prefs.beamAltFt) ? prefs.beamAltFt : null
   const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
   const [query, setQuery] = useUrlState('q', '')
   const [filter, setFilter] = useUrlState('filter', 'all', TRAFFIC_CHOICES)
   const tracks = useLiveTracks(showTrails ? '' : selectedIcao ?? null)
+
+  useEffect(() => {
+    if (!showBeams) return
+    const stop = new AbortController()
+    fetch('/api/status', { signal: stop.signal })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (d?.config) setTerrainOff(d.config.terrain_enabled === false) })
+      .catch(() => {})
+    return () => stop.abort()
+  }, [showBeams])
 
   const aircraft = useMemo(() => {
     const all = snapshot?.aircraft ?? []
@@ -583,6 +596,12 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             onClick={() => setPrefs({ showBeams: !showBeams })}
             title="Where the located radars are looking"
           >Radar beams</button>
+          {showBeams && <select aria-label="Beam length" value={beamAltFt ?? ''} disabled={terrainOff}
+            title={terrainOff ? 'Line of sight needs terrain, which is switched off in Settings' : 'How far to draw the beams'}
+            onChange={e => setPrefs({ beamAltFt: e.target.value ? Number(e.target.value) : null })}>
+            <option value="">As heard</option>
+            {SIGHT_ALTITUDES_FT.map(ft => <option key={ft} value={ft}>Line of sight at {ft.toLocaleString()} ft</option>)}
+          </select>}
         </div>
         {hasMlat && <>
         <button
@@ -610,7 +629,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       </div>
 
       <div className={styles.legend}>
-        {showBeams && <MapBeams map={beamMap} receiver={receiverPos} aircraft={aircraft} selectedIcao={selectedIcao} />}
+        {showBeams && <MapBeams map={beamMap} receiver={receiverPos} aircraft={aircraft} selectedIcao={selectedIcao} altFt={beamAltFt} />}
         {(colorMode === 'altitude' || showTrails || selectedIcao) && (
           <span className={styles.legendItem}>
             {colorMode === 'altitude' ? 'Altitude' : 'Trails'} 0

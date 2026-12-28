@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
+import { useHorizons } from '../hooks/useHorizons'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { normalizeTimingEvent } from '../hooks/useTimingEventBuffer'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { advanceFieldClock } from '../utils/messageField'
-import { addHits, answeredBy, beamOutline, beamSites, growReach, reachNm, sitesByCode } from '../utils/mapBeams'
+import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, reachNm, sightAltitude, sightOutline, sitesByCode } from '../utils/mapBeams'
 import styles from './MapBeams.module.css'
 
 const FLASH_US = 900_000 // how long an aircraft's ring stays
@@ -13,7 +14,7 @@ const STALE_MS = 2000
 const LIST_OLD_MS = 60_000 // beams turned on with older timing than this have drifted
 const NONE = []
 
-function draw(canvas, map, { sites, shown, hits, reach, aircraft }, timeUs) {
+function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft }, timeUs) {
   const { x: width, y: height } = map.getSize()
   const scale = Math.min(2, window.devicePixelRatio || 1)
   if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
@@ -42,7 +43,7 @@ function draw(canvas, map, { sites, shown, hits, reach, aircraft }, timeUs) {
   for (const site of sites) {
     if (site.drawId !== site.id || (shown && !shown.has(site.id))) continue
     colours.set(site.id, site.colour)
-    const points = beamOutline(site, timeUs, reachNm(reach, site.id))?.map(point => map.latLngToContainerPoint(point))
+    const points = beamOutline(site, timeUs, beamLength(ranges?.[site.id], reachNm(reach, site.id)))?.map(point => map.latLngToContainerPoint(point))
     if (!points) continue
     const xs = points.map(p => p.x)
     const ys = points.map(p => p.y)
@@ -51,7 +52,7 @@ function draw(canvas, map, { sites, shown, hits, reach, aircraft }, timeUs) {
     const length = Math.max(1, ...points.map(p => Math.hypot(p.x - origin.x, p.y - origin.y)))
     const fade = ctx.createRadialGradient(origin.x, origin.y, 0, origin.x, origin.y, length)
     fade.addColorStop(0, site.colour)
-    fade.addColorStop(1, site.colour.replace('hsl(', 'hsla(').replace(')', ', 0)'))
+    fade.addColorStop(1, site.colour.replace('hsl(', 'hsla(').replace(')', ranges?.[site.id] ? ', 0.4)' : ', 0)')) // a limit in sight has to show
     ctx.fillStyle = fade
     const glow = Math.max(0, 1 - (answered.get(site.id) ?? GLOW_US) / GLOW_US)
     ctx.globalAlpha = (shown ? 0.4 : 0.22) + 0.35 * glow
@@ -75,19 +76,39 @@ function draw(canvas, map, { sites, shown, hits, reach, aircraft }, timeUs) {
   }
 }
 
+function radarDot({ id, lat, lon, colour }, label, setPointed) {
+  const name = document.createElement('span')
+  name.textContent = label
+  return L.circleMarker([lat, lon], { radius: 4, weight: 1, color: '#0b0c10', fillColor: colour, fillOpacity: 1 })
+    .bindTooltip(name, { direction: 'top' })
+    .on('tooltipopen', () => setPointed(id))
+    .on('tooltipclose', () => setPointed(old => (old === id ? null : old)))
+}
+
+const count = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`
+
 /**
  * The beam of every located radar, turning on a Leaflet map, and a ring on each aircraft as it
  * answers one. It draws on the map itself; what it returns is its part of the legend.
+ * altFt: end the beams where the line of sight at this altitude does, not where they were heard to.
  * receiver: [lat, lon]; aircraft: those on the map; selectedIcao: show only the radars it answers.
  */
-export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
+export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt }) {
   const { radars, failed, loadedAt } = useRadarTracks()
   const packet = useTimingEventStream({ df11Only: true, messageField: true })
   const sites = useMemo(() => beamSites(radars), [radars])
   const codes = useMemo(() => sitesByCode(sites), [sites])
   const [answers, setAnswers] = useState(NONE)
   const [problem, setProblem] = useState(null)
-  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), aircraft: new Map() })
+  const [pointed, setPointed] = useState(null) // the radar whose name is shown
+  const drawn = useMemo(() => sites.filter(site => site.drawId === site.id), [sites])
+  // Changes when a radar is found or moves (0.001° is about 100 m), not each time the list is read.
+  const places = (radars ?? []).filter(row => row.confirmed && row.place)
+    .map(({ id, place }) => `${id} ${place.lat?.toFixed(3)} ${place.lon?.toFixed(3)}`).sort().join()
+  const selected = selectedIcao ? aircraft.find(ac => ac.icao === selectedIcao) : null
+  const horizons = useHorizons(sites.length ? sightAltitude(altFt, selected?.altitude) : null, places)
+  const { ranges } = horizons
+  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), ranges: null, aircraft: new Map() })
   const feed = useRef({ packet: null, epoch: null, epochAt: 0 })
 
   useEffect(() => {
@@ -95,6 +116,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
   }, [aircraft])
 
   useEffect(() => { scene.current.sites = sites }, [sites])
+  useEffect(() => { scene.current.ranges = ranges }, [ranges])
 
   // Each reply is matched once, as it arrives, with the beams as they are then.
   useEffect(() => {
@@ -138,7 +160,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
     let zooming = false
     let frame
     let clock = null
-    let drawn = null
+    let shot = null
     const zoomStart = () => { zooming = true; canvas.style.visibility = 'hidden' }
     const zoomEnd = () => { zooming = false; canvas.style.visibility = '' }
     map.on('zoomstart', zoomStart).on('zoomend', zoomEnd)
@@ -155,8 +177,8 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
       clock = advanceFieldClock(clock, { epoch: latest.epoch, nowUs: latest.now_us, receivedAtMs: latest.cursor.receivedAtMs }, time)
       if (zooming) return
       // With reduced motion the beams step with the packets; the map can still be moved between them.
-      if (!still.matches || drawn?.packet !== latest) drawn = { packet: latest, timeUs: clock.renderNowUs }
-      draw(canvas, map, scene.current, drawn.timeUs)
+      if (!still.matches || shot?.packet !== latest) shot = { packet: latest, timeUs: clock.renderNowUs }
+      draw(canvas, map, scene.current, shot.timeUs)
     }
     frame = requestAnimationFrame(paint)
     return () => {
@@ -166,23 +188,44 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
     }
   }, [map])
 
-  // The radars themselves, named when pointed at.
+  // The radars themselves, named when pointed at. A dot that has not changed is left alone, so that
+  // its name stays while the list is read again.
+  const dots = useRef(new Map())
   useEffect(() => {
     if (!map) return
-    const dots = L.layerGroup(sites.filter(site => site.drawId === site.id).map(site => {
-      const name = document.createElement('span')
-      name.textContent = `${site.name} · turns in ${(site.beam.periodUs / 1e6).toFixed(1)} s`
-      return L.circleMarker([site.lat, site.lon], { radius: 4, weight: 1, color: '#0b0c10', fillColor: site.colour, fillOpacity: 1 })
-        .bindTooltip(name, { direction: 'top' })
-    })).addTo(map)
-    return () => { dots.remove() }
-  }, [map, sites])
+    const old = dots.current
+    const next = new Map(drawn.map(site => {
+      const label = `${site.name} · turns in ${(site.beam.periodUs / 1e6).toFixed(1)} s`
+      const key = `${site.id} ${site.lat} ${site.lon} ${label}`
+      return [key, old.get(key) ?? radarDot(site, label, setPointed).addTo(map)]
+    }))
+    for (const [key, dot] of old) if (!next.has(key)) dot.remove()
+    dots.current = next
+  }, [map, drawn])
+  useEffect(() => () => {
+    for (const dot of dots.current.values()) dot.remove()
+    dots.current = new Map()
+  }, [map])
+
+  // All that the radar pointed at has in sight.
+  useEffect(() => {
+    const site = sites.find(({ id }) => id === pointed)
+    if (!map || !site || !ranges?.[pointed]) return
+    const outline = L.polygon(sightOutline(site, ranges[pointed]), { interactive: false, color: site.colour, weight: 1.5, fillOpacity: 0.12 }).addTo(map)
+    return () => { outline.remove() }
+  }, [map, sites, ranges, pointed])
 
   const nowUs = packet?.now_us ?? 0
   // By name, so that the list stays still as the answers come in.
   const listed = answers.map(({ drawId, us }) => ({ site: sites.find(site => site.id === drawId), us }))
     .filter(({ site }) => site).sort((a, b) => a.site.name.localeCompare(b.site.name))
-  const drawnCount = sites.filter(site => site.drawId === site.id).length
+  const altitude = horizons.altFt && `${horizons.altFt.toLocaleString()} ft`
+  const others = selected && ranges ? inSight(sites, ranges, selected).filter(id => !answers.some(radar => radar.drawId === id)).length : null
+  const sight = horizons.off ? 'Terrain is switched off in Settings, so beams are as long as heard.'
+    : horizons.error ? 'The lines of sight could not be read. Trying again.'
+      : altFt != null && !ranges ? 'Loading lines of sight…'
+        : horizons.left > horizons.waiting ? `Working out lines of sight: ${count(horizons.left, 'radar', 'radars')} left, drawn as long as heard.`
+          : horizons.left ? `Waiting for elevation data for ${count(horizons.left, 'radar', 'radars')}, drawn as long as heard.` : null
   return (
     <span className={styles.legend}>
       {problem ? <span role="status">{problem}</span>
@@ -193,8 +236,10 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao }) {
           </span>)}
         </> : <span>This aircraft has not answered a located radar with its code in the last minute. Radars may still see it.</span>
           : <span title="Aircraft that a radar has told to stop answering its general calls do not light up, though it still sees them. The length of a beam is not the radar’s range.">
-            {drawnCount} radar beams · Ring: aircraft answers · No ring does not mean unseen
+            {drawn.length} radar beams{altitude && ` · End: line of sight at ${altitude} (rough, often too short when low)`} · Ring: aircraft answers · No ring does not mean unseen
           </span>}
+      {!problem && others != null && <span>{answers.length ? count(others, 'other located radar has', 'other located radars have') : count(others, 'located radar has', 'located radars have')} a clear line to it at {altitude} (rough, often too few when low). No answer does not mean unseen.</span>}
+      {!problem && sight && <span role="status">{sight}</span>}
     </span>
   )
 }

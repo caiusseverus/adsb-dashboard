@@ -1,6 +1,6 @@
 import { beamBearingDeg, codeRadars } from './radarList.js'
 import { assessReply } from './verification.js'
-import { destinationPoint, haversineNm } from './geo.js'
+import { bearingDeg, destinationPoint, haversineNm } from './geo.js'
 
 // The beams of every located radar, for the live map. Pure helpers.
 
@@ -97,14 +97,52 @@ export function answeredBy(hits, icao, nowUs) {
   return [...radars.values()].filter(radar => radar.bursts > 1).sort((a, b) => b.us - a.us)
 }
 
-// A beam's outline from its radar out to rangeNm and back, as [lat, lon]. Its sides are great
-// circles, which bend on the map.
-export function beamOutline(site, timeUs, rangeNm, steps = 5) {
-  const bearing = beamBearingDeg(site.beam, timeUs)
-  if (bearing == null) return null
-  const side = deg => Array.from({ length: steps }, (_, i) => {
-    const { lat, lon } = destinationPoint(site.lat, site.lon, deg, rangeNm * (i + 1) / steps)
+// The altitudes to choose from for beams drawn as far as a radar has a clear line of sight.
+export const SIGHT_ALTITUDES_FT = [1000, 3000, 5000, 10000, 20000, 35000]
+const SIGHT_STEP_FT = 500 // as the server keeps them
+
+// The altitude to ask the distances for: the selected aircraft's own, else the one chosen.
+// Null draws the beams as heard.
+export function sightAltitude(chosenFt, aircraftFt) {
+  if (chosenFt == null) return null
+  return Number.isFinite(aircraftFt) ? Math.max(SIGHT_STEP_FT, Math.floor(aircraftFt / SIGHT_STEP_FT) * SIGHT_STEP_FT) : chosenFt
+}
+
+const inDirection = (distances, deg) => distances[((Math.round(deg) % 360) + 360) % 360]
+
+// How far to draw a beam towards a bearing: to the end of its clear line of sight where that is
+// known (distances: nautical miles by whole degree), else to where the radar was heard to reach.
+export function beamLength(distances, heardNm) {
+  return distances ? deg => Math.min(LONGEST_NM, inDirection(distances, deg)) : () => heardNm
+}
+
+// The radars with a clear line to an aircraft, by drawId, at the altitude the ranges are for.
+export function inSight(sites, ranges, { lat, lon }) {
+  return sites.filter(site => site.drawId === site.id && ranges?.[site.id]
+    && haversineNm(site.lat, site.lon, lat, lon) <= inDirection(ranges[site.id], bearingDeg(site.lat, site.lon, lat, lon)))
+    .map(site => site.id)
+}
+
+// The edge of all a radar has in sight, as [lat, lon].
+export function sightOutline(site, distances) {
+  return distances.map((nm, deg) => {
+    const { lat, lon } = destinationPoint(site.lat, site.lon, deg, nm)
     return [lat, lon]
   })
-  return [[site.lat, site.lon], ...side(bearing - BEAM_HALF_DEG), ...side(bearing + BEAM_HALF_DEG).reverse()]
+}
+
+// A beam's outline from its radar out and back, as [lat, lon]. lengthNm: how far it goes towards a
+// bearing. Its sides are great circles, which bend on the map.
+export function beamOutline(site, timeUs, lengthNm, steps = 5) {
+  const bearing = beamBearingDeg(site.beam, timeUs)
+  if (bearing == null) return null
+  const at = (deg, part = 1) => {
+    const { lat, lon } = destinationPoint(site.lat, site.lon, deg, lengthNm(deg) * part)
+    return [lat, lon]
+  }
+  const first = bearing - BEAM_HALF_DEG
+  const last = bearing + BEAM_HALF_DEG
+  const side = deg => Array.from({ length: steps }, (_, i) => at(deg, (i + 1) / steps))
+  const end = Array.from({ length: 2 * BEAM_HALF_DEG - 1 }, (_, i) => at(first + i + 1))
+  return [[site.lat, site.lon], ...side(first), ...end, ...side(last).reverse()]
 }

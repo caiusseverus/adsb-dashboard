@@ -15,9 +15,11 @@ from typing import Annotated, Callable, Optional, TYPE_CHECKING
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StrictBool
 
+import config
 import page_queries
 from . import pulse_pattern, pulse_waits
 from .codes import summarise_codes
+from .horizon import horizons
 from .tracks import Pin
 
 if TYPE_CHECKING:
@@ -133,6 +135,17 @@ async def get_tracks():
     if _state is None or _tracks is None:
         return {"tracks": []}
     return {"tracks": _tracks.overview()}
+
+
+@router.get("/horizons")
+async def get_horizons(alt_ft: float = Query(..., ge=500, le=100_000, description="Altitude above sea level")):
+    """How far each located radar has a clear line of sight at an altitude (radar/horizon.py).
+    The first request starts working them out; ``left`` says how many are still to come."""
+    if not config.TERRAIN_ENABLED:
+        raise HTTPException(503, "Terrain is switched off")
+    radars = [(row["id"], row["place"]["lat"], row["place"]["lon"]) for row in (_tracks.overview() if _tracks else [])
+              if row["confirmed"] and row["ghost_of"] is None and row["place"]["lat"] is not None]
+    return await asyncio.to_thread(horizons.at, radars, alt_ft)
 
 
 @router.get("/positions")
