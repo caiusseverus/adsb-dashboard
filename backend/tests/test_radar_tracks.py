@@ -2275,3 +2275,30 @@ def test_shared_places_that_fail_leave_those_by_sequence(db, monkeypatch):  # no
     monkeypatch.setattr(db, "radar_pair_places", fails)
     main._refresh_pulse_places()
     assert track.pulse_by == "sequence" and track.shared is not None  # and those known before stay
+
+
+def test_a_tentative_radar_of_another_turn_does_not_bar_a_shared_place(db):  # noqa: F811
+    tracks, track, answers = pulse_timed(db)
+    place = answers[track.id]
+    tracks.add(14, fit(WEST, 4000.0, north_km=10, period=1.7))      # not saved yet: no id
+    tracks.use_pulse_places({}, True, shared={track.id: by_shared(place["lat"], place["lon"])})
+    assert track.pulse_site is not None
+
+
+def test_a_radar_named_by_older_blocks_counts_too(db):  # noqa: F811
+    tracks, track, twin, shared = with_look_alike(db, 40)
+    said = {**shared[track.id], "alike": None, "named": [twin.id]}
+    twin.iid = 15                                                   # listed on another code since
+    tracks.use_pulse_places({}, True, shared={track.id: said})
+    assert track.pulse_site is None
+
+
+def test_two_look_alikes_are_weighed_the_same_in_any_order(db):  # noqa: F811
+    for turned in False, True:
+        tracks, track, twin, shared = with_look_alike(db, 62)
+        if turned:
+            tracks._tracks.reverse()
+        lat, lon = twin.place
+        toward = by_shared(lat - 4 / 111.2, lon, alike=track.id)
+        tracks.use_pulse_places({}, True, shared={**shared, twin.id: toward})
+        assert track.pulse_site is None                             # 58 km from where the other may stand

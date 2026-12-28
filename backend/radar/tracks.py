@@ -716,10 +716,11 @@ class RadarTrack:
         off = _distance_km(*self.place, found["lat"], found["lon"])
         if abs(found.get("turn_s", self.period_s) / self.period_s - 1) > _ALIKE:
             return False                     # from a radar that stood here before
-        named = found["alike"]
-        alike = [t for t in tracks if t is not self and t.iid == self.iid
-                 and (t.id == named or t.confirmed and abs(t.period_s / self.period_s - 1) <= _ALIKE)]
-        if named is not None and all(t.id != named for t in alike):
+        # Those the blocks named, whatever they are listed as by now, and those that turn alike now.
+        named = {found["alike"], *found.get("named", ())} - {None}
+        alike = [t for t in tracks if t is not self and (t.id in named or (
+            t.iid == self.iid and t.confirmed and abs(t.period_s / self.period_s - 1) <= _ALIKE))]
+        if not named <= {t.id for t in alike}:
             return False                     # it cannot be told how far off that one is
         if not alike:
             return off <= _SHARED_KM
@@ -730,8 +731,10 @@ class RadarTrack:
         """Where it may be taken to stand, now or once its newest pulse place is weighed."""
         if self.pin:
             return [(self.pin.lat, self.pin.lon)]
-        found = [(self.pulse["lat"], self.pulse["lon"])] if self.pulse else []
-        return [self.place, *found, *([self.pulse_site] if self.pulse_site else [])]
+        said = [(a["lat"], a["lon"]) for a in (self.pulse, self.shared_said) if a]
+        if self.shared_said and _distance_km(*self.place, *said[-1]) > _SHARED_ALIKE_KM:
+            said.pop()                       # not taken with a look-alike; perhaps that one's own place
+        return [self.place, *said, *([self.pulse_site] if self.pulse_site else [])]
 
     def _pulse_row(self) -> dict | None:
         """Where its pulses put it, by which ("sequence" or "shared"), and how far that is from its pin, else from its
@@ -747,7 +750,7 @@ class RadarTrack:
             return off > max(_PULSE_PIN_KM, _PULSE_PIN_ERRORS * answer["error_km"])
         # One reading by shared pulses can be off: those of a day before, and those since, must each say so alone.
         readings = [found, found.get("day_before"), found.get("day_since")] if by == "shared" else [found]
-        return {**{k: v for k, v in found.items() if k not in ("day_before", "day_since")}, "by": by,
+        return {**{k: v for k, v in found.items() if k not in ("day_before", "day_since", "named")}, "by": by,
                 "distance_km": _distance_km(found["lat"], found["lon"], lat, lon),
                 "check_pin": self.pin is not None and all(r is not None and doubtful(r) for r in readings),
                 "used": list(self.pulse_site) if self.pulse_site and not self.pin else None}

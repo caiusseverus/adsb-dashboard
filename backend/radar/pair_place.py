@@ -341,6 +341,8 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
     radars: dict[int, list[dict]] = {}
     for block in blocks:
         radars.setdefault(block["radar_id"], []).append(block)
+    # Blocks of another turn than the newest are of a radar that stood there before.
+    radars = {i: [b for b in own if abs(b["turn_s"] / own[-1]["turn_s"] - 1) <= ALIKE] for i, own in radars.items()}
     around = {}
     for radar_id, own in radars.items():
         middle = own[len(own) // 2]
@@ -351,15 +353,20 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
     others = {i: why for i, own in radars.items() if (why := _not_its_own(own))}
     strong = {i for i in enough if i not in others and _tells(radars[i], around[i][1])}
 
+    def doubt(radar_id: int, off: np.ndarray) -> str | None:
+        """Why its place is not to be trusted with the receiver there; None if it is."""
+        own, equations = radars[radar_id], around[radar_id][1]
+        error = _error_km(own, equations, off)
+        found, newest = (_answer(sum(e[0] for e in part), off) for part in (equations, equations[-NEWEST:]))
+        return ("unsure" if error > ERROR_KM
+                else "loose" if np.median([_left_km(b, e, off) for b, e in zip(own, equations)]) > LEFT_KM
+                else "moved" if np.hypot(*(newest - found)[:2]) > NEWEST_OFF * error
+                else None)
+
     # The first look is with all, for while the receiver is thought elsewhere the good ones seem unsure too.
-    off = _receiver_off([around[i][1] for i in strong])
-    off = np.zeros(2) if off is None else off
-    told = 0
+    off, told = _receiver_off([around[i][1] for i in strong])
     for _ in range(6):
-        tell = [e for i in strong if _error_km(radars[i], e := around[i][1], off) <= ERROR_KM]
-        new = _receiver_off(tell)
-        told = 0 if new is None else len(tell)
-        new = np.zeros(2) if new is None else new
+        new, told = _receiver_off([around[i][1] for i in strong if doubt(i, off) is None])
         still = np.hypot(*(new - off)) < 0.002
         off = new
         if still:
@@ -369,23 +376,20 @@ def places(blocks: list[dict]) -> tuple[dict, dict]:
     for radar_id, own in radars.items():
         centre, equations = around[radar_id]
         found = _answer(sum(e[0] for e in equations), off)
-        error = _error_km(own, equations, off)
         answer = {"blocks": len(own), "pairs": sum(b["pairs"] for b in own),
-                  "alike": own[-1]["alike"], "code": own[-1]["code"], "turn_s": own[-1]["turn_s"]}
-        newest = _answer(sum(e[0] for e in equations[-NEWEST:]), off)
+                  "alike": own[-1]["alike"], "named": sorted({b["alike"] for b in own if b["alike"] is not None}),
+                  "code": own[-1]["code"], "turn_s": own[-1]["turn_s"]}
         refused = (
             "too_little" if radar_id not in enough
             else others[radar_id] if radar_id in others
             else "weak" if radar_id not in strong
-            else "unsure" if error > ERROR_KM
-            else "loose" if np.median([_left_km(b, e, off) for b, e in zip(own, equations)]) > LEFT_KM
-            else "moved" if np.hypot(*(newest - found)[:2]) > NEWEST_OFF * error
-            else None)
+            else doubt(radar_id, off))
         if refused:
             answers[radar_id] = {"refused": refused, **answer}
         else:
             lat, lon = moved(centre, *found[:2])
-            answers[radar_id] = {"lat": float(lat), "lon": float(lon), "error_km": error, "ts": own[-1]["ts"], **answer}
+            answers[radar_id] = {"lat": float(lat), "lon": float(lon), "error_km": _error_km(own, equations, off),
+                                 "ts": own[-1]["ts"], **answer}
     return answers, {"east_km": float(off[0]), "north_km": float(off[1]), "radars": told}
 
 
@@ -415,34 +419,37 @@ def _tells(blocks: list[dict], equations: list[np.ndarray]) -> bool:
     """Whether its aircraft were enough and spread enough. If not the place may slide along a line, and halves that tell
     nothing seem to agree."""
     def weak_km(part):
-        whole = sum(e[part] for e in equations)
-        place = [EAST, NORTH]
-        by_height = whole[place, HEIGHT]
-        told = whole[np.ix_(place, place)] - np.outer(by_height, by_height) / max(whole[HEIGHT, HEIGHT], 1e-9)
-        return 1 / math.sqrt(max(np.linalg.eigvalsh(told)[0], 1e-20))
+        return 1 / math.sqrt(max(np.linalg.eigvalsh(_told_of_place(sum(e[part] for e in equations)))[0], 1e-20))
     return (max(b["aircraft"] for b in blocks) >= AIRCRAFT and weak_km(0) <= WEAK_KM
             and max(weak_km(1), weak_km(2)) <= WEAK_HALF_KM)
 
 
-def _receiver_off(radars: list[list[np.ndarray]]) -> np.ndarray | None:
-    """Where the receiver is, as all these radars tell together, each one's own unknowns taken out. None if they are too
-    few, or leave a direction open."""
-    if len(radars) < RADARS:
-        return None
+def _told_of_place(whole: np.ndarray) -> np.ndarray:
+    """What the equations tell of east and north, the height taken out."""
+    place = [EAST, NORTH]
+    by_height = whole[place, HEIGHT]
+    return whole[np.ix_(place, place)] - np.outer(by_height, by_height) / max(whole[HEIGHT, HEIGHT], 1e-9)
+
+
+def _receiver_off(radars: list[list[np.ndarray]]) -> tuple[np.ndarray, int]:
+    """How far off the receiver is, as all these radars tell together, each one's own unknowns taken out; and how many
+    told something of it. Nothing and 0 if those are too few, or leave a direction open."""
+    count = 0
     left, right, known = np.zeros((2, 2)), np.zeros(2), np.zeros((2, 2))
     for equations in radars:
         whole = sum(e[0] for e in equations)
         by_own = whole[np.ix_(SHARED, FREE)] @ np.linalg.pinv(whole[np.ix_(FREE, FREE)])
         told = whole[np.ix_(SHARED, SHARED)] - by_own @ whole[np.ix_(FREE, SHARED)]
-        if np.trace(told) <= 1e-9:
+        if np.linalg.eigvalsh(told)[1] < RECEIVER_WEAK_KM ** -2:
             continue
+        count += 1
         known += told
         weight = 1 / math.sqrt(np.trace(told))   # else one busy radar would decide
         left += weight * told
         right += weight * (by_own @ whole[FREE, -1] - whole[SHARED, -1])
-    if np.linalg.eigvalsh(known)[0] < RECEIVER_WEAK_KM ** -2:
-        return None
-    return np.linalg.lstsq(left, right, rcond=None)[0]
+    if count < RADARS or np.linalg.eigvalsh(known)[0] < RECEIVER_WEAK_KM ** -2:
+        return np.zeros(2), 0
+    return np.linalg.lstsq(left, right, rcond=None)[0], count
 
 
 def _error_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) -> float:
@@ -460,17 +467,22 @@ def _error_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) 
 
 
 def _scatter_km(blocks: list[dict], equations: list[np.ndarray], off: np.ndarray) -> float:
-    """How well the mean of the places the blocks give, each alone, is known by how they scatter; 0 for one block. And
-    not less than that mean is from the place of all together, where a few blocks weigh most."""
+    """How well the mean of the places the blocks give, each alone, is known by how they scatter; 0 for one block. By
+    their pairs and by how much each tells, as a few may weigh most; and not less than the mean by pairs is from the
+    place of all together."""
     if len(blocks) < 2:
         return 0.0
-    share = np.array([b["pairs"] for b in blocks], float)
-    share /= share.sum()
     each = np.array([_answer(e[0], off)[:2] for e in equations])
-    squares = share @ ((each - share @ each) ** 2).sum(axis=1)
-    alike = share @ share                    # one over how many blocks there would be, were all alike
-    from_mean = np.hypot(*(share @ each - _answer(sum(e[0] for e in equations), off)[:2]))
-    return float(max(math.sqrt(squares * alike / (1 - alike)), from_mean))
+
+    def scatter(weights):
+        share = np.array(weights, float) / sum(weights)
+        squares = share @ ((each - share @ each) ** 2).sum(axis=1)
+        alike = share @ share                # one over how many blocks there would be, were all alike
+        return share @ each, math.sqrt(squares * alike / max(1 - alike, 1e-9))
+    mean, by_pairs = scatter([b["pairs"] for b in blocks])
+    by_told = scatter([max(np.trace(_told_of_place(e[0])), 1e-9) for e in equations])[1]
+    from_mean = np.hypot(*(mean - _answer(sum(e[0] for e in equations), off)[:2]))
+    return float(max(by_pairs, by_told, from_mean))
 
 
 def _left_km(block: dict, equations: np.ndarray, off: np.ndarray) -> float:

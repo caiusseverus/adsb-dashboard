@@ -26,8 +26,11 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
 
 def save(conn: sqlite3.Connection, rows: list[dict]) -> None:
-    conn.executemany(f"INSERT INTO radar_pair_blocks VALUES ({','.join('?' * (len(COLUMNS) + 1))})",
-                     [(*(r[c] for c in COLUMNS), r["equations"][:, *_UPPER].astype("<f8").tobytes()) for r in rows])
+    """Each once, even if given twice, as when the server stops while it saves."""
+    values = [(*(r[c] for c in COLUMNS), r["equations"][:, *_UPPER].astype("<f8").tobytes()) for r in rows]
+    conn.executemany(f"INSERT INTO radar_pair_blocks SELECT {','.join('?' * (len(COLUMNS) + 1))} WHERE NOT EXISTS "
+                     "(SELECT 1 FROM radar_pair_blocks WHERE ts = ? AND radar_id = ? AND equations = ?)",
+                     [(*v, v[0], v[1], v[-1]) for v in values])
 
 
 def prune(conn: sqlite3.Connection) -> None:
@@ -37,18 +40,16 @@ def prune(conn: sqlite3.Connection) -> None:
 
 
 def load(conn: sqlite3.Connection, receiver: tuple[float, float]) -> list[dict]:
-    """The newest of each radar on the code it has now, oldest first, solved around this receiver position."""
-    out, seen = [], set()
+    """The newest of each radar on the code it has now, oldest first, solved around this receiver position. Not those that
+    may be of a radar no longer listed: nobody can tell where that one stood."""
+    out = []
     for *row, blob in conn.execute(
             f"SELECT {','.join(COLUMNS)}, equations FROM radar_pair_blocks WHERE rx_lat = ? AND rx_lon = ? "
             f"AND rowid IN (SELECT rowid FROM ({_NUMBERED}) WHERE n <= ?) "
-            "AND code = (SELECT iid FROM radar_tracks WHERE id = radar_id) ORDER BY ts", (*receiver, KEPT)):
+            "AND code = (SELECT iid FROM radar_tracks WHERE id = radar_id) "
+            "AND (alike IS NULL OR alike IN (SELECT id FROM radar_tracks)) ORDER BY ts", (*receiver, KEPT)):
         equations = np.zeros((3, 6, 6))
         equations[:, *_UPPER] = np.frombuffer(blob, "<f8").reshape(3, -1)
-        block = dict(zip(COLUMNS, row))
-        if (key := (block["radar_id"], block["ts"], blob)) in seen:
-            continue                         # saved twice, as when the server stops while it saves
-        seen.add(key)
-        out.append({**block,
+        out.append({**dict(zip(COLUMNS, row)),
                     "equations": equations + np.triu(equations, 1).transpose(0, 2, 1)})
     return out

@@ -322,6 +322,41 @@ def test_a_few_blocks_that_weigh_most_do_not_hide_what_the_others_say(two):
 
 def test_a_block_saved_twice_counts_once(db, two):
     db.save_radar_pair_blocks(two)
-    db.save_radar_pair_blocks(two[-1:])
+    db.save_radar_pair_blocks(two[-1:] * 2)
     with db._connect() as conn:
         assert len(pair_place_record.load(conn, RX)) == len(two)
+        assert conn.execute("SELECT COUNT(*) FROM radar_pair_blocks").fetchone()[0] == len(two)
+
+
+def test_only_radars_that_tell_something_and_are_trusted_count_for_the_receiver(monkeypatch, two):
+    monkeypatch.setattr(pair_place, "RADARS", 3)
+    three = [b for i in (1, 2, 3) for b in without(two, radar_id=i)]
+
+    def mute(block):
+        equations = block["equations"].copy()
+        shared = pair_place.SHARED
+        equations[:, shared, :] = equations[:, :, shared] = 0
+        return {**block, "equations": equations}
+    for spoilt in (lambda b: {**b, "left_km": 0.08}), mute:
+        assert places([spoilt(b) if b["radar_id"] == 3 else b for b in three])[1]["radars"] == 0
+
+
+def test_blocks_of_another_turn_are_left_out(two):
+    old = {**two[0], "turn_s": two[0]["turn_s"] * 0.8, "alike": 9}
+    answer = places([old, *two])[0][1]
+    assert answer["blocks"] == 2 and answer["named"] == []
+    assert places([{**two[0], "alike": 9}, two[1]])[0][1]["named"] == [9]
+
+
+def test_heavy_blocks_on_both_sides_do_not_hide_each_other(two):
+    def heavy(north_km):
+        lat, lon = moved((two[0]["lat"], two[0]["lon"]), 0, north_km)
+        return {**two[0], "lat": lat, "lon": lon, "equations": two[0]["equations"] * 1000}
+    answer = places([heavy(1), heavy(-1), *[two[0]] * 56, heavy(-1), heavy(1)])[0][1]
+    assert answer.get("error_km", 9) > 0.5
+
+
+def test_blocks_that_may_be_of_a_radar_no_longer_listed_are_not_read(db, two):
+    db.save_radar_pair_blocks([two[0], {**two[1], "alike": 99}])
+    with db._connect() as conn:
+        assert [b["ts"] for b in pair_place_record.load(conn, RX)] == [two[0]["ts"]]

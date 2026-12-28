@@ -4662,7 +4662,7 @@ class StatsDB:
 
     def radar_pair_places(self, receiver: tuple[float, float]) -> dict[int, dict]:
         """Where the pulses it shares put each radar, or why nowhere (pair_place.places), with ``day_before``: what its
-        blocks at least a day older than its newest said, and ``day_since``: what those since then say alone. Each only
+        blocks at least a day older than the newest of all said, and ``day_since``: what those since then say alone. Each only
         if they gave a place. None at all while too few radars tell where the receiver is:
         one entered wrongly would move them all."""
         blocks = pair_place_record.load(self._connect(), receiver)
