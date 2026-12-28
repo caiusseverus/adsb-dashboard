@@ -1,0 +1,29 @@
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.8rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  /* A long list scrolls rather than taking the map's room. */
+  max-height: 4.2rem;
+  overflow-y: auto;
+}
+
+.radar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+
+.radar i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+/* So that the list does not shift as the seconds change. */
+.radar time {
+  min-width: 4.5em;
+  font-variant-numeric: tabular-nums;
+}

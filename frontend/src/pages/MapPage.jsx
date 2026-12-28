@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useMemo } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { closeMap } from '../utils/closeMap'
+import MapBeams from '../components/MapBeams'
 import { maplibreGL } from '@maplibre/maplibre-gl-leaflet'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { darkTiles, streetTiles } from '../utils/mapTiles'
@@ -182,6 +183,7 @@ function makeLabelContent(ac) {
 // `children` is the aircraft panel, drawn beside the map. `old` fades aircraft that are no longer updated.
 export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedIcao, onReplay, old, children }) {
   const mapRef            = useRef(null)
+  const [beamMap, setBeamMap] = useState(null)   // the map, once it is there for the beams to draw on
   const mountRef          = useRef(null)
   const markersRef        = useRef(new Map())   // icao → L.Marker
   const hiresTrailsRef    = useRef(new Map())
@@ -205,6 +207,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
   if (!hasMlat && snapshot?.aircraft?.some(isMlatPosition)) setHasMlat(true)
   const showTrails = prefs.showTrails === true
   const showLabels = prefs.showLabels === true
+  const showBeams = prefs.showBeams === true
   const trailMinutes = TRAIL_MINUTES.includes(prefs.trailMinutes) ? prefs.trailMinutes : 30
   const [query, setQuery] = useUrlState('q', '')
   const [filter, setFilter] = useUrlState('filter', 'all', TRAFFIC_CHOICES)
@@ -259,6 +262,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     layers.Dark.addTo(map)
     L.control.layers(layers, {}, { position: 'topleft' }).addTo(map)
     mapRef.current = map
+    setBeamMap(map)
     const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
     observer.observe(mountRef.current)
     return () => {
@@ -574,6 +578,11 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
             aria-pressed={showLabels}
             onClick={() => setPrefs({ showLabels: !showLabels })}
           >Labels</button>
+          <button
+            aria-pressed={showBeams}
+            onClick={() => setPrefs({ showBeams: !showBeams })}
+            title="Where the located radars are looking"
+          >Radar beams</button>
         </div>
         {hasMlat && <>
         <button
@@ -601,6 +610,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
       </div>
 
       <div className={styles.legend}>
+        {showBeams && <MapBeams map={beamMap} receiver={receiverPos} aircraft={aircraft} selectedIcao={selectedIcao} />}
         {(colorMode === 'altitude' || showTrails || selectedIcao) && (
           <span className={styles.legendItem}>
             {colorMode === 'altitude' ? 'Altitude' : 'Trails'} 0
