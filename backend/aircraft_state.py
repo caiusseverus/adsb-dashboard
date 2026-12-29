@@ -3796,7 +3796,7 @@ class AircraftState:
         # DF18: TIS-B / ADS-R rebroadcast — same message structure, same altitude quality.
         if df in (17, 18) and raw_len == 14:
             if crc_clean and not mlat and (df == 17 or raw[0] & 7 == 0) and raw[4] >> 3 in _POSITION_TYPES:
-                self._adsb_sent[icao] = max(self._adsb_sent.get(icao, 0.0),
+                self._adsb_sent[icao] = max(self._adsb_sent.get(icao, -math.inf),
                                             time.monotonic() if received_mono is None else received_mono)
             before = ac._position_sequence
             _decode_df17_18(ac, df, raw, raw_len, _nd, crc_clean, source, mlat, mlat_source, now,
@@ -4245,7 +4245,7 @@ class AircraftState:
                 if not is_mlat:
                     ac._own_pos_ts = ac.last_pos_ts
                 if origin == "adsb" and is_new_snapshot:  # by its own time: the file read may be an old one
-                    self._adsb_sent[icao] = max(self._adsb_sent.get(icao, 0.0),
+                    self._adsb_sent[icao] = max(self._adsb_sent.get(icao, -math.inf),
                                                 time.monotonic() - max(0.0, time.time() - ac.last_pos_ts))
                 self.receiver.current.position(ac, ac.last_pos_ts)
                 # Trust readsb's CPR decode: set reliability to max

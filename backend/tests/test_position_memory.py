@@ -158,3 +158,12 @@ def test_a_late_message_does_not_make_the_memory_older(beast):
                 received_wall=beast.wall - 5, received_mono=beast.mono - 5)
     beast.state.process_message(late)
     assert _sent(beast) == 0
+
+
+def test_an_old_readsb_file_soon_after_the_machine_started_makes_no_sender(monkeypatch):
+    receiver = Receiver(monkeypatch, "hybrid")  # up for less time than the file is old
+    row = dict(hex=KEY.lower(), type="adsb_icao", seen=0, seen_pos=0, lat=52.3, lon=4.5, messages=9)
+    receiver.state.update_from_json([row], receiver.wall - state._ADSB_SENT_S - 100, 100)
+    receiver.state.expire_aircraft()
+    receiver.hear(all_call())
+    assert _sent(receiver) is None
