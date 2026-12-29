@@ -8,7 +8,7 @@ import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { advanceFieldClock } from '../utils/messageField'
 import {
   addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits,
-  radarContacts, reachNm, sightAltitude, sightOutline, sitesByCode,
+  radarContacts, reachNm, redrawHits, sightAltitude, sightOutline, sitesByCode,
 } from '../utils/mapBeams'
 import styles from './MapBeams.module.css'
 import { BG, NEUTRAL } from '../utils/theme'
@@ -20,7 +20,7 @@ const LIST_OLD_MS = 60_000 // beams turned on with older timing than this have d
 const NONE = []
 const DASHES = [5, 4] // questions by address, against a full line for general calls
 
-function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, marks, lines }, timeUs) {
+function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, marks }, timeUs) {
   const { x: width, y: height } = map.getSize()
   const scale = Math.min(2, window.devicePixelRatio || 1)
   if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
@@ -69,19 +69,6 @@ function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, m
   }
 
   const point = place => map.latLngToContainerPoint([place.lat, place.lon])
-  ctx.globalAlpha = 0.8
-  ctx.lineWidth = 1.5
-  for (const { site, icao, kind } of lines) {
-    const at = aircraft.get(icao)
-    if (!at) continue
-    const [from, to] = [point(at), point(site)]
-    ctx.strokeStyle = site.colour
-    ctx.setLineDash(kind === 'address' ? DASHES : NONE)
-    ctx.beginPath()
-    ctx.moveTo(from.x, from.y)
-    ctx.lineTo(to.x, to.y)
-    ctx.stroke()
-  }
   ctx.globalAlpha = 1
   ctx.lineWidth = 2
   ctx.fillStyle = NEUTRAL
@@ -168,21 +155,25 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const selected = selectedIcao ? aircraft.find(ac => ac.icao === selectedIcao) : null
   const horizons = useHorizons(sites.length ? sightAltitude(altFt, selected?.altitude) : null, places)
   const { ranges } = horizons
-  const picked = drawn.find(site => site.id === chosen) ?? null
+  // Of a radar on two codes, the entry drawn can change while it is chosen.
+  const chosenId = sites.find(site => site.id === chosen)?.drawId
+  const picked = drawn.find(site => site.id === chosenId) ?? null
   const pickedId = picked?.id ?? null
   const numbers = sites.filter(site => site.drawId === pickedId).map(site => site.id).join()
   const heard = useContacts(numbers, pickedId != null || !!selectedIcao)
   const byAddress = useMemo(() => contactsByAddress(heard.contacts, sites), [heard.contacts, sites])
   // The highest aircraft to light up: with one selected, those up to its own altitude.
   const limitFt = altFt == null || horizons.off ? null : Number.isFinite(selected?.altitude) ? selected.altitude : altFt
-  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), ranges: null, aircraft: new Map(), lit: {}, marks: NONE, lines: NONE })
+  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), ranges: null, aircraft: new Map(), lit: {}, marks: NONE })
   const feed = useRef({ packet: null, epoch: null, epochAt: 0 })
 
-  useEffect(() => {
-    scene.current.aircraft = new Map(aircraft.map(ac => [ac.icao.toUpperCase(), ac]))
-  }, [aircraft])
+  const byIcao = useMemo(() => new Map(aircraft.map(ac => [ac.icao.toUpperCase(), ac])), [aircraft])
 
-  useEffect(() => { scene.current.sites = sites }, [sites])
+  useEffect(() => { scene.current.aircraft = byIcao }, [byIcao])
+  useEffect(() => {
+    scene.current.sites = sites
+    scene.current.hits = redrawHits(scene.current.hits, sites)
+  }, [sites])
   useEffect(() => { scene.current.ranges = ranges }, [ranges])
   useEffect(() => { scene.current.lit = { radarId: pickedId, limitFt } }, [pickedId, limitFt])
 
@@ -297,7 +288,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
 
   const nowUs = packet?.now_us ?? 0
   const marks = picked ? radarContacts({ drawId: picked.id, hits: scene.current.hits, byAddress,
-    inSight: heard.radars === numbers ? heard.inSight : null, aircraft: scene.current.aircraft, limitFt, nowUs }) : NONE
+    inSight: heard.radars === numbers ? heard.inSight : null, aircraft: byIcao, limitFt, nowUs }) : NONE
   // By name, so that the list stays still as the answers come in.
   const listed = answers.map(({ drawId, us, kind }) => ({ site: sites.find(site => site.id === drawId), us, kind }))
     .filter(({ site }) => site).sort((a, b) => a.site.name.localeCompare(b.site.name))
@@ -306,8 +297,6 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const ringed = limitFt == null ? 'aircraft answers' : `aircraft at or below ${limitFt.toLocaleString()} ft answers`
   useEffect(() => {
     scene.current.marks = picked ? marks.map(mark => ({ ...mark, colour: picked.colour })) : NONE
-    scene.current.lines = !selectedIcao ? NONE : listed.filter(({ site }) => !picked || site.id === picked.id)
-      .map(({ site, kind }) => ({ site, kind, icao: selectedIcao.toUpperCase() }))
   })
   const marked = kind => marks.filter(mark => mark.kind === kind).length
   const upTo = limitFt == null ? '' : ` at or below ${limitFt.toLocaleString()} ft`

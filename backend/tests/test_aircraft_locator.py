@@ -1215,9 +1215,9 @@ def test_contacts_for_the_map_are_worked_out_only_while_asked_and_never_stop_the
     core = locator.core
     locator.cycle()
     assert core.contacts._since is None
-    assert core.contacts.ask()["listened_s"] is None
+    assert core.contacts.ask().listened_s is None
     locator.cycle()
-    assert core.contacts.ask()["listened_s"] == 0
+    assert core.contacts.ask().listened_s == 0
     assert set(core.contacts._rows) == {i for i in SKY if i != HIDDEN}      # those held back too
     assert set(core.contacts._columns) == set(RADARS)
     core.add_replies([(core.newest_us, HIDDEN), (core.newest_us + 1e9, HIDDEN)])
@@ -1226,4 +1226,4 @@ def test_contacts_for_the_map_are_worked_out_only_while_asked_and_never_stop_the
     locator.cycle()
     assert locator.status()["cycle"]["solved"] == 1
     core.clear()
-    assert core.contacts._since is None and core.contacts._replies == []
+    assert core.contacts.ask().listened_s is None

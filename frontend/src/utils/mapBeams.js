@@ -51,7 +51,7 @@ export function matchReply(event, codes, receiver) {
 }
 
 // The replies kept as hits, oldest first: which aircraft answered which radar, and when.
-// first: the start of a burst, which is what flashes.
+// id: the entry of the radar it matched; first: the start of a burst, which is what flashes.
 export function addHits(hits, events, codes, receiver, nowUs) {
   const next = hits.filter(hit => nowUs - hit.us <= ANSWERED_US)
   const last = new Map(next.map(hit => [`${hit.icao} ${hit.drawId}`, hit.us]))
@@ -59,13 +59,20 @@ export function addHits(hits, events, codes, receiver, nowUs) {
     if (!event.icao || nowUs - event.arrival_us > ANSWERED_US) continue
     const match = matchReply(event, codes, receiver)
     if (!match) continue
-    const { drawId } = match.site
+    const { id, drawId } = match.site
     const key = `${event.icao} ${drawId}`
-    next.push({ icao: event.icao, drawId, us: event.arrival_us, distanceNm: match.distanceNm,
+    next.push({ icao: event.icao, id, drawId, us: event.arrival_us, distanceNm: match.distanceNm,
       first: !(event.arrival_us - last.get(key) < BURST_GAP_US) })
     last.set(key, event.arrival_us)
   }
   return next
+}
+
+// The hits with the entries drawn now: the one drawn for a radar on two codes changes as the beam of
+// either is found or lost.
+export function redrawHits(hits, sites) {
+  const drawIds = new Map(sites.map(site => [site.id, site.drawId]))
+  return hits.map(hit => ({ ...hit, drawId: drawIds.get(hit.id) ?? hit.drawId }))
 }
 
 // How far to draw each radar's beam: to the farthest aircraft that answered it on two turns, over

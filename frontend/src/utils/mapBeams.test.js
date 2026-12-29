@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits, matchReply,
+  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits, matchReply, redrawHits,
   radarContacts, reachNm, sightAltitude, sightOutline, sitesByCode,
 } from './mapBeams.js'
 import { bearingDeg, haversineNm } from './geo.js'
@@ -174,6 +174,15 @@ test('shows how one radar stands with each aircraft: general calls before addres
   assert.deepEqual(kinds(radarContacts(all)), { A: 'calls', B: 'address', C: 'none' })
   assert.deepEqual(kinds(radarContacts({ ...all, limitFt: 5000 })), { A: 'calls' })
   assert.deepEqual(kinds(radarContacts({ ...all, inSight: null, hits: [], byAddress: new Map() })), {})
+})
+
+test('an earlier answer goes with its radar when another entry is drawn for it', () => {
+  const alone = beamSites([radar(9, 6, 0, { also_on: [5] })])
+  const both = beamSites([radar(1, 5, 0, { also_on: [6] }), radar(9, 6, 0, { also_on: [5] })])
+  const hits = addHits([], [reply(6, 1e6)], sitesByCode(alone), receiver, 1.1e6)
+  assert.deepEqual(hits.map(({ id, drawId }) => [id, drawId]), [[9, 9]])
+  assert.deepEqual(redrawHits(hits, both).map(({ id, drawId }) => [id, drawId]), [[9, 1]])
+  assert.deepEqual(redrawHits(hits, []).map(({ drawId }) => drawId), [9])
 })
 
 test('lists each radar in contact with an aircraft once', () => {

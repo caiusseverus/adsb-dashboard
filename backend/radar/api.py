@@ -19,6 +19,7 @@ import config
 import page_queries
 from . import pulse_pattern, pulse_waits
 from .codes import summarise_codes
+from .contacts import WINDOW_US
 from .horizon import horizons
 from .tracks import Pin
 
@@ -161,21 +162,16 @@ async def get_contacts(radar: list[int] = Query(default=[], max_length=16, descr
 
 
 def _contacts(contacts, numbers: set[int]) -> dict:
-    found = contacts.ask()
-    by_address = {f"{icao:06X}": radars for icao, radars in found.pop("contacts").items()}
-    radar_s = next((s for number in sorted(numbers) if (s := contacts.listened_to(number)) is not None), None)
-    return {"reason": None, **found, "radar_s": radar_s, "contacts": by_address,
-            "in_sight": _in_sight(numbers, contacts) if numbers else None}
+    said = contacts.ask()
+    radar = next((found for number in sorted(numbers) if (found := said.radar(number)) is not None), None)
+    return {"reason": None, "listened_s": said.listened_s, "radar_s": radar and radar.listened_s,
+            "window_s": radar.window_s if radar else round(WINDOW_US / 1e6),
+            "contacts": {f"{icao:06X}": radars for icao, radars in said.contacts().items()},
+            "in_sight": _in_sight(radar) if radar and config.TERRAIN_ENABLED else None}
 
 
-def _in_sight(numbers: set[int], contacts) -> Optional[list[str]]:
-    if not config.TERRAIN_ENABLED or _tracks is None:
-        return None
-    place = next((row["place"] for row in _tracks.overview() if row["id"] in numbers and row["place"]["lat"] is not None), None)
-    without = next((found for number in sorted(numbers) if (found := contacts.without(number)) is not None), None)
-    if place is None or without is None:
-        return None
-    seen = horizons.seen_from((place["lat"], place["lon"]), {i: (lat, lon, km / 0.3048e-3) for i, (lat, lon, km) in without.items()})
+def _in_sight(radar) -> Optional[list[str]]:
+    seen = horizons.seen_from(radar.place, {i: (lat, lon, round(km / 0.3048e-3)) for i, (lat, lon, km) in radar.without.items()})
     return None if seen is None else [f"{icao:06X}" for icao in seen]
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
@@ -35,18 +37,57 @@ AT_ONCE = 512                         # answers worked on together
 _ONE = np.uint64(1)
 
 
+class Followed(NamedTuple):
+    """A radar whose beam is known."""
+    place: tuple[float, float]
+    listened_s: int                       # without a break
+    window_s: int                         # after so long, all that is looked at is there
+    without: dict[int, tuple[float, float, float]]   # aircraft it has no contact with, though it would have been found
+
+
+@dataclass(frozen=True)
+class Said:
+    """What was found, all of one moment. Never changed once made."""
+    since_s: float | None = None          # listened for so long; None before the first answers
+    places: dict = field(default_factory=dict)
+    rows: dict = field(default_factory=dict)
+    radars: dict = field(default_factory=dict)   # number: column, latitude, longitude, period and time followed (s)
+    held: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), bool))
+    heard: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), bool))
+
+    @property
+    def listened_s(self) -> int | None:
+        return None if self.since_s is None else round(self.since_s)
+
+    def contacts(self) -> dict[int, list[int]]:
+        """The radars in contact with each aircraft that has any."""
+        radars = {column: radar for radar, (column, *_) in self.radars.items()}
+        found = {icao: [radars[c] for c in np.flatnonzero(self.held[row]) if c in radars] for icao, row in self.rows.items()}
+        return {icao: numbers for icao, numbers in found.items() if numbers}
+
+    def radar(self, number: int) -> Followed | None:
+        if number not in self.radars:
+            return None
+        column, lat, lon, period_s, followed_s = self.radars[number]
+        return Followed((lat, lon), round(followed_s), round(max(WINDOW_US / 1e6, TURNS * period_s)), {
+            icao: self.places[icao] for icao, row in self.rows.items()
+            if icao in self.places and self.heard[row, column] and not self.held[row, column]})
+
+
 class Contacts:
     """Per aircraft, radar and angle: the turns with an answer, as bits (the latest is bit 0), and when that one was."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
-        self._lock = threading.Lock()
         self._asked: float | None = None
+        self._lock = threading.Lock()         # for the two below; all else is the locator thread's own
+        self._clears = 0
+        self._said = Said()
         self._replies: list[tuple[float, int]] = []
         self._reset()
 
     def _reset(self) -> None:
-        self._replies.clear()
+        self._cleared = self._clears
         self._since: float | None = None      # receiver time at which this began, and to which it has come
         self._until = 0.0
         self._rows: dict[int, int] = {}       # by aircraft
@@ -54,87 +95,84 @@ class Contacts:
         self._turns = np.zeros((0, 0, ANGLES), np.uint64)
         self._last = np.zeros((0, 0, ANGLES))
         self._row_since, self._row_seen = np.zeros(0), np.zeros(0)
+        self._unplaced = np.zeros(0)          # how much of the time an aircraft's place was not known, averaged
         self._column_since, self._period, self._column_on = np.zeros(0), np.ones(0), np.zeros(0, bool)
         self._held = np.zeros((0, 0), bool)
         self._centre = np.zeros((0, 0))       # how far past the aircraft the beam was at its answers, averaged
         self._heard = np.zeros((0, 0), bool)  # well enough that a radar that asks would be found
-        self._places: dict[int, tuple] = {}
+        self._out = np.zeros((0, 0))          # when the aircraft was last too near or too far for its answers to count
 
-    # -- asked for
+    # -- for any thread
 
     @property
     def wanted(self) -> bool:
         return self._asked is not None and self._clock() - self._asked < WANTED_S
 
-    def ask(self) -> dict:
-        """The contacts now, and that they are wanted. listened_s: for how long, None before the first answers."""
+    def ask(self) -> Said:
+        """What is known now, and that it is wanted."""
         self._asked = self._clock()
-        with self._lock:
-            radars = {column: radar for radar, column in self._columns.items()}
-            found = {icao: [radars[c] for c in np.flatnonzero(self._held[row]) if c in radars]
-                     for icao, row in self._rows.items()}
-            return {"listened_s": None if self._since is None else round((self._until - self._since) / 1e6),
-                    "window_s": round(WINDOW_US / 1e6), "contacts": {i: r for i, r in found.items() if r}}
-
-    def without(self, radar: int) -> dict[int, tuple[float, float, float]] | None:
-        """The aircraft that this radar has no contact with, though it would have been found, and where they are.
-        None for a radar whose beam is not known."""
-        with self._lock:
-            column = self._columns.get(radar)
-            if column is None:
-                return None
-            return {icao: self._places[icao] for icao, row in self._rows.items()
-                    if self._heard[row, column] and not self._held[row, column] and icao in self._places}
-
-    def listened_to(self, radar: int) -> int | None:
-        """For how many seconds its beam has been followed without a break. None if it is not now."""
-        with self._lock:
-            column = self._columns.get(radar)
-            return None if column is None else round((self._until - self._column_since[column]) / 1e6)
-
-    # -- inputs
+        return self._said
 
     def clear(self) -> None:
-        """The receiver's clock started again, or the radars did."""
+        """The receiver's clock started again, or the radars did. Work under way is not waited for, and not published."""
         with self._lock:
-            self._reset()
+            self._clears += 1
+            self._said = Said()
+
+    # -- for the locator thread
 
     def add(self, replies) -> None:
         """replies: (receiver time in µs, address)."""
         if self.wanted:
-            with self._lock:
-                self._replies.extend(replies)
+            self._replies.extend(replies)
 
     def work(self, until: float, positions, position_at, beams, moved) -> None:
         """Take in the answers up to until. positions: {address: (lat, lon, height km)} then; position_at(address, us);
         beams: one per radar in force then; moved: {radar: when it last changed place}."""
+        if not self.wanted:
+            if self._since is not None or self._replies:
+                self._replies = []
+                self._reset()
+                self.clear()
+            return
+        try:
+            self._work(until, positions, position_at, beams, moved)
+        except Exception:
+            self.clear()                       # half done: begin again
+            raise
         with self._lock:
-            if not self.wanted:
-                if self._since is not None or self._replies:
-                    self._reset()
-                return
-            if self._since is None:
-                self._since = until            # answers from before may be only part of a turn's
-                self._replies = [r for r in self._replies if r[0] > until]
-            replies = sorted(r for r in self._replies if r[0] <= until)
-            self._replies = [r for r in self._replies if r[0] > until]
-            self._until = until
-            self._places = positions
-            self._see(until, positions)
-            self._turning(until, beams, moved)
-            if not beams or not self._rows:
-                self._held[:] = self._heard[:] = False
-                return
-            answers = self._answers(replies, position_at)
-            for start in range(0, len(answers), AT_ONCE):
-                self._take(answers[start:start + AT_ONCE], beams)
-            self._judge(until)
+            if self._clears == self._cleared:
+                self._said = Said((until - self._since) / 1e6, positions, dict(self._rows), {
+                    beam.radar_id: (self._columns[beam.radar_id], beam.lat, beam.lon, beam.period_s,
+                                    (until - self._column_since[self._columns[beam.radar_id]]) / 1e6)
+                    for beam in beams}, self._held.copy(), self._heard.copy())
+
+    def _work(self, until, positions, position_at, beams, moved) -> None:
+        # After a gap, or with the time gone back, what is kept says nothing about now.
+        if self._clears != self._cleared or not 0 <= until - self._until <= LOST_US:
+            self._reset()
+        if self._since is None:
+            self._since = until                # answers from before may be only part of a turn's
+            self._replies = [r for r in self._replies if until < r[0] <= until + LOST_US]
+        replies = sorted(r for r in self._replies if r[0] <= until)
+        self._replies = [r for r in self._replies if r[0] > until]
+        self._until = until
+        self._see(until, positions)
+        self._turning(until, beams, moved)
+        if not beams or not self._rows:
+            self._held[:] = self._heard[:] = False
+            return
+        self._reach(until, positions, beams)
+        answers = self._answers(replies, position_at)
+        for start in range(0, len(answers), AT_ONCE):
+            self._take(answers[start:start + AT_ONCE], beams)
+        self._judge(until)
 
     # -- the work
 
     def _see(self, until, positions) -> None:
         for icao, row in list(self._rows.items()):
-            if icao not in positions and until - self._row_seen[row] > LOST_US:
+            if until - self._row_seen[row] > LOST_US:
                 del self._rows[icao]
                 self._held[row] = self._heard[row] = False
         new = [icao for icao in positions if icao not in self._rows]
@@ -148,8 +186,11 @@ class Contacts:
                 self._turns[row] = 0
                 self._centre[row] = 0
                 self._row_since[row] = until
-        for icao in positions:
-            self._row_seen[self._rows[icao]] = until
+                self._unplaced[row] = 0
+        here = [self._rows[icao] for icao in positions]
+        self._row_seen[here] = until
+        self._unplaced *= 0.95                 # over some twenty times, or 100 s
+        self._unplaced[[row for icao, row in self._rows.items() if icao not in positions]] += 0.05
 
     def _turning(self, until, beams, moved) -> None:
         now = {beam.radar_id for beam in beams}
@@ -181,10 +222,19 @@ class Contacts:
             return new
 
         self._turns, self._last = (larger(a, (*shape, ANGLES)) for a in (self._turns, self._last))
-        self._held, self._heard, self._centre = (larger(a, shape) for a in (self._held, self._heard, self._centre))
-        self._row_since, self._row_seen = larger(self._row_since, shape[:1]), larger(self._row_seen, shape[:1])
+        self._held, self._heard, self._centre, self._out = (larger(a, shape) for a in (self._held, self._heard, self._centre, self._out))
+        self._row_since, self._row_seen, self._unplaced = (larger(a, shape[:1]) for a in (self._row_since, self._row_seen, self._unplaced))
         self._column_since, self._column_on = larger(self._column_since, shape[1:]), larger(self._column_on, shape[1:])
         self._period = larger(self._period, shape[1:], 1)
+
+    def _reach(self, until, positions, beams) -> None:
+        if not positions:
+            return
+        lat, lon, far = np.array([(at[0], at[1], min(FAR_KM, hearing_km(at[2]))) for at in positions.values()]).T[:, :, None]
+        km = np.hypot(*_flat_km(np.array([b.lat for b in beams]), np.array([b.lon for b in beams]), lat, lon))
+        row, beam = np.nonzero((km < NEAR_KM) | (km > far))
+        rows, columns = (np.array(x) for x in ([self._rows[i] for i in positions], [self._columns[b.radar_id] for b in beams]))
+        self._out[rows[row], columns[beam]] = until
 
     def _answers(self, replies, position_at) -> np.ndarray:
         """One row per aircraft and moment, as a radar may ask several things in one pass: µs, its row, lat, lon,
@@ -207,9 +257,7 @@ class Contacts:
         epoch, offset = np.array([b.epoch_us for b in beams]), np.array([b.offset_deg for b in beams])
         column = np.array([self._columns[b.radar_id] for b in beams])
         us, to_lat, to_lon = answers[:, 0, None], answers[:, 2, None], answers[:, 3, None]
-        north = (to_lat - lat) * 111.2
-        east = wrap(to_lon - lon) * 111.2 * np.cos(np.radians((to_lat + lat) / 2))
-        km = np.hypot(north, east)
+        km = np.hypot(*_flat_km(lat, lon, to_lat, to_lon))
         # How far the beam was past the aircraft.
         past = wrap(offset + 360 * (us - epoch) / period + LATE_DEG - azimuth(lat, lon, to_lat, to_lon))
         round_ = past % 360
@@ -220,28 +268,28 @@ class Contacts:
         at, beam = np.nonzero((np.abs(apart) <= HALF_DEG) & (km <= answers[:, 4, None]) & (km >= NEAR_KM))
         apart, angle = apart[at, beam], angle[at, beam]
         passed = answers[at, 0] - apart / 360 * period[beam]
-        own = angle == 0
-        pair = answers[at[own], 1].astype(int), column[beam[own]]
-        self._centre[pair] += 0.2 * (past[at[own], beam[own]] - self._centre[pair])
         key = np.ravel_multi_index((answers[at, 1].astype(int), column[beam], angle), self._turns.shape)
         order = np.lexsort((passed, key))
-        key, passed, period = key[order], passed[order], period[beam][order]
+        key, passed, period, off = key[order], passed[order], period[beam][order], apart[order]
         # The first answer of every pair, then the second, and so on: within one go each has its own place.
         starts = np.flatnonzero(np.diff(key, prepend=-1))
         nth = np.arange(len(key)) - np.repeat(starts, np.diff(starts, append=len(key)))
-        turns, last = self._turns.reshape(-1), self._last.reshape(-1)
+        turns, last, centre = self._turns.reshape(-1), self._last.reshape(-1), self._centre.reshape(-1)
         for n in range(nth.max(initial=-1) + 1):
             now = nth == n
             k, when = key[now], passed[now]
             turns[k] = turns[k] << _turns_since(last[k], when, period[now]) | _ONE
             last[k] = when
+            own = k % ANGLES == 0
+            pair = k[own] // ANGLES
+            centre[pair] += 0.2 * (off[now][own] - centre[pair])
 
     def _judge(self, until) -> None:
         looked_at = np.maximum(WINDOW_US, TURNS * self._period)
-        since = np.maximum(np.maximum(self._row_since[:, None], self._column_since), until - looked_at)
-        count = np.floor((until - since) / self._period)
+        span = np.minimum(until - np.maximum(self._row_since[:, None], self._column_since), looked_at)
+        count = np.floor(span / self._period + 1e-6)
         # The latest turn with an answer is some turns old, so fewer of the bits are of the time looked at.
-        ago = _turns_since(self._last, until, self._period[:, None])
+        ago = np.clip(np.floor((until - self._last) / self._period[:, None]), 0, 63)
         looked = np.clip(count[:, :, None] - ago, 0, 63).astype(np.uint64)
         hits = np.bitwise_count(self._turns & ((_ONE << looked) - _ONE))
         share = np.minimum(1, hits / np.maximum(count, 1)[:, :, None])
@@ -253,9 +301,11 @@ class Contacts:
         used = np.zeros(self._held.shape, bool)
         used[list(self._rows.values())] = True
         used &= self._column_on
-        listened = used & (until - since >= LEAST_US) & (count >= LEAST_TURNS)
-        # With many other answers about, even a radar that asks would not stand out: then there is nothing to say.
-        self._heard = listened & (usual + OVER * spread <= USUAL_SHARE)
+        listened = used & (span >= LEAST_US) & (count >= LEAST_TURNS)
+        # With many other answers about, even a radar that asks would not stand out: then there is nothing to say. Nor is
+        # there if some of its answers could not count, as the aircraft was out of reach or its place was not known.
+        self._heard = (listened & (usual + OVER * spread <= USUAL_SHARE) & (self._out <= until - span)
+                       & (self._unplaced[:, None] <= 1 - USUAL_SHARE))
         found = listened & np.where(self._held, (share[:, :, 0] >= KEEP_SHARE) & (over >= KEEP_OVER),
                                          (share[:, :, 0] >= SHARE) & (over >= OVER))
         fits = share[:, :, 0] - 0.1 * np.abs(self._centre) + 0.1 * self._held
@@ -282,6 +332,10 @@ class Contacts:
             fit = fits[row, c]
             out[row, c] = (near & (apart <= 2 * HALF_DEG) & ((times[np.ix_(c, c)] > 1) | (fit[:, None] < fit))).any(1)
         return out
+
+
+def _flat_km(lat, lon, to_lat, to_lon):
+    return (to_lat - lat) * 111.2, wrap(to_lon - lon) * 111.2 * np.cos(np.radians((to_lat + lat) / 2))
 
 
 def _turns_since(last, when, period):
