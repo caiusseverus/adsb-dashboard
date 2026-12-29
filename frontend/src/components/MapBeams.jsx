@@ -243,7 +243,9 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const altitude = horizons.altFt && `${horizons.altFt.toLocaleString()} ft`
   const others = selected && ranges ? inSight(sites, ranges, selected).filter(id => !answers.some(radar => radar.drawId === id)).length : null
   const ringed = limitFt == null ? 'aircraft answers' : `aircraft at or below ${limitFt.toLocaleString()} ft answers`
-  const answering = picked && new Set(litHits(scene.current.hits, scene.current.aircraft, scene.current.lit).map(hit => hit.icao)).size
+  // Counted as for one aircraft: a single burst can fall in the beam by chance.
+  const lit = picked ? litHits(scene.current.hits, scene.current.aircraft, scene.current.lit) : NONE
+  const answering = [...new Set(lit.map(hit => hit.icao))].filter(icao => answeredBy(lit, icao, nowUs).length).length
   const sight = horizons.off ? 'Terrain is switched off in Settings, so beams are as long as heard.'
     : horizons.error ? 'The lines of sight could not be read. Trying again.'
       : altFt != null && !ranges ? 'Loading lines of sight…'
@@ -254,7 +256,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
       {problem ? <span role="status">{problem}</span>
         : picked ? <span><span className={styles.radar}><i style={{ background: picked.colour }} /> {picked.name}</span>
           {` · ${count(answering, 'aircraft', 'aircraft')}${limitFt == null ? '' : ` at or below ${limitFt.toLocaleString()} ft`} answered in the last minute`}
-          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for all radars
+          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for {selectedIcao ? 'all this aircraft answered' : 'all radars'}
         </span>
         : selectedIcao ? answers.length ? <>
           <span>Radars this aircraft answered:</span>

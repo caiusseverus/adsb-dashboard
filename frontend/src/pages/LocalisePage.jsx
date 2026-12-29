@@ -333,7 +333,7 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
               ))}
             </tr>
           ))}
-          {!evidence.length && <tr><td colSpan={4}>{detail ? 'No radar replies in the last 30 s'
+          {!evidence.length && <tr><td colSpan={4}>{detail ? (row.bursts ? 'No measurements yet from the replies heard' : 'No radar replies in the last 30 s')
             : failed ? 'Could not load the radars used. Retrying.' : 'Loading…'}</td></tr>}
         </tbody>
       </table>

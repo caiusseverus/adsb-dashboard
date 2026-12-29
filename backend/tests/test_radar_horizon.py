@@ -206,3 +206,21 @@ def test_files_of_an_earlier_calculation_are_not_used_and_go(tmp_path):
     settle(store)
     assert store.at([(1, 51.0, 0.0)], 500)["ranges"][1][0] == 2
     assert not old.exists() and other.exists()
+
+
+def test_only_files_of_the_earlier_calculation_go_and_one_that_cannot_is_no_error(tmp_path, monkeypatch):
+    names = ["radar_horizon_v1_51.00000_-0.50000.bin.gz", "radar_horizon_backup.bin.gz", "radar_horizon_v1_manual.bin.gz",
+             "radar_horizon_v3_51.00000_0.00000.bin.gz"]
+    for name in names:
+        (tmp_path / name).write_bytes(b"")
+    store = Horizons(tmp_path, lambda lat, lon: table_of(20))
+    store._tables, store._wanted = {}, []
+    real = horizon.Path.unlink
+
+    def refuse(path, missing_ok=False):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(horizon.Path, "unlink", refuse)
+    store._forget_unused()
+    monkeypatch.setattr(horizon.Path, "unlink", real)
+    store._forget_unused()
+    assert [name for name in names if (tmp_path / name).exists()] == names[1:]

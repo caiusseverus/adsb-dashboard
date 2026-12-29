@@ -2899,9 +2899,14 @@ class AircraftState:
     def without_adsb(self, heard_s: float) -> list[str]:
         """The aircraft heard within heard_s that have no position of their own to show: none, too old or not trusted."""
         now, mono = time.time(), time.monotonic()
+
+        def shown(ac):
+            sent = ac._own_pos_ts
+            if sent and sent == ac.last_pos_ts:  # aged as its place on the dashboard is, whatever the wall clock did since
+                sent = _measurement_wall(sent, ac._position_ref, ac._radar_pos_observed_mono, now, mono)
+            return sent > 0 and now - sent <= _VALUE_EXPIRY_S and _pos_reliable(ac)
         with self._lock:
-            return [ac.icao for ac in self._aircraft.values() if _aircraft_age(ac, now, mono) <= heard_s
-                    and not (ac._own_pos_ts and now - ac._own_pos_ts <= _VALUE_EXPIRY_S and _pos_reliable(ac))]
+            return [ac.icao for ac in self._aircraft.values() if _aircraft_age(ac, now, mono) <= heard_s and not shown(ac)]
 
     def get_aircraft_live(self, icao: str) -> dict | None:
         """Return a point-in-time snapshot of a single aircraft, or None if not tracked."""

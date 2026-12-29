@@ -138,7 +138,7 @@ test('evidence is one row per radar with its latest measurements', () => {
 test('an aircraft that no radar questions counts apart from those that could not be placed', () => {
   const rows = [{ grade: 'none', reason: 'not_answering' }, { grade: 'none', reason: 'waiting_turn' }, { grade: 'none', reason: 'one_radar' }]
   assert.deepEqual(countGrades(rows), { located: 0, projected: 0, unplaced: 2, idle: 1, recent: 0 })
-  assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 3 }), 'Replies not matched to a located radar')
+  assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 3 }), 'Replies heard, none usable yet')
   assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 0 }), 'No radar replies')
 })
 

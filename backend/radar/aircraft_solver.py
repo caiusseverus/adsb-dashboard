@@ -67,7 +67,7 @@ DOUBT = 2.0               # how much more to doubt an earlier place (variance): 
 AGREE_SQ = 9.0            # two places agree within three of their joint spreads
 _STEP = np.array([1e-3, 1e-3, 1e-5, 1e-5, 1e-3])
 _TRIES = np.hstack([np.zeros((5, 1)), np.diag(_STEP)])[..., None]  # the place itself, and a step along each unknown
-LOOKS = 30                # at most, at the misses, per fit; seven do mostly
+LOOKS = 200               # at most, at the misses, per fit; seven do mostly, but one with a bad measurement can creep on
 DONE_KM = 0.002           # a step this short that gains next to nothing is the last
 
 
@@ -443,6 +443,7 @@ class _Fitted:
     cost: float
     miss: np.ndarray          # each measurement's, scaled by its usual miss
     slope: np.ndarray         # of the misses, a column per unknown
+    settled: bool = False     # False: it was still getting better when it was stopped
 
     def curvature(self):
         """What the measurements say about x, those that disagree counting for less."""
@@ -467,18 +468,21 @@ def _fit(residuals) -> _Fitted:
         each = now.slope * weight[:, None]
         pull, held = each.T @ now.miss, each.T @ now.slope
         while looks < LOOKS:
-            step = -np.linalg.solve(held + damp * np.diag(held.diagonal()), pull)
+            # What no measurement says anything about stays where it is.
+            step = -np.linalg.solve(held + damp * np.diag(np.maximum(held.diagonal(), 1e-9)), pull)
             tried, its_weight = look(now.x + step)
             looks += 1
             if tried.cost < now.cost:
                 break
             if np.abs(step[:2]).max() < DONE_KM / 20:
+                now.settled = True
                 return now
             damp = max(damp * 8, 1e-3)
         else:
             return now
         gain, now, weight, damp = now.cost - tried.cost, tried, its_weight, damp * 0.2
         if gain < 1e-5 * now.cost + 1e-9 and np.abs(step[:2]).max() < DONE_KM:
+            now.settled = True
             break
     return now
 
@@ -577,7 +581,7 @@ def _solve(bearings, paths, radars, receiver, height_km, start=None, earlier: Ea
     fits = []
     for at in starts:
         fit = _fit(partial(residuals, at=at))
-        if math.isfinite(fit.cost):
+        if fit.settled and math.isfinite(fit.cost):
             fits.append((fit.cost, at, fit))
     if not fits:
         return Fix("none", "no_convergence", us=newest)

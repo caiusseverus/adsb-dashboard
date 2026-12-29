@@ -373,3 +373,13 @@ def test_without_adsb_gives_those_heard_lately_that_sent_no_position_lately():
             ac.lat, ac.lon, ac.pos_global, ac.pos_reliable_odd, ac.pos_reliable_even = 51.0, 0.0, True, 4.0, 4.0
     assert state.without_adsb(30) == ["000001", "000003", "000005", "000006"]
     assert state.get_aircraft_live("000001")["interesting"] and not state.get_aircraft_live("000003")["interesting"]
+
+
+def test_without_adsb_does_not_mind_the_wall_clock_being_set_back():
+    import time
+    now, mono, state = time.time(), time.monotonic(), AircraftState()
+    ac = state._aircraft["000001"] = Aircraft(icao="000001", last_seen=now, lat=51.0, lon=0.0, pos_global=True,
+                                              pos_reliable_odd=4.0, pos_reliable_even=4.0)
+    ac.last_pos_ts = ac._own_pos_ts = now - 10            # sent 100 s ago, before the clock went back 90 s
+    ac._position_ref, ac._radar_pos_observed_mono = (0, 0, 0), mono - 100
+    assert state.without_adsb(30) == ["000001"]

@@ -11,6 +11,7 @@ import gzip
 import logging
 import math
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -33,8 +34,8 @@ _SAMPLE_M = 100.0
 _WALK_NM = 100  # ground farther off almost never sets the limit (0.1 % of directions, 28 Dec 2026)
 _SAME_PLACE_NM = 200 / _M_PER_NM
 _RETRY_S = 600.0  # before a radar whose tiles could not be read is tried again
-_FILES = "radar_horizon_"
-_PREFIX = _FILES + "v2_"  # raise when the calculation changes; v1 had the antenna at 20 m
+_PREFIX = "radar_horizon_v2_"  # raise when the calculation changes, and add the one before to _EARLIER
+_EARLIER = re.compile(r"radar_horizon_v1_-?\d+\.\d{5}_-?\d+\.\d{5}\.bin\.gz")  # v1 had the antenna at 20 m
 
 Place = tuple[float, float]
 
@@ -210,10 +211,17 @@ class Horizons:
         """Drop the places where no radar stands any more. Call with the lock held."""
         for known in [known for known in self._tables if not any(_near(known, place) for place in self._wanted)]:
             del self._tables[known]
-            self._file(known).unlink(missing_ok=True)
-        for path in self._dir().glob(f"{_FILES}*.bin.gz"):
-            if not path.name.startswith(_PREFIX):  # an earlier calculation's
-                path.unlink(missing_ok=True)
+            _remove(self._file(known))
+        for path in self._dir().glob("*.bin.gz"):
+            if _EARLIER.fullmatch(path.name):
+                _remove(path)
+
+
+def _remove(path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("%s could not be removed: %s", path.name, exc)
 
 
 horizons = Horizons()

@@ -442,7 +442,9 @@ class AircraftLocator:
         self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
         self._version = method_version()
         self._cycle = {}
-        self._waiting: dict[int, float] = {}  # those there was something to place by, this cycle, and since when
+        # Those there was something to place by, this cycle, and since when each waits: from its last turn, or for one not
+        # yet tried NEW_S before it came. Not kept in the rows: one that waits long loses its row, never its place in line.
+        self._waiting: dict[int, float] = {}
         self._waited = self._waiting                 # and in the cycle before
         self._stop = threading.Event()
         self._thread = None
@@ -601,13 +603,14 @@ class AircraftLocator:
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
                 self._drop(icao)
                 self.core.forget(icao)
-        self._waiting = {t[0]: self._waited.get(t[0], now) for t in targets}
+        self._waiting = {i: self._waited.get(i, self._rows[i]["solved"] if i in self._rows else now - NEW_S)
+                         for i, *_ in targets}
 
         due = []
         for target in targets:
             icao, aircraft, what = target
-            row, wait_s = self._rows.get(icao), self._wait_s(icao, aircraft, what.reason, icao in quiet)
-            due.append(((now - (row["solved"] if row else self._waiting[icao] - NEW_S)) / wait_s, wait_s < USUAL_S, target))
+            wait_s = self._wait_s(icao, aircraft, what.reason, icao in quiet)
+            due.append(((now - self._waiting[icao]) / wait_s, wait_s < USUAL_S, target))
         targets = in_turn(due)
         self._again = {i: t for i, t in self._again.items() if i in checks and now - t < AGAIN_S[1]}
         due = sorted((i for i, t in self._again.items() if t <= now), key=self._again.get)
@@ -628,6 +631,7 @@ class AircraftLocator:
                 break
             height = what.altitude_ft * FT_KM if what.altitude_ft is not None else None
             solved += 1
+            self._waiting[icao] = now
             try:
                 fix = self.core.locate(icao, height, use_combined=time.perf_counter() - began < COMBINE_S)
             except EvidenceCleared:
@@ -636,7 +640,7 @@ class AircraftLocator:
                 log.exception("Aircraft %06X could not be placed", icao)
                 continue
             self._show(icao, aircraft, what, fix, heard.get(icao, 0), now)
-        if not checked and time.perf_counter() - began <= BUDGET_S:
+        if not checked and solved == len(targets) and time.perf_counter() - began <= BUDGET_S:
             checked = self._check_some(checks, heard, at, now)
         with self._lock:
             self._cycle = {"at": time.time(), "ms": round((time.perf_counter() - began) * 1000),
@@ -849,16 +853,18 @@ class AircraftLocator:
     def checks(self) -> list[dict]:
         """The latest aircraft with ADS-B placed as if they had none, newest first."""
         with self._lock:
-            return [self._summary(row) for row in sorted(self._check_rows.values(), key=lambda r: -r["solved"])]
+            # Not one that has lost its ADS-B since: that is on the other list.
+            rows = [row for i, row in self._check_rows.items() if i not in self._rows and i not in self._idle]
+            return [self._summary(row) for row in sorted(rows, key=lambda r: -r["solved"])]
 
     def detail(self, icao: int) -> dict | None:
         """One aircraft with what its answer rests on, ready to draw."""
         beams = self.core.store.beams()
         with self._lock:
-            self._opened[icao] = time.monotonic()
-            row = self._rows.get(icao) or self._check_rows.get(icao) or self._idle.get(icao)
+            row = self._rows.get(icao) or self._idle.get(icao) or self._check_rows.get(icao)
             if row is None:
                 return None
+            self._opened[icao] = time.monotonic()
             out, fix = self._summary(row), row["fix"]
         latest = {(e["kind"], e["radar_id"]): e for e in fix.evidence}
         feet = out["altitude_ft"] if out["altitude_ft"] is not None else 20000

@@ -3,6 +3,7 @@ import json
 import math
 import time
 from dataclasses import asdict, replace
+from collections import Counter
 from types import SimpleNamespace
 
 import numpy as np
@@ -466,8 +467,62 @@ def test_whoever_has_waited_long_enough_comes_before_a_better_kind(locator, monk
 def test_one_never_tried_comes_sooner_the_longer_it_waits(locator, monkeypatch):
     about = {1: (MLAT, None), 2: ({}, 30)}
     assert order(locator, monkeypatch, about) == [2, 1]
-    locator._waited = {1: time.monotonic() - 60}
+    locator._waited = {1: time.monotonic() - 60 - aircraft_locator.NEW_S}
     assert order(locator, monkeypatch, about) == [1, 2]
+
+
+def test_everyone_gets_turns_for_as_long_as_they_are_there(locator, monkeypatch):
+    clock, spent, done = [1e6], [0.0], Counter()
+    monkeypatch.setattr("radar.aircraft_locator.time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: clock[0], perf_counter=lambda: spent[0]))
+    about = range(1, 51)
+    known = {"pos_confident": False, "last_pos_age": None, "pos_source": None}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        "icao": icao, "age": 1.0, "msg_count": 50, "altitude": FEET, "last_alt_age": 1.0, **known})
+    monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [])
+    monkeypatch.setattr(locator.core, "heard", lambda: dict.fromkeys(about, 5))
+    for name in ("learn", "prune", "place_a_radar"):
+        monkeypatch.setattr(locator.core, name, lambda: None)
+    monkeypatch.setattr(locator.core.store, "silent_s", lambda: 0.0)
+
+    def locate(icao, *_, **__):
+        spent[0] += 0.51
+        done[icao] += 1
+        return Fix("none", "one_radar")
+    monkeypatch.setattr(locator.core, "locate", locate)
+    for _ in range(500):  # each waits over FORGET_S for its next turn, so its row goes meanwhile
+        locator.cycle()
+        clock[0] += 5
+    turns = [done[i] for i in about]
+    assert min(turns) >= max(turns) - 1 > 10
+
+
+def test_no_check_in_spare_time_while_aircraft_are_left_out(locator, monkeypatch):
+    monkeypatch.setattr("radar.aircraft_locator.MAX_TARGETS", 0)
+    monkeypatch.setattr(locator, "_last_check", time.monotonic())
+    locator._cycle, looked = {"skipped": 1}, []
+    monkeypatch.setattr(locator, "_check", lambda icao, *_: looked.append(icao))
+    locator.cycle()
+    assert locator.status()["cycle"]["skipped"] == 1 and not looked
+
+
+def test_a_checked_aircraft_that_loses_adsb_is_in_one_list_only(locator, monkeypatch):
+    locator.cycle()
+    (check,) = locator.checks()
+    lost = int(check["icao"], 16)
+    monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [check["icao"]])
+    real = locator._aircraft.get_aircraft_live
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **real(icao), "pos_confident": False, "pos_source": "global_cpr", "last_pos_age": 90.0, "adsb_age_s": 90.0})
+    locator._adsb.clear()
+    locator._list_idle(time.monotonic())
+    assert check["icao"] in {r["icao"] for r in locator.aircraft()} and locator.checks() == []
+    assert locator.detail(lost)["why"] == "adsb_lost" and locator.detail(lost)["evidence"] == []
+
+
+def test_asking_for_one_that_is_not_listed_does_not_put_it_first(locator):
+    locator.cycle()
+    assert locator.detail(0x123456) is None and not locator._opened
 
 
 def test_the_quiet_wait_longer_unless_they_are_watched(locator, monkeypatch):

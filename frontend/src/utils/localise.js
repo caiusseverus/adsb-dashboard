@@ -7,7 +7,7 @@ export const GRADES = {
 
 const REASONS = {
   no_measurement: 'No radar replies',
-  unmatched: 'Replies not matched to a located radar',
+  unmatched: 'Replies heard, none usable yet',
   not_answering: 'Not answering any radar now',
   waiting_turn: 'Waiting for its turn',
   adsb_lost: 'Stopped sending ADS-B positions',
@@ -45,7 +45,7 @@ const UNAVAILABLE = {
 }
 
 export const describeReason = reason => REASONS[reason] ?? reason
-// Why a row has no position. Replies were heard, but none could be told to be a located radar's: that is not silence.
+// Why a row has no position. Replies were heard, too new yet or not told to be a located radar's: that is not silence.
 export const describeUnplaced = row => describeReason(row.reason === 'no_measurement' && row.bursts ? 'unmatched' : row.reason)
 // The second line of such a row: when it will be placed, for one that sent its own position until lately.
 export const describeWait = row => row.starts_s != null ? `Locating starts in ${formatAge(row.starts_s)}`

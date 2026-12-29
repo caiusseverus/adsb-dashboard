@@ -155,3 +155,10 @@ def test_the_watchlist_reaches_the_locator(make):
     assert service.locator.watched == {0x4CA123}
     service.receiver_moved()
     assert service.locator.watched == {0x4CA123}
+
+
+def test_a_watchlist_entry_that_is_no_address_is_left_out(make, monkeypatch):
+    rows = [{"icao": "ABCDEF"}, {"icao": "~123456"}, {"icao": ""}, {"icao": None}]
+    monkeypatch.setattr(locate_service.stats_db, "get_notify_watchlist", lambda: rows)
+    service = make()
+    assert service.enabled and service.locator.watched == {0xABCDEF}

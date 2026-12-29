@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 
 import config
@@ -32,15 +33,18 @@ class LocateService:
         self._lock = threading.Lock()
 
     def load(self) -> None:
-        self.read_watchlist()
         self.enabled = stats_db.get_localise_enabled()
         self.apply()
+        self.read_watchlist()
 
     def read_watchlist(self) -> None:
         """Called again each minute. The aircraft on it are placed before others."""
-        self._watched = frozenset(int(row["icao"], 16) for row in stats_db.get_notify_watchlist())
-        if locator := self.locator:
-            locator.watched = self._watched
+        listed = [row["icao"] or "" for row in stats_db.get_notify_watchlist()]
+        watched = frozenset(int(icao, 16) for icao in listed if re.fullmatch("[0-9A-Fa-f]{6}", icao))
+        with self._lock:  # or a locator starting now could keep the list from before
+            self._watched = watched
+            if self.locator is not None:
+                self.locator.watched = watched
 
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:  # all of it, or two requests at once could leave it running with Off saved

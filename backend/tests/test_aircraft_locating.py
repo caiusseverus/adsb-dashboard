@@ -578,3 +578,32 @@ def test_the_fit_ends_where_scipy_finds_nothing_better(seed):
 def test_a_fit_of_nonsense_is_no_place():
     from radar.aircraft_solver import _fit
     assert not math.isfinite(_fit(lambda x: np.full((6, 8), np.nan)).cost)
+
+
+def test_a_fit_that_creeps_on_is_let_finish():
+    """One range 1.5 km too long. Stopped after 30 looks, this was 0.9 km off and called good."""
+    angles = {1: [-65.17898, -60.85004, -62.51050, -59.78370, -57.88928, -55.99881],
+              2: [31.70095, 32.62230, 31.68573, 32.94628, 31.20305, 32.64218]}
+    lengths = {1: [158.04214, 156.68859, 156.67169, 156.82419, 156.91235, None],
+               2: [None, 323.56670, 325.08003, 326.52502, None, 329.52208]}
+    b, p = [], []
+    for i in angles:
+        for k, (deg, km) in enumerate(zip(angles[i], lengths[i])):
+            us = (30 - 4 * k - 0.5 * (i - 1)) * 1e6
+            b.append(Bearing(us, i, deg))
+            if km is not None:
+                p.append(Path(us, i, km, deg, 2))
+    fix = solve(b, p, RADARS, RX, 10.10571)
+    assert fix.grade == "good" and apart_km(fix, 52.5473058, 0.0951445) < 0.2
+
+
+def test_a_fit_that_never_settles_is_no_place(monkeypatch):
+    monkeypatch.setattr("radar.aircraft_solver.LOOKS", 3)
+    b, p = sky()
+    assert solve(b, p, RADARS, RX, HEIGHT).reason == "no_convergence"
+
+
+def test_measurements_that_say_nothing_about_north_are_no_error():
+    radars = {i: Radar(49 + .2 * i, 0.) for i in range(5)} | {5: Radar(50., -1.)}
+    pointing = [Hint(i * 1e6, ((i, 0.),)) for i in range(1, 5)] + [Hint(6e6, ((5, 90.), (0, 0.)))]
+    assert solve([], [], radars, (50., 0.), hints=pointing).lat is None

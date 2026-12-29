@@ -11,7 +11,7 @@ Choose the length beside the **Radar beams** button:
 - **As heard:** as far as the farthest aircraft seen answering that radar, from 60 to 250 nautical miles.
 - **Line of sight at** an altitude: to where hills or the Earth's curve hide an aircraft at that altitude, up to 250 nautical miles. Only aircraft known to be at or below that altitude get a ring.
 
-Point at a radar to see the outline of all it has in sight. **Click or tap it** to keep the outline and show only that radar, with rings only on the aircraft that answer it. Click it again, or an empty part of the map, to show all radars.
+With an altitude chosen, point at a radar to see the outline of all it has in sight. **Click or tap a radar** to show only its beam, with rings only on the aircraft that answer it. Click it again, or an empty part of the map, to go back to all radars, or to those the selected aircraft answered.
 
 With an aircraft selected, its own altitude is used, and the number of other located radars with a clear line to it is shown.
 
