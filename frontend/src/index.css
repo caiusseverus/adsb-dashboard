@@ -14,6 +14,26 @@
   --warn: #d29922;
 }
 
+/* The Atlas look, on trial on Live and Radar (28 Dec 2026). App.jsx sets data-look. The colours only it sets
+   (--brand to --emergency-text) have today's colour as the fallback where they are used. */
+:root[data-look='atlas'] {
+  --bg: #0e1b27;
+  --surface: #13242f;
+  --border: #1b303e;
+  --border-control: #46616f;
+  --text: #eee9d9;
+  --text-soft: #d7e4e7;
+  --text-muted: #aec0c8;
+  --brand: #ff865e; /* the logo and the open tab only: too close to the alert colours for data */
+  --select: #7fe3e8;
+  --select-tint: #7fe3e81c;
+  --draft: #eee9d9;
+  --inset: #10202b;
+  --hover: #1f3744;
+  --line: #2a414e;
+  --emergency-text: #ff7b72;
+}
+
 *, *::before, *::after {
   box-sizing: border-box;
   margin: 0;
@@ -65,6 +85,9 @@ body {
 :where(input[type='checkbox'], input[type='radio']) { width: 1rem; height: 1rem; flex: none; }
 :where(label:has(> input[type='checkbox'], > input[type='radio'])) { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2rem; cursor: pointer; }
 :where(input[type='range']) { min-height: 2rem; }
+
+/* :where() on both sides, so that this too gives way to any class. */
+:where(:root[data-look='atlas']) :where(button, select, textarea, input:not([type='checkbox'], [type='radio'], [type='range'])) { border-radius: 0; }
 
 /* A finger needs more room, and iPhones zoom in on a field with smaller text. */
 @media (pointer: coarse) {

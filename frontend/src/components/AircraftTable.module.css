@@ -384,3 +384,17 @@
   .compact td::before { margin-bottom: .1rem; }
   .compact td.old small { display: block; }
 }
+
+/* The Atlas look. The open aircraft has a bar and an outline, so that the row's own tint still shows. */
+:global(:root[data-look='atlas']) .container { border-color: var(--line); border-radius: 0; }
+:global(:root[data-look='atlas']) :is(.callsign, .registration) { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: .85rem; }
+:global(:root[data-look='atlas']) .callsign { font-weight: 600; }
+:global(:root[data-look='atlas']) .filterGroup span { color: inherit; }
+:global(:root[data-look='atlas']) tr[aria-current] { outline: 1px solid var(--select); outline-offset: -1px; }
+/* The first cell covers the row's outline, so it draws its own. */
+:global(:root[data-look='atlas']) tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select), inset 0 -1px var(--select); }
+:global(:root[data-look='atlas']) tr[aria-current] .callsign { color: var(--select) !important; }
+@media (max-width: 850px) {
+  :global(:root[data-look='atlas']) .compact :is(.callsign, .registration)::before { font: 400 .75rem 'Segoe UI', system-ui, sans-serif; }
+  :global(:root[data-look='atlas']) .compact tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select); }
+}

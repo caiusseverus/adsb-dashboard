@@ -107,7 +107,7 @@ function Measurement({ value, age, elapsed, name }) {
   )
 }
 
-export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSelectIcao }) {
+export default function AircraftTable({ aircraft, watchlist, elapsed = 0, selectedIcao, onSelectIcao }) {
   const [full, setFull] = usePreference('live.fullTable', false)
   const toggleFull = () => setFull(!full)
   const [settings, update] = useTableSettings(COLUMNS)
@@ -245,6 +245,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                 <tr
                   key={ac.icao}
                   className={`${rowClass ?? ''} ${styles.clickable}`}
+                  aria-current={ac.icao === selectedIcao ? 'true' : undefined}
                   onClick={() => onSelectIcao?.(ac.icao)}
                 >
                   <td className={styles.icao}>
@@ -266,7 +267,7 @@ export default function AircraftTable({ aircraft, watchlist, elapsed = 0, onSele
                       <span className={styles.thrBadge} title="Other aircraft in this ACAS advisory">ACAS</span>
                     )}
                   </td>
-                  {visible('registration') && <td>{ac.registration ?? '—'}</td>}
+                  {visible('registration') && <td className={styles.registration}>{ac.registration ?? '—'}</td>}
                   {visible('callsign') && <td className={styles.callsign}>{ac.callsign ?? '—'}</td>}
                   {visible('type_code') && <td title={fmtTypeTooltip(ac)}>
                     <div className={styles.typeCell}>

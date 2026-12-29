@@ -211,3 +211,10 @@
   color: var(--accent);
   cursor: pointer;
 }
+
+/* The Atlas look */
+:global(:root[data-look='atlas']) .main { --radar-border: var(--line); }
+:global(:root[data-look='atlas']) .card { border-color: var(--line); border-radius: 0; }
+:global(:root[data-look='atlas']) .eventLossNotice { border-radius: 0; }
+:global(:root[data-look='atlas']) .rowSelected td:first-child { box-shadow: inset 4px 0 var(--select); }
+:global(:root[data-look='atlas']) .rowSelected button { color: var(--select); }

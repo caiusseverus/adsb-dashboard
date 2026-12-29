@@ -142,3 +142,7 @@
   margin: 0;
   line-height: 1.4;
 }
+
+/* The Atlas look: figures between thin lines, as on Live */
+:global(:root[data-look='atlas']) .figure { padding: .1rem .3rem .1rem .8rem; background: none; border: 0; border-left: 1px solid var(--border-control); border-radius: 0; }
+:global(:root[data-look='atlas']) .figure strong { font-weight: 600; }

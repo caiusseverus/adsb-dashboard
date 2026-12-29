@@ -46,3 +46,5 @@
   font-variant-numeric: tabular-nums;
 }
 .note { margin: .5rem .75rem; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem; }
+
+:global(:root[data-look='atlas']) .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }

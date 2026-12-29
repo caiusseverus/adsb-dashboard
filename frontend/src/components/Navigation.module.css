@@ -55,3 +55,9 @@
   .views { margin-top: -.25rem; }
   .views button { padding: .4rem .7rem; }
 }
+
+/* The Atlas look: the open tab is underlined, as the open view is. */
+:global(:root[data-look='atlas']) .groups { background: none; }
+:global(:root[data-look='atlas']) .groups button { border-bottom: 2px solid transparent; border-radius: 0; }
+:global(:root[data-look='atlas']) .groups button[aria-current] { background: none; }
+:global(:root[data-look='atlas']) :is(.groups, .views) button[aria-current] { border-bottom-color: var(--brand); }

@@ -105,3 +105,7 @@
 
 /* Read out by screen readers. The open tab already shows these words. */
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The Atlas look */
+:global(:root[data-look='atlas']) .header { background: var(--bg); border-bottom: 3px double var(--border-control); }
+:global(:root[data-look='atlas']) .diagnostic { border-color: var(--line); border-radius: 0; }

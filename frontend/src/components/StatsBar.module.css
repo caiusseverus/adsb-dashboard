@@ -56,3 +56,18 @@
 }
 .metrics:empty { display: none; }
 .metrics b { color: var(--text); font-weight: 600; }
+
+/* The Atlas look: figures between thin lines */
+:global(:root[data-look='atlas']) .bar { gap: .4rem 0; }
+:global(:root[data-look='atlas']) .card {
+  padding: .1rem .3rem .1rem .8rem;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-left: 1px solid var(--border-control);
+  border-radius: 0;
+}
+:global(:root[data-look='atlas']) .value { font-weight: 600; }
+@media (max-width: 520px) {
+  :global(:root[data-look='atlas']) .card { padding-left: .4rem; }
+}

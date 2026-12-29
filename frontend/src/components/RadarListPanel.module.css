@@ -322,3 +322,7 @@
 .listControls input[type='search'] {
   width: min(18rem, 100%);
 }
+
+/* The Atlas look */
+:global(:root[data-look='atlas']) :is(.map, .editor, .detail, .confidence li) { border-color: var(--line); border-radius: 0; }
+:global(:root[data-look='atlas']) .labelSelected { z-index: 1; color: var(--bg); background: var(--select); }
