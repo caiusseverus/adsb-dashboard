@@ -18,7 +18,7 @@
   align-items: center;
   gap: .3rem .75rem;
   padding: .5rem .8rem;
-  background: #161d26;
+  background: var(--inset);
 }
 .activity .row {
   width: 100%;

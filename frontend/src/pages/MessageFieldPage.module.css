@@ -35,7 +35,6 @@
   width: 100%;
   height: clamp(320px, 100dvh - 465px, 1100px);
   display: block;
-  border-radius: 8px;
   background: var(--bg);
 }
 
@@ -118,7 +117,7 @@
   position: absolute;
   inset: 45% 12% auto;
   text-align: center;
-  background: #0b0c10e6;
+  background: #0e1b27e6;
   padding: 0.6rem;
   pointer-events: none;
 }

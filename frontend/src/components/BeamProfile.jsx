@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { buildBeamProfile, percentile } from '../utils/beamProfile'
 import styles from '../pages/ReceiverPage.module.css'
 import local from './BurstPlot.module.css'
+import { BG, LINE, RAISED, TEXT_MUTED } from '../utils/theme'
 
 const degrees = n => n == null ? '—' : `${n.toFixed(2)}°`
 
@@ -16,7 +17,7 @@ function drawProfile(canvas, profile, view) {
   canvas.height = Math.round(h * scale)
   const ctx = canvas.getContext('2d')
   ctx.scale(scale, scale)
-  ctx.fillStyle = '#090e14'
+  ctx.fillStyle = BG
   ctx.fillRect(0, 0, w, h)
   const left = 48
   const width = w - left - 28
@@ -35,18 +36,18 @@ function drawProfile(canvas, profile, view) {
   ctx.textAlign = 'right'
   for (let i = 0; i <= 4; i++) {
     const y = bottom - height * i / 4
-    ctx.fillStyle = '#263444'
+    ctx.fillStyle = LINE
     ctx.fillRect(left, y, width, 1)
-    ctx.fillStyle = '#afc3d9'
+    ctx.fillStyle = TEXT_MUTED
     ctx.fillText((i * ymax / 4) + (histogram ? '' : '°'), left - 6, y + 4)
   }
   ctx.textAlign = 'center'
   const ticks = azimuth && w > 550 ? 8 : 4
   for (let i = 0; i <= ticks; i++) {
     const x = left + width * i / ticks
-    ctx.fillStyle = '#22303b'
+    ctx.fillStyle = RAISED
     ctx.fillRect(x, 14, 1, height)
-    ctx.fillStyle = '#afc3d9'
+    ctx.fillStyle = TEXT_MUTED
     ctx.fillText(`${extent * i / ticks}${histogram || azimuth ? '°' : ' nm'}`, x, bottom + 19)
   }
   if (!histogram) {
@@ -61,7 +62,7 @@ function drawProfile(canvas, profile, view) {
   }
   const step = width / bins.length
   ctx.textAlign = 'left'
-  ctx.fillStyle = '#afc3d9'
+  ctx.fillStyle = TEXT_MUTED
   ctx.fillText(histogram ? 'Bursts' : 'Beam width', left + 6, 24)
   if (!histogram) {
     ctx.fillStyle = '#f2b84b'

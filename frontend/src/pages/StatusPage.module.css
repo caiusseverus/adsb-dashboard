@@ -46,8 +46,7 @@
 /* Card */
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
 }
 
@@ -91,7 +90,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Debug lookup */.icaoInput { font-family: monospace; width: 180px; letter-spacing: 0.08em; }
+/* Debug lookup */.icaoInput { font-family: var(--mono); width: 180px; letter-spacing: 0.08em; }
 
 .debugError {
   font-size: 0.82rem;
@@ -127,12 +126,12 @@
   font-size: 0.78rem;
   padding: 0.45rem 0.6rem;
   white-space: nowrap;
-  border-bottom: 1px solid #1c2128;
+  border-bottom: 1px solid var(--border);
 }
 .debugCell {
   padding: 0.45rem 0.6rem;
   color: var(--text-soft);
-  border-bottom: 1px solid #1c2128;
+  border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
 .debugRegistry {

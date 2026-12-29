@@ -7,6 +7,7 @@ import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { advanceFieldClock } from '../utils/messageField'
 import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, litHits, reachNm, sightAltitude, sightOutline, sitesByCode } from '../utils/mapBeams'
 import styles from './MapBeams.module.css'
+import { BG } from '../utils/theme'
 
 const FLASH_US = 900_000 // how long an aircraft's ring stays
 const GLOW_US = 500_000 // how long a beam stays bright after an answer
@@ -80,7 +81,7 @@ function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit },
 function radarDot({ id, lat, lon, colour }, label, setPointed, setPicked) {
   const name = document.createElement('span')
   name.textContent = label
-  return L.circleMarker([lat, lon], { radius: 4, weight: 1, color: '#0b0c10', fillColor: colour, fillOpacity: 1, bubblingMouseEvents: false })
+  return L.circleMarker([lat, lon], { radius: 4, weight: 1, color: BG, fillColor: colour, fillOpacity: 1, bubblingMouseEvents: false })
     .bindTooltip(name, { direction: 'top' })
     .on('click', () => setPicked(old => (old === id ? null : id)))
     .on('tooltipopen', () => setPointed(id))

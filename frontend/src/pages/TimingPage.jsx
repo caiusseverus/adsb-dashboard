@@ -22,7 +22,7 @@ import { RequestState } from '../components/RequestState'
 import PlotList from '../components/PlotList'
 import styles from './ReceiverPage.module.css'
 import { DF_COLOURS, SOURCE_COLOURS } from '../utils/messageField'
-import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
+import { BG, INSET, LINE, NEUTRAL, SELECT, SELECT_ROW, TEXT_MUTED } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 import { wholeNumber } from '../utils/address'
 import { prepareCanvas } from '../utils/canvas'
@@ -232,7 +232,7 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
       const plotW = width - left - 8
       const plotH = SCATTER_H - 40
       const bottom = plotH + 12
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, width, SCATTER_H)
       ctx.font = '10px monospace'
       ctx.textAlign = 'right'
@@ -241,9 +241,9 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
         : ['≤−48', '−36', '−24', '−12', '0']
       labels.forEach((label, i) => {
         const y = bottom - i * plotH / (labels.length - 1)
-        ctx.fillStyle = '#243041'
+        ctx.fillStyle = LINE
         ctx.fillRect(left, y, plotW, 1)
-        ctx.fillStyle = '#9daaba'
+        ctx.fillStyle = TEXT_MUTED
         ctx.fillText(label, left - 6, y + 3)
       })
       ctx.textAlign = 'left'
@@ -252,9 +252,9 @@ function EventScatter({ timingView, timingWindowUs, gaps = false, controls }) {
       const seconds = timingWindowUs / 1e6
       for (let i = 0; i <= seconds; i += seconds > 5 ? 2 : 1) {
         const x = left + plotW * (1 - i / seconds)
-        ctx.fillStyle = '#21262d'
+        ctx.fillStyle = LINE
         ctx.fillRect(x, 12, 1, plotH)
-        ctx.fillStyle = '#9daaba'
+        ctx.fillStyle = TEXT_MUTED
         ctx.fillText(i ? `−${i} s` : '0 s', x, bottom + 18)
       }
       for (let i = 0; i < view.events.length; i++) {
@@ -300,7 +300,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
       const w = canvas.offsetWidth || 600
       const h = 190
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const left = 44
@@ -328,7 +328,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
       }
       maxCount = Math.max(1, maxCount)
 
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       for (let i = 0; i <= SIGNAL_BUCKET_COUNT; i++) {
         const y = top + (plotH * i) / SIGNAL_BUCKET_COUNT
@@ -357,7 +357,7 @@ function SignalFloorShimmer({ timingView, timingWindowUs, controls }) {
         }
       }
 
-      ctx.fillStyle = '#8b949e'
+      ctx.fillStyle = TEXT_MUTED
       ctx.font = '10px monospace'
       ctx.textAlign = 'right'
       ctx.fillText('0', left - 6, top + 8)
@@ -404,7 +404,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
       const w = canvas.offsetWidth || 600
       const h = 190
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const left = 34
@@ -437,7 +437,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
       }
       peakTotal = Math.max(1, peakTotal)
 
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       for (let i = 0; i <= 4; i++) {
         const y = top + (plotH * i) / 4
@@ -469,7 +469,7 @@ function SourceMixPulseMonitor({ timingView, timingWindowUs }) {
         }
       }
 
-      ctx.fillStyle = '#8b949e'
+      ctx.fillStyle = TEXT_MUTED
       ctx.font = '10px monospace'
       ctx.textAlign = 'right'
       ctx.fillText(`${peakTotal}`, left - 4, top + 8)
@@ -548,7 +548,7 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         setCanvasH(h)
       }
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       if (!rows.length) return
@@ -561,9 +561,10 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         const y0 = index * MICRO_TIMELINE_LANE_H
         const laneMidY = y0 + MICRO_TIMELINE_LANE_H / 2
         const rowColour = SOURCE_COLOURS[row.dominantSourceClass] ?? SOURCE_COLOURS[0]
-        ctx.fillStyle = row.icao === pinnedIcao ? '#183650' : index % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = row.icao === pinnedIcao ? SELECT_ROW : index % 2 === 0 ? INSET : BG
         ctx.fillRect(0, y0, w, MICRO_TIMELINE_LANE_H)
-        ctx.fillStyle = '#11151b'
+        if (row.icao === pinnedIcao) { ctx.fillStyle = SELECT; ctx.fillRect(0, y0, 3, MICRO_TIMELINE_LANE_H) }
+        ctx.fillStyle = INSET
         ctx.fillRect(plotX, y0 + 2, plotW, MICRO_TIMELINE_LANE_H - 4)
         ctx.fillStyle = rowColour
         ctx.font = '11px monospace'
@@ -583,14 +584,14 @@ function AirspaceMicroTimeline({ timingView, timingWindowUs, onSelectIcao, pinne
         }
       })
 
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(plotX, h - 20.5)
       ctx.lineTo(plotX + plotW, h - 20.5)
       ctx.stroke()
 
-      ctx.fillStyle = '#8b949e'
+      ctx.fillStyle = TEXT_MUTED
       ctx.font = '10px monospace'
       ctx.textAlign = 'left'
       ctx.textBaseline = 'alphabetic'
@@ -657,7 +658,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
       const w = canvas.offsetWidth || 600
       const h = 180
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const left = 34
@@ -677,7 +678,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
       }
       const maxCount = Math.max(1, ...counts.values())
 
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       for (let i = 0; i <= 4; i++) {
         const y = top + (plotH * i) / 4
@@ -702,7 +703,7 @@ function BurstRateStripChart({ timingView, burstBinMs, onBurstBinMsChange, timin
       }
       ctx.stroke()
 
-      ctx.fillStyle = '#8b949e'
+      ctx.fillStyle = TEXT_MUTED
       ctx.font = '10px monospace'
       ctx.textAlign = 'right'
       ctx.fillText(`${maxCount}`, left - 4, top + 8)
@@ -806,7 +807,7 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
         setCanvasH(h)
       }
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const plotW = w - labelW
@@ -814,9 +815,9 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
       activeFamilies.forEach((name, row) => {
         const laneMax = Math.max(1, peaks[name] ?? 1)
         const y0 = row * laneH
-        ctx.fillStyle = row % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = row % 2 === 0 ? INSET : BG
         ctx.fillRect(0, y0, w, laneH)
-        ctx.fillStyle = CADENCE_COLOURS[name] ?? '#8b949e'
+        ctx.fillStyle = CADENCE_COLOURS[name] ?? NEUTRAL
         ctx.font = '10px monospace'
         ctx.textAlign = 'right'
         ctx.textBaseline = 'middle'
@@ -831,7 +832,7 @@ function DFCadenceLanes({ timingView, cadenceBinMs, onCadenceBinMsChange, timing
           const wClipped = Math.max(0, Math.min(w, nextX) - xClipped)
           if (wClipped <= 0) continue
           const alpha = count <= 0 ? 0 : Math.min(1, count / laneMax)
-          ctx.fillStyle = count <= 0 ? '#11151b' : `${CADENCE_COLOURS[name]}${Math.round((0.15 + alpha * 0.75) * 255).toString(16).padStart(2, '0')}`
+          ctx.fillStyle = count <= 0 ? INSET : `${CADENCE_COLOURS[name]}${Math.round((0.15 + alpha * 0.75) * 255).toString(16).padStart(2, '0')}`
           ctx.fillRect(xClipped, y0 + 2, wClipped, laneH - 4)
         }
       })
@@ -896,16 +897,16 @@ function RotationPoints({ replies, packet, iid, periodUs, paused }) {
       }
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
       ctx.globalAlpha = 1
-      ctx.fillStyle = '#090e14'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
       const width = w - 32
       ctx.font = '11px monospace'
       ctx.textAlign = 'center'
       for (let quarter = 0; quarter <= 4; quarter++) {
         const x = 16 + width * quarter / 4
-        ctx.fillStyle = '#263444'
+        ctx.fillStyle = LINE
         ctx.fillRect(x, 6, 1, h - 30)
-        ctx.fillStyle = '#9daaba'
+        ctx.fillStyle = TEXT_MUTED
         ctx.fillText(`${quarter * 25}%`, x, h - 7)
       }
       const now = paused ? history.current.nowUs : getMonotonicRenderNowUs(clock, wall, RENDER_HOLDBACK_US)

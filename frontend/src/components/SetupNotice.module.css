@@ -1,7 +1,7 @@
 .notice {
   padding: 0.65rem 1rem;
   color: var(--text-soft);
-  background: #13233a;
+  background: var(--hover);
   border-left: 3px solid #388bfd;
   font-size: 0.85rem;
   line-height: 1.5;

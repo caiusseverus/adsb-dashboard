@@ -1,8 +1,6 @@
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-top: 3px solid #388bfd;
-  border-radius: 8px;
+  border-top: 1px solid var(--line);
   padding: 1rem 1.25rem;
 }
 
@@ -20,7 +18,7 @@
 .barTrack {
   min-width: 7rem;
   position: relative;
-  background: #0d1117;
+  background: var(--inset);
   border-radius: 3px;
   height: 18px;
   overflow: hidden;

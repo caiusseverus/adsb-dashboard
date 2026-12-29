@@ -9,6 +9,7 @@
 // man_made=radome (5) and the radar=* key (about 180, e.g. NEXRAD). Many are
 // only a plain man_made=tower, and some only say "radar" in their name, which
 // in French or Spanish data is more often a speed camera.
+import { BG } from './theme.js'
 
 export const OVERPASS_URL = 'https://overpass-api.de/api/interpreter'
 export const MIN_ZOOM = 10 // a wider view asks for too much
@@ -106,7 +107,7 @@ export function summariseFeatures(features, truncated) {
 
 // Each kind's mark, as SVG: outlined so it shows on imagery and on the dark map.
 // The same shapes are drawn in the key beside the button.
-const OUTLINE = '#0d131a'
+const OUTLINE = BG
 export const OSM_MARKS = {
   radar: { label: 'radars', size: 14, svg: `<path d="M7 0.8 13.2 7 7 13.2 0.8 7Z" fill="#f0b429" stroke="${OUTLINE}" stroke-width="1.5"/>` },
   tower: { label: 'towers', size: 14, svg: `<path d="M7 1 13.2 12.6H0.8Z" fill="#ffffff" stroke="${OUTLINE}" stroke-width="1.5"/>` },

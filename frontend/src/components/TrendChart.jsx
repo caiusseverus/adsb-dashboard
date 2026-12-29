@@ -1,4 +1,4 @@
-import { GOOD, MILITARY, MLAT, TEXT_SOFT } from '../utils/theme'
+import { GOOD, LINE, MILITARY, MLAT, TEXT_SOFT } from '../utils/theme'
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
 import { useId } from 'react'
@@ -34,8 +34,8 @@ const CustomTooltip = ({ active, payload, label }) => {
   if (!row) return null
   return (
     <div style={{
-      background: '#161b22', border: '1px solid #30363d',
-      borderRadius: 6, padding: '0.4rem 0.75rem', fontSize: 12, color: '#c9d1d9',
+      ...TOOLTIP,
+      padding: '0.4rem 0.75rem',
     }}>
       <div style={{ color: 'var(--text-muted)', marginBottom: 4 }}>{label}{today && ', so far'}</div>
       {SERIES.filter(({ key }) => key !== 'mlat' || row.mlat > 0).map(({ key, name, colour }) =>
@@ -99,12 +99,12 @@ export default function TrendChart() {
                 <stop offset="95%" stopColor={TEXT_SOFT} stopOpacity={0} />
               </linearGradient>
             </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="#21262d" vertical={false} />
+            <CartesianGrid strokeDasharray="3 3" stroke={LINE} vertical={false} />
             <XAxis
               dataKey="time"
               tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
               tickLine={false}
-              axisLine={{ stroke: '#21262d' }}
+              axisLine={{ stroke: LINE }}
               interval="preserveStartEnd"
             />
             <YAxis

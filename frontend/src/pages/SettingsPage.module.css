@@ -11,8 +11,7 @@
 
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 1rem 1.25rem;
 }
 
@@ -30,10 +29,10 @@
 }
 
 .saving { font-size: 0.75rem; color: var(--text-muted); }
-.count  { font-size: 0.75rem; color: var(--text-muted); background: #21262d; border-radius: 10px; padding: 0 6px; }
+.count  { font-size: 0.75rem; color: var(--text-muted); background: var(--border); border-radius: 10px; padding: 0 6px; }
 
-.badge    { font-size: 0.75rem; color: var(--good); background: #3fb95020; border: 1px solid #3fb95040; border-radius: 4px; padding: 0 6px; }
-.badgeDim { font-size: 0.75rem; color: var(--text-muted); background: #21262d;   border: 1px solid var(--border-control);   border-radius: 4px; padding: 0 6px; }
+.badge    { font-size: 0.75rem; color: var(--good); background: #3fb95020; border: 1px solid #3fb95040; padding: 0 6px; }
+.badgeDim { font-size: 0.75rem; color: var(--text-muted); background: var(--border);   border: 1px solid var(--border-control);   padding: 0 6px; }
 
 .hint {
   font-size: 0.78rem;
@@ -62,9 +61,9 @@
 .rangeInput { width: 5rem; text-align: right; }
 .rangeUnit { font-size: 0.75rem; color: var(--text-muted); }
 
-.icaoInput { width: 7rem; font-family: monospace; letter-spacing: 0.08em; }
+.icaoInput { width: 7rem; font-family: var(--mono); letter-spacing: 0.08em; }
 
-.icao     { font-family: monospace; font-size: 0.85rem; color: var(--text-muted); }
+.icao     { font-family: var(--mono); font-size: 0.85rem; color: var(--text-muted); }
 
 .pathInput { width: 20rem; }
 .placeInput { width: 14rem; }
@@ -87,7 +86,7 @@
   margin: 0 0 0.75rem;
   padding: 0.65rem 1rem;
   color: #ffda88;
-  background: #302618;
+  background: #2c281d;
   border-left: 3px solid #e3b341;
   font-size: 0.82rem;
   line-height: 1.5;

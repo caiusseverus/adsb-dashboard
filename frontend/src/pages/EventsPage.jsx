@@ -240,7 +240,7 @@ function History({ kind, resource, rows, filter, onFilter, onSelectIcao, refresh
                 <td><time>{utcDay(event.ts)} <small>{utcClock(event.ts)}</small></time></td>
                 <td><Badge event={event} /><small>{SQUAWKS[event.squawk] || (event.ra_corrective ? 'Corrective' : 'Preventive')}</small></td>
                 <td data-label="Aircraft"><Aircraft event={event} onSelectIcao={onSelectIcao} /></td>
-                <td data-label="Callsign">{event.callsign || '—'}<small>{event.type_code}</small></td>
+                <td data-label="Callsign" className={styles.callsign}>{event.callsign || '—'}<small>{event.type_code}</small></td>
                 {!squawks && <td data-label="Other aircraft"><Aircraft event={event} threat onSelectIcao={onSelectIcao} /></td>}
                 <td data-label="Altitude">{fmtAlt(event.altitude)}</td>
                 <td data-label="Duration">{fmtDuration(duration(event))}</td>

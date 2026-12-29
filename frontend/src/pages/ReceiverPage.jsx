@@ -6,7 +6,7 @@ import { advanceMonotonicNowUs, getMonotonicRenderNowUs } from '../utils/monoton
 import ReceiverDashboard from '../components/receiver/ReceiverDashboard'
 import { runChart } from '../utils/chartLoop'
 import styles from './ReceiverPage.module.css'
-import { NEUTRAL, TEXT_MUTED } from '../utils/theme'
+import { BG, INSET, LINE, NEUTRAL, SELECT, SELECT_ROW, TEXT_MUTED } from '../utils/theme'
 import { prepareCanvas } from '../utils/canvas'
 
 function formatAgeShort(seconds) {
@@ -184,7 +184,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
       const w      = canvas.offsetWidth || 600
       const ctx = prepareCanvas(canvas, w, h)
       ctx.clearRect(0, 0, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const plotW = w - LABEL_W
@@ -194,10 +194,11 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
         const y0 = row * LANE_H
         const yC = y0 + LANE_H / 2
 
-        ctx.fillStyle = lane.iid === highlight ? '#183650' : row % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = lane.iid === highlight ? SELECT_ROW : row % 2 === 0 ? INSET : BG
         ctx.fillRect(0, y0, w, LANE_H)
+        if (lane.iid === highlight) { ctx.fillStyle = SELECT; ctx.fillRect(0, y0, 3, LANE_H) }
 
-        ctx.fillStyle = '#293442'
+        ctx.fillStyle = LINE
         for (let sec = Math.ceil((renderNowUs - winUs) / 1e6); sec <= renderNowUs / 1e6; sec++) {
           ctx.fillRect(tToX(sec * 1e6), y0, 1, LANE_H)
         }
@@ -228,7 +229,7 @@ export function InterrogatorTimeline({ onHighlight, streamData = null, excludeZe
         }
       })
 
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       ctx.beginPath()
       ctx.moveTo(LABEL_W, h - 0.5)
@@ -323,7 +324,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       const h = TLANE_H * laneOrder.length
       if (!w || !h) return
       const ctx = prepareCanvas(canvas, w, h)
-      ctx.fillStyle = '#0b0c10'
+      ctx.fillStyle = BG
       ctx.fillRect(0, 0, w, h)
 
       const plotW  = w - TLABEL_W
@@ -340,7 +341,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
         const y0 = row * TLANE_H
 
         // Row background
-        ctx.fillStyle = row % 2 === 0 ? '#0f1117' : '#0b0c10'
+        ctx.fillStyle = row % 2 === 0 ? INSET : BG
         ctx.fillRect(0, y0, w, TLANE_H)
 
         // Label
@@ -381,7 +382,7 @@ export function MessageTimingPlot({ timingView, windowUs, controls }) {
       })
 
       // Time ruler ticks every 1s
-      ctx.strokeStyle = '#21262d'
+      ctx.strokeStyle = LINE
       ctx.lineWidth = 1
       const startSec = Math.ceil(cutoff / 1_000_000)
       const endSec = Math.floor(renderNowUs / 1_000_000)

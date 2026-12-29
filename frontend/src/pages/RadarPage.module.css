@@ -1,9 +1,9 @@
 .main {
-  --radar-surface: #161b22;
-  --radar-surface-inset: #0f141b;
-  --radar-border: var(--border-control);
-  --radar-text: #e6edf3;
-  --radar-text-secondary: #9da7b3;
+  --radar-surface: var(--surface);
+  --radar-surface-inset: var(--inset);
+  --radar-border: var(--line);
+  --radar-text: var(--text);
+  --radar-text-secondary: var(--text-muted);
   --radar-control-text: 0.875rem;
   --radar-panel-width: clamp(24rem, 30vw, 42rem);
   flex: 1;
@@ -63,7 +63,6 @@
   padding: 0.6rem 0.9rem;
   border: 1px solid var(--radar-border);
   border-left: 3px solid #d29922;
-  border-radius: 6px;
   background: var(--radar-surface);
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
@@ -74,8 +73,7 @@
 .card {
   min-width: 0;
   background: var(--radar-surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
   overflow: clip; /* not hidden, which would stop table headings from sticking to the page */
 }
@@ -162,17 +160,19 @@
 }
 
 .row:hover td {
-  background: #21262d44;
+  background: var(--hover);
 }
 
 .rowSelected td {
-  background: #388bfd18;
+  background: var(--select-tint);
 }
+.rowSelected td:first-child { box-shadow: inset 4px 0 var(--select); }
+.table .rowSelected button { color: var(--select); }
 
 .table td {
   padding: 0.45rem 0.6rem;
   color: var(--text-soft);
-  border-bottom: 1px solid #21262d22;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 

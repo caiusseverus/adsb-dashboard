@@ -2,13 +2,22 @@
    (checked in utils/theme.test.js). Canvas drawings take theirs from utils/theme.js. */
 :root {
   color-scheme: dark;
-  --bg: #0b0c10;
-  --surface: #161b22;
-  --border: #21262d;
-  --border-control: #30363d;
-  --text: #e6edf3;
-  --text-soft: #c9d1d9;
-  --text-muted: #9da7b3;
+  --bg: #0e1b27;
+  --surface: #13242f;
+  --border: #1b303e;
+  --border-control: #46616f;
+  --text: #eee9d9;
+  --text-soft: #d7e4e7;
+  --text-muted: #aec0c8;
+  --inset: #10202b;
+  --hover: #1f3744;
+  --line: #2a414e;
+  --brand: #ff865e; /* the logo and the open tab only: too close to the alert colours for data */
+  --select: #7fe3e8; /* what is chosen: an aircraft, a radar, a row */
+  --select-tint: #7fe3e81c;
+  --draft: #eee9d9; /* a place not saved yet */
+  --emergency-text: #ff7b72;
+  --mono: 'Cascadia Code', 'Fira Code', monospace; /* callsigns, registrations, addresses */
   --accent: #58a6ff;
   --good: #3fb950;
   --warn: #d29922;
@@ -30,7 +39,7 @@ body {
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: var(--bg); }
-::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 3px; }
 
 ::placeholder { color: var(--text-muted); opacity: 1; }
 
@@ -45,7 +54,7 @@ body {
   font-size: 0.8rem;
   background: var(--bg);
   border: 1px solid var(--border-control);
-  border-radius: 6px;
+  border-radius: 0;
 }
 :where(button) { background: var(--border); }
 :where(button, select, summary, input[type='checkbox'], input[type='radio']) { cursor: pointer; }

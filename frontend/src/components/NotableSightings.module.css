@@ -1,7 +1,6 @@
 .container {
   padding: 1rem 1.25rem;
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-soft);
   font-size: .82rem;
@@ -31,7 +30,7 @@
 .table th, .table td {
   text-align: left;
   padding: .44rem .32rem;
-  border-top: 1px solid #29323d;
+  border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
 .table th { font-size: .77rem; font-weight: 500; }
@@ -44,8 +43,9 @@
   background: transparent;
 }
 .table .icao { white-space: nowrap; }
+td.registration { font-family: var(--mono); }
 .table tbody tr:not(.detail) { cursor: pointer; }
-.table .link { color: var(--accent); font-family: monospace; font-weight: 600; }
+.table .link { color: var(--accent); font-family: var(--mono); font-weight: 600; }
 .table .link:hover { text-decoration: underline; }
 .table .expand, .table .star { font-size: 1.08rem; padding: .18rem .4rem; }
 .table .star[aria-pressed=true] { color: #ffcc61; }
@@ -53,11 +53,11 @@
 .table .country { max-width: 8rem; }
 .table .flags { max-width: 11rem; }
 .table .sighting_count, .table .absence_seconds { text-align: right; }
-.table tbody tr:hover { background: #1c232c; }
+.table tbody tr:hover { background: var(--hover); }
 .militaryRow { background: #bc8cff0b; }
-.badge { display: inline-block; overflow-wrap: normal; border-radius: 4px; font-size: 0.75rem; padding: .08rem .35rem; margin: .1rem .18rem .1rem 0; }
+.badge { display: inline-block; overflow-wrap: normal; font-size: 0.75rem; padding: .08rem .35rem; margin: .1rem .18rem .1rem 0; }
 
-.detail td { background: #10151c; padding: .8rem; }
+.detail td { background: var(--inset); padding: .8rem; }
 .detail h3 { font-size: .83rem; margin: .75rem 0 .5rem; }
 .facts { gap: .4rem 1rem; }
 .timeline { list-style: none; max-height: 17rem; overflow: auto; color: var(--text-muted); }

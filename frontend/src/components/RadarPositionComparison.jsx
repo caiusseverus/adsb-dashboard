@@ -8,12 +8,11 @@ import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import styles from './RadarPositionComparison.module.css'
 import { useUrlState } from '../hooks/useUrlState'
+import { LINE, NEUTRAL, TEXT_MUTED, TOOLTIP } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
-const GRID = '#27313b'
-const AXIS = { stroke: '#9baab9', fontSize: 11 }
-const TOOLTIP = { backgroundColor: '#101820', borderColor: '#394551', fontSize: 12 }
+const AXIS = { stroke: TEXT_MUTED, fontSize: 11 }
 
 function timeAxis(points) {
   const first = points[0].ts
@@ -49,10 +48,10 @@ function QualityPlot({ points }) {
       </div>
       <ResponsiveContainer width="100%" height={200}>
         <ComposedChart data={rows} margin={{ top: 10, right: 40, bottom: 2, left: 0 }} accessibilityLayer>
-          <CartesianGrid stroke={GRID} vertical={false} />
+          <CartesianGrid stroke={LINE} vertical={false} />
           <XAxis {...timeAxis(points)} />
           <YAxis width={62} domain={[0, 100]} ticks={[0, 25, 50, 75, 100]} {...AXIS} />
-          <ReferenceLine y={50} stroke="#8b949e" strokeDasharray="4 4" />
+          <ReferenceLine y={50} stroke={NEUTRAL} strokeDasharray="4 4" />
           <Tooltip formatter={score} labelFormatter={ts => fmtDateTime(ts)} contentStyle={TOOLTIP} isAnimationActive={false} />
           <Area dataKey="band" name="Middle half of fits" stroke="none" fill={color} fillOpacity={0.2} activeDot={false} isAnimationActive={false} />
           <Line dataKey="middle" name={`${name}, median`} stroke={color} strokeWidth={2.2} dot={rows.length < 12 && { r: 2.5, fill: color, strokeWidth: 0 }}

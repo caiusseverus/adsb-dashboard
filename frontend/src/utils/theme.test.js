@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
-import { GOOD, MLAT, TEXT_MUTED, TEXT_SOFT, WARN } from './theme.js'
+import { BG, GOOD, INSET, LINE, LINE_STRONG, MLAT, RAISED, SELECT, SURFACE, TEXT, TEXT_MUTED, TEXT_SOFT, WARN } from './theme.js'
 
 const src = new URL('..', import.meta.url)
 const css = readFileSync(new URL('index.css', src), 'utf8')
@@ -18,17 +18,16 @@ const contrast = (a, b) => {
 }
 
 test('Canvas colours are those of the style sheet', () => {
-  assert.equal(TEXT_MUTED, token('text-muted'))
-  assert.equal(TEXT_SOFT, token('text-soft'))
-  assert.equal(GOOD, token('good'))
-  assert.equal(WARN, token('warn'))
-  assert.equal(MLAT, token('accent'))
+  const same = { bg: BG, surface: SURFACE, inset: INSET, border: RAISED, line: LINE, 'border-control': LINE_STRONG, text: TEXT, draft: TEXT,
+    'text-soft': TEXT_SOFT, 'text-muted': TEXT_MUTED, select: SELECT, good: GOOD, warn: WARN, accent: MLAT }
+  for (const [name, value] of Object.entries(same)) assert.equal(value, token(name), name)
 })
 
 test('Every text colour can be read on every surface', () => {
-  for (const text of ['text', 'text-soft', 'text-muted', 'accent', 'good', 'warn'])
-    for (const surface of ['bg', 'surface', 'border'])
+  for (const text of ['text', 'text-soft', 'text-muted', 'accent', 'good', 'warn', 'select', 'emergency-text'])
+    for (const surface of ['bg', 'surface', 'border', 'inset', 'hover'])
       assert.ok(contrast(token(text), token(surface)) >= 4.5, `${text} on ${surface}`)
+  assert.ok(contrast(token('bg'), token('select')) >= 4.5, 'the label of the open radar')
 })
 
 test('No page brings back the greys too dark for text, or hides the focus ring', () => {
@@ -36,5 +35,12 @@ test('No page brings back the greys too dark for text, or hides the focus ring',
     const code = readFileSync(new URL(file, src), 'utf8')
     assert.doesNotMatch(code, /(?<![-\w])(color|fill): *'?#(484f58|30363d|6e7681)/i, file)
     assert.doesNotMatch(code, /outline: *none/, file)
+  }
+})
+
+test('No page brings back the black and grey the pages had before the Atlas look', () => {
+  for (const file of readdirSync(src, { recursive: true }).filter(name => /\.(css|jsx?)$/.test(name) && !name.includes('.test.'))) {
+    const code = readFileSync(new URL(file, src), 'utf8')
+    assert.doesNotMatch(code, /(?:#|0x)(?:0b0c10|0d1117|161b22|1c2128|21262d|30363d|484f58)/i, file)
   }
 })

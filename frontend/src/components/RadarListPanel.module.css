@@ -2,16 +2,15 @@
   isolation: isolate; /* keeps Leaflet's layers below the page header */
   height: clamp(420px, 60vh, 760px);
   margin-bottom: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #0d131a;
+  border: 1px solid var(--line);
+  background: var(--inset);
 }
 
 .label {
   padding: 0 0.25rem;
   border: 0;
   border-radius: 3px;
-  background: rgba(13, 19, 26, 0.8);
+  background: rgb(14 27 39 / 80%);
   box-shadow: none;
   color: #d2b8ff;
   font-size: 0.75rem;
@@ -22,7 +21,9 @@
 }
 
 .labelSelected {
-  color: #ffb77c;
+  z-index: 1;
+  color: var(--bg);
+  background: var(--select);
   font-weight: 600;
 }
 
@@ -75,8 +76,7 @@
   align-items: end;
   margin-bottom: 0.75rem;
   padding: 0.75rem;
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
 }
 
 .editor label {
@@ -112,7 +112,7 @@
 }
 
 .draftLabel {
-  color: #39d0d8;
+  color: var(--draft);
 }
 
 .pulseLabel {
@@ -133,9 +133,8 @@
 .detail {
   margin-bottom: 0.75rem;
   padding: 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #0d131a;
+  border: 1px solid var(--line);
+  background: var(--inset);
   font-size: 0.84rem;
 }
 
@@ -276,9 +275,8 @@
   flex-direction: column;
   gap: 0.1rem;
   padding: 0.35rem 0.5rem;
-  border: 1px solid var(--border-control);
-  border-radius: 6px;
-  background: #0d1117;
+  border: 1px solid var(--line);
+  background: var(--inset);
   font-size: var(--radar-control-text);
 }
 

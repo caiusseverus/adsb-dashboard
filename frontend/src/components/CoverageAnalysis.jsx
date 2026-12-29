@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { coverageSectors, terrainProfile } from '../utils/coverageAnalysis'
-import { ADSB, MLAT } from '../utils/theme'
+import { ADSB, MLAT, TEXT } from '../utils/theme'
 import styles from './CoverageAnalysis.module.css'
 
 const metrics = { p95: '95th percentile', p99: '99th percentile', median: 'Median', max: 'Maximum' }
@@ -35,7 +35,7 @@ function Profile({ terrain, sector, loadTerrain }) {
       <svg viewBox="0 0 300 106" role="img" aria-label={'Terrain and lowest visible altitude at ' + sector.label}>
         <polygon points={'0,106 ' + line('groundFt') + ' 300,106'} fill="#347d55" />
         <polyline points={line('requiredFt')} fill="none" stroke="#ffbe68" strokeWidth="1.4" />
-        <line x2="300" y1={y(target)} y2={y(target)} stroke="#e6edf3" strokeDasharray="4 3" />
+        <line x2="300" y1={y(target)} y2={y(target)} stroke={TEXT} strokeDasharray="4 3" />
         {sector.samples.filter(p => p[2] <= ceiling && p[1] <= maxRange)
           .filter((_, i, arr) => i % Math.ceil(arr.length / 400) === 0)
           .map((p, i) => <circle key={i} cx={x(p[1])} cy={y(p[2])} r="1.3" fill="#63d5ff" />)}

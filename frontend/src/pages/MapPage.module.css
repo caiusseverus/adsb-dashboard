@@ -54,8 +54,7 @@
   max-width: calc(100% - 72px);
   padding: 0.5rem 0.75rem;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 6px;
+  border: 1px solid var(--line);
   font-size: 0.8rem;
 }
 
@@ -67,7 +66,7 @@
 
 /* Override Leaflet's default font/attribution colour for dark theme */
 .mapWrap :global(.leaflet-control-attribution) {
-  background: rgba(11, 12, 16, 0.75);
+  background: rgb(14 27 39 / 80%);
   color: var(--text-muted);
   font-size: 0.75rem;
 }
@@ -105,12 +104,12 @@
 
 /* Permanent aircraft labels — dark theme override for Leaflet tooltip */
 .mapWrap :global(.ac-label) {
-  background: rgba(22, 27, 34, 0.88);
+  background: rgb(19 36 47 / 92%);
   border: 1px solid var(--border-control);
   border-radius: 3px;
   color: var(--text-soft);
   font-size: 0.75rem;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--mono);
   padding: 1px 5px;
   white-space: nowrap;
   box-shadow: none;
@@ -129,7 +128,6 @@
 .gradient {
   width: 90px;
   height: 7px;
-  border-radius: 4px;
   background: linear-gradient(90deg, #3fb950, #d29922 33%, #388bfd 67%, #bc8cff);
 }
 

@@ -21,7 +21,7 @@
 .table .num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .opens { cursor: pointer; }
-.opens:hover, .opens[data-open] { background: #1c2128; }
+.opens:hover, .opens[data-open] { background: var(--hover); }
 .opener { padding: 0; color: var(--accent); text-align: left; background: none; border: 0; }
 
 .narrowSort { display: none; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; font-size: 0.8rem; color: var(--text-muted); }

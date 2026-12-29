@@ -4,6 +4,7 @@ import { responseError } from '../utils/serverError'
 import styles from './ReceiverRaster.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { confirmAction } from '../utils/confirm'
+import { INSET, LINE, TEXT_MUTED } from '../utils/theme'
 
 const API = '/api/history/receiver'
 const METRICS = {
@@ -30,8 +31,9 @@ const FROM_READSB = ['aircraft', 'position', 'fresh_adsb', 'fresh_mlat', 'range'
 const SCALES = { Auto: 'Auto scale', Absolute: 'Fixed scale', Deviation: 'Difference from usual' }
 const INFERNO = ['#000004','#160b39','#420a68','#6a176e','#932667','#bc3754','#dd513a','#f37819','#fca50a','#f6d746','#fcffa4']
 const DIFFERENCE = ['#3696ff','#305999','#101420','#aa4524','#ffb657']
-const MISSING = '#343d49'
-const FUTURE = '#151d28'
+const MISSING = LINE
+const FUTURE = INSET
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
 const utc = ts => new Date(ts * 1000).toISOString().slice(0, 16)
 const dayFormatter = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 const dayLabel = date => dayFormatter.format(new Date(date))
@@ -42,7 +44,7 @@ const clamp = (n, min, max) => Math.min(max, Math.max(min, n))
 
 // A fixed palette keeps the cost of a full year proportional to pixels, not DOM nodes.
 function palette(stops) {
-  const rgb = stops.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)))
+  const rgb = stops.map(rgbOf)
   return Array.from({ length: 256 }, (_, i) => {
     const x = i / 255 * (rgb.length - 1)
     const j = Math.min(Math.floor(x), rgb.length - 2)
@@ -112,6 +114,7 @@ function drawRaster(canvas, data, updated, bucket, start, end, low, high, log, d
   const ctx = canvas.getContext('2d')
   const image = ctx.createImageData(right - left, partial ? 1 : data.rows.length)
   const colours = deviation ? diverging : sequential
+  const missing = rgbOf(MISSING), future = rgbOf(FUTURE)
   const scale = log ? v => Math.log1p(v) : v => v
   const span = scale(high - low)
   const pos = scale(Math.max(0, high))
@@ -122,8 +125,8 @@ function drawRaster(canvas, data, updated, bucket, start, end, low, high, log, d
     for (let x = left; x < right; x++) {
       let v = data.rows[y][x]
       let rgb
-      if (midnight + x * bucket * 60000 > updated) rgb = [21, 29, 40]
-      else if (v == null || (deviation && data.references[y][x] == null)) rgb = [52, 61, 73]
+      if (midnight + x * bucket * 60000 > updated) rgb = future
+      else if (v == null || (deviation && data.references[y][x] == null)) rgb = missing
       else {
         if (deviation) v -= data.references[y][x]
         v = clamp(v, low, high)
@@ -164,7 +167,7 @@ const DailyTrace = memo(function DailyTrace({ row, baseline, start, end, unit })
     <div className={styles.trace}>
       <div className={styles.traceLabels}><span>{fmt(top)}</span><span>{unit}</span><span>{fmt(bottom)}</span></div>
       <svg viewBox={`0 0 ${end - start} 100`} preserveAspectRatio="none" role="img" aria-label="Daily values and historical median">
-        <path d={path(baseline)} stroke="#a1afc1" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+        <path d={path(baseline)} stroke={TEXT_MUTED} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
         <path d={path(row)} stroke="#56beff" strokeWidth="1.4" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
       </svg>
     </div>

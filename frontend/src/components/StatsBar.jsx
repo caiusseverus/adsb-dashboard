@@ -9,18 +9,18 @@ export default function StatsBar({ snapshot }) {
   return (
     <>
       <div className={mlatEnabled ? styles.bar : styles.bar + ' ' + styles.six}>
-        <StatCard label="Aircraft now"    value={snapshot.aircraft_count}          accent="blue"   />
-        <StatCard label="Military now"    value={snapshot.live_military ?? 0}      accent="purple" />
-        <StatCard label="Messages/s"   value={snapshot.msg_per_sec}             accent="green"  />
+        <StatCard label="Aircraft now"    value={snapshot.aircraft_count} />
+        <StatCard label="Military now"    value={snapshot.live_military ?? 0} />
+        <StatCard label="Messages/s"   value={snapshot.msg_per_sec} />
         {mlatEnabled && (
-          <StatCard label="MLAT now"  value={snapshot.mlat_aircraft_count ?? 0} accent="blue" />
+          <StatCard label="MLAT now"  value={snapshot.mlat_aircraft_count ?? 0} />
         )}
         {mlatEnabled && (
-          <StatCard label="MLAT/s"     value={snapshot.mlat_per_sec ?? 0}       accent="green" />
+          <StatCard label="MLAT/s"     value={snapshot.mlat_per_sec ?? 0} />
         )}
-        <StatCard label="Aircraft today"   value={snapshot.unique_today ?? '—'}     accent="blue"   />
-        <StatCard label="Military today"   value={snapshot.unique_today_military ?? '—'} accent="purple" />
-        <StatCard label="Messages since restart"   value={new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(snapshot.total_messages ?? 0)} accent="green"  />
+        <StatCard label="Aircraft today"   value={snapshot.unique_today ?? '—'} />
+        <StatCard label="Military today"   value={snapshot.unique_today_military ?? '—'} />
+        <StatCard label="Messages since restart"   value={new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(snapshot.total_messages ?? 0)} />
       </div>
       <div className={styles.metrics}>
         {changes.aircraft != null && changes.messages != null && (
@@ -41,9 +41,9 @@ export default function StatsBar({ snapshot }) {
   )
 }
 
-function StatCard({ label, value, accent }) {
+function StatCard({ label, value }) {
   return (
-    <div className={`${styles.card} ${styles[accent]}`}>
+    <div className={styles.card}>
       <div className={styles.value}>{typeof value === 'number' ? value.toLocaleString() : value}</div>
       <div className={styles.label}>{label}</div>
     </div>

@@ -35,7 +35,6 @@
 
 .mapWrap {
   flex: 1;
-  border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border);
   /* Leaflet needs a non-zero height to initialise */

@@ -4,7 +4,7 @@
   height: 100%;
   overflow: auto;
   padding: 0.75rem;
-  background: #10171f;
+  background: var(--inset);
   color: var(--text);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
@@ -18,11 +18,12 @@
 .panel input[type=number] { width: 4.2rem; }
 .panel button, .panel select { cursor: pointer; }
 .panel button:hover, .panel button[aria-pressed=true] { border-color: #63d5ff; color: #63d5ff; }
-.panel svg { margin: .5rem 0 .2rem; width: 100%; display: block; background: #080e16; overflow: hidden; }
+.panel svg { margin: .5rem 0 .2rem; width: 100%; display: block; background: var(--bg); overflow: hidden; }
 .cyan { color: #63d5ff; }
 .amber { color: #ffbe68; }
 .panel table { color: inherit; width: 100%; text-align: right; border-collapse: collapse; font-size: 0.75rem; }
-.panel th { position: sticky; top: -.75rem; background: #19222d; }
-.panel th, .panel td { padding: .2rem; border-bottom: 1px solid #2d3844; }
+.panel th { position: sticky; top: -.75rem; background: var(--hover); }
+.panel th, .panel td { padding: .2rem; border-bottom: 1px solid var(--line); }
 .panel th:first-child, .panel td:first-child { text-align: left; }
-.selected { background: #183348; }
+.selected { background: var(--select-tint); }
+.selected > :first-child { box-shadow: inset 4px 0 var(--select); }

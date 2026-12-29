@@ -9,6 +9,7 @@ import { OSM_MARKS, markSvg } from '../utils/osmTowers'
 import { fromReceiver, radarLabel } from '../utils/radarList'
 import styles from './RadarListPanel.module.css'
 import { closeMap } from '../utils/closeMap'
+import { SELECT, TEXT } from '../utils/theme'
 
 // Leaflet's scale in nautical miles, or in metres when it would be under a kilometre.
 const NauticalScale = L.Control.Scale.extend({
@@ -21,9 +22,9 @@ const NauticalScale = L.Control.Scale.extend({
 })
 
 const RADAR_COLOUR = '#bc8cff'
-const OPEN_COLOUR = '#f0883e'
+const OPEN_COLOUR = SELECT
 const OUTSIDE_COLOUR = '#d29922'
-const DRAFT_COLOUR = '#39d0d8'
+const DRAFT_COLOUR = TEXT // as --draft
 const PULSE_COLOUR = '#7ee787'
 const RECEIVER_COLOUR = '#1f6feb'
 const PIN_RING = '#ffffff'
@@ -107,7 +108,7 @@ export function MapLegend({ pulse }) {
 // osmFeatures are the towers found in OpenStreetMap; while a pin is placed a
 // click on one puts the pin on it. viewRef is given the map's bounds and zoom,
 // and onZoom is told each new zoom.
-// The open radar (shown) is orange with a white ring. A possible radar is drawn only while it is
+// The open radar (shown) has the colour of what is chosen, and a white ring. A possible radar is drawn only while it is
 // open, dashed, since its place rests on one or two fits.
 // receiver (a position, or null) adds each radar's distance and bearing to its spread's tooltip.
 // fitRequest ({ points, n }) moves the view to take in the given points; n changes each time.

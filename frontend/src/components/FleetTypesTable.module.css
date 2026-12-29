@@ -1,7 +1,6 @@
 .container {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 1rem;
 }
 .header, .controls {
@@ -23,9 +22,8 @@
 }
 .count {
   margin-left: 0.5rem;
-  background: #21262d;
+  background: var(--border);
   color: var(--text-soft);
-  border-radius: 10px;
   padding: 0.1rem 0.5rem;
 }
 .searchInput { width: 190px; }
@@ -39,13 +37,13 @@
 .table th, .table td {
   text-align: left;
   padding: 0.45rem;
-  border-bottom: 1px solid #272e36;
+  border-bottom: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 .table td { color: var(--text-muted); font-size: 0.84rem; }
 .table > thead > tr > th:nth-child(2) { width: 33%; }
 .typeRow { cursor: pointer; }
-.typeRow:hover, .subTable tbody tr:hover { background: #212a36; }
+.typeRow:hover, .subTable tbody tr:hover { background: var(--hover); }
 .typeCode, .icao, .sortable, .more {
   background: transparent;
   border: 0;
@@ -55,14 +53,14 @@
   overflow-wrap: anywhere;
 }
 .typeCode, .icao {
-  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-family: var(--mono);
   color: var(--accent);
   font-weight: 600;
 }
 .sortable:hover, .typeCode:hover, .icao:hover { color: #fff; }
 .expandedRow > td { padding: 0; }
 .subTableWrap {
-  background: #0d1117;
+  background: var(--inset);
   padding: 0.8rem;
   border-left: 2px solid #388bfd;
 }

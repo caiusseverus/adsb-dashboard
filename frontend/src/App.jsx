@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react'
 import { liveReason, liveStatus } from './utils/liveStatus'
 import { usePreference } from './hooks/usePreference'
+import SweepMark from './components/SweepMark'
 import { useAddressPage, useAddressText } from './hooks/useUrlState'
 import { address, changeAddress, closeAircraft, icaoAddress, openAircraft, openPage, openPageWith, periodOf, wholeNumber } from './utils/address'
 import StatsBar from './components/StatsBar'
@@ -272,7 +273,7 @@ export default function App() {
     <div className={FULL_HEIGHT.has(tab) ? styles.fullHeight : styles.layout}>
       <header ref={headerRef} className={styles.header}>
         <div className={styles.title}>
-          <span className={styles.titleIcon}>📡</span>
+          <SweepMark />
           ADS-B Dashboard
           <VersionLink version={version} />
         </div>
@@ -305,7 +306,7 @@ export default function App() {
           {snapshot ? (
             <>
               <StatsBar snapshot={snapshot} />
-              <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} onSelectIcao={handleSelectIcao} />
+              <AircraftTable watchlist={watch.watchlist} elapsed={elapsed} aircraft={snapshot.aircraft} selectedIcao={selectedIcao} onSelectIcao={handleSelectIcao} />
               <LiveDiagnostic name="rates" title="Traffic and message rate">
                 <MessageRateChart data={snapshot.rate_history} />
               </LiveDiagnostic>

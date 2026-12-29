@@ -10,11 +10,12 @@ import pageStyles from '../pages/RadarPage.module.css'
 import styles from './RadarListPanel.module.css'
 import { radarSignedOffsets } from '../utils/radarSignedOffsets'
 import { confidenceRows } from '../utils/radarConfidence'
+import { INSET, LINE, NEUTRAL } from '../utils/theme'
 
-const INK = { muted: '#8b949e', grid: '#21262d', axis: '#30363d', surface: '#0d131a' }
+const INK = { muted: NEUTRAL, grid: LINE, axis: LINE, surface: INSET }
 const FIT = '#bc8cff'
 
-const CONFIDENCE_TONES = { good: '#3fb950', warn: '#d29922', none: '#8b949e' }
+const CONFIDENCE_TONES = { good: '#3fb950', warn: '#d29922', none: NEUTRAL }
 
 // Times and distances on these charts, which are too small for a full date.
 const timeLabel = (ts, spanS) => spanS < 86400 ? fmtClock(ts) : fmtDateTime(ts).split(' ').slice(0, 2).join(' ')
@@ -183,7 +184,7 @@ export default function RadarDiagnostics({ radarId }) {
         </dd>
         <dt>Sync</dt>
         <dd>
-          <span style={{ color: { good: '#3fb950', warn: '#d29922', none: '#8b949e' }[sync.tone] }}>{sync.text}</span>
+          <span style={{ color: { good: '#3fb950', warn: '#d29922', none: NEUTRAL }[sync.tone] }}>{sync.text}</span>
           {sync.title && <span className={styles.detailMuted}> · {sync.title}</span>}
         </dd>
         <dt>Pin</dt>

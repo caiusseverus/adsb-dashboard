@@ -14,7 +14,7 @@ import { fadingLines } from '../utils/fadingLines'
 import { responseError } from '../utils/serverError'
 import { RequestState } from '../components/RequestState'
 import { CATEGORIES, emergencyLabel, flaggedCategory, isMlatPosition } from '../utils/category'
-import { ADSB, MLAT, NEUTRAL } from '../utils/theme'
+import { ADSB, BG, LINE_STRONG, MLAT, NEUTRAL, TEXT_SOFT } from '../utils/theme'
 import { emptyFilters, filterProblem, matchesAircraft, matchesPosition, coverageParams, extendPalette, replayWindow } from '../utils/coverageFilters'
 import { useUrlState, useUrlValues } from '../hooks/useUrlState'
 import { usePreference } from '../hooks/usePreference'
@@ -126,7 +126,7 @@ function makeAltAxis(altScale) {
     new THREE.Vector3(0, 0, 0),
     new THREE.Vector3(0, altTopY, 0),
   ])
-  return new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x484f58 }))
+  return new THREE.Line(geo, new THREE.LineBasicMaterial({ color: LINE_STRONG }))
 }
 
 // Construct a BufferGeometry from pre-filled typed arrays; colors is optional.
@@ -382,7 +382,7 @@ function buildEarthSphere(altScale) {
   const R_eff = R_NM / altScale
   const geo = new THREE.SphereGeometry(R_eff, 72, 54)
   const mat = new THREE.MeshBasicMaterial({
-    color: 0x0b0c10,   // match scene background — curved/flat modes look identical
+    color: BG,   // match scene background — curved/flat modes look identical
     polygonOffset: true,
     polygonOffsetFactor: 2,
     polygonOffsetUnits: 1,
@@ -402,7 +402,7 @@ function makeRing(radius, altScale, curveMode) {
   }
   return new THREE.Line(
     new THREE.BufferGeometry().setFromPoints(pts),
-    new THREE.LineBasicMaterial({ color: 0x30363d }),
+    new THREE.LineBasicMaterial({ color: LINE_STRONG }),
   )
 }
 
@@ -417,7 +417,7 @@ function makeSpoke(bearing_deg, length, altScale, curveMode) {
   }
   return new THREE.Line(
     new THREE.BufferGeometry().setFromPoints(pts),
-    new THREE.LineBasicMaterial({ color: 0x30363d }),
+    new THREE.LineBasicMaterial({ color: LINE_STRONG }),
   )
 }
 
@@ -441,7 +441,7 @@ function makeLabel(text, x, z) {
   c.width = 128; c.height = 64
   const ctx = c.getContext('2d')
   ctx.font = 'bold 48px sans-serif'
-  ctx.fillStyle = '#c9d1d9'
+  ctx.fillStyle = TEXT_SOFT
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(text, 64, 32)
@@ -465,7 +465,7 @@ function buildCoastline(segments, altScale, curveMode) {
     positions[idx++] = x1; positions[idx++] = y1; positions[idx++] = z1
   }
   return new THREE.LineSegments(makeGeo(positions), new THREE.LineBasicMaterial({
-    color: 0x445566,
+    color: LINE_STRONG,
     transparent: true,
     opacity: 0.75,
   }))
@@ -531,8 +531,8 @@ const TRAIL_INTERVAL_S   = 5              // one interpolated dot every 5 real s
 const TRAIL_DOTS_PER_AC  = TRAIL_DURATION_S / TRAIL_INTERVAL_S   // = 96
 const TL_MAX_TRAIL_DOTS  = TL_MAX_AC * TRAIL_DOTS_PER_AC
 const TL_SPEEDS          = [60, 120, 300, 600]
-// Background colour to fade trail dots toward (matches scene background #0b0c10)
-const TL_BG_R = 11 / 255, TL_BG_G = 12 / 255, TL_BG_B = 16 / 255
+// Background colour to fade trail dots toward (the scene's background, in the same units as the dots' own colours)
+const TL_BG = new THREE.Color(BG)
 
 
 // Binary search: index i where points[i][0] <= dt < points[i+1][0]
@@ -761,7 +761,7 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
     const W = container.clientWidth, H = container.clientHeight
 
     const scene    = new THREE.Scene()
-    scene.background = new THREE.Color(0x0b0c10)
+    scene.background = new THREE.Color(BG)
 
     // Lighting for terrain (MeshLambertMaterial). Points use MeshBasicMaterial so unaffected.
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.0)
@@ -1169,9 +1169,9 @@ export default function CoveragePage({ aircraft = [], connected = true, onSelect
             ? sampleColor(track, mode, q0[4] ?? track.mlat, tlOperatorsRef.current, tlTypeCodesRef.current)
             : col
         const [wx, wy, wz] = toWorld(bD, rD, altD, altScaleRef.current, curveModeRef.current)
-        const fr = cD.r * fade + TL_BG_R * (1 - fade)
-        const fg = cD.g * fade + TL_BG_G * (1 - fade)
-        const fb = cD.b * fade + TL_BG_B * (1 - fade)
+        const fr = cD.r * fade + TL_BG.r * (1 - fade)
+        const fg = cD.g * fade + TL_BG.g * (1 - fade)
+        const fb = cD.b * fade + TL_BG.b * (1 - fade)
         // Emit segment [prev → current] as a LineSegments pair
         const base = ti * 6
         tp[base]     = prevX;  tp[base + 1] = prevY;  tp[base + 2] = prevZ

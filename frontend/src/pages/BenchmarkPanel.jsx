@@ -13,6 +13,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 
 import { fmtDateTime } from '../utils/format'
+import { BG, LINE, LINE_STRONG, SURFACE, TEXT, TEXT_SOFT } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -42,7 +43,7 @@ function LatencyBar({ p50, p95, p99, target }) {
   const pct     = v => Math.min(100, (v / maxVal) * 100)
 
   return (
-    <div style={{ position: 'relative', height: 22, background: '#0b0c10', borderRadius: 3, overflow: 'hidden', marginTop: 5 }}>
+    <div style={{ position: 'relative', height: 22, background: BG, borderRadius: 3, overflow: 'hidden', marginTop: 5 }}>
       <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${pct(p99)}%`, background: 'rgba(248,81,73,0.15)' }} />
       <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${pct(p95)}%`, background: 'rgba(210,153,34,0.22)' }} />
       <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${pct(p50)}%`, background: 'rgba(56,139,253,0.38)' }} />
@@ -66,10 +67,10 @@ function StageRow({ stage, data }) {
   const rateColor = data.max_sustained_rate >= 3500 ? '#3fb950' : data.max_sustained_rate >= 2000 ? '#d29922' : '#f85149'
 
   return (
-    <div style={{ padding: '0.7rem 0', borderBottom: '1px solid #21262d' }}>
+    <div style={{ padding: '0.7rem 0', borderBottom: `1px solid ${LINE}` }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '1rem', flexWrap: 'wrap' }}>
         <div>
-          <span style={{ color: '#c9d1d9', fontSize: '0.87rem', fontWeight: 500 }}>{stage.label}</span>
+          <span style={{ color: TEXT_SOFT, fontSize: '0.87rem', fontWeight: 500 }}>{stage.label}</span>
           <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginLeft: '0.55rem' }}>{stage.desc}</span>
         </div>
         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexShrink: 0 }}>
@@ -99,9 +100,9 @@ function StageRow({ stage, data }) {
 // ─── Environment row ──────────────────────────────────────────────────────────
 
 function EnvRow({ label, value, ok, warn }) {
-  const color = ok ? '#3fb950' : warn ? '#f85149' : '#c9d1d9'
+  const color = ok ? '#3fb950' : warn ? '#f85149' : TEXT_SOFT
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.3rem 0', borderBottom: '1px solid #1c2128', fontSize: '0.81rem' }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0.3rem 0', borderBottom: `1px solid ${LINE}`, fontSize: '0.81rem' }}>
       <span style={{ color: 'var(--text-muted)' }}>{label}</span>
       <span style={{ color, fontVariantNumeric: 'tabular-nums' }}>{String(value)}</span>
     </div>
@@ -112,7 +113,7 @@ function EnvRow({ label, value, ok, warn }) {
 
 function Spinner() {
   return (
-    <span style={{ display: 'inline-block', width: 12, height: 12, border: '2px solid #30363d', borderTop: '2px solid #388bfd', borderRadius: '50%', animation: 'spin 0.7s linear infinite', marginRight: 6 }} />
+    <span style={{ display: 'inline-block', width: 12, height: 12, border: `2px solid ${LINE_STRONG}`, borderTop: '2px solid #388bfd', borderRadius: '50%', animation: 'spin 0.7s linear infinite', marginRight: 6 }} />
   )
 }
 
@@ -228,14 +229,14 @@ export default function BenchmarkPanel() {
   const verdictStyle = verdict ? VERDICT[verdict] : null
 
   return (
-    <div style={{ background: '#161b22', border: '1px solid #21262d', borderRadius: 8, overflow: 'hidden', marginBottom: '1.25rem' }}>
+    <div style={{ background: SURFACE, border: `1px solid ${LINE}`, overflow: 'hidden', marginBottom: '1.25rem' }}>
       {/* keyframe for spinner — injected once */}
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
 
       {/* ── Header ── */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1.25rem', borderBottom: '1px solid #21262d', flexWrap: 'wrap', gap: '0.5rem' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.75rem 1.25rem', borderBottom: `1px solid ${LINE}`, flexWrap: 'wrap', gap: '0.5rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <span style={{ color: '#c9d1d9', fontWeight: 600, fontSize: '0.95rem' }}>Decoder benchmark</span>
+          <span style={{ color: TEXT_SOFT, fontWeight: 600, fontSize: '0.95rem' }}>Decoder benchmark</span>
           {running && (
             <span style={{ display: 'flex', alignItems: 'center', fontSize: '0.78rem', color: '#388bfd' }}>
               <Spinner />{elapsed} s
@@ -292,7 +293,7 @@ export default function BenchmarkPanel() {
           <div style={{
             background: verdictStyle.bg,
             border: `1px solid ${verdictStyle.border}`,
-            borderRadius: 6,
+            
             padding: '0.55rem 1rem',
             margin: '1rem 0',
             display: 'flex', alignItems: 'center', gap: '0.75rem',
@@ -335,10 +336,9 @@ export default function BenchmarkPanel() {
 
 function btnStyle(primary = false, disabled = false) {
   return {
-    background:    primary ? (disabled ? '#21262d' : '#1158c7') : '#21262d',
-    border:        primary ? '1px solid #388bfd' : '1px solid #30363d',
-    borderRadius:  6,
-    color:         '#e6edf3',
+    background:    primary ? (disabled ? LINE : '#1158c7') : LINE,
+    border:        primary ? '1px solid #388bfd' : `1px solid ${LINE_STRONG}`,
+    color:         TEXT,
     fontSize:      '0.8rem',
     padding:       '0.3rem 0.9rem',
     cursor:        disabled ? 'default' : 'pointer',

@@ -20,8 +20,7 @@
   max-width: 28rem;
   margin-left: auto;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
 }
 
 .wrap button:hover, .floating button:hover { border-color: #58a6ff; }

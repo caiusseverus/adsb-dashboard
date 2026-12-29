@@ -79,7 +79,6 @@
   display: block;
   max-width: 100%;
   cursor: crosshair;
-  border-radius: 4px;
 }
 
 .horizonCanvas:active {
@@ -92,8 +91,7 @@
   position: absolute;
   pointer-events: none;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 6px;
+  border: 1px solid var(--line);
   padding: 0.4rem 0.65rem;
   font-size: 0.78rem;
   color: var(--text-soft);
@@ -105,7 +103,7 @@
 .tooltipIcao {
   font-weight: 600;
   color: var(--accent);
-  font-family: monospace;
+  font-family: var(--mono);
 }
 
 .tooltipMeta {
@@ -153,8 +151,7 @@
   max-width: 1150px;
   padding: 1rem 1.25rem;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   font-size: .8rem;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -168,7 +165,7 @@
 }
 .analysis strong, .analysis h3 { font-size: .88rem; color: var(--text); }
 .analysis h3 { margin: .5rem 0; }
-.ramp { width: 145px; height: 8px; border-radius: 4px; }
+.ramp { width: 145px; height: 8px; }
 .breakdown {
   display: grid;
   grid-template-columns: 1fr 1fr;

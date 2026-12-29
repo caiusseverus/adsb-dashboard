@@ -34,7 +34,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   padding: 1px 5px;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border-control);
+  border: 1px solid var(--line);
   box-shadow: none;
 }
 .miniMap :global(.leaflet-tooltip).mapLabel::before { display: none; }
@@ -55,7 +55,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   font-weight: 700;
   color: var(--text);
   letter-spacing: 0.06em;
-  font-family: monospace;
+  font-family: var(--mono);
 }
 
 .headerReg {
@@ -104,10 +104,9 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   font-size: 1.3rem;
   cursor: pointer;
   padding: 0 0.5rem;
-  border-radius: 4px;
   line-height: 1;
 }
-.closeBtn:hover { color: var(--text); background: #21262d; }
+.closeBtn:hover { color: var(--text); background: var(--border); }
 
 /* Scrollable body. auto for the same reason as in Dialog.module.css. */
 .body {
@@ -194,7 +193,7 @@ a.fieldValue:hover { text-decoration: underline; }
   font-weight: 600;
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
-  background: #21262d;
+  background: var(--border);
   color: var(--text-muted);
 }
 
@@ -210,8 +209,7 @@ a.fieldValue:hover { text-decoration: underline; }
   gap: 0.5rem;
   margin-top: 0.5rem;
   padding: 0.4rem 0.6rem;
-  background: #0d1117;
-  border-radius: 5px;
+  background: var(--inset);
   border: 1px solid var(--border);
   font-size: 0.82rem;
 }
@@ -219,7 +217,7 @@ a.fieldValue:hover { text-decoration: underline; }
 .routeCode {
   font-weight: 700;
   color: var(--accent);
-  font-family: monospace;
+  font-family: var(--mono);
   letter-spacing: 0.04em;
 }
 
@@ -240,7 +238,6 @@ a.fieldValue:hover { text-decoration: underline; }
 /* Mini-map container */
 .miniMap {
   height: 240px;
-  border-radius: 5px;
   overflow: hidden;
   margin: 0.5rem 0 0;
   border: 1px solid var(--border);
@@ -279,7 +276,7 @@ a.fieldValue:hover { text-decoration: underline; }
   font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.2);
-  color: #f85149;
+  color: var(--emergency-text);
 }
 
 .preventiveBadge {

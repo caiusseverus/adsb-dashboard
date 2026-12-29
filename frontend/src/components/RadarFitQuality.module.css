@@ -3,7 +3,7 @@
   gap: 6px;
   padding-top: 12px;
   margin-top: 14px;
-  border-top: 1px solid #34404d;
+  border-top: 1px solid var(--line);
   font-size: 13px;
 }
 .title {
@@ -22,8 +22,7 @@
 }
 .metric span, .metric i {
   height: 6px;
-  background: #354455;
-  border-radius: 4px;
+  background: var(--border);
   display: block;
 }
 .metric b { text-align: right; }

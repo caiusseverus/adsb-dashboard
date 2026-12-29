@@ -1,7 +1,6 @@
 .container {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
   position: relative;
 }
@@ -24,7 +23,7 @@
   flex-wrap: wrap;
 }
 
-.sep { width: 1px; height: 16px; background: #21262d; margin: 0 2px; }
+.sep { width: 1px; height: 16px; background: var(--border); margin: 0 2px; }
 
 .key { margin: 0.6rem 0 0 2.8rem; }.searchInput { width: 130px; }
 
@@ -102,9 +101,8 @@
 
 .tooltip {
   position: absolute;
-  background: #1c2128;
+  background: var(--border);
   border: 1px solid var(--border-control);
-  border-radius: 5px;
   padding: 0.3rem 0.6rem;
   pointer-events: none;
   z-index: 50;

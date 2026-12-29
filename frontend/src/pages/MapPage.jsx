@@ -10,7 +10,7 @@ import { darkTiles, streetTiles } from '../utils/mapTiles'
 import { useLiveTracks } from '../hooks/useLiveTracks'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, typeGroupColor, buildNameColorMap } from '../utils/typeGroups'
 import { CATEGORIES, categoryOf, isMlatPosition } from '../utils/category'
-import { MLAT, NEUTRAL } from '../utils/theme'
+import { BG, MLAT, NEUTRAL, SELECT } from '../utils/theme'
 import { TRAFFIC_CHOICES, acasThreats, filters, passesChoice, searchMatcher } from '../utils/liveFilters'
 import { haversineNm } from '../utils/geo'
 import { MAX_TRAIL_IMPLIED_SPEED_KT } from '../utils/coverageReplay'
@@ -29,7 +29,7 @@ const ALT_STOPS = [
 const ALT_MAX = 45000
 
 function altColor(alt_ft) {
-  if (!Number.isFinite(alt_ft)) return '#8b949e'
+  if (!Number.isFinite(alt_ft)) return NEUTRAL
   const t = Math.min(1, Math.max(0, alt_ft / ALT_MAX))
   for (let i = 1; i < ALT_STOPS.length; i++) {
     const [t0, c0] = ALT_STOPS[i - 1]
@@ -77,14 +77,14 @@ function updateTrailSegments(map, segments, points, selected, cutoff) {
 }
 
 // ── Aircraft marker icon ──────────────────────────────────────────────────
-// Cache keyed by "<color>-<roundedHeading|circle>-<srcType>" — heading quantised
+// Cache keyed by "<color>-<roundedHeading|circle>-<srcType>-<open>" — heading quantised
 // to 5° so we create at most ~72 icons per colour rather than one per frame.
 // srcType: '' (ADS-B), 'mlat', or 'est' — adds a subtle ring for non-ADS-B sources.
 const _iconCache = new Map()
 const SRC_RING = { mlat: MLAT, est: NEUTRAL }
-function makeIcon(color, heading, srcType = '') {
+function makeIcon(color, heading, srcType = '', selected = false) {
   const headingKey = heading != null ? Math.round(heading / 5) * 5 : 'circle'
-  const cacheKey = `${color}-${headingKey}-${srcType}`
+  const cacheKey = `${color}-${headingKey}-${srcType}-${selected}`
   if (_iconCache.has(cacheKey)) return _iconCache.get(cacheKey)
 
   const hasHeading = headingKey !== 'circle'
@@ -97,13 +97,19 @@ function makeIcon(color, heading, srcType = '') {
     : ''
   const markerHtml = hasHeading
     ? `<svg viewBox="-7 -9 14 18" width="14" height="18" style="display:block;transform:rotate(${headingKey}deg)">
-         <path d="M0,-8 L5,7 L0,3 L-5,7 Z" fill="${color}" stroke="#0b0c10" stroke-width="1" stroke-linejoin="round"/>
+         <path d="M0,-8 L5,7 L0,3 L-5,7 Z" fill="${color}" stroke="${BG}" stroke-width="1" stroke-linejoin="round"/>
        </svg>`
     : `<svg viewBox="-5 -5 10 10" width="10" height="10" style="display:block">
-         <circle cx="0" cy="0" r="4" fill="${color}" stroke="#0b0c10" stroke-width="1"/>
+         <circle cx="0" cy="0" r="4" fill="${color}" stroke="${BG}" stroke-width="1"/>
        </svg>`
-  const html = ringHtml
-    ? `<div style="position:relative;display:inline-block">${ringHtml}${markerHtml}</div>`
+  // The open aircraft has a cyan ring with a dark edge, so that it shows on any map.
+  const openHtml = selected
+    ? `<svg viewBox="-13 -13 26 26" width="26" height="26" style="display:block;position:absolute;top:${hasHeading ? '-4' : '-8'}px;left:${hasHeading ? '-6' : '-8'}px">
+         <circle r="10.5" fill="none" stroke="${BG}" stroke-width="4"/><circle r="10.5" fill="none" stroke="${SELECT}" stroke-width="2"/>
+       </svg>`
+    : ''
+  const html = ringHtml || openHtml
+    ? `<div style="position:relative;display:inline-block">${openHtml}${ringHtml}${markerHtml}</div>`
     : markerHtml
   const icon = L.divIcon({
     html,
@@ -471,7 +477,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     if (colorMode === 'altitude') {
       colorFn = ac => altColor(ac.altitude)
       legendItems = [
-        { label: 'Unknown',  color: '#8b949e' },
+        { label: 'Unknown',  color: NEUTRAL },
       ]
     } else if (colorMode === 'type') {
       colorFn = ac => typeGroupColor(ac.type_code, ac.type_category)
@@ -524,7 +530,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
     for (const ac of aircraft) {
       const color   = colorFn(ac)
       const srcType = isMlatPosition(ac) ? 'mlat' : (!ac.pos_confident ? 'est' : '')
-      const icon    = makeIcon(color, ac.track ?? ac.heading_deg, srcType)
+      const icon    = makeIcon(color, ac.track ?? ac.heading_deg, srcType, ac.icao === selectedIcao)
       let marker = markersRef.current.get(ac.icao)
       if (!marker) {
         marker = L.marker([ac.lat, ac.lon], { icon, alt: ac.callsign || ac.icao })

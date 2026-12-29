@@ -16,8 +16,7 @@
 }
 
 .tableWrap {
-  border: 1px solid #27272a;
-  border-radius: 10px;
+  border: 1px solid var(--line);
   overflow: auto;
   max-height: 52vh;
 }
@@ -31,7 +30,7 @@
 .table th,
 .table td {
   padding: 0.55rem 0.6rem;
-  border-bottom: 1px solid #27272a;
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 
@@ -50,10 +49,9 @@
 }
 
 .detailBox {
-  border: 1px solid #27272a;
-  border-radius: 10px;
+  border: 1px solid var(--line);
   padding: 0.75rem;
-  background: #111827;
+  background: var(--inset);
 }
 
 .detailHeader {
@@ -76,10 +74,9 @@
 }
 
 .chartCard {
-  border: 1px solid #374151;
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 0.4rem;
-  background: #0b1220;
+  background: var(--inset);
 }
 
 .chartCard h4 {
