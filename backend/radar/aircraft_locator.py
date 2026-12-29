@@ -330,7 +330,7 @@ MAX_TARGETS, MAX_CHECKS = 40, 1  # one check is 720 an hour; the time belongs to
 # not, the one that has waited longest for its kind is next, so everyone's turn comes.
 CHOSEN_S, SPECIAL_S, USUAL_S, MLAT_S = 2, 10, 20, 60  # watched or open on the page; military or interesting; MLAT has it
 QUIET_TIMES = 2           # so many times as long if it only answers questions put to it: these say less
-NEW_S = 60                # one not yet tried has waited so long
+NEW_S = 60                # one not yet tried counts as having waited so much longer than it has
 OPEN_S = 15               # it is open on the page if its details were read within this
 CHECK_BUSY_S = 60         # with aircraft left out, no more than one check in this time
 REPLIES_WAITING = 60_000  # most individual replies held between two cycles: over half a minute of the busiest seen
@@ -395,6 +395,21 @@ class HeldBack:
         return frozenset(i for i, t in self._since.items() if now - t >= SETTLE_S)
 
 
+def in_turn(due: list[tuple[float, bool, tuple]]) -> list[tuple]:
+    """The order of work for (how overdue, whether it is preferred, target): the most overdue first, but no more than
+    every other place for the preferred while others wait, so a long watchlist cannot take the whole cycle."""
+    due = sorted(due, key=lambda d: d[0], reverse=True)
+    preferred, others = deque(d for d in due if d[1]), deque(d for d in due if not d[1])
+    order, taken = [], 0
+    while preferred and others:
+        if 2 * taken <= len(order) and preferred[0][0] >= others[0][0]:
+            order.append(preferred.popleft())
+            taken += 1
+        else:
+            order.append(others.popleft())
+    return [target for *_, target in (*order, *preferred, *others)]
+
+
 class AircraftLocator:
     """Every EVERY_S, places aircraft without ADS-B, and one held back from the radars to see how far off its place is.
 
@@ -426,7 +441,8 @@ class AircraftLocator:
         self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
         self._version = method_version()
         self._cycle = {}
-        self._waiting: frozenset[int] = frozenset()  # those there was something to place by, this cycle
+        self._waiting: dict[int, float] = {}  # those there was something to place by, this cycle, and since when
+        self._waited = self._waiting                 # and in the cycle before
         self._stop = threading.Event()
         self._thread = None
 
@@ -483,7 +499,7 @@ class AircraftLocator:
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
         self._take_replies()
-        self._waiting = frozenset()
+        self._waited, self._waiting = self._waiting, {}
         silent_s = self.core.store.silent_s()
         if self.core.newest_us and silent_s * 1e6 > FOLLOW_US:
             self.core.store.reconnect()   # nothing kept says anything about now
@@ -572,13 +588,14 @@ class AircraftLocator:
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
                 self._drop(icao)
                 self.core.forget(icao)
-        self._waiting = frozenset(t[0] for t in targets)
+        self._waiting = {t[0]: self._waited.get(t[0], now) for t in targets}
 
-        def overdue(target) -> float:
+        due = []
+        for target in targets:
             icao, aircraft, what = target
-            row = self._rows.get(icao)
-            return (now - row["solved"] if row else NEW_S) / self._wait_s(icao, aircraft, what.reason, icao in quiet)
-        targets.sort(key=overdue, reverse=True)
+            row, wait_s = self._rows.get(icao), self._wait_s(icao, aircraft, what.reason, icao in quiet)
+            due.append(((now - (row["solved"] if row else self._waiting[icao] - NEW_S)) / wait_s, wait_s < USUAL_S, target))
+        targets = in_turn(due)
         self._again = {i: t for i, t in self._again.items() if i in checks and now - t < AGAIN_S[1]}
         due = sorted((i for i, t in self._again.items() if t <= now), key=self._again.get)
         first = [i for i in checks if heard[i] and i not in self._again]

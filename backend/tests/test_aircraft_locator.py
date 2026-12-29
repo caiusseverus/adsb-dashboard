@@ -427,16 +427,29 @@ def order(locator, monkeypatch, about, budget=99):
 MLAT = {"pos_source": "mlat", "last_pos_age": 1.0, "lat": 51.0, "lon": 0.0, "pos_confident": True}
 
 
-def test_the_watched_go_first_and_those_with_mlat_last(locator, monkeypatch):
+def test_the_watched_go_first_and_of_the_others_those_with_mlat_last(locator, monkeypatch):
     locator.watched = frozenset({5})
     locator._opened = {6: time.monotonic()}
     assert order(locator, monkeypatch, {1: (MLAT, 5), 2: ({}, 5), 3: ({"military": True}, 5), 4: ({"interesting": True}, 6),
-                                        5: (MLAT, 5), 6: ({}, 6)}) == [6, 5, 4, 3, 2, 1]
+                                        5: (MLAT, 5), 6: ({}, 6)}) == [6, 2, 5, 1, 4, 3]
+
+
+def test_a_long_watchlist_takes_no_more_than_half(locator, monkeypatch):
+    locator.watched = frozenset(range(1, 9))
+    done = order(locator, monkeypatch, {**{i: ({}, 5) for i in range(1, 9)}, **{i: (MLAT, 5) for i in range(11, 16)}})
+    assert sum(i < 10 for i in done[:10]) == 5 and len(done) == 13
 
 
 def test_whoever_has_waited_long_enough_comes_before_a_better_kind(locator, monkeypatch):
     locator.watched = frozenset({2})
     assert order(locator, monkeypatch, {1: (MLAT, 200), 2: ({}, 5), 3: ({}, None), 4: ({}, 5)}) == [1, 3, 2, 4]
+
+
+def test_one_never_tried_comes_sooner_the_longer_it_waits(locator, monkeypatch):
+    about = {1: (MLAT, None), 2: ({}, 30)}
+    assert order(locator, monkeypatch, about) == [2, 1]
+    locator._waited = {1: time.monotonic() - 60}
+    assert order(locator, monkeypatch, about) == [1, 2]
 
 
 def test_the_quiet_wait_longer_unless_they_are_watched(locator, monkeypatch):

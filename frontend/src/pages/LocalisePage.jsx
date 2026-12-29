@@ -420,7 +420,8 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position, {counts.idle} not answering radars
+          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position
+          {counts.idle > 0 && `, ${counts.idle} not answering radars`}
         </p>
         <div className={styles.views} role="group" aria-label="View">
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
