@@ -519,7 +519,7 @@ class AircraftLocator:
                 self._sequences = self.core.pulses.records(), self.core.pulses.without()
         with self._lock:
             for icao in [i for i, row in self._rows.items() if now - row["heard"] > FORGET_S]:
-                del self._rows[icao]
+                self._drop(icao)             # it may still be heard, without radars
             for icao in [i for i, row in self._check_rows.items() if now - row["solved"] > FORGET_S]:
                 del self._check_rows[icao]
             self._compare_with_mlat(now)

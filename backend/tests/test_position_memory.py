@@ -134,3 +134,27 @@ def test_senders_that_readsb_tells_of(monkeypatch, kind, sender):
     receiver = Receiver(monkeypatch, "readsb")
     receiver.json(type=kind, lat=52.3, lon=4.5, seen_pos=3)
     assert _sent(receiver) == (3 if sender else None)
+
+
+def test_an_old_readsb_file_read_again_makes_no_sender(monkeypatch):
+    receiver = Receiver(monkeypatch, "hybrid")
+    row, then = dict(hex=KEY.lower(), type="adsb_icao", seen=0, seen_pos=0, lat=52.3, lon=4.5, messages=9), receiver.wall
+    receiver.state.update_from_json([row], then, 100)
+    assert _sent(receiver) == 0
+    receiver.wait(state._ADSB_SENT_S + 100)
+    receiver.state.expire_aircraft()
+    for messages in (100, 200):
+        receiver.state.update_from_json([row], then, messages)
+    receiver.state.expire_aircraft()
+    receiver.hear(all_call())
+    receiver.hear(all_call())
+    assert _sent(receiver) is None and not receiver.state._adsb_sent
+
+
+def test_a_late_message_does_not_make_the_memory_older(beast):
+    beast.hear(all_call())
+    beast.hear(airborne(52.3, 4.5, 0, 30000))
+    late = dict(raw=airborne(52.3, 4.5, 1, 30000), signal=60, timestamp=int(beast.mono * state.TICKS_PER_S) + 9,
+                received_wall=beast.wall - 5, received_mono=beast.mono - 5)
+    beast.state.process_message(late)
+    assert _sent(beast) == 0

@@ -408,6 +408,17 @@ def test_an_aircraft_no_radar_questions_is_listed_and_can_be_opened(locator, mon
     assert detail["evidence"] == [] and detail["radars"] == [] and detail["grade"] == "none"
 
 
+def test_one_whose_beams_went_quiet_never_leaves_both_lists(locator, monkeypatch):
+    locator.cycle()
+    assert locator.aircraft()[0]["place"]
+    locator._rows[HIDDEN]["heard"] -= aircraft_locator.FORGET_S + 1
+    monkeypatch.setattr(locator.core.store, "silent_s", lambda: aircraft_locator.SILENT_S + 1)
+    seen, real = [], locator._list_idle
+    monkeypatch.setattr(locator, "_list_idle", lambda now: (seen.append(locator.detail(HIDDEN)), real(now)))
+    locator.cycle()
+    assert seen[0] and locator.detail(HIDDEN)["place"] is None
+
+
 @pytest.mark.parametrize("sent, shown, reason, chosen", [
     (100, False, "adsb_lost", "not_answering"), (10, False, "adsb_unconfirmed", "adsb_unconfirmed"),
     (100, True, None, "not_answering"), (4000, False, "adsb_lost", "not_answering")])

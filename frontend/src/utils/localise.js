@@ -29,7 +29,7 @@ const WHY = {
   never_positioned: 'No position sent',
   fresh_adsb: 'ADS-B position not confirmed yet',
   incomplete_adsb: 'Sends ADS-B, no complete position now',
-  stale_adsb: 'ADS-B position lost',
+  stale_adsb: 'Last position too old',
   mlat: 'No ADS-B position; MLAT available',
   intermittent_mlat: 'No ADS-B position; MLAT lost',
   check: 'Accuracy check',
