@@ -442,10 +442,9 @@ class AircraftLocator:
         self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
         self._version = method_version()
         self._cycle = {}
-        # Those there was something to place by, this cycle, and since when each waits: from its last turn, or for one not
+        # Those there was something to place by when last looked, and since when each waits: from its last turn, or for one not
         # yet tried NEW_S before it came. Not kept in the rows: one that waits long loses its row, never its place in line.
         self._waiting: dict[int, float] = {}
-        self._waited = self._waiting                 # and in the cycle before
         self._stop = threading.Event()
         self._thread = None
 
@@ -502,8 +501,9 @@ class AircraftLocator:
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
         self._take_replies()
-        self._waited, self._waiting = self._waiting, {}
         silent_s = self.core.store.silent_s()
+        if not self.core.newest_us or silent_s * 1e6 > FOLLOW_US:
+            self._waiting = {}            # a short silence keeps everyone's place in line
         if self.core.newest_us and silent_s * 1e6 > FOLLOW_US:
             self.core.store.reconnect()   # nothing kept says anything about now
         elif self.core.newest_us and silent_s < SILENT_S:  # else there is nothing new to solve from
@@ -603,7 +603,7 @@ class AircraftLocator:
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
                 self._drop(icao)
                 self.core.forget(icao)
-        self._waiting = {i: self._waited.get(i, self._rows[i]["solved"] if i in self._rows else now - NEW_S)
+        self._waiting = {i: self._waiting.get(i, self._rows[i]["solved"] if i in self._rows else now - NEW_S)
                          for i, *_ in targets}
 
         due = []
@@ -622,7 +622,8 @@ class AircraftLocator:
                 self._mlat.add(icao, (time.time() - age - MLAT_LATE_S) * 1e6, lat, lon, 0.0)
         solved = checked = 0
         self._check_left = min(self._check_left + CHECK_S, CHECK_S)
-        if self._check_left > 0 and (not self._cycle.get("skipped") or now - self._last_check >= CHECK_BUSY_S):
+        busy = self._cycle.get("skipped") or len(targets) > MAX_TARGETS
+        if self._check_left > 0 and (not busy or now - self._last_check >= CHECK_BUSY_S):
             started = time.perf_counter()
             checked = self._check_some(checks, heard, at, now)
             self._check_left -= time.perf_counter() - started

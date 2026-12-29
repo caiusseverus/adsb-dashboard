@@ -256,7 +256,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
       {problem ? <span role="status">{problem}</span>
         : picked ? <span><span className={styles.radar}><i style={{ background: picked.colour }} /> {picked.name}</span>
           {` · ${count(answering, 'aircraft', 'aircraft')}${limitFt == null ? '' : ` at or below ${limitFt.toLocaleString()} ft`} answered in the last minute`}
-          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for {selectedIcao ? 'all this aircraft answered' : 'all radars'}
+          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for {answers.length ? 'all this aircraft answered' : 'all radars'}
         </span>
         : selectedIcao ? answers.length ? <>
           <span>Radars this aircraft answered:</span>

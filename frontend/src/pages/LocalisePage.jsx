@@ -384,7 +384,7 @@ export default function LocalisePage({ onSelectIcao }) {
   const [view, setView] = useUrlState('view', 'live', ['live', 'accuracy'])
   const mapBox = useRef(null)
   const read = useDetail(selected)
-  const detail = read?.data ?? null
+  const latest = read?.data ?? null
 
   const radarName = useMemo(() => {
     const known = new Map((radars ?? []).map(radar => [radar.id, radarLabel(radar)]))
@@ -394,7 +394,15 @@ export default function LocalisePage({ onSelectIcao }) {
   const listed = rows.find(r => r.icao === selected)
   // A check leaves the list after two minutes; what was read of it stays until it is closed.
   const row = listed ?? checks?.find(r => r.icao === selected)
-    ?? (detail?.icao === selected && detail.why === 'check' ? detail : undefined)
+    ?? (latest?.icao === selected && latest.why === 'check' ? latest : undefined)
+  // What an accuracy check rested on says nothing about the same aircraft once it is placed for real.
+  const detail = row && latest && (latest.why === 'check') === (row.why === 'check') ? latest : null
+  // One that leaves the list is let go, or it would stay chosen with nothing to show for it.
+  const shown = useRef(null)
+  useEffect(() => {
+    if (row) shown.current = selected
+    else if (selected && shown.current === selected && !failed) setSelected(null)
+  }, [row, selected, failed, setSelected])
   const onMap = useMemo(() => row && !listed ? [...rows, row] : rows, [rows, row, listed])
   const now = (loadedAt ?? 0) / 1000
 
@@ -459,7 +467,7 @@ export default function LocalisePage({ onSelectIcao }) {
         </div>
         <div className={styles.side}>
           <div ref={mapBox} className={styles.mapBox}>
-            <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={row ? detail : null}
+            <LocaliseMap receiver={status.receiver} rows={onMap} selected={selected} detail={detail}
               radarName={radarName} onSelect={setSelected} now={now} />
           </div>
           {row

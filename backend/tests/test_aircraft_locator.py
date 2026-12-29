@@ -426,7 +426,7 @@ def test_an_aircraft_that_had_adsb_lately_is_listed_with_the_time_left(locator, 
     assert locator.detail(lost)["reason"] == reason
 
 
-def order(locator, monkeypatch, about, budget=99):
+def order(locator, monkeypatch, about, budget=99, waiting=()):
     """Which aircraft are solved, in order, for {address: (what the dashboard says of it, seconds since its last turn)}."""
     now, done = time.monotonic(), []
     known = {"pos_confident": False, "last_pos_age": None, "pos_source": None}
@@ -437,6 +437,7 @@ def order(locator, monkeypatch, about, budget=99):
     monkeypatch.setattr(locator.core, "locate", lambda icao, *_, **__: done.append(icao) or Fix("none", "one_radar"))
     monkeypatch.setattr("radar.aircraft_locator.BUDGET_S", budget)
     locator._held._since = {}
+    locator._waiting = dict(waiting)
     locator._rows = {i: {"trail": [], "place": None, "noted": 0, "solved": now - ago, "heard": now} for i, (_, ago) in about.items()
                      if ago is not None}
     locator._solve_all(time.perf_counter(), now)
@@ -467,8 +468,8 @@ def test_whoever_has_waited_long_enough_comes_before_a_better_kind(locator, monk
 def test_one_never_tried_comes_sooner_the_longer_it_waits(locator, monkeypatch):
     about = {1: (MLAT, None), 2: ({}, 30)}
     assert order(locator, monkeypatch, about) == [2, 1]
-    locator._waited = {1: time.monotonic() - 60 - aircraft_locator.NEW_S}
-    assert order(locator, monkeypatch, about) == [1, 2]
+    waiting = {1: time.monotonic() - 60 - aircraft_locator.NEW_S}
+    assert order(locator, monkeypatch, about, waiting=waiting) == [1, 2]
 
 
 def test_everyone_gets_turns_for_as_long_as_they_are_there(locator, monkeypatch):
@@ -483,14 +484,16 @@ def test_everyone_gets_turns_for_as_long_as_they_are_there(locator, monkeypatch)
     monkeypatch.setattr(locator.core, "heard", lambda: dict.fromkeys(about, 5))
     for name in ("learn", "prune", "place_a_radar"):
         monkeypatch.setattr(locator.core, name, lambda: None)
-    monkeypatch.setattr(locator.core.store, "silent_s", lambda: 0.0)
+    silent = [0.0]
+    monkeypatch.setattr(locator.core.store, "silent_s", lambda: silent[0])
 
     def locate(icao, *_, **__):
         spent[0] += 0.51
         done[icao] += 1
         return Fix("none", "one_radar")
     monkeypatch.setattr(locator.core, "locate", locate)
-    for _ in range(500):  # each waits over FORGET_S for its next turn, so its row goes meanwhile
+    for cycle in range(500):  # each waits over FORGET_S for its next turn, so its row goes meanwhile
+        silent[0] = 10.1 if cycle % 12 == 11 else 0.0
         locator.cycle()
         clock[0] += 5
     turns = [done[i] for i in about]
@@ -503,6 +506,15 @@ def test_no_check_in_spare_time_while_aircraft_are_left_out(locator, monkeypatch
     locator._cycle, looked = {"skipped": 1}, []
     monkeypatch.setattr(locator, "_check", lambda icao, *_: looked.append(icao))
     locator.cycle()
+    assert locator.status()["cycle"]["skipped"] == 1 and not looked
+
+
+def test_checks_give_way_as_soon_as_there_are_too_many(locator, monkeypatch):
+    monkeypatch.setattr("radar.aircraft_locator.MAX_TARGETS", 0)
+    monkeypatch.setattr(locator, "_last_check", time.monotonic())
+    looked = []
+    monkeypatch.setattr(locator, "_check", lambda icao, *_: looked.append(icao))
+    locator.cycle()  # the cycle before left out none
     assert locator.status()["cycle"]["skipped"] == 1 and not looked
 
 
