@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react'
 import { liveReason, liveStatus } from './utils/liveStatus'
 import { usePreference } from './hooks/usePreference'
-import CompassMark from './components/CompassMark'
+import SweepMark from './components/SweepMark'
+import atlasIcon from './utils/atlasIcon.svg'
 import { useAddressPage, useAddressText } from './hooks/useUrlState'
 import { address, changeAddress, closeAircraft, icaoAddress, openAircraft, openPage, openPageWith, periodOf, wholeNumber } from './utils/address'
 import StatsBar from './components/StatsBar'
@@ -105,6 +106,14 @@ export default function App() {
   const atlas = look === 'atlas' && ATLAS_TABS.has(tab)
   // Set while drawing, not in an effect: canvases read their colours from it as they are drawn.
   document.documentElement.dataset.look = atlas ? 'atlas' : ''
+  // The icon in the browser's tab goes with the choice of look, whichever page is open.
+  useEffect(() => {
+    if (look !== 'atlas') return undefined
+    const link = document.querySelector('link[rel="icon"]')
+    const usual = link.href
+    link.href = atlasIcon
+    return () => { link.href = usual }
+  }, [look])
   const selectedIcao = icaoAddress(useAddressText('icao') ?? '') ?? null
   const selectedVisitTs = wholeNumber(useAddressText('visit') ?? '') ?? null
   const replayStart = useAddressText('replay')
@@ -278,7 +287,7 @@ export default function App() {
     <div className={FULL_HEIGHT.has(tab) ? styles.fullHeight : styles.layout}>
       <header ref={headerRef} className={styles.header}>
         <div className={styles.title}>
-          {atlas ? <CompassMark /> : <span className={styles.titleIcon}>📡</span>}
+          {atlas ? <SweepMark /> : <span className={styles.titleIcon}>📡</span>}
           ADS-B Dashboard
           <VersionLink version={version} />
         </div>
