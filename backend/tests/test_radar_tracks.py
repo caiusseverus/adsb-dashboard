@@ -274,6 +274,7 @@ def test_radars_pinned_apart_are_two_however_alike_they_turn():
     assert also_on() == {3: [44, 58], 44: [3, 58], 58: [3, 44]}  # one pin says nothing of the others
     tracks._tracks[1].pin = north(0.33)                          # as near as the two at Dublin
     assert also_on() == {3: [58], 44: [58], 58: [3, 44]}
+    assert {r["id"]: r["also_ids"] for r in tracks.overview()} == {1: [3], 2: [3], 3: [1, 2]}
     tracks._tracks[1].pin = north(0.02)                          # one place, pinned by hand twice
     assert also_on()[3] == [44, 58]
 

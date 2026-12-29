@@ -19,7 +19,8 @@ function siteColour(id) {
 }
 
 // Radars with a beam to draw. One radar heard on two codes is listed on both, so that replies on
-// either can be matched; drawId is the entry that is drawn for the two.
+// either can be matched; drawId is the entry that is drawn for the two. The pinned come first, so
+// that one without a pin that could be either of two of them does not stand for both.
 export function beamSites(radars) {
   const byId = new Map((radars ?? []).map(radar => [radar.id, radar]))
   const sites = [...new Set((radars ?? []).map(radar => radar.iid))]
@@ -27,12 +28,15 @@ export function beamSites(radars) {
       ...site, iid, colour: siteColour(site.id), name: byId.get(site.id).pin?.note || `Radar ${site.label}`,
     })))
     .sort((a, b) => a.id - b.id)
-  return sites.map(site => {
-    const others = byId.get(site.id).also_on ?? []
-    const twin = sites.find(other => other.id === site.id
-      || (others.includes(other.iid) && haversineNm(other.lat, other.lon, site.lat, site.lon) < SAME_PLACE_NM))
-    return { ...site, drawId: twin.id }
-  })
+  const drawn = []
+  const drawIds = new Map()
+  for (const site of [...sites].sort((a, b) => !byId.get(a.id).pin - !byId.get(b.id).pin || a.id - b.id)) {
+    const others = byId.get(site.id).also_ids ?? []
+    const twin = drawn.find(other => others.includes(other.id) && haversineNm(other.lat, other.lon, site.lat, site.lon) < SAME_PLACE_NM)
+    if (!twin) drawn.push(site)
+    drawIds.set(site.id, (twin ?? site).id)
+  }
+  return sites.map(site => ({ ...site, drawId: drawIds.get(site.id) }))
 }
 
 export function sitesByCode(sites) {
@@ -108,6 +112,13 @@ export function answeredBy(hits, icao, nowUs) {
 export function placesKey(radars) {
   return (radars ?? []).filter(row => row.confirmed && row.place)
     .map(({ id, place }) => `${id} ${place.lat?.toFixed(3)} ${place.lon?.toFixed(3)}`).sort().join()
+}
+
+// Changes also when radars are found to be one or two, which counts for the floor, or the receiver moves.
+export function floorKey(radars, receiver) {
+  const same = (radars ?? []).filter(row => row.confirmed && row.place)
+    .map(({ id, pin, also_ids: others }) => `${id}${pin ? 'p' : ''} ${others?.join(' ')}`).sort()
+  return [placesKey(radars), ...same, receiver].join()
 }
 
 // The altitudes to choose from for beams drawn as far as a radar has a clear line of sight.

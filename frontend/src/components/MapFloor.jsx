@@ -2,18 +2,19 @@ import { useEffect, useMemo, useState } from 'react'
 import L from 'leaflet'
 import { useRadarFloor } from '../hooks/useHorizons'
 import { useRadarTracks } from '../hooks/useRadarTracks'
-import { placesKey } from '../utils/mapBeams'
+import { floorKey } from '../utils/mapBeams'
 import { FLOOR_BANDS, floorAt, floorPixels, floorText } from '../utils/radarFloor'
 import styles from './MapBeams.module.css'
 
 /**
  * The lowest altitude in clear sight of four located radars, shaded on a Leaflet map. It draws on the map itself; what it returns is its part of the legend.
  */
-export default function MapFloor({ map }) {
+export default function MapFloor({ map, receiver }) {
   const { radars, failed } = useRadarTracks()
-  const places = useMemo(() => placesKey(radars), [radars])
+  const places = useMemo(() => floorKey(radars, receiver), [radars, receiver])
   const { floor, left, waiting, error, off } = useRadarFloor(places)
-  const [here, setHere] = useState(null) // what the place pointed at says
+  const [place, setPlace] = useState(null) // the one pointed at
+  const here = floor && place && floorText(floorAt(floor, place.lat, place.lng), floor.radars)
 
   useEffect(() => {
     if (!map || !floor) return
@@ -30,12 +31,12 @@ export default function MapFloor({ map }) {
   }, [map, floor])
 
   useEffect(() => {
-    if (!map || !floor) return
-    const read = event => setHere(floorText(floorAt(floor, event.latlng.lat, event.latlng.lng), floor.radars))
-    const leave = () => setHere(null)
+    if (!map) return
+    const read = event => setPlace(event.latlng)
+    const leave = () => setPlace(null)
     map.on('mousemove click', read).on('mouseout', leave)
     return () => { map.off('mousemove click', read).off('mouseout', leave) }
-  }, [map, floor])
+  }, [map])
 
   const radarsLeft = `${left} ${left === 1 ? 'radar' : 'radars'}`
   const said = off ? 'The radar floor needs terrain, which is switched off in Settings.'

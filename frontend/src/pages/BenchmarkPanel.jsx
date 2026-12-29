@@ -49,7 +49,7 @@ function LatencyBar({ p50, p95, p99, target }) {
       <div style={{ position: 'absolute', left: 0, top: 0, height: '100%', width: `${pct(p50)}%`, background: 'rgba(56,139,253,0.38)' }} />
       {/* target threshold line */}
       <div style={{ position: 'absolute', left: `${pct(target)}%`, top: 0, width: 1, height: '100%', background: '#3fb950', opacity: 0.75 }} />
-      <div style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.75rem', color: '#388bfd', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ position: 'absolute', left: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.75rem', color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
         p50 {p50}µs
       </div>
       <div style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', fontSize: '0.75rem', color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>

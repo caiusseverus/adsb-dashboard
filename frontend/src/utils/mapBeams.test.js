@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits, matchReply, redrawHits,
+  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, floorKey, growReach, inSight, litHits, matchReply, redrawHits,
   radarContacts, reachNm, sightAltitude, sightOutline, sitesByCode,
 } from './mapBeams.js'
 import { bearingDeg, haversineNm } from './geo.js'
@@ -10,7 +10,7 @@ const receiver = { lat: 51, lon: 0 }
 // A radar whose beam points to offset degrees at time 0 and turns once in 4 s.
 function radar(id, iid, offset, { lat = 51, lon = 0, usable = true, ...rest } = {}) {
   return {
-    id, iid, number: 1, confirmed: true, period_s: 4, place: { lat, lon, source: 'fit' }, also_on: [],
+    id, iid, number: 1, confirmed: true, period_s: 4, place: { lat, lon, source: 'fit' }, also_ids: [],
     sync: { origin: { lat, lon, source: 'fits', generation: '1', adopted_at: 1 }, period_s: 4, phase_epoch_us: 0, phase_offset_deg: offset, usable, present: true },
     ...rest,
   }
@@ -55,7 +55,7 @@ test('a reply without a position, or without a receiver position, matches nothin
 })
 
 test('one radar on two codes is drawn once and matched on either', () => {
-  const sites = beamSites([radar(1, 5, 0, { also_on: [6] }), radar(2, 6, 0, { also_on: [5] }), radar(3, 6, 0, { lat: 53 })])
+  const sites = beamSites([radar(1, 5, 0, { also_ids: [2] }), radar(2, 6, 0, { also_ids: [1] }), radar(3, 6, 0, { lat: 53 })])
   assert.deepEqual(sites.map(site => site.drawId), [1, 1, 3])
   const hits = addHits([], [reply(5, 1e6), reply(6, 1e6 + 2000)], sitesByCode(sites), receiver, 2e6)
   assert.deepEqual(hits.map(hit => [hit.drawId, hit.first]), [[1, true], [1, false]])
@@ -128,7 +128,7 @@ test('the altitude is the selected aircraft’s own, in steps, else the one chos
 })
 
 test('counts the radars with a clear line to an aircraft, each once', () => {
-  const sites = beamSites([radar(1, 5, 0, { also_on: [6] }), radar(2, 6, 0, { also_on: [5] }), radar(3, 7, 0, { lat: 53 }), radar(4, 8, 0)])
+  const sites = beamSites([radar(1, 5, 0, { also_ids: [2] }), radar(2, 6, 0, { also_ids: [1] }), radar(3, 7, 0, { lat: 53 }), radar(4, 8, 0)])
   const ranges = { 1: uneven, 2: uneven, 3: uneven }
   assert.deepEqual(inSight(sites, ranges, { lat: 51.5, lon: 0 }), []) // 30 nm north of 1, 90 nm south of 3
   assert.deepEqual(inSight(sites, ranges, { lat: 50.5, lon: 0 }), [1])
@@ -177,8 +177,8 @@ test('shows how one radar stands with each aircraft: general calls before addres
 })
 
 test('an earlier answer goes with its radar when another entry is drawn for it', () => {
-  const alone = beamSites([radar(9, 6, 0, { also_on: [5] })])
-  const both = beamSites([radar(1, 5, 0, { also_on: [6] }), radar(9, 6, 0, { also_on: [5] })])
+  const alone = beamSites([radar(9, 6, 0, { also_ids: [1] })])
+  const both = beamSites([radar(1, 5, 0, { also_ids: [9] }), radar(9, 6, 0, { also_ids: [1] })])
   const hits = addHits([], [reply(6, 1e6)], sitesByCode(alone), receiver, 1.1e6)
   assert.deepEqual(hits.map(({ id, drawId }) => [id, drawId]), [[9, 9]])
   assert.deepEqual(redrawHits(hits, both).map(({ id, drawId }) => [id, drawId]), [[9, 1]])
@@ -190,4 +190,21 @@ test('lists each radar in contact with an aircraft once', () => {
   assert.deepEqual(aircraftContacts('abc123', [{ drawId: 1, us: 5, bursts: 3 }], byAddress),
     [{ drawId: 1, us: 5, kind: 'calls' }, { drawId: 2, us: null, kind: 'address' }])
   assert.deepEqual(aircraftContacts(null, [], byAddress), [])
+})
+
+test('radars pinned apart stay two, though one without a pin could be either', () => {
+  const pin = { note: '' }
+  const sites = beamSites([radar(1, 58, 0, { also_ids: [2, 3] }), radar(2, 3, 0, { pin, also_ids: [1] }), radar(3, 44, 0, { pin, lat: 51.003, also_ids: [1] })])
+  assert.deepEqual(sites.map(site => site.drawId), [2, 2, 3])
+})
+
+test('a near radar on the same code as the other entry is not taken for it', () => {
+  const sites = beamSites([radar(1, 5, 0), radar(2, 6, 0, { lat: 51.02, also_ids: [3] }), radar(3, 5, 0, { lat: 51.02, also_ids: [2] })])
+  assert.deepEqual(sites.map(site => site.drawId), [1, 2, 2])
+})
+
+test('the floor is asked for again when two entries turn out to be two radars, or the receiver moves', () => {
+  const keys = [floorKey([radar(1, 5, 0, { also_ids: [2] })], [51, 0]), floorKey([radar(1, 5, 0)], [51, 0]), floorKey([radar(1, 5, 0)], [51, 1])]
+  assert.equal(new Set(keys).size, 3)
+  assert.equal(floorKey(null, null), floorKey([], null))
 })

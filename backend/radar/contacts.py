@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -84,6 +85,7 @@ class Contacts:
         self._clears = 0
         self._said = Said()
         self._replies: list[tuple[float, int]] = []
+        self._replies_of = 0                  # how often it had been cleared when these came
         self._reset()
 
     def _reset(self) -> None:
@@ -123,8 +125,15 @@ class Contacts:
 
     def add(self, replies) -> None:
         """replies: (receiver time in µs, address)."""
+        self._drop_old()
         if self.wanted:
             self._replies.extend(replies)
+
+    def _drop_old(self) -> None:
+        """Answers from before the last clear are by another clock."""
+        if self._replies_of != self._clears:
+            self._replies_of = self._clears
+            self._replies = []
 
     def work(self, until: float, positions, position_at, beams, moved) -> None:
         """Take in the answers up to until. positions: {address: (lat, lon, height km)} then; position_at(address, us);
@@ -148,6 +157,7 @@ class Contacts:
                     for beam in beams}, self._held.copy(), self._heard.copy())
 
     def _work(self, until, positions, position_at, beams, moved) -> None:
+        self._drop_old()
         # After a gap, or with the time gone back, what is kept says nothing about now.
         if self._clears != self._cleared or not 0 <= until - self._until <= LOST_US:
             self._reset()
@@ -163,7 +173,7 @@ class Contacts:
             self._held[:] = self._heard[:] = False
             return
         self._reach(until, positions, beams)
-        answers = self._answers(replies, position_at)
+        answers = self._answers(replies, positions, position_at)
         for start in range(0, len(answers), AT_ONCE):
             self._take(answers[start:start + AT_ONCE], beams)
         self._judge(until)
@@ -189,8 +199,6 @@ class Contacts:
                 self._unplaced[row] = 0
         here = [self._rows[icao] for icao in positions]
         self._row_seen[here] = until
-        self._unplaced *= 0.95                 # over some twenty times, or 100 s
-        self._unplaced[[row for icao, row in self._rows.items() if icao not in positions]] += 0.05
 
     def _turning(self, until, beams, moved) -> None:
         now = {beam.radar_id for beam in beams}
@@ -236,10 +244,11 @@ class Contacts:
         rows, columns = (np.array(x) for x in ([self._rows[i] for i in positions], [self._columns[b.radar_id] for b in beams]))
         self._out[rows[row], columns[beam]] = until
 
-    def _answers(self, replies, position_at) -> np.ndarray:
+    def _answers(self, replies, positions, position_at) -> np.ndarray:
         """One row per aircraft and moment, as a radar may ask several things in one pass: µs, its row, lat, lon,
-        and how far off a radar can be."""
+        and how far off a radar can be. Also takes in how often a place was not known: now, or at its answers."""
         out, latest = [], {}
+        came, lost = Counter(), Counter()
         for us, icao in replies:
             row = self._rows.get(icao)
             if row is None:
@@ -247,8 +256,14 @@ class Contacts:
             if us - latest.get(icao, -GAP_US) < GAP_US:
                 continue
             latest[icao] = us
+            came[icao] += 1
             if (at := position_at(icao, us)) is not None:
                 out.append((us, row, at[0], at[1], min(FAR_KM, hearing_km(at[2]))))
+            else:
+                lost[icao] += 1
+        self._unplaced *= 0.95                 # over some twenty times, or 100 s
+        for icao, row in self._rows.items():
+            self._unplaced[row] += 0.05 * (1 if icao not in positions else lost[icao] / came[icao] if lost[icao] else 0)
         return np.array(out).reshape(-1, 5)
 
     def _take(self, answers, beams) -> None:

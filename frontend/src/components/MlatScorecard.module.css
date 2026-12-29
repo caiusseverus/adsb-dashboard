@@ -38,6 +38,7 @@
 }
 
 .barLabel {
+  color: var(--text);
   position: relative;
   font-size: 0.75rem;
   font-weight: 600;

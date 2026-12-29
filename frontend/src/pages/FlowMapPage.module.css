@@ -42,10 +42,8 @@
   border-radius: calc(8px * var(--round));
 }
 
-/* Force Leaflet map to fill its container */
-.mapWrap :global(.leaflet-container) {
-  width: 100%;
-  height: 100%;
+/* Leaflet puts its class on the element itself. */
+.mapWrap:global(.leaflet-container) {
   background: var(--bg);
 }
 

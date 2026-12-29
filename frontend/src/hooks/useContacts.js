@@ -8,13 +8,16 @@ const NOTHING = { radars: null, listenedS: null, radarS: null, windowS: null, co
 
 // Which radars ask which aircraft questions by address (/api/radar/contacts). The server listens for
 // them only while this asks. radars: the numbers of the radar chosen, joined by commas, or '';
-// needed: whether they are shown now. inSight and radarS belong to the radars in the answer.
+// needed: whether they are shown now. A hidden page does not ask, so that the server can stop. inSight and radarS belong to the radars in the answer.
 export function useContacts(radars, needed) {
   const [state, setState] = useState(NOTHING)
   useEffect(() => {
     const stop = new AbortController()
     let timer
+    let busy = false
     async function load() {
+      if (document.hidden || busy) return
+      busy = true
       try {
         const query = radars && `?${radars.split(',').map(id => `radar=${id}`).join('&')}`
         const response = await fetch(`${API_BASE}/api/radar/contacts${query}`,
@@ -28,10 +31,13 @@ export function useContacts(radars, needed) {
         if (stop.signal.aborted) return
         setState(old => (Date.now() - old.at < OLD_MS ? { ...old, failed: true } : { ...NOTHING, failed: true }))
       }
+      busy = false
       timer = setTimeout(load, needed ? POLL_MS : IDLE_MS)
     }
+    const shown = () => { clearTimeout(timer); load() }
+    document.addEventListener('visibilitychange', shown)
     load()
-    return () => { stop.abort(); clearTimeout(timer) }
+    return () => { document.removeEventListener('visibilitychange', shown); stop.abort(); clearTimeout(timer) }
   }, [radars, needed])
   return state
 }

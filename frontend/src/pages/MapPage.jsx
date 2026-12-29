@@ -643,7 +643,7 @@ export default function MapPage({ snapshot, onSelectIcao, receiverPos, selectedI
 
       <div className={styles.legend}>
         {showBeams && <MapBeams map={beamMap} receiver={receiverPos} aircraft={aircraft} selectedIcao={selectedIcao} altFt={beamAltFt} />}
-        {showFloor && <MapFloor map={beamMap} />}
+        {showFloor && <MapFloor map={beamMap} receiver={receiverPos} />}
         {(colorMode === 'altitude' || showTrails || selectedIcao) && (
           <span className={styles.legendItem}>
             {colorMode === 'altitude' ? 'Altitude' : 'Trails'} 0

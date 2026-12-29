@@ -316,7 +316,7 @@ def test_the_floor_is_kept_until_the_radars_or_the_receiver_change(tmp_path, mon
 
 def test_the_floor_endpoint_needs_terrain_and_a_receiver(monkeypatch):
     class Store:
-        def floor(self, radars, receiver):
+        def floor(self, radars, receiver, located):
             return {"radars": radars, "receiver": receiver}
 
     monkeypatch.setattr(api, "_tracks", None)
@@ -333,17 +333,18 @@ def test_the_floor_endpoint_needs_terrain_and_a_receiver(monkeypatch):
 
 
 def test_a_radar_on_two_codes_counts_once_for_the_floor(monkeypatch):
-    def row(number, code, lat, also_on=(), **other):
-        return {"id": number, "iid": code, "also_on": list(also_on), "confirmed": True, "ghost_of": None,
+    def row(number, code, lat, same=(), pin=None, **other):
+        return {"id": number, "iid": code, "also_ids": list(same), "pin": pin, "confirmed": True, "ghost_of": None,
                 "place": {"lat": lat, "lon": 0.0}, **other}
 
     class Tracks:
         def overview(self):
-            return [row(9, 5, 51.01, [6]), row(2, 6, 51.0, [5]), row(3, 7, 51.0), row(4, 5, 51.2, [6]),
+            return [row(9, 5, 51.01, [2]), row(2, 6, 51.0, [9]), row(3, 7, 51.0), row(4, 5, 51.2, [2]), row(None, 9, 53.0),
                     row(5, 8, 52.0, confirmed=False), row(6, 8, 52.0, ghost_of=3), row(7, 8, None)]
 
     class Store:
-        def floor(self, radars, receiver):
+        def floor(self, radars, receiver, located):
+            assert {number for number, *_ in located} == {2, 3, 4, 9}  # worked out for the beams meanwhile
             return radars
 
         def at(self, radars, alt_ft):
@@ -354,6 +355,40 @@ def test_a_radar_on_two_codes_counts_once_for_the_floor(monkeypatch):
     monkeypatch.setattr(api.config, "TERRAIN_ENABLED", True)
     monkeypatch.setattr(api.config, "RECEIVER_LAT", 51.0)
     monkeypatch.setattr(api.config, "RECEIVER_LON", 0.0)
+    # 1, without a pin, could be 2 or 3. Those are pinned apart, so two radars.
+    three = [row(1, 58, 51.0, [2, 3]), row(2, 3, 51.0, [1], pin={}), row(3, 44, 51.003, [1], pin={})]
+    assert [r["id"] for r in api._one_each(three)] == [2, 3]
     # 9 is 2 again. 3 stands with it but is not the same radar, and 4 is another on the same codes, 12 nm away.
     assert [number for number, *_ in asyncio.run(api.get_floor())] == [2, 3, 4]
     assert {number for number, *_ in asyncio.run(api.get_horizons(3000))} == {2, 3, 4, 9}  # the beams want both
+
+
+def test_browsers_that_ask_together_share_one_floor(tmp_path, monkeypatch):
+    made, start = [], threading.Barrier(4)
+
+    def work_out(tables, receiver):
+        made.append(receiver)
+        time.sleep(0.05)
+        return {"rows": []}
+
+    monkeypatch.setattr(horizon, "work_out_floor", work_out)
+    store = Horizons(tmp_path, lambda lat, lon: table_of(100))
+
+    def ask():
+        start.wait()
+        store.floor([], (51.0, 0.0))
+
+    threads = [threading.Thread(target=ask) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(made) == 1
+
+
+def test_the_floor_leaves_the_beams_what_they_need(tmp_path):
+    store = Horizons(tmp_path, lambda lat, lon: table_of(100))
+    both = [(1, 51.0, 0.0), (2, 51.01, 0.0)]
+    store.floor(both[:1], (51.0, 0.0), both)
+    settle(store)
+    assert store.at(both, 3000)["left"] == 0

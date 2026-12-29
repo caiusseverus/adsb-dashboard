@@ -33,7 +33,7 @@ from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, arrivals, beam
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
                               carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
-from .contacts import Contacts
+from .contacts import LOST_US, Contacts
 from .localise_observations import Freshness, ObservationStore
 
 log = logging.getLogger(__name__)
@@ -515,6 +515,8 @@ class AircraftLocator:
         silent_s = self.core.store.silent_s()
         if not self.core.newest_us or silent_s * 1e6 > FOLLOW_US:
             self._waiting = {}            # a short silence keeps everyone's place in line
+        if silent_s * 1e6 > LOST_US:
+            self.core.contacts.clear()    # they are of now, or not at all
         if self.core.newest_us and silent_s * 1e6 > FOLLOW_US:
             self.core.store.reconnect()   # nothing kept says anything about now
         elif self.core.newest_us and silent_s < SILENT_S:  # else there is nothing new to solve from
@@ -531,6 +533,7 @@ class AircraftLocator:
                 self.core.find_contacts()
             except Exception:
                 log.exception("Radar contacts for the live map could not be worked out")
+                self.core.contacts.clear()   # whatever failed, no old ones are shown and no answers pile up
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
                 self._sequences = self.core.pulses.records(), self.core.pulses.without()

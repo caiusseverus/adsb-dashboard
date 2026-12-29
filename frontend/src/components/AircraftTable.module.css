@@ -82,6 +82,9 @@
   color: var(--text-soft);
 }
 
+/* The badges' own tint on the tint of the row is too light to read them on. */
+.table tbody tr:hover :is(.milBadge, .intBadge, .emergencyBadge) { background: var(--inset); }
+
 .icao {
   font-family: var(--mono);
   color: var(--accent) !important;

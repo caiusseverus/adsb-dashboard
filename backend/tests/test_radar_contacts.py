@@ -243,6 +243,26 @@ def test_a_clock_restart_forgets_everything():
     assert listening.hear(60, {0xA1: {1}}).found() == {0xA1: {1}}
 
 
+def test_answers_from_before_a_clock_restart_are_not_taken_for_new_ones():
+    listening = Listening().hear(125, {0xA1: {1}})
+    listening.contacts.add([(START + 10e6, 0xA1)])
+    listening.contacts.clear()
+    listening.contacts.add([(START + 11e6, 0xA1)])
+    assert listening.contacts._replies == [(START + 11e6, 0xA1)]
+    listening.contacts.clear()
+    listening.now = START - 9e8
+    listening.hear(5, {})
+    assert listening.contacts._replies == []
+
+
+def test_answers_without_a_place_are_not_taken_for_no_contact():
+    listening = Listening()
+    known = listening.place
+    listening.place = lambda icao, us: known(icao, us) if us % 5e6 == 0 else None   # when looked at, not at its answers
+    listening.hear(140, {0xA1: {1}})
+    assert listening.found() == {} and 0xA1 not in listening.without(1) and 0xA2 in listening.without(1)
+
+
 def test_a_clock_restart_while_its_inputs_are_collected_does_not_stop_it():
     listening = Listening().hear(125, {0xA1: {1}})
     listening.contacts.clear()

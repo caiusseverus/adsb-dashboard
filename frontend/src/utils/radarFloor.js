@@ -31,12 +31,12 @@ const up = lat => Math.asinh(Math.tan(lat * Math.PI / 180))
 // The altitude at a place, as stepAltitude gives it.
 export function floorAt({ north, south, west, east, rows, step_ft: stepFt }, lat, lon) {
   const down = (up(north) - up(lat)) / (up(north) - up(south))
-  const right = ((((lon - west) % 360) + 360) % 360) / (east - west)
-  if (!(down >= 0 && down < 1 && right < 1)) return null
+  const right = (lon - west) / (east - west) // the picture is there once, however often the map repeats
+  if (!(down >= 0 && down < 1 && right >= 0 && right < 1)) return null
   return stepAltitude(rows[Math.floor(down * rows.length)][Math.floor(right * rows.length)], stepFt)
 }
 
 export function floorText(feet, radars) {
   if (feet == null) return null
-  return `Here: ${radars} radars ${feet === Infinity ? 'at no altitude' : `from ${feet.toLocaleString('en-GB')} ft`}`
+  return feet === Infinity ? `Here: fewer than ${radars} radars up to 45,000 ft` : `Here: ${radars} radars from ${feet.toLocaleString('en-GB')} ft`
 }

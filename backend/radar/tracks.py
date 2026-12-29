@@ -1048,7 +1048,7 @@ class RadarTracks:
         """Every radar for display, by code.
 
         ``also_on`` lists other codes with a confirmed radar of the same period and place, copies left out,
-        and those pinned at another place: the operator knows them for two radars;
+        and those pinned at another place: the operator knows them for two radars; ``also_ids`` lists those radars themselves;
         ``place`` is where the radar is taken to be (``_place``: its pin, else by its pulses, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
         (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
@@ -1070,12 +1070,14 @@ class RadarTracks:
             row["place"] = {"lat": lat, "lon": lon, "source": source}
             own = Pin(row.pop("pin_lat"), row.pop("pin_lon"), row.pop("pin_note"))
             row["pin"] = None if own.lat is None else _compare(own, row)
-            row["also_on"] = sorted({
-                other["iid"] for other in confirmed
+            same = [
+                other for other in confirmed
                 if other["iid"] != row["iid"] and other["id"] not in ghosts and not pinned_apart(row["id"], other["id"])
                 and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
                 and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
-            })
+            ]
+            row["also_on"] = sorted({other["iid"] for other in same})
+            row["also_ids"] = sorted(other["id"] for other in same if other["id"] is not None)
         return rows
 
     def radar_lists(self) -> dict[int, list[dict]]:

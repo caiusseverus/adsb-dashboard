@@ -106,7 +106,7 @@ function CalendarChart({ kind }) {
         <CartesianGrid stroke={LINE} vertical={false}/>
         <XAxis dataKey="date" tick={TICK} minTickGap={24} tickFormatter={v => v.slice(5)}/>
         <YAxis tick={TICK} width={42} domain={[0, range ? 'auto' : 100]} unit={range ? '' : '%'}/>
-        <Tooltip contentStyle={TOOLTIP} cursor={{fill: '#ffffff10'}} formatter={v => fmt(v, 1, range ? ' nm' : '%')}
+        <Tooltip contentStyle={TOOLTIP} itemStyle={{ color: TOOLTIP.color }} cursor={{fill: '#ffffff10'}} formatter={v => fmt(v, 1, range ? ' nm' : '%')}
           labelFormatter={date => {
             const d = byDate.get(date)
             if (!d) return date + ' · no data'

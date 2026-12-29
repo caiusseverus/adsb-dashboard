@@ -153,7 +153,7 @@ async def get_floor():
     radars = _located()
     if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
         raise HTTPException(503, "The receiver's position is not set")
-    return await asyncio.to_thread(horizons.floor, _places(_one_each(radars)), (config.RECEIVER_LAT, config.RECEIVER_LON))
+    return await asyncio.to_thread(horizons.floor, _places(_one_each(radars)), (config.RECEIVER_LAT, config.RECEIVER_LON), _places(radars))
 
 
 def _located() -> list[dict]:
@@ -161,7 +161,7 @@ def _located() -> list[dict]:
     if not config.TERRAIN_ENABLED:
         raise HTTPException(503, "Terrain is switched off")
     return [row for row in (_tracks.overview() if _tracks else [])
-            if row["confirmed"] and row["ghost_of"] is None and row["place"]["lat"] is not None]
+            if row["id"] is not None and row["confirmed"] and row["ghost_of"] is None and row["place"]["lat"] is not None]
 
 
 def _places(rows: list[dict]) -> list[tuple[int, float, float]]:
@@ -169,11 +169,12 @@ def _places(rows: list[dict]) -> list[tuple[int, float, float]]:
 
 
 def _one_each(rows: list[dict]) -> list[dict]:
-    """Without the second row of a radar heard on two codes, as the map draws its beam once."""
+    """Without the second row of a radar heard on two codes, as the map draws its beam once (beamSites). The pinned
+    come first, so that one without a pin that could be either of two of them does not stand for both."""
     kept: list[dict] = []
-    for row in sorted(rows, key=lambda row: row["id"]):
+    for row in sorted(rows, key=lambda row: (row["pin"] is None, row["id"])):
         here = row["place"]["lat"], row["place"]["lon"]
-        if not any(other["iid"] in row["also_on"]
+        if not any(other["id"] in row["also_ids"]
                    and haversine_nm(*here, other["place"]["lat"], other["place"]["lon"]) < _SAME_RADAR_NM for other in kept):
             kept.append(row)
     return kept

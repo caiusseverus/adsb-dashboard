@@ -172,6 +172,7 @@ class Horizons:
         self._wanted: list[Place] = []
         self._worker: Optional[threading.Thread] = None
         self._floor: tuple[object, dict] = (None, {})  # the last one, and what it was worked out from
+        self._floor_lock = threading.Lock()  # browsers that ask together wait for one calculation
 
     def _dir(self) -> Path:
         return self._folder or terrain._TERRAIN_DIR
@@ -211,26 +212,31 @@ class Horizons:
         ranges = {radar: np.rint(table[row] / 10).astype(int).tolist() for radar, _, table in ready}
         return {"alt_ft": int(ALTITUDES_FT[row]), "ranges": ranges, "left": left, "failed": failed}
 
-    def floor(self, radars: Iterable[tuple[int, float, float]], receiver: Place) -> dict:
+    def floor(self, radars: Iterable[tuple[int, float, float]], receiver: Place,
+              located: Optional[Iterable[tuple[int, float, float]]] = None) -> dict:
         """The lowest altitudes in clear sight of the radars round the receiver (``work_out_floor``),
-        from those worked out so far; ``left`` and ``failed`` as for ``at``."""
-        ready, left, failed = self._ready(radars)
+        from those worked out so far; ``left`` and ``failed`` as for ``at``. ``located``: all that are to be
+        worked out, if more than count here, as ``at`` wants them too."""
+        ready, left, failed = self._ready(radars, located)
         key = (receiver, sorted((place, id(table)) for _, place, table in ready))
-        known, floor = self._floor
-        if known != key:
-            floor = work_out_floor([(place, table) for _, place, table in ready], receiver)
-            self._floor = (key, floor)
+        with self._floor_lock:
+            known, floor = self._floor
+            if known != key:
+                floor = work_out_floor([(place, table) for _, place, table in ready], receiver)
+                self._floor = (key, floor)
         return {**floor, "left": left, "failed": failed}
 
-    def _ready(self, radars: Iterable[tuple[int, float, float]]) -> tuple[list[tuple[int, Place, np.ndarray]], int, int]:
+    def _ready(self, radars: Iterable[tuple[int, float, float]],
+               located: Optional[Iterable[tuple[int, float, float]]] = None) -> tuple[list[tuple[int, Place, np.ndarray]], int, int]:
         """The radars worked out, with their place and table, how many are left, and how many of
-        those had ground that could not be read. Starts on those left."""
+        those had ground that could not be read. Starts on those left, and on all ``located``."""
         radars = [(radar, (round(lat, 5), round(lon, 5))) for radar, lat, lon in radars]
+        wanted = [place for _, place in radars] if located is None else [(round(lat, 5), round(lon, 5)) for _, lat, lon in located]
         ready, left, failed = [], 0, 0
         with self._lock:
             if self._tables is None:
                 self._tables = self._load()
-            self._wanted = [place for _, place in radars]
+            self._wanted = wanted
             for radar, place in radars:
                 table = self._find(place)
                 if table is not None:

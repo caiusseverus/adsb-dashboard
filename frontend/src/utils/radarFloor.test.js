@@ -9,9 +9,9 @@ test('a step is an altitude, no clear line, or outside the area', () => {
 })
 
 test('a place reads the cell drawn there', () => {
-  assert.deepEqual([-5.9, 0, 5.9, 360].map(lon => floorAt(floor, 51.2, lon)), [2000, 2500, 3000, 2500]) // the map goes round
+  assert.deepEqual([-5.9, 0, 5.9].map(lon => floorAt(floor, 51.2, lon)), [2000, 2500, 3000])
   assert.equal(floorAt(floor, 54.9, 0), Infinity)
-  for (const [lat, lon] of [[54.9, -5], [55.1, 0], [46.9, 0], [51, 6.1], [51, -6.1]]) assert.equal(floorAt(floor, lat, lon), null)
+  for (const [lat, lon] of [[54.9, -5], [55.1, 0], [46.9, 0], [51, 6.1], [51, -6.1], [51, 360]]) assert.equal(floorAt(floor, lat, lon), null)
 })
 
 test('rows are as high as the map draws them, not equal in degrees', () => {
@@ -22,7 +22,7 @@ test('rows are as high as the map draws them, not equal in degrees', () => {
 
 test('says the altitude at a place', () => {
   assert.equal(floorText(2500, 4), 'Here: 4 radars from 2,500 ft')
-  assert.equal(floorText(Infinity, 4), 'Here: 4 radars at no altitude')
+  assert.equal(floorText(Infinity, 4), 'Here: fewer than 4 radars up to 45,000 ft')
   assert.equal(floorText(null, 4), null)
 })
 

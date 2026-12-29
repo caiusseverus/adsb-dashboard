@@ -20,7 +20,7 @@ const LIST_OLD_MS = 60_000 // beams turned on with older timing than this have d
 const NONE = []
 const DASHES = [5, 4] // questions by address, against a full line for general calls
 
-function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, marks }, timeUs) {
+function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, marks, selected }, timeUs) {
   const { x: width, y: height } = map.getSize()
   const scale = Math.min(2, window.devicePixelRatio || 1)
   if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
@@ -84,7 +84,7 @@ function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, m
     }
     ctx.strokeStyle = colour
     ctx.setLineDash(kind === 'address' ? DASHES : NONE)
-    ctx.arc(x, y, 11, 0, 2 * Math.PI)
+    ctx.arc(x, y, icao === selected ? 15 : 11, 0, 2 * Math.PI) // outside the ring of the aircraft chosen
     ctx.stroke()
   }
   ctx.setLineDash(NONE)
@@ -168,6 +168,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const byIcao = useMemo(() => new Map(aircraft.map(ac => [ac.icao.toUpperCase(), ac])), [aircraft])
 
   useEffect(() => { scene.current.aircraft = byIcao }, [byIcao])
+  useEffect(() => { scene.current.selected = selectedIcao?.toUpperCase() }, [selectedIcao])
   useEffect(() => {
     scene.current.sites = sites
     scene.current.hits = redrawHits(scene.current.hits, sites)
@@ -191,10 +192,11 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
       state.hits = addHits(state.hits, events, codes, place, packet.now_us)
       state.reach = growReach(state.reach, state.hits)
     }
-    const list = packet ? aircraftContacts(selectedIcao, answeredBy(state.hits, selectedIcao, packet.now_us), byAddress) : NONE
+    const list = packet ? aircraftContacts(selectedIcao, answeredBy(state.hits, selectedIcao, packet.now_us), byAddress)
+      .filter(({ drawId }) => sites.some(site => site.id === drawId)) : NONE // not one whose beam was lost since
     state.shown = pickedId != null ? new Set([pickedId]) : list.length ? new Set(list.map(radar => radar.drawId)) : null
     setAnswers(list)
-  }, [packet, codes, receiver, selectedIcao, pickedId, byAddress])
+  }, [packet, sites, codes, receiver, selectedIcao, pickedId, byAddress])
 
   const status = useRef(null)
   status.current = () => {

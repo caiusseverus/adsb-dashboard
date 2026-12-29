@@ -23,7 +23,7 @@ function qualityBar(q) {
   return (
     <div className={styles.barTrack}>
       <div className={styles.barFill} style={{ width: `${pct}%`, background: color }} />
-      <span className={styles.barLabel} style={{ color }}>{q != null ? `${pct}%` : '—'}</span>
+      <span className={styles.barLabel}>{q != null ? `${pct}%` : '—'}</span>
     </div>
   )
 }
