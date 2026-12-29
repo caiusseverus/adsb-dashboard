@@ -128,6 +128,9 @@ class PositionLog:
         f = (us - a[0]) / (b[0] - a[0])
         return a[1] + f * (b[1] - a[1]), a[2] + f * wrap(b[2] - a[2]), a[3] + f * (b[3] - a[3])
 
+    def all_at(self, us: float) -> dict[int, tuple[float, float, float]]:
+        return {icao: at for icao in self._tracks if (at := self.at(icao, us)) is not None}
+
     def prune(self, before_us: float) -> None:
         for icao, track in list(self._tracks.items()):
             del track[:bisect_left(track, (before_us,))]

@@ -224,3 +224,18 @@ def test_only_files_of_the_earlier_calculation_go_and_one_that_cannot_is_no_erro
     monkeypatch.setattr(horizon.Path, "unlink", real)
     store._forget_unused()
     assert [name for name in names if (tmp_path / name).exists()] == names[1:]
+
+
+def test_which_aircraft_a_radar_has_in_clear_sight(tmp_path):
+    table = np.zeros((len(ALTITUDES_FT), 360), "<u2")
+    table[5, :] = 500          # 50 nm at 3,000 ft
+    table[-1, :] = 2500
+    table[5, 90] = 100         # a hill in the east
+    store = Horizons(tmp_path, lambda lat, lon: table)
+    aircraft = {"near": (51.5, 0.0, 3100), "far": (52.0, 0.0, 3100), "hill": (51.0, 0.5, 3100), "low": (51.5, 0.0, 2900),
+                "ground": (51.0, 0.0, 0), "above the table": (54.0, 0.0, 60_000)}
+    assert store.seen_from((51.0, 0.0), aircraft) is None
+    assert store._worker is None                      # asking does not start the work
+    store.at([(1, 51.0, 0.0)], 500)
+    settle(store)
+    assert store.seen_from((51.0, 0.0), aircraft) == ["near", "above the table"]

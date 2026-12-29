@@ -22,6 +22,12 @@
   border-radius: 50%;
 }
 
+.mark {
+  width: 12px;
+  height: 12px;
+  vertical-align: -2px;
+}
+
 /* So that the list does not shift as the seconds change. */
 .radar time {
   min-width: 4.5em;

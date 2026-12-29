@@ -33,6 +33,7 @@ from .aircraft_ranging import C_KM_PER_US, PositionLog, ReplyLog, arrivals, beam
 from .aircraft_solver import (BEAM_ONLY_DEG, BEARING_DEG, WINDOW_US, Bearing, Earlier, Fix, Hint, Radar, borne_out,
                               carry, follow, path_outline, ray, solve, solve_with)
 from .locate_record import WaitingChecks, method_version
+from .contacts import Contacts
 from .localise_observations import Freshness, ObservationStore
 
 log = logging.getLogger(__name__)
@@ -59,6 +60,7 @@ class LocatorCore:
         self._newest_us = 0.0
         self.clusters = ReplyClusters()
         self.combined = CombinedFit(receiver)
+        self.contacts = Contacts()   # for the live map only: nothing here reads them
         self.pulses = PulseSequences(self._receiver_xyz)  # used by the solving thread alone
         self.radar_places = None  # a PlaceBlocks (pulse_place.py): learns where the radars are, for the record only
         self.pair_places = None   # a PairBlocks (pair_place.py): the same from every burst, sorted or not
@@ -83,6 +85,7 @@ class LocatorCore:
             self._clock_stopped = True
         self.clusters.clear()
         self.combined.clear()
+        self.contacts.clear()
 
     def _observe(self, event: dict) -> None:
         with self._lock:
@@ -102,7 +105,17 @@ class LocatorCore:
         """Individual replies, (µs, address). Those from before a clock restart, or after one not yet heard of, go."""
         newest = self._newest_us
         if newest:
-            self.clusters.add([r for r in replies if abs(r[0] - newest) <= KEEP_US])
+            replies = [r for r in replies if abs(r[0] - newest) <= KEEP_US]
+            self.clusters.add(replies)
+            self.contacts.add(replies)
+
+    def find_contacts(self) -> None:
+        """Which radars ask which aircraft, while the live map wants to know."""
+        until, wanted = self._newest_us - LAG_US, self.contacts.wanted
+        with self._lock:
+            places = self._positions.all_at(until) if wanted else {}
+        beams = one_per_radar(self.store.beams(), until) if wanted else []
+        self.contacts.work(until, places, self.position, beams, self.store.moved())
 
     @property
     def newest_us(self) -> float:
@@ -514,6 +527,10 @@ class AircraftLocator:
             if time.perf_counter() - began < BUDGET_S:
                 self.core.place_a_radar()
             self.core.place_by_pairs(PAIRS_S)  # even with no time left: by day a slow machine has none in any cycle
+            try:
+                self.core.find_contacts()
+            except Exception:
+                log.exception("Radar contacts for the live map could not be worked out")
             if now >= self._sequences_due:
                 self._sequences_due = now + SEQUENCES_S
                 self._sequences = self.core.pulses.records(), self.core.pulses.without()

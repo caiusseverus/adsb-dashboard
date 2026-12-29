@@ -112,8 +112,8 @@ def test_the_version_covers_every_file_places_are_found_with():
     here = Path(locate_record.__file__).parent
     used = {name for file in METHOD_FILES
             for name in re.findall(r"^\s*from \.(\w+) import", (here / f"{file}.py").read_text(), re.M)}
-    # These two only keep the record and pass on what the radar worker found.
-    assert used - {"locate_record", "localise_observations"} <= set(METHOD_FILES)
+    # These only keep the record, pass on what the radar worker found, and listen for the live map.
+    assert used - {"locate_record", "localise_observations", "contacts"} <= set(METHOD_FILES)
 
 
 def test_route_reads_what_the_dashboard_saved():

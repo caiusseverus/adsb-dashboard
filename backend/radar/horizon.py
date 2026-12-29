@@ -20,7 +20,7 @@ from typing import Callable, Iterable, Optional
 import numpy as np
 
 import terrain
-from utils_geo import _R_NM, haversine_nm
+from utils_geo import _R_NM, bearing_deg, haversine_nm
 
 log = logging.getLogger(__name__)
 
@@ -174,6 +174,22 @@ class Horizons:
                 self._worker = threading.Thread(target=self._run, name="radar-horizons", daemon=True)
                 self._worker.start()
         return {"alt_ft": int(ALTITUDES_FT[row]), "ranges": ranges, "left": left, "failed": failed}
+
+    def seen_from(self, radar: Place, aircraft: dict) -> Optional[list]:
+        """Those of the aircraft (key: latitude, longitude, altitude in feet) in clear sight of a radar.
+        None if that radar is not worked out; this does not start it."""
+        with self._lock:
+            if self._tables is None:
+                self._tables = self._load()
+            table = self._find((round(radar[0], 5), round(radar[1], 5)))
+        if table is None:
+            return None
+        seen = []
+        for key, (lat, lon, alt_ft) in aircraft.items():
+            row = min(int(alt_ft // STEP_FT), len(ALTITUDES_FT)) - 1
+            if row >= 0 and haversine_nm(*radar, lat, lon) * 10 <= table[row, round(bearing_deg(*radar, lat, lon)) % 360]:
+                seen.append(key)
+        return seen
 
     def _run(self) -> None:
         done = 0

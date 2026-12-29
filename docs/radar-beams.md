@@ -2,7 +2,26 @@
 
 **Map → Radar beams** shows where the located radars are looking. Each radar's beam turns in time with the real one, and an aircraft gets a ring in the radar's colour when it answers.
 
-Select an aircraft to see only the radars it answered in the last minute. They are listed below the map.
+## Which radars an aircraft responds to
+
+The rings that flash show answers to a radar's **general calls**. Once a radar knows an aircraft, it usually tells it to ignore those calls and asks it questions by its own address instead. Those answers do not say which radar asked. But a radar can only ask while its beam points at the aircraft, so if an answer comes nearly every time one radar's beam passes, that radar is asking.
+
+**Click or tap a radar** to see how it stands with each aircraft:
+
+| Mark | Meaning |
+|---|---|
+| Full ring | It answered the radar's general calls in the last minute |
+| Dashed ring | The radar asks it questions by address |
+| Grey dot | It is in clear sight of the radar, but no contact was found |
+
+**Select an aircraft** to see a line to each radar in contact with it, full or dashed in the same way. The radars are listed below the map.
+
+- **It takes time.** The dashboard listens for this only while the map with radar beams is open. The first contacts by address appear after about a minute, and most within two or three. A contact that ends stays for about a minute.
+- **About one contact by address in a hundred is wrong.** Many beams are turning, and an answer to one radar can fall in another's beam by chance.
+- **No contact found does not mean unseen.** The answers may not have reached this receiver, or the radar may follow the aircraft without asking it anything.
+- **Only aircraft that send their own position** can have contacts by address, and only with radars that have been located and whose timing is being followed.
+- **Grey dots need lines of sight** (below). They are left out for a radar until those have been worked out, and for an aircraft with so many answers that a contact could not be told from chance.
+- This needs **Aircraft location** to be switched on in Settings.
 
 ## How long the beams are
 
@@ -11,7 +30,7 @@ Choose the length beside the **Radar beams** button:
 - **As heard:** as far as the farthest aircraft seen answering that radar, from 60 to 250 nautical miles.
 - **Line of sight at** an altitude: to where hills or the Earth's curve hide an aircraft at that altitude, up to 250 nautical miles. Only aircraft known to be at or below that altitude get a ring.
 
-With an altitude chosen, point at a radar to see the outline of all it has in sight. **Click or tap a radar** to show only its beam, with rings only on the aircraft that answer it. Click it again, or an empty part of the map, to go back to all radars, or to those the selected aircraft answered.
+With an altitude chosen, point at a radar to see the outline of all it has in sight. Click a radar to show only its beam and its own aircraft. Click it again, or an empty part of the map, to go back to all radars, or to those in contact with the selected aircraft.
 
 With an aircraft selected, its own altitude is used, and the number of other located radars with a clear line to it is shown.
 
@@ -30,7 +49,7 @@ Why it is rough:
 ## What it does not show
 
 - **Range.** How far a radar really sees is not known. Neither beam length is its range.
-- **Every contact.** A radar can tell an aircraft to stop answering its general calls and then call it by its address. Those answers do not say which radar they are for, so the aircraft gets no ring although the radar still sees it.
+- **Every contact.** With all radars shown, rings flash for general calls only. Click a radar or an aircraft to see questions by address too.
 - **Every radar.** Only radars that have been located and whose timing is being followed are drawn. Radars that do not ask aircraft to answer cannot be heard at all.
 
 The receiver's position must be set, and the dashboard needs the raw Beast stream.

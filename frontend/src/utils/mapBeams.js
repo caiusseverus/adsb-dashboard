@@ -153,3 +153,30 @@ export function beamOutline(site, timeUs, lengthNm, steps = 5) {
   const end = Array.from({ length: 2 * BEAM_HALF_DEG - 1 }, (_, i) => at(first + i + 1))
   return [[site.lat, site.lon], ...side(first), ...end, ...side(last).reverse()]
 }
+
+// The contacts by address of the server ({icao: radar numbers}) as {icao: Set of drawIds}. It knows a
+// radar on two codes by either number.
+export function contactsByAddress(contacts, sites) {
+  const drawIds = new Map(sites.map(site => [site.id, site.drawId]))
+  return new Map(Object.entries(contacts ?? {})
+    .map(([icao, radars]) => [icao, new Set(radars.map(id => drawIds.get(id)).filter(id => id != null))]))
+}
+
+// How one radar stands with each aircraft, for the marks on the map: 'calls', it answers the radar's
+// general calls; 'address', the radar asks it by address; 'none', in clear sight without a sign of either.
+export function radarContacts({ drawId, hits, byAddress, inSight, aircraft, limitFt = null, nowUs }) {
+  const found = new Map((inSight ?? []).map(icao => [icao, 'none']))
+  for (const [icao, radars] of byAddress) if (radars.has(drawId)) found.set(icao, 'address')
+  const own = hits.filter(hit => hit.drawId === drawId)
+  for (const icao of new Set(own.map(hit => hit.icao))) if (answeredBy(own, icao, nowUs).length) found.set(icao, 'calls')
+  return [...found].map(([icao, kind]) => ({ icao, kind }))
+    .filter(({ icao }) => aircraft.has(icao) && (limitFt == null || (aircraft.get(icao).altitude ?? Infinity) <= limitFt))
+}
+
+// The radars in contact with one aircraft. answers: as answeredBy gives them.
+export function aircraftContacts(icao, answers, byAddress) {
+  const calls = answers.map(({ drawId, us }) => ({ drawId, us, kind: 'calls' }))
+  const answered = new Set(calls.map(({ drawId }) => drawId))
+  const asked = [...(byAddress.get(icao?.toUpperCase()) ?? [])].filter(drawId => !answered.has(drawId))
+  return [...calls, ...asked.map(drawId => ({ drawId, us: null, kind: 'address' }))]
+}

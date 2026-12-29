@@ -1209,3 +1209,21 @@ def test_lines_of_an_aircraft_at_zero_feet_are_drawn_there(locator, monkeypatch)
     for row["altitude_ft"] in (0, None):
         locator.detail(HIDDEN)
     assert set(heights) == {0.0, 20000 * 0.3048e-3} and heights[0] == 0
+
+
+def test_contacts_for_the_map_are_worked_out_only_while_asked_and_never_stop_the_locator(locator, monkeypatch):
+    core = locator.core
+    locator.cycle()
+    assert core.contacts._since is None
+    assert core.contacts.ask()["listened_s"] is None
+    locator.cycle()
+    assert core.contacts.ask()["listened_s"] == 0
+    assert set(core.contacts._rows) == {i for i in SKY if i != HIDDEN}      # those held back too
+    assert set(core.contacts._columns) == set(RADARS)
+    core.add_replies([(core.newest_us, HIDDEN), (core.newest_us + 1e9, HIDDEN)])
+    assert core.contacts._replies == [(core.newest_us, HIDDEN)]
+    monkeypatch.setattr(core.contacts, "work", lambda *a: 1 / 0)
+    locator.cycle()
+    assert locator.status()["cycle"]["solved"] == 1
+    core.clear()
+    assert core.contacts._since is None and core.contacts._replies == []

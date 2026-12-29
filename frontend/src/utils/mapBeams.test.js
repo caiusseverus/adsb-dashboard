@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, litHits, matchReply, reachNm, sightAltitude, sightOutline, sitesByCode } from './mapBeams.js'
+import {
+  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits, matchReply,
+  radarContacts, reachNm, sightAltitude, sightOutline, sitesByCode,
+} from './mapBeams.js'
 import { bearingDeg, haversineNm } from './geo.js'
 
 const receiver = { lat: 51, lon: 0 }
@@ -148,4 +151,34 @@ test('lights up only aircraft at or below the altitude, and only for the radar c
   assert.deepEqual(names({ limitFt: 3000 }), ['LOW', 'LEVEL'])
   assert.deepEqual(names({ radarId: 1 }), ['LOW', 'HIGH', 'UNKNOWN', 'GONE'])
   assert.deepEqual(names({ radarId: 1, limitFt: 3000 }), ['LOW'])
+})
+
+test('knows a radar of a contact by address by either of its numbers, and drops one it cannot draw', () => {
+  const sites = [{ id: 1, drawId: 1 }, { id: 9, drawId: 1 }, { id: 2, drawId: 2 }]
+  assert.deepEqual(contactsByAddress({ ABC123: [9, 2, 77], '4CA001': [] }, sites),
+    new Map([['ABC123', new Set([1, 2])], ['4CA001', new Set()]]))
+  assert.equal(contactsByAddress(null, sites).size, 0)
+})
+
+const hit = (icao, drawId, us) => ({ icao, drawId, us, first: true })
+
+test('shows how one radar stands with each aircraft: general calls before address before none', () => {
+  const aircraft = new Map([['A', { altitude: 3000 }], ['B', { altitude: 9000 }], ['C', { altitude: null }], ['D', { altitude: 1000 }]])
+  const all = {
+    drawId: 1, aircraft, nowUs: 60e6, inSight: ['A', 'C', 'GONE'],
+    hits: [hit('A', 1, 50e6), hit('A', 1, 54e6), hit('B', 2, 50e6), hit('B', 2, 54e6), hit('D', 1, 50e6)],
+    byAddress: new Map([['A', new Set([1])], ['B', new Set([1, 2])], ['D', new Set([2])], ['GONE', new Set([1])]]),
+  }
+  const kinds = found => Object.fromEntries(found.map(({ icao, kind }) => [icao, kind]))
+  // D: one burst can come by chance, and its contact by address is with another radar.
+  assert.deepEqual(kinds(radarContacts(all)), { A: 'calls', B: 'address', C: 'none' })
+  assert.deepEqual(kinds(radarContacts({ ...all, limitFt: 5000 })), { A: 'calls' })
+  assert.deepEqual(kinds(radarContacts({ ...all, inSight: null, hits: [], byAddress: new Map() })), {})
+})
+
+test('lists each radar in contact with an aircraft once', () => {
+  const byAddress = new Map([['ABC123', new Set([1, 2])]])
+  assert.deepEqual(aircraftContacts('abc123', [{ drawId: 1, us: 5, bursts: 3 }], byAddress),
+    [{ drawId: 1, us: 5, kind: 'calls' }, { drawId: 2, us: null, kind: 'address' }])
+  assert.deepEqual(aircraftContacts(null, [], byAddress), [])
 })

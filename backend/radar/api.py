@@ -148,6 +148,37 @@ async def get_horizons(alt_ft: float = Query(..., ge=500, le=100_000, descriptio
     return await asyncio.to_thread(horizons.at, radars, alt_ft)
 
 
+@router.get("/contacts")
+async def get_contacts(radar: list[int] = Query(default=[], max_length=16, description="One radar, by each of its numbers")):
+    """The radars that ask each aircraft questions of its own (radar/contacts.py), found while this is asked for.
+    With a radar: also for how long its beam has been followed, and the aircraft in clear sight of it that it has no
+    such contact with."""
+    locator = _locate_service.locator if _locate_service is not None else None
+    if locator is None:
+        reason = _locate_service.reason() if _locate_service is not None else "off"
+        return {"reason": reason, "listened_s": None, "radar_s": None, "contacts": {}, "in_sight": None}
+    return await asyncio.to_thread(_contacts, locator.core.contacts, set(radar))
+
+
+def _contacts(contacts, numbers: set[int]) -> dict:
+    found = contacts.ask()
+    by_address = {f"{icao:06X}": radars for icao, radars in found.pop("contacts").items()}
+    radar_s = next((s for number in sorted(numbers) if (s := contacts.listened_to(number)) is not None), None)
+    return {"reason": None, **found, "radar_s": radar_s, "contacts": by_address,
+            "in_sight": _in_sight(numbers, contacts) if numbers else None}
+
+
+def _in_sight(numbers: set[int], contacts) -> Optional[list[str]]:
+    if not config.TERRAIN_ENABLED or _tracks is None:
+        return None
+    place = next((row["place"] for row in _tracks.overview() if row["id"] in numbers and row["place"]["lat"] is not None), None)
+    without = next((found for number in sorted(numbers) if (found := contacts.without(number)) is not None), None)
+    if place is None or without is None:
+        return None
+    seen = horizons.seen_from((place["lat"], place["lon"]), {i: (lat, lon, km / 0.3048e-3) for i, (lat, lon, km) in without.items()})
+    return None if seen is None else [f"{icao:06X}" for icao in seen]
+
+
 @router.get("/positions")
 async def get_estimated_positions():
     """Latest saved position estimates for map overlays, keyed by radar ID."""

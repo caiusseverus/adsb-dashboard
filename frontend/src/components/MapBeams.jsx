@@ -1,21 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
+import { useContacts } from '../hooks/useContacts'
 import { useHorizons } from '../hooks/useHorizons'
 import { useRadarTracks } from '../hooks/useRadarTracks'
 import { normalizeTimingEvent } from '../hooks/useTimingEventBuffer'
 import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { advanceFieldClock } from '../utils/messageField'
-import { addHits, answeredBy, beamLength, beamOutline, beamSites, growReach, inSight, litHits, reachNm, sightAltitude, sightOutline, sitesByCode } from '../utils/mapBeams'
+import {
+  addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits,
+  radarContacts, reachNm, sightAltitude, sightOutline, sitesByCode,
+} from '../utils/mapBeams'
 import styles from './MapBeams.module.css'
-import { BG } from '../utils/theme'
+import { BG, NEUTRAL } from '../utils/theme'
 
 const FLASH_US = 900_000 // how long an aircraft's ring stays
 const GLOW_US = 500_000 // how long a beam stays bright after an answer
 const STALE_MS = 2000
 const LIST_OLD_MS = 60_000 // beams turned on with older timing than this have drifted
 const NONE = []
+const DASHES = [5, 4] // questions by address, against a full line for general calls
 
-function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit }, timeUs) {
+function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit, marks, lines }, timeUs) {
   const { x: width, y: height } = map.getSize()
   const scale = Math.min(2, window.devicePixelRatio || 1)
   if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
@@ -63,6 +68,40 @@ function draw(canvas, map, { sites, shown, hits, reach, ranges, aircraft, lit },
     ctx.fill()
   }
 
+  const point = place => map.latLngToContainerPoint([place.lat, place.lon])
+  ctx.globalAlpha = 0.8
+  ctx.lineWidth = 1.5
+  for (const { site, icao, kind } of lines) {
+    const at = aircraft.get(icao)
+    if (!at) continue
+    const [from, to] = [point(at), point(site)]
+    ctx.strokeStyle = site.colour
+    ctx.setLineDash(kind === 'address' ? DASHES : NONE)
+    ctx.beginPath()
+    ctx.moveTo(from.x, from.y)
+    ctx.lineTo(to.x, to.y)
+    ctx.stroke()
+  }
+  ctx.globalAlpha = 1
+  ctx.lineWidth = 2
+  ctx.fillStyle = NEUTRAL
+  for (const { icao, kind, colour } of marks) {
+    const at = aircraft.get(icao)
+    if (!at) continue
+    const { x, y } = point(at)
+    ctx.beginPath()
+    if (kind === 'none') {
+      ctx.arc(x, y + 13, 2.5, 0, 2 * Math.PI)
+      ctx.fill()
+      continue
+    }
+    ctx.strokeStyle = colour
+    ctx.setLineDash(kind === 'address' ? DASHES : NONE)
+    ctx.arc(x, y, 11, 0, 2 * Math.PI)
+    ctx.stroke()
+  }
+  ctx.setLineDash(NONE)
+
   ctx.lineWidth = 2.5
   for (const [hit, age] of flashes) {
     const colour = colours.get(hit.drawId)
@@ -88,13 +127,29 @@ function radarDot({ id, lat, lon, colour }, label, setPointed, setPicked) {
     .on('tooltipclose', () => setPointed(old => (old === id ? null : old)))
 }
 
+const NOT_LISTENING = {
+  off: 'aircraft location is switched off in Settings.',
+  no_radar_worker: 'the part that times the radars is not running.',
+  starting: 'aircraft location is starting.',
+  failed: 'aircraft location is not running.',
+}
+
+function Mark({ kind, colour }) {
+  return <svg className={styles.mark} viewBox="0 0 12 12" aria-hidden="true">
+    {kind === 'none' ? <circle cx="6" cy="6" r="2.5" fill={NEUTRAL} />
+      : <circle cx="6" cy="6" r="4.8" fill="none" stroke={colour} strokeWidth="1.8" strokeDasharray={kind === 'address' ? '3 2.03' : undefined} />}
+  </svg>
+}
+
 const count = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`
 
 /**
  * The beam of every located radar, turning on a Leaflet map, and a ring on each aircraft as it
  * answers one. It draws on the map itself; what it returns is its part of the legend.
  * altFt: end the beams where the line of sight at this altitude does, not where they were heard to.
- * With altFt, only aircraft at or below it get a ring. A click on a radar shows only that one.
+ * With altFt, only aircraft at or below it get a ring. A click on a radar shows only that one, and how
+ * it stands with each aircraft: a full ring for one that answers its general calls, a dashed one for
+ * one it asks by address, a grey dot for one in clear sight without a sign of either.
  * receiver: [lat, lon]; aircraft: those on the map; selectedIcao: show only the radars it answers.
  */
 export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt }) {
@@ -102,7 +157,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const packet = useTimingEventStream({ df11Only: true, messageField: true })
   const sites = useMemo(() => beamSites(radars), [radars])
   const codes = useMemo(() => sitesByCode(sites), [sites])
-  const [answers, setAnswers] = useState(NONE)
+  const [answers, setAnswers] = useState(NONE) // the radars in contact with the selected aircraft
   const [problem, setProblem] = useState(null)
   const [pointed, setPointed] = useState(null) // the radar whose name is shown
   const [chosen, setPicked] = useState(null) // the radar clicked
@@ -115,9 +170,12 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const { ranges } = horizons
   const picked = drawn.find(site => site.id === chosen) ?? null
   const pickedId = picked?.id ?? null
+  const numbers = sites.filter(site => site.drawId === pickedId).map(site => site.id).join()
+  const heard = useContacts(numbers, pickedId != null || !!selectedIcao)
+  const byAddress = useMemo(() => contactsByAddress(heard.contacts, sites), [heard.contacts, sites])
   // The highest aircraft to light up: with one selected, those up to its own altitude.
   const limitFt = altFt == null || horizons.off ? null : Number.isFinite(selected?.altitude) ? selected.altitude : altFt
-  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), ranges: null, aircraft: new Map(), lit: {} })
+  const scene = useRef({ sites: NONE, shown: null, hits: NONE, reach: new Map(), ranges: null, aircraft: new Map(), lit: {}, marks: NONE, lines: NONE })
   const feed = useRef({ packet: null, epoch: null, epochAt: 0 })
 
   useEffect(() => {
@@ -144,10 +202,10 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
       state.hits = addHits(state.hits, events, codes, place, packet.now_us)
       state.reach = growReach(state.reach, state.hits)
     }
-    const list = packet ? answeredBy(state.hits, selectedIcao, packet.now_us) : NONE
+    const list = packet ? aircraftContacts(selectedIcao, answeredBy(state.hits, selectedIcao, packet.now_us), byAddress) : NONE
     state.shown = pickedId != null ? new Set([pickedId]) : list.length ? new Set(list.map(radar => radar.drawId)) : null
     setAnswers(list)
-  }, [packet, codes, receiver, selectedIcao, pickedId])
+  }, [packet, codes, receiver, selectedIcao, pickedId, byAddress])
 
   const status = useRef(null)
   status.current = () => {
@@ -238,15 +296,29 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   }, [map, sites, ranges, outlined])
 
   const nowUs = packet?.now_us ?? 0
+  const marks = picked ? radarContacts({ drawId: picked.id, hits: scene.current.hits, byAddress,
+    inSight: heard.radars === numbers ? heard.inSight : null, aircraft: scene.current.aircraft, limitFt, nowUs }) : NONE
   // By name, so that the list stays still as the answers come in.
-  const listed = answers.map(({ drawId, us }) => ({ site: sites.find(site => site.id === drawId), us }))
+  const listed = answers.map(({ drawId, us, kind }) => ({ site: sites.find(site => site.id === drawId), us, kind }))
     .filter(({ site }) => site).sort((a, b) => a.site.name.localeCompare(b.site.name))
   const altitude = horizons.altFt && `${horizons.altFt.toLocaleString()} ft`
   const others = selected && ranges ? inSight(sites, ranges, selected).filter(id => !answers.some(radar => radar.drawId === id)).length : null
   const ringed = limitFt == null ? 'aircraft answers' : `aircraft at or below ${limitFt.toLocaleString()} ft answers`
-  // Counted as for one aircraft: a single burst can fall in the beam by chance.
-  const lit = picked ? litHits(scene.current.hits, scene.current.aircraft, scene.current.lit) : NONE
-  const answering = [...new Set(lit.map(hit => hit.icao))].filter(icao => answeredBy(lit, icao, nowUs).length).length
+  useEffect(() => {
+    scene.current.marks = picked ? marks.map(mark => ({ ...mark, colour: picked.colour })) : NONE
+    scene.current.lines = !selectedIcao ? NONE : listed.filter(({ site }) => !picked || site.id === picked.id)
+      .map(({ site, kind }) => ({ site, kind, icao: selectedIcao.toUpperCase() }))
+  })
+  const marked = kind => marks.filter(mark => mark.kind === kind).length
+  const upTo = limitFt == null ? '' : ` at or below ${limitFt.toLocaleString()} ft`
+  const { reason, windowS } = heard
+  const own = picked && heard.radars === numbers // the answer is about the radar shown
+  const listenedS = own ? heard.radarS : heard.listenedS
+  const listening = !picked && !selectedIcao ? null
+    : heard.failed ? 'Questions by address could not be read. Trying again.'
+      : own && heard.listenedS && listenedS == null ? 'This radar’s beam is not being followed closely enough to find questions by address.'
+        : reason ? `Questions by address cannot be found: ${NOT_LISTENING[reason] ?? NOT_LISTENING.failed}`
+          : heard.contacts && !(listenedS >= windowS) ? `Listening for questions${own ? ' from this radar' : ''} by address: ${listenedS ?? 0} of ${windowS} s. More will appear.` : null
   const sight = horizons.off ? 'Terrain is switched off in Settings, so beams are as long as heard.'
     : horizons.error ? 'The lines of sight could not be read. Trying again.'
       : altFt != null && !ranges ? 'Loading lines of sight…'
@@ -256,19 +328,23 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
     <span className={styles.legend}>
       {problem ? <span role="status">{problem}</span>
         : picked ? <span><span className={styles.radar}><i style={{ background: picked.colour }} /> {picked.name}</span>
-          {` · ${count(answering, 'aircraft', 'aircraft')}${limitFt == null ? '' : ` at or below ${limitFt.toLocaleString()} ft`} answered in the last minute`}
-          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for {answers.length ? 'all this aircraft answered' : 'all radars'}
+          {' · Aircraft'}{upTo}: <Mark kind="calls" colour={picked.colour} /> {marked('calls')} answered its general calls
+          {!reason && heard.contacts && <> · <Mark kind="address" colour={picked.colour} /> {marked('address')} asked by address</>}
+          {own && heard.inSight?.length > 0 && <span title="Its answers may not have reached us, or the radar may not ask it. It does not mean unseen."> · <Mark kind="none" /> {marked('none')} in clear sight, no contact found</span>}
+          {altitude && ranges?.[picked.id] && ` · Outline: line of sight at ${altitude} (rough, often too short when low)`} · Click the map for {answers.length ? 'all in contact with this aircraft' : 'all radars'}
         </span>
         : selectedIcao ? answers.length ? <>
-          <span>Radars this aircraft answered:</span>
-          {listed.map(({ site, us }) => <span key={site.id} className={styles.radar}>
-            <i style={{ background: site.colour }} /> {site.name} <time>{Math.max(0, Math.round((nowUs - us) / 1e6))} s ago</time>
+          <span>Radars in contact with this aircraft:</span>
+          {listed.map(({ site, us, kind }) => <span key={site.id} className={styles.radar}>
+            <Mark kind={kind} colour={site.colour} /> {site.name}{' '}
+            {kind === 'calls' ? <time>{Math.max(0, Math.round((nowUs - us) / 1e6))} s ago</time> : <span>by address</span>}
           </span>)}
-        </> : <span>This aircraft has not answered a located radar with its code in the last minute. Radars may still see it.</span>
-          : <span title="Aircraft that a radar has told to stop answering its general calls do not light up, though it still sees them. The length of a beam is not the radar’s range.">
+        </> : <span>No contact with a located radar found for this aircraft. Radars may still see it.</span>
+          : <span title="Aircraft that a radar has told to stop answering its general calls do not light up, though it still sees them. Click a radar or an aircraft to see those too. The length of a beam is not the radar’s range.">
             {drawn.length} radar beams{altitude && ` · End: line of sight at ${altitude} (rough, often too short when low)`} · Ring: {ringed} · No ring does not mean unseen
           </span>}
-      {!problem && !picked && others != null && <span>{answers.length ? count(others, 'other located radar has', 'other located radars have') : count(others, 'located radar has', 'located radars have')} a clear line to it at {altitude} (rough, often too few when low). No answer does not mean unseen.</span>}
+      {!problem && !picked && others != null && <span>{answers.length ? count(others, 'other located radar has', 'other located radars have') : count(others, 'located radar has', 'located radars have')} a clear line to it at {altitude} (rough, often too few when low). No contact does not mean unseen.</span>}
+      {!problem && listening && <span role="status">{listening}</span>}
       {!problem && sight && <span role="status">{sight}</span>}
     </span>
   )
