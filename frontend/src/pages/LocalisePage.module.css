@@ -43,17 +43,8 @@
   display: flex;
 }
 
-.views button {
-  border-radius: 0;
-}
-
-.views button:first-child {
-  border-radius: 4px 0 0 4px;
-}
-
 .views button:last-child {
   margin-left: -1px;
-  border-radius: 0 4px 4px 0;
 }
 
 .main .notice {
@@ -134,8 +125,9 @@
 }
 
 .list .selected > * {
-  background: var(--surface);
+  background: var(--select-tint);
 }
+.list .selected > :first-child { box-shadow: inset 4px 0 var(--select); }
 
 .good,
 .rough {
@@ -199,8 +191,7 @@
   isolation: isolate; /* keeps Leaflet's layers below the page header */
   height: clamp(320px, 56vh, 720px);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #0d131a;
+  background: var(--inset);
 }
 
 .mapBox {
@@ -242,7 +233,7 @@
   padding: 0 0.25rem;
   border: 0;
   border-radius: 3px;
-  background: rgba(13, 19, 26, 0.8);
+  background: rgb(14 27 39 / 80%);
   box-shadow: none;
   color: var(--text);
   font-size: 0.75rem;

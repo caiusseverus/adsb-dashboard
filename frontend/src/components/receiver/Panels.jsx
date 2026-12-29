@@ -4,8 +4,6 @@ import s from './Receiver.module.css'
 export const fmt = (v, digits = 0, unit = '') => Number.isFinite(v)
   ? v.toLocaleString('en-GB', { maximumFractionDigits: digits }) + unit : '—'
 export const utc = ts => new Date(ts * 1000).toISOString().slice(11, 16)
-export const tip = { backgroundColor: '#111922', border: '1px solid #364454', borderRadius: 6, fontSize: 12 }
-export const tick = { fill: '#a4b4c5', fontSize: 11 }
 export const palette = ['#54ccbb', '#76afff', '#f1b953', '#c7a0ff', '#ff8e86', '#92a3b4']
 
 // Keep a bounded cache across tab switches. Never re-label data from a previous URL.

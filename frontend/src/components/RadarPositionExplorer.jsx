@@ -3,6 +3,7 @@ import { fitEllipse, niceTicks } from '../utils/radarDetail'
 import { fmtClock, fmtDateTime } from '../utils/format'
 import RadarFitQuality from './RadarFitQuality'
 import styles from './RadarPositionExplorer.module.css'
+import { INSET, LINE, LINE_STRONG } from '../utils/theme'
 
 const ESTIMATE_COLOUR = '#ff6b5e'
 const signed = n => (Math.round(n) > 0 ? '+' : '') + Math.round(n)
@@ -63,11 +64,11 @@ function PositionCloud({ rows, index, origin, sampled, onSelect }) {
       <svg className={styles.cloud} viewBox="0 0 500 500" role="img" aria-label="Fit positions and the estimate in metres east and north" onPointerLeave={() => setHover(null)}>
         <defs><clipPath id={clip}><rect x="53" y="33" width="414" height="414" /></clipPath></defs>
         {ticks(-half, half).map(v => <g key={v}>
-          <line x1={x(v)} x2={x(v)} y1="33" y2="447" stroke={v ? '#354150' : '#697786'} />
+          <line x1={x(v)} x2={x(v)} y1="33" y2="447" stroke={v ? LINE : LINE_STRONG} />
           <text x={x(v)} y="467" textAnchor="middle">{v}</text>
         </g>)}
         {ticks(-half, half).map(v => <g key={v}>
-          <line x1="53" x2="467" y1={y(v)} y2={y(v)} stroke={v ? '#354150' : '#697786'} />
+          <line x1="53" x2="467" y1={y(v)} y2={y(v)} stroke={v ? LINE : LINE_STRONG} />
           <text x="45" y={y(v) + 4} textAnchor="end">{v}</text>
         </g>)}
         <text x="260" y="18">N</text><text x="480" y="245">E</text>
@@ -77,12 +78,12 @@ function PositionCloud({ rows, index, origin, sampled, onSelect }) {
           {block.map((r, j) => {
             const age = (j + 1) / block.length
             return <circle key={r.n} cx={x(r.fit.east)} cy={y(r.fit.north)} r={r === row ? 6 : 5}
-              fill={`rgb(${89 + 48 * age},${105 + 118 * age},${132 + 105 * age})`} stroke={r === row ? 'white' : '#17232b'}
+              fill={`rgb(${89 + 48 * age},${105 + 118 * age},${132 + 105 * age})`} stroke={r === row ? 'white' : INSET}
               onPointerEnter={() => setHover(r)} onPointerLeave={() => setHover(null)} onClick={() => { setHover(null); onSelect(r) }}>
               <title>Fit {r.n} · {timestamp(r.ts)} · {coords(r.raw)}</title>
             </circle>
           })}
-          <g transform={`translate(${xy(row.estimate)})`} fill={ESTIMATE_COLOUR} stroke="#141a21" strokeWidth="1.5">
+          <g transform={`translate(${xy(row.estimate)})`} fill={ESTIMATE_COLOUR} stroke={INSET} strokeWidth="1.5">
             <title>Estimate · {coords(row.positions.infoWeighted)}</title>
             <path d="M-4 -7L4 -7L8 0L4 7L-4 7L-8 0Z" />
           </g>
@@ -174,7 +175,7 @@ function PositionHistory({ rows, index, onSelect, origin, sampled }) {
         onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); select(event) }}
         onPointerMove={event => { if (event.buttons) select(event) }}>
         {marks.map(v => <g key={v}>
-          <line x1="54" x2="589" y1={y(v)} y2={y(v)} stroke={v ? '#34404e' : '#697786'} />
+          <line x1="54" x2="589" y1={y(v)} y2={y(v)} stroke={v ? LINE : LINE_STRONG} />
           <text x="46" y={y(v)+4} textAnchor="end">{v}</text>
         </g>)}
         {(duration ? [0, 0.25, 0.5, 0.75, 1] : [0.5]).map(f => {

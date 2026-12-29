@@ -17,6 +17,7 @@ import { useResource } from '../utils/useResource'
 import { RequestState } from './RequestState'
 import Dialog from './Dialog'
 import DataTable from './DataTable'
+import { BG } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -101,7 +102,7 @@ function MiniMap({ icao, visitId }) {
       .bindTooltip(name, { permanent: true, direction, offset: [direction === 'left' ? -6 : 6, 0], className: styles.mapLabel }).addTo(map)
     const [first, last] = [latlngs[0], latlngs.at(-1)]
     const eastward = last[1] >= first[1]
-    end(first, 'Start', '#0b0c10', eastward ? 'left' : 'right')
+    end(first, 'Start', BG, eastward ? 'left' : 'right')
     end(last, 'End', '#388bfd', eastward ? 'right' : 'left')
     // Re-measure again before fitting bounds in case the table row expansion
     // changed layout after the initial invalidateSize call above.

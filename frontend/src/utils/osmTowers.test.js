@@ -57,6 +57,6 @@ test('counts each kind and notes an empty or cut-short answer', () => {
 })
 
 test('draws each kind as its own outlined shape', () => {
-  for (const kind of ['radar', 'tower', 'named']) assert.match(markSvg(kind), /^<svg [^>]*>.*stroke="#0d131a".*<\/svg>$/)
+  for (const kind of ['radar', 'tower', 'named']) assert.match(markSvg(kind), /^<svg [^>]*>.*stroke="#0e1b27".*<\/svg>$/)
   assert.match(markSvg('tower'), /fill="#ffffff"/)
 })

@@ -33,8 +33,7 @@
   isolation: isolate; /* keeps Leaflet's layers below the page header */
   height: clamp(320px, 62vh, 760px);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #0d131a;
+  background: var(--inset);
 }
 
 .figure figcaption {

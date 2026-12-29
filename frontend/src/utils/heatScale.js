@@ -1,11 +1,12 @@
 // The one colour scale of the History charts: dark is few, light is many.
+import { BG, LINE, RAISED } from './theme.js'
 const STOPS = ['#33135c', '#6a176e', '#a52c60', '#dd513a', '#fca50a', '#fcffa4']
 const RGB = STOPS.map(hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)))
 
-export const NONE = '#21262d'
+export const NONE = RAISED
 export const GRADIENT = 'linear-gradient(to right,' + STOPS.join(',') + ')'
 /** The fill for a time that was not recorded, so that it cannot be taken for a zero. */
-export const HATCH = 'repeating-linear-gradient(135deg, #2b333d 0 2px, #0d1117 2px 5px)'
+export const HATCH = `repeating-linear-gradient(135deg, ${LINE} 0 2px, ${BG} 2px 5px)`
 
 export function heatRgb(share) {
   const x = Math.min(1, Math.max(0, share)) * (RGB.length - 1)

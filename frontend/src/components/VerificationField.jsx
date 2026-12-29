@@ -4,13 +4,14 @@ import { advanceFieldClock, MESSAGE_FIELD_RENDER_HOLDBACK_US } from '../utils/me
 import { beamBearingDeg } from '../utils/radarList'
 import { residualTiming } from '../utils/verification'
 import styles from './VerificationField.module.css'
+import { BG, LINE, RAISED, TEXT, TEXT_MUTED } from '../utils/theme'
 
 const RAD = Math.PI / 180
 const FLASH_US = 1_400_000 // how long a reply stays in the simple view: well under a turn, so the next one is seen to arrive
 const BURST_US = 250_000
 const INITIAL = { x: 0, y: 0, zoom: 1 }
 const SCALES = {
-  timing: [['#67bfff', 'Early'], ['#edfafb', 'Within ±1°'], ['#ff8171', 'Late']],
+  timing: [['#67bfff', 'Early'], [TEXT, 'Within ±1°'], ['#ff8171', 'Late']],
   agreement: [['#5fe1ad', '≤1°'], ['#fee282', '1–3°'], ['#ffab63', '3–6°'], ['#ff716e', '>6°']],
 }
 
@@ -53,7 +54,7 @@ function prepare(canvas, width) {
 function drawGrid(ctx, radius, extent, view) {
   ctx.save()
   ctx.font = '11px monospace'
-  ctx.fillStyle = '#9eafc0'
+  ctx.fillStyle = TEXT_MUTED
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   for (const [index, letter] of ['N', 'E', 'S', 'W'].entries()) {
@@ -61,11 +62,11 @@ function drawGrid(ctx, radius, extent, view) {
     ctx.fillText(letter, x, y)
   }
   circle(ctx, 0, 0, radius)
-  ctx.strokeStyle = '#344459'
+  ctx.strokeStyle = LINE
   ctx.stroke()
   ctx.clip()
   ctx.translate(view.x * radius, view.y * radius)
-  ctx.strokeStyle = '#202d3b'
+  ctx.strokeStyle = RAISED
   for (let i = 0; i < 8; i++) {
     const end = polar(radius * (2 + Math.hypot(view.x, view.y)), i * 45)
     ctx.beginPath()
@@ -149,7 +150,7 @@ function drawMarker(ctx, { x, y, radar }, radius) {
   ctx.textAlign = x > 0 ? 'right' : 'left'
   ctx.textBaseline = 'middle'
   const labelX = x + (x > 0 ? -9 : 9)
-  ctx.strokeStyle = '#0b0f15'
+  ctx.strokeStyle = BG
   ctx.lineWidth = 4
   ctx.strokeText(radar.label, labelX, y)
   ctx.fillText(radar.label, labelX, y)

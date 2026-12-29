@@ -82,7 +82,7 @@
 }
 
 .icao {
-  font-family: 'Cascadia Code', 'Fira Code', monospace;
+  font-family: var(--mono);
   color: var(--accent) !important;
   font-size: 0.85rem;
   font-weight: 600;
@@ -97,7 +97,7 @@
 }
 .table th:first-child { left: 0; z-index: 2; }
 
-.callsign, .registration { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: .85rem; }
+.callsign, .registration { font-family: var(--mono); font-size: .85rem; }
 .callsign {
   color: var(--text) !important;
   font-weight: 600;

@@ -7,7 +7,7 @@
   padding: 12px 18px;
   overflow: auto;
   color: var(--text-soft);
-  background: #0d1117;
+  background: var(--inset);
   box-sizing: border-box;
 }
 
@@ -24,7 +24,7 @@
 .sep {
   width: 1px;
   height: 18px;
-  background: #30363d;
+  background: var(--border-control);
   margin: 0 4px;
 }
 
@@ -37,7 +37,6 @@
 .canvasWrap {
   flex: 1;
   position: relative;
-  border-radius: 8px;
   overflow: hidden;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -57,9 +56,8 @@
   z-index: 3;
 }
 .notice {
-  background: rgba(22, 27, 34, 0.92);
+  background: rgb(19 36 47 / 92%);
   border: 1px solid var(--border-control);
-  border-radius: 6px;
 }
 .notice button { pointer-events: auto; }
 
@@ -79,7 +77,7 @@
   position: relative;
   width: 100%;
   height: 100%;
-  border: 1px solid #484f58;
+  border: 1px solid var(--border-control);
   border-radius: 50%;
 }
 
@@ -90,7 +88,7 @@
   top: 8px;
   bottom: 8px;
   width: 2px;
-  background: linear-gradient(to bottom, #388bfd 50%, #484f58 50%);
+  background: linear-gradient(to bottom, #388bfd 50%, var(--border-control) 50%);
   transform: translateX(-50%);
   border-radius: 1px;
 }
@@ -138,8 +136,7 @@
   flex-wrap: wrap;
   padding: 0.3rem 0.5rem;
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--line);
 }
 .tlDate::-webkit-calendar-picker-indicator { filter: invert(0.5); }
 
@@ -189,7 +186,7 @@
 .page button, .page select { cursor: pointer; }
 .page button:disabled { opacity: .5; }
 .meta, .drawer, .legend { color: var(--text-muted); font-size: 12px; gap: 8px 14px; }
-.drawer { background: #121923; padding: 8px; border-radius: 6px; }
+.drawer { background: var(--inset); padding: 8px; }
 .drawer label { display: inline-flex; align-items: center; gap: 4px; }
 .drawer input { width: 118px; }
 .drawer input[type=number] { width: 92px; }
@@ -207,7 +204,7 @@
   z-index: 1;
   padding: 1px 6px;
   color: var(--text-muted);
-  background: rgba(11, 12, 16, 0.75);
+  background: rgb(14 27 39 / 80%);
   font-size: 0.75rem;
   pointer-events: none;
 }
@@ -218,8 +215,7 @@
   left: 10px;
   max-width: calc(100% - 105px);
   padding: 6px 10px;
-  background: #101927ed;
-  border-radius: 6px;
+  background: rgb(19 36 47 / 92%);
   color: var(--text);
   font-size: 12px;
   pointer-events: none;

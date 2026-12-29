@@ -112,7 +112,7 @@ function Weekdays({ rows, midnight }) {
           <th>{label}</th>
           {cells.slice(d * 24, (d + 1) * 24).map(({value, count}, hour) =>
             <td key={hour} title={label + ' ' + hour + ':00 UTC · ' + (count ? format(value) : 'No data')}
-              style={{ background: count ? 'rgba(37, 115, 200,' + (.12 + .78 * value / max) + ')' : '#0d1117' }}>
+              style={{ background: count ? 'rgba(37, 115, 200,' + (.12 + .78 * value / max) + ')' : 'var(--inset)' }}>
               {format(value)}
             </td>)}
         </tr>)}</tbody>

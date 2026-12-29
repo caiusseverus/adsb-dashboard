@@ -33,8 +33,7 @@
 /* Card */
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
 }
 
@@ -83,11 +82,11 @@
 }
 
 .iidTable tbody tr:hover td {
-  background: #0f1117;
+  background: var(--hover);
 }
 
 .iidCode {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--mono);
 }
 
 .iidNum {
@@ -97,8 +96,7 @@
 /* Tooltip */
 .tooltip {
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
+  border: 1px solid var(--line);
   padding: 0.4rem 0.6rem;
   font-size: 0.78rem;
   color: var(--text-soft);
@@ -201,8 +199,7 @@
 .calTooltip {
   position: absolute;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 4px;
+  border: 1px solid var(--line);
   padding: 0.35rem 0.6rem;
   font-size: 0.78rem;
   color: var(--text-soft);
@@ -270,8 +267,7 @@
   font-size: 0.82rem;
   color: var(--text-soft);
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
 }
 
 .timingControls button {
@@ -289,15 +285,16 @@
 }
 
 .iidTable .highlight td {
-  background: #183650;
+  background: var(--select-tint);
 }
+.iidTable .highlight td:first-child { box-shadow: inset 4px 0 var(--select); }
 
 .activity {
   display: block;
   width: 100%;
   min-width: 160px;
   height: 22px;
-  background: #0d1117;
+  background: var(--inset);
 }
 
 .sourceKey {

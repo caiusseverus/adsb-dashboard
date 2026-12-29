@@ -15,6 +15,7 @@ import {
 import { utcClock } from '../utils/events'
 import { requestJson } from '../utils/serverError'
 import styles from './PositionQualityPage.module.css'
+import { LINE_STRONG, TOOLTIP } from '../utils/theme'
 
 const API_BASE = import.meta.env.PROD ? '' : 'http://localhost:8000'
 
@@ -138,7 +139,7 @@ export default function PositionQualityPage() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis dataKey="t" minTickGap={24} />
                   <YAxis />
-                  <Tooltip />
+                  <Tooltip contentStyle={TOOLTIP} />
                   <Legend />
                   <Line type="monotone" dataKey="internalAltitude" name="Dashboard" stroke="#3fb950" dot={false} />
                   <Line type="monotone" dataKey="readsbAltitude" name="readsb" stroke="#388bfd" dot={false} />
@@ -152,9 +153,9 @@ export default function PositionQualityPage() {
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis type="number" dataKey="dx" name="East/West" unit=" m" />
                   <YAxis type="number" dataKey="dy" name="North/South" unit=" m" />
-                  <ReferenceLine x={0} stroke="#64748b" strokeDasharray="3 3" />
-                  <ReferenceLine y={0} stroke="#64748b" strokeDasharray="3 3" />
-                  <Tooltip
+                  <ReferenceLine x={0} stroke={LINE_STRONG} strokeDasharray="3 3" />
+                  <ReferenceLine y={0} stroke={LINE_STRONG} strokeDasharray="3 3" />
+                  <Tooltip contentStyle={TOOLTIP}
                     cursor={{ strokeDasharray: '3 3' }}
                     formatter={(value, name) => [fmt(value, 1), name === 'dx' ? 'East/West' : 'North/South']}
                     labelFormatter={(_, payload) => payload?.[0]?.payload?.t || ''}

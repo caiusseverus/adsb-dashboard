@@ -1,9 +1,9 @@
 import { memo } from 'react'
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts'
-import { Guard, Panel, Days, useHistory, tick, palette, tip, fmt, utc } from './Panels'
+import { Guard, Panel, Days, useHistory, palette, fmt, utc } from './Panels'
 import { Distributions, TrafficScatter } from './Traffic'
 import SignalHeatmap from '../SignalHeatmap'
-import { ADSB, MLAT } from '../../utils/theme'
+import { ADSB, LINE, MLAT, TICK, TOOLTIP } from '../../utils/theme'
 import { fmtDateTime } from '../../utils/format'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
@@ -62,10 +62,10 @@ export function Timeline({ readsb }) {
         {recorded(points, series) ?
           <ResponsiveContainer width="100%" height={214}>
             <ComposedChart syncId="rx-time" data={points} margin={{ top: 10, right: 18, bottom: 0, left: 0 }}>
-              <CartesianGrid stroke="#283440" vertical={false} />
-              <XAxis dataKey="ts" tick={tick} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
-              <YAxis tick={tick} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
-              <Tooltip contentStyle={tip} labelFormatter={fmtDateTime} />
+              <CartesianGrid stroke={LINE} vertical={false} />
+              <XAxis dataKey="ts" tick={TICK} minTickGap={24} tickFormatter={hours > 24 ? dateTime : utc} />
+              <YAxis tick={TICK} width={48} domain={mode === 'rf' && series.length > 1 ? ['auto', 0] : [0, 'auto']}/>
+              <Tooltip contentStyle={TOOLTIP} labelFormatter={fmtDateTime} />
               <Legend wrapperStyle={{fontSize: 11}}/>
               {series.filter(one => !readsb || recorded(points, [one])).map(([key, name], i) => <Line key={key} name={name} dataKey={key} stroke={SOURCE[key] ?? palette[i]}
                 strokeWidth={1.7} dot={points.length <= 60 ? {r: 1} : false} isAnimationActive={false}/>)}
@@ -103,10 +103,10 @@ function CalendarChart({ kind }) {
     controls={<Days value={days} set={set} choices={[30, 90, 365]}/>}>
     <ResponsiveContainer width="100%" height={216}>
       <ComposedChart data={points} barCategoryGap={0} margin={{ right: 12, top: 12 }}>
-        <CartesianGrid stroke="#283440" vertical={false}/>
-        <XAxis dataKey="date" tick={tick} minTickGap={24} tickFormatter={v => v.slice(5)}/>
-        <YAxis tick={tick} width={42} domain={[0, range ? 'auto' : 100]} unit={range ? '' : '%'}/>
-        <Tooltip contentStyle={tip} cursor={{fill: '#ffffff10'}} formatter={v => fmt(v, 1, range ? ' nm' : '%')}
+        <CartesianGrid stroke={LINE} vertical={false}/>
+        <XAxis dataKey="date" tick={TICK} minTickGap={24} tickFormatter={v => v.slice(5)}/>
+        <YAxis tick={TICK} width={42} domain={[0, range ? 'auto' : 100]} unit={range ? '' : '%'}/>
+        <Tooltip contentStyle={TOOLTIP} cursor={{fill: '#ffffff10'}} formatter={v => fmt(v, 1, range ? ' nm' : '%')}
           labelFormatter={date => {
             const d = byDate.get(date)
             if (!d) return date + ' · no data'

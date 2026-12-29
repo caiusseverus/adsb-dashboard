@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { burstSummary, extendBurstHistory, overlayStyle, persistenceOptions, visibleBursts } from '../utils/timingBursts'
 import styles from '../pages/ReceiverPage.module.css'
 import local from './BurstPlot.module.css'
+import { BG, INSET, LINE, TEXT_MUTED } from '../utils/theme'
 
 const colours = { 11: '#58a6ff', 4: '#56d990', 5: '#ffda66', 20: '#c397ff', 21: '#ff955e' }
 const ms = value => value == null ? '—' : `${value.toFixed(2)} ms`
@@ -39,7 +40,7 @@ function drawBursts(canvas, bursts, raster, span, spacing, nowUs, windowUs) {
   }
   const ctx = canvas.getContext('2d')
   ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  ctx.fillStyle = '#090e14'
+  ctx.fillStyle = BG
   ctx.fillRect(0, 0, w, h)
   const left = raster ? 64 : 16
   const width = w - left - 24
@@ -48,16 +49,16 @@ function drawBursts(canvas, bursts, raster, span, spacing, nowUs, windowUs) {
   ctx.font = '11px monospace'
   if (raster) {
     for (let i = 0; i < rowLimit; i += 2) {
-      ctx.fillStyle = '#101923'
+      ctx.fillStyle = INSET
       ctx.fillRect(0, 6 + i * laneH, w, laneH)
     }
   }
   ctx.textAlign = 'center'
   for (let i = 0; i <= 5; i++) {
     const x = left + width * i / 5
-    ctx.fillStyle = '#263444'
+    ctx.fillStyle = LINE
     ctx.fillRect(x, 6, 1, bottom - 6)
-    ctx.fillStyle = '#a7b6c7'
+    ctx.fillStyle = TEXT_MUTED
     ctx.fillText(`${span * i / 5}${i === 5 ? ' ms' : ''}`, x, h - 7)
   }
   if (spacing >= 0.5) {
@@ -77,7 +78,7 @@ function drawBursts(canvas, bursts, raster, span, spacing, nowUs, windowUs) {
     if (age >= windowUs) continue
     const mid = 6 + laneH * (i + 0.5)
     if (raster) {
-      ctx.fillStyle = '#afc3d9'
+      ctx.fillStyle = TEXT_MUTED
       ctx.fillText(burst.icao, left - 10, mid + 4)
     }
     ctx.globalAlpha = raster ? 1 : opacity * Math.min(1, (1 - age / windowUs) * 1.2)

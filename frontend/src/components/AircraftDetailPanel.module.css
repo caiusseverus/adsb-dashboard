@@ -34,7 +34,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   padding: 1px 5px;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border-control);
+  border: 1px solid var(--line);
   box-shadow: none;
 }
 .miniMap :global(.leaflet-tooltip).mapLabel::before { display: none; }
@@ -55,7 +55,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   font-weight: 700;
   color: var(--text);
   letter-spacing: 0.06em;
-  font-family: monospace;
+  font-family: var(--mono);
 }
 
 .headerReg {
@@ -104,7 +104,6 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   font-size: 1.3rem;
   cursor: pointer;
   padding: 0 0.5rem;
-  border-radius: 4px;
   line-height: 1;
 }
 .closeBtn:hover { color: var(--text); background: var(--border); }
@@ -211,7 +210,6 @@ a.fieldValue:hover { text-decoration: underline; }
   margin-top: 0.5rem;
   padding: 0.4rem 0.6rem;
   background: var(--inset);
-  border-radius: 5px;
   border: 1px solid var(--border);
   font-size: 0.82rem;
 }
@@ -219,7 +217,7 @@ a.fieldValue:hover { text-decoration: underline; }
 .routeCode {
   font-weight: 700;
   color: var(--accent);
-  font-family: monospace;
+  font-family: var(--mono);
   letter-spacing: 0.04em;
 }
 
@@ -240,7 +238,6 @@ a.fieldValue:hover { text-decoration: underline; }
 /* Mini-map container */
 .miniMap {
   height: 240px;
-  border-radius: 5px;
   overflow: hidden;
   margin: 0.5rem 0 0;
   border: 1px solid var(--border);

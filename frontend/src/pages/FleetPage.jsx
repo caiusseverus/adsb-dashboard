@@ -7,6 +7,7 @@ import { describeCategory, wakeName } from '../utils/typeCategory'
 import { useUrlState } from '../hooks/useUrlState'
 import styles from './FleetPage.module.css'
 import FleetTypesTable from '../components/FleetTypesTable'
+import { LINE, TICK, TOOLTIP } from '../utils/theme'
 
 const SINCE_OPTIONS = [
   { value: 1,    label: '24h' },
@@ -170,10 +171,10 @@ function ManufactureYears({ since, explore }) {
       <RequestState resource={result} name="data" />
       <ResponsiveContainer width="100%" height={200}>
         <BarChart data={data} margin={{ top: 8, right: 16, bottom: 24, left: 0 }}>
-          <CartesianGrid stroke="#30363d" vertical={false} />
-          <XAxis dataKey="year" tick={{ fill: '#a4aeb8', fontSize: 11 }} angle={-45} textAnchor="end" />
-          <YAxis tick={{ fill: '#a4aeb8', fontSize: 11 }} width={46} allowDecimals={false} />
-          <Tooltip contentStyle={{ background: '#161b22', border: '1px solid #30363d', fontSize: 12 }}
+          <CartesianGrid stroke={LINE} vertical={false} />
+          <XAxis dataKey="year" tick={TICK} angle={-45} textAnchor="end" />
+          <YAxis tick={TICK} width={46} allowDecimals={false} />
+          <Tooltip contentStyle={TOOLTIP}
             formatter={v => [v.toLocaleString(), 'Aircraft']} />
           <Bar dataKey="count" fill="#388bfd" isAnimationActive={false} radius={[2, 2, 0, 0]}
             cursor="pointer" onClick={d => explore({ year: d.payload.year })} />

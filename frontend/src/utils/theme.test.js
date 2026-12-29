@@ -37,3 +37,10 @@ test('No page brings back the greys too dark for text, or hides the focus ring',
     assert.doesNotMatch(code, /outline: *none/, file)
   }
 })
+
+test('No page brings back the black and grey the pages had before the Atlas look', () => {
+  for (const file of readdirSync(src, { recursive: true }).filter(name => /\.(css|jsx?)$/.test(name) && !name.includes('.test.'))) {
+    const code = readFileSync(new URL(file, src), 'utf8')
+    assert.doesNotMatch(code, /(?:#|0x)(?:0b0c10|0d1117|161b22|1c2128|21262d|30363d|484f58)/i, file)
+  }
+})

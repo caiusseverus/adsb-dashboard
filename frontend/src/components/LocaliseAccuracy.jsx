@@ -8,7 +8,7 @@ import { fmtDateTime } from '../utils/format'
 import { useHistoryData } from './useHistoryData'
 import { RequestState } from './RequestState'
 import styles from './LocaliseAccuracy.module.css'
-import { NEUTRAL } from '../utils/theme'
+import { NEUTRAL, TEXT } from '../utils/theme'
 import { useUrlState } from '../hooks/useUrlState'
 
 const PERIODS = { day: ['24h', 'hours=24'], week: ['7d', 'hours=168'], month: ['30d', 'hours=720'],
@@ -25,7 +25,7 @@ function AccuracyMap({ receiver, cells, measure }) {
     const map = L.map(container.current, { center: [receiver.lat, receiver.lon], zoom: 6 })
     L.tileLayer(darkTiles.url, darkTiles.options).addTo(map)
     layers.current = { map, squares: L.layerGroup().addTo(map) }
-    L.circleMarker([receiver.lat, receiver.lon], { radius: 4, color: '#e6edf3', weight: 2, fillOpacity: 0 })
+    L.circleMarker([receiver.lat, receiver.lon], { radius: 4, color: TEXT, weight: 2, fillOpacity: 0 })
       .bindTooltip('Receiver').addTo(map)
     const resize = new ResizeObserver(() => map.invalidateSize())
     resize.observe(container.current)

@@ -6,8 +6,7 @@
   overflow: hidden;
   color: var(--text-soft);
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   animation: appear 0.15s ease-out;
 }
 .dialog[open] { display: flex; flex-direction: column; }

@@ -15,6 +15,7 @@ import PlotSettings from './PlotSettings'
 import { formatSignalDbfs } from '../utils/signal'
 import { useUrlState } from '../hooks/useUrlState'
 import { icaoAddress } from '../utils/address'
+import { BG, LINE, TEXT_MUTED } from '../utils/theme'
 
 const PERSISTENCE_OPTIONS_S = [1, 3, 5, 10, 30]
 const MESSAGE_FIELD_BUFFER_MAX = 240_000
@@ -104,7 +105,7 @@ function drawCartesianAxes(ctx, width, height, x, y) {
   const bottom = height - 42
   const w = width - left - 36
   const h = bottom - 16
-  ctx.strokeStyle = '#26303c'
+  ctx.strokeStyle = LINE
   ctx.textAlign = 'center'
   ctx.beginPath()
   for (const [f, label] of ticks(x, w, x.labels ? 88 : 54)) {
@@ -135,7 +136,7 @@ function drawPolarField(ctx, width, height, axis) {
   const cx = width / 2
   const cy = height / 2
   const radius = Math.max(1, Math.min(cx, cy) - 32)
-  ctx.strokeStyle = '#303b49'
+  ctx.strokeStyle = LINE
   ctx.textAlign = 'center'
   for (let i = 1; i <= 4; i++) {
     ctx.beginPath()
@@ -161,9 +162,9 @@ function draw(ctx, width, height, frame, settings, range, highlight, coords, sca
   const { events, renderNowUs } = frame
   const duration = seconds * 1e6
   const x = plotAxis(settings.x, settings, frame, range)
-  ctx.fillStyle = '#0b0c10'
+  ctx.fillStyle = BG
   ctx.fillRect(0, 0, width, height)
-  ctx.fillStyle = '#a6b3c3'
+  ctx.fillStyle = TEXT_MUTED
   ctx.font = '11px monospace'
   if (projection === 'histogram') {
     const bins = rateBins(events, x.key, x.min, x.max, seconds)

@@ -10,7 +10,7 @@ import { useSkyData } from '../hooks/useSkyData'
 import SkyCursor from '../components/SkyCursor'
 import { SkyAnalysis } from '../components/SkyAnalysis'
 import { TYPE_GROUPS, TYPE_GROUP_OTHER_COLOR, getTypeGroup, buildNameColorMap } from '../utils/typeGroups'
-import { TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
+import { BG, LINE, LINE_STRONG, SELECT, TEXT_MUTED, TEXT_SOFT } from '../utils/theme'
 import PlotList from '../components/PlotList'
 import { useWidth } from '../hooks/useWidth'
 import { useUrlState } from '../hooks/useUrlState'
@@ -192,8 +192,8 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       if (ac.icao === hoverIcao || ac.icao === selectedIcao) {
         ctx.beginPath()
         ctx.arc(pos.x, pos.y, 7, 0, Math.PI * 2)
-        ctx.strokeStyle = ac.icao === selectedIcao ? '#fff' : color
-        ctx.lineWidth = 1.5
+        ctx.strokeStyle = ac.icao === selectedIcao ? SELECT : color
+        ctx.lineWidth = 2
         ctx.stroke()
       }
       ctx.beginPath()
@@ -219,7 +219,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
     const cy = CANVAS_SIZE / 2
     const R  = CANVAS_SIZE / 2 - MARGIN
 
-    ctx.fillStyle = '#0b0c10'
+    ctx.fillStyle = BG
     ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
 
     // Elevation rings
@@ -227,11 +227,11 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       const r = (90 - elev) / 90 * R
       ctx.beginPath()
       ctx.arc(cx, cy, r, 0, Math.PI * 2)
-      ctx.strokeStyle = elev === 0 ? '#30363d' : '#1c2128'
+      ctx.strokeStyle = elev === 0 ? LINE_STRONG : LINE
       ctx.lineWidth   = elev === 0 ? 1.5 : 1
       ctx.stroke()
       if (elev > 0) {
-        ctx.fillStyle    = '#8795a6'
+        ctx.fillStyle    = TEXT_MUTED
         ctx.font         = '12px monospace'
         ctx.textAlign    = 'left'
         ctx.textBaseline = 'top'
@@ -255,7 +255,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.beginPath()
       ctx.moveTo(cx, cy)
       ctx.lineTo(cx + Math.cos(rad) * R, cy + Math.sin(rad) * R)
-      ctx.strokeStyle = cardinal ? '#30363d' : '#1c2128'
+      ctx.strokeStyle = cardinal ? LINE_STRONG : LINE
       ctx.lineWidth   = 1
       ctx.stroke()
       const lr = R + 18
@@ -294,7 +294,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
     // Convert elevation (degrees) to y pixel — 0° at bottom, maxElev at top
     const elevToY = elev => plotH * (1 - scaleFn(Math.max(0, Math.min(elev, maxElev)) / maxElev))
 
-    ctx.fillStyle = '#0b0c10'
+    ctx.fillStyle = BG
     ctx.fillRect(0, 0, HORIZON_W, HORIZON_H)
 
     // Map (bearing, range, altitude) → horizon canvas (x, y)
@@ -315,8 +315,8 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
     if (terrainRanges?.profiles?.length === 4) {
       const { profiles } = terrainRanges
       // Colours: lightest (farthest, 100 nm) → darkest (closest, 25 nm)
-      const fills    = ['#19150f', '#1e190f', '#251f13', '#2e2416']
-      const outlines = ['#3a2f1e', '#3e3220', '#433524', '#4a3728']
+      const fills    = ['#1d221f', '#232620', '#2a2a21', '#332f22']
+      const outlines = ['#454034', '#4d4737', '#554d3a', '#5e543d']
       // Draw farthest layer first, closest last
       for (let i = profiles.length - 1; i >= 0; i--) {
         const profile = profiles[i]
@@ -358,10 +358,10 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.beginPath()
       ctx.moveTo(HORIZON_ML, y)
       ctx.lineTo(HORIZON_ML + plotW, y)
-      ctx.strokeStyle = e === 0 ? '#30363d' : '#1c2128'
+      ctx.strokeStyle = e === 0 ? LINE_STRONG : LINE
       ctx.lineWidth   = e === 0 ? 1.5 : 1
       ctx.stroke()
-      ctx.fillStyle    = '#8795a6'
+      ctx.fillStyle    = TEXT_MUTED
       ctx.font         = '12px monospace'
       ctx.textAlign    = 'right'
       ctx.textBaseline = 'middle'
@@ -386,7 +386,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.setLineDash([4, 4])
       ctx.moveTo(x, 0)
       ctx.lineTo(x, plotH)
-      ctx.strokeStyle = cardinal ? '#30363d' : '#1c2128'
+      ctx.strokeStyle = cardinal ? LINE_STRONG : LINE
       ctx.lineWidth   = 1
       ctx.stroke()
       ctx.setLineDash([])
@@ -397,7 +397,7 @@ export default function SkyView({ snapshot, onSelectIcao, selectedIcao, onReplay
       ctx.fillText(label, x, plotH + 4)
     })
     // N label also at right edge (360°)
-    ctx.fillStyle    = '#8b949e'
+    ctx.fillStyle    = TEXT_MUTED
     ctx.font         = 'bold 12px monospace'
     ctx.textAlign    = 'center'
     ctx.textBaseline = 'top'

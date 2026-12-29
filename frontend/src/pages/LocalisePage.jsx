@@ -17,9 +17,10 @@ import {
 import styles from './LocalisePage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
 import { icaoAddress } from '../utils/address'
+import { BG, INSET, SELECT, TEXT } from '../utils/theme'
 
 const POLL_MS = 5000
-const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681', known: '#e6edf3' }
+const COLOR = { good: '#3fb950', rough: '#d29922', path: '#93dfed', bearing: '#bc8cff', off: '#6e7681', known: TEXT }
 const CHECKS_SHOWN = 10
 
 const store = createPollingStore('/api/localise', POLL_MS, data => data, { status: null, aircraft: null, checks: null })
@@ -42,8 +43,8 @@ function markerIcon(place, grade, selected, old) {
   return L.divIcon({
     className: '', iconSize: [28, 28], iconAnchor: [14, 14],
     html: `<svg viewBox="-14 -14 28 28" width="28" height="28" opacity="${old ? 0.45 : 1}">
-      ${selected ? '<circle r="12.5" fill="none" stroke="#e6edf3" stroke-width="1.5"/>' : ''}
-      <g fill="${grade === 'good' ? color : '#0d131a'}" stroke="${grade === 'good' ? '#0b0c10' : color}"
+      ${selected ? `<circle r="12.5" fill="none" stroke="${SELECT}" stroke-width="2"/>` : ''}
+      <g fill="${grade === 'good' ? color : INSET}" stroke="${grade === 'good' ? BG : color}"
         stroke-width="${grade === 'good' ? 1 : 2}" ${place.basis === 'carried' ? 'stroke-dasharray="5 1.8"' : ''} stroke-linejoin="round">${shape}</g></svg>`,
   })
 }
@@ -52,7 +53,7 @@ function markerIcon(place, grade, selected, old) {
 const KNOWN_ICON = L.divIcon({
   className: '', iconSize: [16, 16], iconAnchor: [8, 8],
   html: `<svg viewBox="-8 -8 16 16" width="16" height="16"><rect x="-4.5" y="-4.5" width="9" height="9"
-    fill="#0d131a" stroke="${COLOR.known}" stroke-width="2"/></svg>`,
+    fill="${INSET}" stroke="${COLOR.known}" stroke-width="2"/></svg>`,
 })
 
 const name = row => row.callsign || row.icao
@@ -60,13 +61,13 @@ const LABEL_PX = 6.6  // about the width of a letter on the map
 const ARROW = 'M0,-9 L6,7 L0,3.5 L-6,7 Z'
 
 function Legend() {
-  const arrow = (color, open, dashed) => <path d={ARROW} transform="rotate(45)" fill={open ? '#0d131a' : color} stroke={color}
+  const arrow = (color, open, dashed) => <path d={ARROW} transform="rotate(45)" fill={open ? INSET : color} stroke={color}
     strokeWidth={open ? 2 : 0} strokeDasharray={dashed ? '5 1.8' : undefined} />
   const entries = [
     ['Good', arrow(COLOR.good)],
     ['Rough', arrow(COLOR.rough, true)],
     ['Projected', arrow(COLOR.rough, true, true)],
-    ['ADS-B or MLAT position', <rect x="-4.5" y="-4.5" width="9" height="9" fill="#0d131a" stroke={COLOR.known} strokeWidth="2" />],
+    ['ADS-B or MLAT position', <rect x="-4.5" y="-4.5" width="9" height="9" fill={INSET} stroke={COLOR.known} strokeWidth="2" />],
   ]
   return <ul className={styles.legend} aria-label="Map symbols">
     {entries.map(([label, shape]) => <li key={label}>
@@ -200,7 +201,7 @@ function LocaliseMap({ receiver, rows, selected, detail, radarName, onSelect, no
     for (const radar of detail.radars) {
       const label = document.createElement('span')
       label.textContent = radarName(radar)
-      L.circleMarker([radar.lat, radar.lon], { radius: 4, color: '#e6edf3', weight: 1.5, fillColor: '#0d131a', fillOpacity: 1 })
+      L.circleMarker([radar.lat, radar.lon], { radius: 4, color: TEXT, weight: 1.5, fillColor: INSET, fillOpacity: 1 })
         .bindTooltip(label, { permanent: true, direction: 'top', className: styles.radarLabel }).addTo(evidence)
     }
   }, [detail, radarName, radars])

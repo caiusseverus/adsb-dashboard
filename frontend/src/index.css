@@ -17,6 +17,7 @@
   --select-tint: #7fe3e81c;
   --draft: #eee9d9; /* a place not saved yet */
   --emergency-text: #ff7b72;
+  --mono: 'Cascadia Code', 'Fira Code', monospace; /* callsigns, registrations, addresses */
   --accent: #58a6ff;
   --good: #3fb950;
   --warn: #d29922;

@@ -12,6 +12,5 @@
   color: var(--text);
   background: var(--surface);
   border: 1px solid #3fb950;
-  border-radius: .6rem;
   box-shadow: 0 4px 16px #0008;
 }

@@ -6,8 +6,7 @@
 .layers {
   position: relative;
   background: var(--inset);
-  border: 1px solid #283543;
-  border-radius: 8px;
+  border: 1px solid var(--line);
   aspect-ratio: 1;
 }
 .layers canvas {
@@ -35,7 +34,7 @@
   opacity: 0.5;
 }
 .controls button:hover:enabled {
-  border-color: #79c0ff;
+  border-color: var(--select);
 }
 .legend {
   color: var(--radar-text-secondary);

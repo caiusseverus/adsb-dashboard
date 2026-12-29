@@ -4,6 +4,7 @@ import { fmtAlt } from '../utils/format'
 import { closestApproach } from '../utils/closestApproach'
 import EventMap from './EventMap'
 import styles from './EventsPage.module.css'
+import { BG, LINE } from '../utils/theme'
 
 const colors = ['#79c0ff', '#ff918c']
 
@@ -88,7 +89,7 @@ export default function EventTracks({ event, tracks }) {
       {!!altitudes.length ? <svg viewBox={`0 ${-extra} 700 ${185 + extra}`} role="img" aria-label="Altitude in feet by time, with event marker">
         {[low, (low + high) / 2, high].map(alt => <g key={alt}>
           <text x="54" y={y(alt) + 4} textAnchor="end">{alt}</text>
-          <path d={'M64 ' + y(alt) + 'h616'} stroke="#303e4c" />
+          <path d={'M64 ' + y(alt) + 'h616'} stroke={LINE} />
         </g>)}
         {aircraft.map(a => <g key={a.icao} fill={a.color}>
           {altitudeRuns(a.points).map((run, i) => <polyline key={i} fill="none" stroke={a.color}
@@ -111,14 +112,14 @@ export default function EventTracks({ event, tracks }) {
           <title>{event.icao} · {utcClock(stage.ts)} · {stage.ra_description}</title>
           <path d={`M${left} ${top}V0 M${left} 17V155`} stroke="#ecc46b" strokeDasharray="5 3" />
           <circle cx={left} cy={top} r="10" fill="#ecc46b" />
-          <text x={left} y={top + 4} textAnchor="middle" fill="#101820">{i + 1}</text>
+          <text x={left} y={top + 4} textAnchor="middle" fill={BG}>{i + 1}</text>
         </g>)}
         {cursor !== null && <line x1={x(at)} x2={x(at)} y1="20" y2="155" stroke="#fff" />}
         <text x="64" y="177">{utcClock(first)}</text>
         <text x="680" y="177" textAnchor="end">{utcClock(last)}</text>
       </svg> : <p>No altitude recorded.</p>}
       {!!fixes.length && <svg viewBox="0 0 240 240" role="img" aria-label="Local position plot, north up">
-        <path d="M120 10V230M10 120H230" stroke="#303e4c" />
+        <path d="M120 10V230M10 120H230" stroke={LINE} />
         <text x="114" y="14">N</text>
         <text x="8" y="234">Edge: {extent.toFixed(1)} nm</text>
         {aircraft.map(a => <g key={a.icao} fill={a.color}>

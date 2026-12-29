@@ -4,6 +4,7 @@ import {
 } from 'recharts'
 import { buildWindow, formatMinute, signed, summarize } from '../utils/liveAnalytics'
 import styles from './MessageRateChart.module.css'
+import { LINE, TICK } from '../utils/theme'
 
 const periods = [[15, '15 min'], [60, '1h'], [360, '6h'], [1440, '24h']]
 const series = {
@@ -97,8 +98,8 @@ function MessageRateChart({ data }) {
           <div className={styles.axes}><span>{showRate && 'Messages/s'}</span><span>{showAircraft && 'Aircraft'}</span></div>
           <ResponsiveContainer width="100%" height={210}>
             <ComposedChart data={rows} margin={{ left: 0, right: 0, top: 8, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#303b48" vertical={false} />
-              <XAxis dataKey="minute" tickFormatter={formatMinute} tick={{ fill: '#b1bccb', fontSize: 11 }}
+              <CartesianGrid strokeDasharray="3 3" stroke={LINE} vertical={false} />
+              <XAxis dataKey="minute" tickFormatter={formatMinute} tick={TICK}
                 minTickGap={18} interval="preserveStartEnd" />
               <YAxis yAxisId="rate" hide={!showRate} width={46} tick={{ fill: '#85bcff', fontSize: 11 }} />
               <YAxis yAxisId="ac" hide={!showAircraft} orientation="right" width={33}

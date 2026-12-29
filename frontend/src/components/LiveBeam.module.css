@@ -41,8 +41,7 @@
   width: fit-content;
   max-width: 80%;
   padding: 0.4rem 0.75rem;
-  border-radius: 6px;
-  background: #0b0f15e6;
+  background: #0e1b27e6;
   color: var(--radar-text);
   text-align: center;
 }

@@ -11,16 +11,14 @@ import {
 import { fmtClock, fmtPeriod } from '../utils/format'
 import { TONES } from './RadarTable'
 import styles from './RadarTimingWorkspace.module.css'
+import { LINE, NEUTRAL, TEXT, TICK, TOOLTIP } from '../utils/theme'
 
 // One radar's own timing, for whichever radar on the code is chosen: how close replies come to its
 // beam, and how steadily it is followed. Every number here is the radar's own.
 
-const AXIS = { fill: '#b1bccb', fontSize: 11 }
-const GRID = '#303b48'
-const TOOLTIP = { background: '#161b22', border: '1px solid #30363d', fontSize: 12, color: '#c9d1d9' }
 const LOCKED = '#3fb950'
-const OTHER = '#8b949e'
-const TREND = '#e6edf3'
+const OTHER = NEUTRAL
+const TREND = TEXT
 const Y_WIDTH = 58 // both charts of times start here, and so does the strip above the second
 const RIGHT = 16
 
@@ -93,7 +91,7 @@ function BeamError({ timing }) {
     }
   }, [timing])
   const minutes = timing.window_s / 60
-  const y = { type: 'number', allowDataOverflow: true, domain: [-limit, limit], ticks: [-1, -2 / 3, -1 / 3, 0, 1 / 3, 2 / 3, 1].map(part => part * limit), tick: AXIS }
+  const y = { type: 'number', allowDataOverflow: true, domain: [-limit, limit], ticks: [-1, -2 / 3, -1 / 3, 0, 1 / 3, 2 / 3, 1].map(part => part * limit), tick: TICK }
   const margin = { top: 8, bottom: 4, left: 0 }
   return (
     <section className={styles.group} aria-labelledby="radar-error-title">
@@ -103,13 +101,13 @@ function BeamError({ timing }) {
         <div className={styles.error}>
           <ResponsiveContainer width="100%" height={260}>
             <ComposedChart margin={{ ...margin, right: RIGHT }}>
-              <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis type="number" dataKey="minutes" domain={[-minutes, 0]} ticks={[-minutes, -minutes * 2 / 3, -minutes / 3, 0]} tick={AXIS} tickFormatter={ago} />
+              <CartesianGrid stroke={LINE} vertical={false} />
+              <XAxis type="number" dataKey="minutes" domain={[-minutes, 0]} ticks={[-minutes, -minutes * 2 / 3, -minutes / 3, 0]} tick={TICK} tickFormatter={ago} />
               <YAxis {...y} width={Y_WIDTH} tickFormatter={v => `${signed(v, 0)}°`}
-                label={{ value: 'Late − · + early', angle: -90, position: 'insideLeft', offset: 8, style: { textAnchor: 'middle' }, fill: AXIS.fill, fontSize: 11 }} />
+                label={{ value: 'Late − · + early', angle: -90, position: 'insideLeft', offset: 8, style: { textAnchor: 'middle' }, fill: TICK.fill, fontSize: 11 }} />
               <ZAxis range={[14, 14]} />
               {limit > GATE_DEG && [-GATE_DEG, GATE_DEG].map(v => <ReferenceLine key={v} y={v} stroke="#d29922" strokeDasharray="4 4" />)}
-              <ReferenceLine y={0} stroke="#8b949e" />
+              <ReferenceLine y={0} stroke={NEUTRAL} />
               <Tooltip content={<ErrorTooltip />} cursor={false} isAnimationActive={false} />
               <Scatter data={points} dataKey="miss" shape={<Reply />} isAnimationActive={false} />
               <Line data={trend} dataKey="middle" stroke={TREND} strokeWidth={2} dot={false} activeDot={false} isAnimationActive={false} />
@@ -117,7 +115,7 @@ function BeamError({ timing }) {
           </ResponsiveContainer>
           <ResponsiveContainer width="100%" height={260}>
             <BarChart layout="vertical" data={bins} margin={{ ...margin, right: 8 }} barCategoryGap={1}>
-              <XAxis type="number" tick={AXIS} allowDecimals={false} tickCount={3} />
+              <XAxis type="number" tick={TICK} allowDecimals={false} tickCount={3} />
               <YAxis type="category" dataKey="from" hide />
               <Tooltip contentStyle={TOOLTIP} cursor={{ fill: '#ffffff10' }} isAnimationActive={false}
                 labelFormatter={(_, items) => items[0] && `${signed(items[0].payload.from, 1)}° to ${signed(items[0].payload.to, 1)}°`} />
@@ -170,10 +168,10 @@ function Following({ timing }) {
           <figcaption>Rotation while locked, ms from its median</figcaption>
           <ResponsiveContainer width="100%" height={150}>
             <LineChart data={rows} margin={{ top: 6, right: RIGHT, bottom: 4, left: 0 }}>
-              <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis type="number" dataKey="minutes" domain={[-minutes, 0]} ticks={[-minutes, -minutes * 2 / 3, -minutes / 3, 0]} tick={AXIS} tickFormatter={ago} />
-              <YAxis domain={[-limit, limit]} ticks={[-limit, -limit / 2, 0, limit / 2, limit]} tick={AXIS} width={Y_WIDTH} tickFormatter={v => v > 0 ? `+${v}` : v} />
-              <ReferenceLine y={0} stroke="#8b949e" />
+              <CartesianGrid stroke={LINE} vertical={false} />
+              <XAxis type="number" dataKey="minutes" domain={[-minutes, 0]} ticks={[-minutes, -minutes * 2 / 3, -minutes / 3, 0]} tick={TICK} tickFormatter={ago} />
+              <YAxis domain={[-limit, limit]} ticks={[-limit, -limit / 2, 0, limit / 2, limit]} tick={TICK} width={Y_WIDTH} tickFormatter={v => v > 0 ? `+${v}` : v} />
+              <ReferenceLine y={0} stroke={NEUTRAL} />
               <Tooltip contentStyle={TOOLTIP} labelFormatter={ago} formatter={v => [`${signed(v, 3)} ms`, 'Rotation']} isAnimationActive={false} />
               <Line dataKey="ms" stroke="#58a6ff" strokeWidth={2} dot={false} isAnimationActive={false} />
             </LineChart>

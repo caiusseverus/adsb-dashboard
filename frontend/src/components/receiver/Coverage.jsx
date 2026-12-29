@@ -1,11 +1,12 @@
 import { memo, useState } from 'react'
 import { ResponsiveContainer, ComposedChart, CartesianGrid, XAxis, YAxis, Line, Scatter, Cell, Tooltip, Legend } from 'recharts'
-import { Days, Panel, fmt, palette, tick, tip, useHistory } from './Panels'
+import { Days, Panel, fmt, palette, useHistory } from './Panels'
 import PlotList from '../PlotList'
 import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 import { SECTORS, sectorLabel } from '../../utils/coverageAnalysis'
 import { Keys, Ramp, signalColour, signalRamp } from './Colours'
+import { INSET, LINE, LINE_STRONG, TEXT_MUTED, TEXT_SOFT, TICK, TOOLTIP } from '../../utils/theme'
 
 const UNKNOWN = '#8695a7'
 const rateColour = rate => rate == null ? UNKNOWN : 'hsl(' + Math.min(165, rate * 8.25) + ',78%,62%)'
@@ -42,15 +43,15 @@ export function Aircraft({ readsb, aircraft = [], fresh = 15, onSelect, antenna 
     </>}>
     {points.length ? <ResponsiveContainer width="100%" height={300}>
       <ComposedChart margin={{ top: 12, right: 16, bottom: 6 }}>
-        <CartesianGrid stroke="#283440" />
-        <XAxis dataKey="range_nm" type="number" unit=" nm" tick={tick}/>
-        <YAxis type="number" tickFormatter={v => v / 1000 + 'k ft'} tick={tick}/>
+        <CartesianGrid stroke={LINE} />
+        <XAxis dataKey="range_nm" type="number" unit=" nm" tick={TICK}/>
+        <YAxis type="number" tickFormatter={v => v / 1000 + 'k ft'} tick={TICK}/>
         <Tooltip content={({payload}) => {
           const a = payload?.find(p => p.payload?.icao)?.payload
-          return a && <div style={{...tip,padding:8}}>{a.callsign || a.icao} · {a.mlat ? 'MLAT' : 'ADS-B'}<br/>
+          return a && <div style={{...TOOLTIP,padding:8}}>{a.callsign || a.icao} · {a.mlat ? 'MLAT' : 'ADS-B'}<br/>
             {fmt(a.range_nm,1,' nm')} · {fmt(a.altitude,0,' ft')} · {fmt(a.signal,1,' dBFS')} · {fmt(a.last_pos_age,1,' s')} · {fmt(a.local_rate,1,' messages/s')}</div>
         }}/>
-        <Line data={horizon} dataKey="horizon" stroke="#8497ab" dot={false} strokeDasharray="4 4" isAnimationActive={false}/>
+        <Line data={horizon} dataKey="horizon" stroke={TEXT_MUTED} dot={false} strokeDasharray="4 4" isAnimationActive={false}/>
         <Scatter data={points} dataKey="altitude" isAnimationActive={false} cursor="pointer"
           onClick={p => onSelect?.(p.payload.icao)}>
           {points.map(a => <Cell key={a.icao} fill={pointColour(a,mode)} />)}
@@ -72,12 +73,12 @@ function Polar({ cells, max, label }) {
     <svg className={s.polar} viewBox="-150 -150 300 300" aria-label={label} role="img" onMouseLeave={() => set(null)}>
       {cells.map(({angle,width,inner,outer,colour,text}, i) =>
         <path key={i} d={arcPath(0,0,inner * 120 / max,outer * 120 / max,angle,angle + width)}
-          fill={colour} stroke="#111822" strokeWidth=".35" onPointerEnter={() => set(text)} onClick={() => set(text)}><title>{text}</title></path>)}
+          fill={colour} stroke={INSET} strokeWidth=".35" onPointerEnter={() => set(text)} onClick={() => set(text)}><title>{text}</title></path>)}
       {[1,2,3,4].map(i => <g key={i} pointerEvents="none">
         <circle r={i * 30} stroke="#92abc250" fill="none"/>
-        <text y={-i * 30 + 4} x={2} fill="#d0dbe9" fontSize="8">{Math.round(max * i / 4)}</text>
+        <text y={-i * 30 + 4} x={2} fill={TEXT_SOFT} fontSize="8">{Math.round(max * i / 4)}</text>
       </g>)}
-      {['N','NE','E','SE','S','SW','W','NW'].map((d,i) => <text key={d} textAnchor="middle" fill="#bdccdb" fontSize="10"
+      {['N','NE','E','SE','S','SW','W','NW'].map((d,i) => <text key={d} textAnchor="middle" fill={TEXT_SOFT} fontSize="10"
         x={Math.sin(i*Math.PI/4)*134} y={3-Math.cos(i*Math.PI/4)*134}>{d}</text>)}
     </svg>
     <p className={s.hover}>{hover || label}</p>
@@ -108,7 +109,7 @@ export const Coverage = memo(function Coverage() {
     text: sectorLabel(b.b, data.sectors) + ' · ' + b.r*data.band_nm + '–' + (b.r+1)*data.band_nm + ' nm · ' + fmt(b.count) + ' positions',
   })) : rows.map(d => ({
     angle:d.bearing, width:360 / SECTORS, inner:0, outer:d.p95 ?? d.baseline ?? 0,
-    colour: plain ? d.p95 == null ? '#384350' : '#317dd4' : d.change == null ? '#384350'
+    colour: plain ? d.p95 == null ? LINE_STRONG : '#317dd4' : d.change == null ? LINE_STRONG
       : Math.abs(d.change) < 5 ? '#67819e' : d.change > 0 ? '#3cc6a6' : '#f79166',
     text: sectorLabel(d.bearing / 10) + ' · ' + fmt(d.p95,0,' nm') + ' in the last 24 h' +
       (d.baseline == null ? '' : ' · usual ' + fmt(d.baseline,0,' nm')) +
@@ -128,18 +129,18 @@ export const Coverage = memo(function Coverage() {
     </>}>
     {bearings ? <ResponsiveContainer width="100%" height={315}>
       <ComposedChart data={rows}>
-        <CartesianGrid stroke="#283440"/>
-        <XAxis dataKey="bearing" type="number" domain={[0,360]} ticks={[0,90,180,270,360]} unit="°" tick={tick}/>
-        <YAxis unit=" nm" tick={tick}/>
-        <Tooltip contentStyle={tip} labelFormatter={(a,p) => sectorLabel(a / 10) + ' · ' + fmt(p[0]?.payload.count) + ' positions'}/>
+        <CartesianGrid stroke={LINE}/>
+        <XAxis dataKey="bearing" type="number" domain={[0,360]} ticks={[0,90,180,270,360]} unit="°" tick={TICK}/>
+        <YAxis unit=" nm" tick={TICK}/>
+        <Tooltip contentStyle={TOOLTIP} labelFormatter={(a,p) => sectorLabel(a / 10) + ' · ' + fmt(p[0]?.payload.count) + ' positions'}/>
         {['p50','p90','p95'].map((key,i) => <Line key={key} name={{ p50: 'Typical', p90: '90%', p95: '95%' }[key]} dataKey={key} stroke={palette[i]} dot={false} isAnimationActive={false}/>)}
         <Legend/>
       </ComposedChart>
     </ResponsiveContainer> : <>
       <Polar key={mode + band + days} cells={cells} max={max} label="Select a direction for details"/>
       {density ? <Ramp stops={[0.05, 0.5, 1].map(t => binColour(t, 1))} from="0" to={fmt(peak) + ' positions'}/>
-        : <Keys items={plain ? [['#317dd4', 'Last 24 h'], ['#384350', 'Usual (no data in the last 24 h)']]
-          : [['#3cc6a6', 'Further'], ['#67819e', 'Same'], ['#f79166', 'Shorter'], ['#384350', 'Not enough data']]}/>}
+        : <Keys items={plain ? [['#317dd4', 'Last 24 h'], [LINE_STRONG, 'Usual (no data in the last 24 h)']]
+          : [['#3cc6a6', 'Further'], ['#67819e', 'Same'], ['#f79166', 'Shorter'], [LINE_STRONG, 'Not enough data']]}/>}
       {noHistory && <p>Needs 3 days of history to show changes. Until then this is the range itself.</p>}
     </>}
   </Panel>

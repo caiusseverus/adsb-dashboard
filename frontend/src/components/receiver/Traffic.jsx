@@ -5,6 +5,7 @@ import s from './Receiver.module.css'
 import { useUrlState } from '../../hooks/useUrlState'
 import { useWidth } from '../../hooks/useWidth'
 import { prepareCanvas } from '../../utils/canvas'
+import { LINE, RAISED, TEXT_MUTED } from '../../utils/theme'
 
 const Cloud = memo(function Cloud({ points, age, xMax, yMax }) {
   const [ref, width] = useWidth()
@@ -140,8 +141,8 @@ function BoxPlotSVG({ data, formatVal, minZero = true }) {
     <svg viewBox={`0 0 ${BP_W} ${BP_H}`} style={{ width: '100%', height: BP_H }}>
       {ticks.map((t, i) => (
         <g key={i}>
-          <line x1={BP_ML} x2={BP_ML + BP_PLOT_W} y1={sy(t)} y2={sy(t)} stroke="#21262d" strokeWidth={1} />
-          <text x={BP_ML - 5} y={sy(t)} fill="#94a5b8" fontSize={9} textAnchor="end" dominantBaseline="middle">
+          <line x1={BP_ML} x2={BP_ML + BP_PLOT_W} y1={sy(t)} y2={sy(t)} stroke={LINE} strokeWidth={1} />
+          <text x={BP_ML - 5} y={sy(t)} fill={TEXT_MUTED} fontSize={9} textAnchor="end" dominantBaseline="middle">
             {formatVal(t)}
           </text>
         </g>
@@ -150,7 +151,7 @@ function BoxPlotSVG({ data, formatVal, minZero = true }) {
         const d = data?.[w]
         const cx = BP_ML + (i + 0.5) * BP_COL_W
         if (!d || d.p50 == null) return (
-          <text key={w} x={cx} y={BP_MT + BP_PLOT_H / 2} fill="#94a5b8" fontSize={10}
+          <text key={w} x={cx} y={BP_MT + BP_PLOT_H / 2} fill={TEXT_MUTED} fontSize={10}
             textAnchor="middle" dominantBaseline="middle">—</text>
         )
         const x1 = cx - BP_BOX_H, x2 = cx + BP_BOX_H
@@ -158,14 +159,14 @@ function BoxPlotSVG({ data, formatVal, minZero = true }) {
         return (
           <g key={w}>
             {/* Whiskers p5–p25 and p75–p95 */}
-            <line x1={cx} x2={cx} y1={sy(d.p5)}  y2={sy(d.p25)} stroke="#94a5b8" strokeWidth={1.5} />
-            <line x1={cap1} x2={cap2} y1={sy(d.p5)}  y2={sy(d.p5)}  stroke="#94a5b8" strokeWidth={1} />
-            <line x1={cx} x2={cx} y1={sy(d.p75)} y2={sy(d.p95)} stroke="#94a5b8" strokeWidth={1.5} />
-            <line x1={cap1} x2={cap2} y1={sy(d.p95)} y2={sy(d.p95)} stroke="#94a5b8" strokeWidth={1} />
+            <line x1={cx} x2={cx} y1={sy(d.p5)}  y2={sy(d.p25)} stroke={TEXT_MUTED} strokeWidth={1.5} />
+            <line x1={cap1} x2={cap2} y1={sy(d.p5)}  y2={sy(d.p5)}  stroke={TEXT_MUTED} strokeWidth={1} />
+            <line x1={cx} x2={cx} y1={sy(d.p75)} y2={sy(d.p95)} stroke={TEXT_MUTED} strokeWidth={1.5} />
+            <line x1={cap1} x2={cap2} y1={sy(d.p95)} y2={sy(d.p95)} stroke={TEXT_MUTED} strokeWidth={1} />
             {/* IQR box p25–p75 */}
             <rect x={x1} y={sy(d.p75)} width={BP_BOX_H * 2}
               height={Math.max(1, sy(d.p25) - sy(d.p75))}
-              fill="#1c2128" stroke="#388bfd" strokeWidth={1.5} rx={2} />
+              fill={RAISED} stroke="#388bfd" strokeWidth={1.5} rx={2} />
             {/* Median */}
             <line x1={x1} x2={x2} y1={sy(d.p50)} y2={sy(d.p50)} stroke="#388bfd" strokeWidth={2.5} />
             {/* Mean dot */}

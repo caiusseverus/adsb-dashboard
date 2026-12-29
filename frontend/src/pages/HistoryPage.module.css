@@ -12,8 +12,7 @@
 .panel {
   padding: 1rem 1.25rem;
   background: var(--surface);
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   font-size: .8rem;
 }
 .controls {
@@ -29,17 +28,18 @@
 .metrics {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
-  gap: 1px;
+  gap: .4rem 0;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
-.metrics > div { background: #10151c; padding: .65rem .8rem; }
-.metrics strong { display: block; color: var(--text); font-size: 1.4rem; }
+.metrics > div { border-left: 1px solid var(--border-control); padding: .1rem .8rem; }
+.metrics strong { display: block; color: var(--text); font-size: 1.4rem; font-weight: 600; }
 .metrics span { color: var(--accent); }
 .note { color: var(--text-muted); font-size: .76rem; margin-top: .6rem; }
 .hours { display:grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height:86px; margin: .75rem 0 1.75rem; }
-.hours button { position:relative; min-width:0; min-height:0; padding:0; border-radius:2px; background:#0d1117; border:0; cursor:pointer; }
-.hours :is(button:enabled:hover, button[aria-pressed=true]):not(:focus-visible) { outline:1px solid #79c0ff; }
+.hours button { position:relative; min-width:0; min-height:0; padding:0; border-radius:2px; background:var(--inset); border:0; cursor:pointer; }
+.hours button:enabled:hover:not(:focus-visible, [aria-pressed=true]) { outline:1px solid var(--border-control); }
+.hours button[aria-pressed=true]:not(:focus-visible) { outline:2px solid var(--select); }
 .hours button:disabled { cursor:default; }
 .hours i, .hours b { position:absolute; left:0; width:100%; bottom:0; background:#388bfd; }
 .hours b { height:2px; background:#f2c25a; }
@@ -52,5 +52,5 @@
 .weekdays { margin-top: .8rem; border-top: 1px solid var(--border-control); }
 .weekdays summary { padding-top: .7rem; cursor: pointer; color: var(--accent); }
 .weekdays table { width: 100%; font-size: 0.75rem; text-align: center; font-variant-numeric: tabular-nums; }
-.weekdays td, .weekdays th { padding: .25rem; white-space: nowrap; color: #edf5ff; }
+.weekdays td, .weekdays th { padding: .25rem; white-space: nowrap; color: var(--text); }
 .panel > .controls:not(:first-child), .weekdays .controls { margin-top: .7rem; }

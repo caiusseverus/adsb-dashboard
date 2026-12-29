@@ -18,9 +18,8 @@
 .axes { justify-content: space-between; font-size: 0.75rem; margin: 0; }
 .tooltip {
   background: var(--inset);
-  border: 1px solid #405166;
+  border: 1px solid var(--border-control);
   padding: .6rem;
-  border-radius: .4rem;
   font-size: .75rem;
 }
 .container p { margin-top: .45rem; }

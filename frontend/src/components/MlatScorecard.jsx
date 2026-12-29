@@ -2,9 +2,10 @@ import { useMemo } from 'react'
 import { aggregateSources } from '../utils/mlatScorecard'
 import DataTable from './DataTable'
 import styles from './MlatScorecard.module.css'
+import { NEUTRAL } from '../utils/theme'
 
 function qualityColor(q) {
-  if (q == null) return '#8b949e'
+  if (q == null) return NEUTRAL
   if (q >= 0.9)  return '#3fb950'   // green
   if (q >= 0.7)  return '#e3b341'   // amber
   return '#f85149'                   // red
@@ -41,7 +42,7 @@ const COLUMNS = [
     {row.corrected && <div className={styles.residualRange}>corrected</div>}
   </> },
   { key: 'distance', label: 'Difference', num: true, value: row => row.medianRes, cell: row => <>
-    <span style={{ color: row.medianRes == null ? '#8b949e' : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
+    <span style={{ color: row.medianRes == null ? NEUTRAL : row.medianRes > 1 ? '#e3b341' : '#3fb950' }}>
       {row.medianRes != null ? `${row.medianRes.toFixed(2)} nm` : '—'}
     </span>
     {row.compared > 0 && <div className={styles.residualRange}>{row.compared} aircraft compared</div>}

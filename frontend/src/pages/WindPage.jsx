@@ -10,6 +10,7 @@ import { useUrlState } from '../hooks/useUrlState'
 import { bandLabel, besideReceiver, column, days, emptyReason, heights, heightToShow, speedColour, speedLabel, SPEEDS,
   temperatureText, windText } from '../utils/wind'
 import styles from './WindPage.module.css'
+import { BG } from '../utils/theme'
 
 const POLL_MS = 60_000
 const LABEL_ZOOM = 6  // further out the figures would run into each other
@@ -101,7 +102,7 @@ export default function WindPage() {
   useEffect(() => {
     if (lat == null) return
     mapRef.current.setView([lat, lon], 7)
-    const marker = L.circleMarker([lat, lon], { radius: 5, color: '#0b0c10', weight: 2, fillColor: '#d29922', fillOpacity: 1 })
+    const marker = L.circleMarker([lat, lon], { radius: 5, color: BG, weight: 2, fillColor: '#d29922', fillOpacity: 1 })
       .bindTooltip('Receiver').addTo(mapRef.current)
     return () => { marker.remove() }
   }, [lat, lon])

@@ -7,8 +7,7 @@
   gap: 12px;
   color: var(--text-muted);
   background: var(--surface);
-  border: 1px solid #29323e;
-  border-radius: 8px;
+  border: 1px solid var(--line);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -37,7 +36,7 @@
   display: inline-block;
   width: 11px;
   height: 11px;
-  border: 1px solid #516070;
+  border: 1px solid var(--border-control);
   vertical-align: -1px;
   margin-right: 5px;
 }
@@ -53,7 +52,7 @@
   row-gap: 7px;
 }
 .field, .dates, .times { position: relative; }
-.field { background: #0b0f15; }
+.field { background: var(--bg); }
 .field canvas {
   display: block;
   cursor: crosshair;
@@ -92,12 +91,12 @@
 .times span { transform: translateX(-50%); }
 .times span:first-child { transform: none; }
 .times span:last-child { transform: translateX(-100%); }
-.selected { color: #56beff; }
+.selected { color: var(--select); }
 .trace svg {
   width: 100%;
   height: 115px;
   fill: none;
-  background: #0b1017;
+  background: var(--bg);
 }
 .traceLabels {
   display: flex;
@@ -107,8 +106,8 @@
 .empty { padding: 36px 0; text-align: center; }
 .note { font-size: 12px; color: var(--text-muted); }
 .note:empty { display: none; }
-.events { padding-top: 9px; border-top: 1px solid #2a3442; }
-.events summary { color: #b9c9dd; }
+.events { padding-top: 9px; border-top: 1px solid var(--line); }
+.events summary { color: var(--text-soft); }
 .events form, .event { margin-top: 10px; }
 .events input[type="text"] { flex: 1; min-width: min(220px, 100%); }
 .event span { flex: 1; overflow-wrap: anywhere; }
