@@ -796,18 +796,7 @@ function Card({ title, hint, children }) {
   )
 }
 
-function AppearanceSection({ look, onChange }) {
-  return (
-    <Card title="Appearance" hint="Navy and ivory, for now on the Live and Radar pages only. Kept in this browser.">
-      <label>
-        <input type="checkbox" checked={look === 'atlas'} onChange={event => onChange(event.target.checked ? 'atlas' : '')} />
-        <span className={styles.toggleLabel}>Try the Atlas look</span>
-      </label>
-    </Card>
-  )
-}
-
-export default function SettingsPage({ look, onLook, onLocalise, onReceiver, onSettings }) {
+export default function SettingsPage({ onLocalise, onReceiver, onSettings }) {
   const server = useSettings('/api/settings')
   return (
     <main className={styles.main}>
@@ -822,7 +811,6 @@ export default function SettingsPage({ look, onLook, onLocalise, onReceiver, onS
       <WatchlistSection />
       <CastSection />
       <LocationSection onChange={onLocalise} />
-      <AppearanceSection look={look} onChange={onLook} />
       <BackupSection />
       <MergeSection />
       <Card title="More settings">

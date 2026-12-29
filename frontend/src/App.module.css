@@ -18,8 +18,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 1.5rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  border-bottom: 3px double var(--border-control);
   position: sticky;
   top: 0;
   z-index: 10;
@@ -35,12 +35,8 @@
   letter-spacing: 0.01em;
 }
 
-.titleIcon {
-  font-size: 1.2rem;
-}
-
 .live   { color: var(--good); font-size: 0.85rem; font-weight: 500; }
-.offline { color: var(--emergency-text, #f85149); font-size: 0.85rem; font-weight: 500; }
+.offline { color: var(--emergency-text); font-size: 0.85rem; font-weight: 500; }
 
 .main {
   flex: 1;
@@ -86,8 +82,7 @@
 
 .diagnostic {
   min-width: 0;
-  border: 1px solid var(--border-control);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   background: var(--surface);
 }
 .diagnostic > button {
@@ -105,7 +100,3 @@
 
 /* Read out by screen readers. The open tab already shows these words. */
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-
-/* The Atlas look */
-:global(:root[data-look='atlas']) .header { background: var(--bg); border-bottom: 3px double var(--border-control); }
-:global(:root[data-look='atlas']) .diagnostic { border-color: var(--line); border-radius: 0; }

@@ -9,6 +9,7 @@ import { OSM_MARKS, markSvg } from '../utils/osmTowers'
 import { fromReceiver, radarLabel } from '../utils/radarList'
 import styles from './RadarListPanel.module.css'
 import { closeMap } from '../utils/closeMap'
+import { SELECT, TEXT } from '../utils/theme'
 
 // Leaflet's scale in nautical miles, or in metres when it would be under a kilometre.
 const NauticalScale = L.Control.Scale.extend({
@@ -21,9 +22,9 @@ const NauticalScale = L.Control.Scale.extend({
 })
 
 const RADAR_COLOUR = '#bc8cff'
-const OPEN_COLOUR = 'var(--select, #f0883e)'
+const OPEN_COLOUR = SELECT
 const OUTSIDE_COLOUR = '#d29922'
-const DRAFT_COLOUR = 'var(--draft, #39d0d8)'
+const DRAFT_COLOUR = TEXT // as --draft
 const PULSE_COLOUR = '#7ee787'
 const RECEIVER_COLOUR = '#1f6feb'
 const PIN_RING = '#ffffff'

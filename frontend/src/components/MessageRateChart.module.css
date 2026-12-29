@@ -17,7 +17,7 @@
 .container button:disabled { cursor: default; }
 .axes { justify-content: space-between; font-size: 0.75rem; margin: 0; }
 .tooltip {
-  background: var(--inset, #0d1117);
+  background: var(--inset);
   border: 1px solid #405166;
   padding: .6rem;
   border-radius: .4rem;

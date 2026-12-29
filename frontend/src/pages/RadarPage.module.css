@@ -1,7 +1,7 @@
 .main {
   --radar-surface: var(--surface);
-  --radar-surface-inset: var(--inset, #0f141b);
-  --radar-border: var(--border-control);
+  --radar-surface-inset: var(--inset);
+  --radar-border: var(--line);
   --radar-text: var(--text);
   --radar-text-secondary: var(--text-muted);
   --radar-control-text: 0.875rem;
@@ -63,7 +63,6 @@
   padding: 0.6rem 0.9rem;
   border: 1px solid var(--radar-border);
   border-left: 3px solid #d29922;
-  border-radius: 6px;
   background: var(--radar-surface);
   color: var(--radar-text-secondary);
   font-size: var(--radar-control-text);
@@ -74,8 +73,7 @@
 .card {
   min-width: 0;
   background: var(--radar-surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
+  border: 1px solid var(--line);
   padding: 1.25rem 1.5rem;
   overflow: clip; /* not hidden, which would stop table headings from sticking to the page */
 }
@@ -162,17 +160,19 @@
 }
 
 .row:hover td {
-  background: var(--hover, #21262d44);
+  background: var(--hover);
 }
 
 .rowSelected td {
-  background: var(--select-tint, #388bfd18);
+  background: var(--select-tint);
 }
+.rowSelected td:first-child { box-shadow: inset 4px 0 var(--select); }
+.table .rowSelected button { color: var(--select); }
 
 .table td {
   padding: 0.45rem 0.6rem;
   color: var(--text-soft);
-  border-bottom: 1px solid var(--line, #21262d22);
+  border-bottom: 1px solid var(--line);
   white-space: nowrap;
 }
 
@@ -211,10 +211,3 @@
   color: var(--accent);
   cursor: pointer;
 }
-
-/* The Atlas look */
-:global(:root[data-look='atlas']) .main { --radar-border: var(--line); }
-:global(:root[data-look='atlas']) .card { border-color: var(--line); border-radius: 0; }
-:global(:root[data-look='atlas']) .eventLossNotice { border-radius: 0; }
-:global(:root[data-look='atlas']) .rowSelected td:first-child { box-shadow: inset 4px 0 var(--select); }
-:global(:root[data-look='atlas']) .rowSelected button { color: var(--select); }

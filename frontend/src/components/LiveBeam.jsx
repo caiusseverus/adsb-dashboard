@@ -9,7 +9,7 @@ import { codeRadars } from '../utils/radarList'
 import { understanding } from '../utils/radarUnderstanding'
 import { aircraftByRadar, assessReply, liveCounts, verificationWindow } from '../utils/verification'
 import { codeName } from '../utils/codeName'
-import { cssColour } from '../utils/theme'
+import { SELECT } from '../utils/theme'
 import styles from './LiveBeam.module.css'
 
 const SECOND = 1e6
@@ -81,8 +81,7 @@ export default function LiveBeam({ radar, radars, current, receiver, now }) {
   const { iid } = radar
   const replies = useCodeReplies({ iid, radars, current, receiver })
   const { sites, summary } = replies
-  const colour = cssColour('--select', '#f0883e') // as the open radar on the map
-  const shown = useMemo(() => sites.filter(site => site.id === radar.id).map(site => ({ ...site, colour })), [sites, radar.id, colour])
+  const shown = useMemo(() => sites.filter(site => site.id === radar.id).map(site => ({ ...site, colour: SELECT })), [sites, radar.id])
   const beam = shown[0]?.beam
   const counts = useMemo(() => liveCounts(summary, radar.id), [summary, radar.id])
   // Only where no other radar is located on the code: there the replies should be this one's.
@@ -100,7 +99,7 @@ export default function LiveBeam({ radar, radars, current, receiver, now }) {
       <Field replies={replies} shown={shown} receiver={receiver} centreId={String(radar.id)}
         problem={beam ? null : 'The beam appears here once its timing is known.'} />
       <ul className={styles.key}>
-        <li><i style={{ background: colour }} /> In this radar’s beam</li>
+        <li><i style={{ background: SELECT }} /> In this radar’s beam</li>
         <li><i className={styles.other} /> {sites.length > 1 ? 'Another radar, or unexplained' : 'Unexplained'}</li>
         <li><i className={styles.receiver} /> Receiver</li>
       </ul>

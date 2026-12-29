@@ -1,8 +1,6 @@
 .card {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-top: 3px solid #388bfd;
-  border-radius: 8px;
+  border-top: 1px solid var(--line);
   padding: 1rem 1.25rem;
 }
 
@@ -20,7 +18,7 @@
 .barTrack {
   min-width: 7rem;
   position: relative;
-  background: var(--inset, #0d1117);
+  background: var(--inset);
   border-radius: 3px;
   height: 18px;
   overflow: hidden;
@@ -46,5 +44,3 @@
   font-variant-numeric: tabular-nums;
 }
 .note { margin: .5rem .75rem; font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.6rem; }
-
-:global(:root[data-look='atlas']) .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; }

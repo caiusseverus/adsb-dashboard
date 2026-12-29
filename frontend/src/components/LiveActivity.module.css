@@ -18,7 +18,7 @@
   align-items: center;
   gap: .3rem .75rem;
   padding: .5rem .8rem;
-  background: var(--inset, #161d26);
+  background: var(--inset);
 }
 .activity .row {
   width: 100%;
@@ -49,5 +49,3 @@
   .row, .tools { gap: .25rem .5rem; padding-inline: .5rem; }
   .activity { font-size: .77rem; }
 }
-
-:global(:root[data-look='atlas']) .activity .row { border-radius: 0; }

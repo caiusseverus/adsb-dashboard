@@ -210,7 +210,7 @@ a.fieldValue:hover { text-decoration: underline; }
   gap: 0.5rem;
   margin-top: 0.5rem;
   padding: 0.4rem 0.6rem;
-  background: var(--inset, #0d1117);
+  background: var(--inset);
   border-radius: 5px;
   border: 1px solid var(--border);
   font-size: 0.82rem;
@@ -279,7 +279,7 @@ a.fieldValue:hover { text-decoration: underline; }
   font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.2);
-  color: var(--emergency-text, #f85149);
+  color: var(--emergency-text);
 }
 
 .preventiveBadge {

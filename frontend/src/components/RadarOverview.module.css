@@ -11,10 +11,8 @@
 }
 
 .figure {
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--radar-surface-inset);
+  padding: .1rem .3rem .1rem .8rem;
+  border-left: 1px solid var(--border-control);
 }
 
 .figure dt,
@@ -33,7 +31,7 @@
   margin: 0.1rem 0;
   color: var(--text);
   font-size: 1.6rem;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.25;
 }
 
@@ -142,7 +140,3 @@
   margin: 0;
   line-height: 1.4;
 }
-
-/* The Atlas look: figures between thin lines, as on Live */
-:global(:root[data-look='atlas']) .figure { padding: .1rem .3rem .1rem .8rem; background: none; border: 0; border-left: 1px solid var(--border-control); border-radius: 0; }
-:global(:root[data-look='atlas']) .figure strong { font-weight: 600; }

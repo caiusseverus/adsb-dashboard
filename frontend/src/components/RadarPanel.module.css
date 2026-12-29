@@ -45,6 +45,7 @@
 .panel h3 {
   margin: 0;
   font-size: 1.1rem;
+  font-weight: 600;
 }
 
 .panel h3 span {
@@ -59,7 +60,6 @@
   width: 2.5rem;
   height: 2.5rem;
   border: 1px solid var(--radar-border);
-  border-radius: 6px;
   background: transparent;
   color: var(--text-soft);
   cursor: pointer;
@@ -111,6 +111,3 @@
 .hint {
   color: var(--radar-text-secondary);
 }
-
-:global(:root[data-look='atlas']) .panel h3 { font-weight: 600; }
-:global(:root[data-look='atlas']) .close { border-radius: 0; }

@@ -1,4 +1,4 @@
-/** The mark beside the name in the Atlas look: a radar's scope, its beam and an aircraft it has found. */
+/** The mark beside the name: a radar's scope, its beam and an aircraft it has found. */
 export default function SweepMark() {
   return (
     <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">

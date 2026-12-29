@@ -1,26 +1,18 @@
 .bar {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: .4rem;
+  gap: .4rem 0;
 }
 
+/* Figures between thin lines */
 .card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: .55rem .15rem;
-  text-align: center;
-  border-top: 2px solid transparent;
-  transition: border-color 0.2s;
+  padding: .1rem .3rem .1rem .8rem;
+  border-left: 1px solid var(--border-control);
 }
-
-.card.blue   { border-top-color: #388bfd; }
-.card.green  { border-top-color: #3fb950; }
-.card.purple { border-top-color: #bc8cff; }
 
 .value {
   font-size: clamp(1rem, 1.6vw, 1.45rem);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
@@ -40,8 +32,7 @@
   .six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
-  .bar { gap: .25rem; }
-  .card { padding: .4rem .1rem; }
+  .card { padding-left: .4rem; }
   .label { font-size: 0.75rem; line-height: 1.15; letter-spacing: 0; }
   .value { font-size: .93rem; overflow-wrap: anywhere; }
 }
@@ -56,18 +47,3 @@
 }
 .metrics:empty { display: none; }
 .metrics b { color: var(--text); font-weight: 600; }
-
-/* The Atlas look: figures between thin lines */
-:global(:root[data-look='atlas']) .bar { gap: .4rem 0; }
-:global(:root[data-look='atlas']) .card {
-  padding: .1rem .3rem .1rem .8rem;
-  text-align: left;
-  background: none;
-  border: 0;
-  border-left: 1px solid var(--border-control);
-  border-radius: 0;
-}
-:global(:root[data-look='atlas']) .value { font-weight: 600; }
-@media (max-width: 520px) {
-  :global(:root[data-look='atlas']) .card { padding-left: .4rem; }
-}

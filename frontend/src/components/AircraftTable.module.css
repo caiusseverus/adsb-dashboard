@@ -1,7 +1,6 @@
 .container {
   background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  border: 1px solid var(--line);
   padding: .65rem .75rem;
 }
 
@@ -72,13 +71,13 @@
 
 .table td {
   padding: .4rem .4rem;
-  border-bottom: 1px solid var(--line, #161b22);
+  border-bottom: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .table tbody tr:hover td {
-  background: var(--hover, #1c2128);
+  background: var(--hover);
   color: var(--text-soft);
 }
 
@@ -98,9 +97,10 @@
 }
 .table th:first-child { left: 0; z-index: 2; }
 
+.callsign, .registration { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: .85rem; }
 .callsign {
   color: var(--text) !important;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .msgCount {
@@ -147,6 +147,12 @@
 .interestingRow { --tint: rgba(210, 153, 34, 0.07); background: var(--tint); }
 .interestingRow td:first-child { border-left: 2px solid #d29922; }
 
+/* The open aircraft has a bar and an outline, so that the row's own tint still shows.
+   The first cell covers the row's outline, so it draws its own. */
+.table tr[aria-current] { outline: 1px solid var(--select); outline-offset: -1px; }
+.table tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select), inset 0 -1px var(--select); }
+.table tr[aria-current] .callsign { color: var(--select) !important; }
+
 .emergencyBadge {
   display: inline-block;
   margin-left: 6px;
@@ -154,7 +160,7 @@
   font-size: 12px;
   font-weight: 700;
   background: rgba(248, 81, 73, 0.2);
-  color: var(--emergency-text, #f85149);
+  color: var(--emergency-text);
   border-radius: 3px;
   vertical-align: middle;
 }
@@ -260,7 +266,7 @@
   font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.18);
-  color: var(--emergency-text, #f85149);
+  color: var(--emergency-text);
   border-radius: 3px;
   vertical-align: middle;
 }
@@ -277,7 +283,7 @@
 .wtcL { background: rgba(63, 185, 80, 0.2);  color: var(--good); }
 .wtcM { background: rgba(56, 139, 253, 0.2); color: var(--accent); }
 .wtcH { background: rgba(210, 153, 34, 0.2); color: var(--warn); }
-.wtcJ { background: rgba(248, 81, 73, 0.2);  color: var(--emergency-text, #f85149); }
+.wtcJ { background: rgba(248, 81, 73, 0.2);  color: var(--emergency-text); }
 
 .source {
   margin-left: 5px;
@@ -343,7 +349,8 @@
   .compact tr > :nth-child(16) { display: none; }
   .compact td:nth-child(17)::before { content: 'Msg/s'; }
   .compact td:nth-child(19)::before { content: 'Last seen'; }
-  .compact td::before { display: block; color: var(--text-muted); font-size: 0.75rem; }
+  .compact td::before { display: block; color: var(--text-muted); font-family: 'Segoe UI', system-ui, sans-serif; font-size: 0.75rem; font-weight: 400; }
+  .compact tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select); }
 }
 
 .heading { gap: .4rem; }.heading :is(button, input, select) { min-width: 0; }
@@ -360,11 +367,11 @@
   align-items: center;
 }
 .filterGroup button { white-space: nowrap; }
-.filterGroup span { color: #9fc9f6; font-variant-numeric: tabular-nums; }
+.filterGroup span { font-variant-numeric: tabular-nums; }
 .options {
   order: 2;
   padding: .6rem;
-  background: var(--inset, #10161e);
+  background: var(--inset);
   letter-spacing: normal;
   color: var(--text-soft);
 }
@@ -383,18 +390,4 @@
   .compact td { padding: .1rem .2rem; line-height: 1.3; }
   .compact td::before { margin-bottom: .1rem; }
   .compact td.old small { display: block; }
-}
-
-/* The Atlas look. The open aircraft has a bar and an outline, so that the row's own tint still shows. */
-:global(:root[data-look='atlas']) .container { border-color: var(--line); border-radius: 0; }
-:global(:root[data-look='atlas']) :is(.callsign, .registration) { font-family: 'Cascadia Code', 'Fira Code', monospace; font-size: .85rem; }
-:global(:root[data-look='atlas']) .callsign { font-weight: 600; }
-:global(:root[data-look='atlas']) .filterGroup span { color: inherit; }
-:global(:root[data-look='atlas']) tr[aria-current] { outline: 1px solid var(--select); outline-offset: -1px; }
-/* The first cell covers the row's outline, so it draws its own. */
-:global(:root[data-look='atlas']) tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select), inset 0 -1px var(--select); }
-:global(:root[data-look='atlas']) tr[aria-current] .callsign { color: var(--select) !important; }
-@media (max-width: 850px) {
-  :global(:root[data-look='atlas']) .compact :is(.callsign, .registration)::before { font: 400 .75rem 'Segoe UI', system-ui, sans-serif; }
-  :global(:root[data-look='atlas']) .compact tr[aria-current] td:first-child { box-shadow: inset 4px 0 var(--select), inset 0 1px var(--select); }
 }
