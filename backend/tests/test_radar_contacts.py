@@ -249,6 +249,8 @@ def test_answers_from_before_a_clock_restart_are_not_taken_for_new_ones():
     listening.contacts.clear()
     listening.contacts.add([(START + 11e6, 0xA1)])
     assert listening.contacts._replies == [(START + 11e6, 0xA1)]
+    listening.contacts.add([(START + 12e6, 0xA1)], listening.contacts.clears - 1)   # cleared while they were looked through
+    assert listening.contacts._replies == [(START + 11e6, 0xA1)]
     listening.contacts.clear()
     listening.now = START - 9e8
     listening.hear(5, {})

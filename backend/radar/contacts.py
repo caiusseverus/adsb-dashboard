@@ -123,10 +123,15 @@ class Contacts:
 
     # -- for the locator thread
 
-    def add(self, replies) -> None:
-        """replies: (receiver time in µs, address)."""
+    @property
+    def clears(self) -> int:
+        """How often it was cleared: to be read before answers are looked through, and given with them."""
+        return self._clears
+
+    def add(self, replies, clears: int | None = None) -> None:
+        """replies: (receiver time in µs, address). Not taken if it was cleared since clears was read."""
         self._drop_old()
-        if self.wanted:
+        if self.wanted and clears in (None, self._replies_of):
             self._replies.extend(replies)
 
     def _drop_old(self) -> None:

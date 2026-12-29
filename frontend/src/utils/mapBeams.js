@@ -18,9 +18,23 @@ function siteColour(id) {
   return `hsl(${((id * 137.507764) % 360).toFixed(1)}, 85%, 65%)`
 }
 
+// The entry that stands for each radar, by id: one heard on two codes is listed on both. The pinned
+// come first, so that one without a pin that could be either of two of them does not stand for both.
+// rows: with pin and also_ids; place: where each is.
+function oneEach(rows, place) {
+  const kept = []
+  const ids = new Map()
+  for (const row of [...rows].sort((a, b) => !a.pin - !b.pin || a.id - b.id)) {
+    const { lat, lon } = place(row)
+    const twin = kept.find(other => row.also_ids?.includes(other.id) && haversineNm(place(other).lat, place(other).lon, lat, lon) < SAME_PLACE_NM)
+    if (!twin) kept.push(row)
+    ids.set(row.id, (twin ?? row).id)
+  }
+  return ids
+}
+
 // Radars with a beam to draw. One radar heard on two codes is listed on both, so that replies on
-// either can be matched; drawId is the entry that is drawn for the two. The pinned come first, so
-// that one without a pin that could be either of two of them does not stand for both.
+// either can be matched; drawId is the entry that is drawn for the two.
 export function beamSites(radars) {
   const byId = new Map((radars ?? []).map(radar => [radar.id, radar]))
   const sites = [...new Set((radars ?? []).map(radar => radar.iid))]
@@ -28,14 +42,8 @@ export function beamSites(radars) {
       ...site, iid, colour: siteColour(site.id), name: byId.get(site.id).pin?.note || `Radar ${site.label}`,
     })))
     .sort((a, b) => a.id - b.id)
-  const drawn = []
-  const drawIds = new Map()
-  for (const site of [...sites].sort((a, b) => !byId.get(a.id).pin - !byId.get(b.id).pin || a.id - b.id)) {
-    const others = byId.get(site.id).also_ids ?? []
-    const twin = drawn.find(other => others.includes(other.id) && haversineNm(other.lat, other.lon, site.lat, site.lon) < SAME_PLACE_NM)
-    if (!twin) drawn.push(site)
-    drawIds.set(site.id, (twin ?? site).id)
-  }
+  const places = new Map(sites.map(site => [site.id, site]))
+  const drawIds = oneEach(sites.map(site => byId.get(site.id)), row => places.get(row.id))
   return sites.map(site => ({ ...site, drawId: drawIds.get(site.id) }))
 }
 
@@ -116,9 +124,8 @@ export function placesKey(radars) {
 
 // Changes also when radars are found to be one or two, which counts for the floor, or the receiver moves.
 export function floorKey(radars, receiver) {
-  const same = (radars ?? []).filter(row => row.confirmed && row.place)
-    .map(({ id, pin, also_ids: others }) => `${id}${pin ? 'p' : ''} ${others?.join(' ')}`).sort()
-  return [placesKey(radars), ...same, receiver].join()
+  const located = (radars ?? []).filter(row => row.confirmed && row.place?.lat != null && !row.ghost_of)
+  return [placesKey(radars), ...new Set(oneEach(located, row => row.place).values()), receiver].join()
 }
 
 // The altitudes to choose from for beams drawn as far as a radar has a clear line of sight.

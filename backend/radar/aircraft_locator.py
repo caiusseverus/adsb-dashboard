@@ -103,11 +103,11 @@ class LocatorCore:
 
     def add_replies(self, replies: list[tuple[float, int]]) -> None:
         """Individual replies, (µs, address). Those from before a clock restart, or after one not yet heard of, go."""
-        newest = self._newest_us
+        clears, newest = self.contacts.clears, self._newest_us
         if newest:
             replies = [r for r in replies if abs(r[0] - newest) <= KEEP_US]
             self.clusters.add(replies)
-            self.contacts.add(replies)
+            self.contacts.add(replies, clears)
 
     def find_contacts(self) -> None:
         """Which radars ask which aircraft, while the live map wants to know."""

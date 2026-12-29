@@ -193,7 +193,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
       state.reach = growReach(state.reach, state.hits)
     }
     const list = packet ? aircraftContacts(selectedIcao, answeredBy(state.hits, selectedIcao, packet.now_us), byAddress)
-      .filter(({ drawId }) => sites.some(site => site.id === drawId)) : NONE // not one whose beam was lost since
+      .filter(({ drawId }) => sites.some(site => site.drawId === drawId)) : NONE // not one whose beam was lost since
     state.shown = pickedId != null ? new Set([pickedId]) : list.length ? new Set(list.map(radar => radar.drawId)) : null
     setAnswers(list)
   }, [packet, sites, codes, receiver, selectedIcao, pickedId, byAddress])

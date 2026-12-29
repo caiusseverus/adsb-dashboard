@@ -204,7 +204,9 @@ test('a near radar on the same code as the other entry is not taken for it', () 
 })
 
 test('the floor is asked for again when two entries turn out to be two radars, or the receiver moves', () => {
-  const keys = [floorKey([radar(1, 5, 0, { also_ids: [2] })], [51, 0]), floorKey([radar(1, 5, 0)], [51, 0]), floorKey([radar(1, 5, 0)], [51, 1])]
+  const two = (also_ids, lat = 51.0497) => [radar(1, 5, 0, { also_ids: [2] }), radar(2, 6, 0, { lat, also_ids })]
+  const keys = [floorKey(two([1]), [51, 0]), floorKey(two([]), [51, 0]), floorKey(two([]), [51, 1])]
   assert.equal(new Set(keys).size, 3)
+  assert.notEqual(floorKey(two([1], 51.0497), null), floorKey(two([1], 51.0502), null)) // no longer near enough
   assert.equal(floorKey(null, null), floorKey([], null))
 })
