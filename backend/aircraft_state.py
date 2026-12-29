@@ -2896,12 +2896,12 @@ class AircraftState:
         with self._lock:
             return self._events.diagnostics()
 
-    def without_adsb(self, heard_s: float, adsb_s: float) -> list[str]:
-        """The aircraft heard within heard_s that sent no position of their own for adsb_s."""
+    def without_adsb(self, heard_s: float) -> list[str]:
+        """The aircraft heard within heard_s that have no position of their own to show: none, too old or not trusted."""
         now, mono = time.time(), time.monotonic()
         with self._lock:
             return [ac.icao for ac in self._aircraft.values() if _aircraft_age(ac, now, mono) <= heard_s
-                    and not (ac._own_pos_ts and now - ac._own_pos_ts <= adsb_s)]
+                    and not (ac._own_pos_ts and now - ac._own_pos_ts <= _VALUE_EXPIRY_S and _pos_reliable(ac))]
 
     def get_aircraft_live(self, icao: str) -> dict | None:
         """Return a point-in-time snapshot of a single aircraft, or None if not tracked."""

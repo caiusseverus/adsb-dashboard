@@ -31,7 +31,7 @@ class Aircraft:
         self.age = 1.0
         self.individual_replies = None
 
-    def without_adsb(self, heard_s, adsb_s):
+    def without_adsb(self, heard_s):
         return [f"{HIDDEN:06X}"] if self.age <= heard_s else []
 
     def get_aircraft_live(self, icao):
@@ -405,6 +405,24 @@ def test_an_aircraft_no_radar_questions_is_listed_and_can_be_opened(locator, mon
     assert rows[f"{HIDDEN:06X}"]["place"] and rows[f"{lost:06X}"]["reason"] == "not_answering"
     detail = locator.detail(lost)
     assert detail["evidence"] == [] and detail["radars"] == [] and detail["grade"] == "none"
+
+
+@pytest.mark.parametrize("sent, shown, reason, starts_s", [
+    (100, False, "adsb_lost", 200), (10, False, "adsb_unconfirmed", None), (100, True, None, None), (400, False, "not_answering", None)])
+def test_an_aircraft_that_had_adsb_lately_is_listed_with_the_time_left(locator, monkeypatch, sent, shown, reason, starts_s):
+    lost = 0x4CA123
+    monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [f"{lost:06X}"])
+    real = locator._aircraft.get_aircraft_live
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **real(icao), "pos_confident": shown, "pos_source": "global_cpr", "last_pos_age": sent, "adsb_age_s": sent})
+    locator.cycle()
+    row = next((r for r in locator.aircraft() if r["icao"] == f"{lost:06X}"), None)
+    if reason is None:
+        assert row is None
+        return
+    assert row["reason"] == reason and row["place"] is None
+    assert row["starts_s"] == (starts_s and pytest.approx(starts_s, abs=2))
+    assert locator.detail(lost)["reason"] == reason
 
 
 def order(locator, monkeypatch, about, budget=99):

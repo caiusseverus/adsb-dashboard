@@ -349,6 +349,7 @@ MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a tur
 MLAT_KEPT_US = 90e6
 MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
 ADSB_S = Freshness().adsb_s
+LOST_S = 60               # its own position is no longer shown on the dashboard after this
 FT_KM = 0.3048e-3
 
 
@@ -533,18 +534,30 @@ class AircraftLocator:
         self._list_idle(now)
 
     def _list_idle(self, now: float) -> None:
-        """Rows for the aircraft that would be placed, were there anything to do it by: so that none is just missing."""
-        idle, policy = {}, Freshness()
-        for address in self._aircraft.without_adsb(policy.heard_s, policy.adsb_s):
+        """Rows for the aircraft without a position that are not placed, and why: so that none is just missing."""
+        idle = {}
+        for address in self._aircraft.without_adsb(Freshness().heard_s):
             icao = int(address, 16)
-            if icao in self._rows or now - self._adsb.get(icao, -math.inf) < ADSB_S:
+            if icao in self._rows:
                 continue
             aircraft = self._aircraft.get_aircraft_live(address)
             what = self.core.store.target(icao, aircraft)
-            if what.eligible:
-                fix = Fix("none", "waiting_turn" if icao in self._waiting else "not_answering")
-                idle[icao] = {**self._facts(icao, aircraft, 0, fix, now), **self._told(aircraft, what), "place": None,
-                              "trail": []}
+            if not what.eligible and what.reason != "fresh_adsb":
+                continue
+            age = now - self._adsb.get(icao, -math.inf)
+            if not what.eligible:
+                age = min(age, what.adsb_age_s)
+            recent = {}
+            if age < ADSB_S:                 # its own position is too new for it to be placed
+                if aircraft.get("pos_confident"):
+                    continue                 # and MLAT shows it meanwhile
+                # One still sending is only not trusted yet; the time runs for one that has stopped.
+                reason = "adsb_lost" if age > LOST_S else "adsb_unconfirmed"
+                recent = {"why": reason} | ({"until": now + ADSB_S - age} if age > LOST_S else {})
+            else:
+                reason = "waiting_turn" if icao in self._waiting else "not_answering"
+            idle[icao] = {**self._facts(icao, aircraft, 0, Fix("none", reason), now), **self._told(aircraft, what),
+                          "place": None, "trail": [], **recent}
         with self._lock:
             self._idle = idle
 
@@ -821,6 +834,7 @@ class AircraftLocator:
         return {**{k: row[k] for k in ("icao", "callsign", "type_code", "military", "altitude_ft", "maybe_ground",
                                        "why", "bursts", "place")},
                 "reported_altitude": row.get("reported"),
+                "starts_s": max(0, round(row["until"] - time.monotonic())) if "until" in row else None,
                 "grade": fix.grade, "reason": fix.reason, "height_km": fix.height_km,
                 "range_radars": fix.range_radars, "bearing_radars": fix.bearing_radars,
                 "reply_radars": fix.reply_radars, "tracked": fix.tracked,

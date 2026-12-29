@@ -363,9 +363,13 @@ def test_without_adsb_gives_those_heard_lately_that_sent_no_position_lately():
     import time
     from db import INTERESTING_TYPE_CODES
     now, state = time.time(), AircraftState()
-    for icao, seen, own in (("000001", now, 0.0), ("000002", now, now - 10), ("000003", now, now - 400), ("000004", now - 60, 0.0)):
+    for icao, seen, own in (("000001", now, 0.0), ("000002", now, now - 10), ("000003", now, now - 400), ("000004", now - 60, 0.0),
+                            ("000005", now, now - 90), ("000006", now, now - 10)):
         state._aircraft[icao] = Aircraft(icao=icao, last_seen=seen)
         state._aircraft[icao]._own_pos_ts = own
     state._aircraft["000001"].type_code = next(iter(INTERESTING_TYPE_CODES)).lower()
-    assert state.without_adsb(30, 300) == ["000001", "000003"]
+    for ac in state._aircraft.values():
+        if ac.icao != "000006":  # that one sends positions, but not yet enough of them
+            ac.lat, ac.lon, ac.pos_global, ac.pos_reliable_odd, ac.pos_reliable_even = 51.0, 0.0, True, 4.0, 4.0
+    assert state.without_adsb(30) == ["000001", "000003", "000005", "000006"]
     assert state.get_aircraft_live("000001")["interesting"] and not state.get_aircraft_live("000003")["interesting"]

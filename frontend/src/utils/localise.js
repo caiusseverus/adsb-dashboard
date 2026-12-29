@@ -10,6 +10,8 @@ const REASONS = {
   unmatched: 'Replies not matched to a located radar',
   not_answering: 'Not answering any radar now',
   waiting_turn: 'Waiting for its turn',
+  adsb_lost: 'Stopped sending ADS-B positions',
+  adsb_unconfirmed: 'ADS-B position not confirmed yet',
   one_radar: 'Only one radar',
   no_crossing: 'Radar bearings do not cross',
   too_few_turns: 'Needs another radar sweep',
@@ -29,6 +31,8 @@ const WHY = {
   stale_adsb: 'No position for over 5 minutes',
   mlat: 'No ADS-B position; MLAT available',
   intermittent_mlat: 'No ADS-B position; MLAT lost',
+  adsb_lost: 'ADS-B position lost in the last 5 minutes',
+  adsb_unconfirmed: 'ADS-B position not confirmed yet',
   check: 'Accuracy check',
 }
 
@@ -43,6 +47,9 @@ const UNAVAILABLE = {
 export const describeReason = reason => REASONS[reason] ?? reason
 // Why a row has no position. Replies were heard, but none could be told to be a located radar's: that is not silence.
 export const describeUnplaced = row => describeReason(row.reason === 'no_measurement' && row.bursts ? 'unmatched' : row.reason)
+// The second line of such a row: when it will be placed, for one that sent its own position until lately.
+export const describeWait = row => row.starts_s != null ? `Locating starts in ${formatAge(row.starts_s)}`
+  : row.reason === 'adsb_unconfirmed' ? 'Not located while it sends ADS-B' : describeWhy(row.why)
 export const describeWhy = why => WHY[why] ?? why
 
 export const describeUnavailable = reason => UNAVAILABLE[reason] ?? 'Aircraft location is not available.'
@@ -180,14 +187,16 @@ export function sortAircraft(rows) {
 
 export const isPlaced = row => row.grade in RANK
 // It would be placed if radars were heard questioning it.
+// It had ADS-B a moment ago: too soon to be placed.
+export const isRecent = row => row.reason === 'adsb_lost' || row.reason === 'adsb_unconfirmed'
 export const isIdle = row => row.reason === 'not_answering'
 
 // Those only carried on count apart: nothing has measured them lately.
 export function countGrades(rows) {
   const placed = rows.filter(isPlaced)
   const projected = placed.filter(row => row.place.basis === 'carried').length
-  const idle = rows.filter(isIdle).length
-  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle, idle }
+  const idle = rows.filter(isIdle).length, recent = rows.filter(isRecent).length
+  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle - recent, idle, recent }
 }
 
 const SIDES = ['right', 'left', 'top', 'bottom']
