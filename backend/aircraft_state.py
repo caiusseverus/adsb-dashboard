@@ -656,6 +656,8 @@ def _published_position(ac: "Aircraft") -> tuple[float | None, float | None, flo
 # Any reply keeps an aircraft listed, so each value also needs a limit of its own:
 # readsb's TRACK_EXPIRE, 60 s after it was last heard.
 _VALUE_EXPIRY_S = 60.0
+_POSITION_TYPES = frozenset((*range(5, 19), 20, 21, 22))  # ADS-B messages that hold (half of) a position
+_ADSB_SENT_S = 6 * 3600.0     # how long an aircraft is remembered as one that sends its position
 _EXPIRING_FIELDS = (
     "squawk", "airspeed_kts", "heading_deg", "vertical_rate_fpm", "mach", "selected_alt",
     "alt_geom", "gs", "track", "track_rate", "roll", "true_heading", "geom_rate", "emergency",
@@ -2251,6 +2253,7 @@ class AircraftState:
         # IID recency cache for DF4/5 attribution: icao → (iid, arrival_us).
         # Updated on every DF11; used to attribute DF4/5 in the same or previous dwell.
         self._last_iid_by_icao: dict[str, tuple[int, int]] = {}
+        self._adsb_sent: dict[str, float] = {}  # monotonic time of the last ADS-B position message of each sender, listed or not
         self._kept_positions: dict[str, tuple[float, dict]] = {}  # of aircraft off the list: (monotonic time it goes, state)
 
         # High-frequency message timing buffer for the timing page/stream.
@@ -2773,6 +2776,7 @@ class AircraftState:
             stale = [icao for icao, ac in self._aircraft.items()
                      if _aircraft_age(ac, now, mono) > self._timeout]
             self._kept_positions = {i: kept for i, kept in self._kept_positions.items() if kept[0] > mono}
+            self._adsb_sent = {i: sent for i, sent in self._adsb_sent.items() if mono - sent < _ADSB_SENT_S}
             for icao in stale:
                 ac = self._aircraft.pop(icao)
                 expired.append(ac)
@@ -2811,6 +2815,7 @@ class AircraftState:
                 "aircraft":            len(self._aircraft),
                 "last_iid_by_icao":    len(self._last_iid_by_icao),
                 "kept_positions":      len(self._kept_positions),
+                "adsb_sent":           len(self._adsb_sent),
                 "acas_candidates":     sum(r["kind"] == "acas" and r["status"] == "pending" for r in self._events.open.values()),
                 "last_acas_ts":        sum(r["kind"] == "acas" for r in self._events.open.values()),
                 "readsb_msg_counts":   len(self._readsb_msg_counts),
@@ -2929,7 +2934,7 @@ class AircraftState:
                 "readsb_signal": ac.readsb_signal,
                 "age":           round(_aircraft_age(ac, now, mono), 1),
                 "adsb_age_s":    round(max(0.0, now - ac._own_pos_ts), 1) if ac._own_pos_ts else None,
-                "adsb_position_heard": any(key[:2] == (None, 17) for key in ac._cpr_pairs),
+                "adsb_sent_s":   round(max(0.0, mono - self._adsb_sent[icao]), 1) if icao in self._adsb_sent else None,
                 "registration":  ac.registration,
                 "type_code":     ac.type_code,
                 "type_desc":     ac.type_desc,
@@ -3790,6 +3795,8 @@ class AircraftState:
         # DF17: Extended Squitter with true 24-bit CRC — highest integrity source.
         # DF18: TIS-B / ADS-R rebroadcast — same message structure, same altitude quality.
         if df in (17, 18) and raw_len == 14:
+            if crc_clean and not mlat and (df == 17 or raw[0] & 7 == 0) and raw[4] >> 3 in _POSITION_TYPES:
+                self._adsb_sent[icao] = time.monotonic() if received_mono is None else received_mono
             before = ac._position_sequence
             _decode_df17_18(ac, df, raw, raw_len, _nd, crc_clean, source, mlat, mlat_source, now,
                             beast_ts_us=timing_ref[1] if timing_ref is not None else None,
@@ -4236,6 +4243,9 @@ class AircraftState:
                 ac.last_pos_ts = ac._position_wall_watermark = now - (seen_pos if valid_seen_pos else 0)
                 if not is_mlat:
                     ac._own_pos_ts = ac.last_pos_ts
+                if origin == "adsb":
+                    self._adsb_sent[icao] = max(self._adsb_sent.get(icao, 0.0),
+                                                time.monotonic() - (seen_pos if valid_seen_pos else 0))
                 self.receiver.current.position(ac, ac.last_pos_ts)
                 # Trust readsb's CPR decode: set reliability to max
                 ac.pos_reliable_odd  = _POS_RELIABLE_MAX

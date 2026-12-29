@@ -2,7 +2,7 @@
 import pytest
 
 import aircraft_state as state
-from tests.test_live_values_expire import KEY, airborne, all_call, beast, _fly  # noqa: F401 (a fixture)
+from tests.test_live_values_expire import KEY, Receiver, _crc, airborne, all_call, beast, velocity, _fly  # noqa: F401 (a fixture)
 
 
 def _silent(beast, seconds):
@@ -41,7 +41,7 @@ def test_a_long_silence_needs_a_pair_again(beast):
     _silent(beast, state._POSITION_MEMORY_S + 20)
     assert not beast.state._kept_positions
     live = _back(beast, 52.3, 4.9)
-    assert live["lat"] is None and live["adsb_age_s"] is None and live["adsb_position_heard"]
+    assert live["lat"] is None and live["adsb_age_s"] is None and live["adsb_sent_s"] == 0
 
 
 def test_a_place_out_of_reach_is_refused(beast):
@@ -98,3 +98,39 @@ def test_a_clock_put_back_does_not_keep_new_positions_out(beast):
         live = _back(beast, 52.3 + i * 1e-4, 4.7, i % 2)
         beast.wait(0.5)
     assert live["lat"] == pytest.approx(52.3, abs=2e-3)
+
+
+def _sent(beast):
+    live = beast.state.get_aircraft_live(KEY)
+    return live and live["adsb_sent_s"]
+
+
+def test_a_sender_is_remembered_for_hours_after_it_left_the_list(beast):
+    beast.hear(all_call())
+    beast.hear(velocity(400, 0, 0))
+    assert _sent(beast) is None  # it may send ADS-B without knowing where it is
+    beast.hear(airborne(52.3, 4.5, 0, 30000))
+    assert _sent(beast) == 0  # one half will do
+    beast.wait(state._ADSB_SENT_S - 100)
+    beast.state.expire_aircraft()
+    beast.hear(all_call())
+    assert _sent(beast) == state._ADSB_SENT_S - 100
+    beast.wait(200)
+    beast.state.expire_aircraft()
+    beast.hear(all_call())
+    assert _sent(beast) is None and not beast.state._adsb_sent
+
+
+@pytest.mark.parametrize("control, sender", [(0, True), (2, False), (6, False)])
+def test_what_a_ground_station_sends_on_does_not_make_a_sender(beast, control, sender):
+    beast.hear(all_call())
+    head = bytes([18 << 3 | control]) + airborne(52.3, 4.5, 0, 30000)[1:11]
+    beast.hear(head + _crc(head).to_bytes(3, "big"))
+    assert (_sent(beast) == 0) is sender
+
+
+@pytest.mark.parametrize("kind, sender", [("adsb_icao", True), ("tisb_icao", False), ("mlat", False)])
+def test_senders_that_readsb_tells_of(monkeypatch, kind, sender):
+    receiver = Receiver(monkeypatch, "readsb")
+    receiver.json(type=kind, lat=52.3, lon=4.5, seen_pos=3)
+    assert _sent(receiver) == (3 if sender else None)

@@ -27,7 +27,8 @@ const REASONS = {
 
 const WHY = {
   never_positioned: 'No position sent',
-  incomplete_adsb: 'ADS-B heard, no complete position yet',
+  fresh_adsb: 'ADS-B position not confirmed yet',
+  incomplete_adsb: 'Sends ADS-B, no complete position now',
   stale_adsb: 'ADS-B position lost',
   mlat: 'No ADS-B position; MLAT available',
   intermittent_mlat: 'No ADS-B position; MLAT lost',

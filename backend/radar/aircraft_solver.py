@@ -210,7 +210,7 @@ def _crossing(a: Radar, deg_a, b: Radar, deg_b):
         return None
     size = math.copysign(size, math.sumprod(line, ua))
     p = tuple(x / size for x in line)
-    if any(math.sumprod(p, way) <= 0 for way in (ub, aa, ab)):
+    if any(math.sumprod(p, way) <= 1e-9 for way in (ub, aa, ab)):  # 0 but for rounding: both radars at one place
         return None
     return math.degrees(math.asin(p[2])), math.degrees(math.atan2(p[1], p[0]))
 

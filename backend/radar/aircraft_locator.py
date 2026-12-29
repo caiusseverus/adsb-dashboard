@@ -348,10 +348,6 @@ CHECKS_KEPT_S = 3600
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
 MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
-ADSB_S = Freshness().adsb_s
-# One that sent ADS-B this lately is placed only while watched or open: its own position is back once it is in range,
-# so the time is better spent on those that never send one.
-SENDER_S = 6 * 3600
 FT_KM = 0.3048e-3
 
 
@@ -437,7 +433,7 @@ class AircraftLocator:
         self._opened: dict[int, float] = {}  # when the details of each were last read
         self._idle: dict[int, dict] = {}  # rows of those without ADS-B that there is nothing to place by, or no turn yet
         self._again: dict[int, float] = {}  # when to look at a checked aircraft once more
-        self._adsb: dict[int, float] = {}  # when each last sent a position, also after it went off the dashboard
+        self._dropped: set[int] = set()   # to leave the rows when the others are listed: never in neither for a moment
         self.record = record or WaitingChecks()  # checks for the database
         self._unmatched = []              # (its place, its check): waiting for MLAT to pass the place
         self._sequences_due = 0.0
@@ -531,7 +527,6 @@ class AircraftLocator:
                 while checks and now - checks[0][0] > CHECKS_KEPT_S:
                     checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
-            self._adsb = {i: t for i, t in self._adsb.items() if now - t < SENDER_S}
             self._opened = {i: t for i, t in self._opened.items() if now - t < OPEN_S}
             if self._cycle:                  # ms is of the aircraft alone
                 self._cycle["whole_ms"] = round((time.perf_counter() - began) * 1000)
@@ -542,13 +537,13 @@ class AircraftLocator:
         idle = {}
         for address in self._aircraft.without_adsb(Freshness().heard_s):
             icao = int(address, 16)
-            if icao in self._rows:
+            if icao in self._rows and icao not in self._dropped:
                 continue
             aircraft = self._aircraft.get_aircraft_live(address)
             what = self.core.store.target(icao, aircraft)
             if not what.eligible and what.reason != "fresh_adsb":
                 continue
-            if self._to_place(icao, what, now):
+            if self._to_place(icao, what):
                 reason = "waiting_turn" if icao in self._waiting else "not_answering"
             elif aircraft.get("pos_confident"):
                 continue                     # MLAT shows it meanwhile
@@ -557,20 +552,17 @@ class AircraftLocator:
             idle[icao] = {**self._facts(icao, aircraft, 0, Fix("none", reason), now), **self._told(aircraft, what),
                           "place": None, "trail": []}
         with self._lock:
-            self._idle = idle
+            for icao in self._dropped:
+                self._rows.pop(icao, None)
+            self._idle, self._dropped = idle, set()
 
     def _chosen(self, icao: int) -> bool:
-        return icao in self.watched or icao in self._opened
+        return icao in self.watched or time.monotonic() - self._opened.get(icao, -math.inf) < OPEN_S
 
-    def _to_place(self, icao: int, what, now: float) -> bool:
-        """Whether it is one to place, going by the ADS-B it sent: noted here, as the dashboard forgets it."""
-        if what.sends_adsb:
-            age = ADSB_S if what.adsb_age_s is None else what.adsb_age_s
-            self._adsb[icao] = max(self._adsb.get(icao, -math.inf), now - age)
-        if not what.eligible:
-            return False
-        sent = self._adsb.get(icao)
-        return sent is None or self._chosen(icao) and now - sent >= ADSB_S
+    def _to_place(self, icao: int, what) -> bool:
+        """One that sends ADS-B is placed only while watched or open: its own position is back once it is in range, so the
+        time is better spent on those that never send one."""
+        return what.eligible and (not what.sends_adsb or self._chosen(icao))
 
     def _wait_s(self, icao: int, aircraft: dict, why: str, quiet: bool) -> float:
         """How long it may wait for its turn."""
@@ -597,14 +589,13 @@ class AircraftLocator:
         listed = self._rows.keys() - heard.keys() - quiet  # nothing to solve, but some may send ADS-B by now
         for icao in (*heard, *(quiet - heard.keys()), *listed):
             if self.core.position(icao, at) is not None:
-                self._adsb[icao] = now
                 if icao in settled and icao in heard:
                     checks.append(icao)
                 self._drop(icao)
                 continue
             aircraft = self._aircraft.get_aircraft_live(f"{icao:06X}")
             what = self.core.store.target(icao, aircraft)
-            if self._to_place(icao, what, now):
+            if self._to_place(icao, what):
                 if icao not in listed:
                     targets.append((icao, aircraft, what))
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
@@ -674,11 +665,12 @@ class AircraftLocator:
 
     def _drop(self, icao: int) -> None:
         """It sends ADS-B after all, or one that does is no longer watched or open."""
-        with self._lock:
-            self._rows.pop(icao, None)
+        if icao in self._rows:
+            self._dropped.add(icao)
 
     def _show(self, icao, aircraft, what, fix: Fix, bursts: int, now: float) -> None:
         minute = int(time.time() // 60)
+        self._dropped.discard(icao)
         with self._lock:
             row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None, "noted": minute})
             row.update(self._facts(icao, aircraft, bursts, fix, now), **self._told(aircraft, what))

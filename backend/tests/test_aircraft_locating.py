@@ -607,3 +607,9 @@ def test_measurements_that_say_nothing_about_north_are_no_error():
     radars = {i: Radar(49 + .2 * i, 0.) for i in range(5)} | {5: Radar(50., -1.)}
     pointing = [Hint(i * 1e6, ((i, 0.),)) for i in range(1, 5)] + [Hint(6e6, ((5, 90.), (0, 0.)))]
     assert solve([], [], radars, (50., 0.), hints=pointing).lat is None
+
+
+def test_two_radars_at_one_place_do_not_cross():
+    from radar.aircraft_solver import Radar, _crossing
+    assert _crossing(Radar(52.0, 1.0), 1.0, Radar(52.0, 1.0), 21.0) is None
+    assert _crossing(Radar(52.0, 1.0), 1.0, Radar(52.0, 2.0), 330.0) == pytest.approx((53.0078, 1.0292), abs=1e-3)

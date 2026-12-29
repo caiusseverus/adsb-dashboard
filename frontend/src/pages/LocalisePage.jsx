@@ -430,7 +430,7 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position
+          Aircraft without an ADS-B position: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position
           {counts.idle > 0 && `, ${counts.idle} not answering radars`}
           {counts.senders > 0 && `, ${counts.senders} with ADS-B but no position now`}
         </p>
