@@ -728,6 +728,10 @@ def _json_position_origin(row: dict) -> str:
     return "unknown"
 
 
+def _interesting(ac: "Aircraft") -> bool:
+    return bool(ac.type_code and ac.type_code.upper() in INTERESTING_TYPE_CODES)
+
+
 def _aircraft_age(ac: "Aircraft", now: float, mono: float | None) -> float:
     seen = ac._last_receipt_mono
     if mono is None or seen is None or config.INGEST_MODE == "readsb":
@@ -802,7 +806,7 @@ def _aircraft_to_dict(ac: "Aircraft", now: float, mono: float | None = None) -> 
         "country":           ac.country,
         "year":              ac.year,
         "manufacturer":      ac.manufacturer,
-        "interesting":       bool(ac.type_code and ac.type_code.upper() in INTERESTING_TYPE_CODES),
+        "interesting":       _interesting(ac),
         "sighting_count":    ac.sighting_count,
         "mlat":              ac.mlat,
         "mlat_source":       ac.mlat_source,
@@ -2892,6 +2896,13 @@ class AircraftState:
         with self._lock:
             return self._events.diagnostics()
 
+    def without_adsb(self, heard_s: float, adsb_s: float) -> list[str]:
+        """The aircraft heard within heard_s that sent no position of their own for adsb_s."""
+        now, mono = time.time(), time.monotonic()
+        with self._lock:
+            return [ac.icao for ac in self._aircraft.values() if _aircraft_age(ac, now, mono) <= heard_s
+                    and not (ac._own_pos_ts and now - ac._own_pos_ts <= adsb_s)]
+
     def get_aircraft_live(self, icao: str) -> dict | None:
         """Return a point-in-time snapshot of a single aircraft, or None if not tracked."""
         now, mono = time.time(), time.monotonic()
@@ -2922,6 +2933,7 @@ class AircraftState:
                 "wtc":           ac.wtc,
                 "emitter_category": ac.emitter_category,
                 "military":      ac.military,
+                "interesting":   _interesting(ac),
                 "operator":      ac.operator,
                 "country":       ac.country,
                 "year":          ac.year,

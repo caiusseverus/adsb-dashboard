@@ -31,6 +31,9 @@ class Aircraft:
         self.age = 1.0
         self.individual_replies = None
 
+    def without_adsb(self, heard_s, adsb_s):
+        return [f"{HIDDEN:06X}"] if self.age <= heard_s else []
+
     def get_aircraft_live(self, icao):
         known = int(icao, 16) != HIDDEN
         return {"icao": icao, "age": self.age, "msg_count": 50, "altitude": FEET, "last_alt_age": 1.0,
@@ -386,8 +389,84 @@ def test_positions_from_another_clock_are_left_out(locator):
 def test_too_many_take_turns_and_are_counted(locator, monkeypatch):
     monkeypatch.setattr("radar.aircraft_locator.MAX_TARGETS", 0)
     locator.cycle()
-    assert locator.aircraft() == []
+    (row,) = locator.aircraft()
+    assert (row["reason"], row["place"], row["why"], row["altitude_ft"]) == ("waiting_turn", None, "never_positioned", FEET)
     assert locator.status()["cycle"]["skipped"] == 1
+
+
+def test_an_aircraft_no_radar_questions_is_listed_and_can_be_opened(locator, monkeypatch):
+    lost = 0x4CA123
+    monkeypatch.setattr(locator._aircraft, "without_adsb", lambda *_: [f"{HIDDEN:06X}", f"{lost:06X}"], raising=False)
+    real = locator._aircraft.get_aircraft_live
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        **real(icao), **({"pos_confident": False, "last_pos_age": None, "pos_source": None} if int(icao, 16) == lost else {})})
+    locator.cycle()
+    rows = {row["icao"]: row for row in locator.aircraft()}
+    assert rows[f"{HIDDEN:06X}"]["place"] and rows[f"{lost:06X}"]["reason"] == "not_answering"
+    detail = locator.detail(lost)
+    assert detail["evidence"] == [] and detail["radars"] == [] and detail["grade"] == "none"
+
+
+def order(locator, monkeypatch, about, budget=99):
+    """Which aircraft are solved, in order, for {address: (what the dashboard says of it, seconds since its last turn)}."""
+    now, done = time.monotonic(), []
+    known = {"pos_confident": False, "last_pos_age": None, "pos_source": None}
+    monkeypatch.setattr(locator._aircraft, "get_aircraft_live", lambda icao: {
+        "icao": icao, "age": 1.0, "msg_count": 50, "altitude": FEET, "last_alt_age": 1.0, **known, **about[int(icao, 16)][0]})
+    monkeypatch.setattr(locator.core, "heard", lambda: dict.fromkeys(about, 5))
+    monkeypatch.setattr(locator.core, "questioned", list)
+    monkeypatch.setattr(locator.core, "locate", lambda icao, *_, **__: done.append(icao) or Fix("none", "one_radar"))
+    monkeypatch.setattr("radar.aircraft_locator.BUDGET_S", budget)
+    locator._held._since = {}
+    locator._rows = {i: {"trail": [], "place": None, "noted": 0, "solved": now - ago, "heard": now} for i, (_, ago) in about.items()
+                     if ago is not None}
+    locator._solve_all(time.perf_counter(), now)
+    return done
+
+
+MLAT = {"pos_source": "mlat", "last_pos_age": 1.0, "lat": 51.0, "lon": 0.0, "pos_confident": True}
+
+
+def test_the_watched_go_first_and_those_with_mlat_last(locator, monkeypatch):
+    locator.watched = frozenset({5})
+    locator._opened = {6: time.monotonic()}
+    assert order(locator, monkeypatch, {1: (MLAT, 5), 2: ({}, 5), 3: ({"military": True}, 5), 4: ({"interesting": True}, 6),
+                                        5: (MLAT, 5), 6: ({}, 6)}) == [6, 5, 4, 3, 2, 1]
+
+
+def test_whoever_has_waited_long_enough_comes_before_a_better_kind(locator, monkeypatch):
+    locator.watched = frozenset({2})
+    assert order(locator, monkeypatch, {1: (MLAT, 200), 2: ({}, 5), 3: ({}, None), 4: ({}, 5)}) == [1, 3, 2, 4]
+
+
+def test_the_quiet_wait_longer_unless_they_are_watched(locator, monkeypatch):
+    locator.watched = frozenset({9})
+    assert (locator._wait_s(8, {}, "never_positioned", True) > locator._wait_s(8, {}, "never_positioned", False)
+            > locator._wait_s(9, {}, "mlat", True))
+
+
+def test_checks_are_few_while_aircraft_are_left_out(locator, monkeypatch):
+    clock, looked = [1e6], []
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("radar.aircraft_locator.BUDGET_S", -1)    # no time to spare at the end
+    monkeypatch.setattr(locator, "_check", lambda icao, *_: looked.append(clock[0]))
+    for skipped, expected in ((0, 13), (3, 1)):
+        looked.clear()
+        for _ in range(13):
+            locator._cycle, locator._again = {"skipped": skipped}, {}
+            locator.cycle()
+            clock[0] += 5
+        assert len(looked) == expected, skipped
+
+
+def test_reading_the_details_keeps_an_aircraft_first_for_a_while(locator, monkeypatch):
+    locator.cycle()
+    locator.detail(HIDDEN)
+    assert HIDDEN in locator._opened
+    later = time.monotonic() + aircraft_locator.OPEN_S + 1
+    monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: later)
+    locator.cycle()
+    assert not locator._opened
 
 
 def test_shared_pulses_get_their_time_in_a_full_cycle(locator, monkeypatch):
@@ -424,7 +503,7 @@ def test_clock_restart_clears_the_evidence_and_silence_forgets(locator, monkeypa
     later = time.monotonic() + FORGET_S + 5
     monkeypatch.setattr("radar.aircraft_locator.time.monotonic", lambda: later)
     locator.cycle()
-    assert locator.aircraft() == [] and locator.checks() == []
+    assert [r["reason"] for r in locator.aircraft()] == ["not_answering"] and locator.checks() == []
 
 
 def test_routes(locator):
@@ -724,7 +803,7 @@ def test_an_aircraft_that_only_answers_questions_is_tried(locator, minutes, monk
     core = locator.core
     core._bursts.pop(HIDDEN)
     locator.cycle()
-    assert locator.aircraft() == []
+    assert [r["reason"] for r in locator.aircraft()] == ["not_answering"]
     answers(locator, HIDDEN)
     monkeypatch.setattr(core.combined, "place", lambda *a: reply_place(core))
     locator.cycle()
@@ -906,7 +985,7 @@ def test_a_place_from_before_a_restart_is_not_kept(locator, monkeypatch):
         return real(*a)
     monkeypatch.setattr(aircraft_locator, "solve", restarted)
     locator.cycle()
-    assert locator.aircraft() == [] and locator.core.followed() == [] and locator.checks() == []
+    assert [r["reason"] for r in locator.aircraft()] == ["waiting_turn"] and locator.core.followed() == [] and locator.checks() == []
 
 
 def test_a_code_without_radars_any_more_says_nothing(locator, monkeypatch):

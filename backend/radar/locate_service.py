@@ -23,6 +23,7 @@ class LocateService:
         self.locator = None
         self.checks = WaitingChecks()   # kept here, so that what a stopped locator found is still saved
         self.enabled = False
+        self._watched: frozenset[int] = frozenset()
         self._aircraft = aircraft
         self._has_worker = has_worker
         self._radars = radars
@@ -31,8 +32,15 @@ class LocateService:
         self._lock = threading.Lock()
 
     def load(self) -> None:
+        self.read_watchlist()
         self.enabled = stats_db.get_localise_enabled()
         self.apply()
+
+    def read_watchlist(self) -> None:
+        """Called again each minute. The aircraft on it are placed before others."""
+        self._watched = frozenset(int(row["icao"], 16) for row in stats_db.get_notify_watchlist())
+        if locator := self.locator:
+            locator.watched = self._watched
 
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:  # all of it, or two requests at once could leave it running with Off saved
@@ -69,6 +77,7 @@ class LocateService:
     def _start(self) -> None:
         from .aircraft_locator import AircraftLocator
         locator = AircraftLocator(self._aircraft, _receiver(), self.checks)
+        locator.watched = self._watched
         try:
             locator.core.pulses.load(stats_db.pulse_sequences())
         except Exception:

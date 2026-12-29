@@ -325,8 +325,14 @@ class LocatorCore:
 EVERY_S = 5.0
 SILENT_S = 2 * EVERY_S    # with no burst for this long nothing is solved: every answer would be the last one again
 SEQUENCES_S = 600         # how often the pulse sequences are saved
-MAX_TARGETS, MAX_CHECKS = 20, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
-MAX_QUIET = 20            # and of those that only answer questions put to them: these take little time each
+MAX_TARGETS, MAX_CHECKS = 40, 1  # one check is 720 an hour; the time belongs to aircraft without ADS-B
+# How long each may wait for its turn, in seconds. Where there is time for all, all get one every cycle. Where there is
+# not, the one that has waited longest for its kind is next, so everyone's turn comes.
+CHOSEN_S, SPECIAL_S, USUAL_S, MLAT_S = 2, 10, 20, 60  # watched or open on the page; military or interesting; MLAT has it
+QUIET_TIMES = 2           # so many times as long if it only answers questions put to it: these say less
+NEW_S = 60                # one not yet tried has waited so long
+OPEN_S = 15               # it is open on the page if its details were read within this
+CHECK_BUSY_S = 60         # with aircraft left out, no more than one check in this time
 REPLIES_WAITING = 60_000  # most individual replies held between two cycles: over half a minute of the busiest seen
 HOLD_MOST, HOLD_ONE_IN = 5, 8  # aircraft held back to be checked, and the share: the radars need the others
 HOLD_S, SETTLE_S = 780, 180  # how long each is, and how long until nothing it taught is left: beam timing forgets in minutes
@@ -408,6 +414,10 @@ class AircraftLocator:
         self._checked: dict[int, float] = {}
         self._held = HeldBack()
         self._check_left = 0.0            # seconds checks may take now; below 0 after a slow one
+        self._last_check = -math.inf
+        self.watched: frozenset[int] = frozenset()  # the watchlist: these go first
+        self._opened: dict[int, float] = {}  # when the details of each were last read
+        self._idle: dict[int, dict] = {}  # rows of those without ADS-B that there is nothing to place by, or no turn yet
         self._again: dict[int, float] = {}  # when to look at a checked aircraft once more
         self._adsb: dict[int, float] = {}  # when each last sent a position; the snapshot forgets once MLAT has one
         self.record = record or WaitingChecks()  # checks for the database
@@ -416,6 +426,7 @@ class AircraftLocator:
         self._sequences: tuple | None = None  # the pulse sequences, and the radars without, waiting to be saved
         self._version = method_version()
         self._cycle = {}
+        self._waiting: frozenset[int] = frozenset()  # those there was something to place by, this cycle
         self._stop = threading.Event()
         self._thread = None
 
@@ -472,6 +483,7 @@ class AircraftLocator:
     def cycle(self) -> None:
         began, now = time.perf_counter(), time.monotonic()
         self._take_replies()
+        self._waiting = frozenset()
         silent_s = self.core.store.silent_s()
         if self.core.newest_us and silent_s * 1e6 > FOLLOW_US:
             self.core.store.reconnect()   # nothing kept says anything about now
@@ -499,8 +511,34 @@ class AircraftLocator:
                     checks.popleft()
             self._checked = {i: t for i, t in self._checked.items() if now - t < CHECKS_KEPT_S}
             self._adsb = {i: t for i, t in self._adsb.items() if now - t < ADSB_S}
+            self._opened = {i: t for i, t in self._opened.items() if now - t < OPEN_S}
             if self._cycle:                  # ms is of the aircraft alone
                 self._cycle["whole_ms"] = round((time.perf_counter() - began) * 1000)
+        self._list_idle(now)
+
+    def _list_idle(self, now: float) -> None:
+        """Rows for the aircraft that would be placed, were there anything to do it by: so that none is just missing."""
+        idle, policy = {}, Freshness()
+        for address in self._aircraft.without_adsb(policy.heard_s, policy.adsb_s):
+            icao = int(address, 16)
+            if icao in self._rows or now - self._adsb.get(icao, -math.inf) < ADSB_S:
+                continue
+            aircraft = self._aircraft.get_aircraft_live(address)
+            what = self.core.store.target(icao, aircraft)
+            if what.eligible:
+                fix = Fix("none", "waiting_turn" if icao in self._waiting else "not_answering")
+                idle[icao] = {**self._facts(icao, aircraft, 0, fix, now), **self._told(aircraft, what), "place": None,
+                              "trail": []}
+        with self._lock:
+            self._idle = idle
+
+    def _wait_s(self, icao: int, aircraft: dict, why: str, quiet: bool) -> float:
+        """How long it may wait for its turn."""
+        if icao in self.watched or icao in self._opened:
+            return CHOSEN_S
+        usual = (MLAT_S if why == "mlat" else SPECIAL_S if aircraft.get("military") or aircraft.get("interesting")
+                 else USUAL_S)
+        return usual * QUIET_TIMES if quiet else usual
 
     def _take_replies(self) -> None:
         waiting = self._aircraft.individual_replies
@@ -534,11 +572,13 @@ class AircraftLocator:
             elif what.reason != "stale_contact":  # one gone quiet leaves by FORGET_S
                 self._drop(icao)
                 self.core.forget(icao)
-        # Longest unsolved first, so all get a turn when there are too many.
-        targets.sort(key=lambda t: self._rows.get(t[0], {}).get("solved", -math.inf))
-        # Those with no beam lately have only their individual replies to go by, so they come after the others.
-        last = [t for t in targets if t[0] in quiet][:MAX_QUIET]
-        chosen = [t for t in targets if t[0] not in quiet][:MAX_TARGETS] + last
+        self._waiting = frozenset(t[0] for t in targets)
+
+        def overdue(target) -> float:
+            icao, aircraft, what = target
+            row = self._rows.get(icao)
+            return (now - row["solved"] if row else NEW_S) / self._wait_s(icao, aircraft, what.reason, icao in quiet)
+        targets.sort(key=overdue, reverse=True)
         self._again = {i: t for i, t in self._again.items() if i in checks and now - t < AGAIN_S[1]}
         due = sorted((i for i, t in self._again.items() if t <= now), key=self._again.get)
         first = [i for i in checks if heard[i] and i not in self._again]
@@ -549,11 +589,11 @@ class AircraftLocator:
                 self._mlat.add(icao, (time.time() - age - MLAT_LATE_S) * 1e6, lat, lon, 0.0)
         solved = checked = 0
         self._check_left = min(self._check_left + CHECK_S, CHECK_S)
-        if self._check_left > 0:
+        if self._check_left > 0 and (not self._cycle.get("skipped") or now - self._last_check >= CHECK_BUSY_S):
             started = time.perf_counter()
             checked = self._check_some(checks, heard, at, now)
             self._check_left -= time.perf_counter() - started
-        for icao, aircraft, what in chosen:
+        for icao, aircraft, what in targets[:MAX_TARGETS]:
             if solved and time.perf_counter() - began > BUDGET_S:
                 break
             height = what.altitude_ft * FT_KM if what.altitude_ft is not None else None
@@ -571,10 +611,12 @@ class AircraftLocator:
         with self._lock:
             self._cycle = {"at": time.time(), "ms": round((time.perf_counter() - began) * 1000),
                            "targets": len(targets), "solved": solved, "skipped": len(targets) - solved,
+                           "skipped_mlat": sum(what.reason == "mlat" for *_, what in targets[solved:]),
                            "checked": checked}
 
     def _check_some(self, checks: list[int], heard: dict, at: float, now: float) -> int:
         for icao in checks[:MAX_CHECKS]:
+            self._last_check = now
             try:
                 self._check(icao, heard[icao], at, now)
             except EvidenceCleared:
@@ -597,11 +639,7 @@ class AircraftLocator:
         minute = int(time.time() // 60)
         with self._lock:
             row = self._rows.setdefault(icao, {"trail": deque(maxlen=TRAIL), "place": None, "noted": minute})
-            row.update(self._facts(icao, aircraft, bursts, fix, now), altitude_ft=what.altitude_ft,
-                       maybe_ground=what.maybe_ground, why=what.reason)
-            if aircraft.get("altitude") is not None and aircraft.get("last_alt_age") is not None:
-                # Older than the solver takes, but still what the aircraft last said.
-                row["reported"] = {"ft": aircraft["altitude"], "ts": time.time() - aircraft["last_alt_age"]}
+            row.update(self._facts(icao, aircraft, bursts, fix, now), **self._told(aircraft, what))
             place = self._place(fix)
             newer = place and (not row["trail"] or place["ts"] - row["trail"][-1]["ts"] > 1)
             if place:
@@ -653,6 +691,15 @@ class AircraftLocator:
         return {"icao": f"{icao:06X}", "solved": now, "heard": now - (aircraft.get("age") or 0),
                 "callsign": aircraft.get("callsign"), "type_code": aircraft.get("type_code"),
                 "military": bool(aircraft.get("military")), "bursts": bursts, "fix": fix}
+
+    @staticmethod
+    def _told(aircraft: dict, what) -> dict:
+        """What the aircraft says of itself, for its row."""
+        out = {"altitude_ft": what.altitude_ft, "maybe_ground": what.maybe_ground, "why": what.reason}
+        if aircraft.get("altitude") is not None and aircraft.get("last_alt_age") is not None:
+            # Older than the solver takes, but still what the aircraft last said.
+            out["reported"] = {"ft": aircraft["altitude"], "ts": time.time() - aircraft["last_alt_age"]}
+        return out
 
     def _place(self, fix: Fix) -> dict | None:
         newest = self.core.newest_us
@@ -765,7 +812,8 @@ class AircraftLocator:
 
     def aircraft(self) -> list[dict]:
         with self._lock:
-            return [self._summary(row) for row in self._rows.values()]
+            return [self._summary(row) for row in (*self._rows.values(),
+                                                   *(row for i, row in self._idle.items() if i not in self._rows))]
 
     def checks(self) -> list[dict]:
         """The latest aircraft with ADS-B placed as if they had none, newest first."""
@@ -776,7 +824,8 @@ class AircraftLocator:
         """One aircraft with what its answer rests on, ready to draw."""
         beams = self.core.store.beams()
         with self._lock:
-            row = self._rows.get(icao) or self._check_rows.get(icao)
+            self._opened[icao] = time.monotonic()
+            row = self._rows.get(icao) or self._check_rows.get(icao) or self._idle.get(icao)
             if row is None:
                 return None
             out, fix = self._summary(row), row["fix"]

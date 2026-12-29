@@ -145,3 +145,13 @@ def test_checks_outlast_the_locator_that_made_them(make, monkeypatch):
     service.set_enabled(False)
     service.checks.save(rows.extend)
     assert rows == [{"n": 1}, {"n": 2}]
+
+
+def test_the_watchlist_reaches_the_locator(make):
+    service = make()
+    locate_service.stats_db.add_to_watchlist("4CA123", None, None)
+    assert not service.locator.watched
+    service.read_watchlist()
+    assert service.locator.watched == {0x4CA123}
+    service.receiver_moved()
+    assert service.locator.watched == {0x4CA123}

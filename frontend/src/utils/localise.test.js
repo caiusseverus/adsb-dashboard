@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSources, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
+  countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSources, describeUnplaced, describeFigures, describeState, errorEllipse, formatAge, formatError, formatKnown,
   formatShare, headingDeg, labelSides, lastCompared, measuredAge, legend, radarEvidence, shareOf, sortAircraft, speedKt, splitTrail, stepColor,
 } from './localise.js'
 
@@ -10,9 +10,9 @@ const row = (icao, grade, error, bursts = 1) => ({ icao, grade, bursts, place: e
 test('placed aircraft come first, best first, then the most heard', () => {
   const rows = [row('C', 'none', null, 2), row('D', 'direction', 9, 8), row('B', 'rough', 3), row('A', 'good', 0.4), row('E', 'good', 0.2)]
   assert.deepEqual(sortAircraft(rows).map(r => r.icao), ['E', 'A', 'B', 'D', 'C'])
-  assert.deepEqual(countGrades(rows), { located: 3, projected: 0, unplaced: 2 })
+  assert.deepEqual(countGrades(rows), { located: 3, projected: 0, unplaced: 2, idle: 0 })
   rows[2].place.basis = 'carried'
-  assert.deepEqual(countGrades(rows), { located: 2, projected: 1, unplaced: 2 })
+  assert.deepEqual(countGrades(rows), { located: 2, projected: 1, unplaced: 2, idle: 0 })
 })
 
 test('states say what to do', () => {
@@ -133,4 +133,11 @@ test('evidence is one row per radar with its latest measurements', () => {
   assert.equal(describeMiss(rows[1].bearing, 'deg'), '3.0° off')
   assert.equal(describeMiss(rows[1].path, 'km'), '—')
   assert.equal(describeMiss({ value: -10 }, 'deg'), '350°')
+})
+
+test('an aircraft that no radar questions counts apart from those that could not be placed', () => {
+  const rows = [{ grade: 'none', reason: 'not_answering' }, { grade: 'none', reason: 'waiting_turn' }, { grade: 'none', reason: 'one_radar' }]
+  assert.deepEqual(countGrades(rows), { located: 0, projected: 0, unplaced: 2, idle: 1 })
+  assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 3 }), 'Replies not matched to a located radar')
+  assert.equal(describeUnplaced({ reason: 'no_measurement', bursts: 0 }), 'No radar replies')
 })

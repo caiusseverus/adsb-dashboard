@@ -11,8 +11,8 @@ import { codeName } from '../utils/codeName'
 import { fmtClock } from '../utils/format'
 import { radarLabel } from '../utils/radarList'
 import {
-  GRADES, countGrades, describeAltitude, describeMeasured, describeMiss, describeReason, describeSource, describeSources, describeState, describeWhy,
-  errorEllipse, formatAge, formatError, formatKnown, headingDeg, isPlaced, labelSides, lastCompared, measuredAge, radarEvidence, sortAircraft, speedKt, splitTrail,
+  GRADES, countGrades, describeAltitude, describeMeasured, describeMiss, describeSource, describeSources, describeState, describeUnplaced, describeWhy,
+  errorEllipse, formatAge, formatError, formatKnown, headingDeg, isIdle, isPlaced, labelSides, lastCompared, measuredAge, radarEvidence, sortAircraft, speedKt, splitTrail,
 } from '../utils/localise'
 import styles from './LocalisePage.module.css'
 import { useUrlState } from '../hooks/useUrlState'
@@ -310,7 +310,7 @@ function Detail({ row, detail, failed, radarName, onOpen, onClose, now }) {
       {current && place.basis === 'combined' && <p className={styles.reason}>
         Located from several weak measurements taken together.
       </p>}
-      {!current && <p className={styles.reason}>{describeReason(row.reason)}{place ? '. Last known position shown.' : '.'}</p>}
+      {!current && <p className={styles.reason}>{describeUnplaced(row)}{place ? '. Last known position shown.' : '.'}</p>}
       <table className={styles.evidence}>
         <caption>
           Radars used in the last 30 s, with difference from the position
@@ -359,7 +359,7 @@ function Row({ row, selected, onSelect, now }) {
         <td>{describeMeasured(row.place, now)}</td>
         <td>{compared ? <>{formatKnown(compared.known.off_km)}
           <small>from {describeSource(compared.known)}, {formatAge(now - compared.ts)} ago</small></> : '—'}</td>
-      </> : <td colSpan={3}>{describeReason(row.reason)}</td>}
+      </> : <td colSpan={3}>{describeUnplaced(row)}<small>{describeWhy(row.why)}</small></td>}
       <td className={styles.altitude}>{height ? <>{height.text}{height.age && <small>{height.age}</small>}</> : '—'}</td>
     </tr>
   )
@@ -420,7 +420,7 @@ export default function LocalisePage({ onSelectIcao }) {
     <main className={styles.main}>
       <div className={styles.bar}>
         <p>
-          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position
+          Aircraft without ADS-B: <strong>{counts.located} located</strong>, {counts.projected} projected, {counts.unplaced} without a position, {counts.idle} not answering radars
         </p>
         <div className={styles.views} role="group" aria-label="View">
           {[['live', 'Live'], ['accuracy', 'Accuracy']].map(([key, label]) =>
@@ -444,7 +444,9 @@ export default function LocalisePage({ onSelectIcao }) {
                 {rows.length ? 'No aircraft located now' : 'No aircraft without ADS-B'}
               </td></tr>}
             </tbody>
-            <Group label={`${counts.unplaced} without a position`} rows={rows.filter(r => !isPlaced(r))}
+            <Group label={`${counts.unplaced} without a position`} rows={rows.filter(r => !isPlaced(r) && !isIdle(r))}
+              selected={selected} onSelect={choose} now={now} />
+            <Group label={`${counts.idle} not answering radars now`} rows={rows.filter(isIdle)}
               selected={selected} onSelect={choose} now={now} />
             <Group label={`Accuracy checks (${Math.min(checks?.length ?? 0, CHECKS_SHOWN)})`} rows={(checks ?? []).slice(0, CHECKS_SHOWN)}
               selected={selected} onSelect={choose} now={now} />

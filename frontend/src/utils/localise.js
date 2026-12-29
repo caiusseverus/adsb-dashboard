@@ -7,6 +7,9 @@ export const GRADES = {
 
 const REASONS = {
   no_measurement: 'No radar replies',
+  unmatched: 'Replies not matched to a located radar',
+  not_answering: 'Not answering any radar now',
+  waiting_turn: 'Waiting for its turn',
   one_radar: 'Only one radar',
   no_crossing: 'Radar bearings do not cross',
   too_few_turns: 'Needs another radar sweep',
@@ -38,6 +41,8 @@ const UNAVAILABLE = {
 }
 
 export const describeReason = reason => REASONS[reason] ?? reason
+// Why a row has no position. Replies were heard, but none could be told to be a located radar's: that is not silence.
+export const describeUnplaced = row => describeReason(row.reason === 'no_measurement' && row.bursts ? 'unmatched' : row.reason)
 export const describeWhy = why => WHY[why] ?? why
 
 export const describeUnavailable = reason => UNAVAILABLE[reason] ?? 'Aircraft location is not available.'
@@ -174,12 +179,15 @@ export function sortAircraft(rows) {
 }
 
 export const isPlaced = row => row.grade in RANK
+// It would be placed if radars were heard questioning it.
+export const isIdle = row => row.reason === 'not_answering'
 
 // Those only carried on count apart: nothing has measured them lately.
 export function countGrades(rows) {
   const placed = rows.filter(isPlaced)
   const projected = placed.filter(row => row.place.basis === 'carried').length
-  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length }
+  const idle = rows.filter(isIdle).length
+  return { located: placed.length - projected, projected, unplaced: rows.length - placed.length - idle, idle }
 }
 
 const SIDES = ['right', 'left', 'top', 'bottom']
