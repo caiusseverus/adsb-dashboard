@@ -261,6 +261,23 @@ def test_the_overview_compares_radars_with_pins_and_other_codes():
     assert "recent_fits" not in rows[0]
 
 
+def test_radars_pinned_apart_are_two_however_alike_they_turn():
+    tracks = RadarTracks()
+    for code in (3, 44, 58):
+        heard(tracks, code, EAST)
+    for n, track in enumerate(tracks._tracks, 1):
+        track.id = n
+    also_on = lambda: {r["iid"]: r["also_on"] for r in tracks.overview()}
+    north = lambda km: Pin(EAST[1] + km / 111.2, EAST[2], "")
+    assert also_on() == {3: [44, 58], 44: [3, 58], 58: [3, 44]}
+    tracks._tracks[0].pin = north(0)
+    assert also_on() == {3: [44, 58], 44: [3, 58], 58: [3, 44]}  # one pin says nothing of the others
+    tracks._tracks[1].pin = north(0.33)                          # as near as the two at Dublin
+    assert also_on() == {3: [58], 44: [58], 58: [3, 44]}
+    tracks._tracks[1].pin = north(0.02)                          # one place, pinned by hand twice
+    assert also_on()[3] == [44, 58]
+
+
 def test_a_radar_copied_onto_a_code_one_bit_away_is_marked_and_left_out_of_the_worker():
     tracks = RadarTracks()
     heard(tracks, 61, EAST, times=9)   # SI-45, the busy source

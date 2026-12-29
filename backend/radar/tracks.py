@@ -30,6 +30,7 @@ from .fit_evidence import worker_evidence
 
 _SAME_PERIOD = 0.01   # relative; one radar's period wanders by up to 0.5 %
 _SAME_SITE_KM = 12.0
+_SAME_PIN_KM = 0.1     # pins farther apart are of two radars, however alike those turn
 _KEPT_FITS = 20       # the recent site is the median of these
 _CENTRE_MIN_FITS = 3  # all-fits centres of fewer are not used; the recent site is
 _CONFIRMED_FITS = 3
@@ -1046,7 +1047,8 @@ class RadarTracks:
     def overview(self) -> list[dict]:
         """Every radar for display, by code.
 
-        ``also_on`` lists other codes with a confirmed radar of the same period and place, copies left out;
+        ``also_on`` lists other codes with a confirmed radar of the same period and place, copies left out,
+        and those pinned at another place: the operator knows them for two radars;
         ``place`` is where the radar is taken to be (``_place``: its pin, else by its pulses, else its fits);
         ``fit_offsets_km`` holds each recent fit as [east, north] km from the fitted place
         (``lat``, ``lon``), oldest first, so the page can draw where the fits land;
@@ -1056,6 +1058,11 @@ class RadarTracks:
         rows = sorted(self.snapshot(), key=lambda row: (row["iid"], row["number"] or math.inf, row["first_seen"]))
         confirmed = [row for row in rows if row["confirmed"]]
         ghosts = _ghosts(rows, self._copies)
+        pins = {row["id"]: (row["pin_lat"], row["pin_lon"]) for row in rows if row["pin_lat"] is not None}
+
+        def pinned_apart(a, b):
+            return a in pins and b in pins and _distance_km(*pins[a], *pins[b]) > _SAME_PIN_KM
+
         for row in rows:
             row["ghost_of"] = _copied(ghosts.get(row["id"]))
             row["fit_offsets_km"] = _fit_offsets(row["lat"], row["lon"], _used([Fit(*f) for f in json.loads(row.pop("recent_fits"))]))
@@ -1065,7 +1072,7 @@ class RadarTracks:
             row["pin"] = None if own.lat is None else _compare(own, row)
             row["also_on"] = sorted({
                 other["iid"] for other in confirmed
-                if other["iid"] != row["iid"] and other["id"] not in ghosts
+                if other["iid"] != row["iid"] and other["id"] not in ghosts and not pinned_apart(row["id"], other["id"])
                 and abs(other["period_s"] / row["period_s"] - 1) < _SAME_PERIOD
                 and _distance_km(row["lat"], row["lon"], other["lat"], other["lon"]) < _SAME_SITE_KM
             })

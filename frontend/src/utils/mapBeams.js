@@ -104,6 +104,12 @@ export function answeredBy(hits, icao, nowUs) {
   return [...radars.values()].filter(radar => radar.bursts > 1).sort((a, b) => b.us - a.us)
 }
 
+// Changes when a radar is found or moves (0.001° is about 100 m), not each time the list is read.
+export function placesKey(radars) {
+  return (radars ?? []).filter(row => row.confirmed && row.place)
+    .map(({ id, place }) => `${id} ${place.lat?.toFixed(3)} ${place.lon?.toFixed(3)}`).sort().join()
+}
+
 // The altitudes to choose from for beams drawn as far as a radar has a clear line of sight.
 export const SIGHT_ALTITUDES_FT = [1000, 3000, 5000, 10000, 20000, 35000]
 const SIGHT_STEP_FT = 500 // as the server keeps them

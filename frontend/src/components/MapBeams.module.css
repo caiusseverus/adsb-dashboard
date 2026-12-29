@@ -33,3 +33,33 @@
   min-width: 4.5em;
   font-variant-numeric: tabular-nums;
 }
+
+/* The radar floor: its picture is a pixel a cell, and its legend a box a step. */
+.cells { image-rendering: pixelated; }
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.4rem;
+}
+
+.band {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.band i {
+  width: 14px;
+  height: 10px;
+  border: 1px solid var(--border-control);
+  border-radius: 0;
+}
+
+/* So that the rest stays still as the numbers change. */
+.here {
+  min-width: min(27em, 100%);
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}

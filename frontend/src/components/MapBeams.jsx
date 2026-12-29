@@ -8,7 +8,7 @@ import { useTimingEventStream } from '../hooks/useTimingEventStream'
 import { advanceFieldClock } from '../utils/messageField'
 import {
   addHits, aircraftContacts, answeredBy, beamLength, beamOutline, beamSites, contactsByAddress, growReach, inSight, litHits,
-  radarContacts, reachNm, redrawHits, sightAltitude, sightOutline, sitesByCode,
+  placesKey, radarContacts, reachNm, redrawHits, sightAltitude, sightOutline, sitesByCode,
 } from '../utils/mapBeams'
 import styles from './MapBeams.module.css'
 import { BG, NEUTRAL } from '../utils/theme'
@@ -149,9 +149,7 @@ export default function MapBeams({ map, receiver, aircraft, selectedIcao, altFt 
   const [pointed, setPointed] = useState(null) // the radar whose name is shown
   const [chosen, setPicked] = useState(null) // the radar clicked
   const drawn = useMemo(() => sites.filter(site => site.drawId === site.id), [sites])
-  // Changes when a radar is found or moves (0.001° is about 100 m), not each time the list is read.
-  const places = (radars ?? []).filter(row => row.confirmed && row.place)
-    .map(({ id, place }) => `${id} ${place.lat?.toFixed(3)} ${place.lon?.toFixed(3)}`).sort().join()
+  const places = placesKey(radars)
   const selected = selectedIcao ? aircraft.find(ac => ac.icao === selectedIcao) : null
   const horizons = useHorizons(sites.length ? sightAltitude(altFt, selected?.altitude) : null, places)
   const { ranges } = horizons

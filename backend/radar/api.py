@@ -20,7 +20,7 @@ import page_queries
 from . import pulse_pattern, pulse_waits
 from .codes import summarise_codes
 from .contacts import WINDOW_US
-from .horizon import horizons
+from .horizon import haversine_nm, horizons
 from .tracks import Pin
 
 if TYPE_CHECKING:
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from .tracks import RadarTracks
 
 log = logging.getLogger(__name__)
+_SAME_RADAR_NM = 3.0  # rows of one radar on two codes lie nearer than this; as SAME_PLACE_NM of the page
 
 router = APIRouter(prefix="/api/radar", tags=["radar"])
 
@@ -142,11 +143,40 @@ async def get_tracks():
 async def get_horizons(alt_ft: float = Query(..., ge=500, le=100_000, description="Altitude above sea level")):
     """How far each located radar has a clear line of sight at an altitude (radar/horizon.py).
     The first request starts working them out; ``left`` says how many are still to come."""
+    return await asyncio.to_thread(horizons.at, _places(_located()), alt_ft)
+
+
+@router.get("/floor")
+async def get_floor():
+    """The lowest altitude at which four located radars have a clear line of sight, in cells round the
+    receiver (radar/horizon.py). Starts working out radars as ``/horizons`` does."""
+    radars = _located()
+    if config.RECEIVER_LAT is None or config.RECEIVER_LON is None:
+        raise HTTPException(503, "The receiver's position is not set")
+    return await asyncio.to_thread(horizons.floor, _places(_one_each(radars)), (config.RECEIVER_LAT, config.RECEIVER_LON))
+
+
+def _located() -> list[dict]:
+    """The rows of the located radars, to work out from the terrain; refused with terrain off."""
     if not config.TERRAIN_ENABLED:
         raise HTTPException(503, "Terrain is switched off")
-    radars = [(row["id"], row["place"]["lat"], row["place"]["lon"]) for row in (_tracks.overview() if _tracks else [])
-              if row["confirmed"] and row["ghost_of"] is None and row["place"]["lat"] is not None]
-    return await asyncio.to_thread(horizons.at, radars, alt_ft)
+    return [row for row in (_tracks.overview() if _tracks else [])
+            if row["confirmed"] and row["ghost_of"] is None and row["place"]["lat"] is not None]
+
+
+def _places(rows: list[dict]) -> list[tuple[int, float, float]]:
+    return [(row["id"], row["place"]["lat"], row["place"]["lon"]) for row in rows]
+
+
+def _one_each(rows: list[dict]) -> list[dict]:
+    """Without the second row of a radar heard on two codes, as the map draws its beam once."""
+    kept: list[dict] = []
+    for row in sorted(rows, key=lambda row: row["id"]):
+        here = row["place"]["lat"], row["place"]["lon"]
+        if not any(other["iid"] in row["also_on"]
+                   and haversine_nm(*here, other["place"]["lat"], other["place"]["lon"]) < _SAME_RADAR_NM for other in kept):
+            kept.append(row)
+    return kept
 
 
 @router.get("/contacts")

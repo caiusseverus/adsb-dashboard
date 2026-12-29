@@ -46,6 +46,26 @@ Why it is rough:
 - Aircraft report altitude by air pressure, which can differ from true height by some hundreds of feet.
 - A radar without a pin may be placed on the wrong side of a nearby hill.
 
+## The radar floor
+
+**Radar floor**, beside the beams, shades the map by the lowest altitude at which four located radars have a clear line of sight. Four is about as many as it takes to locate an aircraft well, so it shows where low aircraft are harder to locate. It works with or without the beams, up to 250 nautical miles from the receiver.
+
+The stronger the colour, the higher the floor. Point at or tap the map to read the altitude for a place.
+
+It says most where located radars are few, or hills hide them. Among many radars it is low nearly everywhere, and an aircraft's altitude alone says as much. In a six-hour test near San Francisco, with 11 located radars:
+
+| Altitude | Four radars in contact, above the floor | Below the floor |
+|---|---|---|
+| 4,000–5,000 ft | 32% | 5% |
+| 6,000–7,000 ft | 57% | 5% |
+| 8,000–9,000 ft | 71% | 9% |
+
+So above the floor four contacts are likely, not certain. It rests on the same calculation as the line of sight, with the same limits. It also:
+
+- counts every located radar, whether or not its timing is being followed now;
+- leaves out radars that have not been located, which can make the real floor lower;
+- does not say that this receiver hears an aircraft there.
+
 ## What it does not show
 
 - **Range.** How far a radar really sees is not known. Neither beam length is its range.

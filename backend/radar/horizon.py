@@ -33,6 +33,9 @@ _ANTENNA_M = 30.0  # above the ground; the real heights are not known (owner's c
 _SAMPLE_M = 100.0
 _WALK_NM = 100  # ground farther off almost never sets the limit (0.1 % of directions, 28 Dec 2026)
 _SAME_PLACE_NM = 200 / _M_PER_NM
+_FLOOR_NM = 250  # as far as the beams are drawn, and as far round the receiver as the floor is given
+_FLOOR_CELLS = 168  # along each side: 3 nm a cell
+FLOOR_RADARS = 4  # enough ranges for the aircraft locator to give a good place
 _RETRY_S = 600.0  # before a radar whose tiles could not be read is tried again
 _PREFIX = "radar_horizon_v2_"  # raise when the calculation changes, and add the one before to _EARLIER
 _EARLIER = re.compile(r"radar_horizon_v1_-?\d+\.\d{5}_-?\d+\.\d{5}\.bin\.gz")  # v1 had the antenna at 20 m
@@ -107,6 +110,52 @@ def compute(lat: float, lon: float, tile: Callable[[int, int], np.ndarray] = rea
     return np.minimum(np.rint(limits / _M_PER_NM * 10), 65535).astype(np.uint16)
 
 
+def _floor_grid(receiver: Place) -> tuple[dict, np.ndarray, np.ndarray]:
+    """The square round the receiver as maps draw it (Web Mercator): its edges in degrees, and the
+    latitude of each row, north first, and the longitude of each column, in radians."""
+    def up(lat):
+        return math.asinh(math.tan(math.radians(lat)))
+
+    north, south = (up(max(-85.0, min(85.0, receiver[0] + side * _FLOOR_NM / 60))) for side in (1, -1))
+    half = (north - south) / 2
+    middle = (np.arange(_FLOOR_CELLS) + 0.5) / _FLOOR_CELLS
+    west = math.radians(receiver[1]) - half
+    edges = {"north": math.degrees(math.atan(math.sinh(north))), "south": math.degrees(math.atan(math.sinh(south))),
+             "west": math.degrees(west), "east": math.degrees(west + 2 * half)}
+    return edges, np.arctan(np.sinh(north - middle * 2 * half)), west + middle * 2 * half
+
+
+def _from(place: Place, lats: np.ndarray, lons: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distance in nautical miles and bearing in whole degrees from a place to each point."""
+    lat, east = math.radians(place[0]), lons - math.radians(place[1])
+    across = np.cos(lats) * np.sin(east)
+    ahead = math.cos(lat) * np.sin(lats) - math.sin(lat) * np.cos(lats) * np.cos(east)
+    arc = np.arctan2(np.hypot(across, ahead), math.sin(lat) * np.sin(lats) + math.cos(lat) * np.cos(lats) * np.cos(east))
+    return arc * _R_NM, np.rint(np.degrees(np.arctan2(across, ahead))).astype(int) % 360
+
+
+def work_out_floor(tables: Iterable[tuple[Place, np.ndarray]], receiver: Place) -> dict:
+    """The lowest altitude at which ``FLOOR_RADARS`` radars have a clear line, in a square of cells
+    round the receiver. ``rows``: from the north, in steps of ``step_ft``; 0 is outside the circle
+    covered, one step above the highest is no altitude."""
+    edges, rows, columns = _floor_grid(receiver)
+    lats, lons = np.meshgrid(rows, columns, indexing="ij")
+    inside = _from(receiver, lats, lons)[0] <= _FLOOR_NM
+    lats, lons = lats[inside], lons[inside]
+    none = len(ALTITUDES_FT) + 1
+    # The lowest few so far, lowest first: far less memory than a layer for every radar.
+    lowest = np.full((FLOOR_RADARS, len(lats)), none, np.uint8)
+    for place, table in tables:
+        far, bearing = _from(place, lats, lons)
+        near = np.flatnonzero(far <= _FLOOR_NM)
+        steps = np.full(len(lats), none, np.uint8)
+        steps[near] = (table[:, bearing[near]] < far[near] * 10).sum(axis=0) + 1  # a table only rises with altitude
+        lowest = np.sort(np.concatenate([lowest, steps[None]]), axis=0)[:-1]
+    cells = np.zeros(inside.shape, np.uint8)
+    cells[inside] = lowest[-1]
+    return {**edges, "radars": FLOOR_RADARS, "step_ft": STEP_FT, "rows": cells.tolist()}
+
+
 def _near(a: Place, b: Place) -> bool:
     return haversine_nm(*a, *b) <= _SAME_PLACE_NM
 
@@ -122,6 +171,7 @@ class Horizons:
         self._failed: dict[Place, float] = {}  # when each was last tried (monotonic)
         self._wanted: list[Place] = []
         self._worker: Optional[threading.Thread] = None
+        self._floor: tuple[object, dict] = (None, {})  # the last one, and what it was worked out from
 
     def _dir(self) -> Path:
         return self._folder or terrain._TERRAIN_DIR
@@ -157,8 +207,26 @@ class Horizons:
         nautical miles. ``left``: radars still to be worked out, which this starts; ``failed``: how
         many of those had ground that could not be read."""
         row = int(np.clip(alt_ft // STEP_FT, 1, len(ALTITUDES_FT))) - 1
+        ready, left, failed = self._ready(radars)
+        ranges = {radar: np.rint(table[row] / 10).astype(int).tolist() for radar, _, table in ready}
+        return {"alt_ft": int(ALTITUDES_FT[row]), "ranges": ranges, "left": left, "failed": failed}
+
+    def floor(self, radars: Iterable[tuple[int, float, float]], receiver: Place) -> dict:
+        """The lowest altitudes in clear sight of the radars round the receiver (``work_out_floor``),
+        from those worked out so far; ``left`` and ``failed`` as for ``at``."""
+        ready, left, failed = self._ready(radars)
+        key = (receiver, sorted((place, id(table)) for _, place, table in ready))
+        known, floor = self._floor
+        if known != key:
+            floor = work_out_floor([(place, table) for _, place, table in ready], receiver)
+            self._floor = (key, floor)
+        return {**floor, "left": left, "failed": failed}
+
+    def _ready(self, radars: Iterable[tuple[int, float, float]]) -> tuple[list[tuple[int, Place, np.ndarray]], int, int]:
+        """The radars worked out, with their place and table, how many are left, and how many of
+        those had ground that could not be read. Starts on those left."""
         radars = [(radar, (round(lat, 5), round(lon, 5))) for radar, lat, lon in radars]
-        ranges, left, failed = {}, 0, 0
+        ready, left, failed = [], 0, 0
         with self._lock:
             if self._tables is None:
                 self._tables = self._load()
@@ -166,14 +234,14 @@ class Horizons:
             for radar, place in radars:
                 table = self._find(place)
                 if table is not None:
-                    ranges[radar] = np.rint(table[row] / 10).astype(int).tolist()
+                    ready.append((radar, place, table))
                     continue
                 left += 1
                 failed += any(_near(known, place) for known in self._failed)
             if self._worker is None and self._next() is not None:
                 self._worker = threading.Thread(target=self._run, name="radar-horizons", daemon=True)
                 self._worker.start()
-        return {"alt_ft": int(ALTITUDES_FT[row]), "ranges": ranges, "left": left, "failed": failed}
+        return ready, left, failed
 
     def seen_from(self, radar: Place, aircraft: dict) -> Optional[list]:
         """Those of the aircraft (key: latitude, longitude, altitude in feet) in clear sight of a radar.

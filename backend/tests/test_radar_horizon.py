@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 import terrain
 from radar import api, horizon
-from radar.horizon import ALTITUDES_FT, Horizons, TileMissing, compute
+from radar.horizon import ALTITUDES_FT, Horizons, TileMissing, compute, work_out_floor
 
 SIDE = 3601
 
@@ -239,3 +239,121 @@ def test_which_aircraft_a_radar_has_in_clear_sight(tmp_path):
     store.at([(1, 51.0, 0.0)], 500)
     settle(store)
     assert store.seen_from((51.0, 0.0), aircraft) == ["near", "above the table"]
+
+
+def cell(floor, lat, lon):
+    """The altitude step at a place, found the way the page finds it."""
+    def up(degrees):
+        return math.asinh(math.tan(math.radians(degrees)))
+
+    rows = floor["rows"]
+    down = (up(floor["north"]) - up(lat)) / (up(floor["north"]) - up(floor["south"]))
+    right = (lon - floor["west"]) / (floor["east"] - floor["west"])
+    return rows[int(down * len(rows))][int(right * len(rows))]
+
+
+def test_the_floor_over_flat_ground_is_the_known_horizon():
+    floor = work_out_floor([((0.5, 0.5), compute(0.5, 0.5, flat()))] * 4, (0.5, 0.5))
+    for miles in (20, 60, 120, 200):
+        step = cell(floor, 0.5, 0.5 + miles / 60)
+        # Half a cell is 1.5 nm (2.2 nm to a corner), and a table is within 0.3 nm.
+        assert smooth_earth_nm(step * 500) > miles - 2.5
+        assert step == 1 or smooth_earth_nm((step - 1) * 500) < miles + 2.5
+    assert cell(floor, 0.5, 0.5) == 1
+    assert floor["step_ft"] == 500 and floor["radars"] == 4
+
+
+@pytest.mark.parametrize("radars, expected", [(3, 91), (4, 40), (5, 30)])
+def test_the_fourth_lowest_counts_radars_in_any_order(radars, expected):
+    def sees_from(step):
+        table = table_of(0)
+        table[step - 1:] = 3000
+        return table
+
+    tables = [((51.0, 0.1 * i), sees_from(step)) for i, step in enumerate([40, 10, 30, 20, 5][:radars])]
+    for order in (tables, tables[::-1]):
+        floor = work_out_floor(order, (51.0, 0.0))
+        assert cell(floor, 51.0, 0.0) == expected
+
+
+def test_the_floor_ends_250_nm_from_the_receiver_and_from_each_radar():
+    floor = work_out_floor([((51.0, -4.0), table_of(9999))] * 4, (51.0, 0.0))
+    rows = np.array(floor["rows"])
+    assert rows.shape == (168, 168)
+    assert rows[0, 0] == rows[-1, -1] == 0 and rows[84, 0] and rows[84, -1] and rows[0, 84] and rows[-1, 84]
+    assert cell(floor, 51.0, 2.4) == 1  # 242 nm from the radar
+    assert cell(floor, 51.0, 2.8) == 91  # 257 nm
+    assert floor["north"] == pytest.approx(51 + 250 / 60) and floor["south"] == pytest.approx(51 - 250 / 60)
+    assert floor["west"] == pytest.approx(-floor["east"])
+
+
+def test_the_floor_goes_over_the_date_line():
+    floor = work_out_floor([((0.0, -179.5), table_of(600))] * 4, (0.0, 179.5))
+    assert floor["east"] > 180
+    assert cell(floor, 0.0, 180.9) == 1 and cell(floor, 0.0, 178.0) == 91
+
+
+def test_the_floor_is_kept_until_the_radars_or_the_receiver_change(tmp_path, monkeypatch):
+    made = []
+
+    def work_out(tables, receiver):
+        made.append((len(tables), receiver))
+        return {"rows": []}
+
+    monkeypatch.setattr(horizon, "work_out_floor", work_out)
+    store = Horizons(tmp_path, lambda lat, lon: table_of(100))
+    one, two = (1, 51.0, 0.0), (2, 52.0, 0.0)
+    here, there = (51.0, 0.0), (51.0, 1.0)
+    assert store.floor([one], here) == {"rows": [], "left": 1, "failed": 0}
+    settle(store)
+    for radars, receiver in (([one], here), ([one], here), ([one], there), ([one, two], there)):
+        store.floor(radars, receiver)
+        settle(store)
+    assert store.floor([two, one], there)["left"] == 0
+    store.floor([one, two], there)
+    assert made == [(0, here), (1, here), (1, there), (2, there)]
+
+
+def test_the_floor_endpoint_needs_terrain_and_a_receiver(monkeypatch):
+    class Store:
+        def floor(self, radars, receiver):
+            return {"radars": radars, "receiver": receiver}
+
+    monkeypatch.setattr(api, "_tracks", None)
+    monkeypatch.setattr(api, "horizons", Store())
+    monkeypatch.setattr(api.config, "TERRAIN_ENABLED", True)
+    monkeypatch.setattr(api.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(api.config, "RECEIVER_LON", 0.0)
+    assert asyncio.run(api.get_floor()) == {"radars": [], "receiver": (51.0, 0.0)}
+    for name, value in (("RECEIVER_LAT", None), ("TERRAIN_ENABLED", False)):
+        monkeypatch.setattr(api.config, name, value)
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(api.get_floor())
+        assert refused.value.status_code == 503
+
+
+def test_a_radar_on_two_codes_counts_once_for_the_floor(monkeypatch):
+    def row(number, code, lat, also_on=(), **other):
+        return {"id": number, "iid": code, "also_on": list(also_on), "confirmed": True, "ghost_of": None,
+                "place": {"lat": lat, "lon": 0.0}, **other}
+
+    class Tracks:
+        def overview(self):
+            return [row(9, 5, 51.01, [6]), row(2, 6, 51.0, [5]), row(3, 7, 51.0), row(4, 5, 51.2, [6]),
+                    row(5, 8, 52.0, confirmed=False), row(6, 8, 52.0, ghost_of=3), row(7, 8, None)]
+
+    class Store:
+        def floor(self, radars, receiver):
+            return radars
+
+        def at(self, radars, alt_ft):
+            return radars
+
+    monkeypatch.setattr(api, "_tracks", Tracks())
+    monkeypatch.setattr(api, "horizons", Store())
+    monkeypatch.setattr(api.config, "TERRAIN_ENABLED", True)
+    monkeypatch.setattr(api.config, "RECEIVER_LAT", 51.0)
+    monkeypatch.setattr(api.config, "RECEIVER_LON", 0.0)
+    # 9 is 2 again. 3 stands with it but is not the same radar, and 4 is another on the same codes, 12 nm away.
+    assert [number for number, *_ in asyncio.run(api.get_floor())] == [2, 3, 4]
+    assert {number for number, *_ in asyncio.run(api.get_horizons(3000))} == {2, 3, 4, 9}  # the beams want both
