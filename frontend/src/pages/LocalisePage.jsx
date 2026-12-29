@@ -397,11 +397,13 @@ export default function LocalisePage({ onSelectIcao }) {
     ?? (latest?.icao === selected && latest.why === 'check' ? latest : undefined)
   // What an accuracy check rested on says nothing about the same aircraft once it is placed for real.
   const detail = row && latest && (latest.why === 'check') === (row.why === 'check') ? latest : null
-  // One that leaves the list is let go, or it would stay chosen with nothing to show for it.
+  // One that leaves the list is let go, or it would stay chosen with nothing to show for it. A check may leave
+  // before its details are read.
   const shown = useRef(null)
   useEffect(() => {
-    if (row) shown.current = selected
-    else if (selected && shown.current === selected && !failed) setSelected(null)
+    if (!selected || row?.why === 'check') shown.current = null
+    else if (row) shown.current = selected
+    else if (shown.current === selected && !failed) setSelected(null)
   }, [row, selected, failed, setSelected])
   const onMap = useMemo(() => row && !listed ? [...rows, row] : rows, [rows, row, listed])
   const now = (loadedAt ?? 0) / 1000
