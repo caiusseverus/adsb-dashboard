@@ -107,7 +107,7 @@ dialog.modal { width: min(860px, calc(100vw - 1.5rem)); }
   border-radius: 4px;
   line-height: 1;
 }
-.closeBtn:hover { color: var(--text); background: #21262d; }
+.closeBtn:hover { color: var(--text); background: var(--border); }
 
 /* Scrollable body. auto for the same reason as in Dialog.module.css. */
 .body {
@@ -194,7 +194,7 @@ a.fieldValue:hover { text-decoration: underline; }
   font-weight: 600;
   padding: 0.1rem 0.4rem;
   border-radius: 3px;
-  background: #21262d;
+  background: var(--border);
   color: var(--text-muted);
 }
 
@@ -210,7 +210,7 @@ a.fieldValue:hover { text-decoration: underline; }
   gap: 0.5rem;
   margin-top: 0.5rem;
   padding: 0.4rem 0.6rem;
-  background: #0d1117;
+  background: var(--inset, #0d1117);
   border-radius: 5px;
   border: 1px solid var(--border);
   font-size: 0.82rem;
@@ -279,7 +279,7 @@ a.fieldValue:hover { text-decoration: underline; }
   font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.2);
-  color: #f85149;
+  color: var(--emergency-text, #f85149);
 }
 
 .preventiveBadge {

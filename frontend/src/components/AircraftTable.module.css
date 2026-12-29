@@ -17,7 +17,7 @@
 }
 
 .count {
-  background: #21262d;
+  background: var(--border);
   color: var(--text-muted);
   border-radius: 10px;
   padding: 0.1rem 0.5rem;
@@ -41,7 +41,7 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #21262d;
+  background: var(--border);
   border-bottom: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.75rem;
@@ -72,13 +72,13 @@
 
 .table td {
   padding: .4rem .4rem;
-  border-bottom: 1px solid #161b22;
+  border-bottom: 1px solid var(--line, #161b22);
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .table tbody tr:hover td {
-  background: #1c2128;
+  background: var(--hover, #1c2128);
   color: var(--text-soft);
 }
 
@@ -113,7 +113,7 @@
 .signalWrap {
   width: 60px;
   height: 6px;
-  background: #21262d;
+  background: var(--border);
   border-radius: 3px;
   overflow: hidden;
 }
@@ -154,7 +154,7 @@
   font-size: 12px;
   font-weight: 700;
   background: rgba(248, 81, 73, 0.2);
-  color: #f85149;
+  color: var(--emergency-text, #f85149);
   border-radius: 3px;
   vertical-align: middle;
 }
@@ -260,7 +260,7 @@
   font-size: 12px;
   font-weight: 600;
   background: rgba(248, 81, 73, 0.18);
-  color: #f85149;
+  color: var(--emergency-text, #f85149);
   border-radius: 3px;
   vertical-align: middle;
 }
@@ -277,13 +277,13 @@
 .wtcL { background: rgba(63, 185, 80, 0.2);  color: var(--good); }
 .wtcM { background: rgba(56, 139, 253, 0.2); color: var(--accent); }
 .wtcH { background: rgba(210, 153, 34, 0.2); color: var(--warn); }
-.wtcJ { background: rgba(248, 81, 73, 0.2);  color: #f85149; }
+.wtcJ { background: rgba(248, 81, 73, 0.2);  color: var(--emergency-text, #f85149); }
 
 .source {
   margin-left: 5px;
   padding: 1px 4px;
   border-radius: 3px;
-  background: #21262d;
+  background: var(--border);
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -364,7 +364,7 @@
 .options {
   order: 2;
   padding: .6rem;
-  background: #10161e;
+  background: var(--inset, #10161e);
   letter-spacing: normal;
   color: var(--text-soft);
 }

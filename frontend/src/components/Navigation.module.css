@@ -40,7 +40,7 @@
 }
 
 .groups button:hover, .views button:hover { color: var(--text); }
-.groups button:hover { background: #21262d; }
+.groups button:hover { background: var(--border); }
 .groups button[aria-current], .views button[aria-current] { color: var(--text); }
 .groups button[aria-current] { background: var(--surface); }
 .views button[aria-current] { border-bottom-color: var(--accent); }

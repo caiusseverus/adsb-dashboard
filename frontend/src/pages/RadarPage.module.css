@@ -1,9 +1,9 @@
 .main {
-  --radar-surface: #161b22;
-  --radar-surface-inset: #0f141b;
+  --radar-surface: var(--surface);
+  --radar-surface-inset: var(--inset, #0f141b);
   --radar-border: var(--border-control);
-  --radar-text: #e6edf3;
-  --radar-text-secondary: #9da7b3;
+  --radar-text: var(--text);
+  --radar-text-secondary: var(--text-muted);
   --radar-control-text: 0.875rem;
   --radar-panel-width: clamp(24rem, 30vw, 42rem);
   flex: 1;
@@ -162,17 +162,17 @@
 }
 
 .row:hover td {
-  background: #21262d44;
+  background: var(--hover, #21262d44);
 }
 
 .rowSelected td {
-  background: #388bfd18;
+  background: var(--select-tint, #388bfd18);
 }
 
 .table td {
   padding: 0.45rem 0.6rem;
   color: var(--text-soft);
-  border-bottom: 1px solid #21262d22;
+  border-bottom: 1px solid var(--line, #21262d22);
   white-space: nowrap;
 }
 

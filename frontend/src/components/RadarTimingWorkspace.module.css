@@ -33,24 +33,24 @@
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
 
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem; }
-.stat { display: flex; flex-direction: column; gap: 0.1rem; background: #0d1117; border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.6rem; }
+.stat { display: flex; flex-direction: column; gap: 0.1rem; background: var(--inset, #0d1117); border: 1px solid var(--border); border-radius: 6px; padding: 0.45rem 0.6rem; }
 .stat span { color: var(--text-muted); font-size: 0.75rem; }
 .stat strong { color: var(--text); font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 
-.strip { position: relative; height: 14px; background: #0d1117; border-radius: 4px; overflow: hidden; }
+.strip { position: relative; height: 14px; background: var(--inset, #0d1117); border-radius: 4px; overflow: hidden; }
 .strip span { position: absolute; top: 0; bottom: 0; border-right: 2px solid #0d1117; }
 
 /* The replies over time, and beside them how many had each error, on one scale. */
 .error { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4.5rem, 14%); }
 .line { display: inline-block; width: 14px; height: 2px; flex: none; }
-.tooltip { padding: 0.4rem 0.6rem; background: #161b22; border: 1px solid #30363d; font-size: 12px; color: var(--text-soft); }
+.tooltip { padding: 0.4rem 0.6rem; background: var(--surface); border: 1px solid var(--border-control); font-size: 12px; color: var(--text-soft); }
 
 .details > summary { color: var(--accent); cursor: pointer; font-size: 0.85rem; }
 .details > :not(summary) { margin-top: 1rem; }
 
 .scroll { overflow-x: auto; }
 .scroll tbody tr { cursor: pointer; }
-.scroll tr[data-chosen] td { background: #388bfd18; }
+.scroll tr[data-chosen] td { background: var(--select-tint, #388bfd18); }
 .scroll td button { padding: 0.2rem 0; border: 0; background: none; color: var(--accent); }
 
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 1rem; align-items: start; overflow-x: auto; }
@@ -60,5 +60,5 @@
 .table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
 .table caption { padding-bottom: 0.3rem; color: var(--text-muted); font-size: 0.8rem; text-align: left; }
 .table th { text-align: left; color: var(--text-muted); font-weight: 500; padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border); }
-.table td { color: var(--text-soft); padding: 0.25rem 0.5rem; border-bottom: 1px solid #161b22; }
+.table td { color: var(--text-soft); padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--line, #161b22); }
 .tag { margin-left: 0.4rem; font-size: 0.75rem; color: var(--accent); border: 1px solid #388bfd; border-radius: 999px; padding: 0 0.35rem; }

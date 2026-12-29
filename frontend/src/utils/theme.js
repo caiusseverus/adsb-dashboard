@@ -11,6 +11,9 @@ export const ACAS = '#f0883e'
 export const EMERGENCY = '#f85149'
 export const NEUTRAL = '#8b949e'  // a series or mark that is "other" or unknown; readable as text too
 
+/** A colour of index.css as it is now, for a canvas; `otherwise` where this look does not set it. */
+export const cssColour = (name, otherwise) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || otherwise
+
 /** Scrolls an element into view, gliding only for those who have not asked for less motion. */
 export function glideTo(element) {
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches

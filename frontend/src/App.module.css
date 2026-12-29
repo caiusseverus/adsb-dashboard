@@ -40,7 +40,7 @@
 }
 
 .live   { color: var(--good); font-size: 0.85rem; font-weight: 500; }
-.offline { color: #f85149; font-size: 0.85rem; font-weight: 500; }
+.offline { color: var(--emergency-text, #f85149); font-size: 0.85rem; font-weight: 500; }
 
 .main {
   flex: 1;
