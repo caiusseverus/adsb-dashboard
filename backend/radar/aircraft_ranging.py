@@ -128,6 +128,14 @@ class PositionLog:
         f = (us - a[0]) / (b[0] - a[0])
         return a[1] + f * (b[1] - a[1]), a[2] + f * wrap(b[2] - a[2]), a[3] + f * (b[3] - a[3])
 
+    def speed_km_s(self, icao: int, us: float, around_us: float = 15e6) -> float | None:
+        """How fast it went about then, from the first and last report near it; None if those are too close together."""
+        near = [r for r in self._tracks.get(icao, ()) if abs(r[0] - us) <= around_us]
+        if len(near) < 2 or near[-1][0] - near[0][0] < around_us / 4:
+            return None
+        (first, lat, lon, _), (last, lat2, lon2, _) = near[0], near[-1]
+        return 111.2 * math.hypot(lat2 - lat, wrap(lon2 - lon) * math.cos(math.radians(lat))) / (last - first) * 1e6
+
     def all_at(self, us: float) -> dict[int, tuple[float, float, float]]:
         return {icao: at for icao in self._tracks if (at := self.at(icao, us)) is not None}
 

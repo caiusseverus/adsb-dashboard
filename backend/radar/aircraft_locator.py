@@ -362,6 +362,7 @@ CHECKS_KEPT_S = 3600
 MLAT_GAP_US = 15e6        # its positions come less often than ADS-B ones; a turn bends under 0.2 km in this time
 MLAT_KEPT_US = 90e6
 MLAT_LATE_S = 1.3         # an MLAT position reaches us this long after its time: 1.1 to 1.6 s on four aircraft, 22 Dec 2026
+MLAT_TIME_S = 1.1         # nine in ten are within this of that time, so an MLAT position is as uncertain as the way flown in it
 FT_KM = 0.3048e-3
 
 
@@ -782,12 +783,13 @@ class AircraftLocator:
                 found = self._mlat.at(icao, step["ts"] * 1e6)
                 if found:
                     off = off_km((step["lat"], step["lon"]), found[:2])
-                    step["known"] = {"source": "mlat", "lat": found[0], "lon": found[1], "off_km": off}
-                    self._mlat_checks.append((now, icao, step["grade"], off, step["error_km"]))
+                    own = MLAT_TIME_S * (self._mlat.speed_km_s(icao, step["ts"] * 1e6) or 0.0)
+                    step["known"] = {"source": "mlat", "lat": found[0], "lon": found[1], "off_km": off, "error_km": own}
+                    self._mlat_checks.append((now, icao, step["grade"], off, math.hypot(step["error_km"], own)))
         waiting = []
         for step, check in self._unmatched:
             if known := step["known"]:
-                check.update(lat=known["lat"], lon=known["lon"], error_km=known["off_km"])
+                check.update(lat=known["lat"], lon=known["lon"], error_km=known["off_km"], known_error_km=known["error_km"])
             elif step["ts"] * 1e6 >= wall_us - MLAT_KEPT_US:
                 waiting.append((step, check))
                 continue

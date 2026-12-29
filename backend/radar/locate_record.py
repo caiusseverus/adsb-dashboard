@@ -1,7 +1,8 @@
 """The accuracy record: every comparison of a place with a known position, kept RECORD_DAYS.
 
 One row per check, so that any later question can be asked of it. A row has where ADS-B or MLAT had the
-aircraft and how far off the place was, and never the aircraft's address. Failed tries are kept too, as the
+aircraft, how far off the place was and how far out that known position may itself be (MLAT's time is not exact), and
+never the aircraft's address. Failed tries are kept too, as the
 share placed means nothing without them. Aircraft that nothing else can place have only the outcome.
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ import numpy as np
 RECORD_DAYS = 30
 WAITING = 20_000           # most checks held for the database: about half a day
 COLUMNS = ("ts", "source", "lat", "lon", "altitude_ft", "grade", "reason", "range_radars", "bearing_radars",
-           "error_km", "expected_km", "version")
+           "error_km", "expected_km", "version", "known_error_km")
 HEIGHTS = {"low": (-math.inf, 10_000), "middle": (10_000, 25_000), "high": (25_000, math.inf)}  # ft, lower edge in
 RANGES = {"0": (0, 0), "1": (1, 1), "2": (2, 2), "3-4": (3, 4), "5+": (5, 99)}  # radars giving range
 BASES = "measured", "followed", "carried", "clusters", "combined"  # a placed check's reason; none is measured
@@ -68,8 +69,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS locate_checks (
             ts INTEGER NOT NULL, source TEXT NOT NULL, lat REAL, lon REAL, altitude_ft INTEGER,
             grade TEXT NOT NULL, reason TEXT, range_radars INTEGER NOT NULL, bearing_radars INTEGER NOT NULL,
-            error_km REAL, expected_km REAL, version TEXT NOT NULL
+            error_km REAL, expected_km REAL, version TEXT NOT NULL, known_error_km REAL
         )""")
+    if "known_error_km" not in {row[1] for row in conn.execute("PRAGMA table_info(locate_checks)")}:
+        conn.execute("ALTER TABLE locate_checks ADD COLUMN known_error_km REAL")
     conn.execute("CREATE INDEX IF NOT EXISTS locate_checks_ts ON locate_checks(ts)")
 
 
@@ -108,12 +111,13 @@ def accuracy(conn: sqlite3.Connection, source: str, hours: int, height: str | No
     # Missing numbers come as infinity: the array is then filled without a step in Python for each one.
     rows = cursor.execute(f"""
         SELECT ts, lat, lon, IFNULL(altitude_ft, 9e999), grade IN ('good', 'rough'), range_radars,
-               IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999),
+               IFNULL(error_km, 9e999), IFNULL(expected_km, 9e999), IFNULL(known_error_km, 0),
                CASE reason {kinds} ELSE 0 END
         FROM locate_checks WHERE source = ? AND {where}""", [source, *args])
-    table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 9)
+    table = np.fromiter(chain.from_iterable(rows), dtype=float).reshape(-1, 10)
     table[np.isinf(table)] = np.nan
-    ts, lat, lon, feet, placed, ranges, error, expected, basis = table.T
+    ts, lat, lon, feet, placed, ranges, error, expected, known, basis = table.T
+    expected = np.hypot(expected, known)
     placed = placed.astype(bool)
     hour = ts // 3600 % 24
 

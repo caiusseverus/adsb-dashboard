@@ -26,11 +26,11 @@ def conn():
 
 
 def check(error=None, *, ago=60, source="adsb", lat=51.0, lon=0.1, feet=30000, grade="good", ranges=3, expected=0.5,
-          version="a", reason=""):
+          version="a", reason="", own=None):
     known = source != "none"
     return {"ts": NOW - ago, "source": source, "lat": lat if known else None, "lon": lon if known else None,
             "altitude_ft": feet, "grade": grade, "reason": reason, "range_radars": ranges, "bearing_radars": 4,
-            "error_km": error, "expected_km": expected, "version": version}
+            "error_km": error, "expected_km": expected, "version": version, "known_error_km": own}
 
 
 def test_an_empty_record_has_no_figures(conn):
@@ -46,6 +46,22 @@ def test_figures(conn):
     found = accuracy(conn, "adsb", 24)["all"]
     assert found == {"tried": 13, "placed": 12, "compared": 11, "median_km": 0.6, "p90_km": 1.0, "within_expected": 5}
     assert accuracy(conn, "mlat", 24)["all"]["median_km"] == 9.0
+
+
+def test_what_the_known_position_may_be_out_counts_too(conn):
+    save(conn, [check(0.25, source="mlat", expected=0.1), check(0.25, source="mlat", expected=0.1, own=0.27)])
+    assert accuracy(conn, "mlat", 24)["all"]["within_expected"] == 1
+
+
+def test_a_record_from_before_that_was_kept_is_read_on():
+    old = sqlite3.connect(":memory:")
+    old.execute("""CREATE TABLE locate_checks (ts INTEGER NOT NULL, source TEXT NOT NULL, lat REAL, lon REAL, altitude_ft INTEGER,
+        grade TEXT NOT NULL, reason TEXT, range_radars INTEGER NOT NULL, bearing_radars INTEGER NOT NULL,
+        error_km REAL, expected_km REAL, version TEXT NOT NULL)""")
+    old.execute("INSERT INTO locate_checks VALUES (?, 'mlat', 51, 0, 30000, 'good', '', 3, 4, 0.2, 0.5, 'a')", (NOW - 60,))
+    ensure_schema(old)
+    save(old, [check(0.6, source="mlat", own=0.4)])
+    assert accuracy(old, "mlat", 24)["all"]["within_expected"] == 2
 
 
 def test_groups_and_filters(conn):

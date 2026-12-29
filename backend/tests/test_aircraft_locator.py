@@ -2,6 +2,7 @@
 import json
 import math
 import time
+from collections import deque
 from dataclasses import asdict, replace
 from collections import Counter
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 from radar import aircraft_locator
-from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_LONGEST_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, SETTLE_S,
+from radar.aircraft_locator import (AGAIN_S, FORGET_S, HOLD_LONGEST_S, HOLD_MOST, HOLD_ONE_IN, HOLD_S, MLAT_LATE_S, MLAT_TIME_S, SETTLE_S,
                                     AircraftLocator, HeldBack)
 from radar.aircraft_ranging import C_KM_PER_US, Path, azimuth, ecef, slowed
 from radar.aircraft_solver import Fix
@@ -157,6 +158,22 @@ def test_a_place_is_compared_with_mlat_once_mlat_has_passed_it(locator, monkeypa
         km((row["place"]["lat"], row["place"]["lon"]), (known["lat"], known["lon"])))
     locator.cycle()
     assert locator.status()["mlat_check"]["all"]["n"] == 1  # each place once
+    assert known["error_km"] == pytest.approx(MLAT_TIME_S * 0.04 * 111.2 / 12, rel=0.01)  # the way flown in that time
+
+
+def test_mlat_is_allowed_its_timing_when_a_place_is_judged_by_it(locator):
+    fast, wall = 0.25, time.time()
+    step = {"ts": wall - 20, "lat": 51.0, "lon": 0.0, "grade": "good", "error_km": 0.1, "known": None}
+    for late, counted in ((0.8, 1), (2.0, 0)):          # seconds of flying it is behind
+        locator._rows, locator._mlat_checks = {1: {"trail": [{**step}]}}, deque()
+        locator._mlat.clear()
+        for s in range(-30, 0, 5):
+            locator._mlat.add(1, (wall + s) * 1e6, 51.0 + fast * (s + 20 - late) / 111.2, 0.0, 0.0)
+        check = {"error_km": None}
+        locator._unmatched = [(locator._rows[1]["trail"][0], check)]
+        locator._compare_with_mlat(time.monotonic())
+        assert check["error_km"] == pytest.approx(fast * late, rel=0.02) and check["known_error_km"] == pytest.approx(fast * MLAT_TIME_S, rel=0.01)
+        assert locator._measured(locator._mlat_checks)["good"]["within_estimate"] == counted
 
 
 def test_no_comparison_across_a_long_mlat_gap(locator, monkeypatch):
